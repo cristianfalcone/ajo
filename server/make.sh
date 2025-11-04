@@ -1,0 +1,396 @@
+#!/bin/sh
+# Simplified Alpine VM Image Builder
+# x86_64 BIOS/UEFI support, Alpine 3.22.2
+set -eu
+
+PROGNAME='make'
+ALPINE_VERSION='3.22'
+ALPINE_MIRROR='https://dl-cdn.alpinelinux.org/alpine'
+ARCH='x86_64'
+IMAGE_SIZE='2G'
+ROOTFS='ext4'
+BOOT_MODE="${BOOT_MODE:-uefi}"  # 'uefi' or 'bios'
+
+die() {
+	printf '\033[1;31mERROR:\033[0m %s\n' "$@" >&2
+	exit 1
+}
+
+einfo() {
+	printf '\n\033[1;36m> %s\033[0m\n' "$@" >&2
+}
+
+ewarn() {
+	printf '\033[1;33mWARN:\033[0m %s\n' "$@" >&2
+}
+
+# Cleanup on exit
+cleanup() {
+	set +eu
+	trap '' EXIT HUP INT TERM
+	cd /
+	[ "$mount_dir" ] && umount -R "$mount_dir" 2>/dev/null || true
+	[ "$mount_dir" ] && rm -rf "$mount_dir"
+	[ "$disk_dev" ] && [ ! -b "$IMAGE_FILE" ] && qemu-nbd --disconnect "$disk_dev" 2>/dev/null || true
+}
+
+# Get available NBD device
+get_nbd() {
+	for dev in /dev/nbd*; do
+		[ "$(blockdev --getsize64 "$dev" 2>/dev/null || echo 1)" -eq 0 ] && echo "$dev" && return 0
+	done
+	die 'No available nbd device'
+}
+
+# Attach image as NBD
+attach_image() {
+	qemu-nbd --connect="$1" --cache=writeback --format=qcow2 "$IMAGE_FILE" || die "Failed to attach $IMAGE_FILE to $1"
+	sleep 1
+}
+
+# Create partition table (GPT for both BIOS and UEFI, following Alpine's approach)
+create_partitions() {
+	local dev="$1"
+
+	if [ "$BOOT_MODE" = "bios" ]; then
+		# BIOS: GPT with single partition marked as LegacyBIOSBootable
+		einfo "Creating GPT partition table on $dev (boot mode: bios)"
+		printf '%s\n' \
+			'label: gpt' \
+			'name=root,type=L,bootable,attrs=LegacyBIOSBootable' \
+			| sfdisk "$dev"
+	else
+		# UEFI: GPT with EFI partition + root
+		einfo "Creating GPT partition table on $dev (boot mode: uefi)"
+		printf '%s\n' \
+			'label: gpt' \
+			'name=efi,type=U,size=128M,bootable' \
+			'name=root,type=L' \
+			| sfdisk "$dev"
+	fi
+
+	sleep 1
+}
+
+# Parse arguments
+[ $# -ge 1 ] || die "Usage: $PROGNAME <image-file> [setup-script]"
+# Convert to absolute path (Alpine-compatible)
+case "$1" in
+	/*) IMAGE_FILE="$1" ;;
+	*) IMAGE_FILE="$(pwd)/$1" ;;
+esac
+SETUP_SCRIPT="${2:-}"
+
+trap cleanup EXIT HUP INT TERM
+
+# Load NBD kernel module
+modprobe nbd max_part=16 2>/dev/null || true
+
+#-----------------------------------------------------------------------
+einfo "Creating qcow2 image: $IMAGE_FILE ($IMAGE_SIZE)"
+[ -f "$IMAGE_FILE" ] && die "Image already exists: $IMAGE_FILE"
+qemu-img create -f qcow2 "$IMAGE_FILE" "$IMAGE_SIZE"
+
+#-----------------------------------------------------------------------
+einfo "Attaching image as NBD device"
+disk_dev=$(get_nbd)
+attach_image "$disk_dev"
+einfo "Using device: $disk_dev"
+
+#-----------------------------------------------------------------------
+create_partitions "$disk_dev"
+
+if [ "$BOOT_MODE" = "bios" ]; then
+	# BIOS (MBR): single partition for root
+	root_dev="${disk_dev}p1"
+else
+	# UEFI (GPT): partition 1 is EFI (128MB), partition 2 is root
+	esp_dev="${disk_dev}p1"
+	root_dev="${disk_dev}p2"
+fi
+
+# Wait for partition nodes to appear
+sleep 2
+[ -e "$root_dev" ] || die "Partition $root_dev not created"
+
+#-----------------------------------------------------------------------
+einfo "Creating filesystems"
+if [ "$BOOT_MODE" = "bios" ]; then
+	# BIOS boot partition doesn't need formatting
+	mkfs.ext4 -L root -O ^64bit -E nodiscard "$root_dev"
+	root_uuid=$(blkid -s UUID -o value "$root_dev")
+else
+	# UEFI: format EFI partition
+	mkfs.vfat -F32 -n EFI "$esp_dev"
+	mkfs.ext4 -L root -O ^64bit -E nodiscard "$root_dev"
+	root_uuid=$(blkid -s UUID -o value "$root_dev")
+	esp_uuid=$(blkid -s UUID -o value "$esp_dev")
+fi
+
+mount_dir=$(mktemp -d /tmp/$PROGNAME.XXXXXX)
+
+#-----------------------------------------------------------------------
+einfo "Mounting filesystems at $mount_dir"
+mount "$root_dev" "$mount_dir"
+
+if [ "$BOOT_MODE" = "uefi" ]; then
+	mkdir -p "$mount_dir/boot"
+	mount "$esp_dev" "$mount_dir/boot"
+fi
+
+cd "$mount_dir"
+
+#-----------------------------------------------------------------------
+einfo "Installing minimal Alpine system"
+
+mkdir -p etc/apk/keys
+cat > etc/apk/repositories <<EOF
+$ALPINE_MIRROR/v$ALPINE_VERSION/main
+$ALPINE_MIRROR/v$ALPINE_VERSION/community
+EOF
+
+# Use apk-tools-static from host (installed by build.sh dependencies)
+APK_STATIC=/sbin/apk.static
+[ -f "$APK_STATIC" ] || die "apk.static not found (run build.sh to install dependencies)"
+
+# Copy Alpine keys from host system
+cp /etc/apk/keys/*.pub etc/apk/keys/ || die "Alpine keys not found in /etc/apk/keys/"
+
+# Install minimal packages
+if [ "$BOOT_MODE" = "bios" ]; then
+	boot_pkg="syslinux"
+else
+	boot_pkg="grub-efi efibootmgr"
+fi
+
+"$APK_STATIC" --root . --arch "$ARCH" --update-cache --initdb --no-scripts add \
+	alpine-baselayout \
+	busybox \
+	openrc \
+	linux-virt \
+	$boot_pkg \
+	openssh \
+	doas \
+	e2fsprogs-extra \
+	podman \
+	nginx
+
+#-----------------------------------------------------------------------
+einfo "Setting up busybox symlinks"
+chroot . /bin/busybox --install -s
+
+#-----------------------------------------------------------------------
+einfo "Preparing chroot environment"
+mount -t proc none proc
+mount --bind /dev dev
+mount --bind /sys sys
+
+# Setup resolv.conf
+cat > etc/resolv.conf <<EOF
+nameserver 1.1.1.1
+nameserver 8.8.8.8
+EOF
+
+#-----------------------------------------------------------------------
+einfo "Configuring system"
+
+# Create ajo user with wheel group
+chroot . addgroup -g 1000 ajo
+chroot . adduser -D -u 1000 -G wheel -s /bin/sh ajo
+
+# Set a password for ajo user (required for SSH key auth to work in Alpine)
+# Using a random password since login will be key-only anyway
+echo "ajo:$(head -c 32 /dev/urandom | base64)" | chroot . chpasswd
+
+# Configure doas for wheel group (no password)
+cat > etc/doas.conf <<EOF
+permit nopass :wheel
+EOF
+chmod 0400 etc/doas.conf
+
+# fstab
+# Use LABEL for root filesystem (works for both BIOS and UEFI)
+if [ "$BOOT_MODE" = "bios" ]; then
+	cat > etc/fstab <<EOF
+LABEL=root	/		ext4	relatime	0 1
+EOF
+else
+	cat > etc/fstab <<EOF
+LABEL=root	/		ext4	relatime	0 1
+UUID=$esp_uuid	/boot		vfat	rw,relatime	0 2
+EOF
+fi
+
+# Network interfaces
+cat > etc/network/interfaces <<EOF
+auto lo
+iface lo inet loopback
+
+auto eth0
+iface eth0 inet dhcp
+EOF
+
+# Hostname (will be overridden by cloud metadata on first boot)
+echo "ajo-server" > etc/hostname
+
+# Enable essential services
+mkdir -p etc/runlevels/{sysinit,boot,default,shutdown}
+for svc in devfs mdev; do
+	ln -s /etc/init.d/$svc etc/runlevels/sysinit/$svc
+done
+for svc in modules sysctl bootmisc syslog; do
+	ln -s /etc/init.d/$svc etc/runlevels/boot/$svc
+done
+for svc in networking sshd nginx podman; do
+	ln -s /etc/init.d/$svc etc/runlevels/default/$svc
+done
+for svc in killprocs mount-ro; do
+	ln -s /etc/init.d/$svc etc/runlevels/shutdown/$svc
+done
+
+#-----------------------------------------------------------------------
+einfo "Generating initramfs"
+
+# Configure mkinitfs with Alpine's recommended features for VMs
+# scsi: SCSI/disk controllers (needed for most cloud providers)
+# virtio: Paravirtualized devices, ext4: ext4 filesystem support
+# Note: kms (Kernel Mode Setting/graphics) removed - unnecessary for headless VMs
+cat > etc/mkinitfs/mkinitfs.conf <<EOF
+features="base scsi virtio ext4"
+EOF
+
+chroot . mkinitfs $(chroot . ls /lib/modules/ | head -1)
+
+#-----------------------------------------------------------------------
+einfo "Installing bootloader (mode: $BOOT_MODE)"
+
+if [ "$BOOT_MODE" = "bios" ]; then
+	# BIOS: Install extlinux
+	einfo "Installing extlinux bootloader"
+
+	# Find kernel and initramfs
+	kernel_file=$(ls boot/vmlinuz-* | head -1 | xargs basename)
+	initrd_file=$(ls boot/initramfs-* | head -1 | xargs basename)
+
+	[ -z "$kernel_file" ] && die "Kernel not found in /boot"
+	[ -z "$initrd_file" ] && die "Initramfs not found in /boot"
+
+	# Create extlinux configuration (paths relative to /boot)
+	cat > boot/extlinux.conf <<EXTLINUX_EOF
+SERIAL 0 115200
+TIMEOUT 10
+PROMPT 0
+DEFAULT virt
+
+LABEL virt
+	MENU LABEL Linux virt
+	LINUX $kernel_file
+	INITRD $initrd_file
+	APPEND root=LABEL=root console=ttyS0,115200 modules=ext4,virtio_pci,virtio_blk quiet
+EXTLINUX_EOF
+
+	einfo "Created extlinux configuration:"
+	cat boot/extlinux.conf
+
+	# Install extlinux bootloader to /boot
+	einfo "Installing extlinux to /boot"
+	chroot . extlinux --install /boot
+
+	# Install MBR code using gptmbr.bin for GPT
+	einfo "Writing GPT MBR code to $disk_dev"
+	dd bs=440 count=1 conv=notrunc if="$mount_dir/usr/share/syslinux/gptmbr.bin" of="$disk_dev" 2>/dev/null
+	sync
+
+else
+	# UEFI: Install GRUB
+	chroot . grub-install --target=x86_64-efi --efi-directory=/boot --bootloader-id=alpine --no-nvram
+
+	# Create os-release file for grub-mkconfig
+	cat > etc/os-release <<EOF
+NAME="Alpine Linux"
+ID=alpine
+VERSION_ID=3.22.2
+PRETTY_NAME="Alpine Linux v3.22 (ajo)"
+HOME_URL="https://alpinelinux.org/"
+BUG_REPORT_URL="https://gitlab.alpinelinux.org/alpine/aports/-/issues"
+EOF
+
+	# GRUB config
+	cat > etc/default/grub <<EOF
+GRUB_TIMEOUT=1
+GRUB_DISABLE_SUBMENU=y
+GRUB_DISABLE_RECOVERY=true
+GRUB_CMDLINE_LINUX_DEFAULT="console=ttyS0,115200 modules=ext4,virtio_pci,virtio_blk quiet"
+GRUB_DISABLE_LINUX_UUID=true
+EOF
+
+	chroot . grub-mkconfig -o /boot/grub/grub.cfg
+
+	# Replace UUID and device paths with LABEL=root
+	sed -i 's/root=UUID=[^ ]*/root=LABEL=root/g; s|root=/dev/[^ ]*|root=LABEL=root|g' boot/grub/grub.cfg
+fi
+
+#-----------------------------------------------------------------------
+# Execute custom setup script if provided
+if [ -n "$SETUP_SCRIPT" ] && [ -f "$SETUP_SCRIPT" ]; then
+	einfo "Executing setup script: $SETUP_SCRIPT"
+
+	script_name=$(basename "$SETUP_SCRIPT")
+
+	# Use PROJECT_DIR if available for mounting project resources
+	if [ -n "$PROJECT_DIR" ]; then
+		mkdir -p "$mount_dir/mnt"
+		mount --bind "$PROJECT_DIR" "$mount_dir/mnt"
+	fi
+
+	# Copy script into chroot
+	cp "$SETUP_SCRIPT" "$mount_dir/tmp/$script_name"
+	chmod +x "$mount_dir/tmp/$script_name"
+
+	# Execute in chroot
+	chroot "$mount_dir" /bin/sh "/tmp/$script_name"
+
+	# Cleanup
+	rm -f "$mount_dir/tmp/$script_name"
+	if [ -n "$PROJECT_DIR" ]; then
+		umount "$mount_dir/mnt"
+	fi
+fi
+
+#-----------------------------------------------------------------------
+einfo "Cleaning up"
+
+# Clear APK cache
+rm -rf var/cache/apk/*
+rm -rf var/cache/misc/*
+
+# Remove temporary files
+rm -rf tmp/* var/tmp/*
+
+# Remove kernel debugging files (saves ~5.8 MB)
+rm -f boot/System.map-*
+rm -f boot/config-*
+
+# Remove bootloader data files after installation (saves 3.4 MB for BIOS)
+# BIOS: syslinux already copied ldlinux.* to /boot, source files not needed
+# UEFI: grub-efi already installed to /boot/EFI, data files not needed at runtime
+rm -rf usr/share/syslinux 2>/dev/null || true
+rm -rf usr/share/grub 2>/dev/null || true
+
+# Remove empty man directory
+rm -rf usr/share/man
+
+# Clean up root user artifacts
+rm -f root/.ash_history
+rm -rf root/.cache
+
+cd /
+umount -R "$mount_dir"
+rm -rf "$mount_dir"
+mount_dir=""
+
+qemu-nbd --disconnect "$disk_dev"
+disk_dev=""
+
+einfo "Image created successfully: $IMAGE_FILE"
+ls -lh "$IMAGE_FILE"

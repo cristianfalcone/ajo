@@ -1,0 +1,11 @@
+# Build artifacts
+ajo-*.qcow2
+ajo-*.qcow2.bz2
+ajo-*.raw
+ajo-*.vhd
+ajo-*.tar.gz
+version-*
+
+# Test artifacts
+test/test-*.img
+test/temp-*.qcow2
