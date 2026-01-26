@@ -1,6 +1,7 @@
 import { sql, type Kysely } from 'kysely'
 
 export async function up(db: Kysely<any>): Promise<void> {
+
 	await db.schema
 		.createTable('tokens')
 		.addColumn('id', 'text', c => c.primaryKey())
