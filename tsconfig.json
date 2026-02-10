@@ -22,6 +22,8 @@
     "baseUrl": ".",
     "paths": {
       "/src/*": ["src/*"],
+      "@kit": ["packages/kit/src/constants.ts"],
+      "@kit/*": ["packages/kit/src/*"],
     },
   },
 }
