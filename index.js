@@ -1,5 +1,5 @@
 import { Context, current } from './context.js'
-import { isVNode, mark } from './jsx.js'
+import { isVNode } from './jsx.js'
 
 const { isArray } = Array, { assign, hasOwn, keys } = Object
 
@@ -33,7 +33,9 @@ export const render = (h, el, child = el.firstChild, ref = null) => {
 
 		} else if (node == child.nextSibling) {
 
-			before(el, child, ref)
+			if (child.contains(document.activeElement)) el.insertBefore(node, child)
+
+			else el.insertBefore(child, ref)
 
 			child = node.nextSibling
 
@@ -45,23 +47,21 @@ export const render = (h, el, child = el.firstChild, ref = null) => {
 
 	if (child && !ref && child == el.firstChild) {
 
-		const gone = []
+		const gone = [...el.children]
 
 		el[Keyed]?.clear()
 
-		while (child) gone.push(child), child = child.nextSibling
-
 		el.textContent = ''
 
-		for (child of gone) if (child.nodeType == 1) unref(child)
+		for (const node of gone) unref(node)
 
 	} else while (child && child != ref) {
 
 		const node = child.nextSibling
 
-		const gone = el.removeChild(child)
+		el.removeChild(child)
 
-		if (gone.nodeType == 1) unref(gone, el)
+		if (child.nodeType == 1) unref(child, el)
 
 		child = node
 	}
@@ -69,11 +69,9 @@ export const render = (h, el, child = el.firstChild, ref = null) => {
 
 const walk = (h, fn) => {
 
-	if (h == null) return
-
 	const type = typeof h
 
-	if (type == 'boolean') return
+	if (h == null || type == 'boolean') return
 
 	if (type == 'string') fn(h)
 
@@ -106,14 +104,22 @@ const runGenerator = (fn, h) => {
 		else args[key] = h[key]
 	}
 
-	return mark({ ...attrs, nodeName: fn.is ?? defaults.tag, [Generator]: fn, [Args]: args })
+	attrs.nodeName = fn.is ?? defaults.tag
+
+	attrs[Generator] = fn
+
+	attrs[Args] = args
+
+	return attrs
 }
 
 const text = (h, node, ref) => {
 
 	while (node && node != ref && node.nodeType != 3) node = node.nextSibling
 
-	node && node != ref ? node.data != h && (node.data = h) : node = document.createTextNode(h)
+	if (node == null || node == ref) node = document.createTextNode(h)
+
+	else if (node.data != h) node.data = h
 
 	return node
 }
@@ -122,21 +128,18 @@ const element = (h, el, node, ref) => {
 
 	const nodeName = h.nodeName, key = h.key, gen = h[Generator]
 
-	if (node && key != null && ref == null) node = (el[Keyed] ??= new Map()).get(key) ?? node
+	if (node && key != null && ref == null) node = el[Keyed]?.get(key) ?? node
 
-	while (node && node != ref && (
+	while (node && node != ref) {
 
-		(node.localName != nodeName) ||
+		const k = node[Key], g = node[Generator]
 
-		(node[Key] != null && node[Key] != key) ||
+		if (node.localName == nodeName && (k == null || k == key) && (!g || g == gen)) break
 
-		(node[Generator] && node[Generator] != gen)
+		node = k != null ? null : node.nextElementSibling
+	}
 
-	)) node = node[Key] != null ? null : node.nextElementSibling
-
-	if (node == ref) node = null
-
-	node ??= document.createElementNS(h.xmlns ?? el.namespaceURI, nodeName)
+	if (node == null || node == ref) node = document.createElementNS(h.xmlns ?? el.namespaceURI, nodeName)
 
 	if (key != null) (el[Keyed] ??= new Map()).set(node[Key] = key, node)
 
@@ -144,7 +147,14 @@ const element = (h, el, node, ref) => {
 
 		attrs(node[Cache], h, node)
 
-		if (!h.skip) gen ? next(gen, h[Args], node) : !node[Cache] && (typeof h.children == 'string' || typeof h.children == 'number') ? node.textContent = h.children + '' : render(h.children, node)
+		if (!h.skip) {
+
+			if (gen) next(gen, h[Args], node)
+
+			else if (!node[Cache] && (typeof h.children == 'string' || typeof h.children == 'number')) node.textContent = h.children + ''
+
+			else render(h.children, node)
+		}
 
 		node[Memo] = h.memo
 
@@ -154,15 +164,22 @@ const element = (h, el, node, ref) => {
 	return node
 }
 
+const special = key => key == 'nodeName' || key == 'children' || key == 'key' || key == 'skip' || key == 'memo'
+
 const attrs = (cache, h, node) => {
 
-	if (!cache) for (let i = node.attributes.length; i--;) hasOwn(h, node.attributes[i].name) || node.removeAttribute(node.attributes[i].name)
+	if (!cache) for (let i = node.attributes.length; i--;) {
+
+		const { name } = node.attributes[i]
+
+		if (!hasOwn(h, name)) node.removeAttribute(name)
+	}
 
 	for (const key in h) if (hasOwn(h, key)) {
 
 		const value = h[key]
 
-		if (cache && cache[key] === value || key == 'nodeName' || key == 'children' || key == 'key' || key == 'skip' || key == 'memo') continue
+		if (cache && cache[key] === value || special(key)) continue
 
 		if (key == 'ref' && typeof value == 'function') value(node)
 
@@ -177,7 +194,7 @@ const attrs = (cache, h, node) => {
 
 	if (cache) for (const key in cache) if (hasOwn(cache, key)) {
 
-		if (hasOwn(h, key) || key == 'nodeName' || key == 'children' || key == 'key' || key == 'skip' || key == 'memo') continue
+		if (hasOwn(h, key) || special(key)) continue
 
 		if (key.startsWith('set:')) node[key.slice(4)] = undefined
 
@@ -253,7 +270,7 @@ const unref = (root, parent) => {
 
 		if (typeof node[Cache]?.ref == 'function') node[Cache].ref(null)
 
-		if (node === root) break
+		if (node == root) break
 
 		node = nextElementSibling ?? parentNode ?? root
 
@@ -263,11 +280,20 @@ const unref = (root, parent) => {
 
 const next = (fn, args, el) => {
 
-	el[Generator] ??= (watch(), assign(el, methods)[Context] = Object.create(current()?.[Context] ?? null), fn)
+	if (!el[Generator]) {
 
-	for (const key of keys(el[Args] ??= args)) hasOwn(args, key) || delete el[Args][key]
+		watch()
 
-	assign(el[Args], args)
+		assign(el, methods)[Context] = Object.create(current()?.[Context] ?? null)
+
+		el[Generator] = fn
+	}
+
+	const prev = el[Args] ??= args
+
+	for (const key of keys(prev)) if (!hasOwn(args, key)) delete prev[key]
+
+	assign(prev, args)
 
 	el[Render]()
 }
@@ -349,9 +375,9 @@ const methods = {
 
 	return(deep = true) {
 
-		if (this[Iterator] === false) return
-
 		const iterator = this[Iterator]
+
+		if (iterator === false) return
 
 		this[Iterator] = false
 

@@ -2,7 +2,7 @@ declare module 'ajo' {
 
 	type Tag = keyof (HTMLElementTagNameMap & SVGElementTagNameMap)
 
-	type Type = Tag | (string & {}) | Stateless | Stateful
+	type Type = Tag | (string & {}) | Stateless<any> | Stateful<any, any>
 
 	type Children = unknown
 
@@ -35,6 +35,12 @@ declare module 'ajo' {
 		[key: `attr:${string}`]: unknown
 	}
 
+	type CommonAttrs = {
+		class: string | boolean | null,
+		style: string | boolean | null,
+		xmlns: string,
+	}
+
 	interface Defaults { }
 
 	type DefaultTag = Defaults extends { tag: infer T extends string } ? T : 'div'
@@ -46,7 +52,7 @@ declare module 'ajo' {
 	type Stateful<TArgs extends Args = {}, TTag extends string = DefaultTag> = {
 		(this: StatefulElement<TArgs, TTag>, args: TArgs): Iterator<Children>
 	} & (TTag extends DefaultTag ? { is?: TTag } : { is: TTag }) & {
-		attrs?: Partial<PropSetter<TTag>> & Args,
+		attrs?: Partial<PropSetter<TTag> & CommonAttrs> & Args,
 		args?: Partial<TArgs>,
 	}
 
@@ -60,13 +66,16 @@ declare module 'ajo' {
 	type StatefulElement<TArgs, TTag> = ElementType<TTag> & {
 		[Symbol.iterator](): Iterator<TArgs>,
 		signal: AbortSignal,
-		next: <R>(fn?: (this: StatefulElement<TArgs, TTag>, args: TArgs) => R) => R,
+		next: {
+			(): undefined,
+			<R>(fn: (this: StatefulElement<TArgs, TTag>, args: TArgs) => R): R,
+		},
 		throw: (value?: unknown) => void,
 		return: (deep?: boolean) => void,
 	}
 
 	type HTMLIntrinsicElements = {
-		[TTag in Tag]: Partial<PropSetter<TTag> & SpecialAttrs<ElementType<TTag>>> & Args
+		[TTag in Tag]: Partial<PropSetter<TTag> & SpecialAttrs<ElementType<TTag>> & CommonAttrs> & Args
 	}
 
 	interface IntrinsicElements extends HTMLIntrinsicElements { }
@@ -82,7 +91,7 @@ declare module 'ajo' {
 				: P
 			: P
 
-	function render(h: Children, el: ParentNode, child?: ChildNode, ref?: ChildNode): void
+	function render(h: Children, el: ParentNode, child?: ChildNode | null, ref?: ChildNode | null): void
 
 	function stateful<TArgs extends Args, TTag extends string = DefaultTag>(
 		fn: (this: StatefulElement<TArgs, TTag>, args: TArgs) => Iterator<Children>,

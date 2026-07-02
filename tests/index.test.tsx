@@ -1091,6 +1091,73 @@ describe('key special attribute', () => {
 		expect(newContent!.textContent).toBe('Content')
 		expect(newContent).not.toBe(originalContent)
 	})
+
+	// Displacing a child that contains focus would blur it (and `before`
+	// would skip the move, leaking the node past the trailing cleanup).
+	// Insert the matched node in front of it instead: reorders keep the
+	// focused node in place, removals leave it behind for the cleanup.
+	const focusable = (items: string[]) => items.map(item => (
+		<li key={item}>
+			{item}
+			<button type="button">x</button>
+		</li>
+	))
+
+	it('should remove a middle keyed item when nothing is focused', () => {
+
+		render(<ul>{focusable(['a', 'b', 'c'])}</ul>, document.body)
+
+		render(<ul>{focusable(['a', 'c'])}</ul>, document.body)
+
+		const texts = Array.from(document.querySelectorAll('li')).map(li => li.textContent)
+
+		expect(texts).toEqual(['ax', 'cx'])
+	})
+
+	it('should remove a keyed item that contains focus', () => {
+
+		render(<ul>{focusable(['a', 'b', 'c'])}</ul>, document.body);
+
+		// Click-like focus on the button INSIDE the row about to be removed.
+		(document.querySelectorAll('button')[1] as HTMLButtonElement).focus()
+
+		expect(document.activeElement?.closest('li')?.textContent).toBe('bx')
+
+		render(<ul>{focusable(['a', 'c'])}</ul>, document.body)
+
+		const texts = Array.from(document.querySelectorAll('li')).map(li => li.textContent)
+
+		expect(texts).toEqual(['ax', 'cx'])
+	})
+
+	it('should remove the first keyed item when it contains focus', () => {
+
+		render(<ul>{focusable(['a', 'b', 'c'])}</ul>, document.body);
+
+		(document.querySelectorAll('button')[0] as HTMLButtonElement).focus()
+
+		render(<ul>{focusable(['b', 'c'])}</ul>, document.body)
+
+		const texts = Array.from(document.querySelectorAll('li')).map(li => li.textContent)
+
+		expect(texts).toEqual(['bx', 'cx'])
+	})
+
+	it('should keep focus when reordering around a focused keyed item', () => {
+
+		render(<ul>{focusable(['a', 'b', 'c'])}</ul>, document.body)
+
+		const button = document.querySelectorAll('button')[0] as HTMLButtonElement
+
+		button.focus()
+
+		render(<ul>{focusable(['b', 'c', 'a'])}</ul>, document.body)
+
+		const texts = Array.from(document.querySelectorAll('li')).map(li => li.textContent)
+
+		expect(texts).toEqual(['bx', 'cx', 'ax'])
+		expect(document.activeElement).toBe(button)
+	})
 })
 
 it('should hydrate a server-rendered keyed list', () => {

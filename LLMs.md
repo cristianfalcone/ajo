@@ -117,6 +117,7 @@ ref?.next()  // trigger re-render from outside
 | **Re-render** | `this.next(fn?)` — returns `fn`'s result. Safe after unmount (no-op). Use `this.throw(e)` for explicit error routing |
 | **Context** | `context<T>(fallback)` creates context. Stateless: read only. Stateful: read/write. Reads go inside loop (fresh each render). Constant writes can go before loop; dynamic writes go inside loop |
 | **Lists** | Always provide unique `key` on elements |
+| **SVG** | Set `xmlns="http://www.w3.org/2000/svg"` on the root `<svg>` element — children inherit the namespace |
 | **Refs** | `ref={el => ...}` on elements. Receives `null` on unmount. Stateful ref type: `ThisParameterType<typeof Component>` |
 | **Memo** | `memo={[deps]}` array, `memo={value}` single, or just `memo` (never re-render). Skips subtree if unchanged |
 | **Skip** | `skip` excludes children from reconciliation; it does not sanitize `set:innerHTML` |
@@ -261,7 +262,7 @@ className="..."
 onClick={...}
 useState, useEffect, useCallback
 
-// ❌ class/style as object or array: no special handling in Ajo
+// ❌ class/style as object or array: no special handling in Ajo (compile error)
 <div class={{ active: isActive }} />        // won't work
 <div class={['btn', 'primary']} />          // won't work
 <div style={{ color: 'red' }} />            // won't work
@@ -337,10 +338,17 @@ pnpm add ajo
 yarn add ajo
 ```
 
-Configure JSX automatic runtime (Vite example):
+Configure the JSX automatic runtime in the build tool:
 
 ```ts
-// vite.config.ts
+// vite.config.ts (Vite 8+, rolldown/oxc)
+export default defineConfig({
+  oxc: {
+    jsx: { importSource: 'ajo' },
+  },
+})
+
+// vite.config.ts (Vite 7 and below, esbuild)
 export default defineConfig({
   esbuild: {
     jsx: 'automatic',
@@ -349,4 +357,30 @@ export default defineConfig({
 })
 ```
 
+And in tsconfig, so JSX types resolve in the editor:
+
+```jsonc
+// tsconfig.json
+{
+  "compilerOptions": {
+    "jsx": "react-jsx",
+    "jsxImportSource": "ajo"
+  }
+}
+```
+
 For other build systems: `jsx: 'react-jsx'` (or `'automatic'`), `jsxImportSource: 'ajo'`. No manual imports needed — the build tool auto-imports from `ajo/jsx-runtime`.
+
+Mount and server-render:
+
+```tsx
+import { render } from 'ajo'
+
+render(<App />, document.getElementById('root')!)
+// render(h, el, child?, ref?) — optional child/ref bound the reconciled
+// range to [child, ref) for hydration or partial updates inside el
+
+import { render as toString } from 'ajo/html'
+
+const html = toString(<App />)  // SSR: stateful components run one iteration, then finalize
+```

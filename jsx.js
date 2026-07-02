@@ -1,4 +1,4 @@
-const VNode = Symbol.for('ajo.vnode')
+const VNode = Symbol()
 
 export const mark = v => (v[VNode] = v, v)
 

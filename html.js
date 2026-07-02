@@ -1,5 +1,5 @@
 import { Context, current } from './context.js'
-import { isVNode, mark } from './jsx.js'
+import { isVNode } from './jsx.js'
 
 const { keys } = Object
 
@@ -90,6 +90,8 @@ const runGenerator = (fn, h, emit) => {
 		else args[key] = h[key]
 	}
 
+	attrs.nodeName = fn.is ?? defaults.tag
+
 	const controller = new AbortController()
 
 	const instance = {
@@ -115,19 +117,23 @@ const runGenerator = (fn, h, emit) => {
 
 	current(instance)
 
-	const vnode = children => mark({ ...attrs, nodeName: fn.is ?? defaults.tag, children })
-
 	let out = ''
+
+	const write = chunk => out += chunk
 
 	try {
 
-		element(vnode(iterator.next().value), chunk => out += chunk)
+		attrs.children = iterator.next().value
+
+		element(attrs, write)
 
 	} catch (error) {
 
 		out = ''
 
-		element(vnode(iterator.throw(error).value), chunk => out += chunk)
+		attrs.children = iterator.throw(error).value
+
+		element(attrs, write)
 
 	} finally {
 
