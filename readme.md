@@ -74,7 +74,7 @@ export default defineConfig({
 
 ### Stateless Components
 
-Pure functions that receive props and return JSX:
+Pure functions that receive args and return JSX:
 
 ```javascript
 const Greeting = ({ name }) => <p>Hello, {name}!</p>
@@ -82,7 +82,7 @@ const Greeting = ({ name }) => <p>Hello, {name}!</p>
 
 ### Stateful Components
 
-Generator functions with automatic wrapper elements. The structure provides a natural mental model:
+Generator functions with an automatic **host** — a wrapper DOM element Ajo creates for each stateful component and uses to store its state and lifecycle. The structure provides a natural mental model:
 
 - **Before the loop**: Persistent state and handlers (survives re-renders)
 - **Inside the loop**: Derived values (computed fresh each render)
@@ -228,7 +228,7 @@ function* ErrorBoundary() {
 | `memo` | Skip reconciliation: `memo={[deps]}`, `memo={value}`, or `memo` (render once) |
 | `skip` | Exclude children from reconciliation; not a sanitizer |
 | `set:*` | Set DOM properties instead of HTML attributes |
-| `attr:*` | Force HTML attributes on stateful component wrappers |
+| `attr:*` | Force HTML attributes on stateful component hosts |
 
 ### `set:` - DOM Properties vs HTML Attributes
 
@@ -289,20 +289,20 @@ function* Chart() {
 }
 ```
 
-### `attr:` - Wrapper Attributes
+### `attr:` - Host Attributes
 
 ```javascript
 <Counter
   initial={0}                    // → args
-  attr:id="main"                 // → wrapper HTML attribute
-  attr:class="widget"            // → wrapper HTML attribute
-  set:onclick={fn}               // → wrapper DOM property
+  attr:id="main"                 // → host HTML attribute
+  attr:class="widget"            // → host HTML attribute
+  set:onclick={fn}               // → host DOM property
 />
 ```
 
 ## Context API
 
-Share data across component trees without prop drilling:
+Share data across component trees without passing args down every level:
 
 ```javascript
 import { context } from 'ajo/context'
@@ -355,7 +355,7 @@ function* UserProfile({ id }) {
   fetch(`/api/users/${id}`, { signal: this.signal })
     .then(r => r.json())
     .then(d => this.next(() => { data = d; loading = false }))
-    .catch(e => this.next(() => { error = e; loading = false }))
+    .catch(e => e.name == 'AbortError' || this.next(() => { error = e; loading = false }))
 
   while (true) {
     if (loading) yield <p>Loading...</p>
@@ -363,6 +363,61 @@ function* UserProfile({ id }) {
     else yield <h1>{data.name}</h1>
   }
 }
+```
+
+## Cloves: Sharing Logic
+
+Other frameworks need a dedicated mechanism to share component logic — React has hooks (with ordering rules, because state lives in positional slots), Vue has composables (wired into a reactivity graph). Ajo needs neither: a generator body runs once, so closures are real, and the component instance already exposes everything shared logic needs — `this.signal` for cleanup and `this.next()` for invalidation.
+
+A **clove** (ajo is garlic; a bulb is made of cloves) is that idea as a convention: a plain function that takes the host and returns a live view of one concern.
+
+```javascript
+const pointer = host => {
+
+  const pos = { x: 0, y: 0 }
+
+  document.addEventListener('pointermove',
+    e => host.next(() => { pos.x = e.clientX; pos.y = e.clientY }),
+    { signal: host.signal })
+
+  return pos
+}
+
+function* Cursor() {
+  const pos = pointer(this)
+  while (true) yield <p>{pos.x}, {pos.y}</p>
+}
+```
+
+The rules that make a clove reliable:
+
+1. **`(host, options?) => view`** — the host (`this`) is always the first argument.
+2. **Cleanup through `host.signal` only.** Listeners take `{ signal: host.signal }`; timers and observers register an `abort` listener. Never return a dispose function. Teardown then composes automatically with unmount *and* with reset (`el.return()` + `el.next()` restarts the generator with a fresh signal, and the clove re-subscribes by re-running setup).
+3. **Invalidation through `host.next(fn)`**, mutating state inside the callback — safe by design: it no-ops after unmount and never re-renders reentrantly.
+4. **The view is a stable reference whose fields mutate** — the same live-object contract as Ajo's `args`. Never reassign or spread it; use getters for derived values.
+5. **Per-render input is an explicit call inside the render loop** (a no-op when unchanged), because in Ajo lifecycle is code position:
+
+```javascript
+function* User() {
+  const q = loader(this)
+  for (const { id } of this) {
+    q.load(`/api/users/${id}`)
+    yield q.loading ? <p>Loading...</p> : <h1>{q.data.name}</h1>
+  }
+}
+```
+
+6. **SSR-inert:** guard DOM access (`typeof document != 'undefined' && host.nodeType == 1`) and always return the correctly shaped view, so universal components can call cloves unconditionally.
+
+There are no ordering rules — cloves are ordinary function calls, so conditionals are legal and composition is just passing the host along. Don't name them `useX`: that prefix signals React constraints that don't exist here.
+
+TypeScript ships a `Host` type for authoring cloves — the host's protocol plus its DOM surface, satisfied by any stateful component's `this`:
+
+```typescript
+import type { Host } from 'ajo'
+
+const focus = (host: Host) => { /* host.signal, host.next(), host.addEventListener()... */ }
+const input = (host: Host<HTMLInputElement>) => host.value // narrow the element when needed
 ```
 
 ## Server-Side Rendering
@@ -378,15 +433,15 @@ const html = render(<App />)
 import type { Stateless, Stateful, WithChildren } from 'ajo'
 
 // Stateless
-type CardProps = WithChildren<{ title: string }>
-const Card: Stateless<CardProps> = ({ title, children }) => (
+type CardArgs = WithChildren<{ title: string }>
+const Card: Stateless<CardArgs> = ({ title, children }) => (
   <div class="card"><h3>{title}</h3>{children}</div>
 )
 
-// Stateful with custom wrapper element
-type CounterProps = { initial: number; step?: number }
+// Stateful with custom host element
+type CounterArgs = { initial: number; step?: number }
 
-const Counter: Stateful<CounterProps, 'section'> = function* ({ initial }) {
+const Counter: Stateful<CounterArgs, 'section'> = function* ({ initial }) {
 
   let count = initial
 
@@ -395,16 +450,20 @@ const Counter: Stateful<CounterProps, 'section'> = function* ({ initial }) {
   }
 }
 
-Counter.is = 'section'               // wrapper element (default: 'div')
-Counter.attrs = { class: 'counter' } // default wrapper attributes
+Counter.is = 'section'               // host element (default: 'div')
+Counter.attrs = { class: 'counter' } // default host attributes
 Counter.args = { step: 1 }           // default args
 
 // Or use stateful() to avoid duplicating 'section':
-// const Counter = stateful(function* ({ initial }: CounterProps) { ... }, 'section')
+// const Counter = stateful(function* ({ initial }: CounterArgs) { ... }, 'section')
 
 // Ref typing
 let ref: ThisParameterType<typeof Counter> | null = null
 <Counter ref={el => ref = el} initial={0} />
+
+// Clove typing: Host is satisfied by any stateful component's `this`
+import type { Host } from 'ajo'
+const pointer = (host: Host) => { /* ... */ }
 ```
 
 ## API Reference
@@ -413,8 +472,8 @@ let ref: ThisParameterType<typeof Counter> | null = null
 | Export | Description |
 |--------|-------------|
 | `render(children, container, start?, end?)` | Render to DOM. Optional `start`/`end` for targeted updates. |
-| `stateful(fn, tag?)` | Create stateful component with type inference for custom wrapper. |
-| `defaults` | Default wrapper tag config (`defaults.tag`). |
+| `stateful(fn, tag?)` | Create stateful component with type inference for a custom host. |
+| `defaults` | Default host tag config (`defaults.tag`). |
 
 ### `ajo/context`
 | Export | Description |
@@ -426,7 +485,7 @@ let ref: ThisParameterType<typeof Counter> | null = null
 |--------|-------------|
 | `render(children)` | Render to HTML string. |
 | `html(children, emit)` | Render to HTML chunks by calling `emit(chunk)`. |
-| `defaults` | Default SSR wrapper tag config (`defaults.tag`). |
+| `defaults` | Default SSR host tag config (`defaults.tag`). |
 
 ### Stateful `this`
 | Property | Description |
@@ -437,7 +496,7 @@ let ref: ThisParameterType<typeof Counter> | null = null
 | `this.throw(error)` | Throw to parent boundary. |
 | `this.return(deep?)` | Terminate generator. Deep cleanup is the default; pass `false` to skip child generators. |
 
-`this` is also the wrapper element (`this.addEventListener()`, etc).
+`this` is also the host element itself (`this.addEventListener()`, etc).
 
 ## For AI Assistants
 

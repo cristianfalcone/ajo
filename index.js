@@ -61,7 +61,7 @@ export const render = (h, el, child = el.firstChild, ref = null) => {
 
 		el.removeChild(child)
 
-		if (child.nodeType == 1) unref(child, el)
+		unref(child, el)
 
 		child = node
 	}
@@ -69,26 +69,21 @@ export const render = (h, el, child = el.firstChild, ref = null) => {
 
 const walk = (h, fn) => {
 
-	const type = typeof h
+	if (h == null || typeof h == 'boolean') return
 
-	if (h == null || type == 'boolean') return
+	if (isVNode(h)) {
 
-	if (type == 'string') fn(h)
+		if (typeof h.nodeName != 'function') return fn(h)
 
-	else if (type == 'number' || type == 'bigint') fn(String(h))
+		const { nodeName, ...rest } = h
 
-	else if (isVNode(h)) typeof h.nodeName == 'function' ? run(h, fn) : fn(h)
+		if (nodeName.prototype?.next) fn(runGenerator(nodeName, rest))
 
-	else if (Symbol.iterator in Object(h)) for (h of h) walk(h, fn)
+		else walk(nodeName(rest), fn)
+
+	} else if (typeof h == 'object' && Symbol.iterator in h) for (h of h) walk(h, fn)
 
 	else fn(String(h))
-}
-
-const run = ({ nodeName, ...h }, fn) => {
-
-	if (nodeName.constructor.name == 'GeneratorFunction') fn(runGenerator(nodeName, h))
-
-	else walk(nodeName(h), fn)
 }
 
 const runGenerator = (fn, h) => {
@@ -168,14 +163,16 @@ const special = key => key == 'nodeName' || key == 'children' || key == 'key' ||
 
 const attrs = (cache, h, node) => {
 
-	if (!cache) for (let i = node.attributes.length; i--;) {
+	for (const key of cache ? keys(cache) : node.getAttributeNames()) {
 
-		const { name } = node.attributes[i]
+		if (hasOwn(h, key) || special(key)) continue
 
-		if (!hasOwn(h, name)) node.removeAttribute(name)
+		if (key.startsWith('set:')) node[key.slice(4)] = undefined
+
+		else node.removeAttribute(key)
 	}
 
-	for (const key in h) if (hasOwn(h, key)) {
+	for (const key of keys(h)) {
 
 		const value = h[key]
 
@@ -191,45 +188,15 @@ const attrs = (cache, h, node) => {
 
 		else node.setAttribute(key, value === true ? '' : value)
 	}
-
-	if (cache) for (const key in cache) if (hasOwn(cache, key)) {
-
-		if (hasOwn(h, key) || special(key)) continue
-
-		if (key.startsWith('set:')) node[key.slice(4)] = undefined
-
-		else node.removeAttribute(key)
-	}
 }
 
-const some = (a, b) => {
+const some = (a, b) =>
 
-	if (isArray(a) && isArray(b)) {
-
-		if (a.length != b.length) return true
-
-		for (let i = a.length; i--;) if (a[i] !== b[i]) return true
-
-		return false
-	}
-
-	return a !== b
-}
+	isArray(a) && isArray(b) ? a.length != b.length || a.some((v, i) => v !== b[i]) : a !== b
 
 const each = (fn, node) => {
 
-	let child = node.firstElementChild
-
-	while (child)
-
-		if (fn(child) && child.firstElementChild) child = child.firstElementChild
-
-		else {
-
-			while (child != node && !child.nextElementSibling) child = child.parentNode ?? node
-
-			child = child != node && child.nextElementSibling
-		}
+	for (let child = node.firstElementChild; child; child = child.nextElementSibling) if (fn(child)) each(fn, child)
 }
 
 const before = (el, node, child) => {
@@ -256,33 +223,36 @@ const unref = (root, parent) => {
 
 	root[Memo] = unref
 
-	let node = root
+	const clean = node => {
 
-	while (node.firstElementChild) node = node.firstElementChild
+		for (let child = node.firstElementChild, next; child; child = next) {
 
-	while (true) {
+			next = child.nextElementSibling
 
-		const { nextElementSibling, parentNode } = node
+			clean(child)
+		}
 
-		if (node[Key] != null) (parentNode ?? parent)?.[Keyed]?.delete(node[Key])
+		if (node[Key] != null) (node.parentNode ?? parent)?.[Keyed]?.delete(node[Key])
 
 		if (typeof node.return == 'function') node.return(false)
 
 		if (typeof node[Cache]?.ref == 'function') node[Cache].ref(null)
-
-		if (node == root) break
-
-		node = nextElementSibling ?? parentNode ?? root
-
-		if (nextElementSibling) while (node.firstElementChild) node = node.firstElementChild
 	}
+
+	clean(root)
 }
+
+let observer
 
 const next = (fn, args, el) => {
 
 	if (!el[Generator]) {
 
-		watch()
+		if (!observer) (observer = new MutationObserver(records => {
+
+			for (const record of records) for (const node of record.removedNodes) if (node.nodeType == 1 && !node.isConnected) unref(node, record.target)
+
+		})).observe(document, { childList: true, subtree: true })
 
 		assign(el, methods)[Context] = Object.create(current()?.[Context] ?? null)
 
@@ -297,14 +267,6 @@ const next = (fn, args, el) => {
 
 	el[Render]()
 }
-
-let observer
-
-const watch = () => observer || (observer = new MutationObserver(records => {
-
-	for (const record of records) for (const node of record.removedNodes) if (node.nodeType == 1 && !node.isConnected) unref(node, record.target)
-
-})).observe(document, { childList: true, subtree: true })
 
 const methods = {
 

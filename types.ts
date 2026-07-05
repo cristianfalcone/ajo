@@ -27,7 +27,7 @@ declare module 'ajo' {
 		ref: (el: TElement | null) => void,
 	} & ElementChildrenAttribute
 
-	type PropSetter<TTag> = {
+	type PropertySetter<TTag> = {
 		[K in keyof ElementType<TTag> as `set:${Exclude<K, symbol>}`]: ElementType<TTag>[K]
 	}
 
@@ -50,32 +50,32 @@ declare module 'ajo' {
 	type Stateless<TArgs extends Args = {}> = (args: TArgs) => Children
 
 	type Stateful<TArgs extends Args = {}, TTag extends string = DefaultTag> = {
-		(this: StatefulElement<TArgs, TTag>, args: TArgs): Iterator<Children>
+		(this: Host<ElementType<TTag>, TArgs>, args: TArgs): Iterator<Children>
 	} & (TTag extends DefaultTag ? { is?: TTag } : { is: TTag }) & {
-		attrs?: Partial<PropSetter<TTag> & CommonAttrs> & Args,
+		attrs?: Partial<PropertySetter<TTag> & CommonAttrs> & Args,
 		args?: Partial<TArgs>,
 	}
 
 	type Component<TArgs extends Args = {}> = Stateless<TArgs> | Stateful<TArgs>
 
 	type StatefulArgs<TArgs, TTag> =
-		Partial<SpecialAttrs<StatefulElement<TArgs, TTag>> & PropSetter<TTag>> &
+		Partial<SpecialAttrs<Host<ElementType<TTag>, TArgs>> & PropertySetter<TTag>> &
 		AttrSetter &
 		TArgs
 
-	type StatefulElement<TArgs, TTag> = ElementType<TTag> & {
+	type Host<TElement extends object = HTMLElement, TArgs = Args> = TElement & {
 		[Symbol.iterator](): Iterator<TArgs>,
 		signal: AbortSignal,
 		next: {
 			(): undefined,
-			<R>(fn: (this: StatefulElement<TArgs, TTag>, args: TArgs) => R): R,
+			<R>(fn: (this: Host<TElement, TArgs>, args: TArgs) => R): R,
 		},
 		throw: (value?: unknown) => void,
 		return: (deep?: boolean) => void,
 	}
 
 	type HTMLIntrinsicElements = {
-		[TTag in Tag]: Partial<PropSetter<TTag> & SpecialAttrs<ElementType<TTag>> & CommonAttrs> & Args
+		[TTag in Tag]: Partial<PropertySetter<TTag> & SpecialAttrs<ElementType<TTag>> & CommonAttrs> & Args
 	}
 
 	interface IntrinsicElements extends HTMLIntrinsicElements { }
@@ -94,7 +94,7 @@ declare module 'ajo' {
 	function render(h: Children, el: ParentNode, child?: ChildNode | null, ref?: ChildNode | null): void
 
 	function stateful<TArgs extends Args, TTag extends string = DefaultTag>(
-		fn: (this: StatefulElement<TArgs, TTag>, args: TArgs) => Iterator<Children>,
+		fn: (this: Host<ElementType<TTag>, TArgs>, args: TArgs) => Iterator<Children>,
 		is?: TTag
 	): Stateful<TArgs, TTag>
 }
@@ -104,7 +104,7 @@ declare module 'ajo/context' {
 		(): T
 		<V extends T>(value: V): V
 	}
-	function current(): import('ajo').StatefulElement<any, any> | null
+	function current(): import('ajo').Host<object, any> | null
 }
 
 declare module 'ajo/html' {
@@ -116,9 +116,9 @@ declare module 'ajo/html' {
 declare module 'ajo/jsx-runtime' {
 	import { Type, Args, VNode, ElementChildrenAttribute, IntrinsicElements as _IE } from 'ajo'
 	export function Fragment({ children }: ElementChildrenAttribute): typeof children
-	export function jsx(type: Type, props: Args | null, key?: string | number): VNode
-	export function jsxs(type: Type, props: Args | null, key?: string | number): VNode
-	export function jsxDEV(type: Type, props: Args | null, key?: string | number): VNode
+	export function jsx(type: Type, args: Args | null, key?: string | number): VNode
+	export function jsxs(type: Type, args: Args | null, key?: string | number): VNode
+	export function jsxDEV(type: Type, args: Args | null, key?: string | number): VNode
 	export namespace JSX {
 		type ElementChildrenAttribute = import('ajo').ElementChildrenAttribute
 		type LibraryManagedAttributes<C, P> = import('ajo').ManagedAttributes<C, P>

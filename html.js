@@ -13,6 +13,8 @@ const Tag = /^[A-Za-z][\w:.-]*$/, Attr = /^[^\s"'/>=\0-\x1F\x7F]+$/
 
 const noop = () => { }
 
+const special = key => key == 'key' || key == 'skip' || key == 'memo' || key == 'ref' || key.startsWith('set:')
+
 export const defaults = { tag: 'div' }
 
 export const render = h => {
@@ -53,7 +55,7 @@ const element = (h, emit) => {
 
 	for (const key of keys(h)) {
 
-		if (key == 'nodeName' || key == 'children' || key == 'key' || key == 'skip' || key == 'memo' || key == 'ref' || key.startsWith('set:') || !Attr.test(key) || h[key] == null || h[key] === false) continue
+		if (key == 'nodeName' || key == 'children' || special(key) || !Attr.test(key) || h[key] == null || h[key] === false) continue
 
 		if (h[key] === true) a += ` ${key}`
 
@@ -72,7 +74,7 @@ const element = (h, emit) => {
 
 const run = ({ nodeName, ...h }, emit) => {
 
-	if (nodeName.constructor.name == 'GeneratorFunction') runGenerator(nodeName, h, emit)
+	if (nodeName.prototype?.next) runGenerator(nodeName, h, emit)
 
 	else html(nodeName(h), emit)
 }
@@ -85,7 +87,7 @@ const runGenerator = (fn, h, emit) => {
 
 		if (key.startsWith('attr:')) attrs[key.slice(5)] = h[key]
 
-		else if (key == 'key' || key == 'skip' || key == 'memo' || key == 'ref' || key.startsWith('set:')) attrs[key] = h[key]
+		else if (special(key)) attrs[key] = h[key]
 
 		else args[key] = h[key]
 	}

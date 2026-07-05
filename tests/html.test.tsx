@@ -110,15 +110,15 @@ describe('render', () => {
 		expect(html).toBe('<input type="text">')
 	})
 
-	it('should not copy inherited attr props on stateful components', () => {
+	it('should not copy inherited attr: args on stateful components', () => {
 
 		const Component: Stateful = function* () {
 			while (true) yield <span>safe</span>
 		}
 
-		const props = Object.create({ 'attr:onmouseover': 'alert(1)' })
+		const args = Object.create({ 'attr:onmouseover': 'alert(1)' })
 
-		expect(render(jsx(Component, props))).toBe('<div><span>safe</span></div>')
+		expect(render(jsx(Component, args))).toBe('<div><span>safe</span></div>')
 	})
 
 	it('should not copy polluted Object.prototype attrs onto stateful components', () => {
@@ -456,7 +456,7 @@ describe('context', () => {
 		expect(html).toBe('<div><div><div><span style="color: blue">Nested Content</span></div></div></div>')
 	})
 
-	it('should use custom wrapper element', () => {
+	it('should use custom host element', () => {
 
 		const CustomContext = context('default')
 

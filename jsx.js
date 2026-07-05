@@ -4,15 +4,15 @@ export const mark = v => (v[VNode] = v, v)
 
 export const isVNode = v => v?.[VNode] === v
 
-export const Fragment = props => props.children
+export const Fragment = args => args.children
 
-export function jsx(type, props, key) {
+export function jsx(type, args, key) {
 
-	(props ??= {}).nodeName = type
+	(args ??= {}).nodeName = type
 
-	if (key != null) props.key = key
+	if (key != null) args.key = key
 
-	return mark(props)
+	return mark(args)
 }
 
 export const jsxs = jsx

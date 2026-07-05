@@ -350,15 +350,15 @@ describe('components', () => {
 		expect(document.body.innerHTML).toBe('<div class="container"><div>Hello world,<br> and you!</div></div>')
 	})
 
-	it('should not copy inherited attr props on stateful components', () => {
+	it('should not copy inherited attr: args on stateful components', () => {
 
 		const Component: Stateful = function* () {
 			while (true) yield <span>safe</span>
 		}
 
-		const props = Object.create({ 'attr:onmouseover': 'alert(1)' })
+		const args = Object.create({ 'attr:onmouseover': 'alert(1)' })
 
-		render(jsx(Component, props), document.body)
+		render(jsx(Component, args), document.body)
 
 		expect(document.body.firstElementChild!.getAttribute('onmouseover')).toBeNull()
 		expect(document.body.innerHTML).toBe('<div><span>safe</span></div>')
@@ -1074,7 +1074,7 @@ describe('key special attribute', () => {
 
 		render(<App />, document.body)
 
-		// App wrapper > KeyedComponent wrapper > content div
+		// App host > KeyedComponent host > content div
 		const getContent = () => document.querySelector('div > div > div')
 
 		const originalContent = getContent()
@@ -1285,6 +1285,42 @@ describe('skip special attribute', () => {
 		expect(document.body.innerHTML).toBe('<div><div></div></div>')
 	})
 
+	it('should update attributes and set: properties but not children when skip is true', () => {
+
+		let oldCalls = 0, newCalls = 0
+
+		render(
+			<a href="https://example.com/old" title="old" set:onclick={() => oldCalls++} skip>
+				<span>never rendered</span>
+			</a>,
+			document.body,
+		)
+
+		const link = document.body.querySelector('a')!
+
+		expect(link.getAttribute('href')).toBe('https://example.com/old')
+		expect(link.getAttribute('title')).toBe('old')
+		expect(link.innerHTML).toBe('')
+
+		render(
+			<a href="/revoked" set:onclick={() => newCalls++} skip>
+				<span>never rendered</span>
+			</a>,
+			document.body,
+		)
+
+		expect(document.body.querySelector('a')).toBe(link)
+
+		expect(link.getAttribute('href')).toBe('/revoked')
+		expect(link.getAttribute('title')).toBeNull()
+		expect(link.innerHTML).toBe('')
+
+		link.click()
+
+		expect(oldCalls).toBe(0)
+		expect(newCalls).toBe(1)
+	})
+
 	it('should update children when skip changes from true to false', () => {
 
 		let shouldSkip = true
@@ -1343,7 +1379,7 @@ describe('skip special attribute', () => {
 		expect(document.body.innerHTML).toBe('<div><p></p><p>Visible content</p></div>')
 	})
 
-	it('should respect skip on wrapper element of stateful component', () => {
+	it('should respect skip on host element of stateful component', () => {
 
 		const SkipWrapper: Stateful = function* () {
 			while (true) yield <p>This content may or may not be skipped</p>
@@ -2877,7 +2913,7 @@ describe('stateful()', () => {
 		render(null, document.body)
 	})
 
-	it('should set .is and create custom wrapper element', () => {
+	it('should set .is and create custom host element', () => {
 
 		const Box = stateful(function* () {
 			while (true) yield <span>content</span>
@@ -2890,7 +2926,7 @@ describe('stateful()', () => {
 		expect(document.body.innerHTML).toBe('<section><span>content</span></section>')
 	})
 
-	it('should use default wrapper when no tag is provided', () => {
+	it('should use default host when no tag is provided', () => {
 
 		const Box = stateful(function* () {
 			while (true) yield <span>content</span>
