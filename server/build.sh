@@ -5,7 +5,6 @@ set -e
 PROGNAME="build"
 PROVIDER="${1:-digitalocean}"
 TIMESTAMP=$(date +%Y-%m-%d-%H%M)
-ALPINE_VERSION="3.22.2"
 
 # Track installed packages for cleanup
 INSTALLED_PKGS=""
@@ -56,6 +55,8 @@ cleanup_packages() {
 	[ -z "$INSTALLED_PKGS" ] && return 0
 
 	einfo "Cleaning up installed packages..."
+	# The package set is an internal space-delimited list.
+	# shellcheck disable=SC2086
 	apk del $INSTALLED_PKGS 2>/dev/null || ewarn "Failed to remove some packages"
 	einfo "Cleanup completed"
 }
@@ -82,6 +83,8 @@ check_and_install_deps() {
 	# Install with apk (Alpine Linux)
 	local packages="qemu-img qemu-system-x86_64 e2fsprogs dosfstools util-linux syslinux"
 	einfo "Installing packages with apk..."
+	# The package set is an internal space-delimited list.
+	# shellcheck disable=SC2086
 	apk add --no-cache $packages || die "Failed to install dependencies"
 	INSTALLED_PKGS="$packages"
 
@@ -106,13 +109,15 @@ convert_image() {
 			;;
 		gcp)
 			einfo "Converting to raw format for GCP..."
-			local temp_dir=$(mktemp -d)
+			local temp_dir
+			temp_dir=$(mktemp -d)
 			qemu-img convert -f qcow2 -O raw "$src" "$temp_dir/disk.raw"
 
 			# GCP requires size to be a multiple of 1GB (IMAGE_SIZE=2G aligns naturally)
 			einfo "Aligning disk size to 1GB boundary..."
-			local current_size=$(stat -c%s "$temp_dir/disk.raw")
-			local target_size=$(( ((current_size + 1073741823) / 1073741824) * 1073741824 ))
+			local current_size target_size
+			current_size=$(stat -c%s "$temp_dir/disk.raw")
+			target_size=$(( ((current_size + 1073741823) / 1073741824) * 1073741824 ))
 			truncate -s "$target_size" "$temp_dir/disk.raw"
 			einfo "Aligned to $target_size bytes"
 
@@ -171,7 +176,8 @@ build_for_provider() {
 	esac
 
 	export BOOT_MODE="$boot_mode"
-	local boot_mode_upper=$(echo "$boot_mode" | tr '[:lower:]' '[:upper:]')
+	local boot_mode_upper
+	boot_mode_upper=$(echo "$boot_mode" | tr '[:lower:]' '[:upper:]')
 	einfo "Using $boot_mode_upper boot mode"
 
 	# Create combined setup script
@@ -186,7 +192,8 @@ SETUP_EOF
 	chmod +x "$temp_setup"
 
 	# Export project directory for use in provider scripts
-	export PROJECT_DIR="$(pwd)"
+	PROJECT_DIR=$(pwd)
+	export PROJECT_DIR
 
 	# Build base image
 	./make.sh "$qcow2_image" "$temp_setup"

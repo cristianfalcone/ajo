@@ -11,10 +11,15 @@ INSTALLED_PACKAGES_FILE="/tmp/ajo-test-installed-packages.txt"
 METADATA_LOG="/tmp/metadata-service.log"
 
 # Colors
-GREEN='\033[0;32m'
-RED='\033[0;31m'
-YELLOW='\033[1;33m'
-NC='\033[0m' # No Color
+ESC=$(printf '\033')
+GREEN="${ESC}[0;32m"
+RED="${ESC}[0;31m"
+YELLOW="${ESC}[1;33m"
+NC="${ESC}[0m" # No Color
+
+print_line() {
+    printf '%s\n' "$1"
+}
 
 usage() {
     cat <<EOF
@@ -77,10 +82,10 @@ check_command() {
     cmd=$1
     pkg=${2:-$1}
     if command -v "$cmd" >/dev/null 2>&1; then
-        printf "${GREEN}✓${NC} $cmd installed\n"
+        print_line "${GREEN}✓${NC} $cmd installed"
         return 0
     else
-        printf "${RED}✗${NC} $cmd not found (package: $pkg)\n"
+        print_line "${RED}✗${NC} $cmd not found (package: $pkg)"
         return 1
     fi
 }
@@ -146,14 +151,14 @@ cmd_check() {
     # Check KVM
     echo "Checking KVM support..."
     if [ -c /dev/kvm ]; then
-        printf "${GREEN}✓${NC} /dev/kvm available\n"
+        print_line "${GREEN}✓${NC} /dev/kvm available"
         if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
-            printf "${GREEN}✓${NC} KVM accessible\n"
+            print_line "${GREEN}✓${NC} KVM accessible"
         else
-            printf "${YELLOW}⚠${NC} KVM exists but not accessible (run as root or add user to kvm group)\n"
+            print_line "${YELLOW}⚠${NC} KVM exists but not accessible (run as root or add user to kvm group)"
         fi
     else
-        printf "${YELLOW}⚠${NC} /dev/kvm not found (nested virtualization may not be enabled in WSL2)\n"
+        print_line "${YELLOW}⚠${NC} /dev/kvm not found (nested virtualization may not be enabled in WSL2)"
     fi
 
     echo ""
@@ -161,9 +166,9 @@ cmd_check() {
     # Check OVMF firmware
     echo "Checking OVMF firmware for UEFI boot..."
     if ovmf_path=$(find_ovmf); then
-        printf "${GREEN}✓${NC} OVMF firmware found: $ovmf_path\n"
+        print_line "${GREEN}✓${NC} OVMF firmware found: $ovmf_path"
     else
-        printf "${YELLOW}⚠${NC} OVMF firmware not found (UEFI boot won't work)\n"
+        print_line "${YELLOW}⚠${NC} OVMF firmware not found (UEFI boot won't work)"
         echo "  Package: $ovmf_pkg"
         $auto_install && missing_packages="$missing_packages $ovmf_pkg"
     fi
@@ -172,13 +177,19 @@ cmd_check() {
 
     # Check for built images
     echo "Checking for built images..."
+    images_found=false
     for provider in digitalocean aws azure gcp; do
-        count=$(ls -1 "$PROJECT_ROOT"/ajo-${provider}-* 2>/dev/null | wc -l)
-        [ "$count" -gt 0 ] && printf "${GREEN}✓${NC} Found $count ${provider} image(s)\n"
+        count=0
+        for image in "$PROJECT_ROOT"/ajo-"$provider"-*; do
+            [ -f "$image" ] || continue
+            count=$((count + 1))
+        done
+        [ "$count" -gt 0 ] && print_line "${GREEN}✓${NC} Found $count ${provider} image(s)"
+        [ "$count" -gt 0 ] && images_found=true
     done
 
-    [ ! -f "$PROJECT_ROOT"/ajo-* ] && {
-        printf "${YELLOW}⚠${NC} No images found\n"
+    [ "$images_found" = false ] && {
+        print_line "${YELLOW}⚠${NC} No images found"
         echo "  Build an image first: doas ./build.sh digitalocean"
     }
 
@@ -189,7 +200,7 @@ cmd_check() {
     if [ "$missing_count" -gt 0 ]; then
         if $auto_install; then
             if [ "$(id -u)" -ne 0 ]; then
-                printf "${RED}Error: --install requires root privileges${NC}\n"
+                print_line "${RED}Error: --install requires root privileges${NC}"
                 exit 1
             fi
 
@@ -203,15 +214,15 @@ cmd_check() {
                 echo "$pkg" >> "$INSTALLED_PACKAGES_FILE"
             done
 
-            printf "${GREEN}✓${NC} Packages installed successfully\n"
+            print_line "${GREEN}✓${NC} Packages installed successfully"
             echo "  Tracked in: $INSTALLED_PACKAGES_FILE"
         else
-            printf "${RED}Missing packages:${NC} %s\n" "$missing_packages"
+            printf '%sMissing packages:%s %s\n' "$RED" "$NC" "$missing_packages"
             echo ""
             echo "Install manually or run: doas $0 check --install"
         fi
     else
-        printf "${GREEN}All required commands are installed!${NC}\n"
+        print_line "${GREEN}All required commands are installed!${NC}"
     fi
 
     echo ""
@@ -240,20 +251,20 @@ cmd_start() {
     if ! ip addr show lo 2>/dev/null | grep -q "$metadata_ip"; then
         echo "Adding $metadata_ip to loopback interface..."
         if [ "$(id -u)" -ne 0 ]; then
-            printf "${RED}Error: Must run as root to configure IP alias${NC}\n"
+            print_line "${RED}Error: Must run as root to configure IP alias${NC}"
             exit 1
         fi
         ip addr add $metadata_ip/32 dev lo
-        printf "${GREEN}✓${NC} IP alias configured\n"
+        print_line "${GREEN}✓${NC} IP alias configured"
     else
-        printf "${GREEN}✓${NC} IP alias $metadata_ip already configured\n"
+        print_line "${GREEN}✓${NC} IP alias $metadata_ip already configured"
     fi
 
     echo ""
 
     # Check if metadata service is already running
     if pgrep -f "php -S $metadata_ip" > /dev/null 2>&1; then
-        printf "${YELLOW}⚠${NC} PHP metadata service already running\n"
+        print_line "${YELLOW}⚠${NC} PHP metadata service already running"
         echo "Stop it first: doas pkill -f 'php -S $metadata_ip'"
         exit 1
     fi
@@ -261,7 +272,7 @@ cmd_start() {
     # Verify metadata directory exists
     metadata_dir="$SCRIPT_DIR/metadata/$provider"
     if [ ! -d "$metadata_dir" ]; then
-        printf "${RED}Error: Metadata service directory not found: $metadata_dir${NC}\n"
+        print_line "${RED}Error: Metadata service directory not found: $metadata_dir${NC}"
         exit 1
     fi
 
@@ -273,7 +284,7 @@ cmd_start() {
     echo ""
 
     if [ "$(id -u)" -ne 0 ]; then
-        printf "${RED}Error: Must run as root to bind to port 80${NC}\n"
+        print_line "${RED}Error: Must run as root to bind to port 80${NC}"
         exit 1
     fi
 
@@ -285,7 +296,7 @@ cmd_start() {
     # Wait a moment and check if it started
     sleep 1
     if kill -0 $php_pid 2>/dev/null; then
-        printf "${GREEN}✓${NC} PHP metadata service started (PID: $php_pid)\n"
+        print_line "${GREEN}✓${NC} PHP metadata service started (PID: $php_pid)"
         echo ""
         echo "Test with:"
         case "$provider" in
@@ -306,7 +317,7 @@ cmd_start() {
         echo "Stop with:"
         echo "  doas pkill -f 'php -S $metadata_ip'"
     else
-        printf "${RED}✗${NC} Failed to start PHP metadata service\n"
+        print_line "${RED}✗${NC} Failed to start PHP metadata service"
         echo "Check log: $METADATA_LOG"
         exit 1
     fi
@@ -401,7 +412,7 @@ cmd_test() {
         # Run verification tests
         if verify_vm_configuration "$provider"; then
             echo ""
-            printf "${GREEN}=== Test successful! ===${NC}\n"
+            print_line "${GREEN}=== Test successful! ===${NC}"
             echo ""
             echo "VM is still running. Connect with:"
             echo "  ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i $SCRIPT_DIR/key -p $ssh_port ajo@localhost"
@@ -411,7 +422,7 @@ cmd_test() {
             TEST_RESULT=0
         else
             echo ""
-            printf "${RED}=== Test failed ===${NC}\n"
+            print_line "${RED}=== Test failed ===${NC}"
             echo ""
             echo "Check VM logs:"
             echo "  cat /tmp/qemu-test-${provider}.log"
@@ -441,13 +452,13 @@ cmd_cleanup() {
     if php_pids=$(pgrep -f 'php -S 169.254.169.254'); then
         echo "Found PHP processes: $php_pids"
         [ "$(id -u)" -ne 0 ] && {
-            printf "${RED}Error: Must run as root to stop services${NC}\n"
+            print_line "${RED}Error: Must run as root to stop services${NC}"
             exit 1
         }
         pkill -f 'php -S 169.254.169.254'
-        printf "${GREEN}✓${NC} PHP metadata service stopped\n"
+        print_line "${GREEN}✓${NC} PHP metadata service stopped"
     else
-        printf "${YELLOW}⚠${NC} No PHP metadata service running\n"
+        print_line "${YELLOW}⚠${NC} No PHP metadata service running"
     fi
 
     echo ""
@@ -456,13 +467,13 @@ cmd_cleanup() {
     echo "Removing IP alias from loopback interface..."
     if ip addr show lo 2>/dev/null | grep -q 169.254.169.254; then
         [ "$(id -u)" -ne 0 ] && {
-            printf "${RED}Error: Must run as root to remove IP alias${NC}\n"
+            print_line "${RED}Error: Must run as root to remove IP alias${NC}"
             exit 1
         }
         ip addr del 169.254.169.254/32 dev lo 2>/dev/null
-        printf "${GREEN}✓${NC} IP alias 169.254.169.254 removed\n"
+        print_line "${GREEN}✓${NC} IP alias 169.254.169.254 removed"
     else
-        printf "${YELLOW}⚠${NC} IP alias not configured\n"
+        print_line "${YELLOW}⚠${NC} IP alias not configured"
     fi
 
     echo ""
@@ -472,9 +483,9 @@ cmd_cleanup() {
     if qemu_pids=$(pgrep -f 'qemu-system.*test-'); then
         echo "Found QEMU processes: $qemu_pids"
         pkill -f 'qemu-system.*test-'
-        printf "${GREEN}✓${NC} QEMU VMs stopped\n"
+        print_line "${GREEN}✓${NC} QEMU VMs stopped"
     else
-        printf "${YELLOW}⚠${NC} No QEMU VMs running\n"
+        print_line "${YELLOW}⚠${NC} No QEMU VMs running"
     fi
 
     echo ""
@@ -491,9 +502,9 @@ cmd_cleanup() {
         cleaned=true
     fi
     if $cleaned; then
-        printf "${GREEN}✓${NC} Test images removed\n"
+        print_line "${GREEN}✓${NC} Test images removed"
     else
-        printf "${YELLOW}⚠${NC} No test images found\n"
+        print_line "${YELLOW}⚠${NC} No test images found"
     fi
 
     echo ""
@@ -508,9 +519,9 @@ cmd_cleanup() {
                 rm -v "$qcow2_file"
             fi
         done
-        printf "${GREEN}✓${NC} Intermediate qcow2 images removed\n"
+        print_line "${GREEN}✓${NC} Intermediate qcow2 images removed"
     else
-        printf "${YELLOW}⚠${NC} No intermediate qcow2 images found\n"
+        print_line "${YELLOW}⚠${NC} No intermediate qcow2 images found"
     fi
 
     echo ""
@@ -518,7 +529,7 @@ cmd_cleanup() {
     # Clean up temp files
     echo "Cleaning up temporary files..."
     rm -f "$METADATA_LOG" /tmp/qemu-test-*.log /tmp/qemu-test-*.pid 2>/dev/null
-    printf "${GREEN}✓${NC} Temporary log files removed\n"
+    print_line "${GREEN}✓${NC} Temporary log files removed"
 
     echo ""
 
@@ -528,7 +539,7 @@ cmd_cleanup() {
             echo "Removing packages installed by 'check --install'..."
 
             if [ "$(id -u)" -ne 0 ]; then
-                printf "${RED}Error: Must run as root to uninstall packages${NC}\n"
+                print_line "${RED}Error: Must run as root to uninstall packages${NC}"
                 exit 1
             fi
 
@@ -539,19 +550,19 @@ cmd_cleanup() {
             if [ "$pkg_count" -gt 0 ]; then
                 # shellcheck disable=SC2086
                 uninstall_packages $packages
-                printf "${GREEN}✓${NC} Packages removed\n"
+                print_line "${GREEN}✓${NC} Packages removed"
             fi
 
             rm -f "$INSTALLED_PACKAGES_FILE"
-            printf "${GREEN}✓${NC} Package tracking file removed\n"
+            print_line "${GREEN}✓${NC} Package tracking file removed"
         else
-            printf "${YELLOW}⚠${NC} No package tracking file found\n"
+            print_line "${YELLOW}⚠${NC} No package tracking file found"
             echo "  (Packages were not installed via 'check --install')"
         fi
         echo ""
     fi
 
-    printf "${GREEN}=== Cleanup complete ===${NC}\n"
+    print_line "${GREEN}=== Cleanup complete ===${NC}"
     echo ""
     echo "Your environment is clean."
 }
@@ -568,9 +579,9 @@ cmd_status() {
 
     # Check OVMF
     if ovmf_path=$(find_ovmf); then
-        printf "${GREEN}✓${NC} OVMF firmware: $ovmf_path\n"
+        print_line "${GREEN}✓${NC} OVMF firmware: $ovmf_path"
     else
-        printf "${RED}✗${NC} OVMF firmware not found\n"
+        print_line "${RED}✗${NC} OVMF firmware not found"
     fi
 
     echo ""
@@ -578,9 +589,9 @@ cmd_status() {
     # Check IP alias
     echo "IP Alias:"
     if ip addr show lo 2>/dev/null | grep -q 169.254.169.254; then
-        printf "${GREEN}✓${NC} 169.254.169.254 configured on loopback\n"
+        print_line "${GREEN}✓${NC} 169.254.169.254 configured on loopback"
     else
-        printf "${YELLOW}⚠${NC} 169.254.169.254 not configured\n"
+        print_line "${YELLOW}⚠${NC} 169.254.169.254 not configured"
         echo "  Run: doas $0 start <provider>"
     fi
 
@@ -589,12 +600,12 @@ cmd_status() {
     # Check PHP service
     echo "Metadata Service:"
     if pgrep -f 'php -S 169.254.169.254' > /dev/null 2>&1; then
-        printf "${GREEN}✓${NC} PHP metadata service running (PID: $(pgrep -f 'php -S 169.254.169.254'))\n"
+        print_line "${GREEN}✓${NC} PHP metadata service running (PID: $(pgrep -f 'php -S 169.254.169.254'))"
         if [ -f "$METADATA_LOG" ]; then
             echo "  Log: $METADATA_LOG"
         fi
     else
-        printf "${YELLOW}⚠${NC} PHP metadata service not running\n"
+        print_line "${YELLOW}⚠${NC} PHP metadata service not running"
         echo "  Run: doas $0 start <provider>"
     fi
 
@@ -603,9 +614,9 @@ cmd_status() {
     # Check for running VMs
     echo "Running VMs:"
     if pgrep -f 'qemu-system.*test-' > /dev/null 2>&1; then
-        printf "${YELLOW}⚠${NC} QEMU VMs currently running (PIDs: $(pgrep -f 'qemu-system.*test-' | tr '\n' ' '))\n"
+        print_line "${YELLOW}⚠${NC} QEMU VMs currently running (PIDs: $(pgrep -f 'qemu-system.*test-' | tr '\n' ' '))"
     else
-        printf "${GREEN}✓${NC} No QEMU VMs running\n"
+        print_line "${GREEN}✓${NC} No QEMU VMs running"
     fi
 
     echo ""
@@ -613,10 +624,10 @@ cmd_status() {
     # Check for temp images
     echo "Temporary Images:"
     if ls "$SCRIPT_DIR"/*.img >/dev/null 2>&1; then
-        printf "${YELLOW}⚠${NC} Test images found:\n"
+        print_line "${YELLOW}⚠${NC} Test images found:"
         ls -lh "$SCRIPT_DIR"/*.img
     else
-        printf "${GREEN}✓${NC} No temporary test images\n"
+        print_line "${GREEN}✓${NC} No temporary test images"
     fi
 
     echo ""
@@ -624,7 +635,7 @@ cmd_status() {
     # Check installed packages tracking
     if [ -f "$INSTALLED_PACKAGES_FILE" ]; then
         echo "Installed Packages:"
-        printf "${YELLOW}⚠${NC} Packages installed by 'check --install':\n"
+        print_line "${YELLOW}⚠${NC} Packages installed by 'check --install':"
         tail -n +2 "$INSTALLED_PACKAGES_FILE" | sed 's/^/  - /'
         echo "  Remove with: doas $0 cleanup --all"
     fi
@@ -669,15 +680,18 @@ find_image() {
         *) ext="*" ;;
     esac
 
-    search_pattern="$PROJECT_ROOT/ajo-${provider}-*.${ext}"
-
     # Find most recent image for provider
-    # shellcheck disable=SC2086
-    image=$(ls -t $search_pattern 2>/dev/null | head -n1)
+    image=
+    for candidate in "$PROJECT_ROOT"/ajo-"$provider"-*."$ext"; do
+        [ -f "$candidate" ] || continue
+        if [ -z "$image" ] || [ "$candidate" -nt "$image" ]; then
+            image=$candidate
+        fi
+    done
 
     if [ -z "$image" ]; then
         echo "Error: No image found for provider: $provider"
-        echo "Pattern searched: $search_pattern"
+        echo "Pattern searched: $PROJECT_ROOT/ajo-${provider}-*.${ext}"
         echo ""
         echo "Build an image first:"
         echo "  doas ./build.sh $provider"
@@ -731,10 +745,10 @@ check_metadata_service() {
 
     # Check if metadata service is running
     if pgrep -f 'php -S 169.254.169.254' > /dev/null 2>&1; then
-        printf "${GREEN}✓${NC} Metadata service is running\n"
+        print_line "${GREEN}✓${NC} Metadata service is running"
         return 0
     else
-        printf "${RED}Error: Metadata service not running${NC}\n"
+        print_line "${RED}Error: Metadata service not running${NC}"
         echo ""
         echo "Start it with:"
         echo "  doas ./test/test.sh start $provider"
@@ -775,8 +789,8 @@ wait_for_ssh() {
         current_time=$(date +%s)
         elapsed=$((current_time - start_time))
 
-        if [ $elapsed -ge $max_wait ]; then
-            printf "${RED}✗${NC} SSH did not become available within ${max_wait}s\n"
+        if [ "$elapsed" -ge "$max_wait" ]; then
+            print_line "${RED}✗${NC} SSH did not become available within ${max_wait}s"
             return 1
         fi
 
@@ -789,7 +803,7 @@ wait_for_ssh() {
                -i "$SCRIPT_DIR/key" \
                -p "$ssh_port" \
                ajo@localhost "hostname" >/dev/null 2>&1; then
-            printf "${GREEN}✓${NC} SSH is available (took ${elapsed}s)\n"
+            print_line "${GREEN}✓${NC} SSH is available (took ${elapsed}s)"
             return 0
         fi
 
@@ -827,10 +841,10 @@ verify_vm_configuration() {
     expected_hostname="ajo-test"
     actual_hostname=$(run_ssh_command "$ssh_port" "hostname")
     if [ "$actual_hostname" = "$expected_hostname" ]; then
-        printf "${GREEN}✓${NC} Hostname is correct: $actual_hostname\n"
+        print_line "${GREEN}✓${NC} Hostname is correct: $actual_hostname"
         test_passed=$((test_passed + 1))
     else
-        printf "${RED}✗${NC} Hostname mismatch. Expected: $expected_hostname, Got: $actual_hostname\n"
+        print_line "${RED}✗${NC} Hostname mismatch. Expected: $expected_hostname, Got: $actual_hostname"
         test_failed=$((test_failed + 1))
     fi
     echo ""
@@ -839,10 +853,10 @@ verify_vm_configuration() {
     echo "Test 2: Checking SSH key installation..."
     ssh_key_count=$(run_ssh_command "$ssh_port" "wc -l < ~/.ssh/authorized_keys")
     if [ "$ssh_key_count" -gt 0 ] 2>/dev/null; then
-        printf "${GREEN}✓${NC} SSH keys installed ($ssh_key_count key(s))\n"
+        print_line "${GREEN}✓${NC} SSH keys installed ($ssh_key_count key(s))"
         test_passed=$((test_passed + 1))
     else
-        printf "${RED}✗${NC} No SSH keys found\n"
+        print_line "${RED}✗${NC} No SSH keys found"
         test_failed=$((test_failed + 1))
     fi
     echo ""
@@ -851,19 +865,19 @@ verify_vm_configuration() {
     echo "Test 3: Checking ajo user and doas configuration..."
     user_info=$(run_ssh_command "$ssh_port" "id -un")
     if [ "$user_info" = "ajo" ]; then
-        printf "${GREEN}✓${NC} Running as ajo user\n"
+        print_line "${GREEN}✓${NC} Running as ajo user"
         test_passed=$((test_passed + 1))
     else
-        printf "${RED}✗${NC} Not running as ajo user: $user_info\n"
+        print_line "${RED}✗${NC} Not running as ajo user: $user_info"
         test_failed=$((test_failed + 1))
     fi
 
     doas_test=$(run_ssh_command "$ssh_port" "doas whoami")
     if [ "$doas_test" = "root" ]; then
-        printf "${GREEN}✓${NC} doas is configured correctly\n"
+        print_line "${GREEN}✓${NC} doas is configured correctly"
         test_passed=$((test_passed + 1))
     else
-        printf "${RED}✗${NC} doas not working properly\n"
+        print_line "${RED}✗${NC} doas not working properly"
         test_failed=$((test_failed + 1))
     fi
     echo ""
@@ -871,41 +885,41 @@ verify_vm_configuration() {
     # Test 4: Check podman
     echo "Test 4: Checking podman installation..."
     if run_ssh_command "$ssh_port" "command -v podman" >/dev/null; then
-        printf "${GREEN}✓${NC} podman is installed\n"
+        print_line "${GREEN}✓${NC} podman is installed"
         podman_version=$(run_ssh_command "$ssh_port" "podman --version")
         echo "  Version: $podman_version"
         test_passed=$((test_passed + 1))
     else
-        printf "${RED}✗${NC} podman not found\n"
+        print_line "${RED}✗${NC} podman not found"
         test_failed=$((test_failed + 1))
     fi
 
     # Test podman functionality
     echo "  Testing podman functionality..."
     if run_ssh_command "$ssh_port" "podman run --rm alpine:latest echo 'podman works'" | grep -q "podman works"; then
-        printf "${GREEN}✓${NC} podman can run containers\n"
+        print_line "${GREEN}✓${NC} podman can run containers"
         test_passed=$((test_passed + 1))
     else
-        printf "${YELLOW}⚠${NC} podman run test failed (may need more time to download image)\n"
+        print_line "${YELLOW}⚠${NC} podman run test failed (may need more time to download image)"
     fi
     echo ""
 
     # Test 5: Check nginx
     echo "Test 5: Checking nginx installation and service..."
     if run_ssh_command "$ssh_port" "command -v nginx" >/dev/null; then
-        printf "${GREEN}✓${NC} nginx is installed\n"
+        print_line "${GREEN}✓${NC} nginx is installed"
         test_passed=$((test_passed + 1))
     else
-        printf "${RED}✗${NC} nginx not found\n"
+        print_line "${RED}✗${NC} nginx not found"
         test_failed=$((test_failed + 1))
     fi
 
     nginx_status=$(run_ssh_command "$ssh_port" "doas rc-service nginx status")
     if echo "$nginx_status" | grep -q "started"; then
-        printf "${GREEN}✓${NC} nginx service is running\n"
+        print_line "${GREEN}✓${NC} nginx service is running"
         test_passed=$((test_passed + 1))
     else
-        printf "${RED}✗${NC} nginx service not running\n"
+        print_line "${RED}✗${NC} nginx service not running"
         test_failed=$((test_failed + 1))
     fi
     echo ""
@@ -915,13 +929,13 @@ verify_vm_configuration() {
     http_port="${AJO_TEST_HTTP_PORT:-8080}"
     if http_response=$(wget -qO- "http://localhost:$http_port" 2>/dev/null); then
         if echo "$http_response" | grep -q "ajo deployment server"; then
-            printf "${GREEN}✓${NC} nginx serving correct default page\n"
+            print_line "${GREEN}✓${NC} nginx serving correct default page"
             test_passed=$((test_passed + 1))
         else
-            printf "${YELLOW}⚠${NC} nginx responding but unexpected content\n"
+            print_line "${YELLOW}⚠${NC} nginx responding but unexpected content"
         fi
     else
-        printf "${RED}✗${NC} nginx not responding on port $http_port\n"
+        print_line "${RED}✗${NC} nginx not responding on port $http_port"
         test_failed=$((test_failed + 1))
     fi
     echo ""
@@ -929,10 +943,10 @@ verify_vm_configuration() {
     # Test 7: Check bootstrap marker
     echo "Test 7: Checking ajo bootstrap completion..."
     if run_ssh_command "$ssh_port" "test -f /var/lib/ajo/.bootstrapped && echo 'yes'" | grep -q "yes"; then
-        printf "${GREEN}✓${NC} ajo bootstrap completed successfully\n"
+        print_line "${GREEN}✓${NC} ajo bootstrap completed successfully"
         test_passed=$((test_passed + 1))
     else
-        printf "${RED}✗${NC} ajo bootstrap marker not found\n"
+        print_line "${RED}✗${NC} ajo bootstrap marker not found"
         test_failed=$((test_failed + 1))
     fi
     echo ""
@@ -941,10 +955,10 @@ verify_vm_configuration() {
     echo "Test 8: Checking root partition expansion..."
     disk_size=$(run_ssh_command "$ssh_port" "df -h / | tail -1 | awk '{print \$2}'")
     if [ -n "$disk_size" ]; then
-        printf "${GREEN}✓${NC} Root partition size: $disk_size\n"
+        print_line "${GREEN}✓${NC} Root partition size: $disk_size"
         test_passed=$((test_passed + 1))
     else
-        printf "${RED}✗${NC} Could not determine disk size\n"
+        print_line "${RED}✗${NC} Could not determine disk size"
         test_failed=$((test_failed + 1))
     fi
     echo ""
@@ -952,15 +966,15 @@ verify_vm_configuration() {
     # Summary
     echo "=== Test Summary ==="
     total_tests=$((test_passed + test_failed))
-    printf "Passed: ${GREEN}%d${NC} / %d\n" "$test_passed" "$total_tests"
-    printf "Failed: ${RED}%d${NC} / %d\n" "$test_failed" "$total_tests"
+    printf 'Passed: %s%d%s / %d\n' "$GREEN" "$test_passed" "$NC" "$total_tests"
+    printf 'Failed: %s%d%s / %d\n' "$RED" "$test_failed" "$NC" "$total_tests"
     echo ""
 
     if [ $test_failed -eq 0 ]; then
-        printf "${GREEN}=== All tests passed! ===${NC}\n"
+        print_line "${GREEN}=== All tests passed! ===${NC}"
         return 0
     else
-        printf "${RED}=== Some tests failed ===${NC}\n"
+        print_line "${RED}=== Some tests failed ===${NC}"
         return 1
     fi
 }

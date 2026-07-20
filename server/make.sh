@@ -8,7 +8,6 @@ ALPINE_VERSION='3.22'
 ALPINE_MIRROR='https://dl-cdn.alpinelinux.org/alpine'
 ARCH='x86_64'
 IMAGE_SIZE='2G'
-ROOTFS='ext4'
 BOOT_MODE="${BOOT_MODE:-uefi}"  # 'uefi' or 'bios'
 
 die() {
@@ -118,12 +117,12 @@ einfo "Creating filesystems"
 if [ "$BOOT_MODE" = "bios" ]; then
 	# BIOS boot partition doesn't need formatting
 	mkfs.ext4 -L root -O ^64bit -E nodiscard "$root_dev"
-	root_uuid=$(blkid -s UUID -o value "$root_dev")
+	blkid -s UUID -o value "$root_dev" >/dev/null
 else
 	# UEFI: format EFI partition
 	mkfs.vfat -F32 -n EFI "$esp_dev"
 	mkfs.ext4 -L root -O ^64bit -E nodiscard "$root_dev"
-	root_uuid=$(blkid -s UUID -o value "$root_dev")
+	blkid -s UUID -o value "$root_dev" >/dev/null
 	esp_uuid=$(blkid -s UUID -o value "$esp_dev")
 fi
 
@@ -163,6 +162,8 @@ else
 	boot_pkg="grub-efi efibootmgr"
 fi
 
+# The boot package set contains one or two trusted package names.
+# shellcheck disable=SC2086
 "$APK_STATIC" --root . --arch "$ARCH" --update-cache --initdb --no-scripts add \
 	alpine-baselayout \
 	busybox \
@@ -235,7 +236,11 @@ EOF
 echo "ajo-server" > etc/hostname
 
 # Enable essential services
-mkdir -p etc/runlevels/{sysinit,boot,default,shutdown}
+mkdir -p \
+	etc/runlevels/sysinit \
+	etc/runlevels/boot \
+	etc/runlevels/default \
+	etc/runlevels/shutdown
 for svc in devfs mdev; do
 	ln -s /etc/init.d/$svc etc/runlevels/sysinit/$svc
 done
@@ -260,7 +265,9 @@ cat > etc/mkinitfs/mkinitfs.conf <<EOF
 features="base scsi virtio ext4"
 EOF
 
-chroot . mkinitfs $(chroot . ls /lib/modules/ | head -1)
+kernel_version=$(chroot . ls /lib/modules/ | head -1)
+[ -n "$kernel_version" ] || die "Kernel modules not found"
+chroot . mkinitfs "$kernel_version"
 
 #-----------------------------------------------------------------------
 einfo "Installing bootloader (mode: $BOOT_MODE)"
@@ -270,8 +277,18 @@ if [ "$BOOT_MODE" = "bios" ]; then
 	einfo "Installing extlinux bootloader"
 
 	# Find kernel and initramfs
-	kernel_file=$(ls boot/vmlinuz-* | head -1 | xargs basename)
-	initrd_file=$(ls boot/initramfs-* | head -1 | xargs basename)
+	kernel_file=
+	for candidate in boot/vmlinuz-*; do
+		[ -f "$candidate" ] || continue
+		kernel_file=${candidate##*/}
+		break
+	done
+	initrd_file=
+	for candidate in boot/initramfs-*; do
+		[ -f "$candidate" ] || continue
+		initrd_file=${candidate##*/}
+		break
+	done
 
 	[ -z "$kernel_file" ] && die "Kernel not found in /boot"
 	[ -z "$initrd_file" ] && die "Initramfs not found in /boot"

@@ -159,9 +159,7 @@ rc-update add ajo default
 if grep -q 'hv_vmbus' /etc/modules; then
 	:
 else
-	echo "hv_vmbus" >> /etc/modules
-	echo "hv_storvsc" >> /etc/modules
-	echo "hv_netvsc" >> /etc/modules
+	printf '%s\n' hv_vmbus hv_storvsc hv_netvsc >> /etc/modules
 fi
 
 # Azure-specific: Add Hyper-V drivers to initramfs (CRITICAL for boot)
