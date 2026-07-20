@@ -293,6 +293,12 @@ if [ -f "$logging_contract_test" ]; then
 		ash "$logging_contract_test" || exit 1
 fi
 
+measurement_contract_test=$repo_root/test/measure.test.sh
+if [ -f "$measurement_contract_test" ]; then
+	run_check 'host measurement contract failed' \
+		ash "$measurement_contract_test" || exit 1
+fi
+
 run_check 'git diff --check failed' \
 	git -C "$repo_root" diff --check || exit 1
 run_check 'git diff --cached --check failed' \

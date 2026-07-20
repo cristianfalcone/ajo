@@ -250,6 +250,23 @@ exit 1
 EOF
 expect_failure logging-contract-failure 'logging contract failed' "$logging_gate/check.sh"
 
+measurement_gate=$(new_repo measurement-gate)
+mkdir "$measurement_gate/test"
+cat > "$measurement_gate/test/measure.test.sh" <<'EOF'
+#!/bin/sh
+set -eu
+printf '[ajo] measurement fixture passed\n'
+EOF
+chmod +x "$measurement_gate/test/measure.test.sh"
+expect_success measurement-contract "$measurement_gate/check.sh"
+cat > "$measurement_gate/test/measure.test.sh" <<'EOF'
+#!/bin/sh
+set -eu
+printf '[ajo] [error] simulated measurement contract failure\n' >&2
+exit 1
+EOF
+expect_failure measurement-contract-failure 'host measurement contract failed' "$measurement_gate/check.sh"
+
 for missing_command in ash shellcheck git grep mktemp rm sort; do
     missing=$(new_repo missing-$missing_command)
     fake_bin=$(path_without "$missing_command")

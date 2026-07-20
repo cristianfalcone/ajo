@@ -62,10 +62,39 @@ The output name is `ajo-digitalocean-YYYY-MM-DD-HHMM.qcow2.bz2`. The command cre
 
 The script also accepts `aws`, `azure`, `gcp`, and `all`, but those profiles are frozen and are not part of the active support surface.
 
+## Read-only host measurements
+
+`measure.sh` captures a deterministic, versioned host snapshot without changing
+the host or contacting a cloud provider:
+
+```sh
+./measure.sh host
+./measure.sh host --format text
+./measure.sh host --format json
+./measure.sh --help
+```
+
+The measurement schema is `ajo.metrics.host.v1`. It includes capture epoch,
+kernel and Alpine releases, integer uptime, logical CPU count, `MemTotal`,
+`MemAvailable`, sampled/skipped process counts, approximate summed `VmRSS`, root
+filesystem totals from `df -Pk`, installed APK package count, and OpenRC
+runlevel-link count. The command collects and validates the complete snapshot
+before writing data to stdout. Invalid usage exits `2`; collection or validation
+failure exits `1` with a generic error and empty stdout.
+
+The snapshot deliberately excludes hostname, addresses, process identity and
+arguments, environment, memory maps, boot ID, cgroup paths, and secrets.
+`MemAvailable` is a kernel estimate; summed `VmRSS` can count shared memory more
+than once; OpenRC links do not prove that services are running; the APK count
+measures neither installed bytes nor dependency cost; and `df` does not report
+reserved blocks separately. These metrics are the input to a baseline, not a
+resource budget or DigitalOcean compatibility claim by themselves.
+
 ## Local test harness
 
 Run the read-only repository gate from an Alpine environment with BusyBox ash,
-ShellCheck, Git, `grep`, `mktemp`, `rm`, and `sort` available:
+ShellCheck, Git, and the `awk`, `cat`, `cmp`, `chmod`, `dirname`, `env`, `grep`,
+`ln`, `mkdir`, `mktemp`, `rm`, and `sort` applets available:
 
 ```sh
 ./check.sh
@@ -81,7 +110,8 @@ both staged and unstaged diffs for whitespace errors. It also runs the host
 logging contract when present, covering builder and harness streams plus
 metadata-mock diagnostics. The command accepts no arguments, does not install
 dependencies, and does not require root. Its self-contained integration tests
-are `ash test/check.sh` and `ash test/logging.test.sh`.
+are `ash test/check.sh`, `ash test/logging.test.sh`, and
+`ash test/measure.test.sh`.
 
 The repository contains a legacy metadata mock and QEMU harness:
 
@@ -134,8 +164,10 @@ DigitalOcean's current [custom-image requirements](https://docs.digitalocean.com
 | `providers/azure.sh` | Frozen Azure profile |
 | `providers/gcp.sh` | Frozen GCP profile |
 | `check.sh` | Read-only secret, shell, and whitespace gate |
+| `measure.sh` | Read-only, versioned text/JSON host measurement |
 | `test/check.sh` | Isolated integration tests for the repository gate |
 | `test/logging.test.sh` | Stream, severity, CLI-usage, and host-log contract |
+| `test/measure.test.sh` | Host-measurement schema, validation, and fail-closed contract |
 | `test/session.sh` | Ephemeral SSH identity and exact session-directory ownership |
 | `test/session.test.sh` | Identity, permissions, uniqueness, and cleanup tests |
 | `test/metadata/ssh-key.php` | Shared fail-closed metadata public-key validator |
