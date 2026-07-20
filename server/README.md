@@ -64,6 +64,18 @@ The script also accepts `aws`, `azure`, `gcp`, and `all`, but those profiles are
 
 ## Local test harness
 
+Run the read-only repository gate from an Alpine environment with BusyBox ash,
+ShellCheck, Git, and `sort` available:
+
+```sh
+./check.sh
+```
+
+It parses and lints every tracked or unignored local `*.sh` file, then checks
+both staged and unstaged diffs for whitespace errors. The command accepts no
+arguments, does not install dependencies, and does not require root. Its
+self-contained integration test is `ash test/check.sh`.
+
 The repository contains a legacy metadata mock and QEMU harness:
 
 ```sh
@@ -78,7 +90,9 @@ doas ./test/test.sh cleanup
 
 The harness uses simulated metadata and a fixed test-only SSH key. It is not evidence of DigitalOcean compatibility, recovery, production security, or operation within the target resource budget.
 
-The modernization baseline is not green. Shell scripts are pinned to LF line endings so Windows checkouts remain parseable by BusyBox ash; broader static and boot gates are still incomplete.
+Shell scripts are pinned to LF line endings so Windows checkouts remain
+parseable by BusyBox ash. The static gate is available; image-build, boot, and
+live-provider gates remain incomplete.
 
 ## Known release blockers
 
@@ -104,6 +118,8 @@ DigitalOcean's current [custom-image requirements](https://docs.digitalocean.com
 | `providers/aws.sh` | Frozen AWS profile |
 | `providers/azure.sh` | Frozen Azure profile |
 | `providers/gcp.sh` | Frozen GCP profile |
+| `check.sh` | Read-only static repository gate |
+| `test/check.sh` | Isolated integration tests for the static gate |
 | `test/test.sh` | Legacy metadata, QEMU, SSH, HTTP, and cleanup harness |
 
 ## Modernization boundary
