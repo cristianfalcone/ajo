@@ -68,7 +68,7 @@ The repository contains a legacy metadata mock and QEMU harness:
 
 ```sh
 ./test/test.sh status
-doas ./test/test.sh check
+./test/test.sh check
 doas ./test/test.sh start digitalocean
 doas ./test/test.sh test digitalocean
 doas ./test/test.sh cleanup
