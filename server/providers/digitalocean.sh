@@ -5,11 +5,6 @@ set -e
 
 echo "==> Configuring for Digital Ocean"
 
-# Install ajo scripts
-echo "==> Installing ajo"
-cp -r /mnt/ajo /usr/local/lib/
-chmod +x /usr/local/lib/ajo/metadata.sh
-
 # Create bootstrap script for Digital Ocean
 cat > /usr/local/bin/ajo <<'EOF'
 #!/bin/sh

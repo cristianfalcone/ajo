@@ -5,6 +5,12 @@ set -e
 
 echo "==> Running common setup"
 
+# Install shared first-boot primitives
+echo "==> Installing ajo metadata"
+mkdir -p /usr/local/lib/ajo
+cp /mnt/metadata.sh /usr/local/lib/ajo/metadata.sh
+chmod 0755 /usr/local/lib/ajo/metadata.sh
+
 # Configure SSH
 echo "==> Configuring SSH"
 sed -i 's/#PermitRootLogin.*/PermitRootLogin prohibit-password/' /etc/ssh/sshd_config
