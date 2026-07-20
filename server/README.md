@@ -65,13 +65,18 @@ The script also accepts `aws`, `azure`, `gcp`, and `all`, but those profiles are
 ## Local test harness
 
 Run the read-only repository gate from an Alpine environment with BusyBox ash,
-ShellCheck, Git, and `sort` available:
+ShellCheck, Git, `grep`, `mktemp`, `rm`, and `sort` available:
 
 ```sh
 ./check.sh
 ```
 
-It parses and lints every tracked or unignored local `*.sh` file, then checks
+It scans text and binary blobs independently in the index and current
+publishable worktree, rejecting obvious credential content plus conventional
+private-key and private-key-container filenames. Content matches and conventional
+private-key filenames report only the affected path. If a path contains
+credential-shaped material, the diagnostic reveals neither path nor match. It
+then parses and lints every tracked or unignored local `*.sh` file and checks
 both staged and unstaged diffs for whitespace errors. The command accepts no
 arguments, does not install dependencies, and does not require root. Its
 self-contained integration test is `ash test/check.sh`.
@@ -125,8 +130,8 @@ DigitalOcean's current [custom-image requirements](https://docs.digitalocean.com
 | `providers/aws.sh` | Frozen AWS profile |
 | `providers/azure.sh` | Frozen Azure profile |
 | `providers/gcp.sh` | Frozen GCP profile |
-| `check.sh` | Read-only static repository gate |
-| `test/check.sh` | Isolated integration tests for the static gate |
+| `check.sh` | Read-only secret, shell, and whitespace gate |
+| `test/check.sh` | Isolated integration tests for the repository gate |
 | `test/session.sh` | Ephemeral SSH identity and exact session-directory ownership |
 | `test/session.test.sh` | Identity, permissions, uniqueness, and cleanup tests |
 | `test/metadata/ssh-key.php` | Shared fail-closed metadata public-key validator |
