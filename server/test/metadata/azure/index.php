@@ -5,9 +5,9 @@
  * Requires "Metadata: true" header
  */
 
-// Read the test SSH public key from file
-$ssh_key_file = dirname(__DIR__, 2) . '/key.pub';
-$ssh_public_key = file_exists($ssh_key_file) ? trim(file_get_contents($ssh_key_file)) : 'ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAB... (key file not found)';
+require_once dirname(__DIR__) . '/ssh-key.php';
+
+$ssh_public_key = ajo_test_ssh_public_key();
 
 $metadata = [
     'compute' => [

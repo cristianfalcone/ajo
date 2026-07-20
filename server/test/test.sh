@@ -7,8 +7,16 @@ set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd -P)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd -P)"
-INSTALLED_PACKAGES_FILE="/tmp/ajo-test-installed-packages.txt"
-METADATA_LOG="/tmp/metadata-service.log"
+test_session_dir=
+test_ssh_private_key_file=
+
+# The module path is resolved from this checkout at runtime.
+# shellcheck disable=SC1090,SC1091
+. "$SCRIPT_DIR/session.sh"
+
+QEMU_PID=
+PHP_PID=
+METADATA_ALIAS_CREATED=false
 
 # Colors
 ESC=$(printf '\033')
@@ -28,10 +36,9 @@ Usage: $0 <subcommand> [options]
 Unified test environment script for ajo cloud images.
 
 Subcommands:
-  check [--install]                Check requirements, optionally install missing ones
-  start <provider>                 Start metadata service for provider
-  test <provider> [image] [--interactive]  Test an image with QEMU (automated by default)
-  cleanup [--all]                  Clean up environment (--all removes installed packages)
+  check                            Check requirements without changing the host
+  start <provider>                 Run an owned metadata service until interrupted
+  test <provider> [image] [--interactive]  Test an image in one owned session
   status                           Show current test environment status
 
 Providers:
@@ -41,8 +48,8 @@ Providers:
   gcp             Test GCP image (UEFI boot)
 
 Test Modes:
-  Automated (default): Boots VM in background, runs verification tests, reports results
-  Interactive (--interactive): Boots VM with serial console for manual testing
+  Automated (default): Owns metadata + VM, runs checks, then cleans the session
+  Interactive (--interactive): Owns metadata + VM until the serial console exits
 
 Environment Variables (for test subcommand):
   AJO_TEST_MEMORY    Memory for VM in MB (default: 1024)
@@ -51,10 +58,10 @@ Environment Variables (for test subcommand):
   AJO_TEST_HTTP_PORT HTTP port to forward (default: 8080)
 
 Examples:
-  # Check requirements and install missing dependencies
-  doas ./test.sh check --install
+  # Check requirements
+  ./test.sh check
 
-  # Start metadata service for DigitalOcean
+  # Run only the DigitalOcean metadata mock until Ctrl+C
   doas ./test.sh start digitalocean
 
   # Test latest DigitalOcean image (automated verification)
@@ -69,11 +76,6 @@ Examples:
   # Show status
   ./test.sh status
 
-  # Clean up (keeps installed packages)
-  doas ./test.sh cleanup
-
-  # Clean up everything including installed packages
-  doas ./test.sh cleanup --all
 EOF
     exit 1
 }
@@ -113,21 +115,11 @@ validate_provider() {
     esac
 }
 
-install_packages() {
-    printf "Installing packages: %s\n" "$*"
-    apk add --no-cache "$@"
-}
-
-uninstall_packages() {
-    printf "Uninstalling packages: %s\n" "$*"
-    apk del "$@"
-}
-
 cmd_check() {
-    auto_install=false
-    if [ "$1" = "--install" ]; then
-        auto_install=true
-    fi
+    [ "$#" -eq 0 ] || {
+        print_line "${RED}Error: check does not accept arguments${NC}"
+        exit 1
+    }
 
     echo "=== ajo Local Testing Environment Check (Alpine Linux) ==="
     echo ""
@@ -137,6 +129,8 @@ cmd_check() {
     qemu_img_pkg="qemu-img"
     php_pkg="php"
     ovmf_pkg="ovmf"
+    ssh_pkg="openssh-client-default"
+    ssh_keygen_pkg="openssh-keygen"
 
     # Check required commands
     echo "Checking required commands..."
@@ -145,6 +139,8 @@ cmd_check() {
     check_command qemu-system-x86_64 "$qemu_system_pkg" || missing_packages="$missing_packages $qemu_system_pkg"
     check_command qemu-img "$qemu_img_pkg" || missing_packages="$missing_packages $qemu_img_pkg"
     check_command php "$php_pkg" || missing_packages="$missing_packages $php_pkg"
+    check_command ssh "$ssh_pkg" || missing_packages="$missing_packages $ssh_pkg"
+    check_command ssh-keygen "$ssh_keygen_pkg" || missing_packages="$missing_packages $ssh_keygen_pkg"
 
     echo ""
 
@@ -158,7 +154,7 @@ cmd_check() {
             print_line "${YELLOW}⚠${NC} KVM exists but not accessible (run as root or add user to kvm group)"
         fi
     else
-        print_line "${YELLOW}⚠${NC} /dev/kvm not found (nested virtualization may not be enabled in WSL2)"
+        print_line "${YELLOW}⚠${NC} /dev/kvm not found; QEMU will use software emulation"
     fi
 
     echo ""
@@ -170,7 +166,6 @@ cmd_check() {
     else
         print_line "${YELLOW}⚠${NC} OVMF firmware not found (UEFI boot won't work)"
         echo "  Package: $ovmf_pkg"
-        $auto_install && missing_packages="$missing_packages $ovmf_pkg"
     fi
 
     echo ""
@@ -198,29 +193,9 @@ cmd_check() {
     # Auto-install if requested
     missing_count=$(echo "$missing_packages" | wc -w)
     if [ "$missing_count" -gt 0 ]; then
-        if $auto_install; then
-            if [ "$(id -u)" -ne 0 ]; then
-                print_line "${RED}Error: --install requires root privileges${NC}"
-                exit 1
-            fi
-
-            printf "Installing missing packages: %s\n" "$missing_packages"
-            # shellcheck disable=SC2086
-            install_packages $missing_packages
-
-            # Track installed packages (no pkg_manager needed, always apk)
-            echo "apk" > "$INSTALLED_PACKAGES_FILE"
-            for pkg in $missing_packages; do
-                echo "$pkg" >> "$INSTALLED_PACKAGES_FILE"
-            done
-
-            print_line "${GREEN}✓${NC} Packages installed successfully"
-            echo "  Tracked in: $INSTALLED_PACKAGES_FILE"
-        else
-            printf '%sMissing packages:%s %s\n' "$RED" "$NC" "$missing_packages"
-            echo ""
-            echo "Install manually or run: doas $0 check --install"
-        fi
+        printf '%sMissing packages:%s %s\n' "$RED" "$NC" "$missing_packages"
+        echo ""
+        echo "Install the listed Alpine packages in the dedicated builder."
     else
         print_line "${GREEN}All required commands are installed!${NC}"
     fi
@@ -231,96 +206,87 @@ cmd_check() {
     cmd_status
 }
 
-cmd_start() {
-    provider="$1"
-
-    [ -z "$provider" ] && {
-        echo "Error: Provider argument required"
-        echo "Usage: $0 start <provider>"
+require_root() {
+    if [ "$(id -u)" -ne 0 ]; then
+        print_line "${RED}Error: This command requires root${NC}"
         exit 1
+    fi
+}
+
+cleanup_test_run() {
+    test_status=$?
+    cleanup_failed=false
+    trap - EXIT HUP INT TERM
+    set +e
+
+    stop_test_session_process "$QEMU_PID" || cleanup_failed=true
+    QEMU_PID=
+
+    stop_test_session_process "$PHP_PID" || cleanup_failed=true
+    PHP_PID=
+
+    if [ "$METADATA_ALIAS_CREATED" = true ]; then
+        ip addr del 169.254.169.254/32 dev lo 2>/dev/null || cleanup_failed=true
+    fi
+    METADATA_ALIAS_CREATED=false
+
+    remove_test_session || cleanup_failed=true
+    if $cleanup_failed && [ "$test_status" -eq 0 ]; then
+        test_status=1
+    fi
+    exit "$test_status"
+}
+
+setup_metadata_network() {
+    metadata_ip=169.254.169.254
+    if ip addr show lo 2>/dev/null | grep -q "$metadata_ip"; then
+        METADATA_ALIAS_CREATED=false
+        return 0
+    fi
+    ip addr add "$metadata_ip/32" dev lo
+    METADATA_ALIAS_CREATED=true
+}
+
+start_metadata_service() {
+    provider=$1
+    metadata_ip=169.254.169.254
+    metadata_dir=$SCRIPT_DIR/metadata/$provider
+    metadata_log=$test_session_dir/metadata.log
+
+    [ -d "$metadata_dir" ] || {
+        print_line "${RED}Error: Metadata service directory not found: $metadata_dir${NC}"
+        return 1
     }
 
-    validate_provider "$provider"
-
-    metadata_ip="169.254.169.254"
-
-    echo "Setting up metadata service for $provider..."
-    echo ""
-
-    # Add IP alias to loopback interface
-    if ! ip addr show lo 2>/dev/null | grep -q "$metadata_ip"; then
-        echo "Adding $metadata_ip to loopback interface..."
-        if [ "$(id -u)" -ne 0 ]; then
-            print_line "${RED}Error: Must run as root to configure IP alias${NC}"
-            exit 1
-        fi
-        ip addr add $metadata_ip/32 dev lo
-        print_line "${GREEN}✓${NC} IP alias configured"
-    else
-        print_line "${GREEN}✓${NC} IP alias $metadata_ip already configured"
-    fi
-
-    echo ""
-
-    # Check if metadata service is already running
-    if pgrep -f "php -S $metadata_ip" > /dev/null 2>&1; then
-        print_line "${YELLOW}⚠${NC} PHP metadata service already running"
-        echo "Stop it first: doas pkill -f 'php -S $metadata_ip'"
-        exit 1
-    fi
-
-    # Verify metadata directory exists
-    metadata_dir="$SCRIPT_DIR/metadata/$provider"
-    if [ ! -d "$metadata_dir" ]; then
-        print_line "${RED}Error: Metadata service directory not found: $metadata_dir${NC}"
-        exit 1
-    fi
-
-    # Start PHP built-in server
-    echo "Starting PHP metadata server on $metadata_ip:80..."
-    echo "  Provider: $provider"
-    echo "  Directory: $metadata_dir"
-    echo "  Log: $METADATA_LOG"
-    echo ""
-
-    if [ "$(id -u)" -ne 0 ]; then
-        print_line "${RED}Error: Must run as root to bind to port 80${NC}"
-        exit 1
-    fi
-
-    # Start in background with logging
-    cd "$metadata_dir"
-    nohup php -S $metadata_ip:80 > "$METADATA_LOG" 2>&1 &
-    php_pid=$!
-
-    # Wait a moment and check if it started
+    php -S "$metadata_ip:80" -t "$metadata_dir" > "$metadata_log" 2>&1 &
+    PHP_PID=$!
     sleep 1
-    if kill -0 $php_pid 2>/dev/null; then
-        print_line "${GREEN}✓${NC} PHP metadata service started (PID: $php_pid)"
-        echo ""
-        echo "Test with:"
-        case "$provider" in
-            digitalocean)
-                echo "  curl http://169.254.169.254/metadata/v1/hostname"
-                ;;
-            aws)
-                echo "  curl http://169.254.169.254/latest/meta-data/hostname"
-                ;;
-            azure)
-                echo "  curl -H 'Metadata: true' http://169.254.169.254/metadata/instance?api-version=2021-02-01"
-                ;;
-            gcp)
-                echo "  curl -H 'Metadata-Flavor: Google' http://169.254.169.254/computeMetadata/v1/instance/hostname"
-                ;;
-        esac
-        echo ""
-        echo "Stop with:"
-        echo "  doas pkill -f 'php -S $metadata_ip'"
-    else
-        print_line "${RED}✗${NC} Failed to start PHP metadata service"
-        echo "Check log: $METADATA_LOG"
-        exit 1
+    if ! kill -0 "$PHP_PID" 2>/dev/null; then
+        wait "$PHP_PID" 2>/dev/null || true
+        PHP_PID=
+        print_line "${RED}Error: Metadata service failed to start${NC}"
+        return 1
     fi
+}
+
+cmd_start() {
+    provider="$1"
+    [ -n "$provider" ] || usage
+    validate_provider "$provider"
+    require_root
+    check_metadata_dependencies
+
+    start_test_session
+    setup_metadata_network
+    start_metadata_service "$provider"
+    print_line "${GREEN}Metadata service is running for $provider; press Ctrl+C to stop${NC}"
+    if wait "$PHP_PID"; then
+        metadata_status=0
+    else
+        metadata_status=$?
+    fi
+    PHP_PID=
+    return "$metadata_status"
 }
 
 cmd_test() {
@@ -344,13 +310,8 @@ cmd_test() {
 
     validate_provider "$provider"
 
-    check_root
+    require_root
     check_dependencies
-
-    # Auto-cleanup any leftover VMs/ports from previous tests
-    echo "Cleaning up any previous test instances..."
-    pkill -f "qemu-system.*test-${provider}" 2>/dev/null || true
-    sleep 1
 
     # Find or use provided image
     if [ -z "$image_path" ]; then
@@ -363,20 +324,18 @@ cmd_test() {
     echo "Testing image: $image_path"
     echo ""
 
+    start_test_session
+    setup_metadata_network
+    start_metadata_service "$provider"
+    test_metadata_service "$provider"
+
     # If --interactive flag is passed, run in interactive mode
     if [ "$interactive" = "--interactive" ]; then
         echo "Running in interactive mode..."
         echo ""
 
-        # Set up cleanup trap
-        trap cleanup_test EXIT INT TERM
-
         # Prepare test image
         TEST_IMAGE=$(prepare_image "$image_path" "$provider")
-
-        # Check metadata service
-        check_metadata_service "$provider"
-        test_metadata_service "$provider"
 
         # Start VM in foreground (interactive)
         start_vm "$TEST_IMAGE" "$provider" "false"
@@ -385,15 +344,8 @@ cmd_test() {
         echo "Running automated tests..."
         echo ""
 
-        # Set up cleanup trap
-        trap cleanup_automated_test EXIT INT TERM
-
         # Prepare test image
         TEST_IMAGE=$(prepare_image "$image_path" "$provider")
-
-        # Check metadata service
-        check_metadata_service "$provider"
-        test_metadata_service "$provider"
 
         # Start VM in background
         start_vm "$TEST_IMAGE" "$provider" "true"
@@ -403,7 +355,7 @@ cmd_test() {
         if ! wait_for_ssh "$ssh_port" 120; then
             echo ""
             echo "SSH timeout. Check VM logs:"
-            echo "  cat /tmp/qemu-test-${provider}.log"
+            echo "  $test_session_dir/qemu.log"
             exit 1
         fi
 
@@ -413,158 +365,18 @@ cmd_test() {
         if verify_vm_configuration "$provider"; then
             echo ""
             print_line "${GREEN}=== Test successful! ===${NC}"
-            echo ""
-            echo "VM is still running. Connect with:"
-            echo "  ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i $SCRIPT_DIR/key -p $ssh_port ajo@localhost"
-            echo ""
-            echo "Or stop the VM:"
-            echo "  doas ./test/test.sh cleanup"
             TEST_RESULT=0
         else
             echo ""
             print_line "${RED}=== Test failed ===${NC}"
             echo ""
             echo "Check VM logs:"
-            echo "  cat /tmp/qemu-test-${provider}.log"
-            echo ""
-            echo "Connect to VM for debugging:"
-            echo "  ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i $SCRIPT_DIR/key -p $ssh_port ajo@localhost"
+            echo "  $test_session_dir/qemu.log"
             TEST_RESULT=1
         fi
 
-        # Don't auto-cleanup on success so user can inspect
-        trap - EXIT INT TERM
         exit $TEST_RESULT
     fi
-}
-
-cmd_cleanup() {
-    remove_packages=false
-    if [ "$1" = "--all" ]; then
-        remove_packages=true
-    fi
-
-    echo "=== ajo Test Environment Cleanup ==="
-    echo ""
-
-    # Stop PHP metadata service
-    echo "Stopping PHP metadata service..."
-    if php_pids=$(pgrep -f 'php -S 169.254.169.254'); then
-        echo "Found PHP processes: $php_pids"
-        [ "$(id -u)" -ne 0 ] && {
-            print_line "${RED}Error: Must run as root to stop services${NC}"
-            exit 1
-        }
-        pkill -f 'php -S 169.254.169.254'
-        print_line "${GREEN}✓${NC} PHP metadata service stopped"
-    else
-        print_line "${YELLOW}⚠${NC} No PHP metadata service running"
-    fi
-
-    echo ""
-
-    # Remove IP alias from loopback
-    echo "Removing IP alias from loopback interface..."
-    if ip addr show lo 2>/dev/null | grep -q 169.254.169.254; then
-        [ "$(id -u)" -ne 0 ] && {
-            print_line "${RED}Error: Must run as root to remove IP alias${NC}"
-            exit 1
-        }
-        ip addr del 169.254.169.254/32 dev lo 2>/dev/null
-        print_line "${GREEN}✓${NC} IP alias 169.254.169.254 removed"
-    else
-        print_line "${YELLOW}⚠${NC} IP alias not configured"
-    fi
-
-    echo ""
-
-    # Kill any running QEMU VMs
-    echo "Stopping QEMU VMs..."
-    if qemu_pids=$(pgrep -f 'qemu-system.*test-'); then
-        echo "Found QEMU processes: $qemu_pids"
-        pkill -f 'qemu-system.*test-'
-        print_line "${GREEN}✓${NC} QEMU VMs stopped"
-    else
-        print_line "${YELLOW}⚠${NC} No QEMU VMs running"
-    fi
-
-    echo ""
-
-    # Clean up test images (*.img and temp-*.qcow2 in test/)
-    echo "Cleaning up test images..."
-    cleaned=false
-    if ls "$SCRIPT_DIR"/*.img >/dev/null 2>&1; then
-        rm -v "$SCRIPT_DIR"/*.img
-        cleaned=true
-    fi
-    if ls "$SCRIPT_DIR"/temp-*.qcow2 >/dev/null 2>&1; then
-        rm -v "$SCRIPT_DIR"/temp-*.qcow2
-        cleaned=true
-    fi
-    if $cleaned; then
-        print_line "${GREEN}✓${NC} Test images removed"
-    else
-        print_line "${YELLOW}⚠${NC} No test images found"
-    fi
-
-    echo ""
-
-    # Clean up intermediate qcow2 images (keep final compressed ones)
-    echo "Cleaning up intermediate qcow2 images..."
-    if ls "$PROJECT_ROOT"/ajo-*.qcow2 >/dev/null 2>&1; then
-        # Only remove .qcow2 files that have a corresponding .qcow2.bz2
-        for qcow2_file in "$PROJECT_ROOT"/ajo-*.qcow2; do
-            bz2_file="${qcow2_file}.bz2"
-            if [ -f "$bz2_file" ]; then
-                rm -v "$qcow2_file"
-            fi
-        done
-        print_line "${GREEN}✓${NC} Intermediate qcow2 images removed"
-    else
-        print_line "${YELLOW}⚠${NC} No intermediate qcow2 images found"
-    fi
-
-    echo ""
-
-    # Clean up temp files
-    echo "Cleaning up temporary files..."
-    rm -f "$METADATA_LOG" /tmp/qemu-test-*.log /tmp/qemu-test-*.pid 2>/dev/null
-    print_line "${GREEN}✓${NC} Temporary log files removed"
-
-    echo ""
-
-    # Remove installed packages if --all flag is set
-    if $remove_packages; then
-        if [ -f "$INSTALLED_PACKAGES_FILE" ]; then
-            echo "Removing packages installed by 'check --install'..."
-
-            if [ "$(id -u)" -ne 0 ]; then
-                print_line "${RED}Error: Must run as root to uninstall packages${NC}"
-                exit 1
-            fi
-
-            # Skip first line (pkg_manager, always "apk"), collect package names
-            packages=$(tail -n +2 "$INSTALLED_PACKAGES_FILE" | tr '\n' ' ')
-
-            pkg_count=$(echo "$packages" | wc -w)
-            if [ "$pkg_count" -gt 0 ]; then
-                # shellcheck disable=SC2086
-                uninstall_packages $packages
-                print_line "${GREEN}✓${NC} Packages removed"
-            fi
-
-            rm -f "$INSTALLED_PACKAGES_FILE"
-            print_line "${GREEN}✓${NC} Package tracking file removed"
-        else
-            print_line "${YELLOW}⚠${NC} No package tracking file found"
-            echo "  (Packages were not installed via 'check --install')"
-        fi
-        echo ""
-    fi
-
-    print_line "${GREEN}=== Cleanup complete ===${NC}"
-    echo ""
-    echo "Your environment is clean."
 }
 
 cmd_status() {
@@ -601,9 +413,6 @@ cmd_status() {
     echo "Metadata Service:"
     if pgrep -f 'php -S 169.254.169.254' > /dev/null 2>&1; then
         print_line "${GREEN}✓${NC} PHP metadata service running (PID: $(pgrep -f 'php -S 169.254.169.254'))"
-        if [ -f "$METADATA_LOG" ]; then
-            echo "  Log: $METADATA_LOG"
-        fi
     else
         print_line "${YELLOW}⚠${NC} PHP metadata service not running"
         echo "  Run: doas $0 start <provider>"
@@ -632,40 +441,30 @@ cmd_status() {
 
     echo ""
 
-    # Check installed packages tracking
-    if [ -f "$INSTALLED_PACKAGES_FILE" ]; then
-        echo "Installed Packages:"
-        print_line "${YELLOW}⚠${NC} Packages installed by 'check --install':"
-        tail -n +2 "$INSTALLED_PACKAGES_FILE" | sed 's/^/  - /'
-        echo "  Remove with: doas $0 cleanup --all"
-    fi
-
-    echo ""
 }
 
 # Helper functions for test subcommand
 
-check_root() {
-    if [ "$(id -u)" -ne 0 ]; then
-        echo "Warning: Running without root. Some network features may be limited."
-        echo ""
-    fi
-}
-
-check_dependencies() {
+require_commands() {
     missing=""
-    for cmd in qemu-system-x86_64 qemu-img; do
+    for cmd in "$@"; do
         command -v "$cmd" >/dev/null 2>&1 || missing="$missing $cmd"
     done
 
     if [ -n "$missing" ]; then
         printf "Error: Missing required dependencies: %s\n" "$missing"
         echo ""
-        echo "Run: doas $0 check --install"
+        echo "Run '$0 check' for the Alpine package names."
         exit 1
     fi
+}
 
-    return 0
+check_metadata_dependencies() {
+    require_commands ip php ssh-keygen
+}
+
+check_dependencies() {
+    require_commands ip php qemu-img qemu-system-x86_64 ssh ssh-keygen wget
 }
 
 find_image() {
@@ -704,7 +503,7 @@ find_image() {
 prepare_image() {
     image="$1"
     provider="$2"
-    test_image="$SCRIPT_DIR/test-${provider}.img"
+    test_image="$test_session_dir/test-${provider}.img"
 
     echo "Preparing test image..." >&2
 
@@ -712,7 +511,7 @@ prepare_image() {
     case "$image" in
         *.qcow2|*.qcow2.bz2)
             if echo "$image" | grep -q '\.bz2$'; then
-                temp_qcow2="$SCRIPT_DIR/temp-${provider}.qcow2"
+                temp_qcow2="$test_session_dir/temp-${provider}.qcow2"
                 bunzip2 -kc "$image" > "$temp_qcow2"
                 qemu-img convert -f qcow2 -O raw "$temp_qcow2" "$test_image"
                 rm -f "$temp_qcow2"
@@ -738,24 +537,6 @@ prepare_image() {
     echo "$test_image"
 }
 
-check_metadata_service() {
-    provider="$1"
-
-    echo "Checking metadata service for $provider..."
-
-    # Check if metadata service is running
-    if pgrep -f 'php -S 169.254.169.254' > /dev/null 2>&1; then
-        print_line "${GREEN}✓${NC} Metadata service is running"
-        return 0
-    else
-        print_line "${RED}Error: Metadata service not running${NC}"
-        echo ""
-        echo "Start it with:"
-        echo "  doas ./test/test.sh start $provider"
-        exit 1
-    fi
-}
-
 test_metadata_service() {
     provider="$1"
 
@@ -763,16 +544,41 @@ test_metadata_service() {
 
     case "$provider" in
         digitalocean)
-            wget -qO- "http://169.254.169.254/metadata/v1/hostname" || echo "Warning: Metadata service not responding"
+            metadata_hostname=$(wget -qO- "http://169.254.169.254/metadata/v1/hostname") || {
+                print_line "${RED}Error: Metadata service did not return DigitalOcean metadata${NC}"
+                return 1
+            }
+            [ "$metadata_hostname" = ajo-test ] || {
+                print_line "${RED}Error: Metadata service returned an invalid DigitalOcean hostname${NC}"
+                return 1
+            }
+            metadata_public_key=$(wget -qO- "http://169.254.169.254/metadata/v1/public-keys") || {
+                print_line "${RED}Error: Metadata service did not return a DigitalOcean SSH key${NC}"
+                return 1
+            }
+            [ "$metadata_public_key" = "$AJO_TEST_SSH_PUBLIC_KEY" ] || {
+                print_line "${RED}Error: Metadata service returned an unexpected DigitalOcean SSH key${NC}"
+                return 1
+            }
+            printf '%s' "$metadata_hostname"
             ;;
         aws)
-            wget -qO- "http://169.254.169.254/latest/meta-data/hostname" || echo "Warning: Metadata service not responding"
+            wget -qO- "http://169.254.169.254/latest/meta-data/hostname" || {
+                print_line "${RED}Error: Metadata service did not return AWS metadata${NC}"
+                return 1
+            }
             ;;
         azure)
-            wget -qO- --header="Metadata: true" "http://169.254.169.254/metadata/instance?api-version=2021-02-01" || echo "Warning: Metadata service not responding"
+            wget -qO- --header="Metadata: true" "http://169.254.169.254/metadata/instance?api-version=2021-02-01" || {
+                print_line "${RED}Error: Metadata service did not return Azure metadata${NC}"
+                return 1
+            }
             ;;
         gcp)
-            wget -qO- --header="Metadata-Flavor: Google" "http://169.254.169.254/computeMetadata/v1/instance/hostname" || echo "Warning: Metadata service not responding"
+            wget -qO- --header="Metadata-Flavor: Google" "http://169.254.169.254/computeMetadata/v1/instance/hostname" || {
+                print_line "${RED}Error: Metadata service did not return GCP metadata${NC}"
+                return 1
+            }
             ;;
     esac
     echo ""
@@ -800,7 +606,7 @@ wait_for_ssh() {
                -o UserKnownHostsFile=/dev/null \
                -o ConnectTimeout=2 \
                -o LogLevel=ERROR \
-               -i "$SCRIPT_DIR/key" \
+               -i "$test_ssh_private_key_file" \
                -p "$ssh_port" \
                ajo@localhost "hostname" >/dev/null 2>&1; then
             print_line "${GREEN}✓${NC} SSH is available (took ${elapsed}s)"
@@ -819,7 +625,7 @@ run_ssh_command() {
         -o UserKnownHostsFile=/dev/null \
         -o ConnectTimeout=5 \
         -o LogLevel=ERROR \
-        -i "$SCRIPT_DIR/key" \
+        -i "$test_ssh_private_key_file" \
         -p "$ssh_port" \
         ajo@localhost \
         "$command" 2>/dev/null
@@ -1024,13 +830,11 @@ start_vm() {
     echo ""
 
     if [ "$background" = "true" ]; then
-        # Run in background for automated testing
-        qemu_log="/tmp/qemu-test-${provider}.log"
-        qemu_pid_file="/tmp/qemu-test-${provider}.pid"
+        # Keep QEMU as a child so cleanup can target and wait for its exact PID.
+        qemu_log="$test_session_dir/qemu.log"
 
         echo "Starting VM in background..."
         echo "  Log: $qemu_log"
-        echo "  PID file: $qemu_pid_file"
         echo ""
 
         # shellcheck disable=SC2086
@@ -1044,23 +848,28 @@ start_vm() {
             -netdev "user,id=net0,hostfwd=tcp::${ssh_port}-:22,hostfwd=tcp::${http_port}-:80,hostfwd=tcp::${container_port}-:8888" \
             -device virtio-net-pci,netdev=net0 \
             -display none \
-            -daemonize \
-            -pidfile "$qemu_pid_file" \
-            -serial file:"$qemu_log"
-
-        # Store PID for cleanup
-        QEMU_PID=$(cat "$qemu_pid_file")
+            -serial file:"$qemu_log" &
+        QEMU_PID=$!
+        sleep 1
+        kill -0 "$QEMU_PID" 2>/dev/null || {
+            print_line "${RED}Error: QEMU failed to start${NC}"
+            return 1
+        }
         echo "VM started with PID: $QEMU_PID"
     else
         # Interactive mode
+        if [ ! -t 0 ] || [ ! -t 1 ]; then
+            print_line "${RED}Error: Interactive mode requires a terminal${NC}"
+            return 1
+        fi
         echo "Connect with:"
-        echo "  ssh -i $SCRIPT_DIR/key -p $ssh_port ajo@localhost"
+        echo "  ssh -i $test_ssh_private_key_file -p $ssh_port ajo@localhost"
         echo "  wget http://localhost:$http_port"
         echo ""
         echo "Press Ctrl+C to stop the VM"
         echo ""
 
-        # Run QEMU in foreground with interactive console
+        # Keep an exact child PID while QEMU uses the caller's terminal.
         # shellcheck disable=SC2086
         qemu-system-x86_64 \
             -machine q35 \
@@ -1072,43 +881,16 @@ start_vm() {
             -netdev "user,id=net0,hostfwd=tcp::${ssh_port}-:22,hostfwd=tcp::${http_port}-:80,hostfwd=tcp::${container_port}-:8888" \
             -device virtio-net-pci,netdev=net0 \
             -nographic \
-            -serial mon:stdio
+            -serial mon:stdio </dev/tty >/dev/tty 2>/dev/tty &
+        QEMU_PID=$!
+        if wait "$QEMU_PID"; then
+            qemu_status=0
+        else
+            qemu_status=$?
+        fi
+        QEMU_PID=
+        return "$qemu_status"
     fi
-}
-
-cleanup_test() {
-    echo ""
-    echo "Cleaning up test session..."
-
-    # Remove test image
-    if [ -n "$TEST_IMAGE" ] && [ -f "$TEST_IMAGE" ]; then
-        rm -f "$TEST_IMAGE"
-        echo "Test image removed"
-    fi
-
-    echo "Note: Metadata service and IP alias still running"
-    echo "To stop them: doas $0 cleanup"
-}
-
-cleanup_automated_test() {
-    echo ""
-    echo "Cleaning up automated test session..."
-
-    # Kill QEMU if running
-    if [ -n "$QEMU_PID" ] && kill -0 "$QEMU_PID" 2>/dev/null; then
-        echo "Stopping VM (PID: $QEMU_PID)..."
-        kill "$QEMU_PID"
-        sleep 1
-    fi
-
-    # Remove test image
-    if [ -n "$TEST_IMAGE" ] && [ -f "$TEST_IMAGE" ]; then
-        rm -f "$TEST_IMAGE"
-        echo "Test image removed"
-    fi
-
-    echo "Note: Metadata service and IP alias still running"
-    echo "To stop them: doas $0 cleanup"
 }
 
 # Main command routing
@@ -1127,9 +909,6 @@ case "$subcommand" in
         ;;
     test)
         cmd_test "$@"
-        ;;
-    cleanup)
-        cmd_cleanup "$@"
         ;;
     status)
         cmd_status "$@"

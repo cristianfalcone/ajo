@@ -81,14 +81,21 @@ The repository contains a legacy metadata mock and QEMU harness:
 ```sh
 ./test/test.sh status
 ./test/test.sh check
-doas ./test/test.sh start digitalocean
 doas ./test/test.sh test digitalocean
-doas ./test/test.sh cleanup
 ```
 
-`check --install` and `cleanup --all` mutate the test host, so they are intentionally absent from the basic sequence.
+`test` creates one owned session: an Ed25519 identity, metadata process, optional
+loopback alias, converted image, and QEMU child. It removes those exact resources
+on success, failure, or interruption. `start digitalocean` is an optional
+foreground metadata-only session that also cleans itself on exit.
 
-The harness uses simulated metadata and a fixed test-only SSH key. It is not evidence of DigitalOcean compatibility, recovery, production security, or operation within the target resource budget.
+Only the generated public key is exported to the metadata fixtures; the private
+key remains mode `0600` inside the session's mode `0700` directory. The mocks
+still are not evidence of DigitalOcean compatibility, recovery, production
+security, or operation within the target resource budget.
+
+The harness never installs or removes host packages. Missing dependencies are
+reported for explicit installation in the dedicated builder.
 
 Shell scripts are pinned to LF line endings so Windows checkouts remain
 parseable by BusyBox ash. The static gate is available; image-build, boot, and
@@ -101,7 +108,7 @@ live-provider gates remain incomplete.
 - The DigitalOcean bootstrap executes metadata user-data as root; the target provisioner omits it and first boot has no fetch, parser, or executor for it.
 - Dependency installation and cleanup can mutate the build host incorrectly.
 - Version labels can diverge from the packages actually resolved from Alpine mirrors.
-- The tracked test key must never be accepted outside the isolated local harness.
+- The owned-session QEMU path still needs a clean end-to-end boot receipt.
 - The custom first-boot path is outside DigitalOcean's documented provisioning alternatives and needs an explicit live support gate.
 
 DigitalOcean's current [custom-image requirements](https://docs.digitalocean.com/products/custom-images/how-to/upload/) remain the external provider boundary. A local boot does not prove that boundary.
@@ -120,6 +127,9 @@ DigitalOcean's current [custom-image requirements](https://docs.digitalocean.com
 | `providers/gcp.sh` | Frozen GCP profile |
 | `check.sh` | Read-only static repository gate |
 | `test/check.sh` | Isolated integration tests for the static gate |
+| `test/session.sh` | Ephemeral SSH identity and exact session-directory ownership |
+| `test/session.test.sh` | Identity, permissions, uniqueness, and cleanup tests |
+| `test/metadata/ssh-key.php` | Shared fail-closed metadata public-key validator |
 | `test/test.sh` | Legacy metadata, QEMU, SSH, HTTP, and cleanup harness |
 
 ## Modernization boundary
