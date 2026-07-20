@@ -3,7 +3,7 @@
 # This script runs in chroot during image build
 set -e
 
-echo "==> Configuring for Digital Ocean"
+log "Configuring for Digital Ocean"
 
 # Create bootstrap script for Digital Ocean
 cat > /usr/local/bin/ajo <<'EOF'
@@ -84,4 +84,4 @@ chmod +x /etc/init.d/ajo
 # Enable service
 rc-update add ajo default
 
-echo "==> Digital Ocean setup completed"
+log "Digital Ocean setup completed"

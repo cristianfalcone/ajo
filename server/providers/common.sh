@@ -3,22 +3,35 @@
 # This script runs in chroot during image build
 set -e
 
-echo "==> Running common setup"
+prefix_stream() {
+	local prefix="$1"
+	local line
+
+	while IFS= read -r line || [ -n "$line" ]; do
+		printf '%s%s\n' "$prefix" "$line"
+	done
+}
+
+log() {
+	printf '%s\n' "$@" | prefix_stream '[ajo] '
+}
+
+log "Running common setup"
 
 # Install shared first-boot primitives
-echo "==> Installing ajo metadata"
+log "Installing ajo metadata"
 mkdir -p /usr/local/lib/ajo
 cp /mnt/metadata.sh /usr/local/lib/ajo/metadata.sh
 chmod 0755 /usr/local/lib/ajo/metadata.sh
 
 # Configure SSH
-echo "==> Configuring SSH"
+log "Configuring SSH"
 sed -i 's/#PermitRootLogin.*/PermitRootLogin prohibit-password/' /etc/ssh/sshd_config
 sed -i 's/#PasswordAuthentication.*/PasswordAuthentication no/' /etc/ssh/sshd_config
 sed -i 's/#PubkeyAuthentication.*/PubkeyAuthentication yes/' /etc/ssh/sshd_config
 
 # Pre-generate SSH host keys to avoid delays on first boot
-echo "==> Pre-generating SSH host keys"
+log "Pre-generating SSH host keys"
 ssh-keygen -A 2>/dev/null || true
 
 # Create SSH directory for ajo user
@@ -27,7 +40,7 @@ chmod 700 /home/ajo/.ssh
 chown ajo:ajo /home/ajo/.ssh
 
 # Configure nginx
-echo "==> Configuring nginx"
+log "Configuring nginx"
 
 # Create nginx user (nginx package pre-install does this on normal install,
 # but not in chroot builds)
@@ -65,7 +78,7 @@ server {
 EOF
 
 # Configure podman
-echo "==> Configuring podman"
+log "Configuring podman"
 mkdir -p /etc/containers
 
 # Enable cgroups service (required for podman)
@@ -104,13 +117,13 @@ chmod +x /etc/local.d/tun-permissions.start
 rc-update add local default
 
 # Configure timezone
-echo "==> Setting timezone to UTC"
+log "Setting timezone to UTC"
 # Manually set timezone without alpine-conf package
 ln -sf /usr/share/zoneinfo/UTC /etc/localtime
 echo "UTC" > /etc/timezone
 
 # Configure NTP with BusyBox ntpd
-echo "==> Configuring BusyBox ntpd"
+log "Configuring BusyBox ntpd"
 
 # Create OpenRC service for BusyBox ntpd
 cat > /etc/init.d/ntpd <<'EOF'
@@ -133,7 +146,7 @@ chmod +x /etc/init.d/ntpd
 rc-update add ntpd default
 
 # Set up serial console
-echo "==> Configuring serial console"
+log "Configuring serial console"
 echo "ttyS0" >> /etc/securetty
 
 # Enable getty on ttyS0 for login prompt
@@ -146,12 +159,12 @@ build · deploy · profit
 EOF
 
 # Disable unnecessary services for cloud VMs
-echo "==> Disabling unnecessary services"
+log "Disabling unnecessary services"
 rc-update del hwdrivers boot 2>/dev/null || true
 rc-update del machine-id boot 2>/dev/null || true
 
 # System optimizations for minimal memory/disk usage
-echo "==> Applying system optimizations"
+log "Applying system optimizations"
 
 # Disable IPv6 to save memory (2-5 MB runtime)
 cat > /etc/sysctl.d/99-disable-ipv6.conf <<'EOF'
@@ -165,4 +178,4 @@ EOF
 # Reduce worker_connections to save memory
 sed -i '/worker_connections/c\    worker_connections  512;' /etc/nginx/nginx.conf 2>/dev/null || true
 
-echo "==> Common setup completed"
+log "Common setup completed"

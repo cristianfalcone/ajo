@@ -10,17 +10,26 @@ ARCH='x86_64'
 IMAGE_SIZE='2G'
 BOOT_MODE="${BOOT_MODE:-uefi}"  # 'uefi' or 'bios'
 
+prefix_stream() {
+	local prefix="$1"
+	local line
+
+	while IFS= read -r line || [ -n "$line" ]; do
+		printf '%s%s\n' "$prefix" "$line"
+	done
+}
+
+log() {
+	printf '%s\n' "$@" | prefix_stream '[ajo] '
+}
+
+error() {
+	printf '%s\n' "$@" | prefix_stream '[ajo] [error] ' >&2
+}
+
 die() {
-	printf '\033[1;31mERROR:\033[0m %s\n' "$@" >&2
+	error "$@"
 	exit 1
-}
-
-einfo() {
-	printf '\n\033[1;36m> %s\033[0m\n' "$@" >&2
-}
-
-ewarn() {
-	printf '\033[1;33mWARN:\033[0m %s\n' "$@" >&2
 }
 
 # Cleanup on exit
@@ -36,7 +45,9 @@ cleanup() {
 # Get available NBD device
 get_nbd() {
 	for dev in /dev/nbd*; do
-		[ "$(blockdev --getsize64 "$dev" 2>/dev/null || echo 1)" -eq 0 ] && echo "$dev" && return 0
+		[ "$(blockdev --getsize64 "$dev" 2>/dev/null || printf '1\n')" -eq 0 ] &&
+			printf '%s\n' "$dev" &&
+			return 0
 	done
 	die 'No available nbd device'
 }
@@ -53,14 +64,14 @@ create_partitions() {
 
 	if [ "$BOOT_MODE" = "bios" ]; then
 		# BIOS: GPT with single partition marked as LegacyBIOSBootable
-		einfo "Creating GPT partition table on $dev (boot mode: bios)"
+		log "Creating GPT partition table on $dev (boot mode: bios)"
 		printf '%s\n' \
 			'label: gpt' \
 			'name=root,type=L,bootable,attrs=LegacyBIOSBootable' \
 			| sfdisk "$dev"
 	else
 		# UEFI: GPT with EFI partition + root
-		einfo "Creating GPT partition table on $dev (boot mode: uefi)"
+		log "Creating GPT partition table on $dev (boot mode: uefi)"
 		printf '%s\n' \
 			'label: gpt' \
 			'name=efi,type=U,size=128M,bootable' \
@@ -72,7 +83,10 @@ create_partitions() {
 }
 
 # Parse arguments
-[ $# -ge 1 ] || die "Usage: $PROGNAME <image-file> [setup-script]"
+if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
+	error "Usage: $PROGNAME <image-file> [setup-script]"
+	exit 2
+fi
 # Convert to absolute path (Alpine-compatible)
 case "$1" in
 	/*) IMAGE_FILE="$1" ;;
@@ -86,15 +100,15 @@ trap cleanup EXIT HUP INT TERM
 modprobe nbd max_part=16 2>/dev/null || true
 
 #-----------------------------------------------------------------------
-einfo "Creating qcow2 image: $IMAGE_FILE ($IMAGE_SIZE)"
+log "Creating qcow2 image: $IMAGE_FILE ($IMAGE_SIZE)"
 [ -f "$IMAGE_FILE" ] && die "Image already exists: $IMAGE_FILE"
 qemu-img create -f qcow2 "$IMAGE_FILE" "$IMAGE_SIZE"
 
 #-----------------------------------------------------------------------
-einfo "Attaching image as NBD device"
+log "Attaching image as NBD device"
 disk_dev=$(get_nbd)
 attach_image "$disk_dev"
-einfo "Using device: $disk_dev"
+log "Using device: $disk_dev"
 
 #-----------------------------------------------------------------------
 create_partitions "$disk_dev"
@@ -113,7 +127,7 @@ sleep 2
 [ -e "$root_dev" ] || die "Partition $root_dev not created"
 
 #-----------------------------------------------------------------------
-einfo "Creating filesystems"
+log "Creating filesystems"
 if [ "$BOOT_MODE" = "bios" ]; then
 	# BIOS boot partition doesn't need formatting
 	mkfs.ext4 -L root -O ^64bit -E nodiscard "$root_dev"
@@ -129,7 +143,7 @@ fi
 mount_dir=$(mktemp -d /tmp/$PROGNAME.XXXXXX)
 
 #-----------------------------------------------------------------------
-einfo "Mounting filesystems at $mount_dir"
+log "Mounting filesystems at $mount_dir"
 mount "$root_dev" "$mount_dir"
 
 if [ "$BOOT_MODE" = "uefi" ]; then
@@ -140,7 +154,7 @@ fi
 cd "$mount_dir"
 
 #-----------------------------------------------------------------------
-einfo "Installing minimal Alpine system"
+log "Installing minimal Alpine system"
 
 mkdir -p etc/apk/keys
 cat > etc/apk/repositories <<EOF
@@ -178,11 +192,11 @@ fi
 	nginx
 
 #-----------------------------------------------------------------------
-einfo "Setting up busybox symlinks"
+log "Setting up busybox symlinks"
 chroot . /bin/busybox --install -s
 
 #-----------------------------------------------------------------------
-einfo "Preparing chroot environment"
+log "Preparing chroot environment"
 mount -t proc none proc
 mount --bind /dev dev
 mount --bind /sys sys
@@ -194,7 +208,7 @@ nameserver 8.8.8.8
 EOF
 
 #-----------------------------------------------------------------------
-einfo "Configuring system"
+log "Configuring system"
 
 # Create ajo user with wheel group
 chroot . addgroup -g 1000 ajo
@@ -255,7 +269,7 @@ for svc in killprocs mount-ro; do
 done
 
 #-----------------------------------------------------------------------
-einfo "Generating initramfs"
+log "Generating initramfs"
 
 # Configure mkinitfs with Alpine's recommended features for VMs
 # scsi: SCSI/disk controllers (needed for most cloud providers)
@@ -270,11 +284,11 @@ kernel_version=$(chroot . ls /lib/modules/ | head -1)
 chroot . mkinitfs "$kernel_version"
 
 #-----------------------------------------------------------------------
-einfo "Installing bootloader (mode: $BOOT_MODE)"
+log "Installing bootloader (mode: $BOOT_MODE)"
 
 if [ "$BOOT_MODE" = "bios" ]; then
 	# BIOS: Install extlinux
-	einfo "Installing extlinux bootloader"
+	log "Installing extlinux bootloader"
 
 	# Find kernel and initramfs
 	kernel_file=
@@ -307,15 +321,14 @@ LABEL virt
 	APPEND root=LABEL=root console=ttyS0,115200 modules=ext4,virtio_pci,virtio_blk quiet
 EXTLINUX_EOF
 
-	einfo "Created extlinux configuration:"
-	cat boot/extlinux.conf
+	log "Created extlinux configuration: $mount_dir/boot/extlinux.conf"
 
 	# Install extlinux bootloader to /boot
-	einfo "Installing extlinux to /boot"
+	log "Installing extlinux to /boot"
 	chroot . extlinux --install /boot
 
 	# Install MBR code using gptmbr.bin for GPT
-	einfo "Writing GPT MBR code to $disk_dev"
+	log "Writing GPT MBR code to $disk_dev"
 	dd bs=440 count=1 conv=notrunc if="$mount_dir/usr/share/syslinux/gptmbr.bin" of="$disk_dev" 2>/dev/null
 	sync
 
@@ -351,7 +364,7 @@ fi
 #-----------------------------------------------------------------------
 # Execute custom setup script if provided
 if [ -n "$SETUP_SCRIPT" ] && [ -f "$SETUP_SCRIPT" ]; then
-	einfo "Executing setup script: $SETUP_SCRIPT"
+	log "Executing setup script: $SETUP_SCRIPT"
 
 	script_name=$(basename "$SETUP_SCRIPT")
 
@@ -376,7 +389,7 @@ if [ -n "$SETUP_SCRIPT" ] && [ -f "$SETUP_SCRIPT" ]; then
 fi
 
 #-----------------------------------------------------------------------
-einfo "Cleaning up"
+log "Cleaning up"
 
 # Clear APK cache
 rm -rf var/cache/apk/*
@@ -410,5 +423,4 @@ mount_dir=""
 qemu-nbd --disconnect "$disk_dev"
 disk_dev=""
 
-einfo "Image created successfully: $IMAGE_FILE"
-ls -lh "$IMAGE_FILE"
+log "Image created successfully: $IMAGE_FILE"
