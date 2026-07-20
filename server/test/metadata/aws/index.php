@@ -27,8 +27,6 @@ $metadata = [
 $path = $_SERVER['REQUEST_URI'];
 $method = $_SERVER['REQUEST_METHOD'];
 
-error_log("[AWS] $method $path from {$_SERVER['REMOTE_ADDR']}");
-
 // IMDSv2: Token generation
 if ($path === '/latest/api/token' && $method === 'PUT') {
     header('Content-Type: text/plain');

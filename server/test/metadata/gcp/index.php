@@ -51,8 +51,6 @@ $metadata = [
 $path = $_SERVER['REQUEST_URI'];
 $hasFlavorHeader = isset($_SERVER['HTTP_METADATA_FLAVOR']) && $_SERVER['HTTP_METADATA_FLAVOR'] === 'Google';
 
-error_log("[GCP] Request: $path from {$_SERVER['REMOTE_ADDR']}, Metadata-Flavor: " . ($hasFlavorHeader ? 'Google' : 'missing'));
-
 // GCP requires the Metadata-Flavor: Google header
 if (!$hasFlavorHeader && strpos($path, '/computeMetadata/') !== false) {
     http_response_code(403);

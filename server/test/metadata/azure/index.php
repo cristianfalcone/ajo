@@ -46,8 +46,6 @@ $metadata = [
 $path = $_SERVER['REQUEST_URI'];
 $hasMetadataHeader = isset($_SERVER['HTTP_METADATA']) && $_SERVER['HTTP_METADATA'] === 'true';
 
-error_log("[Azure] Request: $path from {$_SERVER['REMOTE_ADDR']}, Metadata header: " . ($hasMetadataHeader ? 'yes' : 'no'));
-
 // Azure IMDS requires the Metadata: true header
 if (!$hasMetadataHeader && strpos($path, '/metadata/') !== false) {
     http_response_code(400);

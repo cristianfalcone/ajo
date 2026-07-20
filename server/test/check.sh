@@ -233,6 +233,23 @@ space_repo=$(new_repo 'repo with spaces')
 expect_success repo-path-with-spaces "$space_repo/check.sh"
 expect_failure arguments 'usage: ./check.sh' "$clean/check.sh" unexpected
 
+logging_gate=$(new_repo logging-gate)
+mkdir "$logging_gate/test"
+cat > "$logging_gate/test/logging.test.sh" <<'EOF'
+#!/bin/sh
+set -eu
+printf '[ajo] logging fixture passed\n'
+EOF
+chmod +x "$logging_gate/test/logging.test.sh"
+expect_success logging-contract "$logging_gate/check.sh"
+cat > "$logging_gate/test/logging.test.sh" <<'EOF'
+#!/bin/sh
+set -eu
+printf '[ajo] [error] simulated logging contract failure\n' >&2
+exit 1
+EOF
+expect_failure logging-contract-failure 'logging contract failed' "$logging_gate/check.sh"
+
 for missing_command in ash shellcheck git grep mktemp rm sort; do
     missing=$(new_repo missing-$missing_command)
     fake_bin=$(path_without "$missing_command")

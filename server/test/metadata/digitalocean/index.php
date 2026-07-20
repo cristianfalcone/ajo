@@ -21,8 +21,6 @@ $metadata = [
 
 $path = $_SERVER['REQUEST_URI'];
 
-error_log("[DigitalOcean] Request: $path from {$_SERVER['REMOTE_ADDR']}");
-
 if ($path === '/metadata/v1/hostname') {
     echo $metadata['hostname'];
 } elseif ($path === '/metadata/v1/public-keys') {

@@ -287,6 +287,12 @@ $script_files
 EOF
 fi
 
+logging_contract_test=$repo_root/test/logging.test.sh
+if [ -f "$logging_contract_test" ]; then
+	run_check 'logging contract failed' \
+		ash "$logging_contract_test" || exit 1
+fi
+
 run_check 'git diff --check failed' \
 	git -C "$repo_root" diff --check || exit 1
 run_check 'git diff --cached --check failed' \

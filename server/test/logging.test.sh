@@ -4,12 +4,20 @@ set -eu
 export LC_ALL=C
 
 repo_root=$(CDPATH='' cd -- "$(dirname "$0")/.." && pwd -P)
+gate_subject=$repo_root/check.sh
 build_subject=$repo_root/build.sh
 make_subject=$repo_root/make.sh
 common_subject=$repo_root/providers/common.sh
 digitalocean_subject=$repo_root/providers/digitalocean.sh
 harness_subject=$repo_root/test/test.sh
 session_subject=$repo_root/test/session.sh
+php_log_subjects="
+$repo_root/test/metadata/ssh-key.php
+$repo_root/test/metadata/aws/index.php
+$repo_root/test/metadata/azure/index.php
+$repo_root/test/metadata/digitalocean/index.php
+$repo_root/test/metadata/gcp/index.php
+"
 
 log() {
 	printf '[ajo] %s\n' "$*"
@@ -20,8 +28,11 @@ fail() {
 	exit 1
 }
 
-for subject in "$build_subject" "$make_subject" "$common_subject" "$digitalocean_subject" "$harness_subject" "$session_subject"; do
+for subject in "$gate_subject" "$build_subject" "$make_subject" "$common_subject" "$digitalocean_subject" "$harness_subject" "$session_subject"; do
 	[ -f "$subject" ] || fail "missing subject: $subject"
+done
+printf '%s\n' "$php_log_subjects" | while IFS= read -r subject; do
+	[ -z "$subject" ] || [ -f "$subject" ] || fail "missing subject: $subject"
 done
 for required_command in cat chmod cp dirname env grep ln mkdir mktemp rm; do
 	command -v "$required_command" >/dev/null 2>&1 || fail "required command not found: $required_command"
@@ -143,6 +154,28 @@ assert_warning_lines() {
 	done < "$file"
 }
 
+assert_php_log_file() {
+	local subject=$1
+	local grep_status php_log_line php_log_lines
+
+	if php_log_lines=$(grep 'error_log' "$subject"); then
+		while IFS= read -r php_log_line || [ -n "$php_log_line" ]; do
+			case $php_log_line in
+				*"error_log('[ajo]"*|*'error_log("[ajo]'*) ;;
+				*) fail "unprefixed PHP log found: $subject" ;;
+			esac
+			case $php_log_line in
+				*'$'*) fail "dynamic PHP log found: $subject" ;;
+			esac
+		done <<EOF
+$php_log_lines
+EOF
+	else
+		grep_status=$?
+		[ "$grep_status" -eq 1 ] || fail "cannot inspect PHP logs: $subject"
+	fi
+}
+
 case_root=$temp_root/case
 fake_bin=$temp_root/bin
 mkdir "$case_root" "$fake_bin"
@@ -234,15 +267,35 @@ run_case harness-help-arity 2 env PATH="$fake_bin" "$case_root/test/test.sh" hel
 assert_empty harness-help-arity "$stdout_file"
 assert_error_lines harness-help-arity "$stderr_file"
 
-for subject in "$build_subject" "$make_subject" "$common_subject" "$digitalocean_subject" "$harness_subject"; do
+php_log_fixture=$temp_root/php-log.php
+printf '%s\n' "<?php error_log('[ajo] fixed message');" > "$php_log_fixture"
+assert_php_log_file "$php_log_fixture"
+printf '%s\n' '<?php error_log("[provider] request");' > "$php_log_fixture"
+if (assert_php_log_file "$php_log_fixture" >/dev/null 2>&1); then
+	fail 'unprefixed PHP log was accepted'
+fi
+dollar='$'
+printf '%s' '<?php error_log("[ajo] request: ' > "$php_log_fixture"
+printf '%s' "$dollar" >> "$php_log_fixture"
+printf '%s\n' 'path");' >> "$php_log_fixture"
+if (assert_php_log_file "$php_log_fixture" >/dev/null 2>&1); then
+	fail 'dynamic PHP log was accepted'
+fi
+
+for subject in "$gate_subject" "$build_subject" "$make_subject" "$common_subject" "$digitalocean_subject" "$harness_subject" "$session_subject"; do
 	if grep -Fq '==>' "$subject"; then
 		fail "legacy build marker found: $subject"
 	fi
 done
-for subject in "$build_subject" "$make_subject" "$common_subject" "$harness_subject"; do
+for subject in "$gate_subject" "$build_subject" "$make_subject" "$common_subject" "$harness_subject" "$session_subject"; do
 	if grep -Eq 'ERROR:|WARN:|Warning:|\\033' "$subject"; then
 		fail "legacy severity or ANSI decoration found: $subject"
 	fi
+done
+
+printf '%s\n' "$php_log_subjects" | while IFS= read -r subject; do
+	[ -n "$subject" ] || continue
+	assert_php_log_file "$subject"
 done
 
 log 'host logging contract tests passed'

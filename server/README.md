@@ -77,9 +77,11 @@ private-key and private-key-container filenames. Content matches and conventiona
 private-key filenames report only the affected path. If a path contains
 credential-shaped material, the diagnostic reveals neither path nor match. It
 then parses and lints every tracked or unignored local `*.sh` file and checks
-both staged and unstaged diffs for whitespace errors. The command accepts no
-arguments, does not install dependencies, and does not require root. Its
-self-contained integration test is `ash test/check.sh`.
+both staged and unstaged diffs for whitespace errors. It also runs the host
+logging contract when present, covering builder and harness streams plus
+metadata-mock diagnostics. The command accepts no arguments, does not install
+dependencies, and does not require root. Its self-contained integration tests
+are `ash test/check.sh` and `ash test/logging.test.sh`.
 
 The repository contains a legacy metadata mock and QEMU harness:
 
@@ -99,8 +101,9 @@ key remains mode `0600` inside the session's mode `0700` directory. The mocks
 still are not evidence of DigitalOcean compatibility, recovery, production
 security, or operation within the target resource budget.
 
-The harness never installs or removes host packages. Missing dependencies are
-reported for explicit installation in the dedicated builder.
+The harness never installs or removes host packages. Missing required
+dependencies are errors and `check` exits non-zero; optional readiness state is
+reported as `[ajo] [warning]` for explicit action in the dedicated builder.
 
 Shell scripts are pinned to LF line endings so Windows checkouts remain
 parseable by BusyBox ash. The static gate is available; image-build, boot, and
@@ -132,6 +135,7 @@ DigitalOcean's current [custom-image requirements](https://docs.digitalocean.com
 | `providers/gcp.sh` | Frozen GCP profile |
 | `check.sh` | Read-only secret, shell, and whitespace gate |
 | `test/check.sh` | Isolated integration tests for the repository gate |
+| `test/logging.test.sh` | Stream, severity, CLI-usage, and host-log contract |
 | `test/session.sh` | Ephemeral SSH identity and exact session-directory ownership |
 | `test/session.test.sh` | Identity, permissions, uniqueness, and cleanup tests |
 | `test/metadata/ssh-key.php` | Shared fail-closed metadata public-key validator |
