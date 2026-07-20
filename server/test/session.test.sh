@@ -21,6 +21,7 @@ for required_command in awk ssh-keygen stat; do
 	command -v "$required_command" >/dev/null 2>&1 || \
 		fail "required command not found: $required_command"
 done
+real_ssh_keygen=$(command -v ssh-keygen)
 
 test_root=$(mktemp -d /tmp/ajo-server-session-test.XXXXXX)
 case $test_root in
@@ -71,11 +72,17 @@ case $AJO_TEST_SSH_PUBLIC_KEY in
 	'ssh-ed25519 '*) ;;
 	*) fail 'generated public key is not Ed25519' ;;
 esac
+public_key_material=${AJO_TEST_SSH_PUBLIC_KEY#ssh-ed25519 }
+case $public_key_material in
+	''|*' '*) fail 'generated public key is not canonical two-field OpenSSH data' ;;
+esac
 [ "$AJO_TEST_SSH_PUBLIC_KEY" != inherited-value-must-be-replaced ] || \
 	fail 'inherited public key was not replaced'
 
 derived_public_key=$(ssh-keygen -y -f "$test_ssh_private_key_file")
-[ "$derived_public_key" = "$AJO_TEST_SSH_PUBLIC_KEY" ] || \
+derived_key_material=${derived_public_key#ssh-ed25519 }
+derived_key_material=${derived_key_material%% *}
+[ "ssh-ed25519 $derived_key_material" = "$AJO_TEST_SSH_PUBLIC_KEY" ] || \
 	fail 'public and private test keys do not match'
 first_fingerprint=$(printf '%s\n' "$AJO_TEST_SSH_PUBLIC_KEY" | ssh-keygen -lf - | awk '{print $2}')
 
@@ -116,6 +123,59 @@ unset AJO_TEST_FAILED_SESSION_RECORD
 failed_session_dir=$(cat "$failed_session_record")
 [ ! -e "$failed_session_dir" ] || fail 'failed key generation left its session directory'
 [ -z "${test_session_dir:-}" ] || fail 'failed key generation left active session state'
+
+cat > "$fake_bin/ssh-keygen" <<EOF
+#!/bin/sh
+record_next=false
+for argument in "\$@"; do
+	if [ "\$record_next" = true ]; then
+		printf '%s\n' "\$argument" > "\$AJO_TEST_FAILED_SESSION_RECORD"
+		record_next=false
+	fi
+	[ "\$argument" = -f ] && record_next=true
+	if [ "\$argument" = -y ]; then
+		case \$AJO_TEST_DERIVATION_MODE in
+			failure) exit 43 ;;
+			wrong-type) printf '%s\n' 'ssh-rsa AAAA' ; exit 0 ;;
+			invalid-data) printf '%s\n' 'ssh-ed25519 invalid! comment' ; exit 0 ;;
+		esac
+	fi
+done
+exec "$real_ssh_keygen" "\$@"
+EOF
+chmod +x "$fake_bin/ssh-keygen"
+
+expect_derivation_failure() {
+	failure_mode=$1
+	: > "$failed_session_record"
+	AJO_TEST_DERIVATION_MODE=$failure_mode
+	export AJO_TEST_DERIVATION_MODE
+	AJO_TEST_FAILED_SESSION_RECORD=$failed_session_record
+	export AJO_TEST_FAILED_SESSION_RECORD
+	PATH=$fake_bin:$original_path
+	export PATH
+	if start_test_session; then
+		fail "$failure_mode: invalid public-key derivation unexpectedly created a session"
+	fi
+	PATH=$original_path
+	export PATH
+	unset AJO_TEST_DERIVATION_MODE AJO_TEST_FAILED_SESSION_RECORD
+	[ -s "$failed_session_record" ] ||
+		fail "$failure_mode: failed public-key derivation did not record its session"
+	failed_session_dir=$(cat "$failed_session_record")
+	[ ! -e "$failed_session_dir" ] ||
+		fail "$failure_mode: failed public-key derivation left its session directory"
+	[ -z "${test_session_dir:-}" ] ||
+		fail "$failure_mode: failed public-key derivation left active session state"
+	[ -z "${test_ssh_private_key_file:-}" ] ||
+		fail "$failure_mode: failed public-key derivation left a private-key path"
+	[ -z "${AJO_TEST_SSH_PUBLIC_KEY:-}" ] ||
+		fail "$failure_mode: failed public-key derivation left exported public data"
+}
+
+expect_derivation_failure failure
+expect_derivation_failure wrong-type
+expect_derivation_failure invalid-data
 
 start_test_session
 second_fingerprint=$(printf '%s\n' "$AJO_TEST_SSH_PUBLIC_KEY" | ssh-keygen -lf - | awk '{print $2}')

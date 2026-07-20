@@ -92,13 +92,24 @@ start_test_session() {
 		return 1
 	}
 
-	if ! AJO_TEST_SSH_PUBLIC_KEY=$(ssh-keygen -y -f "$test_ssh_private_key_file"); then
+	if ! derived_public_key=$(ssh-keygen -y -f "$test_ssh_private_key_file"); then
 		test_session_error 'cannot derive ephemeral test SSH public key'
 		rollback_test_session
 		return 1
 	fi
-	case $AJO_TEST_SSH_PUBLIC_KEY in
-		'ssh-ed25519 '*) ;;
+	case $derived_public_key in
+		'ssh-ed25519 '*)
+			public_key_material=${derived_public_key#ssh-ed25519 }
+			public_key_material=${public_key_material%% *}
+			case $public_key_material in
+				''|*[!A-Za-z0-9+/=]*)
+					test_session_error 'generated test SSH key has invalid public data'
+					rollback_test_session
+					return 1
+					;;
+			esac
+			AJO_TEST_SSH_PUBLIC_KEY="ssh-ed25519 $public_key_material"
+			;;
 		*)
 			test_session_error 'generated test SSH key has an unexpected type'
 			rollback_test_session
