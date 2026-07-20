@@ -78,7 +78,7 @@ doas ./test/test.sh cleanup
 
 The harness uses simulated metadata and a fixed test-only SSH key. It is not evidence of DigitalOcean compatibility, recovery, production security, or operation within the target resource budget.
 
-The modernization baseline is not green. The repository does not yet enforce LF line endings, so a Windows checkout can make BusyBox ash scripts fail to parse.
+The modernization baseline is not green. Shell scripts are pinned to LF line endings so Windows checkouts remain parseable by BusyBox ash; broader static and boot gates are still incomplete.
 
 ## Known release blockers
 
