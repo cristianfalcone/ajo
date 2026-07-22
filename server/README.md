@@ -47,7 +47,10 @@ flowchart LR
 
 ## Build environment
 
-Run the builder from the repository root on an Alpine Linux host with root access, outbound access to Alpine repositories, QEMU/NBD support, and the required block-device tools.
+Run the builder from the repository root on a dedicated disposable Alpine Linux
+host with root access, outbound access to Alpine repositories, QEMU/NBD support,
+and the complete build toolchain already installed. Preinstall dependencies for
+baseline runs so the measured builder does not add or remove host packages.
 
 The current interface is:
 
@@ -58,7 +61,7 @@ doas ./build.sh digitalocean
 The output name is `ajo-digitalocean-YYYY-MM-DD-HHMM.qcow2.bz2`. The command creates a local artifact; it does not upload an image or mutate DigitalOcean.
 
 > [!WARNING]
-> `build.sh` installs its dependency set when any command is missing, then removes the whole set. That can remove packages which already existed. Use a disposable builder.
+> The legacy fallback in `build.sh` installs its whole dependency set when any required build command is missing, then removes that whole set. This can remove packages which already existed. Phase 2 therefore requires a fully provisioned disposable builder and does not rely on this fallback.
 
 The script also accepts `aws`, `azure`, `gcp`, and `all`, but those profiles are frozen and are not part of the active support surface.
 
@@ -90,6 +93,114 @@ measures neither installed bytes nor dependency cost; and `df` does not report
 reserved blocks separately. These metrics are the input to a baseline, not a
 resource budget or DigitalOcean compatibility claim by themselves.
 
+## Provenanced current-image baseline
+
+From a clean checkout in the dedicated Alpine builder, with all build and QEMU
+dependencies already installed, capture the current DigitalOcean baseline with:
+
+```sh
+doas ./test/test.sh baseline digitalocean --output ../ajo-baseline-evidence
+```
+
+The command owns the build it measures, refuses a pre-existing build receipt or
+DigitalOcean artifact, fixes QEMU at 512 MiB/1 vCPU without changing the normal
+test defaults, and boots only a converted copy. It records the clean checkout's
+commit and tree, materializes that commit in a private same-filesystem snapshot,
+and runs the build, collectors, fixtures, and guest test inputs from that
+snapshot. Git access to the original checkout uses an exact command-scoped
+`safe.directory` exception with system and global Git configuration disabled;
+the command does not mutate persistent Git configuration. The materialized tree
+is checked against the recorded tree initially,
+after the build and artifact checks, and immediately before a passing result is
+finalized. The existing builder's `CI=true` `version-digitalocean` file is
+validated as a regular one-line receipt, identified, read, and removed from the
+private snapshot before only its two named image outputs are allowed as
+untracked entries. Publication reserves a new
+private output directory with create-only `mkdir`, populates it with verified
+same-filesystem hard links, removes staging, and installs `commit.tsv` last. The
+directory can therefore exist in an incomplete state during finalization. It
+does not upload an image or contact DigitalOcean or Cloudflare. The workload
+probe does contact the public container registry for an Alpine image pinned by
+digest.
+
+The artifact schema is `ajo.baseline.digitalocean.v1`. A complete `pass`
+contains the source commit and clean-tree provenance; builder/tool versions;
+configured QEMU memory/CPU plus guest-observed memory and CPU reconciliation;
+monotonic build, SSH, observable-bootstrap, pull, and start durations; pristine
+qcow2 virtual/allocated/file/compressed sizes and digests; an idle pre-workload
+snapshot after a five-second quiescence interval for host and
+filesystem/reserved-block metrics; the complete
+installed APK set with bytes, direct dependencies, provided capabilities, and
+world roots. `package-closures.tsv` resolves the installed graph with
+`apk dot --installed` and records, for every package, the unique direct plus
+indirect dependency count and installed bytes, excluding the package itself.
+It also preserves the canonical resolved direct-package edges used for that
+calculation, and final validation recomputes each closure and reconciles every
+edge with the package requirements and provided capabilities. Primary and
+provided versions are syntax-checked in one offline `apk version -c` batch;
+`=`, `<`, `<=`, `>`, and `>=` edges are evaluated with quoted arguments through
+`apk version -t`; negative constraints are checked against every installed
+package and capability. Fuzzy (`~`, `<~`, `>~`) and identity-hash (`><`)
+constraints fail closed because that comparison is not exposed by
+`apk version -t`;
+per-process RSS after at most three snapshot attempts, with every
+enumerated PID retained as an auditable row, unavailable fields marked rather
+than invented, strict `Kthread: 1` entries without `VmRSS` recorded explicitly
+as kernel threads with zero userspace RSS, and a complete `pass` requiring zero
+skipped rows;
+collector/session ancestry is explicitly marked and excluded from the idle sum;
+and OpenRC runlevel-link, unique-enabled, and started-service counts. It also
+contains pinned and guest-time-bounded Podman pull/start evidence, conditional
+time-bounded nginx timing reconciled with the service inventory, metadata and QEMU logs, and
+verified SHA-256 checksums covering the final manifest (including `result`) and
+every regular evidence file. Bootstrap duration means the first post-SSH observation of
+`/var/lib/ajo/.bootstrapped`, not the exact internal completion instant.
+
+`build-resources-{before,after}.tsv` records only transient NBD connections,
+mounts, and the type plus device/inode identity of the current builder's
+`/tmp/make.*` and `/tmp/tmp.*` paths; the snapshots must match exactly. The
+inspection is read-only and does not create, remove, or reinterpret persistent
+builder state.
+
+Consumers must treat an output as unpublished unless `commit.tsv` is a regular
+file with schema `ajo.baseline.commit.v1`, the same `result` as the manifest,
+and the SHA-256 of the published `checksums.sha256`; they must then verify the
+indexed evidence checksums. A missing or invalid marker means incomplete. If
+the publisher cannot record the reserved directory identity, it fails closed
+and preserves that uncertain path for explicit inspection instead of deleting
+it.
+
+This is a repeatable measurement procedure with recorded provenance, not a
+hermetic or bit-reproducible build. Alpine repositories and guest build inputs
+remain mutable until the input-sealing work in Phase 4 is complete, so two runs
+of the same commit can legitimately resolve different packages or image
+digests; the evidence records what each run actually used.
+
+An expected build or runtime failure still publishes a `fail` artifact with the
+first failed stage and available logs, then exits nonzero. Unexpected evidence
+or cleanup failures also exit nonzero. Owned processes, metadata networking,
+receipts, the immutable source snapshot, and the test session are finalized
+before a `pass` becomes visible;
+the exit trap remains a retry safety net. A `pass` means that the evidence set is
+complete and internally valid; it does not mean that future budgets pass, that
+the image is releasable, or that live DigitalOcean compatibility was proven.
+After source and artifact verification, the built `.qcow2` and `.qcow2.bz2` are
+published create-only into the original checkout as verified hard links. They
+remain explicit local build outputs even if a later metadata, QEMU, guest, or
+workload gate makes the baseline artifact `fail`, matching the build-output
+lifecycle rather than the evidence lifecycle. Their inode identities and
+recorded SHA-256 content are checked again before baseline finalization; they
+must still be cleaned by exact path when no longer needed.
+
+`.github/workflows/digitalocean-baseline.yml` is the CI publication path. It is
+manual-only, accepts only `master`, uses an Alpine 3.24.1 container pinned by
+digest on an ephemeral GitHub-hosted runner, uploads pass or failure evidence
+for 30 days, and has no DigitalOcean or Cloudflare credentials. It fails closed
+when the hosted kernel lacks NBD rather than changing the build environment.
+Committing the workflow is not evidence that this gate passed: the gate remains
+unverified until an explicitly authorized dispatch uploads an artifact whose
+internal checksums verify.
+
 ## Local test harness
 
 Run the read-only repository gate from an Alpine environment with BusyBox ash,
@@ -110,8 +221,11 @@ both staged and unstaged diffs for whitespace errors. It also runs the host
 logging contract when present, covering builder and harness streams plus
 metadata-mock diagnostics. The command accepts no arguments, does not install
 dependencies, and does not require root. Its self-contained integration tests
-are `ash test/check.sh`, `ash test/logging.test.sh`, and
-`ash test/measure.test.sh`.
+include `ash test/check.sh`, `ash test/logging.test.sh`,
+`ash test/measure.test.sh`, `ash test/session.test.sh`,
+`ash test/baseline.test.sh`,
+`ash test/baseline-run.test.sh`, `ash test/baseline-ci.test.sh`,
+`ash test/guest-baseline.test.sh`, and `ash test/readiness.test.sh`.
 
 The repository contains a legacy metadata mock and QEMU harness:
 
@@ -155,6 +269,7 @@ DigitalOcean's current [custom-image requirements](https://docs.digitalocean.com
 
 | Path | Responsibility |
 | --- | --- |
+| `.github/workflows/digitalocean-baseline.yml` | Manual master-only CI baseline and evidence upload |
 | `build.sh` | Legacy orchestration, dependency handling, and provider output conversion |
 | `make.sh` | Disk layout, Alpine rootfs, bootloader, packages, and service enablement |
 | `metadata.sh` | Shared metadata HTTP client installed into the guest |
@@ -168,6 +283,15 @@ DigitalOcean's current [custom-image requirements](https://docs.digitalocean.com
 | `test/check.sh` | Isolated integration tests for the repository gate |
 | `test/logging.test.sh` | Stream, severity, CLI-usage, and host-log contract |
 | `test/measure.test.sh` | Host-measurement schema, validation, and fail-closed contract |
+| `test/baseline.sh` | Atomic baseline artifact ownership, validation, and publication |
+| `test/baseline-run.sh` | DigitalOcean build, 512 MiB QEMU, measurement, and evidence orchestration |
+| `test/baseline.test.sh` | Artifact race, schema, checksum, and cleanup contract |
+| `test/baseline-run.test.sh` | Complete/failing baseline orchestration with isolated fakes |
+| `test/baseline-ci.test.sh` | Manual trigger, immutable action, privilege, and artifact-upload workflow contract |
+| `test/guest-baseline.sh` | Read-only guest filesystem, APK, process, and OpenRC inventory |
+| `test/guest-baseline.test.sh` | Guest collector schemas, validation, and cleanup contract |
+| `test/readiness.sh` | Bounded HTTP readiness used before nginx verification and timing |
+| `test/readiness.test.sh` | HTTP success, timeout, arity, and retry-budget contract |
 | `test/session.sh` | Ephemeral SSH identity and exact session-directory ownership |
 | `test/session.test.sh` | Identity, permissions, uniqueness, and cleanup tests |
 | `test/metadata/ssh-key.php` | Shared fail-closed metadata public-key validator |

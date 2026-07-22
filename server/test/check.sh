@@ -267,6 +267,108 @@ exit 1
 EOF
 expect_failure measurement-contract-failure 'host measurement contract failed' "$measurement_gate/check.sh"
 
+session_gate=$(new_repo session-gate)
+mkdir "$session_gate/test"
+cat > "$session_gate/test/session.test.sh" <<'EOF'
+#!/bin/sh
+set -eu
+printf '[ajo] test session fixture passed\n'
+EOF
+chmod +x "$session_gate/test/session.test.sh"
+expect_success session-contract "$session_gate/check.sh"
+cat > "$session_gate/test/session.test.sh" <<'EOF'
+#!/bin/sh
+set -eu
+printf '[ajo] [error] simulated test session contract failure\n' >&2
+exit 1
+EOF
+expect_failure session-contract-failure 'test session contract failed' "$session_gate/check.sh"
+
+baseline_gate=$(new_repo baseline-gate)
+mkdir "$baseline_gate/test"
+cat > "$baseline_gate/test/baseline.test.sh" <<'EOF'
+#!/bin/sh
+set -eu
+printf '[ajo] baseline artifact fixture passed\n'
+EOF
+chmod +x "$baseline_gate/test/baseline.test.sh"
+expect_success baseline-artifact-contract "$baseline_gate/check.sh"
+cat > "$baseline_gate/test/baseline.test.sh" <<'EOF'
+#!/bin/sh
+set -eu
+printf '[ajo] [error] simulated baseline artifact contract failure\n' >&2
+exit 1
+EOF
+expect_failure baseline-artifact-contract-failure 'baseline artifact contract failed' "$baseline_gate/check.sh"
+
+baseline_runner_gate=$(new_repo baseline-runner-gate)
+mkdir "$baseline_runner_gate/test"
+cat > "$baseline_runner_gate/test/baseline-run.test.sh" <<'EOF'
+#!/bin/sh
+set -eu
+printf '[ajo] baseline runner fixture passed\n'
+EOF
+chmod +x "$baseline_runner_gate/test/baseline-run.test.sh"
+expect_success baseline-runner-contract "$baseline_runner_gate/check.sh"
+cat > "$baseline_runner_gate/test/baseline-run.test.sh" <<'EOF'
+#!/bin/sh
+set -eu
+printf '[ajo] [error] simulated baseline runner contract failure\n' >&2
+exit 1
+EOF
+expect_failure baseline-runner-contract-failure 'baseline runner contract failed' "$baseline_runner_gate/check.sh"
+
+baseline_ci_gate=$(new_repo baseline-ci-gate)
+mkdir "$baseline_ci_gate/test"
+cat > "$baseline_ci_gate/test/baseline-ci.test.sh" <<'EOF'
+#!/bin/sh
+set -eu
+printf '[ajo] baseline CI fixture passed\n'
+EOF
+chmod +x "$baseline_ci_gate/test/baseline-ci.test.sh"
+expect_success baseline-ci-contract "$baseline_ci_gate/check.sh"
+cat > "$baseline_ci_gate/test/baseline-ci.test.sh" <<'EOF'
+#!/bin/sh
+set -eu
+printf '[ajo] [error] simulated baseline CI contract failure\n' >&2
+exit 1
+EOF
+expect_failure baseline-ci-contract-failure 'baseline CI contract failed' "$baseline_ci_gate/check.sh"
+
+readiness_gate=$(new_repo readiness-gate)
+mkdir "$readiness_gate/test"
+cat > "$readiness_gate/test/readiness.test.sh" <<'EOF'
+#!/bin/sh
+set -eu
+printf '[ajo] readiness fixture passed\n'
+EOF
+chmod +x "$readiness_gate/test/readiness.test.sh"
+expect_success readiness-contract "$readiness_gate/check.sh"
+cat > "$readiness_gate/test/readiness.test.sh" <<'EOF'
+#!/bin/sh
+set -eu
+printf '[ajo] [error] simulated readiness contract failure\n' >&2
+exit 1
+EOF
+expect_failure readiness-contract-failure 'readiness contract failed' "$readiness_gate/check.sh"
+
+guest_baseline_gate=$(new_repo guest-baseline-gate)
+mkdir "$guest_baseline_gate/test"
+cat > "$guest_baseline_gate/test/guest-baseline.test.sh" <<'EOF'
+#!/bin/sh
+set -eu
+printf '[ajo] guest baseline fixture passed\n'
+EOF
+chmod +x "$guest_baseline_gate/test/guest-baseline.test.sh"
+expect_success guest-baseline-contract "$guest_baseline_gate/check.sh"
+cat > "$guest_baseline_gate/test/guest-baseline.test.sh" <<'EOF'
+#!/bin/sh
+set -eu
+printf '[ajo] [error] simulated guest baseline contract failure\n' >&2
+exit 1
+EOF
+expect_failure guest-baseline-contract-failure 'guest baseline contract failed' "$guest_baseline_gate/check.sh"
+
 for missing_command in ash shellcheck git grep mktemp rm sort; do
     missing=$(new_repo missing-$missing_command)
     fake_bin=$(path_without "$missing_command")

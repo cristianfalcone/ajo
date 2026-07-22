@@ -13,10 +13,27 @@ test_ssh_private_key_file=
 # The module path is resolved from this checkout at runtime.
 # shellcheck disable=SC1090,SC1091
 . "$SCRIPT_DIR/session.sh"
+# shellcheck disable=SC1090,SC1091
+. "$SCRIPT_DIR/baseline.sh"
+# shellcheck disable=SC1090,SC1091
+. "$SCRIPT_DIR/baseline-run.sh"
+# shellcheck disable=SC1090,SC1091
+. "$SCRIPT_DIR/readiness.sh"
 
 QEMU_PID=
 PHP_PID=
 METADATA_ALIAS_CREATED=false
+# Consumed by baseline lifecycle helpers in the sourced runner module.
+# shellcheck disable=SC2034
+BASELINE_BUILD_RECEIPT=
+# shellcheck disable=SC2034
+BASELINE_BUILD_RECEIPT_CREATED=false
+# shellcheck disable=SC2034
+BASELINE_BUILD_RECEIPT_ID=
+pending_test_signal_status=
+final_test_cleanup_status=0
+test_cleanup_active=false
+test_lifecycle_critical=false
 
 prefix_stream() {
     local prefix=$1
@@ -48,6 +65,7 @@ Subcommands:
   check                            Check requirements without changing the host
   start <provider>                 Run an owned metadata service until interrupted
   test <provider> [image] [--interactive]  Test an image in one owned session
+  baseline digitalocean --output <new-dir>  Build and capture the 512 MiB baseline
   status                           Show current test environment status
 
 Providers:
@@ -81,6 +99,9 @@ Examples:
 
   # Test specific image file
   doas ./test.sh test aws ../ajo-aws-*.raw
+
+  # Capture a versioned local DigitalOcean baseline artifact
+  doas ./test.sh baseline digitalocean --output ../baseline-evidence
 
   # Show status
   ./test.sh status
@@ -237,39 +258,199 @@ require_root() {
     fi
 }
 
-cleanup_test_run() {
-    test_status=$?
-    cleanup_failed=false
-    trap - EXIT HUP INT TERM
-    set +e
-
-    stop_test_session_process "$QEMU_PID" || cleanup_failed=true
-    QEMU_PID=
-
-    stop_test_session_process "$PHP_PID" || cleanup_failed=true
-    PHP_PID=
-
-    if [ "$METADATA_ALIAS_CREATED" = true ]; then
-        ip addr del 169.254.169.254/32 dev lo 2>/dev/null || cleanup_failed=true
-    fi
-    METADATA_ALIAS_CREATED=false
-
-    remove_test_session || cleanup_failed=true
-    if $cleanup_failed; then
-        error 'Failed to clean up owned test resources'
-        [ "$test_status" -ne 0 ] || test_status=1
-    fi
-    exit "$test_status"
+capture_metadata_network_state() {
+    run_test_signal_isolated_command ip addr show lo 2>/dev/null
 }
 
-setup_metadata_network() {
-    metadata_ip=169.254.169.254
-    if ip addr show lo 2>/dev/null | grep -q "$metadata_ip"; then
+metadata_network_state_has_alias() {
+    local metadata_state=$1
+    local metadata_ip=$2
+    local metadata_field
+    local metadata_previous=
+    local metadata_found=false
+    local metadata_glob_was_disabled=false
+
+    case $- in
+        *f*) metadata_glob_was_disabled=true ;;
+        *) set -f ;;
+    esac
+    # Deliberate field splitting parses ip(8) whitespace-delimited tokens.
+    # Globbing is disabled so untrusted interface names remain inert data.
+    # shellcheck disable=SC2086
+    set -- $metadata_state
+    for metadata_field do
+        if [ "$metadata_previous" = inet ] && \
+            [ "$metadata_field" = "$metadata_ip/32" ]; then
+            metadata_found=true
+            break
+        fi
+        metadata_previous=$metadata_field
+    done
+    [ "$metadata_glob_was_disabled" = true ] || set +f
+    [ "$metadata_found" = true ]
+}
+
+remove_metadata_network() {
+    local metadata_ip=169.254.169.254
+    local metadata_delete_status
+    local metadata_state
+
+    [ "$METADATA_ALIAS_CREATED" = true ] || return 0
+    if run_test_signal_isolated_command \
+        ip addr del "$metadata_ip/32" dev lo >/dev/null 2>&1; then
+        metadata_delete_status=0
+    else
+        metadata_delete_status=$?
+    fi
+    if ! metadata_state=$(capture_metadata_network_state); then
+        error 'Cannot reconcile owned metadata address after removal'
+        return 1
+    fi
+    if ! metadata_network_state_has_alias "$metadata_state" "$metadata_ip"; then
         METADATA_ALIAS_CREATED=false
         return 0
     fi
-    ip addr add "$metadata_ip/32" dev lo
-    METADATA_ALIAS_CREATED=true
+    if [ "$metadata_delete_status" -ne 0 ]; then
+        error 'Cannot remove owned metadata address from loopback'
+    else
+        error 'Owned metadata address remained after removal'
+    fi
+    return 1
+}
+
+exit_on_final_test_cleanup_signal() {
+    if [ "$final_test_cleanup_status" -ne 0 ]; then
+        exit "$final_test_cleanup_status"
+    fi
+    if [ -n "$pending_test_signal_status" ]; then
+        exit "$pending_test_signal_status"
+    fi
+    exit "$1"
+}
+
+install_final_test_cleanup_signal_traps() {
+    trap 'exit_on_final_test_cleanup_signal 129' HUP
+    trap 'exit_on_final_test_cleanup_signal 130' INT
+    trap 'exit_on_final_test_cleanup_signal 143' TERM
+}
+
+cleanup_test_worker() {
+    trap '' HUP INT TERM
+    cleanup_failed=false
+    set +e
+
+    remove_metadata_network || cleanup_failed=true
+
+    abandon_baseline_artifact || cleanup_failed=true
+
+    remove_baseline_build_receipt || cleanup_failed=true
+
+    cleanup_baseline_build_outputs || cleanup_failed=true
+
+    cleanup_baseline_source || cleanup_failed=true
+
+    remove_test_session || cleanup_failed=true
+    [ "$cleanup_failed" = false ]
+}
+
+wait_for_test_cleanup_worker() {
+    wait_for_test_child_completion "$1"
+}
+
+cleanup_test_run() {
+    test_status=$? test_cleanup_active=true
+    trap - EXIT
+    set +e
+    cleanup_process_failed=false
+    test_process_stop_result=fail
+    stop_test_session_process "$QEMU_PID"
+    [ "$test_process_stop_result" = pass ] || cleanup_process_failed=true
+    QEMU_PID=
+    test_process_stop_result=fail
+    stop_test_session_process "$PHP_PID"
+    [ "$test_process_stop_result" = pass ] || cleanup_process_failed=true
+    PHP_PID=
+    cleanup_test_worker &
+    cleanup_worker_pid=$!
+    if wait_for_test_cleanup_worker "$cleanup_worker_pid"; then
+        cleanup_worker_status=0
+    else
+        cleanup_worker_status=$?
+    fi
+    if [ "$cleanup_process_failed" = true ] || \
+        [ "$cleanup_worker_status" -ne 0 ]; then
+        error 'Failed to clean up owned test resources'
+        [ "$test_status" -ne 0 ] || test_status=1
+    fi
+    final_test_cleanup_status=$test_status
+    install_final_test_cleanup_signal_traps
+    if [ "$final_test_cleanup_status" -eq 0 ] && \
+        [ -n "$pending_test_signal_status" ]; then
+        final_test_cleanup_status=$pending_test_signal_status
+    fi
+    # Read by the installed signal traps in the sourced session module.
+    # shellcheck disable=SC2034
+    test_cleanup_active=false
+    exit "$final_test_cleanup_status"
+}
+
+setup_metadata_network() {
+    local metadata_ip=169.254.169.254
+    local metadata_state
+    local metadata_add_status
+    local metadata_inspection_status
+
+    if ! metadata_state=$(capture_metadata_network_state); then
+        error 'Cannot inspect metadata address on loopback'
+        return 1
+    fi
+    if metadata_network_state_has_alias "$metadata_state" "$metadata_ip"; then
+        METADATA_ALIAS_CREATED=false
+        return 0
+    fi
+
+    # The dedicated harness owns this exact alias lifecycle; another root
+    # writer changing it between observations is outside the local test model.
+    # Read by the installed signal traps in the sourced session module.
+    # shellcheck disable=SC2034
+    test_lifecycle_critical=true
+    if run_test_signal_isolated_command \
+        ip addr add "$metadata_ip/32" dev lo >/dev/null 2>&1; then
+        metadata_add_status=0
+    else
+        metadata_add_status=$?
+    fi
+    if metadata_state=$(capture_metadata_network_state); then
+        metadata_inspection_status=0
+    else
+        metadata_inspection_status=$?
+    fi
+
+    if [ "$metadata_add_status" -eq 0 ] || \
+        [ "$metadata_inspection_status" -ne 0 ]; then
+        METADATA_ALIAS_CREATED=true
+    elif metadata_network_state_has_alias "$metadata_state" "$metadata_ip"; then
+        METADATA_ALIAS_CREATED=true
+    else
+        METADATA_ALIAS_CREATED=false
+    fi
+
+    if [ "$metadata_add_status" -ne 0 ]; then
+        error 'Cannot add metadata address to loopback'
+        finish_test_lifecycle_critical 1 || return 1
+        return 1
+    fi
+    if [ "$metadata_inspection_status" -ne 0 ]; then
+        error 'Cannot reconcile metadata address on loopback'
+        finish_test_lifecycle_critical 1 || return 1
+        return 1
+    fi
+    if ! metadata_network_state_has_alias "$metadata_state" "$metadata_ip"; then
+        error 'Metadata address was not present after creation'
+        finish_test_lifecycle_critical 1 || return 1
+        return 1
+    fi
+    finish_test_lifecycle_critical 0
 }
 
 start_metadata_service() {
@@ -283,8 +464,13 @@ start_metadata_service() {
         return 1
     }
 
+    begin_test_process_launch
     php -S "$metadata_ip:80" -t "$metadata_dir" > "$metadata_log" 2>&1 &
     PHP_PID=$!
+    if ! finish_test_process_launch "$PHP_PID"; then
+        error 'Cannot capture metadata service process ownership'
+        return 1
+    fi
     sleep 1
     if ! kill -0 "$PHP_PID" 2>/dev/null; then
         wait "$PHP_PID" 2>/dev/null || true
@@ -530,9 +716,16 @@ find_image() {
 }
 
 prepare_image() {
-    image="$1"
-    provider="$2"
-    test_image="$test_session_dir/test-${provider}.img"
+    local image="$1"
+    local provider="$2"
+    local test_image="$test_session_dir/test-${provider}.img"
+    local temp_qcow2=
+    local prepare_status=0
+
+    if [ -e "$test_image" ] || [ -L "$test_image" ]; then
+        error 'Prepared test image path already exists'
+        return 1
+    fi
 
     # Convert to raw format for testing
     case "$image" in
@@ -540,29 +733,72 @@ prepare_image() {
             case $image in
                 *.bz2)
                     temp_qcow2="$test_session_dir/temp-${provider}.qcow2"
-                    bunzip2 -kc "$image" > "$temp_qcow2"
-                    qemu-img convert -f qcow2 -O raw "$temp_qcow2" "$test_image"
-                    rm -f "$temp_qcow2"
+                    if [ -e "$temp_qcow2" ] || [ -L "$temp_qcow2" ]; then
+                        error 'Temporary qcow2 path already exists'
+                        return 1
+                    fi
+                    if ! bunzip2 -kc "$image" > "$temp_qcow2" 2>/dev/null; then
+                        error 'Cannot decompress test image'
+                        prepare_status=1
+                    elif ! qemu-img convert -f qcow2 -O raw \
+                        "$temp_qcow2" "$test_image" >/dev/null 2>&1; then
+                        error 'Cannot convert qcow2 test image to raw'
+                        prepare_status=1
+                    fi
+                    if [ -e "$temp_qcow2" ] || [ -L "$temp_qcow2" ]; then
+                        if ! rm -f -- "$temp_qcow2" 2>/dev/null; then
+                            error 'Cannot remove temporary qcow2 test image'
+                            prepare_status=1
+                        fi
+                    fi
                     ;;
                 *)
-                    qemu-img convert -f qcow2 -O raw "$image" "$test_image"
+                    if ! qemu-img convert -f qcow2 -O raw \
+                        "$image" "$test_image" >/dev/null 2>&1; then
+                        error 'Cannot convert qcow2 test image to raw'
+                        prepare_status=1
+                    fi
                     ;;
             esac
             ;;
         *.raw.tar.gz)
-            tar -xzOf "$image" > "$test_image"
+            if ! tar -xzOf "$image" > "$test_image" 2>/dev/null; then
+                error 'Cannot extract raw test image'
+                prepare_status=1
+            fi
             ;;
         *.vhd)
-            qemu-img convert -f vpc -O raw "$image" "$test_image"
+            if ! qemu-img convert -f vpc -O raw \
+                "$image" "$test_image" >/dev/null 2>&1; then
+                error 'Cannot convert VHD test image to raw'
+                prepare_status=1
+            fi
             ;;
         *.raw)
-            cp "$image" "$test_image"
+            if ! cp -- "$image" "$test_image" 2>/dev/null; then
+                error 'Cannot copy raw test image'
+                prepare_status=1
+            fi
             ;;
         *)
             error "Unsupported image format: $image"
-            exit 1
+            prepare_status=1
             ;;
     esac
+
+    if [ "$prepare_status" -eq 0 ] && \
+        { [ ! -f "$test_image" ] || [ -L "$test_image" ]; }; then
+        error 'Prepared raw test image is not a regular file'
+        prepare_status=1
+    fi
+    if [ "$prepare_status" -ne 0 ]; then
+        if [ -e "$test_image" ] || [ -L "$test_image" ]; then
+            if ! rm -f -- "$test_image" 2>/dev/null; then
+                error 'Cannot remove partial raw test image'
+            fi
+        fi
+        return 1
+    fi
 
     printf '%s\n' "$test_image"
 }
@@ -613,46 +849,26 @@ test_metadata_service() {
     log "Metadata service responded for $provider"
 }
 
-wait_for_ssh() {
-    ssh_port="${1:-2222}"
-    max_wait="${2:-120}"
-
-    log "Waiting for SSH on port $ssh_port (max ${max_wait}s)"
-
-    start_time=$(date +%s)
-    while true; do
-        current_time=$(date +%s)
-        elapsed=$((current_time - start_time))
-
-        if [ "$elapsed" -ge "$max_wait" ]; then
-            error "SSH did not become available within ${max_wait}s"
-            return 1
-        fi
-
-        # Try to actually run a command via SSH (not just check port)
-        # This ensures bootstrap is complete and system is fully ready
-        if ssh -o StrictHostKeyChecking=no \
-               -o UserKnownHostsFile=/dev/null \
-               -o ConnectTimeout=2 \
-               -o LogLevel=ERROR \
-               -i "$test_ssh_private_key_file" \
-               -p "$ssh_port" \
-               ajo@localhost "hostname" >/dev/null 2>&1; then
-            log "SSH is available (took ${elapsed}s)"
-            return 0
-        fi
-
-        sleep 2
-    done
-}
-
 run_ssh_command() {
     ssh_port="${1:-2222}"
     command="$2"
+    ssh_command_timeout=${3:-120}
 
-    ssh -o StrictHostKeyChecking=no \
+    case $ssh_port in
+        ''|0|*[!0-9]*) return 1 ;;
+    esac
+    [ "$ssh_port" -le 65535 ] 2>/dev/null || return 1
+    case $ssh_command_timeout in
+        ''|0|*[!0-9]*) return 1 ;;
+    esac
+    [ "$ssh_command_timeout" -le 3600 ] 2>/dev/null || return 1
+
+    busybox timeout -s KILL "$ssh_command_timeout" \
+        ssh -o StrictHostKeyChecking=no \
         -o UserKnownHostsFile=/dev/null \
         -o ConnectTimeout=5 \
+        -o ServerAliveInterval=5 \
+        -o ServerAliveCountMax=3 \
         -o LogLevel=ERROR \
         -i "$test_ssh_private_key_file" \
         -p "$ssh_port" \
@@ -752,7 +968,8 @@ verify_vm_configuration() {
     # Test 6: Check HTTP response
     log 'Test 6: checking HTTP response'
     http_port="${AJO_TEST_HTTP_PORT:-8080}"
-    if http_response=$(wget -qO- "http://localhost:$http_port" 2>/dev/null); then
+    if wait_for_http "$http_port" 15 && \
+        http_response=$(fetch_http_body "$http_port" 15); then
         if printf '%s\n' "$http_response" | grep -q "ajo deployment server"; then
             log 'nginx is serving the expected default page'
             test_passed=$((test_passed + 1))
@@ -846,6 +1063,7 @@ start_vm() {
         log 'Starting VM in background'
         log "QEMU log: $qemu_log"
 
+        begin_test_process_launch
         # shellcheck disable=SC2086
         qemu-system-x86_64 \
             -machine q35 \
@@ -859,6 +1077,10 @@ start_vm() {
             -display none \
             -serial file:"$qemu_log" &
         QEMU_PID=$!
+        if ! finish_test_process_launch "$QEMU_PID"; then
+            error 'Cannot capture QEMU process ownership'
+            return 1
+        fi
         sleep 1
         kill -0 "$QEMU_PID" 2>/dev/null || {
             error 'QEMU failed to start'
@@ -877,6 +1099,7 @@ start_vm() {
         log 'Press Ctrl+C to stop the VM'
 
         # Keep an exact child PID while QEMU uses the caller's terminal.
+        begin_test_process_launch
         # shellcheck disable=SC2086
         qemu-system-x86_64 \
             -machine q35 \
@@ -890,6 +1113,10 @@ start_vm() {
             -nographic \
             -serial mon:stdio </dev/tty >/dev/tty 2>/dev/tty &
         QEMU_PID=$!
+        if ! finish_test_process_launch "$QEMU_PID"; then
+            error 'Cannot capture QEMU process ownership'
+            return 1
+        fi
         if wait "$QEMU_PID"; then
             qemu_status=0
         else
@@ -913,6 +1140,9 @@ case "$subcommand" in
         ;;
     start)
         cmd_start "$@"
+        ;;
+    baseline)
+        cmd_baseline "$@"
         ;;
     test)
         cmd_test "$@"

@@ -1,0 +1,171 @@
+name: DigitalOcean baseline
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: digitalocean-baseline-master
+  cancel-in-progress: false
+
+jobs:
+  baseline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      ALPINE_IMAGE: docker.io/library/alpine:3.24.1@sha256:28bd5fe8b56d1bd048e5babf5b10710ebe0bae67db86916198a6eec434943f8b
+      AJO_CI_CONTAINER: ajo-baseline-${{ github.run_id }}-${{ github.run_attempt }}
+
+    steps:
+      - name: Reject non-master ref
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          test "$GITHUB_REF" = refs/heads/master
+
+      - name: Check out source
+        # actions/checkout v6.0.2
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+
+      - name: Build and measure in Alpine
+        id: baseline
+        continue-on-error: true
+        timeout-minutes: 90
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          evidence_dir="$RUNNER_TEMP/ajo-baseline"
+          mkdir -p "$evidence_dir"
+          exec > >(tee "$evidence_dir/ci.log") 2>&1
+
+          sudo modprobe nbd max_part=16
+          test -b /dev/nbd0
+          docker version
+          df -Pk "$RUNNER_TEMP"
+          docker pull --platform linux/amd64 "$ALPINE_IMAGE"
+
+          workspace_parent=$(dirname -- "$GITHUB_WORKSPACE")
+          workspace_name=$(basename -- "$GITHUB_WORKSPACE")
+          [[ "$workspace_parent" = /* ]]
+          [[ "$workspace_name" =~ ^[A-Za-z0-9._-]+$ ]]
+
+          {
+            printf 'schema\tajo.baseline.ci-runner.v1\n'
+            printf 'github_run_id\t%s\n' "$GITHUB_RUN_ID"
+            printf 'github_run_attempt\t%s\n' "$GITHUB_RUN_ATTEMPT"
+            printf 'source_commit\t%s\n' "$GITHUB_SHA"
+            printf 'runner_os\t%s\n' "$RUNNER_OS"
+            printf 'runner_arch\t%s\n' "$RUNNER_ARCH"
+            printf 'runner_image_os\t%s\n' "${ImageOS:-unknown}"
+            printf 'runner_image_version\t%s\n' "${ImageVersion:-unknown}"
+            printf 'host_kernel\t%s\n' "$(uname -r)"
+            printf 'docker_server_version\t%s\n' "$(docker version --format '{{.Server.Version}}')"
+            printf 'alpine_image\t%s\n' "$ALPINE_IMAGE"
+          } > "$evidence_dir/ci-runner.tsv"
+
+          docker run \
+            --name "$AJO_CI_CONTAINER" \
+            --rm \
+            --privileged \
+            --platform linux/amd64 \
+            --env HOST_UID="$(id -u)" \
+            --env HOST_GID="$(id -g)" \
+            --env ALPINE_IMAGE="$ALPINE_IMAGE" \
+            --volume "$workspace_parent:/workspace" \
+            --volume "$evidence_dir:/evidence" \
+            --volume /dev:/dev \
+            --volume /lib/modules:/lib/modules:ro \
+            --workdir "/workspace/$workspace_name" \
+            "$ALPINE_IMAGE" \
+            ash -eu -c '
+              finish() {
+                finish_status=$?
+                trap - EXIT HUP INT TERM
+                if ! chown -R "$HOST_UID:$HOST_GID" /evidence; then
+                  printf "[ajo] [error] cannot return CI evidence ownership\n" >&2
+                  [ "$finish_status" -ne 0 ] || finish_status=1
+                fi
+                exit "$finish_status"
+              }
+              trap finish EXIT
+              trap "exit 129" HUP
+              trap "exit 130" INT
+              trap "exit 143" TERM
+
+              apk add --no-cache \
+                apk-tools-static \
+                bzip2 \
+                doas \
+                dosfstools \
+                e2fsprogs \
+                git \
+                iproute2 \
+                openssh-client-default \
+                openssh-keygen \
+                php \
+                qemu-img \
+                qemu-system-x86_64 \
+                shellcheck \
+                syslinux \
+                util-linux
+              printf "permit nopass root as root\n" > /etc/doas.conf
+              test "$(stat -c %d .)" = "$(stat -c %d ..)"
+              git config --global --add safe.directory "$PWD"
+              ./check.sh
+              apk info -vv > /evidence/ci-builder-packages.unsorted.txt
+              LC_ALL=C sort /evidence/ci-builder-packages.unsorted.txt > \
+                /evidence/ci-builder-packages.txt
+              rm -f /evidence/ci-builder-packages.unsorted.txt
+              printf "schema\tajo.baseline.ci-container.v1\n" > \
+                /evidence/ci-container.tsv
+              printf "alpine_release\t%s\n" "$(cat /etc/alpine-release)" >> \
+                /evidence/ci-container.tsv
+              printf "kernel_release\t%s\n" "$(uname -r)" >> \
+                /evidence/ci-container.tsv
+              printf "image\t%s\n" "$ALPINE_IMAGE" >> \
+                /evidence/ci-container.tsv
+              doas ./test/test.sh baseline digitalocean \
+                --output /evidence/result
+            '
+
+      - name: Remove owned CI container
+        if: always()
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          owned_container=$(docker container ls -aq \
+            --filter "name=^/${AJO_CI_CONTAINER}$")
+          if [[ -n "$owned_container" ]]; then
+            [[ "$owned_container" != *$'\n'* ]]
+            docker container rm --force "$AJO_CI_CONTAINER"
+          fi
+          evidence_dir="$RUNNER_TEMP/ajo-baseline"
+          [[ "$evidence_dir" == "$RUNNER_TEMP/ajo-baseline" ]]
+          sudo chown -R "$(id -u):$(id -g)" "$evidence_dir"
+
+      - name: Upload baseline evidence
+        if: always()
+        id: upload
+        # actions/upload-artifact v7.0.1
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: digitalocean-baseline-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ajo-baseline
+          if-no-files-found: error
+          include-hidden-files: true
+          retention-days: 30
+
+      - name: Preserve baseline result
+        if: always()
+        shell: bash
+        env:
+          BASELINE_OUTCOME: ${{ steps.baseline.outcome }}
+          UPLOAD_OUTCOME: ${{ steps.upload.outcome }}
+        run: |
+          set -Eeuo pipefail
+          test "$BASELINE_OUTCOME" = success
+          test "$UPLOAD_OUTCOME" = success
