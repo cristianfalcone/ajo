@@ -624,6 +624,27 @@ collect_package_closures() {
 			package_version[$1] = $2
 			package_bytes[$1] = $3
 			package_order[++package_count] = $1
+			installed_provider[$1] = 1
+			provided_count = $5 == "" ? 0 : split($5, provided, " ")
+			for (provided_index = 1; provided_index <= provided_count;
+				provided_index++) {
+				provided_name = provided[provided_index]
+				constraint = match(provided_name, /[<>=~@]/)
+				if (constraint) provided_name = substr(provided_name, 1, constraint - 1)
+				if (provided_name !~ /^[^"\\[:space:]]+$/) bad = 1
+				else installed_provider[provided_name] = 1
+			}
+			dependency_count = $4 == "" ? 0 : split($4, dependencies, " ")
+			for (dependency_index = 1; dependency_index <= dependency_count;
+				dependency_index++) {
+				dependency = dependencies[dependency_index]
+				if (substr(dependency, 1, 1) != "!") continue
+				conflict_name = substr(dependency, 2)
+				constraint = match(conflict_name, /[<>=~@]/)
+				if (constraint) conflict_name = substr(conflict_name, 1, constraint - 1)
+				if (conflict_name !~ /^[^"\\[:space:]]+$/) bad = 1
+				else package_conflict[conflict_name] = 1
+			}
 			next
 		}
 		$0 == "__AJO_APK_DOT_COMPLETE__" {
@@ -680,6 +701,24 @@ collect_package_closures() {
 					target_name
 			}
 			next
+		}
+		{
+			standalone = $0
+			if (sub(/^  "/, "", standalone) == 1) {
+				closing_quote = index(standalone, "\"")
+				if (!closing_quote) {
+					bad = 1
+					next
+				}
+				standalone_name = substr(standalone, 1, closing_quote - 1)
+				standalone_suffix = substr(standalone, closing_quote + 1)
+				if (standalone_suffix != " [style=dashed, color=red, fontcolor=red, shape=octagon];" ||
+					standalone_name !~ /^[^"\\[:space:]]+$/ ||
+					!(standalone_name in package_conflict) ||
+					(standalone_name in installed_provider) ||
+					standalone_seen[standalone_name]++) bad = 1
+				next
+			}
 		}
 		{ bad = 1 }
 		END {

@@ -111,13 +111,13 @@ cat > "$fixture_db" <<'EOF'
 P:zeta
 V:2.0-r1
 I:2048
-D:musl so:libz.so.1
+D:musl so:libz.so.1 !vlan>=1
 p:cmd:zeta=2.0-r1
 
 P:beta
 V:1.5-r0
 I:128
-D:musl
+D:musl !openssh-client-krb5@edge
 p:so:libz.so.1
 
 P:alpha
@@ -184,18 +184,27 @@ case $1:$2 in
 	*) exit 1 ;;
 esac
 EOF
-cat > "$fake_bin/apk" <<'EOF'
-#!/bin/sh
-[ "$#" -eq 2 ] && [ "$1" = dot ] && [ "$2" = --installed ] || exit 2
-cat <<'OUTPUT'
-digraph "apkindex" {
- rankdir=LR;
- node [shape=box];
- "zeta-2.0-r1" -> "alpha-1.0-r0"[];
- "zeta-2.0-r1" -> "beta-1.5-r0"[];
- "beta-1.5-r0" -> "alpha-1.0-r0"[];
+apk_graph=$test_root/apk-dot
+vlan_node='  "vlan" [style=dashed, color=red, fontcolor=red, shape=octagon];'
+openssh_node='  "openssh-client-krb5" [style=dashed, color=red, fontcolor=red, shape=octagon];'
+write_apk_graph() {
+	{
+		printf '%s\n' \
+			'digraph "apkindex" {' \
+			' rankdir=LR;' \
+			' node [shape=box];' \
+			' "zeta-2.0-r1" -> "alpha-1.0-r0"[];' \
+			' "zeta-2.0-r1" -> "beta-1.5-r0"[];' \
+			' "beta-1.5-r0" -> "alpha-1.0-r0"[];'
+		printf '%s\n' "$@"
+		printf '%s\n' '}'
+	} > "$apk_graph"
 }
-OUTPUT
+write_apk_graph "$vlan_node" "$openssh_node"
+cat > "$fake_bin/apk" <<EOF
+#!/bin/sh
+[ "\$#" -eq 2 ] && [ "\$1" = dot ] && [ "\$2" = --installed ] || exit 2
+cat -- '$apk_graph'
 EOF
 chmod +x "$fake_bin/apk" "$fake_bin/df" "$fake_bin/find" \
 	"$fake_bin/rc-service"
@@ -215,6 +224,15 @@ run_collector() {
 		AJO_BASELINE_ETC_ROOT="$fixture_etc" \
 		PATH="$fake_bin:$PATH" \
 		"$subject" "$1"
+}
+
+run_package_closures_with_db() {
+	package_db=$1
+	env \
+		AJO_BASELINE_TMP_ROOT="$fixture_tmp" \
+		AJO_BASELINE_APK_DB="$package_db" \
+		PATH="$fake_bin:$PATH" \
+		"$subject" package-closures
 }
 
 run_process_collector_with_pid() {
@@ -586,8 +604,8 @@ expected_packages=$(
 	printf 'schema\tajo.baseline.packages.v1\n'
 	printf 'name\tversion\tinstalled_bytes\tdirect_dependencies\tprovided_capabilities\n'
 	printf 'alpha\t1.0-r0\t512\t\tmusl\n'
-	printf 'beta\t1.5-r0\t128\tmusl\tso:libz.so.1\n'
-	printf 'zeta\t2.0-r1\t2048\tmusl so:libz.so.1\tcmd:zeta=2.0-r1'
+	printf 'beta\t1.5-r0\t128\tmusl !openssh-client-krb5@edge\tso:libz.so.1\n'
+	printf 'zeta\t2.0-r1\t2048\tmusl so:libz.so.1 !vlan>=1\tcmd:zeta=2.0-r1'
 )
 assert_output "$expected_packages"
 assert_clean_tmp
@@ -598,6 +616,42 @@ name	version	installed_bytes	resolved_dependencies	dependency_closure_count	depe
 alpha	1.0-r0	512		0	0
 beta	1.5-r0	128	alpha	1	512
 zeta	2.0-r1	2048	alpha beta	2	640'
+assert_clean_tmp
+
+write_apk_graph "$vlan_node" "$openssh_node" \
+	'  "ghost" [style=dashed, color=red, fontcolor=red, shape=octagon];'
+run_case 1 run_collector package-closures
+[ ! -s "$stdout_file" ] || fail 'unmatched unresolved node leaked closure output'
+assert_clean_tmp
+
+write_apk_graph "$vlan_node" "$vlan_node" "$openssh_node"
+run_case 1 run_collector package-closures
+[ ! -s "$stdout_file" ] || fail 'duplicate unresolved node leaked closure output'
+assert_clean_tmp
+
+write_apk_graph \
+	'  "vlan" [style=dashed, color=red, fontcolor=red, shape=ellipse];' \
+	"$openssh_node"
+run_case 1 run_collector package-closures
+[ ! -s "$stdout_file" ] || fail 'malformed unresolved node leaked closure output'
+assert_clean_tmp
+
+installed_conflict_db=$test_root/installed-conflict
+sed 's/^D:musl !openssh-client-krb5@edge$/& !alpha/' \
+	"$fixture_db" > "$installed_conflict_db"
+write_apk_graph "$vlan_node" "$openssh_node" \
+	'  "alpha" [style=dashed, color=red, fontcolor=red, shape=octagon];'
+run_case 1 run_package_closures_with_db "$installed_conflict_db"
+[ ! -s "$stdout_file" ] || fail 'installed unresolved node leaked closure output'
+assert_clean_tmp
+
+provided_conflict_db=$test_root/provided-conflict
+sed 's/^D:musl !openssh-client-krb5@edge$/& !cmd:zeta>=1/' \
+	"$fixture_db" > "$provided_conflict_db"
+write_apk_graph "$vlan_node" "$openssh_node" \
+	'  "cmd:zeta" [style=dashed, color=red, fontcolor=red, shape=octagon];'
+run_case 1 run_package_closures_with_db "$provided_conflict_db"
+[ ! -s "$stdout_file" ] || fail 'provided unresolved node leaked closure output'
 assert_clean_tmp
 
 cat > "$fake_bin/apk" <<'EOF'
@@ -614,6 +668,7 @@ fi
 assert_clean_tmp
 cp "$valid_apk" "$fake_bin/apk"
 chmod +x "$fake_bin/apk"
+write_apk_graph "$vlan_node" "$openssh_node"
 
 mv_called_marker=$test_root/mv-called
 cat > "$fake_bin/mv" <<EOF
