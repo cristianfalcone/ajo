@@ -872,7 +872,7 @@ run_ssh_command() {
         -o LogLevel=ERROR \
         -i "$test_ssh_private_key_file" \
         -p "$ssh_port" \
-        ajo@localhost \
+        ajo@127.0.0.1 \
         "$command" 2>/dev/null
 }
 
@@ -1041,9 +1041,9 @@ start_vm() {
     log "Provider: $provider"
     log "Memory: ${memory}MB"
     log "Cores: $cores"
-    log "SSH: localhost:$ssh_port -> VM:22"
-    log "HTTP: localhost:$http_port -> VM:80"
-    log "Container: localhost:$container_port -> VM:8888"
+    log "SSH: 127.0.0.1:$ssh_port -> VM:22"
+    log "HTTP: 127.0.0.1:$http_port -> VM:80"
+    log "Container: 127.0.0.1:$container_port -> VM:8888"
     log 'Metadata: 169.254.169.254 (accessible from VM)'
 
     # Check if KVM is available
@@ -1072,7 +1072,7 @@ start_vm() {
             -smp "$cores" \
             $boot_args \
             -drive file="$image",format=raw,if=virtio \
-            -netdev "user,id=net0,hostfwd=tcp::${ssh_port}-:22,hostfwd=tcp::${http_port}-:80,hostfwd=tcp::${container_port}-:8888" \
+            -netdev "user,id=net0,hostfwd=tcp:127.0.0.1:${ssh_port}-:22,hostfwd=tcp:127.0.0.1:${http_port}-:80,hostfwd=tcp:127.0.0.1:${container_port}-:8888" \
             -device virtio-net-pci,netdev=net0 \
             -display none \
             -serial file:"$qemu_log" &
@@ -1094,8 +1094,8 @@ start_vm() {
             return 1
         fi
         log 'Connect with:'
-        log "ssh -i $test_ssh_private_key_file -p $ssh_port ajo@localhost"
-        log "wget http://localhost:$http_port"
+        log "ssh -i $test_ssh_private_key_file -p $ssh_port ajo@127.0.0.1"
+        log "wget http://127.0.0.1:$http_port"
         log 'Press Ctrl+C to stop the VM'
 
         # Keep an exact child PID while QEMU uses the caller's terminal.
@@ -1108,7 +1108,7 @@ start_vm() {
             -smp "$cores" \
             $boot_args \
             -drive file="$image",format=raw,if=virtio \
-            -netdev "user,id=net0,hostfwd=tcp::${ssh_port}-:22,hostfwd=tcp::${http_port}-:80,hostfwd=tcp::${container_port}-:8888" \
+            -netdev "user,id=net0,hostfwd=tcp:127.0.0.1:${ssh_port}-:22,hostfwd=tcp:127.0.0.1:${http_port}-:80,hostfwd=tcp:127.0.0.1:${container_port}-:8888" \
             -device virtio-net-pci,netdev=net0 \
             -nographic \
             -serial mon:stdio </dev/tty >/dev/tty 2>/dev/tty &

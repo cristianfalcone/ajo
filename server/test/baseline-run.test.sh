@@ -953,6 +953,7 @@ shift
 EOF
 cat > "$fake_bin/ssh" <<'EOF'
 #!/bin/sh
+printf '%s\n' "$@" > "$AJO_BASELINE_SSH_ARGUMENTS"
 exit 0
 EOF
 chmod +x "$fake_bin/qemu-system-x86_64" "$fake_bin/apk" \
@@ -965,13 +966,19 @@ PATH=$fake_bin:$PATH
 export PATH
 
 AJO_BASELINE_HOST_TIMEOUT_LOG=$test_root/host-timeouts
-export AJO_BASELINE_HOST_TIMEOUT_LOG
+AJO_BASELINE_SSH_ARGUMENTS=$test_root/ssh-arguments
+export AJO_BASELINE_HOST_TIMEOUT_LOG AJO_BASELINE_SSH_ARGUMENTS
 : > "$AJO_BASELINE_HOST_TIMEOUT_LOG"
 test_ssh_private_key_file=$test_root/test-key
 : > "$test_ssh_private_key_file"
 run_ssh_script 2222 true 7 || fail 'host-bounded SSH script wrapper failed'
 [ "$(cat "$AJO_BASELINE_HOST_TIMEOUT_LOG")" = 7 ] || \
 	fail 'SSH script wrapper omitted its host-side timeout'
+grep -Fqx 'ajo@127.0.0.1' "$AJO_BASELINE_SSH_ARGUMENTS" || \
+	fail 'SSH script wrapper did not use the IPv4 QEMU loopback target'
+if grep -Fqx 'ajo@localhost' "$AJO_BASELINE_SSH_ARGUMENTS"; then
+	fail 'SSH script wrapper retained ambiguous localhost routing'
+fi
 if run_ssh_script 2222 true 12x >/dev/null 2>&1; then
 	fail 'non-numeric host SSH timeout was accepted'
 fi
@@ -2325,7 +2332,7 @@ cat > "$fake_bin/wget" <<'EOF'
 [ "$1" = -T ] && [ "$2" = 2 ] && [ "$3" = -qO ] && \
 	[ "$4" = /dev/null ] || exit 83
 case $5 in
-	http://localhost:*) exit 0 ;;
+	http://127.0.0.1:*) exit 0 ;;
 	*) exit 84 ;;
 esac
 EOF

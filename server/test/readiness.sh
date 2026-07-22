@@ -37,7 +37,7 @@ wait_for_http() {
 		[ "$http_remaining" -gt 0 ] || return 1
 		if (
 			busybox timeout -s KILL "$http_remaining" \
-				wget -qO /dev/null "http://localhost:$http_port"
+				wget -qO /dev/null "http://127.0.0.1:$http_port"
 		) 2>/dev/null; then
 			http_current=$(date +%s 2>/dev/null) || return 1
 			case $http_current in
@@ -80,7 +80,7 @@ fetch_http_body() {
 	command -v wget >/dev/null 2>&1 || return 1
 
 	busybox timeout -s KILL "$max_wait" \
-		wget -T "$max_wait" -qO- "http://localhost:$http_port" 2>/dev/null
+		wget -T "$max_wait" -qO- "http://127.0.0.1:$http_port" 2>/dev/null
 }
 
 wait_for_ssh() {
@@ -137,7 +137,7 @@ wait_for_ssh() {
 				-o LogLevel=ERROR \
 				-i "$test_ssh_private_key_file" \
 				-p "$ssh_port" \
-				ajo@localhost hostname >/dev/null 2>&1; then
+				ajo@127.0.0.1 hostname >/dev/null 2>&1; then
 			ssh_current=$(date +%s 2>/dev/null) || return 1
 			[ "$ssh_current" -ge "$ssh_previous" ] || return 1
 			ssh_elapsed=$((ssh_current - ssh_started))

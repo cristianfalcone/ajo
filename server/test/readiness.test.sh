@@ -59,6 +59,7 @@ clock=$test_root/clock
 url=$test_root/url
 timeouts=$test_root/timeouts
 ssh_attempts=$test_root/ssh-attempts
+ssh_targets=$test_root/ssh-targets
 
 cat > "$fake_bin/wget" <<'EOF'
 #!/bin/sh
@@ -102,6 +103,11 @@ shift
 EOF
 cat > "$fake_bin/ssh" <<'EOF'
 #!/bin/sh
+for argument do
+	case $argument in
+		ajo@*) printf '%s\n' "$argument" >> "$AJO_READINESS_SSH_TARGETS" ;;
+	esac
+done
 ssh_attempt_count=$(awk 'END { print NR + 0 }' "$AJO_READINESS_SSH_ATTEMPTS" \
 	2>/dev/null || printf '0\n')
 printf '%s\n' attempt >> "$AJO_READINESS_SSH_ATTEMPTS"
@@ -116,9 +122,11 @@ AJO_READINESS_CLOCK=$clock
 AJO_READINESS_URL=$url
 AJO_READINESS_TIMEOUTS=$timeouts
 AJO_READINESS_SSH_ATTEMPTS=$ssh_attempts
+AJO_READINESS_SSH_TARGETS=$ssh_targets
 export AJO_READINESS_ATTEMPTS AJO_READINESS_SLEEPS AJO_READINESS_CLOCK
 export AJO_READINESS_URL AJO_READINESS_TIMEOUTS
 export AJO_READINESS_SSH_ATTEMPTS
+export AJO_READINESS_SSH_TARGETS
 original_path=$PATH
 PATH=$fake_bin:$PATH
 export PATH
@@ -136,7 +144,7 @@ wait_for_http 9090 5 || fail 'eventual HTTP readiness was rejected'
 [ "$(cat "$timeouts")" = '5
 4
 3' ] || fail 'HTTP readiness did not give each attempt only its remaining budget'
-if grep -Fvx 'http://localhost:9090' "$url" >/dev/null; then
+if grep -Fvx 'http://127.0.0.1:9090' "$url" >/dev/null; then
 	fail 'HTTP readiness used an unexpected URL'
 fi
 
@@ -148,7 +156,7 @@ export AJO_READINESS_SUCCEED_AFTER
 http_body=$(fetch_http_body 9091 4) || fail 'bounded HTTP body fetch was rejected'
 [ "$http_body" = 'ajo deployment server' ] || fail 'HTTP body fetch lost response content'
 [ "$(cat "$timeouts")" = 4 ] || fail 'HTTP body fetch omitted its outer timeout'
-[ "$(cat "$url")" = 'http://localhost:9091' ] || fail 'HTTP body fetch used an unexpected URL'
+[ "$(cat "$url")" = 'http://127.0.0.1:9091' ] || fail 'HTTP body fetch used an unexpected URL'
 
 : > "$attempts"
 : > "$sleeps"
@@ -200,6 +208,7 @@ fi
 test_ssh_private_key_file=$test_root/id_ed25519
 : > "$test_ssh_private_key_file"
 : > "$ssh_attempts"
+: > "$ssh_targets"
 : > "$sleeps"
 : > "$timeouts"
 printf '300\n300\n300\n302\n302\n' > "$clock"
@@ -211,6 +220,9 @@ wait_for_ssh 2222 5 || fail 'eventual SSH readiness was rejected'
 [ "$(cat "$sleeps")" = 2 ] || fail 'SSH readiness used the wrong retry delay'
 [ "$(cat "$timeouts")" = '5
 3' ] || fail 'SSH readiness did not cap attempts to its remaining budget'
+[ "$(sort -u "$ssh_targets")" = 'ajo@127.0.0.1' ] && \
+	[ "$(wc -l < "$ssh_targets")" -eq 2 ] || \
+	fail 'SSH readiness did not use the IPv4 QEMU loopback target'
 
 if wait_for_ssh bad 1 || wait_for_ssh 12x 1 || wait_for_ssh 0 1 || \
 	wait_for_ssh 65536 1 || wait_for_ssh 2222 bad || \
@@ -279,8 +291,8 @@ hang_finished=$(date +%s) || fail 'cannot finish the hanging readiness clock'
 hang_elapsed=$((hang_finished - hang_started))
 [ "$hang_elapsed" -ge 1 ] || fail 'hanging HTTP body fetch was not exercised'
 [ "$hang_elapsed" -le 4 ] || fail 'hanging HTTP body fetch exceeded the real deadline'
-[ "$(cat "$hang_requests")" = '-qO /dev/null http://localhost:8080
--T 1 -qO- http://localhost:8080' ] || \
+[ "$(cat "$hang_requests")" = '-qO /dev/null http://127.0.0.1:8080
+-T 1 -qO- http://127.0.0.1:8080' ] || \
 	fail 'readiness and body fetch did not use the expected bounded requests'
 
 hang_started=$(date +%s) || fail 'cannot start the hanging SSH readiness clock'

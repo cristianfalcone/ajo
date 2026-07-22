@@ -1217,7 +1217,7 @@ run_ssh_script() {
         -o LogLevel=ERROR \
         -i "$test_ssh_private_key_file" \
         -p "$ssh_port" \
-        ajo@localhost \
+        ajo@127.0.0.1 \
         "$remote_command"
 }
 
@@ -1476,7 +1476,7 @@ capture_nginx_baseline() {
         request=0
         while [ "$request" -lt "$1" ]; do
             busybox timeout -s KILL 2 \
-                wget -T 2 -qO /dev/null "http://localhost:$2" || exit 1
+                wget -T 2 -qO /dev/null "http://127.0.0.1:$2" || exit 1
             request=$((request + 1))
         done
     ' baseline-nginx "$baseline_nginx_requests" "$http_port"; then

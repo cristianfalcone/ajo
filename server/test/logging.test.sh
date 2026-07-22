@@ -291,10 +291,14 @@ assert_error_lines harness-help-arity "$stderr_file"
 launch_fake_bin=$temp_root/launch-fake-bin
 launch_harness=$temp_root/harness-launch.sh
 launch_pid_file=$temp_root/launch.pid
+launch_qemu_arguments=$temp_root/launch-qemu-arguments
 mkdir "$launch_fake_bin"
 cat > "$launch_fake_bin/signal-child" <<'EOF'
 #!/bin/sh
 trap '' HUP INT TERM
+case ${0##*/} in
+	qemu-system-x86_64) printf '%s\n' "$@" > "$AJO_TEST_LAUNCH_QEMU_ARGUMENTS" ;;
+esac
 printf '%s\n' "$$" > "$AJO_TEST_LAUNCH_PID_FILE"
 case $AJO_TEST_LAUNCH_SIGNAL in
 	hup) kill -HUP "-$AJO_TEST_LAUNCH_GROUP" || exit ;;
@@ -394,6 +398,7 @@ for launch_case in \
 		AJO_TEST_LAUNCH_IMAGE="$temp_root/launch-image.raw" \
 		AJO_TEST_LAUNCH_MODE="$launch_mode" \
 		AJO_TEST_LAUNCH_PID_FILE="$launch_pid_file" \
+		AJO_TEST_LAUNCH_QEMU_ARGUMENTS="$launch_qemu_arguments" \
 		AJO_TEST_LAUNCH_SCRIPT_DIR="$launch_script_dir" \
 		AJO_TEST_LAUNCH_SESSION_DIR="$launch_session_dir" \
 		AJO_TEST_LAUNCH_SIGNAL="$launch_signal" \
@@ -417,6 +422,13 @@ for launch_case in \
 	esac
 done
 
+expected_qemu_netdev='user,id=net0,hostfwd=tcp:127.0.0.1:2222-:22,hostfwd=tcp:127.0.0.1:8080-:80,hostfwd=tcp:127.0.0.1:8888-:8888'
+[ "$(awk -v expected="$expected_qemu_netdev" '$0 == expected { count++ } END { print count + 0 }' "$launch_qemu_arguments")" -eq 1 ] || \
+	fail 'background QEMU launch did not bind every forward to IPv4 loopback'
+if grep -Fq 'hostfwd=tcp::' "$launch_qemu_arguments"; then
+	fail 'background QEMU launch retained an all-interface forward'
+fi
+
 qemu_launch_begin_count=$(awk '
 	/^start_vm\(\) \{/ { capture = 1 }
 	capture && /^# Main command routing/ { capture = 0 }
@@ -431,6 +443,59 @@ qemu_launch_finish_count=$(awk '
 ' "$harness_subject")
 [ "$qemu_launch_begin_count" -eq 2 ] && [ "$qemu_launch_finish_count" -eq 2 ] || \
 	fail 'both QEMU launch paths must use the owned-process launch protocol'
+# The source contract intentionally matches the unexpanded variable references.
+# shellcheck disable=SC2016
+expected_qemu_netdev_source='hostfwd=tcp:127.0.0.1:${ssh_port}-:22,hostfwd=tcp:127.0.0.1:${http_port}-:80,hostfwd=tcp:127.0.0.1:${container_port}-:8888'
+qemu_loopback_netdev_count=$(awk -v expected="$expected_qemu_netdev_source" '
+	/^start_vm\(\) \{/ { capture = 1 }
+	capture && /^# Main command routing/ { capture = 0 }
+	capture && index($0, "-netdev \"") && index($0, expected) { count++ }
+	END { print count + 0 }
+' "$harness_subject")
+[ "$qemu_loopback_netdev_count" -eq 2 ] || \
+	fail 'both QEMU launch paths must use the same IPv4 loopback forwards'
+
+ssh_fake_bin=$temp_root/ssh-fake-bin
+ssh_harness=$temp_root/harness-ssh.sh
+ssh_arguments=$temp_root/ssh-arguments
+mkdir "$ssh_fake_bin"
+cat > "$ssh_fake_bin/busybox" <<'EOF'
+#!/bin/sh
+[ "$1" = timeout ] && [ "$2" = -s ] && [ "$3" = KILL ] || exit 64
+shift 4
+exec "$@"
+EOF
+cat > "$ssh_fake_bin/ssh" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$@" > "$AJO_TEST_SSH_ARGUMENTS"
+EOF
+chmod +x "$ssh_fake_bin/busybox" "$ssh_fake_bin/ssh"
+{
+	printf '%s\n' '#!/bin/sh' 'set -eu'
+	awk '
+		/^run_ssh_command\(\) \{/ { capture = 1 }
+		capture && /^verify_vm_configuration\(\) \{/ { capture = 0 }
+		capture { print }
+	' "$harness_subject"
+	cat <<'EOF'
+test_ssh_private_key_file=$AJO_TEST_SSH_KEY
+run_ssh_command 2244 true 9
+EOF
+} > "$ssh_harness"
+chmod +x "$ssh_harness"
+: > "$temp_root/test-key"
+run_case harness-ssh-loopback 0 env \
+	PATH="$ssh_fake_bin:$PATH" \
+	AJO_TEST_SSH_ARGUMENTS="$ssh_arguments" \
+	AJO_TEST_SSH_KEY="$temp_root/test-key" \
+	"$ssh_harness"
+grep -Fqx 'ajo@127.0.0.1' "$ssh_arguments" || \
+	fail 'harness SSH command did not use the IPv4 QEMU loopback target'
+if grep -Fqx 'ajo@localhost' "$ssh_arguments"; then
+	fail 'harness SSH command retained ambiguous localhost routing'
+fi
+assert_empty harness-ssh-loopback "$stdout_file"
+assert_empty harness-ssh-loopback "$stderr_file"
 
 network_fake_bin=$temp_root/network-fake-bin
 mkdir "$network_fake_bin"

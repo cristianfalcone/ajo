@@ -239,6 +239,8 @@ doas ./test/test.sh test digitalocean
 loopback alias, converted image, and QEMU child. It removes those exact resources
 on success, failure, or interruption. `start digitalocean` is an optional
 foreground metadata-only session that also cleans itself on exit.
+QEMU SSH, HTTP, and container forwards bind only to IPv4 loopback, and the
+harness probes them through the literal `127.0.0.1` address.
 
 Only the generated public key is exported to the metadata fixtures; the private
 key remains mode `0600` inside the session's mode `0700` directory. The mocks
