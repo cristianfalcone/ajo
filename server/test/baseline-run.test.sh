@@ -15,6 +15,10 @@ log() {
 	printf '[ajo] %s\n' "$*"
 }
 
+warning() {
+	printf '[ajo] [warning] %s\n' "$*" >&2
+}
+
 assert_tsv_field() {
 	assert_tsv_file=$1
 	assert_tsv_key=$2
@@ -1502,7 +1506,7 @@ capture_artifact_metrics() {
 	baseline_source_sha256=$(baseline_artifact_sha256 "$1") || return 1
 	baseline_qcow2_bytes=20
 	baseline_allocated_bytes=15
-	baseline_virtual_bytes=100
+	baseline_virtual_bytes=${AJO_BASELINE_FAKE_VIRTUAL_BYTES:-100}
 	baseline_qcow2_sha256=$(baseline_artifact_sha256 "$2") || return 1
 	baseline_qcow2=$2
 }
@@ -1585,7 +1589,7 @@ capture_podman_baseline() {
 	baseline_podman_start_timeout_seconds=120
 	baseline_podman_pull_status=pass
 	baseline_podman_start_status=pass
-	baseline_podman_pull_duration_ms=10
+	baseline_podman_pull_duration_ms=${AJO_BASELINE_FAKE_PODMAN_PULL_DURATION_MS:-10}
 	baseline_podman_start_duration_ms=5
 	printf '%s\n' pull > "$baseline_artifact_work_dir/podman-pull.txt"
 	printf '%s\n' start > "$baseline_artifact_work_dir/podman-start.txt"
@@ -1596,7 +1600,7 @@ capture_podman_baseline() {
 		printf 'resolved_digest\t%s\n' "$baseline_resolved_container_digest"
 		printf 'pull_timeout_seconds\t600\n'
 		printf 'pull_status\tpass\n'
-		printf 'pull_duration_ms\t10\n'
+		printf 'pull_duration_ms\t%s\n' "$baseline_podman_pull_duration_ms"
 		printf 'start_timeout_seconds\t120\n'
 		printf 'start_status\tpass\n'
 		printf 'start_duration_ms\t5\n'
@@ -1948,6 +1952,9 @@ grep -Fqx "$(printf 'failure_stage\tevidence_validation')" \
 grep -Fqx "$(printf 'evidence_validation_status\tfail')" \
 	"$skipped_process_artifact/manifest.tsv" || \
 	fail 'skipped process evidence omitted its validation failure'
+grep -Fqx "$(printf 'budget_status\tskipped')" \
+	"$skipped_process_artifact/manifest.tsv" || \
+	fail 'skipped process evidence did not skip budget evaluation'
 grep -Fqx "$(printf 'result\tfail')" "$skipped_process_artifact/manifest.tsv" || \
 	fail 'skipped process evidence did not publish a failed result'
 unset AJO_BASELINE_FAKE_PROCESS_SKIPPED
@@ -1978,6 +1985,7 @@ while IFS='|' read -r evidence_file evidence_key evidence_value; do
 	assert_tsv_field "$success_artifact/$evidence_file" \
 		"$evidence_key" "$evidence_value"
 done <<EOF
+manifest.tsv|schema|ajo.baseline.digitalocean.v2
 manifest.tsv|provider|digitalocean
 manifest.tsv|memory_mib|512
 manifest.tsv|cpu_count|1
@@ -2030,6 +2038,8 @@ manifest.tsv|nginx_timeout_seconds|60
 manifest.tsv|nginx_total_ms|100
 manifest.tsv|nginx_mean_us|1000
 manifest.tsv|nginx_requests_per_second|1000
+manifest.tsv|budget_profile|ajo.baseline.digitalocean.phase2.v1
+manifest.tsv|budget_status|pass
 builder.tsv|schema|ajo.baseline.builder.v1
 builder.tsv|kernel_release|6.12-test
 builder.tsv|alpine_release|3.24.1
@@ -2082,6 +2092,9 @@ nginx.tsv|requests|100
 nginx.tsv|total_ms|100
 nginx.tsv|mean_us|1000
 nginx.tsv|requests_per_second|1000
+budgets.tsv|schema|ajo.baseline.budgets.v1
+budgets.tsv|profile|ajo.baseline.digitalocean.phase2.v1
+budgets.tsv|result|pass
 build-resources-before.tsv|schema|ajo.baseline.build-resources.v2
 build-resources-after.tsv|schema|ajo.baseline.build-resources.v2
 commit.tsv|schema|ajo.baseline.commit.v1
@@ -2126,6 +2139,9 @@ grep -Fqx 'alpine_release=' "$success_artifact/host.txt" || \
 	fail 'complete fake baseline world evidence changed'
 grep -Fqx 'real 0.10' "$success_artifact/nginx-time.txt" || \
 	fail 'complete fake baseline raw nginx timing changed'
+grep -Fqx "$(printf 'artifact_qcow2_virtual_bytes\thard\tle\t2147483648\t100\tpass')" \
+	"$success_artifact/budgets.tsv" || \
+	fail 'complete fake baseline budget evidence changed'
 cmp "$success_artifact/build-resources-before.tsv" \
 	"$success_artifact/build-resources-after.tsv" >/dev/null 2>&1 || \
 	fail 'complete fake baseline changed builder resource state'
@@ -2138,6 +2154,8 @@ if ! (cd "$success_artifact" && sha256sum -c checksums.sha256 >/dev/null 2>&1); 
 fi
 grep -Eq ' [* ]manifest[.]tsv$' "$success_artifact/checksums.sha256" || \
 	fail 'complete fake baseline omitted its final manifest checksum'
+grep -Eq ' [* ]budgets[.]tsv$' "$success_artifact/checksums.sha256" || \
+	fail 'complete fake baseline omitted its budget checksum'
 printf '%s\n' tampered >> "$success_artifact/manifest.tsv"
 if (cd "$success_artifact" && sha256sum -c checksums.sha256 >/dev/null 2>&1); then
 	fail 'tampered fake baseline manifest retained valid checksums'
@@ -2145,6 +2163,93 @@ fi
 
 rm -f -- "$PROJECT_ROOT"/ajo-digitalocean-2000-01-01-0000.qcow2 \
 	"$PROJECT_ROOT"/ajo-digitalocean-2000-01-01-0000.qcow2.bz2
+
+hard_budget_artifact=$test_root/hard-budget-artifact
+AJO_BASELINE_FAKE_VIRTUAL_BYTES=2147483649
+export AJO_BASELINE_FAKE_VIRTUAL_BYTES
+if (cmd_baseline digitalocean --output "$hard_budget_artifact"); then
+	fail 'hard budget exceedance returned success'
+fi
+unset AJO_BASELINE_FAKE_VIRTUAL_BYTES
+[ -f "$hard_budget_artifact/commit.tsv" ] || \
+	fail 'hard budget exceedance did not publish committed evidence'
+assert_tsv_field "$hard_budget_artifact/manifest.tsv" budget_status fail
+assert_tsv_field "$hard_budget_artifact/manifest.tsv" failure_stage budget
+assert_tsv_field "$hard_budget_artifact/manifest.tsv" result fail
+assert_tsv_field "$hard_budget_artifact/manifest.tsv" source_tree_status pass
+grep -Fqx "$(printf 'artifact_qcow2_virtual_bytes\thard\tle\t2147483648\t2147483649\tfail')" \
+	"$hard_budget_artifact/budgets.tsv" || \
+	fail 'hard budget exceedance was not evidenced'
+if ! (cd "$hard_budget_artifact" && \
+	sha256sum -c checksums.sha256 >/dev/null 2>&1); then
+	fail 'hard budget failure checksums do not verify'
+fi
+rm -f -- "$PROJECT_ROOT"/ajo-digitalocean-2000-01-01-0000.qcow2 \
+	"$PROJECT_ROOT"/ajo-digitalocean-2000-01-01-0000.qcow2.bz2
+
+monitor_budget_artifact=$test_root/monitor-budget-artifact
+monitor_budget_warning=$test_root/monitor-budget-warning
+AJO_BASELINE_FAKE_PODMAN_PULL_DURATION_MS=30001
+export AJO_BASELINE_FAKE_PODMAN_PULL_DURATION_MS
+if ! (cmd_baseline digitalocean --output "$monitor_budget_artifact") \
+	2> "$monitor_budget_warning"; then
+	fail 'monitor budget exceedance changed the baseline result'
+fi
+unset AJO_BASELINE_FAKE_PODMAN_PULL_DURATION_MS
+assert_tsv_field "$monitor_budget_artifact/manifest.tsv" budget_status pass
+assert_tsv_field "$monitor_budget_artifact/manifest.tsv" result pass
+grep -Fqx "$(printf 'podman_pull_duration_ms\tmonitor\tle\t30000\t30001\tfail')" \
+	"$monitor_budget_artifact/budgets.tsv" || \
+	fail 'monitor budget exceedance was not evidenced'
+assert_tsv_field "$monitor_budget_artifact/budgets.tsv" result pass
+grep -Fqx '[ajo] [warning] Baseline monitor thresholds were exceeded; inspect budgets.tsv' \
+	"$monitor_budget_warning" || \
+	fail 'monitor budget exceedance omitted its public warning'
+if ! (cd "$monitor_budget_artifact" && \
+	sha256sum -c checksums.sha256 >/dev/null 2>&1); then
+	fail 'monitor budget artifact checksums do not verify'
+fi
+rm -f -- "$PROJECT_ROOT"/ajo-digitalocean-2000-01-01-0000.qcow2 \
+	"$PROJECT_ROOT"/ajo-digitalocean-2000-01-01-0000.qcow2.bz2
+
+budget_error_artifact=$test_root/budget-error-artifact
+if (
+	# Invoked by cmd_baseline through the sourced runner module.
+	# shellcheck disable=SC2329
+	baseline_evaluate_budgets() { return 1; }
+	cmd_baseline digitalocean --output "$budget_error_artifact"
+); then
+	fail 'internal budget evaluation error returned success'
+fi
+[ -f "$budget_error_artifact/commit.tsv" ] || \
+	fail 'internal budget evaluation error did not publish committed evidence'
+assert_tsv_field "$budget_error_artifact/manifest.tsv" budget_status fail
+assert_tsv_field "$budget_error_artifact/manifest.tsv" failure_stage budget
+assert_tsv_field "$budget_error_artifact/manifest.tsv" result fail
+assert_tsv_field "$budget_error_artifact/manifest.tsv" source_tree_status pass
+[ ! -e "$budget_error_artifact/budgets.tsv" ] || \
+	fail 'internal budget evaluation error published partial budget evidence'
+if ! (cd "$budget_error_artifact" && \
+	sha256sum -c checksums.sha256 >/dev/null 2>&1); then
+	fail 'internal budget evaluation failure checksums do not verify'
+fi
+rm -f -- "$PROJECT_ROOT"/ajo-digitalocean-2000-01-01-0000.qcow2 \
+	"$PROJECT_ROOT"/ajo-digitalocean-2000-01-01-0000.qcow2.bz2
+
+publication_error_artifact=$test_root/publication-error-artifact
+if (
+	# Invoked by publish_failed_baseline through the sourced artifact module.
+	# shellcheck disable=SC2329
+	publish_baseline_artifact() { return 1; }
+	cmd_baseline digitalocean --output "$publication_error_artifact"
+); then
+	fail 'baseline artifact publication error returned success'
+fi
+[ ! -e "$publication_error_artifact" ] || \
+	fail 'injected publication error exposed an output artifact'
+rm -f -- "$PROJECT_ROOT"/ajo-digitalocean-2000-01-01-0000.qcow2 \
+	"$PROJECT_ROOT"/ajo-digitalocean-2000-01-01-0000.qcow2.bz2
+
 failure_artifact=$test_root/failure-artifact
 AJO_BASELINE_FAKE_BUILD_FAIL=true
 export AJO_BASELINE_FAKE_BUILD_FAIL

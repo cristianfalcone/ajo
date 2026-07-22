@@ -1697,8 +1697,9 @@ publish_failed_baseline() {
         fi
         baseline_output_integrity_status_recorded=true
     fi
-    if [ "$baseline_result" = pass ] && \
-        [ "$baseline_source_tree_status_recorded" = false ]; then
+    if [ "$baseline_source_tree_status_recorded" = false ] && \
+        { [ "$baseline_result" = pass ] || \
+            [ "$baseline_failure_stage" = budget ]; }; then
         if verify_baseline_source; then
             append_baseline_status source_tree pass || return 1
         else
@@ -1857,7 +1858,7 @@ cmd_baseline() {
     start_test_session
     start_baseline_artifact "$output_dir"
 
-    append_baseline_field schema ajo.baseline.digitalocean.v1
+    append_baseline_field schema ajo.baseline.digitalocean.v2
     append_baseline_field captured_at_unix "$baseline_captured_at"
     append_baseline_field source_commit "$baseline_source_commit"
     append_baseline_field source_tree "$baseline_source_tree"
@@ -2304,6 +2305,23 @@ cmd_baseline() {
         append_baseline_status evidence_validation skipped
     fi
 
-    publish_failed_baseline
+    append_baseline_field budget_profile ajo.baseline.digitalocean.phase2.v1 || return 1
+    if [ "$baseline_result" = pass ]; then
+        if baseline_evaluate_budgets; then
+            append_baseline_status budget "$baseline_budget_result" || return 1
+            if awk -F '\t' '
+                $2 == "monitor" && $6 == "fail" { found = 1 }
+                END { exit !found }
+            ' "$baseline_artifact_work_dir/budgets.tsv"; then
+                warning 'Baseline monitor thresholds were exceeded; inspect budgets.tsv'
+            fi
+        else
+            append_baseline_status budget fail || return 1
+        fi
+    else
+        append_baseline_status budget skipped || return 1
+    fi
+
+    publish_failed_baseline || return 1
     [ "$baseline_result" = pass ]
 }

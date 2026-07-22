@@ -127,7 +127,7 @@ does not upload an image or contact DigitalOcean or Cloudflare. The workload
 probe does contact the public container registry for an Alpine image pinned by
 digest.
 
-The artifact schema is `ajo.baseline.digitalocean.v1`. A complete `pass`
+The artifact schema is `ajo.baseline.digitalocean.v2`. A complete `pass`
 contains the source commit and clean-tree provenance; builder/tool versions;
 configured QEMU memory/CPU plus guest-observed memory and CPU reconciliation;
 monotonic build, SSH, observable-bootstrap, pull, and start durations; pristine
@@ -163,6 +163,35 @@ verified SHA-256 checksums covering the final manifest (including `result`) and
 every regular evidence file. Bootstrap duration means the first post-SSH observation of
 `/var/lib/ajo/.bootstrapped`, not the exact internal completion instant.
 
+`budgets.tsv` has schema `ajo.baseline.budgets.v1` and the versioned profile
+`ajo.baseline.digitalocean.phase2.v1`. The profile is defined in code and has no
+environment override that can relax it. Its hard regression ceilings are:
+
+| Evidence metric | Hard ceiling |
+| --- | ---: |
+| Compressed source artifact | 100 MiB |
+| qcow2 file / allocated / virtual size | 200 MiB / 200 MiB / 2 GiB |
+| Root filesystem used / reserved | 192 MiB / 128 MiB |
+| Installed package count / bytes | 112 / 176 MiB |
+| Idle pre-workload process RSS sum | 72 MiB |
+| OpenRC runlevel links / enabled services / started services | 16 / 14 / 12 |
+
+The same report records monitor-only thresholds: build 45 seconds, first SSH
+10 seconds, observable bootstrap 10 seconds, pinned Podman pull 30 seconds,
+container start 1 second, and, when nginx is active, 500 milliseconds total,
+5 milliseconds mean, and at least 200 requests per second for the bounded
+100-request probe. An exceeded monitor emits a warning and remains visible as a
+failed row without changing the overall budget result. Inactive nginx produces
+three explicit `skipped` rows. Missing, duplicate, or malformed metric inputs
+fail closed before a report is published, and final validation regenerates the
+canonical report so profile, policy, value, or result tampering is rejected.
+
+These values are local 512 MiB/1 vCPU regression guardrails, not DigitalOcean
+service-level objectives or proof of live-provider behavior. Package and
+service counts also do not replace package/service identity evidence or the
+input-sealing work scheduled for Phase 4. Tightening a guardrail is a reviewed
+profile change and requires a new profile version.
+
 `build-resources-{before,after}.tsv` records only transient NBD connections,
 mounts, and the type plus device/inode identity of the current builder's
 `/tmp/make.*` and `/tmp/tmp.*` paths; the snapshots must match exactly. The
@@ -189,8 +218,10 @@ or cleanup failures also exit nonzero. Owned processes, metadata networking,
 receipts, the immutable source snapshot, and the test session are finalized
 before a `pass` becomes visible;
 the exit trap remains a retry safety net. A `pass` means that the evidence set is
-complete and internally valid; it does not mean that future budgets pass, that
-the image is releasable, or that live DigitalOcean compatibility was proven.
+complete and internally valid and every hard budget in the recorded profile
+passed. Monitor failures remain visible and do not change that result. A pass
+does not mean that a future run, release gate, or live DigitalOcean compatibility
+will pass.
 After source and artifact verification, the built `.qcow2` and `.qcow2.bz2` are
 published create-only into the original checkout as verified hard links. They
 remain explicit local build outputs even if a later metadata, QEMU, guest, or
@@ -259,8 +290,9 @@ dependencies are errors and `check` exits non-zero; optional readiness state is
 reported as `[ajo] [warning]` for explicit action in the dedicated builder.
 
 Shell scripts are pinned to LF line endings so Windows checkouts remain
-parseable by BusyBox ash. The static gate is available; image-build, boot, and
-live-provider gates remain incomplete.
+parseable by BusyBox ash. The static gate and a local 512 MiB/1 vCPU image-build
+and QEMU boot baseline have a clean receipt. CI publication and live-provider
+gates remain incomplete.
 
 ## Known release blockers
 
@@ -269,7 +301,6 @@ live-provider gates remain incomplete.
 - The DigitalOcean bootstrap executes metadata user-data as root; the target provisioner omits it and first boot has no fetch, parser, or executor for it.
 - Dependency installation and cleanup can mutate the build host incorrectly.
 - Version labels can diverge from the packages actually resolved from Alpine mirrors.
-- The owned-session QEMU path still needs a clean end-to-end boot receipt.
 - The custom first-boot path is outside DigitalOcean's documented provisioning alternatives and needs an explicit live support gate.
 
 DigitalOcean's current [custom-image requirements](https://docs.digitalocean.com/products/custom-images/how-to/upload/) remain the external provider boundary. A local boot does not prove that boundary.
@@ -292,10 +323,10 @@ DigitalOcean's current [custom-image requirements](https://docs.digitalocean.com
 | `test/check.sh` | Isolated integration tests for the repository gate |
 | `test/logging.test.sh` | Stream, severity, CLI-usage, and host-log contract |
 | `test/measure.test.sh` | Host-measurement schema, validation, and fail-closed contract |
-| `test/baseline.sh` | Atomic baseline artifact ownership, validation, and publication |
-| `test/baseline-run.sh` | DigitalOcean build, 512 MiB QEMU, measurement, and evidence orchestration |
-| `test/baseline.test.sh` | Artifact race, schema, checksum, and cleanup contract |
-| `test/baseline-run.test.sh` | Complete/failing baseline orchestration with isolated fakes |
+| `test/baseline.sh` | Atomic artifact ownership, budget evaluation, validation, and publication |
+| `test/baseline-run.sh` | DigitalOcean build, 512 MiB QEMU, measurement, budgets, and evidence orchestration |
+| `test/baseline.test.sh` | Artifact race, budget, schema, checksum, and cleanup contract |
+| `test/baseline-run.test.sh` | Complete, hard/monitor-budget, and failing orchestration with isolated fakes |
 | `test/baseline-ci.test.sh` | Manual trigger, immutable action, privilege, and artifact-upload workflow contract |
 | `test/guest-baseline.sh` | Read-only guest filesystem, APK, process, and OpenRC inventory |
 | `test/guest-baseline.test.sh` | Guest collector schemas, validation, and cleanup contract |

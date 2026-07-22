@@ -697,6 +697,217 @@ baseline_is_uint() {
 	esac
 }
 
+baseline_budget_compare() {
+	baseline_budget_comparator=$1
+	baseline_budget_actual=$2
+	baseline_budget_limit=$3
+	baseline_budget_enforcement=$4
+	baseline_budget_comparison_result=pass
+	case $baseline_budget_comparator in
+		le)
+			[ "$baseline_budget_actual" -le "$baseline_budget_limit" ] \
+				2>/dev/null || baseline_budget_comparison_result=fail
+			;;
+		ge)
+			[ "$baseline_budget_actual" -ge "$baseline_budget_limit" ] \
+				2>/dev/null || baseline_budget_comparison_result=fail
+			;;
+		*) return 1 ;;
+	esac
+	case $baseline_budget_enforcement:$baseline_budget_comparison_result in
+		hard:fail) baseline_budget_result=fail ;;
+		hard:pass|monitor:fail|monitor:pass) ;;
+		*) return 1 ;;
+	esac
+}
+
+baseline_load_budget_inputs() {
+	baseline_artifact_require_owned_work || return 1
+	[ "$(baseline_field_value schema)" = ajo.baseline.digitalocean.v2 ] && \
+		[ "$(baseline_field_value provider)" = digitalocean ] && \
+		[ "$(baseline_field_value memory_mib)" = 512 ] && \
+		[ "$(baseline_field_value cpu_count)" = 1 ] || return 1
+
+	baseline_budget_artifact_source_bytes=$(baseline_field_value \
+		artifact_source_bytes) || return 1
+	baseline_budget_artifact_qcow2_bytes=$(baseline_field_value \
+		artifact_qcow2_bytes) || return 1
+	baseline_budget_artifact_qcow2_allocated_bytes=$(baseline_field_value \
+		artifact_qcow2_allocated_bytes) || return 1
+	baseline_budget_artifact_qcow2_virtual_bytes=$(baseline_field_value \
+		artifact_qcow2_virtual_bytes) || return 1
+	baseline_budget_filesystem_used_kib=$(baseline_field_value \
+		filesystem_used_kib) || return 1
+	baseline_budget_filesystem_reserved_kib=$(baseline_field_value \
+		filesystem_reserved_kib) || return 1
+	baseline_budget_package_count=$(baseline_field_value package_count) || return 1
+	baseline_budget_package_installed_bytes=$(baseline_field_value \
+		package_installed_bytes) || return 1
+	baseline_budget_process_rss_sum_kib=$(baseline_field_value \
+		process_rss_sum_kib) || return 1
+	baseline_budget_openrc_runlevel_link_count=$(baseline_field_value \
+		openrc_runlevel_link_count) || return 1
+	baseline_budget_openrc_enabled_service_count=$(baseline_field_value \
+		openrc_enabled_service_count) || return 1
+	baseline_budget_openrc_started_service_count=$(baseline_field_value \
+		openrc_started_service_count) || return 1
+	baseline_budget_build_duration_ms=$(baseline_field_value build_duration_ms) || return 1
+	baseline_budget_ssh_ready_duration_ms=$(baseline_field_value \
+		ssh_ready_duration_ms) || return 1
+	baseline_budget_bootstrap_ready_duration_ms=$(baseline_field_value \
+		bootstrap_ready_duration_ms) || return 1
+	baseline_budget_podman_pull_duration_ms=$(baseline_field_value \
+		podman_pull_duration_ms) || return 1
+	baseline_budget_podman_start_duration_ms=$(baseline_field_value \
+		podman_start_duration_ms) || return 1
+	baseline_budget_nginx_active=$(baseline_field_value nginx_active) || return 1
+	baseline_budget_nginx_total_ms=$(baseline_field_value nginx_total_ms) || return 1
+	baseline_budget_nginx_mean_us=$(baseline_field_value nginx_mean_us) || return 1
+	baseline_budget_nginx_requests_per_second=$(baseline_field_value \
+		nginx_requests_per_second) || return 1
+
+	for baseline_budget_uint in \
+		"$baseline_budget_artifact_source_bytes" \
+		"$baseline_budget_artifact_qcow2_bytes" \
+		"$baseline_budget_artifact_qcow2_allocated_bytes" \
+		"$baseline_budget_artifact_qcow2_virtual_bytes" \
+		"$baseline_budget_filesystem_used_kib" \
+		"$baseline_budget_filesystem_reserved_kib" \
+		"$baseline_budget_package_count" \
+		"$baseline_budget_package_installed_bytes" \
+		"$baseline_budget_process_rss_sum_kib" \
+		"$baseline_budget_openrc_runlevel_link_count" \
+		"$baseline_budget_openrc_enabled_service_count" \
+		"$baseline_budget_openrc_started_service_count" \
+		"$baseline_budget_build_duration_ms" \
+		"$baseline_budget_ssh_ready_duration_ms" \
+		"$baseline_budget_bootstrap_ready_duration_ms" \
+		"$baseline_budget_podman_pull_duration_ms" \
+		"$baseline_budget_podman_start_duration_ms"; do
+		baseline_is_uint "$baseline_budget_uint" || return 1
+		[ "$baseline_budget_uint" -ge 0 ] 2>/dev/null || return 1
+	done
+
+	case $baseline_budget_nginx_active in
+		true)
+			for baseline_budget_uint in \
+				"$baseline_budget_nginx_total_ms" \
+				"$baseline_budget_nginx_mean_us" \
+				"$baseline_budget_nginx_requests_per_second"; do
+				baseline_is_uint "$baseline_budget_uint" || return 1
+				[ "$baseline_budget_uint" -ge 0 ] 2>/dev/null || return 1
+			done
+			;;
+		false)
+			[ "$baseline_budget_nginx_total_ms" = not_measured ] && \
+				[ "$baseline_budget_nginx_mean_us" = not_measured ] && \
+				[ "$baseline_budget_nginx_requests_per_second" = not_measured ] || return 1
+			;;
+		*) return 1 ;;
+	esac
+}
+
+baseline_write_budget_row() {
+	baseline_budget_row_metric=$1
+	baseline_budget_row_enforcement=$2
+	baseline_budget_row_comparator=$3
+	baseline_budget_row_limit=$4
+	baseline_budget_row_actual=$5
+	baseline_budget_row_mode=${6:-evaluate}
+	case $baseline_budget_row_mode in
+		evaluate)
+			baseline_budget_compare "$baseline_budget_row_comparator" \
+				"$baseline_budget_row_actual" "$baseline_budget_row_limit" \
+				"$baseline_budget_row_enforcement" || return 1
+			baseline_budget_row_result=$baseline_budget_comparison_result
+			;;
+		skipped)
+			[ "$baseline_budget_row_actual" = not_measured ] || return 1
+			baseline_budget_row_result=skipped
+			;;
+		*) return 1 ;;
+	esac
+	printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
+		"$baseline_budget_row_metric" \
+		"$baseline_budget_row_enforcement" \
+		"$baseline_budget_row_comparator" \
+		"$baseline_budget_row_limit" \
+		"$baseline_budget_row_actual" \
+		"$baseline_budget_row_result"
+}
+
+baseline_write_budget_report() {
+	baseline_budget_result=pass
+	printf 'schema\tajo.baseline.budgets.v1\nprofile\tajo.baseline.digitalocean.phase2.v1\nmetric\tenforcement\tcomparator\tlimit\tactual\tresult\n' || return 1
+	baseline_write_budget_row artifact_source_bytes hard le 104857600 \
+		"$baseline_budget_artifact_source_bytes" || return 1
+	baseline_write_budget_row artifact_qcow2_bytes hard le 209715200 \
+		"$baseline_budget_artifact_qcow2_bytes" || return 1
+	baseline_write_budget_row artifact_qcow2_allocated_bytes hard le 209715200 \
+		"$baseline_budget_artifact_qcow2_allocated_bytes" || return 1
+	baseline_write_budget_row artifact_qcow2_virtual_bytes hard le 2147483648 \
+		"$baseline_budget_artifact_qcow2_virtual_bytes" || return 1
+	baseline_write_budget_row filesystem_used_kib hard le 196608 \
+		"$baseline_budget_filesystem_used_kib" || return 1
+	baseline_write_budget_row filesystem_reserved_kib hard le 131072 \
+		"$baseline_budget_filesystem_reserved_kib" || return 1
+	baseline_write_budget_row package_count hard le 112 \
+		"$baseline_budget_package_count" || return 1
+	baseline_write_budget_row package_installed_bytes hard le 184549376 \
+		"$baseline_budget_package_installed_bytes" || return 1
+	baseline_write_budget_row process_rss_sum_kib hard le 73728 \
+		"$baseline_budget_process_rss_sum_kib" || return 1
+	baseline_write_budget_row openrc_runlevel_link_count hard le 16 \
+		"$baseline_budget_openrc_runlevel_link_count" || return 1
+	baseline_write_budget_row openrc_enabled_service_count hard le 14 \
+		"$baseline_budget_openrc_enabled_service_count" || return 1
+	baseline_write_budget_row openrc_started_service_count hard le 12 \
+		"$baseline_budget_openrc_started_service_count" || return 1
+	baseline_write_budget_row build_duration_ms monitor le 45000 \
+		"$baseline_budget_build_duration_ms" || return 1
+	baseline_write_budget_row ssh_ready_duration_ms monitor le 10000 \
+		"$baseline_budget_ssh_ready_duration_ms" || return 1
+	baseline_write_budget_row bootstrap_ready_duration_ms monitor le 10000 \
+		"$baseline_budget_bootstrap_ready_duration_ms" || return 1
+	baseline_write_budget_row podman_pull_duration_ms monitor le 30000 \
+		"$baseline_budget_podman_pull_duration_ms" || return 1
+	baseline_write_budget_row podman_start_duration_ms monitor le 1000 \
+		"$baseline_budget_podman_start_duration_ms" || return 1
+	case $baseline_budget_nginx_active in
+		true) baseline_budget_nginx_mode=evaluate ;;
+		false) baseline_budget_nginx_mode=skipped ;;
+		*) return 1 ;;
+	esac
+	baseline_write_budget_row nginx_total_ms monitor le 500 \
+		"$baseline_budget_nginx_total_ms" "$baseline_budget_nginx_mode" || return 1
+	baseline_write_budget_row nginx_mean_us monitor le 5000 \
+		"$baseline_budget_nginx_mean_us" "$baseline_budget_nginx_mode" || return 1
+	baseline_write_budget_row nginx_requests_per_second monitor ge 200 \
+		"$baseline_budget_nginx_requests_per_second" \
+		"$baseline_budget_nginx_mode" || return 1
+	printf 'result\t%s\n' "$baseline_budget_result"
+}
+
+baseline_evaluate_budgets() {
+	baseline_load_budget_inputs || return 1
+	baseline_artifact_write_file budgets.tsv baseline_write_budget_report
+}
+
+baseline_validate_budget_evidence() {
+	baseline_load_budget_inputs || return 1
+	baseline_write_budget_report >/dev/null || return 1
+	[ "$(baseline_field_value budget_profile)" = \
+		ajo.baseline.digitalocean.phase2.v1 ] && \
+		[ "$(baseline_field_value budget_status)" = "$baseline_budget_result" ] || return 1
+	[ -f "$baseline_artifact_work_dir/budgets.tsv" ] && \
+		[ ! -L "$baseline_artifact_work_dir/budgets.tsv" ] || return 1
+	baseline_budget_expected_content=$(baseline_write_budget_report && \
+		printf '%s' .) || return 1
+	baseline_budget_actual_content=$(cat -- \
+		"$baseline_artifact_work_dir/budgets.tsv" && printf '%s' .) || return 1
+	[ "$baseline_budget_actual_content" = "$baseline_budget_expected_content" ]
+}
+
 baseline_has_schema() {
 	baseline_schema_file=$1
 	baseline_expected_schema=$2
@@ -1738,7 +1949,8 @@ podman_pull_timeout_seconds podman_pull_duration_ms podman_start_status
 podman_start_timeout_seconds podman_start_duration_ms
 container_reference container_digest container_resolved_digest nginx_active
 nginx_probe_status nginx_requests nginx_timeout_seconds nginx_total_ms nginx_mean_us
-nginx_requests_per_second nginx_evidence_status evidence_validation_status qemu_stop_status
+nginx_requests_per_second nginx_evidence_status evidence_validation_status
+budget_profile budget_status qemu_stop_status
 metadata_stop_status metadata_network_cleanup_status test_session_cleanup_status
 failure_stage failed_checks result'
 	baseline_required_count=0
@@ -1755,7 +1967,7 @@ failure_stage failed_checks result'
 		baseline_artifact_error 'complete baseline manifest has unknown fields'
 		return 1
 	}
-	[ "$(baseline_field_value schema)" = ajo.baseline.digitalocean.v1 ] || {
+	[ "$(baseline_field_value schema)" = ajo.baseline.digitalocean.v2 ] || {
 		baseline_artifact_error 'complete baseline has an unexpected schema'
 		return 1
 	}
@@ -1819,7 +2031,8 @@ builder_metrics_status builder_tools_status build_status build_receipt_status
 artifact_status artifact_evidence_status metadata_status test_image_status
 build_output_publication_status build_output_integrity_status
 qemu_start_status ssh_status bootstrap_status guest_inventory_status
-podman_pull_status podman_start_status nginx_evidence_status evidence_validation_status qemu_stop_status
+podman_pull_status podman_start_status nginx_evidence_status evidence_validation_status
+budget_status qemu_stop_status
 metadata_stop_status metadata_network_cleanup_status test_session_cleanup_status'
 	for baseline_pass_status_key in $baseline_pass_status_keys; do
 		[ "$(baseline_field_value "$baseline_pass_status_key")" = pass ] || {
@@ -1930,7 +2143,7 @@ nginx_requests nginx_timeout_seconds'
 
 baseline_required_files='
 artifact.tsv build.log build-resources-after.tsv build-resources-before.tsv
-builder-host.txt builder.tsv checksums.sha256
+builder-host.txt builder.tsv budgets.tsv checksums.sha256
 filesystem.tsv host.txt metadata.log nginx.tsv package-closures.tsv packages.tsv processes.tsv
 qemu.log services.tsv workload.tsv world.txt'
 	for baseline_required_file in $baseline_required_files; do
@@ -1955,6 +2168,7 @@ artifact.tsv:ajo.baseline.artifact.v1
 build-resources-after.tsv:ajo.baseline.build-resources.v2
 build-resources-before.tsv:ajo.baseline.build-resources.v2
 builder.tsv:ajo.baseline.builder.v1
+budgets.tsv:ajo.baseline.budgets.v1
 filesystem.tsv:ajo.baseline.filesystem.v1
 nginx.tsv:ajo.baseline.nginx.v1
 package-closures.tsv:ajo.baseline.package-closures.v1
@@ -2040,6 +2254,10 @@ workload.tsv:ajo.baseline.workload.v1'
 	}
 	baseline_validate_nginx_timing || {
 		baseline_artifact_error 'complete baseline nginx timing evidence is inconsistent'
+		return 1
+	}
+	baseline_validate_budget_evidence || {
+		baseline_artifact_error 'complete baseline budget evidence is inconsistent'
 		return 1
 	}
 	baseline_validate_world_evidence || {

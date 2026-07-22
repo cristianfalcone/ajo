@@ -65,7 +65,7 @@ Subcommands:
   check                            Check requirements without changing the host
   start <provider>                 Run an owned metadata service until interrupted
   test <provider> [image] [--interactive]  Test an image in one owned session
-  baseline digitalocean --output <new-dir>  Build and capture the 512 MiB baseline
+  baseline digitalocean --output <new-dir>  Build, capture, and enforce the 512 MiB baseline
   status                           Show current test environment status
 
 Providers:

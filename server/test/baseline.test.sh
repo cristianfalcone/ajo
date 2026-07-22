@@ -276,6 +276,9 @@ write_complete_evidence() {
 		printf 'mean_us\t120\n'
 		printf 'requests_per_second\t8333\n'
 	} > "$baseline_artifact_work_dir/nginx.tsv"
+	baseline_load_budget_inputs || fail 'cannot load complete budget fixture'
+	baseline_write_budget_report > "$baseline_artifact_work_dir/budgets.tsv" || \
+		fail 'cannot write complete budget fixture'
 }
 
 write_complete_checksums() {
@@ -292,7 +295,7 @@ write_complete_checksums() {
 
 start_failure_artifact() {
 	start_baseline_artifact "$1"
-	append_baseline_field schema ajo.baseline.digitalocean.v1
+	append_baseline_field schema ajo.baseline.digitalocean.v2
 	append_baseline_field result fail
 	write_complete_checksums
 }
@@ -319,7 +322,7 @@ fi
 staging_dir=$baseline_artifact_work_dir
 original_umask=$(umask)
 
-append_baseline_field schema ajo.baseline.digitalocean.v1
+append_baseline_field schema ajo.baseline.digitalocean.v2
 append_baseline_field memory_mib 512
 append_baseline_field x one-character-key
 if append_baseline_field schema duplicate; then
@@ -350,7 +353,7 @@ if [ "$mode_contract_supported" = true ]; then
 	[ "$(stat -c %u "$test_root/result")" = "$(id -u)" ] || \
 		fail 'published artifact has the wrong owner'
 fi
-expected_manifest='schema	ajo.baseline.digitalocean.v1
+expected_manifest='schema	ajo.baseline.digitalocean.v2
 memory_mib	512
 x	one-character-key
 result	fail'
@@ -661,7 +664,7 @@ fi
 (
 	cd "$test_root"
 	start_baseline_artifact relative-result
-	append_baseline_field schema ajo.baseline.digitalocean.v1
+	append_baseline_field schema ajo.baseline.digitalocean.v2
 	append_baseline_field result fail
 	write_complete_checksums
 	publish_baseline_artifact fail
@@ -768,7 +771,7 @@ fi
 rm -rf -- "$capture_collision_staging"
 
 start_baseline_artifact "$test_root/incomplete-pass"
-append_baseline_field schema ajo.baseline.digitalocean.v1
+append_baseline_field schema ajo.baseline.digitalocean.v2
 append_baseline_field result pass
 if publish_baseline_artifact pass; then
 	fail 'incomplete passing artifact was accepted'
@@ -800,8 +803,9 @@ podman_start_timeout_seconds podman_start_duration_ms
 container_reference container_digest container_resolved_digest nginx_active
 nginx_probe_status nginx_requests nginx_timeout_seconds nginx_total_ms nginx_mean_us
 nginx_requests_per_second nginx_evidence_status evidence_validation_status qemu_stop_status
-metadata_stop_status metadata_network_cleanup_status test_session_cleanup_status'
-append_baseline_field schema ajo.baseline.digitalocean.v1
+budget_profile budget_status metadata_stop_status metadata_network_cleanup_status
+test_session_cleanup_status'
+append_baseline_field schema ajo.baseline.digitalocean.v2
 for complete_key in $complete_keys; do
 	case $complete_key in
 		provider) complete_value=digitalocean ;;
@@ -853,6 +857,7 @@ for complete_key in $complete_keys; do
 		nginx_total_ms) complete_value=12 ;;
 		nginx_mean_us) complete_value=120 ;;
 		nginx_requests_per_second) complete_value=8333 ;;
+		budget_profile) complete_value=ajo.baseline.digitalocean.phase2.v1 ;;
 		podman_pull_timeout_seconds) complete_value=600 ;;
 		podman_start_timeout_seconds) complete_value=120 ;;
 		*_status) complete_value=pass ;;
@@ -905,6 +910,17 @@ baseline_validate_processes_evidence || \
 	fail 'audited kernel thread row was rejected by its evidence schema'
 write_complete_checksums
 cp "$baseline_artifact_work_dir/manifest.tsv" "$test_root/complete-manifest.tsv"
+sed 's/ajo[.]baseline[.]digitalocean[.]v2/ajo.baseline.digitalocean.v1/' \
+	"$baseline_artifact_work_dir/manifest.tsv" > \
+	"$baseline_artifact_work_dir/manifest.changed"
+mv "$baseline_artifact_work_dir/manifest.changed" \
+	"$baseline_artifact_work_dir/manifest.tsv"
+write_complete_checksums
+if publish_baseline_artifact pass; then
+	fail 'legacy complete baseline schema was accepted'
+fi
+cp "$test_root/complete-manifest.tsv" "$baseline_artifact_work_dir/manifest.tsv"
+write_complete_evidence
 sed 's/idle_pre_workload_after_quiescence/post_workload/' \
 	"$baseline_artifact_work_dir/manifest.tsv" > "$baseline_artifact_work_dir/manifest.changed"
 mv "$baseline_artifact_work_dir/manifest.changed" "$baseline_artifact_work_dir/manifest.tsv"
@@ -1463,6 +1479,280 @@ fi
 	fail 'artifact creation did not restore the harness HUP handler'
 [ ! -e "$restored_handler_output" ] || \
 	fail 'restored-handler probe leaked its owned staging directory'
+
+set_budget_fixture_defaults() {
+	budget_fixture_artifact_source_bytes=104857600
+	budget_fixture_artifact_qcow2_bytes=209715200
+	budget_fixture_artifact_qcow2_allocated_bytes=209715200
+	budget_fixture_artifact_qcow2_virtual_bytes=2147483648
+	budget_fixture_filesystem_used_kib=196608
+	budget_fixture_filesystem_reserved_kib=131072
+	budget_fixture_package_count=112
+	budget_fixture_package_installed_bytes=184549376
+	budget_fixture_process_rss_sum_kib=73728
+	budget_fixture_openrc_runlevel_link_count=16
+	budget_fixture_openrc_enabled_service_count=14
+	budget_fixture_openrc_started_service_count=12
+	budget_fixture_build_duration_ms=45000
+	budget_fixture_ssh_ready_duration_ms=10000
+	budget_fixture_bootstrap_ready_duration_ms=10000
+	budget_fixture_podman_pull_duration_ms=30000
+	budget_fixture_podman_start_duration_ms=1000
+	budget_fixture_nginx_active=true
+	budget_fixture_nginx_total_ms=500
+	budget_fixture_nginx_mean_us=5000
+	budget_fixture_nginx_requests_per_second=200
+	budget_fixture_skip=
+}
+
+append_budget_fixture_field() {
+	budget_fixture_key=$1
+	budget_fixture_value=$2
+	[ "$budget_fixture_skip" = "$budget_fixture_key" ] || \
+		append_baseline_field "$budget_fixture_key" "$budget_fixture_value"
+}
+
+start_budget_fixture() {
+	start_baseline_artifact "$1"
+	append_baseline_field schema ajo.baseline.digitalocean.v2
+	append_baseline_field provider digitalocean
+	append_baseline_field memory_mib 512
+	append_baseline_field cpu_count 1
+	append_budget_fixture_field artifact_source_bytes \
+		"$budget_fixture_artifact_source_bytes"
+	append_budget_fixture_field artifact_qcow2_bytes \
+		"$budget_fixture_artifact_qcow2_bytes"
+	append_budget_fixture_field artifact_qcow2_allocated_bytes \
+		"$budget_fixture_artifact_qcow2_allocated_bytes"
+	append_budget_fixture_field artifact_qcow2_virtual_bytes \
+		"$budget_fixture_artifact_qcow2_virtual_bytes"
+	append_budget_fixture_field filesystem_used_kib \
+		"$budget_fixture_filesystem_used_kib"
+	append_budget_fixture_field filesystem_reserved_kib \
+		"$budget_fixture_filesystem_reserved_kib"
+	append_budget_fixture_field package_count "$budget_fixture_package_count"
+	append_budget_fixture_field package_installed_bytes \
+		"$budget_fixture_package_installed_bytes"
+	append_budget_fixture_field process_rss_sum_kib \
+		"$budget_fixture_process_rss_sum_kib"
+	append_budget_fixture_field openrc_runlevel_link_count \
+		"$budget_fixture_openrc_runlevel_link_count"
+	append_budget_fixture_field openrc_enabled_service_count \
+		"$budget_fixture_openrc_enabled_service_count"
+	append_budget_fixture_field openrc_started_service_count \
+		"$budget_fixture_openrc_started_service_count"
+	append_budget_fixture_field build_duration_ms "$budget_fixture_build_duration_ms"
+	append_budget_fixture_field ssh_ready_duration_ms \
+		"$budget_fixture_ssh_ready_duration_ms"
+	append_budget_fixture_field bootstrap_ready_duration_ms \
+		"$budget_fixture_bootstrap_ready_duration_ms"
+	append_budget_fixture_field podman_pull_duration_ms \
+		"$budget_fixture_podman_pull_duration_ms"
+	append_budget_fixture_field podman_start_duration_ms \
+		"$budget_fixture_podman_start_duration_ms"
+	append_budget_fixture_field nginx_active "$budget_fixture_nginx_active"
+	append_budget_fixture_field nginx_total_ms "$budget_fixture_nginx_total_ms"
+	append_budget_fixture_field nginx_mean_us "$budget_fixture_nginx_mean_us"
+	append_budget_fixture_field nginx_requests_per_second \
+		"$budget_fixture_nginx_requests_per_second"
+}
+
+baseline_budget_result=
+set_budget_fixture_defaults
+start_budget_fixture "$test_root/budget-boundary-output"
+baseline_evaluate_budgets || fail 'exact budget boundaries were rejected'
+[ "$baseline_budget_result" = pass ] || fail 'exact budget boundaries did not pass'
+append_baseline_field budget_profile ajo.baseline.digitalocean.phase2.v1
+append_baseline_field budget_status "$baseline_budget_result"
+budget_report=$baseline_artifact_work_dir/budgets.tsv
+baseline_validate_budget_evidence || fail 'valid budget evidence was rejected'
+grep -Fqx 'schema	ajo.baseline.budgets.v1' "$budget_report" || \
+	fail 'budget evidence omitted its schema'
+grep -Fqx 'profile	ajo.baseline.digitalocean.phase2.v1' "$budget_report" || \
+	fail 'budget evidence omitted its profile'
+[ "$(grep -c 'hard	le.*pass$' "$budget_report")" -eq 12 ] || \
+	fail 'budget evidence omitted hard boundary rows'
+[ "$(grep -c 'monitor	.*pass$' "$budget_report")" -eq 8 ] || \
+	fail 'budget evidence omitted monitor boundary rows'
+grep -Fqx 'result	pass' "$budget_report" || \
+	fail 'budget evidence omitted its passing result'
+cp "$baseline_artifact_work_dir/manifest.tsv" "$test_root/budget-valid-manifest.tsv"
+cp "$budget_report" "$test_root/budget-valid-report.tsv"
+expect_budget_evidence_rejection() {
+	budget_rejection_message=$1
+	if baseline_validate_budget_evidence; then
+		fail "$budget_rejection_message"
+	fi
+	cp "$test_root/budget-valid-manifest.tsv" \
+		"$baseline_artifact_work_dir/manifest.tsv"
+	cp "$test_root/budget-valid-report.tsv" "$budget_report"
+}
+sed 's/phase2[.]v1/phase2.v2/' "$baseline_artifact_work_dir/manifest.tsv" > \
+	"$test_root/budget-tampered-manifest.tsv"
+cp "$test_root/budget-tampered-manifest.tsv" \
+	"$baseline_artifact_work_dir/manifest.tsv"
+expect_budget_evidence_rejection 'unknown budget profile was accepted'
+sed 's/budget_status	pass/budget_status	fail/' \
+	"$baseline_artifact_work_dir/manifest.tsv" > \
+	"$test_root/budget-tampered-manifest.tsv"
+cp "$test_root/budget-tampered-manifest.tsv" \
+	"$baseline_artifact_work_dir/manifest.tsv"
+expect_budget_evidence_rejection 'incorrect budget status was accepted'
+sed 's/artifact_source_bytes	hard	le	104857600/artifact_source_bytes	hard	le	104857601/' \
+	"$budget_report" > "$test_root/budget-tampered-report.tsv"
+cp "$test_root/budget-tampered-report.tsv" "$budget_report"
+expect_budget_evidence_rejection 'tampered budget limit was accepted'
+sed 's/artifact_source_bytes	hard	le	104857600	104857600/artifact_source_bytes	hard	le	104857600	104857599/' \
+	"$budget_report" > "$test_root/budget-tampered-report.tsv"
+cp "$test_root/budget-tampered-report.tsv" "$budget_report"
+expect_budget_evidence_rejection 'tampered budget actual value was accepted'
+sed 's/artifact_source_bytes	hard	le	104857600	104857600	pass/artifact_source_bytes	hard	le	104857600	104857600	fail/' \
+	"$budget_report" > "$test_root/budget-tampered-report.tsv"
+cp "$test_root/budget-tampered-report.tsv" "$budget_report"
+expect_budget_evidence_rejection 'tampered budget result was accepted'
+budget_duplicate_row=$(grep '^artifact_source_bytes	' "$budget_report") || \
+	fail 'cannot capture valid budget row for duplicate test'
+printf '%s\n' "$budget_duplicate_row" >> "$budget_report"
+expect_budget_evidence_rejection 'duplicate budget row was accepted'
+printf 'unknown_metric\thard\tle\t1\t1\tpass\n' >> "$budget_report"
+expect_budget_evidence_rejection 'unknown budget row was accepted'
+abandon_baseline_artifact
+
+cat > "$test_root/hard-budget-cases" <<'EOF'
+artifact_source_bytes 104857601
+artifact_qcow2_bytes 209715201
+artifact_qcow2_allocated_bytes 209715201
+artifact_qcow2_virtual_bytes 2147483649
+filesystem_used_kib 196609
+filesystem_reserved_kib 131073
+package_count 113
+package_installed_bytes 184549377
+process_rss_sum_kib 73729
+openrc_runlevel_link_count 17
+openrc_enabled_service_count 15
+openrc_started_service_count 13
+EOF
+budget_case_number=0
+while read -r budget_case_key budget_case_value; do
+	set_budget_fixture_defaults
+	case $budget_case_key in
+		artifact_source_bytes) budget_fixture_artifact_source_bytes=$budget_case_value ;;
+		artifact_qcow2_bytes) budget_fixture_artifact_qcow2_bytes=$budget_case_value ;;
+		artifact_qcow2_allocated_bytes) budget_fixture_artifact_qcow2_allocated_bytes=$budget_case_value ;;
+		artifact_qcow2_virtual_bytes) budget_fixture_artifact_qcow2_virtual_bytes=$budget_case_value ;;
+		filesystem_used_kib) budget_fixture_filesystem_used_kib=$budget_case_value ;;
+		filesystem_reserved_kib) budget_fixture_filesystem_reserved_kib=$budget_case_value ;;
+		package_count) budget_fixture_package_count=$budget_case_value ;;
+		package_installed_bytes) budget_fixture_package_installed_bytes=$budget_case_value ;;
+		process_rss_sum_kib) budget_fixture_process_rss_sum_kib=$budget_case_value ;;
+		openrc_runlevel_link_count) budget_fixture_openrc_runlevel_link_count=$budget_case_value ;;
+		openrc_enabled_service_count) budget_fixture_openrc_enabled_service_count=$budget_case_value ;;
+		openrc_started_service_count) budget_fixture_openrc_started_service_count=$budget_case_value ;;
+		*) fail 'unknown hard budget test case' ;;
+	esac
+	budget_case_number=$((budget_case_number + 1))
+	start_budget_fixture "$test_root/budget-hard-$budget_case_number-output"
+	baseline_evaluate_budgets || fail 'hard budget exceedance could not be evaluated'
+	[ "$baseline_budget_result" = fail ] || \
+		fail "hard budget exceedance passed: $budget_case_key"
+	append_baseline_field budget_profile ajo.baseline.digitalocean.phase2.v1
+	append_baseline_field budget_status "$baseline_budget_result"
+	awk -F '\t' -v metric="$budget_case_key" -v actual="$budget_case_value" '
+		$1 == metric && $2 == "hard" && $3 == "le" &&
+			$5 == actual && $6 == "fail" { count++ }
+		END { exit count == 1 ? 0 : 1 }
+	' "$baseline_artifact_work_dir/budgets.tsv" || \
+		fail "hard budget failure was not evidenced: $budget_case_key"
+	baseline_validate_budget_evidence || \
+		fail 'well-formed failing budget evidence was rejected'
+	abandon_baseline_artifact
+done < "$test_root/hard-budget-cases"
+
+set_budget_fixture_defaults
+budget_fixture_build_duration_ms=45001
+budget_fixture_ssh_ready_duration_ms=10001
+budget_fixture_bootstrap_ready_duration_ms=10001
+budget_fixture_podman_pull_duration_ms=30001
+budget_fixture_podman_start_duration_ms=1001
+budget_fixture_nginx_total_ms=501
+budget_fixture_nginx_mean_us=5001
+budget_fixture_nginx_requests_per_second=199
+start_budget_fixture "$test_root/budget-monitor-output"
+baseline_evaluate_budgets || fail 'monitor exceedances could not be evaluated'
+[ "$baseline_budget_result" = pass ] || fail 'monitor exceedances failed hard budgets'
+[ "$(grep -c 'monitor	.*fail$' "$baseline_artifact_work_dir/budgets.tsv")" -eq 8 ] || \
+	fail 'monitor exceedances were not fully evidenced'
+grep -Fqx 'result	pass' "$baseline_artifact_work_dir/budgets.tsv" || \
+	fail 'monitor exceedances changed the overall budget result'
+abandon_baseline_artifact
+
+set_budget_fixture_defaults
+budget_fixture_nginx_active=false
+budget_fixture_nginx_total_ms=not_measured
+budget_fixture_nginx_mean_us=not_measured
+budget_fixture_nginx_requests_per_second=not_measured
+start_budget_fixture "$test_root/budget-nginx-inactive-output"
+baseline_evaluate_budgets || fail 'inactive nginx budget could not be evaluated'
+[ "$baseline_budget_result" = pass ] || fail 'inactive nginx failed hard budgets'
+[ "$(grep -c 'nginx_.*monitor	.*skipped$' "$baseline_artifact_work_dir/budgets.tsv")" -eq 3 ] || \
+	fail 'inactive nginx did not produce skipped monitor rows'
+append_baseline_field budget_profile ajo.baseline.digitalocean.phase2.v1
+append_baseline_field budget_status "$baseline_budget_result"
+baseline_validate_budget_evidence || \
+	fail 'valid inactive nginx budget evidence was rejected'
+abandon_baseline_artifact
+
+set_budget_fixture_defaults
+budget_fixture_skip=package_count
+start_budget_fixture "$test_root/budget-missing-output"
+if baseline_evaluate_budgets >/dev/null 2>&1; then
+	fail 'budget evaluation accepted a missing metric'
+fi
+[ ! -e "$baseline_artifact_work_dir/budgets.tsv" ] || \
+	fail 'invalid budget input published partial evidence'
+abandon_baseline_artifact
+
+set_budget_fixture_defaults
+budget_fixture_package_count=invalid
+start_budget_fixture "$test_root/budget-malformed-output"
+if baseline_evaluate_budgets >/dev/null 2>&1; then
+	fail 'budget evaluation accepted a malformed metric'
+fi
+[ ! -e "$baseline_artifact_work_dir/budgets.tsv" ] || \
+	fail 'malformed budget input published partial evidence'
+abandon_baseline_artifact
+
+set_budget_fixture_defaults
+budget_fixture_build_duration_ms=999999999999999999999999999999999999
+start_budget_fixture "$test_root/budget-overflow-output"
+if baseline_evaluate_budgets >/dev/null 2>&1; then
+	fail 'budget evaluation accepted an out-of-range integer'
+fi
+[ ! -e "$baseline_artifact_work_dir/budgets.tsv" ] || \
+	fail 'out-of-range budget input published partial evidence'
+abandon_baseline_artifact
+
+set_budget_fixture_defaults
+start_budget_fixture "$test_root/budget-duplicate-output"
+printf 'package_count\t112\n' >> "$baseline_artifact_work_dir/manifest.tsv"
+if baseline_evaluate_budgets >/dev/null 2>&1; then
+	fail 'budget evaluation accepted a duplicate metric'
+fi
+[ ! -e "$baseline_artifact_work_dir/budgets.tsv" ] || \
+	fail 'duplicate budget input published partial evidence'
+abandon_baseline_artifact
+
+set_budget_fixture_defaults
+start_budget_fixture "$test_root/budget-create-only-output"
+baseline_artifact_write_file budgets.tsv printf 'foreign\n'
+if baseline_evaluate_budgets >/dev/null 2>&1; then
+	fail 'budget evaluation replaced a pre-existing report'
+fi
+[ "$(cat "$baseline_artifact_work_dir/budgets.tsv")" = foreign ] || \
+	fail 'budget evaluation modified a pre-existing report'
+# The artifact module deliberately relinquishes staging ownership when a
+# destination already exists. The enclosing private test root still owns cleanup.
+reset_baseline_artifact_state
 
 if publish_baseline_artifact pass; then
 	fail 'publication without an active artifact was accepted'
