@@ -723,12 +723,13 @@ baseline_text_field_value() {
 
 baseline_validate_host_text() {
 	baseline_host_file=$1
-	awk -F '=' '
-		function uint(value) { return value ~ /^[0-9]+$/ }
+	awk '
+		function uint(candidate) { return candidate ~ /^[0-9]+$/ }
 		BEGIN {
 			keys["schema"] = 1
 			keys["captured_at_unix"] = 1
 			keys["kernel_release"] = 1
+			keys["alpine_release_file_status"] = 1
 			keys["alpine_release"] = 1
 			keys["uptime_seconds"] = 1
 			keys["cpu_logical_count"] = 1
@@ -743,24 +744,40 @@ baseline_validate_host_text() {
 			keys["apk_installed_packages"] = 1
 			keys["openrc_runlevel_links"] = 1
 		}
-		NF != 2 || !($1 in keys) || seen[$1]++ || $2 == "" { bad = 1; next }
-		{ value[$1] = $2 }
+		{
+			separator = index($0, "=")
+			key = substr($0, 1, separator - 1)
+			field_value = substr($0, separator + 1)
+			if (separator < 2 || index(field_value, "=") || !(key in keys) ||
+			    seen[key]++ || (field_value == "" && key != "alpine_release")) {
+				bad = 1
+				next
+			}
+			value[key] = field_value
+		}
 		END {
-			if (bad || NR != 16 || value["schema"] != "ajo.metrics.host.v1" ||
+			if (bad || NR != 17 || value["schema"] != "ajo.metrics.host.v2" ||
 			    value["kernel_release"] !~ /^[A-Za-z0-9][A-Za-z0-9._+-]*$/ ||
-			    value["alpine_release"] !~ /^[A-Za-z0-9][A-Za-z0-9._+-]*$/) exit 1
+			    (value["alpine_release_file_status"] != "present" &&
+			     value["alpine_release_file_status"] != "absent") ||
+			    (value["alpine_release_file_status"] == "present" &&
+			     value["alpine_release"] !~ /^[A-Za-z0-9][A-Za-z0-9._+-]*$/) ||
+			    (value["alpine_release_file_status"] == "absent" &&
+			     value["alpine_release"] != "")) exit 1
 			numeric = "captured_at_unix uptime_seconds cpu_logical_count memory_total_kib memory_available_kib processes_sampled processes_skipped process_rss_sum_kib root_total_kib root_used_kib root_available_kib apk_installed_packages openrc_runlevel_links"
 			split(numeric, numeric_keys, " ")
 			for (numeric_index in numeric_keys)
 				if (!uint(value[numeric_keys[numeric_index]])) exit 1
-			if (value["captured_at_unix"] < 1 || value["cpu_logical_count"] < 1 ||
-			    value["memory_total_kib"] < 1 ||
-			    value["memory_available_kib"] > value["memory_total_kib"] ||
-			    value["processes_sampled"] < 1 ||
-			    value["root_total_kib"] < 1 ||
-			    value["root_used_kib"] + value["root_available_kib"] > value["root_total_kib"] ||
-			    value["apk_installed_packages"] < 1 ||
-			    value["openrc_runlevel_links"] < 1) exit 1
+			if (value["captured_at_unix"] + 0 < 1 ||
+			    value["cpu_logical_count"] + 0 < 1 ||
+			    value["memory_total_kib"] + 0 < 1 ||
+			    value["memory_available_kib"] + 0 > value["memory_total_kib"] + 0 ||
+			    value["processes_sampled"] + 0 < 1 ||
+			    value["root_total_kib"] + 0 < 1 ||
+			    value["root_used_kib"] + value["root_available_kib"] >
+			    value["root_total_kib"] + 0 ||
+			    value["apk_installed_packages"] + 0 < 1 ||
+			    value["openrc_runlevel_links"] + 0 < 1) exit 1
 		}
 	' "$baseline_artifact_work_dir/$baseline_host_file" >/dev/null 2>&1
 }
@@ -820,6 +837,8 @@ baseline_validate_builder_evidence() {
 	' "$baseline_artifact_work_dir/builder.tsv" >/dev/null 2>&1 || return 1
 	[ "$(baseline_text_field_value builder-host.txt kernel_release)" = \
 		"$baseline_expected_builder_kernel" ] &&
+		[ "$(baseline_text_field_value builder-host.txt \
+			alpine_release_file_status)" = present ] &&
 		[ "$(baseline_text_field_value builder-host.txt alpine_release)" = \
 		"$baseline_expected_builder_alpine" ]
 }
@@ -1915,9 +1934,9 @@ qemu.log services.tsv workload.tsv world.txt'
 			return 1
 		}
 	done
-	baseline_text_schema_files='
-builder-host.txt:ajo.metrics.host.v1
-host.txt:ajo.metrics.host.v1'
+baseline_text_schema_files='
+builder-host.txt:ajo.metrics.host.v2
+host.txt:ajo.metrics.host.v2'
 	for baseline_schema_entry in $baseline_text_schema_files; do
 		baseline_schema_file=${baseline_schema_entry%%:*}
 		baseline_expected_schema=${baseline_schema_entry#*:}

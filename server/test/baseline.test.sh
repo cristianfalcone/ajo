@@ -149,13 +149,15 @@ rmdir "$mode_probe"
 write_host_fixture() {
 	host_fixture_file=$1
 	host_fixture_kernel=$2
-	host_fixture_alpine=$3
-	host_fixture_packages=$4
-	host_fixture_links=$5
+	host_fixture_alpine_status=$3
+	host_fixture_alpine=$4
+	host_fixture_packages=$5
+	host_fixture_links=$6
 	{
-		printf '%s\n' 'schema=ajo.metrics.host.v1'
+		printf '%s\n' 'schema=ajo.metrics.host.v2'
 		printf '%s\n' 'captured_at_unix=100'
 		printf 'kernel_release=%s\n' "$host_fixture_kernel"
+		printf 'alpine_release_file_status=%s\n' "$host_fixture_alpine_status"
 		printf 'alpine_release=%s\n' "$host_fixture_alpine"
 		printf '%s\n' 'uptime_seconds=20'
 		printf '%s\n' 'cpu_logical_count=1'
@@ -186,8 +188,10 @@ write_complete_evidence() {
 	} > "$baseline_artifact_work_dir/build-resources-before.tsv"
 	cp "$baseline_artifact_work_dir/build-resources-before.tsv" \
 		"$baseline_artifact_work_dir/build-resources-after.tsv"
-	write_host_fixture "$baseline_artifact_work_dir/builder-host.txt" 6.12.1 3.22.0 10 2
-	write_host_fixture "$baseline_artifact_work_dir/host.txt" 6.12.1 3.22.0 2 1
+	write_host_fixture "$baseline_artifact_work_dir/builder-host.txt" \
+		6.12.1 present 3.22.0 10 2
+	write_host_fixture "$baseline_artifact_work_dir/host.txt" \
+		6.12.1 absent '' 2 1
 	{
 		printf 'schema\tajo.baseline.artifact.v1\n'
 		printf 'source_encoding\tbzip2\n'
@@ -900,6 +904,67 @@ if publish_baseline_artifact pass; then
 	fail 'passing artifact with stale checksums was accepted'
 fi
 write_complete_evidence
+baseline_validate_host_text host.txt || \
+	fail 'guest host evidence with an absent Alpine release marker was rejected'
+baseline_validate_builder_evidence || \
+	fail 'builder host evidence with a present Alpine release marker was rejected'
+
+sed \
+	-e 's/alpine_release_file_status=present/alpine_release_file_status=absent/' \
+	-e 's/alpine_release=3[.]22[.]0/alpine_release=/' \
+	"$baseline_artifact_work_dir/builder-host.txt" > \
+	"$baseline_artifact_work_dir/builder-host.changed"
+mv "$baseline_artifact_work_dir/builder-host.changed" \
+	"$baseline_artifact_work_dir/builder-host.txt"
+expect_semantic_rejection 'absent builder Alpine release marker was accepted'
+
+sed 's/alpine_release=3[.]22[.]0/alpine_release=/' \
+	"$baseline_artifact_work_dir/builder-host.txt" > \
+	"$baseline_artifact_work_dir/builder-host.changed"
+mv "$baseline_artifact_work_dir/builder-host.changed" \
+	"$baseline_artifact_work_dir/builder-host.txt"
+expect_semantic_rejection 'present builder Alpine release with an empty value was accepted'
+
+sed 's/^alpine_release=$/alpine_release=3.22.0/' \
+	"$baseline_artifact_work_dir/host.txt" > \
+	"$baseline_artifact_work_dir/host.changed"
+mv "$baseline_artifact_work_dir/host.changed" \
+	"$baseline_artifact_work_dir/host.txt"
+expect_semantic_rejection 'absent guest Alpine release with a value was accepted'
+
+sed 's/alpine_release_file_status=absent/alpine_release_file_status=unknown/' \
+	"$baseline_artifact_work_dir/host.txt" > \
+	"$baseline_artifact_work_dir/host.changed"
+mv "$baseline_artifact_work_dir/host.changed" \
+	"$baseline_artifact_work_dir/host.txt"
+expect_semantic_rejection 'unknown guest Alpine release status was accepted'
+
+sed \
+	-e 's/alpine_release_file_status=absent/alpine_release_file_status=present/' \
+	-e 's/^alpine_release=$/alpine_release=3.22 bad/' \
+	"$baseline_artifact_work_dir/host.txt" > \
+	"$baseline_artifact_work_dir/host.changed"
+mv "$baseline_artifact_work_dir/host.changed" \
+	"$baseline_artifact_work_dir/host.txt"
+expect_semantic_rejection 'malformed present guest Alpine release was accepted'
+
+sed 's/ajo[.]metrics[.]host[.]v2/ajo.metrics.host.v1/' \
+	"$baseline_artifact_work_dir/host.txt" > \
+	"$baseline_artifact_work_dir/host.changed"
+mv "$baseline_artifact_work_dir/host.changed" \
+	"$baseline_artifact_work_dir/host.txt"
+expect_semantic_rejection 'legacy guest host schema was accepted'
+
+sed '/^alpine_release_file_status=/d' \
+	"$baseline_artifact_work_dir/host.txt" > \
+	"$baseline_artifact_work_dir/host.changed"
+mv "$baseline_artifact_work_dir/host.changed" \
+	"$baseline_artifact_work_dir/host.txt"
+expect_semantic_rejection 'guest host evidence missing release status was accepted'
+
+printf '%s\n' 'unexpected=value' >> "$baseline_artifact_work_dir/host.txt"
+expect_semantic_rejection 'guest host evidence with an extra field was accepted'
+
 printf 'schema\tajo.baseline.packages.v1\n' > "$baseline_artifact_work_dir/packages.tsv"
 expect_semantic_rejection 'schema-only package evidence was accepted'
 

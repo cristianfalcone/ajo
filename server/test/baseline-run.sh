@@ -1896,17 +1896,30 @@ cmd_baseline() {
         publish_failed_baseline
         exit 1
     fi
-    baseline_builder_kernel=$(awk -F '=' '
+    if ! baseline_builder_kernel=$(awk -F '=' '
         $1 == "kernel_release" { value = $2; count++ }
         END { if (count == 1 && value != "") print value; else exit 1 }
-    ' "$baseline_artifact_work_dir/builder-host.txt") || baseline_builder_kernel=unavailable
-    baseline_builder_alpine=$(awk -F '=' '
+    ' "$baseline_artifact_work_dir/builder-host.txt"); then
+        error 'Cannot parse builder kernel release'
+        append_baseline_status builder_tools fail
+        publish_failed_baseline
+        exit 1
+    fi
+    if ! baseline_builder_alpine_status=$(awk -F '=' '
+        $1 == "alpine_release_file_status" { value = $2; count++ }
+        END { if (count == 1 && value != "") print value; else exit 1 }
+    ' "$baseline_artifact_work_dir/builder-host.txt") ||
+        [ "$baseline_builder_alpine_status" != present ]; then
+        error 'Builder Alpine release marker is absent or invalid'
+        append_baseline_status builder_tools fail
+        publish_failed_baseline
+        exit 1
+    fi
+    if ! baseline_builder_alpine=$(awk -F '=' '
         $1 == "alpine_release" { value = $2; count++ }
         END { if (count == 1 && value != "") print value; else exit 1 }
-    ' "$baseline_artifact_work_dir/builder-host.txt") || baseline_builder_alpine=unavailable
-    if [ "$baseline_builder_kernel" = unavailable ] || \
-        [ "$baseline_builder_alpine" = unavailable ]; then
-        error 'Cannot parse builder host versions'
+    ' "$baseline_artifact_work_dir/builder-host.txt"); then
+        error 'Cannot parse builder Alpine release'
         append_baseline_status builder_tools fail
         publish_failed_baseline
         exit 1

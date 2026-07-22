@@ -77,13 +77,17 @@ the host or contacting a cloud provider:
 ./measure.sh --help
 ```
 
-The measurement schema is `ajo.metrics.host.v1`. It includes capture epoch,
-kernel and Alpine releases, integer uptime, logical CPU count, `MemTotal`,
+The measurement schema is `ajo.metrics.host.v2`. It includes capture epoch,
+kernel release, the explicit presence and validated value of
+`/etc/alpine-release`, integer uptime, logical CPU count, `MemTotal`,
 `MemAvailable`, sampled/skipped process counts, approximate summed `VmRSS`, root
 filesystem totals from `df -Pk`, installed APK package count, and OpenRC
-runlevel-link count. The command collects and validates the complete snapshot
-before writing data to stdout. Invalid usage exits `2`; collection or validation
-failure exits `1` with a generic error and empty stdout.
+runlevel-link count. A missing Alpine release file is recorded as `absent` with
+an empty text value or JSON `null`; a present empty, malformed, unreadable, or
+otherwise invalid file fails the complete snapshot. The command collects and
+validates the complete snapshot before writing data to stdout. Invalid usage
+exits `2`; collection or validation failure exits `1` with a generic error and
+empty stdout.
 
 The snapshot deliberately excludes hostname, addresses, process identity and
 arguments, environment, memory maps, boot ID, cgroup paths, and secrets.

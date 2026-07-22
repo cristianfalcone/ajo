@@ -190,10 +190,17 @@ mkdir -p "$SCRIPT_DIR" "$fake_bin"
 
 cat > "$PROJECT_ROOT/measure.sh" <<'EOF'
 #!/bin/sh
-printf 'schema=ajo.metrics.host.v1\n'
+alpine_release_file_status=${AJO_BASELINE_FAKE_ALPINE_RELEASE_STATUS:-present}
+case $alpine_release_file_status in
+	present) alpine_release=3.24.1 ;;
+	absent) alpine_release= ;;
+	*) exit 1 ;;
+esac
+printf 'schema=ajo.metrics.host.v2\n'
 printf 'captured_at_unix=1\n'
 printf 'kernel_release=6.12-test\n'
-printf 'alpine_release=3.24.1\n'
+printf 'alpine_release_file_status=%s\n' "$alpine_release_file_status"
+printf 'alpine_release=%s\n' "$alpine_release"
 printf 'uptime_seconds=1\n'
 printf 'cpu_logical_count=1\n'
 printf 'memory_total_kib=524288\n'
@@ -1361,7 +1368,9 @@ run_ssh_script() {
 			printf 'excluded_rss_sum_kib\t8\n'
 			;;
 		*'-- host --format text')
-			printf '%s\n' 'schema=ajo.metrics.host.v1' 'memory_total_kib=524288'
+			printf '%s\n' 'schema=ajo.metrics.host.v2' \
+				'alpine_release_file_status=absent' 'alpine_release=' \
+				'memory_total_kib=524288'
 			;;
 		*'-- filesystem')
 			printf 'schema\tajo.baseline.filesystem.v1\n'
@@ -1499,7 +1508,9 @@ capture_artifact_metrics() {
 }
 
 capture_guest_inventory() {
-	"$PROJECT_ROOT/measure.sh" host --format text > "$baseline_artifact_work_dir/host.txt"
+	AJO_BASELINE_FAKE_ALPINE_RELEASE_STATUS=absent \
+		"$PROJECT_ROOT/measure.sh" host --format text > \
+		"$baseline_artifact_work_dir/host.txt"
 	baseline_guest_memory_total_kib=524288
 	if [ "${AJO_BASELINE_FAKE_PROCESS_SKIPPED:-false}" = true ]; then
 		fake_process_skipped=1
@@ -1728,6 +1739,25 @@ fi
 	fail 'dirty checkout was rejected after starting the build'
 git -C "$PROJECT_ROOT" checkout -q -- measure.sh || \
 	fail 'cannot restore dirty source fixture'
+
+builder_release_artifact=$test_root/builder-release-artifact
+rm -f -- "$preflight_build_marker"
+if (
+	AJO_BASELINE_FAKE_ALPINE_RELEASE_STATUS=absent
+	AJO_BASELINE_FAKE_BUILD_MARKER=$preflight_build_marker
+	export AJO_BASELINE_FAKE_ALPINE_RELEASE_STATUS AJO_BASELINE_FAKE_BUILD_MARKER
+	cmd_baseline digitalocean --output "$builder_release_artifact"
+); then
+	fail 'builder without an Alpine release marker returned success'
+fi
+grep -Fqx "$(printf 'failure_stage\tbuilder_tools')" \
+	"$builder_release_artifact/manifest.tsv" || \
+	fail 'absent builder Alpine release did not fail builder tool validation'
+grep -Fqx "$(printf 'builder_metrics_status\tpass')" \
+	"$builder_release_artifact/manifest.tsv" || \
+	fail 'absent builder Alpine release did not preserve captured host evidence'
+[ ! -e "$preflight_build_marker" ] || \
+	fail 'absent builder Alpine release was rejected after starting the build'
 
 original_mutation_artifact=$test_root/original-mutation-artifact
 AJO_BASELINE_FAKE_ORIGINAL_MUTATION_PATH=$PROJECT_ROOT/measure.sh
@@ -2088,6 +2118,10 @@ grep -Fqx 'cpu_logical_count=1' "$success_artifact/host.txt" || \
 	fail 'complete fake baseline guest host evidence changed CPU count'
 grep -Fqx 'memory_total_kib=524288' "$success_artifact/host.txt" || \
 	fail 'complete fake baseline guest host evidence changed memory total'
+grep -Fqx 'alpine_release_file_status=absent' "$success_artifact/host.txt" || \
+	fail 'complete fake baseline did not record the absent guest release marker'
+grep -Fqx 'alpine_release=' "$success_artifact/host.txt" || \
+	fail 'complete fake baseline invented an absent guest Alpine release'
 [ "$(cat "$success_artifact/world.txt")" = nginx ] || \
 	fail 'complete fake baseline world evidence changed'
 grep -Fqx 'real 0.10' "$success_artifact/nginx-time.txt" || \

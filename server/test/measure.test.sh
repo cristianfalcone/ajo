@@ -16,7 +16,7 @@ fail() {
 }
 
 [ -f "$subject" ] || fail 'measure.sh is missing'
-for required_command in awk cat cmp chmod dirname env grep ln mkdir mktemp rm; do
+for required_command in awk cat cmp chmod dirname env grep ln mkdir mktemp rm rmdir; do
 	command -v "$required_command" >/dev/null 2>&1 || fail "required command not found: $required_command"
 done
 
@@ -236,9 +236,10 @@ run_case host-text 0 env \
 	"$subject" host
 assert_empty host-text "$stderr_file"
 cat > "$temp_root/expected-text" <<'EOF'
-schema=ajo.metrics.host.v1
+schema=ajo.metrics.host.v2
 captured_at_unix=1750000000
 kernel_release=6.18.38-0-virt
+alpine_release_file_status=present
 alpine_release=3.24.1
 uptime_seconds=123
 cpu_logical_count=2
@@ -269,9 +270,10 @@ run_case host-json 0 env \
 assert_empty host-json "$stderr_file"
 cat > "$temp_root/expected-json" <<'EOF'
 {
-  "schema": "ajo.metrics.host.v1",
+  "schema": "ajo.metrics.host.v2",
   "captured_at_unix": 1750000000,
   "kernel_release": "6.18.38-0-virt",
+  "alpine_release_file_status": "present",
   "alpine_release": "3.24.1",
   "uptime_seconds": 123,
   "cpu_logical_count": 2,
@@ -288,6 +290,65 @@ cat > "$temp_root/expected-json" <<'EOF'
 }
 EOF
 cmp -s "$temp_root/expected-json" "$stdout_file" || fail 'host-json: output mismatch'
+
+rm -f -- "$etc_root/alpine-release"
+run_host_case host-text-absent-release 0
+assert_empty host-text-absent-release "$stderr_file"
+sed \
+	-e 's/alpine_release_file_status=present/alpine_release_file_status=absent/' \
+	-e 's/alpine_release=3[.]24[.]1/alpine_release=/' \
+	"$temp_root/expected-text" > "$temp_root/expected-text-absent-release"
+cmp -s "$temp_root/expected-text-absent-release" "$stdout_file" || \
+	fail 'host-text-absent-release: output mismatch'
+
+run_host_case host-json-absent-release 0 --format json
+assert_empty host-json-absent-release "$stderr_file"
+sed \
+	-e 's/"alpine_release_file_status": "present"/"alpine_release_file_status": "absent"/' \
+	-e 's/"alpine_release": "3[.]24[.]1"/"alpine_release": null/' \
+	"$temp_root/expected-json" > "$temp_root/expected-json-absent-release"
+cmp -s "$temp_root/expected-json-absent-release" "$stdout_file" || \
+	fail 'host-json-absent-release: output mismatch'
+
+: > "$etc_root/alpine-release"
+run_host_case host-empty-release 1
+assert_empty host-empty-release "$stdout_file"
+assert_operational_error host-empty-release
+
+printf '%s\n' '3.24.1' forged > "$etc_root/alpine-release"
+run_host_case host-multiline-release 1
+assert_empty host-multiline-release "$stdout_file"
+assert_operational_error host-multiline-release
+
+printf '%s\n' '3.24.1 forged' > "$etc_root/alpine-release"
+run_host_case host-invalid-release 1
+assert_empty host-invalid-release "$stdout_file"
+assert_operational_error host-invalid-release
+
+awk 'BEGIN { for (character = 0; character < 129; character++) printf "a"; print "" }' > \
+	"$etc_root/alpine-release"
+run_host_case host-long-release 1
+assert_empty host-long-release "$stdout_file"
+assert_operational_error host-long-release
+
+rm -f -- "$etc_root/alpine-release"
+ln -s "$etc_root/missing-release" "$etc_root/alpine-release"
+run_host_case host-broken-release-symlink 1
+assert_empty host-broken-release-symlink "$stdout_file"
+assert_operational_error host-broken-release-symlink
+
+rm -f -- "$etc_root/alpine-release"
+mkdir "$etc_root/alpine-release"
+run_host_case host-release-directory 1
+assert_empty host-release-directory "$stdout_file"
+assert_operational_error host-release-directory
+rmdir "$etc_root/alpine-release"
+
+printf '%s\n' '3.24.1' > "$etc_root/alpine-release"
+run_host_case host-release-restored 0
+assert_empty host-release-restored "$stderr_file"
+assert_metric_line host-release-restored 'alpine_release_file_status=present'
+assert_metric_line host-release-restored 'alpine_release=3.24.1'
 
 cat > "$fake_bin/apk" <<'EOF'
 #!/bin/sh

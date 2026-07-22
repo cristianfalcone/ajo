@@ -178,7 +178,14 @@ collect_host() {
 	captured_at_unix=$(date +%s 2>/dev/null) || return 1
 	is_uint "$captured_at_unix" || return 1
 	kernel_release=$(read_release "$proc_root/sys/kernel/osrelease") || return 1
-	alpine_release=$(read_release "$etc_root/alpine-release") || return 1
+	alpine_release_path=$etc_root/alpine-release
+	if [ -e "$alpine_release_path" ] || [ -L "$alpine_release_path" ]; then
+		alpine_release_file_status=present
+		alpine_release=$(read_release "$alpine_release_path") || return 1
+	else
+		alpine_release_file_status=absent
+		alpine_release=
+	fi
 	uptime_seconds=$(read_uptime "$proc_root/uptime") || return 1
 	cpu_logical_count=$(read_cpu_count "$proc_root/stat") || return 1
 	memory_values=$(read_memory "$proc_root/meminfo") || return 1
@@ -227,9 +234,10 @@ EOF
 
 emit_text() {
 	printf '%s\n' \
-		'schema=ajo.metrics.host.v1' \
+		'schema=ajo.metrics.host.v2' \
 		"captured_at_unix=$captured_at_unix" \
 		"kernel_release=$kernel_release" \
+		"alpine_release_file_status=$alpine_release_file_status" \
 		"alpine_release=$alpine_release" \
 		"uptime_seconds=$uptime_seconds" \
 		"cpu_logical_count=$cpu_logical_count" \
@@ -246,12 +254,17 @@ emit_text() {
 }
 
 emit_json() {
+	case $alpine_release_file_status in
+		present) alpine_release_json="\"$alpine_release\"" ;;
+		absent) alpine_release_json=null ;;
+	esac
 	printf '%s\n' \
 		'{' \
-		'  "schema": "ajo.metrics.host.v1",' \
+		'  "schema": "ajo.metrics.host.v2",' \
 		"  \"captured_at_unix\": $captured_at_unix," \
 		"  \"kernel_release\": \"$kernel_release\"," \
-		"  \"alpine_release\": \"$alpine_release\"," \
+		"  \"alpine_release_file_status\": \"$alpine_release_file_status\"," \
+		"  \"alpine_release\": $alpine_release_json," \
 		"  \"uptime_seconds\": $uptime_seconds," \
 		"  \"cpu_logical_count\": $cpu_logical_count," \
 		"  \"memory_total_kib\": $memory_total_kib," \
