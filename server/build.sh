@@ -247,11 +247,6 @@ SETUP_EOF
 	[ "$provider" != "digitalocean" ] && rm -f "$qcow2_image"
 
 	log "Image built successfully: $final_image"
-
-	# Output version file for CI
-	if [ "${CI:-}" = "true" ]; then
-		printf '%s\n' "$final_image" > "version-${provider}"
-	fi
 }
 
 # Parse before probing or installing host dependencies.

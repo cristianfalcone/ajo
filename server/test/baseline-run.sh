@@ -1622,41 +1622,8 @@ write_baseline_checksums() {
     }
 }
 
-remove_baseline_build_receipt() {
-    [ "$BASELINE_BUILD_RECEIPT_CREATED" = true ] || return 0
-    case $BASELINE_BUILD_RECEIPT in
-        "$baseline_source_root/version-digitalocean") ;;
-        *)
-            error 'Refusing to remove an unexpected baseline build receipt'
-            return 1
-            ;;
-    esac
-    if [ -L "$BASELINE_BUILD_RECEIPT" ] || [ ! -f "$BASELINE_BUILD_RECEIPT" ]; then
-        error 'Refusing to remove a replaced baseline build receipt'
-        return 1
-    fi
-    baseline_receipt_id=$(stat -c '%d:%i' "$BASELINE_BUILD_RECEIPT" 2>/dev/null) || {
-        error 'Cannot identify owned baseline build receipt'
-        return 1
-    }
-    if [ "$baseline_receipt_id" != "$BASELINE_BUILD_RECEIPT_ID" ]; then
-        error 'Refusing to remove a baseline build receipt whose identity changed'
-        return 1
-    fi
-    if ! rm -f -- "$BASELINE_BUILD_RECEIPT" 2>/dev/null; then
-        error 'Cannot remove owned baseline build receipt'
-        return 1
-    fi
-    BASELINE_BUILD_RECEIPT_CREATED=false
-    BASELINE_BUILD_RECEIPT_ID=
-    BASELINE_BUILD_RECEIPT=
-}
-
 publish_failed_baseline() {
     baseline_process_cleanup_complete=true
-    if ! remove_baseline_build_receipt; then
-        append_baseline_status build_receipt_cleanup fail || return 1
-    fi
     if [ -n "$QEMU_PID" ]; then
         if stop_test_session_process "$QEMU_PID"; then
             QEMU_PID=
@@ -1734,14 +1701,125 @@ publish_failed_baseline() {
     write_baseline_checksums || return 1
     published_baseline_dir=$baseline_artifact_output_dir
     publish_baseline_artifact "$baseline_result" || return 1
+    if ! verify_published_baseline_artifact \
+        "$published_baseline_dir" "$baseline_result"; then
+        error 'Published baseline failed independent verification'
+        return 1
+    fi
     log "Baseline artifact: $published_baseline_dir"
 }
 
 run_baseline_image_build() {
-    (CDPATH='' cd -- "$PROJECT_ROOT" && CI=true ./build.sh digitalocean)
+    (CDPATH='' cd -- "$PROJECT_ROOT" && ./build.sh digitalocean)
+}
+
+run_baseline_repository_gate() {
+    baseline_gate_current_uid=$(id -u 2>/dev/null) || {
+        error 'Cannot identify repository gate caller'
+        return 1
+    }
+    case $baseline_gate_current_uid in
+        ''|*[!0-9]*)
+            error 'Repository gate caller has an invalid user ID'
+            return 1
+            ;;
+    esac
+    if [ "$baseline_gate_current_uid" -ne 0 ] 2>/dev/null; then
+        (CDPATH='' cd -- "$PROJECT_ROOT" && ./check.sh)
+        return
+    fi
+
+    baseline_gate_operator=${DOAS_USER:-}
+    case $baseline_gate_operator in
+        ''|root|-*|*[!A-Za-z0-9_.-]*)
+            error 'Baseline requires a non-root doas operator for the repository gate'
+            return 1
+            ;;
+    esac
+    baseline_gate_operator_uid=$(id -u "$baseline_gate_operator" 2>/dev/null) || {
+        error 'Cannot resolve repository gate operator'
+        return 1
+    }
+    baseline_gate_operator_gid=$(id -g "$baseline_gate_operator" 2>/dev/null) || {
+        error 'Cannot resolve repository gate operator group'
+        return 1
+    }
+    baseline_gate_checkout_uid=$(stat -c '%u' -- "$PROJECT_ROOT" 2>/dev/null) || {
+        error 'Cannot identify repository checkout owner'
+        return 1
+    }
+    case $baseline_gate_operator_uid:$baseline_gate_operator_gid:$baseline_gate_checkout_uid in
+        *[!0-9:]*|:*|*:|*:*:*:*)
+            error 'Repository gate ownership is invalid'
+            return 1
+            ;;
+    esac
+    if [ "$baseline_gate_operator_uid" -eq 0 ] 2>/dev/null || \
+        [ "$baseline_gate_operator_gid" -eq 0 ] 2>/dev/null || \
+        [ "$baseline_gate_operator_uid" != "$baseline_gate_checkout_uid" ]; then
+        error 'Repository gate operator must own the checkout and use non-root IDs'
+        return 1
+    fi
+    (
+        CDPATH='' cd -- "$PROJECT_ROOT" || {
+            error 'Cannot enter repository gate checkout'
+            exit 1
+        }
+        setpriv \
+            --reuid="$baseline_gate_operator_uid" \
+            --regid="$baseline_gate_operator_gid" \
+            --clear-groups \
+            --inh-caps=-all \
+            --bounding-set=-all \
+            --no-new-privs \
+            env -i \
+            HOME=/nonexistent \
+            LOGNAME="$baseline_gate_operator" \
+            PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+            SHELL=/bin/ash \
+            USER="$baseline_gate_operator" \
+            GIT_CONFIG_NOSYSTEM=1 \
+            GIT_CONFIG_GLOBAL=/dev/null \
+            "$PROJECT_ROOT/check.sh"
+    )
+}
+
+discover_baseline_image_name() {
+    baseline_image_count=0
+    baseline_discovered_image=
+    for baseline_image_candidate in \
+        "$PROJECT_ROOT"/ajo-digitalocean-*.qcow2.bz2; do
+        if [ ! -e "$baseline_image_candidate" ] && \
+            [ ! -L "$baseline_image_candidate" ]; then
+            continue
+        fi
+        baseline_image_count=$((baseline_image_count + 1))
+        baseline_discovered_image=${baseline_image_candidate##*/}
+    done
+    [ "$baseline_image_count" -eq 1 ] || {
+        error 'Build must produce exactly one compressed DigitalOcean image'
+        return 1
+    }
+    printf '%s\n' "$baseline_discovered_image" | LC_ALL=C grep -Eq \
+        '^ajo-digitalocean-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{4}[.]qcow2[.]bz2$' || {
+            error 'Built DigitalOcean image name is invalid'
+            return 1
+        }
+    printf '%s\n' "$baseline_discovered_image"
 }
 
 cmd_baseline() {
+    if [ "${1:-}" = verify ]; then
+        [ "$#" -eq 2 ] || {
+            error 'Usage: test/test.sh baseline verify <artifact-dir>'
+            exit 2
+        }
+        if verify_published_baseline_artifact "$2" pass; then
+            log "Baseline artifact verified: $2"
+            return 0
+        fi
+        exit 1
+    fi
     [ "$#" -eq 3 ] || {
         error 'Usage: test/test.sh baseline digitalocean --output <new-dir>'
         exit 2
@@ -1763,11 +1841,15 @@ cmd_baseline() {
     require_root
     check_dependencies
     require_commands \
-        apk awk base64 basename blkid blockdev bzip2 bunzip2 busybox cat \
-        chmod chroot cmp cp date dd df grep git head id ln mkdir mkfs.ext4 mkfs.vfat \
-        mktemp mount mv partx qemu-nbd rm rmdir sed sfdisk sha256sum sleep sort stat \
+        ash apk awk base64 basename blkid blockdev bzip2 bunzip2 busybox cat \
+        chmod chroot cmp cp date dd df env grep git head id ln mkdir mkfs.ext4 mkfs.vfat \
+        mktemp mount mv partx qemu-nbd rm rmdir sed setpriv sfdisk sha256sum shellcheck sleep sort stat \
         sync tar tr umount
     require_regular_executable /sbin/apk.static || exit 1
+    [ -x "$PROJECT_ROOT/check.sh" ] || {
+        error 'Repository gate is missing or not executable'
+        exit 1
+    }
     [ -x "$PROJECT_ROOT/measure.sh" ] || {
         error 'Host measurement collector is missing or not executable'
         exit 1
@@ -1814,13 +1896,6 @@ cmd_baseline() {
             error 'Baseline source commit or tree has an invalid object identifier'
             exit 1
         }
-    BASELINE_BUILD_RECEIPT=$PROJECT_ROOT/version-digitalocean
-    BASELINE_BUILD_RECEIPT_CREATED=false
-    BASELINE_BUILD_RECEIPT_ID=
-    { [ ! -e "$BASELINE_BUILD_RECEIPT" ] && [ ! -L "$BASELINE_BUILD_RECEIPT" ]; } || {
-        error 'Baseline build receipt already exists'
-        exit 1
-    }
     for baseline_existing_artifact in "$PROJECT_ROOT"/ajo-digitalocean-*; do
         { [ ! -e "$baseline_existing_artifact" ] && \
             [ ! -L "$baseline_existing_artifact" ]; } || {
@@ -1873,6 +1948,15 @@ cmd_baseline() {
     fi
     append_baseline_field qemu_acceleration "$baseline_acceleration"
 
+    if baseline_artifact_capture_files repository-check.log \
+        repository-check.stderr run_baseline_repository_gate; then
+        append_baseline_status repository_gate pass
+    else
+        append_baseline_status repository_gate fail
+        publish_failed_baseline
+        exit 1
+    fi
+
     if start_baseline_source "$baseline_source_commit" "$baseline_source_tree"; then
         append_baseline_status source_snapshot pass
     else
@@ -1880,15 +1964,6 @@ cmd_baseline() {
         publish_failed_baseline
         exit 1
     fi
-    BASELINE_BUILD_RECEIPT=$PROJECT_ROOT/version-digitalocean
-    { [ ! -e "$BASELINE_BUILD_RECEIPT" ] && \
-        [ ! -L "$BASELINE_BUILD_RECEIPT" ]; } || {
-            error 'Immutable baseline source already contains a build receipt'
-            append_baseline_status build_receipt fail
-            publish_failed_baseline
-            exit 1
-        }
-
     if baseline_artifact_capture_file builder-host.txt \
         "$PROJECT_ROOT/measure.sh" host --format text; then
         append_baseline_status builder_metrics pass
@@ -1983,27 +2058,25 @@ cmd_baseline() {
     else
         baseline_build_command_status=fail
     fi
+    baseline_build_output_status=skipped
     if [ "$baseline_build_command_status" = pass ]; then
-        if [ -f "$BASELINE_BUILD_RECEIPT" ] && [ ! -L "$BASELINE_BUILD_RECEIPT" ]; then
-            BASELINE_BUILD_RECEIPT_ID=$(stat -c '%d:%i' \
-                "$BASELINE_BUILD_RECEIPT" 2>/dev/null) || BASELINE_BUILD_RECEIPT_ID=
-            case $BASELINE_BUILD_RECEIPT_ID in
-                *[!0-9:]*|:*|*:|*:*:*)
-                    error 'Successful build receipt has no stable file identity'
-                    baseline_build_command_status=fail
-                    ;;
-                *:*) BASELINE_BUILD_RECEIPT_CREATED=true ;;
-                *)
-                    error 'Successful build receipt has no stable file identity'
-                    baseline_build_command_status=fail
-                    ;;
-            esac
+        if image_name=$(discover_baseline_image_name); then
+            image_path=$PROJECT_ROOT/$image_name
+            pristine_qcow2=${image_path%.bz2}
+            if baseline_built_image_identity=$(baseline_artifact_file_identity \
+                "$image_path") && \
+                baseline_built_pristine_identity=$(baseline_artifact_file_identity \
+                    "$pristine_qcow2"); then
+                baseline_build_output_status=pass
+            else
+                error 'Built DigitalOcean outputs must be regular files'
+                baseline_build_output_status=fail
+            fi
         else
-            error 'Successful build did not publish a regular build receipt'
-            baseline_build_command_status=fail
+            baseline_build_output_status=fail
         fi
-    elif [ -e "$BASELINE_BUILD_RECEIPT" ] || [ -L "$BASELINE_BUILD_RECEIPT" ]; then
-        error 'Failed build left an uncommitted build receipt in the source snapshot'
+        append_baseline_status build_output_discovery \
+            "$baseline_build_output_status"
     fi
     baseline_build_finished=$(monotonic_ms) || {
         error 'Cannot read monotonic build finish time'
@@ -2029,6 +2102,7 @@ cmd_baseline() {
         baseline_build_resources_status=fail
     fi
     if [ "$baseline_build_command_status" = pass ] && \
+        [ "$baseline_build_output_status" = pass ] && \
         [ "$baseline_build_resources_status" = pass ]; then
         append_baseline_status build pass
     else
@@ -2039,50 +2113,6 @@ cmd_baseline() {
         exit 1
     fi
 
-    [ -f "$BASELINE_BUILD_RECEIPT" ] || {
-        error 'Successful build did not create its build receipt'
-        append_baseline_status build_receipt fail
-        publish_failed_baseline
-        exit 1
-    }
-    image_name=$(sed -n '1p' "$BASELINE_BUILD_RECEIPT" 2>/dev/null) || {
-        error 'Cannot read baseline build receipt'
-        append_baseline_status build_receipt fail
-        publish_failed_baseline
-        exit 1
-    }
-    receipt_lines=$(awk 'END { print NR + 0 }' "$BASELINE_BUILD_RECEIPT" 2>/dev/null) || receipt_lines=0
-    if ! [ "$receipt_lines" -eq 1 ] 2>/dev/null || \
-        ! LC_ALL=C grep -Eq \
-            '^ajo-digitalocean-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{4}[.]qcow2[.]bz2$' \
-            "$BASELINE_BUILD_RECEIPT"; then
-        error 'Baseline build receipt is invalid'
-        append_baseline_status build_receipt fail
-        publish_failed_baseline
-        exit 1
-    fi
-    image_path=$PROJECT_ROOT/$image_name
-    pristine_qcow2=${image_path%.bz2}
-    if ! remove_baseline_build_receipt; then
-        append_baseline_status build_receipt fail
-        publish_failed_baseline
-        exit 1
-    fi
-    append_baseline_status build_receipt pass
-    baseline_built_image_identity=$(baseline_artifact_file_identity \
-        "$image_path") || {
-        error 'Baseline compressed build output is not a regular file'
-        append_baseline_status build_receipt fail
-        publish_failed_baseline
-        exit 1
-    }
-    baseline_built_pristine_identity=$(baseline_artifact_file_identity \
-        "$pristine_qcow2") || {
-        error 'Baseline pristine build output is not a regular file'
-        append_baseline_status build_receipt fail
-        publish_failed_baseline
-        exit 1
-    }
     if capture_artifact_metrics "$image_path" "$pristine_qcow2"; then
         if baseline_artifact_file_is_unchanged \
             "$image_path" "$baseline_built_image_identity" && \

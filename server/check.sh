@@ -317,12 +317,6 @@ if [ -f "$baseline_runner_test" ]; then
 		ash "$baseline_runner_test" || exit 1
 fi
 
-baseline_ci_test=$repo_root/test/baseline-ci.test.sh
-if [ -f "$baseline_ci_test" ]; then
-	run_check 'baseline CI contract failed' \
-		ash "$baseline_ci_test" || exit 1
-fi
-
 readiness_contract_test=$repo_root/test/readiness.test.sh
 if [ -f "$readiness_contract_test" ]; then
 	run_check 'readiness contract failed' \

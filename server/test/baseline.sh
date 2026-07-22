@@ -1866,15 +1866,27 @@ baseline_validate_build_resource_evidence() {
 
 
 baseline_validate_checksums() {
+	baseline_checksum_scope=${1:-staging}
+	case $baseline_checksum_scope in
+		staging|published) ;;
+		*)
+			baseline_artifact_error 'baseline checksum validation scope is invalid'
+			return 1
+			;;
+	esac
 	awk '
 		{
-			filename = $2
-			sub(/^\*/, "", filename)
+			digest = substr($0, 1, 64)
+			separator = substr($0, 65, 2)
+			filename = substr($0, 67)
+			if (length($0) < 67 || length(digest) != 64 ||
+			    digest !~ /^[0-9a-f]+$/ ||
+			    (separator != "  " && separator != " *") ||
+			    filename !~ /^[a-z0-9][a-z0-9._-]*$/ ||
+			    filename == "checksums.sha256" || filename == "commit.tsv" ||
+			    seen[filename]++) bad = 1
+			count++
 		}
-		NF != 2 || length($1) != 64 || $1 !~ /^[0-9a-f]+$/ ||
-		filename !~ /^[a-z0-9][a-z0-9._-]*$/ ||
-		filename == "checksums.sha256" || seen[filename]++ { bad = 1 }
-		{ count++ }
 		END { if (bad || count < 1) exit 1 }
 	' "$baseline_artifact_work_dir/checksums.sha256" >/dev/null 2>&1 || {
 		baseline_artifact_error 'baseline checksum index is invalid'
@@ -1894,6 +1906,13 @@ baseline_validate_checksums() {
 		baseline_checksum_name=${baseline_checksum_path##*/}
 		case $baseline_checksum_name in
 			checksums.sha256) continue ;;
+			commit.tsv)
+				if [ "$baseline_checksum_scope" = published ]; then
+					continue
+				fi
+				baseline_artifact_error 'baseline staging evidence contains a commit marker'
+				return 1
+				;;
 			.*)
 				baseline_artifact_error 'baseline evidence contains a hidden file'
 				return 1
@@ -1925,13 +1944,34 @@ baseline_validate_checksums() {
 	fi
 }
 
+baseline_complete_required_file_names='
+artifact.tsv build.log build-resources-after.tsv build-resources-before.tsv
+builder-host.txt builder.tsv budgets.tsv checksums.sha256
+filesystem.tsv host.txt metadata.log nginx.tsv package-closures.tsv packages.tsv processes.tsv
+qemu.log repository-check.log services.tsv workload.tsv world.txt'
+
+baseline_complete_optional_file_names='
+filesystem.stderr host.stderr nginx-service-status.stderr nginx-service-status.txt
+nginx-time.txt package-closures.stderr packages.stderr podman-pull.stderr
+podman-pull.txt podman-start.stderr podman-start.txt processes.stderr
+repository-check.stderr services.stderr world.stderr'
+
 validate_complete_baseline_artifact() {
+	baseline_complete_checksum_scope=${1:-staging}
+	case $baseline_complete_checksum_scope in
+		staging|published) ;;
+		*)
+			baseline_artifact_error 'complete baseline validation scope is invalid'
+			return 1
+			;;
+	esac
 baseline_required_keys='
 schema captured_at_unix source_commit source_tree source_snapshot_status
 source_tree_status source_cleanup_status provider memory_mib cpu_count
 qemu_machine qemu_acceleration builder_metrics_status builder_kernel_release
 builder_alpine_release builder_qemu_version builder_apk_version
-builder_tools_status build_status build_duration_ms build_receipt_status
+repository_gate_status builder_tools_status build_status build_duration_ms
+build_output_discovery_status
 artifact_status artifact_source_encoding artifact_source_bytes
 artifact_source_sha256 artifact_qcow2_bytes artifact_qcow2_allocated_bytes
 artifact_qcow2_virtual_bytes artifact_qcow2_sha256 artifact_evidence_status
@@ -2027,7 +2067,8 @@ failure_stage failed_checks result'
 	}
 	baseline_pass_status_keys='
 source_snapshot_status source_tree_status source_cleanup_status
-builder_metrics_status builder_tools_status build_status build_receipt_status
+repository_gate_status builder_metrics_status builder_tools_status build_status
+build_output_discovery_status
 artifact_status artifact_evidence_status metadata_status test_image_status
 build_output_publication_status build_output_integrity_status
 qemu_start_status ssh_status bootstrap_status guest_inventory_status
@@ -2141,11 +2182,7 @@ nginx_requests nginx_timeout_seconds'
 			;;
 	esac
 
-baseline_required_files='
-artifact.tsv build.log build-resources-after.tsv build-resources-before.tsv
-builder-host.txt builder.tsv budgets.tsv checksums.sha256
-filesystem.tsv host.txt metadata.log nginx.tsv package-closures.tsv packages.tsv processes.tsv
-qemu.log services.tsv workload.tsv world.txt'
+	baseline_required_files=$baseline_complete_required_file_names
 	for baseline_required_file in $baseline_required_files; do
 		[ -s "$baseline_artifact_work_dir/$baseline_required_file" ] || {
 			baseline_artifact_error "complete baseline is missing evidence: $baseline_required_file"
@@ -2264,10 +2301,137 @@ workload.tsv:ajo.baseline.workload.v1'
 		baseline_artifact_error 'complete baseline world evidence is invalid'
 		return 1
 	}
-	if ! baseline_validate_checksums; then
+	if ! baseline_validate_checksums "$baseline_complete_checksum_scope"; then
 		baseline_artifact_error 'complete baseline evidence checksums do not verify'
 		return 1
 	fi
+}
+
+baseline_published_pass_entry_is_known() {
+	baseline_published_candidate=${1:-}
+	for baseline_published_known_entry in \
+		$baseline_complete_required_file_names \
+		$baseline_complete_optional_file_names commit.tsv manifest.tsv; do
+		[ "$baseline_published_candidate" != "$baseline_published_known_entry" ] || \
+			return 0
+	done
+	return 1
+}
+
+baseline_published_entries_snapshot() {
+	baseline_published_snapshot_dir=$1
+	baseline_published_snapshot_result=$2
+	baseline_published_has_manifest=false
+	baseline_published_has_checksums=false
+	baseline_published_has_commit=false
+	for baseline_published_hidden in \
+		"$baseline_published_snapshot_dir"/.[!.]* \
+		"$baseline_published_snapshot_dir"/..?*; do
+		if [ -e "$baseline_published_hidden" ] || [ -L "$baseline_published_hidden" ]; then
+			baseline_artifact_error 'published baseline contains a hidden entry'
+			return 1
+		fi
+	done
+	for baseline_published_path in "$baseline_published_snapshot_dir"/*; do
+		[ -e "$baseline_published_path" ] || \
+			[ -L "$baseline_published_path" ] || continue
+		baseline_published_name=${baseline_published_path##*/}
+		baseline_artifact_name_is_valid "$baseline_published_name" || {
+			baseline_artifact_error 'published baseline contains an invalid entry name'
+			return 1
+		}
+		case $baseline_published_name in
+			tmp|tmp.*|*.tmp|*.tmp.*)
+				baseline_artifact_error 'published baseline contains a temporary entry'
+				return 1
+				;;
+		esac
+		if [ "$baseline_published_snapshot_result" = pass ] && \
+			! baseline_published_pass_entry_is_known "$baseline_published_name"; then
+			baseline_artifact_error 'published passing baseline contains an unexpected entry'
+			return 1
+		fi
+		baseline_published_file_identity=$(baseline_artifact_file_identity \
+			"$baseline_published_path") || {
+			baseline_artifact_error 'published baseline entry is not a regular file'
+			return 1
+		}
+		baseline_published_file_sha256=$(baseline_artifact_sha256 \
+			"$baseline_published_path") || {
+			baseline_artifact_error 'cannot hash published baseline entry'
+			return 1
+		}
+		case $baseline_published_name in
+			manifest.tsv) baseline_published_has_manifest=true ;;
+			checksums.sha256) baseline_published_has_checksums=true ;;
+			commit.tsv) baseline_published_has_commit=true ;;
+		esac
+		printf '%s\t%s\t%s\n' "$baseline_published_name" \
+			"$baseline_published_file_identity" "$baseline_published_file_sha256"
+	done
+	if [ "$baseline_published_has_manifest" != true ] || \
+		[ "$baseline_published_has_checksums" != true ] || \
+		[ "$baseline_published_has_commit" != true ]; then
+		baseline_artifact_error 'published baseline is missing a required control file'
+		return 1
+	fi
+}
+
+baseline_validate_published_commit() {
+	baseline_published_commit_result=$1
+	baseline_published_checksums_sha256=$(baseline_artifact_sha256 \
+		"$baseline_artifact_work_dir/checksums.sha256") || {
+		baseline_artifact_error 'cannot hash published baseline checksums'
+		return 1
+	}
+	awk -F '\t' \
+		-v expected_result="$baseline_published_commit_result" \
+		-v expected_checksums="$baseline_published_checksums_sha256" '
+		NR == 1 {
+			if (NF != 2 || $1 != "schema" ||
+			    $2 != "ajo.baseline.commit.v1") invalid = 1
+			next
+		}
+		NR == 2 {
+			if (NF != 2 || $1 != "result" || $2 != expected_result) invalid = 1
+			next
+		}
+		NR == 3 {
+			if (NF != 2 || $1 != "checksums_sha256" ||
+			    length($2) != 64 || $2 !~ /^[0-9a-f]+$/ ||
+			    $2 != expected_checksums) invalid = 1
+			next
+		}
+		{ invalid = 1 }
+		END { if (invalid || NR != 3) exit 1 }
+	' "$baseline_artifact_work_dir/commit.tsv" >/dev/null 2>&1 || {
+		baseline_artifact_error 'published baseline commit marker is invalid'
+		return 1
+	}
+}
+
+baseline_validate_published_manifest() {
+	baseline_published_manifest_result=$1
+	awk -F '\t' -v expected_result="$baseline_published_manifest_result" '
+		{
+			if (NF != 2 || $1 !~ /^[a-z][a-z0-9_]*$/ ||
+			    $2 ~ /[[:cntrl:]]/ || seen[$1]++) invalid = 1
+		}
+		NR == 1 {
+			if ($1 != "schema" || $2 != "ajo.baseline.digitalocean.v2") invalid = 1
+		}
+		$1 == "result" {
+			result_count++
+			result_line = NR
+			if ($2 != expected_result) invalid = 1
+		}
+		END {
+			if (invalid || NR < 2 || result_count != 1 || result_line != NR) exit 1
+		}
+	' "$baseline_artifact_work_dir/manifest.tsv" >/dev/null 2>&1 || {
+		baseline_artifact_error 'published baseline manifest is invalid'
+		return 1
+	}
 }
 
 baseline_artifact_validate_staging_entries() {
@@ -2583,3 +2747,119 @@ abandon_baseline_artifact() {
 	reset_baseline_artifact_state
 	return "$baseline_cleanup_status"
 }
+
+# The verifier deliberately shadows producer state in a subshell so a read-only
+# check cannot mutate the caller. It is defined after producer lifecycle code so
+# ShellCheck can keep the intentional subshell diagnostic scoped to this API.
+# shellcheck disable=SC2030
+verify_published_baseline_artifact() (
+	local baseline_artifact_work_dir baseline_artifact_work_identity
+	if [ "$#" -ne 2 ]; then
+		baseline_artifact_error \
+			'published baseline verification requires a directory and expected result'
+		exit 1
+	fi
+	baseline_published_requested_dir=$1
+	baseline_published_expected_result=$2
+	case $baseline_published_expected_result in
+		pass|fail) ;;
+		*)
+			baseline_artifact_error 'published baseline expected result must be pass or fail'
+			exit 1
+			;;
+	esac
+	[ -n "$baseline_published_requested_dir" ] || {
+		baseline_artifact_error 'published baseline directory is required'
+		exit 1
+	}
+	baseline_published_tab=$(printf '\t')
+	baseline_published_carriage_return=$(printf '\r')
+	case $baseline_published_requested_dir in
+		*"$baseline_published_tab"*|*"$baseline_published_carriage_return"*|*'
+'*)
+			baseline_artifact_error 'published baseline directory contains control characters'
+			exit 1
+			;;
+	esac
+	if ! printf '%s' "$baseline_published_requested_dir" | LC_ALL=C awk '
+		/[[:cntrl:]]/ { invalid = 1 }
+		END { exit invalid ? 1 : 0 }
+	'; then
+		baseline_artifact_error 'published baseline directory contains control characters'
+		exit 1
+	fi
+	while [ "$baseline_published_requested_dir" != / ] && \
+		[ "${baseline_published_requested_dir%/}" != \
+		"$baseline_published_requested_dir" ]; do
+		baseline_published_requested_dir=${baseline_published_requested_dir%/}
+	done
+	case $baseline_published_requested_dir in
+		*/*)
+			baseline_published_parent=${baseline_published_requested_dir%/*}
+			baseline_published_name=${baseline_published_requested_dir##*/}
+			[ -n "$baseline_published_parent" ] || baseline_published_parent=/
+			;;
+		*)
+			baseline_published_parent=.
+			baseline_published_name=$baseline_published_requested_dir
+			;;
+	esac
+	case $baseline_published_name in
+		''|.|..)
+			baseline_artifact_error 'published baseline directory has an invalid name'
+			exit 1
+			;;
+	esac
+	baseline_published_resolved_parent=$(CDPATH='' cd -- \
+		"$baseline_published_parent" 2>/dev/null && pwd -P) || {
+		baseline_artifact_error 'cannot resolve published baseline parent directory'
+		exit 1
+	}
+	case $baseline_published_resolved_parent in
+		/) baseline_published_dir=/$baseline_published_name ;;
+		*) baseline_published_dir=$baseline_published_resolved_parent/$baseline_published_name ;;
+	esac
+	LC_ALL=C
+	export LC_ALL
+	baseline_published_default_ifs=$(printf ' \t\nx') || exit 1
+	IFS=${baseline_published_default_ifs%x}
+	set +f
+	baseline_published_initial_identity=$(baseline_artifact_directory_identity \
+		"$baseline_published_dir") || {
+		baseline_artifact_error 'published baseline is not a regular directory'
+		exit 1
+	}
+	baseline_artifact_directory_is_private "$baseline_published_dir" || {
+		baseline_artifact_error 'published baseline directory is not private'
+		exit 1
+	}
+	baseline_published_initial_snapshot=$(baseline_published_entries_snapshot \
+		"$baseline_published_dir" "$baseline_published_expected_result") || exit 1
+	baseline_artifact_work_dir=$baseline_published_dir
+	baseline_artifact_work_identity=$baseline_published_initial_identity
+	baseline_validate_published_commit "$baseline_published_expected_result" || exit 1
+	baseline_validate_published_manifest "$baseline_published_expected_result" || exit 1
+	if [ "$baseline_published_expected_result" = pass ]; then
+		validate_complete_baseline_artifact published || exit 1
+	else
+		baseline_validate_checksums published || exit 1
+	fi
+	baseline_published_final_snapshot=$(baseline_published_entries_snapshot \
+		"$baseline_published_dir" "$baseline_published_expected_result") || exit 1
+	[ "$baseline_published_final_snapshot" = \
+		"$baseline_published_initial_snapshot" ] || {
+		baseline_artifact_error 'published baseline entries changed during verification'
+		exit 1
+	}
+	baseline_published_final_identity=$(baseline_artifact_directory_identity \
+		"$baseline_published_dir") || {
+		baseline_artifact_error 'published baseline directory disappeared during verification'
+		exit 1
+	}
+	if [ "$baseline_published_final_identity" != \
+		"$baseline_published_initial_identity" ] || \
+		! baseline_artifact_directory_is_private "$baseline_published_dir"; then
+		baseline_artifact_error 'published baseline directory changed during verification'
+		exit 1
+	fi
+)

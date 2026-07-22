@@ -175,6 +175,8 @@ write_host_fixture() {
 }
 
 write_complete_evidence() {
+	printf '%s\n' '[ajo] repository gate passed' > \
+		"$baseline_artifact_work_dir/repository-check.log"
 	printf '%s\n' 'build output' > "$baseline_artifact_work_dir/build.log"
 	printf '%s\n' 'metadata output' > "$baseline_artifact_work_dir/metadata.log"
 	printf '%s\n' 'qemu output' > "$baseline_artifact_work_dir/qemu.log"
@@ -293,6 +295,65 @@ write_complete_checksums() {
 	) > "$baseline_artifact_work_dir/checksums.sha256"
 }
 
+published_artifact_fingerprint() {
+	published_fingerprint_dir=$1
+	baseline_artifact_directory_identity "$published_fingerprint_dir" || return 1
+	for published_fingerprint_path in "$published_fingerprint_dir"/*; do
+		[ -e "$published_fingerprint_path" ] || \
+			[ -L "$published_fingerprint_path" ] || continue
+		published_fingerprint_name=${published_fingerprint_path##*/}
+		published_fingerprint_identity=$(baseline_artifact_file_identity \
+			"$published_fingerprint_path") || return 1
+		published_fingerprint_digest=$(sha256sum "$published_fingerprint_path" | \
+			awk 'NR == 1 && NF == 2 { print $1 }') || return 1
+		printf '%s\t%s\t%s\n' "$published_fingerprint_name" \
+			"$published_fingerprint_identity" "$published_fingerprint_digest"
+	done
+}
+
+copy_published_artifact() {
+	published_copy_source=$1
+	published_copy_destination=$2
+	mkdir "$published_copy_destination"
+	chmod 0700 "$published_copy_destination"
+	cp "$published_copy_source"/* "$published_copy_destination"/
+}
+
+reseal_published_artifact() {
+	published_reseal_dir=$1
+	published_reseal_result=$2
+	published_reseal_checksums=$test_root/reseal-checksums.$$
+	published_reseal_commit=$test_root/reseal-commit.$$
+	(
+		CDPATH='' cd -- "$published_reseal_dir"
+		for published_reseal_file in *; do
+			case $published_reseal_file in
+				checksums.sha256|commit.tsv) continue ;;
+			esac
+			sha256sum "$published_reseal_file"
+		done
+	) > "$published_reseal_checksums"
+	mv "$published_reseal_checksums" "$published_reseal_dir/checksums.sha256"
+	published_reseal_sha256=$(baseline_artifact_sha256 \
+		"$published_reseal_dir/checksums.sha256") || return 1
+	{
+		printf 'schema\tajo.baseline.commit.v1\n'
+		printf 'result\t%s\n' "$published_reseal_result"
+		printf 'checksums_sha256\t%s\n' "$published_reseal_sha256"
+	} > "$published_reseal_commit"
+	mv "$published_reseal_commit" "$published_reseal_dir/commit.tsv"
+}
+
+expect_published_rejection() {
+	published_rejection_dir=$1
+	published_rejection_result=$2
+	published_rejection_message=$3
+	if verify_published_baseline_artifact "$published_rejection_dir" \
+		"$published_rejection_result" >/dev/null 2>&1; then
+		fail "$published_rejection_message"
+	fi
+}
+
 start_failure_artifact() {
 	start_baseline_artifact "$1"
 	append_baseline_field schema ajo.baseline.digitalocean.v2
@@ -372,6 +433,143 @@ expected_commit=$(printf 'schema\tajo.baseline.commit.v1\nresult\tfail\nchecksum
 	fail 'published artifact has no valid commit marker'
 [ ! -e "$test_root/result/.commit.tsv.tmp" ] || \
 	fail 'published artifact retained its temporary commit marker'
+
+published_failure_before=$(published_artifact_fingerprint "$test_root/result") || \
+	fail 'cannot fingerprint published failure artifact before verification'
+verify_published_baseline_artifact "$test_root/result" fail || \
+	fail 'valid published failure artifact was rejected'
+published_failure_after=$(published_artifact_fingerprint "$test_root/result") || \
+	fail 'cannot fingerprint published failure artifact after verification'
+[ "$published_failure_after" = "$published_failure_before" ] || \
+	fail 'published failure verification modified the artifact'
+if verify_published_baseline_artifact "$test_root/result" pass >/dev/null 2>&1; then
+	fail 'published failure artifact satisfied an expected passing result'
+fi
+if verify_published_baseline_artifact "$test_root/result" >/dev/null 2>&1; then
+	fail 'published verifier accepted a missing expected result'
+fi
+if verify_published_baseline_artifact "$test_root/result" unknown >/dev/null 2>&1; then
+	fail 'published verifier accepted an invalid expected result'
+fi
+if verify_published_baseline_artifact \
+	"$test_root/result" fail extra >/dev/null 2>&1; then
+	fail 'published verifier accepted extra arguments'
+fi
+
+baseline_artifact_work_dir=caller-work-sentinel
+baseline_artifact_work_identity=caller-work-identity
+baseline_artifact_output_dir=caller-output-sentinel
+baseline_artifact_result=caller-result-sentinel
+verify_published_baseline_artifact "$test_root/result/" fail || \
+	fail 'published verifier depended on producer artifact state'
+[ "$baseline_artifact_work_dir" = caller-work-sentinel ] && \
+	[ "$baseline_artifact_work_identity" = caller-work-identity ] && \
+	[ "$baseline_artifact_output_dir" = caller-output-sentinel ] && \
+	[ "$baseline_artifact_result" = caller-result-sentinel ] || \
+	fail 'published verifier changed producer artifact state'
+reset_baseline_artifact_state
+
+published_newline_dir="$test_root/result
+suffix"
+expect_published_rejection "$published_newline_dir" fail \
+	'published verifier accepted a newline in its directory argument'
+
+bad_commit_schema=$test_root/bad-commit-schema
+copy_published_artifact "$test_root/result" "$bad_commit_schema"
+sed 's/ajo[.]baseline[.]commit[.]v1/ajo.baseline.commit.v0/' \
+	"$bad_commit_schema/commit.tsv" > "$test_root/bad-commit-schema.tsv"
+mv "$test_root/bad-commit-schema.tsv" "$bad_commit_schema/commit.tsv"
+expect_published_rejection "$bad_commit_schema" fail \
+	'published verifier accepted an unexpected commit schema'
+
+bad_commit_rows=$test_root/bad-commit-rows
+copy_published_artifact "$test_root/result" "$bad_commit_rows"
+printf 'extra\trow\n' >> "$bad_commit_rows/commit.tsv"
+expect_published_rejection "$bad_commit_rows" fail \
+	'published verifier accepted an extra commit row'
+
+bad_commit_digest=$test_root/bad-commit-digest
+copy_published_artifact "$test_root/result" "$bad_commit_digest"
+{
+	printf 'schema\tajo.baseline.commit.v1\n'
+	printf 'result\tfail\n'
+	printf 'checksums_sha256\t%s\n' \
+		0000000000000000000000000000000000000000000000000000000000000000
+} > "$bad_commit_digest/commit.tsv"
+expect_published_rejection "$bad_commit_digest" fail \
+	'published verifier accepted a stale checksum-index digest'
+
+bad_manifest_schema=$test_root/bad-published-manifest
+copy_published_artifact "$test_root/result" "$bad_manifest_schema"
+sed 's/ajo[.]baseline[.]digitalocean[.]v2/ajo.baseline.digitalocean.v1/' \
+	"$bad_manifest_schema/manifest.tsv" > "$test_root/bad-published-manifest.tsv"
+mv "$test_root/bad-published-manifest.tsv" "$bad_manifest_schema/manifest.tsv"
+reseal_published_artifact "$bad_manifest_schema" fail
+expect_published_rejection "$bad_manifest_schema" fail \
+	'published verifier accepted a checksum-consistent legacy manifest'
+
+temporary_entry=$test_root/published-temporary-entry
+copy_published_artifact "$test_root/result" "$temporary_entry"
+cp "$temporary_entry/evidence.txt" "$temporary_entry/evidence.txt.tmp"
+reseal_published_artifact "$temporary_entry" fail
+expect_published_rejection "$temporary_entry" fail \
+	'published verifier accepted a checksum-consistent temporary entry'
+
+hidden_entry=$test_root/published-hidden-entry
+copy_published_artifact "$test_root/result" "$hidden_entry"
+cp "$hidden_entry/evidence.txt" "$hidden_entry/.hidden-evidence"
+expect_published_rejection "$hidden_entry" fail \
+	'published verifier accepted a hidden entry'
+
+extra_entry=$test_root/published-extra-entry
+copy_published_artifact "$test_root/result" "$extra_entry"
+cp "$extra_entry/evidence.txt" "$extra_entry/unindexed.txt"
+expect_published_rejection "$extra_entry" fail \
+	'published verifier accepted an unindexed extra entry'
+
+missing_entry=$test_root/published-missing-entry
+copy_published_artifact "$test_root/result" "$missing_entry"
+rm "$missing_entry/evidence.txt"
+expect_published_rejection "$missing_entry" fail \
+	'published verifier accepted missing indexed evidence'
+
+symlink_entry=$test_root/published-symlink-entry
+copy_published_artifact "$test_root/result" "$symlink_entry"
+rm "$symlink_entry/evidence.txt"
+if ln -s "$test_root/source.txt" "$symlink_entry/evidence.txt" 2>/dev/null && \
+	[ -L "$symlink_entry/evidence.txt" ]; then
+	expect_published_rejection "$symlink_entry" fail \
+		'published verifier accepted symlink evidence'
+else
+	printf '[ajo] [warning] baseline artifact test: published symlink assertion skipped; filesystem lacks symlinks\n'
+fi
+
+identity_drift_dir=$test_root/published-identity-drift
+copy_published_artifact "$test_root/result" "$identity_drift_dir"
+identity_drift_bin=$test_root/published-identity-drift-bin
+identity_drift_marker=$test_root/published-identity-drift.marker
+published_real_stat=$(command -v stat)
+mkdir "$identity_drift_bin"
+cat > "$identity_drift_bin/stat" <<EOF
+#!/bin/sh
+for identity_drift_argument do identity_drift_target=\$identity_drift_argument; done
+if [ "\$2" = '%d:%i' ] && [ "\$identity_drift_target" = '$identity_drift_dir' ]; then
+	if [ -e '$identity_drift_marker' ]; then
+		printf '%s\n' '999999:999999'
+		exit 0
+	fi
+	: > '$identity_drift_marker'
+fi
+exec '$published_real_stat' "\$@"
+EOF
+chmod +x "$identity_drift_bin/stat"
+original_path=$PATH
+PATH=$identity_drift_bin:$PATH
+export PATH
+expect_published_rejection "$identity_drift_dir" fail \
+	'published verifier accepted directory identity drift'
+PATH=$original_path
+export PATH
 
 if start_baseline_artifact "$test_root/result"; then
 	fail 'existing output directory was accepted'
@@ -784,7 +982,8 @@ captured_at_unix source_commit source_tree source_snapshot_status source_tree_st
 source_cleanup_status provider memory_mib cpu_count qemu_machine
 qemu_acceleration builder_metrics_status builder_kernel_release
 builder_alpine_release builder_qemu_version builder_apk_version
-builder_tools_status build_status build_duration_ms build_receipt_status
+repository_gate_status builder_tools_status build_status build_duration_ms
+build_output_discovery_status
 artifact_status artifact_source_encoding artifact_source_bytes
 artifact_source_sha256 artifact_qcow2_bytes artifact_qcow2_allocated_bytes
 artifact_qcow2_virtual_bytes artifact_qcow2_sha256 artifact_evidence_status
@@ -1285,6 +1484,41 @@ publish_baseline_artifact pass
 if ! grep -Fx 'result	pass' "$test_root/complete-pass/manifest.tsv" >/dev/null; then
 	fail 'complete passing artifact did not publish its result'
 fi
+published_pass_before=$(published_artifact_fingerprint "$test_root/complete-pass") || \
+	fail 'cannot fingerprint published passing artifact before verification'
+verify_published_baseline_artifact "$test_root/complete-pass" pass || \
+	fail 'valid published passing artifact was rejected'
+published_pass_after=$(published_artifact_fingerprint "$test_root/complete-pass") || \
+	fail 'cannot fingerprint published passing artifact after verification'
+[ "$published_pass_after" = "$published_pass_before" ] || \
+	fail 'published passing verification modified the artifact'
+expect_published_rejection "$test_root/complete-pass" fail \
+	'published passing artifact satisfied an expected failing result'
+
+semantic_pass_tamper=$test_root/published-pass-semantic-tamper
+copy_published_artifact "$test_root/complete-pass" "$semantic_pass_tamper"
+awk -F '\t' 'BEGIN { OFS = "\t" }
+	$1 == "provider" { $2 = "other" }
+	{ print }
+' "$semantic_pass_tamper/manifest.tsv" > "$test_root/pass-manifest-tamper.tsv"
+mv "$test_root/pass-manifest-tamper.tsv" "$semantic_pass_tamper/manifest.tsv"
+reseal_published_artifact "$semantic_pass_tamper" pass
+expect_published_rejection "$semantic_pass_tamper" pass \
+	'published verifier accepted checksum-consistent semantic tampering'
+
+extra_pass_entry=$test_root/published-pass-extra-entry
+copy_published_artifact "$test_root/complete-pass" "$extra_pass_entry"
+printf '%s\n' unexpected > "$extra_pass_entry/unexpected.txt"
+reseal_published_artifact "$extra_pass_entry" pass
+expect_published_rejection "$extra_pass_entry" pass \
+	'published verifier accepted a checksum-consistent unexpected passing entry'
+
+missing_pass_entry=$test_root/published-pass-missing-entry
+copy_published_artifact "$test_root/complete-pass" "$missing_pass_entry"
+rm "$missing_pass_entry/build.log"
+reseal_published_artifact "$missing_pass_entry" pass
+expect_published_rejection "$missing_pass_entry" pass \
+	'published verifier accepted checksum-consistent missing passing evidence'
 
 sibling="$test_root/sibling"
 mkdir "$sibling"

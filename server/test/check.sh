@@ -318,23 +318,6 @@ exit 1
 EOF
 expect_failure baseline-runner-contract-failure 'baseline runner contract failed' "$baseline_runner_gate/check.sh"
 
-baseline_ci_gate=$(new_repo baseline-ci-gate)
-mkdir "$baseline_ci_gate/test"
-cat > "$baseline_ci_gate/test/baseline-ci.test.sh" <<'EOF'
-#!/bin/sh
-set -eu
-printf '[ajo] baseline CI fixture passed\n'
-EOF
-chmod +x "$baseline_ci_gate/test/baseline-ci.test.sh"
-expect_success baseline-ci-contract "$baseline_ci_gate/check.sh"
-cat > "$baseline_ci_gate/test/baseline-ci.test.sh" <<'EOF'
-#!/bin/sh
-set -eu
-printf '[ajo] [error] simulated baseline CI contract failure\n' >&2
-exit 1
-EOF
-expect_failure baseline-ci-contract-failure 'baseline CI contract failed' "$baseline_ci_gate/check.sh"
-
 readiness_gate=$(new_repo readiness-gate)
 mkdir "$readiness_gate/test"
 cat > "$readiness_gate/test/readiness.test.sh" <<'EOF'

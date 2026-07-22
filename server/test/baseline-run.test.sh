@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
 export LC_ALL=C
+unset CI
 
 fail() {
 	printf '[ajo] [error] baseline runner test: %s\n' "$*" >&2
@@ -110,11 +111,35 @@ resource_make_stage=
 resource_make_stage_identity=
 resource_tmp_stage=
 resource_tmp_stage_identity=
+gate_probe_dir=
+gate_probe_identity=
+
+cleanup_gate_probe() {
+	[ -n "$gate_probe_dir" ] || return 0
+	[ "$gate_probe_dir" = "/tmp/ajo-server-baseline-gate-probe.$$" ] || {
+		printf '[ajo] [error] refusing unexpected repository gate probe path\n' >&2
+		return 1
+	}
+	gate_probe_current_identity=$(baseline_artifact_directory_identity \
+		"$gate_probe_dir" 2>/dev/null) || {
+		printf '[ajo] [error] cannot identify repository gate probe\n' >&2
+		return 1
+	}
+	[ "$gate_probe_current_identity" = "$gate_probe_identity" ] || {
+		printf '[ajo] [error] refusing replaced repository gate probe\n' >&2
+		return 1
+	}
+	rm -rf -- "$gate_probe_dir" 2>/dev/null || return 1
+	[ ! -e "$gate_probe_dir" ] && [ ! -L "$gate_probe_dir" ] || return 1
+	gate_probe_dir=
+	gate_probe_identity=
+}
 
 cleanup() {
 	cleanup_status=$?
 	trap - EXIT HUP INT TERM
 	set +e
+	cleanup_gate_probe || [ "$cleanup_status" -ne 0 ] || cleanup_status=1
 	if [ -n "$resource_make_stage" ] && \
 		{ [ -e "$resource_make_stage" ] || [ -L "$resource_make_stage" ]; }; then
 		resource_cleanup_identity=$(baseline_artifact_directory_identity \
@@ -225,7 +250,7 @@ EOF
 cat > "$PROJECT_ROOT/build.sh" <<'EOF'
 #!/bin/sh
 printf '[ajo] fake build started\n'
-[ "${CI:-}" = true ] || exit 40
+[ -z "${CI+x}" ] || exit 40
 [ -z "${AJO_BASELINE_FAKE_BUILD_MARKER:-}" ] || : > "$AJO_BASELINE_FAKE_BUILD_MARKER"
 [ -z "${AJO_BASELINE_FAKE_ORIGINAL_MUTATION_PATH:-}" ] || \
 	printf '%s\n' original-mutated >> "$AJO_BASELINE_FAKE_ORIGINAL_MUTATION_PATH"
@@ -233,11 +258,7 @@ printf '[ajo] fake build started\n'
 	printf '%s\n' snapshot-mutated >> ./measure.sh
 [ "${AJO_BASELINE_FAKE_SNAPSHOT_UNTRACKED:-false}" != true ] || \
 	printf '%s\n' unexpected > ./unexpected-build-file
-[ -z "${AJO_BUILD_RECEIPT_DIR+x}" ] || exit 41
-[ "${AJO_BASELINE_FAKE_BUILD_FAIL:-false}" != true ] || {
-	printf '%s\n' partial > ./version-digitalocean
-	exit 42
-}
+[ "${AJO_BASELINE_FAKE_BUILD_FAIL:-false}" != true ] || exit 42
 fake_image_name=${AJO_BASELINE_FAKE_IMAGE_NAME:-ajo-digitalocean-2000-01-01-0000.qcow2.bz2}
 fake_pristine_name=${fake_image_name%.bz2}
 if [ -n "${AJO_BASELINE_FAKE_PRISTINE_SYMLINK_TARGET:-}" ]; then
@@ -252,28 +273,199 @@ if [ -n "${AJO_BASELINE_FAKE_OUTPUT_SYMLINK_TARGET:-}" ]; then
 else
 	printf '%s\n' compressed > "$fake_image_name"
 fi
-if [ -n "${AJO_BASELINE_FAKE_RECEIPT_SYMLINK_TARGET:-}" ]; then
-	printf '%s\n' "$fake_image_name" > "$AJO_BASELINE_FAKE_RECEIPT_SYMLINK_TARGET"
-	ln -s "$AJO_BASELINE_FAKE_RECEIPT_SYMLINK_TARGET" ./version-digitalocean || exit 45
-elif [ "${AJO_BASELINE_FAKE_RECEIPT_MULTILINE:-false}" = true ]; then
-	printf '%s\n' "$fake_image_name" unexpected > ./version-digitalocean
-else
-	printf '%s\n' "$fake_image_name" > ./version-digitalocean
-fi
+[ "${AJO_BASELINE_FAKE_EXTRA_OUTPUT:-false}" != true ] || \
+	printf '%s\n' extra > ajo-digitalocean-2000-01-01-0001.qcow2.bz2
 printf '[ajo] fake build complete\n'
 EOF
-printf '%s\n' 'version-*' > "$PROJECT_ROOT/.gitignore"
-chmod +x "$PROJECT_ROOT/measure.sh" "$SCRIPT_DIR/guest-baseline.sh" "$PROJECT_ROOT/build.sh"
+cat > "$PROJECT_ROOT/check.sh" <<'EOF'
+#!/bin/sh
+printf '[ajo] fake repository gate started\n'
+[ -z "${AJO_BASELINE_FAKE_CHECK_MARKER:-}" ] || : > "$AJO_BASELINE_FAKE_CHECK_MARKER"
+[ "${AJO_BASELINE_FAKE_CHECK_FAIL:-false}" != true ] || exit 46
+printf '[ajo] fake repository gate complete\n'
+EOF
+printf '%s\n' 'ajo-*.qcow2' 'ajo-*.qcow2.bz2' > "$PROJECT_ROOT/.gitignore"
+chmod +x "$PROJECT_ROOT/measure.sh" "$SCRIPT_DIR/guest-baseline.sh" \
+	"$PROJECT_ROOT/build.sh" "$PROJECT_ROOT/check.sh"
 
 git -C "$PROJECT_ROOT" init -q || fail 'cannot initialize source fixture repository'
 git -C "$PROJECT_ROOT" config user.name ajo-baseline-test
 git -C "$PROJECT_ROOT" config user.email baseline-test@invalid.example
-git -C "$PROJECT_ROOT" add .gitignore build.sh measure.sh test/guest-baseline.sh
+git -C "$PROJECT_ROOT" add .gitignore build.sh check.sh measure.sh \
+	test/guest-baseline.sh
 git -C "$PROJECT_ROOT" commit -q -m fixture || fail 'cannot commit source fixture'
 expected_source_commit=$(git -C "$PROJECT_ROOT" rev-parse HEAD) || \
 	fail 'cannot resolve source fixture commit'
 expected_source_tree=$(git -C "$PROJECT_ROOT" rev-parse 'HEAD^{tree}') || \
 	fail 'cannot resolve source fixture tree'
+
+if [ "$(id -u)" -eq 0 ] 2>/dev/null; then
+	gate_real_operator=${DOAS_USER:-}
+	case $gate_real_operator in
+		''|root|-*|*[!A-Za-z0-9_.-]*)
+			fail 'root privilege-drop test requires a safe non-root DOAS_USER'
+			;;
+	esac
+	gate_real_uid=$(id -u "$gate_real_operator") || \
+		fail 'cannot resolve real repository gate operator UID'
+	gate_real_gid=$(id -g "$gate_real_operator") || \
+		fail 'cannot resolve real repository gate operator GID'
+	[ "$gate_real_uid" -ne 0 ] 2>/dev/null && \
+		[ "$gate_real_gid" -ne 0 ] 2>/dev/null || \
+		fail 'real repository gate operator resolved to a root identity'
+	gate_probe_dir=/tmp/ajo-server-baseline-gate-probe.$$
+	[ ! -e "$gate_probe_dir" ] && [ ! -L "$gate_probe_dir" ] || \
+		fail 'repository gate probe path already exists'
+	mkdir -m 0700 -- "$gate_probe_dir" || \
+		fail 'cannot create repository gate probe directory'
+	gate_probe_identity=$(baseline_artifact_directory_identity "$gate_probe_dir") || \
+		fail 'cannot identify repository gate probe directory'
+	cat > "$gate_probe_dir/check.sh" <<'EOF'
+#!/bin/sh
+printf 'uid\t%s\n' "$(id -u)"
+printf 'gid\t%s\n' "$(id -g)"
+printf 'groups\t%s\n' "$(id -G)"
+env | LC_ALL=C sort | sed 's/^/environment\t/'
+awk '/^(CapInh|CapPrm|CapEff|CapBnd|CapAmb|NoNewPrivs):/ { print }' \
+	/proc/self/status
+EOF
+	chmod 0755 "$gate_probe_dir/check.sh" || \
+		fail 'cannot make repository gate probe executable'
+	chown -R "$gate_real_uid:$gate_real_gid" "$gate_probe_dir" || \
+		fail 'cannot assign repository gate probe ownership'
+	gate_real_project_root=$PROJECT_ROOT
+	DOAS_USER=root
+	export DOAS_USER
+	if run_baseline_repository_gate >/dev/null 2>&1; then
+		fail 'repository gate accepted root as its operator'
+	fi
+	DOAS_USER=$gate_real_operator
+	export DOAS_USER
+	if run_baseline_repository_gate >/dev/null 2>&1; then
+		fail 'repository gate accepted an operator who does not own the checkout'
+	fi
+	PROJECT_ROOT=$gate_probe_dir
+	gate_real_output=$(run_baseline_repository_gate) || \
+		fail 'real repository gate privilege drop failed'
+	PROJECT_ROOT=$gate_real_project_root
+	printf '%s\n' "$gate_real_output" | \
+		grep -Fqx "$(printf 'uid\t%s' "$gate_real_uid")" || \
+		fail 'repository gate retained the root UID'
+	printf '%s\n' "$gate_real_output" | \
+		grep -Fqx "$(printf 'gid\t%s' "$gate_real_gid")" || \
+		fail 'repository gate retained the root GID'
+	printf '%s\n' "$gate_real_output" | \
+		grep -Fqx "$(printf 'groups\t%s' "$gate_real_gid")" || \
+		fail 'repository gate retained supplementary groups'
+	for gate_real_capability in CapInh CapPrm CapEff CapBnd CapAmb; do
+		printf '%s\n' "$gate_real_output" | awk \
+			-v key="$gate_real_capability:" '
+			$1 == key && $2 ~ /^0+$/ { found = 1 }
+			END { exit !found }
+		' || fail "repository gate retained $gate_real_capability"
+	done
+	printf '%s\n' "$gate_real_output" | \
+		grep -Eq '^NoNewPrivs:[[:space:]]+1$' || \
+		fail 'repository gate did not set no_new_privs'
+	gate_real_tab=$(printf '\t')
+	gate_real_environment=$(printf '%s\n' "$gate_real_output" | \
+		sed -n "s/^environment${gate_real_tab}//p")
+	gate_real_expected_environment=$(printf '%s\n' \
+		'GIT_CONFIG_GLOBAL=/dev/null' \
+		'GIT_CONFIG_NOSYSTEM=1' \
+		'HOME=/nonexistent' \
+		"LOGNAME=$gate_real_operator" \
+		'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin' \
+		"PWD=$gate_probe_dir" \
+		'SHELL=/bin/ash' \
+		'SHLVL=1' \
+		"USER=$gate_real_operator" | LC_ALL=C sort)
+	[ "$gate_real_environment" = "$gate_real_expected_environment" ] || \
+		fail 'repository gate did not provide the exact minimal environment'
+	cleanup_gate_probe || fail 'cannot remove repository gate probe directory'
+fi
+
+gate_drop_log=$test_root/repository-gate-drop
+if (
+	# run_baseline_repository_gate invokes these identity/privilege adapters.
+	# shellcheck disable=SC2329
+	id() {
+		if [ "$#" -eq 1 ] && [ "$1" = -u ]; then
+			printf '%s\n' 0
+		elif [ "$#" -eq 2 ] && [ "$1" = -u ] && \
+			[ "$2" = ajo-builder ]; then
+			printf '%s\n' 1000
+		elif [ "$#" -eq 2 ] && [ "$1" = -g ] && \
+			[ "$2" = ajo-builder ]; then
+			printf '%s\n' 0
+		else
+			return 1
+		fi
+	}
+	# shellcheck disable=SC2329
+	stat() { printf '%s\n' 1000; }
+	# shellcheck disable=SC2329
+	setpriv() { return 0; }
+	DOAS_USER=ajo-builder
+	export DOAS_USER
+	run_baseline_repository_gate >/dev/null 2>&1
+); then
+	fail 'repository gate accepted an operator with root as its primary group'
+fi
+if ! (
+	# run_baseline_repository_gate invokes these identity/privilege adapters.
+	# shellcheck disable=SC2329
+	id() {
+		if [ "$#" -eq 1 ] && [ "$1" = -u ]; then
+			printf '%s\n' 0
+		elif [ "$#" -eq 2 ] && \
+			{ [ "$1" = -u ] || [ "$1" = -g ]; } && \
+			[ "$2" = ajo-builder ]; then
+			printf '%s\n' 1000
+		else
+			return 1
+		fi
+	}
+	# shellcheck disable=SC2329
+	stat() { printf '%s\n' 1000; }
+	# shellcheck disable=SC2329
+	setpriv() { printf '%s\n' "$@" > "$gate_drop_log"; }
+	DOAS_USER=ajo-builder
+	export DOAS_USER
+	run_baseline_repository_gate >/dev/null
+); then
+	fail 'root baseline did not drop repository gate privileges'
+fi
+gate_drop_actual=$(cat "$gate_drop_log") || \
+	fail 'cannot read repository gate privilege-drop arguments'
+gate_drop_expected=$(printf '%s\n' \
+	--reuid=1000 \
+	--regid=1000 \
+	--clear-groups \
+	--inh-caps=-all \
+	--bounding-set=-all \
+	--no-new-privs \
+	env \
+	-i \
+	HOME=/nonexistent \
+	LOGNAME=ajo-builder \
+	PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+	SHELL=/bin/ash \
+	USER=ajo-builder \
+	GIT_CONFIG_NOSYSTEM=1 \
+	GIT_CONFIG_GLOBAL=/dev/null \
+	"$PROJECT_ROOT/check.sh")
+[ "$gate_drop_actual" = "$gate_drop_expected" ] || \
+	fail 'repository gate privilege-drop arguments were not exact'
+if (
+	# run_baseline_repository_gate invokes this identity adapter.
+	# shellcheck disable=SC2329
+	id() { printf '%s\n' 0; }
+	unset DOAS_USER
+	run_baseline_repository_gate >/dev/null 2>&1
+); then
+	fail 'root baseline accepted a repository gate without a doas operator'
+fi
 
 source_mode_probe=$test_root/source-mode-probe
 mkdir "$source_mode_probe"
@@ -427,36 +619,6 @@ finish_source_case() {
 	rm -rf -- "$test_session_dir" || return 1
 	test_session_dir=
 }
-
-start_source_case || fail 'cannot start build receipt cleanup case'
-BASELINE_BUILD_RECEIPT=$baseline_source_root/version-digitalocean
-printf '%s\n' ajo-digitalocean-2000-01-01-0000.qcow2.bz2 > \
-	"$BASELINE_BUILD_RECEIPT"
-BASELINE_BUILD_RECEIPT_ID=$(baseline_artifact_file_identity \
-	"$BASELINE_BUILD_RECEIPT") || fail 'cannot identify build receipt fixture'
-BASELINE_BUILD_RECEIPT_CREATED=true
-remove_baseline_build_receipt || fail 'owned source-snapshot receipt was not removed'
-[ ! -e "$baseline_source_root/version-digitalocean" ] || \
-	fail 'owned source-snapshot receipt survived exact cleanup'
-finish_source_case || fail 'cannot finish build receipt cleanup case'
-
-start_source_case || fail 'cannot start replaced build receipt case'
-BASELINE_BUILD_RECEIPT=$baseline_source_root/version-digitalocean
-printf '%s\n' owned > "$BASELINE_BUILD_RECEIPT"
-BASELINE_BUILD_RECEIPT_ID=$(baseline_artifact_file_identity \
-	"$BASELINE_BUILD_RECEIPT") || fail 'cannot identify replaceable build receipt'
-BASELINE_BUILD_RECEIPT_CREATED=true
-mv -- "$BASELINE_BUILD_RECEIPT" "$BASELINE_BUILD_RECEIPT.owned"
-printf '%s\n' foreign > "$BASELINE_BUILD_RECEIPT"
-if remove_baseline_build_receipt >/dev/null 2>&1; then
-	fail 'replaced source-snapshot receipt was removed'
-fi
-[ "$(cat "$BASELINE_BUILD_RECEIPT")" = foreign ] || \
-	fail 'receipt cleanup modified a foreign replacement'
-BASELINE_BUILD_RECEIPT_CREATED=false
-BASELINE_BUILD_RECEIPT_ID=
-BASELINE_BUILD_RECEIPT=
-finish_source_case || fail 'cannot finish replaced build receipt case'
 
 preexisting_source_root=$test_root/.ajo-baseline-source.project.$$
 mkdir "$preexisting_source_root"
@@ -1279,6 +1441,11 @@ mv "$baseline_nbd_sys_root/nbd0.missing" "$baseline_nbd_sys_root/nbd0"
 # shellcheck disable=SC1090,SC1091
 . "$test_dir/baseline-run.sh"
 
+# The orchestration fixture below tests gate ordering and evidence with its
+# tracked fake check; the real root boundary is exercised above. Install this
+# override after reloading the production inspection adapters.
+run_baseline_repository_gate() { "$PROJECT_ROOT/check.sh"; }
+
 real_git=$(command -v git) || fail 'cannot locate Git for checkout trust tests'
 git() {
 	if [ "${AJO_BASELINE_ENFORCE_SAFE_GIT:-false}" = true ]; then
@@ -1617,6 +1784,8 @@ capture_nginx_baseline() {
 	baseline_nginx_requests_per_second=1000
 	printf '%s\n' 'real 0.10' 'user 0.00' 'sys 0.01' > \
 		"$baseline_artifact_work_dir/nginx-time.txt"
+	[ "${AJO_BASELINE_FAKE_VERIFIER_EXTRA:-false}" != true ] || \
+		printf '%s\n' unexpected > "$baseline_artifact_work_dir/unexpected.txt"
 }
 
 # These globals are consumed by lifecycle helpers in the sourced runner module.
@@ -1626,11 +1795,6 @@ QEMU_PID=
 PHP_PID=
 # shellcheck disable=SC2034
 METADATA_ALIAS_CREATED=false
-BASELINE_BUILD_RECEIPT=
-# shellcheck disable=SC2034
-BASELINE_BUILD_RECEIPT_CREATED=false
-# shellcheck disable=SC2034
-BASELINE_BUILD_RECEIPT_ID=
 
 preflight_commands_capture=$test_root/preflight-commands
 preflight_commands_expected=$test_root/preflight-commands-expected
@@ -1645,6 +1809,7 @@ qemu-system-x86_64
 ssh
 ssh-keygen
 wget
+ash
 apk
 awk
 base64
@@ -1662,6 +1827,7 @@ cp
 date
 dd
 df
+env
 grep
 git
 head
@@ -1678,8 +1844,10 @@ qemu-nbd
 rm
 rmdir
 sed
+setpriv
 sfdisk
 sha256sum
+shellcheck
 sleep
 sort
 stat
@@ -1743,6 +1911,36 @@ fi
 	fail 'dirty checkout was rejected after starting the build'
 git -C "$PROJECT_ROOT" checkout -q -- measure.sh || \
 	fail 'cannot restore dirty source fixture'
+
+repository_gate_artifact=$test_root/repository-gate-artifact
+repository_gate_marker=$test_root/repository-gate-marker
+rm -f -- "$preflight_build_marker" "$repository_gate_marker"
+AJO_BASELINE_FAKE_CHECK_FAIL=true
+AJO_BASELINE_FAKE_CHECK_MARKER=$repository_gate_marker
+AJO_BASELINE_FAKE_BUILD_MARKER=$preflight_build_marker
+export AJO_BASELINE_FAKE_CHECK_FAIL AJO_BASELINE_FAKE_CHECK_MARKER \
+	AJO_BASELINE_FAKE_BUILD_MARKER
+if (cmd_baseline digitalocean --output "$repository_gate_artifact"); then
+	fail 'failing repository gate returned baseline success'
+fi
+grep -Fqx 'failure_stage	repository_gate' \
+	"$repository_gate_artifact/manifest.tsv" || \
+	fail 'failing repository gate recorded the wrong failure stage'
+grep -Fqx 'repository_gate_status	fail' \
+	"$repository_gate_artifact/manifest.tsv" || \
+	fail 'failing repository gate omitted its status'
+if [ ! -e "$repository_gate_marker" ]; then
+	while IFS= read -r repository_gate_diagnostic || \
+		[ -n "$repository_gate_diagnostic" ]; do
+		printf '[ajo] [error] repository gate fixture: %s\n' \
+			"$repository_gate_diagnostic" >&2
+	done < "$repository_gate_artifact/repository-check.stderr"
+	fail 'failing repository gate fixture did not run'
+fi
+[ ! -e "$preflight_build_marker" ] || \
+	fail 'failing repository gate started the image build'
+unset AJO_BASELINE_FAKE_CHECK_FAIL AJO_BASELINE_FAKE_CHECK_MARKER \
+	AJO_BASELINE_FAKE_BUILD_MARKER
 
 builder_release_artifact=$test_root/builder-release-artifact
 rm -f -- "$preflight_build_marker"
@@ -1829,20 +2027,11 @@ unset AJO_BASELINE_FAKE_SNAPSHOT_UNTRACKED
 
 symlink_target=$test_root/symlink-target
 build_marker=$test_root/build-marker
-if ln -s "$symlink_target" "$PROJECT_ROOT/version-digitalocean" 2>/dev/null && \
-	[ -L "$PROJECT_ROOT/version-digitalocean" ]; then
+if ln -s "$symlink_target" \
+	"$PROJECT_ROOT/ajo-digitalocean-dangling.qcow2" 2>/dev/null && \
+	[ -L "$PROJECT_ROOT/ajo-digitalocean-dangling.qcow2" ]; then
 	AJO_BASELINE_FAKE_BUILD_MARKER=$build_marker
 	export AJO_BASELINE_FAKE_BUILD_MARKER
-	if (cmd_baseline digitalocean --output "$test_root/receipt-symlink-artifact"); then
-		fail 'dangling baseline receipt symlink was accepted'
-	fi
-	[ ! -e "$build_marker" ] || fail 'receipt symlink was rejected after starting the build'
-	[ -L "$PROJECT_ROOT/version-digitalocean" ] || fail 'receipt symlink was modified'
-	rm -f -- "$PROJECT_ROOT/version-digitalocean"
-	if ! ln -s "$symlink_target" \
-		"$PROJECT_ROOT/ajo-digitalocean-dangling.qcow2" 2>/dev/null; then
-		fail 'cannot create dangling artifact symlink fixture'
-	fi
 	if (cmd_baseline digitalocean --output "$test_root/artifact-symlink-artifact"); then
 		fail 'dangling DigitalOcean artifact symlink was accepted'
 	fi
@@ -1851,25 +2040,6 @@ if ln -s "$symlink_target" "$PROJECT_ROOT/version-digitalocean" 2>/dev/null && \
 		fail 'artifact symlink was modified'
 	rm -f -- "$PROJECT_ROOT/ajo-digitalocean-dangling.qcow2"
 	unset AJO_BASELINE_FAKE_BUILD_MARKER
-
-	postbuild_receipt_target=$test_root/postbuild-receipt-target
-	AJO_BASELINE_FAKE_RECEIPT_SYMLINK_TARGET=$postbuild_receipt_target
-	export AJO_BASELINE_FAKE_RECEIPT_SYMLINK_TARGET
-	postbuild_receipt_artifact=$test_root/postbuild-receipt-symlink-artifact
-	if (cmd_baseline digitalocean --output "$postbuild_receipt_artifact"); then
-		fail 'post-build receipt symlink was accepted'
-	fi
-	grep -Fqx "$(printf 'failure_stage\tbuild')" \
-		"$postbuild_receipt_artifact/manifest.tsv" || \
-		fail 'receipt symlink did not fail the build contract'
-	grep -Fqx ajo-digitalocean-2000-01-01-0000.qcow2.bz2 \
-		"$postbuild_receipt_target" || \
-		fail 'receipt symlink target was modified during rejection'
-	[ ! -e "$PROJECT_ROOT/version-digitalocean" ] && \
-		[ ! -L "$PROJECT_ROOT/version-digitalocean" ] || \
-		fail 'snapshot-local receipt symlink escaped into the checkout'
-	unset AJO_BASELINE_FAKE_RECEIPT_SYMLINK_TARGET
-	rm -f -- "$postbuild_receipt_target"
 
 	postbuild_image=$PROJECT_ROOT/ajo-digitalocean-2000-01-01-0000.qcow2.bz2
 	postbuild_pristine=${postbuild_image%.bz2}
@@ -1880,9 +2050,9 @@ if ln -s "$symlink_target" "$PROJECT_ROOT/version-digitalocean" 2>/dev/null && \
 	if (cmd_baseline digitalocean --output "$postbuild_output_artifact"); then
 		fail 'post-build compressed-image symlink was accepted'
 	fi
-	grep -Fqx 'failure_stage	build_receipt' \
+	grep -Fqx 'failure_stage	build_output_discovery' \
 		"$postbuild_output_artifact/manifest.tsv" || \
-		fail 'compressed-image symlink did not fail receipt validation'
+		fail 'compressed-image symlink did not fail output discovery'
 	[ ! -e "$postbuild_image" ] && [ ! -L "$postbuild_image" ] || \
 		fail 'snapshot-local compressed-image symlink escaped into the checkout'
 	[ "$(cat "$postbuild_output_target")" = compressed ] || \
@@ -1897,9 +2067,9 @@ if ln -s "$symlink_target" "$PROJECT_ROOT/version-digitalocean" 2>/dev/null && \
 	if (cmd_baseline digitalocean --output "$postbuild_pristine_artifact"); then
 		fail 'post-build pristine-image symlink was accepted'
 	fi
-	grep -Fqx 'failure_stage	build_receipt' \
+	grep -Fqx 'failure_stage	build_output_discovery' \
 		"$postbuild_pristine_artifact/manifest.tsv" || \
-		fail 'pristine-image symlink did not fail receipt validation'
+		fail 'pristine-image symlink did not fail output discovery'
 	[ ! -e "$postbuild_pristine" ] && [ ! -L "$postbuild_pristine" ] || \
 		fail 'snapshot-local pristine-image symlink escaped into the checkout'
 	[ "$(cat "$postbuild_pristine_target")" = qcow2 ] || \
@@ -1907,36 +2077,33 @@ if ln -s "$symlink_target" "$PROJECT_ROOT/version-digitalocean" 2>/dev/null && \
 	unset AJO_BASELINE_FAKE_PRISTINE_SYMLINK_TARGET
 	rm -f -- "$postbuild_pristine_target"
 else
-	rm -f -- "$PROJECT_ROOT/version-digitalocean"
 	printf '[ajo] baseline runner symlink preflight skipped: symlinks unavailable\n'
 fi
-
-multiline_receipt_artifact=$test_root/multiline-receipt-artifact
-AJO_BASELINE_FAKE_RECEIPT_MULTILINE=true
-export AJO_BASELINE_FAKE_RECEIPT_MULTILINE
-if (cmd_baseline digitalocean --output "$multiline_receipt_artifact"); then
-	fail 'multi-line build receipt was accepted'
-fi
-grep -Fqx "$(printf 'failure_stage\tbuild_receipt')" \
-	"$multiline_receipt_artifact/manifest.tsv" || \
-	fail 'multi-line receipt did not fail receipt validation'
-[ ! -e "$PROJECT_ROOT/version-digitalocean" ] && \
-	[ ! -L "$PROJECT_ROOT/version-digitalocean" ] || \
-	fail 'multi-line snapshot receipt escaped into the checkout'
-unset AJO_BASELINE_FAKE_RECEIPT_MULTILINE
 
 invalid_image_name='ajo-digitalocean-2000-01-01-0000 bad.qcow2.bz2'
 AJO_BASELINE_FAKE_IMAGE_NAME=$invalid_image_name
 export AJO_BASELINE_FAKE_IMAGE_NAME
 invalid_name_artifact=$test_root/invalid-name-artifact
 if (cmd_baseline digitalocean --output "$invalid_name_artifact"); then
-	fail 'baseline accepted an image receipt containing whitespace'
+	fail 'baseline accepted an image name containing whitespace'
 fi
-grep -Fqx 'failure_stage	build_receipt' "$invalid_name_artifact/manifest.tsv" || \
-	fail 'invalid image name did not fail receipt validation'
+grep -Fqx 'failure_stage	build_output_discovery' \
+	"$invalid_name_artifact/manifest.tsv" || \
+	fail 'invalid image name did not fail output discovery'
 unset AJO_BASELINE_FAKE_IMAGE_NAME
 rm -f -- "$PROJECT_ROOT/$invalid_image_name" \
 	"$PROJECT_ROOT/${invalid_image_name%.bz2}"
+
+extra_output_artifact=$test_root/extra-output-artifact
+AJO_BASELINE_FAKE_EXTRA_OUTPUT=true
+export AJO_BASELINE_FAKE_EXTRA_OUTPUT
+if (cmd_baseline digitalocean --output "$extra_output_artifact"); then
+	fail 'baseline accepted multiple compressed images'
+fi
+grep -Fqx 'failure_stage	build_output_discovery' \
+	"$extra_output_artifact/manifest.tsv" || \
+	fail 'multiple compressed images did not fail output discovery'
+unset AJO_BASELINE_FAKE_EXTRA_OUTPUT
 
 skipped_process_artifact=$test_root/skipped-process-artifact
 AJO_BASELINE_FAKE_PROCESS_SKIPPED=true
@@ -1961,6 +2128,22 @@ unset AJO_BASELINE_FAKE_PROCESS_SKIPPED
 rm -f -- "$PROJECT_ROOT"/ajo-digitalocean-2000-01-01-0000.qcow2 \
 	"$PROJECT_ROOT"/ajo-digitalocean-2000-01-01-0000.qcow2.bz2
 
+verifier_rejection_artifact=$test_root/verifier-rejection-artifact
+AJO_BASELINE_FAKE_VERIFIER_EXTRA=true
+export AJO_BASELINE_FAKE_VERIFIER_EXTRA
+if (cmd_baseline digitalocean --output "$verifier_rejection_artifact"); then
+	fail 'baseline succeeded when independent verification rejected publication'
+fi
+[ -f "$verifier_rejection_artifact/commit.tsv" ] || \
+	fail 'independent verifier rejection lost the committed artifact'
+grep -Fqx 'result	pass' "$verifier_rejection_artifact/manifest.tsv" || \
+	fail 'independent verifier fixture did not reach passing publication'
+[ -f "$verifier_rejection_artifact/unexpected.txt" ] || \
+	fail 'independent verifier fixture omitted its unexpected evidence'
+unset AJO_BASELINE_FAKE_VERIFIER_EXTRA
+rm -f -- "$PROJECT_ROOT"/ajo-digitalocean-2000-01-01-0000.qcow2 \
+	"$PROJECT_ROOT"/ajo-digitalocean-2000-01-01-0000.qcow2.bz2
+
 success_artifact=$test_root/success-artifact
 if ! (cmd_baseline digitalocean --output "$success_artifact"); then
 	fail 'complete fake baseline command failed'
@@ -1969,18 +2152,35 @@ fi
 if ! grep -Fqx 'result	pass' "$success_artifact/manifest.tsv"; then
 	fail 'complete fake baseline did not record pass'
 fi
+if ! (
+	# cmd_baseline invokes this guard through the sourced runner module.
+	# shellcheck disable=SC2329
+	require_root() { exit 97; }
+	cmd_baseline verify "$success_artifact"
+); then
+	fail 'read-only baseline verifier command rejected a complete pass artifact'
+fi
+if (cmd_baseline verify "$test_root/missing-artifact" >/dev/null 2>&1); then
+	fail 'read-only baseline verifier command accepted a missing artifact'
+fi
+if (cmd_baseline verify >/dev/null 2>&1); then
+	fail 'read-only baseline verifier command accepted missing arguments'
+fi
 grep -Fqx "$(printf 'source_commit\t%s' "$expected_source_commit")" \
 	"$success_artifact/manifest.tsv" || \
 	fail 'complete fake baseline recorded the wrong source commit'
 grep -Fqx "$(printf 'source_tree\t%s' "$expected_source_tree")" \
 	"$success_artifact/manifest.tsv" || \
 	fail 'complete fake baseline recorded the wrong source tree'
-for source_status in source_snapshot source_tree source_cleanup \
+for source_status in repository_gate source_snapshot source_tree source_cleanup \
 	build_output_publication build_output_integrity; do
 	grep -Fqx "$(printf '%s_status\tpass' "$source_status")" \
 		"$success_artifact/manifest.tsv" || \
 		fail "complete fake baseline omitted passing $source_status status"
 done
+grep -Fqx '[ajo] fake repository gate complete' \
+	"$success_artifact/repository-check.log" || \
+	fail 'complete fake baseline omitted repository gate evidence'
 while IFS='|' read -r evidence_file evidence_key evidence_value; do
 	assert_tsv_field "$success_artifact/$evidence_file" \
 		"$evidence_key" "$evidence_value"
@@ -2262,8 +2462,6 @@ if ! grep -Fqx 'result	fail' "$failure_artifact/manifest.tsv" || \
 	fail 'failed fake build has an incorrect result or failure stage'
 fi
 [ -s "$failure_artifact/build.log" ] || fail 'failed fake build omitted its log'
-[ ! -e "$PROJECT_ROOT/version-digitalocean" ] || \
-	fail 'failed fake build leaked its isolated receipt into the checkout'
 
 unset AJO_BASELINE_FAKE_BUILD_FAIL
 session_cleanup_artifact=$test_root/session-cleanup-artifact

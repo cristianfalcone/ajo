@@ -1,6 +1,8 @@
 # ajo-server
 
-`ajo-server` builds a compact Alpine Linux host image for Ajo applications. The repository is in a pre-release modernization, with DigitalOcean as the only active provider slice.
+`ajo-server` currently builds a compact Alpine Linux host image for Ajo Apps.
+The repository remains a pre-release shell image builder, with DigitalOcean as
+the only active provider slice.
 
 > [!CAUTION]
 > The current image is not production-ready. It has unresolved host-key, first-boot, build-isolation, and verification defects. Use it only in a disposable local environment.
@@ -106,29 +108,30 @@ dependencies already installed, capture the current DigitalOcean baseline with:
 doas ./test/test.sh baseline digitalocean --output ../ajo-baseline-evidence
 ```
 
-The command owns the build it measures, refuses a pre-existing build receipt or
-DigitalOcean artifact, fixes QEMU at 512 MiB/1 vCPU without changing the normal
-test defaults, and boots only a converted copy. It records the clean checkout's
-commit and tree, materializes that commit in a private same-filesystem snapshot,
-and runs the build, collectors, fixtures, and guest test inputs from that
-snapshot. Git access to the original checkout uses an exact command-scoped
-`safe.directory` exception with system and global Git configuration disabled;
-the command does not mutate persistent Git configuration. The materialized tree
-is checked against the recorded tree initially,
-after the build and artifact checks, and immediately before a passing result is
-finalized. The existing builder's `CI=true` `version-digitalocean` file is
-validated as a regular one-line receipt, identified, read, and removed from the
-private snapshot before only its two named image outputs are allowed as
-untracked entries. Publication reserves a new
-private output directory with create-only `mkdir`, populates it with verified
-same-filesystem hard links, removes staging, and installs `commit.tsv` last. The
-directory can therefore exist in an incomplete state during finalization. It
-does not upload an image or contact DigitalOcean or Cloudflare. The workload
-probe does contact the public container registry for an Alpine image pinned by
-digest.
+The command runs the repository gate as the non-root `doas` operator that owns
+the checkout, then owns the privileged build it measures. It refuses
+pre-existing DigitalOcean artifacts, fixes QEMU at 512 MiB/1 vCPU without
+changing the normal test defaults, and boots only a converted copy. It records
+the clean checkout's commit and tree, materializes that commit in a private
+same-filesystem snapshot, and runs the build, collectors, fixtures, and guest
+test inputs from that snapshot. Git access to the original checkout uses an
+exact command-scoped `safe.directory` exception with system and global Git
+configuration disabled; the command does not mutate persistent Git
+configuration. The materialized tree is checked against the recorded tree
+initially, after the build and artifact checks, and immediately before a passing
+result is finalized. The build must produce exactly one correctly named
+compressed DigitalOcean image and its matching pristine qcow2 as regular files;
+only those two outputs may remain untracked. Publication reserves a new private
+output directory with create-only `mkdir`, populates it with verified
+same-filesystem hard links, removes staging, installs `commit.tsv` last, and
+immediately invokes the independent read-only verifier. The directory can
+therefore exist in an incomplete state during finalization. The command does not
+upload an image or contact DigitalOcean or Cloudflare. The workload probe does
+contact the public container registry for an Alpine image pinned by digest.
 
 The artifact schema is `ajo.baseline.digitalocean.v2`. A complete `pass`
-contains the source commit and clean-tree provenance; builder/tool versions;
+contains the repository-gate output; source commit and clean-tree provenance;
+builder/tool versions;
 configured QEMU memory/CPU plus guest-observed memory and CPU reconciliation;
 monotonic build, SSH, observable-bootstrap, pull, and start durations; pristine
 qcow2 virtual/allocated/file/compressed sizes and digests; an idle pre-workload
@@ -198,13 +201,20 @@ mounts, and the type plus device/inode identity of the current builder's
 inspection is read-only and does not create, remove, or reinterpret persistent
 builder state.
 
-Consumers must treat an output as unpublished unless `commit.tsv` is a regular
-file with schema `ajo.baseline.commit.v1`, the same `result` as the manifest,
-and the SHA-256 of the published `checksums.sha256`; they must then verify the
-indexed evidence checksums. A missing or invalid marker means incomplete. If
-the publisher cannot record the reserved directory identity, it fails closed
+Consumers must run `baseline verify` and accept only its successful result. The
+read-only verifier requires a regular `commit.tsv` with schema
+`ajo.baseline.commit.v1`, the same `result` as the manifest, and the SHA-256 of
+the published `checksums.sha256`; it also validates the indexed evidence and
+the complete artifact contract. A missing or invalid marker means incomplete.
+If the publisher cannot record the reserved directory identity, it fails closed
 and preserves that uncertain path for explicit inspection instead of deleting
 it.
+
+Recheck an already published artifact without building or changing it:
+
+```sh
+doas ./test/test.sh baseline verify ../ajo-baseline-evidence
+```
 
 This is a repeatable measurement procedure with recorded provenance, not a
 hermetic or bit-reproducible build. Alpine repositories and guest build inputs
@@ -215,7 +225,7 @@ digests; the evidence records what each run actually used.
 An expected build or runtime failure still publishes a `fail` artifact with the
 first failed stage and available logs, then exits nonzero. Unexpected evidence
 or cleanup failures also exit nonzero. Owned processes, metadata networking,
-receipts, the immutable source snapshot, and the test session are finalized
+build outputs, the immutable source snapshot, and the test session are finalized
 before a `pass` becomes visible;
 the exit trap remains a retry safety net. A `pass` means that the evidence set is
 complete and internally valid and every hard budget in the recorded profile
@@ -230,14 +240,8 @@ lifecycle rather than the evidence lifecycle. Their inode identities and
 recorded SHA-256 content are checked again before baseline finalization; they
 must still be cleaned by exact path when no longer needed.
 
-`.github/workflows/digitalocean-baseline.yml` is the CI publication path. It is
-manual-only, accepts only `master`, uses an Alpine 3.24.1 container pinned by
-digest on an ephemeral GitHub-hosted runner, uploads pass or failure evidence
-for 30 days, and has no DigitalOcean or Cloudflare credentials. It fails closed
-when the hosted kernel lacks NBD rather than changing the build environment.
-Committing the workflow is not evidence that this gate passed: the gate remains
-unverified until an explicitly authorized dispatch uploads an artifact whose
-internal checksums verify.
+Build and verification are local operator actions. The repository does not
+depend on a hosted release gate.
 
 ## Local test harness
 
@@ -262,7 +266,7 @@ dependencies, and does not require root. Its self-contained integration tests
 include `ash test/check.sh`, `ash test/logging.test.sh`,
 `ash test/measure.test.sh`, `ash test/session.test.sh`,
 `ash test/baseline.test.sh`,
-`ash test/baseline-run.test.sh`, `ash test/baseline-ci.test.sh`,
+`ash test/baseline-run.test.sh`,
 `ash test/guest-baseline.test.sh`, and `ash test/readiness.test.sh`.
 
 The repository contains a legacy metadata mock and QEMU harness:
@@ -290,9 +294,9 @@ dependencies are errors and `check` exits non-zero; optional readiness state is
 reported as `[ajo] [warning]` for explicit action in the dedicated builder.
 
 Shell scripts are pinned to LF line endings so Windows checkouts remain
-parseable by BusyBox ash. The static gate and a local 512 MiB/1 vCPU image-build
-and QEMU boot baseline have a clean receipt. CI publication and live-provider
-gates remain incomplete.
+parseable by BusyBox ash. Every candidate must pass the static gate, a local
+512 MiB/1 vCPU image-build and QEMU boot baseline, and the independent artifact
+verifier. The live-provider gate remains incomplete.
 
 ## Known release blockers
 
@@ -309,7 +313,6 @@ DigitalOcean's current [custom-image requirements](https://docs.digitalocean.com
 
 | Path | Responsibility |
 | --- | --- |
-| `.github/workflows/digitalocean-baseline.yml` | Manual master-only CI baseline and evidence upload |
 | `build.sh` | Legacy orchestration, dependency handling, and provider output conversion |
 | `make.sh` | Disk layout, Alpine rootfs, bootloader, packages, and service enablement |
 | `metadata.sh` | Shared metadata HTTP client installed into the guest |
@@ -327,7 +330,6 @@ DigitalOcean's current [custom-image requirements](https://docs.digitalocean.com
 | `test/baseline-run.sh` | DigitalOcean build, 512 MiB QEMU, measurement, budgets, and evidence orchestration |
 | `test/baseline.test.sh` | Artifact race, budget, schema, checksum, and cleanup contract |
 | `test/baseline-run.test.sh` | Complete, hard/monitor-budget, and failing orchestration with isolated fakes |
-| `test/baseline-ci.test.sh` | Manual trigger, immutable action, privilege, and artifact-upload workflow contract |
 | `test/guest-baseline.sh` | Read-only guest filesystem, APK, process, and OpenRC inventory |
 | `test/guest-baseline.test.sh` | Guest collector schemas, validation, and cleanup contract |
 | `test/readiness.sh` | Bounded HTTP readiness used before nginx verification and timing |

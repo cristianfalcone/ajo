@@ -23,13 +23,6 @@ test_ssh_private_key_file=
 QEMU_PID=
 PHP_PID=
 METADATA_ALIAS_CREATED=false
-# Consumed by baseline lifecycle helpers in the sourced runner module.
-# shellcheck disable=SC2034
-BASELINE_BUILD_RECEIPT=
-# shellcheck disable=SC2034
-BASELINE_BUILD_RECEIPT_CREATED=false
-# shellcheck disable=SC2034
-BASELINE_BUILD_RECEIPT_ID=
 pending_test_signal_status=
 final_test_cleanup_status=0
 test_cleanup_active=false
@@ -66,6 +59,7 @@ Subcommands:
   start <provider>                 Run an owned metadata service until interrupted
   test <provider> [image] [--interactive]  Test an image in one owned session
   baseline digitalocean --output <new-dir>  Build, capture, and enforce the 512 MiB baseline
+  baseline verify <artifact-dir>       Verify a published baseline without changing it
   status                           Show current test environment status
 
 Providers:
@@ -102,6 +96,9 @@ Examples:
 
   # Capture a versioned local DigitalOcean baseline artifact
   doas ./test.sh baseline digitalocean --output ../baseline-evidence
+
+  # Independently verify a published baseline artifact
+  doas ./test.sh baseline verify ../baseline-evidence
 
   # Show status
   ./test.sh status
@@ -342,8 +339,6 @@ cleanup_test_worker() {
     remove_metadata_network || cleanup_failed=true
 
     abandon_baseline_artifact || cleanup_failed=true
-
-    remove_baseline_build_receipt || cleanup_failed=true
 
     cleanup_baseline_build_outputs || cleanup_failed=true
 

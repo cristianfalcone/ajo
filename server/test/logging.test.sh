@@ -1106,9 +1106,6 @@ remove_metadata_network() {
 abandon_baseline_artifact() {
 	printf '%s\n' artifact >> "$AJO_TEST_CLEANUP_LOG"
 }
-remove_baseline_build_receipt() {
-	printf '%s\n' receipt >> "$AJO_TEST_CLEANUP_LOG"
-}
 cleanup_baseline_build_outputs() {
 	printf '%s\n' outputs >> "$AJO_TEST_CLEANUP_LOG"
 }
@@ -1181,7 +1178,6 @@ expected_cleanup_log='stop:111
 stop:222
 network
 artifact
-receipt
 outputs
 source
 session'
