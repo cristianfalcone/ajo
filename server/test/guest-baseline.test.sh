@@ -104,8 +104,17 @@ real_setsid=$(command -v setsid) || fail 'cannot locate setsid'
 mkdir -p "$fixture_tmp" "$fixture_proc/3" "$fixture_proc/10" "$fixture_proc/20" \
 	"$fixture_proc/30" "$fixture_proc/40" "$fixture_proc/50" "$fixture_proc/60" \
 	"$fixture_proc/70" \
-	"$fixture_etc/apk" "$fixture_etc/runlevels/default" "$fixture_etc/runlevels/boot" \
+	"$fixture_etc/apk" "$fixture_etc/init.d" \
+	"$fixture_etc/runlevels/default" "$fixture_etc/runlevels/boot" \
+	"$fixture_etc/runlevels/sysinit" \
 	"${fixture_db%/*}" "$fake_bin"
+for fixture_service in nginx sshd; do
+	printf '#!/bin/sh\n' > "$fixture_etc/init.d/$fixture_service"
+	chmod +x "$fixture_etc/init.d/$fixture_service"
+done
+ln -s "$fixture_etc/init.d/nginx" "$fixture_etc/runlevels/default/nginx"
+ln -s "$fixture_etc/init.d/nginx" "$fixture_etc/runlevels/sysinit/nginx"
+ln -s "$fixture_etc/init.d/sshd" "$fixture_etc/runlevels/boot/sshd"
 
 cat > "$fixture_db" <<'EOF'
 P:zeta
@@ -212,6 +221,8 @@ valid_apk=$test_root/valid-apk
 cp "$fake_bin/apk" "$valid_apk"
 valid_df=$test_root/valid-df
 cp "$fake_bin/df" "$valid_df"
+valid_find=$test_root/valid-find
+cp "$fake_bin/find" "$valid_find"
 
 run_collector() {
 	env \
@@ -834,6 +845,121 @@ run_case 0 run_collector services
 	fail 'collector did not query each unique OpenRC service exactly once'
 assert_clean_tmp
 rm -f "$service_status_log"
+
+ln -s "$fixture_etc/init.d/syslog" "$fixture_etc/runlevels/boot/syslog"
+cat > "$fake_bin/find" <<EOF
+#!/bin/sh
+printf '%s\n' \
+	'$fixture_etc/runlevels/default/nginx' \
+	'$fixture_etc/runlevels/boot/sshd' \
+	'$fixture_etc/runlevels/sysinit/nginx' \
+	'$fixture_etc/runlevels/boot/syslog'
+EOF
+cat > "$fake_bin/rc-service" <<'EOF'
+#!/bin/sh
+if [ "$1" = --exists ]; then
+	case $2 in
+		nginx|sshd) exit 0 ;;
+		syslog) exit 9 ;;
+		*) exit 2 ;;
+	esac
+fi
+case $1:$2 in
+	nginx:status)
+		printf ' * status: started\n'
+		exit 0
+		;;
+	sshd:status)
+		printf ' * status: stopped\n'
+		exit 3
+		;;
+	*) exit 9 ;;
+esac
+EOF
+chmod +x "$fake_bin/find" "$fake_bin/rc-service"
+run_case 0 run_collector services
+assert_output 'schema	ajo.baseline.services.v1
+runlevel	service	enabled	started
+boot	sshd	true	false
+boot	syslog	false	false
+default	nginx	true	true
+sysinit	nginx	true	true
+runlevel_link_count	4
+enabled_service_count	2
+started_service_count	1'
+assert_clean_tmp
+rm -f "$fixture_etc/runlevels/boot/syslog"
+
+ln -s "$fixture_etc/init.d/missing-nginx" \
+	"$fixture_etc/runlevels/boot/nginx"
+cat > "$fake_bin/find" <<EOF
+#!/bin/sh
+printf '%s\n' \
+	'$fixture_etc/runlevels/default/nginx' \
+	'$fixture_etc/runlevels/boot/nginx'
+EOF
+cat > "$fake_bin/rc-service" <<'EOF'
+#!/bin/sh
+[ "$1" != --exists ] || exit 0
+[ "$1:$2" = nginx:status ] || exit 9
+printf ' * status: started\n'
+exit 0
+EOF
+chmod +x "$fake_bin/find" "$fake_bin/rc-service"
+run_case 0 run_collector services
+assert_output 'schema	ajo.baseline.services.v1
+runlevel	service	enabled	started
+boot	nginx	false	false
+default	nginx	true	true
+runlevel_link_count	2
+enabled_service_count	1
+started_service_count	1'
+assert_clean_tmp
+rm -f "$fixture_etc/runlevels/boot/nginx"
+
+cat > "$fake_bin/find" <<EOF
+#!/bin/sh
+printf '%s\n' '$fixture_etc/runlevels/boot/sshd'
+EOF
+cat > "$fake_bin/rc-service" <<'EOF'
+#!/bin/sh
+[ "$1" != --exists ] || exit 1
+exit 9
+EOF
+chmod +x "$fake_bin/find" "$fake_bin/rc-service"
+run_case 1 run_collector services
+[ ! -s "$stdout_file" ] || fail 'unresolved existing OpenRC service leaked output'
+if ! grep -Fx '[ajo] [error] guest OpenRC service link does not resolve to a service' \
+	"$stderr_file" >/dev/null; then
+	fail 'unresolved existing OpenRC service did not fail closed'
+fi
+assert_clean_tmp
+
+cat > "$fake_bin/rc-service" <<EOF
+#!/bin/sh
+if [ "\$1" = --exists ]; then
+	rm -f -- '$fixture_etc/runlevels/boot/sshd'
+	ln -s '$fixture_etc/init.d/nginx' '$fixture_etc/runlevels/boot/sshd'
+	exit 0
+fi
+[ "\$1:\$2" = sshd:status ] || exit 9
+printf ' * status: stopped\n'
+exit 3
+EOF
+chmod +x "$fake_bin/rc-service"
+run_case 1 run_collector services
+[ ! -s "$stdout_file" ] || fail 'replaced OpenRC service link leaked output'
+if ! grep -Fx '[ajo] [error] guest OpenRC service link changed during collection' \
+	"$stderr_file" >/dev/null; then
+	fail 'replaced OpenRC service link did not fail closed'
+fi
+assert_clean_tmp
+rm -f "$fixture_etc/runlevels/boot/sshd"
+ln -s "$fixture_etc/init.d/sshd" "$fixture_etc/runlevels/boot/sshd"
+
+cp "$valid_find" "$fake_bin/find"
+cp "$valid_rc_service" "$fake_bin/rc-service"
+chmod +x "$fake_bin/find" "$fake_bin/rc-service"
 
 cat > "$fake_bin/rc-service" <<'EOF'
 #!/bin/sh

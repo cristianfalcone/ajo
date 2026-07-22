@@ -1190,28 +1190,76 @@ collect_services() {
 				return 1
 				;;
 		esac
-		service_link_count=$((service_link_count + 1))
-		case $service_status_cache in
-			*"|$service_name=true|"*) service_started=true ;;
-			*"|$service_name=false|"*) service_started=false ;;
-			*)
-				if ! rc-service --exists "$service_name" >/dev/null 2>&1; then
-					error 'guest OpenRC service link does not resolve to a service'
-					return 1
-				fi
-				service_started=$(openrc_service_started "$service_name") || {
-					error 'guest OpenRC service status is invalid'
-					return 1
-				}
-				service_status_cache=$service_status_cache$service_name=$service_started'|'
-				service_enabled_count=$((service_enabled_count + 1))
-				if [ "$service_started" = true ]; then
-					service_started_count=$((service_started_count + 1))
-				fi
+		service_link_identity=$(stat -c '%d:%i' "$service_link" 2>/dev/null) || {
+			error 'guest OpenRC service link changed during collection'
+			return 1
+		}
+		case $service_link_identity in
+			''|*[!0-9:]*)
+				error 'guest OpenRC service link has an invalid identity'
+				return 1
 				;;
 		esac
-		if ! printf '%s\t%s\ttrue\t%s\n' \
-			"$service_runlevel" "$service_name" "$service_started" >> \
+		service_link_target=$(readlink "$service_link" 2>/dev/null) || {
+			error 'guest OpenRC service link changed during collection'
+			return 1
+		}
+		case $service_link_target in
+			''|*'	'*|*'
+'*)
+				error 'guest OpenRC service link has an invalid target'
+				return 1
+				;;
+		esac
+		service_link_count=$((service_link_count + 1))
+		if [ ! -L "$service_link" ]; then
+			error 'guest OpenRC service link changed during collection'
+			return 1
+		elif [ ! -e "$service_link" ]; then
+			service_enabled=false
+			service_started=false
+		else
+			service_enabled=true
+			case $service_status_cache in
+				*"|$service_name=true|"*) service_started=true ;;
+				*"|$service_name=false|"*) service_started=false ;;
+				*)
+					if ! rc-service --exists "$service_name" >/dev/null 2>&1; then
+						error 'guest OpenRC service link does not resolve to a service'
+						return 1
+					fi
+					service_started=$(openrc_service_started "$service_name") || {
+						error 'guest OpenRC service status is invalid'
+						return 1
+					}
+					service_cache_entry="${service_name}=${service_started}|"
+					service_status_cache="${service_status_cache}${service_cache_entry}"
+					service_enabled_count=$((service_enabled_count + 1))
+					if [ "$service_started" = true ]; then
+						service_started_count=$((service_started_count + 1))
+					fi
+					;;
+				esac
+		fi
+		service_link_current_identity=$(stat -c '%d:%i' \
+			"$service_link" 2>/dev/null) || {
+			error 'guest OpenRC service link changed during collection'
+			return 1
+		}
+		service_link_current_target=$(readlink "$service_link" 2>/dev/null) || {
+			error 'guest OpenRC service link changed during collection'
+			return 1
+		}
+		if [ "$service_link_current_identity" != "$service_link_identity" ] || \
+			[ "$service_link_current_target" != "$service_link_target" ] || \
+			{ [ "$service_enabled" = true ] && [ ! -e "$service_link" ]; } || \
+			{ [ "$service_enabled" = false ] && [ -e "$service_link" ]; }; then
+			error 'guest OpenRC service link changed during collection'
+			return 1
+		fi
+		if ! printf '%s\t%s\t%s\t%s\n' \
+			"$service_runlevel" "$service_name" "$service_enabled" \
+			"$service_started" >> \
 			"$guest_scratch_io" 2>/dev/null; then
 			error 'cannot record guest OpenRC service inventory'
 			return 1
@@ -1253,7 +1301,7 @@ case $1 in
 	*) usage 2 ;;
 esac
 
-for required_command in awk cat df find grep id mktemp rm rmdir sort stat; do
+	for required_command in awk cat df find grep id mktemp readlink rm rmdir sort stat; do
 	command -v "$required_command" >/dev/null 2>&1 || {
 		error "required command not found: $required_command"
 		exit 1

@@ -1475,20 +1475,25 @@ baseline_validate_services_evidence() {
 		summary == 0 {
 			link_key = $1 "\t" $2
 			if (NF != 4 || $1 !~ /^[A-Za-z0-9][A-Za-z0-9_.:-]*$/ ||
-			    $2 !~ /^[A-Za-z0-9][A-Za-z0-9_.:-]*$/ || $3 != "true" ||
-			    ($4 != "true" && $4 != "false") || seen_link[link_key]++) {
+			    $2 !~ /^[A-Za-z0-9][A-Za-z0-9_.:-]*$/ ||
+			    ($3 != "true" && $3 != "false") ||
+			    ($4 != "true" && $4 != "false") ||
+			    ($3 == "false" && $4 != "false") || seen_link[link_key]++) {
 				bad = 1
 				next
 			}
 			links++
-			if (!($2 in service_started)) {
-				enabled++
-				service_started[$2] = $4
-				if ($4 == "true") started++
-			} else if (service_started[$2] != $4) {
-				bad = 1
+			if ($3 == "true") {
+				if (!($2 in enabled_service)) {
+					enabled_service[$2] = 1
+					service_started[$2] = $4
+					enabled++
+					if ($4 == "true") started++
+				} else if (service_started[$2] != $4) {
+					bad = 1
+				}
 			}
-			if ($2 == "nginx" && $4 == "true") nginx_started = 1
+			if ($2 == "nginx" && $3 == "true" && $4 == "true") nginx_started = 1
 			next
 		}
 		{ bad = 1 }

@@ -867,6 +867,40 @@ append_baseline_field failure_stage none
 append_baseline_field failed_checks ''
 append_baseline_field result pass
 write_complete_evidence
+cp "$baseline_artifact_work_dir/manifest.tsv" "$test_root/service-manifest.tsv"
+awk -F '\t' 'BEGIN { OFS = "\t" }
+	$1 == "openrc_runlevel_link_count" { $2 = 2 }
+	{ print }
+' "$baseline_artifact_work_dir/manifest.tsv" > \
+	"$baseline_artifact_work_dir/manifest.changed"
+mv "$baseline_artifact_work_dir/manifest.changed" \
+	"$baseline_artifact_work_dir/manifest.tsv"
+write_host_fixture "$baseline_artifact_work_dir/host.txt" \
+	6.12.1 absent '' 2 2
+awk -F '\t' 'BEGIN { OFS = "\t" }
+	$1 == "runlevel_link_count" {
+		print "boot", "nginx", "false", "false"
+		$2 = 2
+	}
+	{ print }
+' "$baseline_artifact_work_dir/services.tsv" > \
+	"$baseline_artifact_work_dir/services.changed"
+mv "$baseline_artifact_work_dir/services.changed" \
+	"$baseline_artifact_work_dir/services.tsv"
+baseline_validate_services_evidence || \
+	fail 'unresolved OpenRC runlevel link was rejected by its evidence schema'
+awk -F '\t' 'BEGIN { OFS = "\t" }
+	$1 == "boot" && $2 == "nginx" { $4 = "true" }
+	{ print }
+' "$baseline_artifact_work_dir/services.tsv" > \
+	"$baseline_artifact_work_dir/services.changed"
+mv "$baseline_artifact_work_dir/services.changed" \
+	"$baseline_artifact_work_dir/services.tsv"
+if baseline_validate_services_evidence; then
+	fail 'unresolved OpenRC service was accepted as started'
+fi
+cp "$test_root/service-manifest.tsv" "$baseline_artifact_work_dir/manifest.tsv"
+write_complete_evidence
 baseline_validate_processes_evidence || \
 	fail 'audited kernel thread row was rejected by its evidence schema'
 write_complete_checksums

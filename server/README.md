@@ -153,8 +153,11 @@ than invented, strict `Kthread: 1` entries without `VmRSS` recorded explicitly
 as kernel threads with zero userspace RSS, and a complete `pass` requiring zero
 skipped rows;
 collector/session ancestry is explicitly marked and excluded from the idle sum;
-and OpenRC runlevel-link, unique-enabled, and started-service counts. It also
-contains pinned and guest-time-bounded Podman pull/start evidence, conditional
+and OpenRC runlevel-link, unique enabled (resolvable), and started-service counts.
+Every runlevel link remains auditable: a link that OpenRC cannot resolve is
+recorded with `enabled=false` and `started=false` instead of being omitted or
+inventing a status. It also contains pinned and guest-time-bounded Podman
+pull/start evidence, conditional
 time-bounded nginx timing reconciled with the service inventory, metadata and QEMU logs, and
 verified SHA-256 checksums covering the final manifest (including `result`) and
 every regular evidence file. Bootstrap duration means the first post-SSH observation of
