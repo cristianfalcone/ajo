@@ -5,6 +5,8 @@ LC_ALL=C
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export LC_ALL PATH
 
+carriage_return=$(printf '\r')
+
 log() {
 	printf '[ajo] %s\n' "$*"
 }
@@ -337,30 +339,32 @@ cleanup() {
 	set +e
 	cleanup_failed=false
 
-	if ! stop_owned_process "${qemu_pid:-}" "${qemu_start:-}"; then
+	if ! stop_owned_process "${qemu_pid:-}" "${qemu_start:-}" 2>/dev/null; then
 		error 'cannot stop the owned QEMU process safely'
 		cleanup_failed=true
 	else
 		qemu_pid=
 		qemu_start=
 	fi
-	if ! stop_owned_process "${php_pid:-}" "${php_start:-}"; then
+	if ! stop_owned_process "${php_pid:-}" "${php_start:-}" 2>/dev/null; then
 		error 'cannot stop the owned metadata process safely'
 		cleanup_failed=true
 	else
 		php_pid=
 		php_start=
 	fi
-	if ! remove_metadata_alias; then
+	if ! remove_metadata_alias 2>/dev/null; then
 		error 'cannot remove the owned metadata address'
 		cleanup_failed=true
 	fi
 	if [ "${output_committed:-false}" != true ] &&
-		! remove_owned_output; then
+		! remove_owned_output 2>/dev/null; then
 		error 'cannot remove the incomplete owned output'
 		cleanup_failed=true
 	fi
-	if [ -z "${qemu_pid:-}${php_pid:-}" ] && ! remove_session; then
+	if [ -z "${qemu_pid:-}${php_pid:-}" ] &&
+		! remove_session 2>/dev/null
+	then
 		error 'cannot remove the owned baseline session'
 		cleanup_failed=true
 	fi
@@ -385,6 +389,10 @@ require_commands() {
 resolve_output() {
 	requested_output=$1
 	case $requested_output in
+		*"
+"*|*"$carriage_return"*) return 1 ;;
+	esac
+	case $requested_output in
 		*/*)
 			output_parent_input=${requested_output%/*}
 			output_leaf=${requested_output##*/}
@@ -400,7 +408,8 @@ resolve_output() {
 	esac
 	[ -d "$output_parent_input" ] && [ ! -L "$output_parent_input" ] ||
 		return 1
-	output_parent=$(CDPATH='' cd -- "$output_parent_input" && pwd -P) ||
+	output_parent=$(CDPATH='' cd -- "$output_parent_input" 2>/dev/null &&
+		pwd -P 2>/dev/null) ||
 		return 1
 	if [ "$output_parent" = / ]; then
 		output_dir=/$output_leaf
@@ -874,8 +883,9 @@ write_metrics() {
 }
 
 write_budgets() {
-	if awk -F '\t' -v contract="$contract_file" \
-		-v metrics="$evidence_dir/metrics.tsv" '
+	if (
+		awk -F '\t' -v contract="$contract_file" \
+			-v metrics="$evidence_dir/metrics.tsv" '
 		FILENAME == contract {
 			if ($1 == "meta" && $2 == "budgets_schema")
 				schema = $3
@@ -912,8 +922,9 @@ write_budgets() {
 			print "result\t" (hard_fail ? "fail" : "pass")
 			exit hard_fail ? 1 : 0
 		}
-	' "$contract_file" "$evidence_dir/metrics.tsv" \
-		> "$evidence_dir/budgets.tsv"
+		' "$contract_file" "$evidence_dir/metrics.tsv" \
+			> "$evidence_dir/budgets.tsv"
+	) 2>/dev/null
 	then
 		budget_result=0
 	else
@@ -928,7 +939,7 @@ write_budgets() {
 	monitor_failures=$(awk -F '\t' '
 		$2 == "monitor" && $6 == "fail" { count++ }
 		END { print count + 0 }
-	' "$evidence_dir/budgets.tsv") ||
+	' "$evidence_dir/budgets.tsv" 2>/dev/null) ||
 		die 'cannot inspect monitor budgets'
 	if [ "$monitor_failures" -gt 0 ]; then
 		warning 'one or more monitor budgets were exceeded'
@@ -964,12 +975,14 @@ write_manifest() {
 
 write_checksums() {
 	required_list=$session_dir/required-files
-	awk -F '\t' '
-		$1 == "file" && $2 == "required" &&
-			$3 != "checksums.sha256" { print $3 }
-	' "$contract_file" > "$required_list" ||
+	(
+		awk -F '\t' '
+			$1 == "file" && $2 == "required" &&
+				$3 != "checksums.sha256" { print $3 }
+		' "$contract_file" > "$required_list"
+	) 2>/dev/null ||
 		die 'cannot read the required evidence set'
-	: > "$evidence_dir/checksums.sha256" ||
+	{ : > "$evidence_dir/checksums.sha256"; } 2>/dev/null ||
 		die 'cannot initialize evidence checksums'
 	while IFS= read -r required_file; do
 		[ -n "$required_file" ] || die 'contract contains an empty file name'
@@ -979,7 +992,7 @@ write_checksums() {
 		(
 			CDPATH='' cd -- "$evidence_dir" &&
 				sha256sum "$required_file"
-		) >> "$evidence_dir/checksums.sha256" ||
+		) 2>/dev/null >> "$evidence_dir/checksums.sha256" ||
 			die 'cannot checksum baseline evidence'
 	done < "$required_list"
 }
@@ -997,7 +1010,7 @@ publish_evidence() {
 	critical_section=true
 	output_parent_is_same ||
 		die 'baseline output parent changed before publication'
-	mkdir -m 700 -- "$output_dir" ||
+	mkdir -m 700 -- "$output_dir" 2>/dev/null ||
 		die 'cannot reserve the baseline output directory'
 	output_created=true
 	output_identity=$(path_identity "$output_dir" 0 700) ||
@@ -1006,19 +1019,21 @@ publish_evidence() {
 
 	while IFS= read -r required_file; do
 		[ -n "$required_file" ] || die 'contract contains an empty file name'
-		cp -- "$evidence_dir/$required_file" "$output_dir/$required_file" ||
+		cp -- "$evidence_dir/$required_file" \
+			"$output_dir/$required_file" 2>/dev/null ||
 			die 'cannot copy baseline evidence'
 	done < "$session_dir/required-files"
 	cp -- "$evidence_dir/checksums.sha256" \
-		"$output_dir/checksums.sha256" ||
+		"$output_dir/checksums.sha256" 2>/dev/null ||
 		die 'cannot copy the evidence checksum index'
 	(
 		CDPATH='' cd -- "$output_dir" &&
 			sha256sum -c checksums.sha256 >/dev/null
-	) || die 'published baseline evidence changed during copy'
+	) 2>/dev/null ||
+		die 'published baseline evidence changed during copy'
 
 	critical_section=true
-	write_commit "$output_dir/commit.tsv" ||
+	write_commit "$output_dir/commit.tsv" 2>/dev/null ||
 		die 'cannot commit the baseline evidence'
 	finish_critical
 	"$verifier_file" "$output_dir" ||
@@ -1026,14 +1041,15 @@ publish_evidence() {
 
 	while IFS= read -r required_file; do
 		[ -n "$required_file" ] || die 'contract contains an empty file name'
-		chown "$gate_uid:$gate_gid" "$output_dir/$required_file" ||
+		chown "$gate_uid:$gate_gid" \
+			"$output_dir/$required_file" 2>/dev/null ||
 			die 'cannot deliver baseline evidence to the operator'
 	done < "$session_dir/required-files"
 	chown "$gate_uid:$gate_gid" "$output_dir/checksums.sha256" \
-		"$output_dir/commit.tsv" ||
+		"$output_dir/commit.tsv" 2>/dev/null ||
 		die 'cannot deliver baseline controls to the operator'
 
-	remove_session ||
+	remove_session 2>/dev/null ||
 		die 'cannot remove the private baseline session before delivery'
 
 	critical_section=true
@@ -1045,7 +1061,7 @@ publish_evidence() {
 		die 'baseline output directory changed before delivery'
 	trap '' HUP INT TERM
 	[ -z "$pending_signal" ] || finish_critical
-	chown "$gate_uid:$gate_gid" "$output_dir" ||
+	chown "$gate_uid:$gate_gid" "$output_dir" 2>/dev/null ||
 		die 'cannot deliver the baseline directory to the operator'
 	output_committed=true
 	critical_section=false
@@ -1063,9 +1079,11 @@ case $0 in
 	*/*) script_dir=${0%/*} ;;
 	*) script_dir=. ;;
 esac
-script_dir=$(CDPATH='' cd -- "$script_dir" && pwd -P) ||
+script_dir=$(CDPATH='' cd -- "$script_dir" 2>/dev/null &&
+	pwd -P 2>/dev/null) ||
 	die 'cannot resolve the baseline module directory'
-repo_root=$(CDPATH='' cd -- "$script_dir/.." && pwd -P) ||
+repo_root=$(CDPATH='' cd -- "$script_dir/.." 2>/dev/null &&
+	pwd -P 2>/dev/null) ||
 	die 'cannot resolve the repository root'
 [ "$script_dir" = "$repo_root/test" ] ||
 	die 'baseline module is not under the repository test directory'
@@ -1197,14 +1215,14 @@ trap 'signal_handler 143' TERM
 
 critical_section=true
 umask 077
-session_dir=$(mktemp -d /tmp/ajo-baseline.XXXXXX) ||
+session_dir=$(mktemp -d /tmp/ajo-baseline.XXXXXX 2>/dev/null) ||
 	die 'cannot create the private baseline session'
 session_created=true
 case $session_dir in
 	/tmp/ajo-baseline.*) ;;
 	*) die 'mktemp returned an unsafe baseline session path' ;;
 esac
-chmod 700 "$session_dir" ||
+chmod 700 "$session_dir" 2>/dev/null ||
 	die 'cannot secure the private baseline session'
 session_identity=$(path_identity "$session_dir" 0 700) ||
 	die 'baseline session has unsafe ownership or mode'
@@ -1212,7 +1230,7 @@ finish_critical
 
 evidence_dir=$session_dir/evidence
 source_root=$session_dir/source
-mkdir -m 700 "$evidence_dir" "$source_root" ||
+mkdir -m 700 "$evidence_dir" "$source_root" 2>/dev/null ||
 	die 'cannot initialize the private baseline session'
 tab=$(printf '\tX')
 tab=${tab%X}
@@ -1221,11 +1239,11 @@ run_repository_gate > "$evidence_dir/repository-check.log" 2>&1 ||
 	die 'repository gate failed'
 
 repo_git archive --format=tar "$source_commit" \
-	> "$session_dir/source.tar" ||
+	> "$session_dir/source.tar" 2>/dev/null ||
 	die 'cannot archive the baseline source'
-tar -xf "$session_dir/source.tar" -C "$source_root" ||
+tar -xf "$session_dir/source.tar" -C "$source_root" 2>/dev/null ||
 	die 'cannot extract the baseline source'
-rm -f -- "$session_dir/source.tar" ||
+rm -f -- "$session_dir/source.tar" 2>/dev/null ||
 	die 'cannot remove the baseline source archive'
 
 contract_file=$source_root/test/baseline-contract.tsv
@@ -1238,7 +1256,7 @@ verifier_file=$source_root/test/baseline-verify.sh
 contract_sha256=$(sha256_file "$contract_file") ||
 	die 'cannot checksum the sealed baseline contract'
 
-capture_builder_state "$session_dir/builder-before.tsv" ||
+capture_builder_state "$session_dir/builder-before.tsv" 2>/dev/null ||
 	die 'cannot inspect builder resources before the build'
 build_started=$(monotonic_ms) ||
 	die 'cannot read the build start clock'
@@ -1255,7 +1273,7 @@ fi
 build_finished=$(monotonic_ms) ||
 	die 'cannot read the build finish clock'
 build_duration_ms=$((build_finished - build_started))
-capture_builder_state "$session_dir/builder-after.tsv" ||
+capture_builder_state "$session_dir/builder-after.tsv" 2>/dev/null ||
 	die 'cannot inspect builder resources after the build'
 cmp -s "$session_dir/builder-before.tsv" \
 	"$session_dir/builder-after.tsv" ||
@@ -1283,11 +1301,12 @@ done
 [ "$qcow2_count" -eq 1 ] ||
 	die 'build produced an ambiguous pristine qcow2 set'
 
-bunzip2 -kc -- "$compressed_path" > "$session_dir/decompressed.qcow2" ||
+bunzip2 -kc -- "$compressed_path" \
+	> "$session_dir/decompressed.qcow2" 2>/dev/null ||
 	die 'cannot decompress the DigitalOcean artifact'
 cmp -s "$session_dir/decompressed.qcow2" "$qcow2_path" ||
 	die 'compressed artifact does not match the pristine qcow2'
-rm -f -- "$session_dir/decompressed.qcow2" ||
+rm -f -- "$session_dir/decompressed.qcow2" 2>/dev/null ||
 	die 'cannot remove decompression evidence'
 
 qemu-img info --output=json "$qcow2_path" \
@@ -1311,14 +1330,15 @@ artifact_qcow2_sha256=$(sha256_file "$qcow2_path") ||
 	die 'cannot checksum the pristine qcow2'
 
 "$source_root/measure.sh" host \
-	> "$evidence_dir/builder-metrics.txt" ||
+	> "$evidence_dir/builder-metrics.txt" 2>/dev/null ||
 	die 'cannot collect builder metrics'
 
 ssh_private_key=$session_dir/id_ed25519
 known_hosts=$session_dir/known_hosts
-: > "$known_hosts"
+{ : > "$known_hosts"; } 2>/dev/null ||
+	die 'cannot initialize the ephemeral SSH host database'
 ssh-keygen -q -t ed25519 -N '' -C ajo-baseline \
-	-f "$ssh_private_key" ||
+	-f "$ssh_private_key" 2>/dev/null ||
 	die 'cannot generate the ephemeral baseline SSH key'
 IFS=' ' read -r ssh_key_type ssh_key_data ssh_key_comment \
 	< "$ssh_private_key.pub" ||
@@ -1356,15 +1376,15 @@ php_start=
 remove_metadata_alias ||
 	die 'cannot remove the owned metadata address'
 
-write_metrics ||
+write_metrics 2>/dev/null ||
 	die 'cannot write baseline metrics'
 write_budgets
-write_manifest ||
+write_manifest 2>/dev/null ||
 	die 'cannot write the baseline manifest'
 write_checksums
 checksums_sha256=$(sha256_file "$evidence_dir/checksums.sha256") ||
 	die 'cannot checksum the evidence index'
-write_commit "$evidence_dir/commit.tsv" ||
+write_commit "$evidence_dir/commit.tsv" 2>/dev/null ||
 	die 'cannot stage the evidence commit'
 "$verifier_file" "$evidence_dir" ||
 	die 'staged baseline evidence failed independent verification'

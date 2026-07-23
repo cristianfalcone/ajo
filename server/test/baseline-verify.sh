@@ -3,6 +3,8 @@ set -eu
 
 export LC_ALL=C
 
+carriage_return=$(printf '\r')
+
 error() {
 	printf '[ajo] [error] %s\n' "$*" >&2
 }
@@ -18,13 +20,18 @@ reject() {
 }
 
 artifact_dir=$1
+case $artifact_dir in
+	*"
+"*|*"$carriage_return"*) reject ;;
+esac
 [ -d "$artifact_dir" ] && [ ! -L "$artifact_dir" ] || reject
 
 case $0 in
 	*/*) script_dir=${0%/*} ;;
 	*) script_dir=. ;;
 esac
-script_dir=$(CDPATH='' cd -- "$script_dir" && pwd -P) || reject
+script_dir=$(CDPATH='' cd -- "$script_dir" 2>/dev/null &&
+	pwd -P 2>/dev/null) || reject
 contract=$script_dir/baseline-contract.tsv
 [ -f "$contract" ] && [ ! -L "$contract" ] || reject
 
@@ -46,7 +53,7 @@ expected_files=$(awk -F '\t' '
 		count++
 	}
 	END { exit invalid || count == 0 }
-' "$contract") || reject
+' "$contract" 2>/dev/null) || reject
 
 expected_count=0
 while IFS= read -r required_file; do
@@ -80,9 +87,11 @@ $artifact_name
 done
 [ "$actual_count" -eq "$expected_count" ] || reject
 
-contract_hash_output=$(sha256sum "$contract") || reject
+contract_hash_output=$(sha256sum "$contract" 2>/dev/null) || reject
 contract_sha256=${contract_hash_output%% *}
-checksums_hash_output=$(sha256sum "$artifact_dir/checksums.sha256") || reject
+checksums_hash_output=$(
+	sha256sum "$artifact_dir/checksums.sha256" 2>/dev/null
+) || reject
 checksums_sha256=${checksums_hash_output%% *}
 
 if ! awk -F '\t' \
@@ -468,7 +477,7 @@ if ! awk -F '\t' \
 		validate_commit()
 		exit invalid
 	}
-' "$contract"; then
+' "$contract" 2>/dev/null; then
 	reject
 fi
 

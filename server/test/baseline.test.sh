@@ -64,6 +64,13 @@ run_subject() {
 	set -e
 }
 
+expect_prefixed_stderr() {
+	case_name=$1
+	if grep -Ev '^\[ajo\]( |$)' "$stderr_file" >/dev/null; then
+		fail "$case_name: found an unprefixed diagnostic"
+	fi
+}
+
 expect_usage() {
 	case_name=$1
 	shift
@@ -72,6 +79,7 @@ expect_usage() {
 		fail "$case_name: expected status 2, got $subject_status"
 	[ ! -s "$stdout_file" ] ||
 		fail "$case_name: unexpected stdout"
+	expect_prefixed_stderr "$case_name"
 	grep -Fq '[ajo] [error] usage:' "$stderr_file" ||
 		fail "$case_name: missing usage diagnostic"
 	log "$case_name passed"
@@ -85,6 +93,7 @@ expect_operational_failure() {
 		fail "$case_name: expected status 1, got $subject_status"
 	[ ! -s "$stdout_file" ] ||
 		fail "$case_name: unexpected stdout"
+	expect_prefixed_stderr "$case_name"
 	grep -Fq '[ajo] [error]' "$stderr_file" ||
 		fail "$case_name: missing operational diagnostic"
 	log "$case_name passed"
@@ -138,6 +147,14 @@ expect_operational_failure unsafe-leaf \
 	digitalocean --output "$test_root/unsafe leaf"
 [ ! -e "$test_root/unsafe leaf" ] ||
 	fail 'unsafe-leaf: output was created'
+
+newline_parent="$test_root/unsafe
+parent"
+mkdir "$newline_parent"
+expect_operational_failure unsafe-parent-newline \
+	digitalocean --output "$newline_parent/evidence"
+[ ! -e "$newline_parent/evidence" ] ||
+	fail 'unsafe-parent-newline: output was created'
 
 symlink_target=$test_root/symlink-target
 symlink_output=$test_root/symlink-output

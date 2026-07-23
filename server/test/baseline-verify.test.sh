@@ -252,6 +252,16 @@ snapshot_artifact() {
 	)
 }
 
+expect_prefixed_output() {
+	description=$1
+	output=$2
+	if printf '%s\n' "$output" |
+		grep -Ev '^\[ajo\]( |$)' >/dev/null
+	then
+		fail "$description (found an unprefixed diagnostic)"
+	fi
+}
+
 expect_accept() {
 	description=$1
 	artifact_dir=$2
@@ -261,6 +271,7 @@ expect_accept() {
 		printf '%s\n' "$output" >&2
 		fail "$description"
 	fi
+	expect_prefixed_output "$description" "$output"
 	after=$(snapshot_artifact "$artifact_dir") ||
 		fail "$description (cannot resnapshot artifact)"
 	[ "$before" = "$after" ] || fail "$description (artifact was modified)"
@@ -277,6 +288,7 @@ expect_reject() {
 		printf '%s\n' "$output" >&2
 		fail "$description"
 	fi
+	expect_prefixed_output "$description" "$output"
 	after=$(snapshot_artifact "$artifact_dir") ||
 		fail "$description (cannot resnapshot artifact)"
 	[ "$before" = "$after" ] || fail "$description (artifact was modified)"
@@ -287,6 +299,12 @@ expect_reject() {
 valid_artifact=$fixture_root/valid
 create_artifact "$valid_artifact"
 expect_accept 'accepts a complete v3 artifact without modifying it' "$valid_artifact"
+
+newline_artifact="$fixture_root/newline
+artifact"
+cp -R "$valid_artifact" "$newline_artifact"
+expect_reject 'rejects an artifact path that could forge log lines' \
+	"$newline_artifact"
 
 contract_mismatch=$fixture_root/contract-mismatch
 cp -R "$valid_artifact" "$contract_mismatch"
