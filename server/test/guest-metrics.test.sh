@@ -12,7 +12,7 @@ fail() {
 	exit 1
 }
 
-for required_command in awk cat chmod cmp env ln mkdir mktemp rm; do
+for required_command in awk cat chmod cmp env mkdir mktemp rm; do
 	command -v "$required_command" >/dev/null 2>&1 ||
 		fail "required command not found: $required_command"
 done
@@ -51,10 +51,9 @@ proc_root=$fixture/proc
 filesystem_root=$fixture/rootfs
 apk_db=$fixture/lib/apk/db/installed
 etc_root=$fixture/etc
-openrc_state_root=$fixture/run/openrc
 mkdir -p -- "$fake_bin" "$filesystem_root" "${apk_db%/*}" \
 	"$etc_root/init.d" "$etc_root/runlevels/default" \
-	"$etc_root/runlevels/boot" "$openrc_state_root/started" \
+	"$etc_root/runlevels/boot" \
 	"$proc_root/1" "$proc_root/100" "$proc_root/200" "$proc_root/300" \
 	"$proc_root/400" "$proc_root/500" "$proc_root/600"
 
@@ -120,7 +119,6 @@ write_valid_apk_db
 : > "$etc_root/runlevels/default/nginx"
 : > "$etc_root/runlevels/boot/nginx"
 : > "$etc_root/runlevels/default/sshd"
-ln -s "$etc_root/init.d/nginx" "$openrc_state_root/started/nginx"
 
 cat > "$fake_bin/df" <<EOF
 #!/bin/sh
@@ -129,6 +127,18 @@ printf '%s\n' \
 	'Filesystem 1024-blocks Used Available Capacity Mounted on' \
 	'/dev/vda3 1000 400 500 45% /'
 EOF
+write_valid_rc_service() {
+	cat > "$fake_bin/rc-service" <<'EOF'
+#!/bin/sh
+case $1:$2 in
+	nginx:status) exit 0 ;;
+	sshd:status) exit 3 ;;
+	*) exit 9 ;;
+esac
+EOF
+	chmod +x "$fake_bin/rc-service"
+}
+write_valid_rc_service
 cat > "$fake_bin/find" <<EOF
 #!/bin/sh
 [ "\$#" -eq 4 ] && [ "\$1" = "$etc_root/runlevels" ] &&
@@ -153,7 +163,6 @@ run_subject() {
 		AJO_GUEST_METRICS_FILESYSTEM_ROOT="$filesystem_root" \
 		AJO_GUEST_METRICS_APK_DB="$apk_db" \
 		AJO_GUEST_METRICS_ETC_ROOT="$etc_root" \
-		AJO_GUEST_METRICS_OPENRC_STATE_ROOT="$openrc_state_root" \
 		AJO_GUEST_METRICS_SELF_PID=300 \
 		"$subject_shell" "$subject" "$@" >"$stdout_file" 2>"$stderr_file"; then
 		subject_status=0
@@ -237,12 +246,18 @@ run_subject snapshot
 assert_operational_failure 'malformed APK database' package
 write_valid_apk_db
 
-rm -f "$openrc_state_root/started/nginx"
-mkdir "$openrc_state_root/started/nginx"
+cat > "$fake_bin/rc-service" <<'EOF'
+#!/bin/sh
+case $1:$2 in
+	nginx:status) exit 9 ;;
+	sshd:status) exit 3 ;;
+	*) exit 9 ;;
+esac
+EOF
+chmod +x "$fake_bin/rc-service"
 run_subject snapshot
-assert_operational_failure 'malformed OpenRC state' OpenRC
-rm -rf "$openrc_state_root/started/nginx"
-ln -s "$etc_root/init.d/nginx" "$openrc_state_root/started/nginx"
+assert_operational_failure 'invalid OpenRC status' OpenRC
+write_valid_rc_service
 
 cat > "$proc_root/300/status" <<'EOF'
 Name:	sh

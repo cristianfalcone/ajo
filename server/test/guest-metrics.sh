@@ -276,12 +276,11 @@ collect_openrc() {
 		esac
 		service_seen=$service_seen$service_name'|'
 		service_enabled_count=$((service_enabled_count + 1))
-		service_state=$openrc_state_root/started/$service_name
-		if [ -L "$service_state" ]; then
-			[ -e "$service_state" ] || return 1
+		if rc-service "$service_name" status >/dev/null 2>&1; then
 			service_started_count=$((service_started_count + 1))
-		elif [ -e "$service_state" ]; then
-			return 1
+		else
+			service_status=$?
+			[ "$service_status" -eq 3 ] || return 1
 		fi
 	done <<EOF
 $service_links
@@ -297,12 +296,12 @@ EOF
 command -v awk >/dev/null 2>&1 || collection_error memory
 command -v df >/dev/null 2>&1 || collection_error filesystem
 command -v find >/dev/null 2>&1 || collection_error OpenRC
+command -v rc-service >/dev/null 2>&1 || collection_error OpenRC
 
 proc_root=${AJO_GUEST_METRICS_PROC_ROOT:-/proc}
 filesystem_root=${AJO_GUEST_METRICS_FILESYSTEM_ROOT:-/}
 apk_db=${AJO_GUEST_METRICS_APK_DB:-/lib/apk/db/installed}
 etc_root=${AJO_GUEST_METRICS_ETC_ROOT:-/etc}
-openrc_state_root=${AJO_GUEST_METRICS_OPENRC_STATE_ROOT:-/run/openrc}
 
 is_absolute_path "$proc_root" && [ -d "$proc_root" ] ||
 	collection_error memory
@@ -310,9 +309,7 @@ is_absolute_path "$filesystem_root" && [ -d "$filesystem_root" ] ||
 	collection_error filesystem
 is_absolute_path "$apk_db" && [ -f "$apk_db" ] && [ ! -L "$apk_db" ] ||
 	collection_error package
-is_absolute_path "$etc_root" && [ -d "$etc_root/runlevels" ] &&
-	is_absolute_path "$openrc_state_root" &&
-	[ -d "$openrc_state_root/started" ] ||
+is_absolute_path "$etc_root" && [ -d "$etc_root/runlevels" ] ||
 	collection_error OpenRC
 
 tab=$(printf '\tX')
