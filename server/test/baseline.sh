@@ -741,21 +741,21 @@ capture_guest_metrics() {
 	capture_guest_file "$evidence_dir/apk-installed.txt" \
 		'doas cat /lib/apk/db/installed' ||
 		die 'cannot capture the guest APK database'
-	# Variables expand in the remote shell.
-	# shellcheck disable=SC2016
+	process_inventory_command=$(cat <<'EOF'
+for status in /proc/[0-9]*/status; do
+	[ -e "$status" ] || continue
+	doas awk '
+		$1 == "Name:" || $1 == "Pid:" ||
+			$1 == "PPid:" || $1 == "Uid:" ||
+			$1 == "VmRSS:" || $1 == "Kthread:" {
+				print
+			}
+	' "$status" 2>/dev/null || :
+done
+EOF
+) || die 'cannot prepare the guest process inventory'
 	capture_guest_file "$evidence_dir/processes.txt" \
-		'doas sh -c '"'"'
-			for status in /proc/[0-9]*/status; do
-				[ -r "$status" ] || continue
-				awk '"'"'"'"'"'
-					$1 == "Name:" || $1 == "Pid:" ||
-					$1 == "PPid:" || $1 == "Uid:" ||
-					$1 == "VmRSS:" || $1 == "Kthread:" {
-						print
-					}
-				'"'"'"'"'"' "$status" 2>/dev/null || :
-			done
-		'"'"'' ||
+		"$process_inventory_command" ||
 		die 'cannot capture the guest process inventory'
 	capture_guest_file "$evidence_dir/services.txt" \
 		'doas rc-status -a' ||
