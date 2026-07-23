@@ -1240,6 +1240,7 @@ capture_builder_state "$session_dir/builder-before.tsv" ||
 build_started=$(monotonic_ms) ||
 	die 'cannot read the build start clock'
 if (
+	umask 022 &&
 	CDPATH='' cd -- "$source_root" &&
 		./build.sh digitalocean
 ) > "$evidence_dir/build.log" 2>&1
