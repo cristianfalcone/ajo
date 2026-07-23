@@ -128,8 +128,10 @@ printf '%s\n' \
 	'/dev/vda3 1000 400 500 45% /'
 EOF
 write_valid_rc_service() {
-	cat > "$fake_bin/rc-service" <<'EOF'
+cat > "$fake_bin/rc-service" <<'EOF'
 #!/bin/sh
+[ "$1" = -C ] || exit 9
+shift
 case $1:$2 in
 	--exists:nginx) exit 0 ;;
 	--exists:sshd) exit 0 ;;
@@ -244,6 +246,8 @@ write_valid_apk_db
 
 cat > "$fake_bin/rc-service" <<'EOF'
 #!/bin/sh
+[ "$1" = -C ] || exit 9
+shift
 case $1:$2 in
 	--exists:nginx|--exists:sshd) exit 0 ;;
 	nginx:status)

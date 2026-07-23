@@ -242,8 +242,8 @@ service_name_is_valid() {
 
 service_is_started() {
 	service_name=$1
-	rc-service --exists "$service_name" >/dev/null 2>&1 || return 1
-	if service_status=$(rc-service "$service_name" status 2>&1); then
+	rc-service -C --exists "$service_name" >/dev/null 2>&1 || return 1
+	if service_status=$(rc-service -C "$service_name" status 2>&1); then
 		service_status_code=0
 	else
 		service_status_code=$?
