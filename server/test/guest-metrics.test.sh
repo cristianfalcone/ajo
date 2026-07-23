@@ -226,6 +226,18 @@ if ! cmp -s "$expected_file" "$stdout_file"; then
 fi
 [ ! -s "$stderr_file" ] || fail 'complete snapshot wrote stderr'
 
+valid_apk_db=$apk_db
+apk_db=$temp_root/missing-apk-database
+run_subject snapshot
+assert_operational_failure 'missing APK database' package
+apk_db=$valid_apk_db
+
+valid_etc_root=$etc_root
+etc_root=$temp_root/missing-openrc
+run_subject snapshot
+assert_operational_failure 'missing OpenRC runlevels' OpenRC
+etc_root=$valid_etc_root
+
 run_subject packages
 [ "$subject_status" -eq 2 ] ||
 	fail "legacy command returned status $subject_status instead of 2"

@@ -306,25 +306,24 @@ EOF
 [ "$#" -eq 1 ] || usage 2
 [ "$1" = snapshot ] || usage 2
 
-for required_command in awk df find rc-service; do
-	command -v "$required_command" >/dev/null 2>&1 || {
-		error "required command not found: $required_command"
-		exit 1
-	}
-done
+command -v awk >/dev/null 2>&1 || collection_error memory
+command -v df >/dev/null 2>&1 || collection_error filesystem
+command -v find >/dev/null 2>&1 || collection_error OpenRC
+command -v rc-service >/dev/null 2>&1 || collection_error OpenRC
 
 proc_root=${AJO_GUEST_METRICS_PROC_ROOT:-/proc}
 filesystem_root=${AJO_GUEST_METRICS_FILESYSTEM_ROOT:-/}
 apk_db=${AJO_GUEST_METRICS_APK_DB:-/lib/apk/db/installed}
 etc_root=${AJO_GUEST_METRICS_ETC_ROOT:-/etc}
 
-is_absolute_path "$proc_root" && [ -d "$proc_root" ] &&
-	is_absolute_path "$filesystem_root" && [ -d "$filesystem_root" ] &&
-	is_absolute_path "$apk_db" && [ -f "$apk_db" ] && [ ! -L "$apk_db" ] &&
-	is_absolute_path "$etc_root" && [ -d "$etc_root/runlevels" ] || {
-		error 'cannot collect guest metrics'
-		exit 1
-	}
+is_absolute_path "$proc_root" && [ -d "$proc_root" ] ||
+	collection_error memory
+is_absolute_path "$filesystem_root" && [ -d "$filesystem_root" ] ||
+	collection_error filesystem
+is_absolute_path "$apk_db" && [ -f "$apk_db" ] && [ ! -L "$apk_db" ] ||
+	collection_error package
+is_absolute_path "$etc_root" && [ -d "$etc_root/runlevels" ] ||
+	collection_error OpenRC
 
 tab=$(printf '\tX')
 tab=${tab%X}
