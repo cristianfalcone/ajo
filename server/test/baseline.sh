@@ -482,7 +482,7 @@ qemu_info_number() {
 	info_file=$1
 	info_field=$2
 	awk -v field="\"$info_field\"" '
-		index($0, field ":") {
+		index($0, "    " field ":") == 1 {
 			value = $0
 			sub(/^[^:]*:[[:space:]]*/, "", value)
 			sub(/,[[:space:]]*$/, "", value)
@@ -497,9 +497,9 @@ qemu_info_number() {
 
 qemu_info_format() {
 	awk '
-		/^[[:space:]]*"format":[[:space:]]*"[^"]+",?[[:space:]]*$/ {
+		/^    "format":[[:space:]]*"[^"]+",?[[:space:]]*$/ {
 			value = $0
-			sub(/^[^"]*"format":[[:space:]]*"/, "", value)
+			sub(/^    "format":[[:space:]]*"/, "", value)
 			sub(/"[,]?[[:space:]]*$/, "", value)
 			count++
 		}
