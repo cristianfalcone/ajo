@@ -183,12 +183,12 @@ run_subject() {
 
 assert_operational_failure() {
 	case_name=$1
+	failure_stage=$2
 	[ "$subject_status" -eq 1 ] ||
 		fail "$case_name returned status $subject_status instead of 1"
 	[ ! -s "$stdout_file" ] || fail "$case_name wrote partial stdout"
-	cat > "$expected_file" <<'EOF'
-[ajo] [error] cannot collect guest metrics
-EOF
+	printf '[ajo] [error] cannot collect guest %s metrics\n' \
+		"$failure_stage" > "$expected_file"
 	cmp -s "$expected_file" "$stderr_file" ||
 		fail "$case_name did not return the generic operational error"
 }
@@ -241,7 +241,7 @@ P:busybox
 V:1.37.0-r0
 EOF
 run_subject snapshot
-assert_operational_failure 'malformed APK database'
+assert_operational_failure 'malformed APK database' package
 write_valid_apk_db
 
 cat > "$fake_bin/rc-service" <<'EOF'
@@ -263,7 +263,7 @@ esac
 EOF
 chmod +x "$fake_bin/rc-service"
 run_subject snapshot
-assert_operational_failure 'malformed OpenRC status'
+assert_operational_failure 'malformed OpenRC status' OpenRC
 write_valid_rc_service
 
 cat > "$proc_root/300/status" <<'EOF'
@@ -272,6 +272,6 @@ PPid:	200
 VmRSS:	unavailable
 EOF
 run_subject snapshot
-assert_operational_failure 'unauditable collector process'
+assert_operational_failure 'unauditable collector process' process
 
 printf '[ajo] guest metrics tests passed\n'

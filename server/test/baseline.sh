@@ -686,6 +686,14 @@ capture_guest_metrics() {
 		> "$evidence_dir/guest-metrics.tsv" \
 		2> "$session_dir/guest-metrics.stderr"
 	then
+		for guest_stage in memory filesystem package process OpenRC; do
+			if grep -Fxq \
+				"[ajo] [error] cannot collect guest $guest_stage metrics" \
+				"$session_dir/guest-metrics.stderr"
+			then
+				die "cannot collect guest $guest_stage metrics"
+			fi
+		done
 		die 'cannot collect guest metrics'
 	fi
 	[ -s "$evidence_dir/guest-metrics.tsv" ] ||

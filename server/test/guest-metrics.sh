@@ -7,6 +7,11 @@ error() {
 	printf '[ajo] [error] %s\n' "$*" >&2
 }
 
+collection_error() {
+	error "cannot collect guest $1 metrics"
+	exit 1
+}
+
 usage() {
 	error 'usage: guest-metrics.sh snapshot'
 	exit "${1:-2}"
@@ -324,17 +329,16 @@ is_absolute_path "$proc_root" && [ -d "$proc_root" ] &&
 tab=$(printf '\tX')
 tab=${tab%X}
 
-if memory_total_kib=$(collect_memory_total) &&
-	filesystem_metrics=$(collect_filesystem) &&
-	package_metrics=$(collect_packages) &&
-	collect_processes &&
-	openrc_metrics=$(collect_openrc)
-then
-	:
-else
-	error 'cannot collect guest metrics'
-	exit 1
-fi
+memory_total_kib=$(collect_memory_total) ||
+	collection_error memory
+filesystem_metrics=$(collect_filesystem) ||
+	collection_error filesystem
+package_metrics=$(collect_packages) ||
+	collection_error package
+collect_processes ||
+	collection_error process
+openrc_metrics=$(collect_openrc) ||
+	collection_error OpenRC
 
 IFS=$tab read -r filesystem_total_kib filesystem_used_kib \
 	filesystem_available_kib filesystem_reserved_kib <<EOF
