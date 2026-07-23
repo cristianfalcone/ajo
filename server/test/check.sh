@@ -71,7 +71,8 @@ cp "$script_dir/check.sh" "$fixture_repo/test/check.sh"
 chmod +x "$fixture_repo/check.sh"
 printf 'clean\n' > "$fixture_repo/README.md"
 for contract_test in test.test.sh measure.test.sh guest-metrics.test.sh \
-	baseline-verify.test.sh baseline.test.sh first-boot-contract.test.sh
+	baseline-verify.test.sh baseline.test.sh first-boot-contract.test.sh \
+	artifact-inspect.test.sh
 do
 	printf '%s\n' '#!/bin/sh' 'exit 0' > "$fixture_repo/test/$contract_test"
 	chmod +x "$fixture_repo/test/$contract_test"
@@ -84,7 +85,7 @@ git -C "$fixture_repo" config core.autocrlf false
 git -C "$fixture_repo" add check.sh README.md \
 	test/test.test.sh test/measure.test.sh test/guest-metrics.test.sh \
 	test/baseline-verify.test.sh test/baseline.test.sh \
-	test/first-boot-contract.test.sh
+	test/first-boot-contract.test.sh test/artifact-inspect.test.sh
 git -C "$fixture_repo" commit -qm fixture
 
 test_shell=$(command -v sh)
