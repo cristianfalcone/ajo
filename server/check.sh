@@ -287,47 +287,21 @@ $script_files
 EOF
 fi
 
-session_contract_test=$repo_root/test/session.test.sh
-if [ -f "$session_contract_test" ]; then
-	run_check 'test session contract failed' \
-		ash "$session_contract_test" || exit 1
-fi
-
-logging_contract_test=$repo_root/test/logging.test.sh
-if [ -f "$logging_contract_test" ]; then
-	run_check 'logging contract failed' \
-		ash "$logging_contract_test" || exit 1
-fi
-
-measurement_contract_test=$repo_root/test/measure.test.sh
-if [ -f "$measurement_contract_test" ]; then
-	run_check 'host measurement contract failed' \
-		ash "$measurement_contract_test" || exit 1
-fi
-
-baseline_artifact_test=$repo_root/test/baseline.test.sh
-if [ -f "$baseline_artifact_test" ]; then
-	run_check 'baseline artifact contract failed' \
-		ash "$baseline_artifact_test" || exit 1
-fi
-
-baseline_runner_test=$repo_root/test/baseline-run.test.sh
-if [ -f "$baseline_runner_test" ]; then
-	run_check 'baseline runner contract failed' \
-		ash "$baseline_runner_test" || exit 1
-fi
-
-readiness_contract_test=$repo_root/test/readiness.test.sh
-if [ -f "$readiness_contract_test" ]; then
-	run_check 'readiness contract failed' \
-		ash "$readiness_contract_test" || exit 1
-fi
-
-guest_baseline_test=$repo_root/test/guest-baseline.test.sh
-if [ -f "$guest_baseline_test" ]; then
-	run_check 'guest baseline contract failed' \
-		ash "$guest_baseline_test" || exit 1
-fi
+contract_tests='
+test.test.sh
+measure.test.sh
+guest-metrics.test.sh
+baseline-verify.test.sh
+baseline.test.sh'
+for contract_test in $contract_tests; do
+	contract_path=$repo_root/test/$contract_test
+	[ -f "$contract_path" ] && [ ! -L "$contract_path" ] || {
+		error "required contract test is unavailable: $contract_test"
+		exit 1
+	}
+	run_check "contract test failed: $contract_test" \
+		ash "$contract_path" || exit 1
+done
 
 run_check 'git diff --check failed' \
 	git -C "$repo_root" diff --check || exit 1

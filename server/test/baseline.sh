@@ -1,2865 +1,1360 @@
 #!/bin/sh
+set -eu
 
-baseline_artifact_output_dir=
-baseline_artifact_output_identity=
-baseline_artifact_work_dir=
-baseline_artifact_work_prefix=
-baseline_artifact_work_identity=
-baseline_artifact_manifest_identity=
-baseline_artifact_keys=
-baseline_artifact_result=
-baseline_artifact_checksums_sha256=
-baseline_artifact_commit_temporary_identity=
-baseline_artifact_commit_identity=
-baseline_creation_signal_status=
+LC_ALL=C
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export LC_ALL PATH
 
-baseline_defer_creation_signal() {
-	[ -n "$baseline_creation_signal_status" ] || baseline_creation_signal_status=$1
-	[ -n "${pending_test_signal_status:-}" ] || pending_test_signal_status=$1
+log() {
+	printf '[ajo] %s\n' "$*"
 }
 
-baseline_begin_creation_section() {
-	baseline_creation_signal_status=
-	trap 'baseline_defer_creation_signal 129' HUP
-	trap 'baseline_defer_creation_signal 130' INT
-	trap 'baseline_defer_creation_signal 143' TERM
+warning() {
+	printf '[ajo] [warning] %s\n' "$*" >&2
 }
 
-baseline_restore_test_run_traps() {
-	if command -v install_test_run_traps >/dev/null 2>&1; then
-		install_test_run_traps
-	else
-		trap 'exit 129' HUP
-		trap 'exit 130' INT
-		trap 'exit 143' TERM
-	fi
+error() {
+	printf '[ajo] [error] %s\n' "$*" >&2
 }
 
-baseline_finish_creation_section() {
-	baseline_creation_status=$1
-	baseline_restore_test_run_traps
-	if [ -n "$baseline_creation_signal_status" ]; then
-		exit "$baseline_creation_signal_status"
-	fi
-	return "$baseline_creation_status"
+show_help() {
+	printf '%s\n' \
+		'[ajo] usage: ./test/baseline.sh digitalocean --output DIR'
 }
 
-baseline_artifact_error() {
-	error "$1"
+usage_error() {
+	error 'usage: ./test/baseline.sh digitalocean --output DIR'
+	exit 2
 }
 
-baseline_artifact_directory_identity() {
-	baseline_identity_path=$1
-	[ -d "$baseline_identity_path" ] && [ ! -L "$baseline_identity_path" ] || return 1
-	baseline_identity=$(stat -c '%d:%i' -- "$baseline_identity_path" 2>/dev/null) || return 1
-	case $baseline_identity in
-		*:*:*) return 1 ;;
-		*:*) ;;
-		*) return 1 ;;
-	esac
-	baseline_identity_device=${baseline_identity%%:*}
-	baseline_identity_inode=${baseline_identity#*:}
-	case $baseline_identity_device:$baseline_identity_inode in
-		:*|*:|*[!0-9:]*) return 1 ;;
-	esac
-	printf '%s\n' "$baseline_identity"
+die() {
+	error "$*"
+	exit "${pending_signal:-1}"
 }
 
-baseline_artifact_directory_is_private() {
-	baseline_private_directory_path=$1
-	baseline_private_directory_owner=$(id -u 2>/dev/null) || return 1
-	[ "$(stat -c '%u:%a:%F' -- "$baseline_private_directory_path" \
-		2>/dev/null)" = "$baseline_private_directory_owner:700:directory" ]
-}
-
-baseline_creation_directory_is_private() {
-	(
-		trap '' HUP INT TERM
-		baseline_artifact_directory_is_private "$1"
-	)
-}
-
-baseline_creation_directory_identity() {
-	(
-		trap '' HUP INT TERM
-		baseline_artifact_directory_identity "$1"
-	)
-}
-
-baseline_creation_directory_is_owned() {
-	(
-		trap '' HUP INT TERM
-		baseline_creation_expected_identity=$2
-		baseline_creation_observed_identity=$(baseline_artifact_directory_identity \
-			"$1") || exit 1
-		[ "$baseline_creation_observed_identity" = \
-			"$baseline_creation_expected_identity" ] && \
-			baseline_artifact_directory_is_private "$1"
-	)
-}
-
-baseline_create_private_directory() {
-	baseline_create_path=$1
-	baseline_created_directory_identity=
-	baseline_create_umask=$(umask) || return 1
-	umask 077
-	if mkdir -m 0700 -- "$baseline_create_path" 2>/dev/null; then
-		baseline_create_status=0
-	else
-		baseline_create_status=$?
-	fi
-	umask "$baseline_create_umask" || return 1
-	if [ "$baseline_create_status" -ne 0 ]; then
-		if [ -e "$baseline_create_path" ] || [ -L "$baseline_create_path" ]; then
-			return 2
-		fi
-		return 1
-	fi
-	if baseline_creation_directory_is_private "$baseline_create_path"; then
-		baseline_created_directory_identity=$(baseline_creation_directory_identity \
-			"$baseline_create_path") || {
-				[ -n "$baseline_creation_signal_status" ] && \
-					[ -n "$baseline_created_directory_identity" ] && \
-					baseline_creation_directory_is_owned \
-						"$baseline_create_path" \
-						"$baseline_created_directory_identity" || return 2
-			}
-		return 0
-	fi
-	if [ -e "$baseline_create_path" ] || [ -L "$baseline_create_path" ]; then
-		return 2
-	fi
-	return 1
-}
-
-baseline_artifact_work_is_owned() {
-	[ -n "$baseline_artifact_work_dir" ] && \
-		[ -n "$baseline_artifact_work_identity" ] || return 1
-	baseline_current_work_identity=$(baseline_artifact_directory_identity \
-		"$baseline_artifact_work_dir") || return 1
-	[ "$baseline_current_work_identity" = "$baseline_artifact_work_identity" ] && \
-		baseline_artifact_directory_is_private "$baseline_artifact_work_dir"
-}
-
-baseline_artifact_output_is_owned() {
-	[ -n "$baseline_artifact_output_dir" ] && \
-		[ -n "$baseline_artifact_output_identity" ] || return 1
-	baseline_current_output_identity=$(baseline_artifact_directory_identity \
-		"$baseline_artifact_output_dir") || return 1
-	[ "$baseline_current_output_identity" = "$baseline_artifact_output_identity" ] && \
-		baseline_artifact_directory_is_private "$baseline_artifact_output_dir"
-}
-
-baseline_artifact_file_identity() {
-	baseline_file_identity_path=$1
-	[ -f "$baseline_file_identity_path" ] && \
-		[ ! -L "$baseline_file_identity_path" ] || return 1
-	baseline_file_identity=$(stat -c '%d:%i' -- \
-		"$baseline_file_identity_path" 2>/dev/null) || return 1
-	case $baseline_file_identity in
-		*:*:*) return 1 ;;
-		*:*) ;;
-		*) return 1 ;;
-	esac
-	baseline_file_identity_device=${baseline_file_identity%%:*}
-	baseline_file_identity_inode=${baseline_file_identity#*:}
-	case $baseline_file_identity_device:$baseline_file_identity_inode in
-		:*|*:|*[!0-9:]*) return 1 ;;
-	esac
-	printf '%s\n' "$baseline_file_identity"
-}
-
-baseline_artifact_file_has_identity() {
-	baseline_expected_file_identity=$2
-	[ -n "$baseline_expected_file_identity" ] || return 1
-	baseline_current_file_identity=$(baseline_artifact_file_identity "$1") || return 1
-	[ "$baseline_current_file_identity" = "$baseline_expected_file_identity" ]
-}
-
-baseline_artifact_name_is_valid() {
-	case ${1:-} in
-		''|[!a-z0-9]*|*[!a-z0-9._-]*) return 1 ;;
-		*) return 0 ;;
-	esac
-}
-
-baseline_artifact_require_owned_work() {
-	[ -n "$baseline_artifact_work_dir" ] || {
-		baseline_artifact_error 'no baseline artifact is active'
-		return 1
-	}
-	baseline_artifact_work_is_owned || {
-		baseline_artifact_error 'baseline staging directory identity, owner, or mode changed'
-		return 1
-	}
-}
-
-baseline_artifact_prepare_capture() {
-	baseline_capture_first_name=$1
-	baseline_capture_second_name=${2:-}
-	baseline_artifact_name_is_valid "$baseline_capture_first_name" || {
-		baseline_artifact_error 'invalid baseline evidence filename'
-		return 1
-	}
-	if [ -n "$baseline_capture_second_name" ]; then
-		baseline_artifact_name_is_valid "$baseline_capture_second_name" || {
-			baseline_artifact_error 'invalid baseline evidence filename'
-			return 1
-		}
-		[ "$baseline_capture_first_name" != "$baseline_capture_second_name" ] || {
-			baseline_artifact_error 'baseline capture destinations must be distinct'
-			return 1
-		}
-	fi
-	baseline_artifact_require_owned_work || return 1
-	for baseline_capture_name in \
-		"$baseline_capture_first_name" "$baseline_capture_second_name"; do
-		[ -n "$baseline_capture_name" ] || continue
-		baseline_capture_path=$baseline_artifact_work_dir/$baseline_capture_name
-		if [ -e "$baseline_capture_path" ] || [ -L "$baseline_capture_path" ]; then
-			baseline_artifact_error 'baseline evidence destination already exists'
-			baseline_artifact_work_identity=
-			return 1
-		fi
-	done
-}
-
-baseline_artifact_begin_noclobber() {
-	case $- in
-		*C*) baseline_capture_restore_noclobber=false ;;
-		*) baseline_capture_restore_noclobber=true; set -C ;;
-	esac
-}
-
-baseline_artifact_end_noclobber() {
-	[ "$baseline_capture_restore_noclobber" = false ] || set +C
-}
-
-baseline_artifact_finish_capture() {
-	baseline_capture_command_status=$1
-	shift
-	if ! baseline_artifact_require_owned_work; then
-		baseline_artifact_work_identity=
-		return 1
-	fi
-	while [ "$#" -gt 0 ]; do
-		baseline_capture_name=$1
-		baseline_capture_expected_identity=$2
-		shift 2
-		baseline_artifact_file_has_identity \
-			"$baseline_artifact_work_dir/$baseline_capture_name" \
-			"$baseline_capture_expected_identity" || {
-				baseline_artifact_error 'baseline evidence capture identity changed'
-				baseline_artifact_work_identity=
-				return 1
-			}
-	done
-	return "$baseline_capture_command_status"
-}
-
-baseline_artifact_capture_file() {
-	baseline_capture_output_name=$1
-	shift
-	baseline_artifact_prepare_capture "$baseline_capture_output_name" || return 1
-	baseline_capture_output_path=$baseline_artifact_work_dir/$baseline_capture_output_name
-	baseline_artifact_begin_noclobber
-	if { command exec 8> "$baseline_capture_output_path"; } 2>/dev/null; then
-		baseline_capture_open_status=0
-	else
-		baseline_capture_open_status=$?
-	fi
-	baseline_artifact_end_noclobber
-	if [ "$baseline_capture_open_status" -ne 0 ]; then
-		if [ -e "$baseline_capture_output_path" ] || [ -L "$baseline_capture_output_path" ]; then
-			baseline_artifact_work_identity=
-		fi
-		baseline_artifact_error 'cannot create baseline evidence without replacement'
-		return 1
-	fi
-	baseline_capture_output_identity=$(baseline_artifact_file_identity \
-		"$baseline_capture_output_path") || {
-			command exec 8>&-
-			baseline_artifact_work_identity=
-			baseline_artifact_error 'cannot identify baseline evidence capture'
-			return 1
-		}
-	if "$@" >&8; then
-		baseline_capture_status=0
-	else
-		baseline_capture_status=$?
-	fi
-	command exec 8>&-
-	baseline_artifact_finish_capture "$baseline_capture_status" \
-		"$baseline_capture_output_name" "$baseline_capture_output_identity"
-}
-
-baseline_artifact_capture_files() {
-	baseline_capture_output_name=$1
-	baseline_capture_error_name=$2
-	shift 2
-	baseline_artifact_prepare_capture "$baseline_capture_output_name" \
-		"$baseline_capture_error_name" || return 1
-	baseline_capture_output_path=$baseline_artifact_work_dir/$baseline_capture_output_name
-	baseline_capture_error_path=$baseline_artifact_work_dir/$baseline_capture_error_name
-	baseline_artifact_begin_noclobber
-	if { command exec 8> "$baseline_capture_output_path"; } 2>/dev/null; then
-		baseline_capture_output_open_status=0
-	else
-		baseline_capture_output_open_status=$?
-	fi
-	if [ "$baseline_capture_output_open_status" -eq 0 ] && \
-		{ command exec 9> "$baseline_capture_error_path"; } 2>/dev/null; then
-		baseline_capture_error_open_status=0
-	else
-		baseline_capture_error_open_status=$?
-	fi
-	baseline_artifact_end_noclobber
-	if [ "$baseline_capture_output_open_status" -ne 0 ] || \
-		[ "$baseline_capture_error_open_status" -ne 0 ]; then
-		command exec 8>&- 9>&-
-		baseline_artifact_work_identity=
-		baseline_artifact_error 'cannot create baseline evidence without replacement'
-		return 1
-	fi
-	if baseline_capture_output_identity=$(baseline_artifact_file_identity \
-		"$baseline_capture_output_path") && \
-		baseline_capture_error_identity=$(baseline_artifact_file_identity \
-			"$baseline_capture_error_path"); then
-		:
-	else
-		command exec 8>&- 9>&-
-		baseline_artifact_work_identity=
-		baseline_artifact_error 'cannot identify baseline evidence capture'
-		return 1
-	fi
-	if "$@" >&8 2>&9; then
-		baseline_capture_status=0
-	else
-		baseline_capture_status=$?
-	fi
-	command exec 8>&- 9>&-
-	baseline_artifact_finish_capture "$baseline_capture_status" \
-		"$baseline_capture_output_name" "$baseline_capture_output_identity" \
-		"$baseline_capture_error_name" "$baseline_capture_error_identity"
-}
-
-baseline_artifact_capture_combined_file() {
-	baseline_capture_output_name=$1
-	shift
-	baseline_artifact_prepare_capture "$baseline_capture_output_name" || return 1
-	baseline_capture_output_path=$baseline_artifact_work_dir/$baseline_capture_output_name
-	baseline_artifact_begin_noclobber
-	if { command exec 8> "$baseline_capture_output_path"; } 2>/dev/null; then
-		baseline_capture_open_status=0
-	else
-		baseline_capture_open_status=$?
-	fi
-	baseline_artifact_end_noclobber
-	if [ "$baseline_capture_open_status" -ne 0 ]; then
-		if [ -e "$baseline_capture_output_path" ] || [ -L "$baseline_capture_output_path" ]; then
-			baseline_artifact_work_identity=
-		fi
-		baseline_artifact_error 'cannot create baseline evidence without replacement'
-		return 1
-	fi
-	baseline_capture_output_identity=$(baseline_artifact_file_identity \
-		"$baseline_capture_output_path") || {
-			command exec 8>&-
-			baseline_artifact_work_identity=
-			baseline_artifact_error 'cannot identify baseline evidence capture'
-			return 1
-		}
-	if "$@" >&8 2>&8; then
-		baseline_capture_status=0
-	else
-		baseline_capture_status=$?
-	fi
-	command exec 8>&-
-	baseline_artifact_finish_capture "$baseline_capture_status" \
-		"$baseline_capture_output_name" "$baseline_capture_output_identity"
-}
-
-baseline_artifact_capture_stderr_file() {
-	baseline_capture_error_name=$1
-	shift
-	baseline_artifact_prepare_capture "$baseline_capture_error_name" || return 1
-	baseline_capture_error_path=$baseline_artifact_work_dir/$baseline_capture_error_name
-	baseline_artifact_begin_noclobber
-	if { command exec 8> "$baseline_capture_error_path"; } 2>/dev/null; then
-		baseline_capture_open_status=0
-	else
-		baseline_capture_open_status=$?
-	fi
-	baseline_artifact_end_noclobber
-	if [ "$baseline_capture_open_status" -ne 0 ]; then
-		if [ -e "$baseline_capture_error_path" ] || [ -L "$baseline_capture_error_path" ]; then
-			baseline_artifact_work_identity=
-		fi
-		baseline_artifact_error 'cannot create baseline evidence without replacement'
-		return 1
-	fi
-	baseline_capture_error_identity=$(baseline_artifact_file_identity \
-		"$baseline_capture_error_path") || {
-			command exec 8>&-
-			baseline_artifact_work_identity=
-			baseline_artifact_error 'cannot identify baseline evidence capture'
-			return 1
-		}
-	if "$@" >/dev/null 2>&8; then
-		baseline_capture_status=0
-	else
-		baseline_capture_status=$?
-	fi
-	command exec 8>&-
-	baseline_artifact_finish_capture "$baseline_capture_status" \
-		"$baseline_capture_error_name" "$baseline_capture_error_identity"
-}
-
-baseline_artifact_write_file() {
-	baseline_write_name=$1
-	shift
-	[ "$#" -gt 0 ] || {
-		baseline_artifact_error 'baseline evidence writer is required'
-		return 1
-	}
-	baseline_artifact_capture_file "$baseline_write_name" "$@"
-}
-
-baseline_artifact_sha256() {
-	baseline_sha256=$(sha256sum "$1" 2>/dev/null | awk '
-		NR == 1 && length($1) == 64 && $1 ~ /^[0-9a-f]+$/ {
-			value = $1
-			next
-		}
-		{ invalid = 1 }
-		END { if (NR == 1 && !invalid) print value; else exit 1 }
-	') || return 1
-	case $baseline_sha256 in
-		''|*[!0-9a-f]*) return 1 ;;
-	esac
-	[ "${#baseline_sha256}" -eq 64 ] || return 1
-	printf '%s\n' "$baseline_sha256"
-}
-
-baseline_artifact_commit_is_valid() {
-	[ -n "$baseline_artifact_result" ] && \
-		[ -n "$baseline_artifact_checksums_sha256" ] && \
-		[ -n "$baseline_artifact_commit_identity" ] || return 1
-	baseline_artifact_output_is_owned || return 1
-	baseline_commit_file=$baseline_artifact_output_dir/commit.tsv
-	baseline_current_commit_identity=$(baseline_artifact_file_identity \
-		"$baseline_commit_file") || return 1
-	[ "$baseline_current_commit_identity" = \
-		"$baseline_artifact_commit_identity" ] || return 1
-	[ ! -e "$baseline_artifact_output_dir/.commit.tsv.tmp" ] && \
-		[ ! -L "$baseline_artifact_output_dir/.commit.tsv.tmp" ] || return 1
-	baseline_current_checksums_sha256=$(baseline_artifact_sha256 \
-		"$baseline_artifact_output_dir/checksums.sha256") || return 1
-	[ "$baseline_current_checksums_sha256" = \
-		"$baseline_artifact_checksums_sha256" ] || return 1
-	awk -F '\t' \
-		-v expected_result="$baseline_artifact_result" \
-		-v expected_checksums="$baseline_artifact_checksums_sha256" '
-		NR == 1 {
-			if (NF != 2 || $1 != "schema" ||
-			    $2 != "ajo.baseline.commit.v1") invalid = 1
-			next
-		}
-		NR == 2 {
-			if (NF != 2 || $1 != "result" || $2 != expected_result) invalid = 1
-			next
-		}
-		NR == 3 {
-			if (NF != 2 || $1 != "checksums_sha256" ||
-			    $2 != expected_checksums) invalid = 1
-			next
-		}
-		{ invalid = 1 }
-		END { if (invalid || NR != 3) exit 1 }
-	' "$baseline_commit_file" >/dev/null 2>&1
-}
-
-reset_baseline_artifact_state() {
-	baseline_artifact_output_dir=
-	baseline_artifact_output_identity=
-	baseline_artifact_work_dir=
-	baseline_artifact_work_prefix=
-	baseline_artifact_work_identity=
-	baseline_artifact_manifest_identity=
-	baseline_artifact_keys=
-	baseline_artifact_result=
-	baseline_artifact_checksums_sha256=
-	baseline_artifact_commit_temporary_identity=
-	baseline_artifact_commit_identity=
-}
-
-start_baseline_artifact() {
-	baseline_requested_output=${1:-}
-	[ -n "$baseline_requested_output" ] || {
-		baseline_artifact_error 'baseline output directory is required'
-		return 1
-	}
-	baseline_output_tab=$(printf '\t')
-	baseline_output_carriage_return=$(printf '\r')
-	case $baseline_requested_output in
-		*"$baseline_output_tab"*|*"$baseline_output_carriage_return"*|*'
-'*)
-			baseline_artifact_error 'baseline output directory contains control characters'
-			return 1
-			;;
-	esac
-	if ! printf '%s' "$baseline_requested_output" | LC_ALL=C awk '
-		/[[:cntrl:]]/ { invalid = 1 }
-		END { exit invalid ? 1 : 0 }
-	'; then
-		baseline_artifact_error 'baseline output directory contains control characters'
-		return 1
-	fi
-	[ -z "$baseline_artifact_work_dir" ] || {
-		baseline_artifact_error 'a baseline artifact is already active'
-		return 1
-	}
-
-	case $baseline_requested_output in
-		*/*)
-			baseline_requested_parent=${baseline_requested_output%/*}
-			baseline_requested_name=${baseline_requested_output##*/}
-			[ -n "$baseline_requested_parent" ] || baseline_requested_parent=/
-			;;
-		*)
-			baseline_requested_parent=.
-			baseline_requested_name=$baseline_requested_output
-			;;
-	esac
-	case $baseline_requested_name in
-		''|.|..)
-			baseline_artifact_error 'baseline output directory has an invalid name'
-			return 1
-			;;
-	esac
-	baseline_resolved_parent=$(CDPATH='' cd -- "$baseline_requested_parent" 2>/dev/null && pwd -P) || {
-		baseline_artifact_error 'cannot resolve baseline output parent directory'
-		return 1
-	}
-	baseline_artifact_output_dir=$baseline_resolved_parent/$baseline_requested_name
-	if [ -e "$baseline_artifact_output_dir" ] || \
-		[ -L "$baseline_artifact_output_dir" ]; then
-		baseline_artifact_error 'baseline output directory already exists'
-		reset_baseline_artifact_state
-		return 1
-	fi
-
-	baseline_artifact_work_prefix=$baseline_resolved_parent/.$baseline_requested_name.tmp.
-	case $$ in ''|*[!0-9]*|0|1) baseline_artifact_error 'invalid process identity'; return 1 ;; esac
-	baseline_artifact_work_candidate=$baseline_artifact_work_prefix$$
-	baseline_artifact_work_dir=$baseline_artifact_work_candidate
-	case $baseline_artifact_work_dir in
-		"$baseline_artifact_work_prefix"*) ;;
-		*)
-			baseline_artifact_error 'temporary directory command returned an unexpected path'
-			reset_baseline_artifact_state
-			return 1
-			;;
-	esac
-	if [ -e "$baseline_artifact_work_dir" ] || \
-		[ -L "$baseline_artifact_work_dir" ]; then
-		baseline_artifact_error 'baseline staging directory already exists'
-		reset_baseline_artifact_state
-		return 1
-	fi
-	baseline_work_suffix=${baseline_artifact_work_dir#"$baseline_artifact_work_prefix"}
-	case $baseline_work_suffix in
-		''|*/*)
-			baseline_artifact_error 'temporary directory command returned an unexpected path'
-			reset_baseline_artifact_state
-			return 1
-			;;
-	esac
-	baseline_artifact_work_identity=
-	baseline_begin_creation_section
-	if baseline_create_private_directory "$baseline_artifact_work_dir"; then
-		baseline_artifact_work_identity=$baseline_created_directory_identity
-	else
-		baseline_create_result=$?
-		baseline_artifact_error 'cannot create baseline staging directory'
-		if [ "$baseline_create_result" -eq 1 ]; then
-			baseline_artifact_work_dir=
-		fi
-		baseline_finish_creation_section 1
-		return $?
-	fi
-	baseline_finish_creation_section 0 || return 1
-	if ! baseline_artifact_capture_file manifest.tsv : 2>/dev/null; then
-		baseline_artifact_error 'cannot create baseline manifest'
-		abandon_baseline_artifact
-		return 1
-	fi
-	baseline_artifact_manifest_identity=$(baseline_artifact_file_identity \
-		"$baseline_artifact_work_dir/manifest.tsv") || {
-			baseline_artifact_error 'cannot identify baseline manifest'
-			abandon_baseline_artifact
-			return 1
-		}
-	baseline_artifact_keys='|'
-}
-
-append_baseline_field() {
-	baseline_field_key=${1:-}
-	baseline_field_value=${2:-}
-	baseline_artifact_require_owned_work || return 1
-	baseline_artifact_file_has_identity "$baseline_artifact_work_dir/manifest.tsv" \
-		"$baseline_artifact_manifest_identity" || {
-			baseline_artifact_error 'baseline manifest identity changed before append'
-			return 1
-		}
-	case $baseline_field_key in
-		''|[!a-z]*|*[!a-z0-9_]*)
-			baseline_artifact_error 'invalid baseline manifest key'
-			return 1
-			;;
-		*) ;;
-	esac
-	case $baseline_field_value in
-		*'	'*|*'
-'*)
-			baseline_artifact_error 'baseline manifest values must be single-line TSV data'
-			return 1
-			;;
-	esac
-	if ! printf '%s' "$baseline_field_value" | LC_ALL=C awk '
-		/[[:cntrl:]]/ { invalid = 1 }
-		END { exit invalid ? 1 : 0 }
-	'; then
-		baseline_artifact_error 'baseline manifest values must not contain control characters'
-		return 1
-	fi
-	case $baseline_artifact_keys in
-		*"|$baseline_field_key|"*)
-			baseline_artifact_error 'duplicate baseline manifest key'
-			return 1
-			;;
-	esac
-	if ! printf '%s\t%s\n' "$baseline_field_key" "$baseline_field_value" >> \
-		"$baseline_artifact_work_dir/manifest.tsv" 2>/dev/null; then
-		baseline_artifact_error 'cannot append baseline manifest field'
-		return 1
-	fi
-	baseline_artifact_require_owned_work || return 1
-	baseline_artifact_file_has_identity "$baseline_artifact_work_dir/manifest.tsv" \
-		"$baseline_artifact_manifest_identity" || {
-			baseline_artifact_error 'baseline manifest identity changed during append'
-			return 1
-		}
-	baseline_artifact_keys=$baseline_artifact_keys$baseline_field_key'|'
-}
-
-copy_baseline_file() {
-	baseline_source_file=${1:-}
-	baseline_evidence_name=${2:-}
-	baseline_artifact_require_owned_work || return 1
-	[ -f "$baseline_source_file" ] && [ ! -L "$baseline_source_file" ] || {
-		baseline_artifact_error 'baseline evidence source is not a regular file'
-		return 1
-	}
-	baseline_evidence_source_identity=$(baseline_artifact_file_identity \
-		"$baseline_source_file") || {
-		baseline_artifact_error 'cannot identify baseline evidence source'
-		return 1
-	}
-	baseline_artifact_name_is_valid "$baseline_evidence_name" || {
-		baseline_artifact_error 'invalid baseline evidence filename'
-		return 1
-	}
-	if ! baseline_artifact_capture_file "$baseline_evidence_name" \
-		cat -- "$baseline_source_file"; then
-		baseline_artifact_error 'cannot copy baseline evidence file'
-		return 1
-	fi
-	baseline_artifact_file_has_identity "$baseline_source_file" \
-		"$baseline_evidence_source_identity" || {
-		baseline_artifact_error 'baseline evidence source changed during copy'
-		return 1
-	}
-}
-
-baseline_field_value() {
-	baseline_lookup_key=$1
-	awk -F '\t' -v lookup_key="$baseline_lookup_key" '
-		$1 == lookup_key { value = $2; count++ }
-		END { if (count == 1) print value; else exit 1 }
-	' "$baseline_artifact_work_dir/manifest.tsv" 2>/dev/null
-}
-
-baseline_is_uint() {
+is_uint() {
 	case ${1:-} in
 		''|*[!0-9]*) return 1 ;;
 		*) return 0 ;;
 	esac
 }
 
-baseline_budget_compare() {
-	baseline_budget_comparator=$1
-	baseline_budget_actual=$2
-	baseline_budget_limit=$3
-	baseline_budget_enforcement=$4
-	baseline_budget_comparison_result=pass
-	case $baseline_budget_comparator in
-		le)
-			[ "$baseline_budget_actual" -le "$baseline_budget_limit" ] \
-				2>/dev/null || baseline_budget_comparison_result=fail
-			;;
-		ge)
-			[ "$baseline_budget_actual" -ge "$baseline_budget_limit" ] \
-				2>/dev/null || baseline_budget_comparison_result=fail
-			;;
-		*) return 1 ;;
-	esac
-	case $baseline_budget_enforcement:$baseline_budget_comparison_result in
-		hard:fail) baseline_budget_result=fail ;;
-		hard:pass|monitor:fail|monitor:pass) ;;
-		*) return 1 ;;
-	esac
-}
-
-baseline_load_budget_inputs() {
-	baseline_artifact_require_owned_work || return 1
-	[ "$(baseline_field_value schema)" = ajo.baseline.digitalocean.v2 ] && \
-		[ "$(baseline_field_value provider)" = digitalocean ] && \
-		[ "$(baseline_field_value memory_mib)" = 512 ] && \
-		[ "$(baseline_field_value cpu_count)" = 1 ] || return 1
-
-	baseline_budget_artifact_source_bytes=$(baseline_field_value \
-		artifact_source_bytes) || return 1
-	baseline_budget_artifact_qcow2_bytes=$(baseline_field_value \
-		artifact_qcow2_bytes) || return 1
-	baseline_budget_artifact_qcow2_allocated_bytes=$(baseline_field_value \
-		artifact_qcow2_allocated_bytes) || return 1
-	baseline_budget_artifact_qcow2_virtual_bytes=$(baseline_field_value \
-		artifact_qcow2_virtual_bytes) || return 1
-	baseline_budget_filesystem_used_kib=$(baseline_field_value \
-		filesystem_used_kib) || return 1
-	baseline_budget_filesystem_reserved_kib=$(baseline_field_value \
-		filesystem_reserved_kib) || return 1
-	baseline_budget_package_count=$(baseline_field_value package_count) || return 1
-	baseline_budget_package_installed_bytes=$(baseline_field_value \
-		package_installed_bytes) || return 1
-	baseline_budget_process_rss_sum_kib=$(baseline_field_value \
-		process_rss_sum_kib) || return 1
-	baseline_budget_openrc_runlevel_link_count=$(baseline_field_value \
-		openrc_runlevel_link_count) || return 1
-	baseline_budget_openrc_enabled_service_count=$(baseline_field_value \
-		openrc_enabled_service_count) || return 1
-	baseline_budget_openrc_started_service_count=$(baseline_field_value \
-		openrc_started_service_count) || return 1
-	baseline_budget_build_duration_ms=$(baseline_field_value build_duration_ms) || return 1
-	baseline_budget_ssh_ready_duration_ms=$(baseline_field_value \
-		ssh_ready_duration_ms) || return 1
-	baseline_budget_bootstrap_ready_duration_ms=$(baseline_field_value \
-		bootstrap_ready_duration_ms) || return 1
-	baseline_budget_podman_pull_duration_ms=$(baseline_field_value \
-		podman_pull_duration_ms) || return 1
-	baseline_budget_podman_start_duration_ms=$(baseline_field_value \
-		podman_start_duration_ms) || return 1
-	baseline_budget_nginx_active=$(baseline_field_value nginx_active) || return 1
-	baseline_budget_nginx_total_ms=$(baseline_field_value nginx_total_ms) || return 1
-	baseline_budget_nginx_mean_us=$(baseline_field_value nginx_mean_us) || return 1
-	baseline_budget_nginx_requests_per_second=$(baseline_field_value \
-		nginx_requests_per_second) || return 1
-
-	for baseline_budget_uint in \
-		"$baseline_budget_artifact_source_bytes" \
-		"$baseline_budget_artifact_qcow2_bytes" \
-		"$baseline_budget_artifact_qcow2_allocated_bytes" \
-		"$baseline_budget_artifact_qcow2_virtual_bytes" \
-		"$baseline_budget_filesystem_used_kib" \
-		"$baseline_budget_filesystem_reserved_kib" \
-		"$baseline_budget_package_count" \
-		"$baseline_budget_package_installed_bytes" \
-		"$baseline_budget_process_rss_sum_kib" \
-		"$baseline_budget_openrc_runlevel_link_count" \
-		"$baseline_budget_openrc_enabled_service_count" \
-		"$baseline_budget_openrc_started_service_count" \
-		"$baseline_budget_build_duration_ms" \
-		"$baseline_budget_ssh_ready_duration_ms" \
-		"$baseline_budget_bootstrap_ready_duration_ms" \
-		"$baseline_budget_podman_pull_duration_ms" \
-		"$baseline_budget_podman_start_duration_ms"; do
-		baseline_is_uint "$baseline_budget_uint" || return 1
-		[ "$baseline_budget_uint" -ge 0 ] 2>/dev/null || return 1
-	done
-
-	case $baseline_budget_nginx_active in
-		true)
-			for baseline_budget_uint in \
-				"$baseline_budget_nginx_total_ms" \
-				"$baseline_budget_nginx_mean_us" \
-				"$baseline_budget_nginx_requests_per_second"; do
-				baseline_is_uint "$baseline_budget_uint" || return 1
-				[ "$baseline_budget_uint" -ge 0 ] 2>/dev/null || return 1
-			done
-			;;
-		false)
-			[ "$baseline_budget_nginx_total_ms" = not_measured ] && \
-				[ "$baseline_budget_nginx_mean_us" = not_measured ] && \
-				[ "$baseline_budget_nginx_requests_per_second" = not_measured ] || return 1
-			;;
-		*) return 1 ;;
-	esac
-}
-
-baseline_write_budget_row() {
-	baseline_budget_row_metric=$1
-	baseline_budget_row_enforcement=$2
-	baseline_budget_row_comparator=$3
-	baseline_budget_row_limit=$4
-	baseline_budget_row_actual=$5
-	baseline_budget_row_mode=${6:-evaluate}
-	case $baseline_budget_row_mode in
-		evaluate)
-			baseline_budget_compare "$baseline_budget_row_comparator" \
-				"$baseline_budget_row_actual" "$baseline_budget_row_limit" \
-				"$baseline_budget_row_enforcement" || return 1
-			baseline_budget_row_result=$baseline_budget_comparison_result
-			;;
-		skipped)
-			[ "$baseline_budget_row_actual" = not_measured ] || return 1
-			baseline_budget_row_result=skipped
-			;;
-		*) return 1 ;;
-	esac
-	printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
-		"$baseline_budget_row_metric" \
-		"$baseline_budget_row_enforcement" \
-		"$baseline_budget_row_comparator" \
-		"$baseline_budget_row_limit" \
-		"$baseline_budget_row_actual" \
-		"$baseline_budget_row_result"
-}
-
-baseline_write_budget_report() {
-	baseline_budget_result=pass
-	printf 'schema\tajo.baseline.budgets.v1\nprofile\tajo.baseline.digitalocean.phase2.v1\nmetric\tenforcement\tcomparator\tlimit\tactual\tresult\n' || return 1
-	baseline_write_budget_row artifact_source_bytes hard le 104857600 \
-		"$baseline_budget_artifact_source_bytes" || return 1
-	baseline_write_budget_row artifact_qcow2_bytes hard le 209715200 \
-		"$baseline_budget_artifact_qcow2_bytes" || return 1
-	baseline_write_budget_row artifact_qcow2_allocated_bytes hard le 209715200 \
-		"$baseline_budget_artifact_qcow2_allocated_bytes" || return 1
-	baseline_write_budget_row artifact_qcow2_virtual_bytes hard le 2147483648 \
-		"$baseline_budget_artifact_qcow2_virtual_bytes" || return 1
-	baseline_write_budget_row filesystem_used_kib hard le 196608 \
-		"$baseline_budget_filesystem_used_kib" || return 1
-	baseline_write_budget_row filesystem_reserved_kib hard le 131072 \
-		"$baseline_budget_filesystem_reserved_kib" || return 1
-	baseline_write_budget_row package_count hard le 112 \
-		"$baseline_budget_package_count" || return 1
-	baseline_write_budget_row package_installed_bytes hard le 184549376 \
-		"$baseline_budget_package_installed_bytes" || return 1
-	baseline_write_budget_row process_rss_sum_kib hard le 73728 \
-		"$baseline_budget_process_rss_sum_kib" || return 1
-	baseline_write_budget_row openrc_runlevel_link_count hard le 16 \
-		"$baseline_budget_openrc_runlevel_link_count" || return 1
-	baseline_write_budget_row openrc_enabled_service_count hard le 14 \
-		"$baseline_budget_openrc_enabled_service_count" || return 1
-	baseline_write_budget_row openrc_started_service_count hard le 12 \
-		"$baseline_budget_openrc_started_service_count" || return 1
-	baseline_write_budget_row build_duration_ms monitor le 45000 \
-		"$baseline_budget_build_duration_ms" || return 1
-	baseline_write_budget_row ssh_ready_duration_ms monitor le 10000 \
-		"$baseline_budget_ssh_ready_duration_ms" || return 1
-	baseline_write_budget_row bootstrap_ready_duration_ms monitor le 10000 \
-		"$baseline_budget_bootstrap_ready_duration_ms" || return 1
-	baseline_write_budget_row podman_pull_duration_ms monitor le 30000 \
-		"$baseline_budget_podman_pull_duration_ms" || return 1
-	baseline_write_budget_row podman_start_duration_ms monitor le 1000 \
-		"$baseline_budget_podman_start_duration_ms" || return 1
-	case $baseline_budget_nginx_active in
-		true) baseline_budget_nginx_mode=evaluate ;;
-		false) baseline_budget_nginx_mode=skipped ;;
-		*) return 1 ;;
-	esac
-	baseline_write_budget_row nginx_total_ms monitor le 500 \
-		"$baseline_budget_nginx_total_ms" "$baseline_budget_nginx_mode" || return 1
-	baseline_write_budget_row nginx_mean_us monitor le 5000 \
-		"$baseline_budget_nginx_mean_us" "$baseline_budget_nginx_mode" || return 1
-	baseline_write_budget_row nginx_requests_per_second monitor ge 200 \
-		"$baseline_budget_nginx_requests_per_second" \
-		"$baseline_budget_nginx_mode" || return 1
-	printf 'result\t%s\n' "$baseline_budget_result"
-}
-
-baseline_evaluate_budgets() {
-	baseline_load_budget_inputs || return 1
-	baseline_artifact_write_file budgets.tsv baseline_write_budget_report
-}
-
-baseline_validate_budget_evidence() {
-	baseline_load_budget_inputs || return 1
-	baseline_write_budget_report >/dev/null || return 1
-	[ "$(baseline_field_value budget_profile)" = \
-		ajo.baseline.digitalocean.phase2.v1 ] && \
-		[ "$(baseline_field_value budget_status)" = "$baseline_budget_result" ] || return 1
-	[ -f "$baseline_artifact_work_dir/budgets.tsv" ] && \
-		[ ! -L "$baseline_artifact_work_dir/budgets.tsv" ] || return 1
-	baseline_budget_expected_content=$(baseline_write_budget_report && \
-		printf '%s' .) || return 1
-	baseline_budget_actual_content=$(cat -- \
-		"$baseline_artifact_work_dir/budgets.tsv" && printf '%s' .) || return 1
-	[ "$baseline_budget_actual_content" = "$baseline_budget_expected_content" ]
-}
-
-baseline_has_schema() {
-	baseline_schema_file=$1
-	baseline_expected_schema=$2
-	baseline_schema_format=${3:-tsv}
-	if ! IFS= read -r baseline_schema_line < \
-		"$baseline_artifact_work_dir/$baseline_schema_file"; then
-		return 1
-	fi
-	case $baseline_schema_format in
-		text) [ "$baseline_schema_line" = "schema=$baseline_expected_schema" ] ;;
-		tsv) [ "$baseline_schema_line" = "schema	$baseline_expected_schema" ] ;;
-		*) return 1 ;;
-	esac
-}
-
-baseline_text_field_value() {
-	baseline_text_file=$1
-	baseline_text_key=$2
-	awk -F '=' -v lookup_key="$baseline_text_key" '
-		$1 == lookup_key { value = $2; count++ }
-		END { if (count == 1) print value; else exit 1 }
-	' "$baseline_artifact_work_dir/$baseline_text_file" 2>/dev/null
-}
-
-baseline_validate_host_text() {
-	baseline_host_file=$1
+monotonic_ms() {
 	awk '
-		function uint(candidate) { return candidate ~ /^[0-9]+$/ }
-		BEGIN {
-			keys["schema"] = 1
-			keys["captured_at_unix"] = 1
-			keys["kernel_release"] = 1
-			keys["alpine_release_file_status"] = 1
-			keys["alpine_release"] = 1
-			keys["uptime_seconds"] = 1
-			keys["cpu_logical_count"] = 1
-			keys["memory_total_kib"] = 1
-			keys["memory_available_kib"] = 1
-			keys["processes_sampled"] = 1
-			keys["processes_skipped"] = 1
-			keys["process_rss_sum_kib"] = 1
-			keys["root_total_kib"] = 1
-			keys["root_used_kib"] = 1
-			keys["root_available_kib"] = 1
-			keys["apk_installed_packages"] = 1
-			keys["openrc_runlevel_links"] = 1
-		}
-		{
-			separator = index($0, "=")
-			key = substr($0, 1, separator - 1)
-			field_value = substr($0, separator + 1)
-			if (separator < 2 || index(field_value, "=") || !(key in keys) ||
-			    seen[key]++ || (field_value == "" && key != "alpine_release")) {
-				bad = 1
-				next
-			}
-			value[key] = field_value
-		}
-		END {
-			if (bad || NR != 17 || value["schema"] != "ajo.metrics.host.v2" ||
-			    value["kernel_release"] !~ /^[A-Za-z0-9][A-Za-z0-9._+-]*$/ ||
-			    (value["alpine_release_file_status"] != "present" &&
-			     value["alpine_release_file_status"] != "absent") ||
-			    (value["alpine_release_file_status"] == "present" &&
-			     value["alpine_release"] !~ /^[A-Za-z0-9][A-Za-z0-9._+-]*$/) ||
-			    (value["alpine_release_file_status"] == "absent" &&
-			     value["alpine_release"] != "")) exit 1
-			numeric = "captured_at_unix uptime_seconds cpu_logical_count memory_total_kib memory_available_kib processes_sampled processes_skipped process_rss_sum_kib root_total_kib root_used_kib root_available_kib apk_installed_packages openrc_runlevel_links"
-			split(numeric, numeric_keys, " ")
-			for (numeric_index in numeric_keys)
-				if (!uint(value[numeric_keys[numeric_index]])) exit 1
-			if (value["captured_at_unix"] + 0 < 1 ||
-			    value["cpu_logical_count"] + 0 < 1 ||
-			    value["memory_total_kib"] + 0 < 1 ||
-			    value["memory_available_kib"] + 0 > value["memory_total_kib"] + 0 ||
-			    value["processes_sampled"] + 0 < 1 ||
-			    value["root_total_kib"] + 0 < 1 ||
-			    value["root_used_kib"] + value["root_available_kib"] >
-			    value["root_total_kib"] + 0 ||
-			    value["apk_installed_packages"] + 0 < 1 ||
-			    value["openrc_runlevel_links"] + 0 < 1) exit 1
-		}
-	' "$baseline_artifact_work_dir/$baseline_host_file" >/dev/null 2>&1
-}
-
-baseline_validate_artifact_evidence() {
-	baseline_expected_source_encoding=$(baseline_field_value artifact_source_encoding) || return 1
-	baseline_expected_source_bytes=$(baseline_field_value artifact_source_bytes) || return 1
-	baseline_expected_source_sha256=$(baseline_field_value artifact_source_sha256) || return 1
-	baseline_expected_qcow2_bytes=$(baseline_field_value artifact_qcow2_bytes) || return 1
-	baseline_expected_qcow2_allocated=$(baseline_field_value artifact_qcow2_allocated_bytes) || return 1
-	baseline_expected_qcow2_virtual=$(baseline_field_value artifact_qcow2_virtual_bytes) || return 1
-	baseline_expected_qcow2_sha256=$(baseline_field_value artifact_qcow2_sha256) || return 1
-	awk -F '\t' \
-		-v source_encoding="$baseline_expected_source_encoding" \
-		-v source_bytes="$baseline_expected_source_bytes" \
-		-v source_sha256="$baseline_expected_source_sha256" \
-		-v qcow2_bytes="$baseline_expected_qcow2_bytes" \
-		-v qcow2_allocated="$baseline_expected_qcow2_allocated" \
-		-v qcow2_virtual="$baseline_expected_qcow2_virtual" \
-		-v qcow2_sha256="$baseline_expected_qcow2_sha256" '
-		NF != 2 { bad = 1 }
-		NR == 1 && ($1 != "schema" || $2 != "ajo.baseline.artifact.v1") { bad = 1 }
-		NR == 2 && ($1 != "source_encoding" || $2 != source_encoding) { bad = 1 }
-		NR == 3 && ($1 != "source_bytes" || $2 != source_bytes) { bad = 1 }
-		NR == 4 && ($1 != "source_sha256" || $2 != source_sha256) { bad = 1 }
-		NR == 5 && ($1 != "qcow2_file_bytes" || $2 != qcow2_bytes) { bad = 1 }
-		NR == 6 && ($1 != "qcow2_allocated_bytes" || $2 != qcow2_allocated) { bad = 1 }
-		NR == 7 && ($1 != "qcow2_virtual_bytes" || $2 != qcow2_virtual) { bad = 1 }
-		NR == 8 && ($1 != "qcow2_sha256" || $2 != qcow2_sha256) { bad = 1 }
-		END { if (bad || NR != 8) exit 1 }
-	' "$baseline_artifact_work_dir/artifact.tsv" >/dev/null 2>&1
-}
-
-baseline_validate_builder_evidence() {
-	baseline_expected_builder_kernel=$(baseline_field_value builder_kernel_release) || return 1
-	baseline_expected_builder_alpine=$(baseline_field_value builder_alpine_release) || return 1
-	baseline_expected_builder_qemu=$(baseline_field_value builder_qemu_version) || return 1
-	baseline_expected_builder_apk=$(baseline_field_value builder_apk_version) || return 1
-	baseline_expected_qemu_machine=$(baseline_field_value qemu_machine) || return 1
-	baseline_expected_qemu_acceleration=$(baseline_field_value qemu_acceleration) || return 1
-	awk -F '\t' \
-		-v kernel="$baseline_expected_builder_kernel" \
-		-v alpine="$baseline_expected_builder_alpine" \
-		-v qemu="$baseline_expected_builder_qemu" \
-		-v apk="$baseline_expected_builder_apk" \
-		-v machine="$baseline_expected_qemu_machine" \
-		-v acceleration="$baseline_expected_qemu_acceleration" '
-		NF != 2 { bad = 1 }
-		NR == 1 && ($1 != "schema" || $2 != "ajo.baseline.builder.v1") { bad = 1 }
-		NR == 2 && ($1 != "kernel_release" || $2 != kernel) { bad = 1 }
-		NR == 3 && ($1 != "alpine_release" || $2 != alpine) { bad = 1 }
-		NR == 4 && ($1 != "qemu_version" || $2 != qemu) { bad = 1 }
-		NR == 5 && ($1 != "apk_version" || $2 != apk) { bad = 1 }
-		NR == 6 && ($1 != "qemu_machine" || $2 != machine) { bad = 1 }
-		NR == 7 && ($1 != "qemu_acceleration" || $2 != acceleration) { bad = 1 }
-		END { if (bad || NR != 7) exit 1 }
-	' "$baseline_artifact_work_dir/builder.tsv" >/dev/null 2>&1 || return 1
-	[ "$(baseline_text_field_value builder-host.txt kernel_release)" = \
-		"$baseline_expected_builder_kernel" ] &&
-		[ "$(baseline_text_field_value builder-host.txt \
-			alpine_release_file_status)" = present ] &&
-		[ "$(baseline_text_field_value builder-host.txt alpine_release)" = \
-		"$baseline_expected_builder_alpine" ]
-}
-
-baseline_validate_filesystem_evidence() {
-	baseline_expected_total=$(baseline_field_value filesystem_total_kib) || return 1
-	baseline_expected_used=$(baseline_field_value filesystem_used_kib) || return 1
-	baseline_expected_available=$(baseline_field_value filesystem_available_kib) || return 1
-	baseline_expected_reserved=$(baseline_field_value filesystem_reserved_kib) || return 1
-	awk -F '\t' \
-		-v total="$baseline_expected_total" \
-		-v used="$baseline_expected_used" \
-		-v available="$baseline_expected_available" \
-		-v reserved="$baseline_expected_reserved" '
-		NF != 2 { bad = 1 }
-		NR == 1 && ($1 != "schema" || $2 != "ajo.baseline.filesystem.v1") { bad = 1 }
-		NR == 2 && ($1 != "total_kib" || $2 != total) { bad = 1 }
-		NR == 3 && ($1 != "used_kib" || $2 != used) { bad = 1 }
-		NR == 4 && ($1 != "available_kib" || $2 != available) { bad = 1 }
-		NR == 5 && ($1 != "reserved_kib" || $2 != reserved) { bad = 1 }
-		END {
-			if (bad || NR != 5 || total !~ /^[0-9]+$/ || used !~ /^[0-9]+$/ ||
-			    available !~ /^[0-9]+$/ || reserved !~ /^[0-9]+$/ || total < 1 ||
-			    used + available + reserved != total) exit 1
-		}
-	' "$baseline_artifact_work_dir/filesystem.tsv" >/dev/null 2>&1
-}
-
-baseline_validate_packages_evidence() {
-	baseline_expected_package_count=$(baseline_field_value package_count) || return 1
-	baseline_expected_package_bytes=$(baseline_field_value package_installed_bytes) || return 1
-	awk -F '\t' \
-		-v expected_count="$baseline_expected_package_count" \
-		-v expected_bytes="$baseline_expected_package_bytes" '
-		NR == 1 {
-			if ($0 != "schema\tajo.baseline.packages.v1") bad = 1
-			next
-		}
-		NR == 2 {
-			if ($0 != "name\tversion\tinstalled_bytes\tdirect_dependencies\tprovided_capabilities") bad = 1
-			next
-		}
-		{
-			line = $0
-			tabs = gsub(/\t/, "", line)
-			if (tabs != 4 || $1 !~ /^[^[:space:]]+$/ ||
-			    $2 !~ /^[^[:space:]]+$/ || $3 !~ /^[0-9]+$/ ||
-			    $4 !~ /^[ -~]*$/ || $5 !~ /^[ -~]*$/ || seen[$1]++) {
-				bad = 1
-				next
-			}
-			count++
-			bytes += $3
-		}
-		END {
-			if (bad || NR < 3 || expected_count !~ /^[0-9]+$/ ||
-			    expected_bytes !~ /^[0-9]+$/ || count != expected_count ||
-			    bytes != expected_bytes) exit 1
-		}
-	' "$baseline_artifact_work_dir/packages.tsv" >/dev/null 2>&1
-}
-
-baseline_validate_package_closures_evidence() {
-	baseline_expected_package_count=$(baseline_field_value package_count) || return 1
-	baseline_expected_package_bytes=$(baseline_field_value package_installed_bytes) || return 1
-	baseline_apk_command=$(command -v apk 2>/dev/null) || return 1
-	case $baseline_apk_command in
-		/*) ;;
-		*) return 1 ;;
-	esac
-	case $baseline_apk_command in
-		*[!A-Za-z0-9_./-]*) return 1 ;;
-	esac
-	[ -x "$baseline_apk_command" ] || return 1
-	awk -F '\t' \
-		-v expected_count="$baseline_expected_package_count" \
-		-v expected_bytes="$baseline_expected_package_bytes" '
-		function requirement_name(requirement, position) {
-			position = match(requirement, /[<>=~@]/)
-			if (position) return substr(requirement, 1, position - 1)
-			return requirement
-		}
-		function target_satisfies(requirement, target, capability_count,
-			capability_index, capabilities, capability) {
-			requirement = requirement_name(requirement)
-			if (target == requirement) return 1
-			capability_count = package_provides[target] == "" ? 0 : \
-				split(package_provides[target], capabilities, " ")
-			for (capability_index = 1;
-				capability_index <= capability_count; capability_index++) {
-				capability = requirement_name(capabilities[capability_index])
-				if (capability == requirement) return 1
-			}
-			return 0
-		}
-		FILENAME == ARGV[1] {
-			if (FNR <= 2) next
-			if (NF != 5 || $1 !~ /^[^[:space:]]+$/ ||
-				$2 !~ /^[^[:space:]]+$/ || $3 !~ /^[0-9]+$/ ||
-				($1 in package_version)) {
-				bad = 1
-				next
-			}
-			package_version[$1] = $2
-			package_bytes[$1] = $3
-			package_dependencies[$1] = $4
-			package_provides[$1] = $5
-			package_order[++package_count] = $1
-			next
-		}
-		FNR == 1 {
-			if ($0 != "schema\tajo.baseline.package-closures.v1") bad = 1
-			next
-		}
-		FNR == 2 {
-			if ($0 != "name\tversion\tinstalled_bytes\tresolved_dependencies\tdependency_closure_count\tdependency_closure_installed_bytes") bad = 1
-			next
-		}
-		{
-			if (NF != 6 || !($1 in package_version) || closure_seen[$1]++ ||
-				(previous_name != "" && $1 <= previous_name) ||
-				$2 != package_version[$1] || $3 != package_bytes[$1] ||
-				$5 !~ /^[0-9]+$/ || $6 !~ /^[0-9]+$/ ||
-				$5 > package_count - 1 || $6 > expected_bytes - $3) {
-				bad = 1
-				next
-			}
-			direct_count = $4 == "" ? 0 : split($4, direct, " ")
-			for (direct_index = 1; direct_index <= direct_count; direct_index++) {
-				dependency = direct[direct_index]
-				if (dependency == "" || !(dependency in package_version) ||
-					(direct_index > 1 && dependency <= direct[direct_index - 1])) {
-					bad = 1
-					continue
-				}
-				adjacency[$1 SUBSEP direct_index] = dependency
-			}
-			adjacency_count[$1] = direct_count
-			recorded_closure_count[$1] = $5
-			recorded_closure_bytes[$1] = $6
-			previous_name = $1
-			closure_row_count++
-		}
-		END {
-			if (bad || expected_count !~ /^[0-9]+$/ ||
-				expected_bytes !~ /^[0-9]+$/ || package_count != expected_count ||
-				closure_row_count != expected_count) exit 1
-			for (package_index = 1; package_index <= package_count; package_index++) {
-				root = package_order[package_index]
-				requirement_count = package_dependencies[root] == "" ? 0 : \
-					split(package_dependencies[root], requirements, " ")
-				for (requirement_index = 1;
-					requirement_index <= requirement_count; requirement_index++) {
-					requirement = requirements[requirement_index]
-					if (requirement == "" || substr(requirement, 1, 1) == "!") continue
-					requirement_matched = 0
-					for (direct_index = 1;
-						direct_index <= adjacency_count[root]; direct_index++) {
-						dependency = adjacency[root SUBSEP direct_index]
-						if (target_satisfies(requirement, dependency))
-							requirement_matched = 1
-					}
-					if (!requirement_matched) bad = 1
-				}
-				for (direct_index = 1;
-					direct_index <= adjacency_count[root]; direct_index++) {
-					dependency = adjacency[root SUBSEP direct_index]
-					dependency_matched = 0
-					for (requirement_index = 1;
-						requirement_index <= requirement_count; requirement_index++) {
-						requirement = requirements[requirement_index]
-						if (requirement != "" && substr(requirement, 1, 1) != "!" &&
-							target_satisfies(requirement, dependency))
-							dependency_matched = 1
-					}
-					if (!dependency_matched) bad = 1
-				}
-
-				seen[root SUBSEP root] = 1
-				closure_count = closure_bytes = 0
-				closure_changed = 1
-				while (closure_changed) {
-					closure_changed = 0
-					for (closure_index = 1;
-						closure_index <= package_count; closure_index++) {
-						current = package_order[closure_index]
-						if (!((root SUBSEP current) in seen)) continue
-						for (direct_index = 1;
-							direct_index <= adjacency_count[current]; direct_index++) {
-							dependency = adjacency[current SUBSEP direct_index]
-							if ((root SUBSEP dependency) in seen) continue
-							seen[root SUBSEP dependency] = 1
-							closure_count++
-							closure_bytes += package_bytes[dependency]
-							closure_changed = 1
-						}
-					}
-				}
-				if (closure_count != recorded_closure_count[root] ||
-					closure_bytes != recorded_closure_bytes[root]) bad = 1
-			}
-			if (bad) exit 1
-		}
-	' "$baseline_artifact_work_dir/packages.tsv" \
-		"$baseline_artifact_work_dir/package-closures.tsv" >/dev/null 2>&1 || return 1
-
-	if ! awk -F '\t' '
-		function constraint_name(constraint, position) {
-			position = match(constraint, /[<>=~@]/)
-			if (position) return substr(constraint, 1, position - 1)
-			return constraint
-		}
-		function constraint_operator(constraint, position, suffix, operator) {
-			position = match(constraint, /[<>=~]/)
-			if (!position) return ""
-			suffix = substr(constraint, position)
-			operator = suffix
-			sub(/[^<>=~].*$/, "", operator)
-			return operator
-		}
-		function constraint_version(constraint, position, suffix, operator) {
-			position = match(constraint, /[<>=~]/)
-			if (!position) return ""
-			suffix = substr(constraint, position)
-			operator = suffix
-			sub(/[^<>=~].*$/, "", operator)
-			return substr(suffix, length(operator) + 1)
-		}
-		function capability_is_canonical(capability, name, operator, version) {
-			if (capability == "" || capability ~ /[[:space:]@]/) return 0
-			name = constraint_name(capability)
-			operator = constraint_operator(capability)
-			version = constraint_version(capability)
-			if (name == "") return 0
-			if (operator == "") return capability == name
-			return operator == "=" && version ~ \
-				/^[0-9][A-Za-z0-9._+~-]*$/ && \
-				capability == name "=" version
-		}
-		function requirement_is_supported(requirement, body, position, prefix,
-			tag_position, name, tag, operator, version) {
-			body = substr(requirement, 1, 1) == "!" ? substr(requirement, 2) : \
-				requirement
-			if (body == "") return 0
-			position = match(body, /[<>=~]/)
-			prefix = position ? substr(body, 1, position - 1) : body
-			tag_position = index(prefix, "@")
-			if (tag_position) {
-				name = substr(prefix, 1, tag_position - 1)
-				tag = substr(prefix, tag_position + 1)
-				if (tag == "" || index(tag, "@")) return 0
-			} else {
-				name = prefix
-				tag = ""
-			}
-			if (name == "" || name ~ /[!<>=~@[:space:]]/ ||
-				tag ~ /[!<>=~@[:space:]]/) return 0
-			operator = constraint_operator(body)
-			version = constraint_version(body)
-			if (!position) return operator == "" && version == ""
-			if (operator != "=" && operator != "<" && operator != "<=" &&
-				operator != ">" && operator != ">=") return 0
-			return version ~ /^[0-9][A-Za-z0-9._+~-]*$/
-		}
-		function emit_candidate(requirement, target, requirement_name, operator,
-			expected, capability_count, capability_index, capabilities,
-			capability, capability_name, capability_operator,
-			capability_version) {
-			requirement_name = constraint_name(requirement)
-			operator = constraint_operator(requirement)
-			expected = constraint_version(requirement)
-			if (target == requirement_name) {
-				if (operator == "") print "candidate", "any", "-", "-"
-				else print "candidate", operator, package_version[target], expected
-			}
-			capability_count = package_provides[target] == "" ? 0 : \
-				split(package_provides[target], capabilities, " ")
-			for (capability_index = 1;
-				capability_index <= capability_count; capability_index++) {
-				capability = capabilities[capability_index]
-				capability_name = constraint_name(capability)
-				if (capability_name != requirement_name) continue
-				capability_operator = constraint_operator(capability)
-				capability_version = constraint_version(capability)
-				if (operator == "") {
-					print "candidate", "any", "-", "-"
-				} else if (capability_operator == "=" &&
-					capability_version != "") {
-					print "candidate", operator, capability_version, expected
-				}
-			}
-		}
-		BEGIN { OFS = "\t" }
-		FILENAME == ARGV[1] {
-			if (FNR <= 2) next
-			package_version[$1] = $2
-			package_dependencies[$1] = $4
-			package_provides[$1] = $5
-			package_order[++package_count] = $1
-			validation_version[++validation_version_count] = $2
-			requirement_count = $4 == "" ? 0 : split($4, requirements, " ")
-			for (requirement_index = 1;
-				requirement_index <= requirement_count; requirement_index++) {
-				requirement = requirements[requirement_index]
-				if (!requirement_is_supported(requirement)) {
-					generation_bad = 1
-				} else if (constraint_operator(requirement) != "") {
-					validation_version[++validation_version_count] = \
-						constraint_version(requirement)
-				}
-			}
-			capability_count = $5 == "" ? 0 : split($5, capabilities, " ")
-			for (capability_index = 1;
-				capability_index <= capability_count; capability_index++) {
-				capability = capabilities[capability_index]
-				if (!capability_is_canonical(capability)) {
-					generation_bad = 1
-				} else if (constraint_operator(capability) == "=") {
-					validation_version[++validation_version_count] = \
-						constraint_version(capability)
-				}
-			}
-			next
-		}
-		FNR <= 2 { next }
-		{
-			direct_count = $4 == "" ? 0 : split($4, direct, " ")
-			for (direct_index = 1; direct_index <= direct_count; direct_index++)
-				adjacency[$1 SUBSEP direct_index] = direct[direct_index]
-			adjacency_count[$1] = direct_count
-		}
-		END {
-			if (generation_bad) exit 1
-			for (validation_index = 1;
-				validation_index <= validation_version_count; validation_index++)
-				print "version", "-", validation_version[validation_index], "-"
-			for (package_index = 1; package_index <= package_count; package_index++) {
-				root = package_order[package_index]
-				requirement_count = package_dependencies[root] == "" ? 0 : \
-					split(package_dependencies[root], requirements, " ")
-				for (requirement_index = 1;
-					requirement_index <= requirement_count; requirement_index++) {
-					requirement = requirements[requirement_index]
-					if (requirement == "") continue
-					if (substr(requirement, 1, 1) == "!") {
-						requirement = substr(requirement, 2)
-						if (requirement == "") exit 1
-						print "negative", "-", "-", "-"
-						for (target_index = 1;
-							target_index <= package_count; target_index++)
-							emit_candidate(requirement,
-								package_order[target_index])
-						print "negative-end", "-", "-", "-"
-						continue
-					}
-					print "group", "-", "-", "-"
-					for (direct_index = 1;
-						direct_index <= adjacency_count[root]; direct_index++)
-						emit_candidate(requirement,
-							adjacency[root SUBSEP direct_index])
-					print "end", "-", "-", "-"
-				}
-				for (direct_index = 1;
-					direct_index <= adjacency_count[root]; direct_index++) {
-					target = adjacency[root SUBSEP direct_index]
-					print "group", "-", "-", "-"
-					for (requirement_index = 1;
-						requirement_index <= requirement_count; requirement_index++) {
-						requirement = requirements[requirement_index]
-						if (requirement == "" || substr(requirement, 1, 1) == "!")
-							continue
-						emit_candidate(requirement, target)
-					}
-					print "end", "-", "-", "-"
-				}
-			}
-			print "complete", "-", "-", "-"
-		}
-	' "$baseline_artifact_work_dir/packages.tsv" \
-		"$baseline_artifact_work_dir/package-closures.tsv" 2>/dev/null | (
-		version_group_state=idle
-		version_group_pass=false
-		version_worklist_complete=false
-		set --
-		while IFS='	' read -r version_record version_operator \
-			version_actual version_expected version_extra; do
-			[ -z "$version_extra" ] || exit 1
-			case $version_record in
-				version)
-					[ "$version_group_state" = idle ] && \
-						[ "$version_operator:$version_expected" = '-:-' ] || exit 1
-					case $version_actual in
-						[0-9]*) ;;
-						*) exit 1 ;;
-					esac
-					case $version_actual in
-						*[!A-Za-z0-9._+~-]*) exit 1 ;;
-					esac
-					set -- "$@" "$version_actual"
-					;;
-				group)
-					[ "$version_group_state" = idle ] && \
-						[ "$version_operator:$version_actual:$version_expected" = '-:-:-' ] || \
-						exit 1
-					version_group_state=active
-					version_group_pass=false
-					;;
-				negative)
-					[ "$version_group_state" = idle ] && \
-						[ "$version_operator:$version_actual:$version_expected" = '-:-:-' ] || \
-						exit 1
-					version_group_state=negative
-					version_group_pass=false
-					;;
-				candidate)
-					case $version_group_state in
-						active|negative) ;;
-						*) exit 1 ;;
-					esac
-					if [ "$version_operator:$version_actual:$version_expected" = 'any:-:-' ]; then
-						version_group_pass=true
-						continue
-					fi
-					case $version_operator in
-						'='|'<'|'<='|'>'|'>=') ;;
-						*) exit 1 ;;
-					esac
-					case $version_actual in
-						[0-9]*) ;;
-						*) exit 1 ;;
-					esac
-					case $version_actual in
-						*[!A-Za-z0-9._+~-]*) exit 1 ;;
-					esac
-					case $version_expected in
-						[0-9]*) ;;
-						*) exit 1 ;;
-					esac
-					case $version_expected in
-						*[!A-Za-z0-9._+~-]*) exit 1 ;;
-					esac
-					version_relation=$(
-						"$baseline_apk_command" version -t -- \
-							"$version_actual" "$version_expected" 2>/dev/null
-					) || exit 1
-					case $version_relation in
-						'<'|'='|'>') ;;
-						*) exit 1 ;;
-					esac
-					case $version_operator:$version_relation in
-						'=:='|'<:<'|'<=:<'|'<=:='|'>:>'|'>=:>'|'>=:=')
-							version_group_pass=true
-							;;
-					esac
-					;;
-				end)
-					[ "$version_group_state" = active ] && \
-						[ "$version_group_pass" = true ] && \
-						[ "$version_operator:$version_actual:$version_expected" = '-:-:-' ] || \
-						exit 1
-					version_group_state=idle
-					;;
-				negative-end)
-					[ "$version_group_state" = negative ] && \
-						[ "$version_group_pass" = false ] && \
-						[ "$version_operator:$version_actual:$version_expected" = '-:-:-' ] || \
-						exit 1
-					version_group_state=idle
-					;;
-				complete)
-					[ "$version_group_state" = idle ] && \
-						[ "$version_worklist_complete" = false ] && \
-						[ "$version_operator:$version_actual:$version_expected" = '-:-:-' ] || \
-						exit 1
-					version_worklist_complete=true
-					;;
-				*) exit 1 ;;
-			esac
-		done
-		[ "$version_group_state" = idle ] && \
-			[ "$version_worklist_complete" = true ] && \
-			[ "$#" -gt 0 ] && \
-			"$baseline_apk_command" version -c -- "$@" >/dev/null 2>&1
-	); then
-		return 1
-	fi
-}
-
-baseline_validate_processes_evidence() {
-	baseline_expected_process_sampled=$(baseline_field_value process_sampled_count) || return 1
-	baseline_expected_process_skipped=$(baseline_field_value process_skipped_count) || return 1
-	baseline_expected_process_rss=$(baseline_field_value process_rss_sum_kib) || return 1
-	baseline_expected_process_excluded=$(baseline_field_value process_excluded_count) || return 1
-	baseline_expected_process_excluded_rss=$(baseline_field_value process_excluded_rss_sum_kib) || return 1
-	awk -F '\t' \
-		-v expected_sampled="$baseline_expected_process_sampled" \
-		-v expected_skipped="$baseline_expected_process_skipped" \
-		-v expected_rss="$baseline_expected_process_rss" \
-		-v expected_excluded="$baseline_expected_process_excluded" \
-		-v expected_excluded_rss="$baseline_expected_process_excluded_rss" '
-		NR == 1 {
-			if ($0 != "schema\tajo.baseline.processes.v2") bad = 1
-			next
-		}
-		NR == 2 {
-			if ($0 != "pid\tppid\tname\trss_kib\tdisposition\treason") bad = 1
-			next
-		}
-		$1 ~ /^[0-9]+$/ && summary == 0 {
-			if (NF != 6 || $1 < 1 || $3 !~ /^[ -~]+$/ || seen_pid[$1]++ ||
-			    (previous_pid != "" && $1 <= previous_pid)) bad = 1
-			else if ($5 == "sampled" &&
-			    ($6 == "idle" || ($6 == "kernel_thread" && $4 ~ /^0$/)) &&
-			    $2 ~ /^[0-9]+$/ && $4 ~ /^[0-9]+$/) {
-				sampled++
-				rss += $4
-				sampled_pid[$1] = 1
-			} else if ($5 == "excluded" &&
-			    ($6 == "collector" || $6 == "session_ancestor") &&
-			    $2 ~ /^[0-9]+$/ && $4 ~ /^[0-9]+$/) {
-				excluded++
-				excluded_rss += $4
-				excluded_pid[$1] = 1
-				excluded_parent[$1] = $2
-				excluded_reason[$1] = $6
-				if ($6 == "collector") {
-					collector_count++
-					collector_pid = $1
-				}
-			} else if ($5 == "skipped" && $6 == "unavailable" &&
-			    ($2 == "unavailable" || $2 ~ /^[0-9]+$/) &&
-			    ($4 == "unavailable" || $4 ~ /^[0-9]+$/) &&
-			    ($2 == "unavailable" || $3 == "unavailable" ||
-			     $4 == "unavailable")) {
-				skipped++
-			} else bad = 1
-			previous_pid = $1
-			next
-		}
-		$1 == "sampled_count" && summary == 0 {
-			if (NF != 2 || $2 !~ /^[0-9]+$/ || $2 != sampled) bad = 1
-			recorded_sampled = $2
-			summary = 1
-			next
-		}
-		$1 == "skipped_count" && summary == 1 {
-			if (NF != 2 || $2 !~ /^[0-9]+$/ || $2 != skipped) bad = 1
-			recorded_skipped = $2
-			summary = 2
-			next
-		}
-		$1 == "rss_sum_kib" && summary == 2 {
-			if (NF != 2 || $2 !~ /^[0-9]+$/ || $2 != rss) bad = 1
-			recorded_rss = $2
-			summary = 3
-			next
-		}
-		$1 == "excluded_count" && summary == 3 {
-			if (NF != 2 || $2 !~ /^[0-9]+$/ || $2 != excluded) bad = 1
-			recorded_excluded = $2
-			summary = 4
-			next
-		}
-		$1 == "excluded_rss_sum_kib" && summary == 4 {
-			if (NF != 2 || $2 !~ /^[0-9]+$/ || $2 != excluded_rss) bad = 1
-			recorded_excluded_rss = $2
-			summary = 5
-			next
-		}
-		{ bad = 1 }
-		END {
-			if (collector_count != 1) bad = 1
-			ancestry = excluded_parent[collector_pid]
-			ancestry_count = 1
-			while (ancestry in excluded_pid) {
-				if (excluded_reason[ancestry] != "session_ancestor" ||
-				    ancestry_seen[ancestry]++) {
-					bad = 1
-					break
-				}
-				ancestry_count++
-				ancestry = excluded_parent[ancestry]
-			}
-			if (ancestry_count != excluded ||
-			    (ancestry > 1 && !(ancestry in sampled_pid))) bad = 1
-			if (bad || summary != 5 || sampled < 1 || excluded < 1 ||
-			    recorded_sampled != expected_sampled ||
-			    recorded_skipped != expected_skipped || skipped != expected_skipped ||
-			    recorded_rss != expected_rss ||
-			    recorded_excluded != expected_excluded ||
-			    recorded_excluded_rss != expected_excluded_rss) exit 1
-		}
-	' "$baseline_artifact_work_dir/processes.tsv" >/dev/null 2>&1
-}
-
-baseline_validate_services_evidence() {
-	baseline_expected_runlevel_links=$(baseline_field_value openrc_runlevel_link_count) || return 1
-	baseline_expected_enabled_services=$(baseline_field_value openrc_enabled_service_count) || return 1
-	baseline_expected_started_services=$(baseline_field_value openrc_started_service_count) || return 1
-	baseline_expected_nginx_active=$(baseline_field_value nginx_active) || return 1
-	baseline_expected_nginx_probe=$(baseline_field_value nginx_probe_status) || return 1
-	awk -F '\t' \
-		-v expected_links="$baseline_expected_runlevel_links" \
-		-v expected_enabled="$baseline_expected_enabled_services" \
-		-v expected_started="$baseline_expected_started_services" \
-		-v nginx_active="$baseline_expected_nginx_active" \
-		-v nginx_probe="$baseline_expected_nginx_probe" '
-		NR == 1 {
-			if ($0 != "schema\tajo.baseline.services.v1") bad = 1
-			next
-		}
-		NR == 2 {
-			if ($0 != "runlevel\tservice\tenabled\tstarted") bad = 1
-			next
-		}
-		$1 == "runlevel_link_count" && summary == 0 {
-			if (NF != 2 || $2 !~ /^[0-9]+$/ || $2 != links) bad = 1
-			recorded_links = $2
-			summary = 1
-			next
-		}
-		$1 == "enabled_service_count" && summary == 1 {
-			if (NF != 2 || $2 !~ /^[0-9]+$/ || $2 != enabled) bad = 1
-			recorded_enabled = $2
-			summary = 2
-			next
-		}
-		$1 == "started_service_count" && summary == 2 {
-			if (NF != 2 || $2 !~ /^[0-9]+$/ || $2 != started) bad = 1
-			recorded_started = $2
-			summary = 3
-			next
-		}
-		summary == 0 {
-			link_key = $1 "\t" $2
-			if (NF != 4 || $1 !~ /^[A-Za-z0-9][A-Za-z0-9_.:-]*$/ ||
-			    $2 !~ /^[A-Za-z0-9][A-Za-z0-9_.:-]*$/ ||
-			    ($3 != "true" && $3 != "false") ||
-			    ($4 != "true" && $4 != "false") ||
-			    ($3 == "false" && $4 != "false") || seen_link[link_key]++) {
-				bad = 1
-				next
-			}
-			links++
-			if ($3 == "true") {
-				if (!($2 in enabled_service)) {
-					enabled_service[$2] = 1
-					service_started[$2] = $4
-					enabled++
-					if ($4 == "true") started++
-				} else if (service_started[$2] != $4) {
-					bad = 1
-				}
-			}
-			if ($2 == "nginx" && $3 == "true" && $4 == "true") nginx_started = 1
-			next
-		}
-		{ bad = 1 }
-		END {
-			if (bad || summary != 3 || links < 1 || enabled < 1 ||
-			    recorded_links != expected_links ||
-			    recorded_enabled != expected_enabled ||
-			    recorded_started != expected_started) exit 1
-			if (nginx_started && (nginx_active != "true" || nginx_probe != "pass")) exit 1
-			if (nginx_active == "true" && !nginx_started) exit 1
-			if (nginx_active == "false" && nginx_started) exit 1
-		}
-	' "$baseline_artifact_work_dir/services.tsv" >/dev/null 2>&1
-}
-
-baseline_validate_workload_evidence() {
-	baseline_expected_reference=$(baseline_field_value container_reference) || return 1
-	baseline_expected_digest=$(baseline_field_value container_digest) || return 1
-	baseline_expected_resolved=$(baseline_field_value container_resolved_digest) || return 1
-	baseline_expected_pull_timeout=$(baseline_field_value podman_pull_timeout_seconds) || return 1
-	baseline_expected_pull_status=$(baseline_field_value podman_pull_status) || return 1
-	baseline_expected_pull_duration=$(baseline_field_value podman_pull_duration_ms) || return 1
-	baseline_expected_start_timeout=$(baseline_field_value podman_start_timeout_seconds) || return 1
-	baseline_expected_start_status=$(baseline_field_value podman_start_status) || return 1
-	baseline_expected_start_duration=$(baseline_field_value podman_start_duration_ms) || return 1
-	awk -F '\t' \
-		-v reference="$baseline_expected_reference" \
-		-v digest="$baseline_expected_digest" \
-		-v resolved="$baseline_expected_resolved" \
-		-v pull_timeout="$baseline_expected_pull_timeout" \
-		-v pull_status="$baseline_expected_pull_status" \
-		-v pull_duration="$baseline_expected_pull_duration" \
-		-v start_timeout="$baseline_expected_start_timeout" \
-		-v start_status="$baseline_expected_start_status" \
-		-v start_duration="$baseline_expected_start_duration" '
-		NF != 2 { bad = 1 }
-		NR == 1 && ($1 != "schema" || $2 != "ajo.baseline.workload.v1") { bad = 1 }
-		NR == 2 && ($1 != "reference" || $2 != reference) { bad = 1 }
-		NR == 3 && ($1 != "expected_digest" || $2 != digest) { bad = 1 }
-		NR == 4 && ($1 != "resolved_digest" || $2 != resolved) { bad = 1 }
-		NR == 5 && ($1 != "pull_timeout_seconds" || $2 != pull_timeout) { bad = 1 }
-		NR == 6 && ($1 != "pull_status" || $2 != pull_status) { bad = 1 }
-		NR == 7 && ($1 != "pull_duration_ms" || $2 != pull_duration) { bad = 1 }
-		NR == 8 && ($1 != "start_timeout_seconds" || $2 != start_timeout) { bad = 1 }
-		NR == 9 && ($1 != "start_status" || $2 != start_status) { bad = 1 }
-		NR == 10 && ($1 != "start_duration_ms" || $2 != start_duration) { bad = 1 }
-		END { if (bad || NR != 10) exit 1 }
-	' "$baseline_artifact_work_dir/workload.tsv" >/dev/null 2>&1
-}
-
-baseline_validate_nginx_evidence() {
-	baseline_expected_nginx_active=$(baseline_field_value nginx_active) || return 1
-	baseline_expected_nginx_probe=$(baseline_field_value nginx_probe_status) || return 1
-	baseline_expected_nginx_requests=$(baseline_field_value nginx_requests) || return 1
-	baseline_expected_nginx_timeout=$(baseline_field_value nginx_timeout_seconds) || return 1
-	baseline_expected_nginx_total=$(baseline_field_value nginx_total_ms) || return 1
-	baseline_expected_nginx_mean=$(baseline_field_value nginx_mean_us) || return 1
-	baseline_expected_nginx_rate=$(baseline_field_value nginx_requests_per_second) || return 1
-	awk -F '\t' \
-		-v active="$baseline_expected_nginx_active" \
-		-v probe="$baseline_expected_nginx_probe" \
-		-v requests="$baseline_expected_nginx_requests" \
-		-v timeout="$baseline_expected_nginx_timeout" \
-		-v total="$baseline_expected_nginx_total" \
-		-v mean="$baseline_expected_nginx_mean" \
-		-v rate="$baseline_expected_nginx_rate" '
-		NF != 2 { bad = 1 }
-		NR == 1 && ($1 != "schema" || $2 != "ajo.baseline.nginx.v1") { bad = 1 }
-		NR == 2 && ($1 != "measurement_point" || $2 != "post_workload") { bad = 1 }
-		NR == 3 && ($1 != "client" || $2 != "busybox-wget") { bad = 1 }
-		NR == 4 && ($1 != "protocol" || $2 != "http/1.1") { bad = 1 }
-		NR == 5 && ($1 != "concurrency" || $2 != "1") { bad = 1 }
-		NR == 6 && ($1 != "timeout_seconds" || $2 != timeout) { bad = 1 }
-		NR == 7 && ($1 != "active" || $2 != active) { bad = 1 }
-		NR == 8 && ($1 != "probe_status" || $2 != probe) { bad = 1 }
-		NR == 9 && ($1 != "requests" || $2 != requests) { bad = 1 }
-		NR == 10 && ($1 != "total_ms" || $2 != total) { bad = 1 }
-		NR == 11 && ($1 != "mean_us" || $2 != mean) { bad = 1 }
-		NR == 12 && ($1 != "requests_per_second" || $2 != rate) { bad = 1 }
-		END {
-			if (bad || NR != 12 || timeout !~ /^[0-9]+$/ || timeout < 1) exit 1
-			if (active == "true") {
-				if (probe != "pass" || requests !~ /^[0-9]+$/ || requests < 1 ||
-				    total !~ /^[0-9]+$/ || total < 1 || mean !~ /^[0-9]+$/ ||
-				    rate !~ /^[0-9]+$/ || mean != int(total * 1000 / requests) ||
-				    rate != int(requests * 1000 / total)) exit 1
-			} else if (active == "false") {
-				if (probe != "skipped" || requests != "0" || total != "not_measured" ||
-				    mean != "not_measured" || rate != "not_measured") exit 1
-			} else exit 1
-		}
-	' "$baseline_artifact_work_dir/nginx.tsv" >/dev/null 2>&1
-}
-
-baseline_validate_nginx_timing() {
-	baseline_timing_active=$(baseline_field_value nginx_active) || return 1
-	if [ "$baseline_timing_active" = false ]; then
-		[ ! -e "$baseline_artifact_work_dir/nginx-time.txt" ]
-		return
-	fi
-	baseline_expected_nginx_total=$(baseline_field_value nginx_total_ms) || return 1
-	awk -v expected_total="$baseline_expected_nginx_total" '
-		function seconds_to_ms(value, part, fraction) {
-			split(value, part, ".")
+		NR == 1 && $1 ~ /^[0-9]+([.][0-9]+)?$/ {
+			split($1, part, ".")
 			fraction = part[2] "000"
-			return (part[1] * 1000) + substr(fraction, 1, 3)
+			print (part[1] * 1000) + substr(fraction, 1, 3)
+			valid = 1
 		}
-		NF != 2 || ($1 != "real" && $1 != "user" && $1 != "sys") ||
-			$2 !~ /^[0-9]+([.][0-9]+)?$/ || seen[$1]++ { bad = 1; next }
-		$1 == "real" { real_ms = seconds_to_ms($2) }
-		END {
-			if (bad || NR != 3 || !seen["real"] || !seen["user"] || !seen["sys"] ||
-			    expected_total !~ /^[0-9]+$/ || real_ms != expected_total) exit 1
-		}
-	' "$baseline_artifact_work_dir/nginx-time.txt" >/dev/null 2>&1
+		END { if (!valid) exit 1 }
+	' /proc/uptime 2>/dev/null
 }
 
-baseline_validate_world_evidence() {
-	awk '
-		$0 == "" || $0 !~ /^[^[:space:]]+$/ || seen[$0]++ { bad = 1 }
-		{ count++ }
-		END { if (bad || count < 1) exit 1 }
-	' "$baseline_artifact_work_dir/world.txt" >/dev/null 2>&1
+path_identity() {
+	identity_path=$1
+	identity_expected_owner=$2
+	identity_expected_mode=$3
+	identity_value=$(stat -c '%d:%i:%u:%a:%F' -- \
+		"$identity_path" 2>/dev/null) || return 1
+	IFS=: read -r identity_device identity_inode identity_owner \
+		identity_mode identity_type identity_extra <<EOF
+$identity_value
+EOF
+	[ -n "$identity_device" ] && [ -n "$identity_inode" ] &&
+		[ "$identity_owner" = "$identity_expected_owner" ] &&
+		[ "$identity_mode" = "$identity_expected_mode" ] &&
+		[ "$identity_type" = directory ] && [ -z "$identity_extra" ] ||
+		return 1
+	case $identity_device:$identity_inode:$identity_owner:$identity_mode in
+		:*|*:|*:*:*:*:*|*[!0-9:]*) return 1 ;;
+	esac
+	printf '%s\n' "$identity_value"
 }
 
-baseline_validate_build_resource_evidence() {
-	for baseline_resource_file in \
-		build-resources-before.tsv build-resources-after.tsv; do
-		awk -F '\t' '
-			NR == 1 {
-				if ($1 != "schema" || $2 != "ajo.baseline.build-resources.v2" || NF != 2) bad = 1
-				next
-			}
-			NR == 2 {
-				if ($1 != "kind" || $2 != "identifier" || $3 != "value" || NF != 3) bad = 1
-				next
-			}
-			{
-				row = $1 "\t" $2 "\t" $3
-				resource = $1 "\t" $2
-				if (NF != 3 || $2 !~ /^[^[:space:]]+$/ || $3 !~ /^[^[:space:]]+$/ ||
-				    ($1 != "nbd" && $1 != "mount" && $1 != "entry") ||
-				    seen[row]++ || seen_resource[resource]++) bad = 1
-				if ($1 == "nbd" &&
-				    ($2 !~ /^\/dev\/nbd[0-9]+$/ || $3 !~ /^[1-9][0-9]*:[1-9][0-9]*$/)) bad = 1
-				if ($1 == "mount" &&
-				    ($2 !~ /^[0-9]+:\/tmp\/make[.][^[:space:]]+(\/[^[:space:]]+)*$/ ||
-				     $3 !~ /^[0-9]+:[0-9]+$/)) bad = 1
-				if ($1 == "entry" &&
-				    ($2 !~ /^\/tmp\/(make|tmp)[.][^[:space:]\/]+$/ ||
-				     $3 !~ /^(directory|regular|symlink|other):[0-9]+:[0-9]+$/)) bad = 1
-			}
-			END { if (bad || NR < 2) exit 1 }
-		' "$baseline_artifact_work_dir/$baseline_resource_file" >/dev/null 2>&1 || return 1
+path_has_mount() {
+	mount_root=$1
+	[ -r /proc/self/mountinfo ] || return 2
+	if awk -v root="$mount_root" '
+		$5 == root || index($5, root "/") == 1 { found = 1 }
+		END { exit found ? 0 : 1 }
+	' /proc/self/mountinfo
+	then
+		return 0
+	else
+		mount_status=$?
+	fi
+	[ "$mount_status" -eq 1 ] && return 1
+	return 2
+}
+
+trusted_output_parent() {
+	trusted_path=$output_parent
+	output_parent_identity=
+	while true; do
+		trusted_value=$(stat -c '%d:%i:%u:%a:%F' -- \
+			"$trusted_path" 2>/dev/null) || return 1
+		IFS=: read -r trusted_device trusted_inode trusted_owner \
+			trusted_mode trusted_type trusted_extra <<EOF
+$trusted_value
+EOF
+		[ -n "$trusted_device" ] && [ -n "$trusted_inode" ] &&
+			[ "$trusted_owner" = 0 ] &&
+			[ "$trusted_type" = directory ] &&
+			[ -z "$trusted_extra" ] || return 1
+		case $trusted_device:$trusted_inode in
+			:*|*:|*:*:*|*[!0-9:]*) return 1 ;;
+		esac
+		case $trusted_mode in
+			1777|[0-7][0145][0145]) ;;
+			*) return 1 ;;
+		esac
+		if [ "$trusted_path" = "$output_parent" ]; then
+			output_parent_identity=$trusted_value
+		fi
+		[ "$trusted_path" != / ] || break
+		trusted_path=${trusted_path%/*}
+		[ -n "$trusted_path" ] || trusted_path=/
 	done
-	cmp "$baseline_artifact_work_dir/build-resources-before.tsv" \
-		"$baseline_artifact_work_dir/build-resources-after.tsv" >/dev/null 2>&1
+	[ -n "$output_parent_identity" ]
 }
 
+output_parent_is_same() {
+	[ -n "${output_parent_identity:-}" ] || return 1
+	current_parent_identity=$(stat -c '%d:%i:%u:%a:%F' -- \
+		"$output_parent" 2>/dev/null) || return 1
+	[ "$current_parent_identity" = "$output_parent_identity" ]
+}
 
-baseline_validate_checksums() {
-	baseline_checksum_scope=${1:-staging}
-	case $baseline_checksum_scope in
-		staging|published) ;;
-		*)
-			baseline_artifact_error 'baseline checksum validation scope is invalid'
+read_process_start() {
+	process_pid=$1
+	process_require_parent=${2:-}
+	case $process_pid in
+		''|*[!0-9]*|0|1) return 1 ;;
+	esac
+	IFS= read -r process_stat < "/proc/$process_pid/stat" || return 1
+	process_fields=${process_stat##*) }
+	[ "$process_fields" != "$process_stat" ] || return 1
+	# The remainder starts at field 3; PPID is field 4 and starttime is field 22.
+	# shellcheck disable=SC2086
+	set -- $process_fields
+	[ "$#" -ge 20 ] || return 1
+	process_parent=$2
+	process_start=${20}
+	case $process_parent:$process_start in
+		:*|*:|*:*:*|*[!0-9:]*) return 1 ;;
+	esac
+	if [ -n "$process_require_parent" ]; then
+		[ "$process_parent" = "$process_require_parent" ] || return 1
+	fi
+	printf '%s\n' "$process_start"
+}
+
+stop_owned_process() {
+	owned_pid=$1
+	owned_start=$2
+	[ -n "$owned_pid" ] || return 0
+	if [ -z "$owned_start" ]; then
+		if owned_start=$(read_process_start "$owned_pid" "$$" 2>/dev/null); then
+			:
+		elif [ ! -e "/proc/$owned_pid" ]; then
+			wait "$owned_pid" 2>/dev/null || true
+			return 0
+		else
 			return 1
+		fi
+	fi
+	case $owned_pid:$owned_start in
+		:*|*:|*:*:*|*[!0-9:]*) return 1 ;;
+	esac
+
+	if ! current_start=$(read_process_start "$owned_pid" 2>/dev/null); then
+		[ ! -e "/proc/$owned_pid" ] || return 1
+		wait "$owned_pid" 2>/dev/null || true
+		return 0
+	fi
+	[ "$current_start" = "$owned_start" ] || return 1
+	kill "$owned_pid" 2>/dev/null || {
+		[ ! -e "/proc/$owned_pid" ] || return 1
+		wait "$owned_pid" 2>/dev/null || true
+		return 0
+	}
+
+	stop_attempt=0
+	while [ "$stop_attempt" -lt 5 ]; do
+		sleep 1
+		if ! current_start=$(read_process_start "$owned_pid" 2>/dev/null); then
+			[ ! -e "/proc/$owned_pid" ] || return 1
+			wait "$owned_pid" 2>/dev/null || true
+			return 0
+		fi
+		[ "$current_start" = "$owned_start" ] || {
+			wait "$owned_pid" 2>/dev/null || true
+			return 0
+		}
+		stop_attempt=$((stop_attempt + 1))
+	done
+
+	current_start=$(read_process_start "$owned_pid" 2>/dev/null) || return 1
+	[ "$current_start" = "$owned_start" ] || return 0
+	kill -KILL "$owned_pid" 2>/dev/null || return 1
+	wait "$owned_pid" 2>/dev/null || true
+	if current_start=$(read_process_start "$owned_pid" 2>/dev/null); then
+		[ "$current_start" != "$owned_start" ] || return 1
+	elif [ -e "/proc/$owned_pid" ]; then
+		return 1
+	fi
+}
+
+metadata_alias_present() {
+	metadata_state=$(ip -o -4 addr show dev lo to \
+		169.254.169.254/32 2>/dev/null) || return 2
+	[ -n "$metadata_state" ]
+}
+
+remove_metadata_alias() {
+	[ "${metadata_alias_owned:-false}" = true ] || return 0
+	if metadata_alias_present; then
+		:
+	else
+		metadata_status=$?
+		[ "$metadata_status" -eq 1 ] || return 1
+		metadata_alias_owned=false
+		return 0
+	fi
+	ip addr del 169.254.169.254/32 dev lo >/dev/null 2>&1 || return 1
+	if metadata_alias_present; then
+		return 1
+	else
+		metadata_status=$?
+	fi
+	[ "$metadata_status" -eq 1 ] || return 1
+	metadata_alias_owned=false
+}
+
+output_entry_is_known() {
+	case $1 in
+		manifest.tsv|metrics.tsv|budgets.tsv|checksums.sha256|\
+		repository-check.log|build.log|qemu.log|builder-metrics.txt|\
+		guest-metrics.tsv|workload.tsv|apk-installed.txt|processes.txt|\
+		services.txt|world.txt|commit.tsv)
+			return 0
+			;;
+		*) return 1 ;;
+	esac
+}
+
+remove_owned_output() {
+	[ "${output_created:-false}" = true ] || return 0
+	output_parent_is_same || return 1
+	if [ -z "${output_identity:-}" ]; then
+		output_identity=$(path_identity "$output_dir" 0 700) || return 1
+	fi
+	current_identity=$(path_identity "$output_dir" 0 700) || return 1
+	[ "$current_identity" = "$output_identity" ] || return 1
+	if path_has_mount "$output_dir"; then
+		return 1
+	else
+		mount_status=$?
+	fi
+	[ "$mount_status" -eq 1 ] || return 1
+
+	for output_entry in "$output_dir"/* "$output_dir"/.[!.]* \
+		"$output_dir"/..?*
+	do
+		[ -e "$output_entry" ] || [ -L "$output_entry" ] || continue
+		output_name=${output_entry##*/}
+		output_entry_is_known "$output_name" &&
+			[ -f "$output_entry" ] && [ ! -L "$output_entry" ] ||
+			return 1
+	done
+	for output_name in manifest.tsv metrics.tsv budgets.tsv checksums.sha256 \
+		repository-check.log build.log qemu.log builder-metrics.txt \
+		guest-metrics.tsv workload.tsv apk-installed.txt processes.txt \
+		services.txt world.txt commit.tsv
+	do
+		output_parent_is_same || return 1
+		current_identity=$(path_identity "$output_dir" 0 700) || return 1
+		[ "$current_identity" = "$output_identity" ] || return 1
+		output_entry=$output_dir/$output_name
+		[ ! -e "$output_entry" ] && [ ! -L "$output_entry" ] ||
+			rm -f -- "$output_entry" || return 1
+	done
+	output_parent_is_same || return 1
+	current_identity=$(path_identity "$output_dir" 0 700) || return 1
+	[ "$current_identity" = "$output_identity" ] || return 1
+	rmdir -- "$output_dir" || return 1
+	output_created=false
+	output_identity=
+}
+
+remove_session() {
+	[ "${session_created:-false}" = true ] || return 0
+	case $session_dir in
+		/tmp/ajo-baseline.*)
+			session_suffix=${session_dir#/tmp/ajo-baseline.}
+			case $session_suffix in
+				''|*/*|*[!A-Za-z0-9._-]*) return 1 ;;
+			esac
+			;;
+		*) return 1 ;;
+	esac
+	if [ -z "${session_identity:-}" ]; then
+		session_identity=$(path_identity "$session_dir" 0 700) || return 1
+	fi
+	current_identity=$(path_identity "$session_dir" 0 700) || return 1
+	[ "$current_identity" = "$session_identity" ] || return 1
+	if path_has_mount "$session_dir"; then
+		return 1
+	else
+		mount_status=$?
+	fi
+	[ "$mount_status" -eq 1 ] || return 1
+	rm -rf -- "$session_dir" || return 1
+	[ ! -e "$session_dir" ] && [ ! -L "$session_dir" ] || return 1
+	session_created=false
+	session_dir=
+	session_identity=
+}
+
+signal_handler() {
+	signal_status=$1
+	[ -n "${pending_signal:-}" ] || pending_signal=$signal_status
+	[ "${critical_section:-false}" = true ] || exit "$signal_status"
+}
+
+finish_critical() {
+	critical_section=false
+	if [ -n "${pending_signal:-}" ]; then
+		exit "$pending_signal"
+	fi
+}
+
+cleanup() {
+	cleanup_status=$?
+	trap - EXIT
+	trap '' HUP INT TERM
+	set +e
+	cleanup_failed=false
+
+	if ! stop_owned_process "${qemu_pid:-}" "${qemu_start:-}"; then
+		error 'cannot stop the owned QEMU process safely'
+		cleanup_failed=true
+	else
+		qemu_pid=
+		qemu_start=
+	fi
+	if ! stop_owned_process "${php_pid:-}" "${php_start:-}"; then
+		error 'cannot stop the owned metadata process safely'
+		cleanup_failed=true
+	else
+		php_pid=
+		php_start=
+	fi
+	if ! remove_metadata_alias; then
+		error 'cannot remove the owned metadata address'
+		cleanup_failed=true
+	fi
+	if [ "${output_committed:-false}" != true ] &&
+		! remove_owned_output; then
+		error 'cannot remove the incomplete owned output'
+		cleanup_failed=true
+	fi
+	if [ -z "${qemu_pid:-}${php_pid:-}" ] && ! remove_session; then
+		error 'cannot remove the owned baseline session'
+		cleanup_failed=true
+	fi
+	if [ "$cleanup_failed" = true ] && [ "$cleanup_status" -eq 0 ]; then
+		cleanup_status=1
+	fi
+	exit "$cleanup_status"
+}
+
+require_commands() {
+	missing_commands=
+	for required_command in "$@"; do
+		command -v "$required_command" >/dev/null 2>&1 ||
+			missing_commands="$missing_commands $required_command"
+	done
+	[ -z "$missing_commands" ] || {
+		error "required commands not found:$missing_commands"
+		return 1
+	}
+}
+
+resolve_output() {
+	requested_output=$1
+	case $requested_output in
+		*/*)
+			output_parent_input=${requested_output%/*}
+			output_leaf=${requested_output##*/}
+			[ -n "$output_parent_input" ] || output_parent_input=/
+			;;
+		*)
+			output_parent_input=.
+			output_leaf=$requested_output
 			;;
 	esac
+	case $output_leaf in
+		''|.|..|*[!A-Za-z0-9._-]*) return 1 ;;
+	esac
+	[ -d "$output_parent_input" ] && [ ! -L "$output_parent_input" ] ||
+		return 1
+	output_parent=$(CDPATH='' cd -- "$output_parent_input" && pwd -P) ||
+		return 1
+	if [ "$output_parent" = / ]; then
+		output_dir=/$output_leaf
+	else
+		output_dir=$output_parent/$output_leaf
+	fi
+	[ ! -e "$output_dir" ] && [ ! -L "$output_dir" ]
+}
+
+run_repository_gate() {
+	setpriv \
+		--reuid="$gate_uid" \
+		--regid="$gate_gid" \
+		--clear-groups \
+		--inh-caps=-all \
+		--bounding-set=-all \
+		--no-new-privs \
+		env -i \
+		HOME=/nonexistent \
+		LOGNAME="$operator" \
+		PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+		SHELL=/bin/ash \
+		USER="$operator" \
+		GIT_CONFIG_NOSYSTEM=1 \
+		GIT_CONFIG_GLOBAL=/dev/null \
+		"$repo_root/check.sh"
+}
+
+capture_builder_state() {
+	state_output=$1
+	state_raw=$session_dir/builder-state.raw
+	: > "$state_raw" || return 1
+
+	for nbd_pid_file in /sys/block/nbd[0-9]*/pid; do
+		[ -r "$nbd_pid_file" ] || continue
+		nbd_name=${nbd_pid_file#/sys/block/}
+		nbd_name=${nbd_name%/pid}
+		IFS= read -r nbd_pid < "$nbd_pid_file" || return 1
+		is_uint "$nbd_pid" && [ "$nbd_pid" -gt 0 ] || return 1
+		nbd_size=$(blockdev --getsize64 "/dev/$nbd_name" 2>/dev/null) ||
+			return 1
+		is_uint "$nbd_size" || return 1
+		printf 'nbd\t%s\t%s:%s\n' "$nbd_name" "$nbd_size" "$nbd_pid" \
+			>> "$state_raw" || return 1
+	done
+
 	awk '
-		{
-			digest = substr($0, 1, 64)
-			separator = substr($0, 65, 2)
-			filename = substr($0, 67)
-			if (length($0) < 67 || length(digest) != 64 ||
-			    digest !~ /^[0-9a-f]+$/ ||
-			    (separator != "  " && separator != " *") ||
-			    filename !~ /^[a-z0-9][a-z0-9._-]*$/ ||
-			    filename == "checksums.sha256" || filename == "commit.tsv" ||
-			    seen[filename]++) bad = 1
+		$5 ~ "^/tmp/make[.][^/]+(/|$)" {
+			print "mount\t" $5 "\t" $3
+		}
+	' /proc/self/mountinfo >> "$state_raw" || return 1
+
+	for temporary_entry in /tmp/make.* /tmp/tmp.*; do
+		[ -e "$temporary_entry" ] || [ -L "$temporary_entry" ] || continue
+		temporary_identity=$(stat -c '%d:%i:%F' -- \
+			"$temporary_entry" 2>/dev/null) || return 1
+		printf 'entry\t%s\t%s\n' "$temporary_entry" "$temporary_identity" \
+			>> "$state_raw" || return 1
+	done
+	sort "$state_raw" > "$state_output" || return 1
+	rm -f -- "$state_raw"
+}
+
+sha256_file() {
+	hash_line=$(sha256sum "$1" 2>/dev/null) || return 1
+	# sha256sum emits the digest as its first whitespace-delimited field.
+	# shellcheck disable=SC2086
+	set -- $hash_line
+	[ "$#" -ge 1 ] || return 1
+	hash_value=$1
+	[ "${#hash_value}" -eq 64 ] || return 1
+	case $hash_value in
+		*[!0-9a-f]*) return 1 ;;
+	esac
+	printf '%s\n' "$hash_value"
+}
+
+qemu_info_number() {
+	info_file=$1
+	info_field=$2
+	awk -v field="\"$info_field\"" '
+		index($0, field ":") {
+			value = $0
+			sub(/^[^:]*:[[:space:]]*/, "", value)
+			sub(/,[[:space:]]*$/, "", value)
 			count++
 		}
-		END { if (bad || count < 1) exit 1 }
-	' "$baseline_artifact_work_dir/checksums.sha256" >/dev/null 2>&1 || {
-		baseline_artifact_error 'baseline checksum index is invalid'
-		return 1
-	}
-
-	baseline_checksum_file_count=0
-	for baseline_checksum_path in \
-		"$baseline_artifact_work_dir"/* \
-		"$baseline_artifact_work_dir"/.[!.]* \
-		"$baseline_artifact_work_dir"/..?*; do
-		[ -e "$baseline_checksum_path" ] || [ -L "$baseline_checksum_path" ] || continue
-		if [ ! -f "$baseline_checksum_path" ] || [ -L "$baseline_checksum_path" ]; then
-			baseline_artifact_error 'baseline evidence contains a non-regular file'
-			return 1
-		fi
-		baseline_checksum_name=${baseline_checksum_path##*/}
-		case $baseline_checksum_name in
-			checksums.sha256) continue ;;
-			commit.tsv)
-				if [ "$baseline_checksum_scope" = published ]; then
-					continue
-				fi
-				baseline_artifact_error 'baseline staging evidence contains a commit marker'
-				return 1
-				;;
-			.*)
-				baseline_artifact_error 'baseline evidence contains a hidden file'
-				return 1
-				;;
-		esac
-		awk -v expected="$baseline_checksum_name" '
-			{
-				filename = $2
-				sub(/^\*/, "", filename)
-			}
-			filename == expected { count++ }
-			END { if (count != 1) exit 1 }
-		' "$baseline_artifact_work_dir/checksums.sha256" >/dev/null 2>&1 || {
-			baseline_artifact_error 'baseline evidence has no unique checksum entry'
-			return 1
+		END {
+			if (count == 1 && value ~ /^[0-9]+$/) print value
+			else exit 1
 		}
-		baseline_checksum_file_count=$((baseline_checksum_file_count + 1))
-	done
-	baseline_checksum_entry_count=$(awk 'END { print NR + 0 }' \
-		"$baseline_artifact_work_dir/checksums.sha256" 2>/dev/null) || return 1
-	[ "$baseline_checksum_entry_count" -eq "$baseline_checksum_file_count" ] 2>/dev/null || {
-		baseline_artifact_error 'baseline checksum count does not match evidence files'
-		return 1
-	}
-	if ! (CDPATH='' cd -- "$baseline_artifact_work_dir" && \
-		sha256sum -c checksums.sha256 >/dev/null 2>&1); then
-		baseline_artifact_error 'baseline checksum content verification failed'
-		return 1
-	fi
+	' "$info_file"
 }
 
-baseline_complete_required_file_names='
-artifact.tsv build.log build-resources-after.tsv build-resources-before.tsv
-builder-host.txt builder.tsv budgets.tsv checksums.sha256
-filesystem.tsv host.txt metadata.log nginx.tsv package-closures.tsv packages.tsv processes.tsv
-qemu.log repository-check.log services.tsv workload.tsv world.txt'
-
-baseline_complete_optional_file_names='
-filesystem.stderr host.stderr nginx-service-status.stderr nginx-service-status.txt
-nginx-time.txt package-closures.stderr packages.stderr podman-pull.stderr
-podman-pull.txt podman-start.stderr podman-start.txt processes.stderr
-repository-check.stderr services.stderr world.stderr'
-
-validate_complete_baseline_artifact() {
-	baseline_complete_checksum_scope=${1:-staging}
-	case $baseline_complete_checksum_scope in
-		staging|published) ;;
-		*)
-			baseline_artifact_error 'complete baseline validation scope is invalid'
-			return 1
-			;;
-	esac
-baseline_required_keys='
-schema captured_at_unix source_commit source_tree source_snapshot_status
-source_tree_status source_cleanup_status provider memory_mib cpu_count
-qemu_machine qemu_acceleration builder_metrics_status builder_kernel_release
-builder_alpine_release builder_qemu_version builder_apk_version
-repository_gate_status builder_tools_status build_status build_duration_ms
-build_output_discovery_status
-artifact_status artifact_source_encoding artifact_source_bytes
-artifact_source_sha256 artifact_qcow2_bytes artifact_qcow2_allocated_bytes
-artifact_qcow2_virtual_bytes artifact_qcow2_sha256 artifact_evidence_status
-build_output_publication_status build_output_integrity_status
-metadata_status test_image_status qemu_start_status ssh_status
-ssh_ready_duration_ms bootstrap_status bootstrap_ready_duration_ms bootstrap_semantics
-guest_inventory_status guest_measurement_point guest_quiescence_seconds guest_memory_total_kib
-filesystem_total_kib
-filesystem_used_kib filesystem_available_kib filesystem_reserved_kib
-package_count package_installed_bytes process_sampled_count
-process_skipped_count process_rss_sum_kib process_excluded_count
-process_excluded_rss_sum_kib openrc_runlevel_link_count
-openrc_enabled_service_count openrc_started_service_count podman_pull_status
-podman_pull_timeout_seconds podman_pull_duration_ms podman_start_status
-podman_start_timeout_seconds podman_start_duration_ms
-container_reference container_digest container_resolved_digest nginx_active
-nginx_probe_status nginx_requests nginx_timeout_seconds nginx_total_ms nginx_mean_us
-nginx_requests_per_second nginx_evidence_status evidence_validation_status
-budget_profile budget_status qemu_stop_status
-metadata_stop_status metadata_network_cleanup_status test_session_cleanup_status
-failure_stage failed_checks result'
-	baseline_required_count=0
-	for baseline_required_key in $baseline_required_keys; do
-		if ! baseline_field_value "$baseline_required_key" >/dev/null; then
-			baseline_artifact_error "complete baseline is missing field: $baseline_required_key"
-			return 1
-		fi
-		baseline_required_count=$((baseline_required_count + 1))
-	done
-	baseline_manifest_count=$(awk 'END { print NR + 0 }' \
-		"$baseline_artifact_work_dir/manifest.tsv" 2>/dev/null) || return 1
-	[ "$baseline_manifest_count" -eq "$baseline_required_count" ] 2>/dev/null || {
-		baseline_artifact_error 'complete baseline manifest has unknown fields'
-		return 1
-	}
-	[ "$(baseline_field_value schema)" = ajo.baseline.digitalocean.v2 ] || {
-		baseline_artifact_error 'complete baseline has an unexpected schema'
-		return 1
-	}
-	[ "$(baseline_field_value failure_stage)" = none ] || {
-		baseline_artifact_error 'complete baseline records a failure stage'
-		return 1
-	}
-	[ -z "$(baseline_field_value failed_checks)" ] || {
-		baseline_artifact_error 'complete baseline records failed checks'
-		return 1
-	}
-	[ "$(baseline_field_value result)" = pass ] || {
-		baseline_artifact_error 'complete baseline does not record a passing result'
-		return 1
-	}
-	if [ "$(baseline_field_value provider)" != digitalocean ] || \
-		[ "$(baseline_field_value memory_mib)" != 512 ] || \
-		[ "$(baseline_field_value cpu_count)" != 1 ] || \
-		[ "$(baseline_field_value qemu_machine)" != q35 ]; then
-		baseline_artifact_error 'complete baseline has an unexpected execution profile'
-		return 1
-	fi
-	case $(baseline_field_value qemu_acceleration) in
-		kvm|tcg) ;;
-		*)
-			baseline_artifact_error 'complete baseline has invalid QEMU acceleration'
-			return 1
-			;;
-	esac
-	[ "$(baseline_field_value artifact_source_encoding)" = bzip2 ] || {
-		baseline_artifact_error 'complete baseline has an unexpected source encoding'
-		return 1
-	}
-	[ "$(baseline_field_value bootstrap_semantics)" = \
-		first_post_ssh_observation_of_marker ] || {
-		baseline_artifact_error 'complete baseline has unexpected bootstrap semantics'
-		return 1
-	}
-	[ "$(baseline_field_value guest_measurement_point)" = \
-		idle_pre_workload_after_quiescence ] || {
-		baseline_artifact_error 'complete baseline has unexpected guest measurement semantics'
-		return 1
-	}
-	baseline_commit=$(baseline_field_value source_commit) || return 1
-	printf '%s\n' "$baseline_commit" | grep -Eq '^[0-9a-f]{40}([0-9a-f]{24})?$' || {
-		baseline_artifact_error 'complete baseline has an invalid source commit'
-		return 1
-	}
-	baseline_tree=$(baseline_field_value source_tree) || return 1
-	printf '%s\n' "$baseline_tree" | grep -Eq '^[0-9a-f]{40}([0-9a-f]{24})?$' || {
-		baseline_artifact_error 'complete baseline has an invalid source tree'
-		return 1
-	}
-	[ "${#baseline_tree}" -eq "${#baseline_commit}" ] || {
-		baseline_artifact_error 'complete baseline source object formats disagree'
-		return 1
-	}
-	baseline_pass_status_keys='
-source_snapshot_status source_tree_status source_cleanup_status
-repository_gate_status builder_metrics_status builder_tools_status build_status
-build_output_discovery_status
-artifact_status artifact_evidence_status metadata_status test_image_status
-build_output_publication_status build_output_integrity_status
-qemu_start_status ssh_status bootstrap_status guest_inventory_status
-podman_pull_status podman_start_status nginx_evidence_status evidence_validation_status
-budget_status qemu_stop_status
-metadata_stop_status metadata_network_cleanup_status test_session_cleanup_status'
-	for baseline_pass_status_key in $baseline_pass_status_keys; do
-		[ "$(baseline_field_value "$baseline_pass_status_key")" = pass ] || {
-			baseline_artifact_error "complete baseline has a non-passing check: $baseline_pass_status_key"
-			return 1
-		}
-	done
-	baseline_nginx_active=$(baseline_field_value nginx_active) || return 1
-	baseline_nginx_probe=$(baseline_field_value nginx_probe_status) || return 1
-	case $baseline_nginx_active:$baseline_nginx_probe in
-		true:pass|false:skipped) ;;
-		*)
-			baseline_artifact_error 'complete baseline has inconsistent nginx evidence'
-			return 1
-			;;
-	esac
-	if [ "$baseline_nginx_active" = true ] && \
-		[ ! -s "$baseline_artifact_work_dir/nginx-time.txt" ]; then
-		baseline_artifact_error 'complete active nginx baseline is missing timing evidence'
-		return 1
-	fi
-baseline_numeric_keys='
-captured_at_unix build_duration_ms artifact_source_bytes
-artifact_qcow2_bytes artifact_qcow2_allocated_bytes artifact_qcow2_virtual_bytes
-ssh_ready_duration_ms bootstrap_ready_duration_ms guest_quiescence_seconds guest_memory_total_kib
-filesystem_total_kib
-filesystem_used_kib filesystem_available_kib filesystem_reserved_kib
-package_count package_installed_bytes process_sampled_count process_skipped_count
-process_rss_sum_kib process_excluded_count process_excluded_rss_sum_kib
-openrc_runlevel_link_count openrc_enabled_service_count
-openrc_started_service_count podman_pull_duration_ms
-podman_pull_timeout_seconds podman_start_duration_ms podman_start_timeout_seconds
-nginx_requests nginx_timeout_seconds'
-	if [ "$baseline_nginx_active" = true ]; then
-		baseline_numeric_keys="$baseline_numeric_keys nginx_total_ms nginx_mean_us nginx_requests_per_second"
-	fi
-	for baseline_numeric_key in $baseline_numeric_keys; do
-		baseline_numeric_value=$(baseline_field_value "$baseline_numeric_key") || return 1
-		baseline_is_uint "$baseline_numeric_value" || {
-			baseline_artifact_error "complete baseline has an invalid integer: $baseline_numeric_key"
-			return 1
-		}
-	done
-	for baseline_positive_key in filesystem_total_kib package_count \
-		package_installed_bytes process_sampled_count process_excluded_count \
-		guest_quiescence_seconds openrc_runlevel_link_count \
-		openrc_enabled_service_count podman_pull_timeout_seconds \
-		podman_start_timeout_seconds nginx_timeout_seconds; do
-		baseline_positive_value=$(baseline_field_value "$baseline_positive_key") || return 1
-		[ "$baseline_positive_value" -gt 0 ] 2>/dev/null || {
-			baseline_artifact_error "complete baseline requires a positive count: $baseline_positive_key"
-			return 1
-		}
-	done
-	[ "$(baseline_field_value process_skipped_count)" -eq 0 ] 2>/dev/null || {
-		baseline_artifact_error 'complete baseline contains skipped process rows'
-		return 1
-	}
-	if [ "$baseline_nginx_active" = true ]; then
-		[ "$(baseline_field_value nginx_requests)" -gt 0 ] 2>/dev/null || {
-			baseline_artifact_error 'complete active nginx baseline requires requests'
-			return 1
-		}
-	else
-		[ "$(baseline_field_value nginx_requests)" -eq 0 ] 2>/dev/null || {
-			baseline_artifact_error 'complete inactive nginx baseline records requests'
-			return 1
-		}
-	fi
-	for baseline_positive_key in artifact_source_bytes artifact_qcow2_bytes artifact_qcow2_allocated_bytes artifact_qcow2_virtual_bytes; do
-		baseline_positive_value=$(baseline_field_value "$baseline_positive_key") || return 1
-		[ "$baseline_positive_value" -gt 0 ] 2>/dev/null || {
-			baseline_artifact_error "complete baseline requires a positive size: $baseline_positive_key"
-			return 1
-		}
-	done
-	baseline_source_digest=$(baseline_field_value artifact_source_sha256) || return 1
-	baseline_qcow2_digest=$(baseline_field_value artifact_qcow2_sha256) || return 1
-	baseline_expected_container_digest=$(baseline_field_value container_digest) || return 1
-	baseline_resolved_container_digest=$(baseline_field_value container_resolved_digest) || return 1
-	[ "$baseline_expected_container_digest" = "$baseline_resolved_container_digest" ] || {
-		baseline_artifact_error 'complete baseline resolved an unexpected container digest'
-		return 1
-	}
-	for baseline_digest in \
-		"$baseline_source_digest" \
-		"$baseline_qcow2_digest" \
-		"$baseline_expected_container_digest" \
-		"$baseline_resolved_container_digest"; do
-		case $baseline_digest in
-			sha256:*) baseline_digest_value=${baseline_digest#sha256:} ;;
-			*) baseline_digest_value=$baseline_digest ;;
-		esac
-		printf '%s\n' "$baseline_digest_value" | \
-			grep -Eq '^[0-9a-f]{64}$' || {
-			baseline_artifact_error 'complete baseline has an invalid digest'
-			return 1
-		}
-	done
-	baseline_container_reference=$(baseline_field_value container_reference) || return 1
-	case $baseline_container_reference in
-		*"@$baseline_expected_container_digest") ;;
-		*)
-			baseline_artifact_error 'complete baseline container reference is not digest pinned'
-			return 1
-			;;
-	esac
-
-	baseline_required_files=$baseline_complete_required_file_names
-	for baseline_required_file in $baseline_required_files; do
-		[ -s "$baseline_artifact_work_dir/$baseline_required_file" ] || {
-			baseline_artifact_error "complete baseline is missing evidence: $baseline_required_file"
-			return 1
-		}
-	done
-baseline_text_schema_files='
-builder-host.txt:ajo.metrics.host.v2
-host.txt:ajo.metrics.host.v2'
-	for baseline_schema_entry in $baseline_text_schema_files; do
-		baseline_schema_file=${baseline_schema_entry%%:*}
-		baseline_expected_schema=${baseline_schema_entry#*:}
-		baseline_has_schema "$baseline_schema_file" "$baseline_expected_schema" text || {
-			baseline_artifact_error "complete baseline has invalid evidence schema: $baseline_schema_file"
-			return 1
-		}
-	done
-	baseline_schema_files='
-artifact.tsv:ajo.baseline.artifact.v1
-build-resources-after.tsv:ajo.baseline.build-resources.v2
-build-resources-before.tsv:ajo.baseline.build-resources.v2
-builder.tsv:ajo.baseline.builder.v1
-budgets.tsv:ajo.baseline.budgets.v1
-filesystem.tsv:ajo.baseline.filesystem.v1
-nginx.tsv:ajo.baseline.nginx.v1
-package-closures.tsv:ajo.baseline.package-closures.v1
-packages.tsv:ajo.baseline.packages.v1
-processes.tsv:ajo.baseline.processes.v2
-services.tsv:ajo.baseline.services.v1
-workload.tsv:ajo.baseline.workload.v1'
-	for baseline_schema_entry in $baseline_schema_files; do
-		baseline_schema_file=${baseline_schema_entry%%:*}
-		baseline_expected_schema=${baseline_schema_entry#*:}
-		baseline_has_schema "$baseline_schema_file" "$baseline_expected_schema" || {
-			baseline_artifact_error "complete baseline has invalid evidence schema: $baseline_schema_file"
-			return 1
-		}
-		done
-	baseline_validate_host_text builder-host.txt || {
-		baseline_artifact_error 'complete baseline has invalid builder host evidence'
-		return 1
-	}
-	baseline_validate_host_text host.txt || {
-		baseline_artifact_error 'complete baseline has invalid guest host evidence'
-		return 1
-	}
-	baseline_configured_memory_mib=$(baseline_field_value memory_mib) || return 1
-	baseline_configured_memory_kib=$((baseline_configured_memory_mib * 1024))
-	baseline_minimum_memory_kib=$((baseline_configured_memory_kib * 7 / 8))
-	baseline_observed_memory_kib=$(baseline_text_field_value \
-		host.txt memory_total_kib) || return 1
-	[ "$(baseline_text_field_value host.txt cpu_logical_count)" = \
-		"$(baseline_field_value cpu_count)" ] &&
-		[ "$baseline_observed_memory_kib" = \
-		"$(baseline_field_value guest_memory_total_kib)" ] &&
-		[ "$baseline_observed_memory_kib" -ge "$baseline_minimum_memory_kib" ] 2>/dev/null &&
-		[ "$baseline_observed_memory_kib" -le "$baseline_configured_memory_kib" ] 2>/dev/null &&
-		[ "$(baseline_text_field_value host.txt root_total_kib)" = \
-		"$(baseline_field_value filesystem_total_kib)" ] &&
-		[ "$(baseline_text_field_value host.txt apk_installed_packages)" = \
-		"$(baseline_field_value package_count)" ] &&
-		[ "$(baseline_text_field_value host.txt openrc_runlevel_links)" = \
-		"$(baseline_field_value openrc_runlevel_link_count)" ] || {
-			baseline_artifact_error 'complete baseline guest host evidence disagrees with inventory'
-			return 1
-		}
-	baseline_validate_artifact_evidence || {
-		baseline_artifact_error 'complete baseline artifact evidence is inconsistent'
-		return 1
-	}
-	baseline_validate_build_resource_evidence || {
-		baseline_artifact_error 'complete baseline build resource evidence is inconsistent'
-		return 1
-	}
-	baseline_validate_builder_evidence || {
-		baseline_artifact_error 'complete baseline builder evidence is inconsistent'
-		return 1
-	}
-	baseline_validate_filesystem_evidence || {
-		baseline_artifact_error 'complete baseline filesystem evidence is inconsistent'
-		return 1
-	}
-	baseline_validate_package_closures_evidence || {
-		baseline_artifact_error 'complete baseline package closure evidence is inconsistent'
-		return 1
-	}
-	baseline_validate_packages_evidence || {
-		baseline_artifact_error 'complete baseline package evidence is inconsistent'
-		return 1
-	}
-	baseline_validate_processes_evidence || {
-		baseline_artifact_error 'complete baseline process evidence is inconsistent'
-		return 1
-	}
-	baseline_validate_services_evidence || {
-		baseline_artifact_error 'complete baseline service evidence is inconsistent'
-		return 1
-	}
-	baseline_validate_workload_evidence || {
-		baseline_artifact_error 'complete baseline workload evidence is inconsistent'
-		return 1
-	}
-	baseline_validate_nginx_evidence || {
-		baseline_artifact_error 'complete baseline nginx evidence is inconsistent'
-		return 1
-	}
-	baseline_validate_nginx_timing || {
-		baseline_artifact_error 'complete baseline nginx timing evidence is inconsistent'
-		return 1
-	}
-	baseline_validate_budget_evidence || {
-		baseline_artifact_error 'complete baseline budget evidence is inconsistent'
-		return 1
-	}
-	baseline_validate_world_evidence || {
-		baseline_artifact_error 'complete baseline world evidence is invalid'
-		return 1
-	}
-	if ! baseline_validate_checksums "$baseline_complete_checksum_scope"; then
-		baseline_artifact_error 'complete baseline evidence checksums do not verify'
-		return 1
-	fi
-}
-
-baseline_published_pass_entry_is_known() {
-	baseline_published_candidate=${1:-}
-	for baseline_published_known_entry in \
-		$baseline_complete_required_file_names \
-		$baseline_complete_optional_file_names commit.tsv manifest.tsv; do
-		[ "$baseline_published_candidate" != "$baseline_published_known_entry" ] || \
-			return 0
-	done
-	return 1
-}
-
-baseline_published_entries_snapshot() {
-	baseline_published_snapshot_dir=$1
-	baseline_published_snapshot_result=$2
-	baseline_published_has_manifest=false
-	baseline_published_has_checksums=false
-	baseline_published_has_commit=false
-	for baseline_published_hidden in \
-		"$baseline_published_snapshot_dir"/.[!.]* \
-		"$baseline_published_snapshot_dir"/..?*; do
-		if [ -e "$baseline_published_hidden" ] || [ -L "$baseline_published_hidden" ]; then
-			baseline_artifact_error 'published baseline contains a hidden entry'
-			return 1
-		fi
-	done
-	for baseline_published_path in "$baseline_published_snapshot_dir"/*; do
-		[ -e "$baseline_published_path" ] || \
-			[ -L "$baseline_published_path" ] || continue
-		baseline_published_name=${baseline_published_path##*/}
-		baseline_artifact_name_is_valid "$baseline_published_name" || {
-			baseline_artifact_error 'published baseline contains an invalid entry name'
-			return 1
-		}
-		case $baseline_published_name in
-			tmp|tmp.*|*.tmp|*.tmp.*)
-				baseline_artifact_error 'published baseline contains a temporary entry'
-				return 1
-				;;
-		esac
-		if [ "$baseline_published_snapshot_result" = pass ] && \
-			! baseline_published_pass_entry_is_known "$baseline_published_name"; then
-			baseline_artifact_error 'published passing baseline contains an unexpected entry'
-			return 1
-		fi
-		baseline_published_file_identity=$(baseline_artifact_file_identity \
-			"$baseline_published_path") || {
-			baseline_artifact_error 'published baseline entry is not a regular file'
-			return 1
-		}
-		baseline_published_file_sha256=$(baseline_artifact_sha256 \
-			"$baseline_published_path") || {
-			baseline_artifact_error 'cannot hash published baseline entry'
-			return 1
-		}
-		case $baseline_published_name in
-			manifest.tsv) baseline_published_has_manifest=true ;;
-			checksums.sha256) baseline_published_has_checksums=true ;;
-			commit.tsv) baseline_published_has_commit=true ;;
-		esac
-		printf '%s\t%s\t%s\n' "$baseline_published_name" \
-			"$baseline_published_file_identity" "$baseline_published_file_sha256"
-	done
-	if [ "$baseline_published_has_manifest" != true ] || \
-		[ "$baseline_published_has_checksums" != true ] || \
-		[ "$baseline_published_has_commit" != true ]; then
-		baseline_artifact_error 'published baseline is missing a required control file'
-		return 1
-	fi
-}
-
-baseline_validate_published_commit() {
-	baseline_published_commit_result=$1
-	baseline_published_checksums_sha256=$(baseline_artifact_sha256 \
-		"$baseline_artifact_work_dir/checksums.sha256") || {
-		baseline_artifact_error 'cannot hash published baseline checksums'
-		return 1
-	}
-	awk -F '\t' \
-		-v expected_result="$baseline_published_commit_result" \
-		-v expected_checksums="$baseline_published_checksums_sha256" '
-		NR == 1 {
-			if (NF != 2 || $1 != "schema" ||
-			    $2 != "ajo.baseline.commit.v1") invalid = 1
-			next
-		}
-		NR == 2 {
-			if (NF != 2 || $1 != "result" || $2 != expected_result) invalid = 1
-			next
-		}
-		NR == 3 {
-			if (NF != 2 || $1 != "checksums_sha256" ||
-			    length($2) != 64 || $2 !~ /^[0-9a-f]+$/ ||
-			    $2 != expected_checksums) invalid = 1
-			next
-		}
-		{ invalid = 1 }
-		END { if (invalid || NR != 3) exit 1 }
-	' "$baseline_artifact_work_dir/commit.tsv" >/dev/null 2>&1 || {
-		baseline_artifact_error 'published baseline commit marker is invalid'
-		return 1
-	}
-}
-
-baseline_validate_published_manifest() {
-	baseline_published_manifest_result=$1
-	awk -F '\t' -v expected_result="$baseline_published_manifest_result" '
-		{
-			if (NF != 2 || $1 !~ /^[a-z][a-z0-9_]*$/ ||
-			    $2 ~ /[[:cntrl:]]/ || seen[$1]++) invalid = 1
-		}
-		NR == 1 {
-			if ($1 != "schema" || $2 != "ajo.baseline.digitalocean.v2") invalid = 1
-		}
-		$1 == "result" {
-			result_count++
-			result_line = NR
-			if ($2 != expected_result) invalid = 1
+qemu_info_format() {
+	awk '
+		/^[[:space:]]*"format":[[:space:]]*"[^"]+",?[[:space:]]*$/ {
+			value = $0
+			sub(/^[^"]*"format":[[:space:]]*"/, "", value)
+			sub(/"[,]?[[:space:]]*$/, "", value)
+			count++
 		}
 		END {
-			if (invalid || NR < 2 || result_count != 1 || result_line != NR) exit 1
+			if (count == 1) print value
+			else exit 1
 		}
-	' "$baseline_artifact_work_dir/manifest.tsv" >/dev/null 2>&1 || {
-		baseline_artifact_error 'published baseline manifest is invalid'
-		return 1
-	}
+	' "$1"
 }
 
-baseline_artifact_validate_staging_entries() {
-	for baseline_hidden_entry in \
-		"$baseline_artifact_work_dir"/.[!.]* \
-		"$baseline_artifact_work_dir"/..?*; do
-		if [ -e "$baseline_hidden_entry" ] || [ -L "$baseline_hidden_entry" ]; then
-			baseline_artifact_error 'baseline staging directory contains a hidden entry'
-			return 1
-		fi
-	done
-	for baseline_source_file in "$baseline_artifact_work_dir"/*; do
-		if [ ! -e "$baseline_source_file" ] && [ ! -L "$baseline_source_file" ]; then
-			continue
-		fi
-		baseline_source_name=${baseline_source_file##*/}
-		case $baseline_source_name in
-			commit.tsv|''|[!a-z0-9]*|*[!a-z0-9._-]*)
-				baseline_artifact_error 'baseline staging directory contains an invalid entry'
-				return 1
-				;;
-		esac
-		baseline_artifact_file_identity "$baseline_source_file" >/dev/null || {
-			baseline_artifact_error 'baseline staging entry is not a regular file'
-			return 1
-		}
-	done
-	baseline_artifact_file_identity \
-		"$baseline_artifact_work_dir/manifest.tsv" >/dev/null || return 1
-	baseline_artifact_file_identity \
-		"$baseline_artifact_work_dir/checksums.sha256" >/dev/null || {
-		baseline_artifact_error 'baseline checksum evidence is missing'
-		return 1
-	}
+guest_value() {
+	guest_file=$1
+	guest_key=$2
+	awk -F '\t' -v key="$guest_key" '
+		NF == 2 && $1 == key { value = $2; count++ }
+		END { if (count == 1) print value; else exit 1 }
+	' "$guest_file"
 }
 
-baseline_artifact_reserve_output() {
-	baseline_artifact_output_identity=
-	baseline_begin_creation_section
-	if baseline_create_private_directory "$baseline_artifact_output_dir"; then
-		baseline_artifact_output_identity=$baseline_created_directory_identity
-	else
-		baseline_artifact_error 'cannot reserve baseline output directory'
-		baseline_finish_creation_section 1
-		return $?
-	fi
-	baseline_finish_creation_section 0
+ssh_command() {
+	ssh_timeout=$1
+	shift
+	busybox timeout -s KILL "$ssh_timeout" \
+		ssh \
+		-o BatchMode=yes \
+		-o ConnectTimeout=5 \
+		-o ServerAliveInterval=5 \
+		-o ServerAliveCountMax=2 \
+		-o StrictHostKeyChecking=accept-new \
+		-o UserKnownHostsFile="$known_hosts" \
+		-o GlobalKnownHostsFile=/dev/null \
+		-o LogLevel=ERROR \
+		-o IdentitiesOnly=yes \
+		-o IdentityAgent=none \
+		-i "$ssh_private_key" \
+		-p 2222 \
+		ajo@127.0.0.1 "$@"
 }
 
-baseline_artifact_link_staging_files() {
-	for baseline_source_file in "$baseline_artifact_work_dir"/*; do
-		if [ ! -e "$baseline_source_file" ] && [ ! -L "$baseline_source_file" ]; then
-			continue
-		fi
-		baseline_artifact_output_is_owned || {
-			baseline_artifact_error 'reserved baseline output directory was replaced'
-			return 1
-		}
-		baseline_source_name=${baseline_source_file##*/}
-		baseline_destination_file=$baseline_artifact_output_dir/$baseline_source_name
-		if [ -e "$baseline_destination_file" ] || [ -L "$baseline_destination_file" ]; then
-			baseline_artifact_error 'reserved baseline output directory contains an unexpected entry'
-			return 1
-		fi
-		baseline_source_identity=$(baseline_artifact_file_identity \
-			"$baseline_source_file") || {
-			baseline_artifact_error 'cannot identify baseline staging file'
-			return 1
-		}
-		if ! ln -T -- "$baseline_source_file" "$baseline_destination_file" 2>/dev/null; then
-			:
-		fi
-		baseline_destination_identity=$(baseline_artifact_file_identity \
-			"$baseline_destination_file") || {
-			baseline_artifact_error 'cannot hard-link baseline evidence'
-			return 1
-		}
-		[ "$baseline_destination_identity" = "$baseline_source_identity" ] || {
-			baseline_artifact_error 'published baseline evidence is not a verified hard link'
-			return 1
-		}
-		baseline_artifact_output_is_owned || {
-			baseline_artifact_error 'reserved baseline output directory was replaced'
-			return 1
-		}
-	done
-}
-
-baseline_artifact_remove_staging() {
-	baseline_artifact_work_is_owned || {
-		baseline_artifact_error 'baseline staging directory identity changed before commit'
-		return 1
-	}
-	if ! rm -rf -- "$baseline_artifact_work_dir" 2>/dev/null; then
-		:
-	fi
-	if [ -e "$baseline_artifact_work_dir" ] || [ -L "$baseline_artifact_work_dir" ]; then
-		baseline_artifact_error 'cannot remove baseline staging directory before commit'
-		return 1
-	fi
-}
-
-baseline_artifact_write_commit() {
-	baseline_commit_temporary=$baseline_artifact_output_dir/.commit.tsv.tmp
-	baseline_commit_final=$baseline_artifact_output_dir/commit.tsv
-	baseline_artifact_commit_temporary_identity=
-	baseline_artifact_commit_identity=
-	if [ -e "$baseline_commit_temporary" ] || [ -L "$baseline_commit_temporary" ] || \
-		[ -e "$baseline_commit_final" ] || [ -L "$baseline_commit_final" ]; then
-		baseline_artifact_error 'reserved baseline output directory contains a commit entry'
-		return 1
-	fi
-	baseline_artifact_output_is_owned || {
-		baseline_artifact_error 'reserved baseline output directory was replaced before commit'
-		return 1
-	}
-	if ! (set -C; umask 077; {
-		printf 'schema\tajo.baseline.commit.v1\n'
-		printf 'result\t%s\n' "$baseline_artifact_result"
-		printf 'checksums_sha256\t%s\n' "$baseline_artifact_checksums_sha256"
-	} > "$baseline_commit_temporary") 2>/dev/null; then
-		baseline_artifact_error 'cannot create temporary baseline commit marker'
-		return 1
-	fi
-	baseline_artifact_file_identity "$baseline_commit_temporary" >/dev/null || {
-		baseline_artifact_error 'temporary baseline commit marker is invalid'
-		return 1
-	}
-	baseline_artifact_commit_temporary_identity=$(baseline_artifact_file_identity \
-		"$baseline_commit_temporary") || {
-			baseline_artifact_error 'cannot identify temporary baseline commit marker'
-			return 1
-		}
-	baseline_artifact_output_is_owned || {
-		baseline_artifact_error 'reserved baseline output directory was replaced before commit'
-		return 1
-	}
-	baseline_artifact_file_has_identity "$baseline_commit_temporary" \
-		"$baseline_artifact_commit_temporary_identity" || {
-			baseline_artifact_error 'temporary baseline commit marker identity changed'
-			baseline_artifact_output_identity=
-			return 1
-		}
-	if [ -e "$baseline_artifact_work_dir" ] || [ -L "$baseline_artifact_work_dir" ]; then
-		baseline_artifact_error 'baseline staging directory exists at commit time'
-		return 1
-	fi
-	if ln -T -- "$baseline_commit_temporary" "$baseline_commit_final" 2>/dev/null; then
-		baseline_commit_link_status=0
-	else
-		baseline_commit_link_status=$?
-	fi
-	baseline_commit_final_identity=$(baseline_artifact_file_identity \
-		"$baseline_commit_final") || baseline_commit_final_identity=
-	if [ "$baseline_commit_final_identity" != \
-		"$baseline_artifact_commit_temporary_identity" ]; then
-		if [ -e "$baseline_commit_final" ] || [ -L "$baseline_commit_final" ]; then
-			baseline_artifact_error 'refusing a concurrent baseline commit marker'
-			baseline_artifact_output_identity=
-		elif [ "$baseline_commit_link_status" -ne 0 ]; then
-			baseline_artifact_error 'cannot create baseline commit marker'
-		else
-			baseline_artifact_error 'baseline commit marker identity changed'
-		fi
-		return 1
-	fi
-	baseline_artifact_output_is_owned || {
-		baseline_artifact_error 'reserved baseline output directory changed during commit'
-		return 1
-	}
-	baseline_artifact_file_has_identity "$baseline_commit_temporary" \
-		"$baseline_artifact_commit_temporary_identity" || {
-			baseline_artifact_error 'temporary baseline commit marker identity changed'
-			baseline_artifact_output_identity=
-			return 1
-		}
-	if ! rm -f -- "$baseline_commit_temporary" 2>/dev/null; then
-		:
-	fi
-	if [ -e "$baseline_commit_temporary" ] || [ -L "$baseline_commit_temporary" ]; then
-		baseline_artifact_error 'cannot remove temporary baseline commit marker'
-		return 1
-	fi
-	baseline_artifact_commit_identity=$baseline_commit_final_identity
-	if baseline_artifact_commit_is_valid; then
-		return 0
-	fi
-	baseline_current_commit_identity=$(baseline_artifact_file_identity \
-		"$baseline_commit_final") || baseline_current_commit_identity=
-	if [ -n "$baseline_current_commit_identity" ] && \
-		[ "$baseline_current_commit_identity" != \
-		"$baseline_artifact_commit_identity" ]; then
-		baseline_artifact_output_identity=
-	fi
-	return 1
-}
-
-publish_baseline_artifact() {
-	baseline_result=${1:-}
-	[ -n "$baseline_artifact_work_dir" ] || {
-		baseline_artifact_error 'no baseline artifact is active'
-		return 1
-	}
-	case $baseline_result in
-		pass|fail) ;;
-		*)
-			baseline_artifact_error 'baseline result must be pass or fail'
-			return 1
-			;;
-	esac
-	if ! baseline_artifact_work_is_owned; then
-		baseline_artifact_error 'baseline staging directory identity changed before publication'
-		reset_baseline_artifact_state
-		return 1
-	fi
-	baseline_manifest_result=$(baseline_field_value result) || {
-		baseline_artifact_error 'baseline result is missing from the final manifest'
-		return 1
-	}
-	[ "$baseline_manifest_result" = "$baseline_result" ] || {
-		baseline_artifact_error 'baseline result disagrees with the final manifest'
-		return 1
-	}
-	if [ "$baseline_result" = pass ]; then
-		validate_complete_baseline_artifact || return 1
-	elif ! baseline_validate_checksums; then
-		baseline_artifact_error 'failure baseline evidence checksums do not verify'
-		return 1
-	fi
-	baseline_artifact_validate_staging_entries || return 1
-	baseline_artifact_result=$baseline_result
-	baseline_artifact_reserve_output || return 1
-	baseline_artifact_link_staging_files || return 1
-	baseline_artifact_checksums_sha256=$(baseline_artifact_sha256 \
-		"$baseline_artifact_output_dir/checksums.sha256") || {
-		baseline_artifact_error 'cannot identify published baseline checksums'
-		return 1
-	}
-	baseline_artifact_remove_staging || return 1
-	if ! baseline_artifact_write_commit; then
-		if baseline_artifact_commit_is_valid; then
-			reset_baseline_artifact_state
+wait_for_ssh() {
+	ssh_deadline=$((qemu_started_ms + 120000))
+	while true; do
+		ssh_now=$(monotonic_ms) || return 1
+		[ "$ssh_now" -lt "$ssh_deadline" ] || return 1
+		if ssh_command 6 true >/dev/null 2>&1; then
+			ssh_ready_ms=$(monotonic_ms) || return 1
+			ssh_ready_duration_ms=$((ssh_ready_ms - qemu_started_ms))
 			return 0
 		fi
-		baseline_artifact_error 'cannot commit baseline artifact'
+		sleep 1
+	done
+}
+
+wait_for_first_boot() {
+	first_boot_deadline=$((qemu_started_ms + 120000))
+	while true; do
+		first_boot_now=$(monotonic_ms) || return 1
+		[ "$first_boot_now" -lt "$first_boot_deadline" ] || return 1
+		if ssh_command 6 \
+			'test -f /var/lib/ajo/.bootstrapped' >/dev/null 2>&1; then
+			first_boot_ready_ms=$(monotonic_ms) || return 1
+			bootstrap_ready_duration_ms=$((first_boot_ready_ms - qemu_started_ms))
+			return 0
+		fi
+		sleep 1
+	done
+}
+
+verify_first_boot() {
+	guest_hostname=$(ssh_command 10 hostname 2>/dev/null) || return 1
+	[ "$guest_hostname" = ajo-test ] || return 1
+	# HOME expands in the remote shell.
+	# shellcheck disable=SC2016
+	guest_authorized_keys=$(ssh_command 10 \
+		'cat "$HOME/.ssh/authorized_keys"' 2>/dev/null) || return 1
+	[ "$guest_authorized_keys" = "$ssh_public_key" ]
+}
+
+capture_guest_file() {
+	guest_output=$1
+	shift
+	if ssh_command 70 "$@" > "$guest_output" \
+		2> "$session_dir/ssh.stderr"
+	then
+		[ -s "$guest_output" ]
+	else
 		return 1
 	fi
-	reset_baseline_artifact_state
 }
 
-abandon_baseline_artifact() {
-	if [ -z "$baseline_artifact_work_dir" ] && \
-		[ -z "$baseline_artifact_output_identity" ]; then
-		return 0
-	fi
-	if baseline_artifact_commit_is_valid; then
-		reset_baseline_artifact_state
-		return 0
-	fi
-	baseline_cleanup_status=0
-	if [ -n "$baseline_artifact_work_dir" ]; then
-		case $baseline_artifact_work_dir in
-			"$baseline_artifact_work_prefix"*) ;;
-			*)
-				baseline_artifact_error 'refusing to remove an unexpected baseline staging directory'
-				baseline_cleanup_status=1
-				;;
-		esac
-		baseline_work_suffix=${baseline_artifact_work_dir#"$baseline_artifact_work_prefix"}
-		case $baseline_work_suffix in
-			''|*/*)
-				baseline_artifact_error 'refusing to remove an unexpected baseline staging directory'
-				baseline_cleanup_status=1
-				;;
-		esac
-		if [ -e "$baseline_artifact_work_dir" ] || [ -L "$baseline_artifact_work_dir" ]; then
-			if baseline_artifact_work_is_owned; then
-				if ! rm -rf -- "$baseline_artifact_work_dir" 2>/dev/null; then
-					:
-				fi
-				if [ -e "$baseline_artifact_work_dir" ] || \
-					[ -L "$baseline_artifact_work_dir" ]; then
-					baseline_artifact_error 'baseline staging directory still exists after cleanup'
-					baseline_cleanup_status=1
-				fi
-			else
-				baseline_artifact_error 'refusing to remove a replaced baseline staging directory'
-				baseline_cleanup_status=1
-			fi
-		fi
-	fi
-	if [ -n "$baseline_artifact_output_identity" ] && \
-		{ [ -e "$baseline_artifact_output_dir" ] || \
-		[ -L "$baseline_artifact_output_dir" ]; }; then
-		if baseline_artifact_commit_is_valid; then
-			reset_baseline_artifact_state
-			return "$baseline_cleanup_status"
-		fi
-		if baseline_artifact_output_is_owned; then
-			if ! rm -rf -- "$baseline_artifact_output_dir" 2>/dev/null; then
-				:
-			fi
-			if [ -e "$baseline_artifact_output_dir" ] || \
-				[ -L "$baseline_artifact_output_dir" ]; then
-				baseline_artifact_error 'incomplete baseline output still exists after cleanup'
-				baseline_cleanup_status=1
-			fi
-		else
-			baseline_artifact_error 'refusing to remove a replaced baseline output directory'
-			baseline_cleanup_status=1
-		fi
-	fi
-	reset_baseline_artifact_state
-	return "$baseline_cleanup_status"
-}
-
-# The verifier deliberately shadows producer state in a subshell so a read-only
-# check cannot mutate the caller. It is defined after producer lifecycle code so
-# ShellCheck can keep the intentional subshell diagnostic scoped to this API.
-# shellcheck disable=SC2030
-verify_published_baseline_artifact() (
-	local baseline_artifact_work_dir baseline_artifact_work_identity
-	if [ "$#" -ne 2 ]; then
-		baseline_artifact_error \
-			'published baseline verification requires a directory and expected result'
-		exit 1
-	fi
-	baseline_published_requested_dir=$1
-	baseline_published_expected_result=$2
-	case $baseline_published_expected_result in
-		pass|fail) ;;
-		*)
-			baseline_artifact_error 'published baseline expected result must be pass or fail'
-			exit 1
-			;;
-	esac
-	[ -n "$baseline_published_requested_dir" ] || {
-		baseline_artifact_error 'published baseline directory is required'
-		exit 1
-	}
-	baseline_published_tab=$(printf '\t')
-	baseline_published_carriage_return=$(printf '\r')
-	case $baseline_published_requested_dir in
-		*"$baseline_published_tab"*|*"$baseline_published_carriage_return"*|*'
-'*)
-			baseline_artifact_error 'published baseline directory contains control characters'
-			exit 1
-			;;
-	esac
-	if ! printf '%s' "$baseline_published_requested_dir" | LC_ALL=C awk '
-		/[[:cntrl:]]/ { invalid = 1 }
-		END { exit invalid ? 1 : 0 }
-	'; then
-		baseline_artifact_error 'published baseline directory contains control characters'
-		exit 1
-	fi
-	while [ "$baseline_published_requested_dir" != / ] && \
-		[ "${baseline_published_requested_dir%/}" != \
-		"$baseline_published_requested_dir" ]; do
-		baseline_published_requested_dir=${baseline_published_requested_dir%/}
-	done
-	case $baseline_published_requested_dir in
-		*/*)
-			baseline_published_parent=${baseline_published_requested_dir%/*}
-			baseline_published_name=${baseline_published_requested_dir##*/}
-			[ -n "$baseline_published_parent" ] || baseline_published_parent=/
-			;;
-		*)
-			baseline_published_parent=.
-			baseline_published_name=$baseline_published_requested_dir
-			;;
-	esac
-	case $baseline_published_name in
-		''|.|..)
-			baseline_artifact_error 'published baseline directory has an invalid name'
-			exit 1
-			;;
-	esac
-	baseline_published_resolved_parent=$(CDPATH='' cd -- \
-		"$baseline_published_parent" 2>/dev/null && pwd -P) || {
-		baseline_artifact_error 'cannot resolve published baseline parent directory'
-		exit 1
-	}
-	case $baseline_published_resolved_parent in
-		/) baseline_published_dir=/$baseline_published_name ;;
-		*) baseline_published_dir=$baseline_published_resolved_parent/$baseline_published_name ;;
-	esac
-	LC_ALL=C
-	export LC_ALL
-	baseline_published_default_ifs=$(printf ' \t\nx') || exit 1
-	IFS=${baseline_published_default_ifs%x}
-	set +f
-	baseline_published_initial_identity=$(baseline_artifact_directory_identity \
-		"$baseline_published_dir") || {
-		baseline_artifact_error 'published baseline is not a regular directory'
-		exit 1
-	}
-	baseline_artifact_directory_is_private "$baseline_published_dir" || {
-		baseline_artifact_error 'published baseline directory is not private'
-		exit 1
-	}
-	baseline_published_initial_snapshot=$(baseline_published_entries_snapshot \
-		"$baseline_published_dir" "$baseline_published_expected_result") || exit 1
-	baseline_artifact_work_dir=$baseline_published_dir
-	baseline_artifact_work_identity=$baseline_published_initial_identity
-	baseline_validate_published_commit "$baseline_published_expected_result" || exit 1
-	baseline_validate_published_manifest "$baseline_published_expected_result" || exit 1
-	if [ "$baseline_published_expected_result" = pass ]; then
-		validate_complete_baseline_artifact published || exit 1
+start_metadata() {
+	if metadata_alias_present; then
+		die 'metadata address already exists; refusing to share its ownership'
 	else
-		baseline_validate_checksums published || exit 1
+		metadata_status=$?
 	fi
-	baseline_published_final_snapshot=$(baseline_published_entries_snapshot \
-		"$baseline_published_dir" "$baseline_published_expected_result") || exit 1
-	[ "$baseline_published_final_snapshot" = \
-		"$baseline_published_initial_snapshot" ] || {
-		baseline_artifact_error 'published baseline entries changed during verification'
-		exit 1
-	}
-	baseline_published_final_identity=$(baseline_artifact_directory_identity \
-		"$baseline_published_dir") || {
-		baseline_artifact_error 'published baseline directory disappeared during verification'
-		exit 1
-	}
-	if [ "$baseline_published_final_identity" != \
-		"$baseline_published_initial_identity" ] || \
-		! baseline_artifact_directory_is_private "$baseline_published_dir"; then
-		baseline_artifact_error 'published baseline directory changed during verification'
-		exit 1
+	[ "$metadata_status" -eq 1 ] ||
+		die 'cannot inspect the metadata address'
+	critical_section=true
+	if ip addr add 169.254.169.254/32 dev lo >/dev/null 2>&1; then
+		metadata_alias_owned=true
+	else
+		finish_critical
+		die 'cannot add the metadata address'
 	fi
-)
+	finish_critical
+	metadata_alias_present ||
+		die 'metadata address is absent after creation'
+
+	critical_section=true
+	env AJO_TEST_SSH_PUBLIC_KEY="$ssh_public_key" \
+		php -S 169.254.169.254:80 \
+		-t "$source_root/test/metadata/digitalocean" \
+		> "$session_dir/metadata.log" 2>&1 &
+	php_pid=$!
+	php_start=$(read_process_start "$php_pid" "$$") ||
+		die 'cannot capture metadata process ownership'
+	finish_critical
+
+	metadata_attempt=0
+	while [ "$metadata_attempt" -lt 10 ]; do
+		if metadata_hostname=$(wget -T 2 -qO- \
+			http://169.254.169.254/metadata/v1/hostname 2>/dev/null) &&
+			metadata_key=$(wget -T 2 -qO- \
+				http://169.254.169.254/metadata/v1/public-keys \
+				2>/dev/null) &&
+			[ "$metadata_hostname" = ajo-test ] &&
+			[ "$metadata_key" = "$ssh_public_key" ]
+		then
+			return 0
+		fi
+		metadata_attempt=$((metadata_attempt + 1))
+		sleep 1
+	done
+	die 'metadata fixture did not become ready'
+}
+
+start_qemu() {
+	qemu_started_ms=$(monotonic_ms) ||
+		die 'cannot read the QEMU start clock'
+	critical_section=true
+	qemu-system-x86_64 \
+		-machine q35,accel=kvm \
+		-cpu host \
+		-m 512 \
+		-smp 1 \
+		-drive "file=$qcow2_path,format=qcow2,if=virtio" \
+		-snapshot \
+		-netdev user,id=net0,hostfwd=tcp:127.0.0.1:2222-:22,hostfwd=tcp:127.0.0.1:8080-:80 \
+		-device virtio-net-pci,netdev=net0 \
+		-display none \
+		-monitor none \
+		-no-reboot \
+		-serial stdio > "$evidence_dir/qemu.log" 2>&1 &
+	qemu_pid=$!
+	qemu_start=$(read_process_start "$qemu_pid" "$$") ||
+		die 'cannot capture QEMU process ownership'
+	finish_critical
+	sleep 1
+	current_start=$(read_process_start "$qemu_pid" 2>/dev/null) ||
+		die 'QEMU exited before boot'
+	[ "$current_start" = "$qemu_start" ] ||
+		die 'QEMU ownership changed during launch'
+}
+
+capture_guest_metrics() {
+	if ! busybox timeout -s KILL 70 \
+		ssh \
+		-o BatchMode=yes \
+		-o ConnectTimeout=5 \
+		-o ServerAliveInterval=5 \
+		-o ServerAliveCountMax=2 \
+		-o StrictHostKeyChecking=accept-new \
+		-o UserKnownHostsFile="$known_hosts" \
+		-o GlobalKnownHostsFile=/dev/null \
+		-o LogLevel=ERROR \
+		-o IdentitiesOnly=yes \
+		-o IdentityAgent=none \
+		-i "$ssh_private_key" \
+		-p 2222 \
+		ajo@127.0.0.1 \
+		'busybox timeout -s KILL 60 ash -s -- snapshot' \
+		< "$source_root/test/guest-metrics.sh" \
+		> "$evidence_dir/guest-metrics.tsv" \
+		2> "$session_dir/guest-metrics.stderr"
+	then
+		die 'cannot collect guest metrics'
+	fi
+	[ -s "$evidence_dir/guest-metrics.tsv" ] ||
+		die 'guest metrics are empty'
+
+	memory_total_kib=$(guest_value "$evidence_dir/guest-metrics.tsv" \
+		memory_total_kib) || die 'guest memory metric is invalid'
+	filesystem_used_kib=$(guest_value "$evidence_dir/guest-metrics.tsv" \
+		filesystem_used_kib) || die 'guest filesystem metric is invalid'
+	filesystem_reserved_kib=$(guest_value "$evidence_dir/guest-metrics.tsv" \
+		filesystem_reserved_kib) || die 'guest filesystem metric is invalid'
+	package_count=$(guest_value "$evidence_dir/guest-metrics.tsv" \
+		package_count) || die 'guest package metric is invalid'
+	package_installed_bytes=$(guest_value \
+		"$evidence_dir/guest-metrics.tsv" package_installed_bytes) ||
+		die 'guest package metric is invalid'
+	process_rss_sum_kib=$(guest_value "$evidence_dir/guest-metrics.tsv" \
+		process_rss_sum_kib) || die 'guest process metric is invalid'
+	process_skipped_count=$(guest_value "$evidence_dir/guest-metrics.tsv" \
+		process_skipped_count) || die 'guest process metric is invalid'
+	openrc_runlevel_link_count=$(guest_value \
+		"$evidence_dir/guest-metrics.tsv" openrc_runlevel_link_count) ||
+		die 'guest service metric is invalid'
+	openrc_enabled_service_count=$(guest_value \
+		"$evidence_dir/guest-metrics.tsv" openrc_enabled_service_count) ||
+		die 'guest service metric is invalid'
+	openrc_started_service_count=$(guest_value \
+		"$evidence_dir/guest-metrics.tsv" openrc_started_service_count) ||
+		die 'guest service metric is invalid'
+
+	for guest_number in "$memory_total_kib" "$filesystem_used_kib" \
+		"$filesystem_reserved_kib" "$package_count" \
+		"$package_installed_bytes" "$process_rss_sum_kib" \
+		"$process_skipped_count" "$openrc_runlevel_link_count" \
+		"$openrc_enabled_service_count" "$openrc_started_service_count"
+	do
+		is_uint "$guest_number" || die 'guest metric is not an unsigned integer'
+	done
+	[ "$memory_total_kib" -ge 458752 ] &&
+		[ "$memory_total_kib" -le 524288 ] ||
+		die 'guest memory does not match the 512 MiB profile'
+	[ "$process_skipped_count" -eq 0 ] ||
+		die 'guest process measurement skipped an unreadable process'
+
+	capture_guest_file "$evidence_dir/apk-installed.txt" \
+		'doas cat /lib/apk/db/installed' ||
+		die 'cannot capture the guest APK database'
+	# Variables expand in the remote shell.
+	# shellcheck disable=SC2016
+	capture_guest_file "$evidence_dir/processes.txt" \
+		'doas sh -c '"'"'
+			for status in /proc/[0-9]*/status; do
+				[ -r "$status" ] || continue
+				awk '"'"'"'"'"'
+					$1 == "Name:" || $1 == "Pid:" ||
+					$1 == "PPid:" || $1 == "Uid:" ||
+					$1 == "VmRSS:" || $1 == "Kthread:" {
+						print
+					}
+				'"'"'"'"'"' "$status" 2>/dev/null || :
+			done
+		'"'"'' ||
+		die 'cannot capture the guest process inventory'
+	capture_guest_file "$evidence_dir/services.txt" \
+		'doas rc-status -a' ||
+		die 'cannot capture the guest service inventory'
+	capture_guest_file "$evidence_dir/world.txt" \
+		'doas cat /etc/apk/world' ||
+		die 'cannot capture the guest world file'
+}
+
+capture_workload() {
+	container_digest=sha256:e0baf8c394150ac5a14925e179100519f5e37c53547f647acbd9f8eb3e5c4528
+	container_reference=docker.io/library/alpine@$container_digest
+
+	podman_pull_started=$(monotonic_ms) ||
+		die 'cannot read the Podman pull clock'
+	ssh_command 610 \
+		"busybox timeout -s KILL 600 podman pull $container_reference" \
+		> "$session_dir/podman-pull.log" \
+		2> "$session_dir/podman-pull.stderr" ||
+		die 'pinned Podman image pull failed'
+	podman_pull_finished=$(monotonic_ms) ||
+		die 'cannot read the Podman pull clock'
+	podman_pull_duration_ms=$((podman_pull_finished - podman_pull_started))
+
+	resolved_digest=$(ssh_command 30 \
+		"podman image inspect --format '{{.Digest}}' $container_reference" \
+		2> "$session_dir/podman-inspect.stderr") ||
+		die 'cannot inspect the pinned Podman image'
+	[ "$resolved_digest" = "$container_digest" ] ||
+		die 'Podman resolved an unexpected image digest'
+
+	podman_start_started=$(monotonic_ms) ||
+		die 'cannot read the Podman start clock'
+	ssh_command 130 \
+		"busybox timeout -s KILL 120 podman run --pull=never --rm $container_reference true" \
+		> "$session_dir/podman-start.log" \
+		2> "$session_dir/podman-start.stderr" ||
+		die 'pinned Podman workload failed'
+	podman_start_finished=$(monotonic_ms) ||
+		die 'cannot read the Podman start clock'
+	podman_start_duration_ms=$((podman_start_finished - podman_start_started))
+
+	printf '%s\n' \
+		"schema${tab}ajo.baseline.workload.v1" \
+		"reference${tab}$container_reference" \
+		"expected_digest${tab}$container_digest" \
+		"resolved_digest${tab}$resolved_digest" \
+		"pull_timeout_seconds${tab}600" \
+		"pull_status${tab}pass" \
+		"pull_duration_ms${tab}$podman_pull_duration_ms" \
+		"start_timeout_seconds${tab}120" \
+		"start_status${tab}pass" \
+		"start_duration_ms${tab}$podman_start_duration_ms" \
+		> "$evidence_dir/workload.tsv" ||
+		die 'cannot write workload evidence'
+}
+
+capture_nginx() {
+	ssh_command 15 \
+		'doas rc-service nginx status >/dev/null 2>&1' ||
+		die 'nginx is not running'
+	wget -T 5 -qO "$session_dir/nginx.body" \
+		http://127.0.0.1:8080/ 2> "$session_dir/nginx.stderr" ||
+		die 'nginx did not answer the HTTP probe'
+	grep -Fq 'ajo deployment server' "$session_dir/nginx.body" ||
+		die 'nginx returned unexpected content'
+
+	nginx_started=$(monotonic_ms) ||
+		die 'cannot read the nginx probe clock'
+	# request expands in the child shell.
+	# shellcheck disable=SC2016
+	busybox timeout -s KILL 60 sh -c '
+		request=0
+		while [ "$request" -lt 100 ]; do
+			wget -T 2 -qO /dev/null http://127.0.0.1:8080/ ||
+				exit 1
+			request=$((request + 1))
+		done
+	' > "$session_dir/nginx-probe.log" \
+		2> "$session_dir/nginx-probe.stderr" ||
+		die 'nginx request probe failed'
+	nginx_finished=$(monotonic_ms) ||
+		die 'cannot read the nginx probe clock'
+	nginx_total_ms=$((nginx_finished - nginx_started))
+	[ "$nginx_total_ms" -gt 0 ] ||
+		die 'nginx request timing is invalid'
+	nginx_mean_us=$((nginx_total_ms * 1000 / 100))
+	nginx_requests_per_second=$((100 * 1000 / nginx_total_ms))
+}
+
+write_metrics() {
+	printf '%s\n' \
+		"schema${tab}ajo.baseline.metrics.v1" \
+		"metric${tab}value${tab}unit" \
+		"artifact_source_bytes${tab}$artifact_source_bytes${tab}bytes" \
+		"artifact_qcow2_bytes${tab}$artifact_qcow2_bytes${tab}bytes" \
+		"artifact_qcow2_allocated_bytes${tab}$artifact_qcow2_allocated_bytes${tab}bytes" \
+		"artifact_qcow2_virtual_bytes${tab}$artifact_qcow2_virtual_bytes${tab}bytes" \
+		"filesystem_used_kib${tab}$filesystem_used_kib${tab}KiB" \
+		"filesystem_reserved_kib${tab}$filesystem_reserved_kib${tab}KiB" \
+		"package_count${tab}$package_count${tab}count" \
+		"package_installed_bytes${tab}$package_installed_bytes${tab}bytes" \
+		"process_rss_sum_kib${tab}$process_rss_sum_kib${tab}KiB" \
+		"openrc_runlevel_link_count${tab}$openrc_runlevel_link_count${tab}count" \
+		"openrc_enabled_service_count${tab}$openrc_enabled_service_count${tab}count" \
+		"openrc_started_service_count${tab}$openrc_started_service_count${tab}count" \
+		"build_duration_ms${tab}$build_duration_ms${tab}ms" \
+		"ssh_ready_duration_ms${tab}$ssh_ready_duration_ms${tab}ms" \
+		"bootstrap_ready_duration_ms${tab}$bootstrap_ready_duration_ms${tab}ms" \
+		"podman_pull_duration_ms${tab}$podman_pull_duration_ms${tab}ms" \
+		"podman_start_duration_ms${tab}$podman_start_duration_ms${tab}ms" \
+		"nginx_total_ms${tab}$nginx_total_ms${tab}ms" \
+		"nginx_mean_us${tab}$nginx_mean_us${tab}us" \
+		"nginx_requests_per_second${tab}$nginx_requests_per_second${tab}requests_per_second" \
+		> "$evidence_dir/metrics.tsv"
+}
+
+write_budgets() {
+	if awk -F '\t' -v contract="$contract_file" \
+		-v metrics="$evidence_dir/metrics.tsv" '
+		FILENAME == contract {
+			if ($1 == "meta" && $2 == "budgets_schema")
+				schema = $3
+			if ($1 == "metric") {
+				count++
+				name[count] = $2
+				enforcement[$2] = $5
+				comparator[$2] = $6
+				limit[$2] = $7
+			}
+			next
+		}
+		FILENAME == metrics && FNR > 2 {
+			actual[$1] = $2
+		}
+		END {
+			if (!schema || !count) exit 2
+			print "schema\t" schema
+			print "metric\tenforcement\tcomparator\tlimit\tactual\tresult"
+			for (row = 1; row <= count; row++) {
+				key = name[row]
+				if (!(key in actual)) exit 2
+				if (comparator[key] == "le")
+					result = actual[key] <= limit[key] ? "pass" : "fail"
+				else if (comparator[key] == "ge")
+					result = actual[key] >= limit[key] ? "pass" : "fail"
+				else
+					exit 2
+				if (result == "fail" && enforcement[key] == "hard")
+					hard_fail = 1
+				print key "\t" enforcement[key] "\t" comparator[key] \
+					"\t" limit[key] "\t" actual[key] "\t" result
+			}
+			print "result\t" (hard_fail ? "fail" : "pass")
+			exit hard_fail ? 1 : 0
+		}
+	' "$contract_file" "$evidence_dir/metrics.tsv" \
+		> "$evidence_dir/budgets.tsv"
+	then
+		budget_result=pass
+	else
+		budget_result=$?
+	fi
+	[ "$budget_result" -eq 0 ] ||
+		die 'a hard baseline budget was exceeded'
+
+	monitor_failures=$(awk -F '\t' '
+		$2 == "monitor" && $6 == "fail" { count++ }
+		END { print count + 0 }
+	' "$evidence_dir/budgets.tsv") ||
+		die 'cannot inspect monitor budgets'
+	if [ "$monitor_failures" -gt 0 ]; then
+		warning 'one or more monitor budgets were exceeded'
+	fi
+}
+
+write_manifest() {
+	printf '%s\n' \
+		"schema${tab}ajo.baseline.digitalocean.v3" \
+		"contract_sha256${tab}$contract_sha256" \
+		"source_commit${tab}$source_commit" \
+		"source_tree${tab}$source_tree" \
+		"provider${tab}digitalocean" \
+		"profile${tab}ajo.baseline.digitalocean.phase2.v1" \
+		"memory_mib${tab}512" \
+		"cpu_count${tab}1" \
+		"qemu_machine${tab}q35" \
+		"qemu_acceleration${tab}kvm" \
+		"artifact_source_sha256${tab}$artifact_source_sha256" \
+		"artifact_qcow2_sha256${tab}$artifact_qcow2_sha256" \
+		"repository_status${tab}pass" \
+		"build_status${tab}pass" \
+		"boot_status${tab}pass" \
+		"first_boot_status${tab}pass" \
+		"guest_metrics_status${tab}pass" \
+		"workload_status${tab}pass" \
+		"nginx_status${tab}pass" \
+		"cleanup_status${tab}pass" \
+		"budget_status${tab}pass" \
+		"result${tab}pass" \
+		> "$evidence_dir/manifest.tsv"
+}
+
+write_checksums() {
+	required_list=$session_dir/required-files
+	awk -F '\t' '
+		$1 == "file" && $2 == "required" &&
+			$3 != "checksums.sha256" { print $3 }
+	' "$contract_file" > "$required_list" ||
+		die 'cannot read the required evidence set'
+	: > "$evidence_dir/checksums.sha256" ||
+		die 'cannot initialize evidence checksums'
+	while IFS= read -r required_file; do
+		[ -n "$required_file" ] || die 'contract contains an empty file name'
+		[ -f "$evidence_dir/$required_file" ] &&
+			[ ! -L "$evidence_dir/$required_file" ] ||
+			die 'required baseline evidence is missing'
+		(
+			CDPATH='' cd -- "$evidence_dir" &&
+				sha256sum "$required_file"
+		) >> "$evidence_dir/checksums.sha256" ||
+			die 'cannot checksum baseline evidence'
+	done < "$required_list"
+}
+
+write_commit() {
+	commit_target=$1
+	printf '%s\n' \
+		"schema${tab}ajo.baseline.commit.v1" \
+		"result${tab}pass" \
+		"checksums_sha256${tab}$checksums_sha256" \
+		> "$commit_target"
+}
+
+publish_evidence() {
+	critical_section=true
+	output_parent_is_same ||
+		die 'baseline output parent changed before publication'
+	mkdir -m 700 -- "$output_dir" ||
+		die 'cannot reserve the baseline output directory'
+	output_created=true
+	output_identity=$(path_identity "$output_dir" 0 700) ||
+		die 'baseline output directory has unsafe ownership or mode'
+	finish_critical
+
+	while IFS= read -r required_file; do
+		[ -n "$required_file" ] || die 'contract contains an empty file name'
+		cp -- "$evidence_dir/$required_file" "$output_dir/$required_file" ||
+			die 'cannot copy baseline evidence'
+	done < "$session_dir/required-files"
+	cp -- "$evidence_dir/checksums.sha256" \
+		"$output_dir/checksums.sha256" ||
+		die 'cannot copy the evidence checksum index'
+	(
+		CDPATH='' cd -- "$output_dir" &&
+			sha256sum -c checksums.sha256 >/dev/null
+	) || die 'published baseline evidence changed during copy'
+
+	critical_section=true
+	write_commit "$output_dir/commit.tsv" ||
+		die 'cannot commit the baseline evidence'
+	finish_critical
+	"$verifier_file" "$output_dir" ||
+		die 'published baseline evidence failed independent verification'
+
+	while IFS= read -r required_file; do
+		[ -n "$required_file" ] || die 'contract contains an empty file name'
+		chown "$gate_uid:$gate_gid" "$output_dir/$required_file" ||
+			die 'cannot deliver baseline evidence to the operator'
+	done < "$session_dir/required-files"
+	chown "$gate_uid:$gate_gid" "$output_dir/checksums.sha256" \
+		"$output_dir/commit.tsv" ||
+		die 'cannot deliver baseline controls to the operator'
+
+	remove_session ||
+		die 'cannot remove the private baseline session before delivery'
+
+	critical_section=true
+	output_parent_is_same ||
+		die 'baseline output parent changed before delivery'
+	current_identity=$(path_identity "$output_dir" 0 700) ||
+		die 'baseline output directory changed before delivery'
+	[ "$current_identity" = "$output_identity" ] ||
+		die 'baseline output directory changed before delivery'
+	trap '' HUP INT TERM
+	[ -z "$pending_signal" ] || finish_critical
+	chown "$gate_uid:$gate_gid" "$output_dir" ||
+		die 'cannot deliver the baseline directory to the operator'
+	output_committed=true
+	critical_section=false
+	log "baseline evidence: $output_dir"
+}
+
+if [ "$#" -eq 1 ] && [ "$1" = --help ]; then
+	show_help
+	exit 0
+fi
+[ "$#" -eq 3 ] && [ "$1" = digitalocean ] &&
+	[ "$2" = --output ] && [ -n "$3" ] || usage_error
+
+case $0 in
+	*/*) script_dir=${0%/*} ;;
+	*) script_dir=. ;;
+esac
+script_dir=$(CDPATH='' cd -- "$script_dir" && pwd -P) ||
+	die 'cannot resolve the baseline module directory'
+repo_root=$(CDPATH='' cd -- "$script_dir/.." && pwd -P) ||
+	die 'cannot resolve the repository root'
+[ "$script_dir" = "$repo_root/test" ] ||
+	die 'baseline module is not under the repository test directory'
+
+repo_git() {
+	setpriv \
+		--reuid="$gate_uid" \
+		--regid="$gate_gid" \
+		--clear-groups \
+		--inh-caps=-all \
+		--bounding-set=-all \
+		--no-new-privs \
+		env -i \
+		HOME=/nonexistent \
+		LOGNAME="$operator" \
+		PATH="$PATH" \
+		SHELL=/bin/ash \
+		USER="$operator" \
+		GIT_CONFIG_NOSYSTEM=1 \
+		GIT_CONFIG_GLOBAL=/dev/null \
+		GIT_NO_REPLACE_OBJECTS=1 \
+		git \
+		-c "safe.directory=$repo_root" \
+		-c core.hooksPath=/dev/null \
+		-c core.fsmonitor=false \
+		-C "$repo_root" "$@"
+}
+
+[ "$(id -u)" -eq 0 ] ||
+	die 'baseline execution requires root'
+operator=${DOAS_USER:-}
+case $operator in
+	''|root|-*|*[!A-Za-z0-9_.-]*)
+		die 'baseline execution requires a non-root doas operator'
+		;;
+esac
+for early_command in env git id setpriv stat; do
+	command -v "$early_command" >/dev/null 2>&1 ||
+		die "required command not found: $early_command"
+done
+gate_uid=$(id -u "$operator" 2>/dev/null) ||
+	die 'cannot resolve the baseline operator uid'
+gate_gid=$(id -g "$operator" 2>/dev/null) ||
+	die 'cannot resolve the baseline operator gid'
+checkout_uid=$(stat -c '%u' -- "$repo_root" 2>/dev/null) ||
+	die 'cannot inspect repository ownership'
+for gate_value in "$gate_uid" "$gate_gid" "$checkout_uid"; do
+	is_uint "$gate_value" ||
+		die 'baseline operator identity is invalid'
+done
+[ "$gate_uid" -gt 0 ] && [ "$gate_gid" -gt 0 ] &&
+	[ "$gate_uid" = "$checkout_uid" ] ||
+	die 'baseline checkout must belong to the non-root doas operator'
+
+verified_repo_root=$(repo_git rev-parse --show-toplevel 2>/dev/null) ||
+	die 'cannot verify the repository root'
+[ "$verified_repo_root" = "$repo_root" ] ||
+	die 'baseline source path is not the repository root'
+
+resolve_output "$3" ||
+	die 'baseline output must be a new safe directory'
+case $output_dir/ in
+	"$repo_root/"*) die 'baseline output must be outside the repository' ;;
+esac
+
+require_commands \
+	apk ash awk base64 basename blkid blockdev bzip2 bunzip2 busybox cat \
+	chmod chown chroot cmp cp date dd df env find git grep head id ip ln mkdir \
+	mkfs.ext4 mkfs.vfat mktemp modprobe mount mv partx php qemu-img \
+	qemu-nbd qemu-system-x86_64 rm rmdir sed setpriv sfdisk sha256sum \
+	shellcheck sleep sort ssh ssh-keygen stat sync tar tr umount wget ||
+	exit 1
+[ -x /sbin/apk.static ] && [ -f /sbin/apk.static ] &&
+	[ ! -L /sbin/apk.static ] ||
+	die 'required executable is unavailable: /sbin/apk.static'
+[ -c /dev/kvm ] && [ -r /dev/kvm ] && [ -w /dev/kvm ] ||
+	die 'the dedicated builder must expose writable KVM'
+
+checkout_contract_file=$script_dir/baseline-contract.tsv
+checkout_verifier_file=$script_dir/baseline-verify.sh
+for required_path in "$repo_root/check.sh" "$repo_root/measure.sh" \
+	"$script_dir/guest-metrics.sh" "$checkout_verifier_file"
+do
+	[ -f "$required_path" ] && [ ! -L "$required_path" ] &&
+		[ -x "$required_path" ] ||
+		die 'a required baseline executable is unavailable'
+done
+[ -f "$checkout_contract_file" ] && [ ! -L "$checkout_contract_file" ] ||
+	die 'baseline contract is unavailable'
+
+repository_changes=$(repo_git status --porcelain \
+	--untracked-files=all 2>/dev/null) ||
+	die 'cannot inspect the repository state'
+[ -z "$repository_changes" ] ||
+	die 'baseline requires a clean repository'
+source_commit=$(repo_git rev-parse --verify \
+	'HEAD^{commit}' 2>/dev/null) ||
+	die 'cannot resolve the source commit'
+source_tree=$(repo_git rev-parse --verify \
+	"$source_commit^{tree}" 2>/dev/null) ||
+	die 'cannot resolve the source tree'
+case $source_commit:$source_tree in
+	*[!0-9a-f:]*|:*|*:|*:*:*) die 'source provenance is invalid' ;;
+esac
+{ [ "${#source_commit}" -eq 40 ] || [ "${#source_commit}" -eq 64 ]; } &&
+	[ "${#source_commit}" -eq "${#source_tree}" ] ||
+	die 'source provenance has an invalid object identifier'
+
+pending_signal=
+critical_section=false
+session_created=false
+session_dir=
+session_identity=
+output_created=false
+output_identity=
+output_parent_identity=
+output_committed=false
+metadata_alias_owned=false
+php_pid=
+php_start=
+qemu_pid=
+qemu_start=
+trusted_output_parent ||
+	die 'baseline output parent must be root-owned and non-writable or sticky'
+trap cleanup EXIT
+trap 'signal_handler 129' HUP
+trap 'signal_handler 130' INT
+trap 'signal_handler 143' TERM
+
+critical_section=true
+umask 077
+session_dir=$(mktemp -d /tmp/ajo-baseline.XXXXXX) ||
+	die 'cannot create the private baseline session'
+session_created=true
+case $session_dir in
+	/tmp/ajo-baseline.*) ;;
+	*) die 'mktemp returned an unsafe baseline session path' ;;
+esac
+chmod 700 "$session_dir" ||
+	die 'cannot secure the private baseline session'
+session_identity=$(path_identity "$session_dir" 0 700) ||
+	die 'baseline session has unsafe ownership or mode'
+finish_critical
+
+evidence_dir=$session_dir/evidence
+source_root=$session_dir/source
+mkdir -m 700 "$evidence_dir" "$source_root" ||
+	die 'cannot initialize the private baseline session'
+tab=$(printf '\tX')
+tab=${tab%X}
+
+run_repository_gate > "$evidence_dir/repository-check.log" 2>&1 ||
+	die 'repository gate failed'
+
+repo_git archive --format=tar "$source_commit" \
+	> "$session_dir/source.tar" ||
+	die 'cannot archive the baseline source'
+tar -xf "$session_dir/source.tar" -C "$source_root" ||
+	die 'cannot extract the baseline source'
+rm -f -- "$session_dir/source.tar" ||
+	die 'cannot remove the baseline source archive'
+
+contract_file=$source_root/test/baseline-contract.tsv
+verifier_file=$source_root/test/baseline-verify.sh
+[ -f "$contract_file" ] && [ ! -L "$contract_file" ] ||
+	die 'sealed baseline contract is unavailable'
+[ -f "$verifier_file" ] && [ ! -L "$verifier_file" ] &&
+	[ -x "$verifier_file" ] ||
+	die 'sealed baseline verifier is unavailable'
+contract_sha256=$(sha256_file "$contract_file") ||
+	die 'cannot checksum the sealed baseline contract'
+
+capture_builder_state "$session_dir/builder-before.tsv" ||
+	die 'cannot inspect builder resources before the build'
+build_started=$(monotonic_ms) ||
+	die 'cannot read the build start clock'
+if (
+	CDPATH='' cd -- "$source_root" &&
+		./build.sh digitalocean
+) > "$evidence_dir/build.log" 2>&1
+then
+	build_command_status=0
+else
+	build_command_status=$?
+fi
+build_finished=$(monotonic_ms) ||
+	die 'cannot read the build finish clock'
+build_duration_ms=$((build_finished - build_started))
+capture_builder_state "$session_dir/builder-after.tsv" ||
+	die 'cannot inspect builder resources after the build'
+cmp -s "$session_dir/builder-before.tsv" \
+	"$session_dir/builder-after.tsv" ||
+	die 'build changed NBD, mount, or temporary resource state'
+[ "$build_command_status" -eq 0 ] ||
+	die 'DigitalOcean image build failed'
+
+compressed_count=0
+compressed_path=
+for build_output in "$source_root"/ajo-digitalocean-*.qcow2.bz2; do
+	[ -f "$build_output" ] && [ ! -L "$build_output" ] || continue
+	compressed_count=$((compressed_count + 1))
+	compressed_path=$build_output
+done
+[ "$compressed_count" -eq 1 ] ||
+	die 'build did not produce exactly one compressed DigitalOcean image'
+qcow2_path=${compressed_path%.bz2}
+[ -f "$qcow2_path" ] && [ ! -L "$qcow2_path" ] ||
+	die 'build did not preserve the matching pristine qcow2'
+qcow2_count=0
+for build_output in "$source_root"/ajo-digitalocean-*.qcow2; do
+	[ -f "$build_output" ] && [ ! -L "$build_output" ] || continue
+	qcow2_count=$((qcow2_count + 1))
+done
+[ "$qcow2_count" -eq 1 ] ||
+	die 'build produced an ambiguous pristine qcow2 set'
+
+bunzip2 -kc -- "$compressed_path" > "$session_dir/decompressed.qcow2" ||
+	die 'cannot decompress the DigitalOcean artifact'
+cmp -s "$session_dir/decompressed.qcow2" "$qcow2_path" ||
+	die 'compressed artifact does not match the pristine qcow2'
+rm -f -- "$session_dir/decompressed.qcow2" ||
+	die 'cannot remove decompression evidence'
+
+qemu-img info --output=json "$qcow2_path" \
+	> "$session_dir/qemu-info.json" 2>/dev/null ||
+	die 'cannot inspect the pristine qcow2'
+[ "$(qemu_info_format "$session_dir/qemu-info.json")" = qcow2 ] ||
+	die 'DigitalOcean artifact is not qcow2'
+artifact_qcow2_virtual_bytes=$(qemu_info_number \
+	"$session_dir/qemu-info.json" virtual-size) ||
+	die 'cannot read qcow2 virtual size'
+artifact_qcow2_allocated_bytes=$(qemu_info_number \
+	"$session_dir/qemu-info.json" actual-size) ||
+	die 'cannot read qcow2 allocated size'
+artifact_source_bytes=$(stat -c %s -- "$compressed_path" 2>/dev/null) ||
+	die 'cannot read compressed artifact size'
+artifact_qcow2_bytes=$(stat -c %s -- "$qcow2_path" 2>/dev/null) ||
+	die 'cannot read qcow2 file size'
+artifact_source_sha256=$(sha256_file "$compressed_path") ||
+	die 'cannot checksum the compressed artifact'
+artifact_qcow2_sha256=$(sha256_file "$qcow2_path") ||
+	die 'cannot checksum the pristine qcow2'
+
+"$source_root/measure.sh" host \
+	> "$evidence_dir/builder-metrics.txt" ||
+	die 'cannot collect builder metrics'
+
+ssh_private_key=$session_dir/id_ed25519
+known_hosts=$session_dir/known_hosts
+: > "$known_hosts"
+ssh-keygen -q -t ed25519 -N '' -C ajo-baseline \
+	-f "$ssh_private_key" ||
+	die 'cannot generate the ephemeral baseline SSH key'
+IFS=' ' read -r ssh_key_type ssh_key_data ssh_key_comment \
+	< "$ssh_private_key.pub" ||
+	die 'cannot read the ephemeral baseline SSH key'
+[ "$ssh_key_type" = ssh-ed25519 ] && [ -n "$ssh_key_data" ] ||
+	die 'ephemeral baseline SSH key is invalid'
+[ "$ssh_key_comment" = ajo-baseline ] ||
+	die 'ephemeral baseline SSH key has an unexpected comment'
+case $ssh_key_data in
+	*[!A-Za-z0-9+/=]*) die 'ephemeral baseline SSH key is invalid' ;;
+esac
+ssh_public_key="$ssh_key_type $ssh_key_data"
+
+start_metadata
+start_qemu
+wait_for_ssh ||
+	die 'guest SSH did not become ready'
+wait_for_first_boot ||
+	die 'guest first boot did not complete'
+verify_first_boot ||
+	die 'guest first-boot identity or SSH authorization is invalid'
+sleep 5
+capture_guest_metrics
+capture_workload
+capture_nginx
+
+stop_owned_process "$qemu_pid" "$qemu_start" ||
+	die 'cannot stop the owned QEMU process'
+qemu_pid=
+qemu_start=
+stop_owned_process "$php_pid" "$php_start" ||
+	die 'cannot stop the owned metadata process'
+php_pid=
+php_start=
+remove_metadata_alias ||
+	die 'cannot remove the owned metadata address'
+
+write_metrics ||
+	die 'cannot write baseline metrics'
+write_budgets
+write_manifest ||
+	die 'cannot write the baseline manifest'
+write_checksums
+checksums_sha256=$(sha256_file "$evidence_dir/checksums.sha256") ||
+	die 'cannot checksum the evidence index'
+write_commit "$evidence_dir/commit.tsv" ||
+	die 'cannot stage the evidence commit'
+"$verifier_file" "$evidence_dir" ||
+	die 'staged baseline evidence failed independent verification'
+
+publish_evidence
