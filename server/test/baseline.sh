@@ -915,12 +915,15 @@ write_budgets() {
 	' "$contract_file" "$evidence_dir/metrics.tsv" \
 		> "$evidence_dir/budgets.tsv"
 	then
-		budget_result=pass
+		budget_result=0
 	else
 		budget_result=$?
 	fi
-	[ "$budget_result" -eq 0 ] ||
-		die 'a hard baseline budget was exceeded'
+	case $budget_result in
+		0) ;;
+		1) die 'a hard baseline budget was exceeded' ;;
+		*) die 'cannot evaluate baseline budgets' ;;
+	esac
 
 	monitor_failures=$(awk -F '\t' '
 		$2 == "monitor" && $6 == "fail" { count++ }
