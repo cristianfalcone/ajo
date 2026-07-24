@@ -8,6 +8,9 @@ cache_temp=
 lock_temp=
 canonical_lock_file=
 lock_digest=
+materialization_root=
+materialization_root_identity=
+verified_objects_dir=
 
 prefix_stream() {
 	prefix=$1
@@ -47,6 +50,7 @@ show_usage() {
 	printf '%s%s\n' \
 		"$prefix" 'usage: ./inputs.sh lock digitalocean --cache DIR' \
 		"$prefix" '       ./inputs.sh verify --cache DIR' \
+		"$prefix" '       ./inputs.sh materialize digitalocean --cache DIR --root DIR' \
 		"$prefix" '       ./inputs.sh --help'
 }
 
@@ -147,6 +151,121 @@ validate_cache_dir() {
 	case "$cache_group$cache_other" in
 		*[2367]*) die 'cache directory must not be group/world-writable' ;;
 	esac
+}
+
+validate_materialization_root_path() {
+	case $materialization_root in
+		/*) ;;
+		*) die 'materialization root must be absolute' ;;
+	esac
+	[ "$materialization_root" != / ] ||
+		die 'materialization root must not be the filesystem root'
+	case $materialization_root in
+		*[!A-Za-z0-9_./-]*)
+			die 'materialization root contains unsupported characters'
+			;;
+	esac
+}
+
+validate_materialization_root() {
+	validate_materialization_root_path
+	[ "$(id -u)" -eq 0 ] ||
+		die 'root privileges are required to materialize Alpine inputs'
+	[ -d "$materialization_root" ] ||
+		die 'materialization root is unavailable'
+	[ ! -L "$materialization_root" ] ||
+		die 'materialization root must not be a symbolic link'
+
+	materialization_resolved=$(
+		CDPATH='' cd -- "$materialization_root" && pwd -P
+	) || die 'cannot resolve materialization root'
+	[ "$materialization_resolved" = "$materialization_root" ] ||
+		die 'materialization root must be canonical'
+
+	materialization_component=$materialization_root
+	while [ "$materialization_component" != / ]; do
+		[ ! -L "$materialization_component" ] ||
+			die 'materialization root contains a symbolic link'
+		materialization_component=${materialization_component%/*}
+		[ -n "$materialization_component" ] ||
+			materialization_component=/
+	done
+
+	materialization_root_identity=$(
+		stat -c '%d:%i:%u:%a:%F' "$materialization_root"
+	) || die 'cannot inspect materialization root'
+	IFS=: read -r materialization_device materialization_inode \
+		materialization_owner materialization_mode materialization_type \
+		materialization_extra <<EOF
+$materialization_root_identity
+EOF
+	case "$materialization_device:$materialization_inode" in
+		:*|*:|*:*:*|*[!0-9:]*) die 'materialization root identity is invalid' ;;
+	esac
+	[ "$materialization_owner" = 0 ] ||
+		die 'materialization root must be owned by root'
+	[ "$materialization_type" = directory ] &&
+		[ -z "$materialization_extra" ] ||
+		die 'materialization root identity is invalid'
+	case $materialization_mode in
+		700|755) ;;
+		*) die 'materialization root must use mode 0700 or 0755' ;;
+	esac
+
+	case "$materialization_root/" in
+		"$cache_dir/"*)
+			die 'materialization root must be outside the input cache'
+			;;
+	esac
+	case "$cache_dir/" in
+		"$materialization_root/"*)
+			die 'input cache must be outside the materialization root'
+			;;
+	esac
+
+	[ -r /proc/self/mountinfo ] ||
+		die 'cannot inspect materialization mounts'
+	awk -v target="$materialization_root" '
+		$5 == target { matches++ }
+		END { exit matches == 1 ? 0 : 1 }
+	' /proc/self/mountinfo ||
+		die 'materialization root must be one exact mount'
+
+	for materialization_entry in \
+		"$materialization_root"/* \
+		"$materialization_root"/.[!.]* \
+		"$materialization_root"/..?*
+	do
+		[ -e "$materialization_entry" ] ||
+			[ -L "$materialization_entry" ] ||
+			continue
+		if [ "$materialization_entry" = \
+			"$materialization_root/lost+found" ] &&
+			[ -d "$materialization_entry" ] &&
+			[ ! -L "$materialization_entry" ] &&
+			[ "$(stat -c '%u:%a' "$materialization_entry")" = 0:700 ]
+		then
+			continue
+		fi
+		die 'materialization root must be empty except for lost+found'
+	done
+}
+
+verify_materialization_root_identity() {
+	current_materialization_identity=$(
+		stat -c '%d:%i:%u:%a:%F' "$materialization_root"
+	) || die 'materialization root became unavailable'
+	[ "$current_materialization_identity" = \
+		"$materialization_root_identity" ] ||
+		die 'materialization root identity changed'
+	[ -d "$materialization_root" ] &&
+		[ ! -L "$materialization_root" ] ||
+		die 'materialization root identity changed'
+	awk -v target="$materialization_root" '
+		$5 == target { matches++ }
+		END { exit matches == 1 ? 0 : 1 }
+	' /proc/self/mountinfo ||
+		die 'materialization root mount changed'
 }
 
 snapshot_lock() {
@@ -505,6 +624,9 @@ verify_objects() {
 	sha_dir=$objects_dir/sha256
 	validate_cas_dir "$objects_dir"
 	validate_cas_dir "$sha_dir"
+	verified_objects_dir=$work_dir/objects/sha256
+	mkdir -p "$verified_objects_dir" ||
+		die 'cannot initialize verified input snapshots'
 
 	tab=$(printf '\t')
 	while IFS="$tab" read -r blob_kind blob_name blob_file blob_sha blob_size
@@ -519,6 +641,14 @@ verify_objects() {
 			444|0444) ;;
 			*) die 'cache object must be read-only' ;;
 		esac
+		verified_blob=$verified_objects_dir/$blob_sha
+		if [ ! -e "$verified_blob" ] && [ ! -L "$verified_blob" ]; then
+			cp "$blob_path" "$verified_blob" ||
+				die 'cannot snapshot a verified cache object'
+			chmod 0400 "$verified_blob" ||
+				die 'cannot protect a verified cache object'
+		fi
+		verify_blob "$verified_blob" "$blob_sha" "$blob_size"
 	done < "$work_dir/state/blobs.tsv"
 }
 
@@ -590,7 +720,12 @@ locked_blob_path() {
 			}
 		' "$work_dir/state/blobs.tsv") ||
 		die 'inputs lock has an unresolved blob'
-	object_path "$lookup_sha"
+	[ -n "$verified_objects_dir" ] ||
+		die 'input objects have not been verified'
+	verified_lookup=$verified_objects_dir/$lookup_sha
+	[ -f "$verified_lookup" ] && [ ! -L "$verified_lookup" ] ||
+		die 'verified input snapshot is unavailable'
+	printf '%s\n' "$verified_lookup"
 }
 
 sha512_file() {
@@ -934,8 +1069,15 @@ materialize_locked_root() {
 	materialized_bootstrap=$work_dir/materialized-bootstrap
 	extract_verified_base "$materialized_bootstrap"
 	validate_toolchain "$materialized_bootstrap"
-	materialized_target=$materialized_bootstrap/var/lib/ajo-target
-	mkdir "$materialized_target"
+	if [ "$#" -eq 0 ]; then
+		materialized_target=$materialized_bootstrap/var/lib/ajo-target
+		mkdir "$materialized_target"
+	elif [ "$#" -eq 1 ]; then
+		materialized_target=$1
+		verify_materialization_root_identity
+	else
+		die 'invalid materialization target'
+	fi
 	prepare_locked_repositories \
 		"$materialized_bootstrap" \
 		"$materialized_target"
@@ -972,6 +1114,7 @@ materialize_locked_root() {
 	fi
 	narrow_materialized_apk_trust "$materialized_target"
 	validate_materialized_root "$materialized_target"
+	[ "$#" -eq 0 ] || verify_materialization_root_identity
 }
 
 download_blob() {
@@ -1527,6 +1670,10 @@ case $action in
 		shift
 		;;
 	verify) ;;
+	materialize)
+		[ "$#" -ge 1 ] && [ "$1" = digitalocean ] || usage_error
+		shift
+		;;
 	*) usage_error ;;
 esac
 
@@ -1542,17 +1689,34 @@ while [ "$#" -gt 0 ]; do
 			cache_dir=$1
 			shift
 			;;
+		--root)
+			[ "$#" -gt 0 ] && [ -n "$1" ] &&
+				[ -z "$materialization_root" ] ||
+				usage_error
+			materialization_root=$1
+			shift
+			;;
 		*) usage_error ;;
 	esac
 done
 [ -n "$cache_dir" ] || usage_error
+case $action in
+	materialize)
+		[ -n "$materialization_root" ] || usage_error
+		validate_materialization_root_path
+		;;
+	*)
+		[ -z "$materialization_root" ] || usage_error
+		;;
+esac
 
 require_command id
 require_command pwd
 require_command stat
-validate_cache_dir
-
 require_command awk
+validate_cache_dir
+[ "$action" != materialize ] || validate_materialization_root
+
 require_command cat
 require_command chmod
 require_command chroot
@@ -1591,6 +1755,24 @@ case $action in
 		package_count=$(wc -l < "$work_dir/state/packages.tsv" |
 			awk '{ print $1 }')
 		log "verified inputs.lock $lock_digest ($package_count packages)"
+		exit 0
+		;;
+	materialize)
+		snapshot_lock
+		validate_lock
+		lock_digest=$(sha256_file "$lock_file")
+		verify_objects
+		verify_release_artifacts
+		materialize_locked_root "$materialization_root"
+		if [ ! -f "$canonical_lock_file" ] ||
+			[ -L "$canonical_lock_file" ] ||
+			! cmp -s "$lock_file" "$canonical_lock_file"
+		then
+			die 'inputs lock changed during materialization'
+		fi
+		package_count=$(wc -l < "$work_dir/state/packages.tsv" |
+			awk '{ print $1 }')
+		log "materialized inputs.lock $lock_digest ($package_count packages)"
 		exit 0
 		;;
 	lock)

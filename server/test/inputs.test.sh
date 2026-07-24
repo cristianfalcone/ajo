@@ -92,3 +92,23 @@ grep -Fqx \
 	"$stderr_file" ||
 	fail 'root cache: missing exact diagnostic'
 log 'root cache passed'
+
+: >"$stdout_file"
+: >"$stderr_file"
+set +e
+"$subject" materialize digitalocean \
+	--cache "$cache_target" \
+	--root / \
+	>"$stdout_file" 2>"$stderr_file"
+status=$?
+set -e
+
+[ "$status" -eq 1 ] ||
+	fail "root materialization: expected status 1, got $status"
+[ ! -s "$stdout_file" ] ||
+	fail 'root materialization: unexpected stdout'
+grep -Fqx \
+	'[ajo] [error] materialization root must not be the filesystem root' \
+	"$stderr_file" ||
+	fail 'root materialization: missing exact diagnostic'
+log 'root materialization passed'
