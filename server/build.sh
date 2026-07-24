@@ -217,6 +217,8 @@ build_for_provider() {
 	esac
 
 	export BOOT_MODE="$boot_mode"
+	AJO_IMAGE_PROFILE="$provider"
+	export AJO_IMAGE_PROFILE
 	local boot_mode_upper
 	boot_mode_upper=$(printf '%s\n' "$boot_mode" | tr '[:lower:]' '[:upper:]')
 	log "Using $boot_mode_upper boot mode"

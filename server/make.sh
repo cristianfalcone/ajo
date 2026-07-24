@@ -1,12 +1,9 @@
 #!/bin/sh
 # Simplified Alpine VM Image Builder
-# x86_64 BIOS/UEFI support, Alpine 3.22.2
+# x86_64 BIOS/UEFI support
 set -eu
 
 PROGNAME='make'
-ALPINE_VERSION='3.22'
-ALPINE_MIRROR='https://dl-cdn.alpinelinux.org/alpine'
-ARCH='x86_64'
 IMAGE_SIZE='2G'
 BOOT_MODE="${BOOT_MODE:-uefi}"  # 'uefi' or 'bios'
 
@@ -31,6 +28,27 @@ die() {
 	error "$@"
 	exit 1
 }
+
+image_profile=${AJO_IMAGE_PROFILE:-legacy}
+profile_packages=
+write_legacy_os_release=false
+case $image_profile in
+	digitalocean)
+		# shellcheck source=/dev/null
+		. ./inputs.conf
+		ALPINE_BRANCH=${ALPINE_RELEASE%.*}
+		ARCH=$ALPINE_ARCH
+		profile_packages='alpine-release busybox-mdev-openrc busybox-openrc'
+		;;
+	aws|azure|gcp|legacy)
+		# Frozen profiles retain the exact pre-DigitalOcean-slice inputs.
+		ALPINE_BRANCH='3.22'
+		ALPINE_MIRROR='https://dl-cdn.alpinelinux.org/alpine'
+		ARCH='x86_64'
+		write_legacy_os_release=true
+		;;
+	*) die "Unknown image profile: $image_profile" ;;
+esac
 
 # Cleanup on exit
 cleanup() {
@@ -158,8 +176,8 @@ log "Installing minimal Alpine system"
 
 mkdir -p etc/apk/keys
 cat > etc/apk/repositories <<EOF
-$ALPINE_MIRROR/v$ALPINE_VERSION/main
-$ALPINE_MIRROR/v$ALPINE_VERSION/community
+$ALPINE_MIRROR/v$ALPINE_BRANCH/main
+$ALPINE_MIRROR/v$ALPINE_BRANCH/community
 EOF
 
 # Use apk-tools-static from host (installed by build.sh dependencies)
@@ -181,6 +199,7 @@ fi
 "$APK_STATIC" --root . --arch "$ARCH" --update-cache --initdb --no-scripts add \
 	alpine-baselayout \
 	busybox \
+	$profile_packages \
 	openrc \
 	linux-virt \
 	$boot_pkg \
@@ -336,8 +355,9 @@ else
 	# UEFI: Install GRUB
 	chroot . grub-install --target=x86_64-efi --efi-directory=/boot --bootloader-id=alpine --no-nvram
 
-	# Create os-release file for grub-mkconfig
-	cat > etc/os-release <<EOF
+	if [ "$write_legacy_os_release" = true ]; then
+		# Preserve the frozen UEFI profile behavior until those profiles resume.
+		cat > etc/os-release <<EOF
 NAME="Alpine Linux"
 ID=alpine
 VERSION_ID=3.22.2
@@ -345,6 +365,7 @@ PRETTY_NAME="Alpine Linux v3.22 (ajo)"
 HOME_URL="https://alpinelinux.org/"
 BUG_REPORT_URL="https://gitlab.alpinelinux.org/alpine/aports/-/issues"
 EOF
+	fi
 
 	# GRUB config
 	cat > etc/default/grub <<EOF

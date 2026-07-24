@@ -1,2 +1,4 @@
 *.sh text eol=lf
 *.php text eol=lf
+inputs.conf text eol=lf
+inputs.lock text eol=lf

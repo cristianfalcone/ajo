@@ -76,8 +76,8 @@ metric	package_count	uint	count	hard	le	112
 metric	package_installed_bytes	uint	bytes	hard	le	184549376
 metric	process_rss_sum_kib	uint	KiB	hard	le	73728
 metric	openrc_runlevel_link_count	uint	count	hard	le	16
-metric	openrc_enabled_service_count	uint	count	hard	le	14
-metric	openrc_started_service_count	uint	count	hard	le	12
+metric	openrc_enabled_service_count	uint	count	hard	le	16
+metric	openrc_started_service_count	uint	count	hard	le	14
 metric	build_duration_ms	uint	ms	monitor	le	45000
 metric	ssh_ready_duration_ms	uint	ms	monitor	le	10000
 metric	bootstrap_ready_duration_ms	uint	ms	monitor	le	10000
