@@ -289,6 +289,7 @@ fi
 
 contract_tests='
 test.test.sh
+inputs.test.sh
 measure.test.sh
 guest-metrics.test.sh
 baseline-verify.test.sh

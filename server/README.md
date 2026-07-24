@@ -6,8 +6,8 @@ pre-release.
 
 > [!CAUTION]
 > The current image is not production-ready. Host identity, first boot, build
-> isolation, input sealing, recovery, and live-provider acceptance still have
-> unresolved defects.
+> isolation, sealed-input build integration, recovery, and live-provider
+> acceptance still have unresolved defects.
 
 ## Support status
 
@@ -15,7 +15,7 @@ pre-release.
 | --- | --- |
 | DigitalOcean | Active local build and QEMU baseline. No supported release or deployment yet. |
 | AWS, Azure, GCP | Frozen legacy profiles, not supported targets. |
-| Alpine | Legacy unpinned inputs; versions can change at mirror resolution time. |
+| Alpine | 3.24.1 inputs are locked and independently verifiable; the legacy image build does not consume them yet. |
 | First boot | Custom OpenRC bootstrap; `cloud-init` is not installed. |
 | Cloud operations | No provision, replacement, DNS, rollback, or cleanup command is supported yet. |
 
@@ -39,6 +39,40 @@ flowchart LR
     common --> qcow2
     profile --> qcow2
 ```
+
+## Sealed Alpine inputs
+
+`inputs.conf` is the single reviewed source for Alpine 3.24.1, its trust roots,
+and the direct DigitalOcean package set. `inputs.lock` records the exact base
+artifact, signed indexes, complete package closure, hashes, repositories, and
+apk-tools v3 toolchain.
+
+From the dedicated disposable Alpine builder, create or refresh the lock with
+network access:
+
+```sh
+doas mkdir -p /var/cache/ajo-inputs
+doas ./inputs.sh lock digitalocean --cache /var/cache/ajo-inputs
+```
+
+The cache path must be absolute, canonical, different from `/`, owned by the
+invoking root user, and not writable by group or world. The command accepts only HTTPS provenance,
+verifies the reviewed release and APK trust roots, signatures and checksums,
+publishes each blob create-only under its SHA-256 identity, materializes the
+complete package set with scripts and triggers, and publishes the lock last.
+Changing the lock is a reviewed supply-chain update.
+
+Verify the committed lock entirely from that cache:
+
+```sh
+doas unshare -n ./inputs.sh verify --cache /var/cache/ajo-inputs
+```
+
+The network namespace is an external proof that no mirror is consulted.
+`verify` also asks apk-tools to disable network access, reconstructs a clean
+root, executes package scripts and triggers, and checks Alpine identity,
+toolchain, and the exact installed inventory. This verifies inputs; wiring the
+legacy image build to consume only this cache belongs to the next build phase.
 
 ## Build
 
@@ -101,8 +135,8 @@ Run the repository gate without root:
 - scans publishable paths and content for common private keys and credentials;
 - parses every publishable shell script with BusyBox `ash`;
 - runs ShellCheck using the `dash` shell contract;
-- runs the CLI, host-measurement, guest-measurement, baseline-verifier, and
-  baseline-runner black-box suites;
+- runs the CLI, sealed-input boundary, host-measurement, guest-measurement,
+  baseline-verifier, and baseline-runner black-box suites;
 - checks staged and unstaged diffs for whitespace errors.
 
 It accepts no arguments and never installs dependencies.
@@ -197,7 +231,7 @@ Hard ceilings are:
 | Root filesystem used / reserved | 192 MiB / 128 MiB |
 | Installed packages / bytes | 112 / 176 MiB |
 | Idle process RSS sum | 72 MiB |
-| OpenRC links / enabled / started | 16 / 14 / 12 |
+| OpenRC links / enabled / started | 16 / 16 / 14 |
 
 Monitor-only thresholds are build 45 seconds, SSH 10 seconds, observable
 bootstrap 10 seconds, Podman pull 30 seconds, container start 1 second, nginx
@@ -222,9 +256,9 @@ evidence; recomputes the exact metric and budget contract; rejects every hard
 budget failure; and accepts monitor failures only when the hard result remains
 `pass`.
 
-The evidence records what one local run observed. Inputs are not hermetic yet,
-so repeating the same commit can resolve different packages until the later
-input-sealing phase is complete.
+The evidence records what one local run observed. The baseline still invokes
+the legacy build path, which is not wired to the sealed cache yet; that
+integration belongs to the next build phase.
 
 ## Known release blockers
 
@@ -233,7 +267,8 @@ input-sealing phase is complete.
 - Legacy DigitalOcean bootstrap fetches and executes metadata user-data as
   root.
 - Builder dependency handling can mutate its host incorrectly.
-- Alpine repositories, package sets, and checksums are not sealed.
+- The legacy image build does not yet consume `inputs.lock` and its cache
+  without network access.
 - The custom first-boot path still needs an explicitly authorized live
   compatibility and recovery gate.
 
@@ -245,6 +280,7 @@ cleanup, and evidence contracts.
 | Path | Responsibility |
 | --- | --- |
 | `build.sh` | Legacy orchestration and provider output conversion |
+| `inputs.conf`, `inputs.lock`, `inputs.sh` | Reviewed Alpine inputs, exact lock, content-addressed sealing, and offline verification |
 | `make.sh` | Disk, filesystem, Alpine rootfs, and bootloader construction |
 | `metadata.sh` | Shared legacy metadata primitives installed in the guest |
 | `providers/common.sh` | Current common guest configuration |
@@ -264,5 +300,5 @@ The project keeps a small first-party first boot instead of adding
 `cloud-init`, Python, YAML, or a general initialization framework.
 
 That is not a compatibility claim. Release still requires unique host identity,
-fail-closed first boot, sealed inputs, recovery evidence, and a separately
-authorized live DigitalOcean canary.
+fail-closed first boot, a lock-bound hermetic image build, recovery evidence,
+and a separately authorized live DigitalOcean canary.
