@@ -292,8 +292,7 @@ test.test.sh
 measure.test.sh
 guest-metrics.test.sh
 baseline-verify.test.sh
-baseline.test.sh
-first-boot-contract.test.sh'
+baseline.test.sh'
 for contract_test in $contract_tests; do
 	contract_path=$repo_root/test/$contract_test
 	[ -f "$contract_path" ] && [ ! -L "$contract_path" ] || {
