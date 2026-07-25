@@ -198,6 +198,15 @@ inspect_root_body=$(function_body inspect_root) ||
 printf '%s\n' "$inspect_root_body" |
 	grep -Fq 'inspect_guest_directories' ||
 	fail 'sealed root inspection omits the guest directory assertion'
+for root_assertion in \
+	inspect_rootless_id_maps \
+	inspect_openrc_cgroup_mode \
+	inspect_shared_root_mount
+do
+	printf '%s\n' "$inspect_root_body" |
+		grep -Fq "$root_assertion" ||
+		fail "sealed root inspection omits $root_assertion"
+done
 
 guest_root=$test_root/guest
 mkdir -p \
@@ -205,6 +214,7 @@ mkdir -p \
 	"$guest_root/etc/conf.d" \
 	"$guest_root/etc/doas.d" \
 	"$guest_root/etc/init.d" \
+	"$guest_root/etc/local.d" \
 	"$guest_root/etc/network" \
 	"$guest_root/etc/runlevels/default" \
 	"$guest_root/etc/ssh" \
@@ -215,6 +225,12 @@ mkdir -p \
 printf 'root:x:0:0:root:/root:/bin/ash\n' > "$guest_root/etc/passwd"
 printf 'root:x:0:\n' > "$guest_root/etc/group"
 printf 'root:!:::::::\n' > "$guest_root/etc/shadow"
+printf '' > "$guest_root/etc/subuid"
+printf '' > "$guest_root/etc/subgid"
+printf '%s\n' \
+	'#rc_cgroup_mode="unified"' \
+	'rc_cgroup_mode="legacy"' \
+	' rc_cgroup_mode = "hybrid"' > "$guest_root/etc/rc.conf"
 printf 'console\nttyS0\nttyS0\n' > "$guest_root/etc/securetty"
 printf '%s\n' \
 	'::sysinit:/sbin/openrc sysinit' \
@@ -230,7 +246,7 @@ printf '%s\n' \
 	'Subsystem sftp internal-sftp' > "$guest_root/etc/ssh/sshd_config"
 printf 'old=yes\n' > "$guest_root/etc/conf.d/sshd"
 for service_name in \
-	devfs mdev modules sysctl bootmisc syslog hostname networking \
+	devfs mdev cgroups modules sysctl bootmisc syslog hostname local networking \
 	killprocs mount-ro sshd
 do
 	: > "$guest_root/etc/init.d/$service_name"
@@ -240,6 +256,45 @@ for prohibited_service in sshd nginx podman; do
 	ln -s "/etc/init.d/$prohibited_service" \
 		"$guest_root/etc/runlevels/default/$prohibited_service"
 done
+
+real_chown=$(command -v chown) ||
+	fail 'cannot locate the real chown command'
+real_stat=$(command -v stat) ||
+	fail 'cannot locate the real stat command'
+chown() {
+	if [ "$#" -eq 2 ] && [ "$1" = '0:0' ]; then
+		case $2 in
+			"$AJO_TEST_GUEST_ROOT/etc/subuid" | \
+				"$AJO_TEST_GUEST_ROOT/etc/subgid" | \
+				"$AJO_TEST_GUEST_ROOT/etc/local.d/mount-rshared.start")
+				return 0
+				;;
+		esac
+	fi
+	"$real_chown" "$@"
+}
+
+stat() {
+	if [ "$#" -eq 4 ] &&
+		[ "$1" = '-c' ] &&
+		[ "$2" = '%u:%g:%a' ] &&
+		[ "$3" = '--' ]; then
+		case $4 in
+			"$AJO_TEST_GUEST_ROOT/etc/subuid" | \
+				"$AJO_TEST_GUEST_ROOT/etc/subgid" | \
+				"$AJO_TEST_GUEST_ROOT/etc/local.d/mount-rshared.start")
+				file_mode=$("$real_stat" -c '%a' -- "$4") ||
+					return 1
+				printf '%s:%s\n' "$AJO_TEST_FILE_OWNER" "$file_mode"
+				return 0
+				;;
+		esac
+	fi
+	"$real_stat" "$@"
+}
+
+AJO_TEST_GUEST_ROOT=$guest_root
+AJO_TEST_FILE_OWNER=0:0
 
 run_image_function() {
 	image_function=$1
@@ -308,6 +363,7 @@ assert_mode "$guest_root/etc/apk/keys" 755
 assert_mode "$guest_root/etc/ssh" 755
 assert_mode "$guest_root/etc/init.d" 755
 assert_mode "$guest_root/etc/conf.d" 755
+assert_mode "$guest_root/etc/local.d" 755
 assert_mode "$guest_root/etc/runlevels" 755
 assert_mode "$guest_root/etc/doas.d" 755
 assert_mode "$guest_root/usr/local/libexec" 755
@@ -325,6 +381,10 @@ assert_mode "$guest_root/etc/init.d/ajo-first-boot" 755
 assert_mode "$guest_root/etc/passwd" 644
 assert_mode "$guest_root/etc/group" 644
 assert_mode "$guest_root/etc/shadow" 640
+assert_mode "$guest_root/etc/subuid" 644
+assert_mode "$guest_root/etc/subgid" 644
+assert_mode "$guest_root/etc/rc.conf" 644
+assert_mode "$guest_root/etc/local.d/mount-rshared.start" 755
 assert_mode "$guest_root/etc/doas.conf" 400
 for growth_command in \
 	/sbin/sfdisk \
@@ -397,6 +457,13 @@ grep -Fqx 'sshd_disable_keygen=yes' "$guest_root/etc/conf.d/sshd" ||
 	fail 'sealed image permits SSH host key generation'
 grep -Fqx 'rc_need="ajo-first-boot"' "$guest_root/etc/conf.d/sshd" ||
 	fail 'sealed image permits sshd to precede first boot'
+grep -Fqx '#rc_cgroup_mode="unified"' "$guest_root/etc/rc.conf" ||
+	fail 'sealed image discarded the commented OpenRC cgroup sample'
+[ "$(grep -Ec '^[[:space:]]*rc_cgroup_mode[[:space:]]*=' \
+	"$guest_root/etc/rc.conf")" -eq 1 ] ||
+	fail 'sealed image left duplicate OpenRC cgroup mode directives'
+grep -Fqx 'rc_cgroup_mode="unified"' "$guest_root/etc/rc.conf" ||
+	fail 'sealed image did not select unified cgroups'
 for sshd_directive in \
 	'PermitRootLogin no' \
 	'PasswordAuthentication no' \
@@ -420,11 +487,13 @@ grep -Eq '^[[:space:]]*before[[:space:]]+sshd$' \
 for runlevel_service in \
 	sysinit:devfs \
 	sysinit:mdev \
+	sysinit:cgroups \
 	boot:modules \
 	boot:sysctl \
 	boot:bootmisc \
 	boot:syslog \
 	boot:hostname \
+	default:local \
 	default:networking \
 	default:ajo-first-boot \
 	default:sshd \
@@ -440,7 +509,7 @@ done
 link_count=$(find "$guest_root/etc/runlevels" -type l -print |
 	wc -l | awk '{ print $1 }') ||
 	fail 'cannot count sealed image runlevel links'
-[ "$link_count" -eq 12 ] ||
+[ "$link_count" -eq 14 ] ||
 	fail 'sealed image enabled an unexpected OpenRC service'
 for prohibited_service in nginx podman; do
 	prohibited_link=$guest_root/etc/runlevels/default/$prohibited_service
@@ -456,6 +525,10 @@ grep -Fqx 'ajo-ops:x:1000:' "$guest_root/etc/group" ||
 	fail 'sealed image operator group record is invalid'
 grep -Fqx 'ajo-ops:*:::::::' "$guest_root/etc/shadow" ||
 	fail 'sealed image operator shadow record is invalid'
+grep -Fqx 'ajo-ops:100000:65536' "$guest_root/etc/subuid" ||
+	fail 'sealed image operator subuid range is invalid'
+grep -Fqx 'ajo-ops:100000:65536' "$guest_root/etc/subgid" ||
+	fail 'sealed image operator subgid range is invalid'
 operator_home_state=$(stat -c '%u:%g:%a' \
 	"$guest_root/home/ajo-ops") ||
 	fail 'cannot inspect sealed image operator home'
@@ -474,6 +547,161 @@ grep -Fqx 'permit nopass ajo-ops as root' "$guest_root/etc/doas.conf" ||
 run_image_function inspect_operator_account \
 	> "$stdout_file" 2> "$stderr_file" ||
 	fail 'sealed image operator inspection rejected the valid fixture'
+
+printf '%s\n' \
+	'ajo-ops:100000:65536' \
+	'root:165536:65536' > "$guest_root/etc/subuid"
+set +e
+run_image_function inspect_rootless_id_maps \
+	> "$stdout_file" 2> "$stderr_file"
+inspect_status=$?
+set -e
+[ "$inspect_status" -eq 1 ] ||
+	fail 'sealed root inspection accepted an additional subuid range'
+grep -Fq \
+	'guest rootless ID map is not exactly one ajo-ops range: /etc/subuid' \
+	"$stderr_file" ||
+	fail 'sealed root inspection emitted the wrong additional-subuid error'
+printf 'ajo-ops:100000:65536\n' > "$guest_root/etc/subuid"
+
+printf 'ajo-ops:100001:65536\n' > "$guest_root/etc/subgid"
+set +e
+run_image_function inspect_rootless_id_maps \
+	> "$stdout_file" 2> "$stderr_file"
+inspect_status=$?
+set -e
+[ "$inspect_status" -eq 1 ] ||
+	fail 'sealed root inspection accepted different subuid and subgid ranges'
+grep -Fq 'guest ajo-ops subuid and subgid ranges differ' "$stderr_file" ||
+	fail 'sealed root inspection emitted the wrong differing-range error'
+printf 'ajo-ops:100000:65536\n' > "$guest_root/etc/subgid"
+
+printf 'ajo-ops:100000:65535\n' > "$guest_root/etc/subuid"
+printf 'ajo-ops:100000:65535\n' > "$guest_root/etc/subgid"
+set +e
+run_image_function inspect_rootless_id_maps \
+	> "$stdout_file" 2> "$stderr_file"
+inspect_status=$?
+set -e
+[ "$inspect_status" -eq 1 ] ||
+	fail 'sealed root inspection accepted the wrong rootless ID range'
+grep -Fq 'guest ajo-ops rootless ID range is invalid' "$stderr_file" ||
+	fail 'sealed root inspection emitted the wrong rootless-range error'
+printf 'ajo-ops:100000:65536\n' > "$guest_root/etc/subuid"
+printf 'ajo-ops:100000:65536\n' > "$guest_root/etc/subgid"
+
+AJO_TEST_FILE_OWNER=1000:1000
+set +e
+run_image_function inspect_rootless_id_maps \
+	> "$stdout_file" 2> "$stderr_file"
+inspect_status=$?
+set -e
+AJO_TEST_FILE_OWNER=0:0
+[ "$inspect_status" -eq 1 ] ||
+	fail 'sealed root inspection accepted a user-owned rootless ID map'
+grep -Fq \
+	'guest rootless ID map ownership is invalid: /etc/subuid' \
+	"$stderr_file" ||
+	fail 'sealed root inspection emitted the wrong rootless-ID-owner error'
+
+chmod 0600 "$guest_root/etc/subuid"
+set +e
+run_image_function inspect_rootless_id_maps \
+	> "$stdout_file" 2> "$stderr_file"
+inspect_status=$?
+set -e
+[ "$inspect_status" -eq 1 ] ||
+	fail 'sealed root inspection accepted mode 0600 for /etc/subuid'
+grep -Fq 'guest rootless ID map mode is invalid: /etc/subuid' \
+	"$stderr_file" ||
+	fail 'sealed root inspection emitted the wrong rootless-ID-mode error'
+chmod 0644 "$guest_root/etc/subuid"
+
+printf '#rc_cgroup_mode="unified"\n' > "$guest_root/etc/rc.conf"
+run_image_function configure_openrc_cgroup_mode \
+	> "$stdout_file" 2> "$stderr_file" ||
+	fail 'sealed image could not append the live OpenRC cgroup directive'
+grep -Fqx '#rc_cgroup_mode="unified"' "$guest_root/etc/rc.conf" ||
+	fail 'sealed image discarded the only commented OpenRC cgroup sample'
+grep -Fqx 'rc_cgroup_mode="unified"' "$guest_root/etc/rc.conf" ||
+	fail 'sealed image did not append the live OpenRC cgroup directive'
+
+printf 'rc_cgroup_mode="legacy"\n' >> "$guest_root/etc/rc.conf"
+set +e
+run_image_function inspect_openrc_cgroup_mode \
+	> "$stdout_file" 2> "$stderr_file"
+inspect_status=$?
+set -e
+[ "$inspect_status" -eq 1 ] ||
+	fail 'sealed root inspection accepted duplicate cgroup mode directives'
+grep -Fq 'guest OpenRC cgroup mode directive is not unique' \
+	"$stderr_file" ||
+	fail 'sealed root inspection emitted the wrong duplicate-cgroup error'
+printf '%s\n' \
+	'#rc_cgroup_mode="unified"' \
+	'rc_cgroup_mode="hybrid"' > "$guest_root/etc/rc.conf"
+set +e
+run_image_function inspect_openrc_cgroup_mode \
+	> "$stdout_file" 2> "$stderr_file"
+inspect_status=$?
+set -e
+[ "$inspect_status" -eq 1 ] ||
+	fail 'sealed root inspection accepted hybrid cgroups'
+grep -Fq 'guest OpenRC cgroup mode is not unified' "$stderr_file" ||
+	fail 'sealed root inspection emitted the wrong cgroup-mode error'
+sed -i 's/"hybrid"/"unified"/' "$guest_root/etc/rc.conf"
+
+sed -i 's/--make-rshared/--make-private/' \
+	"$guest_root/etc/local.d/mount-rshared.start"
+set +e
+run_image_function inspect_shared_root_mount \
+	> "$stdout_file" 2> "$stderr_file"
+inspect_status=$?
+set -e
+[ "$inspect_status" -eq 1 ] ||
+	fail 'sealed root inspection accepted a private-root boot hook'
+grep -Fq 'guest shared-root boot hook is invalid' "$stderr_file" ||
+	fail 'sealed root inspection emitted the wrong shared-root-hook error'
+sed -i 's/--make-private/--make-rshared/' \
+	"$guest_root/etc/local.d/mount-rshared.start"
+
+AJO_TEST_FILE_OWNER=1000:1000
+set +e
+run_image_function inspect_shared_root_mount \
+	> "$stdout_file" 2> "$stderr_file"
+inspect_status=$?
+set -e
+AJO_TEST_FILE_OWNER=0:0
+[ "$inspect_status" -eq 1 ] ||
+	fail 'sealed root inspection accepted a user-owned shared-root hook'
+grep -Fq 'guest shared-root boot hook ownership or mode is invalid' \
+	"$stderr_file" ||
+	fail 'sealed root inspection emitted the wrong shared-root-owner error'
+
+chmod 0644 "$guest_root/etc/local.d/mount-rshared.start"
+set +e
+run_image_function inspect_shared_root_mount \
+	> "$stdout_file" 2> "$stderr_file"
+inspect_status=$?
+set -e
+[ "$inspect_status" -eq 1 ] ||
+	fail 'sealed root inspection accepted a non-executable shared-root hook'
+grep -Fq 'guest shared-root boot hook ownership or mode is invalid' \
+	"$stderr_file" ||
+	fail 'sealed root inspection emitted the wrong shared-root-mode error'
+chmod 0755 "$guest_root/etc/local.d/mount-rshared.start"
+
+rm "$guest_root/etc/runlevels/default/local"
+set +e
+run_image_function inspect_shared_root_mount \
+	> "$stdout_file" 2> "$stderr_file"
+inspect_status=$?
+set -e
+[ "$inspect_status" -eq 1 ] ||
+	fail 'sealed root inspection accepted a disabled shared-root hook'
+grep -Fq 'guest shared-root OpenRC hook is not enabled' "$stderr_file" ||
+	fail 'sealed root inspection emitted the wrong shared-root-service error'
+ln -s /etc/init.d/local "$guest_root/etc/runlevels/default/local"
 
 : > "$guest_root/home/ajo-ops/.ssh/authorized_keys"
 set +e

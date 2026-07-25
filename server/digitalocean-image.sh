@@ -995,6 +995,165 @@ set_guest_directory_mode() {
 		die "guest directory mode is invalid after setting: $guest_directory_display_path (expected $guest_directory_expected_mode, observed 0$guest_directory_observed_mode)"
 }
 
+inspect_rootless_id_maps() {
+	for rootless_id_map_name in subuid subgid; do
+		rootless_id_map_path=$mount_dir/etc/$rootless_id_map_name
+		if [ ! -f "$rootless_id_map_path" ] ||
+			[ -L "$rootless_id_map_path" ]; then
+			die "guest rootless ID map is unavailable: /etc/$rootless_id_map_name"
+		fi
+		rootless_id_map_state=$(
+			stat -c '%u:%g:%a' -- "$rootless_id_map_path"
+		) || die "cannot inspect guest rootless ID map: /etc/$rootless_id_map_name"
+		rootless_id_map_owner=${rootless_id_map_state%:*}
+		rootless_id_map_mode=${rootless_id_map_state##*:}
+		[ "$rootless_id_map_owner" = '0:0' ] ||
+			die "guest rootless ID map ownership is invalid: /etc/$rootless_id_map_name"
+		[ "$rootless_id_map_mode" = '644' ] ||
+			die "guest rootless ID map mode is invalid: /etc/$rootless_id_map_name"
+		rootless_id_map_record=$(
+			awk -F: '
+				NR == 1 &&
+					NF == 3 &&
+					$1 == "ajo-ops" &&
+					$2 ~ /^[0-9]+$/ &&
+					$3 ~ /^[0-9]+$/ {
+					record = $0
+					valid = 1
+				}
+				END {
+					if (NR != 1 || !valid)
+						exit 1
+					print record
+				}
+			' "$rootless_id_map_path"
+		) || die "guest rootless ID map is not exactly one ajo-ops range: /etc/$rootless_id_map_name"
+		case $rootless_id_map_name in
+			subuid) inspected_subuid_record=$rootless_id_map_record ;;
+			subgid) inspected_subgid_record=$rootless_id_map_record ;;
+		esac
+	done
+	[ "$inspected_subuid_record" = "$inspected_subgid_record" ] ||
+		die 'guest ajo-ops subuid and subgid ranges differ'
+	[ "$inspected_subuid_record" = 'ajo-ops:100000:65536' ] ||
+		die 'guest ajo-ops rootless ID range is invalid'
+}
+
+inspect_openrc_cgroup_mode() {
+	rc_conf_path=$mount_dir/etc/rc.conf
+	if [ ! -f "$rc_conf_path" ] || [ -L "$rc_conf_path" ]; then
+		die 'guest OpenRC configuration is unavailable'
+	fi
+	rc_cgroup_state=$(
+		awk '
+			/^[[:space:]]*#/ { next }
+			/^[[:space:]]*rc_cgroup_mode[[:space:]]*=/ {
+				count++
+				candidate = $0
+				sub(/^[[:space:]]*/, "", candidate)
+				sub(/[[:space:]]*=[[:space:]]*/, "=", candidate)
+				sub(/[[:space:]]*$/, "", candidate)
+				if (candidate == "rc_cgroup_mode=\"unified\"")
+					unified++
+			}
+			END { print count + 0 ":" unified + 0 }
+		' "$rc_conf_path"
+	) || die 'cannot inspect guest OpenRC cgroup mode'
+	rc_cgroup_count=${rc_cgroup_state%:*}
+	rc_cgroup_unified_count=${rc_cgroup_state#*:}
+	[ "$rc_cgroup_count" -eq 1 ] ||
+		die 'guest OpenRC cgroup mode directive is not unique'
+	[ "$rc_cgroup_unified_count" -eq 1 ] ||
+		die 'guest OpenRC cgroup mode is not unified'
+}
+
+configure_openrc_cgroup_mode() {
+	rc_conf_path=$mount_dir/etc/rc.conf
+	rc_conf_tmp=$mount_dir/etc/.rc.conf.ajo
+	if [ ! -f "$rc_conf_path" ] || [ -L "$rc_conf_path" ]; then
+		die 'guest OpenRC configuration is unavailable'
+	fi
+	if [ -e "$rc_conf_tmp" ] || [ -L "$rc_conf_tmp" ]; then
+		die 'guest OpenRC configuration staging path is unavailable'
+	fi
+	if ! awk '
+		{
+			candidate = $0
+			sub(/^[[:space:]]*/, "", candidate)
+			if (candidate !~ /^rc_cgroup_mode[[:space:]]*=/)
+				print
+		}
+		END { print "rc_cgroup_mode=\"unified\"" }
+	' "$rc_conf_path" > "$rc_conf_tmp"
+	then
+		die 'cannot set guest OpenRC cgroup mode'
+	fi
+	set_guest_file_mode "$rc_conf_tmp" 0644
+	mv "$rc_conf_tmp" "$rc_conf_path" ||
+		die 'cannot publish guest OpenRC cgroup mode'
+	inspect_openrc_cgroup_mode
+}
+
+inspect_shared_root_mount() {
+	shared_root_hook=$mount_dir/etc/local.d/mount-rshared.start
+	if [ ! -f "$shared_root_hook" ] || [ -L "$shared_root_hook" ]; then
+		die 'guest shared-root boot hook is unavailable'
+	fi
+	shared_root_hook_state=$(
+		stat -c '%u:%g:%a' -- "$shared_root_hook"
+	) || die 'cannot inspect guest shared-root boot hook'
+	[ "$shared_root_hook_state" = '0:0:755' ] ||
+		die 'guest shared-root boot hook ownership or mode is invalid'
+	awk '
+		NR == 1 { valid = $0 == "#!/bin/sh" }
+		NR == 2 { valid = valid && $0 == "set -eu" }
+		NR == 3 { valid = valid && $0 == "mount --make-rshared /" }
+		END { exit NR == 3 && valid ? 0 : 1 }
+	' "$shared_root_hook" ||
+		die 'guest shared-root boot hook is invalid'
+	shared_root_service=$mount_dir/etc/runlevels/default/local
+	[ -L "$shared_root_service" ] ||
+		die 'guest shared-root OpenRC hook is not enabled'
+	shared_root_service_target=$(readlink "$shared_root_service") ||
+		die 'cannot inspect guest shared-root OpenRC hook'
+	[ "$shared_root_service_target" = '/etc/init.d/local' ] ||
+		die 'guest shared-root OpenRC hook is not enabled'
+}
+
+configure_rootless_runtime() {
+	for rootless_id_map_name in subuid subgid; do
+		rootless_id_map_path=$mount_dir/etc/$rootless_id_map_name
+		if [ ! -f "$rootless_id_map_path" ] ||
+			[ -L "$rootless_id_map_path" ]; then
+			die "guest rootless ID map is unavailable: /etc/$rootless_id_map_name"
+		fi
+		printf 'ajo-ops:100000:65536\n' > "$rootless_id_map_path" ||
+			die "cannot write guest rootless ID map: /etc/$rootless_id_map_name"
+		chown 0:0 "$rootless_id_map_path" ||
+			die "cannot own guest rootless ID map: /etc/$rootless_id_map_name"
+		set_guest_file_mode "$rootless_id_map_path" 0644
+	done
+	inspect_rootless_id_maps
+
+	shared_root_dir=$mount_dir/etc/local.d
+	if [ ! -d "$shared_root_dir" ] || [ -L "$shared_root_dir" ]; then
+		die 'guest OpenRC local hook directory is unavailable'
+	fi
+	shared_root_hook=$shared_root_dir/mount-rshared.start
+	[ ! -L "$shared_root_hook" ] ||
+		die 'guest shared-root boot hook path is a symlink'
+	cat > "$shared_root_hook" <<'AJO_SHARED_ROOT'
+#!/bin/sh
+set -eu
+mount --make-rshared /
+AJO_SHARED_ROOT
+	chown 0:0 "$shared_root_hook" ||
+		die 'cannot own guest shared-root boot hook'
+	set_guest_file_mode "$shared_root_hook" 0755
+	"$BUSYBOX" ash -n "$shared_root_hook" ||
+		die 'guest shared-root boot hook has invalid ash syntax'
+}
+
 normalize_materialized_directory_modes() {
 	set_guest_directory_mode "$mount_dir" 0755
 	set_guest_directory_mode "$mount_dir/etc" 0755
@@ -1003,6 +1162,7 @@ normalize_materialized_directory_modes() {
 	set_guest_directory_mode "$mount_dir/etc/ssh" 0755
 	set_guest_directory_mode "$mount_dir/etc/init.d" 0755
 	set_guest_directory_mode "$mount_dir/etc/conf.d" 0755
+	set_guest_directory_mode "$mount_dir/etc/local.d" 0755
 	set_guest_directory_mode "$mount_dir/etc/runlevels" 0755
 	set_guest_directory_mode "$mount_dir/etc/doas.d" 0755
 	set_guest_directory_mode "$mount_dir/usr" 0755
@@ -2768,10 +2928,11 @@ configure_boot_access() {
 		END { exit NR == 1 && valid ? 0 : 1 }' "$hostname_path" ||
 		die 'guest hostname is invalid'
 
+	configure_openrc_cgroup_mode
 	configure_first_boot_identity
 
 	for service_name in \
-		devfs mdev modules sysctl bootmisc syslog hostname networking \
+		devfs mdev modules sysctl bootmisc syslog hostname local networking \
 		killprocs mount-ro ajo-first-boot sshd
 	do
 		service_path=$mount_dir/etc/init.d/$service_name
@@ -2801,11 +2962,13 @@ configure_boot_access() {
 	for runlevel_service in \
 		sysinit:devfs \
 		sysinit:mdev \
+		sysinit:cgroups \
 		boot:modules \
 		boot:sysctl \
 		boot:bootmisc \
 		boot:syslog \
 		boot:hostname \
+		default:local \
 		default:networking \
 		default:ajo-first-boot \
 		default:sshd \
@@ -2932,6 +3095,8 @@ configure_boot_access() {
 	[ "$shadow_count" -eq 1 ] ||
 		die 'guest ajo-ops shadow record is not unique'
 
+	configure_rootless_runtime
+
 	operator_home=$mount_dir/home/ajo-ops
 	operator_ssh=$operator_home/.ssh
 	if [ -e "$operator_home" ] || [ -L "$operator_home" ]; then
@@ -2975,6 +3140,8 @@ configure_boot_access() {
 		END { exit NR == 2 && valid ? 0 : 1 }
 	' "$doas_path" ||
 		die 'guest doas policy is invalid'
+
+	inspect_shared_root_mount
 }
 
 configure_root() {
@@ -3249,6 +3416,7 @@ inspect_guest_directories() {
 	inspect_guest_directory "$mount_dir/etc/ssh" 0755 0:0
 	inspect_guest_directory "$mount_dir/etc/init.d" 0755 0:0
 	inspect_guest_directory "$mount_dir/etc/conf.d" 0755 0:0
+	inspect_guest_directory "$mount_dir/etc/local.d" 0755 0:0
 	inspect_guest_directory "$mount_dir/etc/runlevels" 0755 0:0
 	inspect_guest_directory "$mount_dir/etc/doas.d" 0755 0:0
 	inspect_guest_directory "$mount_dir/usr/local/libexec" 0755 0:0
@@ -3278,6 +3446,9 @@ inspect_root() {
 	[ ! -e "$mount_dir/usr/bin/ssh" ] ||
 		die 'guest unexpectedly contains the OpenSSH client'
 	inspect_operator_account
+	inspect_rootless_id_maps
+	inspect_openrc_cgroup_mode
+	inspect_shared_root_mount
 	unlocked_accounts=$(awk -F: '
 		$2 !~ /^[!*]+$/ { print $1 }
 	' "$mount_dir/etc/shadow") ||
