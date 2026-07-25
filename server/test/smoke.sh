@@ -210,6 +210,47 @@ assert_boot_requests() {
 	fi
 }
 
+assert_boot_request_count() {
+	request_count_label=$1
+	request_count_audit=$2
+	expected_request_count=$3
+	if ! grep -Fq -- 'ajo-server login:' "$serial_log"; then
+		die 'cannot count metadata requests before the terminal login marker'
+	fi
+	if [ ! -f "$request_count_audit" ] || [ -L "$request_count_audit" ]; then
+		die "$request_count_label metadata request audit is unavailable"
+	fi
+	if ! observed_request_count=$(
+		awk 'END { print NR }' "$request_count_audit"
+	); then
+		die "cannot count $request_count_label metadata requests"
+	fi
+	if [ "$observed_request_count" != "$expected_request_count" ]; then
+		die "$request_count_label metadata request count does not match the expected retries"
+	fi
+}
+
+assert_boot_requests_sorted() {
+	sorted_request_label=$1
+	sorted_request_audit=$2
+	expected_sorted_requests=$3
+	if ! grep -Fq -- 'ajo-server login:' "$serial_log"; then
+		die 'cannot compare metadata requests before the terminal login marker'
+	fi
+	if [ ! -f "$sorted_request_audit" ] || [ -L "$sorted_request_audit" ]; then
+		die "$sorted_request_label metadata request audit is unavailable"
+	fi
+	if [ ! -s "$sorted_request_audit" ]; then
+		die "$sorted_request_label requested no metadata at all"
+	fi
+	if ! observed_sorted_requests=$(sort -- "$sorted_request_audit"); then
+		die "cannot read $sorted_request_label metadata request audit"
+	fi
+	if [ "$observed_sorted_requests" != "$expected_sorted_requests" ]; then
+		die "$sorted_request_label metadata requests do not match the expected requests and retries"
+	fi
+}
+
 assert_service_not_started() {
 	service_name=$1
 	if ! grep -Fq -- 'ajo-server login:' "$serial_log"; then
@@ -241,6 +282,32 @@ assert_service_started() {
 	then
 		die "$service_name did not start"
 	fi
+}
+
+assert_identity_shape() {
+	identity_label=$1
+	identity_machine_id=$2
+	identity_fingerprint=$3
+	if ! grep -Fq -- 'ajo-server login:' "$serial_log"; then
+		die 'cannot assert identity shape before the terminal login marker'
+	fi
+	case $identity_machine_id in
+		''|*[!0-9a-f]*)
+			die "$identity_label reported a malformed machine-id"
+			;;
+	esac
+	if [ "${#identity_machine_id}" -ne 32 ]; then
+		die "$identity_label reported a malformed machine-id"
+	fi
+	case $identity_fingerprint in
+		SHA256:*) fingerprint_body=${identity_fingerprint#SHA256:} ;;
+		*) die "$identity_label reported a malformed host-key fingerprint" ;;
+	esac
+	case $fingerprint_body in
+		''|*[!A-Za-z0-9+/=]*)
+			die "$identity_label reported a malformed host-key fingerprint"
+			;;
+	esac
 }
 
 read_console_result() {
@@ -529,6 +596,48 @@ boot_clone() {
 	fi
 }
 
+run_fault_boot() {
+	fault_label=$1
+	fault_slug=$2
+	fault_dmi_serial=$3
+	fault_imds_mode=$4
+	fault_expected_reason=$5
+	case $fault_slug in
+		''|*[!a-z0-9-]*) die "$fault_label has an unsafe clone name" ;;
+	esac
+	fault_image=$session_dir/$fault_slug.qcow2
+	fault_serial_log=$session_dir/$fault_slug.serial.log
+	fault_qemu_log=$session_dir/$fault_slug.qemu.log
+	fault_request_audit=$fault_serial_log.metadata-requests
+	if ! cp -- "$pristine_image" "$fault_image"; then
+		die "cannot create the pristine clone for $fault_label"
+	fi
+	AJO_IMDS_MODE=$fault_imds_mode
+	export AJO_IMDS_MODE
+	boot_clone \
+		"$fault_label" \
+		"$fault_image" \
+		"$fault_serial_log" \
+		"$fault_qemu_log" \
+		"$fault_dmi_serial"
+	read_console_result "$fault_serial_log"
+	assert_degraded_result \
+		"$fault_label" \
+		"$console_result_value" \
+		"$fault_serial_log" \
+		"$fault_expected_reason"
+	assert_log_absent \
+		"$fault_label reported access-ready" \
+		'[ajo] access-ready'
+	assert_log_absent \
+		"$fault_label reported host-ready" \
+		'[ajo] host-ready'
+	assert_log_absent \
+		"$fault_label reported result=ready" \
+		'[ajo] result=ready'
+	assert_service_not_started sshd
+}
+
 if [ "$#" -ne 1 ] || [ -z "$1" ]; then
 	usage_error
 fi
@@ -621,6 +730,7 @@ metadata_requests_union=$session_dir/metadata-requests-union
 : > "$metadata_requests_union" ||
 	die 'cannot initialize the metadata request union'
 
+pristine_image=$session_dir/pristine.qcow2
 clone_a_image=$session_dir/clone-a.qcow2
 clone_b_image=$session_dir/clone-b.qcow2
 clone_a_first_log=$session_dir/clone-a-first.serial.log
@@ -630,10 +740,13 @@ clone_a_first_qemu_log=$session_dir/clone-a-first.qemu.log
 clone_b_first_qemu_log=$session_dir/clone-b-first.qemu.log
 clone_a_second_qemu_log=$session_dir/clone-a-second.qemu.log
 
-if ! bunzip2 -c "$image_archive" > "$clone_a_image"; then
+if ! bunzip2 -c "$image_archive" > "$pristine_image"; then
 	die 'cannot decompress the release image'
 fi
-if ! cp -- "$clone_a_image" "$clone_b_image"; then
+if ! cp -- "$pristine_image" "$clone_a_image"; then
+	die 'cannot create clone A from the decompressed release image'
+fi
+if ! cp -- "$pristine_image" "$clone_b_image"; then
 	die 'cannot create clone B from the decompressed release image'
 fi
 if ! cmp -s "$clone_a_image" "$clone_b_image"; then
@@ -815,7 +928,108 @@ if [ "$clone_a_first_fingerprint" != "$clone_a_second_fingerprint" ]; then
 	die 'clone A rotated its host-key fingerprint across reboot'
 fi
 
-# The metadata contract is closed. Across all three boots the guest must have
+expected_requests='GET /metadata/v1/hostname
+GET /metadata/v1/id
+GET /metadata/v1/public-keys'
+expected_id_request='GET /metadata/v1/id'
+expected_three_id_requests='GET /metadata/v1/id
+GET /metadata/v1/id
+GET /metadata/v1/id'
+expected_public_key_retries='GET /metadata/v1/hostname
+GET /metadata/v1/id
+GET /metadata/v1/public-keys
+GET /metadata/v1/public-keys
+GET /metadata/v1/public-keys'
+
+run_fault_boot \
+	'FC-1 DMI mismatch' \
+	'fc-1-dmi-mismatch' \
+	987654321 \
+	normal \
+	instance_id_dmi_mismatch
+if [ "$console_instance_id_value" != "$metadata_instance_id" ]; then
+	die 'FC-1 DMI mismatch did not report the parsed IMDS instance id'
+fi
+if [ "$console_authorized_key_count_value" != 0 ]; then
+	die 'FC-1 DMI mismatch reported an installed Owner key'
+fi
+assert_identity_shape \
+	'FC-1 DMI mismatch' \
+	"$console_machine_id_value" \
+	"$console_fingerprint_value"
+assert_boot_requests \
+	'FC-1 DMI mismatch' \
+	"$fault_request_audit" \
+	"$expected_id_request"
+
+run_fault_boot \
+	'M6 slow IMDS id' \
+	'm6-slow-imds-id' \
+	"$metadata_instance_id" \
+	slow \
+	imds_id_fetch_exhausted
+if [ "$console_instance_id_value" != unavailable ]; then
+	die 'M6 slow IMDS id did not report instance_id=unavailable'
+fi
+assert_boot_request_count \
+	'M6 slow IMDS id' \
+	"$fault_request_audit" \
+	3
+assert_boot_requests_sorted \
+	'M6 slow IMDS id' \
+	"$fault_request_audit" \
+	"$expected_three_id_requests"
+
+run_fault_boot \
+	'M3 missing public keys' \
+	'm3-missing-public-keys' \
+	"$metadata_instance_id" \
+	missing \
+	imds_public_keys_fetch_exhausted
+assert_boot_request_count \
+	'M3 missing public keys' \
+	"$fault_request_audit" \
+	5
+assert_boot_requests_sorted \
+	'M3 missing public keys' \
+	"$fault_request_audit" \
+	"$expected_public_key_retries"
+assert_boot_requests \
+	'M3 missing public keys' \
+	"$fault_request_audit" \
+	"$expected_requests"
+
+run_fault_boot \
+	'M4 malformed public keys' \
+	'm4-malformed-public-keys' \
+	"$metadata_instance_id" \
+	malformed \
+	imds_public_keys_invalid
+assert_boot_request_count \
+	'M4 malformed public keys' \
+	"$fault_request_audit" \
+	3
+assert_boot_requests_sorted \
+	'M4 malformed public keys' \
+	"$fault_request_audit" \
+	"$expected_requests"
+
+run_fault_boot \
+	'M2 empty public keys' \
+	'm2-empty-public-keys' \
+	"$metadata_instance_id" \
+	empty \
+	imds_public_keys_empty
+assert_boot_request_count \
+	'M2 empty public keys' \
+	"$fault_request_audit" \
+	3
+assert_boot_requests_sorted \
+	'M2 empty public keys' \
+	"$fault_request_audit" \
+	"$expected_requests"
+
+# The metadata contract is closed. Across all eight boots the guest must have
 # requested the three allowlisted leaves and nothing else -- above all never
 # user-data, which the legacy path fetched and executed as root. The fixture
 # records every request before deciding whether to serve it, so a request for a
@@ -827,9 +1041,6 @@ if [ ! -s "$metadata_requests_union" ]; then
 fi
 observed_requests=$(sort -u -- "$metadata_requests_union") ||
 	die 'cannot read the metadata request audit'
-expected_requests='GET /metadata/v1/hostname
-GET /metadata/v1/id
-GET /metadata/v1/public-keys'
 if [ "$observed_requests" != "$expected_requests" ]; then
 	error 'the guest requested metadata outside the closed contract'
 	while IFS= read -r observed_request || [ -n "$observed_request" ]; do
