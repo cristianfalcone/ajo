@@ -10,8 +10,9 @@ floor	A2	A	armed	digitalocean-image.sh	-	zero reusable credentials, host keys or
 floor	A3	A	pending	-	step 5 adds the first cloud-touching command	every cloud mutation needs explicit authorization and one-session cleanup
 floor	A4	A	armed	check.sh	-	no secrets in code, image, logs, fixtures, docs or output
 floor	B1	B	armed	test/smoke.sh	-	unique machine-id and Ed25519 host key per instance, preserved across reboot
-floor	B2	B	pending	-	a fault-injection boot proves no failure path writes ready	first boot fails closed; no trap or cleanup writes ready
-floor	B3	B	pending	-	a test exercises the atomic primitive against an interrupted write	atomic write primitive for every sensitive file
+floor	B2	B	pending	-	five fault-injection boots, one per structural exit stage, show the failure path prints no ready and no access-ready, starts no sshd and installs no Owner key	first boot fails closed on the sampled failure paths
+floor	B2R	B	deferred	-	the harness gains a way to read /var/lib/ajo/first-boot.receipt from outside a booted clone	the durable half of fail-closed: no failure path writes a ready Receipt to disk
+floor	B3	B	pending	-	the eight steps are verified by structural inspection plus a digest round-trip, accepting that rename atomicity is inherited from the kernel	atomic write primitive for every sensitive file
 floor	B4	B	armed	test/build.test.sh	-	key-only access, root and password closed
 floor	B5	B	armed	test/build.test.sh	-	serial getty wired for out-of-band recovery; the drill itself is L14
 floor	B6	B	pending	-	step 6	nginx rejects unknown Host; IMDS unreachable from containers
