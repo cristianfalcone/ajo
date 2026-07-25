@@ -369,6 +369,7 @@ assert_mode "$guest_root/etc/doas.d" 755
 assert_mode "$guest_root/usr/local/libexec" 755
 assert_mode "$guest_root/usr/local/libexec/ajo" 755
 assert_mode "$guest_root/var/lib/ajo" 700
+assert_mode "$guest_root/var/lib/ajo-state" 755
 assert_mode "$guest_root/root" 700
 assert_mode "$guest_root/etc/network/interfaces" 644
 assert_mode "$guest_root/etc/hostname" 644
@@ -415,6 +416,128 @@ if ! grep -Fq '"filesystem_size_bytes	$filesystem_size_bytes"' \
 	"$guest_root/usr/local/libexec/ajo/first-boot"; then
 	fail 'sealed image first-boot receipt omits the filesystem size'
 fi
+state_writer_body=$(function_body write_state_content) ||
+	fail 'cannot inspect sealed image host-state writer'
+state_validator_body=$(function_body validate_state) ||
+	fail 'cannot inspect sealed image host-state validator'
+# These are source tokens that must never enter the public projection writer.
+# shellcheck disable=SC2016
+case $state_writer_body in
+	*'$machine_id'*|*'$instance_id'*)
+		fail 'sealed image host-state writer exposes private identity'
+		;;
+esac
+state_contract_library=$test_root/state-contract.sh
+{
+	printf '%s\n' "$state_writer_body"
+	printf '%s\n' "$state_validator_body"
+} > "$state_contract_library" ||
+	fail 'cannot create sealed image host-state contract fixture'
+state_fixture=$test_root/host.tsv
+(
+	# shellcheck source=/dev/null
+	. "$state_contract_library"
+	receipt_result=ready
+	host_key_fingerprint=SHA256:test
+	dmi_vendor=DigitalOcean
+	applied_hostname=app.example
+	authorized_key_count=2
+	growth_occurred=yes
+	filesystem_size_bytes=1048576
+	receipt_reason=
+	: "$receipt_result" "$host_key_fingerprint" "$dmi_vendor" \
+		"$applied_hostname" "$authorized_key_count" "$growth_occurred" \
+		"$filesystem_size_bytes" "$receipt_reason"
+	write_state_content > "$state_fixture"
+	validate_state "$state_fixture"
+) || fail 'sealed image host-state contract rejected a valid projection'
+awk '
+	NR == 1 { valid = $0 == "schema\tajo.hostimage.state/v1" }
+	NR == 2 { valid = valid && $0 == "result\tready" }
+	NR == 3 { valid = valid && $0 == "host_key_type\tssh-ed25519" }
+	NR == 4 {
+		valid = valid && $0 == "host_key_fingerprint\tSHA256:test"
+	}
+	NR == 5 { valid = valid && $0 == "dmi_vendor\tDigitalOcean" }
+	NR == 6 { valid = valid && $0 == "hostname\tapp.example" }
+	NR == 7 { valid = valid && $0 == "authorized_key_count\t2" }
+	NR == 8 { valid = valid && $0 == "growth_occurred\tyes" }
+	NR == 9 {
+		valid = valid && $0 == "filesystem_size_bytes\t1048576"
+	}
+	NR == 10 { valid = valid && $0 == "reason\t" }
+	END { exit NR == 10 && valid ? 0 : 1 }
+' "$state_fixture" ||
+	fail 'sealed image host-state projection does not match its ten-line schema'
+if grep -Eq '^(machine_id|instance_id)	' "$state_fixture"; then
+	fail 'sealed image host-state projection contains private identity'
+fi
+set +e
+(
+	# shellcheck source=/dev/null
+	. "$state_contract_library"
+	receipt_result=ready
+	host_key_fingerprint=SHA256:test
+	dmi_vendor=DigitalOcean
+	applied_hostname=app.example
+	authorized_key_count=2
+	growth_occurred=unavailable
+	filesystem_size_bytes=unavailable
+	receipt_reason=
+	: "$receipt_result" "$host_key_fingerprint" "$dmi_vendor" \
+		"$applied_hostname" "$authorized_key_count" "$growth_occurred" \
+		"$filesystem_size_bytes" "$receipt_reason"
+	write_state_content > "$state_fixture"
+	validate_state "$state_fixture"
+)
+state_validation_status=$?
+set -e
+[ "$state_validation_status" -eq 1 ] ||
+	fail 'sealed image host-state validator accepted unavailable ready storage'
+atomic_write_body=$(function_body atomic_write) ||
+	fail 'cannot inspect sealed image atomic host-state publication'
+# Source tokens, matched literally against the shipped function body. The single
+# quotes are the point: these must reach grep -F unexpanded.
+# shellcheck disable=SC2016
+for state_atomic_contract in \
+	'atomic_target=$state_path' \
+	'atomic_parent=/var/lib/ajo-state' \
+	'atomic_mode=0644' \
+	'atomic_owner=0:0' \
+	"atomic_parent_state='0:0:755:directory'" \
+	'write_state_content > "$atomic_temp"' \
+	'validate_state "$atomic_temp"' \
+	'state) validate_state "$atomic_target" ;;'
+do
+	printf '%s\n' "$atomic_write_body" |
+		grep -Fq "$state_atomic_contract" ||
+		fail "sealed image atomic host-state contract omits: $state_atomic_contract"
+done
+publish_receipt_body=$(function_body publish_receipt) ||
+	fail 'cannot inspect sealed image receipt publication'
+printf '%s\n' "$publish_receipt_body" |
+	awk '
+		index($0, "atomic_write receipt || return 1") {
+			receipt_line = NR
+			receipt_count++
+		}
+		index($0, "atomic_write state") {
+			state_line = NR
+			state_count++
+		}
+		END {
+			exit receipt_count == 1 && state_count == 1 &&
+				receipt_line < state_line ? 0 : 1
+		}
+	' || fail 'sealed image does not publish the private receipt before host state'
+guest_directory_body=$(function_body inspect_guest_directories) ||
+	fail 'cannot inspect sealed image guest directory contract'
+# Another literal source token; it must not expand here either.
+# shellcheck disable=SC2016
+printf '%s\n' "$guest_directory_body" |
+	grep -Fq \
+		'inspect_guest_directory "$mount_dir/var/lib/ajo-state" 0755 0:0' ||
+	fail 'sealed image inspection omits the public host-state directory'
 first_boot_order=$(
 	awk '
 		index($0, "[ajo] access-ready") { access_ready = NR }

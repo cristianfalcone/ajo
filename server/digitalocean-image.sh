@@ -1214,11 +1214,13 @@ set_sshd_directive() {
 configure_first_boot_identity() {
 	first_boot_dir=$mount_dir/usr/local/libexec/ajo
 	receipt_dir=$mount_dir/var/lib/ajo
-	mkdir -p "$first_boot_dir" "$receipt_dir" ||
+	state_dir=$mount_dir/var/lib/ajo-state
+	mkdir -p "$first_boot_dir" "$receipt_dir" "$state_dir" ||
 		die 'cannot create guest first-boot directories'
 	set_guest_directory_mode "$mount_dir/usr/local/libexec" 0755
 	set_guest_directory_mode "$first_boot_dir" 0755
 	set_guest_directory_mode "$receipt_dir" 0700
+	set_guest_directory_mode "$state_dir" 0755
 
 	first_boot_path=$first_boot_dir/first-boot
 	[ ! -L "$first_boot_path" ] ||
@@ -1238,6 +1240,7 @@ host_public_path=$host_key_path.pub
 authorized_keys_path=/home/ajo-ops/.ssh/authorized_keys
 hostname_path=/etc/hostname
 receipt_path=/var/lib/ajo/first-boot.receipt
+state_path=/var/lib/ajo-state/host.tsv
 dmi_path=/sys/class/dmi/id/sys_vendor
 dmi_serial_path=/sys/class/dmi/id/product_serial
 IMDS_BASE_URL=http://169.254.169.254/metadata/v1
@@ -2182,6 +2185,20 @@ write_receipt_content() {
 		"reason	$receipt_reason"
 }
 
+write_state_content() {
+	printf '%s\n' \
+		"schema	ajo.hostimage.state/v1" \
+		"result	$receipt_result" \
+		"host_key_type	ssh-ed25519" \
+		"host_key_fingerprint	$host_key_fingerprint" \
+		"dmi_vendor	$dmi_vendor" \
+		"hostname	$applied_hostname" \
+		"authorized_key_count	$authorized_key_count" \
+		"growth_occurred	$growth_occurred" \
+		"filesystem_size_bytes	$filesystem_size_bytes" \
+		"reason	$receipt_reason"
+}
+
 validate_receipt() {
 	validated_receipt_path=$1
 	if [ ! -f "$validated_receipt_path" ] ||
@@ -2239,6 +2256,64 @@ validate_receipt() {
 			exit NR == 12 && valid ? 0 : 1
 		}
 	' "$validated_receipt_path"
+}
+
+validate_state() {
+	validated_state_path=$1
+	if [ ! -f "$validated_state_path" ] ||
+		[ -L "$validated_state_path" ]
+	then
+		return 1
+	fi
+	/bin/busybox awk -F '	' \
+		-v result="$receipt_result" \
+		-v fingerprint="$host_key_fingerprint" \
+		-v vendor="$dmi_vendor" \
+		-v hostname="$applied_hostname" \
+		-v key_count="$authorized_key_count" \
+		-v growth="$growth_occurred" \
+		-v filesystem_size="$filesystem_size_bytes" \
+		-v reason="$receipt_reason" '
+		NR == 1 {
+			valid = $1 == "schema" &&
+				$2 == "ajo.hostimage.state/v1" && NF == 2
+		}
+		NR == 2 { valid = valid && $1 == "result" && $2 == result && NF == 2 }
+		NR == 3 {
+			valid = valid && $1 == "host_key_type" &&
+				$2 == "ssh-ed25519" && NF == 2
+		}
+		NR == 4 {
+			valid = valid && $1 == "host_key_fingerprint" &&
+				$2 == fingerprint && NF == 2
+		}
+		NR == 5 { valid = valid && $1 == "dmi_vendor" && $2 == vendor && NF == 2 }
+		NR == 6 { valid = valid && $1 == "hostname" && $2 == hostname && NF == 2 }
+		NR == 7 {
+			valid = valid && $1 == "authorized_key_count" &&
+				$2 == key_count && NF == 2
+		}
+		NR == 8 {
+			valid = valid && $1 == "growth_occurred" &&
+				$2 == growth && NF == 2 &&
+				(growth == "yes" || growth == "no" ||
+				growth == "unavailable")
+		}
+		NR == 9 {
+			valid = valid && $1 == "filesystem_size_bytes" &&
+				$2 == filesystem_size && NF == 2 &&
+				(filesystem_size == "unavailable" ||
+				filesystem_size ~ /^[1-9][0-9]*$/)
+		}
+		NR == 10 { valid = valid && $1 == "reason" && $2 == reason && NF == 2 }
+		END {
+			if (result == "ready" &&
+			    (growth == "unavailable" ||
+			    filesystem_size == "unavailable"))
+				valid = 0
+			exit NR == 10 && valid ? 0 : 1
+		}
+	' "$validated_state_path"
 }
 
 discard_atomic_temps() {
@@ -2332,6 +2407,13 @@ atomic_write() {
 			atomic_mode=0600
 			atomic_owner=0:0
 			atomic_parent_state='0:0:700:directory'
+			;;
+		state)
+			atomic_target=$state_path
+			atomic_parent=/var/lib/ajo-state
+			atomic_mode=0644
+			atomic_owner=0:0
+			atomic_parent_state='0:0:755:directory'
 			;;
 		*) return 1 ;;
 	esac
@@ -2518,6 +2600,12 @@ atomic_write() {
 				return 1
 			fi
 			;;
+		state)
+			if ! write_state_content > "$atomic_temp"; then
+				discard_atomic_temps
+				return 1
+			fi
+			;;
 	esac
 	atomic_digest=$(file_digest "$atomic_temp") || {
 		discard_atomic_temps
@@ -2564,6 +2652,12 @@ atomic_write() {
 				return 1
 			}
 			;;
+		state)
+			validate_state "$atomic_temp" || {
+				discard_atomic_temps
+				return 1
+			}
+			;;
 	esac
 	if ! /bin/busybox sync "$atomic_temp"; then
 		discard_atomic_temps
@@ -2588,6 +2682,7 @@ atomic_write() {
 		hostname) validate_hostname_file "$atomic_target" ;;
 		authorized_keys) validate_authorized_keys "$atomic_target" >/dev/null ;;
 		receipt) validate_receipt "$atomic_target" ;;
+		state) validate_state "$atomic_target" ;;
 	esac
 }
 
@@ -2607,7 +2702,8 @@ publish_receipt() {
 		*'	'*|*'
 '*) return 1 ;;
 	esac
-	atomic_write receipt
+	atomic_write receipt || return 1
+	atomic_write state
 }
 
 degrade() {
@@ -3422,6 +3518,7 @@ inspect_guest_directories() {
 	inspect_guest_directory "$mount_dir/usr/local/libexec" 0755 0:0
 	inspect_guest_directory "$mount_dir/usr/local/libexec/ajo" 0755 0:0
 	inspect_guest_directory "$mount_dir/var/lib/ajo" 0700 0:0
+	inspect_guest_directory "$mount_dir/var/lib/ajo-state" 0755 0:0
 	inspect_guest_directory "$mount_dir/home/ajo-ops" 0700 1000:1000
 	inspect_guest_directory "$mount_dir/home/ajo-ops/.ssh" 0700 1000:1000
 }
