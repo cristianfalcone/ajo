@@ -15,9 +15,11 @@ qemu_running=false
 qemu_wait_status=
 boot_duration_ms=
 boot_timeout_ms=60000
+boot_settle_seconds=2
 metadata_instance_id=123456789
 metadata_hostname=ajo-server
 metadata_authorized_key_count=1
+metadata_requests_union=
 host_growth_occurred_value=
 host_filesystem_size_bytes_value=
 
@@ -179,8 +181,40 @@ assert_log_contains_both() {
 	fi
 }
 
+assert_log_absent() {
+	assertion_message=$1
+	assertion_pattern=$2
+	if ! grep -Fq -- 'ajo-server login:' "$serial_log"; then
+		die 'cannot assert absent log content before the terminal login marker'
+	fi
+	if grep -Fq -- "$assertion_pattern" "$serial_log"; then
+		die "$assertion_message"
+	fi
+}
+
+assert_boot_requests() {
+	request_label=$1
+	request_audit=$2
+	expected_boot_requests=$3
+	if [ ! -f "$request_audit" ] || [ -L "$request_audit" ]; then
+		die "$request_label metadata request audit is unavailable"
+	fi
+	if [ ! -s "$request_audit" ]; then
+		die "$request_label requested no metadata at all"
+	fi
+	if ! observed_boot_requests=$(sort -u -- "$request_audit"); then
+		die "cannot read $request_label metadata request audit"
+	fi
+	if [ "$observed_boot_requests" != "$expected_boot_requests" ]; then
+		die "$request_label metadata request set does not match the expected leaves"
+	fi
+}
+
 assert_service_not_started() {
 	service_name=$1
+	if ! grep -Fq -- 'ajo-server login:' "$serial_log"; then
+		die 'cannot assert an unstarted service before the terminal login marker'
+	fi
 	if awk -v service="$service_name" '
 		{
 			line = tolower($0)
@@ -384,6 +418,40 @@ assert_ready_result() {
 	esac
 }
 
+assert_degraded_result() {
+	result_label=$1
+	result_value=$2
+	result_log=$3
+	expected_degraded_reason=$4
+	if [ "$result_value" != degraded ]; then
+		die "$result_label reported result=$result_value instead of degraded"
+	fi
+	if ! degraded_reason=$(
+		awk '
+			{
+				line = $0
+				sub(/\r$/, "", line)
+				prefix = "[ajo] [error] first boot degraded: "
+				position = index(line, prefix)
+				if (!position)
+					next
+				seen++
+				reason = substr(line, position + length(prefix))
+			}
+			END {
+				if (seen != 1)
+					exit 1
+				print reason
+			}
+		' "$result_log"
+	); then
+		die "$result_label did not print exactly one degraded reason"
+	fi
+	if [ "$degraded_reason" != "$expected_degraded_reason" ]; then
+		die "$result_label reported unexpected degraded reason=$degraded_reason"
+	fi
+}
+
 boot_clone() {
 	boot_label=$1
 	boot_image=$2
@@ -393,10 +461,18 @@ boot_clone() {
 	failure_clone=$boot_label
 	serial_log=$boot_serial_log
 	boot_duration_ms=
+	case $boot_serial_log in
+		"$session_dir"/*) ;;
+		*) die "refusing an audit path outside the owned session for $boot_label" ;;
+	esac
+	AJO_IMDS_AUDIT=$boot_serial_log.metadata-requests
+	export AJO_IMDS_AUDIT
 	: > "$serial_log" ||
 		die "cannot initialize $boot_label serial log"
 	: > "$boot_qemu_log" ||
 		die "cannot initialize $boot_label QEMU log"
+	: > "$AJO_IMDS_AUDIT" ||
+		die "cannot initialize $boot_label metadata request audit"
 
 	boot_started=$(monotonic_ms) ||
 		die "cannot read $boot_label boot start clock"
@@ -435,15 +511,22 @@ boot_clone() {
 			grep -Fq -- 'ajo-server login:' "$serial_log"
 		then
 			boot_duration_ms=$((boot_now - boot_started))
-		fi
-		if [ "$boot_now" -ge "$boot_deadline" ]; then
+			sleep "$boot_settle_seconds"
+			if ! qemu_is_owned || qemu_is_zombie; then
+				reap_qemu
+				die "$boot_label QEMU exited during the terminal-marker settling window (status $qemu_wait_status)"
+			fi
 			break
 		fi
+		[ "$boot_now" -lt "$boot_deadline" ] || break
 		sleep 1
 	done
 
 	stop_qemu ||
 		die "cannot stop $boot_label owned QEMU at the smoke timeout"
+	if ! awk '{ print }' "$AJO_IMDS_AUDIT" >> "$metadata_requests_union"; then
+		die "cannot accumulate $boot_label metadata request audit"
+	fi
 }
 
 if [ "$#" -ne 1 ] || [ -z "$1" ]; then
@@ -502,7 +585,7 @@ built_image_size_bytes=$(
 
 require_commands \
 	awk bunzip2 cmp cp grep kill mktemp php qemu-img qemu-system-x86_64 rm sleep \
-	ssh-keygen stat tail
+	sort ssh-keygen stat tail
 
 trap cleanup EXIT
 trap 'error "smoke test interrupted"; exit 1' HUP INT TERM
@@ -533,9 +616,10 @@ owner_public_key=$(
 ) || die 'cannot read the smoke-test Owner public key'
 AJO_IMDS_MODE=normal
 AJO_TEST_SSH_PUBLIC_KEY=$owner_public_key
-AJO_IMDS_AUDIT=$session_dir/metadata-requests
-export AJO_IMDS_MODE AJO_TEST_SSH_PUBLIC_KEY AJO_IMDS_AUDIT
-: > "$AJO_IMDS_AUDIT" || die 'cannot initialize the metadata request audit'
+export AJO_IMDS_MODE AJO_TEST_SSH_PUBLIC_KEY
+metadata_requests_union=$session_dir/metadata-requests-union
+: > "$metadata_requests_union" ||
+	die 'cannot initialize the metadata request union'
 
 clone_a_image=$session_dir/clone-a.qcow2
 clone_b_image=$session_dir/clone-b.qcow2
@@ -738,10 +822,10 @@ fi
 # path outside the contract is recorded even though it is refused.
 serial_log=$clone_a_first_log
 failure_clone='clone A first boot'
-if [ ! -s "$AJO_IMDS_AUDIT" ]; then
+if [ ! -s "$metadata_requests_union" ]; then
 	die 'the guest requested no metadata at all'
 fi
-observed_requests=$(sort -u -- "$AJO_IMDS_AUDIT") ||
+observed_requests=$(sort -u -- "$metadata_requests_union") ||
 	die 'cannot read the metadata request audit'
 expected_requests='GET /metadata/v1/hostname
 GET /metadata/v1/id
