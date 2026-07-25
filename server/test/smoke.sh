@@ -445,6 +445,51 @@ assert_access_result() {
 	fi
 }
 
+# Floor row B6: a tenant must not reach IMDS. The rule lives in the kernel and
+# this harness only reads the serial console, so the console line is the
+# observable. It must appear on EVERY boot, not only the first: the seal is
+# re-applied each time, and a host-wide version of it once bricked the second
+# boot -- ajo-first-boot re-reads IMDS on every boot, so a rule that blocks root
+# degrades the host and OpenRC then refuses to start sshd.
+assert_metadata_sealed() {
+	seal_label=$1
+	seal_log=$2
+	if ! grep -Fq -- 'ajo-server login:' "$seal_log"; then
+		die "cannot judge $seal_label metadata seal before the terminal login marker"
+	fi
+	# Substring, not whole-line: OpenRC's ebegin shares the line, and the console
+	# carries a trailing CR.
+	if ! grep -Fq -- \
+		'[ajo] metadata-sealed uid=1000 address=169.254.169.254' "$seal_log"
+	then
+		die "$seal_label did not seal the metadata route"
+	fi
+	# The seal is the last thing first boot does. Published before the ready
+	# receipt it would claim a boundary the host had not finished earning.
+	if ! awk '
+		{
+			line = $0
+			sub(/\r$/, "", line)
+			if (index(line, "[ajo] access-ready")) access_ready = NR
+			if (index(line, "[ajo] metadata-sealed")) sealed = NR
+		}
+		END { exit access_ready && sealed && access_ready < sealed ? 0 : 1 }
+	' "$seal_log"
+	then
+		die "$seal_label sealed the metadata route before reporting access-ready"
+	fi
+}
+
+# The other half of B6, and the reason a degraded host must NOT be sealed: it
+# has to be able to retry, and ajo-first-boot needs IMDS to do that.
+assert_metadata_not_sealed() {
+	unsealed_label=$1
+	unsealed_log=$2
+	if grep -Fq -- '[ajo] metadata-sealed' "$unsealed_log"; then
+		die "$unsealed_label sealed the metadata route without reaching ready"
+	fi
+}
+
 assert_ready_result() {
 	result_label=$1
 	result_value=$2
@@ -635,6 +680,10 @@ run_fault_boot() {
 	assert_log_absent \
 		"$fault_label reported result=ready" \
 		'[ajo] result=ready'
+	# A degraded host must keep IMDS reachable: ajo-first-boot re-reads it on
+	# every boot, and sealing a host that never reached ready would leave it
+	# unable to retry -- with sshd refusing to start, so unable to be repaired.
+	assert_metadata_not_sealed "$fault_label" "$fault_serial_log"
 	assert_service_not_started sshd
 }
 
@@ -811,6 +860,7 @@ assert_ready_result \
 	"$clone_a_first_result" \
 	"$clone_a_first_log"
 assert_access_result 'clone A first boot' "$clone_a_first_log"
+assert_metadata_sealed 'clone A first boot' "$clone_a_first_log"
 if [ "$clone_a_first_growth_occurred" != yes ]; then
 	die 'clone A first boot did not report one verified filesystem growth'
 fi
@@ -837,6 +887,7 @@ assert_ready_result \
 	"$clone_b_first_result" \
 	"$clone_b_first_log"
 assert_access_result 'clone B first boot' "$clone_b_first_log"
+assert_metadata_sealed 'clone B first boot' "$clone_b_first_log"
 if [ "$clone_b_first_growth_occurred" != no ]; then
 	die 'unexpanded clone B did not report the verified storage no-op'
 fi
@@ -859,6 +910,7 @@ assert_ready_result \
 	"$clone_a_second_result" \
 	"$clone_a_second_log"
 assert_access_result 'clone A second boot' "$clone_a_second_log"
+assert_metadata_sealed 'clone A second boot' "$clone_a_second_log"
 if [ "$clone_a_second_growth_occurred" != no ]; then
 	die 'clone A reboot reported a second filesystem growth'
 fi

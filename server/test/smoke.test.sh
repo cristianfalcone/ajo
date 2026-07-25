@@ -97,12 +97,27 @@ ready_log=$test_root/ready.serial.log
 degraded_log=$test_root/degraded.serial.log
 no_marker_log=$test_root/no-marker.serial.log
 service_started_log=$test_root/service-started.serial.log
+unsealed_log=$test_root/unsealed.serial.log
+early_seal_log=$test_root/early-seal.serial.log
 printf '%s\r\n' \
 	' * Establish Ajo host identity and Owner access ...[ajo] access-ready instance_id=123456789 hostname=ajo-server authorized_key_count=1' \
+	'[ajo] metadata-sealed uid=1000 address=169.254.169.254' \
 	'[ajo] host-ready growth_occurred=yes filesystem_size_bytes=2147483648' \
 	'[ajo] result=ready machine_id=0123456789abcdef0123456789abcdef host_key_fingerprint=SHA256:fixture instance_id=123456789 hostname=ajo-server authorized_key_count=1' \
 	' * Starting local ...' \
 	'ajo-server login:' > "$ready_log"
+# A ready boot that never sealed: the tenant boundary silently absent.
+printf '%s\r\n' \
+	' * Establish Ajo host identity and Owner access ...[ajo] access-ready instance_id=123456789 hostname=ajo-server authorized_key_count=1' \
+	'[ajo] host-ready growth_occurred=yes filesystem_size_bytes=2147483648' \
+	'[ajo] result=ready machine_id=0123456789abcdef0123456789abcdef host_key_fingerprint=SHA256:fixture instance_id=123456789 hostname=ajo-server authorized_key_count=1' \
+	'ajo-server login:' > "$unsealed_log"
+# Sealed before the host earned it: a boundary claimed ahead of Owner access.
+printf '%s\r\n' \
+	'[ajo] metadata-sealed uid=1000 address=169.254.169.254' \
+	' * Establish Ajo host identity and Owner access ...[ajo] access-ready instance_id=123456789 hostname=ajo-server authorized_key_count=1' \
+	'[ajo] host-ready growth_occurred=yes filesystem_size_bytes=2147483648' \
+	'ajo-server login:' > "$early_seal_log"
 printf '%s\r\n' \
 	' * Establish Ajo host identity and Owner access ...[ajo] result=degraded machine_id=0123456789abcdef0123456789abcdef host_key_fingerprint=SHA256:fixture instance_id=123456789 hostname=ajo-server authorized_key_count=0' \
 	'[ajo] [error] first boot degraded: imds_public_keys_invalid' \
@@ -278,5 +293,47 @@ expect_reject \
 	'[ajo] [error] cannot assert an unstarted service before the terminal login marker' \
 	assert_service_not_started \
 	nginx
+
+expect_accept \
+	'assert_metadata_sealed accepts a ready boot that sealed after access-ready' \
+	"$ready_log" \
+	assert_metadata_sealed \
+	'fixture boot' \
+	"$ready_log"
+expect_reject \
+	'assert_metadata_sealed rejects a ready boot that never sealed' \
+	"$unsealed_log" \
+	'[ajo] [error] fixture boot did not seal the metadata route' \
+	assert_metadata_sealed \
+	'fixture boot' \
+	"$unsealed_log"
+expect_reject \
+	'assert_metadata_sealed rejects a seal claimed before access-ready' \
+	"$early_seal_log" \
+	'[ajo] [error] fixture boot sealed the metadata route before reporting access-ready' \
+	assert_metadata_sealed \
+	'fixture boot' \
+	"$early_seal_log"
+expect_reject \
+	'assert_metadata_sealed rejects a log without the terminal marker' \
+	"$no_marker_log" \
+	'[ajo] [error] cannot judge fixture boot metadata seal before the terminal login marker' \
+	assert_metadata_sealed \
+	'fixture boot' \
+	"$no_marker_log"
+
+expect_accept \
+	'assert_metadata_not_sealed accepts a degraded boot that stayed reachable' \
+	"$degraded_log" \
+	assert_metadata_not_sealed \
+	'fixture fault' \
+	"$degraded_log"
+expect_reject \
+	'assert_metadata_not_sealed rejects a boot sealed without reaching ready' \
+	"$ready_log" \
+	'[ajo] [error] fixture fault sealed the metadata route without reaching ready' \
+	assert_metadata_not_sealed \
+	'fixture fault' \
+	"$ready_log"
 
 printf '[ajo] smoke helper contract passed: %s cases\n' "$passed"

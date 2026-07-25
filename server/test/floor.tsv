@@ -15,7 +15,7 @@ floor	B2R	B	deferred	-	the harness gains a way to read /var/lib/ajo/first-boot.r
 floor	B3	B	pending	-	the eight steps are verified by structural inspection plus a digest round-trip, accepting that rename atomicity is inherited from the kernel	atomic write primitive for every sensitive file
 floor	B4	B	armed	test/build.test.sh	-	key-only access, root and password closed
 floor	B5	B	armed	test/build.test.sh	-	serial getty wired for out-of-band recovery; the drill itself is L14
-floor	B6	B	pending	-	step 6	nginx rejects unknown Host; IMDS unreachable from containers
+floor	B6	B	pending	test/smoke.sh	nginx serves a vhost, which needs the hostname L16 is waiting for	nginx rejects unknown Host; IMDS unreachable from containers (IMDS half covered by test/smoke.sh)
 floor	B7	B	armed	test/smoke.sh	-	grow verified by postcondition, degraded never loses SSH
 floor	L1	C	deferred	-	a machine you do not control builds or consumes an image	HostImageRelease signing ceremony with a durable identity
 floor	L2	C	deferred	-	a second verifier must verify an image it did not build	byte-identical reproducibility

@@ -1656,7 +1656,12 @@ seal_metadata_route() {
 		return 1
 	fi
 	/bin/busybox sync /etc/iptables/rules-save || return 1
-	/bin/busybox grep -Fq '169.254.169.254' /etc/iptables/rules-save
+	/bin/busybox grep -Fq '169.254.169.254' /etc/iptables/rules-save || return 1
+	# The kernel rule is the only evidence this boundary is up, and the console
+	# is the only thing the boot test can read. An Owner watching a first boot
+	# wants to know the tenant boundary came up too, so this is operational
+	# output rather than a line added to make a test possible.
+	printf '[ajo] metadata-sealed uid=1000 address=169.254.169.254\n'
 }
 
 prepare_grow_work() {
