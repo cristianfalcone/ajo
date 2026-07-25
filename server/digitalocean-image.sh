@@ -1075,23 +1075,46 @@ umask 077
 machine_id_path=/etc/machine-id
 host_key_path=/etc/ssh/ssh_host_ed25519_key
 host_public_path=$host_key_path.pub
+authorized_keys_path=/home/ajo-ops/.ssh/authorized_keys
+hostname_path=/etc/hostname
 receipt_path=/var/lib/ajo/first-boot.receipt
 dmi_path=/sys/class/dmi/id/sys_vendor
+dmi_serial_path=/sys/class/dmi/id/product_serial
+IMDS_BASE_URL=http://169.254.169.254/metadata/v1
+IMDS_ATTEMPT_LIMIT=3
+IMDS_CONNECT_TIMEOUT_SECONDS=1
+IMDS_READ_TIMEOUT_SECONDS=2
+IMDS_DEADLINE_SECONDS=5
+IMDS_RETRY_DELAY_SECONDS=1
+IMDS_ID_MAX_BYTES=21
+IMDS_HOSTNAME_MAX_BYTES=64
+IMDS_PUBLIC_KEYS_MAX_BYTES=16384
+IMDS_PUBLIC_KEY_MAX_BYTES=4096
+IMDS_PUBLIC_KEY_MAX_COUNT=16
 machine_id=
 host_key_fingerprint=
 dmi_vendor=
+instance_id=unavailable
+applied_hostname=unavailable
+authorized_key_count=0
 new_private_digest=
 new_public_digest=
 atomic_temp=
 atomic_public_temp=
+metadata_work_dir=
+metadata_fetch_fifo=
+metadata_public_keys_path=
+metadata_key_line_path=
+metadata_key_fingerprint_path=
 
 error() {
 	printf '[ajo] [error] %s\n' "$*" >&2
 }
 
 console_result() {
-	printf '[ajo] result=%s machine_id=%s host_key_fingerprint=%s\n' \
-		"$1" "$machine_id" "$host_key_fingerprint"
+	printf '[ajo] result=%s machine_id=%s host_key_fingerprint=%s instance_id=%s hostname=%s authorized_key_count=%s\n' \
+		"$1" "$machine_id" "$host_key_fingerprint" "$instance_id" \
+		"$applied_hostname" "$authorized_key_count"
 }
 
 file_digest() {
@@ -1187,6 +1210,226 @@ validate_host_key_pair() {
 	host_fingerprint "$validated_public_path" >/dev/null
 }
 
+read_instance_identifier() {
+	identifier_path=$1
+	/bin/busybox awk '
+		NR == 1 {
+			valid = length($0) >= 1 && length($0) <= 20 &&
+				$0 !~ /[^0-9]/
+			if (valid)
+				printf "%s", $0
+			next
+		}
+		{ valid = 0 }
+		END { exit NR == 1 && valid ? 0 : 1 }
+	' "$identifier_path"
+}
+
+read_valid_hostname() {
+	validated_hostname_path=$1
+	/bin/busybox awk '
+		NR == 1 {
+			valid = length($0) >= 1 && length($0) <= 63 &&
+				$0 !~ /[^a-z0-9-]/ &&
+				$0 !~ /^-/ && $0 !~ /-$/
+			if (valid)
+				printf "%s", $0
+			next
+		}
+		{ valid = 0 }
+		END { exit NR == 1 && valid ? 0 : 1 }
+	' "$validated_hostname_path"
+}
+
+validate_hostname_file() {
+	validated_hostname_file=$1
+	validated_hostname_size=$(
+		/bin/busybox stat -c '%s' -- "$validated_hostname_file"
+	) || return 1
+	if [ "$validated_hostname_size" -lt 1 ] ||
+		[ "$validated_hostname_size" -gt "$IMDS_HOSTNAME_MAX_BYTES" ]
+	then
+		return 1
+	fi
+	read_valid_hostname "$validated_hostname_file" >/dev/null
+}
+
+validate_authorized_keys() {
+	validated_keys_path=$1
+	if [ ! -f "$validated_keys_path" ] || [ -L "$validated_keys_path" ]; then
+		return 1
+	fi
+	validated_keys_size=$(
+		/bin/busybox stat -c '%s' -- "$validated_keys_path"
+	) || return 1
+	if [ "$validated_keys_size" -lt 1 ] ||
+		[ "$validated_keys_size" -gt "$IMDS_PUBLIC_KEYS_MAX_BYTES" ]
+	then
+		return 1
+	fi
+	if ! /bin/busybox awk '
+		/[^ -~]/ { invalid = 1 }
+		END { exit invalid ? 1 : 0 }
+	' "$validated_keys_path"
+	then
+		return 1
+	fi
+
+	validated_key_count=0
+	while IFS= read -r validated_key_line ||
+		[ -n "$validated_key_line" ]
+	do
+		validated_key_count=$((validated_key_count + 1))
+		if [ "$validated_key_count" -gt "$IMDS_PUBLIC_KEY_MAX_COUNT" ]; then
+			return 1
+		fi
+		validated_key_size=${#validated_key_line}
+		if [ "$validated_key_size" -lt 1 ] ||
+			[ "$validated_key_size" -gt "$IMDS_PUBLIC_KEY_MAX_BYTES" ]
+		then
+			return 1
+		fi
+		if ! printf '%s\n' "$validated_key_line" > "$metadata_key_line_path"; then
+			return 1
+		fi
+		if ! /usr/bin/ssh-keygen -l -f "$metadata_key_line_path" \
+			> "$metadata_key_fingerprint_path" 2>/dev/null
+		then
+			return 1
+		fi
+		if ! /bin/busybox awk '
+			NR == 1 { valid = NF >= 2 }
+			END { exit NR == 1 && valid ? 0 : 1 }
+		' "$metadata_key_fingerprint_path"
+		then
+			return 1
+		fi
+	done < "$validated_keys_path"
+	[ "$validated_key_count" -ge 1 ] || return 1
+	printf '%s\n' "$validated_key_count"
+}
+
+prepare_metadata_work() {
+	metadata_work_dir=$(
+		/bin/busybox mktemp -d /tmp/ajo-first-boot.XXXXXX
+	) || return 1
+	case $metadata_work_dir in
+		/tmp/ajo-first-boot.??????) ;;
+		*) return 1 ;;
+	esac
+	metadata_work_state=$(
+		/bin/busybox stat -c '%u:%g:%a:%F' -- "$metadata_work_dir"
+	) || return 1
+	[ "$metadata_work_state" = '0:0:700:directory' ] || return 1
+	metadata_key_line_path=$metadata_work_dir/key-line
+	metadata_key_fingerprint_path=$metadata_work_dir/key-fingerprint
+}
+
+cleanup_metadata_work() {
+	[ -n "$metadata_work_dir" ] || return 0
+	case $metadata_work_dir in
+		/tmp/ajo-first-boot.??????) ;;
+		*) return 1 ;;
+	esac
+	if [ ! -d "$metadata_work_dir" ] || [ -L "$metadata_work_dir" ]; then
+		return 1
+	fi
+	if ! /bin/busybox rm -rf -- "$metadata_work_dir"; then
+		return 1
+	fi
+	[ ! -e "$metadata_work_dir" ] || return 1
+	metadata_work_dir=
+	metadata_fetch_fifo=
+	metadata_public_keys_path=
+	metadata_key_line_path=
+	metadata_key_fingerprint_path=
+}
+
+fetch_metadata_leaf() {
+	metadata_leaf=$1
+	metadata_max_bytes=$2
+	metadata_output_path=$3
+	case $metadata_leaf in
+		id|hostname|public-keys) ;;
+		*) return 1 ;;
+	esac
+	case $metadata_output_path in
+		"$metadata_work_dir"/*) ;;
+		*) return 1 ;;
+	esac
+	metadata_url=$IMDS_BASE_URL/$metadata_leaf
+	metadata_capture_bytes=$((metadata_max_bytes + 1))
+	metadata_attempt=1
+	while [ "$metadata_attempt" -le "$IMDS_ATTEMPT_LIMIT" ]; do
+		metadata_fetch_fifo=$metadata_work_dir/fetch.fifo
+		if [ -e "$metadata_fetch_fifo" ] ||
+			[ -L "$metadata_fetch_fifo" ] ||
+			[ -e "$metadata_output_path" ] ||
+			[ -L "$metadata_output_path" ]
+		then
+			return 1
+		fi
+		if ! /bin/busybox mkfifo -m 0600 "$metadata_fetch_fifo"; then
+			return 1
+		fi
+		(
+			/bin/busybox timeout -s KILL "$IMDS_DEADLINE_SECONDS" \
+				/usr/bin/wget \
+				--connect-timeout="$IMDS_CONNECT_TIMEOUT_SECONDS" \
+				--read-timeout="$IMDS_READ_TIMEOUT_SECONDS" \
+				--max-redirect=0 \
+				--no-proxy \
+				--tries=1 \
+				--quiet \
+				--output-document=- \
+				"$metadata_url"
+		) > "$metadata_fetch_fifo" 2>/dev/null &
+		metadata_fetch_pid=$!
+		metadata_reader_status=0
+		if /bin/busybox head -c "$metadata_capture_bytes" \
+			< "$metadata_fetch_fifo" > "$metadata_output_path"
+		then
+			metadata_reader_status=0
+		else
+			metadata_reader_status=$?
+		fi
+		metadata_wget_status=0
+		if wait "$metadata_fetch_pid"; then
+			metadata_wget_status=0
+		else
+			metadata_wget_status=$?
+		fi
+		if ! /bin/busybox rm -f -- "$metadata_fetch_fifo"; then
+			return 1
+		fi
+		metadata_fetch_fifo=
+		if [ ! -f "$metadata_output_path" ] ||
+			[ -L "$metadata_output_path" ]
+		then
+			return 1
+		fi
+		metadata_response_size=$(
+			/bin/busybox stat -c '%s' -- "$metadata_output_path"
+		) || return 1
+		if [ "$metadata_response_size" -gt "$metadata_max_bytes" ]; then
+			return 2
+		fi
+		if [ "$metadata_reader_status" -eq 0 ] &&
+			[ "$metadata_wget_status" -eq 0 ]
+		then
+			return 0
+		fi
+		if ! /bin/busybox rm -f -- "$metadata_output_path"; then
+			return 1
+		fi
+		if [ "$metadata_attempt" -lt "$IMDS_ATTEMPT_LIMIT" ]; then
+			/bin/busybox sleep "$IMDS_RETRY_DELAY_SECONDS" || return 1
+		fi
+		metadata_attempt=$((metadata_attempt + 1))
+	done
+	return 1
+}
+
 write_machine_id() {
 	if ! /bin/busybox hexdump -n 16 -e '16/1 "%02x"' /dev/urandom; then
 		return 1
@@ -1196,12 +1439,15 @@ write_machine_id() {
 
 write_receipt_content() {
 	printf '%s\n' \
-		"schema	ajo.firstboot.receipt/v1" \
+		"schema	ajo.firstboot.receipt/v2" \
 		"result	$receipt_result" \
 		"machine_id	$machine_id" \
 		"host_key_type	ssh-ed25519" \
 		"host_key_fingerprint	$host_key_fingerprint" \
 		"dmi_vendor	$dmi_vendor" \
+		"instance_id	$instance_id" \
+		"hostname	$applied_hostname" \
+		"authorized_key_count	$authorized_key_count" \
 		"reason	$receipt_reason"
 }
 
@@ -1217,8 +1463,11 @@ validate_receipt() {
 		-v machine="$machine_id" \
 		-v fingerprint="$host_key_fingerprint" \
 		-v vendor="$dmi_vendor" \
+		-v instance="$instance_id" \
+		-v hostname="$applied_hostname" \
+		-v key_count="$authorized_key_count" \
 		-v reason="$receipt_reason" '
-		NR == 1 { valid = $0 == "schema\tajo.firstboot.receipt/v1" }
+		NR == 1 { valid = $0 == "schema\tajo.firstboot.receipt/v2" }
 		NR == 2 { valid = valid && $1 == "result" && $2 == result && NF == 2 }
 		NR == 3 { valid = valid && $1 == "machine_id" && $2 == machine && NF == 2 }
 		NR == 4 { valid = valid && $0 == "host_key_type\tssh-ed25519" }
@@ -1227,8 +1476,17 @@ validate_receipt() {
 				$2 == fingerprint && NF == 2
 		}
 		NR == 6 { valid = valid && $1 == "dmi_vendor" && $2 == vendor && NF == 2 }
-		NR == 7 { valid = valid && $1 == "reason" && $2 == reason && NF == 2 }
-		END { exit NR == 7 && valid ? 0 : 1 }
+		NR == 7 {
+			valid = valid && $1 == "instance_id" &&
+				$2 == instance && NF == 2
+		}
+		NR == 8 { valid = valid && $1 == "hostname" && $2 == hostname && NF == 2 }
+		NR == 9 {
+			valid = valid && $1 == "authorized_key_count" &&
+				$2 == key_count && NF == 2
+		}
+		NR == 10 { valid = valid && $1 == "reason" && $2 == reason && NF == 2 }
+		END { exit NR == 10 && valid ? 0 : 1 }
 	' "$validated_receipt_path"
 }
 
@@ -1293,18 +1551,35 @@ atomic_write() {
 			atomic_target=$machine_id_path
 			atomic_parent=/etc
 			atomic_mode=0444
+			atomic_owner=0:0
 			atomic_parent_state='0:0:755:directory'
 			;;
 		host_key)
 			atomic_target=$host_key_path
 			atomic_parent=/etc/ssh
 			atomic_mode=0600
+			atomic_owner=0:0
 			atomic_parent_state='0:0:755:directory'
+			;;
+		hostname)
+			atomic_target=$hostname_path
+			atomic_parent=/etc
+			atomic_mode=0644
+			atomic_owner=0:0
+			atomic_parent_state='0:0:755:directory'
+			;;
+		authorized_keys)
+			atomic_target=$authorized_keys_path
+			atomic_parent=/home/ajo-ops/.ssh
+			atomic_mode=0600
+			atomic_owner=1000:1000
+			atomic_parent_state='1000:1000:700:directory'
 			;;
 		receipt)
 			atomic_target=$receipt_path
 			atomic_parent=/var/lib/ajo
 			atomic_mode=0600
+			atomic_owner=0:0
 			atomic_parent_state='0:0:700:directory'
 			;;
 		*) return 1 ;;
@@ -1472,6 +1747,20 @@ atomic_write() {
 				return 1
 			fi
 			;;
+		hostname)
+			if ! printf '%s\n' "$applied_hostname" > "$atomic_temp"; then
+				discard_atomic_temps
+				return 1
+			fi
+			;;
+		authorized_keys)
+			if ! /bin/busybox cat "$metadata_public_keys_path" \
+				> "$atomic_temp"
+			then
+				discard_atomic_temps
+				return 1
+			fi
+			;;
 		receipt)
 			if ! write_receipt_content > "$atomic_temp"; then
 				discard_atomic_temps
@@ -1483,7 +1772,7 @@ atomic_write() {
 		discard_atomic_temps
 		return 1
 	}
-	if ! /bin/busybox chown 0:0 "$atomic_temp" ||
+	if ! /bin/busybox chown "$atomic_owner" "$atomic_temp" ||
 		! /bin/busybox chmod "$atomic_mode" "$atomic_temp"
 	then
 		discard_atomic_temps
@@ -1495,13 +1784,25 @@ atomic_write() {
 		discard_atomic_temps
 		return 1
 	}
-	[ "$atomic_state" = "0:0:${atomic_mode#0}:regular file" ] || {
+	[ "$atomic_state" = "$atomic_owner:${atomic_mode#0}:regular file" ] || {
 		discard_atomic_temps
 		return 1
 	}
 	case $atomic_kind in
 		machine_id)
 			validate_machine_id "$atomic_temp" || {
+				discard_atomic_temps
+				return 1
+			}
+			;;
+		hostname)
+			validate_hostname_file "$atomic_temp" || {
+				discard_atomic_temps
+				return 1
+			}
+			;;
+		authorized_keys)
+			validate_authorized_keys "$atomic_temp" >/dev/null || {
 				discard_atomic_temps
 				return 1
 			}
@@ -1527,11 +1828,14 @@ atomic_write() {
 	published_state=$(
 		/bin/busybox stat -c '%u:%g:%a:%F' -- "$atomic_target"
 	) || return 1
-	[ "$published_state" = "0:0:${atomic_mode#0}:regular file" ] || return 1
+	[ "$published_state" = "$atomic_owner:${atomic_mode#0}:regular file" ] ||
+		return 1
 	published_digest=$(file_digest "$atomic_target") || return 1
 	[ "$published_digest" = "$atomic_digest" ] || return 1
 	case $atomic_kind in
 		machine_id) validate_machine_id "$atomic_target" ;;
+		hostname) validate_hostname_file "$atomic_target" ;;
+		authorized_keys) validate_authorized_keys "$atomic_target" >/dev/null ;;
 		receipt) validate_receipt "$atomic_target" ;;
 	esac
 }
@@ -1557,6 +1861,10 @@ publish_receipt() {
 
 degrade() {
 	degraded_reason=$1
+	if ! cleanup_metadata_work; then
+		error 'cannot remove private first-boot metadata staging'
+		degraded_reason=${degraded_reason}_metadata_cleanup_failed
+	fi
 	if ! publish_receipt degraded "$degraded_reason"; then
 		error "cannot publish degraded first-boot receipt: $degraded_reason"
 	fi
@@ -1668,9 +1976,115 @@ fi
 host_key_fingerprint=$(host_fingerprint "$host_public_path") ||
 	degrade host_key_fingerprint_invalid
 
+if [ ! -f "$hostname_path" ] || [ -L "$hostname_path" ] ||
+	! validate_hostname_file "$hostname_path"
+then
+	degrade existing_hostname_invalid
+fi
+applied_hostname=$(read_valid_hostname "$hostname_path") ||
+	degrade existing_hostname_read_failed
+
+if ! prepare_metadata_work; then
+	degrade metadata_staging_failed
+fi
+
+dmi_serial_capture=$metadata_work_dir/dmi-serial
+if [ ! -r "$dmi_serial_path" ] || [ -L "$dmi_serial_path" ]; then
+	degrade dmi_serial_unavailable
+fi
+if ! /bin/busybox head -c $((IMDS_ID_MAX_BYTES + 1)) \
+	"$dmi_serial_path" > "$dmi_serial_capture"
+then
+	degrade dmi_serial_read_failed
+fi
+dmi_serial_size=$(
+	/bin/busybox stat -c '%s' -- "$dmi_serial_capture"
+) || degrade dmi_serial_stat_failed
+if [ "$dmi_serial_size" -gt "$IMDS_ID_MAX_BYTES" ]; then
+	degrade dmi_serial_oversized
+fi
+dmi_serial=$(read_instance_identifier "$dmi_serial_capture") ||
+	degrade dmi_serial_invalid
+
+metadata_id_path=$metadata_work_dir/id
+if fetch_metadata_leaf id "$IMDS_ID_MAX_BYTES" "$metadata_id_path"; then
+	:
+else
+	metadata_fetch_status=$?
+	if [ "$metadata_fetch_status" -eq 2 ]; then
+		degrade imds_id_oversized
+	fi
+	degrade imds_id_fetch_exhausted
+fi
+instance_id=$(read_instance_identifier "$metadata_id_path") ||
+	degrade imds_id_invalid
+if [ "$dmi_serial" != "$instance_id" ]; then
+	degrade instance_id_dmi_mismatch
+fi
+
+metadata_hostname_path=$metadata_work_dir/hostname
+if fetch_metadata_leaf hostname \
+	"$IMDS_HOSTNAME_MAX_BYTES" "$metadata_hostname_path"
+then
+	:
+else
+	metadata_fetch_status=$?
+	if [ "$metadata_fetch_status" -eq 2 ]; then
+		degrade imds_hostname_oversized
+	fi
+	degrade imds_hostname_fetch_exhausted
+fi
+if metadata_hostname=$(read_valid_hostname "$metadata_hostname_path"); then
+	applied_hostname=$metadata_hostname
+	if ! atomic_write hostname; then
+		degrade hostname_install_failed
+	fi
+	if ! /bin/hostname "$applied_hostname"; then
+		degrade hostname_apply_failed
+	fi
+else
+	printf '[ajo] [warning] invalid IMDS hostname; keeping hostname=%s\n' \
+		"$applied_hostname"
+fi
+
+metadata_public_keys_path=$metadata_work_dir/public-keys
+if fetch_metadata_leaf public-keys \
+	"$IMDS_PUBLIC_KEYS_MAX_BYTES" "$metadata_public_keys_path"
+then
+	:
+else
+	metadata_fetch_status=$?
+	if [ "$metadata_fetch_status" -eq 2 ]; then
+		degrade imds_public_keys_oversized
+	fi
+	degrade imds_public_keys_fetch_exhausted
+fi
+metadata_public_keys_size=$(
+	/bin/busybox stat -c '%s' -- "$metadata_public_keys_path"
+) || degrade imds_public_keys_stat_failed
+if [ "$metadata_public_keys_size" -eq 0 ]; then
+	degrade imds_public_keys_empty
+fi
+validated_authorized_key_count=$(
+	validate_authorized_keys "$metadata_public_keys_path"
+) || degrade imds_public_keys_invalid
+if ! atomic_write authorized_keys; then
+	degrade authorized_keys_install_failed
+fi
+authorized_key_count=$validated_authorized_key_count
+
+if ! /usr/sbin/sshd -t -f /etc/ssh/sshd_config >/dev/null 2>&1; then
+	degrade sshd_access_validation_failed
+fi
+if ! cleanup_metadata_work; then
+	degrade metadata_cleanup_failed
+fi
+
 if ! publish_receipt ready ''; then
 	degrade ready_receipt_write_failed
 fi
+printf '[ajo] access-ready instance_id=%s hostname=%s authorized_key_count=%s\n' \
+	"$instance_id" "$applied_hostname" "$authorized_key_count"
 console_result ready
 exit 0
 AJO_FIRST_BOOT
@@ -1684,11 +2098,13 @@ AJO_FIRST_BOOT
 	cat > "$first_boot_service" <<'AJO_FIRST_BOOT_SERVICE'
 #!/sbin/openrc-run
 
-description="Establish unique Ajo host identity"
+description="Establish Ajo host identity and Owner access"
 command="/usr/local/libexec/ajo/first-boot"
 
 depend() {
-	need root dev localmount
+	# net is a hard dependency: IMDS supplies the Owner key, so a boot without
+	# a lease must wait rather than reach access-ready with no key installed.
+	need root dev localmount net
 	before sshd
 }
 
@@ -1745,7 +2161,7 @@ configure_boot_access() {
 
 	for service_name in \
 		devfs mdev modules sysctl bootmisc syslog hostname networking \
-		killprocs mount-ro ajo-first-boot
+		killprocs mount-ro ajo-first-boot sshd
 	do
 		service_path=$mount_dir/etc/init.d/$service_name
 		[ -e "$service_path" ] ||
@@ -1779,8 +2195,9 @@ configure_boot_access() {
 		boot:bootmisc \
 		boot:syslog \
 		boot:hostname \
-		boot:ajo-first-boot \
 		default:networking \
+		default:ajo-first-boot \
+		default:sshd \
 		shutdown:killprocs \
 		shutdown:mount-ro
 	do
@@ -1794,12 +2211,6 @@ configure_boot_access() {
 		[ "$service_target" = "/etc/init.d/$service_name" ] ||
 			die "guest OpenRC service link is invalid: $runlevel_name/$service_name"
 	done
-	sshd_runlevel_link=$(find "$mount_dir/etc/runlevels" \
-		-mindepth 2 -maxdepth 2 -name sshd -print -quit) ||
-		die 'cannot inspect guest OpenRC runlevels for sshd'
-	[ -z "$sshd_runlevel_link" ] ||
-		die 'guest sshd is enabled in an OpenRC runlevel'
-
 	securetty_path=$mount_dir/etc/securetty
 	if [ ! -f "$securetty_path" ] || [ -L "$securetty_path" ]; then
 		die 'guest securetty file is unavailable'
@@ -1838,11 +2249,15 @@ configure_boot_access() {
 	sshd_conf_path=$sshd_conf_dir/sshd
 	[ ! -L "$sshd_conf_path" ] ||
 		die 'guest OpenRC sshd configuration path is a symlink'
-	printf 'sshd_disable_keygen=yes\n' > "$sshd_conf_path" ||
-		die 'cannot disable guest SSH host key generation'
+	printf '%s\n' \
+		'sshd_disable_keygen=yes' \
+		'rc_need="ajo-first-boot"' > "$sshd_conf_path" ||
+		die 'cannot configure guest OpenRC sshd'
 	set_guest_file_mode "$sshd_conf_path" 0644
 	grep -Fqx 'sshd_disable_keygen=yes' "$sshd_conf_path" ||
 		die 'guest SSH host key generation policy is invalid'
+	grep -Fqx 'rc_need="ajo-first-boot"' "$sshd_conf_path" ||
+		die 'guest SSH first-boot dependency is invalid'
 
 	sshd_config_path=$mount_dir/etc/ssh/sshd_config
 	if [ ! -f "$sshd_config_path" ] || [ -L "$sshd_config_path" ]; then

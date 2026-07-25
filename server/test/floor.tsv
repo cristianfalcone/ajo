@@ -5,13 +5,13 @@ meta	states	armed pending deferred
 meta	armed_requires	an existing PUBLISHABLE evidence path, never ignored local context
 meta	pending_requires	an owning step in ai/now.md
 meta	deferred_requires	a non-empty re-arming trigger
-floor	A1	A	pending	-	step 4	never fetch or execute user-data or vendor-data
+floor	A1	A	pending	-	the fixture records every requested path and the test requires exactly the three leaves	never fetch or execute user-data or vendor-data
 floor	A2	A	armed	digitalocean-image.sh	-	zero reusable credentials, host keys or machine-id in the image
 floor	A3	A	pending	-	step 5 adds the first cloud-touching command	every cloud mutation needs explicit authorization and one-session cleanup
 floor	A4	A	armed	check.sh	-	no secrets in code, image, logs, fixtures, docs or output
-floor	B1	B	pending	-	step 4	unique machine-id and Ed25519 host key per instance
-floor	B2	B	pending	-	step 4	first boot fails closed; no trap or cleanup writes ready
-floor	B3	B	pending	-	step 4	atomic write primitive for every sensitive file
+floor	B1	B	armed	test/smoke.sh	-	unique machine-id and Ed25519 host key per instance, preserved across reboot
+floor	B2	B	pending	-	a fault-injection boot proves no failure path writes ready	first boot fails closed; no trap or cleanup writes ready
+floor	B3	B	pending	-	a test exercises the atomic primitive against an interrupted write	atomic write primitive for every sensitive file
 floor	B4	B	armed	test/build.test.sh	-	key-only access, root and password closed
 floor	B5	B	armed	test/build.test.sh	-	serial getty wired for out-of-band recovery; the drill itself is L14
 floor	B6	B	pending	-	step 6	nginx rejects unknown Host; IMDS unreachable from containers

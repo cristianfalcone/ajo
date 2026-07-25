@@ -231,7 +231,7 @@ printf '%s\n' \
 printf 'old=yes\n' > "$guest_root/etc/conf.d/sshd"
 for service_name in \
 	devfs mdev modules sysctl bootmisc syslog hostname networking \
-	killprocs mount-ro
+	killprocs mount-ro sshd
 do
 	: > "$guest_root/etc/init.d/$service_name"
 	chmod 0755 "$guest_root/etc/init.d/$service_name"
@@ -340,6 +340,8 @@ then
 fi
 grep -Fqx 'sshd_disable_keygen=yes' "$guest_root/etc/conf.d/sshd" ||
 	fail 'sealed image permits SSH host key generation'
+grep -Fqx 'rc_need="ajo-first-boot"' "$guest_root/etc/conf.d/sshd" ||
+	fail 'sealed image permits sshd to precede first boot'
 for sshd_directive in \
 	'PermitRootLogin no' \
 	'PasswordAuthentication no' \
@@ -351,17 +353,14 @@ do
 		"$guest_root/etc/ssh/sshd_config")" -eq 1 ] ||
 		fail "sealed image SSH directive is invalid: $sshd_directive"
 done
-grep -Eq '^[[:space:]]*need[[:space:]]+root[[:space:]]+dev[[:space:]]+localmount$' \
+# net is required, not merely used: IMDS supplies the Owner key, so a boot
+# without a lease must wait rather than reach access-ready with no key.
+grep -Eq '^[[:space:]]*need[[:space:]]+root[[:space:]]+dev[[:space:]]+localmount[[:space:]]+net$' \
 	"$guest_root/etc/init.d/ajo-first-boot" ||
 	fail 'sealed image first-boot service has invalid required dependencies'
 grep -Eq '^[[:space:]]*before[[:space:]]+sshd$' \
 	"$guest_root/etc/init.d/ajo-first-boot" ||
 	fail 'sealed image first-boot service does not precede sshd'
-if grep -Eq '^[[:space:]]*need[[:space:]].*net' \
-	"$guest_root/etc/init.d/ajo-first-boot"
-then
-	fail 'sealed image first-boot service requires the network'
-fi
 
 for runlevel_service in \
 	sysinit:devfs \
@@ -371,8 +370,9 @@ for runlevel_service in \
 	boot:bootmisc \
 	boot:syslog \
 	boot:hostname \
-	boot:ajo-first-boot \
 	default:networking \
+	default:ajo-first-boot \
+	default:sshd \
 	shutdown:killprocs \
 	shutdown:mount-ro
 do
@@ -385,13 +385,8 @@ done
 link_count=$(find "$guest_root/etc/runlevels" -type l -print |
 	wc -l | awk '{ print $1 }') ||
 	fail 'cannot count sealed image runlevel links'
-[ "$link_count" -eq 11 ] ||
+[ "$link_count" -eq 12 ] ||
 	fail 'sealed image enabled an unexpected OpenRC service'
-sshd_runlevel_link=$(find "$guest_root/etc/runlevels" \
-	-mindepth 2 -maxdepth 2 -name sshd -print -quit) ||
-	fail 'cannot inspect sealed image runlevels for sshd'
-[ -z "$sshd_runlevel_link" ] ||
-	fail 'sealed image enabled sshd in an OpenRC runlevel'
 for prohibited_service in nginx podman; do
 	prohibited_link=$guest_root/etc/runlevels/default/$prohibited_service
 	if [ -e "$prohibited_link" ] || [ -L "$prohibited_link" ]; then

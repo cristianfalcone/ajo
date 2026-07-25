@@ -8,12 +8,16 @@ export LC_ALL PATH
 session_dir=
 session_identity=
 serial_log=
+failure_clone=
 qemu_pid=
 qemu_identity=
 qemu_running=false
 qemu_wait_status=
 boot_duration_ms=
 boot_timeout_ms=60000
+metadata_instance_id=123456789
+metadata_hostname=ajo-server
+metadata_authorized_key_count=1
 
 log() {
 	printf '[ajo] %s\n' "$*"
@@ -114,7 +118,7 @@ cleanup() {
 		[ -f "$serial_log" ] &&
 		[ ! -L "$serial_log" ]
 	then
-		error 'last 40 lines of the serial log follow'
+		error "last 40 lines of $failure_clone serial log follow"
 		if serial_tail=$(tail -n 40 -- "$serial_log"); then
 			if [ -n "$serial_tail" ]; then
 				while IFS= read -r serial_line ||
@@ -188,8 +192,217 @@ assert_service_not_started() {
 	fi
 }
 
+assert_service_started() {
+	service_name=$1
+	if ! awk -v service="$service_name" '
+		{
+			line = tolower($0)
+			if (index(line, "starting") && index(line, service))
+				found = 1
+		}
+		END { exit found ? 0 : 1 }
+	' "$serial_log"
+	then
+		die "$service_name did not start"
+	fi
+}
+
+read_console_result() {
+	result_log=$1
+	if ! console_fields=$(
+		awk '
+			{
+				line = $0
+				sub(/\r$/, "", line)
+				position = index(line, "[ajo] result=")
+				if (!position)
+					next
+				seen++
+				line = substr(line, position)
+				if (line !~ /^\[ajo\] result=[^ ]* machine_id=[^ ]* host_key_fingerprint=[^ ]* instance_id=[^ ]* hostname=[^ ]* authorized_key_count=[^ ]*$/) {
+					invalid = 1
+					next
+				}
+				if (split(line, field, " ") != 7) {
+					invalid = 1
+					next
+				}
+				result = field[2]
+				machine = field[3]
+				fingerprint = field[4]
+				instance = field[5]
+				hostname = field[6]
+				key_count = field[7]
+				sub(/^result=/, "", result)
+				sub(/^machine_id=/, "", machine)
+				sub(/^host_key_fingerprint=/, "", fingerprint)
+				sub(/^instance_id=/, "", instance)
+				sub(/^hostname=/, "", hostname)
+				sub(/^authorized_key_count=/, "", key_count)
+			}
+			END {
+				if (seen != 1 || invalid)
+					exit 1
+				printf "%s|%s|%s|%s|%s|%s\n",
+					result, machine, fingerprint, instance, hostname, key_count
+			}
+		' "$result_log"
+	); then
+		die "$failure_clone did not print exactly one valid first-boot result line"
+	fi
+	console_result_value=${console_fields%%|*}
+	console_fields=${console_fields#*|}
+	console_machine_id_value=${console_fields%%|*}
+	console_fields=${console_fields#*|}
+	console_fingerprint_value=${console_fields%%|*}
+	console_fields=${console_fields#*|}
+	console_instance_id_value=${console_fields%%|*}
+	console_fields=${console_fields#*|}
+	console_hostname_value=${console_fields%%|*}
+	console_authorized_key_count_value=${console_fields#*|}
+}
+
+assert_access_result() {
+	result_label=$1
+	result_log=$2
+	if [ "$console_instance_id_value" != "$metadata_instance_id" ]; then
+		die "$result_label reported an unexpected instance id"
+	fi
+	if [ "$console_hostname_value" != "$metadata_hostname" ]; then
+		die "$result_label reported an unexpected applied hostname"
+	fi
+	if [ "$console_authorized_key_count_value" != \
+		"$metadata_authorized_key_count" ]
+	then
+		die "$result_label reported an unexpected authorized-key count"
+	fi
+	# Substring, not whole-line: OpenRC's ebegin leaves
+	# " * Establish Ajo host identity and Owner access ..." on the same line as
+	# the module's first output, and the console line also carries a trailing CR.
+	if ! grep -Fq -- \
+		"[ajo] access-ready instance_id=$metadata_instance_id hostname=$metadata_hostname authorized_key_count=$metadata_authorized_key_count" \
+		"$result_log"
+	then
+		die "$result_label did not report access-ready"
+	fi
+}
+
+assert_ready_result() {
+	result_label=$1
+	result_value=$2
+	result_log=$3
+	if [ -z "$result_value" ]; then
+		die "$result_label reported an empty first-boot result"
+	fi
+	case $result_value in
+		ready) ;;
+		degraded)
+			degraded_reason=$(
+				awk '
+					{
+						line = $0
+						sub(/\r$/, "", line)
+						prefix = "[ajo] [error] first boot degraded: "
+						position = index(line, prefix)
+						if (position) {
+							reason = substr(
+								line,
+								position + length(prefix)
+							)
+							found = 1
+						}
+					}
+					END {
+						if (found)
+							print reason
+					}
+				' "$result_log"
+			)
+			if [ -z "$degraded_reason" ]; then
+				degraded_reason='reason missing from serial log'
+			fi
+			die "$result_label reported result=degraded: $degraded_reason"
+			;;
+		*) die "$result_label reported unexpected result=$result_value" ;;
+	esac
+}
+
+boot_clone() {
+	boot_label=$1
+	boot_image=$2
+	boot_serial_log=$3
+	boot_qemu_log=$4
+	boot_dmi_serial=$5
+	failure_clone=$boot_label
+	serial_log=$boot_serial_log
+	boot_duration_ms=
+	: > "$serial_log" ||
+		die "cannot initialize $boot_label serial log"
+	: > "$boot_qemu_log" ||
+		die "cannot initialize $boot_label QEMU log"
+
+	boot_started=$(monotonic_ms) ||
+		die "cannot read $boot_label boot start clock"
+	qemu-system-x86_64 \
+		-machine q35,accel=kvm \
+		-cpu host \
+		-m 512 \
+		-smp 1 \
+		-smbios "type=1,serial=$boot_dmi_serial" \
+		-drive "file=$boot_image,format=qcow2,if=virtio" \
+		-netdev "user,id=n0,net=169.254.0.0/16,host=169.254.0.2,dhcpstart=169.254.0.20,guestfwd=tcp:169.254.169.254:80-cmd:php $metadata_responder" \
+		-device virtio-net-pci,netdev=n0 \
+		-nographic \
+		-serial "file:$serial_log" \
+		-monitor none \
+		< /dev/null > "$boot_qemu_log" 2>&1 &
+	qemu_pid=$!
+	qemu_running=true
+	if ! qemu_identity=$(path_identity "/proc/$qemu_pid"); then
+		if ! kill "$qemu_pid" 2>/dev/null; then
+			error "$boot_label QEMU exited before its process identity could be recorded"
+		fi
+		reap_qemu
+		die "$boot_label QEMU failed to start (status $qemu_wait_status)"
+	fi
+	boot_deadline=$((boot_started + boot_timeout_ms))
+
+	while :; do
+		if ! qemu_is_owned || qemu_is_zombie; then
+			reap_qemu
+			die "$boot_label QEMU exited before the smoke timeout (status $qemu_wait_status)"
+		fi
+		boot_now=$(monotonic_ms) ||
+			die "cannot read $boot_label boot clock"
+		if [ -z "$boot_duration_ms" ] &&
+			grep -Fq -- 'ajo-server login:' "$serial_log"
+		then
+			boot_duration_ms=$((boot_now - boot_started))
+		fi
+		if [ "$boot_now" -ge "$boot_deadline" ]; then
+			break
+		fi
+		sleep 1
+	done
+
+	stop_qemu ||
+		die "cannot stop $boot_label owned QEMU at the smoke timeout"
+}
+
 if [ "$#" -ne 1 ] || [ -z "$1" ]; then
 	usage_error
+fi
+case $0 in
+	*/*) smoke_parent=${0%/*} ;;
+	*) smoke_parent=. ;;
+esac
+if ! smoke_dir=$(CDPATH='' cd -- "$smoke_parent" 2>/dev/null && pwd -P)
+then
+	die 'cannot resolve the smoke-test directory'
+fi
+metadata_responder=$smoke_dir/metadata/imds/index.php
+if [ ! -f "$metadata_responder" ] || [ -L "$metadata_responder" ]; then
+	die 'metadata responder is missing or unsafe'
 fi
 release_input=$1
 if [ ! -d "$release_input" ] || [ -L "$release_input" ]; then
@@ -216,7 +429,8 @@ if ! grep -Fqx -- "host_contract_ready${tab}false" "$manifest"; then
 fi
 
 require_commands \
-	awk bunzip2 grep kill mktemp qemu-system-x86_64 rm sleep stat tail
+	awk bunzip2 cmp cp grep kill mktemp php qemu-system-x86_64 rm sleep \
+	ssh-keygen stat tail
 
 trap cleanup EXIT
 trap 'error "smoke test interrupted"; exit 1' HUP INT TERM
@@ -232,60 +446,49 @@ chmod 0700 "$session_dir" ||
 session_identity=$(path_identity "$session_dir") ||
 	die 'cannot identify private smoke-test session'
 
-boot_image=$session_dir/image.qcow2
-serial_log=$session_dir/serial.log
-qemu_log=$session_dir/qemu.log
-: > "$serial_log" ||
-	die 'cannot initialize the serial log'
-if ! bunzip2 -c "$image_archive" > "$boot_image"; then
+owner_key=$session_dir/owner-key
+if ! ssh-keygen -q -t ed25519 -N '' -f "$owner_key"; then
+	die 'cannot generate the smoke-test Owner key'
+fi
+owner_public_key=$(
+	awk '
+		NR == 1 && $1 == "ssh-ed25519" && NF >= 2 {
+			print $1 " " $2
+			valid = 1
+		}
+		END { exit NR == 1 && valid ? 0 : 1 }
+	' "$owner_key.pub"
+) || die 'cannot read the smoke-test Owner public key'
+AJO_IMDS_MODE=normal
+AJO_TEST_SSH_PUBLIC_KEY=$owner_public_key
+export AJO_IMDS_MODE AJO_TEST_SSH_PUBLIC_KEY
+
+clone_a_image=$session_dir/clone-a.qcow2
+clone_b_image=$session_dir/clone-b.qcow2
+clone_a_first_log=$session_dir/clone-a-first.serial.log
+clone_b_first_log=$session_dir/clone-b-first.serial.log
+clone_a_second_log=$session_dir/clone-a-second.serial.log
+clone_a_first_qemu_log=$session_dir/clone-a-first.qemu.log
+clone_b_first_qemu_log=$session_dir/clone-b-first.qemu.log
+clone_a_second_qemu_log=$session_dir/clone-a-second.qemu.log
+
+if ! bunzip2 -c "$image_archive" > "$clone_a_image"; then
 	die 'cannot decompress the release image'
 fi
-
-boot_started=$(monotonic_ms) ||
-	die 'cannot read the boot start clock'
-qemu-system-x86_64 \
-	-machine q35,accel=kvm \
-	-cpu host \
-	-m 512 \
-	-smp 1 \
-	-drive "file=$boot_image,format=qcow2,if=virtio" \
-	-netdev user,id=n0 \
-	-device virtio-net-pci,netdev=n0 \
-	-nographic \
-	-serial "file:$serial_log" \
-	-monitor none \
-	< /dev/null > "$qemu_log" 2>&1 &
-qemu_pid=$!
-qemu_running=true
-if ! qemu_identity=$(path_identity "/proc/$qemu_pid"); then
-	if ! kill "$qemu_pid" 2>/dev/null; then
-		error 'QEMU exited before its process identity could be recorded'
-	fi
-	reap_qemu
-	die "QEMU failed to start (status $qemu_wait_status)"
+if ! cp -- "$clone_a_image" "$clone_b_image"; then
+	die 'cannot create clone B from the decompressed release image'
 fi
-boot_deadline=$((boot_started + boot_timeout_ms))
+if ! cmp -s "$clone_a_image" "$clone_b_image"; then
+	die 'clone A and clone B are not byte-identical before boot'
+fi
 
-while :; do
-	if ! qemu_is_owned || qemu_is_zombie; then
-		reap_qemu
-		die "QEMU exited before the smoke timeout (status $qemu_wait_status)"
-	fi
-	boot_now=$(monotonic_ms) ||
-		die 'cannot read the boot clock'
-	if [ -z "$boot_duration_ms" ] &&
-		grep -Fq -- 'ajo-server login:' "$serial_log"
-	then
-		boot_duration_ms=$((boot_now - boot_started))
-	fi
-	if [ "$boot_now" -ge "$boot_deadline" ]; then
-		break
-	fi
-	sleep 1
-done
-
-stop_qemu ||
-	die 'cannot stop the owned QEMU at the smoke timeout'
+boot_clone \
+	'clone A first boot' \
+	"$clone_a_image" \
+	"$clone_a_first_log" \
+	"$clone_a_first_qemu_log" \
+	"$metadata_instance_id"
+clone_a_boot_duration_ms=$boot_duration_ms
 
 assert_log_contains_both \
 	'OpenRC did not start' \
@@ -308,11 +511,114 @@ assert_log_contains \
 	'the serial login prompt did not become ready' \
 	'ajo-server login:'
 
-assert_service_not_started sshd
+assert_service_started sshd
 assert_service_not_started nginx
 assert_service_not_started podman
 
-[ -n "$boot_duration_ms" ] ||
+[ -n "$clone_a_boot_duration_ms" ] ||
 	die 'the serial login prompt had no observed boot duration'
-log "observed boot duration: $boot_duration_ms ms"
-log 'smoke boot passed'
+log "observed boot duration: $clone_a_boot_duration_ms ms"
+
+read_console_result "$clone_a_first_log"
+clone_a_first_result=$console_result_value
+clone_a_first_machine_id=$console_machine_id_value
+clone_a_first_fingerprint=$console_fingerprint_value
+assert_ready_result \
+	'clone A first boot' \
+	"$clone_a_first_result" \
+	"$clone_a_first_log"
+assert_access_result 'clone A first boot' "$clone_a_first_log"
+
+boot_clone \
+	'clone B first boot' \
+	"$clone_b_image" \
+	"$clone_b_first_log" \
+	"$clone_b_first_qemu_log" \
+	"$metadata_instance_id"
+read_console_result "$clone_b_first_log"
+clone_b_first_result=$console_result_value
+clone_b_first_machine_id=$console_machine_id_value
+clone_b_first_fingerprint=$console_fingerprint_value
+assert_ready_result \
+	'clone B first boot' \
+	"$clone_b_first_result" \
+	"$clone_b_first_log"
+assert_access_result 'clone B first boot' "$clone_b_first_log"
+
+boot_clone \
+	'clone A second boot' \
+	"$clone_a_image" \
+	"$clone_a_second_log" \
+	"$clone_a_second_qemu_log" \
+	"$metadata_instance_id"
+read_console_result "$clone_a_second_log"
+clone_a_second_result=$console_result_value
+clone_a_second_machine_id=$console_machine_id_value
+clone_a_second_fingerprint=$console_fingerprint_value
+assert_ready_result \
+	'clone A second boot' \
+	"$clone_a_second_result" \
+	"$clone_a_second_log"
+assert_access_result 'clone A second boot' "$clone_a_second_log"
+
+failure_clone='clone B first boot'
+serial_log=$clone_b_first_log
+if [ -z "$clone_a_first_machine_id" ] ||
+	[ -z "$clone_b_first_machine_id" ]
+then
+	if [ -z "$clone_a_first_machine_id" ]; then
+		failure_clone='clone A first boot'
+		serial_log=$clone_a_first_log
+	fi
+	die 'clone identity comparison requires non-empty machine-ids for clone A first boot and clone B first boot'
+fi
+if [ "$clone_a_first_machine_id" = "$clone_b_first_machine_id" ]; then
+	die 'clone A and clone B reported the same machine-id'
+fi
+
+failure_clone='clone B first boot'
+serial_log=$clone_b_first_log
+if [ -z "$clone_a_first_fingerprint" ] ||
+	[ -z "$clone_b_first_fingerprint" ]
+then
+	if [ -z "$clone_a_first_fingerprint" ]; then
+		failure_clone='clone A first boot'
+		serial_log=$clone_a_first_log
+	fi
+	die 'clone identity comparison requires non-empty host-key fingerprints for clone A first boot and clone B first boot'
+fi
+if [ "$clone_a_first_fingerprint" = "$clone_b_first_fingerprint" ]; then
+	die 'clone A and clone B reported the same host-key fingerprint'
+fi
+
+failure_clone='clone A second boot'
+serial_log=$clone_a_second_log
+if [ -z "$clone_a_first_machine_id" ] ||
+	[ -z "$clone_a_second_machine_id" ]
+then
+	if [ -z "$clone_a_first_machine_id" ]; then
+		failure_clone='clone A first boot'
+		serial_log=$clone_a_first_log
+	fi
+	die 'clone A reboot machine-id comparison requires non-empty values from both boots'
+fi
+if [ "$clone_a_first_machine_id" != "$clone_a_second_machine_id" ]; then
+	die 'clone A rotated its machine-id across reboot'
+fi
+
+failure_clone='clone A second boot'
+serial_log=$clone_a_second_log
+if [ -z "$clone_a_first_fingerprint" ] ||
+	[ -z "$clone_a_second_fingerprint" ]
+then
+	if [ -z "$clone_a_first_fingerprint" ]; then
+		failure_clone='clone A first boot'
+		serial_log=$clone_a_first_log
+	fi
+	die 'clone A reboot host-key fingerprint comparison requires non-empty values from both boots'
+fi
+if [ "$clone_a_first_fingerprint" != "$clone_a_second_fingerprint" ]; then
+	die 'clone A rotated its host-key fingerprint across reboot'
+fi
+
+log 'smoke identity passed'
