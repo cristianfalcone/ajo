@@ -4,6 +4,7 @@ meta	metrics_schema	ajo.baseline.metrics.v2
 meta	budgets_schema	ajo.baseline.budgets.v2
 meta	equivalence_schema	ajo.baseline.equivalence.v1
 meta	commit_schema	ajo.baseline.commit.v1
+meta	host_contract_ready	true
 file	required	manifest.tsv
 file	required	metrics.tsv
 file	required	budgets.tsv

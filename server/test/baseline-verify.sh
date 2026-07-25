@@ -92,7 +92,7 @@ release_value() {
 validate_image_manifest() {
 	image_manifest=$1
 	package_inventory=$2
-	awk -F '\t' '
+	awk -F '\t' -v expected_host_contract_ready="$host_contract_ready" '
 		BEGIN { OFS = "\t" }
 		$1 == "nondeterministic_field" {
 			if (NF != 2 || nondeterministic[$2]++)
@@ -123,7 +123,8 @@ validate_image_manifest() {
 			    value["source_provenance"] != "archive-declared" ||
 			    value["inputs_bundle"] != "inputs.bundle" ||
 			    value["artifact"] != "image.qcow2.bz2" ||
-			    value["host_contract_ready"] != "false" ||
+			    value["host_contract_ready"] !=
+			    expected_host_contract_ready ||
 			    value["result"] != "pass" ||
 			    value["equivalence_basis"] != \
 			    "guest-visible-disk-bytes+rootfs_tree_sha256+extlinux_flags+manifest" ||
@@ -478,6 +479,7 @@ if ! awk -F '\t' \
 		meta_allowed["budgets_schema"] = 1
 		meta_allowed["equivalence_schema"] = 1
 		meta_allowed["commit_schema"] = 1
+		meta_allowed["host_contract_ready"] = 1
 	}
 
 	NR == 1 {
@@ -576,6 +578,10 @@ fi
 equivalence_schema=$(awk -F '\t' '
 	$1 == "meta" && $2 == "equivalence_schema" { print $3 }
 ' "$contract") || reject
+host_contract_ready=$(awk -F '\t' '
+	$1 == "meta" && $2 == "host_contract_ready" { print $3 }
+' "$contract") || reject
+[ "$host_contract_ready" = true ] || reject
 awk -F '\t' -v schema="$equivalence_schema" '
 	NR == 1 {
 		if (NF != 2 || $1 != "schema" || $2 != schema) invalid = 1

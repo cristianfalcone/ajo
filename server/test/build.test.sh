@@ -326,6 +326,61 @@ assert_mode "$guest_root/etc/passwd" 644
 assert_mode "$guest_root/etc/group" 644
 assert_mode "$guest_root/etc/shadow" 640
 assert_mode "$guest_root/etc/doas.conf" 400
+for growth_command in \
+	/sbin/sfdisk \
+	/usr/sbin/dumpe2fs \
+	/usr/sbin/partx \
+	/usr/sbin/resize2fs
+do
+	grep -Fq "$growth_command" \
+		"$guest_root/usr/local/libexec/ajo/first-boot" ||
+		fail "sealed image first boot omits growth command: $growth_command"
+done
+if grep -Fq -- '--list-free' \
+	"$guest_root/usr/local/libexec/ajo/first-boot"
+then
+	fail 'sealed image incorrectly gates growth on reported free space'
+fi
+grep -Fq 'schema	ajo.firstboot.receipt/v3' \
+	"$guest_root/usr/local/libexec/ajo/first-boot" ||
+	fail 'sealed image first-boot receipt schema was not advanced'
+# Source text to match literally in the generated guest module, not expansions.
+# shellcheck disable=SC2016
+if ! grep -Fq '"growth_occurred	$growth_occurred"' \
+	"$guest_root/usr/local/libexec/ajo/first-boot"; then
+	fail 'sealed image first-boot receipt omits the growth outcome'
+fi
+# shellcheck disable=SC2016
+if ! grep -Fq '"filesystem_size_bytes	$filesystem_size_bytes"' \
+	"$guest_root/usr/local/libexec/ajo/first-boot"; then
+	fail 'sealed image first-boot receipt omits the filesystem size'
+fi
+first_boot_order=$(
+	awk '
+		index($0, "[ajo] access-ready") { access_ready = NR }
+		$0 == "if ! grow_root_filesystem; then" { grow = NR }
+		$0 == "if ! publish_receipt ready '\'''\''; then" { ready = NR }
+		END {
+			if (access_ready && grow && ready)
+				print access_ready "|" grow "|" ready
+			else
+				exit 1
+		}
+	' "$guest_root/usr/local/libexec/ajo/first-boot"
+) || fail 'cannot inspect sealed image first-boot ordering'
+IFS='|' read -r access_ready_line grow_line ready_line <<EOF
+$first_boot_order
+EOF
+if [ "$access_ready_line" -ge "$grow_line" ] ||
+	[ "$grow_line" -ge "$ready_line" ]
+then
+	fail 'sealed image does not order access-ready before grow before host-ready'
+fi
+post_access_degrade_body=$(function_body degrade_after_access) ||
+	fail 'cannot inspect sealed image post-access degradation'
+printf '%s\n' "$post_access_degrade_body" |
+	grep -Eq '^[[:space:]]*exit[[:space:]]+0$' ||
+	fail 'sealed image storage degradation would prevent sshd from starting'
 grep -Fqx 'iface eth0 inet dhcp' "$guest_root/etc/network/interfaces" ||
 	fail 'sealed image omitted eth0 DHCP'
 grep -Fqx 'ajo-server' "$guest_root/etc/hostname" ||
@@ -399,7 +454,7 @@ grep -Fqx 'ajo-ops:x:1000:1000::/home/ajo-ops:/bin/ash' \
 	fail 'sealed image operator password record is invalid'
 grep -Fqx 'ajo-ops:x:1000:' "$guest_root/etc/group" ||
 	fail 'sealed image operator group record is invalid'
-grep -Fqx 'ajo-ops:!:::::::' "$guest_root/etc/shadow" ||
+grep -Fqx 'ajo-ops:*:::::::' "$guest_root/etc/shadow" ||
 	fail 'sealed image operator shadow record is invalid'
 operator_home_state=$(stat -c '%u:%g:%a' \
 	"$guest_root/home/ajo-ops") ||
@@ -445,6 +500,6 @@ grep -Fq 'required OpenRC service is missing: /etc/init.d/networking' \
 	"$stderr_file" ||
 	fail 'sealed image boot wiring emitted the wrong missing-service error'
 
-grep -Fq "printf 'host_contract_ready\\tfalse\\n'" "$image_subject" ||
+grep -Fq "printf 'host_contract_ready\\ttrue\\n'" "$image_subject" ||
 	fail 'sealed image changed the host contract readiness declaration'
 log 'sealed image boot wiring tests passed'

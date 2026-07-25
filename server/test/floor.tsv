@@ -15,7 +15,7 @@ floor	B3	B	pending	-	a test exercises the atomic primitive against an interrupte
 floor	B4	B	armed	test/build.test.sh	-	key-only access, root and password closed
 floor	B5	B	armed	test/build.test.sh	-	serial getty wired for out-of-band recovery; the drill itself is L14
 floor	B6	B	pending	-	step 6	nginx rejects unknown Host; IMDS unreachable from containers
-floor	B7	B	pending	-	step 4	grow verified by postcondition, degraded never loses SSH
+floor	B7	B	armed	test/smoke.sh	-	grow verified by postcondition, degraded never loses SSH
 floor	L1	C	deferred	-	a machine you do not control builds or consumes an image	HostImageRelease signing ceremony with a durable identity
 floor	L2	C	deferred	-	a second verifier must verify an image it did not build	byte-identical reproducibility
 floor	L3	A	deferred	-	the first row of data that does not regenerate from git	backup, readback, restore drill, RPO and RTO

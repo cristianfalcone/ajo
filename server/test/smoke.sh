@@ -18,6 +18,8 @@ boot_timeout_ms=60000
 metadata_instance_id=123456789
 metadata_hostname=ajo-server
 metadata_authorized_key_count=1
+host_growth_occurred_value=
+host_filesystem_size_bytes_value=
 
 log() {
 	printf '[ajo] %s\n' "$*"
@@ -262,6 +264,44 @@ read_console_result() {
 	console_authorized_key_count_value=${console_fields#*|}
 }
 
+read_host_ready() {
+	host_ready_log=$1
+	if ! host_ready_fields=$(
+		awk '
+			{
+				line = $0
+				sub(/\r$/, "", line)
+				position = index(line, "[ajo] host-ready ")
+				if (!position)
+					next
+				seen++
+				line = substr(line, position)
+				if (line !~ /^\[ajo\] host-ready growth_occurred=(yes|no) filesystem_size_bytes=[1-9][0-9]*$/) {
+					invalid = 1
+					next
+				}
+				if (split(line, field, " ") != 4) {
+					invalid = 1
+					next
+				}
+				growth = field[3]
+				filesystem_size = field[4]
+				sub(/^growth_occurred=/, "", growth)
+				sub(/^filesystem_size_bytes=/, "", filesystem_size)
+			}
+			END {
+				if (seen != 1 || invalid)
+					exit 1
+				print growth "|" filesystem_size
+			}
+		' "$host_ready_log"
+	); then
+		die "$failure_clone did not print exactly one valid host-ready line"
+	fi
+	host_growth_occurred_value=${host_ready_fields%%|*}
+	host_filesystem_size_bytes_value=${host_ready_fields#*|}
+}
+
 assert_access_result() {
 	result_label=$1
 	result_log=$2
@@ -284,6 +324,23 @@ assert_access_result() {
 		"$result_log"
 	then
 		die "$result_label did not report access-ready"
+	fi
+	if ! awk '
+		{
+			line = $0
+			sub(/\r$/, "", line)
+			if (index(line, "[ajo] access-ready"))
+				access_ready = NR
+			if (index(line, "[ajo] host-ready"))
+				host_ready = NR
+		}
+		END {
+			exit access_ready && host_ready &&
+				access_ready < host_ready ? 0 : 1
+		}
+	' "$result_log"
+	then
+		die "$result_label did not order access-ready before host-ready"
 	fi
 }
 
@@ -424,12 +481,27 @@ fi
 
 tab=$(printf '\tX')
 tab=${tab%X}
-if ! grep -Fqx -- "host_contract_ready${tab}false" "$manifest"; then
-	die 'release manifest does not declare host_contract_ready false'
+if ! grep -Fqx -- "host_contract_ready${tab}true" "$manifest"; then
+	die 'release manifest does not declare host_contract_ready true'
 fi
+built_image_size_bytes=$(
+	awk -F '\t' '
+		$1 == "virtual_size_bytes" && NF == 2 &&
+		    $2 ~ /^[1-9][0-9]*$/ {
+			value = $2
+			count++
+		}
+		END {
+			if (count == 1)
+				print value
+			else
+				exit 1
+		}
+	' "$manifest"
+) || die 'release manifest has no valid built virtual size'
 
 require_commands \
-	awk bunzip2 cmp cp grep kill mktemp php qemu-system-x86_64 rm sleep \
+	awk bunzip2 cmp cp grep kill mktemp php qemu-img qemu-system-x86_64 rm sleep \
 	ssh-keygen stat tail
 
 trap cleanup EXIT
@@ -483,6 +555,15 @@ fi
 if ! cmp -s "$clone_a_image" "$clone_b_image"; then
 	die 'clone A and clone B are not byte-identical before boot'
 fi
+expanded_image_size_bytes=$((built_image_size_bytes * 2))
+if [ "$expanded_image_size_bytes" -le "$built_image_size_bytes" ]; then
+	die 'cannot derive a larger clone A container size'
+fi
+if ! qemu-img resize "$clone_a_image" "$expanded_image_size_bytes" \
+	> "$session_dir/clone-a-resize.log" 2>&1
+then
+	die 'cannot expand clone A container before first boot'
+fi
 
 boot_clone \
 	'clone A first boot' \
@@ -525,11 +606,22 @@ read_console_result "$clone_a_first_log"
 clone_a_first_result=$console_result_value
 clone_a_first_machine_id=$console_machine_id_value
 clone_a_first_fingerprint=$console_fingerprint_value
+read_host_ready "$clone_a_first_log"
+clone_a_first_growth_occurred=$host_growth_occurred_value
+clone_a_first_filesystem_size_bytes=$host_filesystem_size_bytes_value
 assert_ready_result \
 	'clone A first boot' \
 	"$clone_a_first_result" \
 	"$clone_a_first_log"
 assert_access_result 'clone A first boot' "$clone_a_first_log"
+if [ "$clone_a_first_growth_occurred" != yes ]; then
+	die 'clone A first boot did not report one verified filesystem growth'
+fi
+if [ "$clone_a_first_filesystem_size_bytes" -le \
+	"$built_image_size_bytes" ]
+then
+	die 'clone A root filesystem did not grow beyond its built size'
+fi
 
 boot_clone \
 	'clone B first boot' \
@@ -541,11 +633,16 @@ read_console_result "$clone_b_first_log"
 clone_b_first_result=$console_result_value
 clone_b_first_machine_id=$console_machine_id_value
 clone_b_first_fingerprint=$console_fingerprint_value
+read_host_ready "$clone_b_first_log"
+clone_b_first_growth_occurred=$host_growth_occurred_value
 assert_ready_result \
 	'clone B first boot' \
 	"$clone_b_first_result" \
 	"$clone_b_first_log"
 assert_access_result 'clone B first boot' "$clone_b_first_log"
+if [ "$clone_b_first_growth_occurred" != no ]; then
+	die 'unexpanded clone B did not report the verified storage no-op'
+fi
 
 boot_clone \
 	'clone A second boot' \
@@ -557,11 +654,22 @@ read_console_result "$clone_a_second_log"
 clone_a_second_result=$console_result_value
 clone_a_second_machine_id=$console_machine_id_value
 clone_a_second_fingerprint=$console_fingerprint_value
+read_host_ready "$clone_a_second_log"
+clone_a_second_growth_occurred=$host_growth_occurred_value
+clone_a_second_filesystem_size_bytes=$host_filesystem_size_bytes_value
 assert_ready_result \
 	'clone A second boot' \
 	"$clone_a_second_result" \
 	"$clone_a_second_log"
 assert_access_result 'clone A second boot' "$clone_a_second_log"
+if [ "$clone_a_second_growth_occurred" != no ]; then
+	die 'clone A reboot reported a second filesystem growth'
+fi
+if [ "$clone_a_second_filesystem_size_bytes" -ne \
+	"$clone_a_first_filesystem_size_bytes" ]
+then
+	die 'clone A filesystem size changed across the verified no-op reboot'
+fi
 
 failure_clone='clone B first boot'
 serial_log=$clone_b_first_log

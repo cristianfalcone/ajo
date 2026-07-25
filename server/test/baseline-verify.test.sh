@@ -114,7 +114,7 @@ nondeterministic_field	artifact_size_bytes
 nondeterministic_field	artifact_sha256
 nondeterministic_field	artifact_sha512
 extlinux_flags	----i---------
-host_contract_ready	false
+host_contract_ready	true
 package	busybox-binsh	$package_version	x86_64
 result	pass
 EOF

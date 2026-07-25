@@ -1091,12 +1091,15 @@ IMDS_HOSTNAME_MAX_BYTES=64
 IMDS_PUBLIC_KEYS_MAX_BYTES=16384
 IMDS_PUBLIC_KEY_MAX_BYTES=4096
 IMDS_PUBLIC_KEY_MAX_COUNT=16
+GPT_TRAILING_SECTORS=33
 machine_id=
 host_key_fingerprint=
 dmi_vendor=
 instance_id=unavailable
 applied_hostname=unavailable
 authorized_key_count=0
+growth_occurred=unavailable
+filesystem_size_bytes=unavailable
 new_private_digest=
 new_public_digest=
 atomic_temp=
@@ -1106,6 +1109,11 @@ metadata_fetch_fifo=
 metadata_public_keys_path=
 metadata_key_line_path=
 metadata_key_fingerprint_path=
+grow_work_dir=
+grow_table_path=
+grow_stdout_path=
+grow_stderr_path=
+grow_failure_reason=storage_growth_failed
 
 error() {
 	printf '[ajo] [error] %s\n' "$*" >&2
@@ -1115,6 +1123,11 @@ console_result() {
 	printf '[ajo] result=%s machine_id=%s host_key_fingerprint=%s instance_id=%s hostname=%s authorized_key_count=%s\n' \
 		"$1" "$machine_id" "$host_key_fingerprint" "$instance_id" \
 		"$applied_hostname" "$authorized_key_count"
+}
+
+host_ready() {
+	printf '[ajo] host-ready growth_occurred=%s filesystem_size_bytes=%s\n' \
+		"$growth_occurred" "$filesystem_size_bytes"
 }
 
 file_digest() {
@@ -1345,6 +1358,562 @@ cleanup_metadata_work() {
 	metadata_key_fingerprint_path=
 }
 
+prepare_grow_work() {
+	grow_work_dir=$(
+		/bin/busybox mktemp -d /tmp/ajo-grow.XXXXXX
+	) || return 1
+	case $grow_work_dir in
+		/tmp/ajo-grow.??????) ;;
+		*) return 1 ;;
+	esac
+	grow_work_state=$(
+		/bin/busybox stat -c '%u:%g:%a:%F' -- "$grow_work_dir"
+	) || return 1
+	[ "$grow_work_state" = '0:0:700:directory' ] || return 1
+	grow_table_path=$grow_work_dir/partition-table
+	grow_stdout_path=$grow_work_dir/stdout
+	grow_stderr_path=$grow_work_dir/stderr
+}
+
+cleanup_grow_work() {
+	[ -n "$grow_work_dir" ] || return 0
+	case $grow_work_dir in
+		/tmp/ajo-grow.??????) ;;
+		*) return 1 ;;
+	esac
+	if [ ! -d "$grow_work_dir" ] || [ -L "$grow_work_dir" ]; then
+		return 1
+	fi
+	if ! /bin/busybox rm -rf -- "$grow_work_dir"; then
+		return 1
+	fi
+	[ ! -e "$grow_work_dir" ] || return 1
+	grow_work_dir=
+	grow_table_path=
+	grow_stdout_path=
+	grow_stderr_path=
+}
+
+replay_grow_diagnostics() {
+	diagnostic_context=$1
+	diagnostic_path=$2
+	if [ ! -f "$diagnostic_path" ] || [ -L "$diagnostic_path" ]; then
+		error "$diagnostic_context produced no readable diagnostic"
+		return
+	fi
+	while IFS= read -r diagnostic_line || [ -n "$diagnostic_line" ]; do
+		error "$diagnostic_context: $diagnostic_line"
+	done < "$diagnostic_path"
+}
+
+read_uint_file() {
+	uint_path=$1
+	/bin/busybox awk '
+		NR == 1 && $0 ~ /^[0-9]+$/ {
+			print
+			valid = 1
+			next
+		}
+		{ valid = 0 }
+		END { exit NR == 1 && valid ? 0 : 1 }
+	' "$uint_path"
+}
+
+detect_root_storage() {
+	root_mount_fields=$(
+		/bin/busybox awk '
+			$5 == "/" {
+				root_count++
+				separator = 0
+				for (field = 6; field <= NF; field++) {
+					if ($field == "-") {
+						separator = field
+						break
+					}
+				}
+				if (separator &&
+				    $(separator + 1) == "ext4" &&
+				    $(separator + 2) ~ /^\/dev\/[^[:space:]]+$/) {
+					print $3 "|" $(separator + 2)
+					valid = 1
+				}
+			}
+			END { exit root_count == 1 && valid ? 0 : 1 }
+		' /proc/self/mountinfo
+	) || return 1
+	IFS='|' read -r root_mount_device root_mount_source <<EOF
+$root_mount_fields
+EOF
+	root_partition=$(
+		/bin/busybox readlink -f "$root_mount_source"
+	) || return 1
+	case $root_partition in
+		/dev/*) ;;
+		*) return 1 ;;
+	esac
+	[ -b "$root_partition" ] || return 1
+	root_partition_name=${root_partition##*/}
+	root_partition_class=/sys/class/block/$root_partition_name
+	root_partition_sysfs=$(
+		/bin/busybox readlink -f "$root_partition_class"
+	) || return 1
+	[ -r "$root_partition_class/dev" ] &&
+		[ -r "$root_partition_class/partition" ] &&
+		[ -r "$root_partition_class/size" ] || return 1
+	partition_mount_device=$(
+		/bin/busybox awk '
+			NR == 1 && $0 ~ /^[0-9]+:[0-9]+$/ {
+				printf "%s", $0
+				valid = 1
+			}
+			END { exit NR == 1 && valid ? 0 : 1 }
+		' "$root_partition_class/dev"
+	) || return 1
+	[ "$partition_mount_device" = "$root_mount_device" ] || return 1
+	root_partition_number=$(
+		read_uint_file "$root_partition_class/partition"
+	) || return 1
+	[ "$root_partition_number" -eq 1 ] || return 1
+
+	root_device_sysfs=${root_partition_sysfs%/*}
+	[ "$root_device_sysfs" != "$root_partition_sysfs" ] || return 1
+	root_device_name=${root_device_sysfs##*/}
+	root_device_class=/sys/class/block/$root_device_name
+	observed_device_sysfs=$(
+		/bin/busybox readlink -f "$root_device_class"
+	) || return 1
+	[ "$observed_device_sysfs" = "$root_device_sysfs" ] || return 1
+	root_device=/dev/$root_device_name
+	[ -b "$root_device" ] || return 1
+	[ -r "$root_device_class/size" ] || return 1
+	device_size_sectors=$(
+		read_uint_file "$root_device_class/size"
+	) || return 1
+	[ "$device_size_sectors" -gt 0 ] || return 1
+}
+
+read_partition_table() {
+	: > "$grow_stderr_path" || return 1
+	if /sbin/sfdisk --dump "$root_device" \
+		> "$grow_table_path" 2> "$grow_stderr_path"
+	then
+		:
+	else
+		replay_grow_diagnostics 'sfdisk read' "$grow_stderr_path"
+		return 1
+	fi
+	table_fields=$(
+		/bin/busybox awk -v root="$root_partition" '
+			function named_value(record, name,    marker, position, value) {
+				marker = name "="
+				position = index(record, marker)
+				if (!position)
+					return ""
+				value = substr(record, position + length(marker))
+				sub(/,.*/, "", value)
+				gsub(/[[:space:]]/, "", value)
+				return value
+			}
+			$1 == "label:" {
+				label = $2
+				label_count++
+				next
+			}
+			$1 == "label-id:" {
+				label_id = $2
+				label_id_count++
+				next
+			}
+			$1 == "first-lba:" {
+				first_lba = $2
+				first_count++
+				next
+			}
+			$1 == "last-lba:" {
+				last_lba = $2
+				last_count++
+				next
+			}
+			$1 == "sector-size:" {
+				sector_size = $2
+				sector_count++
+				next
+			}
+			$2 == ":" && $1 ~ /^\/dev\// {
+				partition_count++
+				if ($1 != root)
+					invalid = 1
+				start = named_value($0, "start")
+				size = named_value($0, "size")
+				type = toupper(named_value($0, "type"))
+				uuid = named_value($0, "uuid")
+			}
+			END {
+				if (label != "gpt" ||
+				    label_count != 1 || label_id_count != 1 ||
+				    first_count != 1 || last_count != 1 ||
+				    sector_count != 1 || partition_count != 1 ||
+				    first_lba !~ /^[0-9]+$/ ||
+				    last_lba !~ /^[0-9]+$/ ||
+				    sector_size !~ /^[0-9]+$/ ||
+				    start !~ /^[0-9]+$/ || size !~ /^[0-9]+$/ ||
+				    type != \
+				    "0FC63DAF-8483-4772-8E79-3D69D8477DE4")
+					invalid = 1
+				if (!invalid)
+					print label_id "|" first_lba "|" last_lba "|" \
+						sector_size "|" start "|" size "|" uuid "|" type
+				exit invalid ? 1 : 0
+			}
+		' "$grow_table_path"
+	) || return 1
+	IFS='|' read -r table_disk_uuid table_first_lba table_last_lba \
+		table_sector_size table_partition_start table_partition_size \
+		table_partition_uuid table_partition_type <<EOF
+$table_fields
+EOF
+	if [ "$table_first_lba" -ne 2048 ] ||
+		[ "$table_sector_size" -ne 512 ] ||
+		[ "$table_partition_start" -ne 2048 ] ||
+		[ "$table_partition_size" -le 0 ]
+	then
+		return 1
+	fi
+	table_partition_end=$(
+		/bin/busybox awk \
+			-v start="$table_partition_start" \
+			-v size="$table_partition_size" '
+			BEGIN {
+				end = start + size - 1
+				if (end < start || end != int(end))
+					exit 1
+				printf "%.0f\n", end
+			}
+		'
+	) || return 1
+	if [ "$table_partition_end" -gt "$table_last_lba" ]; then
+		return 1
+	fi
+}
+
+verify_partition_boot_contract() {
+	: > "$grow_stderr_path" || return 1
+	if partition_label=$(
+		/sbin/sfdisk --part-label "$root_device" 1 \
+			2> "$grow_stderr_path"
+	); then
+		:
+	else
+		replay_grow_diagnostics \
+			'sfdisk partition-name read' "$grow_stderr_path"
+		grow_failure_reason=root_partition_name_read_failed
+		return 1
+	fi
+	if [ "$partition_label" != root ]; then
+		grow_failure_reason=root_partition_name_invalid
+		return 1
+	fi
+	: > "$grow_stderr_path" || return 1
+	if partition_attributes=$(
+		/sbin/sfdisk --part-attrs "$root_device" 1 \
+			2> "$grow_stderr_path"
+	); then
+		:
+	else
+		replay_grow_diagnostics \
+			'sfdisk partition-attributes read' "$grow_stderr_path"
+		grow_failure_reason=root_partition_attributes_read_failed
+		return 1
+	fi
+	if [ "$partition_attributes" != LegacyBIOSBootable ]; then
+		grow_failure_reason=root_partition_boot_attribute_invalid
+		return 1
+	fi
+}
+
+partition_fills_label() {
+	partition_tail_sectors=$((table_last_lba - table_partition_end))
+	[ "$partition_tail_sectors" -ge 0 ] &&
+		[ "$partition_tail_sectors" -lt "$table_first_lba" ]
+}
+
+read_filesystem_geometry() {
+	: > "$grow_stderr_path" || return 1
+	if /usr/sbin/dumpe2fs -h "$root_partition" \
+		> "$grow_stdout_path" 2> "$grow_stderr_path"
+	then
+		:
+	else
+		replay_grow_diagnostics 'dumpe2fs' "$grow_stderr_path"
+		return 1
+	fi
+	filesystem_fields=$(
+		/bin/busybox awk -F ':' '
+			$1 == "Block count" {
+				value = $2
+				gsub(/[[:space:]]/, "", value)
+				block_count = value
+				block_count_rows++
+			}
+			$1 == "Block size" {
+				value = $2
+				gsub(/[[:space:]]/, "", value)
+				block_size = value
+				block_size_rows++
+			}
+			END {
+				if (block_count_rows != 1 || block_size_rows != 1 ||
+				    block_count !~ /^[0-9]+$/ ||
+				    block_size !~ /^[0-9]+$/ ||
+				    block_count == 0 || block_size == 0)
+					exit 1
+				print block_count "|" block_size
+			}
+		' "$grow_stdout_path"
+	) || return 1
+	IFS='|' read -r filesystem_blocks filesystem_block_size <<EOF
+$filesystem_fields
+EOF
+	filesystem_bytes=$(
+		/bin/busybox awk \
+			-v blocks="$filesystem_blocks" \
+			-v block_size="$filesystem_block_size" '
+			BEGIN {
+				bytes = blocks * block_size
+				if (bytes <= 0 || bytes != int(bytes))
+					exit 1
+				printf "%.0f\n", bytes
+			}
+		'
+	) || return 1
+}
+
+verify_partition_filesystem_size() {
+	partition_bytes=$(
+		/bin/busybox awk \
+			-v sectors="$table_partition_size" '
+			BEGIN {
+				bytes = sectors * 512
+				if (bytes <= 0 || bytes != int(bytes))
+					exit 1
+				printf "%.0f\n", bytes
+			}
+		'
+	) || return 1
+	# A partition is a whole number of 512-byte sectors, which is rarely a whole
+	# number of filesystem blocks, so the filesystem can never match it exactly.
+	# Observed: an 8 GiB grow leaves a 16775135-sector partition, 3584 bytes
+	# short of a 4 KiB boundary. Require that it fills the partition to within
+	# one block, and never exceeds it.
+	if [ "$filesystem_bytes" -gt "$partition_bytes" ]; then
+		return 1
+	fi
+	unused_bytes=$((partition_bytes - filesystem_bytes))
+	[ "$unused_bytes" -lt "$filesystem_block_size" ]
+}
+
+verify_partition_identity_preserved() {
+	[ "$table_disk_uuid" = "$original_disk_uuid" ] &&
+		[ "$table_partition_uuid" = "$original_partition_uuid" ] &&
+		[ "$table_partition_type" = "$original_partition_type" ] &&
+		[ "$table_partition_start" -eq "$original_partition_start" ]
+}
+
+grow_root_filesystem() {
+	grow_failure_reason=storage_growth_failed
+	growth_occurred=unavailable
+	filesystem_size_bytes=unavailable
+	if ! prepare_grow_work; then
+		grow_failure_reason=storage_staging_failed
+		return 1
+	fi
+	if ! detect_root_storage; then
+		grow_failure_reason=root_storage_detection_failed
+		return 1
+	fi
+	if ! read_partition_table; then
+		grow_failure_reason=root_partition_table_invalid
+		return 1
+	fi
+	if ! verify_partition_boot_contract; then
+		return 1
+	fi
+
+	original_disk_uuid=$table_disk_uuid
+	original_partition_uuid=$table_partition_uuid
+	original_partition_type=$table_partition_type
+	original_partition_start=$table_partition_start
+	original_partition_size=$table_partition_size
+	label_device_last_lba=$((table_last_lba + GPT_TRAILING_SECTORS))
+	device_last_lba=$((device_size_sectors - 1))
+	if [ "$device_last_lba" -lt "$label_device_last_lba" ]; then
+		grow_failure_reason=gpt_exceeds_root_device
+		return 1
+	fi
+
+	if ! read_filesystem_geometry; then
+		grow_failure_reason=root_filesystem_geometry_invalid
+		return 1
+	fi
+	filesystem_blocks_before=$filesystem_blocks
+	filesystem_block_size_before=$filesystem_block_size
+	filesystem_bytes_before=$filesystem_bytes
+
+	partition_table_changed=no
+	if [ "$device_last_lba" -gt "$label_device_last_lba" ]; then
+		: > "$grow_stdout_path" || return 1
+		if /sbin/sfdisk --lock=yes --no-reread --no-tell-kernel \
+			--relocate gpt-bak-std "$root_device" \
+			> "$grow_stdout_path" 2>&1
+		then
+			:
+		else
+			replay_grow_diagnostics \
+				'sfdisk GPT relocation' "$grow_stdout_path"
+			grow_failure_reason=gpt_backup_relocation_failed
+			return 1
+		fi
+		if ! read_partition_table; then
+			grow_failure_reason=relocated_gpt_invalid
+			return 1
+		fi
+		if ! verify_partition_identity_preserved; then
+			grow_failure_reason=gpt_relocation_changed_partition
+			return 1
+		fi
+		if ! verify_partition_boot_contract; then
+			return 1
+		fi
+		label_device_last_lba=$((table_last_lba + GPT_TRAILING_SECTORS))
+		if [ "$device_last_lba" -ne "$label_device_last_lba" ]; then
+			grow_failure_reason=gpt_backup_relocation_unverified
+			return 1
+		fi
+	fi
+
+	if ! partition_fills_label; then
+		: > "$grow_stdout_path" || return 1
+		if printf ', +\n' |
+			/sbin/sfdisk --lock=yes --no-reread --no-tell-kernel \
+				-N 1 "$root_device" \
+				> "$grow_stdout_path" 2>&1
+		then
+			:
+		else
+			replay_grow_diagnostics \
+				'sfdisk root-partition resize' "$grow_stdout_path"
+			grow_failure_reason=root_partition_resize_failed
+			return 1
+		fi
+		partition_table_changed=yes
+		if ! read_partition_table; then
+			grow_failure_reason=resized_root_partition_table_invalid
+			return 1
+		fi
+		if ! verify_partition_identity_preserved; then
+			grow_failure_reason=root_partition_identity_changed
+			return 1
+		fi
+		if [ "$table_partition_size" -le "$original_partition_size" ]; then
+			grow_failure_reason=root_partition_did_not_grow
+			return 1
+		fi
+		if ! partition_fills_label; then
+			grow_failure_reason=root_partition_does_not_fill_device
+			return 1
+		fi
+		if ! verify_partition_boot_contract; then
+			return 1
+		fi
+		: > "$grow_stdout_path" || return 1
+		if /sbin/sfdisk --verify "$root_device" \
+			> "$grow_stdout_path" 2>&1
+		then
+			:
+		else
+			replay_grow_diagnostics \
+				'sfdisk root-partition verification' "$grow_stdout_path"
+			grow_failure_reason=root_partition_verification_failed
+			return 1
+		fi
+	fi
+
+	if [ "$partition_table_changed" = yes ]; then
+		: > "$grow_stdout_path" || return 1
+		if /usr/sbin/partx --update --nr 1 "$root_device" \
+			> "$grow_stdout_path" 2>&1
+		then
+			:
+		else
+			replay_grow_diagnostics \
+				'partx root-partition update' "$grow_stdout_path"
+			grow_failure_reason=root_partition_reread_failed
+			return 1
+		fi
+	fi
+	kernel_partition_size=$(
+		read_uint_file "$root_partition_class/size"
+	) || {
+		grow_failure_reason=kernel_partition_size_read_failed
+		return 1
+	}
+	if [ "$kernel_partition_size" -ne "$table_partition_size" ]; then
+		grow_failure_reason=kernel_partition_size_stale
+		return 1
+	fi
+
+	if verify_partition_filesystem_size; then
+		growth_occurred=no
+		filesystem_size_bytes=$filesystem_bytes
+	elif [ "$filesystem_bytes" -lt "$partition_bytes" ]; then
+		filesystem_size_bytes=unavailable
+		: > "$grow_stdout_path" || return 1
+		if /usr/sbin/resize2fs "$root_partition" \
+			> "$grow_stdout_path" 2>&1
+		then
+			:
+		else
+			replay_grow_diagnostics 'resize2fs' "$grow_stdout_path"
+			grow_failure_reason=root_filesystem_resize_failed
+			return 1
+		fi
+		if ! read_filesystem_geometry; then
+			grow_failure_reason=resized_root_filesystem_geometry_invalid
+			return 1
+		fi
+		if [ "$filesystem_block_size" -ne "$filesystem_block_size_before" ]; then
+			grow_failure_reason=root_filesystem_block_size_changed
+			return 1
+		fi
+		if [ "$filesystem_blocks" -le "$filesystem_blocks_before" ]; then
+			grow_failure_reason=root_filesystem_did_not_grow
+			return 1
+		fi
+		if ! verify_partition_filesystem_size; then
+			grow_failure_reason=root_filesystem_does_not_fill_partition
+			return 1
+		fi
+		growth_occurred=yes
+		filesystem_size_bytes=$filesystem_bytes
+	else
+		grow_failure_reason=root_filesystem_exceeds_partition
+		return 1
+	fi
+
+	if [ "$growth_occurred" = no ]; then
+		if [ "$partition_table_changed" != no ] ||
+			[ "$filesystem_bytes" -ne "$filesystem_bytes_before" ]
+		then
+			grow_failure_reason=storage_noop_unverified
+			return 1
+		fi
+	fi
+	if ! cleanup_grow_work; then
+		grow_failure_reason=storage_cleanup_failed
+		return 1
+	fi
+}
+
 fetch_metadata_leaf() {
 	metadata_leaf=$1
 	metadata_max_bytes=$2
@@ -1439,7 +2008,7 @@ write_machine_id() {
 
 write_receipt_content() {
 	printf '%s\n' \
-		"schema	ajo.firstboot.receipt/v2" \
+		"schema	ajo.firstboot.receipt/v3" \
 		"result	$receipt_result" \
 		"machine_id	$machine_id" \
 		"host_key_type	ssh-ed25519" \
@@ -1448,6 +2017,8 @@ write_receipt_content() {
 		"instance_id	$instance_id" \
 		"hostname	$applied_hostname" \
 		"authorized_key_count	$authorized_key_count" \
+		"growth_occurred	$growth_occurred" \
+		"filesystem_size_bytes	$filesystem_size_bytes" \
 		"reason	$receipt_reason"
 }
 
@@ -1466,8 +2037,10 @@ validate_receipt() {
 		-v instance="$instance_id" \
 		-v hostname="$applied_hostname" \
 		-v key_count="$authorized_key_count" \
+		-v growth="$growth_occurred" \
+		-v filesystem_size="$filesystem_size_bytes" \
 		-v reason="$receipt_reason" '
-		NR == 1 { valid = $0 == "schema\tajo.firstboot.receipt/v2" }
+		NR == 1 { valid = $0 == "schema\tajo.firstboot.receipt/v3" }
 		NR == 2 { valid = valid && $1 == "result" && $2 == result && NF == 2 }
 		NR == 3 { valid = valid && $1 == "machine_id" && $2 == machine && NF == 2 }
 		NR == 4 { valid = valid && $0 == "host_key_type\tssh-ed25519" }
@@ -1485,8 +2058,26 @@ validate_receipt() {
 			valid = valid && $1 == "authorized_key_count" &&
 				$2 == key_count && NF == 2
 		}
-		NR == 10 { valid = valid && $1 == "reason" && $2 == reason && NF == 2 }
-		END { exit NR == 10 && valid ? 0 : 1 }
+		NR == 10 {
+			valid = valid && $1 == "growth_occurred" &&
+				$2 == growth && NF == 2 &&
+				(growth == "yes" || growth == "no" ||
+				growth == "unavailable")
+		}
+		NR == 11 {
+			valid = valid && $1 == "filesystem_size_bytes" &&
+				$2 == filesystem_size && NF == 2 &&
+				(filesystem_size == "unavailable" ||
+				filesystem_size ~ /^[1-9][0-9]*$/)
+		}
+		NR == 12 { valid = valid && $1 == "reason" && $2 == reason && NF == 2 }
+		END {
+			if (result == "ready" &&
+			    (growth == "unavailable" ||
+			    filesystem_size == "unavailable"))
+				valid = 0
+			exit NR == 12 && valid ? 0 : 1
+		}
 	' "$validated_receipt_path"
 }
 
@@ -1873,6 +2464,22 @@ degrade() {
 	exit 1
 }
 
+degrade_after_access() {
+	degraded_reason=$1
+	if ! cleanup_grow_work; then
+		error 'cannot remove private storage-growth staging'
+		degraded_reason=${degraded_reason}_storage_cleanup_failed
+	fi
+	if ! publish_receipt degraded "$degraded_reason"; then
+		error "cannot publish degraded first-boot receipt: $degraded_reason"
+	fi
+	console_result degraded
+	error "first boot degraded: $degraded_reason"
+	# Access is already complete. Returning success lets OpenRC start sshd even
+	# though the durable receipt and console correctly report degraded storage.
+	exit 0
+}
+
 if [ -r "$dmi_path" ] && [ ! -L "$dmi_path" ]; then
 	if dmi_vendor=$(
 		/bin/busybox awk '
@@ -2080,11 +2687,15 @@ if ! cleanup_metadata_work; then
 	degrade metadata_cleanup_failed
 fi
 
-if ! publish_receipt ready ''; then
-	degrade ready_receipt_write_failed
-fi
 printf '[ajo] access-ready instance_id=%s hostname=%s authorized_key_count=%s\n' \
 	"$instance_id" "$applied_hostname" "$authorized_key_count"
+if ! grow_root_filesystem; then
+	degrade_after_access "$grow_failure_reason"
+fi
+if ! publish_receipt ready ''; then
+	degrade_after_access ready_receipt_write_failed
+fi
+host_ready
 console_result ready
 exit 0
 AJO_FIRST_BOOT
@@ -2295,7 +2906,12 @@ configure_boot_access() {
 		die 'cannot append the guest ajo-ops password record'
 	printf 'ajo-ops:x:1000:\n' >> "$mount_dir/etc/group" ||
 		die 'cannot append the guest ajo-ops group record'
-	printf 'ajo-ops:!:::::::\n' >> "$mount_dir/etc/shadow" ||
+	# "*" not "!": both mean the account has no usable password, but "!" marks
+	# it LOCKED and OpenSSH without PAM then refuses every authentication
+	# method, public keys included. That made the host report access-ready
+	# while being impossible to log into. "*" keeps password login impossible
+	# and leaves key authentication working, which is what cloud images use.
+	printf 'ajo-ops:*:::::::\n' >> "$mount_dir/etc/shadow" ||
 		die 'cannot append the guest ajo-ops shadow record'
 	set_guest_file_mode "$mount_dir/etc/passwd" 0644
 	set_guest_file_mode "$mount_dir/etc/group" 0644
@@ -2310,7 +2926,7 @@ configure_boot_access() {
 		die 'guest ajo-ops group record is invalid'
 	[ "$group_count" -eq 1 ] ||
 		die 'guest ajo-ops group record is not unique'
-	shadow_count=$(grep -Fxc 'ajo-ops:!:::::::' \
+	shadow_count=$(grep -Fxc 'ajo-ops:*:::::::' \
 		"$mount_dir/etc/shadow") ||
 		die 'guest ajo-ops shadow record is invalid'
 	[ "$shadow_count" -eq 1 ] ||
@@ -2577,15 +3193,18 @@ inspect_operator_account() {
 		END { exit count == 1 && !invalid ? 0 : 1 }
 	' "$mount_dir/etc/passwd" ||
 		die 'guest ajo-ops account is missing or has the wrong UID or GID'
+	# "*", never "!". Both deny password login, but "!" marks the account locked
+	# and OpenSSH without PAM then refuses public-key authentication too, which
+	# leaves the host reporting access-ready while being impossible to enter.
 	awk -F: '
 		$1 == "ajo-ops" {
 			count++
-			if ($2 != "!")
+			if ($2 != "*")
 				invalid = 1
 		}
 		END { exit count == 1 && !invalid ? 0 : 1 }
 	' "$mount_dir/etc/shadow" ||
-		die 'guest ajo-ops account is missing or not locked'
+		die 'guest ajo-ops account is missing or has a usable or locked password'
 	operator_ssh=$mount_dir/home/ajo-ops/.ssh
 	if [ ! -d "$operator_ssh" ] || [ -L "$operator_ssh" ]; then
 		die 'guest ajo-ops SSH path is not a directory'
@@ -2647,6 +3266,7 @@ inspect_root() {
 		usr/bin/ssh-keygen \
 		usr/bin/wget \
 		sbin/sfdisk \
+		usr/sbin/dumpe2fs \
 		usr/sbin/partx \
 		usr/sbin/resize2fs \
 		usr/bin/podman \
@@ -2753,7 +3373,7 @@ write_manifest() {
 		printf 'nondeterministic_field\tartifact_sha256\n'
 		printf 'nondeterministic_field\tartifact_sha512\n'
 		printf 'extlinux_flags\t%s\n' "$extlinux_flags"
-		printf 'host_contract_ready\tfalse\n'
+		printf 'host_contract_ready\ttrue\n'
 		while IFS="$(printf '\t')" read -r \
 			package_name package_version package_arch
 		do
