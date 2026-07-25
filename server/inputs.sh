@@ -1,16 +1,28 @@
 #!/bin/sh
 # Seal and verify the exact Alpine inputs for the active DigitalOcean image.
 set -eu
-export LC_ALL=C
+LC_ALL=C
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export LC_ALL PATH
+
+BUNDLE_MAX_BYTES=134217728
+BUNDLE_MAX_EXPANDED_BYTES=268435456
+BUNDLE_MAX_MEMBERS=512
 
 work_dir=
 cache_temp=
 lock_temp=
 canonical_lock_file=
 lock_digest=
+policy_digest=
 materialization_root=
 materialization_root_identity=
 verified_objects_dir=
+bundle_output=
+bundle_parent=
+bundle_temp=
+bundle_file=
+expected_bundle_sha256=
 
 prefix_stream() {
 	prefix=$1
@@ -50,7 +62,8 @@ show_usage() {
 	printf '%s%s\n' \
 		"$prefix" 'usage: ./inputs.sh lock digitalocean --cache DIR' \
 		"$prefix" '       ./inputs.sh verify --cache DIR' \
-		"$prefix" '       ./inputs.sh materialize digitalocean --cache DIR --root DIR' \
+		"$prefix" '       ./inputs.sh materialize digitalocean --cache DIR --root DIR [--bundle FILE]' \
+		"$prefix" '       ./inputs.sh verify-bundle FILE --sha256 SHA256' \
 		"$prefix" '       ./inputs.sh --help'
 }
 
@@ -77,6 +90,20 @@ cleanup() {
 			;;
 	esac
 	cache_temp=
+
+	case ${bundle_temp:-} in
+		"$bundle_parent"/.ajo-inputs-bundle.*)
+			[ -L "$bundle_temp" ] ||
+				rm -f -- "$bundle_temp" ||
+				cleanup_status=1
+			;;
+		'') ;;
+		*)
+			error 'refusing to remove an unexpected bundle temporary'
+			cleanup_status=1
+			;;
+	esac
+	bundle_temp=
 
 	case ${lock_temp:-} in
 		*/.inputs.lock.*)
@@ -163,6 +190,55 @@ validate_materialization_root_path() {
 	case $materialization_root in
 		*[!A-Za-z0-9_./-]*)
 			die 'materialization root contains unsupported characters'
+			;;
+	esac
+}
+
+validate_bundle_output() {
+	case $bundle_output in
+		/*) ;;
+		*) die 'bundle output path must be absolute' ;;
+	esac
+	[ "$bundle_output" != / ] ||
+		die 'bundle output path must not be the filesystem root'
+	case $bundle_output in
+		*[!A-Za-z0-9_./-]*)
+			die 'bundle output path contains unsupported characters'
+			;;
+	esac
+	[ ! -e "$bundle_output" ] && [ ! -L "$bundle_output" ] ||
+		die 'bundle output already exists'
+
+	bundle_parent=${bundle_output%/*}
+	[ -n "$bundle_parent" ] || bundle_parent=/
+	[ -d "$bundle_parent" ] && [ ! -L "$bundle_parent" ] ||
+		die 'bundle output parent is unavailable'
+	bundle_parent_resolved=$(
+		CDPATH='' cd -- "$bundle_parent" && pwd -P
+	) || die 'cannot resolve bundle output parent'
+	[ "$bundle_parent_resolved" = "$bundle_parent" ] ||
+		die 'bundle output parent must be canonical'
+	bundle_parent_owner=$(stat -c '%u' "$bundle_parent") ||
+		die 'cannot inspect bundle output parent owner'
+	[ "$bundle_parent_owner" = "$(id -u)" ] ||
+		die 'bundle output parent must be owned by the current user'
+	bundle_parent_mode=$(stat -c '%a' "$bundle_parent") ||
+		die 'cannot inspect bundle output parent permissions'
+	bundle_other=${bundle_parent_mode#"${bundle_parent_mode%?}"}
+	bundle_without_other=${bundle_parent_mode%?}
+	bundle_group=${bundle_without_other#"${bundle_without_other%?}"}
+	case "$bundle_group$bundle_other" in
+		*[2367]*)
+			die 'bundle output parent must not be group/world-writable'
+			;;
+	esac
+
+	case "$bundle_output/" in
+		"$cache_dir/"*)
+			die 'bundle output must be outside the input cache'
+			;;
+		"$materialization_root/"*)
+			die 'bundle output must be outside the materialization root'
 			;;
 	esac
 }
@@ -293,7 +369,33 @@ is_sha256() {
 	esac
 }
 
+validate_policy_values() {
+	for policy_value
+	do
+		printf '%s\n' "$policy_value" |
+			awk '
+				NR != 1 || $0 !~ /^[[:graph:]]+$/ { invalid = 1 }
+				END { exit invalid || NR != 1 }
+			' ||
+			die 'input policy contains an invalid scalar value'
+	done
+}
+
 validate_config() {
+	validate_policy_values \
+		"$ALPINE_RELEASE" \
+		"$ALPINE_MIRROR" \
+		"$ALPINE_ARCH" \
+		"$ALPINE_RELEASE_KEY_URL" \
+		"$ALPINE_RELEASE_KEY_FINGERPRINT" \
+		"$ALPINE_RELEASE_KEY_SHA256" \
+		"$ALPINE_APK_KEY_FILE" \
+		"$ALPINE_APK_KEY_ID" \
+		"$ALPINE_APK_KEY_URL" \
+		"$ALPINE_APK_KEY_SHA256" \
+		"$ALPINE_BASE_SHA256" \
+		"$ALPINE_BASE_SHA512" \
+		"$ALPINE_BASE_SIZE"
 	printf '%s\n' "$ALPINE_RELEASE" |
 		awk '/^[0-9]+\.[0-9]+\.[0-9]+$/ { valid = 1 } END { exit !valid }' ||
 		die 'Alpine release is invalid'
@@ -344,9 +446,22 @@ prepare_work_dir() {
 	trap 'exit 130' INT
 	trap 'exit 143' TERM
 	mkdir "$work_dir/state" "$work_dir/staging"
+}
+
+prepare_expected_roots() {
+	expected_roots_unsorted=$work_dir/expected-roots.unsorted
 	printf '%s\n' "$AJO_INPUT_ROOTS" |
-		awk 'NF { print }' |
-		LC_ALL=C sort > "$work_dir/expected-roots"
+		awk '
+			NF {
+				if (NF != 1 || $0 != $1 ||
+				    $1 !~ /^[A-Za-z0-9][A-Za-z0-9._+~-]*$/)
+					exit 1
+				print
+			}
+		' > "$expected_roots_unsorted" ||
+		die 'package root set is invalid'
+	LC_ALL=C sort "$expected_roots_unsorted" > "$work_dir/expected-roots" ||
+		die 'cannot canonicalize package root set'
 	[ -s "$work_dir/expected-roots" ] ||
 		die 'package root set is empty'
 	[ "$(LC_ALL=C sort -u "$work_dir/expected-roots" |
@@ -650,6 +765,459 @@ verify_objects() {
 		fi
 		verify_blob "$verified_blob" "$blob_sha" "$blob_size"
 	done < "$work_dir/state/blobs.tsv"
+}
+
+write_policy() {
+	policy_output=$1
+	{
+		printf 'format\tajo.inputs.policy/v1\n'
+		printf 'alpine_release\t%s\n' "$ALPINE_RELEASE"
+		printf 'alpine_mirror\t%s\n' "$ALPINE_MIRROR"
+		printf 'alpine_arch\t%s\n' "$ALPINE_ARCH"
+		printf 'release_key_url\t%s\n' "$ALPINE_RELEASE_KEY_URL"
+		printf 'release_key_fingerprint\t%s\n' \
+			"$ALPINE_RELEASE_KEY_FINGERPRINT"
+		printf 'release_key_sha256\t%s\n' \
+			"$ALPINE_RELEASE_KEY_SHA256"
+		printf 'apk_key_file\t%s\n' "$ALPINE_APK_KEY_FILE"
+		printf 'apk_key_id\t%s\n' "$ALPINE_APK_KEY_ID"
+		printf 'apk_key_url\t%s\n' "$ALPINE_APK_KEY_URL"
+		printf 'apk_key_sha256\t%s\n' "$ALPINE_APK_KEY_SHA256"
+		printf 'base_sha256\t%s\n' "$ALPINE_BASE_SHA256"
+		printf 'base_sha512\t%s\n' "$ALPINE_BASE_SHA512"
+		printf 'base_size\t%s\n' "$ALPINE_BASE_SIZE"
+		awk '{ print "root\t" $0 }' "$work_dir/expected-roots"
+	} > "$policy_output" ||
+		die 'cannot write canonical input policy'
+}
+
+load_policy() {
+	policy_file=$1
+	[ -f "$policy_file" ] && [ ! -L "$policy_file" ] ||
+		die 'inputs.bundle policy is unavailable'
+	policy_values=$work_dir/policy-values
+	expected_roots=$work_dir/expected-roots
+	: > "$policy_values"
+	: > "$expected_roots"
+	if ! awk -F '\t' \
+		-v values="$policy_values" \
+		-v roots_file="$expected_roots" '
+		function invalid() {
+			bad = 1
+		}
+		function scalar(name) {
+			if (NF != 2 || $1 != name ||
+			    $2 !~ /^[[:graph:]]+$/)
+				invalid()
+			else
+				print $2 > values
+		}
+		{
+			if ($0 == "" || index($0, "\r"))
+				invalid()
+		}
+		NR == 1 {
+			if (NF != 2 || $1 != "format" ||
+			    $2 != "ajo.inputs.policy/v1")
+				invalid()
+			next
+		}
+		NR == 2 { scalar("alpine_release"); next }
+		NR == 3 { scalar("alpine_mirror"); next }
+		NR == 4 { scalar("alpine_arch"); next }
+		NR == 5 { scalar("release_key_url"); next }
+		NR == 6 { scalar("release_key_fingerprint"); next }
+		NR == 7 { scalar("release_key_sha256"); next }
+		NR == 8 { scalar("apk_key_file"); next }
+		NR == 9 { scalar("apk_key_id"); next }
+		NR == 10 { scalar("apk_key_url"); next }
+		NR == 11 { scalar("apk_key_sha256"); next }
+		NR == 12 { scalar("base_sha256"); next }
+		NR == 13 { scalar("base_sha512"); next }
+		NR == 14 { scalar("base_size"); next }
+		NR >= 15 {
+			if (NF != 2 || $1 != "root" ||
+			    $2 !~ /^[A-Za-z0-9][A-Za-z0-9._+~-]*$/ ||
+			    (root_count && $2 <= previous_root))
+				invalid()
+			else {
+				print $2 > roots_file
+				previous_root = $2
+				root_count++
+			}
+			next
+		}
+		END {
+			close(values)
+			close(roots_file)
+			if (NR < 15 || root_count < 1)
+				invalid()
+			exit bad ? 1 : 0
+		}
+	' "$policy_file"; then
+		die 'inputs.bundle policy is invalid'
+	fi
+
+	policy_field=0
+	while IFS= read -r policy_value || [ -n "$policy_value" ]; do
+		policy_field=$((policy_field + 1))
+		case $policy_field in
+			1) ALPINE_RELEASE=$policy_value ;;
+			2) ALPINE_MIRROR=$policy_value ;;
+			3) ALPINE_ARCH=$policy_value ;;
+			4) ALPINE_RELEASE_KEY_URL=$policy_value ;;
+			5) ALPINE_RELEASE_KEY_FINGERPRINT=$policy_value ;;
+			6) ALPINE_RELEASE_KEY_SHA256=$policy_value ;;
+			7) ALPINE_APK_KEY_FILE=$policy_value ;;
+			8) ALPINE_APK_KEY_ID=$policy_value ;;
+			9) ALPINE_APK_KEY_URL=$policy_value ;;
+			10) ALPINE_APK_KEY_SHA256=$policy_value ;;
+			11) ALPINE_BASE_SHA256=$policy_value ;;
+			12) ALPINE_BASE_SHA512=$policy_value ;;
+			13) ALPINE_BASE_SIZE=$policy_value ;;
+			*) die 'inputs.bundle policy has unexpected scalar fields' ;;
+		esac
+	done < "$policy_values"
+	[ "$policy_field" -eq 13 ] ||
+		die 'inputs.bundle policy is incomplete'
+
+	validate_config
+	canonical_policy=$work_dir/canonical-policy.tsv
+	write_policy "$canonical_policy"
+	cmp -s "$canonical_policy" "$policy_file" ||
+		die 'inputs.bundle policy is not canonical'
+	policy_digest=$(sha256_file "$policy_file")
+}
+
+write_canonical_bundle() {
+	canonical_bundle_root=$1
+	canonical_bundle_output=$2
+	tar --version 2>/dev/null | grep -Fq 'GNU tar' ||
+		die 'GNU tar is required for canonical inputs.bundle'
+	tar \
+		--sort=name \
+		--format=gnu \
+		--numeric-owner \
+		--owner=0 \
+		--group=0 \
+		--mode='a-w,a+rX' \
+		--mtime='@0' \
+		-C "$canonical_bundle_root" \
+		-cf "$canonical_bundle_output" . ||
+		die 'cannot create canonical inputs.bundle'
+}
+
+write_bundle() {
+	bundle_root=$work_dir/bundle
+	bundle_objects=$bundle_root/objects/sha256
+	mkdir -p "$bundle_objects" ||
+		die 'cannot initialize inputs bundle'
+	cp "$lock_file" "$bundle_root/inputs.lock" ||
+		die 'cannot add inputs.lock to the bundle'
+	chmod 0444 "$bundle_root/inputs.lock" ||
+		die 'cannot protect bundled inputs.lock'
+	[ "$(sha256_file "$bundle_root/inputs.lock")" = "$lock_digest" ] ||
+		die 'bundled inputs.lock differs from its verified snapshot'
+	write_policy "$bundle_root/policy.tsv"
+	chmod 0444 "$bundle_root/policy.tsv" ||
+		die 'cannot protect bundled input policy'
+	policy_digest=$(sha256_file "$bundle_root/policy.tsv")
+
+	bundle_object_count=0
+	bundle_object_bytes=0
+	for verified_blob in "$verified_objects_dir"/*; do
+		[ -f "$verified_blob" ] && [ ! -L "$verified_blob" ] ||
+			die 'verified input snapshot is invalid'
+		bundle_sha=${verified_blob##*/}
+		is_sha256 "$bundle_sha" ||
+			die 'verified input snapshot name is invalid'
+		bundle_bucket=$(printf '%s\n' "$bundle_sha" | cut -c 1-2)
+		mkdir -p "$bundle_objects/$bundle_bucket" ||
+			die 'cannot initialize inputs bundle bucket'
+		cp "$verified_blob" "$bundle_objects/$bundle_bucket/$bundle_sha" ||
+			die 'cannot add a verified object to the bundle'
+		chmod 0444 "$bundle_objects/$bundle_bucket/$bundle_sha" ||
+			die 'cannot protect a bundled input object'
+		bundle_blob_bytes=$(stat -c '%s' "$verified_blob") ||
+			die 'cannot measure a bundled input object'
+		bundle_object_count=$((bundle_object_count + 1))
+		bundle_object_bytes=$((bundle_object_bytes + bundle_blob_bytes))
+	done
+	[ "$bundle_object_count" -gt 0 ] ||
+		die 'inputs bundle has no objects'
+	[ "$bundle_object_bytes" -le "$BUNDLE_MAX_EXPANDED_BYTES" ] ||
+		die 'inputs bundle objects exceed the verification size limit'
+
+	{
+		printf 'format\tajo.inputs.bundle/v1\n'
+		printf 'inputs_lock_sha256\t%s\n' "$lock_digest"
+		printf 'policy_sha256\t%s\n' "$policy_digest"
+		printf 'object_count\t%s\n' "$bundle_object_count"
+		printf 'object_bytes\t%s\n' "$bundle_object_bytes"
+		printf 'result\tpass\n'
+	} > "$bundle_root/bundle.tsv"
+	chmod 0444 "$bundle_root/bundle.tsv" ||
+		die 'cannot protect inputs bundle manifest'
+	find "$bundle_root" -type d -exec chmod 0555 {} \; ||
+		die 'cannot protect inputs bundle directories'
+
+	bundle_temp=$(mktemp "$bundle_parent/.ajo-inputs-bundle.XXXXXX") ||
+		die 'cannot create inputs bundle temporary'
+	write_canonical_bundle "$bundle_root" "$bundle_temp"
+	bundle_archive_bytes=$(stat -c '%s' "$bundle_temp") ||
+		die 'cannot measure canonical inputs.bundle'
+	[ "$bundle_archive_bytes" -le "$BUNDLE_MAX_BYTES" ] ||
+		die 'canonical inputs.bundle exceeds the verification size limit'
+	chmod 0444 "$bundle_temp" ||
+		die 'cannot protect inputs.bundle'
+	ln "$bundle_temp" "$bundle_output" ||
+		die 'cannot publish inputs.bundle create-only'
+	bundle_temp_identity=$(stat -c '%d:%i' "$bundle_temp") ||
+		die 'cannot identify inputs bundle temporary'
+	bundle_output_identity=$(stat -c '%d:%i' "$bundle_output") ||
+		die 'cannot identify published inputs bundle'
+	[ "$bundle_temp_identity" = "$bundle_output_identity" ] ||
+		die 'published inputs bundle identity changed'
+	rm -f -- "$bundle_temp" ||
+		die 'cannot remove inputs bundle temporary'
+	bundle_temp=
+}
+
+snapshot_bundle() {
+	bundle_source=$bundle_file
+	bundle_source_bytes=$(stat -c '%s' "$bundle_source") ||
+		die 'cannot measure inputs.bundle'
+	case $bundle_source_bytes in
+		0|*[!0-9]*) die 'inputs.bundle size is invalid' ;;
+	esac
+	[ "$bundle_source_bytes" -le "$BUNDLE_MAX_BYTES" ] ||
+		die 'inputs.bundle exceeds the verification size limit'
+
+	bundle_snapshot=$work_dir/inputs.bundle
+	[ ! -e "$bundle_snapshot" ] && [ ! -L "$bundle_snapshot" ] ||
+		die 'private inputs.bundle snapshot already exists'
+	if ! timeout -s KILL 15 head \
+		-c $((BUNDLE_MAX_BYTES + 1)) "$bundle_source" \
+		> "$bundle_snapshot"
+	then
+		die 'cannot snapshot inputs.bundle'
+	fi
+	chmod 0400 "$bundle_snapshot" ||
+		die 'cannot protect inputs.bundle snapshot'
+
+	bundle_snapshot_bytes=$(stat -c '%s' "$bundle_snapshot") ||
+		die 'cannot measure inputs.bundle snapshot'
+	[ "$bundle_snapshot_bytes" -le "$BUNDLE_MAX_BYTES" ] ||
+		die 'inputs.bundle snapshot exceeds the verification size limit'
+	bundle_snapshot_sha256=$(sha256_file "$bundle_snapshot") ||
+		die 'cannot hash inputs.bundle snapshot'
+	[ "$bundle_snapshot_sha256" = "$expected_bundle_sha256" ] ||
+		die 'inputs.bundle does not match its authenticated digest'
+	bundle_file=$bundle_snapshot
+}
+
+verify_bundle() {
+	case $bundle_file in
+		/*) ;;
+		*) die 'inputs.bundle path must be absolute' ;;
+	esac
+	[ -f "$bundle_file" ] && [ ! -L "$bundle_file" ] ||
+		die 'inputs.bundle is unavailable'
+	case $bundle_file in
+		*[!A-Za-z0-9_./-]*)
+			die 'inputs.bundle path contains unsupported characters'
+			;;
+	esac
+	bundle_file_parent=${bundle_file%/*}
+	[ -n "$bundle_file_parent" ] || bundle_file_parent=/
+	bundle_file_resolved=$(
+		CDPATH='' cd -- "$bundle_file_parent" && pwd -P
+	) || die 'cannot resolve inputs.bundle parent'
+	bundle_file_leaf=${bundle_file##*/}
+	[ "$bundle_file_resolved/$bundle_file_leaf" = "$bundle_file" ] ||
+		die 'inputs.bundle path must be canonical'
+	bundle_component=$bundle_file_parent
+	while [ "$bundle_component" != / ]; do
+		[ ! -L "$bundle_component" ] ||
+			die 'inputs.bundle path contains a symbolic link'
+		bundle_component=${bundle_component%/*}
+		[ -n "$bundle_component" ] || bundle_component=/
+	done
+	snapshot_bundle
+
+	tar --version 2>/dev/null | grep -Fq 'GNU tar' ||
+		die 'GNU tar is required to verify inputs.bundle'
+	bundle_members=$work_dir/bundle-members.txt
+	bundle_verbose=$work_dir/bundle-verbose.txt
+	bundle_tar_log=$work_dir/bundle-tar.log
+	if ! tar --list --file="$bundle_file" \
+		> "$bundle_members" 2> "$bundle_tar_log"
+	then
+		die_with_log 'cannot list inputs.bundle' "$bundle_tar_log"
+	fi
+	if ! tar --list --verbose --numeric-owner --file="$bundle_file" \
+		> "$bundle_verbose" 2> "$bundle_tar_log"
+	then
+		die_with_log 'cannot inspect inputs.bundle types' "$bundle_tar_log"
+	fi
+	[ -s "$bundle_members" ] ||
+		die 'inputs.bundle is empty'
+	bundle_member_count=$(wc -l < "$bundle_members" |
+		awk '{ print $1 }') ||
+		die 'cannot count inputs.bundle members'
+	case $bundle_member_count in
+		0|*[!0-9]*) die 'inputs.bundle member count is invalid' ;;
+	esac
+	[ "$bundle_member_count" -le "$BUNDLE_MAX_MEMBERS" ] ||
+		die 'inputs.bundle contains too many members'
+	awk '
+		{
+			path = $0
+			if (path !~ /^\.\// ||
+				path ~ /\/\// ||
+				path ~ /\/\.\// ||
+				path ~ /(^|\/)\.\.($|\/)/ ||
+				path ~ /[^A-Za-z0-9._\/-]/)
+				invalid = 1
+		}
+		END { exit invalid ? 1 : 0 }
+	' "$bundle_members" ||
+		die 'inputs.bundle contains an unsafe member path'
+	LC_ALL=C sort "$bundle_members" > "$work_dir/bundle-members.sorted"
+	awk '
+		previous == $0 { duplicate = 1 }
+		{ previous = $0 }
+		END { exit duplicate ? 1 : 0 }
+	' "$work_dir/bundle-members.sorted" ||
+		die 'inputs.bundle contains duplicate members'
+	awk -v max_bytes="$BUNDLE_MAX_EXPANDED_BYTES" '
+		{
+			type = substr($1, 1, 1)
+			path = $NF
+			size = $3
+			if (type != "-" && type != "d")
+				invalid = 1
+			if (size !~ /^[0-9]+$/)
+				invalid = 1
+			else if (type == "-")
+				total += size
+			if (path ~ /\/$/ && type != "d")
+				invalid = 1
+			if (path !~ /\/$/ && type != "-")
+				invalid = 1
+		}
+		END {
+			if (total > max_bytes)
+				invalid = 1
+			exit invalid ? 1 : 0
+		}
+	' "$bundle_verbose" ||
+		die 'inputs.bundle contains an unsafe member size or type'
+
+	bundle_root=$work_dir/verified-bundle
+	mkdir "$bundle_root" ||
+		die 'cannot initialize inputs.bundle verification'
+	if ! tar \
+		--extract \
+		--file="$bundle_file" \
+		--directory="$bundle_root" \
+		--no-same-owner \
+		--no-same-permissions \
+		> "$bundle_tar_log" 2>&1
+	then
+		die_with_log 'cannot extract inputs.bundle' "$bundle_tar_log"
+	fi
+	if [ -n "$(find "$bundle_root" ! -type d ! -type f -print)" ]; then
+		die 'inputs.bundle extracted an unsupported filesystem type'
+	fi
+	find "$bundle_root" -type d -exec chmod 0700 {} \;
+	find "$bundle_root" -type f -exec chmod 0444 {} \;
+	[ -z "$(find "$bundle_root" -type d ! -perm 0700 -print)" ] &&
+		[ -z "$(find "$bundle_root" -type f ! -perm 0444 -print)" ] ||
+		die 'cannot normalize extracted inputs.bundle permissions'
+
+	load_policy "$bundle_root/policy.tsv"
+	lock_file=$bundle_root/inputs.lock
+	snapshot_lock
+	validate_lock
+	lock_digest=$(sha256_file "$lock_file")
+
+	{
+		printf '%s\n' \
+			bundle.tsv \
+			inputs.lock \
+			policy.tsv \
+			objects \
+			objects/sha256
+		awk -F '\t' '
+			{
+				hash = $4
+				print "objects/sha256/" substr(hash, 1, 2)
+				print "objects/sha256/" substr(hash, 1, 2) "/" hash
+			}
+		' "$work_dir/state/blobs.tsv"
+	} | LC_ALL=C sort -u > "$work_dir/expected-bundle-paths"
+	find "$bundle_root" -mindepth 1 -print \
+		> "$work_dir/actual-bundle-paths.raw" ||
+		die 'cannot enumerate extracted inputs.bundle'
+	: > "$work_dir/actual-bundle-paths.unsorted"
+	while IFS= read -r actual_bundle_path ||
+		[ -n "$actual_bundle_path" ]
+	do
+		case $actual_bundle_path in
+			"$bundle_root"/*)
+				printf '%s\n' \
+					"${actual_bundle_path#"$bundle_root"/}" \
+					>> "$work_dir/actual-bundle-paths.unsorted"
+				;;
+			*) die 'extracted inputs.bundle path escaped its root' ;;
+		esac
+	done < "$work_dir/actual-bundle-paths.raw"
+	LC_ALL=C sort "$work_dir/actual-bundle-paths.unsorted" \
+		> "$work_dir/actual-bundle-paths"
+	cmp -s \
+		"$work_dir/expected-bundle-paths" \
+		"$work_dir/actual-bundle-paths" ||
+		die 'inputs.bundle member inventory does not match inputs.lock'
+
+	bundle_object_count=0
+	bundle_object_bytes=0
+	for bundle_object in "$bundle_root"/objects/sha256/*/*; do
+		[ -f "$bundle_object" ] && [ ! -L "$bundle_object" ] ||
+			die 'inputs.bundle object is invalid'
+		bundle_blob_bytes=$(stat -c '%s' "$bundle_object") ||
+			die 'cannot measure inputs.bundle object'
+		bundle_object_count=$((bundle_object_count + 1))
+		bundle_object_bytes=$((bundle_object_bytes + bundle_blob_bytes))
+	done
+	{
+		printf 'format\tajo.inputs.bundle/v1\n'
+		printf 'inputs_lock_sha256\t%s\n' "$lock_digest"
+		printf 'policy_sha256\t%s\n' "$policy_digest"
+		printf 'object_count\t%s\n' "$bundle_object_count"
+		printf 'object_bytes\t%s\n' "$bundle_object_bytes"
+		printf 'result\tpass\n'
+	} > "$work_dir/expected-bundle.tsv"
+	cmp -s "$work_dir/expected-bundle.tsv" \
+		"$bundle_root/bundle.tsv" ||
+		die 'inputs.bundle manifest is invalid'
+
+	cache_dir=$bundle_root
+	validate_cache_dir
+	verify_objects
+	canonical_bundle=$work_dir/canonical.inputs.bundle
+	[ ! -e "$canonical_bundle" ] && [ ! -L "$canonical_bundle" ] ||
+		die 'canonical inputs.bundle output already exists'
+	write_canonical_bundle "$bundle_root" "$canonical_bundle"
+	cmp -s "$canonical_bundle" "$bundle_file" ||
+		die 'inputs.bundle does not use its canonical byte representation'
+	verify_release_artifacts
+	materialize_locked_root
+	[ "$(sha256_file "$lock_file")" = "$lock_digest" ] ||
+		die 'bundled inputs.lock changed during verification'
+	package_count=$(wc -l < "$work_dir/state/packages.tsv" |
+		awk '{ print $1 }')
+	log "verified inputs.bundle $lock_digest ($package_count packages)"
 }
 
 ensure_cas_dir() {
@@ -964,7 +1532,8 @@ validate_toolchain() {
 
 validate_installed_inventory() {
 	materialized_root=$1
-	awk '
+	installed_unsorted=$work_dir/installed.unsorted.tsv
+	if ! awk '
 		BEGIN {
 			RS = ""
 			FS = "\n"
@@ -986,9 +1555,12 @@ validate_installed_inventory() {
 				print name, version, arch
 		}
 		END { exit invalid }
-	' "$materialized_root/lib/apk/db/installed" |
-		LC_ALL=C sort > "$work_dir/installed.tsv" ||
+	' "$materialized_root/lib/apk/db/installed" > "$installed_unsorted"
+	then
 		die 'cannot inspect installed APK inventory'
+	fi
+	LC_ALL=C sort "$installed_unsorted" > "$work_dir/installed.tsv" ||
+		die 'cannot sort installed APK inventory'
 	awk -F '\t' -v arch="$ALPINE_ARCH" '
 		BEGIN { OFS = "\t" }
 		{
@@ -1651,10 +2223,6 @@ esac
 script_dir=$(CDPATH='' cd -- "$script_dir" && pwd -P) ||
 	die 'cannot resolve inputs command directory'
 config_file=$script_dir/inputs.conf
-[ -f "$config_file" ] && [ ! -L "$config_file" ] ||
-	die 'inputs configuration is unavailable'
-# shellcheck source=/dev/null
-. "$config_file"
 
 if [ "$#" -eq 1 ] && [ "$1" = --help ]; then
 	show_usage '[ajo] '
@@ -1672,6 +2240,11 @@ case $action in
 	verify) ;;
 	materialize)
 		[ "$#" -ge 1 ] && [ "$1" = digitalocean ] || usage_error
+		shift
+		;;
+	verify-bundle)
+		[ "$#" -ge 1 ] && [ -n "$1" ] || usage_error
+		bundle_file=$1
 		shift
 		;;
 	*) usage_error ;;
@@ -1696,17 +2269,47 @@ while [ "$#" -gt 0 ]; do
 			materialization_root=$1
 			shift
 			;;
+		--bundle)
+			[ "$#" -gt 0 ] && [ -n "$1" ] &&
+				[ -z "$bundle_output" ] ||
+				usage_error
+			bundle_output=$1
+			shift
+			;;
+		--sha256)
+			[ "$#" -gt 0 ] && [ -n "$1" ] &&
+				[ -z "$expected_bundle_sha256" ] ||
+				usage_error
+			expected_bundle_sha256=$1
+			shift
+			;;
 		*) usage_error ;;
 	esac
 done
-[ -n "$cache_dir" ] || usage_error
+
+if [ "$action" != verify-bundle ]; then
+	[ -f "$config_file" ] && [ ! -L "$config_file" ] ||
+		die 'inputs configuration is unavailable'
+	# shellcheck source=/dev/null
+	. "$config_file"
+fi
+
+[ "$action" = verify-bundle ] || [ -n "$cache_dir" ] || usage_error
 case $action in
 	materialize)
 		[ -n "$materialization_root" ] || usage_error
 		validate_materialization_root_path
+		[ -z "$bundle_output" ] || validate_bundle_output
+		;;
+	verify-bundle)
+		[ -n "$expected_bundle_sha256" ] || usage_error
+		is_sha256 "$expected_bundle_sha256" ||
+			die 'authenticated inputs.bundle digest is invalid'
 		;;
 	*)
 		[ -z "$materialization_root" ] || usage_error
+		[ -z "$bundle_output" ] || usage_error
+		[ -z "$expected_bundle_sha256" ] || usage_error
 		;;
 esac
 
@@ -1714,7 +2317,7 @@ require_command id
 require_command pwd
 require_command stat
 require_command awk
-validate_cache_dir
+[ "$action" = verify-bundle ] || validate_cache_dir
 [ "$action" != materialize ] || validate_materialization_root
 
 require_command cat
@@ -1735,10 +2338,22 @@ require_command sha512sum
 require_command sort
 require_command tar
 require_command wc
-validate_config
+if [ -n "$bundle_output" ] || [ "$action" = verify-bundle ]; then
+	require_command find
+fi
+if [ "$action" = verify-bundle ]; then
+	require_command head
+	require_command timeout
+fi
+[ "$action" = verify-bundle ] || validate_config
 prepare_work_dir
+[ "$action" = verify-bundle ] || prepare_expected_roots
 
 case $action in
+	verify-bundle)
+		verify_bundle
+		exit 0
+		;;
 	verify)
 		snapshot_lock
 		validate_lock
@@ -1770,6 +2385,7 @@ case $action in
 		then
 			die 'inputs lock changed during materialization'
 		fi
+		[ -z "$bundle_output" ] || write_bundle
 		package_count=$(wc -l < "$work_dir/state/packages.tsv" |
 			awk '{ print $1 }')
 		log "materialized inputs.lock $lock_digest ($package_count packages)"

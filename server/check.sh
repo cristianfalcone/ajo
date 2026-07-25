@@ -290,6 +290,8 @@ fi
 contract_tests='
 test.test.sh
 inputs.test.sh
+build.test.sh
+hostimage-release.test.sh
 measure.test.sh
 guest-metrics.test.sh
 baseline-verify.test.sh
@@ -303,6 +305,57 @@ for contract_test in $contract_tests; do
 	run_check "contract test failed: $contract_test" \
 		ash "$contract_path" || exit 1
 done
+
+check_floor() {
+	floor_path=$repo_root/test/floor.tsv
+	[ -f "$floor_path" ] && [ ! -L "$floor_path" ] || {
+		printf 'safety floor contract is unavailable: test/floor.tsv\n'
+		return 1
+	}
+
+	floor_status=0
+	floor_rows=0
+	while IFS='	' read -r kind id tier state evidence trigger rest; do
+		[ "$kind" = floor ] || continue
+		floor_rows=$((floor_rows + 1))
+
+		case $state in
+		armed)
+			if [ -z "$evidence" ] || [ "$evidence" = '-' ]; then
+				printf '%s: armed row names no evidence\n' "$id"
+				floor_status=1
+			elif [ ! -e "$repo_root/$evidence" ]; then
+				printf '%s: evidence does not exist: %s\n' "$id" "$evidence"
+				floor_status=1
+			fi
+			;;
+		pending | deferred)
+			if [ -z "$trigger" ] || [ "$trigger" = '-' ]; then
+				printf '%s: %s row names no trigger\n' "$id" "$state"
+				floor_status=1
+			fi
+			;;
+		*)
+			printf '%s: unknown state: %s\n' "$id" "$state"
+			floor_status=1
+			;;
+		esac
+
+		if [ -z "$tier" ] || [ -z "$rest" ]; then
+			printf '%s: row is missing a tier or a description\n' "$id"
+			floor_status=1
+		fi
+	done <"$floor_path"
+
+	if [ "$floor_rows" -eq 0 ]; then
+		printf 'safety floor contract declares no rows\n'
+		floor_status=1
+	fi
+
+	return "$floor_status"
+}
+
+run_check 'safety floor contract failed' check_floor || exit 1
 
 run_check 'git diff --check failed' \
 	git -C "$repo_root" diff --check || exit 1

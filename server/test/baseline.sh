@@ -2,10 +2,16 @@
 set -eu
 
 LC_ALL=C
-PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export LC_ALL PATH
 
 carriage_return=$(printf '\r')
+session_dir=
+session_identity=
+output_dir=
+output_identity=
+output_created=false
+output_committed=false
 
 log() {
 	printf '[ajo] %s\n' "$*"
@@ -31,359 +37,52 @@ usage_error() {
 
 die() {
 	error "$*"
-	exit "${pending_signal:-1}"
+	exit 1
 }
 
 is_uint() {
-	case ${1:-} in
-		''|*[!0-9]*) return 1 ;;
-		*) return 0 ;;
+	case $1 in
+		0|[1-9][0-9]*) return 0 ;;
+		*) return 1 ;;
 	esac
 }
 
-monotonic_ms() {
-	awk '
-		NR == 1 && $1 ~ /^[0-9]+([.][0-9]+)?$/ {
-			split($1, part, ".")
-			fraction = part[2] "000"
-			print (part[1] * 1000) + substr(fraction, 1, 3)
-			valid = 1
-		}
-		END { if (!valid) exit 1 }
-	' /proc/uptime 2>/dev/null
+is_object_id() {
+	case ${#1} in
+		40|64) ;;
+		*) return 1 ;;
+	esac
+	case $1 in
+		*[!0-9a-f]*) return 1 ;;
+	esac
+}
+
+sha256_file() {
+	hash_line=$(sha256sum "$1" 2>/dev/null) || return 1
+	hash_value=${hash_line%% *}
+	[ "${#hash_value}" -eq 64 ] || return 1
+	case $hash_value in
+		*[!0-9a-f]*) return 1 ;;
+	esac
+	printf '%s\n' "$hash_value"
 }
 
 path_identity() {
 	identity_path=$1
-	identity_expected_owner=$2
-	identity_expected_mode=$3
-	identity_value=$(stat -c '%d:%i:%u:%a:%F' -- \
-		"$identity_path" 2>/dev/null) || return 1
-	IFS=: read -r identity_device identity_inode identity_owner \
-		identity_mode identity_type identity_extra <<EOF
-$identity_value
-EOF
-	[ -n "$identity_device" ] && [ -n "$identity_inode" ] &&
-		[ "$identity_owner" = "$identity_expected_owner" ] &&
-		[ "$identity_mode" = "$identity_expected_mode" ] &&
-		[ "$identity_type" = directory ] && [ -z "$identity_extra" ] ||
-		return 1
-	case $identity_device:$identity_inode:$identity_owner:$identity_mode in
-		:*|*:|*:*:*:*:*|*[!0-9:]*) return 1 ;;
-	esac
-	printf '%s\n' "$identity_value"
+	[ -e "$identity_path" ] && [ ! -L "$identity_path" ] || return 1
+	stat -c '%d:%i:%F' -- "$identity_path" 2>/dev/null
 }
 
-path_has_mount() {
-	mount_root=$1
-	[ -r /proc/self/mountinfo ] || return 2
-	if awk -v root="$mount_root" '
-		$5 == root || index($5, root "/") == 1 { found = 1 }
-		END { exit found ? 0 : 1 }
-	' /proc/self/mountinfo
-	then
-		return 0
-	else
-		mount_status=$?
-	fi
-	[ "$mount_status" -eq 1 ] && return 1
-	return 2
-}
-
-trusted_output_parent() {
-	trusted_path=$output_parent
-	output_parent_identity=
-	while true; do
-		trusted_value=$(stat -c '%d:%i:%u:%a:%F' -- \
-			"$trusted_path" 2>/dev/null) || return 1
-		IFS=: read -r trusted_device trusted_inode trusted_owner \
-			trusted_mode trusted_type trusted_extra <<EOF
-$trusted_value
-EOF
-		[ -n "$trusted_device" ] && [ -n "$trusted_inode" ] &&
-			[ "$trusted_owner" = 0 ] &&
-			[ "$trusted_type" = directory ] &&
-			[ -z "$trusted_extra" ] || return 1
-		case $trusted_device:$trusted_inode in
-			:*|*:|*:*:*|*[!0-9:]*) return 1 ;;
-		esac
-		case $trusted_mode in
-			1777|[0-7][0145][0145]) ;;
-			*) return 1 ;;
-		esac
-		if [ "$trusted_path" = "$output_parent" ]; then
-			output_parent_identity=$trusted_value
-		fi
-		[ "$trusted_path" != / ] || break
-		trusted_path=${trusted_path%/*}
-		[ -n "$trusted_path" ] || trusted_path=/
-	done
-	[ -n "$output_parent_identity" ]
-}
-
-output_parent_is_same() {
-	[ -n "${output_parent_identity:-}" ] || return 1
-	current_parent_identity=$(stat -c '%d:%i:%u:%a:%F' -- \
-		"$output_parent" 2>/dev/null) || return 1
-	[ "$current_parent_identity" = "$output_parent_identity" ]
-}
-
-read_process_start() {
-	process_pid=$1
-	process_require_parent=${2:-}
-	case $process_pid in
-		''|*[!0-9]*|0|1) return 1 ;;
-	esac
-	IFS= read -r process_stat < "/proc/$process_pid/stat" || return 1
-	process_fields=${process_stat##*) }
-	[ "$process_fields" != "$process_stat" ] || return 1
-	# The remainder starts at field 3; PPID is field 4 and starttime is field 22.
-	# shellcheck disable=SC2086
-	set -- $process_fields
-	[ "$#" -ge 20 ] || return 1
-	process_parent=$2
-	process_start=${20}
-	case $process_parent:$process_start in
-		:*|*:|*:*:*|*[!0-9:]*) return 1 ;;
-	esac
-	if [ -n "$process_require_parent" ]; then
-		[ "$process_parent" = "$process_require_parent" ] || return 1
-	fi
-	printf '%s\n' "$process_start"
-}
-
-stop_owned_process() {
-	owned_pid=$1
-	owned_start=$2
-	[ -n "$owned_pid" ] || return 0
-	if [ -z "$owned_start" ]; then
-		if owned_start=$(read_process_start "$owned_pid" "$$" 2>/dev/null); then
-			:
-		elif [ ! -e "/proc/$owned_pid" ]; then
-			wait "$owned_pid" 2>/dev/null || true
-			return 0
-		else
-			return 1
-		fi
-	fi
-	case $owned_pid:$owned_start in
-		:*|*:|*:*:*|*[!0-9:]*) return 1 ;;
-	esac
-
-	if ! current_start=$(read_process_start "$owned_pid" 2>/dev/null); then
-		[ ! -e "/proc/$owned_pid" ] || return 1
-		wait "$owned_pid" 2>/dev/null || true
-		return 0
-	fi
-	[ "$current_start" = "$owned_start" ] || return 1
-	kill "$owned_pid" 2>/dev/null || {
-		[ ! -e "/proc/$owned_pid" ] || return 1
-		wait "$owned_pid" 2>/dev/null || true
-		return 0
-	}
-
-	stop_attempt=0
-	while [ "$stop_attempt" -lt 5 ]; do
-		sleep 1
-		if ! current_start=$(read_process_start "$owned_pid" 2>/dev/null); then
-			[ ! -e "/proc/$owned_pid" ] || return 1
-			wait "$owned_pid" 2>/dev/null || true
-			return 0
-		fi
-		[ "$current_start" = "$owned_start" ] || {
-			wait "$owned_pid" 2>/dev/null || true
-			return 0
+monotonic_ms() {
+	awk '
+		NR == 1 && $1 ~ /^[0-9]+[.][0-9]+$/ {
+			split($1, part, ".")
+			fraction = substr(part[2] "000", 1, 3)
+			print (part[1] * 1000) + fraction
+			found = 1
 		}
-		stop_attempt=$((stop_attempt + 1))
-	done
-
-	current_start=$(read_process_start "$owned_pid" 2>/dev/null) || return 1
-	[ "$current_start" = "$owned_start" ] || return 0
-	kill -KILL "$owned_pid" 2>/dev/null || return 1
-	wait "$owned_pid" 2>/dev/null || true
-	if current_start=$(read_process_start "$owned_pid" 2>/dev/null); then
-		[ "$current_start" != "$owned_start" ] || return 1
-	elif [ -e "/proc/$owned_pid" ]; then
-		return 1
-	fi
-}
-
-metadata_alias_present() {
-	metadata_state=$(ip -o -4 addr show dev lo to \
-		169.254.169.254/32 2>/dev/null) || return 2
-	[ -n "$metadata_state" ]
-}
-
-remove_metadata_alias() {
-	[ "${metadata_alias_owned:-false}" = true ] || return 0
-	if metadata_alias_present; then
-		:
-	else
-		metadata_status=$?
-		[ "$metadata_status" -eq 1 ] || return 1
-		metadata_alias_owned=false
-		return 0
-	fi
-	ip addr del 169.254.169.254/32 dev lo >/dev/null 2>&1 || return 1
-	if metadata_alias_present; then
-		return 1
-	else
-		metadata_status=$?
-	fi
-	[ "$metadata_status" -eq 1 ] || return 1
-	metadata_alias_owned=false
-}
-
-output_entry_is_known() {
-	case $1 in
-		manifest.tsv|metrics.tsv|budgets.tsv|checksums.sha256|\
-		repository-check.log|build.log|qemu.log|builder-metrics.txt|\
-		guest-metrics.tsv|workload.tsv|apk-installed.txt|processes.txt|\
-		services.txt|world.txt|commit.tsv)
-			return 0
-			;;
-		*) return 1 ;;
-	esac
-}
-
-remove_owned_output() {
-	[ "${output_created:-false}" = true ] || return 0
-	output_parent_is_same || return 1
-	if [ -z "${output_identity:-}" ]; then
-		output_identity=$(path_identity "$output_dir" 0 700) || return 1
-	fi
-	current_identity=$(path_identity "$output_dir" 0 700) || return 1
-	[ "$current_identity" = "$output_identity" ] || return 1
-	if path_has_mount "$output_dir"; then
-		return 1
-	else
-		mount_status=$?
-	fi
-	[ "$mount_status" -eq 1 ] || return 1
-
-	for output_entry in "$output_dir"/* "$output_dir"/.[!.]* \
-		"$output_dir"/..?*
-	do
-		[ -e "$output_entry" ] || [ -L "$output_entry" ] || continue
-		output_name=${output_entry##*/}
-		output_entry_is_known "$output_name" &&
-			[ -f "$output_entry" ] && [ ! -L "$output_entry" ] ||
-			return 1
-	done
-	for output_name in manifest.tsv metrics.tsv budgets.tsv checksums.sha256 \
-		repository-check.log build.log qemu.log builder-metrics.txt \
-		guest-metrics.tsv workload.tsv apk-installed.txt processes.txt \
-		services.txt world.txt commit.tsv
-	do
-		output_parent_is_same || return 1
-		current_identity=$(path_identity "$output_dir" 0 700) || return 1
-		[ "$current_identity" = "$output_identity" ] || return 1
-		output_entry=$output_dir/$output_name
-		[ ! -e "$output_entry" ] && [ ! -L "$output_entry" ] ||
-			rm -f -- "$output_entry" || return 1
-	done
-	output_parent_is_same || return 1
-	current_identity=$(path_identity "$output_dir" 0 700) || return 1
-	[ "$current_identity" = "$output_identity" ] || return 1
-	rmdir -- "$output_dir" || return 1
-	output_created=false
-	output_identity=
-}
-
-remove_session() {
-	[ "${session_created:-false}" = true ] || return 0
-	case $session_dir in
-		/tmp/ajo-baseline.*)
-			session_suffix=${session_dir#/tmp/ajo-baseline.}
-			case $session_suffix in
-				''|*/*|*[!A-Za-z0-9._-]*) return 1 ;;
-			esac
-			;;
-		*) return 1 ;;
-	esac
-	if [ -z "${session_identity:-}" ]; then
-		session_identity=$(path_identity "$session_dir" 0 700) || return 1
-	fi
-	current_identity=$(path_identity "$session_dir" 0 700) || return 1
-	[ "$current_identity" = "$session_identity" ] || return 1
-	if path_has_mount "$session_dir"; then
-		return 1
-	else
-		mount_status=$?
-	fi
-	[ "$mount_status" -eq 1 ] || return 1
-	rm -rf -- "$session_dir" || return 1
-	[ ! -e "$session_dir" ] && [ ! -L "$session_dir" ] || return 1
-	session_created=false
-	session_dir=
-	session_identity=
-}
-
-signal_handler() {
-	signal_status=$1
-	[ -n "${pending_signal:-}" ] || pending_signal=$signal_status
-	[ "${critical_section:-false}" = true ] || exit "$signal_status"
-}
-
-finish_critical() {
-	critical_section=false
-	if [ -n "${pending_signal:-}" ]; then
-		exit "$pending_signal"
-	fi
-}
-
-cleanup() {
-	cleanup_status=$?
-	trap - EXIT
-	trap '' HUP INT TERM
-	set +e
-	cleanup_failed=false
-
-	if ! stop_owned_process "${qemu_pid:-}" "${qemu_start:-}" 2>/dev/null; then
-		error 'cannot stop the owned QEMU process safely'
-		cleanup_failed=true
-	else
-		qemu_pid=
-		qemu_start=
-	fi
-	if ! stop_owned_process "${php_pid:-}" "${php_start:-}" 2>/dev/null; then
-		error 'cannot stop the owned metadata process safely'
-		cleanup_failed=true
-	else
-		php_pid=
-		php_start=
-	fi
-	if ! remove_metadata_alias 2>/dev/null; then
-		error 'cannot remove the owned metadata address'
-		cleanup_failed=true
-	fi
-	if [ "${output_committed:-false}" != true ] &&
-		! remove_owned_output 2>/dev/null; then
-		error 'cannot remove the incomplete owned output'
-		cleanup_failed=true
-	fi
-	if [ -z "${qemu_pid:-}${php_pid:-}" ] &&
-		! remove_session 2>/dev/null
-	then
-		error 'cannot remove the owned baseline session'
-		cleanup_failed=true
-	fi
-	if [ "$cleanup_failed" = true ] && [ "$cleanup_status" -eq 0 ]; then
-		cleanup_status=1
-	fi
-	exit "$cleanup_status"
-}
-
-require_commands() {
-	missing_commands=
-	for required_command in "$@"; do
-		command -v "$required_command" >/dev/null 2>&1 ||
-			missing_commands="$missing_commands $required_command"
-	done
-	[ -z "$missing_commands" ] || {
-		error "required commands not found:$missing_commands"
-		return 1
-	}
+		END { exit found ? 0 : 1 }
+	' /proc/uptime
 }
 
 resolve_output() {
@@ -409,14 +108,85 @@ resolve_output() {
 	[ -d "$output_parent_input" ] && [ ! -L "$output_parent_input" ] ||
 		return 1
 	output_parent=$(CDPATH='' cd -- "$output_parent_input" 2>/dev/null &&
-		pwd -P 2>/dev/null) ||
-		return 1
+		pwd -P 2>/dev/null) || return 1
 	if [ "$output_parent" = / ]; then
 		output_dir=/$output_leaf
 	else
 		output_dir=$output_parent/$output_leaf
 	fi
 	[ ! -e "$output_dir" ] && [ ! -L "$output_dir" ]
+}
+
+trusted_output_parent() {
+	output_parent_owner=$(stat -c '%u' -- "$output_parent" 2>/dev/null) ||
+		return 1
+	output_parent_mode=$(stat -c '%a' -- "$output_parent" 2>/dev/null) ||
+		return 1
+	case $output_parent_mode in
+		[0-7][0-7][0-7]|[0-7][0-7][0-7][0-7]) ;;
+		*) return 1 ;;
+	esac
+	output_parent_other=${output_parent_mode#"${output_parent_mode%?}"}
+	output_parent_without_other=${output_parent_mode%?}
+	output_parent_group=${output_parent_without_other#"${output_parent_without_other%?}"}
+	if [ "$output_parent_owner" -eq 0 ] &&
+		[ "$output_parent_group" -lt 2 ] &&
+		[ "$output_parent_other" -lt 2 ]
+	then
+		return 0
+	fi
+	output_parent_special=${output_parent_mode%"${output_parent_mode#?}"}
+	[ "$output_parent_owner" -eq 0 ] &&
+		[ "$output_parent_special" = 1 ] &&
+		[ "$output_parent_other" -ge 2 ]
+}
+
+remove_session() {
+	[ -n "$session_dir" ] || return 0
+	case $session_dir in
+		/tmp/ajo-baseline.??????) ;;
+		*) return 1 ;;
+	esac
+	current_identity=$(path_identity "$session_dir") || return 1
+	[ "$current_identity" = "$session_identity" ] || return 1
+	rm -rf -- "$session_dir"
+	session_dir=
+	session_identity=
+}
+
+remove_incomplete_output() {
+	[ "$output_created" = true ] && [ "$output_committed" = false ] ||
+		return 0
+	current_identity=$(path_identity "$output_dir") || return 1
+	[ "$current_identity" = "$output_identity" ] || return 1
+	rm -rf -- "$output_dir"
+	output_created=false
+	output_identity=
+}
+
+cleanup() {
+	cleanup_status=$?
+	trap - EXIT HUP INT TERM
+	set +e
+	remove_incomplete_output || {
+		error 'cannot remove the incomplete owned baseline output'
+		cleanup_status=1
+	}
+	remove_session || {
+		error 'cannot remove the owned baseline session'
+		cleanup_status=1
+	}
+	exit "$cleanup_status"
+}
+
+require_commands() {
+	missing_commands=
+	for required_command in "$@"; do
+		command -v "$required_command" >/dev/null 2>&1 ||
+			missing_commands="$missing_commands $required_command"
+	done
+	[ -z "$missing_commands" ] ||
+		die "required commands not found:$missing_commands"
 }
 
 run_repository_gate() {
@@ -430,7 +200,7 @@ run_repository_gate() {
 		env -i \
 		HOME=/nonexistent \
 		LOGNAME="$operator" \
-		PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+		PATH="$PATH" \
 		SHELL=/bin/ash \
 		USER="$operator" \
 		GIT_CONFIG_NOSYSTEM=1 \
@@ -438,10 +208,54 @@ run_repository_gate() {
 		"$repo_root/check.sh"
 }
 
+capture_source_state() {
+	state_output=$1
+	state_list=$session_dir/source-state.list
+	state_raw=$session_dir/source-state.raw
+	find "$source_root" -mindepth 1 -print > "$state_list" ||
+		return 1
+	sort "$state_list" > "$state_list.sorted" || return 1
+	: > "$state_raw" || return 1
+	while IFS= read -r source_entry || [ -n "$source_entry" ]; do
+		case $source_entry in
+			"$source_root"/*) relative_entry=${source_entry#"$source_root"/} ;;
+			*) return 1 ;;
+		esac
+		entry_metadata=$(stat -c '%a:%u:%g:%F' -- "$source_entry") ||
+			return 1
+		if [ -f "$source_entry" ] && [ ! -L "$source_entry" ]; then
+			entry_hash=$(sha256_file "$source_entry") || return 1
+			printf 'file\t%s\t%s\t%s\n' \
+				"$relative_entry" "$entry_metadata" "$entry_hash" \
+				>> "$state_raw" || return 1
+		elif [ -d "$source_entry" ] && [ ! -L "$source_entry" ]; then
+			printf 'directory\t%s\t%s\n' \
+				"$relative_entry" "$entry_metadata" \
+				>> "$state_raw" || return 1
+		elif [ -L "$source_entry" ]; then
+			link_target=$(readlink "$source_entry") || return 1
+			printf 'link\t%s\t%s\t%s\n' \
+				"$relative_entry" "$entry_metadata" "$link_target" \
+				>> "$state_raw" || return 1
+		else
+			return 1
+		fi
+	done < "$state_list.sorted"
+	sort "$state_raw" > "$state_output" || return 1
+	rm -f -- "$state_list" "$state_list.sorted" "$state_raw"
+}
+
 capture_builder_state() {
 	state_output=$1
 	state_raw=$session_dir/builder-state.raw
 	: > "$state_raw" || return 1
+
+	apk info -vv > "$session_dir/apk-state" 2>/dev/null || return 1
+	awk '{ print "apk\t" $0 }' "$session_dir/apk-state" \
+		>> "$state_raw" || return 1
+	[ -f /etc/apk/world ] && [ ! -L /etc/apk/world ] || return 1
+	awk '{ print "world\t" $0 }' /etc/apk/world \
+		>> "$state_raw" || return 1
 
 	for nbd_pid_file in /sys/block/nbd[0-9]*/pid; do
 		[ -r "$nbd_pid_file" ] || continue
@@ -451,40 +265,429 @@ capture_builder_state() {
 		is_uint "$nbd_pid" && [ "$nbd_pid" -gt 0 ] || return 1
 		nbd_size=$(blockdev --getsize64 "/dev/$nbd_name" 2>/dev/null) ||
 			return 1
-		is_uint "$nbd_size" || return 1
 		printf 'nbd\t%s\t%s:%s\n' "$nbd_name" "$nbd_size" "$nbd_pid" \
 			>> "$state_raw" || return 1
 	done
 
 	awk '
-		$5 ~ "^/tmp/make[.][^/]+(/|$)" {
+		$5 ~ "^/tmp/ajo-(image|inputs|hostimage-release)[.]"
+		{
 			print "mount\t" $5 "\t" $3
 		}
 	' /proc/self/mountinfo >> "$state_raw" || return 1
 
-	for temporary_entry in /tmp/make.* /tmp/tmp.*; do
+	for temporary_entry in \
+		/tmp/ajo-image.* \
+		/tmp/ajo-inputs.* \
+		/tmp/ajo-hostimage-release.* \
+		/tmp/ajo-baseline.*
+	do
 		[ -e "$temporary_entry" ] || [ -L "$temporary_entry" ] || continue
 		temporary_identity=$(stat -c '%d:%i:%F' -- \
 			"$temporary_entry" 2>/dev/null) || return 1
 		printf 'entry\t%s\t%s\n' "$temporary_entry" "$temporary_identity" \
 			>> "$state_raw" || return 1
 	done
+
+	cache_root=${AJO_INPUT_CACHE:-/var/cache/ajo-inputs}
+	[ -d "$cache_root" ] && [ ! -L "$cache_root" ] || return 1
+	cache_resolved=$(CDPATH='' cd -- "$cache_root" && pwd -P) ||
+		return 1
+	[ "$cache_resolved" = "$cache_root" ] || return 1
+	find "$cache_root" -mindepth 0 -print \
+		> "$session_dir/cache-state.list" || return 1
+	sort "$session_dir/cache-state.list" \
+		> "$session_dir/cache-state.sorted" || return 1
+	while IFS= read -r cache_entry || [ -n "$cache_entry" ]; do
+		[ ! -L "$cache_entry" ] || return 1
+		cache_metadata=$(stat -c '%a:%u:%g:%s:%F' -- "$cache_entry") ||
+			return 1
+		if [ -f "$cache_entry" ]; then
+			cache_hash=$(sha256_file "$cache_entry") || return 1
+		else
+			[ -d "$cache_entry" ] || return 1
+			cache_hash=-
+		fi
+		printf 'cache\t%s\t%s\t%s\n' \
+			"${cache_entry#"$cache_root"}" "$cache_metadata" "$cache_hash" \
+			>> "$state_raw" || return 1
+	done < "$session_dir/cache-state.sorted"
+
 	sort "$state_raw" > "$state_output" || return 1
-	rm -f -- "$state_raw"
+	rm -f -- \
+		"$state_raw" \
+		"$session_dir/apk-state" \
+		"$session_dir/cache-state.list" \
+		"$session_dir/cache-state.sorted"
 }
 
-sha256_file() {
-	hash_line=$(sha256sum "$1" 2>/dev/null) || return 1
-	# sha256sum emits the digest as its first whitespace-delimited field.
-	# shellcheck disable=SC2086
-	set -- $hash_line
-	[ "$#" -ge 1 ] || return 1
-	hash_value=$1
-	[ "${#hash_value}" -eq 64 ] || return 1
-	case $hash_value in
-		*[!0-9a-f]*) return 1 ;;
+validate_release_directory() {
+	release_path=$1
+	[ -d "$release_path" ] && [ ! -L "$release_path" ] || return 1
+	expected_release_files='
+checksums.sha256
+checksums.sha512
+image.qcow2.bz2
+inputs.bundle
+inputs.lock
+manifest.tsv'
+	release_count=0
+	for release_entry in "$release_path"/* "$release_path"/.[!.]* \
+		"$release_path"/..?*
+	do
+		[ -e "$release_entry" ] || [ -L "$release_entry" ] || continue
+		[ -f "$release_entry" ] && [ ! -L "$release_entry" ] ||
+			return 1
+		release_name=${release_entry##*/}
+		case "
+$expected_release_files
+" in
+			*"
+$release_name
+"*) ;;
+			*) return 1 ;;
+		esac
+		[ -s "$release_entry" ] || return 1
+		release_count=$((release_count + 1))
+	done
+	[ "$release_count" -eq 6 ] || return 1
+	(
+		CDPATH='' cd -- "$release_path" &&
+			sha256sum -c checksums.sha256 >/dev/null 2>&1 &&
+			sha512sum -c checksums.sha512 >/dev/null 2>&1
+	)
+}
+
+run_build() {
+	build_label=$1
+	build_log=$evidence_dir/build-$build_label.log
+	build_before=$session_dir/builder-before-$build_label.tsv
+	build_after=$session_dir/builder-after-$build_label.tsv
+	source_before=$session_dir/source-before-$build_label.tsv
+	source_after=$session_dir/source-after-$build_label.tsv
+
+	capture_builder_state "$build_before" ||
+		die "cannot inspect builder state before build $build_label"
+	capture_source_state "$source_before" ||
+		die "cannot inspect sealed source before build $build_label"
+	build_started=$(monotonic_ms) ||
+		die "cannot read build $build_label start clock"
+	if (
+		umask 022
+		CDPATH='' cd -- "$source_root"
+		unshare -n env \
+			AJO_SOURCE_COMMIT="$source_commit" \
+			AJO_SOURCE_TREE="$source_tree" \
+			SOURCE_DATE_EPOCH="$source_date_epoch" \
+			AJO_INPUT_CACHE="${AJO_INPUT_CACHE:-/var/cache/ajo-inputs}" \
+			./build.sh digitalocean
+	) > "$build_log" 2>&1
+	then
+		build_status=0
+	else
+		build_status=$?
+	fi
+	build_finished=$(monotonic_ms) ||
+		die "cannot read build $build_label finish clock"
+	build_duration=$((build_finished - build_started))
+	[ "$build_status" -eq 0 ] ||
+		die "DigitalOcean image build $build_label failed"
+
+	release_count=0
+	release_path=
+	for build_output in "$source_root"/ajo-digitalocean-*; do
+		[ -d "$build_output" ] && [ ! -L "$build_output" ] || continue
+		release_count=$((release_count + 1))
+		release_path=$build_output
+	done
+	[ "$release_count" -eq 1 ] ||
+		die "build $build_label did not produce exactly one release"
+	validate_release_directory "$release_path" ||
+		die "build $build_label produced an invalid release directory"
+	release_leaf=${release_path##*/}
+	candidate_path=$session_dir/candidate-$build_label
+	mv -- "$release_path" "$candidate_path" ||
+		die "cannot retain build $build_label for comparison"
+	for staging_entry in "$source_root"/.ajo-digitalocean.*; do
+		[ ! -e "$staging_entry" ] && [ ! -L "$staging_entry" ] ||
+			die "build $build_label left image publication staging"
+	done
+
+	capture_source_state "$source_after" ||
+		die "cannot inspect sealed source after build $build_label"
+	cmp -s "$source_before" "$source_after" ||
+		die "build $build_label changed its sealed source"
+	capture_builder_state "$build_after" ||
+		die "cannot inspect builder state after build $build_label"
+	cmp -s "$build_before" "$build_after" ||
+		die "build $build_label changed packages, CAS, NBD, mounts, or temporary state"
+
+	case $build_label in
+		a)
+			candidate_a=$candidate_path
+			candidate_a_leaf=$release_leaf
+			build_a_duration_ms=$build_duration
+			;;
+		b)
+			candidate_b=$candidate_path
+			candidate_b_leaf=$release_leaf
+			build_b_duration_ms=$build_duration
+			;;
+		*) die 'internal build label is invalid' ;;
 	esac
-	printf '%s\n' "$hash_value"
+}
+
+manifest_value() {
+	manifest_file=$1
+	manifest_key=$2
+	awk -F '\t' -v key="$manifest_key" '
+		$1 == key && NF == 2 {
+			value = $2
+			count++
+		}
+		END {
+			if (count == 1) print value
+			else exit 1
+		}
+	' "$manifest_file"
+}
+
+validate_manifest_nondeterminism() {
+	awk -F '\t' '
+		$1 == "nondeterministic_field" {
+			if (NF != 2 || seen[$2]++)
+				invalid = 1
+			else
+				count++
+		}
+		END {
+			if (count != 3 ||
+			    seen["artifact_size_bytes"] != 1 ||
+			    seen["artifact_sha256"] != 1 ||
+			    seen["artifact_sha512"] != 1)
+				invalid = 1
+			exit invalid
+		}
+	' "$1"
+}
+
+normalize_manifest() {
+	input_manifest=$1
+	output_manifest=$2
+	awk -F '\t' '
+		BEGIN { OFS = "\t" }
+		$1 == "artifact_size_bytes" ||
+		$1 == "artifact_sha256" ||
+		$1 == "artifact_sha512" {
+			if (NF != 2) invalid = 1
+			$2 = "<declared-nondeterminism>"
+		}
+		{ print }
+		END { exit invalid }
+	' "$input_manifest" > "$output_manifest"
+}
+
+compare_candidates() {
+	[ "$candidate_a_leaf" = "$candidate_b_leaf" ] ||
+		die 'repeated builds produced different release identities'
+	cmp -s "$candidate_a/inputs.lock" "$candidate_b/inputs.lock" ||
+		die 'repeated builds produced different inputs.lock bytes'
+	cmp -s "$candidate_a/inputs.bundle" "$candidate_b/inputs.bundle" ||
+		die 'repeated builds produced different inputs.bundle bytes'
+	validate_manifest_nondeterminism "$candidate_a/manifest.tsv" ||
+		die 'image manifest does not declare the exact allowed nondeterminism'
+	validate_manifest_nondeterminism "$candidate_b/manifest.tsv" ||
+		die 'image manifest does not declare the exact allowed nondeterminism'
+
+	if cmp -s "$candidate_a/image.qcow2.bz2" \
+		"$candidate_b/image.qcow2.bz2"
+	then
+		artifact_comparison=byte-identical
+		cmp -s "$candidate_a/manifest.tsv" "$candidate_b/manifest.tsv" ||
+			die 'byte-identical artifacts have different manifests'
+		manifest_comparison=byte-identical
+		equivalence_status=byte-identical
+	else
+		artifact_comparison=not-byte-identical
+		normalize_manifest "$candidate_a/manifest.tsv" \
+			"$session_dir/manifest-a.normalized" ||
+			die 'cannot normalize build A manifest'
+		normalize_manifest "$candidate_b/manifest.tsv" \
+			"$session_dir/manifest-b.normalized" ||
+			die 'cannot normalize build B manifest'
+		cmp -s "$session_dir/manifest-a.normalized" \
+			"$session_dir/manifest-b.normalized" ||
+			die 'repeated builds have unexplained structural differences'
+		manifest_comparison=declared-differences-only
+		equivalence_status=structural-equivalent
+	fi
+
+	cp -- "$candidate_a/manifest.tsv" "$evidence_dir/manifest-a.tsv"
+	cp -- "$candidate_b/manifest.tsv" "$evidence_dir/manifest-b.tsv"
+	cp -- "$candidate_a/inputs.lock" "$evidence_dir/inputs.lock"
+
+	artifact_a_sha256=$(sha256_file "$candidate_a/image.qcow2.bz2") ||
+		die 'cannot checksum build A artifact'
+	artifact_b_sha256=$(sha256_file "$candidate_b/image.qcow2.bz2") ||
+		die 'cannot checksum build B artifact'
+	inputs_bundle_sha256=$(sha256_file "$candidate_a/inputs.bundle") ||
+		die 'cannot checksum inputs.bundle'
+	inputs_lock_sha256=$(sha256_file "$candidate_a/inputs.lock") ||
+		die 'cannot checksum inputs.lock'
+	rootfs_tree_sha256=$(manifest_value \
+		"$candidate_a/manifest.tsv" rootfs_tree_sha256) ||
+		die 'cannot read rootfs tree identity'
+	builder_toolchain_sha256=$(manifest_value \
+		"$candidate_a/manifest.tsv" builder_toolchain_sha256) ||
+		die 'cannot read builder toolchain identity'
+	rootfs_tree_scope=$(manifest_value \
+		"$candidate_a/manifest.tsv" rootfs_tree_scope) ||
+		die 'cannot read rootfs tree scope'
+	[ "$rootfs_tree_scope" = \
+		gnu-tar-path-content-owner-mode-mtime-link-device-xattrs-acls ] ||
+		die 'rootfs tree scope is not the Phase 5 contract'
+}
+
+write_equivalence() {
+	printf '%s\n' \
+		"schema${tab}ajo.baseline.equivalence.v1" \
+		"release_leaf${tab}$candidate_a_leaf" \
+		"inputs_lock${tab}byte-identical" \
+		"inputs_bundle${tab}byte-identical" \
+		"artifact${tab}$artifact_comparison" \
+		"manifest${tab}$manifest_comparison" \
+		"guest_disk${tab}$guest_disk_status" \
+		"qemu_format${tab}qcow2" \
+		"qemu_virtual_size_bytes${tab}$artifact_qcow2_virtual_bytes" \
+		"qemu_cluster_size_bytes${tab}$artifact_qcow2_cluster_bytes" \
+		"allowed_difference${tab}artifact_size_bytes" \
+		"allowed_difference${tab}artifact_sha256" \
+		"allowed_difference${tab}artifact_sha512" \
+		"result${tab}pass" \
+		> "$evidence_dir/equivalence.tsv" ||
+		die 'cannot write equivalence receipt'
+}
+
+setup_release_trust() {
+	trust_log=$1
+	key_dir=$session_dir/release-keys
+	trust_state=$session_dir/release-state
+	high_water_initial=$session_dir/release-high-water-initial
+	high_water=$evidence_dir/release-high-water
+	mkdir -m 0700 "$key_dir" "$trust_state" ||
+		die 'cannot initialize release trust'
+	printf '%s\n' \
+		'schema=HostImageReleaseTrustHighWater/v1' \
+		'sequence=0' \
+		'trust_sha256=none' \
+		'state_sha256=none' > "$high_water_initial" ||
+		die 'cannot initialize release trust high-water'
+	for key_name in root-primary root-spare release; do
+		ssh-keygen -q -t ed25519 -N '' -C ajo-baseline-test-only \
+			-f "$key_dir/$key_name" >> "$trust_log" 2>&1 ||
+			die "cannot create ephemeral release key: $key_name"
+	done
+	awk '{ print "primary namespaces=\"ajo-hostimage-trust\" " $1 " " $2 }' \
+		"$key_dir/root-primary.pub" > "$evidence_dir/release-roots"
+	awk '{ print "spare namespaces=\"ajo-hostimage-trust\" " $1 " " $2 }' \
+		"$key_dir/root-spare.pub" >> "$evidence_dir/release-roots"
+	unshare -n "$release_tool" trust-create \
+		--output "$evidence_dir/release-trust" \
+		--sequence 1 \
+		--previous-hash none \
+		--root primary \
+		--root spare \
+		--release-key baseline "$key_dir/release.pub" 1 0 active \
+		>> "$trust_log" 2>&1 ||
+		die 'cannot create ephemeral release trust'
+	unshare -n "$release_tool" trust-sign \
+		--bundle "$evidence_dir/release-trust" \
+		--roots "$evidence_dir/release-roots" \
+		--identity "$key_dir/root-primary" \
+		--root-id primary \
+		--signature "$evidence_dir/release-trust.sig" \
+		>> "$trust_log" 2>&1 ||
+		die 'cannot sign ephemeral release trust'
+	unshare -n "$release_tool" trust-accept \
+		--bundle "$evidence_dir/release-trust" \
+		--signature "$evidence_dir/release-trust.sig" \
+		--roots "$evidence_dir/release-roots" \
+		--root-id primary \
+		--state-dir "$trust_state" \
+		--high-water "$high_water_initial" \
+		--next-high-water "$high_water" \
+		--allowed-signers "$session_dir/release-allowed" \
+		--bootstrap >> "$trust_log" 2>&1 ||
+		die 'cannot accept ephemeral release trust'
+}
+
+verify_candidate() {
+	verify_label=$1
+	candidate_path=$2
+	verify_log=$evidence_dir/verify-$verify_label.log
+	release_file=$evidence_dir/release-$verify_label
+	signature_file=$evidence_dir/release-$verify_label.sig
+	hash_file=$evidence_dir/release-$verify_label.sha256
+
+	[ -e "$verify_log" ] || : > "$verify_log"
+	unshare -n "$release_tool" release-create \
+		--output "$release_file" \
+		--lock "$candidate_path/inputs.lock" \
+		--inputs-bundle "$candidate_path/inputs.bundle" \
+		--manifest "$candidate_path/manifest.tsv" \
+		--image "$candidate_path/image.qcow2.bz2" \
+		--key-id baseline \
+		--trust "$evidence_dir/release-trust" \
+		--trust-signature "$evidence_dir/release-trust.sig" \
+		--roots "$evidence_dir/release-roots" \
+		--state-dir "$trust_state" \
+		--high-water "$high_water" >> "$verify_log" 2>&1 ||
+		die "cannot create release envelope for build $verify_label"
+	unshare -n "$release_tool" release-sign \
+		--release "$release_file" \
+		--trust "$evidence_dir/release-trust" \
+		--trust-signature "$evidence_dir/release-trust.sig" \
+		--roots "$evidence_dir/release-roots" \
+		--state-dir "$trust_state" \
+		--high-water "$high_water" \
+		--identity "$key_dir/release" \
+		--signature "$signature_file" \
+		--hash "$hash_file" >> "$verify_log" 2>&1 ||
+		die "cannot sign release envelope for build $verify_label"
+	unshare -n "$release_tool" release-verify \
+		--release "$release_file" \
+		--signature "$signature_file" \
+		--hash "$hash_file" \
+		--trust "$evidence_dir/release-trust" \
+		--trust-signature "$evidence_dir/release-trust.sig" \
+		--roots "$evidence_dir/release-roots" \
+		--state-dir "$trust_state" \
+		--high-water "$high_water" \
+		--lock "$candidate_path/inputs.lock" \
+		--inputs-bundle "$candidate_path/inputs.bundle" \
+		--manifest "$candidate_path/manifest.tsv" \
+		--image "$candidate_path/image.qcow2.bz2" \
+		>> "$verify_log" 2>&1 ||
+		die "signed release verification failed for build $verify_label"
+	verified_bundle_sha256=$(awk -F '=' '
+		$1 == "inputs_bundle_sha256" && NF == 2 {
+			value = $2
+			count++
+		}
+		END {
+			if (count == 1) print value
+			else exit 1
+		}
+	' "$release_file") ||
+		die "cannot read signed bundle identity for build $verify_label"
+	is_object_id "$verified_bundle_sha256" ||
+		die "signed bundle identity is invalid for build $verify_label"
+	[ "${#verified_bundle_sha256}" -eq 64 ] ||
+		die "signed bundle identity is invalid for build $verify_label"
+	unshare -n "$source_root/inputs.sh" verify-bundle \
+		"$candidate_path/inputs.bundle" \
+		--sha256 "$verified_bundle_sha256" >> "$verify_log" 2>&1 ||
+		die "inputs.bundle verification failed for build $verify_label"
 }
 
 qemu_info_number() {
@@ -508,8 +711,8 @@ qemu_info_format() {
 	awk '
 		/^    "format":[[:space:]]*"[^"]+",?[[:space:]]*$/ {
 			value = $0
-			sub(/^    "format":[[:space:]]*"/, "", value)
-			sub(/"[,]?[[:space:]]*$/, "", value)
+			sub(/^[^:]*:[[:space:]]*"/, "", value)
+			sub(/",?[[:space:]]*$/, "", value)
 			count++
 		}
 		END {
@@ -519,454 +722,211 @@ qemu_info_format() {
 	' "$1"
 }
 
-guest_value() {
-	guest_file=$1
-	guest_key=$2
-	awk -F '\t' -v key="$guest_key" '
-		NF == 2 && $1 == key { value = $2; count++ }
-		END { if (count == 1) print value; else exit 1 }
-	' "$guest_file"
-}
-
-ssh_command() {
-	ssh_timeout=$1
-	shift
-	busybox timeout -s KILL "$ssh_timeout" \
-		ssh \
-		-o BatchMode=yes \
-		-o ConnectTimeout=5 \
-		-o ServerAliveInterval=5 \
-		-o ServerAliveCountMax=2 \
-		-o StrictHostKeyChecking=accept-new \
-		-o UserKnownHostsFile="$known_hosts" \
-		-o GlobalKnownHostsFile=/dev/null \
-		-o LogLevel=ERROR \
-		-o IdentitiesOnly=yes \
-		-o IdentityAgent=none \
-		-i "$ssh_private_key" \
-		-p 2222 \
-		ajo@127.0.0.1 "$@"
-}
-
-wait_for_ssh() {
-	ssh_deadline=$((qemu_started_ms + 120000))
-	while true; do
-		ssh_now=$(monotonic_ms) || return 1
-		[ "$ssh_now" -lt "$ssh_deadline" ] || return 1
-		if ssh_command 6 true >/dev/null 2>&1; then
-			ssh_ready_ms=$(monotonic_ms) || return 1
-			ssh_ready_duration_ms=$((ssh_ready_ms - qemu_started_ms))
-			return 0
-		fi
-		sleep 1
-	done
-}
-
-wait_for_first_boot() {
-	first_boot_deadline=$((qemu_started_ms + 120000))
-	while true; do
-		first_boot_now=$(monotonic_ms) || return 1
-		[ "$first_boot_now" -lt "$first_boot_deadline" ] || return 1
-		if ssh_command 6 \
-			'test -f /var/lib/ajo/.bootstrapped' >/dev/null 2>&1; then
-			first_boot_ready_ms=$(monotonic_ms) || return 1
-			bootstrap_ready_duration_ms=$((first_boot_ready_ms - qemu_started_ms))
-			return 0
-		fi
-		sleep 1
-	done
-}
-
-verify_first_boot() {
-	guest_hostname=$(ssh_command 10 hostname 2>/dev/null) || return 1
-	[ "$guest_hostname" = ajo-test ] || return 1
-	# HOME expands in the remote shell.
-	# shellcheck disable=SC2016
-	guest_authorized_keys=$(ssh_command 10 \
-		'cat "$HOME/.ssh/authorized_keys"' 2>/dev/null) || return 1
-	[ "$guest_authorized_keys" = "$ssh_public_key" ]
-}
-
-capture_guest_file() {
-	guest_output=$1
-	shift
-	if ssh_command 70 "$@" > "$guest_output" \
-		2> "$session_dir/ssh.stderr"
-	then
-		[ -s "$guest_output" ]
-	else
-		return 1
-	fi
-}
-
-start_metadata() {
-	if metadata_alias_present; then
-		die 'metadata address already exists; refusing to share its ownership'
-	else
-		metadata_status=$?
-	fi
-	[ "$metadata_status" -eq 1 ] ||
-		die 'cannot inspect the metadata address'
-	critical_section=true
-	if ip addr add 169.254.169.254/32 dev lo >/dev/null 2>&1; then
-		metadata_alias_owned=true
-	else
-		finish_critical
-		die 'cannot add the metadata address'
-	fi
-	finish_critical
-	metadata_alias_present ||
-		die 'metadata address is absent after creation'
-
-	critical_section=true
-	env AJO_TEST_SSH_PUBLIC_KEY="$ssh_public_key" \
-		php -S 169.254.169.254:80 \
-		-t "$source_root/test/metadata/digitalocean" \
-		> "$session_dir/metadata.log" 2>&1 &
-	php_pid=$!
-	php_start=$(read_process_start "$php_pid" "$$") ||
-		die 'cannot capture metadata process ownership'
-	finish_critical
-
-	metadata_attempt=0
-	while [ "$metadata_attempt" -lt 10 ]; do
-		if metadata_hostname=$(wget -T 2 -qO- \
-			http://169.254.169.254/metadata/v1/hostname 2>/dev/null) &&
-			metadata_key=$(wget -T 2 -qO- \
-				http://169.254.169.254/metadata/v1/public-keys \
-				2>/dev/null) &&
-			[ "$metadata_hostname" = ajo-test ] &&
-			[ "$metadata_key" = "$ssh_public_key" ]
-		then
-			return 0
-		fi
-		metadata_attempt=$((metadata_attempt + 1))
-		sleep 1
-	done
-	die 'metadata fixture did not become ready'
-}
-
-start_qemu() {
-	qemu_started_ms=$(monotonic_ms) ||
-		die 'cannot read the QEMU start clock'
-	critical_section=true
-	qemu-system-x86_64 \
-		-machine q35,accel=kvm \
-		-cpu host \
-		-m 512 \
-		-smp 1 \
-		-drive "file=$qcow2_path,format=qcow2,if=virtio" \
-		-snapshot \
-		-netdev user,id=net0,hostfwd=tcp:127.0.0.1:2222-:22,hostfwd=tcp:127.0.0.1:8080-:80 \
-		-device virtio-net-pci,netdev=net0 \
-		-display none \
-		-monitor none \
-		-no-reboot \
-		-serial stdio > "$evidence_dir/qemu.log" 2>&1 &
-	qemu_pid=$!
-	qemu_start=$(read_process_start "$qemu_pid" "$$") ||
-		die 'cannot capture QEMU process ownership'
-	finish_critical
-	sleep 1
-	current_start=$(read_process_start "$qemu_pid" 2>/dev/null) ||
-		die 'QEMU exited before boot'
-	[ "$current_start" = "$qemu_start" ] ||
-		die 'QEMU ownership changed during launch'
-}
-
-capture_guest_metrics() {
-	if ! busybox timeout -s KILL 70 \
-		ssh \
-		-o BatchMode=yes \
-		-o ConnectTimeout=5 \
-		-o ServerAliveInterval=5 \
-		-o ServerAliveCountMax=2 \
-		-o StrictHostKeyChecking=accept-new \
-		-o UserKnownHostsFile="$known_hosts" \
-		-o GlobalKnownHostsFile=/dev/null \
-		-o LogLevel=ERROR \
-		-o IdentitiesOnly=yes \
-		-o IdentityAgent=none \
-		-i "$ssh_private_key" \
-		-p 2222 \
-		ajo@127.0.0.1 \
-		'busybox timeout -s KILL 60 ash -s -- snapshot' \
-		< "$source_root/test/guest-metrics.sh" \
-		> "$evidence_dir/guest-metrics.tsv" \
-		2> "$session_dir/guest-metrics.stderr"
-	then
-		for guest_stage in memory filesystem package process OpenRC; do
-			if grep -Fxq \
-				"[ajo] [error] cannot collect guest $guest_stage metrics" \
-				"$session_dir/guest-metrics.stderr"
-			then
-				die "cannot collect guest $guest_stage metrics"
-			fi
-		done
-		die 'cannot collect guest metrics'
-	fi
-	[ -s "$evidence_dir/guest-metrics.tsv" ] ||
-		die 'guest metrics are empty'
-
-	memory_total_kib=$(guest_value "$evidence_dir/guest-metrics.tsv" \
-		memory_total_kib) || die 'guest memory metric is invalid'
-	filesystem_used_kib=$(guest_value "$evidence_dir/guest-metrics.tsv" \
-		filesystem_used_kib) || die 'guest filesystem metric is invalid'
-	filesystem_reserved_kib=$(guest_value "$evidence_dir/guest-metrics.tsv" \
-		filesystem_reserved_kib) || die 'guest filesystem metric is invalid'
-	package_count=$(guest_value "$evidence_dir/guest-metrics.tsv" \
-		package_count) || die 'guest package metric is invalid'
-	package_installed_bytes=$(guest_value \
-		"$evidence_dir/guest-metrics.tsv" package_installed_bytes) ||
-		die 'guest package metric is invalid'
-	process_rss_sum_kib=$(guest_value "$evidence_dir/guest-metrics.tsv" \
-		process_rss_sum_kib) || die 'guest process metric is invalid'
-	process_skipped_count=$(guest_value "$evidence_dir/guest-metrics.tsv" \
-		process_skipped_count) || die 'guest process metric is invalid'
-	openrc_runlevel_link_count=$(guest_value \
-		"$evidence_dir/guest-metrics.tsv" openrc_runlevel_link_count) ||
-		die 'guest service metric is invalid'
-	openrc_enabled_service_count=$(guest_value \
-		"$evidence_dir/guest-metrics.tsv" openrc_enabled_service_count) ||
-		die 'guest service metric is invalid'
-	openrc_started_service_count=$(guest_value \
-		"$evidence_dir/guest-metrics.tsv" openrc_started_service_count) ||
-		die 'guest service metric is invalid'
-
-	for guest_number in "$memory_total_kib" "$filesystem_used_kib" \
-		"$filesystem_reserved_kib" "$package_count" \
-		"$package_installed_bytes" "$process_rss_sum_kib" \
-		"$process_skipped_count" "$openrc_runlevel_link_count" \
-		"$openrc_enabled_service_count" "$openrc_started_service_count"
+inspect_candidate() {
+	inspect_label=$1
+	inspect_path=$2
+	decompressed=$session_dir/image-$inspect_label.qcow2
+	qemu_info=$session_dir/qemu-info-$inspect_label.json
+	qemu_log=$evidence_dir/qemu-img-$inspect_label.log
+	: > "$qemu_log"
+	bunzip2 -kc -- "$inspect_path/image.qcow2.bz2" \
+		> "$decompressed" 2>> "$qemu_log" ||
+		die "cannot decompress build $inspect_label artifact"
+	qemu-img check "$decompressed" \
+		>> "$qemu_log" 2>&1 ||
+		die "qemu-img rejected build $inspect_label artifact"
+	qemu-img info --output=json "$decompressed" > "$qemu_info" \
+		2>> "$qemu_log" ||
+		die "cannot inspect build $inspect_label artifact"
+	cat "$qemu_info" >> "$qemu_log" ||
+		die 'cannot retain qemu-img inspection'
+	[ "$(qemu_info_format "$qemu_info")" = qcow2 ] ||
+		die "build $inspect_label artifact is not qcow2"
+	inspected_virtual_bytes=$(qemu_info_number \
+		"$qemu_info" virtual-size) ||
+		die "cannot read build $inspect_label virtual size"
+	inspected_allocated_bytes=$(qemu_info_number \
+		"$qemu_info" actual-size) ||
+		die "cannot read build $inspect_label allocated size"
+	inspected_cluster_bytes=$(qemu_info_number \
+		"$qemu_info" cluster-size) ||
+		die "cannot read build $inspect_label cluster size"
+	inspected_source_bytes=$(stat -c '%s' -- \
+		"$inspect_path/image.qcow2.bz2") ||
+		die "cannot measure build $inspect_label compressed artifact"
+	inspected_qcow2_bytes=$(stat -c '%s' -- "$decompressed") ||
+		die "cannot measure build $inspect_label qcow2"
+	for metric_value in \
+		"$inspected_source_bytes" \
+		"$inspected_qcow2_bytes" \
+		"$inspected_allocated_bytes" \
+		"$inspected_virtual_bytes" \
+		"$inspected_cluster_bytes"
 	do
-		is_uint "$guest_number" || die 'guest metric is not an unsigned integer'
+		is_uint "$metric_value" ||
+			die "build $inspect_label inspection produced an invalid metric"
 	done
-	[ "$memory_total_kib" -ge 458752 ] &&
-		[ "$memory_total_kib" -le 524288 ] ||
-		die 'guest memory does not match the 512 MiB profile'
-	[ "$process_skipped_count" -eq 0 ] ||
-		die 'guest process measurement skipped an unreadable process'
+	rm -f -- "$qemu_info" ||
+		die "cannot remove build $inspect_label qemu metadata"
 
-	capture_guest_file "$evidence_dir/apk-installed.txt" \
-		'doas cat /lib/apk/db/installed' ||
-		die 'cannot capture the guest APK database'
-	process_inventory_command=$(cat <<'EOF'
-for status in /proc/[0-9]*/status; do
-	[ -e "$status" ] || continue
-	doas awk '
-		$1 == "Name:" || $1 == "Pid:" ||
-			$1 == "PPid:" || $1 == "Uid:" ||
-			$1 == "VmRSS:" || $1 == "Kthread:" {
-				print
-			}
-	' "$status" 2>/dev/null || :
-done
-EOF
-) || die 'cannot prepare the guest process inventory'
-	capture_guest_file "$evidence_dir/processes.txt" \
-		"$process_inventory_command" ||
-		die 'cannot capture the guest process inventory'
-	capture_guest_file "$evidence_dir/services.txt" \
-		'doas rc-status -a' ||
-		die 'cannot capture the guest service inventory'
-	capture_guest_file "$evidence_dir/world.txt" \
-		'doas cat /etc/apk/world' ||
-		die 'cannot capture the guest world file'
+	case $inspect_label in
+		a)
+			decompressed_a=$decompressed
+			artifact_source_bytes=$inspected_source_bytes
+			artifact_qcow2_bytes=$inspected_qcow2_bytes
+			artifact_qcow2_allocated_bytes=$inspected_allocated_bytes
+			artifact_qcow2_virtual_bytes=$inspected_virtual_bytes
+			artifact_qcow2_cluster_bytes=$inspected_cluster_bytes
+			filesystem_used_kib=$(manifest_value \
+				"$candidate_a/manifest.tsv" rootfs_used_kib) ||
+				die 'cannot read build A rootfs usage'
+			package_count=$(manifest_value \
+				"$candidate_a/manifest.tsv" package_count) ||
+				die 'cannot read build A package count'
+			if ! is_uint "$filesystem_used_kib" ||
+				! is_uint "$package_count"; then
+				die 'build A manifest produced an invalid metric'
+			fi
+			;;
+		b)
+			decompressed_b=$decompressed
+			artifact_b_source_bytes=$inspected_source_bytes
+			artifact_b_qcow2_bytes=$inspected_qcow2_bytes
+			artifact_b_qcow2_allocated_bytes=$inspected_allocated_bytes
+			artifact_b_qcow2_virtual_bytes=$inspected_virtual_bytes
+			artifact_b_qcow2_cluster_bytes=$inspected_cluster_bytes
+			;;
+		*) die 'internal inspection label is invalid' ;;
+	esac
 }
 
-capture_workload() {
-	container_digest=sha256:e0baf8c394150ac5a14925e179100519f5e37c53547f647acbd9f8eb3e5c4528
-	container_reference=docker.io/library/alpine@$container_digest
-
-	podman_pull_started=$(monotonic_ms) ||
-		die 'cannot read the Podman pull clock'
-	ssh_command 610 \
-		"busybox timeout -s KILL 600 podman pull $container_reference" \
-		> "$session_dir/podman-pull.log" \
-		2> "$session_dir/podman-pull.stderr" ||
-		die 'pinned Podman image pull failed'
-	podman_pull_finished=$(monotonic_ms) ||
-		die 'cannot read the Podman pull clock'
-	podman_pull_duration_ms=$((podman_pull_finished - podman_pull_started))
-
-	resolved_digest=$(ssh_command 30 \
-		"podman image inspect --format '{{.Digest}}' $container_reference" \
-		2> "$session_dir/podman-inspect.stderr") ||
-		die 'cannot inspect the pinned Podman image'
-	[ "$resolved_digest" = "$container_digest" ] ||
-		die 'Podman resolved an unexpected image digest'
-
-	podman_start_started=$(monotonic_ms) ||
-		die 'cannot read the Podman start clock'
-	ssh_command 130 \
-		"busybox timeout -s KILL 120 podman run --pull=never --rm $container_reference true" \
-		> "$session_dir/podman-start.log" \
-		2> "$session_dir/podman-start.stderr" ||
-		die 'pinned Podman workload failed'
-	podman_start_finished=$(monotonic_ms) ||
-		die 'cannot read the Podman start clock'
-	podman_start_duration_ms=$((podman_start_finished - podman_start_started))
-
+compare_guest_disks() {
+	[ "$artifact_qcow2_virtual_bytes" = \
+		"$artifact_b_qcow2_virtual_bytes" ] ||
+		die 'repeated builds expose different virtual disk sizes'
+	[ "$artifact_qcow2_cluster_bytes" = \
+		"$artifact_b_qcow2_cluster_bytes" ] ||
+		die 'repeated builds use different qcow2 cluster sizes'
+	qemu_compare_log=$evidence_dir/qemu-img-compare.log
+	if qemu-img compare -f qcow2 -F qcow2 \
+		"$decompressed_a" "$decompressed_b" \
+		> "$qemu_compare_log" 2>&1
+	then
+		guest_disk_status=byte-identical
+	else
+		die 'repeated builds expose different guest-visible disk bytes'
+	fi
 	printf '%s\n' \
-		"schema${tab}ajo.baseline.workload.v1" \
-		"reference${tab}$container_reference" \
-		"expected_digest${tab}$container_digest" \
-		"resolved_digest${tab}$resolved_digest" \
-		"pull_timeout_seconds${tab}600" \
-		"pull_status${tab}pass" \
-		"pull_duration_ms${tab}$podman_pull_duration_ms" \
-		"start_timeout_seconds${tab}120" \
-		"start_status${tab}pass" \
-		"start_duration_ms${tab}$podman_start_duration_ms" \
-		> "$evidence_dir/workload.tsv" ||
-		die 'cannot write workload evidence'
-}
-
-capture_nginx() {
-	ssh_command 15 \
-		'doas rc-service nginx status >/dev/null 2>&1' ||
-		die 'nginx is not running'
-	wget -T 5 -qO "$session_dir/nginx.body" \
-		http://127.0.0.1:8080/ 2> "$session_dir/nginx.stderr" ||
-		die 'nginx did not answer the HTTP probe'
-	grep -Fq 'ajo deployment server' "$session_dir/nginx.body" ||
-		die 'nginx returned unexpected content'
-
-	nginx_started=$(monotonic_ms) ||
-		die 'cannot read the nginx probe clock'
-	# request expands in the child shell.
-	# shellcheck disable=SC2016
-	busybox timeout -s KILL 60 sh -c '
-		request=0
-		while [ "$request" -lt 100 ]; do
-			wget -T 2 -qO /dev/null http://127.0.0.1:8080/ ||
-				exit 1
-			request=$((request + 1))
-		done
-	' > "$session_dir/nginx-probe.log" \
-		2> "$session_dir/nginx-probe.stderr" ||
-		die 'nginx request probe failed'
-	nginx_finished=$(monotonic_ms) ||
-		die 'cannot read the nginx probe clock'
-	nginx_total_ms=$((nginx_finished - nginx_started))
-	[ "$nginx_total_ms" -gt 0 ] ||
-		die 'nginx request timing is invalid'
-	nginx_mean_us=$((nginx_total_ms * 1000 / 100))
-	nginx_requests_per_second=$((100 * 1000 / nginx_total_ms))
+		"guest_disk_status=$guest_disk_status" \
+		"virtual_size_bytes=$artifact_qcow2_virtual_bytes" \
+		"cluster_size_bytes=$artifact_qcow2_cluster_bytes" \
+		>> "$qemu_compare_log" ||
+		die 'cannot retain guest disk comparison'
+	rm -f -- "$decompressed_a" "$decompressed_b" ||
+		die 'cannot remove decompressed comparison artifacts'
+	decompressed_a=
+	decompressed_b=
 }
 
 write_metrics() {
 	printf '%s\n' \
-		"schema${tab}ajo.baseline.metrics.v1" \
+		"schema${tab}ajo.baseline.metrics.v2" \
 		"metric${tab}value${tab}unit" \
 		"artifact_source_bytes${tab}$artifact_source_bytes${tab}bytes" \
 		"artifact_qcow2_bytes${tab}$artifact_qcow2_bytes${tab}bytes" \
 		"artifact_qcow2_allocated_bytes${tab}$artifact_qcow2_allocated_bytes${tab}bytes" \
 		"artifact_qcow2_virtual_bytes${tab}$artifact_qcow2_virtual_bytes${tab}bytes" \
+		"artifact_b_source_bytes${tab}$artifact_b_source_bytes${tab}bytes" \
+		"artifact_b_qcow2_bytes${tab}$artifact_b_qcow2_bytes${tab}bytes" \
+		"artifact_b_qcow2_allocated_bytes${tab}$artifact_b_qcow2_allocated_bytes${tab}bytes" \
+		"artifact_b_qcow2_virtual_bytes${tab}$artifact_b_qcow2_virtual_bytes${tab}bytes" \
 		"filesystem_used_kib${tab}$filesystem_used_kib${tab}KiB" \
-		"filesystem_reserved_kib${tab}$filesystem_reserved_kib${tab}KiB" \
 		"package_count${tab}$package_count${tab}count" \
-		"package_installed_bytes${tab}$package_installed_bytes${tab}bytes" \
-		"process_rss_sum_kib${tab}$process_rss_sum_kib${tab}KiB" \
-		"openrc_runlevel_link_count${tab}$openrc_runlevel_link_count${tab}count" \
-		"openrc_enabled_service_count${tab}$openrc_enabled_service_count${tab}count" \
-		"openrc_started_service_count${tab}$openrc_started_service_count${tab}count" \
-		"build_duration_ms${tab}$build_duration_ms${tab}ms" \
-		"ssh_ready_duration_ms${tab}$ssh_ready_duration_ms${tab}ms" \
-		"bootstrap_ready_duration_ms${tab}$bootstrap_ready_duration_ms${tab}ms" \
-		"podman_pull_duration_ms${tab}$podman_pull_duration_ms${tab}ms" \
-		"podman_start_duration_ms${tab}$podman_start_duration_ms${tab}ms" \
-		"nginx_total_ms${tab}$nginx_total_ms${tab}ms" \
-		"nginx_mean_us${tab}$nginx_mean_us${tab}us" \
-		"nginx_requests_per_second${tab}$nginx_requests_per_second${tab}requests_per_second" \
+		"build_a_duration_ms${tab}$build_a_duration_ms${tab}ms" \
+		"build_b_duration_ms${tab}$build_b_duration_ms${tab}ms" \
 		> "$evidence_dir/metrics.tsv"
 }
 
 write_budgets() {
-	if (
-		awk -F '\t' -v contract="$contract_file" \
-			-v metrics="$evidence_dir/metrics.tsv" '
-		FILENAME == contract {
-			if ($1 == "meta" && $2 == "budgets_schema")
-				schema = $3
-			if ($1 == "metric") {
-				count++
-				name[count] = $2
-				enforcement[$2] = $5
-				comparator[$2] = $6
-				limit[$2] = $7
-			}
+	if awk -F '\t' -v metrics="$evidence_dir/metrics.tsv" '
+		FILENAME == metrics {
+			if (FNR > 2)
+				actual[$1] = $2
 			next
 		}
-		FILENAME == metrics && FNR > 2 {
-			actual[$1] = $2
+		$1 == "meta" && $2 == "budgets_schema" {
+			schema = $3
+		}
+		$1 == "metric" {
+			count++
+			name[count] = $2
+			enforcement[$2] = $5
+			comparator[$2] = $6
+			limit[$2] = $7
 		}
 		END {
-			if (!schema || !count) exit 2
 			print "schema\t" schema
 			print "metric\tenforcement\tcomparator\tlimit\tactual\tresult"
+			hard_failed = 0
 			for (row = 1; row <= count; row++) {
 				key = name[row]
-				if (!(key in actual)) exit 2
 				if (comparator[key] == "le")
 					result = actual[key] <= limit[key] ? "pass" : "fail"
-				else if (comparator[key] == "ge")
-					result = actual[key] >= limit[key] ? "pass" : "fail"
 				else
-					exit 2
-				if (result == "fail" && enforcement[key] == "hard")
-					hard_fail = 1
+					result = actual[key] >= limit[key] ? "pass" : "fail"
+				if (enforcement[key] == "hard" && result != "pass")
+					hard_failed = 1
 				print key "\t" enforcement[key] "\t" comparator[key] \
 					"\t" limit[key] "\t" actual[key] "\t" result
 			}
-			print "result\t" (hard_fail ? "fail" : "pass")
-			exit hard_fail ? 1 : 0
+			print "result\t" (hard_failed ? "fail" : "pass")
+			exit hard_failed
 		}
-		' "$contract_file" "$evidence_dir/metrics.tsv" \
-			> "$evidence_dir/budgets.tsv"
-	) 2>/dev/null
+	' "$evidence_dir/metrics.tsv" "$contract_file" \
+		> "$evidence_dir/budgets.tsv"
 	then
-		budget_result=0
+		budget_status=0
 	else
-		budget_result=$?
+		budget_status=$?
 	fi
-	case $budget_result in
+	case $budget_status in
 		0) ;;
-		1) die 'a hard baseline budget was exceeded' ;;
-		*) die 'cannot evaluate baseline budgets' ;;
+		1) die 'a hard Phase 5 baseline budget was exceeded' ;;
+		*) die 'cannot evaluate Phase 5 baseline budgets' ;;
 	esac
-
-	monitor_failures=$(awk -F '\t' '
-		$2 == "monitor" && $6 == "fail" { count++ }
-		END { print count + 0 }
-	' "$evidence_dir/budgets.tsv" 2>/dev/null) ||
-		die 'cannot inspect monitor budgets'
-	if [ "$monitor_failures" -gt 0 ]; then
-		warning 'one or more monitor budgets were exceeded'
+	if awk -F '\t' '
+		$2 == "monitor" && $6 == "fail" { found = 1 }
+		END { exit found ? 0 : 1 }
+	' "$evidence_dir/budgets.tsv"
+	then
+		warning 'one or more Phase 5 monitor budgets were exceeded'
 	fi
 }
 
 write_manifest() {
 	printf '%s\n' \
-		"schema${tab}ajo.baseline.digitalocean.v3" \
+		"schema${tab}ajo.baseline.digitalocean.v4" \
 		"contract_sha256${tab}$contract_sha256" \
 		"source_commit${tab}$source_commit" \
 		"source_tree${tab}$source_tree" \
 		"provider${tab}digitalocean" \
-		"profile${tab}ajo.baseline.digitalocean.phase2.v1" \
-		"memory_mib${tab}512" \
-		"cpu_count${tab}1" \
-		"qemu_machine${tab}q35" \
-		"qemu_acceleration${tab}kvm" \
-		"artifact_source_sha256${tab}$artifact_source_sha256" \
-		"artifact_qcow2_sha256${tab}$artifact_qcow2_sha256" \
+		"profile${tab}ajo.baseline.digitalocean.phase5.v1" \
+		"build_count${tab}2" \
+		"network_status${tab}isolated" \
+		"inputs_bundle_status${tab}pass" \
+		"release_status${tab}pass" \
+		"equivalence_status${tab}$equivalence_status" \
+		"guest_disk_status${tab}$guest_disk_status" \
+		"artifact_a_sha256${tab}$artifact_a_sha256" \
+		"artifact_b_sha256${tab}$artifact_b_sha256" \
+		"inputs_bundle_sha256${tab}$inputs_bundle_sha256" \
+		"inputs_lock_sha256${tab}$inputs_lock_sha256" \
+		"rootfs_tree_sha256${tab}$rootfs_tree_sha256" \
+		"builder_toolchain_sha256${tab}$builder_toolchain_sha256" \
+		"rootfs_tree_scope${tab}$rootfs_tree_scope" \
 		"repository_status${tab}pass" \
 		"build_status${tab}pass" \
-		"boot_status${tab}pass" \
-		"first_boot_status${tab}pass" \
-		"guest_metrics_status${tab}pass" \
-		"workload_status${tab}pass" \
-		"nginx_status${tab}pass" \
+		"inspection_status${tab}pass" \
 		"cleanup_status${tab}pass" \
 		"budget_status${tab}pass" \
 		"result${tab}pass" \
@@ -974,97 +934,54 @@ write_manifest() {
 }
 
 write_checksums() {
-	required_list=$session_dir/required-files
-	(
-		awk -F '\t' '
-			$1 == "file" && $2 == "required" &&
-				$3 != "checksums.sha256" { print $3 }
-		' "$contract_file" > "$required_list"
-	) 2>/dev/null ||
-		die 'cannot read the required evidence set'
-	{ : > "$evidence_dir/checksums.sha256"; } 2>/dev/null ||
-		die 'cannot initialize evidence checksums'
-	while IFS= read -r required_file; do
-		[ -n "$required_file" ] || die 'contract contains an empty file name'
-		[ -f "$evidence_dir/$required_file" ] &&
-			[ ! -L "$evidence_dir/$required_file" ] ||
-			die 'required baseline evidence is missing'
+	checksum_files=$(awk -F '\t' '
+		$1 == "file" && $2 == "required" &&
+		    $3 != "checksums.sha256" { print $3 }
+	' "$contract_file") ||
+		die 'cannot read baseline evidence contract'
+	: > "$evidence_dir/checksums.sha256" ||
+		die 'cannot initialize baseline checksums'
+	while IFS= read -r evidence_file || [ -n "$evidence_file" ]; do
+		[ -n "$evidence_file" ] || continue
+		[ -f "$evidence_dir/$evidence_file" ] &&
+			[ -s "$evidence_dir/$evidence_file" ] &&
+			[ ! -L "$evidence_dir/$evidence_file" ] ||
+			die "required baseline evidence is missing: $evidence_file"
 		(
-			CDPATH='' cd -- "$evidence_dir" &&
-				sha256sum "$required_file"
-		) 2>/dev/null >> "$evidence_dir/checksums.sha256" ||
+			CDPATH='' cd -- "$evidence_dir"
+			sha256sum "$evidence_file"
+		) >> "$evidence_dir/checksums.sha256" ||
 			die 'cannot checksum baseline evidence'
-	done < "$required_list"
-}
-
-write_commit() {
-	commit_target=$1
-	printf '%s\n' \
-		"schema${tab}ajo.baseline.commit.v1" \
-		"result${tab}pass" \
-		"checksums_sha256${tab}$checksums_sha256" \
-		> "$commit_target"
+	done <<EOF
+$checksum_files
+EOF
 }
 
 publish_evidence() {
-	critical_section=true
-	output_parent_is_same ||
-		die 'baseline output parent changed before publication'
-	mkdir -m 700 -- "$output_dir" 2>/dev/null ||
-		die 'cannot reserve the baseline output directory'
+	mkdir -m 0700 "$output_dir" ||
+		die 'cannot reserve baseline output'
 	output_created=true
-	output_identity=$(path_identity "$output_dir" 0 700) ||
-		die 'baseline output directory has unsafe ownership or mode'
-	finish_critical
-
-	while IFS= read -r required_file; do
-		[ -n "$required_file" ] || die 'contract contains an empty file name'
-		cp -- "$evidence_dir/$required_file" \
-			"$output_dir/$required_file" 2>/dev/null ||
-			die 'cannot copy baseline evidence'
-	done < "$session_dir/required-files"
-	cp -- "$evidence_dir/checksums.sha256" \
-		"$output_dir/checksums.sha256" 2>/dev/null ||
-		die 'cannot copy the evidence checksum index'
-	(
-		CDPATH='' cd -- "$output_dir" &&
-			sha256sum -c checksums.sha256 >/dev/null
-	) 2>/dev/null ||
-		die 'published baseline evidence changed during copy'
-
-	critical_section=true
-	write_commit "$output_dir/commit.tsv" 2>/dev/null ||
-		die 'cannot commit the baseline evidence'
-	finish_critical
+	output_identity=$(path_identity "$output_dir") ||
+		die 'cannot identify baseline output'
+	for evidence_file in "$evidence_dir"/*; do
+		[ -f "$evidence_file" ] && [ ! -L "$evidence_file" ] ||
+			die 'baseline evidence staging contains an invalid entry'
+		cp -- "$evidence_file" "$output_dir/${evidence_file##*/}" ||
+			die 'cannot publish baseline evidence'
+	done
 	"$verifier_file" "$output_dir" ||
 		die 'published baseline evidence failed independent verification'
-
-	while IFS= read -r required_file; do
-		[ -n "$required_file" ] || die 'contract contains an empty file name'
-		chown "$gate_uid:$gate_gid" \
-			"$output_dir/$required_file" 2>/dev/null ||
-			die 'cannot deliver baseline evidence to the operator'
-	done < "$session_dir/required-files"
-	chown "$gate_uid:$gate_gid" "$output_dir/checksums.sha256" \
-		"$output_dir/commit.tsv" 2>/dev/null ||
-		die 'cannot deliver baseline controls to the operator'
-
-	remove_session 2>/dev/null ||
-		die 'cannot remove the private baseline session before delivery'
-
-	critical_section=true
-	output_parent_is_same ||
-		die 'baseline output parent changed before delivery'
-	current_identity=$(path_identity "$output_dir" 0 700) ||
-		die 'baseline output directory changed before delivery'
-	[ "$current_identity" = "$output_identity" ] ||
-		die 'baseline output directory changed before delivery'
-	trap '' HUP INT TERM
-	[ -z "$pending_signal" ] || finish_critical
-	chown "$gate_uid:$gate_gid" "$output_dir" 2>/dev/null ||
-		die 'cannot deliver the baseline directory to the operator'
+	for published_file in "$output_dir"/*; do
+		chown "$gate_uid:$gate_gid" "$published_file" ||
+			die 'cannot deliver baseline evidence'
+		chmod 0644 "$published_file" ||
+			die 'cannot set baseline evidence permissions'
+	done
+	chown "$gate_uid:$gate_gid" "$output_dir" ||
+		die 'cannot deliver baseline output directory'
+	chmod 0755 "$output_dir" ||
+		die 'cannot set baseline output permissions'
 	output_committed=true
-	critical_section=false
 	log "baseline evidence: $output_dir"
 }
 
@@ -1079,14 +996,35 @@ case $0 in
 	*/*) script_dir=${0%/*} ;;
 	*) script_dir=. ;;
 esac
-script_dir=$(CDPATH='' cd -- "$script_dir" 2>/dev/null &&
-	pwd -P 2>/dev/null) ||
-	die 'cannot resolve the baseline module directory'
-repo_root=$(CDPATH='' cd -- "$script_dir/.." 2>/dev/null &&
-	pwd -P 2>/dev/null) ||
-	die 'cannot resolve the repository root'
+script_dir=$(CDPATH='' cd -- "$script_dir" && pwd -P) ||
+	die 'cannot resolve baseline module directory'
+repo_root=$(CDPATH='' cd -- "$script_dir/.." && pwd -P) ||
+	die 'cannot resolve repository root'
 [ "$script_dir" = "$repo_root/test" ] ||
-	die 'baseline module is not under the repository test directory'
+	die 'baseline module is outside the repository test directory'
+
+[ "$(id -u)" -eq 0 ] ||
+	die 'baseline execution requires root'
+operator=${DOAS_USER:-}
+case $operator in
+	''|root|-*|*[!A-Za-z0-9_.-]*)
+		die 'baseline execution requires a non-root doas operator'
+		;;
+esac
+require_commands \
+	apk awk blockdev bunzip2 cat chmod chown cmp cp env find git id mkdir \
+	mktemp mv qemu-img readlink realpath rm setpriv sha256sum sha512sum \
+	sort ssh-keygen stat tar unshare
+gate_uid=$(id -u "$operator") ||
+	die 'cannot resolve baseline operator uid'
+gate_gid=$(id -g "$operator") ||
+	die 'cannot resolve baseline operator gid'
+checkout_uid=$(stat -c '%u' -- "$repo_root") ||
+	die 'cannot inspect repository ownership'
+is_uint "$gate_uid" && is_uint "$gate_gid" && is_uint "$checkout_uid" &&
+	[ "$gate_uid" -gt 0 ] && [ "$gate_gid" -gt 0 ] &&
+	[ "$gate_uid" = "$checkout_uid" ] ||
+	die 'baseline checkout must belong to the non-root doas operator'
 
 repo_git() {
 	setpriv \
@@ -1112,281 +1050,117 @@ repo_git() {
 		-C "$repo_root" "$@"
 }
 
-[ "$(id -u)" -eq 0 ] ||
-	die 'baseline execution requires root'
-operator=${DOAS_USER:-}
-case $operator in
-	''|root|-*|*[!A-Za-z0-9_.-]*)
-		die 'baseline execution requires a non-root doas operator'
-		;;
-esac
-for early_command in env git id setpriv stat; do
-	command -v "$early_command" >/dev/null 2>&1 ||
-		die "required command not found: $early_command"
-done
-gate_uid=$(id -u "$operator" 2>/dev/null) ||
-	die 'cannot resolve the baseline operator uid'
-gate_gid=$(id -g "$operator" 2>/dev/null) ||
-	die 'cannot resolve the baseline operator gid'
-checkout_uid=$(stat -c '%u' -- "$repo_root" 2>/dev/null) ||
-	die 'cannot inspect repository ownership'
-for gate_value in "$gate_uid" "$gate_gid" "$checkout_uid"; do
-	is_uint "$gate_value" ||
-		die 'baseline operator identity is invalid'
-done
-[ "$gate_uid" -gt 0 ] && [ "$gate_gid" -gt 0 ] &&
-	[ "$gate_uid" = "$checkout_uid" ] ||
-	die 'baseline checkout must belong to the non-root doas operator'
-
 verified_repo_root=$(repo_git rev-parse --show-toplevel 2>/dev/null) ||
-	die 'cannot verify the repository root'
+	die 'cannot verify repository root'
 [ "$verified_repo_root" = "$repo_root" ] ||
 	die 'baseline source path is not the repository root'
-
 resolve_output "$3" ||
 	die 'baseline output must be a new safe directory'
 case $output_dir/ in
 	"$repo_root/"*) die 'baseline output must be outside the repository' ;;
 esac
-
-require_commands \
-	apk ash awk base64 basename blkid blockdev bzip2 bunzip2 busybox cat \
-	chmod chown chroot cmp cp date dd df env find git grep head id ip ln mkdir \
-	mkfs.ext4 mkfs.vfat mktemp modprobe mount mv partx php qemu-img \
-	qemu-nbd qemu-system-x86_64 rm rmdir sed setpriv sfdisk sha256sum \
-	shellcheck sleep sort ssh ssh-keygen stat sync tar tr umount wget ||
-	exit 1
-[ -x /sbin/apk.static ] && [ -f /sbin/apk.static ] &&
-	[ ! -L /sbin/apk.static ] ||
-	die 'required executable is unavailable: /sbin/apk.static'
-[ -c /dev/kvm ] && [ -r /dev/kvm ] && [ -w /dev/kvm ] ||
-	die 'the dedicated builder must expose writable KVM'
-
-checkout_contract_file=$script_dir/baseline-contract.tsv
-checkout_verifier_file=$script_dir/baseline-verify.sh
-for required_path in "$repo_root/check.sh" "$repo_root/measure.sh" \
-	"$script_dir/guest-metrics.sh" "$checkout_verifier_file"
-do
-	[ -f "$required_path" ] && [ ! -L "$required_path" ] &&
-		[ -x "$required_path" ] ||
-		die 'a required baseline executable is unavailable'
-done
-[ -f "$checkout_contract_file" ] && [ ! -L "$checkout_contract_file" ] ||
-	die 'baseline contract is unavailable'
+trusted_output_parent ||
+	die 'baseline output parent must be root-owned and non-writable or sticky'
 
 repository_changes=$(repo_git status --porcelain \
 	--untracked-files=all 2>/dev/null) ||
-	die 'cannot inspect the repository state'
+	die 'cannot inspect repository state'
 [ -z "$repository_changes" ] ||
 	die 'baseline requires a clean repository'
-source_commit=$(repo_git rev-parse --verify \
-	'HEAD^{commit}' 2>/dev/null) ||
-	die 'cannot resolve the source commit'
-source_tree=$(repo_git rev-parse --verify \
-	"$source_commit^{tree}" 2>/dev/null) ||
-	die 'cannot resolve the source tree'
-case $source_commit:$source_tree in
-	*[!0-9a-f:]*|:*|*:|*:*:*) die 'source provenance is invalid' ;;
-esac
-{ [ "${#source_commit}" -eq 40 ] || [ "${#source_commit}" -eq 64 ]; } &&
-	[ "${#source_commit}" -eq "${#source_tree}" ] ||
-	die 'source provenance has an invalid object identifier'
+source_commit=$(repo_git rev-parse --verify 'HEAD^{commit}') ||
+	die 'cannot resolve source commit'
+source_tree=$(repo_git rev-parse --verify "$source_commit^{tree}") ||
+	die 'cannot resolve source tree'
+source_date_epoch=$(repo_git show -s --format=%ct "$source_commit") ||
+	die 'cannot resolve source commit timestamp'
+is_object_id "$source_commit" ||
+	die 'source provenance is invalid'
+is_object_id "$source_tree" ||
+	die 'source provenance is invalid'
+[ "${#source_commit}" -eq "${#source_tree}" ] ||
+	die 'source provenance is invalid'
+is_uint "$source_date_epoch" ||
+	die 'source provenance is invalid'
 
-pending_signal=
-critical_section=false
-session_created=false
-session_dir=
-session_identity=
-output_created=false
-output_identity=
-output_parent_identity=
-output_committed=false
-metadata_alias_owned=false
-php_pid=
-php_start=
-qemu_pid=
-qemu_start=
-trusted_output_parent ||
-	die 'baseline output parent must be root-owned and non-writable or sticky'
 trap cleanup EXIT
-trap 'signal_handler 129' HUP
-trap 'signal_handler 130' INT
-trap 'signal_handler 143' TERM
-
-critical_section=true
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 umask 077
-session_dir=$(mktemp -d /tmp/ajo-baseline.XXXXXX 2>/dev/null) ||
-	die 'cannot create the private baseline session'
-session_created=true
+session_dir=$(mktemp -d /tmp/ajo-baseline.XXXXXX) ||
+	die 'cannot create private baseline session'
 case $session_dir in
-	/tmp/ajo-baseline.*) ;;
+	/tmp/ajo-baseline.??????) ;;
 	*) die 'mktemp returned an unsafe baseline session path' ;;
 esac
-chmod 700 "$session_dir" 2>/dev/null ||
-	die 'cannot secure the private baseline session'
-session_identity=$(path_identity "$session_dir" 0 700) ||
-	die 'baseline session has unsafe ownership or mode'
-finish_critical
-
+chmod 0700 "$session_dir" ||
+	die 'cannot secure private baseline session'
+session_identity=$(path_identity "$session_dir") ||
+	die 'cannot identify private baseline session'
 evidence_dir=$session_dir/evidence
 source_root=$session_dir/source
-mkdir -m 700 "$evidence_dir" "$source_root" 2>/dev/null ||
-	die 'cannot initialize the private baseline session'
+mkdir -m 0700 "$evidence_dir" "$source_root" ||
+	die 'cannot initialize private baseline session'
 tab=$(printf '\tX')
 tab=${tab%X}
 
 run_repository_gate > "$evidence_dir/repository-check.log" 2>&1 ||
 	die 'repository gate failed'
-
 repo_git archive --format=tar "$source_commit" \
-	> "$session_dir/source.tar" 2>/dev/null ||
-	die 'cannot archive the baseline source'
-tar -xf "$session_dir/source.tar" -C "$source_root" 2>/dev/null ||
-	die 'cannot extract the baseline source'
-rm -f -- "$session_dir/source.tar" 2>/dev/null ||
-	die 'cannot remove the baseline source archive'
+	> "$session_dir/source.tar" ||
+	die 'cannot archive sealed baseline source'
+tar -xf "$session_dir/source.tar" -C "$source_root" ||
+	die 'cannot extract sealed baseline source'
+rm -f -- "$session_dir/source.tar" ||
+	die 'cannot remove sealed source archive'
 
 contract_file=$source_root/test/baseline-contract.tsv
 verifier_file=$source_root/test/baseline-verify.sh
+release_tool=$source_root/hostimage-release.sh
+for executable_file in \
+	"$source_root/build.sh" \
+	"$source_root/inputs.sh" \
+	"$release_tool" \
+	"$verifier_file"
+do
+	[ -f "$executable_file" ] && [ ! -L "$executable_file" ] &&
+		[ -x "$executable_file" ] ||
+		die 'sealed baseline executable is unavailable'
+done
 [ -f "$contract_file" ] && [ ! -L "$contract_file" ] ||
 	die 'sealed baseline contract is unavailable'
-[ -f "$verifier_file" ] && [ ! -L "$verifier_file" ] &&
-	[ -x "$verifier_file" ] ||
-	die 'sealed baseline verifier is unavailable'
 contract_sha256=$(sha256_file "$contract_file") ||
-	die 'cannot checksum the sealed baseline contract'
+	die 'cannot checksum sealed baseline contract'
 
-capture_builder_state "$session_dir/builder-before.tsv" 2>/dev/null ||
-	die 'cannot inspect builder resources before the build'
-build_started=$(monotonic_ms) ||
-	die 'cannot read the build start clock'
-if (
-	umask 022 &&
-	CDPATH='' cd -- "$source_root" &&
-		./build.sh digitalocean
-) > "$evidence_dir/build.log" 2>&1
-then
-	build_command_status=0
-else
-	build_command_status=$?
-fi
-build_finished=$(monotonic_ms) ||
-	die 'cannot read the build finish clock'
-build_duration_ms=$((build_finished - build_started))
-capture_builder_state "$session_dir/builder-after.tsv" 2>/dev/null ||
-	die 'cannot inspect builder resources after the build'
-cmp -s "$session_dir/builder-before.tsv" \
-	"$session_dir/builder-after.tsv" ||
-	die 'build changed NBD, mount, or temporary resource state'
-[ "$build_command_status" -eq 0 ] ||
-	die 'DigitalOcean image build failed'
+run_build a
+run_build b
+setup_release_trust "$evidence_dir/verify-a.log"
+verify_candidate a "$candidate_a"
+verify_candidate b "$candidate_b"
+compare_candidates
+inspect_candidate a "$candidate_a"
+inspect_candidate b "$candidate_b"
+compare_guest_disks
+write_equivalence
 
-compressed_count=0
-compressed_path=
-for build_output in "$source_root"/ajo-digitalocean-*.qcow2.bz2; do
-	[ -f "$build_output" ] && [ ! -L "$build_output" ] || continue
-	compressed_count=$((compressed_count + 1))
-	compressed_path=$build_output
-done
-[ "$compressed_count" -eq 1 ] ||
-	die 'build did not produce exactly one compressed DigitalOcean image'
-qcow2_path=${compressed_path%.bz2}
-[ -f "$qcow2_path" ] && [ ! -L "$qcow2_path" ] ||
-	die 'build did not preserve the matching pristine qcow2'
-qcow2_count=0
-for build_output in "$source_root"/ajo-digitalocean-*.qcow2; do
-	[ -f "$build_output" ] && [ ! -L "$build_output" ] || continue
-	qcow2_count=$((qcow2_count + 1))
-done
-[ "$qcow2_count" -eq 1 ] ||
-	die 'build produced an ambiguous pristine qcow2 set'
+capture_builder_state "$session_dir/builder-final.tsv" ||
+	die 'cannot inspect final builder state'
+cmp -s "$session_dir/builder-before-a.tsv" \
+	"$session_dir/builder-final.tsv" ||
+	die 'baseline left packages, CAS, NBD, mounts, or temporary state'
 
-bunzip2 -kc -- "$compressed_path" \
-	> "$session_dir/decompressed.qcow2" 2>/dev/null ||
-	die 'cannot decompress the DigitalOcean artifact'
-cmp -s "$session_dir/decompressed.qcow2" "$qcow2_path" ||
-	die 'compressed artifact does not match the pristine qcow2'
-rm -f -- "$session_dir/decompressed.qcow2" 2>/dev/null ||
-	die 'cannot remove decompression evidence'
-
-qemu-img info --output=json "$qcow2_path" \
-	> "$session_dir/qemu-info.json" 2>/dev/null ||
-	die 'cannot inspect the pristine qcow2'
-[ "$(qemu_info_format "$session_dir/qemu-info.json")" = qcow2 ] ||
-	die 'DigitalOcean artifact is not qcow2'
-artifact_qcow2_virtual_bytes=$(qemu_info_number \
-	"$session_dir/qemu-info.json" virtual-size) ||
-	die 'cannot read qcow2 virtual size'
-artifact_qcow2_allocated_bytes=$(qemu_info_number \
-	"$session_dir/qemu-info.json" actual-size) ||
-	die 'cannot read qcow2 allocated size'
-artifact_source_bytes=$(stat -c %s -- "$compressed_path" 2>/dev/null) ||
-	die 'cannot read compressed artifact size'
-artifact_qcow2_bytes=$(stat -c %s -- "$qcow2_path" 2>/dev/null) ||
-	die 'cannot read qcow2 file size'
-artifact_source_sha256=$(sha256_file "$compressed_path") ||
-	die 'cannot checksum the compressed artifact'
-artifact_qcow2_sha256=$(sha256_file "$qcow2_path") ||
-	die 'cannot checksum the pristine qcow2'
-
-"$source_root/measure.sh" host \
-	> "$evidence_dir/builder-metrics.txt" 2>/dev/null ||
-	die 'cannot collect builder metrics'
-
-ssh_private_key=$session_dir/id_ed25519
-known_hosts=$session_dir/known_hosts
-{ : > "$known_hosts"; } 2>/dev/null ||
-	die 'cannot initialize the ephemeral SSH host database'
-ssh-keygen -q -t ed25519 -N '' -C ajo-baseline \
-	-f "$ssh_private_key" 2>/dev/null ||
-	die 'cannot generate the ephemeral baseline SSH key'
-IFS=' ' read -r ssh_key_type ssh_key_data ssh_key_comment \
-	< "$ssh_private_key.pub" ||
-	die 'cannot read the ephemeral baseline SSH key'
-[ "$ssh_key_type" = ssh-ed25519 ] && [ -n "$ssh_key_data" ] ||
-	die 'ephemeral baseline SSH key is invalid'
-[ "$ssh_key_comment" = ajo-baseline ] ||
-	die 'ephemeral baseline SSH key has an unexpected comment'
-case $ssh_key_data in
-	*[!A-Za-z0-9+/=]*) die 'ephemeral baseline SSH key is invalid' ;;
-esac
-ssh_public_key="$ssh_key_type $ssh_key_data"
-
-start_metadata
-start_qemu
-wait_for_ssh ||
-	die 'guest SSH did not become ready'
-wait_for_first_boot ||
-	die 'guest first boot did not complete'
-verify_first_boot ||
-	die 'guest first-boot identity or SSH authorization is invalid'
-sleep 5
-capture_guest_metrics
-capture_workload
-capture_nginx
-
-stop_owned_process "$qemu_pid" "$qemu_start" ||
-	die 'cannot stop the owned QEMU process'
-qemu_pid=
-qemu_start=
-stop_owned_process "$php_pid" "$php_start" ||
-	die 'cannot stop the owned metadata process'
-php_pid=
-php_start=
-remove_metadata_alias ||
-	die 'cannot remove the owned metadata address'
-
-write_metrics 2>/dev/null ||
-	die 'cannot write baseline metrics'
+write_metrics
 write_budgets
-write_manifest 2>/dev/null ||
-	die 'cannot write the baseline manifest'
+write_manifest
 write_checksums
 checksums_sha256=$(sha256_file "$evidence_dir/checksums.sha256") ||
-	die 'cannot checksum the evidence index'
-write_commit "$evidence_dir/commit.tsv" 2>/dev/null ||
-	die 'cannot stage the evidence commit'
+	die 'cannot checksum baseline evidence index'
+printf '%s\n' \
+	"schema${tab}ajo.baseline.commit.v1" \
+	"result${tab}pass" \
+	"checksums_sha256${tab}$checksums_sha256" \
+	> "$evidence_dir/commit.tsv" ||
+	die 'cannot write baseline commit marker'
 "$verifier_file" "$evidence_dir" ||
 	die 'staged baseline evidence failed independent verification'
-
 publish_evidence

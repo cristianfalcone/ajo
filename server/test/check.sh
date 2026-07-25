@@ -70,9 +70,16 @@ cp "$subject" "$fixture_repo/check.sh"
 cp "$script_dir/check.sh" "$fixture_repo/test/check.sh"
 chmod +x "$fixture_repo/check.sh"
 printf 'clean\n' > "$fixture_repo/README.md"
-for contract_test in test.test.sh inputs.test.sh measure.test.sh \
-	guest-metrics.test.sh baseline-verify.test.sh baseline.test.sh
-do
+contract_tests='
+test.test.sh
+inputs.test.sh
+build.test.sh
+hostimage-release.test.sh
+measure.test.sh
+guest-metrics.test.sh
+baseline-verify.test.sh
+baseline.test.sh'
+for contract_test in $contract_tests; do
 	printf '%s\n' '#!/bin/sh' 'exit 0' > "$fixture_repo/test/$contract_test"
 	chmod +x "$fixture_repo/test/$contract_test"
 done
@@ -83,7 +90,8 @@ git -C "$fixture_repo" config user.email ajo-check-test.invalid
 git -C "$fixture_repo" config core.autocrlf false
 git -C "$fixture_repo" add check.sh README.md \
 	test/test.test.sh test/measure.test.sh test/guest-metrics.test.sh \
-	test/inputs.test.sh test/baseline-verify.test.sh test/baseline.test.sh
+	test/inputs.test.sh test/build.test.sh test/hostimage-release.test.sh \
+	test/baseline-verify.test.sh test/baseline.test.sh
 git -C "$fixture_repo" commit -qm fixture
 
 test_shell=$(command -v sh)

@@ -1,15 +1,16 @@
 #!/bin/sh
-# Build Alpine Linux images for multiple cloud providers
-set -e
+# Build Alpine Linux images for the supported provider profiles.
+set -eu
 
-PROGNAME="build"
+LC_ALL=C
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export LC_ALL PATH
 
-# Track installed packages for cleanup
-INSTALLED_PKGS=""
+PROGNAME=build
 
 prefix_stream() {
-	local prefix="$1"
-	local line
+	prefix=$1
+	line=
 
 	while IFS= read -r line || [ -n "$line" ]; do
 		printf '%s%s\n' "$prefix" "$line"
@@ -20,10 +21,6 @@ log() {
 	printf '%s\n' "$@" | prefix_stream '[ajo] '
 }
 
-warning() {
-	printf '%s\n' "$@" | prefix_stream '[ajo] [warning] ' >&2
-}
-
 error() {
 	printf '%s\n' "$@" | prefix_stream '[ajo] [error] ' >&2
 }
@@ -32,25 +29,24 @@ usage_text() {
 	cat <<EOF
 Usage: $PROGNAME [provider]
 
-Build Alpine Linux cloud image for specified provider.
-Requires Alpine Linux host system.
+Build an Alpine Linux image for one provider profile.
+Requires a prepared Alpine Linux builder.
 
 Providers:
-  aws           Amazon Web Services (EC2)
-  azure         Microsoft Azure
-  gcp           Google Cloud Platform
-  digitalocean  DigitalOcean (default)
-  all           Build for all providers
+  digitalocean  active sealed HostImage profile (default)
+  aws           frozen legacy profile
+  azure         frozen legacy profile
+  gcp           frozen legacy profile
+  all           legacy multi-provider build
 
 Example:
-  $PROGNAME aws
+  $PROGNAME digitalocean
   $PROGNAME all
-
 EOF
 }
 
 usage() {
-	local status="$1"
+	status=$1
 
 	if [ "$status" -eq 0 ]; then
 		usage_text | prefix_stream '[ajo] '
@@ -62,13 +58,12 @@ usage() {
 
 die() {
 	error "$@"
-	cleanup_packages
 	exit 1
 }
 
 parse_args() {
 	[ "$#" -le 1 ] || {
-		error 'Expected at most one provider argument'
+		error 'expected at most one provider argument'
 		usage 2
 	}
 
@@ -77,204 +72,251 @@ parse_args() {
 			usage 0
 			;;
 		aws|azure|gcp|digitalocean|all)
-			PROVIDER="${1:-digitalocean}"
+			provider=${1:-digitalocean}
 			;;
 		*)
-			error 'Unknown provider. Expected aws, azure, gcp, digitalocean, or all'
+			error 'unknown provider: expected aws, azure, gcp, digitalocean, or all'
 			usage 2
 			;;
 	esac
 }
 
-# Check if command exists
-has_cmd() {
-	command -v "$1" >/dev/null 2>&1
-}
-
-# Cleanup installed packages
-cleanup_packages() {
-	[ -z "$INSTALLED_PKGS" ] && return 0
-
-	log "Cleaning up installed packages..."
-	# The package set is an internal space-delimited list.
-	# shellcheck disable=SC2086
-	apk del $INSTALLED_PKGS 2>/dev/null || warning "Failed to remove some packages"
-	log "Cleanup completed"
-}
-
-# Install missing dependencies (Alpine Linux only)
-check_and_install_deps() {
-	log "Checking build dependencies..."
-
-	# Required commands
-	local required_cmds="qemu-img qemu-nbd sfdisk partx mkfs.ext4 mkfs.vfat"
-	local missing=""
-
-	for cmd in $required_cmds; do
-		has_cmd "$cmd" || missing="$missing $cmd"
-	done
-
-	[ -z "$missing" ] && {
-		log "All dependencies satisfied"
-		return 0
-	}
-
-	log "Missing dependencies:$missing"
-
-	# Install with apk (Alpine Linux)
-	local packages="qemu-img qemu-system-x86_64 e2fsprogs dosfstools util-linux syslinux"
-	log "Installing packages with apk..."
-	# The package set is an internal space-delimited list.
-	# shellcheck disable=SC2086
-	apk add --no-cache $packages || die "Failed to install dependencies"
-	INSTALLED_PKGS="$packages"
-
-	log "Dependencies installed successfully"
-}
-
-# Convert qcow2 to provider-specific format
-convert_image() {
-	local provider="$1"
-	local src="$2"
-	local dst="$3"
-
-	case "$provider" in
-		aws)
-			log "Converting to raw format for AWS..."
-			qemu-img convert -f qcow2 -O raw "$src" "$dst"
-			;;
-		azure)
-			log "Converting to VHD format for Azure..."
-			# Azure requires 1MB alignment - force_size ensures this
-			qemu-img convert -f qcow2 -O vpc -o subformat=fixed,force_size "$src" "$dst"
-			;;
-		gcp)
-			log "Converting to raw format for GCP..."
-			local temp_dir
-			temp_dir=$(mktemp -d)
-			qemu-img convert -f qcow2 -O raw "$src" "$temp_dir/disk.raw"
-
-			# GCP requires size to be a multiple of 1GB (IMAGE_SIZE=2G aligns naturally)
-			log "Aligning disk size to 1GB boundary..."
-			local current_size target_size
-			current_size=$(stat -c%s "$temp_dir/disk.raw")
-			target_size=$(( ((current_size + 1073741823) / 1073741824) * 1073741824 ))
-			truncate -s "$target_size" "$temp_dir/disk.raw"
-			log "Aligned to $target_size bytes"
-
-			# Create tar.gz with oldgnu format (required by GCP)
-			log "Creating tar.gz archive..."
-
-			# GCP requires GNU tar with --format=oldgnu (BusyBox tar doesn't support it)
-			if ! tar --format=oldgnu --version >/dev/null 2>&1; then
-				log "Installing GNU tar (required for GCP image format)..."
-				apk add --no-cache tar || die "Failed to install tar"
-				INSTALLED_PKGS="$INSTALLED_PKGS tar"
-			fi
-
-			tar --format=oldgnu -Sczf "$dst" -C "$temp_dir" disk.raw
-			rm -rf "$temp_dir"
-			;;
-		digitalocean)
-			log "Compressing qcow2 for DigitalOcean..."
-			bzip2 -zkf "$src"
-			mv "${src}.bz2" "$dst"
-			;;
+validate_object_id() {
+	case ${#1} in
+		40|64) ;;
+		*) return 1 ;;
+	esac
+	case $1 in
+		*[!0-9a-f]*) return 1 ;;
 	esac
 }
 
-# Build image for specific provider
-build_for_provider() {
-	local provider="$1"
-	local base_name="ajo-${provider}-${TIMESTAMP}"
-	local qcow2_image="${base_name}.qcow2"
-	local provider_script="./providers/${provider}.sh"
-	local boot_mode final_image
+validate_uint() {
+	case $1 in
+		0|[1-9][0-9]*) ;;
+		*) return 1 ;;
+	esac
+}
 
-	log "Building image for $provider..."
-
-	# Configure provider settings
-	case "$provider" in
-		aws)
-			boot_mode="uefi"
-			final_image="${base_name}.raw"
-			;;
-		azure)
-			boot_mode="uefi"
-			final_image="${base_name}.vhd"
-			;;
-		gcp)
-			boot_mode="uefi"
-			final_image="${base_name}.tar.gz"
-			;;
-		digitalocean)
-			boot_mode="bios"
-			final_image="${base_name}.qcow2.bz2"
-			;;
+resolve_script_dir() {
+	case $0 in
+		*/*) script_path=$0 ;;
 		*)
-			die "Unknown provider: $provider"
+			script_path=$(command -v "$0") ||
+				die 'cannot resolve build command path'
 			;;
 	esac
-
-	export BOOT_MODE="$boot_mode"
-	AJO_IMAGE_PROFILE="$provider"
-	export AJO_IMAGE_PROFILE
-	local boot_mode_upper
-	boot_mode_upper=$(printf '%s\n' "$boot_mode" | tr '[:lower:]' '[:upper:]')
-	log "Using $boot_mode_upper boot mode"
-
-	# Create combined setup script
-	temp_setup=$(mktemp)
-	cat > "$temp_setup" <<'SETUP_EOF'
-#!/bin/sh
-set -e
-SETUP_EOF
-
-	cat providers/common.sh >> "$temp_setup"
-	cat "$provider_script" >> "$temp_setup"
-	chmod +x "$temp_setup"
-
-	# Export project directory for use in provider scripts
-	PROJECT_DIR=$(pwd)
-	export PROJECT_DIR
-
-	# Build base image
-	./make.sh "$qcow2_image" "$temp_setup"
-	rm -f "$temp_setup"
-
-	# Convert to provider format
-	convert_image "$provider" "$qcow2_image" "$final_image"
-
-	# Clean up intermediate qcow2
-	[ "$provider" != "digitalocean" ] && rm -f "$qcow2_image"
-
-	log "Image built successfully: $final_image"
+	script_path=$(realpath "$script_path") ||
+		die 'cannot resolve build command path'
+	[ -f "$script_path" ] && [ ! -L "$script_path" ] ||
+		die 'build command path is invalid'
+	script_dir=${script_path%/*}
+	[ -n "$script_dir" ] || script_dir=.
+	script_dir=$(CDPATH='' cd -- "$script_dir" && pwd -P) ||
+		die 'cannot resolve build command directory'
 }
 
-# Parse before probing or installing host dependencies.
+source_git() {
+	env -i \
+		HOME=/nonexistent \
+		LC_ALL=C \
+		PATH="$PATH" \
+		GIT_CONFIG_NOSYSTEM=1 \
+		GIT_CONFIG_GLOBAL=/dev/null \
+		GIT_NO_REPLACE_OBJECTS=1 \
+		git \
+		-c "safe.directory=$script_dir" \
+		-c core.hooksPath=/dev/null \
+		-c core.fsmonitor=false \
+		-C "$script_dir" "$@"
+}
+
+resolve_source_provenance() {
+	repo_root=
+	command -v git >/dev/null 2>&1 ||
+		die 'Git is required to authenticate HostImage source'
+	repo_root=$(source_git rev-parse --show-toplevel \
+		2>/dev/null || :)
+
+	if [ "$repo_root" = "$script_dir" ]; then
+		source_status=$(source_git status \
+			--porcelain=v1 --untracked-files=all \
+			--ignore-submodules=all -- 2>/dev/null) ||
+			die 'cannot inspect source state'
+		[ -z "$source_status" ] ||
+			die 'source must be fully committed before building a HostImage'
+		AJO_SOURCE_COMMIT=$(source_git rev-parse \
+			--verify 'HEAD^{commit}') ||
+			die 'cannot resolve source commit'
+		AJO_SOURCE_TREE=$(source_git rev-parse \
+			--verify 'HEAD^{tree}') ||
+			die 'cannot resolve source tree'
+		SOURCE_DATE_EPOCH=$(source_git show -s \
+			--format=%ct "$AJO_SOURCE_COMMIT") ||
+			die 'cannot resolve source commit timestamp'
+		AJO_SOURCE_PROVENANCE=git-verified
+	else
+		AJO_SOURCE_COMMIT=${AJO_SOURCE_COMMIT:-}
+		AJO_SOURCE_TREE=${AJO_SOURCE_TREE:-}
+		SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-}
+		[ -n "$AJO_SOURCE_COMMIT" ] &&
+			[ -n "$AJO_SOURCE_TREE" ] &&
+			[ -n "$SOURCE_DATE_EPOCH" ] ||
+			die 'source provenance is unavailable'
+		AJO_SOURCE_PROVENANCE=archive-declared
+	fi
+
+	validate_object_id "$AJO_SOURCE_COMMIT" ||
+		die 'source commit is invalid'
+	validate_object_id "$AJO_SOURCE_TREE" ||
+		die 'source tree is invalid'
+	validate_uint "$SOURCE_DATE_EPOCH" ||
+		die 'source commit timestamp is invalid'
+	export AJO_SOURCE_COMMIT AJO_SOURCE_TREE SOURCE_DATE_EPOCH
+	export AJO_SOURCE_PROVENANCE
+}
+
+build_digitalocean() {
+	resolve_source_provenance
+	output_parent=$(pwd -P) ||
+		die 'cannot resolve image output directory'
+	input_cache=${AJO_INPUT_CACHE:-/var/cache/ajo-inputs}
+	image_module=$script_dir/digitalocean-image.sh
+	[ -f "$image_module" ] && [ ! -L "$image_module" ] &&
+		[ -x "$image_module" ] ||
+		die 'DigitalOcean HostImage module is unavailable'
+	log 'building the sealed DigitalOcean HostImage'
+	env -i \
+		HOME=/nonexistent \
+		LC_ALL=C \
+		PATH="$PATH" \
+		TZ=UTC \
+		AJO_INPUT_CACHE="$input_cache" \
+		AJO_SOURCE_COMMIT="$AJO_SOURCE_COMMIT" \
+		AJO_SOURCE_TREE="$AJO_SOURCE_TREE" \
+		AJO_SOURCE_PROVENANCE="$AJO_SOURCE_PROVENANCE" \
+		SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" \
+		"$image_module" run "$output_parent"
+}
+
+check_legacy_dependencies() {
+	legacy_dependency_profile=$1
+	missing=
+	for command_name in \
+		bzip2 mkfs.ext4 mkfs.vfat qemu-img qemu-nbd sfdisk \
+		partx stat tar truncate
+	do
+		if ! command -v "$command_name" >/dev/null 2>&1; then
+			missing="$missing $command_name"
+		fi
+	done
+	[ -z "$missing" ] ||
+		die "required legacy build commands are unavailable:$missing"
+	case $legacy_dependency_profile in
+		gcp|all)
+			tar --format=oldgnu --version >/dev/null 2>&1 ||
+				die 'GNU tar is required for the legacy GCP image format'
+			;;
+	esac
+}
+
+convert_legacy_image() {
+	legacy_provider=$1
+	source_image=$2
+	final_image=$3
+
+	case $legacy_provider in
+		aws)
+			log 'converting the legacy AWS image to raw'
+			qemu-img convert -f qcow2 -O raw \
+				"$source_image" "$final_image"
+			;;
+		azure)
+			log 'converting the legacy Azure image to fixed VHD'
+			qemu-img convert -f qcow2 -O vpc \
+				-o subformat=fixed,force_size \
+				"$source_image" "$final_image"
+			;;
+		gcp)
+			log 'converting the legacy GCP image to raw'
+			legacy_temp=$(mktemp -d /tmp/ajo-gcp.XXXXXX) ||
+				die 'cannot create legacy GCP conversion workspace'
+			qemu-img convert -f qcow2 -O raw \
+				"$source_image" "$legacy_temp/disk.raw"
+			current_size=$(stat -c '%s' "$legacy_temp/disk.raw")
+			target_size=$((
+				(current_size + 1073741823) /
+					1073741824 * 1073741824
+			))
+			truncate -s "$target_size" "$legacy_temp/disk.raw"
+			tar --format=oldgnu -Sczf "$final_image" \
+				-C "$legacy_temp" disk.raw
+			rm -rf -- "$legacy_temp"
+			;;
+	esac
+}
+
+build_legacy_provider() {
+	legacy_provider=$1
+	base_name=ajo-$legacy_provider-$legacy_timestamp
+	qcow2_image=$base_name.qcow2
+	provider_script=$script_dir/providers/$legacy_provider.sh
+
+	case $legacy_provider in
+		aws)
+			boot_mode=uefi
+			final_image=$base_name.raw
+			;;
+		azure)
+			boot_mode=uefi
+			final_image=$base_name.vhd
+			;;
+		gcp)
+			boot_mode=uefi
+			final_image=$base_name.tar.gz
+			;;
+		*) die "unknown legacy provider: $legacy_provider" ;;
+	esac
+
+	log "building frozen legacy profile: $legacy_provider"
+	temp_setup=$(mktemp /tmp/ajo-setup.XXXXXX) ||
+		die 'cannot create legacy setup script'
+	{
+		printf '%s\n' '#!/bin/sh' 'set -e'
+		cat "$script_dir/providers/common.sh"
+		cat "$provider_script"
+	} > "$temp_setup"
+	chmod 0700 "$temp_setup"
+
+	BOOT_MODE=$boot_mode
+	AJO_IMAGE_PROFILE=$legacy_provider
+	PROJECT_DIR=$script_dir
+	export BOOT_MODE AJO_IMAGE_PROFILE PROJECT_DIR
+	"$script_dir/make.sh" "$qcow2_image" "$temp_setup"
+	rm -f -- "$temp_setup"
+	convert_legacy_image "$legacy_provider" "$qcow2_image" "$final_image"
+	rm -f -- "$qcow2_image"
+	log "legacy image built: $final_image"
+}
+
+resolve_script_dir
 parse_args "$@"
-TIMESTAMP=$(date +%Y-%m-%d-%H%M)
 
-# Trap cleanup on exit
-trap cleanup_packages EXIT INT TERM
-
-# Main
-log "ajo - Alpine Linux Cloud Image Builder"
-
-# Check and install dependencies
-check_and_install_deps
-
-case "$PROVIDER" in
-	aws|azure|gcp|digitalocean)
-		build_for_provider "$PROVIDER"
+case $provider in
+	digitalocean)
+		build_digitalocean
+		;;
+	aws|azure|gcp)
+		legacy_timestamp=$(date +%Y-%m-%d-%H%M)
+		check_legacy_dependencies "$provider"
+		build_legacy_provider "$provider"
 		;;
 	all)
-		for provider in aws azure gcp digitalocean; do
-			log "Building for $provider..."
-			build_for_provider "$provider"
+		legacy_timestamp=$(date +%Y-%m-%d-%H%M)
+		check_legacy_dependencies all
+		build_digitalocean
+		for legacy_provider in aws azure gcp; do
+			build_legacy_provider "$legacy_provider"
 		done
 		;;
 esac
-
-log "Build completed!"
-log "Temporary packages will be cleaned up automatically"

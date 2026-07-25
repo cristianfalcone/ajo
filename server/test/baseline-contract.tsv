@@ -1,68 +1,58 @@
-contract	ajo.baseline.contract.v1
-meta	manifest_schema	ajo.baseline.digitalocean.v3
-meta	metrics_schema	ajo.baseline.metrics.v1
-meta	budgets_schema	ajo.baseline.budgets.v1
+contract	ajo.baseline.contract.v2
+meta	manifest_schema	ajo.baseline.digitalocean.v4
+meta	metrics_schema	ajo.baseline.metrics.v2
+meta	budgets_schema	ajo.baseline.budgets.v2
+meta	equivalence_schema	ajo.baseline.equivalence.v1
 meta	commit_schema	ajo.baseline.commit.v1
 file	required	manifest.tsv
 file	required	metrics.tsv
 file	required	budgets.tsv
+file	required	equivalence.tsv
 file	required	checksums.sha256
 file	required	repository-check.log
-file	required	build.log
-file	required	qemu.log
-file	required	builder-metrics.txt
-file	required	guest-metrics.tsv
-file	required	workload.tsv
-file	required	apk-installed.txt
-file	required	processes.txt
-file	required	services.txt
-file	required	world.txt
+file	required	build-a.log
+file	required	build-b.log
+file	required	verify-a.log
+file	required	verify-b.log
+file	required	qemu-img-a.log
+file	required	qemu-img-b.log
+file	required	qemu-img-compare.log
+file	required	manifest-a.tsv
+file	required	manifest-b.tsv
+file	required	inputs.lock
+file	required	release-roots
+file	required	release-trust
+file	required	release-trust.sig
+file	required	release-high-water
+file	required	release-a
+file	required	release-a.sig
+file	required	release-a.sha256
+file	required	release-b
+file	required	release-b.sig
+file	required	release-b.sha256
 file	control	commit.tsv
-evidence	builder-metrics.txt	text	ajo.metrics.host.v2
-evidence	guest-metrics.tsv	tsv	ajo.metrics.guest.v1
-evidence	workload.tsv	tsv	ajo.baseline.workload.v1
-guest_field	memory_total_kib	uint
-guest_field	filesystem_total_kib	uint
-guest_field	filesystem_used_kib	uint
-guest_field	filesystem_available_kib	uint
-guest_field	filesystem_reserved_kib	uint
-guest_field	package_count	uint
-guest_field	package_installed_bytes	uint
-guest_field	process_sampled_count	uint
-guest_field	process_skipped_count	uint
-guest_field	process_rss_sum_kib	uint
-guest_field	process_excluded_count	uint
-guest_field	openrc_runlevel_link_count	uint
-guest_field	openrc_enabled_service_count	uint
-guest_field	openrc_started_service_count	uint
-workload_field	reference	literal	docker.io/library/alpine@sha256:e0baf8c394150ac5a14925e179100519f5e37c53547f647acbd9f8eb3e5c4528
-workload_field	expected_digest	literal	sha256:e0baf8c394150ac5a14925e179100519f5e37c53547f647acbd9f8eb3e5c4528
-workload_field	resolved_digest	literal	sha256:e0baf8c394150ac5a14925e179100519f5e37c53547f647acbd9f8eb3e5c4528
-workload_field	pull_timeout_seconds	literal	600
-workload_field	pull_status	literal	pass
-workload_field	pull_duration_ms	metric_uint	podman_pull_duration_ms
-workload_field	start_timeout_seconds	literal	120
-workload_field	start_status	literal	pass
-workload_field	start_duration_ms	metric_uint	podman_start_duration_ms
-field	schema	literal	ajo.baseline.digitalocean.v3
+field	schema	literal	ajo.baseline.digitalocean.v4
 field	contract_sha256	sha256	-
 field	source_commit	git_oid	-
 field	source_tree	git_oid	-
 field	provider	literal	digitalocean
-field	profile	literal	ajo.baseline.digitalocean.phase2.v1
-field	memory_mib	literal	512
-field	cpu_count	literal	1
-field	qemu_machine	literal	q35
-field	qemu_acceleration	literal	kvm
-field	artifact_source_sha256	sha256	-
-field	artifact_qcow2_sha256	sha256	-
+field	profile	literal	ajo.baseline.digitalocean.phase5.v1
+field	build_count	literal	2
+field	network_status	literal	isolated
+field	inputs_bundle_status	literal	pass
+field	release_status	literal	pass
+field	equivalence_status	enum	byte-identical|structural-equivalent
+field	guest_disk_status	literal	byte-identical
+field	artifact_a_sha256	sha256	-
+field	artifact_b_sha256	sha256	-
+field	inputs_bundle_sha256	sha256	-
+field	inputs_lock_sha256	sha256	-
+field	rootfs_tree_sha256	sha256	-
+field	builder_toolchain_sha256	sha256	-
+field	rootfs_tree_scope	literal	gnu-tar-path-content-owner-mode-mtime-link-device-xattrs-acls
 field	repository_status	literal	pass
 field	build_status	literal	pass
-field	boot_status	literal	pass
-field	first_boot_status	literal	pass
-field	guest_metrics_status	literal	pass
-field	workload_status	literal	pass
-field	nginx_status	literal	pass
+field	inspection_status	literal	pass
 field	cleanup_status	literal	pass
 field	budget_status	literal	pass
 field	result	literal	pass
@@ -70,19 +60,11 @@ metric	artifact_source_bytes	uint	bytes	hard	le	104857600
 metric	artifact_qcow2_bytes	uint	bytes	hard	le	209715200
 metric	artifact_qcow2_allocated_bytes	uint	bytes	hard	le	209715200
 metric	artifact_qcow2_virtual_bytes	uint	bytes	hard	le	2147483648
+metric	artifact_b_source_bytes	uint	bytes	hard	le	104857600
+metric	artifact_b_qcow2_bytes	uint	bytes	hard	le	209715200
+metric	artifact_b_qcow2_allocated_bytes	uint	bytes	hard	le	209715200
+metric	artifact_b_qcow2_virtual_bytes	uint	bytes	hard	le	2147483648
 metric	filesystem_used_kib	uint	KiB	hard	le	196608
-metric	filesystem_reserved_kib	uint	KiB	hard	le	131072
 metric	package_count	uint	count	hard	le	112
-metric	package_installed_bytes	uint	bytes	hard	le	184549376
-metric	process_rss_sum_kib	uint	KiB	hard	le	73728
-metric	openrc_runlevel_link_count	uint	count	hard	le	16
-metric	openrc_enabled_service_count	uint	count	hard	le	16
-metric	openrc_started_service_count	uint	count	hard	le	14
-metric	build_duration_ms	uint	ms	monitor	le	45000
-metric	ssh_ready_duration_ms	uint	ms	monitor	le	10000
-metric	bootstrap_ready_duration_ms	uint	ms	monitor	le	10000
-metric	podman_pull_duration_ms	uint	ms	monitor	le	30000
-metric	podman_start_duration_ms	uint	ms	monitor	le	1000
-metric	nginx_total_ms	uint	ms	monitor	le	500
-metric	nginx_mean_us	uint	us	monitor	le	5000
-metric	nginx_requests_per_second	uint	requests_per_second	monitor	ge	200
+metric	build_a_duration_ms	uint	ms	monitor	le	45000
+metric	build_b_duration_ms	uint	ms	monitor	le	45000

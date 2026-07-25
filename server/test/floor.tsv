@@ -1,0 +1,33 @@
+contract	ajo.floor.contract.v1
+meta	source	ai/floor.md
+meta	ledger	ai/ledger.md
+meta	states	armed pending deferred
+meta	armed_requires	an existing PUBLISHABLE evidence path, never ignored local context
+meta	pending_requires	an owning step in ai/now.md
+meta	deferred_requires	a non-empty re-arming trigger
+floor	A1	A	pending	-	step 4	never fetch or execute user-data or vendor-data
+floor	A2	A	armed	digitalocean-image.sh	-	zero reusable credentials, host keys or machine-id in the image
+floor	A3	A	pending	-	step 5 adds the first cloud-touching command	every cloud mutation needs explicit authorization and one-session cleanup
+floor	A4	A	armed	check.sh	-	no secrets in code, image, logs, fixtures, docs or output
+floor	B1	B	pending	-	step 4	unique machine-id and Ed25519 host key per instance
+floor	B2	B	pending	-	step 4	first boot fails closed; no trap or cleanup writes ready
+floor	B3	B	pending	-	step 4	atomic write primitive for every sensitive file
+floor	B4	B	armed	test/build.test.sh	-	key-only access, root and password closed
+floor	B5	B	armed	test/build.test.sh	-	serial getty wired for out-of-band recovery; the drill itself is L14
+floor	B6	B	pending	-	step 6	nginx rejects unknown Host; IMDS unreachable from containers
+floor	B7	B	pending	-	step 4	grow verified by postcondition, degraded never loses SSH
+floor	L1	C	deferred	-	a machine you do not control builds or consumes an image	HostImageRelease signing ceremony with a durable identity
+floor	L2	C	deferred	-	a second verifier must verify an image it did not build	byte-identical reproducibility
+floor	L3	A	deferred	-	the first row of data that does not regenerate from git	backup, readback, restore drill, RPO and RTO
+floor	L4	B	deferred	-	the first host serves traffic someone else depends on	HostReplacement, fence, cutoff, IP move
+floor	L5	A	deferred	-	a second human account exists	passkeys, abilities, CSRF, audit
+floor	L6	A	deferred	-	the first host stores tier A data	ajo-ops hardware-UV, spare and recovery kit
+floor	L7	B	deferred	-	the third host, or hosted Git	SSH host CA with serial, principal and expiry
+floor	L8	C	deferred	-	hosted Git	full UnixIdentityPlan with subuid and subgid
+floor	L9	C	deferred	-	a second development machine exists	Podman matrix across Windows, macOS and Linux
+floor	L10	C	deferred	-	the second App, or the first domain bug that caused an outage	domain property tests, reconciler double activation
+floor	L11	C	deferred	-	a real size or boot-time regression is measured	hard package budget
+floor	L12	B	deferred	-	the first external user	100 zero-error canary cycles, RPO 1 min, RTO 60 min
+floor	L13	C	deferred	-	a second concrete profile proves the same contract	generic provider seam
+floor	L14	B	pending	-	step 5	Recovery ISO drill without the Droplet agent
+floor	L15	C	deferred	-	step 3 restores booting, so a guest can be measured again	guest resource budgets: idle RSS, OpenRC counts, reserved filesystem, installed bytes

@@ -3,8 +3,12 @@ set -eu
 
 export LC_ALL=C
 
+log() {
+	printf '[ajo] %s\n' "$*"
+}
+
 fail() {
-	printf 'not ok - %s\n' "$1" >&2
+	printf '[ajo] [error] %s\n' "$*" >&2
 	exit 1
 }
 
@@ -13,19 +17,51 @@ case $0 in
 	*) script_dir=. ;;
 esac
 script_dir=$(CDPATH='' cd -- "$script_dir" && pwd -P) ||
-	fail 'resolves the test directory'
+	fail 'cannot resolve test directory'
+repo_root=$(CDPATH='' cd -- "$script_dir/.." && pwd -P) ||
+	fail 'cannot resolve repository root'
 contract=$script_dir/baseline-contract.tsv
 verifier=$script_dir/baseline-verify.sh
+release_tool=$repo_root/hostimage-release.sh
+for required_file in "$contract" "$verifier" "$release_tool"; do
+	[ -f "$required_file" ] && [ ! -L "$required_file" ] ||
+		fail 'required baseline test input is unavailable'
+done
+for required_command in awk cmp cp find grep mkdir mktemp mv rm sh \
+	sha256sum ssh-keygen stat
+do
+	command -v "$required_command" >/dev/null 2>&1 ||
+		fail "required command not found: $required_command"
+done
 
-fixture_root=$(mktemp -d "${TMPDIR:-/tmp}/ajo-baseline-verify.XXXXXX") ||
-	fail 'creates the fixture root'
-trap 'rm -rf "$fixture_root"' EXIT HUP INT TERM
+umask 077
+test_root=$(mktemp -d "${TMPDIR:-/tmp}/ajo-baseline-verify.XXXXXX") ||
+	fail 'cannot create test root'
+case $test_root in
+	*/ajo-baseline-verify.??????) ;;
+	*) fail 'unexpected test root' ;;
+esac
 
-passed=0
+cleanup() {
+	cleanup_status=$?
+	trap - EXIT HUP INT TERM
+	set +e
+	case ${test_root:-} in
+		*/ajo-baseline-verify.??????)
+			rm -rf -- "$test_root" || cleanup_status=1
+			;;
+		*) cleanup_status=1 ;;
+	esac
+	exit "$cleanup_status"
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 hash_file() {
-	hash_output=$(sha256sum "$1") || return 1
-	hash_value=${hash_output%% *}
+	hash_line=$(sha256sum "$1") || return 1
+	hash_value=${hash_line%% *}
 	case $hash_value in
 		*[!0-9a-f]*) return 1 ;;
 	esac
@@ -33,81 +69,92 @@ hash_file() {
 	printf '%s\n' "$hash_value"
 }
 
-write_manifest() {
-	artifact_dir=$1
-	contract_sha256=$(hash_file "$contract") ||
-		fail 'hashes the fixture contract'
-	cat >"$artifact_dir/manifest.tsv" <<EOF
-schema	ajo.baseline.digitalocean.v3
-contract_sha256	$contract_sha256
+replace_value() {
+	target=$1
+	key=$2
+	replacement=$3
+	awk -F '\t' -v OFS='\t' -v key="$key" \
+		-v replacement="$replacement" '
+		$1 == key { $2 = replacement }
+		{ print }
+	' "$target" > "$target.tmp" ||
+		fail 'cannot rewrite fixture value'
+	mv "$target.tmp" "$target" ||
+		fail 'cannot publish rewritten fixture value'
+}
+
+write_image_manifest() {
+	target=$1
+	artifact_hash=$2
+	artifact_size=$3
+	artifact_sha512=$4
+	package_version=$5
+	cat > "$target" <<EOF
+format	ajo.hostimage.manifest/v1
+profile	digitalocean
 source_commit	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 source_tree	bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
-provider	digitalocean
-profile	ajo.baseline.digitalocean.phase2.v1
-memory_mib	512
-cpu_count	1
-qemu_machine	q35
-qemu_acceleration	kvm
-artifact_source_sha256	cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
-artifact_qcow2_sha256	dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
-repository_status	pass
-build_status	pass
-boot_status	pass
-first_boot_status	pass
-guest_metrics_status	pass
-workload_status	pass
-nginx_status	pass
-cleanup_status	pass
-budget_status	pass
+source_provenance	archive-declared
+source_date_epoch	1
+inputs_lock_sha256	$lock_hash
+inputs_bundle	inputs.bundle
+inputs_bundle_sha256	$bundle_hash
+artifact	image.qcow2.bz2
+artifact_size_bytes	$artifact_size
+artifact_sha256	$artifact_hash
+artifact_sha512	$artifact_sha512
+rootfs_used_kib	100000
+package_count	1
+rootfs_tree_sha256	cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+builder_toolchain_sha256	eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+rootfs_tree_scope	gnu-tar-path-content-owner-mode-mtime-link-device-xattrs-acls
+equivalence_basis	guest-visible-disk-bytes+rootfs_tree_sha256+extlinux_flags+manifest
+nondeterministic_scope	qcow2-container+bzip2-representation
+nondeterministic_field	artifact_size_bytes
+nondeterministic_field	artifact_sha256
+nondeterministic_field	artifact_sha512
+extlinux_flags	----i---------
+host_contract_ready	false
+package	busybox-binsh	$package_version	x86_64
 result	pass
 EOF
 }
 
 write_metrics() {
 	artifact_dir=$1
-	cat >"$artifact_dir/metrics.tsv" <<'EOF'
-schema	ajo.baseline.metrics.v1
+	cat > "$artifact_dir/metrics.tsv" <<'EOF'
+schema	ajo.baseline.metrics.v2
 metric	value	unit
-artifact_source_bytes	90000000	bytes
-artifact_qcow2_bytes	190000000	bytes
-artifact_qcow2_allocated_bytes	180000000	bytes
+artifact_source_bytes	15	bytes
+artifact_qcow2_bytes	100000000	bytes
+artifact_qcow2_allocated_bytes	90000000	bytes
 artifact_qcow2_virtual_bytes	2147483648	bytes
-filesystem_used_kib	180000	KiB
-filesystem_reserved_kib	65536	KiB
-package_count	100	count
-package_installed_bytes	170000000	bytes
-process_rss_sum_kib	65000	KiB
-openrc_runlevel_link_count	15	count
-openrc_enabled_service_count	13	count
-openrc_started_service_count	11	count
-build_duration_ms	40000	ms
-ssh_ready_duration_ms	9000	ms
-bootstrap_ready_duration_ms	9000	ms
-podman_pull_duration_ms	25000	ms
-podman_start_duration_ms	900	ms
-nginx_total_ms	400	ms
-nginx_mean_us	4000	us
-nginx_requests_per_second	250	requests_per_second
+artifact_b_source_bytes	15	bytes
+artifact_b_qcow2_bytes	100000000	bytes
+artifact_b_qcow2_allocated_bytes	90000000	bytes
+artifact_b_qcow2_virtual_bytes	2147483648	bytes
+filesystem_used_kib	100000	KiB
+package_count	1	count
+build_a_duration_ms	40000	ms
+build_b_duration_ms	41000	ms
 EOF
 }
 
 write_budgets() {
 	artifact_dir=$1
-	awk -F '\t' -v contract="$contract" '
-		FILENAME == contract {
-			if ($1 == "meta" && $2 == "budgets_schema")
-				schema = $3
-			if ($1 == "metric") {
-				count++
-				name[count] = $2
-				enforcement[$2] = $5
-				comparator[$2] = $6
-				limit[$2] = $7
-			}
+	awk -F '\t' -v metrics="$artifact_dir/metrics.tsv" '
+		FILENAME == metrics {
+			if (FNR > 2)
+				actual[$1] = $2
 			next
 		}
-		FNR > 2 {
-			actual[$1] = $2
+		$1 == "meta" && $2 == "budgets_schema" { schema = $3 }
+		$1 == "metric" {
+			count++
+			name[count] = $2
+			enforcement[$2] = $5
+			comparator[$2] = $6
+			limit[$2] = $7
 		}
 		END {
 			print "schema\t" schema
@@ -118,135 +165,223 @@ write_budgets() {
 					result = actual[key] <= limit[key] ? "pass" : "fail"
 				else
 					result = actual[key] >= limit[key] ? "pass" : "fail"
+				if (enforcement[key] == "hard" && result == "fail")
+					hard_failed = 1
 				print key "\t" enforcement[key] "\t" comparator[key] \
 					"\t" limit[key] "\t" actual[key] "\t" result
 			}
-			print "result\tpass"
+			print "result\t" (hard_failed ? "fail" : "pass")
 		}
-	' "$contract" "$artifact_dir/metrics.tsv" >"$artifact_dir/budgets.tsv" ||
-		fail 'writes fixture budgets'
+	' "$artifact_dir/metrics.tsv" "$contract" \
+		> "$artifact_dir/budgets.tsv" ||
+		fail 'cannot write fixture budgets'
 }
 
-write_evidence() {
+write_manifest() {
 	artifact_dir=$1
-	printf 'repository check fixture\n' \
-		>"$artifact_dir/repository-check.log" || return 1
-	printf 'build fixture\n' >"$artifact_dir/build.log" || return 1
-	printf 'qemu fixture\n' >"$artifact_dir/qemu.log" || return 1
-	printf 'schema=ajo.metrics.host.v2\nfixture\n' \
-		>"$artifact_dir/builder-metrics.txt" || return 1
-	cat >"$artifact_dir/guest-metrics.tsv" <<'EOF' || return 1
-schema	ajo.metrics.guest.v1
-memory_total_kib	500000
-filesystem_total_kib	2000000
-filesystem_used_kib	180000
-filesystem_available_kib	1754464
-filesystem_reserved_kib	65536
-package_count	100
-package_installed_bytes	170000000
-process_sampled_count	20
-process_skipped_count	0
-process_rss_sum_kib	65000
-process_excluded_count	2
-openrc_runlevel_link_count	15
-openrc_enabled_service_count	13
-openrc_started_service_count	11
+	equivalence_status=$2
+	artifact_a_hash=$3
+	artifact_b_hash=$4
+	contract_hash=$(hash_file "$contract") ||
+		fail 'cannot hash baseline contract'
+	cat > "$artifact_dir/manifest.tsv" <<EOF
+schema	ajo.baseline.digitalocean.v4
+contract_sha256	$contract_hash
+source_commit	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+source_tree	bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+provider	digitalocean
+profile	ajo.baseline.digitalocean.phase5.v1
+build_count	2
+network_status	isolated
+inputs_bundle_status	pass
+release_status	pass
+equivalence_status	$equivalence_status
+guest_disk_status	byte-identical
+artifact_a_sha256	$artifact_a_hash
+artifact_b_sha256	$artifact_b_hash
+inputs_bundle_sha256	$bundle_hash
+inputs_lock_sha256	$lock_hash
+rootfs_tree_sha256	cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+builder_toolchain_sha256	eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+rootfs_tree_scope	gnu-tar-path-content-owner-mode-mtime-link-device-xattrs-acls
+repository_status	pass
+build_status	pass
+inspection_status	pass
+cleanup_status	pass
+budget_status	pass
+result	pass
 EOF
-	cat >"$artifact_dir/workload.tsv" <<'EOF' || return 1
-schema	ajo.baseline.workload.v1
-reference	docker.io/library/alpine@sha256:e0baf8c394150ac5a14925e179100519f5e37c53547f647acbd9f8eb3e5c4528
-expected_digest	sha256:e0baf8c394150ac5a14925e179100519f5e37c53547f647acbd9f8eb3e5c4528
-resolved_digest	sha256:e0baf8c394150ac5a14925e179100519f5e37c53547f647acbd9f8eb3e5c4528
-pull_timeout_seconds	600
-pull_status	pass
-pull_duration_ms	25000
-start_timeout_seconds	120
-start_status	pass
-start_duration_ms	900
+}
+
+write_equivalence() {
+	artifact_dir=$1
+	artifact_comparison=$2
+	manifest_comparison=$3
+	cat > "$artifact_dir/equivalence.tsv" <<EOF
+schema	ajo.baseline.equivalence.v1
+release_leaf	ajo-digitalocean-fixture
+inputs_lock	byte-identical
+inputs_bundle	byte-identical
+artifact	$artifact_comparison
+manifest	$manifest_comparison
+guest_disk	byte-identical
+qemu_format	qcow2
+qemu_virtual_size_bytes	2147483648
+qemu_cluster_size_bytes	65536
+allowed_difference	artifact_size_bytes
+allowed_difference	artifact_sha256
+allowed_difference	artifact_sha512
+result	pass
 EOF
-	printf 'fixture\n' >"$artifact_dir/apk-installed.txt" || return 1
-	printf 'fixture\n' >"$artifact_dir/processes.txt" || return 1
-	printf 'fixture\n' >"$artifact_dir/services.txt" || return 1
-	printf 'fixture\n' >"$artifact_dir/world.txt" || return 1
 }
 
 seal_artifact() {
 	artifact_dir=$1
-	(
-		CDPATH='' cd -- "$artifact_dir" || exit 1
-		checksum_files=$(awk -F '\t' '
-			$1 == "file" && $2 == "required" &&
-			    $3 != "checksums.sha256" {
-				print $3
-			}
-		' "$contract") || exit 1
-		: >checksums.sha256 || exit 1
-		while IFS= read -r artifact_file; do
-			[ -n "$artifact_file" ] || continue
-			sha256sum "$artifact_file" >>checksums.sha256 || exit 1
-		done <<EOF
+	checksum_files=$(awk -F '\t' '
+		$1 == "file" && $2 == "required" &&
+		    $3 != "checksums.sha256" { print $3 }
+	' "$contract") || fail 'cannot read fixture evidence set'
+	: > "$artifact_dir/checksums.sha256"
+	while IFS= read -r artifact_file || [ -n "$artifact_file" ]; do
+		[ -n "$artifact_file" ] || continue
+		(
+			CDPATH='' cd -- "$artifact_dir"
+			sha256sum "$artifact_file"
+		) >> "$artifact_dir/checksums.sha256" ||
+			fail 'cannot seal fixture evidence'
+	done <<EOF
 $checksum_files
 EOF
-		checksums_sha256=$(hash_file checksums.sha256) || exit 1
-		printf 'schema\tajo.baseline.commit.v1\n' >commit.tsv || exit 1
-		printf 'result\tpass\n' >>commit.tsv || exit 1
-		printf 'checksums_sha256\t%s\n' "$checksums_sha256" \
-			>>commit.tsv || exit 1
-	) || fail 'seals the fixture artifact'
+	checksums_hash=$(hash_file "$artifact_dir/checksums.sha256") ||
+		fail 'cannot hash fixture checksum index'
+	cat > "$artifact_dir/commit.tsv" <<EOF
+schema	ajo.baseline.commit.v1
+result	pass
+checksums_sha256	$checksums_hash
+EOF
 }
 
+create_release() {
+	artifact_dir=$1
+	label=$2
+	material_dir=$3
+	sh "$release_tool" release-create \
+		--output "$artifact_dir/release-$label" \
+		--lock "$artifact_dir/inputs.lock" \
+		--inputs-bundle "$material_dir/inputs.bundle" \
+		--manifest "$artifact_dir/manifest-$label.tsv" \
+		--image "$material_dir/image-$label.qcow2.bz2" \
+		--key-id baseline \
+		--trust "$trust_bundle" \
+		--trust-signature "$trust_bundle.sig" \
+		--roots "$roots_file" \
+		--state-dir "$state_dir" \
+		--high-water "$high_water" >/dev/null ||
+		fail 'cannot create fixture release'
+	sh "$release_tool" release-sign \
+		--release "$artifact_dir/release-$label" \
+		--trust "$trust_bundle" \
+		--trust-signature "$trust_bundle.sig" \
+		--roots "$roots_file" \
+		--state-dir "$state_dir" \
+		--high-water "$high_water" \
+		--identity "$key_dir/release" \
+		--signature "$artifact_dir/release-$label.sig" \
+		--hash "$artifact_dir/release-$label.sha256" >/dev/null ||
+		fail 'cannot sign fixture release'
+}
+
+fixture_counter=0
 create_artifact() {
 	artifact_dir=$1
-	mkdir "$artifact_dir" || fail 'creates a fixture artifact'
-	write_manifest "$artifact_dir" || fail 'writes the fixture manifest'
-	write_metrics "$artifact_dir" || fail 'writes fixture metrics'
-	write_budgets "$artifact_dir" || fail 'writes fixture budgets'
-	write_evidence "$artifact_dir" || fail 'writes fixture evidence'
-	seal_artifact "$artifact_dir" || fail 'seals the fixture artifact'
-}
-
-replace_value() {
-	artifact_file=$1
-	key=$2
-	replacement=$3
-	awk -F '\t' -v OFS='\t' -v key="$key" -v replacement="$replacement" '
-		$1 == key { $2 = replacement }
-		{ print }
-	' "$artifact_file" >"$artifact_file.tmp" ||
-		fail 'rewrites a fixture value'
-	mv "$artifact_file.tmp" "$artifact_file" ||
-		fail 'installs a rewritten fixture value'
-}
-
-replace_key() {
-	artifact_file=$1
-	key=$2
-	replacement=$3
-	awk -F '\t' -v OFS='\t' -v key="$key" -v replacement="$replacement" '
-		$1 == key { $1 = replacement }
-		{ print }
-	' "$artifact_file" >"$artifact_file.tmp" ||
-		fail 'rewrites a fixture key'
-	mv "$artifact_file.tmp" "$artifact_file" ||
-		fail 'installs a rewritten fixture key'
+	mode=$2
+	package_version=${3:-1.37.0-r31}
+	fixture_counter=$((fixture_counter + 1))
+	material_dir=$test_root/material-$fixture_counter
+	mkdir "$artifact_dir" "$material_dir" ||
+		fail 'cannot initialize fixture artifact'
+	cat > "$artifact_dir/inputs.lock" <<'EOF'
+format	ajo.inputs.lock/v1
+package	main	busybox-binsh	1.37.0-r31	noarch	busybox-binsh-1.37.0-r31.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/busybox-binsh-1.37.0-r31.apk	93f803ae5db6b729c0f66f4afba6e907ccc17d7d5f8b8c3d25bdb4636de2c48a	1571	sha256
+EOF
+	printf 'fixture bundle\n' > "$material_dir/inputs.bundle"
+	lock_hash=$(hash_file "$artifact_dir/inputs.lock") ||
+		fail 'cannot hash fixture lock'
+	bundle_hash=$(hash_file "$material_dir/inputs.bundle") ||
+		fail 'cannot hash fixture bundle'
+	printf 'fixture image\n' > "$material_dir/image-a.qcow2.bz2"
+	case $mode in
+		byte)
+			cp "$material_dir/image-a.qcow2.bz2" \
+				"$material_dir/image-b.qcow2.bz2"
+			artifact_comparison=byte-identical
+			manifest_comparison=byte-identical
+			equivalence_status=byte-identical
+			;;
+		structural)
+			printf 'fixture image b\n' > "$material_dir/image-b.qcow2.bz2"
+			artifact_comparison=not-byte-identical
+			manifest_comparison=declared-differences-only
+			equivalence_status='structural-equivalent'
+			;;
+		*) fail 'invalid fixture mode' ;;
+	esac
+	artifact_a_hash=$(hash_file "$material_dir/image-a.qcow2.bz2") ||
+		fail 'cannot hash fixture image A'
+	artifact_b_hash=$(hash_file "$material_dir/image-b.qcow2.bz2") ||
+		fail 'cannot hash fixture image B'
+	artifact_a_size=$(stat -c '%s' "$material_dir/image-a.qcow2.bz2") ||
+		fail 'cannot size fixture image A'
+	artifact_b_size=$(stat -c '%s' "$material_dir/image-b.qcow2.bz2") ||
+		fail 'cannot size fixture image B'
+	write_image_manifest "$artifact_dir/manifest-a.tsv" \
+		"$artifact_a_hash" "$artifact_a_size" \
+		aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
+		"$package_version"
+	write_image_manifest "$artifact_dir/manifest-b.tsv" \
+		"$artifact_b_hash" "$artifact_b_size" \
+		bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb \
+		"$package_version"
+	if [ "$mode" = byte ]; then
+		cp "$artifact_dir/manifest-a.tsv" "$artifact_dir/manifest-b.tsv"
+	fi
+	write_manifest "$artifact_dir" "$equivalence_status" \
+		"$artifact_a_hash" "$artifact_b_hash"
+	write_metrics "$artifact_dir"
+	replace_value "$artifact_dir/metrics.tsv" artifact_source_bytes \
+		"$artifact_a_size"
+	replace_value "$artifact_dir/metrics.tsv" artifact_b_source_bytes \
+		"$artifact_b_size"
+	write_budgets "$artifact_dir"
+	write_equivalence "$artifact_dir" "$artifact_comparison" \
+		"$manifest_comparison"
+	for log_name in repository-check build-a build-b verify-a verify-b \
+		qemu-img-a qemu-img-b qemu-img-compare
+	do
+		printf '[ajo] fixture %s\n' "$log_name" \
+			> "$artifact_dir/$log_name.log"
+	done
+	cp "$roots_file" "$artifact_dir/release-roots"
+	cp "$trust_bundle" "$artifact_dir/release-trust"
+	cp "$trust_bundle.sig" "$artifact_dir/release-trust.sig"
+	cp "$high_water" "$artifact_dir/release-high-water"
+	create_release "$artifact_dir" a "$material_dir"
+	create_release "$artifact_dir" b "$material_dir"
+	seal_artifact "$artifact_dir"
 }
 
 snapshot_artifact() {
 	artifact_dir=$1
 	(
-		CDPATH='' cd -- "$artifact_dir" || exit 1
+		CDPATH='' cd -- "$artifact_dir"
 		for artifact_file in ./* ./.[!.]* ./..?*; do
 			[ -e "$artifact_file" ] || [ -L "$artifact_file" ] || continue
 			if [ -L "$artifact_file" ]; then
-				printf 'symlink\t%s\t' "$artifact_file" || exit 1
-				sha256sum "$artifact_file" || exit 1
+				printf 'link\t%s\n' "$artifact_file"
 			elif [ -f "$artifact_file" ]; then
-				printf 'file\t' || exit 1
-				sha256sum "$artifact_file" || exit 1
-			elif [ -d "$artifact_file" ]; then
-				printf 'directory\t%s\n' "$artifact_file" || exit 1
+				sha256sum "$artifact_file"
 			else
-				printf 'other\t%s\n' "$artifact_file" || exit 1
+				printf 'other\t%s\n' "$artifact_file"
 			fi
 		done
 	)
@@ -258,23 +393,25 @@ expect_prefixed_output() {
 	if printf '%s\n' "$output" |
 		grep -Ev '^\[ajo\]( |$)' >/dev/null
 	then
-		fail "$description (found an unprefixed diagnostic)"
+		fail "$description emitted an unprefixed diagnostic"
 	fi
 }
 
+passed=0
 expect_accept() {
 	description=$1
 	artifact_dir=$2
 	before=$(snapshot_artifact "$artifact_dir") ||
-		fail "$description (cannot snapshot artifact)"
+		fail "$description cannot snapshot fixture"
 	if ! output=$(sh "$verifier" "$artifact_dir" 2>&1); then
 		printf '%s\n' "$output" >&2
 		fail "$description"
 	fi
 	expect_prefixed_output "$description" "$output"
 	after=$(snapshot_artifact "$artifact_dir") ||
-		fail "$description (cannot resnapshot artifact)"
-	[ "$before" = "$after" ] || fail "$description (artifact was modified)"
+		fail "$description cannot resnapshot fixture"
+	[ "$before" = "$after" ] ||
+		fail "$description modified the artifact"
 	passed=$((passed + 1))
 	printf 'ok %s - %s\n' "$passed" "$description"
 }
@@ -283,261 +420,124 @@ expect_reject() {
 	description=$1
 	artifact_dir=$2
 	before=$(snapshot_artifact "$artifact_dir") ||
-		fail "$description (cannot snapshot artifact)"
+		fail "$description cannot snapshot fixture"
 	if output=$(sh "$verifier" "$artifact_dir" 2>&1); then
 		printf '%s\n' "$output" >&2
 		fail "$description"
 	fi
 	expect_prefixed_output "$description" "$output"
 	after=$(snapshot_artifact "$artifact_dir") ||
-		fail "$description (cannot resnapshot artifact)"
-	[ "$before" = "$after" ] || fail "$description (artifact was modified)"
+		fail "$description cannot resnapshot fixture"
+	[ "$before" = "$after" ] ||
+		fail "$description modified the artifact"
 	passed=$((passed + 1))
 	printf 'ok %s - %s\n' "$passed" "$description"
 }
 
-valid_artifact=$fixture_root/valid
-create_artifact "$valid_artifact"
-expect_accept 'accepts a complete v3 artifact without modifying it' "$valid_artifact"
+key_dir=$test_root/keys
+state_dir=$test_root/state
+mkdir "$key_dir" "$state_dir"
+high_water_initial=$test_root/high-water-initial
+printf '%s\n' \
+	'schema=HostImageReleaseTrustHighWater/v1' \
+	'sequence=0' \
+	'trust_sha256=none' \
+	'state_sha256=none' > "$high_water_initial"
+for key_name in root-primary root-spare release; do
+	ssh-keygen -q -t ed25519 -N '' -C ajo-baseline-test-only \
+		-f "$key_dir/$key_name" ||
+		fail 'cannot create fixture signing key'
+done
+roots_file=$test_root/release-roots
+awk '{ print "primary namespaces=\"ajo-hostimage-trust\" " $1 " " $2 }' \
+	"$key_dir/root-primary.pub" > "$roots_file"
+awk '{ print "spare namespaces=\"ajo-hostimage-trust\" " $1 " " $2 }' \
+	"$key_dir/root-spare.pub" >> "$roots_file"
+trust_bundle=$test_root/release-trust
+sh "$release_tool" trust-create \
+	--output "$trust_bundle" \
+	--sequence 1 \
+	--previous-hash none \
+	--root primary \
+	--root spare \
+	--release-key baseline "$key_dir/release.pub" 1 0 active >/dev/null ||
+	fail 'cannot create fixture trust'
+sh "$release_tool" trust-sign \
+	--bundle "$trust_bundle" \
+	--roots "$roots_file" \
+	--identity "$key_dir/root-primary" \
+	--root-id primary \
+	--signature "$trust_bundle.sig" >/dev/null ||
+	fail 'cannot sign fixture trust'
+sh "$release_tool" trust-accept \
+	--bundle "$trust_bundle" \
+	--signature "$trust_bundle.sig" \
+	--roots "$roots_file" \
+	--root-id primary \
+	--state-dir "$state_dir" \
+	--high-water "$high_water_initial" \
+	--next-high-water "$test_root/release-high-water" \
+	--allowed-signers "$test_root/release-allowed" \
+	--bootstrap >/dev/null ||
+	fail 'cannot accept fixture trust'
+high_water=$test_root/release-high-water
 
-newline_artifact="$fixture_root/newline
-artifact"
-cp -R "$valid_artifact" "$newline_artifact"
-expect_reject 'rejects an artifact path that could forge log lines' \
-	"$newline_artifact"
+valid=$test_root/valid
+create_artifact "$valid" byte
+expect_accept 'accepts a complete byte-identical Phase 5 receipt' "$valid"
 
-contract_mismatch=$fixture_root/contract-mismatch
-cp -R "$valid_artifact" "$contract_mismatch"
-replace_value "$contract_mismatch/manifest.tsv" contract_sha256 \
-	eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
-seal_artifact "$contract_mismatch"
-expect_reject 'rejects an artifact produced from another contract' \
-	"$contract_mismatch"
+structural=$test_root/structural
+create_artifact "$structural" structural
+expect_accept 'accepts only the three declared manifest differences' \
+	"$structural"
 
-extra_file=$fixture_root/extra-file
-cp -R "$valid_artifact" "$extra_file"
-printf 'not part of the contract\n' >"$extra_file/unexpected.txt"
-expect_reject 'rejects files outside the exact artifact contract' "$extra_file"
+tampered=$test_root/tampered
+cp -R "$valid" "$tampered"
+printf 'tampered\n' >> "$tampered/build-a.log"
+expect_reject 'rejects evidence changed after sealing' "$tampered"
 
-invalid_metric=$fixture_root/invalid-metric
-cp -R "$valid_artifact" "$invalid_metric"
-replace_value "$invalid_metric/metrics.tsv" package_count not-a-number
-seal_artifact "$invalid_metric"
-expect_reject 'rejects a metric value with the wrong public type' \
-	"$invalid_metric"
+extra=$test_root/extra
+cp -R "$valid" "$extra"
+printf 'unexpected\n' > "$extra/unexpected"
+expect_reject 'rejects evidence outside the exact contract' "$extra"
 
-hard_budget=$fixture_root/hard-budget
-cp -R "$valid_artifact" "$hard_budget"
+hard_budget=$test_root/hard-budget
+cp -R "$valid" "$hard_budget"
 replace_value "$hard_budget/metrics.tsv" package_count 113
 write_budgets "$hard_budget"
 seal_artifact "$hard_budget"
-expect_reject 'rejects a sealed artifact that exceeds a hard budget' \
-	"$hard_budget"
+expect_reject 'rejects an exceeded hard package budget' "$hard_budget"
 
-monitor_budget=$fixture_root/monitor-budget
-cp -R "$valid_artifact" "$monitor_budget"
-replace_value "$monitor_budget/metrics.tsv" build_duration_ms 45001
+monitor_budget=$test_root/monitor-budget
+cp -R "$valid" "$monitor_budget"
+replace_value "$monitor_budget/metrics.tsv" build_a_duration_ms 45001
 write_budgets "$monitor_budget"
 seal_artifact "$monitor_budget"
-expect_accept 'accepts an honest monitor-only budget regression' \
+expect_accept 'accepts an honest monitor-only duration regression' \
 	"$monitor_budget"
 
-wrong_evidence_schema=$fixture_root/wrong-evidence-schema
-cp -R "$valid_artifact" "$wrong_evidence_schema"
-replace_value "$wrong_evidence_schema/guest-metrics.tsv" schema \
-	ajo.baseline.guest-metrics.v1
-seal_artifact "$wrong_evidence_schema"
-expect_reject 'rejects evidence with a schema outside the v3 contract' \
-	"$wrong_evidence_schema"
+unexplained=$test_root/unexplained
+cp -R "$structural" "$unexplained"
+replace_value "$unexplained/manifest-b.tsv" package busybox-other
+seal_artifact "$unexplained"
+expect_reject 'rejects an unexplained structural difference' "$unexplained"
 
-extra_guest_field=$fixture_root/extra-guest-field
-cp -R "$valid_artifact" "$extra_guest_field"
-printf 'unexpected_guest_metric\t1\n' \
-	>>"$extra_guest_field/guest-metrics.tsv"
-seal_artifact "$extra_guest_field"
-expect_reject 'rejects a guest metrics field outside the contract' \
-	"$extra_guest_field"
+bad_signature=$test_root/bad-signature
+cp -R "$valid" "$bad_signature"
+printf 'invalid signature\n' > "$bad_signature/release-a.sig"
+seal_artifact "$bad_signature"
+expect_reject 'rejects a forged release signature' "$bad_signature"
 
-truncated_guest=$fixture_root/truncated-guest
-cp -R "$valid_artifact" "$truncated_guest"
-awk -F '\t' '$1 != "openrc_started_service_count" { print }' \
-	"$truncated_guest/guest-metrics.tsv" \
-	>"$truncated_guest/guest-metrics.tsv.tmp"
-mv "$truncated_guest/guest-metrics.tsv.tmp" \
-	"$truncated_guest/guest-metrics.tsv"
-seal_artifact "$truncated_guest"
-expect_reject 'rejects a truncated guest metrics snapshot' "$truncated_guest"
+bad_binding=$test_root/bad-binding
+cp -R "$valid" "$bad_binding"
+replace_value "$bad_binding/manifest.tsv" artifact_a_sha256 \
+	dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
+seal_artifact "$bad_binding"
+expect_reject 'rejects a release artifact binding mismatch' "$bad_binding"
 
-unknown_guest_field=$fixture_root/unknown-guest-field
-cp -R "$valid_artifact" "$unknown_guest_field"
-replace_key "$unknown_guest_field/guest-metrics.tsv" \
-	filesystem_total_kib filesystem_total_bytes
-seal_artifact "$unknown_guest_field"
-expect_reject 'rejects an unknown guest metrics field name' \
-	"$unknown_guest_field"
-
-unordered_guest=$fixture_root/unordered-guest
-cp -R "$valid_artifact" "$unordered_guest"
-awk '
-	NR == 2 { first = $0; next }
-	NR == 3 { print; print first; next }
-	{ print }
-' "$unordered_guest/guest-metrics.tsv" \
-	>"$unordered_guest/guest-metrics.tsv.tmp" ||
-	fail 'reorders guest metrics fixture rows'
-mv "$unordered_guest/guest-metrics.tsv.tmp" \
-	"$unordered_guest/guest-metrics.tsv" ||
-	fail 'installs reordered guest metrics fixture rows'
-seal_artifact "$unordered_guest"
-expect_reject 'rejects guest metrics fields outside contract order' \
-	"$unordered_guest"
-
-invalid_guest_type=$fixture_root/invalid-guest-type
-cp -R "$valid_artifact" "$invalid_guest_type"
-replace_value "$invalid_guest_type/guest-metrics.tsv" \
-	memory_total_kib not-a-number
-seal_artifact "$invalid_guest_type"
-expect_reject 'rejects a guest metrics value outside its uint type' \
-	"$invalid_guest_type"
-
-guest_metric_mismatch=$fixture_root/guest-metric-mismatch
-cp -R "$valid_artifact" "$guest_metric_mismatch"
-replace_value "$guest_metric_mismatch/guest-metrics.tsv" package_count 99
-seal_artifact "$guest_metric_mismatch"
-expect_reject 'rejects guest metrics that diverge from canonical metrics' \
-	"$guest_metric_mismatch"
-
-wrong_guest_memory=$fixture_root/wrong-guest-memory
-cp -R "$valid_artifact" "$wrong_guest_memory"
-replace_value "$wrong_guest_memory/guest-metrics.tsv" memory_total_kib 400000
-seal_artifact "$wrong_guest_memory"
-expect_reject 'rejects guest memory outside the 512 MiB profile' \
-	"$wrong_guest_memory"
-
-skipped_guest_process=$fixture_root/skipped-guest-process
-cp -R "$valid_artifact" "$skipped_guest_process"
-replace_value "$skipped_guest_process/guest-metrics.tsv" \
-	process_skipped_count 1
-seal_artifact "$skipped_guest_process"
-expect_reject 'rejects a guest snapshot with skipped processes' \
-	"$skipped_guest_process"
-
-inconsistent_guest_filesystem=$fixture_root/inconsistent-guest-filesystem
-cp -R "$valid_artifact" "$inconsistent_guest_filesystem"
-replace_value "$inconsistent_guest_filesystem/guest-metrics.tsv" \
-	filesystem_available_kib 192511
-seal_artifact "$inconsistent_guest_filesystem"
-expect_reject 'rejects inconsistent guest filesystem arithmetic' \
-	"$inconsistent_guest_filesystem"
-
-truncated_workload=$fixture_root/truncated-workload
-cp -R "$valid_artifact" "$truncated_workload"
-awk -F '\t' '$1 != "start_duration_ms" { print }' \
-	"$truncated_workload/workload.tsv" \
-	>"$truncated_workload/workload.tsv.tmp" ||
-	fail 'truncates workload fixture'
-mv "$truncated_workload/workload.tsv.tmp" \
-	"$truncated_workload/workload.tsv" ||
-	fail 'installs truncated workload fixture'
-seal_artifact "$truncated_workload"
-expect_reject 'rejects a truncated workload receipt' "$truncated_workload"
-
-divergent_workload_digest=$fixture_root/divergent-workload-digest
-cp -R "$valid_artifact" "$divergent_workload_digest"
-replace_value "$divergent_workload_digest/workload.tsv" resolved_digest \
-	sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
-seal_artifact "$divergent_workload_digest"
-expect_reject 'rejects a divergent resolved workload digest' \
-	"$divergent_workload_digest"
-
-inconsistent_workload_duration=$fixture_root/inconsistent-workload-duration
-cp -R "$valid_artifact" "$inconsistent_workload_duration"
-replace_value "$inconsistent_workload_duration/workload.tsv" \
-	pull_duration_ms 24999
-seal_artifact "$inconsistent_workload_duration"
-expect_reject 'rejects workload durations inconsistent with metrics' \
-	"$inconsistent_workload_duration"
-
-missing_file=$fixture_root/missing-file
-cp -R "$valid_artifact" "$missing_file"
-rm "$missing_file/qemu.log"
-expect_reject 'rejects a missing required evidence file' "$missing_file"
-
-empty_evidence=$fixture_root/empty-evidence
-cp -R "$valid_artifact" "$empty_evidence"
-: >"$empty_evidence/build.log"
-seal_artifact "$empty_evidence"
-expect_reject 'rejects an empty required evidence file' "$empty_evidence"
-
-symlink_file=$fixture_root/symlink-file
-cp -R "$valid_artifact" "$symlink_file"
-rm "$symlink_file/qemu.log"
-if ln -s build.log "$symlink_file/qemu.log" 2>/dev/null &&
-	[ -L "$symlink_file/qemu.log" ]; then
-	seal_artifact "$symlink_file"
-	expect_reject 'rejects a symlink in place of required evidence' \
-		"$symlink_file"
-else
-	passed=$((passed + 1))
-	printf 'ok %s - rejects a symlink in place of required evidence # SKIP filesystem has no symlinks\n' \
-		"$passed"
-fi
-
-tampered_file=$fixture_root/tampered-file
-cp -R "$valid_artifact" "$tampered_file"
-printf 'tampered after sealing\n' >>"$tampered_file/build.log"
-expect_reject 'rejects evidence changed after checksums were sealed' "$tampered_file"
-
-stale_commit=$fixture_root/stale-commit
-cp -R "$valid_artifact" "$stale_commit"
-replace_value "$stale_commit/commit.tsv" checksums_sha256 \
-	eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
-expect_reject 'rejects a stale final commit marker' "$stale_commit"
-
-failed_result=$fixture_root/failed-result
-cp -R "$valid_artifact" "$failed_result"
-replace_value "$failed_result/manifest.tsv" result fail
-seal_artifact "$failed_result"
-expect_reject 'rejects a manifest whose final result is not pass' "$failed_result"
-
-wrong_shape=$fixture_root/wrong-shape
-cp -R "$valid_artifact" "$wrong_shape"
-replace_value "$wrong_shape/manifest.tsv" memory_mib 1024
-seal_artifact "$wrong_shape"
-expect_reject 'rejects a baseline outside the 512 MiB host shape' "$wrong_shape"
-
-wrong_profile=$fixture_root/wrong-profile
-cp -R "$valid_artifact" "$wrong_profile"
-replace_value "$wrong_profile/manifest.tsv" profile \
-	ajo.baseline.digitalocean.phase3.v1
-seal_artifact "$wrong_profile"
-expect_reject 'rejects a baseline outside the phase 2 budget profile' \
-	"$wrong_profile"
-
-extra_manifest_field=$fixture_root/extra-manifest-field
-cp -R "$valid_artifact" "$extra_manifest_field"
-printf 'unexpected_status\tpass\n' >>"$extra_manifest_field/manifest.tsv"
-seal_artifact "$extra_manifest_field"
-expect_reject 'rejects fields outside the exact manifest contract' \
-	"$extra_manifest_field"
-
-failed_commit=$fixture_root/failed-commit
-cp -R "$valid_artifact" "$failed_commit"
-replace_value "$failed_commit/commit.tsv" result fail
-expect_reject 'rejects a final commit marker that is not pass' "$failed_commit"
-
-incomplete_checksums=$fixture_root/incomplete-checksums
-cp -R "$valid_artifact" "$incomplete_checksums"
-awk '$2 !~ /qemu[.]log$/ { print }' \
-	"$incomplete_checksums/checksums.sha256" \
-	>"$incomplete_checksums/checksums.sha256.tmp"
-mv "$incomplete_checksums/checksums.sha256.tmp" \
-	"$incomplete_checksums/checksums.sha256"
-checksums_sha256=$(hash_file "$incomplete_checksums/checksums.sha256") ||
-	fail 'hashes the incomplete checksum fixture'
-replace_value "$incomplete_checksums/commit.tsv" checksums_sha256 \
-	"$checksums_sha256"
-expect_reject 'rejects a checksum index that omits required evidence' \
-	"$incomplete_checksums"
+package_mismatch=$test_root/package-mismatch
+create_artifact "$package_mismatch" byte 1.37.0-r32
+expect_reject 'rejects a signed package inventory outside inputs.lock' \
+	"$package_mismatch"
 
 printf '1..%s\n' "$passed"

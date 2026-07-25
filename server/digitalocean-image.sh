@@ -1,0 +1,2553 @@
+#!/bin/sh
+# Concrete, offline HostImage builder for the active DigitalOcean profile.
+set -eu
+
+LC_ALL=C
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export LC_ALL PATH
+
+IMAGE_SIZE_BYTES=2147483648
+PACKAGE_BUDGET=112
+BUSYBOX=/bin/busybox
+
+work_dir=
+work_identity=
+stage_dir=
+stage_identity=
+mount_dir=
+root_mount_record=
+proc_mount_record=
+cache_mount_dir=
+cache_mount_record=
+disk_dev=
+nbd_pid=
+pending_signal=
+build_module_sha256=
+inputs_config_sha256=
+lock_sha256=
+inputs_module_sha256=
+builder_packages_sha256=
+builder_toolchain_sha256=
+builder_mke2fs_config=
+builder_mke2fs_config_sha256=
+builder_kernel_release=
+mke2fs_config_path=
+
+prefix_stream() {
+	prefix=$1
+	line=
+	while IFS= read -r line || [ -n "$line" ]; do
+		printf '%s%s\n' "$prefix" "$line"
+	done
+}
+
+log() {
+	printf '%s\n' "$@" | prefix_stream '[ajo] '
+}
+
+error() {
+	printf '%s\n' "$@" | prefix_stream '[ajo] [error] ' >&2
+}
+
+die() {
+	error "$@"
+	exit 1
+}
+
+handle_signal() {
+	signal_status=$1
+	if [ "${nbd_pid:-}" = pending ]; then
+		pending_signal=$signal_status
+		return 0
+	fi
+	exit "$signal_status"
+}
+
+replay_log() {
+	replay_kind=$1
+	replay_path=$2
+	[ -f "$replay_path" ] && [ ! -L "$replay_path" ] || return 0
+	while IFS= read -r replay_line || [ -n "$replay_line" ]; do
+		case $replay_kind in
+			error) error "$replay_line" ;;
+			log) log "$replay_line" ;;
+			*) return 1 ;;
+		esac
+	done < "$replay_path"
+}
+
+require_command() {
+	command -v "$1" >/dev/null 2>&1 ||
+		die "required build command is unavailable: $1"
+}
+
+sha256_file() {
+	hash_output=$(sha256sum "$1") ||
+		die "cannot hash $1"
+	hash_value=${hash_output%% *}
+	[ "${#hash_value}" -eq 64 ] ||
+		die 'SHA-256 command returned an invalid digest'
+	case $hash_value in
+		*[!0-9a-f]*) die 'SHA-256 command returned an invalid digest' ;;
+	esac
+	printf '%s\n' "$hash_value"
+}
+
+sha512_file() {
+	hash_output=$(sha512sum "$1") ||
+		die "cannot hash $1"
+	hash_value=${hash_output%% *}
+	[ "${#hash_value}" -eq 128 ] ||
+		die 'SHA-512 command returned an invalid digest'
+	case $hash_value in
+		*[!0-9a-f]*) die 'SHA-512 command returned an invalid digest' ;;
+	esac
+	printf '%s\n' "$hash_value"
+}
+
+path_identity() {
+	identity=$(stat -c '%d:%i:%u:%a:%F' -- "$1" 2>/dev/null) ||
+		return 1
+	IFS=: read -r identity_device identity_inode identity_owner \
+		identity_mode identity_type identity_extra <<EOF
+$identity
+EOF
+	[ -n "$identity_device" ] && [ -n "$identity_inode" ] &&
+		[ -n "$identity_owner" ] && [ -n "$identity_mode" ] &&
+		[ "$identity_type" = directory ] && [ -z "$identity_extra" ] ||
+		return 1
+	case $identity_device:$identity_inode:$identity_owner:$identity_mode in
+		:*|*:|*:*:*:*:*|*[!0-9:]*) return 1 ;;
+	esac
+	printf '%s\n' "$identity"
+}
+
+mount_record() {
+	mount_path=$1
+	awk -v target="$mount_path" '
+		$5 == target {
+			if (++matches == 1)
+				record = $0
+		}
+		END {
+			if (matches != 1)
+				exit 1
+			print record
+		}
+	' /proc/self/mountinfo
+}
+
+mount_path_present() {
+	mount_path=$1
+	awk -v target="$mount_path" '
+		$5 == target { found = 1 }
+		END { exit found ? 0 : 1 }
+	' /proc/self/mountinfo
+}
+
+remove_owned_directory() {
+	owned_path=$1
+	owned_identity=$2
+	owned_prefix=$3
+	[ -n "$owned_path" ] || return 0
+	case $owned_path in
+		"$owned_prefix"??????) ;;
+		*)
+			error "refusing to remove unexpected directory: $owned_path"
+			return 1
+			;;
+	esac
+	[ -e "$owned_path" ] || [ -L "$owned_path" ] || return 0
+	current_identity=$(path_identity "$owned_path") || {
+		error "owned directory became unavailable: $owned_path"
+		return 1
+	}
+	[ "$current_identity" = "$owned_identity" ] || {
+		error "owned directory identity changed: $owned_path"
+		return 1
+	}
+	if awk -v root="$owned_path" '
+		$5 == root || index($5, root "/") == 1 { found = 1 }
+		END { exit found ? 0 : 1 }
+	' /proc/self/mountinfo
+	then
+		error "owned directory still contains a mount: $owned_path"
+		return 1
+	fi
+	rm -rf -- "$owned_path" || {
+		error "cannot remove owned directory: $owned_path"
+		return 1
+	}
+}
+
+release_mount() {
+	mounted_path=$1
+	expected_record=$2
+	[ -n "$expected_record" ] || return 0
+	if current_record=$(mount_record "$mounted_path" 2>/dev/null); then
+		:
+	elif mount_path_present "$mounted_path" 2>/dev/null; then
+		error "owned mount cannot be identified uniquely: $mounted_path"
+		return 1
+	else
+		mount_presence_status=$?
+		if [ "$mount_presence_status" -eq 1 ]; then
+			return 0
+		fi
+		error "owned mount state cannot be inspected: $mounted_path"
+		return 1
+	fi
+	[ "$current_record" = "$expected_record" ] || {
+		error "owned mount identity changed: $mounted_path"
+		return 1
+	}
+	umount "$mounted_path" || {
+		error "cannot unmount owned path: $mounted_path"
+		return 1
+	}
+}
+
+release_mount_state() {
+	mounted_path=$1
+	mount_state=$2
+	[ -n "$mount_state" ] || return 0
+	case $mount_state in
+		pending|unidentified)
+			if recovered_record=$(mount_record "$mounted_path" 2>/dev/null); then
+				release_mount "$mounted_path" "$recovered_record"
+				return
+			fi
+			if mount_path_present "$mounted_path" 2>/dev/null; then
+				error "unidentified owned mount remains: $mounted_path"
+				return 1
+			else
+				mount_presence_status=$?
+			fi
+			[ "$mount_presence_status" -eq 1 ] || {
+				error "unidentified mount state cannot be inspected: $mounted_path"
+				return 1
+			}
+			return 0
+			;;
+		*) release_mount "$mounted_path" "$mount_state" ;;
+	esac
+}
+
+nbd_sysfs_dir() {
+	printf '/sys/class/block/%s\n' "${disk_dev##*/}"
+}
+
+read_process_tgid() {
+	process_pid=$1
+	case $process_pid in
+		''|*[!0-9]*|0) return 1 ;;
+	esac
+	awk '
+		$1 == "Tgid:" && $2 ~ /^[1-9][0-9]*$/ {
+			print $2
+			found = 1
+		}
+		END { exit found ? 0 : 1 }
+	' "/proc/$process_pid/status" 2>/dev/null
+}
+
+read_nbd_pid() {
+	nbd_sysfs=$(nbd_sysfs_dir)
+	[ -r "$nbd_sysfs/pid" ] || return 1
+	IFS= read -r observed_thread < "$nbd_sysfs/pid" || return 1
+	read_process_tgid "$observed_thread"
+}
+
+read_nbd_size() {
+	blockdev --getsize64 "$disk_dev" 2>/dev/null
+}
+
+wait_for_owned_nbd() {
+	attempt=0
+	while [ "$attempt" -lt 100 ]; do
+		observed_pid=$(read_nbd_pid 2>/dev/null || :)
+		observed_size=$(read_nbd_size 2>/dev/null || :)
+		if [ "$observed_pid" = "$nbd_pid" ] &&
+			[ "$observed_size" = "$IMAGE_SIZE_BYTES" ]
+		then
+			return 0
+		fi
+		attempt=$((attempt + 1))
+		sleep 0.1
+	done
+	return 1
+}
+
+wait_for_released_nbd() {
+	attempt=0
+	while [ "$attempt" -lt 100 ]; do
+		observed_pid=$(read_nbd_pid 2>/dev/null || :)
+		observed_size=$(read_nbd_size 2>/dev/null || :)
+		if [ -z "$observed_pid" ] && [ "$observed_size" = 0 ]; then
+			return 0
+		fi
+		attempt=$((attempt + 1))
+		sleep 0.1
+	done
+	return 1
+}
+
+disconnect_nbd() {
+	[ -n "$disk_dev" ] || return 0
+	owned_nbd_pid=$nbd_pid
+	observed_pid=$(read_nbd_pid 2>/dev/null || :)
+	observed_size=$(read_nbd_size 2>/dev/null || :)
+	if [ -z "$observed_pid" ] && [ "$observed_size" = 0 ]; then
+		wait "$owned_nbd_pid" 2>/dev/null || :
+		disk_dev=
+		nbd_pid=
+		return 0
+	fi
+	[ "$observed_pid" = "$nbd_pid" ] || {
+		error "refusing to disconnect NBD with changed ownership: $disk_dev"
+		return 1
+	}
+	timeout -s KILL 10 qemu-nbd --disconnect "$disk_dev" >/dev/null ||
+		return 1
+	wait_for_released_nbd || return 1
+	wait "$owned_nbd_pid" 2>/dev/null || :
+	disk_dev=
+	nbd_pid=
+}
+
+cleanup() {
+	cleanup_status=$?
+	trap - EXIT HUP INT TERM
+	set +e
+	cd /
+	mount_cleanup_blocked=false
+
+	if [ -n "$proc_mount_record" ]; then
+		if release_mount_state "$mount_dir/proc" "$proc_mount_record"; then
+			proc_mount_record=
+		else
+			mount_cleanup_blocked=true
+			[ "$cleanup_status" -ne 0 ] || cleanup_status=1
+		fi
+	fi
+	if [ -z "$proc_mount_record" ] && [ -n "$root_mount_record" ]; then
+		if release_mount_state "$mount_dir" "$root_mount_record"; then
+			root_mount_record=
+		else
+			mount_cleanup_blocked=true
+			[ "$cleanup_status" -ne 0 ] || cleanup_status=1
+		fi
+	elif [ -n "$proc_mount_record" ] && [ -n "$root_mount_record" ]; then
+		error 'retaining the owned root mount because its child mount remains'
+		mount_cleanup_blocked=true
+		[ "$cleanup_status" -ne 0 ] || cleanup_status=1
+	fi
+	if [ -n "$cache_mount_record" ]; then
+		if release_mount_state "$cache_mount_dir" "$cache_mount_record"; then
+			cache_mount_record=
+		else
+			mount_cleanup_blocked=true
+			[ "$cleanup_status" -ne 0 ] || cleanup_status=1
+		fi
+	fi
+	if [ -z "$proc_mount_record" ] &&
+		[ -z "$root_mount_record" ] &&
+		[ -z "$cache_mount_record" ]
+	then
+		if ! disconnect_nbd; then
+			error 'cannot release the owned NBD device'
+			[ "$cleanup_status" -ne 0 ] || cleanup_status=1
+		fi
+	elif [ -n "$disk_dev" ]; then
+		error "retaining owned NBD because a mount remains: $disk_dev"
+		mount_cleanup_blocked=true
+		[ "$cleanup_status" -ne 0 ] || cleanup_status=1
+	fi
+	if [ -n "$stage_dir" ]; then
+		stage_prefix=$output_parent/.ajo-digitalocean.
+		if ! remove_owned_directory \
+			"$stage_dir" "$stage_identity" "$stage_prefix"
+		then
+			[ "$cleanup_status" -ne 0 ] || cleanup_status=1
+		fi
+		stage_dir=
+	fi
+	if [ -n "$work_dir" ]; then
+		if [ "$mount_cleanup_blocked" = true ] || [ -n "$disk_dev" ]; then
+			error "retaining owned image workspace: $work_dir"
+			[ "$cleanup_status" -ne 0 ] || cleanup_status=1
+		elif ! remove_owned_directory \
+			"$work_dir" "$work_identity" /tmp/ajo-image.
+		then
+			[ "$cleanup_status" -ne 0 ] || cleanup_status=1
+		else
+			work_dir=
+		fi
+	fi
+	exit "$cleanup_status"
+}
+
+validate_hex() {
+	expected_length=$1
+	value=$2
+	[ "${#value}" -eq "$expected_length" ] || return 1
+	case $value in
+		*[!0-9a-f]*) return 1 ;;
+	esac
+}
+
+validate_object_id() {
+	case ${#1} in
+		40|64) ;;
+		*) return 1 ;;
+	esac
+	case $1 in
+		*[!0-9a-f]*) return 1 ;;
+	esac
+}
+
+source_input_sha256() {
+	case $1 in
+		digitalocean-image.sh) printf '%s\n' "$build_module_sha256" ;;
+		inputs.conf) printf '%s\n' "$inputs_config_sha256" ;;
+		inputs.lock) printf '%s\n' "$lock_sha256" ;;
+		inputs.sh) printf '%s\n' "$inputs_module_sha256" ;;
+		*) return 1 ;;
+	esac
+}
+
+source_git() {
+	env -i \
+		HOME=/nonexistent \
+		LC_ALL=C \
+		PATH="$PATH" \
+		GIT_CONFIG_NOSYSTEM=1 \
+		GIT_CONFIG_GLOBAL=/dev/null \
+		GIT_NO_REPLACE_OBJECTS=1 \
+		git \
+		-c "safe.directory=$script_dir" \
+		-c core.hooksPath=/dev/null \
+		-c core.fsmonitor=false \
+		-C "$script_dir" "$@"
+}
+
+load_builder_mke2fs_config() {
+	builder_mke2fs_config=$(
+		cat <<'EOF'
+[defaults]
+	base_features = sparse_super,large_file,filetype,resize_inode,dir_index,ext_attr
+	default_mntopts = acl,user_xattr
+	enable_periodic_fsck = 0
+	blocksize = 4096
+	inode_size = 256
+	inode_ratio = 16384
+
+[fs_types]
+	ext4 = {
+		features = has_journal,extent,huge_file,flex_bg,metadata_csum,metadata_csum_seed,64bit,dir_nlink,extra_isize,orphan_file
+	}
+EOF
+	) || die 'cannot load the sealed mke2fs configuration'
+	builder_mke2fs_config_sha256=$(
+		printf '%s\n' "$builder_mke2fs_config" | sha256sum
+	) || die 'cannot hash the sealed mke2fs configuration'
+	builder_mke2fs_config_sha256=${builder_mke2fs_config_sha256%% *}
+	validate_hex 64 "$builder_mke2fs_config_sha256" ||
+		die 'sealed mke2fs configuration digest is invalid'
+}
+
+identify_builder_environment() {
+	[ -f /lib/apk/db/installed ] && [ ! -L /lib/apk/db/installed ] ||
+		die 'builder APK database is unavailable'
+	builder_packages_unsorted=$(
+		awk '
+		BEGIN {
+			RS = ""
+			FS = "\n"
+			OFS = "\t"
+		}
+		{
+			name = version = arch = ""
+			for (line = 1; line <= NF; line++) {
+				if ($line ~ /^P:/)
+					name = substr($line, 3)
+				else if ($line ~ /^V:/)
+					version = substr($line, 3)
+				else if ($line ~ /^A:/)
+					arch = substr($line, 3)
+			}
+			if (!name || !version || !arch)
+				invalid = 1
+			else
+				print name, version, arch
+		}
+		END { exit invalid }
+		' /lib/apk/db/installed
+	) || die 'cannot parse builder APK inventory'
+	builder_packages=$(
+		printf '%s\n' "$builder_packages_unsorted" | sort
+	) || die 'cannot sort builder APK inventory'
+	[ -n "$builder_packages" ] ||
+		die 'builder APK inventory is empty'
+	builder_packages_sha256=$(
+		printf '%s\n' "$builder_packages" | sha256sum
+	) || die 'cannot hash builder APK inventory'
+	builder_packages_sha256=${builder_packages_sha256%% *}
+	validate_hex 64 "$builder_packages_sha256" ||
+		die 'builder APK inventory digest is invalid'
+
+	builder_toolchain=$(
+		for tool_name in \
+			awk blockdev bzip2 cat chattr chmod chown chroot cmp cp cut dd du \
+			e2fsck env find git gpg grep id ln lsattr mkdir mkfs.ext4 \
+			mktemp mknod mount mv partx qemu-img qemu-nbd readlink rm \
+			sed sfdisk sha256sum sha512sum sleep sort stat sync tar \
+			timeout umount uname unshare wc
+		do
+			tool_path=$(command -v "$tool_name") || exit 1
+			case $tool_path in
+				/bin/*|/sbin/*|/usr/bin/*|/usr/sbin/*) ;;
+				*) exit 1 ;;
+			esac
+			tool_resolved=$(readlink -f "$tool_path") || exit 1
+			case $tool_resolved in
+				/bin/*|/sbin/*|/usr/bin/*|/usr/sbin/*) ;;
+				*) exit 1 ;;
+			esac
+			[ -f "$tool_resolved" ] && [ -x "$tool_resolved" ] ||
+				exit 1
+			tool_owner=$(stat -c '%u' "$tool_resolved") || exit 1
+			[ "$tool_owner" -eq 0 ] || exit 1
+			tool_mode=$(stat -c '%a' "$tool_resolved") || exit 1
+			tool_other=${tool_mode#"${tool_mode%?}"}
+			tool_without_other=${tool_mode%?}
+			tool_group=${tool_without_other#"${tool_without_other%?}"}
+			case "$tool_group$tool_other" in
+				*[2367]*) exit 1 ;;
+			esac
+			tool_sha256=$(sha256_file "$tool_resolved") || exit 1
+			printf '%s\t%s\t%s\t%s\n' \
+				"$tool_name" "$tool_path" "$tool_resolved" \
+				"$tool_sha256"
+		done
+	) || die 'cannot identify trusted builder toolchain'
+	[ -n "$builder_toolchain" ] ||
+		die 'builder toolchain inventory is empty'
+	builder_toolchain_sha256=$(
+		printf '%s\n' "$builder_toolchain" | sha256sum
+	) || die 'cannot hash builder toolchain inventory'
+	builder_toolchain_sha256=${builder_toolchain_sha256%% *}
+	validate_hex 64 "$builder_toolchain_sha256" ||
+		die 'builder toolchain digest is invalid'
+
+	builder_kernel_release=$(uname -r) ||
+		die 'cannot identify builder kernel'
+	case $builder_kernel_release in
+		''|*[!A-Za-z0-9._+-]*)
+			die 'builder kernel release is invalid'
+			;;
+	esac
+	[ "${#builder_kernel_release}" -le 128 ] ||
+		die 'builder kernel release is too long'
+}
+
+validate_preflight() {
+	[ "$(id -u)" -eq 0 ] ||
+		die 'DigitalOcean image build requires root'
+	case ${AJO_IMAGE_NAMESPACE:-} in
+		outer|worker|snapshot) ;;
+		*) die 'DigitalOcean image build must enter its isolation boundary' ;;
+	esac
+
+	for command_name in \
+		awk blockdev bzip2 cat chattr chmod chown chroot cmp cp cut dd du \
+		e2fsck env find git gpg grep id ln mkdir mkfs.ext4 mktemp mknod \
+		lsattr mount mv partx qemu-img qemu-nbd readlink rm sed \
+		sfdisk sha256sum sha512sum sleep sort stat sync tar timeout \
+		umount uname unshare wc
+	do
+		require_command "$command_name"
+	done
+	tar --version 2>/dev/null | grep -Fq 'GNU tar' ||
+		die 'GNU tar is required for reproducible image inspection'
+	[ -x "$BUSYBOX" ] ||
+		die "BusyBox is required at $BUSYBOX"
+	busybox_touch_help=$("$BUSYBOX" touch --help 2>&1) ||
+		die "cannot inspect BusyBox touch at $BUSYBOX"
+	printf '%s\n' "$busybox_touch_help" |
+		grep -Fq "Don't follow links" ||
+		die "BusyBox touch with -h is required at $BUSYBOX"
+	[ -d /sys/module/nbd ] && [ ! -L /sys/module/nbd ] ||
+		die 'NBD support must be provisioned before the build'
+	[ -r /sys/module/nbd/parameters/max_part ] ||
+		die 'NBD partition support is unavailable'
+	IFS= read -r nbd_max_part < /sys/module/nbd/parameters/max_part ||
+		die 'cannot inspect NBD partition support'
+	case $nbd_max_part in
+		''|*[!0-9]*|0)
+			die 'NBD max_part must be configured before the build'
+			;;
+	esac
+
+	case $output_parent in
+		/*) ;;
+		*) die 'image output parent must be absolute' ;;
+	esac
+	[ "$output_parent" != / ] ||
+		die 'image output parent must not be the filesystem root'
+	case $output_parent in
+		*[!A-Za-z0-9_./-]*)
+			die 'image output parent contains unsupported characters'
+			;;
+	esac
+	[ -d "$output_parent" ] && [ ! -L "$output_parent" ] ||
+		die 'image output parent is unavailable'
+	resolved_output=$(CDPATH='' cd -- "$output_parent" && pwd -P) ||
+		die 'cannot resolve image output parent'
+	[ "$resolved_output" = "$output_parent" ] ||
+		die 'image output parent must be canonical'
+	output_parent_identity=$(path_identity "$output_parent") ||
+		die 'cannot identify image output parent'
+
+	case $input_cache in
+		/*) ;;
+		*) die 'input cache must be absolute' ;;
+	esac
+	[ "$input_cache" != / ] ||
+		die 'input cache must not be the filesystem root'
+	case $input_cache in
+		*[!A-Za-z0-9_./-]*)
+			die 'input cache contains unsupported characters'
+			;;
+	esac
+	[ -d "$input_cache" ] && [ ! -L "$input_cache" ] ||
+		die 'input cache is unavailable'
+	resolved_cache=$(CDPATH='' cd -- "$input_cache" && pwd -P) ||
+		die 'cannot resolve input cache'
+	[ "$resolved_cache" = "$input_cache" ] ||
+		die 'input cache must be canonical'
+
+	validate_object_id "$source_commit" ||
+		die 'source commit is invalid'
+	validate_object_id "$source_tree" ||
+		die 'source tree is invalid'
+	case $source_provenance in
+		git-verified|archive-declared) ;;
+		*) die 'source provenance mode is invalid' ;;
+	esac
+	case $source_date_epoch in
+		0|[1-9][0-9]*) ;;
+		*) die 'SOURCE_DATE_EPOCH is invalid' ;;
+	esac
+
+	for source_name in \
+		digitalocean-image.sh inputs.conf inputs.lock inputs.sh
+	do
+		source_path=$script_dir/$source_name
+		[ -f "$source_path" ] && [ ! -L "$source_path" ] ||
+			die "required source file is unavailable: $source_name"
+	done
+	[ -x "$script_dir/inputs.sh" ] ||
+		die 'inputs.sh is not executable'
+
+	build_module_sha256=$(sha256_file "$script_dir/digitalocean-image.sh")
+	inputs_config_sha256=$(sha256_file "$script_dir/inputs.conf")
+	lock_sha256=$(sha256_file "$script_dir/inputs.lock")
+	inputs_module_sha256=$(sha256_file "$script_dir/inputs.sh")
+	load_builder_mke2fs_config
+	identify_builder_environment
+	build_identity=$(
+		printf 'ajo.hostimage.build/v1\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+			"$source_commit" \
+			"$source_tree" \
+			"$source_date_epoch" \
+			"$build_module_sha256" \
+			"$inputs_config_sha256" \
+			"$lock_sha256" \
+			"$inputs_module_sha256" \
+			"$builder_packages_sha256" \
+			"$builder_toolchain_sha256" \
+			"$builder_mke2fs_config_sha256" \
+			"$builder_kernel_release" |
+			sha256sum
+	) || die 'cannot derive build identity'
+	build_identity=${build_identity%% *}
+	validate_hex 64 "$build_identity" ||
+		die 'build identity is invalid'
+	release_leaf=ajo-digitalocean-$(printf '%s\n' "$build_identity" |
+		cut -c 1-16)
+	release_dir=$output_parent/$release_leaf
+	[ ! -e "$release_dir" ] && [ ! -L "$release_dir" ] ||
+		die "image release already exists: $release_dir"
+}
+
+uuid_from_label() {
+	uuid_digest=$(
+		printf '%s:%s\n' "$1" "$build_identity" | sha256sum
+	) || die 'cannot derive deterministic UUID'
+	uuid_digest=${uuid_digest%% *}
+	validate_hex 64 "$uuid_digest" ||
+		die 'deterministic UUID digest is invalid'
+	printf '%s-%s-%s-%s-%s\n' \
+		"$(printf '%s' "$uuid_digest" | cut -c 1-8)" \
+		"$(printf '%s' "$uuid_digest" | cut -c 9-12)" \
+		"$(printf '%s' "$uuid_digest" | cut -c 13-16)" \
+		"$(printf '%s' "$uuid_digest" | cut -c 17-20)" \
+		"$(printf '%s' "$uuid_digest" | cut -c 21-32)"
+}
+
+write_builder_mke2fs_config() {
+	mke2fs_config_path=$work_dir/mke2fs.conf
+	[ ! -e "$mke2fs_config_path" ] &&
+		[ ! -L "$mke2fs_config_path" ] ||
+		die 'private mke2fs configuration path already exists'
+	(
+		umask 077
+		printf '%s\n' "$builder_mke2fs_config" > "$mke2fs_config_path"
+	) || die 'cannot write the private mke2fs configuration'
+	chmod 0400 "$mke2fs_config_path" ||
+		die 'cannot protect the private mke2fs configuration'
+	[ "$(sha256_file "$mke2fs_config_path")" = \
+		"$builder_mke2fs_config_sha256" ] ||
+		die 'private mke2fs configuration changed'
+}
+
+copy_source_snapshot() {
+	source_snapshot=$work_dir/source
+	mkdir -m 0700 "$source_snapshot"
+	for source_name in \
+		digitalocean-image.sh inputs.conf inputs.lock inputs.sh
+	do
+		source_hash=$(source_input_sha256 "$source_name") ||
+			die "cannot resolve source input identity: $source_name"
+		[ "$(sha256_file "$script_dir/$source_name")" = "$source_hash" ] ||
+			die "source input changed before snapshotting: $source_name"
+		cp "$script_dir/$source_name" "$source_snapshot/$source_name" ||
+			die "cannot snapshot source file: $source_name"
+		[ "$(sha256_file "$source_snapshot/$source_name")" = \
+			"$source_hash" ] &&
+			[ "$(sha256_file "$script_dir/$source_name")" = \
+			"$source_hash" ] ||
+			die "source file changed while snapshotting: $source_name"
+	done
+	chmod 0755 \
+		"$source_snapshot/digitalocean-image.sh" \
+		"$source_snapshot/inputs.sh"
+	[ "$(sha256_file "$source_snapshot/inputs.lock")" = "$lock_sha256" ] ||
+		die 'snapshotted inputs.lock changed'
+
+	source_repo=
+	if command -v git >/dev/null 2>&1; then
+		source_repo=$(source_git rev-parse --show-toplevel \
+			2>/dev/null || :)
+	fi
+	case $source_provenance in
+		git-verified)
+			[ "$source_repo" = "$script_dir" ] ||
+				die 'git-verified source is not the repository root'
+			declared_tree=$(source_git rev-parse \
+				--verify "$source_commit^{tree}") ||
+				die 'cannot verify declared source tree'
+			[ "$declared_tree" = "$source_tree" ] ||
+				die 'declared source tree does not match the source commit'
+			for source_name in \
+				digitalocean-image.sh inputs.conf inputs.lock inputs.sh
+			do
+				expected_blob=$(source_git rev-parse \
+					--verify "$source_commit:$source_name") ||
+					die "source file is absent from the declared commit: $source_name"
+				snapshot_blob=$(source_git hash-object --no-filters \
+					"$source_snapshot/$source_name") ||
+					die "cannot identify source snapshot: $source_name"
+				[ "$snapshot_blob" = "$expected_blob" ] ||
+					die "source snapshot differs from the declared commit: $source_name"
+			done
+			;;
+		archive-declared)
+			[ "$source_repo" != "$script_dir" ] ||
+				die 'archive-declared source unexpectedly has Git authority'
+			;;
+	esac
+}
+
+prepare_private_cache() {
+	cache_mount_dir=$work_dir/cache
+	mkdir -m 0700 "$cache_mount_dir"
+	cache_mount_record=pending
+	if mount --bind "$input_cache" "$cache_mount_dir"; then
+		cache_mount_record=unidentified
+	else
+		die 'cannot bind the sealed input cache'
+	fi
+	if identified_mount_record=$(mount_record "$cache_mount_dir"); then
+		cache_mount_record=$identified_mount_record
+	elif release_mount_state "$cache_mount_dir" "$cache_mount_record"; then
+		cache_mount_record=
+		die 'cannot identify the sealed input cache mount'
+	else
+		error 'cannot release the unidentified input cache mount'
+		die 'cannot identify the sealed input cache mount'
+	fi
+	cache_mount_record=unidentified
+	if mount -o remount,bind,ro "$cache_mount_dir"; then
+		:
+	else
+		die 'cannot make the sealed input cache read-only'
+	fi
+	if identified_mount_record=$(mount_record "$cache_mount_dir"); then
+		cache_mount_record=$identified_mount_record
+	elif release_mount_state "$cache_mount_dir" "$cache_mount_record"; then
+		cache_mount_record=
+		die 'cannot identify the read-only input cache mount'
+	else
+		error 'cannot release the unidentified read-only input cache mount'
+		die 'cannot identify the read-only input cache mount'
+	fi
+}
+
+connect_image() {
+	image_path=$work_dir/image.qcow2
+	qemu-img create -q -f qcow2 \
+		-o compat=1.1,lazy_refcounts=off,cluster_size=65536 \
+		"$image_path" "$IMAGE_SIZE_BYTES" ||
+		die 'cannot create the private qcow2 image'
+
+	for candidate in /dev/nbd[0-9]*; do
+		[ -b "$candidate" ] || continue
+		candidate_size=$(blockdev --getsize64 "$candidate" 2>/dev/null || :)
+		[ "$candidate_size" = 0 ] || continue
+		candidate_name=${candidate##*/}
+		[ ! -r "/sys/class/block/$candidate_name/pid" ] || continue
+		claim_log=$work_dir/qemu-nbd.log
+		pid_file=$work_dir/qemu-nbd.pid
+		: > "$claim_log"
+		rm -f -- "$pid_file"
+		disk_dev=$candidate
+		nbd_pid=pending
+		if timeout -s KILL 10 qemu-nbd \
+			--fork \
+			--pid-file="$pid_file" \
+			--connect="$candidate" \
+			--format=qcow2 \
+			--cache=writeback \
+			"$image_path" > "$claim_log" 2>&1
+		then
+			claim_status=0
+		else
+			claim_status=$?
+		fi
+
+		candidate_pid=
+		if [ -f "$pid_file" ] && [ ! -L "$pid_file" ]; then
+			IFS= read -r candidate_pid < "$pid_file" || candidate_pid=
+			candidate_pid=$(read_process_tgid "$candidate_pid" \
+				2>/dev/null || :)
+		fi
+		if [ -z "$candidate_pid" ] && [ "$claim_status" -eq 0 ]; then
+			candidate_pid=$(read_nbd_pid 2>/dev/null || :)
+		fi
+		nbd_pid=$candidate_pid
+		if [ -n "$pending_signal" ]; then
+			exit "$pending_signal"
+		fi
+		if [ -n "$candidate_pid" ] && wait_for_owned_nbd; then
+			rm -f -- "$claim_log" "$pid_file"
+			log "using owned NBD device: $disk_dev"
+			return 0
+		fi
+
+		observed_pid=$(read_nbd_pid 2>/dev/null || :)
+		if [ -n "$nbd_pid" ] && [ "$observed_pid" = "$nbd_pid" ]; then
+			disconnect_nbd ||
+				die "cannot release failed NBD claim: $candidate"
+		elif [ -n "$observed_pid" ] ||
+			[ "$(read_nbd_size 2>/dev/null || :)" != 0 ]
+		then
+			nbd_pid=unidentified
+			die "ambiguous NBD claim retained for inspection: $candidate"
+		else
+			disk_dev=
+			nbd_pid=
+		fi
+	done
+	die 'no available NBD device could be claimed'
+}
+
+wait_for_partition() {
+	partition_path=$1
+	partition_name=${partition_path##*/}
+	partition_sysfs=/sys/class/block/$partition_name
+	attempt=0
+	stable_count=0
+	last_partition_identity=
+	while [ "$attempt" -lt 100 ]; do
+		if [ -b "$partition_path" ] &&
+			[ -r "$partition_sysfs/dev" ] &&
+			[ -r "$partition_sysfs/partition" ] &&
+			[ "$(cat "$partition_sysfs/partition" 2>/dev/null)" = 1 ]
+		then
+			partition_size=$(blockdev --getsize64 "$partition_path" \
+				2>/dev/null || :)
+			partition_major_hex=$(stat -c '%t' "$partition_path" \
+				2>/dev/null || :)
+			partition_minor_hex=$(stat -c '%T' "$partition_path" \
+				2>/dev/null || :)
+			case \
+				$partition_size:$partition_major_hex:$partition_minor_hex
+			in
+				:*|*:|*::*|*[!0-9a-f:]*)
+					partition_identity=
+					;;
+				0:*)
+					partition_identity=
+					;;
+				*)
+					partition_major=$(printf '%d' \
+						"0x$partition_major_hex" 2>/dev/null || :)
+					partition_minor=$(printf '%d' \
+						"0x$partition_minor_hex" 2>/dev/null || :)
+					partition_kernel_dev=$(cat "$partition_sysfs/dev" \
+						2>/dev/null || :)
+					partition_identity=$partition_size:$partition_major:$partition_minor
+					[ "$partition_major:$partition_minor" = \
+						"$partition_kernel_dev" ] ||
+						partition_identity=
+					;;
+			esac
+			if [ -n "$partition_identity" ] &&
+				[ "$partition_identity" = "$last_partition_identity" ]
+			then
+				stable_count=$((stable_count + 1))
+				[ "$stable_count" -ge 3 ] && return 0
+			else
+				last_partition_identity=$partition_identity
+				stable_count=1
+			fi
+		else
+			stable_count=0
+			last_partition_identity=
+		fi
+		attempt=$((attempt + 1))
+		sleep 0.1
+	done
+	return 1
+}
+
+partition_image() {
+	disk_uuid=$(uuid_from_label disk)
+	partition_uuid=$(uuid_from_label partition)
+	root_uuid=$(uuid_from_label rootfs)
+	printf '%s\n' \
+		'label: gpt' \
+		"label-id: $disk_uuid" \
+		'unit: sectors' \
+		"name=root,type=L,uuid=$partition_uuid,attrs=LegacyBIOSBootable" |
+		sfdisk --lock=yes --wipe=always --wipe-partitions=always \
+			"$disk_dev" >/dev/null ||
+		die 'cannot create the deterministic GPT'
+	partx_log=$work_dir/partx.log
+	if partx -a "$disk_dev" > "$partx_log" 2>&1; then
+		partx_status=0
+	else
+		partx_status=$?
+	fi
+	root_dev=${disk_dev}p1
+	if ! wait_for_partition "$root_dev"; then
+		replay_log error "$partx_log"
+		error "partx status: $partx_status"
+		die 'root partition did not become ready'
+	fi
+	rm -f -- "$partx_log"
+}
+
+set_guest_file_mode() {
+	guest_mode_path=$1
+	guest_expected_mode=$2
+	guest_display_path=${guest_mode_path#"$mount_dir"}
+	if [ ! -f "$guest_mode_path" ] || [ -L "$guest_mode_path" ]; then
+		die "guest file is unavailable after writing: $guest_display_path"
+	fi
+	chmod "$guest_expected_mode" "$guest_mode_path" ||
+		die "cannot set guest file mode: $guest_display_path"
+	guest_observed_mode=$(stat -c '%a' -- "$guest_mode_path") ||
+		die "cannot inspect guest file mode: $guest_display_path"
+	[ "$guest_observed_mode" = "${guest_expected_mode#0}" ] ||
+		die "guest file mode is invalid: $guest_display_path"
+}
+
+set_guest_directory_mode() {
+	guest_directory_path=$1
+	guest_directory_expected_mode=$2
+	guest_directory_display_path=${guest_directory_path#"$mount_dir"}
+	[ -n "$guest_directory_display_path" ] ||
+		guest_directory_display_path=/
+	if [ ! -d "$guest_directory_path" ] ||
+		[ -L "$guest_directory_path" ]; then
+		die "guest directory is unavailable: $guest_directory_display_path"
+	fi
+	chmod "$guest_directory_expected_mode" "$guest_directory_path" ||
+		die "cannot set guest directory mode: $guest_directory_display_path"
+	guest_directory_observed_mode=$(
+		stat -c '%a' -- "$guest_directory_path"
+	) || die "cannot inspect guest directory mode: $guest_directory_display_path"
+	[ "$guest_directory_observed_mode" = \
+		"${guest_directory_expected_mode#0}" ] ||
+		die "guest directory mode is invalid after setting: $guest_directory_display_path (expected $guest_directory_expected_mode, observed 0$guest_directory_observed_mode)"
+}
+
+normalize_materialized_directory_modes() {
+	set_guest_directory_mode "$mount_dir" 0755
+	set_guest_directory_mode "$mount_dir/etc" 0755
+	set_guest_directory_mode "$mount_dir/etc/apk" 0755
+	set_guest_directory_mode "$mount_dir/etc/apk/keys" 0755
+	set_guest_directory_mode "$mount_dir/etc/ssh" 0755
+	set_guest_directory_mode "$mount_dir/etc/init.d" 0755
+	set_guest_directory_mode "$mount_dir/etc/conf.d" 0755
+	set_guest_directory_mode "$mount_dir/etc/runlevels" 0755
+	set_guest_directory_mode "$mount_dir/etc/doas.d" 0755
+	set_guest_directory_mode "$mount_dir/usr" 0755
+	set_guest_directory_mode "$mount_dir/usr/local" 0755
+	set_guest_directory_mode "$mount_dir/var" 0755
+	set_guest_directory_mode "$mount_dir/var/lib" 0755
+	set_guest_directory_mode "$mount_dir/home" 0755
+	set_guest_directory_mode "$mount_dir/root" 0700
+}
+
+set_sshd_directive() {
+	sshd_key=$1
+	sshd_value=$2
+	sshd_path=$mount_dir/etc/ssh/sshd_config
+	sshd_tmp=$mount_dir/etc/ssh/.sshd_config.ajo
+	if [ -e "$sshd_tmp" ] || [ -L "$sshd_tmp" ]; then
+		die 'guest sshd_config staging path is unavailable'
+	fi
+	if ! awk -v key="$sshd_key" -v value="$sshd_value" '
+		{
+			candidate = $0
+			sub(/^[[:space:]]*/, "", candidate)
+			sub(/^#[[:space:]]*/, "", candidate)
+			split(candidate, fields, /[[:space:]]+/)
+			if (tolower(fields[1]) != tolower(key))
+				print
+		}
+		END { print key " " value }
+	' "$sshd_path" > "$sshd_tmp"
+	then
+		die "cannot set guest sshd_config directive: $sshd_key"
+	fi
+	set_guest_file_mode "$sshd_tmp" 0644
+	mv "$sshd_tmp" "$sshd_path" ||
+		die "cannot publish guest sshd_config directive: $sshd_key"
+	set_guest_file_mode "$sshd_path" 0644
+	awk -v key="$sshd_key" -v expected="$sshd_key $sshd_value" '
+		/^[[:space:]]*#/ { next }
+		tolower($1) == tolower(key) {
+			count++
+			if ($0 != expected)
+				invalid = 1
+		}
+		END { exit count == 1 && !invalid ? 0 : 1 }
+	' "$sshd_path" ||
+		die "guest sshd_config directive is invalid: $sshd_key"
+}
+
+configure_first_boot_identity() {
+	first_boot_dir=$mount_dir/usr/local/libexec/ajo
+	receipt_dir=$mount_dir/var/lib/ajo
+	mkdir -p "$first_boot_dir" "$receipt_dir" ||
+		die 'cannot create guest first-boot directories'
+	set_guest_directory_mode "$mount_dir/usr/local/libexec" 0755
+	set_guest_directory_mode "$first_boot_dir" 0755
+	set_guest_directory_mode "$receipt_dir" 0700
+
+	first_boot_path=$first_boot_dir/first-boot
+	[ ! -L "$first_boot_path" ] ||
+		die 'guest first-boot executable path is a symlink'
+	cat > "$first_boot_path" <<'AJO_FIRST_BOOT'
+#!/bin/ash
+set -u
+
+LC_ALL=C
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export LC_ALL PATH
+umask 077
+
+machine_id_path=/etc/machine-id
+host_key_path=/etc/ssh/ssh_host_ed25519_key
+host_public_path=$host_key_path.pub
+receipt_path=/var/lib/ajo/first-boot.receipt
+dmi_path=/sys/class/dmi/id/sys_vendor
+machine_id=
+host_key_fingerprint=
+dmi_vendor=
+new_private_digest=
+new_public_digest=
+atomic_temp=
+atomic_public_temp=
+
+error() {
+	printf '[ajo] [error] %s\n' "$*" >&2
+}
+
+console_result() {
+	printf '[ajo] result=%s machine_id=%s host_key_fingerprint=%s\n' \
+		"$1" "$machine_id" "$host_key_fingerprint"
+}
+
+file_digest() {
+	digest_output=$(/bin/busybox sha256sum "$1") || return 1
+	digest_value=${digest_output%% *}
+	[ "${#digest_value}" -eq 64 ] || return 1
+	case $digest_value in
+		*[!0-9a-f]*) return 1 ;;
+	esac
+	printf '%s\n' "$digest_value"
+}
+
+validate_machine_id() {
+	validated_machine_id_path=$1
+	if [ ! -f "$validated_machine_id_path" ] ||
+		[ -L "$validated_machine_id_path" ]
+	then
+		return 1
+	fi
+	validated_machine_id_size=$(
+		/bin/busybox stat -c '%s' -- "$validated_machine_id_path"
+	) || return 1
+	[ "$validated_machine_id_size" -eq 33 ] || return 1
+	/bin/busybox awk '
+		NR == 1 {
+			valid = length($0) == 32 && $0 !~ /[^0-9a-f]/
+		}
+		END { exit NR == 1 && valid ? 0 : 1 }
+	' "$validated_machine_id_path"
+}
+
+host_fingerprint() {
+	fingerprint_path=$1
+	fingerprint_output=$(
+		/usr/bin/ssh-keygen -l -E sha256 -f "$fingerprint_path" 2>/dev/null
+	) || return 1
+	case $fingerprint_output in
+		'256 SHA256:'*' (ED25519)') ;;
+		*) return 1 ;;
+	esac
+	fingerprint_value=${fingerprint_output#* }
+	fingerprint_value=${fingerprint_value%% *}
+	case $fingerprint_value in
+		SHA256:*) ;;
+		*) return 1 ;;
+	esac
+	case ${fingerprint_value#SHA256:} in
+		''|*[!A-Za-z0-9+/=]*) return 1 ;;
+	esac
+	printf '%s\n' "$fingerprint_value"
+}
+
+validate_host_key_pair() {
+	validated_private_path=$1
+	validated_public_path=$2
+	if [ ! -f "$validated_private_path" ] ||
+		[ -L "$validated_private_path" ] ||
+		[ ! -f "$validated_public_path" ] ||
+		[ -L "$validated_public_path" ]
+	then
+		return 1
+	fi
+	validated_private_state=$(
+		/bin/busybox stat -c '%u:%g:%a:%F' -- "$validated_private_path"
+	) || return 1
+	[ "$validated_private_state" = '0:0:600:regular file' ] || return 1
+	validated_public_state=$(
+		/bin/busybox stat -c '%u:%g:%a:%F' -- "$validated_public_path"
+	) || return 1
+	[ "$validated_public_state" = '0:0:644:regular file' ] || return 1
+	# ssh-keygen -y echoes the comment stored in the private key, so both sides
+	# are reduced to type and blob before they are compared.
+	derived_public=$(
+		/usr/bin/ssh-keygen -y -f "$validated_private_path" 2>/dev/null |
+			/bin/busybox awk '
+				NR == 1 && $1 == "ssh-ed25519" && NF >= 2 {
+					print $1 " " $2
+					valid = 1
+				}
+				END { exit NR == 1 && valid ? 0 : 1 }
+			'
+	) || return 1
+	stored_public=$(
+		/bin/busybox awk '
+			NR == 1 && $1 == "ssh-ed25519" && NF >= 2 {
+				print $1 " " $2
+				valid = 1
+			}
+			END { exit NR == 1 && valid ? 0 : 1 }
+		' "$validated_public_path"
+	) || return 1
+	[ "$derived_public" = "$stored_public" ] || return 1
+	host_fingerprint "$validated_public_path" >/dev/null
+}
+
+write_machine_id() {
+	if ! /bin/busybox hexdump -n 16 -e '16/1 "%02x"' /dev/urandom; then
+		return 1
+	fi
+	printf '\n'
+}
+
+write_receipt_content() {
+	printf '%s\n' \
+		"schema	ajo.firstboot.receipt/v1" \
+		"result	$receipt_result" \
+		"machine_id	$machine_id" \
+		"host_key_type	ssh-ed25519" \
+		"host_key_fingerprint	$host_key_fingerprint" \
+		"dmi_vendor	$dmi_vendor" \
+		"reason	$receipt_reason"
+}
+
+validate_receipt() {
+	validated_receipt_path=$1
+	if [ ! -f "$validated_receipt_path" ] ||
+		[ -L "$validated_receipt_path" ]
+	then
+		return 1
+	fi
+	/bin/busybox awk -F '	' \
+		-v result="$receipt_result" \
+		-v machine="$machine_id" \
+		-v fingerprint="$host_key_fingerprint" \
+		-v vendor="$dmi_vendor" \
+		-v reason="$receipt_reason" '
+		NR == 1 { valid = $0 == "schema\tajo.firstboot.receipt/v1" }
+		NR == 2 { valid = valid && $1 == "result" && $2 == result && NF == 2 }
+		NR == 3 { valid = valid && $1 == "machine_id" && $2 == machine && NF == 2 }
+		NR == 4 { valid = valid && $0 == "host_key_type\tssh-ed25519" }
+		NR == 5 {
+			valid = valid && $1 == "host_key_fingerprint" &&
+				$2 == fingerprint && NF == 2
+		}
+		NR == 6 { valid = valid && $1 == "dmi_vendor" && $2 == vendor && NF == 2 }
+		NR == 7 { valid = valid && $1 == "reason" && $2 == reason && NF == 2 }
+		END { exit NR == 7 && valid ? 0 : 1 }
+	' "$validated_receipt_path"
+}
+
+discard_atomic_temps() {
+	discard_status=0
+	for discard_path in "$atomic_public_temp" "$atomic_temp"; do
+		[ -n "$discard_path" ] || continue
+		if [ -e "$discard_path" ] || [ -L "$discard_path" ]; then
+			if ! /bin/busybox rm -f -- "$discard_path"; then
+				discard_status=1
+			fi
+			if [ -e "$discard_path" ] || [ -L "$discard_path" ]; then
+				discard_status=1
+			fi
+		fi
+	done
+	[ "$discard_status" -eq 0 ]
+}
+
+remove_new_host_key() {
+	remove_status=0
+	if [ -e "$host_key_path" ] || [ -L "$host_key_path" ]; then
+		if [ -L "$host_key_path" ] || [ ! -f "$host_key_path" ]; then
+			return 1
+		fi
+		remove_digest=$(file_digest "$host_key_path") || return 1
+		[ -n "$new_private_digest" ] || return 1
+		[ "$remove_digest" = "$new_private_digest" ] || return 1
+		if ! /bin/busybox rm -f -- "$host_key_path"; then
+			return 1
+		fi
+		if [ -e "$host_key_path" ] || [ -L "$host_key_path" ]; then
+			return 1
+		fi
+	fi
+	if [ -e "$host_public_path" ] || [ -L "$host_public_path" ]; then
+		if [ -L "$host_public_path" ] || [ ! -f "$host_public_path" ]; then
+			return 1
+		fi
+		remove_digest=$(file_digest "$host_public_path") || return 1
+		[ -n "$new_public_digest" ] || return 1
+		[ "$remove_digest" = "$new_public_digest" ] || return 1
+		if ! /bin/busybox rm -f -- "$host_public_path"; then
+			remove_status=1
+		fi
+		if [ -e "$host_public_path" ] || [ -L "$host_public_path" ]; then
+			remove_status=1
+		fi
+	fi
+	if ! /bin/busybox sync /etc/ssh; then
+		remove_status=1
+	fi
+	[ "$remove_status" -eq 0 ]
+}
+
+atomic_write() {
+	atomic_kind=$1
+	atomic_temp=
+	atomic_public_temp=
+	case $atomic_kind in
+		machine_id)
+			atomic_target=$machine_id_path
+			atomic_parent=/etc
+			atomic_mode=0444
+			atomic_parent_state='0:0:755:directory'
+			;;
+		host_key)
+			atomic_target=$host_key_path
+			atomic_parent=/etc/ssh
+			atomic_mode=0600
+			atomic_parent_state='0:0:755:directory'
+			;;
+		receipt)
+			atomic_target=$receipt_path
+			atomic_parent=/var/lib/ajo
+			atomic_mode=0600
+			atomic_parent_state='0:0:700:directory'
+			;;
+		*) return 1 ;;
+	esac
+	if [ ! -d "$atomic_parent" ] || [ -L "$atomic_parent" ]; then
+		return 1
+	fi
+	observed_parent_state=$(
+		/bin/busybox stat -c '%u:%g:%a:%F' -- "$atomic_parent"
+	) || return 1
+	[ "$observed_parent_state" = "$atomic_parent_state" ] || return 1
+	[ ! -L "$atomic_target" ] || return 1
+	if [ -e "$atomic_target" ] && [ ! -f "$atomic_target" ]; then
+		return 1
+	fi
+	if [ "$atomic_kind" = host_key ]; then
+		[ ! -L "$host_public_path" ] || return 1
+		if [ -e "$atomic_target" ] || [ -e "$host_public_path" ]; then
+			return 1
+		fi
+	fi
+	atomic_temp=$(
+		/bin/busybox mktemp "$atomic_parent/.ajo.${atomic_target##*/}.XXXXXX"
+	) || return 1
+	if [ ! -f "$atomic_temp" ] || [ -L "$atomic_temp" ]; then
+		discard_atomic_temps
+		return 1
+	fi
+	atomic_parent_device=$(
+		/bin/busybox stat -c '%d' -- "$atomic_parent"
+	) || {
+		discard_atomic_temps
+		return 1
+	}
+	atomic_temp_device=$(
+		/bin/busybox stat -c '%d' -- "$atomic_temp"
+	) || {
+		discard_atomic_temps
+		return 1
+	}
+	[ "$atomic_parent_device" = "$atomic_temp_device" ] || {
+		discard_atomic_temps
+		return 1
+	}
+
+	if [ "$atomic_kind" = host_key ]; then
+		if ! /bin/busybox rm -f -- "$atomic_temp"; then
+			discard_atomic_temps
+			return 1
+		fi
+		[ ! -e "$atomic_temp" ] || return 1
+		if ! /usr/bin/ssh-keygen -q -t ed25519 -N '' \
+			-f "$atomic_temp" >/dev/null 2>&1
+		then
+			discard_atomic_temps
+			return 1
+		fi
+		atomic_public_temp=$atomic_temp.pub
+		if [ ! -f "$atomic_temp" ] || [ -L "$atomic_temp" ] ||
+			[ ! -f "$atomic_public_temp" ] || [ -L "$atomic_public_temp" ]
+		then
+			discard_atomic_temps
+			return 1
+		fi
+		atomic_public_device=$(
+			/bin/busybox stat -c '%d' -- "$atomic_public_temp"
+		) || {
+			discard_atomic_temps
+			return 1
+		}
+		[ "$atomic_parent_device" = "$atomic_public_device" ] || {
+			discard_atomic_temps
+			return 1
+		}
+		if ! /bin/busybox chown 0:0 "$atomic_temp" "$atomic_public_temp" ||
+			! /bin/busybox chmod 0600 "$atomic_temp" ||
+			! /bin/busybox chmod 0644 "$atomic_public_temp"
+		then
+			discard_atomic_temps
+			return 1
+		fi
+		if ! validate_host_key_pair "$atomic_temp" "$atomic_public_temp"; then
+			discard_atomic_temps
+			return 1
+		fi
+		new_private_digest=$(file_digest "$atomic_temp") || {
+			discard_atomic_temps
+			return 1
+		}
+		new_public_digest=$(file_digest "$atomic_public_temp") || {
+			discard_atomic_temps
+			return 1
+		}
+		if ! /bin/busybox sync "$atomic_temp" "$atomic_public_temp"; then
+			discard_atomic_temps
+			return 1
+		fi
+		if ! /bin/busybox mv -f -- "$atomic_public_temp" "$host_public_path"; then
+			discard_atomic_temps
+			return 1
+		fi
+		atomic_public_temp=
+		published_public_digest=$(file_digest "$host_public_path") || {
+			remove_new_host_key
+			discard_atomic_temps
+			return 1
+		}
+		[ "$published_public_digest" = "$new_public_digest" ] || {
+			remove_new_host_key
+			discard_atomic_temps
+			return 1
+		}
+		published_public_state=$(
+			/bin/busybox stat -c '%u:%g:%a:%F' -- "$host_public_path"
+		) || {
+			remove_new_host_key
+			discard_atomic_temps
+			return 1
+		}
+		[ "$published_public_state" = '0:0:644:regular file' ] || {
+			remove_new_host_key
+			discard_atomic_temps
+			return 1
+		}
+		if ! /bin/busybox sync "$atomic_parent"; then
+			remove_new_host_key
+			discard_atomic_temps
+			return 1
+		fi
+		if ! /bin/busybox mv -f -- "$atomic_temp" "$host_key_path"; then
+			remove_new_host_key
+			discard_atomic_temps
+			return 1
+		fi
+		atomic_temp=
+		if ! /bin/busybox sync "$atomic_parent"; then
+			remove_new_host_key
+			return 1
+		fi
+		if ! validate_host_key_pair "$host_key_path" "$host_public_path"; then
+			remove_new_host_key
+			return 1
+		fi
+		published_private_digest=$(file_digest "$host_key_path") || {
+			remove_new_host_key
+			return 1
+		}
+		published_public_digest=$(file_digest "$host_public_path") || {
+			remove_new_host_key
+			return 1
+		}
+		if [ "$published_private_digest" != "$new_private_digest" ] ||
+			[ "$published_public_digest" != "$new_public_digest" ]
+		then
+			remove_new_host_key
+			return 1
+		fi
+		return 0
+	fi
+
+	case $atomic_kind in
+		machine_id)
+			if ! write_machine_id > "$atomic_temp"; then
+				discard_atomic_temps
+				return 1
+			fi
+			;;
+		receipt)
+			if ! write_receipt_content > "$atomic_temp"; then
+				discard_atomic_temps
+				return 1
+			fi
+			;;
+	esac
+	atomic_digest=$(file_digest "$atomic_temp") || {
+		discard_atomic_temps
+		return 1
+	}
+	if ! /bin/busybox chown 0:0 "$atomic_temp" ||
+		! /bin/busybox chmod "$atomic_mode" "$atomic_temp"
+	then
+		discard_atomic_temps
+		return 1
+	fi
+	atomic_state=$(
+		/bin/busybox stat -c '%u:%g:%a:%F' -- "$atomic_temp"
+	) || {
+		discard_atomic_temps
+		return 1
+	}
+	[ "$atomic_state" = "0:0:${atomic_mode#0}:regular file" ] || {
+		discard_atomic_temps
+		return 1
+	}
+	case $atomic_kind in
+		machine_id)
+			validate_machine_id "$atomic_temp" || {
+				discard_atomic_temps
+				return 1
+			}
+			;;
+		receipt)
+			validate_receipt "$atomic_temp" || {
+				discard_atomic_temps
+				return 1
+			}
+			;;
+	esac
+	if ! /bin/busybox sync "$atomic_temp"; then
+		discard_atomic_temps
+		return 1
+	fi
+	if ! /bin/busybox mv -f -- "$atomic_temp" "$atomic_target"; then
+		discard_atomic_temps
+		return 1
+	fi
+	atomic_temp=
+	/bin/busybox sync "$atomic_parent" || return 1
+	[ ! -L "$atomic_target" ] || return 1
+	published_state=$(
+		/bin/busybox stat -c '%u:%g:%a:%F' -- "$atomic_target"
+	) || return 1
+	[ "$published_state" = "0:0:${atomic_mode#0}:regular file" ] || return 1
+	published_digest=$(file_digest "$atomic_target") || return 1
+	[ "$published_digest" = "$atomic_digest" ] || return 1
+	case $atomic_kind in
+		machine_id) validate_machine_id "$atomic_target" ;;
+		receipt) validate_receipt "$atomic_target" ;;
+	esac
+}
+
+publish_receipt() {
+	receipt_result=$1
+	receipt_reason=$2
+	case $receipt_result in
+		ready)
+			[ -z "$receipt_reason" ] || return 1
+			;;
+		degraded)
+			[ -n "$receipt_reason" ] || return 1
+			;;
+		*) return 1 ;;
+	esac
+	case $receipt_reason in
+		*'	'*|*'
+'*) return 1 ;;
+	esac
+	atomic_write receipt
+}
+
+degrade() {
+	degraded_reason=$1
+	if ! publish_receipt degraded "$degraded_reason"; then
+		error "cannot publish degraded first-boot receipt: $degraded_reason"
+	fi
+	console_result degraded
+	error "first boot degraded: $degraded_reason"
+	exit 1
+}
+
+if [ -r "$dmi_path" ] && [ ! -L "$dmi_path" ]; then
+	if dmi_vendor=$(
+		/bin/busybox awk '
+				NR == 1 {
+					gsub(/\t/, " ")
+					gsub(/\r/, " ")
+					printf "%s", $0
+					found = 1
+					exit
+				}
+				END { exit found ? 0 : 1 }
+			' "$dmi_path"
+	); then
+		:
+	else
+		dmi_vendor=unavailable
+	fi
+else
+	dmi_vendor=unavailable
+fi
+
+if ! /bin/busybox timeout -k 5 30 /bin/busybox dd \
+	if=/dev/random of=/dev/null bs=1 count=1 2>/dev/null
+then
+	degrade entropy_timeout
+fi
+
+if [ -e "$machine_id_path" ] || [ -L "$machine_id_path" ]; then
+	if [ -L "$machine_id_path" ] || [ ! -f "$machine_id_path" ]; then
+		degrade machine_id_path_invalid
+	fi
+fi
+machine_id_preserved=no
+if [ ! -s "$machine_id_path" ]; then
+	if ! atomic_write machine_id; then
+		degrade machine_id_generation_failed
+	fi
+else
+	machine_id_preserved=yes
+fi
+if ! validate_machine_id "$machine_id_path"; then
+	degrade machine_id_invalid
+fi
+IFS= read -r machine_id < "$machine_id_path" ||
+	degrade machine_id_read_failed
+if [ "$machine_id_preserved" = yes ]; then
+	printf '[ajo] machine-id preserved\n'
+fi
+
+for observed_host_key in /etc/ssh/ssh_host_*; do
+	if [ ! -e "$observed_host_key" ] && [ ! -L "$observed_host_key" ]; then
+		continue
+	fi
+	case $observed_host_key in
+		"$host_key_path"|"$host_public_path") ;;
+		*) degrade unexpected_host_key ;;
+	esac
+done
+if [ -L "$host_key_path" ] || [ -L "$host_public_path" ]; then
+	degrade host_key_path_invalid
+fi
+if [ -e "$host_key_path" ] && [ -e "$host_public_path" ]; then
+	if ! validate_host_key_pair "$host_key_path" "$host_public_path"; then
+		degrade host_key_invalid
+	fi
+	host_key_created=no
+elif [ ! -e "$host_key_path" ] && [ ! -e "$host_public_path" ]; then
+	if ! atomic_write host_key; then
+		degrade host_key_generation_failed
+	fi
+	host_key_created=yes
+else
+	degrade host_key_incomplete
+fi
+
+if ! /usr/sbin/sshd -t -f /etc/ssh/sshd_config >/dev/null 2>&1; then
+	if [ "$host_key_created" = yes ]; then
+		if ! remove_new_host_key; then
+			degrade sshd_validation_cleanup_failed
+		fi
+	fi
+	degrade sshd_validation_failed
+fi
+if ! /bin/busybox awk '
+	/^[[:space:]]*#/ { next }
+	tolower($1) == "hostkey" {
+		count++
+		if ($0 != "HostKey /etc/ssh/ssh_host_ed25519_key")
+			invalid = 1
+	}
+	END { exit count == 1 && !invalid ? 0 : 1 }
+' /etc/ssh/sshd_config
+then
+	if [ "$host_key_created" = yes ]; then
+		if ! remove_new_host_key; then
+			degrade host_key_config_cleanup_failed
+		fi
+	fi
+	degrade host_key_config_invalid
+fi
+host_key_fingerprint=$(host_fingerprint "$host_public_path") ||
+	degrade host_key_fingerprint_invalid
+
+if ! publish_receipt ready ''; then
+	degrade ready_receipt_write_failed
+fi
+console_result ready
+exit 0
+AJO_FIRST_BOOT
+	set_guest_file_mode "$first_boot_path" 0755
+	"$BUSYBOX" ash -n "$first_boot_path" ||
+		die 'guest first-boot executable has invalid ash syntax'
+
+	first_boot_service=$mount_dir/etc/init.d/ajo-first-boot
+	[ ! -L "$first_boot_service" ] ||
+		die 'guest first-boot OpenRC service path is a symlink'
+	cat > "$first_boot_service" <<'AJO_FIRST_BOOT_SERVICE'
+#!/sbin/openrc-run
+
+description="Establish unique Ajo host identity"
+command="/usr/local/libexec/ajo/first-boot"
+
+depend() {
+	need root dev localmount
+	before sshd
+}
+
+start() {
+	ebegin "$description"
+	"$command"
+	start_status=$?
+	eend "$start_status"
+	return "$start_status"
+}
+AJO_FIRST_BOOT_SERVICE
+	set_guest_file_mode "$first_boot_service" 0755
+	"$BUSYBOX" ash -n "$first_boot_service" ||
+		die 'guest first-boot OpenRC service has invalid ash syntax'
+}
+
+configure_boot_access() {
+	network_dir=$mount_dir/etc/network
+	if [ ! -d "$network_dir" ] || [ -L "$network_dir" ]; then
+		die 'guest network configuration directory is unavailable'
+	fi
+	interfaces_path=$network_dir/interfaces
+	[ ! -L "$interfaces_path" ] ||
+		die 'guest network interfaces path is a symlink'
+	printf '%s\n' \
+		'auto lo' \
+		'iface lo inet loopback' \
+		'' \
+		'auto eth0' \
+		'iface eth0 inet dhcp' > "$interfaces_path" ||
+		die 'cannot write guest network interfaces'
+	set_guest_file_mode "$interfaces_path" 0644
+	awk '
+		NR == 1 { valid = $0 == "auto lo" }
+		NR == 2 { valid = valid && $0 == "iface lo inet loopback" }
+		NR == 3 { valid = valid && $0 == "" }
+		NR == 4 { valid = valid && $0 == "auto eth0" }
+		NR == 5 { valid = valid && $0 == "iface eth0 inet dhcp" }
+		END { exit NR == 5 && valid ? 0 : 1 }
+	' "$interfaces_path" ||
+		die 'guest network interfaces are invalid'
+
+	hostname_path=$mount_dir/etc/hostname
+	[ ! -L "$hostname_path" ] ||
+		die 'guest hostname path is a symlink'
+	printf 'ajo-server\n' > "$hostname_path" ||
+		die 'cannot write guest hostname'
+	set_guest_file_mode "$hostname_path" 0644
+	awk 'NR == 1 { valid = $0 == "ajo-server" }
+		END { exit NR == 1 && valid ? 0 : 1 }' "$hostname_path" ||
+		die 'guest hostname is invalid'
+
+	configure_first_boot_identity
+
+	for service_name in \
+		devfs mdev modules sysctl bootmisc syslog hostname networking \
+		killprocs mount-ro ajo-first-boot
+	do
+		service_path=$mount_dir/etc/init.d/$service_name
+		[ -e "$service_path" ] ||
+			die "required OpenRC service is missing: /etc/init.d/$service_name"
+		[ -f "$service_path" ] ||
+			die "required OpenRC service is not a file: /etc/init.d/$service_name"
+		[ -x "$service_path" ] ||
+			die "required OpenRC service is not executable: /etc/init.d/$service_name"
+	done
+
+	for runlevel_name in sysinit boot default shutdown; do
+		runlevel_path=$mount_dir/etc/runlevels/$runlevel_name
+		[ ! -L "$runlevel_path" ] ||
+			die "guest OpenRC runlevel is a symlink: /etc/runlevels/$runlevel_name"
+		if [ -e "$runlevel_path" ]; then
+			[ -d "$runlevel_path" ] ||
+				die "guest OpenRC runlevel is not a directory: /etc/runlevels/$runlevel_name"
+			rm -rf -- "$runlevel_path" ||
+				die "cannot reset guest OpenRC runlevel: /etc/runlevels/$runlevel_name"
+		fi
+		mkdir -m 0755 "$runlevel_path" ||
+			die "cannot create guest OpenRC runlevel: /etc/runlevels/$runlevel_name"
+		set_guest_directory_mode "$runlevel_path" 0755
+	done
+
+	for runlevel_service in \
+		sysinit:devfs \
+		sysinit:mdev \
+		boot:modules \
+		boot:sysctl \
+		boot:bootmisc \
+		boot:syslog \
+		boot:hostname \
+		boot:ajo-first-boot \
+		default:networking \
+		shutdown:killprocs \
+		shutdown:mount-ro
+	do
+		runlevel_name=${runlevel_service%%:*}
+		service_name=${runlevel_service#*:}
+		service_link=$mount_dir/etc/runlevels/$runlevel_name/$service_name
+		ln -s "/etc/init.d/$service_name" "$service_link" ||
+			die "cannot enable guest OpenRC service: $runlevel_name/$service_name"
+		service_target=$(readlink "$service_link") ||
+			die "cannot inspect guest OpenRC service link: $runlevel_name/$service_name"
+		[ "$service_target" = "/etc/init.d/$service_name" ] ||
+			die "guest OpenRC service link is invalid: $runlevel_name/$service_name"
+	done
+	sshd_runlevel_link=$(find "$mount_dir/etc/runlevels" \
+		-mindepth 2 -maxdepth 2 -name sshd -print -quit) ||
+		die 'cannot inspect guest OpenRC runlevels for sshd'
+	[ -z "$sshd_runlevel_link" ] ||
+		die 'guest sshd is enabled in an OpenRC runlevel'
+
+	securetty_path=$mount_dir/etc/securetty
+	if [ ! -f "$securetty_path" ] || [ -L "$securetty_path" ]; then
+		die 'guest securetty file is unavailable'
+	fi
+	sed -i '/^ttyS0$/d' "$securetty_path" ||
+		die 'cannot normalize the guest serial securetty entry'
+	printf 'ttyS0\n' >> "$securetty_path" ||
+		die 'cannot append the guest serial securetty entry'
+	set_guest_file_mode "$securetty_path" 0644
+	securetty_count=$(grep -Fxc 'ttyS0' "$securetty_path") ||
+		die 'cannot verify the guest serial securetty entry'
+	[ "$securetty_count" -eq 1 ] ||
+		die 'guest serial securetty entry is not unique'
+
+	inittab_path=$mount_dir/etc/inittab
+	if [ ! -f "$inittab_path" ] || [ -L "$inittab_path" ]; then
+		die 'guest inittab file is unavailable'
+	fi
+	sed -i '/^[[:space:]]*ttyS0:/d' "$inittab_path" ||
+		die 'cannot normalize the guest serial getty'
+	serial_getty='ttyS0::respawn:/sbin/getty -L ttyS0 115200 vt100'
+	printf '%s\n' "$serial_getty" >> "$inittab_path" ||
+		die 'cannot append the guest serial getty'
+	set_guest_file_mode "$inittab_path" 0644
+	serial_getty_count=$(grep -c '^ttyS0:' "$inittab_path") ||
+		die 'cannot verify the guest serial getty'
+	[ "$serial_getty_count" -eq 1 ] ||
+		die 'guest serial getty is not unique'
+	grep -Fqx "$serial_getty" "$inittab_path" ||
+		die 'guest serial getty is invalid'
+
+	sshd_conf_dir=$mount_dir/etc/conf.d
+	if [ ! -d "$sshd_conf_dir" ] || [ -L "$sshd_conf_dir" ]; then
+		die 'guest OpenRC configuration directory is unavailable'
+	fi
+	sshd_conf_path=$sshd_conf_dir/sshd
+	[ ! -L "$sshd_conf_path" ] ||
+		die 'guest OpenRC sshd configuration path is a symlink'
+	printf 'sshd_disable_keygen=yes\n' > "$sshd_conf_path" ||
+		die 'cannot disable guest SSH host key generation'
+	set_guest_file_mode "$sshd_conf_path" 0644
+	grep -Fqx 'sshd_disable_keygen=yes' "$sshd_conf_path" ||
+		die 'guest SSH host key generation policy is invalid'
+
+	sshd_config_path=$mount_dir/etc/ssh/sshd_config
+	if [ ! -f "$sshd_config_path" ] || [ -L "$sshd_config_path" ]; then
+		die 'guest sshd_config is unavailable'
+	fi
+	set_sshd_directive PermitRootLogin no
+	set_sshd_directive PasswordAuthentication no
+	set_sshd_directive KbdInteractiveAuthentication no
+	set_sshd_directive ChallengeResponseAuthentication no
+	set_sshd_directive HostKey /etc/ssh/ssh_host_ed25519_key
+
+	for account_file in passwd group shadow; do
+		account_path=$mount_dir/etc/$account_file
+		if [ ! -f "$account_path" ] || [ -L "$account_path" ]; then
+			die "guest account database is unavailable: /etc/$account_file"
+		fi
+	done
+	awk -F: '
+		$1 == "ajo-ops" || $3 == "1000" { conflict = 1 }
+		END { exit conflict ? 1 : 0 }
+	' "$mount_dir/etc/passwd" ||
+		die 'guest ajo-ops name or UID 1000 is already in use'
+	awk -F: '
+		$1 == "ajo-ops" || $3 == "1000" { conflict = 1 }
+		END { exit conflict ? 1 : 0 }
+	' "$mount_dir/etc/group" ||
+		die 'guest ajo-ops group name or GID 1000 is already in use'
+	awk -F: '
+		$1 == "ajo-ops" { conflict = 1 }
+		END { exit conflict ? 1 : 0 }
+	' "$mount_dir/etc/shadow" ||
+		die 'guest ajo-ops shadow record is already present'
+	printf 'ajo-ops:x:1000:1000::/home/ajo-ops:/bin/ash\n' \
+		>> "$mount_dir/etc/passwd" ||
+		die 'cannot append the guest ajo-ops password record'
+	printf 'ajo-ops:x:1000:\n' >> "$mount_dir/etc/group" ||
+		die 'cannot append the guest ajo-ops group record'
+	printf 'ajo-ops:!:::::::\n' >> "$mount_dir/etc/shadow" ||
+		die 'cannot append the guest ajo-ops shadow record'
+	set_guest_file_mode "$mount_dir/etc/passwd" 0644
+	set_guest_file_mode "$mount_dir/etc/group" 0644
+	set_guest_file_mode "$mount_dir/etc/shadow" 0640
+	passwd_count=$(grep -Fxc \
+		'ajo-ops:x:1000:1000::/home/ajo-ops:/bin/ash' \
+		"$mount_dir/etc/passwd") ||
+		die 'guest ajo-ops password record is invalid'
+	[ "$passwd_count" -eq 1 ] ||
+		die 'guest ajo-ops password record is not unique'
+	group_count=$(grep -Fxc 'ajo-ops:x:1000:' "$mount_dir/etc/group") ||
+		die 'guest ajo-ops group record is invalid'
+	[ "$group_count" -eq 1 ] ||
+		die 'guest ajo-ops group record is not unique'
+	shadow_count=$(grep -Fxc 'ajo-ops:!:::::::' \
+		"$mount_dir/etc/shadow") ||
+		die 'guest ajo-ops shadow record is invalid'
+	[ "$shadow_count" -eq 1 ] ||
+		die 'guest ajo-ops shadow record is not unique'
+
+	operator_home=$mount_dir/home/ajo-ops
+	operator_ssh=$operator_home/.ssh
+	if [ -e "$operator_home" ] || [ -L "$operator_home" ]; then
+		die 'guest ajo-ops home path is already in use'
+	fi
+	mkdir -m 0700 "$operator_home" ||
+		die 'cannot create the guest ajo-ops home directory'
+	mkdir -m 0700 "$operator_ssh" ||
+		die 'cannot create the guest ajo-ops SSH directory'
+	set_guest_directory_mode "$operator_home" 0700
+	set_guest_directory_mode "$operator_ssh" 0700
+	chown 1000:1000 "$operator_home" "$operator_ssh" ||
+		die 'cannot own the guest ajo-ops directories'
+	operator_home_state=$(stat -c '%u:%g:%a:%F' -- "$operator_home") ||
+		die 'cannot inspect the guest ajo-ops home directory'
+	[ "$operator_home_state" = '1000:1000:700:directory' ] ||
+		die 'guest ajo-ops home directory is invalid'
+	operator_ssh_state=$(stat -c '%u:%g:%a:%F' -- "$operator_ssh") ||
+		die 'cannot inspect the guest ajo-ops SSH directory'
+	[ "$operator_ssh_state" = '1000:1000:700:directory' ] ||
+		die 'guest ajo-ops SSH directory is invalid'
+	operator_ssh_entry=$(find "$operator_ssh" \
+		-mindepth 1 -maxdepth 1 -print -quit) ||
+		die 'cannot inspect the guest ajo-ops SSH directory contents'
+	[ -z "$operator_ssh_entry" ] ||
+		die 'guest ajo-ops SSH directory is not empty'
+
+	doas_path=$mount_dir/etc/doas.conf
+	[ ! -L "$doas_path" ] ||
+		die 'guest doas configuration path is a symlink'
+	printf '%s\n' \
+		'# ajo-ops has no password by design; a password rule cannot work, and baking one is forbidden.' \
+		'permit nopass ajo-ops as root' > "$doas_path" ||
+		die 'cannot write guest doas policy'
+	set_guest_file_mode "$doas_path" 0400
+	awk '
+		NR == 1 {
+			valid = $0 == "# ajo-ops has no password by design; a password rule cannot work, and baking one is forbidden."
+		}
+		NR == 2 { valid = valid && $0 == "permit nopass ajo-ops as root" }
+		END { exit NR == 2 && valid ? 0 : 1 }
+	' "$doas_path" ||
+		die 'guest doas policy is invalid'
+}
+
+configure_root() {
+	awk -F: '
+		$1 == "root" { count++ }
+		END { exit count == 1 ? 0 : 1 }
+	' "$mount_dir/etc/shadow" ||
+		die 'guest root password record is invalid'
+	sed -i 's/^root:[^:]*:/root:!:/' "$mount_dir/etc/shadow" ||
+		die 'cannot lock the guest root account'
+	grep -q '^root:!:' "$mount_dir/etc/shadow" ||
+		die 'guest root account did not become locked'
+
+	configure_boot_access
+
+	printf 'LABEL=root\t/\t\text4\trelatime\t0 1\n' \
+		> "$mount_dir/etc/fstab"
+
+	kernel_file=
+	for candidate in "$mount_dir"/boot/vmlinuz-*; do
+		[ -f "$candidate" ] || continue
+		[ -z "$kernel_file" ] ||
+			die 'multiple kernels are unsupported'
+		kernel_file=${candidate##*/}
+	done
+	initrd_file=
+	for candidate in "$mount_dir"/boot/initramfs-*; do
+		[ -f "$candidate" ] || continue
+		[ -z "$initrd_file" ] ||
+			die 'multiple initramfs files are unsupported'
+		initrd_file=${candidate##*/}
+	done
+	[ -n "$kernel_file" ] && [ -n "$initrd_file" ] ||
+		die 'kernel or initramfs is unavailable'
+	cat > "$mount_dir/boot/extlinux.conf" <<EOF
+SERIAL 0 115200
+TIMEOUT 10
+PROMPT 0
+DEFAULT virt
+
+LABEL virt
+	MENU LABEL Linux virt
+	LINUX $kernel_file
+	INITRD $initrd_file
+	APPEND root=LABEL=root console=ttyS0,115200 modules=ext4,virtio_pci,virtio_blk quiet
+EOF
+	mkdir -p "$mount_dir/proc" "$mount_dir/dev"
+	set_guest_directory_mode "$mount_dir/proc" 0755
+	set_guest_directory_mode "$mount_dir/dev" 0755
+	proc_mount_record=pending
+	if mount -t proc -o nosuid,nodev,noexec proc "$mount_dir/proc"; then
+		proc_mount_record=unidentified
+	else
+		die 'cannot mount the minimal extlinux process view'
+	fi
+	if identified_mount_record=$(mount_record "$mount_dir/proc"); then
+		proc_mount_record=$identified_mount_record
+	elif release_mount_state "$mount_dir/proc" "$proc_mount_record"; then
+		proc_mount_record=
+		die 'cannot identify the extlinux process mount'
+	else
+		error 'cannot release the unidentified extlinux process mount'
+		die 'cannot identify the extlinux process mount'
+	fi
+	extlinux_device=$mount_dir/dev/${root_dev##*/}
+	[ ! -e "$extlinux_device" ] && [ ! -L "$extlinux_device" ] ||
+		die 'temporary extlinux device path is unavailable'
+	device_major_hex=$(stat -c '%t' "$root_dev") ||
+		die 'cannot inspect the root device major number'
+	device_minor_hex=$(stat -c '%T' "$root_dev") ||
+		die 'cannot inspect the root device minor number'
+	case $device_major_hex:$device_minor_hex in
+		:*|*:|*[!0-9a-f:]*)
+			die 'root device numbers are invalid'
+			;;
+	esac
+	device_major=$(printf '%d' "0x$device_major_hex") ||
+		die 'cannot decode the root device major number'
+	device_minor=$(printf '%d' "0x$device_minor_hex") ||
+		die 'cannot decode the root device minor number'
+	mknod "$extlinux_device" b "$device_major" "$device_minor" ||
+		die 'cannot create the temporary extlinux device'
+	extlinux_log=$work_dir/extlinux.log
+	if chroot "$mount_dir" extlinux --install /boot \
+		> "$extlinux_log" 2>&1
+	then
+		replay_log log "$extlinux_log"
+	else
+		replay_log error "$extlinux_log"
+		die 'cannot install extlinux'
+	fi
+	rm -f -- "$extlinux_log"
+	rm -f -- "$extlinux_device" ||
+		die 'cannot remove the temporary extlinux device'
+	release_mount "$mount_dir/proc" "$proc_mount_record" ||
+		die 'cannot release the extlinux process mount'
+	proc_mount_record=
+	dd bs=440 count=1 conv=notrunc \
+		if="$mount_dir/usr/share/syslinux/gptmbr.bin" \
+		of="$disk_dev" 2>/dev/null ||
+		die 'cannot install the GPT MBR bootstrap'
+
+	rm -rf \
+		"$mount_dir/var/cache/apk/"* \
+		"$mount_dir/var/cache/misc/"* \
+		"$mount_dir/tmp/"* \
+		"$mount_dir/var/tmp/"*
+	rm -f \
+		"$mount_dir"/boot/System.map-* \
+		"$mount_dir"/boot/config-* \
+		"$mount_dir/root/.ash_history"
+	rm -rf \
+		"$mount_dir/usr/share/syslinux" \
+		"$mount_dir/usr/share/man" \
+		"$mount_dir/root/.cache"
+	ldlinux_path=$mount_dir/boot/ldlinux.sys
+	[ -f "$ldlinux_path" ] && [ ! -L "$ldlinux_path" ] ||
+		die 'extlinux loader is unavailable'
+	chattr -i "$ldlinux_path" ||
+		die 'cannot prepare the extlinux loader timestamp'
+	timestamp_failure=$work_dir/timestamp.failed
+	[ ! -e "$timestamp_failure" ] && [ ! -L "$timestamp_failure" ] ||
+		die 'timestamp failure marker is unsafe'
+	find "$mount_dir" -xdev -exec sh -c '
+		"$1" touch -h -d "@$2" "$3" || {
+			: > "$4"
+		}
+	' sh "$BUSYBOX" "$source_date_epoch" {} "$timestamp_failure" \; ||
+		die 'cannot normalize guest timestamps'
+	[ ! -e "$timestamp_failure" ] ||
+		die 'cannot normalize every guest timestamp'
+	chattr +i "$ldlinux_path" ||
+		die 'cannot protect the extlinux loader'
+	sync
+}
+
+write_package_inventory() {
+	guest_packages_unsorted=$work_dir/packages.unsorted.tsv
+	if ! awk '
+		BEGIN {
+			RS = ""
+			FS = "\n"
+			OFS = "\t"
+		}
+		{
+			name = version = arch = ""
+			for (line = 1; line <= NF; line++) {
+				if ($line ~ /^P:/)
+					name = substr($line, 3)
+				else if ($line ~ /^V:/)
+					version = substr($line, 3)
+				else if ($line ~ /^A:/)
+					arch = substr($line, 3)
+			}
+			if (!name || !version || !arch)
+				invalid = 1
+			else
+				print name, version, arch
+		}
+		END { exit invalid }
+	' "$mount_dir/lib/apk/db/installed" > "$guest_packages_unsorted"
+	then
+		die 'cannot inspect the guest package inventory'
+	fi
+	LC_ALL=C sort "$guest_packages_unsorted" > "$work_dir/packages.tsv" ||
+		die 'cannot sort the guest package inventory'
+
+	locked_packages_unsorted=$work_dir/locked-packages.unsorted.tsv
+	if ! awk -F '\t' '
+		$1 == "package" {
+			arch = $5 == "noarch" ? "x86_64" : $5
+			print $3 "\t" $4 "\t" arch
+		}
+	' "$source_snapshot/inputs.lock" > "$locked_packages_unsorted"
+	then
+		die 'cannot inspect the locked package inventory'
+	fi
+	LC_ALL=C sort "$locked_packages_unsorted" \
+		> "$work_dir/locked-packages.tsv" ||
+		die 'cannot sort the locked package inventory'
+	cmp -s "$work_dir/packages.tsv" "$work_dir/locked-packages.tsv" ||
+		die 'guest package inventory does not match inputs.lock'
+	package_count=$(wc -l < "$work_dir/packages.tsv" |
+		awk '{ print $1 }')
+	case $package_count in
+		0|*[!0-9]*) die 'guest package count is invalid' ;;
+	esac
+	[ "$package_count" -le "$PACKAGE_BUDGET" ] ||
+		die "guest package budget exceeded: $package_count > $PACKAGE_BUDGET"
+}
+
+tree_digest() {
+	tree_archive=$work_dir/rootfs-tree.tar
+	tar \
+		--sort=name \
+		--format=gnu \
+		--numeric-owner \
+		--xattrs \
+		--xattrs-include='*' \
+		--acls \
+		-C "$mount_dir" -cf "$tree_archive" . ||
+		die 'cannot inspect the guest root filesystem tree'
+	tree_hash=$(sha256_file "$tree_archive")
+	rm -f "$tree_archive" ||
+		die 'cannot remove guest tree inspection state'
+	printf '%s\n' "$tree_hash"
+}
+
+inspect_operator_account() {
+	awk -F: '
+		$1 == "ajo-ops" {
+			count++
+			if ($3 != "1000" || $4 != "1000")
+				invalid = 1
+		}
+		END { exit count == 1 && !invalid ? 0 : 1 }
+	' "$mount_dir/etc/passwd" ||
+		die 'guest ajo-ops account is missing or has the wrong UID or GID'
+	awk -F: '
+		$1 == "ajo-ops" {
+			count++
+			if ($2 != "!")
+				invalid = 1
+		}
+		END { exit count == 1 && !invalid ? 0 : 1 }
+	' "$mount_dir/etc/shadow" ||
+		die 'guest ajo-ops account is missing or not locked'
+	operator_ssh=$mount_dir/home/ajo-ops/.ssh
+	if [ ! -d "$operator_ssh" ] || [ -L "$operator_ssh" ]; then
+		die 'guest ajo-ops SSH path is not a directory'
+	fi
+	operator_ssh_state=$(stat -c '%u:%g:%a:%F' -- "$operator_ssh") ||
+		die 'cannot inspect the guest ajo-ops SSH directory'
+	[ "$operator_ssh_state" = '1000:1000:700:directory' ] ||
+		die 'guest ajo-ops SSH directory ownership or mode is invalid'
+	authorized_keys=$operator_ssh/authorized_keys
+	if [ -e "$authorized_keys" ] || [ -L "$authorized_keys" ]; then
+		die 'guest ajo-ops account contains baked authorized_keys'
+	fi
+}
+
+inspect_guest_directory() {
+	inspected_directory_path=$1
+	inspected_directory_expected_mode=$2
+	inspected_directory_expected_owner=$3
+	inspected_directory_display_path=${inspected_directory_path#"$mount_dir"}
+	[ -n "$inspected_directory_display_path" ] ||
+		inspected_directory_display_path=/
+	if [ ! -d "$inspected_directory_path" ] ||
+		[ -L "$inspected_directory_path" ]; then
+		die "guest directory is unavailable: $inspected_directory_display_path"
+	fi
+	inspected_directory_state=$(
+		stat -c '%a %u:%g' -- "$inspected_directory_path"
+	) || die "cannot inspect guest directory: $inspected_directory_display_path"
+	inspected_directory_mode=${inspected_directory_state%% *}
+	inspected_directory_owner=${inspected_directory_state#* }
+	[ "$inspected_directory_mode" = \
+		"${inspected_directory_expected_mode#0}" ] ||
+		die "guest directory mode is invalid: $inspected_directory_display_path (expected $inspected_directory_expected_mode, observed 0$inspected_directory_mode)"
+	[ "$inspected_directory_owner" = \
+		"$inspected_directory_expected_owner" ] ||
+		die "guest directory ownership is invalid: $inspected_directory_display_path (expected $inspected_directory_expected_owner, observed $inspected_directory_owner)"
+}
+
+inspect_guest_directories() {
+	inspect_guest_directory "$mount_dir" 0755 0:0
+	inspect_guest_directory "$mount_dir/etc" 0755 0:0
+	inspect_guest_directory "$mount_dir/etc/ssh" 0755 0:0
+	inspect_guest_directory "$mount_dir/etc/init.d" 0755 0:0
+	inspect_guest_directory "$mount_dir/etc/conf.d" 0755 0:0
+	inspect_guest_directory "$mount_dir/etc/runlevels" 0755 0:0
+	inspect_guest_directory "$mount_dir/etc/doas.d" 0755 0:0
+	inspect_guest_directory "$mount_dir/usr/local/libexec" 0755 0:0
+	inspect_guest_directory "$mount_dir/usr/local/libexec/ajo" 0755 0:0
+	inspect_guest_directory "$mount_dir/var/lib/ajo" 0700 0:0
+	inspect_guest_directory "$mount_dir/home/ajo-ops" 0700 1000:1000
+	inspect_guest_directory "$mount_dir/home/ajo-ops/.ssh" 0700 1000:1000
+}
+
+inspect_root() {
+	inspect_guest_directories
+	write_package_inventory
+	for required_path in \
+		usr/sbin/sshd \
+		usr/bin/ssh-keygen \
+		usr/bin/wget \
+		sbin/sfdisk \
+		usr/sbin/partx \
+		usr/sbin/resize2fs \
+		usr/bin/podman \
+		usr/sbin/nginx
+	do
+		[ -x "$mount_dir/$required_path" ] ||
+			die "required guest command is unavailable: /$required_path"
+	done
+	[ ! -e "$mount_dir/usr/bin/ssh" ] ||
+		die 'guest unexpectedly contains the OpenSSH client'
+	inspect_operator_account
+	unlocked_accounts=$(awk -F: '
+		$2 !~ /^[!*]+$/ { print $1 }
+	' "$mount_dir/etc/shadow") ||
+		die 'cannot inspect guest password state'
+	[ -z "$unlocked_accounts" ] ||
+		die "guest contains an unlocked or reusable password: $unlocked_accounts"
+	for host_key in "$mount_dir"/etc/ssh/ssh_host_*; do
+		[ ! -e "$host_key" ] && [ ! -L "$host_key" ] ||
+			die 'guest contains a reusable SSH host identity'
+	done
+	for identity_path in \
+		"$mount_dir/etc/machine-id" \
+		"$mount_dir/var/lib/dbus/machine-id"
+	do
+		[ ! -s "$identity_path" ] ||
+			die 'guest contains a reusable machine identity'
+	done
+	extlinux_attribute_output=$(lsattr -d \
+		"$mount_dir/boot/ldlinux.sys") ||
+		die 'cannot inspect the extlinux loader attributes'
+	extlinux_flags=${extlinux_attribute_output%% *}
+	case $extlinux_flags in
+		*i*) ;;
+		*) die 'extlinux loader is not immutable' ;;
+	esac
+	rootfs_used_kib=$(du -sk -x "$mount_dir" | awk '{ print $1 }') ||
+		die 'cannot measure the guest root filesystem'
+	case $rootfs_used_kib in
+		0|*[!0-9]*) die 'guest root filesystem measurement is invalid' ;;
+	esac
+	rootfs_tree_sha256=$(tree_digest)
+}
+
+write_manifest() {
+	artifact_path=$work_dir/image.qcow2.bz2
+	bundle_path=$work_dir/inputs.bundle
+	[ -f "$bundle_path" ] && [ ! -L "$bundle_path" ] ||
+		die 'inputs.bundle is unavailable'
+	artifact_sha256=$(sha256_file "$artifact_path")
+	artifact_sha512=$(sha512_file "$artifact_path")
+	artifact_bytes=$(stat -c '%s' "$artifact_path") ||
+		die 'cannot measure the final image'
+	bundle_sha256=$(sha256_file "$bundle_path")
+	bundle_sha512=$(sha512_file "$bundle_path")
+	bundle_bytes=$(stat -c '%s' "$bundle_path") ||
+		die 'cannot measure inputs.bundle'
+	manifest_path=$work_dir/manifest.tsv
+	{
+		printf 'format\tajo.hostimage.manifest/v1\n'
+		printf 'profile\tdigitalocean\n'
+		printf 'source_commit\t%s\n' "$source_commit"
+		printf 'source_tree\t%s\n' "$source_tree"
+		printf 'source_provenance\t%s\n' "$source_provenance"
+		printf 'source_date_epoch\t%s\n' "$source_date_epoch"
+		printf 'build_identity_sha256\t%s\n' "$build_identity"
+		printf 'build_module_sha256\t%s\n' "$build_module_sha256"
+		printf 'inputs_config_sha256\t%s\n' "$inputs_config_sha256"
+		printf 'inputs_lock_sha256\t%s\n' "$lock_sha256"
+		printf 'inputs_module_sha256\t%s\n' "$inputs_module_sha256"
+		printf 'builder_packages_sha256\t%s\n' "$builder_packages_sha256"
+		printf 'builder_toolchain_sha256\t%s\n' \
+			"$builder_toolchain_sha256"
+		printf 'builder_mke2fs_config_sha256\t%s\n' \
+			"$builder_mke2fs_config_sha256"
+		printf 'builder_kernel_release\t%s\n' "$builder_kernel_release"
+		printf 'inputs_bundle\tinputs.bundle\n'
+		printf 'inputs_bundle_size_bytes\t%s\n' "$bundle_bytes"
+		printf 'inputs_bundle_sha256\t%s\n' "$bundle_sha256"
+		printf 'inputs_bundle_sha512\t%s\n' "$bundle_sha512"
+		printf 'alpine_release\t%s\n' "$ALPINE_RELEASE"
+		printf 'architecture\t%s\n' "$ALPINE_ARCH"
+		printf 'boot_mode\tbios\n'
+		printf 'partition_table\tgpt\n'
+		printf 'root_partition\t1\n'
+		printf 'root_filesystem\text4\n'
+		printf 'disk_uuid\t%s\n' "$disk_uuid"
+		printf 'partition_uuid\t%s\n' "$partition_uuid"
+		printf 'root_uuid\t%s\n' "$root_uuid"
+		printf 'virtual_size_bytes\t%s\n' "$IMAGE_SIZE_BYTES"
+		printf 'artifact\timage.qcow2.bz2\n'
+		printf 'artifact_size_bytes\t%s\n' "$artifact_bytes"
+		printf 'artifact_sha256\t%s\n' "$artifact_sha256"
+		printf 'artifact_sha512\t%s\n' "$artifact_sha512"
+		printf 'rootfs_used_kib\t%s\n' "$rootfs_used_kib"
+		printf 'package_count\t%s\n' "$package_count"
+		printf 'rootfs_tree_sha256\t%s\n' "$rootfs_tree_sha256"
+		printf 'rootfs_tree_scope\t%s\n' \
+			'gnu-tar-path-content-owner-mode-mtime-link-device-xattrs-acls'
+		printf '%s\n' \
+			'equivalence_basis	guest-visible-disk-bytes+rootfs_tree_sha256+extlinux_flags+manifest' \
+			'nondeterministic_scope	qcow2-container+bzip2-representation'
+		printf 'nondeterministic_field\tartifact_size_bytes\n'
+		printf 'nondeterministic_field\tartifact_sha256\n'
+		printf 'nondeterministic_field\tartifact_sha512\n'
+		printf 'extlinux_flags\t%s\n' "$extlinux_flags"
+		printf 'host_contract_ready\tfalse\n'
+		while IFS="$(printf '\t')" read -r \
+			package_name package_version package_arch
+		do
+			printf 'package\t%s\t%s\t%s\n' \
+				"$package_name" "$package_version" "$package_arch"
+		done < "$work_dir/packages.tsv"
+		printf 'result\tpass\n'
+	} > "$manifest_path"
+}
+
+stage_release() {
+	stage_dir=$(mktemp -d "$output_parent/.ajo-digitalocean.XXXXXX") ||
+		die 'cannot create image publication staging'
+	stage_identity=$(path_identity "$stage_dir") ||
+		die 'cannot identify image publication staging'
+	chmod 0700 "$stage_dir"
+	cp "$work_dir/image.qcow2.bz2" "$stage_dir/image.qcow2.bz2"
+	cp "$work_dir/inputs.bundle" "$stage_dir/inputs.bundle"
+	cp "$work_dir/manifest.tsv" "$stage_dir/manifest.tsv"
+	cp "$source_snapshot/inputs.lock" "$stage_dir/inputs.lock"
+	chmod 0644 \
+		"$stage_dir/image.qcow2.bz2" \
+		"$stage_dir/inputs.bundle" \
+		"$stage_dir/manifest.tsv" \
+		"$stage_dir/inputs.lock"
+	(
+		CDPATH='' cd -- "$stage_dir"
+		sha256sum image.qcow2.bz2 inputs.bundle manifest.tsv inputs.lock \
+			> checksums.sha256
+		sha512sum image.qcow2.bz2 inputs.bundle manifest.tsv inputs.lock \
+			> checksums.sha512
+	)
+	chmod 0644 "$stage_dir/checksums.sha256" "$stage_dir/checksums.sha512"
+	chmod 0755 "$stage_dir"
+	stage_identity=$(path_identity "$stage_dir") ||
+		die 'cannot reidentify image publication staging'
+}
+
+publish_release() {
+	current_output_identity=$(path_identity "$output_parent") ||
+		die 'image output parent became unavailable'
+	[ "$current_output_identity" = "$output_parent_identity" ] ||
+		die 'image output parent identity changed'
+	[ ! -e "$release_dir" ] && [ ! -L "$release_dir" ] ||
+		die 'image release appeared during the build'
+	current_stage_identity=$(path_identity "$stage_dir") ||
+		die 'image publication staging became unavailable'
+	[ "$current_stage_identity" = "$stage_identity" ] ||
+		die 'image publication staging identity changed'
+	mv -T -n -- "$stage_dir" "$release_dir" ||
+		die 'cannot publish the image release'
+	published_identity=$(path_identity "$release_dir") ||
+		die 'published image release is unavailable'
+	[ "$published_identity" = "$stage_identity" ] ||
+		die 'image release publication lost a create-only race'
+	stage_dir=
+	stage_identity=
+	log "image release: $release_dir"
+}
+
+validate_isolated_network() {
+	route_count=$(awk 'NR > 1 { count++ } END { print count + 0 }' \
+		/proc/net/route) ||
+		die 'cannot inspect the isolated network namespace'
+	[ "$route_count" -eq 0 ] ||
+		die 'DigitalOcean image worker still has a network route'
+}
+
+run_worker() {
+	[ "${AJO_IMAGE_NAMESPACE:-}" = worker ] ||
+		die 'DigitalOcean image worker is private'
+	validate_isolated_network
+
+	umask 077
+	work_dir=$(mktemp -d /tmp/ajo-image.XXXXXX) ||
+		die 'cannot create the private image workspace'
+	work_identity=$(path_identity "$work_dir") ||
+		die 'cannot identify the private image workspace'
+	trap cleanup EXIT
+	trap 'handle_signal 129' HUP
+	trap 'handle_signal 130' INT
+	trap 'handle_signal 143' TERM
+
+	copy_source_snapshot
+	AJO_WORK_DIR=$work_dir
+	AJO_WORK_IDENTITY=$work_identity
+	AJO_IMAGE_NAMESPACE=snapshot
+	export AJO_WORK_DIR AJO_WORK_IDENTITY AJO_IMAGE_NAMESPACE
+	exec "$source_snapshot/digitalocean-image.sh" \
+		snapshot "$output_parent"
+}
+
+run_snapshot() {
+	[ "${AJO_IMAGE_NAMESPACE:-}" = snapshot ] ||
+		die 'DigitalOcean image snapshot is private'
+	validate_isolated_network
+	work_dir=${AJO_WORK_DIR:-}
+	expected_work_identity=${AJO_WORK_IDENTITY:-}
+	case $work_dir in
+		/tmp/ajo-image.??????) ;;
+		*) die 'private image workspace path is invalid' ;;
+	esac
+	[ "$script_dir" = "$work_dir/source" ] ||
+		die 'private source snapshot path is invalid'
+	work_identity=$(path_identity "$work_dir") ||
+		die 'private image workspace is unavailable'
+	[ "$work_identity" = "$expected_work_identity" ] ||
+		die 'private image workspace identity changed'
+	trap cleanup EXIT
+	trap 'handle_signal 129' HUP
+	trap 'handle_signal 130' INT
+	trap 'handle_signal 143' TERM
+
+	source_snapshot=$script_dir
+	# shellcheck source=/dev/null
+	. "$source_snapshot/inputs.conf"
+	prepare_private_cache
+	connect_image
+	partition_image
+
+	mount_dir=$work_dir/root
+	mkdir -m 0755 "$mount_dir"
+	write_builder_mke2fs_config
+	E2FSPROGS_FAKE_TIME=$source_date_epoch \
+		MKE2FS_CONFIG="$mke2fs_config_path" \
+		mkfs.ext4 -q -F -L root -U "$root_uuid" -m 1 \
+		-O ^64bit \
+		-E nodiscard,lazy_itable_init=0,lazy_journal_init=0 \
+		"$root_dev" ||
+		die 'cannot create the ext4 root filesystem'
+	root_mount_record=pending
+	if mount "$root_dev" "$mount_dir"; then
+		root_mount_record=unidentified
+	else
+		die 'cannot mount the image root filesystem'
+	fi
+	if identified_mount_record=$(mount_record "$mount_dir"); then
+		root_mount_record=$identified_mount_record
+	elif release_mount_state "$mount_dir" "$root_mount_record"; then
+		root_mount_record=
+		die 'cannot identify the image root mount'
+	else
+		error 'cannot release the unidentified image root mount'
+		die 'cannot identify the image root mount'
+	fi
+
+	"$source_snapshot/inputs.sh" materialize digitalocean \
+		--cache "$cache_mount_dir" \
+		--root "$mount_dir" \
+		--bundle "$work_dir/inputs.bundle"
+	normalize_materialized_directory_modes
+	release_mount "$cache_mount_dir" "$cache_mount_record" ||
+		die 'cannot release the sealed input cache mount'
+	cache_mount_record=
+
+	configure_root
+
+	inspect_root
+	cd /
+	release_mount "$mount_dir" "$root_mount_record" ||
+		die 'cannot release the image root mount'
+	root_mount_record=
+	fsck_log=$work_dir/e2fsck.log
+	if e2fsck -fn "$root_dev" > "$fsck_log" 2>&1; then
+		rm -f -- "$fsck_log"
+	else
+		replay_log error "$fsck_log"
+		die 'completed root filesystem is inconsistent'
+	fi
+	disconnect_nbd ||
+		die 'cannot disconnect the completed image'
+
+	bzip2 -9 -c "$image_path" > "$work_dir/image.qcow2.bz2" ||
+		die 'cannot compress the final DigitalOcean image'
+	write_manifest
+	stage_release
+
+	publish_release
+}
+
+[ "$#" -eq 2 ] || die 'invalid private DigitalOcean image invocation'
+mode=$1
+output_parent=$2
+script_dir=${0%/*}
+script_dir=$(CDPATH='' cd -- "$script_dir" && pwd -P) ||
+	die 'cannot resolve DigitalOcean image module directory'
+input_cache=${AJO_INPUT_CACHE:-/var/cache/ajo-inputs}
+source_commit=${AJO_SOURCE_COMMIT:-}
+source_tree=${AJO_SOURCE_TREE:-}
+source_provenance=${AJO_SOURCE_PROVENANCE:-}
+source_date_epoch=${SOURCE_DATE_EPOCH:-}
+
+case $mode in
+	run)
+		AJO_IMAGE_NAMESPACE=outer
+		export AJO_IMAGE_NAMESPACE
+		validate_preflight
+		AJO_IMAGE_NAMESPACE=worker
+		export AJO_IMAGE_NAMESPACE
+		exec unshare -m -n --propagation private -- \
+			"$script_dir/digitalocean-image.sh" worker "$output_parent"
+		;;
+	worker)
+		validate_preflight
+		run_worker
+		;;
+	snapshot)
+		validate_preflight
+		run_snapshot
+		;;
+	*) die 'invalid private DigitalOcean image mode' ;;
+esac
