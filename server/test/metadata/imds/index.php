@@ -57,6 +57,24 @@ if (
 
 $method = $request[1];
 $path = $request[2];
+
+// Record every request before any allowlist decision, so a request for a path
+// outside the contract -- user-data above all -- is observable even though it
+// is refused. This is the only evidence that the guest asks for nothing else.
+$auditPath = getenv('AJO_IMDS_AUDIT');
+if ($auditPath !== false && $auditPath !== '') {
+    if (
+        file_put_contents(
+            $auditPath,
+            "$method $path\n",
+            FILE_APPEND | LOCK_EX
+        ) === false
+    ) {
+        fwrite(STDERR, "[ajo] [error] cannot record the metadata request\n");
+        respond(500, 'Internal Server Error', "Audit unavailable\n", [], 1);
+    }
+}
+
 if ($method !== 'GET') {
     respond(405, 'Method Not Allowed', "Method not allowed\n", ['Allow: GET']);
 }

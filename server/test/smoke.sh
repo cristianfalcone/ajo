@@ -461,7 +461,9 @@ owner_public_key=$(
 ) || die 'cannot read the smoke-test Owner public key'
 AJO_IMDS_MODE=normal
 AJO_TEST_SSH_PUBLIC_KEY=$owner_public_key
-export AJO_IMDS_MODE AJO_TEST_SSH_PUBLIC_KEY
+AJO_IMDS_AUDIT=$session_dir/metadata-requests
+export AJO_IMDS_MODE AJO_TEST_SSH_PUBLIC_KEY AJO_IMDS_AUDIT
+: > "$AJO_IMDS_AUDIT" || die 'cannot initialize the metadata request audit'
 
 clone_a_image=$session_dir/clone-a.qcow2
 clone_b_image=$session_dir/clone-b.qcow2
@@ -619,6 +621,31 @@ then
 fi
 if [ "$clone_a_first_fingerprint" != "$clone_a_second_fingerprint" ]; then
 	die 'clone A rotated its host-key fingerprint across reboot'
+fi
+
+# The metadata contract is closed. Across all three boots the guest must have
+# requested the three allowlisted leaves and nothing else -- above all never
+# user-data, which the legacy path fetched and executed as root. The fixture
+# records every request before deciding whether to serve it, so a request for a
+# path outside the contract is recorded even though it is refused.
+serial_log=$clone_a_first_log
+failure_clone='clone A first boot'
+if [ ! -s "$AJO_IMDS_AUDIT" ]; then
+	die 'the guest requested no metadata at all'
+fi
+observed_requests=$(sort -u -- "$AJO_IMDS_AUDIT") ||
+	die 'cannot read the metadata request audit'
+expected_requests='GET /metadata/v1/hostname
+GET /metadata/v1/id
+GET /metadata/v1/public-keys'
+if [ "$observed_requests" != "$expected_requests" ]; then
+	error 'the guest requested metadata outside the closed contract'
+	while IFS= read -r observed_request || [ -n "$observed_request" ]; do
+		printf '[ajo] [error] [request] %s\n' "$observed_request" >&2
+	done <<EOF
+$observed_requests
+EOF
+	die 'metadata request set does not match the three allowlisted leaves'
 fi
 
 log 'smoke identity passed'
