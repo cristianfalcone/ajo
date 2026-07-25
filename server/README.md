@@ -89,10 +89,9 @@ The command creates
 current directory. It does not upload an image or contact DigitalOcean or
 Cloudflare.
 
-> [!WARNING]
-> The legacy dependency fallback in `build.sh` can remove packages that existed
-> before the build. Preinstall the complete toolchain; the authoritative
-> baseline aborts before invoking this fallback when a dependency is missing.
+`build.sh` never installs or removes a package on your machine: its dependency
+handling is preflight only, and it aborts naming what is missing. Provision the
+toolchain yourself.
 
 The builder still accepts the frozen `aws`, `azure`, `gcp`, and `all` targets.
 They are not part of the active support surface.

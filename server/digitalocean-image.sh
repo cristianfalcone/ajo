@@ -1152,6 +1152,101 @@ AJO_SHARED_ROOT
 	set_guest_file_mode "$shared_root_hook" 0755
 	"$BUSYBOX" ash -n "$shared_root_hook" ||
 		die 'guest shared-root boot hook has invalid ash syntax'
+
+	# pasta gives a rootless container its own network without root, and it opens
+	# /dev/net/tun to do it. The image ships passt, but nothing ever loaded the
+	# module, so on a booted host `podman run -p 8080:8080` died with "Failed to
+	# open() /dev/net/tun: No such file or directory" -- measured 2026-07-25. The
+	# `modules` service is already in the boot runlevel; it simply had no list to
+	# read.
+	modules_path=$mount_dir/etc/modules
+	[ ! -L "$modules_path" ] ||
+		die 'guest kernel module list path is a symlink'
+	# xt_owner backs the `-m owner --uid-owner` match that keeps a tenant off
+	# IMDS. iptables would modprobe it on demand, but the seal fails closed and
+	# a failed seal degrades the host, so it is loaded explicitly.
+	printf '%s\n' tun xt_owner > "$modules_path" ||
+		die 'cannot write guest kernel module list'
+	chown 0:0 "$modules_path" ||
+		die 'cannot own guest kernel module list'
+	set_guest_file_mode "$modules_path" 0644
+	inspect_guest_modules
+}
+
+configure_metadata_route() {
+	# The image ships an EMPTY ruleset on purpose. IMDS is needed exactly once,
+	# by first boot, and baking the DROP here would block the one consumer that
+	# legitimately has to read it -- the iptables service is in the boot runlevel
+	# and ajo-first-boot is in default, so the rule would already be in force.
+	#
+	# First boot seals the route itself, on the ready path only. A host that
+	# degraded keeps IMDS reachable so its next boot can retry; that host has no
+	# tenant on it either, because Apps are deployed by hand after ready.
+	# Catch a wrong path here rather than at first boot. The seal originally used
+	# /sbin/iptables, which does not exist on Alpine 3.24 -- the binaries live
+	# under /usr/sbin -- and the only symptom was a booted host degrading with
+	# metadata_route_seal_failed.
+	for metadata_seal_command in /usr/sbin/iptables /usr/sbin/iptables-save; do
+		[ -f "$mount_dir$metadata_seal_command" ] &&
+			[ -x "$mount_dir$metadata_seal_command" ] ||
+			die "guest metadata seal command is unavailable: $metadata_seal_command"
+	done
+
+	metadata_rules_dir=$mount_dir/etc/iptables
+	if [ -L "$metadata_rules_dir" ]; then
+		die 'guest packet filter directory is a symlink'
+	fi
+	mkdir -p "$metadata_rules_dir" ||
+		die 'cannot create guest packet filter directory'
+	set_guest_directory_mode "$metadata_rules_dir" 0755
+
+	metadata_rules_path=$metadata_rules_dir/rules-save
+	[ ! -L "$metadata_rules_path" ] ||
+		die 'guest packet filter ruleset path is a symlink'
+	printf '%s\n' \
+		'*filter' \
+		':INPUT ACCEPT [0:0]' \
+		':FORWARD ACCEPT [0:0]' \
+		':OUTPUT ACCEPT [0:0]' \
+		'COMMIT' > "$metadata_rules_path" ||
+		die 'cannot write guest packet filter ruleset'
+	chown 0:0 "$metadata_rules_path" ||
+		die 'cannot own guest packet filter ruleset'
+	set_guest_file_mode "$metadata_rules_path" 0644
+	inspect_metadata_route
+}
+
+inspect_metadata_route() {
+	guest_rules_path=$mount_dir/etc/iptables/rules-save
+	if [ ! -f "$guest_rules_path" ] || [ -L "$guest_rules_path" ]; then
+		die 'guest packet filter ruleset is unavailable'
+	fi
+	guest_rules_state=$(stat -c '%u:%g:%a' -- "$guest_rules_path") ||
+		die 'cannot inspect guest packet filter ruleset'
+	[ "${guest_rules_state%:*}" = '0:0' ] ||
+		die 'guest packet filter ruleset ownership is invalid'
+	[ "${guest_rules_state##*:}" = '644' ] ||
+		die 'guest packet filter ruleset mode is invalid'
+	# A shipped image must not carry the seal: first boot has to reach IMDS.
+	! grep -Fq '169.254.169.254' "$guest_rules_path" ||
+		die 'guest packet filter ruleset seals metadata before first boot'
+}
+
+inspect_guest_modules() {
+	guest_modules_path=$mount_dir/etc/modules
+	if [ ! -f "$guest_modules_path" ] || [ -L "$guest_modules_path" ]; then
+		die 'guest kernel module list is unavailable'
+	fi
+	guest_modules_state=$(stat -c '%u:%g:%a' -- "$guest_modules_path") ||
+		die 'cannot inspect guest kernel module list'
+	[ "${guest_modules_state%:*}" = '0:0' ] ||
+		die 'guest kernel module list ownership is invalid'
+	[ "${guest_modules_state##*:}" = '644' ] ||
+		die 'guest kernel module list mode is invalid'
+	for guest_module_name in tun xt_owner; do
+		grep -Fqx "$guest_module_name" "$guest_modules_path" ||
+			die "guest kernel module list omits $guest_module_name"
+	done
 }
 
 normalize_materialized_directory_modes() {
@@ -1519,6 +1614,49 @@ cleanup_metadata_work() {
 	metadata_public_keys_path=
 	metadata_key_line_path=
 	metadata_key_fingerprint_path=
+}
+
+seal_metadata_route() {
+	# Blocks IMDS for the OPERATOR uid, not for the host. Rootless Podman runs
+	# every helper as ajo-ops, so pasta proxies a tenant's traffic under uid 1000
+	# and this rule is the container boundary the floor asks for. Root is
+	# untouched.
+	#
+	# A host-wide DROP was tried first and it BRICKS THE HOST: this service runs
+	# on every boot, not only the first, and re-reads IMDS every time. Measured
+	# 2026-07-25 -- the second boot degraded with imds_id_fetch_exhausted,
+	# authorized_key_count=0, and OpenRC then refused to start sshd because
+	# ajo-first-boot had failed. Unreachable, permanently. Floor row B6 says
+	# "unreachable from container namespaces" and means exactly that.
+	if ! /usr/sbin/iptables -C OUTPUT -d 169.254.169.254/32 \
+		-m owner --uid-owner 1000 -j DROP 2>/dev/null
+	then
+		/usr/sbin/iptables -A OUTPUT -d 169.254.169.254/32 \
+			-m owner --uid-owner 1000 -j DROP || return 1
+	fi
+	/usr/sbin/iptables -C OUTPUT -d 169.254.169.254/32 \
+		-m owner --uid-owner 1000 -j DROP 2>/dev/null || return 1
+
+	# Persist it, so the seal survives a reboot: the iptables service restores
+	# this file from the boot runlevel, before networking comes up in default.
+	seal_temp=/etc/iptables/rules-save.ajo
+	if ! /usr/sbin/iptables-save > "$seal_temp"; then
+		/bin/busybox rm -f -- "$seal_temp"
+		return 1
+	fi
+	if ! /bin/busybox grep -Fq '169.254.169.254' "$seal_temp"; then
+		/bin/busybox rm -f -- "$seal_temp"
+		return 1
+	fi
+	if ! /bin/busybox chmod 0644 "$seal_temp" ||
+		! /bin/busybox chown 0:0 "$seal_temp" ||
+		! /bin/busybox mv -f "$seal_temp" /etc/iptables/rules-save
+	then
+		/bin/busybox rm -f -- "$seal_temp"
+		return 1
+	fi
+	/bin/busybox sync /etc/iptables/rules-save || return 1
+	/bin/busybox grep -Fq '169.254.169.254' /etc/iptables/rules-save
 }
 
 prepare_grow_work() {
@@ -2951,6 +3089,9 @@ fi
 if ! publish_receipt ready ''; then
 	degrade_after_access ready_receipt_write_failed
 fi
+if ! seal_metadata_route; then
+	degrade_after_access metadata_route_seal_failed
+fi
 host_ready
 console_result ready
 exit 0
@@ -3029,7 +3170,7 @@ configure_boot_access() {
 
 	for service_name in \
 		devfs mdev modules sysctl bootmisc syslog hostname local networking \
-		killprocs mount-ro ajo-first-boot sshd
+		iptables killprocs mount-ro ajo-first-boot sshd
 	do
 		service_path=$mount_dir/etc/init.d/$service_name
 		[ -e "$service_path" ] ||
@@ -3064,6 +3205,7 @@ configure_boot_access() {
 		boot:bootmisc \
 		boot:syslog \
 		boot:hostname \
+		boot:iptables \
 		default:local \
 		default:networking \
 		default:ajo-first-boot \
@@ -3192,6 +3334,7 @@ configure_boot_access() {
 		die 'guest ajo-ops shadow record is not unique'
 
 	configure_rootless_runtime
+	configure_metadata_route
 
 	operator_home=$mount_dir/home/ajo-ops
 	operator_ssh=$operator_home/.ssh
@@ -3544,6 +3687,8 @@ inspect_root() {
 		die 'guest unexpectedly contains the OpenSSH client'
 	inspect_operator_account
 	inspect_rootless_id_maps
+	inspect_guest_modules
+	inspect_metadata_route
 	inspect_openrc_cgroup_mode
 	inspect_shared_root_mount
 	unlocked_accounts=$(awk -F: '

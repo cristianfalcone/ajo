@@ -200,6 +200,8 @@ printf '%s\n' "$inspect_root_body" |
 	fail 'sealed root inspection omits the guest directory assertion'
 for root_assertion in \
 	inspect_rootless_id_maps \
+	inspect_guest_modules \
+	inspect_metadata_route \
 	inspect_openrc_cgroup_mode \
 	inspect_shared_root_mount
 do
@@ -221,7 +223,14 @@ mkdir -p \
 	"$guest_root/home" \
 	"$guest_root/root" \
 	"$guest_root/usr/local" \
+	"$guest_root/usr/sbin" \
 	"$guest_root/var/lib"
+# The seal refuses to build unless these exist, because the only symptom of a
+# wrong path was a booted host degrading with metadata_route_seal_failed.
+for seal_binary in iptables iptables-save; do
+	: > "$guest_root/usr/sbin/$seal_binary"
+	chmod 0755 "$guest_root/usr/sbin/$seal_binary"
+done
 printf 'root:x:0:0:root:/root:/bin/ash\n' > "$guest_root/etc/passwd"
 printf 'root:x:0:\n' > "$guest_root/etc/group"
 printf 'root:!:::::::\n' > "$guest_root/etc/shadow"
@@ -247,7 +256,7 @@ printf '%s\n' \
 printf 'old=yes\n' > "$guest_root/etc/conf.d/sshd"
 for service_name in \
 	devfs mdev cgroups modules sysctl bootmisc syslog hostname local networking \
-	killprocs mount-ro sshd
+	iptables killprocs mount-ro sshd
 do
 	: > "$guest_root/etc/init.d/$service_name"
 	chmod 0755 "$guest_root/etc/init.d/$service_name"
@@ -266,7 +275,9 @@ chown() {
 		case $2 in
 			"$AJO_TEST_GUEST_ROOT/etc/subuid" | \
 				"$AJO_TEST_GUEST_ROOT/etc/subgid" | \
-				"$AJO_TEST_GUEST_ROOT/etc/local.d/mount-rshared.start")
+				"$AJO_TEST_GUEST_ROOT/etc/local.d/mount-rshared.start" | \
+				"$AJO_TEST_GUEST_ROOT/etc/modules" | \
+				"$AJO_TEST_GUEST_ROOT/etc/iptables/rules-save")
 				return 0
 				;;
 		esac
@@ -282,7 +293,9 @@ stat() {
 		case $4 in
 			"$AJO_TEST_GUEST_ROOT/etc/subuid" | \
 				"$AJO_TEST_GUEST_ROOT/etc/subgid" | \
-				"$AJO_TEST_GUEST_ROOT/etc/local.d/mount-rshared.start")
+				"$AJO_TEST_GUEST_ROOT/etc/local.d/mount-rshared.start" | \
+				"$AJO_TEST_GUEST_ROOT/etc/modules" | \
+				"$AJO_TEST_GUEST_ROOT/etc/iptables/rules-save")
 				file_mode=$("$real_stat" -c '%a' -- "$4") ||
 					return 1
 				printf '%s:%s\n' "$AJO_TEST_FILE_OWNER" "$file_mode"
@@ -384,6 +397,8 @@ assert_mode "$guest_root/etc/group" 644
 assert_mode "$guest_root/etc/shadow" 640
 assert_mode "$guest_root/etc/subuid" 644
 assert_mode "$guest_root/etc/subgid" 644
+assert_mode "$guest_root/etc/modules" 644
+assert_mode "$guest_root/etc/iptables/rules-save" 644
 assert_mode "$guest_root/etc/rc.conf" 644
 assert_mode "$guest_root/etc/local.d/mount-rshared.start" 755
 assert_mode "$guest_root/etc/doas.conf" 400
@@ -632,7 +647,7 @@ done
 link_count=$(find "$guest_root/etc/runlevels" -type l -print |
 	wc -l | awk '{ print $1 }') ||
 	fail 'cannot count sealed image runlevel links'
-[ "$link_count" -eq 14 ] ||
+[ "$link_count" -eq 15 ] ||
 	fail 'sealed image enabled an unexpected OpenRC service'
 for prohibited_service in nginx podman; do
 	prohibited_link=$guest_root/etc/runlevels/default/$prohibited_service
@@ -670,6 +685,90 @@ grep -Fqx 'permit nopass ajo-ops as root' "$guest_root/etc/doas.conf" ||
 run_image_function inspect_operator_account \
 	> "$stdout_file" 2> "$stderr_file" ||
 	fail 'sealed image operator inspection rejected the valid fixture'
+
+# The metadata seal. IMDS is read exactly once, by first boot, and the route is
+# closed for good afterwards -- so the SHIPPED image must not carry the rule
+# (first boot could never reach IMDS) and first boot must install it only after
+# the ready receipt is published.
+for seal_command in /usr/sbin/iptables /usr/sbin/iptables-save; do
+	grep -Fq "$seal_command" \
+		"$guest_root/usr/local/libexec/ajo/first-boot" ||
+		fail "sealed image first boot omits metadata seal command: $seal_command"
+done
+# The boundary matters: "/usr/sbin/iptables" contains "/sbin/iptables", so a
+# plain substring search would flag the correct path as the broken one.
+grep -Eq '(^|[^r])/sbin/iptables' \
+	"$guest_root/usr/local/libexec/ajo/first-boot" &&
+	fail 'sealed image first boot uses a metadata seal path that does not exist'
+run_image_function inspect_metadata_route \
+	> "$stdout_file" 2> "$stderr_file" ||
+	fail 'sealed image packet filter inspection rejected the valid fixture'
+grep -Fq '169.254.169.254' "$guest_root/etc/iptables/rules-save" &&
+	fail 'sealed image seals metadata before first boot can read it'
+printf '%s\n' '*filter' '-A OUTPUT -d 169.254.169.254/32 -j DROP' 'COMMIT' \
+	> "$guest_root/etc/iptables/rules-save"
+set +e
+run_image_function inspect_metadata_route \
+	> "$stdout_file" 2> "$stderr_file"
+inspect_status=$?
+set -e
+[ "$inspect_status" -eq 1 ] ||
+	fail 'sealed root inspection accepted a pre-sealed metadata route'
+grep -Fq 'seals metadata before first boot' "$stderr_file" ||
+	fail 'sealed root inspection emitted the wrong pre-sealed error'
+printf '%s\n' '*filter' ':INPUT ACCEPT [0:0]' ':FORWARD ACCEPT [0:0]' \
+	':OUTPUT ACCEPT [0:0]' 'COMMIT' > "$guest_root/etc/iptables/rules-save"
+
+# Order is the contract: the seal goes in after the ready receipt, so a host
+# that degraded keeps IMDS reachable and its next boot can retry.
+printf '%s\n' "$(cat "$guest_root/usr/local/libexec/ajo/first-boot")" |
+	awk '
+		index($0, "publish_receipt ready") { receipt = NR }
+		index($0, "seal_metadata_route") && !/^seal_metadata_route\(\)/ {
+			seal = NR
+		}
+		END { exit receipt > 0 && seal > receipt ? 0 : 1 }
+	' || fail 'sealed image seals the metadata route before publishing ready'
+
+# pasta opens /dev/net/tun to give a rootless container its own network. The
+# image shipped passt with no module list, so publishing a port failed on a
+# booted host. Turns red if the list is dropped, or loses tun.
+for guest_module in tun xt_owner; do
+	grep -Fqx "$guest_module" "$guest_root/etc/modules" ||
+		fail "sealed image kernel module list omits $guest_module"
+done
+run_image_function inspect_guest_modules \
+	> "$stdout_file" 2> "$stderr_file" ||
+	fail 'sealed image module inspection rejected the valid fixture'
+printf 'loop\n' > "$guest_root/etc/modules"
+set +e
+run_image_function inspect_guest_modules \
+	> "$stdout_file" 2> "$stderr_file"
+inspect_status=$?
+set -e
+[ "$inspect_status" -eq 1 ] ||
+	fail 'sealed root inspection accepted a module list without tun'
+grep -Fq 'guest kernel module list omits tun' "$stderr_file" ||
+	fail 'sealed root inspection emitted the wrong missing-tun error'
+printf 'tun\n' > "$guest_root/etc/modules"
+set +e
+run_image_function inspect_guest_modules \
+	> "$stdout_file" 2> "$stderr_file"
+inspect_status=$?
+set -e
+[ "$inspect_status" -eq 1 ] ||
+	fail 'sealed root inspection accepted a module list without xt_owner'
+grep -Fq 'guest kernel module list omits xt_owner' "$stderr_file" ||
+	fail 'sealed root inspection emitted the wrong missing-xt_owner error'
+printf '%s\n' tun xt_owner > "$guest_root/etc/modules"
+
+# The seal must be the operator boundary, not a host-wide block. A host-wide
+# DROP bricked the second boot: ajo-first-boot re-reads IMDS on EVERY boot, so
+# it degraded, and OpenRC then refused to start sshd.
+seal_body=$(function_body seal_metadata_route) ||
+	fail 'cannot inspect sealed image metadata seal'
+printf '%s\n' "$seal_body" | grep -Fq -- '--uid-owner 1000' ||
+	fail 'sealed image metadata seal is not scoped to the operator uid'
 
 printf '%s\n' \
 	'ajo-ops:100000:65536' \

@@ -59,6 +59,24 @@ collect_filesystem() {
 	'
 }
 
+# The disk an App costs, separated from everything else. Two receipts owed this:
+# a running host went from 161 MiB to ~335 MiB and no budget could see it,
+# because rootfs_used_kib swallows the container store whole. The store is the
+# operator's, not root's -- rootless Podman keeps it under the operator home, so
+# /var/lib/containers is empty and reading it reports 8 kB of nothing.
+collect_container_store() {
+	if [ ! -d "$container_store" ]; then
+		printf '0\n'
+		return 0
+	fi
+	container_store_report=$(du -sk "$container_store" 2>/dev/null) || return 1
+	printf '%s\n' "$container_store_report" | awk '
+		NR == 1 && NF >= 1 && $1 ~ /^[0-9]+$/ { print $1; valid = 1; next }
+		{ invalid = 1 }
+		END { if (!valid || invalid) exit 1 }
+	'
+}
+
 collect_packages() {
 	awk '
 		function reset_record() {
@@ -302,6 +320,7 @@ proc_root=${AJO_GUEST_METRICS_PROC_ROOT:-/proc}
 filesystem_root=${AJO_GUEST_METRICS_FILESYSTEM_ROOT:-/}
 apk_db=${AJO_GUEST_METRICS_APK_DB:-/lib/apk/db/installed}
 etc_root=${AJO_GUEST_METRICS_ETC_ROOT:-/etc}
+container_store=${AJO_GUEST_METRICS_CONTAINER_STORE:-/home/ajo-ops/.local/share/containers/storage}
 
 is_absolute_path "$proc_root" && [ -d "$proc_root" ] ||
 	collection_error memory
@@ -311,6 +330,8 @@ is_absolute_path "$apk_db" && [ -f "$apk_db" ] && [ ! -L "$apk_db" ] ||
 	collection_error package
 is_absolute_path "$etc_root" && [ -d "$etc_root/runlevels" ] ||
 	collection_error OpenRC
+is_absolute_path "$container_store" ||
+	collection_error container-store
 
 tab=$(printf '\tX')
 tab=${tab%X}
@@ -321,6 +342,8 @@ filesystem_metrics=$(collect_filesystem) ||
 	collection_error filesystem
 package_metrics=$(collect_packages) ||
 	collection_error package
+container_store_kib=$(collect_container_store) ||
+	collection_error container-store
 collect_processes ||
 	collection_error process
 openrc_metrics=$(collect_openrc) ||
@@ -349,6 +372,7 @@ printf '%s\n' \
 	"filesystem_used_kib${tab}$filesystem_used_kib" \
 	"filesystem_available_kib${tab}$filesystem_available_kib" \
 	"filesystem_reserved_kib${tab}$filesystem_reserved_kib" \
+	"container_store_kib${tab}$container_store_kib" \
 	"package_count${tab}$package_count" \
 	"package_installed_bytes${tab}$package_installed_bytes" \
 	"process_sampled_count${tab}$process_sampled_count" \

@@ -196,6 +196,7 @@ filesystem_total_kib	1000
 filesystem_used_kib	400
 filesystem_available_kib	500
 filesystem_reserved_kib	100
+container_store_kib	0
 package_count	2
 package_installed_bytes	350
 process_sampled_count	4
