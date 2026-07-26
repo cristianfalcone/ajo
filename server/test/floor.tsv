@@ -30,5 +30,5 @@ floor	L10	C	deferred	-	the second App, or the first domain bug that caused an ou
 floor	L11	C	deferred	-	a real size or boot-time regression is measured	hard package budget
 floor	L12	B	deferred	-	the first external user	100 zero-error canary cycles, RPO 1 min, RTO 60 min
 floor	L13	C	deferred	-	a second concrete profile proves the same contract	generic provider seam
-floor	L14	B	pending	-	step 5	Recovery ISO drill without the Droplet agent
+floor	L14	B	armed	test/build.test.sh	-	out-of-band recovery: the drill is done; the test guards the disk layout it needs
 floor	L15	C	deferred	-	step 3 restores booting, so a guest can be measured again	guest resource budgets: idle RSS, OpenRC counts, reserved filesystem, installed bytes

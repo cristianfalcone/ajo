@@ -707,6 +707,24 @@ run_image_function inspect_operator_account \
 	> "$stdout_file" 2> "$stderr_file" ||
 	fail 'sealed image operator inspection rejected the valid fixture'
 
+# The precondition that makes out-of-band recovery possible at all. Verified
+# live on 2026-07-26: DigitalOcean's Recovery ISO -- an Ubuntu 24.04 that knows
+# nothing about this image -- detected and auto-mounted the disk, and root read
+# the 0600 receipt inside its 0700 directory. It could do that because the layout
+# is ordinary: one GPT partition named `root`, holding one ext4.
+#
+# Nothing in the repository can test the rescue environment. What it can test is
+# the shape that made the rescue environment able to read us, which is the thing
+# a future change would break.
+disk_layout=$(function_body create_disk_image) ||
+	disk_layout=$(printf '%s\n' "$(cat "$image_subject")")
+printf '%s\n' "$disk_layout" | grep -Fq "'label: gpt'" ||
+	fail 'sealed image no longer builds a GPT, which out-of-band recovery relies on'
+printf '%s\n' "$disk_layout" | grep -Fq 'name=root,type=L' ||
+	fail 'sealed image no longer names the root partition, which rescue tooling keys on'
+grep -Fq 'mkfs.ext4' "$image_subject" ||
+	fail 'sealed image no longer uses ext4, which a rescue environment can mount unaided'
+
 # The refusal half of floor row B6, baked because it names no hostname. The half
 # that accepts belongs to first boot, which learns the name from the metadata
 # service.
