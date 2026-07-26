@@ -1,0 +1,288 @@
+#!/bin/sh
+# Contract suite for the canary tooling. Runs against a fake doctl, so it never
+# touches an account and never costs anything.
+#
+# The property under test is the one the safety floor cares about: the eraser can
+# only reach resources whose IDs were written to the state file. A live host is
+# safe not because the script is careful with names, but because there is no path
+# from a name to a delete at all.
+set -eu
+
+export LC_ALL=C
+
+case $0 in
+	*/*) test_parent=${0%/*} ;;
+	*) test_parent=. ;;
+esac
+test_dir=$(CDPATH='' cd -- "$test_parent" && pwd -P) ||
+	{ printf '[ajo] [error] canary test: cannot resolve test directory\n' >&2; exit 1; }
+canary_dir=$test_dir/../canary
+
+fail() {
+	printf '[ajo] [error] canary test: %s\n' "$*" >&2
+	exit 1
+}
+
+for canary_script in cleanup.sh verify.sh; do
+	[ -f "$canary_dir/$canary_script" ] && [ ! -L "$canary_dir/$canary_script" ] ||
+		fail "canary/$canary_script is missing or unsafe"
+done
+
+for required_command in awk grep mktemp printf rm sh sort; do
+	command -v "$required_command" >/dev/null 2>&1 ||
+		fail "required command not found: $required_command"
+done
+
+umask 077
+test_root=$(mktemp -d /tmp/ajo-canary-test.XXXXXX) || fail 'cannot create test directory'
+case $test_root in
+	/tmp/ajo-canary-test.*) ;;
+	*) fail 'unexpected test directory' ;;
+esac
+
+cleanup_test_root() {
+	cleanup_status=$?
+	trap - EXIT HUP INT TERM
+	case ${test_root:-} in
+		/tmp/ajo-canary-test.*) rm -rf -- "$test_root" || cleanup_status=1 ;;
+		*) cleanup_status=1 ;;
+	esac
+	exit "$cleanup_status"
+}
+trap cleanup_test_root EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+fake_bin=$test_root/bin
+world=$test_root/world
+calls=$test_root/calls
+mkdir -p "$fake_bin" "$world"
+
+# A fake doctl backed by files. Existing resources are files under $world named
+# <kind>.<id>; a delete removes one. Every invocation is appended to $calls, so a
+# test can assert not only what happened but what was ATTEMPTED.
+cat > "$fake_bin/doctl" <<'FAKE'
+#!/bin/sh
+printf '%s\n' "$*" >> "$AJO_FAKE_CALLS"
+
+world=$AJO_FAKE_WORLD
+[ "$1" = compute ] || { [ "$1" = account ] && exit 0; exit 1; }
+kind=$2
+verb=$3
+shift 3
+
+target=
+for arg in "$@"; do
+	case $arg in
+		-*) ;;
+		*) [ -n "$target" ] || target=$arg ;;
+	esac
+done
+
+case $verb in
+	get)
+		[ -f "$world/$kind.$target" ] || exit 1
+		case $kind in
+			image) printf '{ "id": %s, "status": "available" }\n' "$target" ;;
+			*) printf '%s\n' "$target" ;;
+		esac
+		;;
+	delete)
+		[ -f "$world/$kind.$target" ] || exit 1
+		if [ "${AJO_FAKE_DELETE_LIES:-0}" = 1 ]; then
+			exit 0
+		fi
+		rm -f -- "$world/$kind.$target"
+		;;
+	list | list-user)
+		for entry in "$world/$kind".*; do
+			[ -e "$entry" ] || continue
+			id=${entry##*/}
+			id=${id#"$kind".}
+			name=$(cat -- "$entry")
+			printf '%s    %s\n' "$id" "$name"
+		done
+		# An empty list is a successful list. Without this the loop leaves the
+		# failed [ -e ] as the exit status and every empty resource type looks
+		# like an API error.
+		exit 0
+		;;
+	*) exit 1 ;;
+esac
+FAKE
+chmod 0755 "$fake_bin/doctl"
+
+PATH=$fake_bin:$PATH
+export PATH AJO_FAKE_CALLS AJO_FAKE_WORLD
+AJO_FAKE_CALLS=$calls
+AJO_FAKE_WORLD=$world
+
+reset_world() {
+	rm -rf -- "$world" "$calls"
+	mkdir -p "$world"
+	: > "$calls"
+	unset AJO_FAKE_DELETE_LIES 2>/dev/null || true
+}
+
+exists() { printf '%s' "$2" > "$world/$1.$2"; }
+named() { printf '%s' "$3" > "$world/$1.$2"; }
+
+passed=0
+ok() {
+	passed=$((passed + 1))
+	printf 'ok %s - %s\n' "$passed" "$1"
+}
+
+run_cleanup() {
+	set +e
+	sh "$canary_dir/cleanup.sh" "$@" > "$test_root/out" 2> "$test_root/err"
+	cleanup_status=$?
+	set -e
+}
+
+run_verify() {
+	set +e
+	sh "$canary_dir/verify.sh" "$@" > "$test_root/out" 2> "$test_root/err"
+	verify_status=$?
+	set -e
+}
+
+# --- cleanup.sh -------------------------------------------------------------
+
+reset_world
+exists droplet 111
+exists image 222
+printf 'droplet\t111\nimage\t222\n' > "$test_root/state.tsv"
+run_cleanup "$test_root/state.tsv"
+[ "$cleanup_status" -eq 0 ] || fail 'cleanup rejected a state file it should have erased'
+[ ! -e "$world/droplet.111" ] || fail 'cleanup left the droplet behind'
+[ ! -e "$world/image.222" ] || fail 'cleanup left the image behind'
+ok 'cleanup deletes every recorded resource'
+
+# The floor property. A live host is in the world but not in the state file, and
+# no invocation may so much as mention it.
+reset_world
+exists droplet 111
+exists droplet 123456789
+printf 'droplet\t111\n' > "$test_root/state.tsv"
+run_cleanup "$test_root/state.tsv"
+[ "$cleanup_status" -eq 0 ] || fail 'cleanup failed on a valid state file'
+[ -e "$world/droplet.123456789" ] ||
+	fail 'CLEANUP DELETED A RESOURCE THAT WAS NOT IN THE STATE FILE'
+grep -Fq 123456789 "$calls" &&
+	fail 'cleanup referred to a resource outside the state file'
+ok 'cleanup cannot touch, or even name, a resource outside the state file'
+
+reset_world
+printf 'droplet\t111\n' > "$test_root/state.tsv"
+run_cleanup "$test_root/state.tsv"
+[ "$cleanup_status" -eq 0 ] ||
+	fail 'cleanup failed when the resource was already gone'
+ok 'cleanup is idempotent: an absent resource is success, not an error'
+
+reset_world
+exists droplet 111
+printf 'droplet\t111\n' > "$test_root/state.tsv"
+run_cleanup "$test_root/state.tsv"
+run_cleanup "$test_root/state.tsv"
+[ "$cleanup_status" -eq 0 ] || fail 'a second cleanup run failed'
+ok 'cleanup can be run twice'
+
+# A delete that returns success and changes nothing is the failure mode the
+# whole design exists to catch, so it must not be reported as a clean teardown.
+reset_world
+exists droplet 111
+AJO_FAKE_DELETE_LIES=1
+export AJO_FAKE_DELETE_LIES
+printf 'droplet\t111\n' > "$test_root/state.tsv"
+run_cleanup "$test_root/state.tsv"
+unset AJO_FAKE_DELETE_LIES
+[ "$cleanup_status" -ne 0 ] ||
+	fail 'cleanup reported success while the resource still existed'
+grep -Fq 'still exists' "$test_root/err" ||
+	fail 'cleanup did not say the resource survived'
+ok 'cleanup fails loudly when a delete reports success and does nothing'
+
+reset_world
+run_cleanup "$test_root/does-not-exist.tsv"
+[ "$cleanup_status" -ne 0 ] || fail 'cleanup accepted a missing state file'
+ok 'cleanup refuses a state file that is not there'
+
+reset_world
+: > "$test_root/empty.tsv"
+run_cleanup "$test_root/empty.tsv"
+[ "$cleanup_status" -eq 0 ] || fail 'cleanup failed on an empty state file'
+ok 'cleanup accepts an empty state file'
+
+# A regular file, deliberately: the eraser has to be re-runnable from a cold
+# shell tomorrow, and a pipe or a device cannot be read twice.
+reset_world
+run_cleanup /dev/null
+[ "$cleanup_status" -ne 0 ] || fail 'cleanup accepted a state file it cannot re-read'
+ok 'cleanup refuses a state file that is not a regular file'
+
+# --- verify.sh --------------------------------------------------------------
+
+reset_world
+named droplet 123456789 ajo-server
+run_verify ajo-canary
+[ "$verify_status" -eq 0 ] || fail 'verify failed on a clean account'
+ok 'verify passes when nothing matching the mark survives'
+
+reset_world
+named droplet 123456789 ajo-server
+named image 999 ajo-canary-20260726
+run_verify ajo-canary
+[ "$verify_status" -ne 0 ] || fail 'verify passed with a surviving canary image'
+grep -Fq 'SURVIVED' "$test_root/err" || fail 'verify did not name the survivor'
+ok 'verify fails when a resource matching the mark survives'
+
+reset_world
+named droplet 123456789 ajo-server
+printf 'droplet\t123456789\n' > "$test_root/protected.tsv"
+run_verify ajo-canary "$test_root/protected.tsv"
+[ "$verify_status" -eq 0 ] || fail 'verify failed with the protected droplet present'
+ok 'verify accepts an account whose protected resources are intact'
+
+# The other half of clean. A canary that destroyed the live host would otherwise
+# report a beautifully empty account.
+reset_world
+printf 'droplet\t123456789\n' > "$test_root/protected.tsv"
+run_verify ajo-canary "$test_root/protected.tsv"
+[ "$verify_status" -ne 0 ] || fail 'verify passed while the protected droplet was gone'
+grep -Fq 'PROTECTED DROPLET' "$test_root/err" ||
+	fail 'verify did not name the missing protected droplet'
+ok 'verify fails when a protected resource was destroyed'
+
+reset_world
+run_verify 'ajo canary; rm -rf /'
+[ "$verify_status" -ne 0 ] || fail 'verify accepted an unsafe mark'
+ok 'verify refuses a mark that is not a plain token'
+
+# --- the source itself ------------------------------------------------------
+
+# Deleting by name or by tag is how a canary reaches a resource it never
+# created. The eraser has exactly one input and it is a list of IDs.
+# These are regexes to match against source text, not expansions.
+# shellcheck disable=SC2016
+for forbidden in '--tag-name' '--all' 'droplet delete .*\$name' 'rm -rf'; do
+	if grep -Eq -- "$forbidden" "$canary_dir/cleanup.sh"; then
+		fail "cleanup.sh contains a bulk or by-name deletion path: $forbidden"
+	fi
+done
+ok 'cleanup.sh has no bulk or by-name deletion path'
+
+# Live account identifiers belong in the ignored snapshots, not in a tracked
+# file. A hardcoded id here is both an inventory leak and a loaded gun.
+for canary_script in cleanup.sh verify.sh; do
+	if grep -Eq '[0-9]{8,}' "$canary_dir/$canary_script"; then
+		fail "canary/$canary_script carries what looks like a live account id"
+	fi
+	if grep -Eq '([0-9]{1,3}\.){3}[0-9]{1,3}' "$canary_dir/$canary_script"; then
+		fail "canary/$canary_script carries what looks like a live address"
+	fi
+done
+ok 'the tracked canary scripts carry no live account identifier'
+
+printf '[ajo] canary tooling contract passed: %s cases\n' "$passed"

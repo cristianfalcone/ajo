@@ -295,6 +295,7 @@ hostimage-release.test.sh
 measure.test.sh
 guest-metrics.test.sh
 smoke.test.sh
+canary.test.sh
 baseline-verify.test.sh
 baseline.test.sh'
 for contract_test in $contract_tests; do
