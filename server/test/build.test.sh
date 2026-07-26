@@ -258,7 +258,7 @@ printf '%s\n' \
 printf 'old=yes\n' > "$guest_root/etc/conf.d/sshd"
 for service_name in \
 	devfs mdev cgroups modules sysctl bootmisc syslog hostname local networking \
-	iptables killprocs mount-ro sshd
+	iptables killprocs mount-ro sshd nginx
 do
 	: > "$guest_root/etc/init.d/$service_name"
 	chmod 0755 "$guest_root/etc/init.d/$service_name"
@@ -280,7 +280,8 @@ chown() {
 				"$AJO_TEST_GUEST_ROOT/etc/local.d/mount-rshared.start" | \
 				"$AJO_TEST_GUEST_ROOT/etc/modules" | \
 				"$AJO_TEST_GUEST_ROOT/etc/iptables/rules-save" | \
-				"$AJO_TEST_GUEST_ROOT/etc/nginx/http.d/00-default.conf")
+				"$AJO_TEST_GUEST_ROOT/etc/nginx/http.d/00-default.conf" | \
+				"$AJO_TEST_GUEST_ROOT/etc/conf.d/nginx")
 				return 0
 				;;
 		esac
@@ -299,7 +300,8 @@ stat() {
 				"$AJO_TEST_GUEST_ROOT/etc/local.d/mount-rshared.start" | \
 				"$AJO_TEST_GUEST_ROOT/etc/modules" | \
 				"$AJO_TEST_GUEST_ROOT/etc/iptables/rules-save" | \
-				"$AJO_TEST_GUEST_ROOT/etc/nginx/http.d/00-default.conf")
+				"$AJO_TEST_GUEST_ROOT/etc/nginx/http.d/00-default.conf" | \
+				"$AJO_TEST_GUEST_ROOT/etc/conf.d/nginx")
 				file_mode=$("$real_stat" -c '%a' -- "$4") ||
 					return 1
 				printf '%s:%s\n' "$AJO_TEST_FILE_OWNER" "$file_mode"
@@ -663,14 +665,17 @@ done
 link_count=$(find "$guest_root/etc/runlevels" -type l -print |
 	wc -l | awk '{ print $1 }') ||
 	fail 'cannot count sealed image runlevel links'
-[ "$link_count" -eq 15 ] ||
+[ "$link_count" -eq 16 ] ||
 	fail 'sealed image enabled an unexpected OpenRC service'
-for prohibited_service in nginx podman; do
-	prohibited_link=$guest_root/etc/runlevels/default/$prohibited_service
-	if [ -e "$prohibited_link" ] || [ -L "$prohibited_link" ]; then
-		fail "sealed image enabled prohibited service: $prohibited_service"
-	fi
-done
+# nginx is no longer prohibited: it is enabled behind rc_need="ajo-first-boot",
+# so OpenRC starts it only after first boot rendered a vhost and `nginx -t`
+# passed. Podman stays out -- it is used daemonless.
+grep -Fqx 'rc_need="ajo-first-boot"' "$guest_root/etc/conf.d/nginx" ||
+	fail 'sealed image starts nginx without waiting for first boot'
+prohibited_link=$guest_root/etc/runlevels/default/podman
+if [ -e "$prohibited_link" ] || [ -L "$prohibited_link" ]; then
+	fail 'sealed image enabled prohibited service: podman'
+fi
 
 grep -Fqx 'ajo-ops:x:1000:1000::/home/ajo-ops:/bin/ash' \
 	"$guest_root/etc/passwd" ||

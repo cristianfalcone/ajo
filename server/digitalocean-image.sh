@@ -1231,6 +1231,32 @@ configure_ingress() {
 	chown 0:0 "$ingress_path" ||
 		die 'cannot own guest nginx default site'
 	set_guest_file_mode "$ingress_path" 0644
+
+	# The ACME challenge webroot. Created here so first boot never has to make a
+	# directory nginx is about to read, and world-readable because nginx serves
+	# from it as an unprivileged worker.
+	acme_webroot=$mount_dir/var/www/acme
+	mkdir -p "$acme_webroot" ||
+		die 'cannot create the guest ACME webroot'
+	set_guest_directory_mode "$mount_dir/var/www" 0755
+	set_guest_directory_mode "$acme_webroot" 0755
+
+	# nginx starts only after ajo-first-boot succeeds, the same way sshd does.
+	# That is the floor's "nginx is not enabled until a valid ingress config
+	# exists", enforced by OpenRC rather than by hope: first boot renders the
+	# vhost and degrades if `nginx -t` fails, and a degraded host never gets
+	# here.
+	ingress_conf_path=$mount_dir/etc/conf.d/nginx
+	[ ! -L "$ingress_conf_path" ] ||
+		die 'guest OpenRC nginx configuration path is a symlink'
+	printf '%s\n' 'rc_need="ajo-first-boot"' > "$ingress_conf_path" ||
+		die 'cannot configure guest OpenRC nginx'
+	chown 0:0 "$ingress_conf_path" ||
+		die 'cannot own guest OpenRC nginx configuration'
+	set_guest_file_mode "$ingress_conf_path" 0644
+	grep -Fqx 'rc_need="ajo-first-boot"' "$ingress_conf_path" ||
+		die 'guest nginx first-boot dependency is invalid'
+
 	inspect_ingress
 }
 
@@ -1715,6 +1741,74 @@ cleanup_metadata_work() {
 	metadata_public_keys_path=
 	metadata_key_line_path=
 	metadata_key_fingerprint_path=
+}
+
+render_ingress_site() {
+	# The half of floor row B6 that accepts. The refusal is baked; this names the
+	# host, and the name can only come from the metadata service, so it can only
+	# be written here.
+	#
+	# There is no App yet, so `/` answers 503. That is the point of the test: an
+	# unknown Host gets no response line at all, and this one gets a status. The
+	# difference is what proves Host-based selection, not the body.
+	#
+	# The ACME challenge location is here from the start. It costs nothing while
+	# unused, and adding it later would mean rewriting a file that nginx is
+	# already serving.
+	case $applied_hostname in
+		'' | unavailable) return 1 ;;
+		*[!a-z0-9.-]* | -* | *- | .* | *.) return 1 ;;
+	esac
+
+	ingress_site_temp=/etc/nginx/http.d/10-host.conf.ajo
+	if ! printf '%s\n' \
+		"server {" \
+		"	listen 80;" \
+		"	listen [::]:80;" \
+		"	server_name $applied_hostname;" \
+		"	location /.well-known/acme-challenge/ {" \
+		"		root /var/www/acme;" \
+		"	}" \
+		"	location / {" \
+		"		return 503;" \
+		"	}" \
+		"}" > "$ingress_site_temp"
+	then
+		/bin/busybox rm -f -- "$ingress_site_temp"
+		return 1
+	fi
+	if ! /bin/busybox chmod 0644 "$ingress_site_temp" ||
+		! /bin/busybox chown 0:0 "$ingress_site_temp" ||
+		! /bin/busybox mv -f "$ingress_site_temp" /etc/nginx/http.d/10-host.conf
+	then
+		/bin/busybox rm -f -- "$ingress_site_temp"
+		return 1
+	fi
+	/bin/busybox sync /etc/nginx/http.d/10-host.conf || return 1
+
+	# The init script does this before its own `nginx -t`, and so must we: nginx
+	# resolves the pid directory while parsing, so checking a config without it
+	# fails for a reason that has nothing to do with the config.
+	/bin/busybox mkdir -p /run/nginx || return 1
+	/bin/busybox chown nginx:nginx /run/nginx || return 1
+
+	# Fail closed on the config, not on the first request. OpenRC starts nginx
+	# only after this service succeeds, so a config that cannot parse must stop
+	# the host from reporting ready rather than leave nginx dead behind a host
+	# that says it is fine.
+	#
+	# And say WHY. A fail-closed step that swallows its diagnostic turns a
+	# one-line config error into a boot that degrades with no explanation.
+	ingress_check_output=/tmp/ajo-nginx-check
+	if ! /usr/sbin/nginx -t > "$ingress_check_output" 2>&1; then
+		while IFS= read -r ingress_check_line || [ -n "$ingress_check_line" ]; do
+			printf '[ajo] [error] nginx: %s\n' "$ingress_check_line" >&2
+		done < "$ingress_check_output"
+		/bin/busybox rm -f -- "$ingress_check_output"
+		return 1
+	fi
+	/bin/busybox rm -f -- "$ingress_check_output"
+	printf '[ajo] ingress-ready host=%s\n' "$applied_hostname"
 }
 
 seal_metadata_route() {
@@ -3195,6 +3289,9 @@ fi
 if ! publish_receipt ready ''; then
 	degrade_after_access ready_receipt_write_failed
 fi
+if ! render_ingress_site; then
+	degrade_after_access ingress_site_render_failed
+fi
 if ! seal_metadata_route; then
 	degrade_after_access metadata_route_seal_failed
 fi
@@ -3316,6 +3413,7 @@ configure_boot_access() {
 		default:networking \
 		default:ajo-first-boot \
 		default:sshd \
+		default:nginx \
 		shutdown:killprocs \
 		shutdown:mount-ro
 	do

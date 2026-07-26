@@ -20,6 +20,11 @@ metadata_instance_id=123456789
 metadata_hostname=ajo-server
 metadata_authorized_key_count=1
 metadata_requests_union=
+# Floor row B6 needs the harness to speak HTTP to the guest, which it never had
+# to before: every other assertion reads the serial console. Loopback only, so
+# nothing outside this machine can reach a booted test guest.
+ingress_port=18080
+boot_live_hook=
 host_growth_occurred_value=
 host_filesystem_size_bytes_value=
 
@@ -490,6 +495,55 @@ assert_metadata_not_sealed() {
 	fi
 }
 
+# Floor row B6: an unknown Host and a direct-IP request must not select an App.
+#
+# The three cases go over :80 deliberately. With a 443 default server in place, a
+# request to https://<ip>/ fails in the TLS layer on SNI before nginx ever looks
+# at the Host header -- so a test that only checked "443 by IP fails" would pass
+# for the wrong reason, and would keep passing if someone deleted the default
+# server entirely.
+#
+# 444 closes the connection with no response line at all, so the client reports a
+# transport failure rather than a status. That difference IS the assertion: the
+# named vhost answers, everything else says nothing.
+ingress_request() {
+	request_host=$1
+	request_output=$2
+	set +e
+	wget --quiet --tries=1 --timeout=10 --max-redirect=0 \
+		--header="Host: $request_host" \
+		--server-response \
+		--output-document=/dev/null \
+		"http://127.0.0.1:$ingress_port/" > "$request_output" 2>&1
+	ingress_status=$?
+	set -e
+}
+
+assert_ingress_refuses() {
+	refuse_label=$1
+	refuse_host=$2
+	ingress_request "$refuse_host" "$session_dir/ingress-refuse"
+	if [ "$ingress_status" -eq 0 ]; then
+		die "$refuse_label served a request for Host $refuse_host"
+	fi
+	# A status line means nginx chose a server block and answered. The refusal
+	# must not answer at all.
+	if grep -Eq 'HTTP/1\.[01] [0-9]{3}' "$session_dir/ingress-refuse"; then
+		die "$refuse_label answered Host $refuse_host with a status line"
+	fi
+}
+
+assert_ingress_answers() {
+	answer_label=$1
+	answer_host=$2
+	ingress_request "$answer_host" "$session_dir/ingress-answer"
+	# 503 is the honest answer while no App is deployed. The point is that this
+	# Host got a status at all, when the others got nothing.
+	if ! grep -Eq 'HTTP/1\.[01] 503' "$session_dir/ingress-answer"; then
+		die "$answer_label did not answer Host $answer_host with a status"
+	fi
+}
+
 assert_ready_result() {
 	result_label=$1
 	result_value=$2
@@ -595,7 +649,7 @@ boot_clone() {
 		-smp 1 \
 		-smbios "type=1,serial=$boot_dmi_serial" \
 		-drive "file=$boot_image,format=qcow2,if=virtio" \
-		-netdev "user,id=n0,net=169.254.0.0/16,host=169.254.0.2,dhcpstart=169.254.0.20,guestfwd=tcp:169.254.169.254:80-cmd:php $metadata_responder" \
+		-netdev "user,id=n0,net=169.254.0.0/16,host=169.254.0.2,dhcpstart=169.254.0.20,guestfwd=tcp:169.254.169.254:80-cmd:php $metadata_responder,hostfwd=tcp:127.0.0.1:$ingress_port-169.254.0.20:80" \
 		-device virtio-net-pci,netdev=n0 \
 		-nographic \
 		-serial "file:$serial_log" \
@@ -634,11 +688,28 @@ boot_clone() {
 		sleep 1
 	done
 
+	# The only assertions that need the guest alive. Everything else reads the
+	# serial log after the fact, so this hook exists rather than a second boot:
+	# a boot costs about six seconds and there are already eight of them.
+	if [ -n "${boot_live_hook:-}" ]; then
+		"$boot_live_hook" "$boot_label"
+	fi
+
 	stop_qemu ||
 		die "cannot stop $boot_label owned QEMU at the smoke timeout"
 	if ! awk '{ print }' "$AJO_IMDS_AUDIT" >> "$metadata_requests_union"; then
 		die "cannot accumulate $boot_label metadata request audit"
 	fi
+}
+
+# Runs while the guest is still up. Named rather than inlined so a fault boot can
+# leave it unset: a degraded host never starts nginx, and asserting HTTP against
+# one would hang for the full timeout and then blame the wrong thing.
+assert_ingress_contract() {
+	ingress_label=$1
+	assert_ingress_refuses "$ingress_label" 'unknown.example'
+	assert_ingress_refuses "$ingress_label" "127.0.0.1:$ingress_port"
+	assert_ingress_answers "$ingress_label" "$metadata_hostname"
 }
 
 run_fault_boot() {
@@ -743,7 +814,7 @@ built_image_size_bytes=$(
 
 require_commands \
 	awk bunzip2 cmp cp grep kill mktemp php qemu-img qemu-system-x86_64 rm sleep \
-	sort ssh-keygen stat tail
+	sort ssh-keygen stat tail wget
 
 trap cleanup EXIT
 trap 'error "smoke test interrupted"; exit 1' HUP INT TERM
@@ -811,12 +882,16 @@ then
 	die 'cannot expand clone A container before first boot'
 fi
 
+# Armed for one boot only. One guest is enough to prove Host selection, and every
+# HTTP round trip is wall clock on a suite that already boots eight times.
+boot_live_hook=assert_ingress_contract
 boot_clone \
 	'clone A first boot' \
 	"$clone_a_image" \
 	"$clone_a_first_log" \
 	"$clone_a_first_qemu_log" \
 	"$metadata_instance_id"
+boot_live_hook=
 clone_a_boot_duration_ms=$boot_duration_ms
 
 assert_log_contains_both \
@@ -841,7 +916,10 @@ assert_log_contains \
 	'ajo-server login:'
 
 assert_service_started sshd
-assert_service_not_started nginx
+# nginx now starts, but only behind rc_need="ajo-first-boot" and only after this
+# boot rendered a vhost that `nginx -t` accepted. Before that it was prohibited
+# outright, which was correct while there was no config for it to serve.
+assert_service_started nginx
 assert_service_not_started podman
 
 [ -n "$clone_a_boot_duration_ms" ] ||
