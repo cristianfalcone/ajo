@@ -45,8 +45,39 @@ is_gone() {
 			doctl compute tag get "$2" -o json >/dev/null 2>&1 || return 0
 			return 1
 			;;
+		dns)
+			dns_zone=$(dns_zone_id) || return 1
+			dns_out=$(dns_api GET "zones/$dns_zone/dns_records/$2") || return 0
+			case $dns_out in
+				*'"success":false'*) return 0 ;;
+				*) return 1 ;;
+			esac
+			;;
 		*) return 1 ;;
 	esac
+}
+
+# One eraser, so nothing is left to a second script somebody forgets to run. The
+# zone is hard-coded rather than taken from the state file for the same reason
+# dns.sh does not accept it: a record id plus an attacker-chosen zone is a delete
+# in someone else's domain.
+AJO_DNS_ZONE=${AJO_DNS_ZONE:-ajo.dev}
+AJO_DNS_API=${AJO_DNS_API:-https://api.cloudflare.com/client/v4}
+
+dns_api() {
+	dns_method=$1
+	dns_path=$2
+	shift 2
+	curl -s -X "$dns_method" \
+		-H "Authorization: Bearer ${CF_API_TOKEN:-}" \
+		-H 'Content-Type: application/json' \
+		"$@" "$AJO_DNS_API/$dns_path"
+}
+
+dns_zone_id() {
+	dns_api GET "zones?name=$AJO_DNS_ZONE" |
+		sed 's/.*"id":"\([^"]*\)".*/\1/' |
+		grep -E '^[a-f0-9]+$'
 }
 
 erase() {
@@ -55,6 +86,11 @@ erase() {
 		image)   doctl compute image delete -f "$2" ;;
 		ssh-key) doctl compute ssh-key delete -f "$2" ;;
 		tag)     doctl compute tag delete -f "$2" ;;
+		dns)
+			erase_zone=$(dns_zone_id) || return 1
+			dns_api DELETE "zones/$erase_zone/dns_records/$2" |
+				grep -q '"success":true'
+			;;
 		*) return 1 ;;
 	esac
 }
@@ -93,7 +129,9 @@ remove() {
 # Dependency order: the Droplet holds the image, the tag holds everything.
 # One failure must not stop the rest -- a script that aborts on the first error
 # leaves more behind than one that keeps going and reports.
-for kind in droplet image ssh-key tag; do
+# DNS first: a record pointing at an address the provider is about to recycle is
+# a subdomain takeover, so it goes before the Droplet that holds the address.
+for kind in dns droplet image ssh-key tag; do
 	ids=$(awk -v k="$kind" -F'\t' '$1 == k { print $2 }' "$state") || {
 		err "cannot read the state file: $state"
 		continue

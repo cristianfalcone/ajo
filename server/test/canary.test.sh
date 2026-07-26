@@ -273,6 +273,70 @@ for forbidden in '--tag-name' '--all' 'droplet delete .*\$name' 'rm -rf'; do
 done
 ok 'cleanup.sh has no bulk or by-name deletion path'
 
+# --- dns.sh: the zone guard ------------------------------------------------
+
+# The token in use can see a second zone carrying live records. A scoped
+# credential is the better control and this does not replace it -- but the tool
+# must also be structurally unable to address another zone, so that a bug cannot
+# do what the credential permits.
+dns_subject=$canary_dir/dns.sh
+[ -f "$dns_subject" ] && [ ! -L "$dns_subject" ] || fail 'canary/dns.sh is missing'
+
+run_dns() {
+	set +e
+	CF_API_TOKEN=fake AJO_DNS_API=http://127.0.0.1:1 \
+		sh "$dns_subject" "$@" > "$test_root/out" 2> "$test_root/err"
+	dns_status=$?
+	set -e
+}
+
+: > "$test_root/dns-state.tsv"
+for outside in \
+	'canary.example.com' \
+	'ajo.dev.evil.com' \
+	'www.example.org' \
+	'ajo.dev'
+do
+	run_dns add "$outside" 1.2.3.4 "$test_root/dns-state.tsv"
+	[ "$dns_status" -ne 0 ] ||
+		fail "dns.sh accepted a name outside the zone: $outside"
+	grep -Fq 'refusing a name outside' "$test_root/err" ||
+		fail "dns.sh rejected $outside for the wrong reason"
+done
+ok 'dns.sh refuses every name that is not inside its one zone'
+
+# The refusal has to happen before the network, not after: a name that reaches an
+# API call has already left the guard behind.
+[ ! -s "$test_root/dns-state.tsv" ] ||
+	fail 'dns.sh recorded something while refusing'
+ok 'dns.sh reaches no API and records nothing when it refuses'
+
+for malformed in 'CANARY.ajo.dev' 'a b.ajo.dev' '-x.ajo.dev'; do
+	run_dns add "$malformed" 1.2.3.4 "$test_root/dns-state.tsv"
+	[ "$dns_status" -ne 0 ] ||
+		fail "dns.sh accepted a malformed name: $malformed"
+done
+ok 'dns.sh refuses a malformed name'
+
+run_dns add canary.ajo.dev 'not-an-address' "$test_root/dns-state.tsv"
+[ "$dns_status" -ne 0 ] || fail 'dns.sh accepted a malformed address'
+ok 'dns.sh refuses a malformed address'
+
+# The zone is not a parameter, and must not become one: a record id plus a
+# caller-chosen zone is a delete in somebody else's domain.
+grep -Eq '^\s*(zone|AJO_DNS_ZONE)=\$[1-9]' "$dns_subject" &&
+	fail 'dns.sh takes the zone from an argument'
+grep -Fq 'proxied":false' "$dns_subject" ||
+	fail 'dns.sh does not create the record unproxied, which http-01 needs'
+ok 'dns.sh hard-codes its zone and creates records unproxied'
+
+grep -Fq 'AJO_DNS_ZONE' "$canary_dir/cleanup.sh" ||
+	fail 'cleanup.sh does not own DNS records, so something else has to'
+printf '%s\n' "$(cat "$canary_dir/cleanup.sh")" |
+	awk '/^for kind in/ { print; exit }' | grep -Fq 'dns droplet' ||
+	fail 'cleanup.sh does not delete the DNS record before the Droplet holding its address'
+ok 'cleanup.sh owns DNS records and removes them before the address is recycled'
+
 # Live account identifiers belong in the ignored snapshots, not in a tracked
 # file. A hardcoded id here is both an inventory leak and a loaded gun.
 for canary_script in cleanup.sh verify.sh; do

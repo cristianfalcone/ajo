@@ -1625,11 +1625,32 @@ read_instance_identifier() {
 
 read_valid_hostname() {
 	validated_hostname_path=$1
+	# An FQDN, not a single label. The name has to be able to be the one DNS
+	# knows, because it is also the vhost's server_name and the subject of the
+	# certificate: splitting them would mean a second source of truth for the
+	# host's name, and the whole point of the three-leaf allowlist is that there
+	# is one.
+	#
+	# Still narrow where it matters. Only [a-z0-9.-] survives, so nothing here
+	# can close an nginx directive or open another one, and the length bounds are
+	# the DNS ones rather than a guess.
 	/bin/busybox awk '
 		NR == 1 {
-			valid = length($0) >= 1 && length($0) <= 63 &&
-				$0 !~ /[^a-z0-9-]/ &&
-				$0 !~ /^-/ && $0 !~ /-$/
+			valid = length($0) >= 1 && length($0) <= 253 &&
+				$0 !~ /[^a-z0-9.-]/ &&
+				$0 !~ /^[-.]/ && $0 !~ /[-.]$/ &&
+				$0 !~ /\.\./ && $0 !~ /\.-/ && $0 !~ /-\./
+			if (valid) {
+				label_count = split($0, labels, ".")
+				for (i = 1; i <= label_count; i++) {
+					if (length(labels[i]) < 1 ||
+						length(labels[i]) > 63)
+					{
+						valid = 0
+						break
+					}
+				}
+			}
 			if (valid)
 				printf "%s", $0
 			next

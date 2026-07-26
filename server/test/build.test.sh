@@ -707,6 +707,38 @@ run_image_function inspect_operator_account \
 	> "$stdout_file" 2> "$stderr_file" ||
 	fail 'sealed image operator inspection rejected the valid fixture'
 
+# The hostname validator reads privileged untrusted input and was widened from a
+# single label to an FQDN, so that one name can be what DNS knows, what nginx
+# serves and what the certificate is for. Widening that deserves its own table.
+hostname_lib=$test_root/hostname-lib.sh
+function_body read_valid_hostname > "$hostname_lib" ||
+	fail 'cannot inspect the hostname validator'
+hostname_fixture=$test_root/hostname-fixture
+(
+	# shellcheck source=/dev/null
+	. "$hostname_lib"
+	long_label=$(awk 'BEGIN { while (i++ < 63) printf "a" }')
+	over_label=$(awk 'BEGIN { while (i++ < 64) printf "a" }')
+	over_name=$(awk 'BEGIN { while (i++ < 90) printf "ab." ; printf "c" }')
+	for good in ajo-server canary.ajo.dev a a.b x-1.y-2.zz \
+		"$long_label" "$long_label.b"
+	do
+		printf '%s\n' "$good" > "$hostname_fixture"
+		observed=$(read_valid_hostname "$hostname_fixture") || exit 1
+		[ "$observed" = "$good" ] || exit 1
+	done
+	for bad in '' .ajo.dev ajo.dev. -ajo.dev ajo.dev- ajo..dev ajo.-dev \
+		ajo-.dev AJO.dev ajo_server 'ajo dev' 'ajo;dev' 'ajo{dev' 'ajo/dev' \
+		"$over_label" "$over_label.b" "$over_name"
+	do
+		printf '%s\n' "$bad" > "$hostname_fixture"
+		! read_valid_hostname "$hostname_fixture" >/dev/null 2>&1 || exit 1
+	done
+	# A second line is a second answer, and the metadata service gets one.
+	printf 'ajo.dev\nevil.com\n' > "$hostname_fixture"
+	! read_valid_hostname "$hostname_fixture" >/dev/null 2>&1 || exit 1
+) || fail 'the hostname validator accepts or rejects the wrong names'
+
 # The vhost first boot renders. It is a heredoc, so it can only be checked as
 # source text -- but these four are the ones whose absence is silent. Without
 # proxy_pass a deployed App is unreachable no matter what deploy.sh did; without
