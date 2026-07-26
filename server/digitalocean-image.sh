@@ -1257,7 +1257,164 @@ configure_ingress() {
 	grep -Fqx 'rc_need="ajo-first-boot"' "$ingress_conf_path" ||
 		die 'guest nginx first-boot dependency is invalid'
 
+	configure_tls_renewal
 	inspect_ingress
+}
+
+configure_tls_renewal() {
+	for tls_command in /usr/bin/acme-client /usr/sbin/nginx; do
+		[ -f "$mount_dir$tls_command" ] && [ -x "$mount_dir$tls_command" ] ||
+			die "guest TLS command is unavailable: $tls_command"
+	done
+
+	# The account key lives here and is the only thing that cannot be
+	# regenerated without re-registering, so it is the one 0700 directory.
+	acme_state_dir=$mount_dir/etc/acme
+	mkdir -p "$acme_state_dir" || die 'cannot create the guest ACME state directory'
+	set_guest_directory_mode "$acme_state_dir" 0700
+	# The certificate is public; its key is not. acme-client writes both here and
+	# sets the key itself, so the directory only has to let nginx traverse it.
+	tls_material_dir=$mount_dir/etc/ssl/ajo
+	mkdir -p "$tls_material_dir" || die 'cannot create the guest TLS material directory'
+	set_guest_directory_mode "$tls_material_dir" 0755
+
+	renew_path=$mount_dir/usr/local/libexec/ajo/renew-cert
+	[ ! -L "$renew_path" ] || die 'guest renewal path is a symlink'
+	cat > "$renew_path" <<'AJO_RENEW_CERT'
+#!/bin/sh
+# Renew the host certificate, and only touch nginx when there is something new.
+#
+#   renew-cert [-s]      -s uses the staging authority
+#
+# acme-client exits 0 when the certificate changed, 2 when it is still current,
+# and 1 when it failed. Those three are the whole design: reload on 0, do nothing
+# on 2, and fail loudly on 1 without reloading -- a reload after a failed renewal
+# is how a working certificate gets replaced by nothing.
+set -u
+
+renew_config=/etc/acme-client.conf
+case ${1:-} in
+	-s) renew_config=/etc/acme-client-staging.conf ;;
+	'') ;;
+	*) printf '[ajo] [error] renew-cert: unknown argument\n' >&2; exit 2 ;;
+esac
+
+renew_name=$(/bin/busybox cat /etc/hostname 2>/dev/null) || renew_name=
+case $renew_name in
+	'' | *[!a-z0-9.-]* | [-.]* | *[-.])
+		printf '[ajo] [error] renew-cert: refusing an invalid host name\n' >&2
+		exit 1
+		;;
+esac
+[ -f "$renew_config" ] || {
+	printf '[ajo] [error] renew-cert: no configuration at %s\n' "$renew_config" >&2
+	exit 1
+}
+
+renew_cert=/etc/ssl/ajo/$renew_name.pem
+renew_key=/etc/ssl/ajo/$renew_name.key
+renew_site=/etc/nginx/http.d/20-tls.conf
+
+/usr/bin/acme-client -f "$renew_config" "$renew_name"
+renew_status=$?
+
+case $renew_status in
+	2)
+		# Current. The overwhelmingly common outcome, and it must be silent
+		# enough that a daily log stays readable.
+		exit 0
+		;;
+	0) ;;
+	*)
+		printf '[ajo] [error] renew-cert: acme-client failed (%s)\n' \
+			"$renew_status" >&2
+		printf '[ajo] [error] renew-cert: nginx was NOT reloaded\n' >&2
+		exit 1
+		;;
+esac
+
+[ -s "$renew_cert" ] && [ -s "$renew_key" ] || {
+	printf '[ajo] [error] renew-cert: acme-client reported success with no material\n' >&2
+	exit 1
+}
+
+# The TLS server block cannot exist before the certificate does: nginx refuses to
+# start at all when it references a file that is not there, which would take the
+# plain-HTTP refusal down with it.
+renew_temp=$renew_site.ajo
+/bin/busybox printf '%s\n' \
+	"server {" \
+	"	listen 443 ssl;" \
+	"	listen [::]:443 ssl;" \
+	"	server_name $renew_name;" \
+	"	ssl_certificate $renew_cert;" \
+	"	ssl_certificate_key $renew_key;" \
+	"	ssl_protocols TLSv1.2 TLSv1.3;" \
+	"	ssl_prefer_server_ciphers off;" \
+	"	ssl_session_timeout 1d;" \
+	"	location / {" \
+	"		proxy_pass http://127.0.0.1:8080;" \
+	"		proxy_http_version 1.1;" \
+	"		proxy_set_header Host \$host;" \
+	"		proxy_set_header X-Forwarded-For \$remote_addr;" \
+	"		proxy_set_header X-Forwarded-Proto \$scheme;" \
+	"		proxy_connect_timeout 5s;" \
+	"		proxy_read_timeout 30s;" \
+	"		proxy_intercept_errors on;" \
+	"		error_page 502 504 = @absent;" \
+	"	}" \
+	"	location @absent {" \
+	"		return 503;" \
+	"	}" \
+	"}" > "$renew_temp" || {
+		/bin/busybox rm -f -- "$renew_temp"
+		printf '[ajo] [error] renew-cert: cannot write the TLS site\n' >&2
+		exit 1
+	}
+/bin/busybox chmod 0644 "$renew_temp"
+/bin/busybox chown 0:0 "$renew_temp"
+/bin/busybox mv -f "$renew_temp" "$renew_site" || {
+	printf '[ajo] [error] renew-cert: cannot install the TLS site\n' >&2
+	exit 1
+}
+
+# Validate before reloading, and undo before failing. A bad block that reaches a
+# reload does not degrade TLS -- it stops nginx, and plain HTTP goes with it.
+if ! /usr/sbin/nginx -t >/dev/null 2>&1; then
+	printf '[ajo] [error] renew-cert: the TLS site does not validate, removing it\n' >&2
+	/bin/busybox rm -f -- "$renew_site"
+	/usr/sbin/nginx -t >/dev/null 2>&1 ||
+		printf '[ajo] [error] renew-cert: nginx is invalid even without it\n' >&2
+	exit 1
+fi
+
+if ! /usr/sbin/nginx -s reload >/dev/null 2>&1; then
+	printf '[ajo] [error] renew-cert: reload failed\n' >&2
+	exit 1
+fi
+printf '[ajo] cert-renewed host=%s\n' "$renew_name"
+AJO_RENEW_CERT
+	chown 0:0 "$renew_path" || die 'cannot own the guest renewal executable'
+	set_guest_file_mode "$renew_path" 0755
+	"$BUSYBOX" ash -n "$renew_path" ||
+		die 'guest renewal executable has invalid ash syntax'
+
+	# alpine-baselayout already ships a root crontab that run-parts
+	# /etc/periodic/daily at 02:00, so scheduling costs an executable and no
+	# crontab edit at all.
+	periodic_dir=$mount_dir/etc/periodic/daily
+	[ -d "$periodic_dir" ] && [ ! -L "$periodic_dir" ] ||
+		die 'guest periodic daily directory is unavailable'
+	periodic_path=$periodic_dir/ajo-renew-cert
+	[ ! -L "$periodic_path" ] || die 'guest periodic renewal path is a symlink'
+	printf '%s\n' \
+		'#!/bin/sh' \
+		'# Daily. acme-client only acts inside its renewal window; every other' \
+		'# day it exits 2 and this is a no-op.' \
+		'exec /usr/local/libexec/ajo/renew-cert' > "$periodic_path" ||
+		die 'cannot write the guest periodic renewal hook'
+	chown 0:0 "$periodic_path" || die 'cannot own the guest periodic renewal hook'
+	set_guest_file_mode "$periodic_path" 0755
 }
 
 inspect_ingress() {
@@ -1764,6 +1921,37 @@ cleanup_metadata_work() {
 	metadata_key_fingerprint_path=
 }
 
+render_acme_authority() {
+	acme_authority=$1
+	acme_url=$2
+	acme_target=$3
+	acme_temp=$acme_target.ajo
+	if ! printf '%s\n' \
+		"authority $acme_authority {" \
+		"	api url \"$acme_url\"" \
+		"	account key \"/etc/acme/$acme_authority.pem\"" \
+		"}" \
+		"" \
+		"domain $applied_hostname {" \
+		"	domain key \"/etc/ssl/ajo/$applied_hostname.key\"" \
+		"	domain full chain certificate \"/etc/ssl/ajo/$applied_hostname.pem\"" \
+		"	challengedir \"/var/www/acme\"" \
+		"	sign with $acme_authority" \
+		"}" > "$acme_temp"
+	then
+		/bin/busybox rm -f -- "$acme_temp"
+		return 1
+	fi
+	if ! /bin/busybox chmod 0600 "$acme_temp" ||
+		! /bin/busybox chown 0:0 "$acme_temp" ||
+		! /bin/busybox mv -f "$acme_temp" "$acme_target"
+	then
+		/bin/busybox rm -f -- "$acme_temp"
+		return 1
+	fi
+	/bin/busybox sync "$acme_target"
+}
+
 render_ingress_site() {
 	# The half of floor row B6 that accepts. The refusal is baked; this names the
 	# host, and the name can only come from the metadata service, so it can only
@@ -1846,6 +2034,19 @@ render_ingress_site() {
 		return 1
 	fi
 	/bin/busybox rm -f -- "$ingress_check_output"
+
+	# The ACME configuration is rendered here for the same reason the vhost is:
+	# it needs the host's name, and the name only exists after the metadata
+	# service has been read. Two files, not one with a rewritten line -- staging
+	# is an explicit choice at the command line, and burning a production rate
+	# limit to find out a config was wrong is the mistake it exists to prevent.
+	render_acme_authority letsencrypt \
+		https://acme-v02.api.letsencrypt.org/directory \
+		/etc/acme-client.conf || return 1
+	render_acme_authority letsencrypt-staging \
+		https://acme-staging-v02.api.letsencrypt.org/directory \
+		/etc/acme-client-staging.conf || return 1
+
 	printf '[ajo] ingress-ready host=%s\n' "$applied_hostname"
 }
 
@@ -3411,7 +3612,7 @@ configure_boot_access() {
 
 	for service_name in \
 		devfs mdev modules sysctl bootmisc syslog hostname local networking \
-		iptables killprocs mount-ro ajo-first-boot sshd
+		iptables killprocs mount-ro ajo-first-boot sshd crond
 	do
 		service_path=$mount_dir/etc/init.d/$service_name
 		[ -e "$service_path" ] ||
@@ -3452,6 +3653,7 @@ configure_boot_access() {
 		default:ajo-first-boot \
 		default:sshd \
 		default:nginx \
+		default:crond \
 		shutdown:killprocs \
 		shutdown:mount-ro
 	do

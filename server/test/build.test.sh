@@ -220,6 +220,7 @@ mkdir -p \
 	"$guest_root/etc/local.d" \
 	"$guest_root/etc/network" \
 	"$guest_root/etc/nginx/http.d" \
+	"$guest_root/etc/periodic/daily" \
 	"$guest_root/etc/runlevels/default" \
 	"$guest_root/etc/ssh" \
 	"$guest_root/home" \
@@ -229,10 +230,13 @@ mkdir -p \
 	"$guest_root/var/lib"
 # The seal refuses to build unless these exist, because the only symptom of a
 # wrong path was a booted host degrading with metadata_route_seal_failed.
-for seal_binary in iptables iptables-save; do
+for seal_binary in iptables iptables-save nginx; do
 	: > "$guest_root/usr/sbin/$seal_binary"
 	chmod 0755 "$guest_root/usr/sbin/$seal_binary"
 done
+mkdir -p "$guest_root/usr/bin" "$guest_root/usr/local/libexec/ajo"
+: > "$guest_root/usr/bin/acme-client"
+chmod 0755 "$guest_root/usr/bin/acme-client"
 printf 'root:x:0:0:root:/root:/bin/ash\n' > "$guest_root/etc/passwd"
 printf 'root:x:0:\n' > "$guest_root/etc/group"
 printf 'root:!:::::::\n' > "$guest_root/etc/shadow"
@@ -258,7 +262,7 @@ printf '%s\n' \
 printf 'old=yes\n' > "$guest_root/etc/conf.d/sshd"
 for service_name in \
 	devfs mdev cgroups modules sysctl bootmisc syslog hostname local networking \
-	iptables killprocs mount-ro sshd nginx
+	iptables killprocs mount-ro sshd nginx crond
 do
 	: > "$guest_root/etc/init.d/$service_name"
 	chmod 0755 "$guest_root/etc/init.d/$service_name"
@@ -281,7 +285,9 @@ chown() {
 				"$AJO_TEST_GUEST_ROOT/etc/modules" | \
 				"$AJO_TEST_GUEST_ROOT/etc/iptables/rules-save" | \
 				"$AJO_TEST_GUEST_ROOT/etc/nginx/http.d/00-default.conf" | \
-				"$AJO_TEST_GUEST_ROOT/etc/conf.d/nginx")
+				"$AJO_TEST_GUEST_ROOT/etc/conf.d/nginx" | \
+				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/renew-cert" | \
+				"$AJO_TEST_GUEST_ROOT/etc/periodic/daily/ajo-renew-cert")
 				return 0
 				;;
 		esac
@@ -301,7 +307,9 @@ stat() {
 				"$AJO_TEST_GUEST_ROOT/etc/modules" | \
 				"$AJO_TEST_GUEST_ROOT/etc/iptables/rules-save" | \
 				"$AJO_TEST_GUEST_ROOT/etc/nginx/http.d/00-default.conf" | \
-				"$AJO_TEST_GUEST_ROOT/etc/conf.d/nginx")
+				"$AJO_TEST_GUEST_ROOT/etc/conf.d/nginx" | \
+				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/renew-cert" | \
+				"$AJO_TEST_GUEST_ROOT/etc/periodic/daily/ajo-renew-cert")
 				file_mode=$("$real_stat" -c '%a' -- "$4") ||
 					return 1
 				printf '%s:%s\n' "$AJO_TEST_FILE_OWNER" "$file_mode"
@@ -665,7 +673,7 @@ done
 link_count=$(find "$guest_root/etc/runlevels" -type l -print |
 	wc -l | awk '{ print $1 }') ||
 	fail 'cannot count sealed image runlevel links'
-[ "$link_count" -eq 16 ] ||
+[ "$link_count" -eq 17 ] ||
 	fail 'sealed image enabled an unexpected OpenRC service'
 # nginx is no longer prohibited: it is enabled behind rc_need="ajo-first-boot",
 # so OpenRC starts it only after first boot rendered a vhost and `nginx -t`
@@ -760,6 +768,49 @@ done
 # of them on one port stop nginx from starting.
 printf '%s\n' "$render_body" | grep -Fq 'default_server' &&
 	fail 'first boot ingress site declares a second default server'
+
+# The renewal wrapper. acme-client exits 0 when the certificate changed, 2 when
+# it is still current, and 1 when it failed; those three are the whole design.
+assert_mode "$guest_root/usr/local/libexec/ajo/renew-cert" 755
+assert_mode "$guest_root/etc/periodic/daily/ajo-renew-cert" 755
+renew_source=$guest_root/usr/local/libexec/ajo/renew-cert
+# Source tokens matched literally against the shipped wrapper; the single quotes
+# are the point.
+# shellcheck disable=SC2016
+for renew_property in \
+	'acme-client -f "$renew_config" "$renew_name"' \
+	'ssl_certificate $renew_cert;' \
+	'nginx -s reload'
+do
+	grep -Fq -- "$renew_property" "$renew_source" ||
+		fail "guest renewal wrapper omits: $renew_property"
+done
+# The one that matters most: a failed renewal must not reload. Reloading after a
+# failure is how a working certificate gets replaced by nothing.
+awk '
+	index($0, "renew-cert: acme-client failed") { failed = NR }
+	index($0, "nginx -s reload") { reload = NR }
+	END { exit failed && reload && failed < reload ? 0 : 1 }
+' "$renew_source" ||
+	fail 'guest renewal wrapper can reload after a failed renewal'
+# And a TLS block that does not validate must be removed rather than reloaded:
+# a bad block does not degrade TLS, it stops nginx and takes plain HTTP with it.
+grep -Fq 'the TLS site does not validate, removing it' "$renew_source" ||
+	fail 'guest renewal wrapper installs a TLS site without validating it'
+# The daily hook exists so scheduling costs no crontab edit: alpine-baselayout
+# already run-parts /etc/periodic/daily.
+grep -Fq '/usr/local/libexec/ajo/renew-cert' \
+	"$guest_root/etc/periodic/daily/ajo-renew-cert" ||
+	fail 'the daily hook does not call the renewal wrapper'
+# Two configurations, not one with a rewritten line. Staging is an explicit
+# choice, because burning a production rate limit to discover a bad config is
+# the mistake it exists to prevent.
+render_acme_body=$(function_body render_acme_authority) ||
+	fail 'cannot inspect the ACME configuration renderer'
+printf '%s\n' "$render_body" | grep -Fq 'render_acme_authority letsencrypt-staging' ||
+	fail 'first boot renders no staging ACME configuration'
+printf '%s\n' "$render_acme_body" | grep -Fq 'challengedir' ||
+	fail 'the ACME configuration names no challenge directory'
 
 # The precondition that makes out-of-band recovery possible at all. Verified
 # live on 2026-07-26: DigitalOcean's Recovery ISO -- an Ubuntu 24.04 that knows
