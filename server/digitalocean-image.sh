@@ -1284,7 +1284,12 @@ configure_tls_renewal() {
 #!/bin/sh
 # Renew the host certificate, and only touch nginx when there is something new.
 #
-#   renew-cert [-s]      -s uses the staging authority
+#   renew-cert
+#
+# It takes no arguments, deliberately. There is one configuration naming one
+# authority, and the scheduled hook and a human at the keyboard therefore do the
+# same thing. An earlier version took -s for staging and defaulted to production,
+# which meant the nightly timer used a path nobody had ever run.
 #
 # acme-client exits 0 when the certificate changed, 2 when it is still current,
 # and 1 when it failed. Those three are the whole design: reload on 0, do nothing
@@ -1293,11 +1298,10 @@ configure_tls_renewal() {
 set -u
 
 renew_config=/etc/acme-client.conf
-case ${1:-} in
-	-s) renew_config=/etc/acme-client-staging.conf ;;
-	'') ;;
-	*) printf '[ajo] [error] renew-cert: unknown argument\n' >&2; exit 2 ;;
-esac
+[ "$#" -eq 0 ] || {
+	printf '[ajo] [error] renew-cert: takes no arguments\n' >&2
+	exit 2
+}
 
 renew_name=$(/bin/busybox cat /etc/hostname 2>/dev/null) || renew_name=
 case $renew_name in
@@ -1622,6 +1626,18 @@ receipt_path=/var/lib/ajo/first-boot.receipt
 state_path=/var/lib/ajo-state/host.tsv
 dmi_path=/sys/class/dmi/id/sys_vendor
 dmi_serial_path=/sys/class/dmi/id/product_serial
+# Which certificate authority this image trusts to serve it. ONE authority,
+# rendered into ONE configuration, used by the ONE scheduled renewal. No flag, no
+# default to diverge from -- that divergence was a real defect: the daily hook
+# ran with no argument, no argument meant production, and the production path had
+# never executed anywhere, not live and not in a test. Every certificate this
+# project has obtained came from staging.
+#
+# Staging until the production path is exercised. Flipping it is a rebuild, which
+# is the right weight: which CA vouches for a host is part of what the image is,
+# and a running host should not be able to change it.
+AJO_ACME_AUTHORITY=letsencrypt-staging
+AJO_ACME_DIRECTORY=https://acme-staging-v02.api.letsencrypt.org/directory
 IMDS_BASE_URL=http://169.254.169.254/metadata/v1
 IMDS_ATTEMPT_LIMIT=3
 IMDS_CONNECT_TIMEOUT_SECONDS=1
@@ -2037,15 +2053,12 @@ render_ingress_site() {
 
 	# The ACME configuration is rendered here for the same reason the vhost is:
 	# it needs the host's name, and the name only exists after the metadata
-	# service has been read. Two files, not one with a rewritten line -- staging
-	# is an explicit choice at the command line, and burning a production rate
-	# limit to find out a config was wrong is the mistake it exists to prevent.
-	render_acme_authority letsencrypt \
-		https://acme-v02.api.letsencrypt.org/directory \
+	# service has been read.
+	#
+	# One file, one authority, baked at build time. Rendering two and letting a
+	# flag choose is what put an unexercised production path on a nightly timer.
+	render_acme_authority "$AJO_ACME_AUTHORITY" "$AJO_ACME_DIRECTORY" \
 		/etc/acme-client.conf || return 1
-	render_acme_authority letsencrypt-staging \
-		https://acme-staging-v02.api.letsencrypt.org/directory \
-		/etc/acme-client-staging.conf || return 1
 
 	printf '[ajo] ingress-ready host=%s\n' "$applied_hostname"
 }

@@ -808,15 +808,49 @@ grep -Fq 'the TLS site does not validate, removing it' "$renew_source" ||
 grep -Fq '/usr/local/libexec/ajo/renew-cert' \
 	"$guest_root/etc/periodic/daily/ajo-renew-cert" ||
 	fail 'the daily hook does not call the renewal wrapper'
-# Two configurations, not one with a rewritten line. Staging is an explicit
-# choice, because burning a production rate limit to discover a bad config is
-# the mistake it exists to prevent.
+# One authority, one configuration, one caller. This block exists because the
+# alternative shipped and was wrong: two configurations with a flag to choose
+# between them meant the daily hook -- which passes no flag -- ran against
+# production, on a path that had never executed anywhere. Every certificate this
+# project has obtained came from staging.
 render_acme_body=$(function_body render_acme_authority) ||
 	fail 'cannot inspect the ACME configuration renderer'
-printf '%s\n' "$render_body" | grep -Fq 'render_acme_authority letsencrypt-staging' ||
-	fail 'first boot renders no staging ACME configuration'
 printf '%s\n' "$render_acme_body" | grep -Fq 'challengedir' ||
 	fail 'the ACME configuration names no challenge directory'
+
+# Exactly one authority is rendered, and the wrapper takes no argument that could
+# select another.
+acme_renders=$(printf '%s\n' "$render_body" | grep -c 'render_acme_authority ')
+[ "$acme_renders" -eq 1 ] ||
+	fail "first boot renders $acme_renders ACME configurations, not one"
+grep -Fq 'renew-cert: takes no arguments' "$renew_source" ||
+	fail 'the renewal wrapper accepts an argument that could pick another authority'
+grep -Fq 'acme-client-staging.conf' "$image_subject" &&
+	fail 'a second ACME configuration still exists to diverge from'
+
+# And the authority the image declares is the one it renders. These are two
+# literals in two functions that nothing else ties together.
+declared_authority=$(grep -m1 '^AJO_ACME_AUTHORITY=' "$image_subject" | cut -d= -f2)
+declared_directory=$(grep -m1 '^AJO_ACME_DIRECTORY=' "$image_subject" | cut -d= -f2)
+[ -n "$declared_authority" ] && [ -n "$declared_directory" ] ||
+	fail 'the image declares no ACME authority'
+# A staging authority must name a staging directory and the reverse. Crossing
+# them is how a host quietly talks to the CA nobody meant.
+case $declared_authority in
+	*staging*) authority_stages=yes ;;
+	*) authority_stages=no ;;
+esac
+case $declared_directory in
+	*acme-staging*) directory_stages=yes ;;
+	*) directory_stages=no ;;
+esac
+[ "$authority_stages" = "$directory_stages" ] ||
+	fail 'the declared ACME authority and directory disagree about staging'
+# Source text matched literally: the point is that first boot passes the declared
+# constants rather than any literal of its own.
+# shellcheck disable=SC2016
+printf '%s\n' "$render_body" | grep -Fq 'render_acme_authority "$AJO_ACME_AUTHORITY" "$AJO_ACME_DIRECTORY"' ||
+	fail 'first boot does not render the authority the image declares'
 
 # The precondition that makes out-of-band recovery possible at all. Verified
 # live on 2026-07-26: DigitalOcean's Recovery ISO -- an Ubuntu 24.04 that knows
