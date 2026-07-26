@@ -402,6 +402,18 @@ assert_mode "$guest_root/etc/iptables/rules-save" 644
 assert_mode "$guest_root/etc/rc.conf" 644
 assert_mode "$guest_root/etc/local.d/mount-rshared.start" 755
 assert_mode "$guest_root/etc/doas.conf" 400
+# The 112th package, and the whole margin. It is here to renew certificates over
+# HTTP-01 against the nginx that is already running -- it opens no listener of
+# its own, which is what keeps "only nginx listens publicly" literally true.
+# Its three dependencies (musl, libcrypto3, libssl3) were already sealed, so the
+# closure went 111 -> 112 with no collateral movement.
+grep -Fq 'usr/bin/acme-client' "$image_subject" ||
+	fail 'sealed image does not require the ACME client to be present'
+grep -Fqx 'acme-client' "$script_dir/../inputs.conf" ||
+	fail 'inputs.conf no longer declares the ACME client as a direct package'
+grep -Fq 'root	acme-client	' "$script_dir/../inputs.lock" ||
+	fail 'inputs.lock no longer pins the ACME client'
+
 for growth_command in \
 	/sbin/sfdisk \
 	/usr/sbin/dumpe2fs \

@@ -3683,7 +3683,8 @@ inspect_root() {
 		usr/sbin/partx \
 		usr/sbin/resize2fs \
 		usr/bin/podman \
-		usr/sbin/nginx
+		usr/sbin/nginx \
+		usr/bin/acme-client
 	do
 		[ -x "$mount_dir/$required_path" ] ||
 			die "required guest command is unavailable: /$required_path"
