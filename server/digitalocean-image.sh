@@ -1748,9 +1748,15 @@ render_ingress_site() {
 	# host, and the name can only come from the metadata service, so it can only
 	# be written here.
 	#
-	# There is no App yet, so `/` answers 503. That is the point of the test: an
-	# unknown Host gets no response line at all, and this one gets a status. The
-	# difference is what proves Host-based selection, not the body.
+	# It proxies to the loopback port an App is deployed on, and maps the
+	# upstream being absent to 503 rather than nginx's default 502. The
+	# distinction is not cosmetic: 502 says the thing behind me answered badly,
+	# 503 says there is nothing behind me yet, and on a host with no App the
+	# second one is true.
+	#
+	# That also keeps the boot test honest. With no App deployed the named Host
+	# still answers 503 while an unknown Host gets no response line at all, which
+	# is what proves Host-based selection -- the body was never the point.
 	#
 	# The ACME challenge location is here from the start. It costs nothing while
 	# unused, and adding it later would mean rewriting a file that nginx is
@@ -1770,6 +1776,17 @@ render_ingress_site() {
 		"		root /var/www/acme;" \
 		"	}" \
 		"	location / {" \
+		"		proxy_pass http://127.0.0.1:8080;" \
+		"		proxy_http_version 1.1;" \
+		"		proxy_set_header Host \$host;" \
+		"		proxy_set_header X-Forwarded-For \$remote_addr;" \
+		"		proxy_set_header X-Forwarded-Proto \$scheme;" \
+		"		proxy_connect_timeout 5s;" \
+		"		proxy_read_timeout 30s;" \
+		"		proxy_intercept_errors on;" \
+		"		error_page 502 504 = @absent;" \
+		"	}" \
+		"	location @absent {" \
 		"		return 503;" \
 		"	}" \
 		"}" > "$ingress_site_temp"

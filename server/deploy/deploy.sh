@@ -3,6 +3,11 @@
 #
 #   sh deploy.sh <oci-archive> <ssh-key> <user@host> <app-name> [port]
 #
+# <user@host> goes to ssh untouched, so anything ~/.ssh/config knows how to reach
+# is a valid target -- a non-default port, a jump host, an alias. There is no
+# --port flag on purpose: reimplementing ssh's own configuration inside a deploy
+# script is how the two end up disagreeing.
+#
 # There is no control plane, no registry and no App registry. This is the whole
 # deploy story, and it is deliberately a script the Owner runs by hand rather
 # than a service: a reconciler that nobody has needed yet is a reconciler nobody
@@ -44,8 +49,33 @@ remote() {
 }
 
 log "target $target"
+
+# Reachability and capability are different failures and must read differently.
+# Conflating them sends whoever is on the other end to debug podman on a host
+# they never reached.
+#
+# Host key checking is deliberately left alone: a deploy tool that accepts
+# whatever key answers is a MITM waiting for an opportunity. Trusting the host is
+# the caller's job, once, before deploying to it.
+if ! ssh_error=$(ssh -i "$key" -o BatchMode=yes -o ConnectTimeout=15 \
+	"$target" true 2>&1)
+then
+	err "cannot reach $target"
+	[ -z "$ssh_error" ] || printf '[ajo] [error] ssh: %s\n' "$ssh_error" >&2
+	case $ssh_error in
+		*'Host key verification failed'* | *'REMOTE HOST IDENTIFICATION'*)
+			err 'the host key is not trusted here -- verify it and add it to'
+			err 'known_hosts yourself; this script will not accept it for you'
+			;;
+		*'Permission denied'*)
+			err "the key does not open $target"
+			;;
+	esac
+	exit 1
+fi
+
 remote 'command -v podman >/dev/null 2>&1' ||
-	die 'the host has no podman'
+	die 'the host is reachable but has no podman'
 
 # Refuse to replace. Taking a running App down and putting another up is a
 # different operation with a different blast radius, and v0 does not pretend to

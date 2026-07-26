@@ -63,7 +63,12 @@ cat > "$fake_bin/ssh" <<'FAKE'
 #!/bin/sh
 for arg in "$@"; do remote=$arg; done
 printf '%s\n' "$remote" >> "$AJO_FAKE_CALLS"
+if [ "${AJO_FAKE_UNREACHABLE:-0}" = 1 ]; then
+	printf 'Host key verification failed.\n' >&2
+	exit 255
+fi
 case $remote in
+	true) exit 0 ;;
 	*'command -v podman'*)
 		[ "${AJO_FAKE_NO_PODMAN:-0}" = 1 ] && exit 1
 		exit 0 ;;
@@ -152,7 +157,24 @@ AJO_FAKE_NO_PODMAN=1 export AJO_FAKE_NO_PODMAN
 run_deploy "$archive" "$key" ajo-ops@host admin
 unset AJO_FAKE_NO_PODMAN
 [ "$deploy_status" -ne 0 ] || fail 'deploy continued without podman'
-ok 'deploy stops when the host has no podman'
+grep -Fq 'reachable but has no podman' "$test_root/err" ||
+	fail 'deploy did not distinguish a reachable host from a missing podman'
+ok 'deploy stops when the host has no podman, and says it was reachable'
+
+# Found by composing the whole thing in QEMU: an untrusted host key made the
+# script report "the host has no podman", which sends whoever reads it to debug
+# podman on a host they never reached.
+AJO_FAKE_UNREACHABLE=1 export AJO_FAKE_UNREACHABLE
+run_deploy "$archive" "$key" ajo-ops@host admin
+unset AJO_FAKE_UNREACHABLE
+[ "$deploy_status" -ne 0 ] || fail 'deploy continued against an unreachable host'
+grep -Fq 'cannot reach' "$test_root/err" ||
+	fail 'deploy blamed something other than reachability'
+grep -Fq 'host key is not trusted' "$test_root/err" ||
+	fail 'deploy did not explain an untrusted host key'
+grep -Fq 'no podman' "$test_root/err" &&
+	fail 'deploy blamed podman for a host it never reached'
+ok 'deploy names an unreachable host as unreachable, not as missing podman'
 
 run_deploy "$test_root/absent.oci" "$key" ajo-ops@host admin
 [ "$deploy_status" -ne 0 ] || fail 'deploy accepted a missing archive'

@@ -707,6 +707,28 @@ run_image_function inspect_operator_account \
 	> "$stdout_file" 2> "$stderr_file" ||
 	fail 'sealed image operator inspection rejected the valid fixture'
 
+# The vhost first boot renders. It is a heredoc, so it can only be checked as
+# source text -- but these four are the ones whose absence is silent. Without
+# proxy_pass a deployed App is unreachable no matter what deploy.sh did; without
+# the 503 mapping a host with no App answers 502, which blames the App for not
+# existing; and without the challenge location the certificate half of L16 has
+# nowhere to put a token.
+render_body=$(function_body render_ingress_site) ||
+	fail 'cannot inspect the rendered ingress site'
+for render_directive in \
+	'proxy_pass http://127.0.0.1:8080;' \
+	'error_page 502 504 = @absent;' \
+	'return 503;' \
+	'root /var/www/acme;'
+do
+	printf '%s\n' "$render_body" | grep -Fq "$render_directive" ||
+		fail "first boot ingress site omits: $render_directive"
+done
+# The named vhost must not carry a default_server: the refusal owns that, and two
+# of them on one port stop nginx from starting.
+printf '%s\n' "$render_body" | grep -Fq 'default_server' &&
+	fail 'first boot ingress site declares a second default server'
+
 # The precondition that makes out-of-band recovery possible at all. Verified
 # live on 2026-07-26: DigitalOcean's Recovery ISO -- an Ubuntu 24.04 that knows
 # nothing about this image -- detected and auto-mounted the disk, and root read
