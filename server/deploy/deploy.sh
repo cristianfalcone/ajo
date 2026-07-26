@@ -1,0 +1,114 @@
+#!/bin/sh
+# Deploy v0. Put one App on one host, and prove it answers.
+#
+#   sh deploy.sh <oci-archive> <ssh-key> <user@host> <app-name> [port]
+#
+# There is no control plane, no registry and no App registry. This is the whole
+# deploy story, and it is deliberately a script the Owner runs by hand rather
+# than a service: a reconciler that nobody has needed yet is a reconciler nobody
+# has debugged.
+#
+# The image is sideloaded with `podman load`, so the host trusts no remote
+# repository. It publishes on loopback only -- a bare `-p 8080:8080` binds every
+# interface, which on a real Droplet is the open internet with no ingress in
+# front of it. nginx reaches it over loopback; anyone else needs an SSH tunnel.
+set -u
+
+archive=${1:?usage: deploy.sh <oci-archive> <ssh-key> <user@host> <app-name> [port]}
+key=${2:?usage: deploy.sh <oci-archive> <ssh-key> <user@host> <app-name> [port]}
+target=${3:?usage: deploy.sh <oci-archive> <ssh-key> <user@host> <app-name> [port]}
+app=${4:?usage: deploy.sh <oci-archive> <ssh-key> <user@host> <app-name> [port]}
+port=${5:-8080}
+
+log() { printf '[ajo] %s\n' "$*"; }
+err() { printf '[ajo] [error] %s\n' "$*" >&2; }
+die() { err "$*"; exit 1; }
+
+case $app in
+	'' | *[!a-z0-9-]* | -* | *-)
+		die "app name must be lowercase letters, digits and dashes: $app"
+		;;
+esac
+case $port in
+	'' | *[!0-9]*) die "port must be a number: $port" ;;
+esac
+[ "$port" -ge 1024 ] && [ "$port" -le 65535 ] ||
+	die "port must be between 1024 and 65535: $port"
+[ -f "$archive" ] && [ ! -L "$archive" ] ||
+	die "OCI archive is unavailable: $archive"
+[ -f "$key" ] && [ ! -L "$key" ] ||
+	die "SSH key is unavailable: $key"
+
+remote() {
+	ssh -i "$key" -o BatchMode=yes -o ConnectTimeout=15 "$target" "$1"
+}
+
+log "target $target"
+remote 'command -v podman >/dev/null 2>&1' ||
+	die 'the host has no podman'
+
+# Refuse to replace. Taking a running App down and putting another up is a
+# different operation with a different blast radius, and v0 does not pretend to
+# do it safely: it would need a health gate and a way back.
+if remote "podman container exists '$app'" 2>/dev/null; then
+	die "an App named $app is already on this host -- remove it deliberately first"
+fi
+
+log 'copying the archive'
+scp -i "$key" -o BatchMode=yes -o ConnectTimeout=15 \
+	"$archive" "$target:/tmp/$app.oci" >/dev/null ||
+	die 'cannot copy the OCI archive'
+
+deployed=
+# Invoked by the traps below, not by name.
+# shellcheck disable=SC2329
+cleanup() {
+	cleanup_status=$?
+	trap - EXIT HUP INT TERM
+	remote "rm -f '/tmp/$app.oci'" >/dev/null 2>&1
+	# A container that came up but never answered is worse than none: it holds
+	# the name and the port while serving nothing.
+	if [ "$cleanup_status" -ne 0 ] && [ -n "$deployed" ]; then
+		err "deploy failed -- removing $app"
+		remote "podman rm -f '$app'" >/dev/null 2>&1
+	fi
+	exit "$cleanup_status"
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+log 'loading, no registry involved'
+loaded=$(remote "podman load --input '/tmp/$app.oci' 2>&1 | tail -1") ||
+	die 'cannot load the OCI archive'
+log "  $loaded"
+image=${loaded##*: }
+[ -n "$image" ] || die 'cannot determine the loaded image reference'
+
+log "running $image"
+remote "podman run -d --name '$app' \
+	--mount type=bind,src=/var/lib/ajo-state,dst=/ajo/state,ro=true \
+	--cap-drop=ALL --security-opt=no-new-privileges \
+	--read-only --tmpfs /tmp:size=8m \
+	-p 127.0.0.1:$port:$port \
+	'$image'" >/dev/null ||
+	die 'cannot start the App'
+deployed=yes
+
+# The deploy is not done when the container is up. It is done when the App
+# answers, and nothing else is evidence of that.
+log 'waiting for it to answer'
+attempt=1
+while [ "$attempt" -le 30 ]; do
+	if remote "wget -q -O /dev/null -T 5 'http://127.0.0.1:$port/'" 2>/dev/null; then
+		log "$app answers on 127.0.0.1:$port"
+		remote "podman ps --filter 'name=$app' --format '  {{.Names}}  {{.Status}}'"
+		exit 0
+	fi
+	attempt=$((attempt + 1))
+	sleep 2
+done
+
+remote "podman logs '$app' 2>&1 | tail -10" || true
+die "$app never answered on 127.0.0.1:$port"
