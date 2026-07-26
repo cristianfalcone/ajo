@@ -33,9 +33,15 @@ api() {
 }
 
 # Deliberately crude: the fields wanted are flat strings and pulling in a JSON
-# parser to read three of them is a dependency this does not need.
-field() {
-	sed 's/.*"'"$1"'":"\([^"]*\)".*/\1/'
+# parser to read two of them is a dependency this does not need. But crude has to
+# mean careful -- `.*"id":"..."` is greedy and picks the LAST id in the document,
+# and a Cloudflare zone listing carries the owner's, the account's and the
+# tenant's as well. That sends a write to something that is not a zone and comes
+# back as an authentication error, which is a confusing way to learn you have a
+# parsing bug. Anchor on the result object and take the first.
+result_id() {
+	sed -n 's/^{"result":\[\{0,1\}{"id":"\([a-zA-Z0-9]\{1,\}\)".*/\1/p' |
+		head -1
 }
 
 [ -n "${CF_API_TOKEN:-}" ] ||
@@ -63,7 +69,7 @@ esac
 [ -f "$state" ] && [ ! -L "$state" ] ||
 	die "state file is unavailable: $state"
 
-zone_id=$(api GET "zones?name=$AJO_DNS_ZONE" | field id)
+zone_id=$(api GET "zones?name=$AJO_DNS_ZONE" | result_id)
 case $zone_id in
 	[a-f0-9]*) ;;
 	*) die "cannot resolve the $AJO_DNS_ZONE zone" ;;
@@ -78,7 +84,7 @@ created=$(api POST "zones/$zone_id/dns_records" --data "$(
 	printf '{"type":"A","name":"%s","content":"%s","ttl":60,"proxied":false}' \
 		"$name" "$address"
 )")
-record_id=$(printf '%s' "$created" | field id)
+record_id=$(printf '%s' "$created" | result_id)
 case $record_id in
 	[a-f0-9]*) ;;
 	*)

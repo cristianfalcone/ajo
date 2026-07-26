@@ -759,11 +759,17 @@ for render_directive in \
 	'proxy_pass http://127.0.0.1:8080;' \
 	'error_page 502 504 = @absent;' \
 	'return 503;' \
-	'root /var/www/acme;'
+	'alias /var/www/acme/;'
 do
 	printf '%s\n' "$render_body" | grep -Fq "$render_directive" ||
 		fail "first boot ingress site omits: $render_directive"
 done
+# alias, never root, and this one was learned the expensive way. acme-client
+# writes the token flat into challengedir; with `root` nginx looks for it under
+# the request path as well and answers 404, which no local test can see because
+# it takes a certificate authority fetching that exact URL to find out.
+printf '%s\n' "$render_body" | grep -Fq 'root /var/www/acme' &&
+	fail 'the ACME challenge location uses root, which 404s the token'
 # The named vhost must not carry a default_server: the refusal owns that, and two
 # of them on one port stop nginx from starting.
 printf '%s\n' "$render_body" | grep -Fq 'default_server' &&

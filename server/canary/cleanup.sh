@@ -75,9 +75,13 @@ dns_api() {
 }
 
 dns_zone_id() {
+	# Anchored and first-match, not `.*"id"`. Greedy matching picks the last id
+	# in the document, and a zone listing carries the owner's, the account's and
+	# the tenant's -- which turns a delete into a write against something that is
+	# not a zone.
 	dns_api GET "zones?name=$AJO_DNS_ZONE" |
-		sed 's/.*"id":"\([^"]*\)".*/\1/' |
-		grep -E '^[a-f0-9]+$'
+		sed -n 's/^{"result":\[{"id":"\([a-zA-Z0-9]\{1,\}\)".*/\1/p' |
+		head -1
 }
 
 erase() {

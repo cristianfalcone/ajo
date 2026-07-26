@@ -1982,7 +1982,7 @@ render_ingress_site() {
 		"	listen [::]:80;" \
 		"	server_name $applied_hostname;" \
 		"	location /.well-known/acme-challenge/ {" \
-		"		root /var/www/acme;" \
+		"		alias /var/www/acme/;" \
 		"	}" \
 		"	location / {" \
 		"		proxy_pass http://127.0.0.1:8080;" \
