@@ -1173,6 +1173,107 @@ AJO_SHARED_ROOT
 	inspect_guest_modules
 }
 
+configure_ingress() {
+	# Floor row B6: an unknown Host and a direct-IP request must not select an
+	# App. This is the half that can be baked, because it names no hostname: it
+	# is the refusal, and first boot renders the vhost that accepts.
+	#
+	# `return 444` closes the connection without a response line. A 404 would
+	# still confirm the host is serving something; 444 says nothing at all.
+	#
+	# The 443 server carries NO certificate, deliberately. `ssl_reject_handshake`
+	# (nginx >= 1.19.4, and this closure has 1.30.4) refuses at the TLS layer, so
+	# there is nothing to sign. The alternative -- a self-signed placeholder --
+	# would need the openssl CLI generated on the host, and that package is one
+	# over a budget that is already at its ceiling.
+	ingress_dir=$mount_dir/etc/nginx/http.d
+	if [ ! -d "$ingress_dir" ] || [ -L "$ingress_dir" ]; then
+		die 'guest nginx site directory is unavailable'
+	fi
+	# nginx's post-install copies its own catch-all here. It has to go, and not
+	# for taste: it also declares `listen 80 default_server`, and two of those on
+	# one port make nginx refuse to start -- which would take the refusal down
+	# with it. It also answers 404, which still confirms the host is serving
+	# something. B6 wants nothing at all.
+	ingress_shipped=$ingress_dir/default.conf
+	if [ -f "$ingress_shipped" ] && [ ! -L "$ingress_shipped" ]; then
+		rm -f -- "$ingress_shipped" ||
+			die 'cannot remove the shipped guest nginx catch-all'
+	fi
+	# Anything else in here is unaccounted for, and a stray server block can
+	# outrank the default-deny without anyone noticing.
+	ingress_stray=$(find "$ingress_dir" -mindepth 1 -maxdepth 1 -print) ||
+		die 'cannot inspect guest nginx site directory'
+	[ -z "$ingress_stray" ] ||
+		die 'guest nginx site directory holds an unaccounted file'
+	set_guest_directory_mode "$ingress_dir" 0755
+
+	ingress_path=$ingress_dir/00-default.conf
+	[ ! -L "$ingress_path" ] ||
+		die 'guest nginx default site path is a symlink'
+	printf '%s\n' \
+		'# Baked by the image builder. First boot adds the vhost that accepts;' \
+		'# this one is what everything else gets.' \
+		'server {' \
+		'	listen 80 default_server;' \
+		'	listen [::]:80 default_server;' \
+		'	server_name _;' \
+		'	return 444;' \
+		'}' \
+		'' \
+		'server {' \
+		'	listen 443 ssl default_server;' \
+		'	listen [::]:443 ssl default_server;' \
+		'	server_name _;' \
+		'	ssl_reject_handshake on;' \
+		'}' > "$ingress_path" ||
+		die 'cannot write guest nginx default site'
+	chown 0:0 "$ingress_path" ||
+		die 'cannot own guest nginx default site'
+	set_guest_file_mode "$ingress_path" 0644
+	inspect_ingress
+}
+
+inspect_ingress() {
+	guest_ingress_path=$mount_dir/etc/nginx/http.d/00-default.conf
+	if [ ! -f "$guest_ingress_path" ] || [ -L "$guest_ingress_path" ]; then
+		die 'guest nginx default site is unavailable'
+	fi
+	guest_ingress_state=$(stat -c '%u:%g:%a' -- "$guest_ingress_path") ||
+		die 'cannot inspect guest nginx default site'
+	[ "${guest_ingress_state%:*}" = '0:0' ] ||
+		die 'guest nginx default site ownership is invalid'
+	[ "${guest_ingress_state##*:}" = '644' ] ||
+		die 'guest nginx default site mode is invalid'
+	for guest_ingress_directive in \
+		'listen 80 default_server;' \
+		'return 444;' \
+		'listen 443 ssl default_server;' \
+		'ssl_reject_handshake on;'
+	do
+		grep -Fq "$guest_ingress_directive" "$guest_ingress_path" ||
+			die "guest nginx default site omits: $guest_ingress_directive"
+	done
+	# A shipped image must not name a hostname: the vhost that accepts belongs to
+	# first boot, which learns the name from the metadata service.
+	! grep -Eq 'server_name[[:space:]]+[^_;]' "$guest_ingress_path" ||
+		die 'guest nginx default site names a hostname before first boot'
+	# And it must not reference a certificate. Referencing one that does not
+	# exist makes nginx refuse to start at all.
+	! grep -Eq 'ssl_certificate' "$guest_ingress_path" ||
+		die 'guest nginx default site references a certificate'
+	# Two `default_server` declarations on one port stop nginx from starting.
+	# nginx ships a catch-all of its own, so this is a live failure mode, not a
+	# hypothetical one.
+	guest_ingress_dir=$mount_dir/etc/nginx/http.d
+	guest_ingress_extra=$(
+		find "$guest_ingress_dir" -mindepth 1 -maxdepth 1 \
+			! -name 00-default.conf -print
+	) || die 'cannot inspect guest nginx site directory'
+	[ -z "$guest_ingress_extra" ] ||
+		die 'guest nginx site directory holds a second site definition'
+}
+
 configure_metadata_route() {
 	# The image ships an EMPTY ruleset on purpose. IMDS is needed exactly once,
 	# by first boot, and baking the DROP here would block the one consumer that
@@ -3340,6 +3441,7 @@ configure_boot_access() {
 
 	configure_rootless_runtime
 	configure_metadata_route
+	configure_ingress
 
 	operator_home=$mount_dir/home/ajo-ops
 	operator_ssh=$operator_home/.ssh
@@ -3695,6 +3797,7 @@ inspect_root() {
 	inspect_rootless_id_maps
 	inspect_guest_modules
 	inspect_metadata_route
+	inspect_ingress
 	inspect_openrc_cgroup_mode
 	inspect_shared_root_mount
 	unlocked_accounts=$(awk -F: '

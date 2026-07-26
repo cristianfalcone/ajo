@@ -202,6 +202,7 @@ for root_assertion in \
 	inspect_rootless_id_maps \
 	inspect_guest_modules \
 	inspect_metadata_route \
+	inspect_ingress \
 	inspect_openrc_cgroup_mode \
 	inspect_shared_root_mount
 do
@@ -218,6 +219,7 @@ mkdir -p \
 	"$guest_root/etc/init.d" \
 	"$guest_root/etc/local.d" \
 	"$guest_root/etc/network" \
+	"$guest_root/etc/nginx/http.d" \
 	"$guest_root/etc/runlevels/default" \
 	"$guest_root/etc/ssh" \
 	"$guest_root/home" \
@@ -277,7 +279,8 @@ chown() {
 				"$AJO_TEST_GUEST_ROOT/etc/subgid" | \
 				"$AJO_TEST_GUEST_ROOT/etc/local.d/mount-rshared.start" | \
 				"$AJO_TEST_GUEST_ROOT/etc/modules" | \
-				"$AJO_TEST_GUEST_ROOT/etc/iptables/rules-save")
+				"$AJO_TEST_GUEST_ROOT/etc/iptables/rules-save" | \
+				"$AJO_TEST_GUEST_ROOT/etc/nginx/http.d/00-default.conf")
 				return 0
 				;;
 		esac
@@ -295,7 +298,8 @@ stat() {
 				"$AJO_TEST_GUEST_ROOT/etc/subgid" | \
 				"$AJO_TEST_GUEST_ROOT/etc/local.d/mount-rshared.start" | \
 				"$AJO_TEST_GUEST_ROOT/etc/modules" | \
-				"$AJO_TEST_GUEST_ROOT/etc/iptables/rules-save")
+				"$AJO_TEST_GUEST_ROOT/etc/iptables/rules-save" | \
+				"$AJO_TEST_GUEST_ROOT/etc/nginx/http.d/00-default.conf")
 				file_mode=$("$real_stat" -c '%a' -- "$4") ||
 					return 1
 				printf '%s:%s\n' "$AJO_TEST_FILE_OWNER" "$file_mode"
@@ -697,6 +701,54 @@ grep -Fqx 'permit nopass ajo-ops as root' "$guest_root/etc/doas.conf" ||
 run_image_function inspect_operator_account \
 	> "$stdout_file" 2> "$stderr_file" ||
 	fail 'sealed image operator inspection rejected the valid fixture'
+
+# The refusal half of floor row B6, baked because it names no hostname. The half
+# that accepts belongs to first boot, which learns the name from the metadata
+# service.
+assert_mode "$guest_root/etc/nginx/http.d/00-default.conf" 644
+run_image_function inspect_ingress \
+	> "$stdout_file" 2> "$stderr_file" ||
+	fail 'sealed image ingress inspection rejected the valid fixture'
+for ingress_directive in 'return 444;' 'ssl_reject_handshake on;'; do
+	grep -Fq "$ingress_directive" \
+		"$guest_root/etc/nginx/http.d/00-default.conf" ||
+		fail "sealed image default site omits: $ingress_directive"
+done
+# Referencing a certificate that does not exist stops nginx from starting at
+# all, which would take the refusal down with it.
+grep -Fq 'ssl_certificate' "$guest_root/etc/nginx/http.d/00-default.conf" &&
+	fail 'sealed image default site references a certificate'
+# Everything the inspection requires, PLUS a hostname. The mutation has to be
+# otherwise valid or it dies on a missing directive and proves nothing.
+ingress_valid=$(cat "$guest_root/etc/nginx/http.d/00-default.conf")
+printf '%s\nserver { server_name admin.example.com; return 444; }\n' \
+	"$ingress_valid" > "$guest_root/etc/nginx/http.d/00-default.conf"
+set +e
+run_image_function inspect_ingress \
+	> "$stdout_file" 2> "$stderr_file"
+inspect_status=$?
+set -e
+[ "$inspect_status" -eq 1 ] ||
+	fail 'sealed root inspection accepted a default site naming a hostname'
+grep -Fq 'names a hostname before first boot' "$stderr_file" ||
+	fail 'sealed root inspection emitted the wrong named-vhost error'
+printf '%s\n' "$ingress_valid" > "$guest_root/etc/nginx/http.d/00-default.conf"
+
+# nginx ships its own catch-all with a second `listen 80 default_server`, which
+# makes nginx refuse to start. The builder removes it; this proves the removal is
+# checked rather than assumed.
+printf '%s\n' 'server { listen 80 default_server; return 404; }' \
+	> "$guest_root/etc/nginx/http.d/default.conf"
+set +e
+run_image_function inspect_ingress \
+	> "$stdout_file" 2> "$stderr_file"
+inspect_status=$?
+set -e
+[ "$inspect_status" -eq 1 ] ||
+	fail 'sealed root inspection accepted a second default server'
+grep -Fq 'second site definition' "$stderr_file" ||
+	fail 'sealed root inspection emitted the wrong duplicate-site error'
+rm -f "$guest_root/etc/nginx/http.d/default.conf"
 
 # The metadata seal. IMDS is read exactly once, by first boot, and the route is
 # closed for good afterwards -- so the SHIPPED image must not carry the rule
