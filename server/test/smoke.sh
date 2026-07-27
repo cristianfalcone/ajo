@@ -24,6 +24,15 @@ metadata_requests_union=
 # to before: every other assertion reads the serial console. Loopback only, so
 # nothing outside this machine can reach a booted test guest.
 ingress_port=18080
+# A command channel to the running guest. Every other assertion reads the serial
+# console after the fact, which is enough for what a boot prints and useless for
+# what it would do: the renewal wrapper has only ever been checked as source
+# text, and a wrapper is exactly the kind of thing reading cannot judge.
+#
+# The key is the same Owner key the IMDS fixture hands the guest, so using it is
+# also the first demonstration that key-only SSH access actually works, rather
+# than that sshd_config contains the right directives.
+command_port=18022
 boot_live_hook=
 host_growth_occurred_value=
 host_filesystem_size_bytes_value=
@@ -519,6 +528,67 @@ ingress_request() {
 	set -e
 }
 
+# The one place the SSH client is configured, so a login that should work and a
+# login that must not differ only in what they are trying to prove. Never
+# interactive, never prompting, and never writing a host key anywhere shared.
+guest_ssh() {
+	if ! guest_ssh_output=$(
+		ssh -p "$command_port" \
+			-o StrictHostKeyChecking=no \
+			-o UserKnownHostsFile="$session_dir/guest-known-hosts" \
+			-o BatchMode=yes -o ConnectTimeout=10 \
+			"$@" 2>&1
+	)
+	then
+		# A refused connection is a result to be judged, not a reason to abort:
+		# two of the callers below are here precisely to be refused, and the
+		# text that comes back is the evidence they read.
+		:
+	fi
+	printf '%s' "$guest_ssh_output"
+}
+
+# Runs one command on the live guest as the Owner, with the key the metadata
+# fixture handed it.
+guest_run() {
+	guest_ssh -i "$owner_key" ajo-ops@127.0.0.1 "$1"
+}
+
+# The floor says key-only SSH access; until now that was armed by the directives
+# in sshd_config rather than by anybody logging in.
+assert_owner_can_log_in() {
+	login_label=$1
+	attempt=1
+	while [ "$attempt" -le 12 ]; do
+		case $(guest_run 'printf AJO-IN') in
+			*AJO-IN*) return 0 ;;
+		esac
+		attempt=$((attempt + 1))
+		sleep 2
+	done
+	die "$login_label did not accept the Owner key over SSH"
+}
+
+# And the other half of B4: root stays shut, and the only method the server will
+# entertain is a key. The refusal line ssh prints carries the method list the
+# server itself advertised, which is why this asks for a denial rather than
+# merely failing to log in -- a client that never tries proves nothing.
+assert_ssh_offers_keys_only() {
+	refusal_label=$1
+	root_attempt=$(guest_ssh -i "$owner_key" root@127.0.0.1 'printf AJO-ROOT')
+	case $root_attempt in
+		*AJO-ROOT*) die "$refusal_label let root in over SSH" ;;
+	esac
+
+	method_attempt=$(guest_ssh -o PubkeyAuthentication=no -o IdentitiesOnly=yes \
+		ajo-ops@127.0.0.1 'printf AJO-NOKEY')
+	case $method_attempt in
+		*AJO-NOKEY*) die "$refusal_label authenticated without a key" ;;
+		*'(publickey)'*) ;;
+		*) die "$refusal_label offers more than public keys: $method_attempt" ;;
+	esac
+}
+
 assert_ingress_refuses() {
 	refuse_label=$1
 	refuse_host=$2
@@ -649,7 +719,7 @@ boot_clone() {
 		-smp 1 \
 		-smbios "type=1,serial=$boot_dmi_serial" \
 		-drive "file=$boot_image,format=qcow2,if=virtio" \
-		-netdev "user,id=n0,net=169.254.0.0/16,host=169.254.0.2,dhcpstart=169.254.0.20,guestfwd=tcp:169.254.169.254:80-cmd:php $metadata_responder,hostfwd=tcp:127.0.0.1:$ingress_port-169.254.0.20:80" \
+		-netdev "user,id=n0,net=169.254.0.0/16,host=169.254.0.2,dhcpstart=169.254.0.20,guestfwd=tcp:169.254.169.254:80-cmd:php $metadata_responder,hostfwd=tcp:127.0.0.1:$ingress_port-169.254.0.20:80,hostfwd=tcp:127.0.0.1:$command_port-169.254.0.20:22" \
 		-device virtio-net-pci,netdev=n0 \
 		-nographic \
 		-serial "file:$serial_log" \
@@ -710,6 +780,81 @@ assert_ingress_contract() {
 	assert_ingress_refuses "$ingress_label" 'unknown.example'
 	assert_ingress_refuses "$ingress_label" "127.0.0.1:$ingress_port"
 	assert_ingress_answers "$ingress_label" "$metadata_hostname"
+
+	assert_owner_can_log_in "$ingress_label"
+	assert_ssh_offers_keys_only "$ingress_label"
+	assert_renewal_is_scheduled "$ingress_label"
+	assert_renewal_fails_closed "$ingress_label"
+}
+
+# Scheduling costs no crontab edit because alpine-baselayout already run-parts
+# /etc/periodic/daily. That is only true while crond is running and the hook is
+# executable, and both are easy to lose silently.
+assert_renewal_is_scheduled() {
+	schedule_label=$1
+	case $(guest_run 'doas rc-service crond status 2>&1') in
+		*started*) ;;
+		*) die "$schedule_label is not running crond, so nothing renews" ;;
+	esac
+	case $(guest_run 'test -x /etc/periodic/daily/ajo-renew-cert && printf HOOK-OK') in
+		*HOOK-OK*) ;;
+		*) die "$schedule_label has no executable daily renewal hook" ;;
+	esac
+	case $(guest_run 'doas grep -q "run-parts /etc/periodic/daily" /etc/crontabs/root && printf CRON-OK') in
+		*CRON-OK*) ;;
+		*) die "$schedule_label has no crontab running the periodic hooks" ;;
+	esac
+}
+
+# The renewal wrapper had been checked only as source text. Running it is the
+# point: a wrapper that reloads nginx after a failed renewal replaces a working
+# certificate with nothing, and no amount of reading proves it does not.
+#
+# The failure has to be arranged rather than assumed. There is no certificate
+# authority here, but the guest can reach the real one through QEMU's user-mode
+# network, and a suite that quietly ordered certificates for a name it does not
+# own would be worse than no suite. So the configuration is pointed at an address
+# that cannot answer, and put back afterwards.
+assert_renewal_fails_closed() {
+	renewal_label=$1
+	before=$(guest_run 'doas ls /etc/nginx/http.d/ | tr "\n" " "')
+	guest_run 'doas cp /etc/acme-client.conf /etc/acme-client.conf.smoke' >/dev/null
+	guest_run 'doas sed -i "s|api url .*|api url \"https://127.0.0.1:1/directory\"|" /etc/acme-client.conf' >/dev/null
+	# If that edit ever stops matching, this suite quietly starts ordering
+	# certificates from a real authority for a name it does not own. Confirm the
+	# arrangement took before running anything that would reach the network.
+	case $(guest_run 'doas grep -c "127.0.0.1:1/directory" /etc/acme-client.conf') in
+		1) ;;
+		*) die "$renewal_label could not point the renewal at an unreachable authority" ;;
+	esac
+
+	# The status alone would be a false pass waiting to happen: a missing file, a
+	# refused doas, and a wrapper that failed correctly all exit 1. What
+	# distinguishes them is that only the third says so.
+	case $(guest_run 'doas /usr/local/libexec/ajo/renew-cert 2>&1 >/dev/null; printf "|exit=%s" "$?"') in
+		*'renew-cert: acme-client failed'*'renew-cert: nginx was NOT reloaded'*'|exit=1')
+			;;
+		*) die "$renewal_label renewal did not fail closed against an unreachable authority" ;;
+	esac
+
+	after=$(guest_run 'doas ls /etc/nginx/http.d/ | tr "\n" " "')
+	[ "$before" = "$after" ] ||
+		die "$renewal_label failed renewal changed the served sites"
+	case $(guest_run 'doas nginx -t 2>&1 | tail -1') in
+		*successful*) ;;
+		*) die "$renewal_label failed renewal left nginx invalid" ;;
+	esac
+
+	# And the scheduled path is the same path. Running run-parts here rather than
+	# on a healthy configuration is deliberate: it is the only way to watch the
+	# timer reach the wrapper without ordering a certificate to prove it.
+	case $(guest_run 'doas run-parts /etc/periodic/daily 2>&1') in
+		*'renew-cert: acme-client failed'*) ;;
+		*) die "$renewal_label periodic run did not reach the renewal wrapper" ;;
+	esac
+
+	guest_run 'doas mv -f /etc/acme-client.conf.smoke /etc/acme-client.conf' >/dev/null
+	assert_ingress_answers "$renewal_label after a failed renewal" "$metadata_hostname"
 }
 
 run_fault_boot() {
@@ -814,7 +959,7 @@ built_image_size_bytes=$(
 
 require_commands \
 	awk bunzip2 cmp cp grep kill mktemp php qemu-img qemu-system-x86_64 rm sleep \
-	sort ssh-keygen stat tail wget
+	sort ssh ssh-keygen stat tail wget
 
 trap cleanup EXIT
 trap 'error "smoke test interrupted"; exit 1' HUP INT TERM

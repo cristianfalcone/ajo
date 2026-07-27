@@ -336,4 +336,233 @@ expect_reject \
 	'fixture fault' \
 	"$ready_log"
 
+# The live assertions judge a running guest instead of a serial log, so there is
+# no fixture file to hand them. They all reach the guest through one function,
+# and shadowing it is what makes them testable at all -- which matters most for
+# exactly these, because an assertion nobody has watched reject is a decoration.
+#
+# Only what the real helpers expand before the seam is reached: the client
+# options are on the other side of it and never evaluated here. Exported for the
+# same reason `serial_log` is -- the library is sourced, not read.
+owner_key=$test_root/owner-key
+metadata_hostname=ajo-server
+export owner_key metadata_hostname
+
+# Nothing here is waiting for sshd to come up.
+sleep() {
+	:
+}
+
+# Reaching the guest over HTTP is the other harness seam and has its own boot to
+# prove it; here it would only need wget and a guest that does not exist.
+assert_ingress_answers() {
+	:
+}
+
+guest_ssh() {
+	guest_user=
+	guest_key=absent
+	guest_command=
+	for guest_argument in "$@"; do
+		case $guest_argument in
+			-i) guest_key=present ;;
+			root@127.0.0.1) guest_user=root ;;
+			ajo-ops@127.0.0.1) guest_user=ajo-ops ;;
+		esac
+		guest_command=$guest_argument
+	done
+	guest_answer
+}
+
+# The served-site listing is read twice, before and after the renewal, and the
+# whole point of one case below is that the second read differs. A subshell
+# cannot carry a counter back, so the calls are counted on disk.
+guest_site_calls=$test_root/guest-site-calls
+: > "$guest_site_calls" || fail 'cannot initialize the guest call counter'
+
+guest_answer() {
+	case $guest_command in
+		*AJO-IN*)
+			if [ "$guest_key" = present ] &&
+				[ "$guest_user" = ajo-ops ]
+			then
+				printf '%s' "$guest_login"
+			fi
+			;;
+		*AJO-ROOT*) printf '%s' "$guest_root" ;;
+		*AJO-NOKEY*) printf '%s' "$guest_nokey" ;;
+		*'crond status'*) printf '%s' "$guest_crond" ;;
+		*HOOK-OK*) printf '%s' "$guest_hook" ;;
+		*CRON-OK*) printf '%s' "$guest_crontab" ;;
+		*'ls /etc/nginx/http.d/'*)
+			printf 'x' >> "$guest_site_calls"
+			if [ "$(stat -c '%s' -- "$guest_site_calls")" -eq 1 ]
+			then
+				printf '%s' "$guest_sites_before"
+			else
+				printf '%s' "$guest_sites_after"
+			fi
+			;;
+		*'127.0.0.1:1/directory'*) printf '%s' "$guest_arranged" ;;
+		*'libexec/ajo/renew-cert'*) printf '%s' "$guest_renewal" ;;
+		*'nginx -t'*) printf '%s' "$guest_nginx_test" ;;
+		*run-parts*) printf '%s' "$guest_periodic" ;;
+	esac
+	return 0
+}
+
+renewal_failed_closed='[ajo] [error] renew-cert: acme-client failed (1)
+[ajo] [error] renew-cert: nginx was NOT reloaded|exit=1'
+
+# Restored before every case, so each one states its own single deviation.
+arrange_healthy_guest() {
+	guest_login=AJO-IN
+	guest_root='root@127.0.0.1: Permission denied (publickey).'
+	guest_nokey='ajo-ops@127.0.0.1: Permission denied (publickey).'
+	guest_crond=' * status: started'
+	guest_hook=HOOK-OK
+	guest_crontab=CRON-OK
+	guest_sites_before='00-default.conf 20-tls.conf '
+	guest_sites_after=$guest_sites_before
+	guest_arranged=1
+	guest_renewal=$renewal_failed_closed
+	guest_nginx_test='nginx: configuration file /etc/nginx/nginx.conf test is successful'
+	guest_periodic='[ajo] [error] renew-cert: acme-client failed (1)'
+	: > "$guest_site_calls"
+}
+
+arrange_healthy_guest
+expect_accept \
+	'assert_owner_can_log_in accepts a host that takes the Owner key' \
+	"$ready_log" \
+	assert_owner_can_log_in \
+	'fixture boot'
+arrange_healthy_guest
+guest_login=
+expect_reject \
+	'assert_owner_can_log_in rejects a host that never answers' \
+	"$ready_log" \
+	'[ajo] [error] fixture boot did not accept the Owner key over SSH' \
+	assert_owner_can_log_in \
+	'fixture boot'
+
+arrange_healthy_guest
+expect_accept \
+	'assert_ssh_offers_keys_only accepts a host that refuses root and passwords' \
+	"$ready_log" \
+	assert_ssh_offers_keys_only \
+	'fixture boot'
+arrange_healthy_guest
+guest_root=AJO-ROOT
+expect_reject \
+	'assert_ssh_offers_keys_only rejects a host that lets root in' \
+	"$ready_log" \
+	'[ajo] [error] fixture boot let root in over SSH' \
+	assert_ssh_offers_keys_only \
+	'fixture boot'
+arrange_healthy_guest
+guest_nokey=AJO-NOKEY
+expect_reject \
+	'assert_ssh_offers_keys_only rejects a host that authenticates without a key' \
+	"$ready_log" \
+	'[ajo] [error] fixture boot authenticated without a key' \
+	assert_ssh_offers_keys_only \
+	'fixture boot'
+arrange_healthy_guest
+guest_nokey='ajo-ops@127.0.0.1: Permission denied (publickey,password).'
+expect_reject \
+	'assert_ssh_offers_keys_only rejects a host that also offers passwords' \
+	"$ready_log" \
+	'[ajo] [error] fixture boot offers more than public keys: ajo-ops@127.0.0.1: Permission denied (publickey,password).' \
+	assert_ssh_offers_keys_only \
+	'fixture boot'
+
+arrange_healthy_guest
+expect_accept \
+	'assert_renewal_is_scheduled accepts a running crond with an executable hook' \
+	"$ready_log" \
+	assert_renewal_is_scheduled \
+	'fixture boot'
+arrange_healthy_guest
+guest_crond=' * status: stopped'
+expect_reject \
+	'assert_renewal_is_scheduled rejects a stopped crond' \
+	"$ready_log" \
+	'[ajo] [error] fixture boot is not running crond, so nothing renews' \
+	assert_renewal_is_scheduled \
+	'fixture boot'
+arrange_healthy_guest
+guest_hook=
+expect_reject \
+	'assert_renewal_is_scheduled rejects a hook that is not executable' \
+	"$ready_log" \
+	'[ajo] [error] fixture boot has no executable daily renewal hook' \
+	assert_renewal_is_scheduled \
+	'fixture boot'
+arrange_healthy_guest
+guest_crontab=
+expect_reject \
+	'assert_renewal_is_scheduled rejects a crontab that never runs the hooks' \
+	"$ready_log" \
+	'[ajo] [error] fixture boot has no crontab running the periodic hooks' \
+	assert_renewal_is_scheduled \
+	'fixture boot'
+
+arrange_healthy_guest
+expect_accept \
+	'assert_renewal_fails_closed accepts a wrapper that fails without reloading' \
+	"$ready_log" \
+	assert_renewal_fails_closed \
+	'fixture boot'
+arrange_healthy_guest
+guest_arranged=0
+expect_reject \
+	'assert_renewal_fails_closed rejects an arrangement that did not take' \
+	"$ready_log" \
+	'[ajo] [error] fixture boot could not point the renewal at an unreachable authority' \
+	assert_renewal_fails_closed \
+	'fixture boot'
+arrange_healthy_guest
+guest_renewal='|exit=0'
+expect_reject \
+	'assert_renewal_fails_closed rejects a renewal that reported success' \
+	"$ready_log" \
+	'[ajo] [error] fixture boot renewal did not fail closed against an unreachable authority' \
+	assert_renewal_fails_closed \
+	'fixture boot'
+# The status is right and the wrapper is not the one that produced it: a missing
+# file and a refused doas both exit 1 too.
+arrange_healthy_guest
+guest_renewal='doas: /usr/local/libexec/ajo/renew-cert: No such file or directory|exit=1'
+expect_reject \
+	'assert_renewal_fails_closed rejects the right status from the wrong source' \
+	"$ready_log" \
+	'[ajo] [error] fixture boot renewal did not fail closed against an unreachable authority' \
+	assert_renewal_fails_closed \
+	'fixture boot'
+arrange_healthy_guest
+guest_sites_after='00-default.conf '
+expect_reject \
+	'assert_renewal_fails_closed rejects a failed renewal that changed the sites' \
+	"$ready_log" \
+	'[ajo] [error] fixture boot failed renewal changed the served sites' \
+	assert_renewal_fails_closed \
+	'fixture boot'
+arrange_healthy_guest
+guest_nginx_test='nginx: configuration file /etc/nginx/nginx.conf test failed'
+expect_reject \
+	'assert_renewal_fails_closed rejects a failed renewal that broke nginx' \
+	"$ready_log" \
+	'[ajo] [error] fixture boot failed renewal left nginx invalid' \
+	assert_renewal_fails_closed \
+	'fixture boot'
+arrange_healthy_guest
+guest_periodic='run-parts: /etc/periodic/daily: No such file or directory'
+expect_reject \
+	'assert_renewal_fails_closed rejects a periodic run that never reached the wrapper' \
+	"$ready_log" \
+	'[ajo] [error] fixture boot periodic run did not reach the renewal wrapper' \
+	assert_renewal_fails_closed \
+	'fixture boot'
+
 printf '[ajo] smoke helper contract passed: %s cases\n' "$passed"
