@@ -24,7 +24,8 @@ subject=$repo_root/inputs.sh
 [ -f "$subject" ] && [ ! -L "$subject" ] && [ -x "$subject" ] ||
 	fail 'inputs.sh is not an executable regular file'
 for required_command in \
-	awk cat chmod cp find grep ln mkdir mktemp mv rm sha256sum sort tar
+	awk cat chmod cmp cp cut find grep head id ln mkdir mktemp mv rm \
+	sha256sum sort stat tar
 do
 	command -v "$required_command" >/dev/null 2>&1 ||
 		fail "required command not found: $required_command"
@@ -393,6 +394,29 @@ grep -Fqx \
 	fail 'root cache: missing exact diagnostic'
 log 'root cache passed'
 
+# A cache anyone can write is a cache whose objects can be replaced between the
+# moment they are verified and the moment they are read, so the mode is part of
+# the integrity claim rather than hygiene. It is asserted through the CLI because
+# the root is inspected exactly once per invocation and never again.
+writable_cache=$test_root/writable-cache
+mkdir "$writable_cache"
+chmod 0777 "$writable_cache"
+
+: >"$stdout_file"
+: >"$stderr_file"
+set +e
+"$subject" verify --cache "$writable_cache" >"$stdout_file" 2>"$stderr_file"
+status=$?
+set -e
+
+[ "$status" -eq 1 ] || fail "writable cache: expected status 1, got $status"
+[ ! -s "$stdout_file" ] || fail 'writable cache: unexpected stdout'
+grep -Fqx \
+	'[ajo] [error] cache directory must not be group/world-writable' \
+	"$stderr_file" ||
+	fail 'writable cache: missing exact diagnostic'
+log 'writable cache passed'
+
 : >"$stdout_file"
 : >"$stderr_file"
 set +e
@@ -508,3 +532,358 @@ then
 	fail 'historical bundle: current inputs.conf replaced its sealed policy'
 fi
 log 'historical bundle policy passed'
+
+# Everything above reads text. The cache is where the lock stops being a promise:
+# the build consumes whatever bytes sit at the path a digest names, so an object
+# that does not match its name is a substituted input that every other gate in
+# this repository still reports as sealed. The functions that decide it sit
+# behind subcommands needing root, a network fetch and a populated cache, so they
+# are lifted out of the subject the way test/build.test.sh lifts the sealed image
+# library: cut at the dispatch, sourced into a subshell, called directly.
+inputs_library=$test_root/inputs-library.sh
+awk '
+	$0 == "case $0 in" { found = 1; exit }
+	{ print }
+	END { exit found ? 0 : 1 }
+' "$subject" > "$inputs_library" ||
+	fail 'cannot load the sealed inputs function library'
+
+cas_cache=$test_root/cas-cache
+cas_work=$test_root/cas-work
+mkdir -p "$cas_cache" "$cas_work"
+
+run_inputs_function() {
+	inputs_function=$1
+	shift
+	(
+		# shellcheck source=/dev/null
+		. "$inputs_library"
+		# Consumed by the sourced library, not by this file.
+		# shellcheck disable=SC2034
+		cache_dir=$cas_cache
+		# shellcheck disable=SC2034
+		work_dir=$cas_work
+		"$inputs_function" "$@"
+	)
+}
+
+# A lookup by name only means something after the objects have been proven, which
+# is the order the subject itself uses, so the two run in one subshell.
+run_verified_lookup() {
+	(
+		# shellcheck source=/dev/null
+		. "$inputs_library"
+		# shellcheck disable=SC2034
+		cache_dir=$cas_cache
+		# shellcheck disable=SC2034
+		work_dir=$cas_work
+		verify_objects
+		locked_blob_path "$@"
+	)
+}
+
+# The exact line, not a nonzero status. Two of the cases below fail on size where
+# they could just as easily have failed on digest, and one fails on digest where
+# a weakened check would have failed on size; only the reason separates them, and
+# a rejection for the wrong reason rejects nothing.
+expect_rejection() {
+	rejection_name=$1
+	rejection_reason=$2
+	shift 2
+	: >"$stdout_file"
+	: >"$stderr_file"
+	set +e
+	"$@" >"$stdout_file" 2>"$stderr_file"
+	rejection_status=$?
+	set -e
+	[ "$rejection_status" -eq 1 ] ||
+		fail "$rejection_name: expected status 1, got $rejection_status"
+	[ ! -s "$stdout_file" ] ||
+		fail "$rejection_name: unexpected stdout"
+	grep -Fqx "[ajo] [error] $rejection_reason" "$stderr_file" ||
+		fail "$rejection_name: missing exact diagnostic: $rejection_reason"
+	log "$rejection_name passed"
+}
+
+expect_acceptance() {
+	acceptance_name=$1
+	shift
+	: >"$stdout_file"
+	: >"$stderr_file"
+	set +e
+	"$@" >"$stdout_file" 2>"$stderr_file"
+	acceptance_status=$?
+	set -e
+	[ "$acceptance_status" -eq 0 ] || {
+		while IFS= read -r acceptance_line || [ -n "$acceptance_line" ]; do
+			printf '[ajo] [error] %s: %s\n' \
+				"$acceptance_name" "$acceptance_line" >&2
+		done < "$stderr_file"
+		fail "$acceptance_name: expected status 0, got $acceptance_status"
+	}
+}
+
+# verify_objects snapshots what it verified into the work directory, and a
+# snapshot left over from an earlier case would be re-verified rather than
+# re-taken, so each case that runs it gets its own.
+new_cas_work() {
+	cas_work=$test_root/cas-work-$1
+	mkdir -p "$cas_work/state"
+	printf '%s\t%s\t%s\t%s\t%s\n' base minirootfs input.tar.gz \
+		"$cas_sha" "$cas_size" > "$cas_work/state/blobs.tsv"
+}
+
+place_object() {
+	object_destination=$1
+	rm -f -- "$object_destination" ||
+		fail 'cannot replace a cache object fixture'
+	cp "$2" "$object_destination" ||
+		fail 'cannot install a cache object fixture'
+	chmod 0444 "$object_destination" ||
+		fail 'cannot seal a cache object fixture'
+}
+
+cas_source=$test_root/cas-source
+printf 'sealed alpine input\n' > "$cas_source"
+cas_sha=$(sha256sum "$cas_source")
+cas_sha=${cas_sha%% *}
+cas_size=$(stat -c '%s' "$cas_source")
+# The layout rule comes from the subject rather than from a second copy of it
+# here: if object_path ever moves the buckets, these fixtures move with it.
+cas_object=$(run_inputs_function object_path "$cas_sha") ||
+	fail 'cannot derive a cache object path'
+cas_bucket=${cas_object%/*}
+mkdir -p "$cas_bucket"
+place_object "$cas_object" "$cas_source"
+new_cas_work fixture
+
+expect_acceptance 'sealed cache object' \
+	run_inputs_function verify_blob "$cas_object" "$cas_sha" "$cas_size"
+[ ! -s "$stdout_file" ] ||
+	fail 'sealed cache object: unexpected stdout'
+log 'sealed cache object accepted'
+
+# Content addressing stated as its own failure: same name, same length, different
+# bytes. This is the one an attacker gets to choose, and a digest comparison
+# weakened to a size comparison would pass it without a word.
+cas_substituted=$test_root/cas-substituted
+printf 'SEALED ALPINE INPUT\n' > "$cas_substituted"
+[ "$(stat -c '%s' "$cas_substituted")" = "$cas_size" ] ||
+	fail 'substituted fixture is not the length of the sealed object'
+place_object "$cas_object" "$cas_substituted"
+expect_rejection 'substituted cache object' \
+	'cache object digest does not match the lock' \
+	run_inputs_function verify_blob "$cas_object" "$cas_sha" "$cas_size"
+
+# A download that died halfway leaves a file whose name is still correct. Size is
+# compared before the digest, so both of these must name size: a digest
+# diagnostic here would mean the cheap check no longer runs.
+cas_truncated=$test_root/cas-truncated
+head -c $((cas_size - 1)) "$cas_source" > "$cas_truncated"
+place_object "$cas_object" "$cas_truncated"
+expect_rejection 'truncated cache object' \
+	'cache object size does not match the lock' \
+	run_inputs_function verify_blob "$cas_object" "$cas_sha" "$cas_size"
+
+cas_empty=$test_root/cas-empty
+: > "$cas_empty"
+place_object "$cas_object" "$cas_empty"
+expect_rejection 'empty cache object' \
+	'cache object size does not match the lock' \
+	run_inputs_function verify_blob "$cas_object" "$cas_sha" "$cas_size"
+
+# The content is right and the length is right; only the type is wrong. A symlink
+# is how a bucket full of correct-looking objects can still read a file that
+# something else owns and can rewrite after the digest was taken, so `-f` alone
+# accepts it and only the explicit `! -L` refuses.
+rm -f -- "$cas_object"
+ln -s "$cas_source" "$cas_object"
+expect_rejection 'symbolic link in place of a cache object' \
+	'required cache object is unavailable' \
+	run_inputs_function verify_blob "$cas_object" "$cas_sha" "$cas_size"
+place_object "$cas_object" "$cas_source"
+
+# The digest is the only thing that decides where a read lands, so a lock row
+# whose digest field is not a digest must not be turned into a path at all.
+expect_rejection 'cache object name that is not a digest' \
+	'cache object digest is invalid' \
+	run_inputs_function object_path ../../../etc/passwd
+
+chmod 0707 "$cas_bucket"
+expect_rejection 'world-writable object bucket' \
+	'cache object directory is group/world-writable' \
+	run_inputs_function validate_cas_dir "$cas_bucket"
+chmod 0700 "$cas_bucket"
+
+cas_elsewhere=$test_root/cas-elsewhere
+cas_linked_bucket=$test_root/cas-linked-bucket
+mkdir "$cas_elsewhere"
+ln -s "$cas_elsewhere" "$cas_linked_bucket"
+expect_rejection 'symbolic link in place of an object bucket' \
+	'cache object directory is unsafe' \
+	run_inputs_function validate_cas_dir "$cas_linked_bucket"
+
+# Ownership needs a directory this user does not own, and creating one needs the
+# root this suite deliberately does not have, so the fixture is a directory the
+# system already owns. It is only ever inspected. A runner that owns /usr is
+# running as root, and the case is skipped out loud rather than passing on a
+# comparison that cannot fail.
+foreign_dir=/usr
+foreign_owner=$(stat -c '%u' "$foreign_dir") ||
+	fail 'cannot inspect the foreign directory fixture'
+if [ "$foreign_owner" = "$(id -u)" ]; then
+	log "foreign-owned object directory skipped: this user owns $foreign_dir"
+else
+	expect_rejection 'foreign-owned object directory' \
+		'cache object directory has an unexpected owner' \
+		run_inputs_function validate_cas_dir "$foreign_dir"
+fi
+
+# Everything downstream reads the snapshot, not the cache. If the snapshot were
+# not a byte copy of what was verified, verification would be a statement about
+# one file and the build a statement about another.
+new_cas_work accept
+expect_acceptance 'verified object snapshot' run_inputs_function verify_objects
+cas_snapshot=$cas_work/objects/sha256/$cas_sha
+[ -f "$cas_snapshot" ] && [ ! -L "$cas_snapshot" ] ||
+	fail 'verified object snapshot was not taken'
+cmp -s "$cas_snapshot" "$cas_source" ||
+	fail 'verified object snapshot is not the object that was verified'
+[ "$(stat -c '%a' "$cas_snapshot")" = 400 ] ||
+	fail 'verified object snapshot is writable'
+log 'verified object snapshot passed'
+
+new_cas_work writable
+chmod 0644 "$cas_object"
+expect_rejection 'writable cache object' \
+	'cache object must be read-only' \
+	run_inputs_function verify_objects
+chmod 0444 "$cas_object"
+
+# What locked_blob_path returns, before what it refuses. This function decides
+# WHICH BYTES every release check runs against -- the minirootfs, its signature,
+# both published checksums, the GPG trust root -- so a resolver that answers with
+# a path built from the wrong lock field, or one that answers before the objects
+# were verified, is not caught by any rejection case. It has to be watched
+# accepting, and the answer compared against the object the digest names.
+new_cas_work resolves
+expect_acceptance 'locked blob resolves' \
+	run_verified_lookup base minirootfs
+resolved_blob=$(run_verified_lookup base minirootfs) ||
+	fail 'cannot resolve the locked blob path'
+# Checked by property rather than by restating the layout: the answer has to be
+# the verified snapshot -- inside the work directory, not the cache the build
+# never gets to trust directly -- and it has to hold the bytes the lock's digest
+# names. A resolver reading the size field instead of the digest builds a path
+# that satisfies neither.
+case $resolved_blob in
+	"$cas_work"/*) ;;
+	*) fail "locked_blob_path answered outside the verified work directory: $resolved_blob" ;;
+esac
+[ -f "$resolved_blob" ] && [ ! -L "$resolved_blob" ] ||
+	fail "locked_blob_path answered with something that is not a regular file: $resolved_blob"
+resolved_digest=$(sha256sum "$resolved_blob") ||
+	fail 'cannot digest what locked_blob_path answered'
+[ "${resolved_digest%% *}" = "$cas_sha" ] ||
+	fail 'locked_blob_path answered with a path holding other bytes'
+
+# Two rows claiming to be the same artifact with different digests. Both objects
+# verify, because each matches its own name, so nothing earlier can tell that the
+# lock disagrees with itself; a resolver that took the first match would hand the
+# build whichever row happened to be written first.
+cas_rival=$test_root/cas-rival
+printf 'rival alpine input\n' > "$cas_rival"
+cas_rival_sha=$(sha256sum "$cas_rival")
+cas_rival_sha=${cas_rival_sha%% *}
+cas_rival_size=$(stat -c '%s' "$cas_rival")
+cas_rival_object=$(run_inputs_function object_path "$cas_rival_sha") ||
+	fail 'cannot derive the rival cache object path'
+mkdir -p "${cas_rival_object%/*}"
+cp "$cas_rival" "$cas_rival_object"
+chmod 0444 "$cas_rival_object"
+new_cas_work ambiguous
+printf '%s\t%s\t%s\t%s\t%s\n' base minirootfs rival.tar.gz \
+	"$cas_rival_sha" "$cas_rival_size" >> "$cas_work/state/blobs.tsv"
+expect_rejection 'ambiguous locked blob' \
+	'inputs lock has an unresolved blob' \
+	run_verified_lookup base minirootfs
+
+# Sealing is what makes a cache safe to keep between runs, and create-only is the
+# whole of that guarantee: an object already at a name is verified, never
+# rewritten. Sealing writes, so it gets a cache of its own.
+cas_cache=$test_root/cas-seal-cache
+mkdir "$cas_cache"
+expect_acceptance 'create-only seal' \
+	run_inputs_function seal_blob "$cas_source" "$cas_sha" "$cas_size"
+cas_sealed=$(run_inputs_function object_path "$cas_sha") ||
+	fail 'cannot derive the sealed cache object path'
+[ "$(stat -c '%a' "$cas_sealed")" = 444 ] ||
+	fail 'create-only seal: the sealed object is writable'
+cas_sealed_identity=$(stat -c '%d:%i' "$cas_sealed") ||
+	fail 'cannot identify the sealed cache object'
+expect_acceptance 'idempotent seal' \
+	run_inputs_function seal_blob "$cas_source" "$cas_sha" "$cas_size"
+[ "$(stat -c '%d:%i' "$cas_sealed")" = "$cas_sealed_identity" ] ||
+	fail 'idempotent seal: the sealed object was replaced'
+log 'create-only seal passed'
+
+# The same name holding different bytes, sealed with the content the lock says
+# belongs there. Refusing is the point and so is what survives the refusal: the
+# object that was already on disk. Rewriting it would turn a cache somebody
+# tampered with into a cache that looks correct on the next run.
+place_object "$cas_sealed" "$cas_substituted"
+expect_rejection 'seal over a different object' \
+	'cache object digest does not match the lock' \
+	run_inputs_function seal_blob "$cas_source" "$cas_sha" "$cas_size"
+cmp -s "$cas_sealed" "$cas_substituted" ||
+	fail 'seal over a different object: the existing object was rewritten'
+# The refusal has two chances to happen -- the check above the staging, and the
+# link that declines to clobber -- so removing the first one still refuses, only
+# after copying the source into the cache first. Nothing invokes the script's
+# EXIT trap here, which is what makes that staged temporary visible at all.
+[ -z "$(find "$cas_cache" -maxdepth 1 -name '.ajo-object.*' -print)" ] ||
+	fail 'seal over a different object: bytes were staged before the refusal'
+
+# The write path needs its own guard, because sealing through a symlinked bucket
+# would put the object wherever the link points and the cache the caller
+# validated would never see it.
+rm -rf -- "$cas_cache/objects"
+mkdir "$cas_cache/objects"
+ln -s "$cas_elsewhere" "$cas_cache/objects/sha256"
+expect_rejection 'seal through a symbolic link' \
+	'cache object directory is unsafe' \
+	run_inputs_function seal_blob "$cas_source" "$cas_sha" "$cas_size"
+[ -z "$(find "$cas_elsewhere" -mindepth 1 -print)" ] ||
+	fail 'seal through a symbolic link: an object escaped the cache'
+
+# The published checksum file is what lets the release digest be checked against
+# something Alpine wrote rather than against itself, so its entire job is a
+# binding between one digest and one filename. A binding has three ways to break
+# and all three are below: the right digest about the wrong file, the RIGHT file
+# with the wrong digest, and nothing at all. The middle one is the reason this
+# function exists -- it is the corroboration, so a version that only checks the
+# filename corroborates nothing.
+cas_checksum=$test_root/cas-checksum
+printf '%s  %s\n' "$cas_sha" input.tar.gz > "$cas_checksum"
+expect_acceptance 'published checksum' \
+	run_inputs_function verify_published_checksum "$cas_checksum" sha256 \
+	"$cas_sha" input.tar.gz
+log 'published checksum accepted'
+
+printf '%s  %s\n' "$cas_sha" other.tar.gz > "$cas_checksum"
+expect_rejection 'published checksum names another file' \
+	'published sha256 checksum is invalid' \
+	run_inputs_function verify_published_checksum "$cas_checksum" sha256 \
+	"$cas_sha" input.tar.gz
+
+printf '%s  %s\n' "$cas_rival_sha" input.tar.gz > "$cas_checksum"
+expect_rejection 'published checksum states another digest' \
+	'published sha256 checksum is invalid' \
+	run_inputs_function verify_published_checksum "$cas_checksum" sha256 \
+	"$cas_sha" input.tar.gz
+
+: > "$cas_checksum"
+expect_rejection 'empty published checksum' \
+	'published sha256 checksum is invalid' \
+	run_inputs_function verify_published_checksum "$cas_checksum" sha256 \
+	"$cas_sha" input.tar.gz
