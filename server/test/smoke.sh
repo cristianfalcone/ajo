@@ -53,6 +53,11 @@ error() {
 	printf '[ajo] [error] %s\n' "$*" >&2
 }
 
+# Only a monitor budget uses this. A hard one dies.
+warning() {
+	printf '[ajo] [warning] %s\n' "$*" >&2
+}
+
 usage_error() {
 	error 'usage: ./test/smoke.sh RELEASE_DIR'
 	exit 2
@@ -769,6 +774,11 @@ boot_clone() {
 	failure_clone=$boot_label
 	serial_log=$boot_serial_log
 	boot_duration_ms=
+	# Every clone is a different host with a different key -- the suite asserts
+	# exactly that -- so a known-hosts file carried across boots turns the second
+	# clone into a changed-key warning prepended to the output of EVERY command,
+	# not just the first. Anything reading by position then reads the banner.
+	rm -f -- "$session_dir/guest-known-hosts"
 	case $boot_serial_log in
 		"$session_dir"/*) ;;
 		*) die "refusing an audit path outside the owned session for $boot_label" ;;
@@ -1224,6 +1234,253 @@ assert_renewal_success_branch() {
 		"$success_label after the success branch" "$metadata_hostname"
 }
 
+# Two of the six guest budgets ai/ledger.md parked when the baseline stopped
+# booting an image. The trigger it wrote -- "a guest can be measured again" --
+# fired when this file started booting one; the other four stay off, for reasons
+# that are not "later":
+#
+# openrc_runlevel_link_count and openrc_enabled_service_count are already armed
+# offline and harder. test/build.test.sh names all seventeen runlevel links by
+# runlevel and by target and pins the total at exactly seventeen, against the
+# built root. Every name in that set is distinct, so the enabled count is the
+# same set counted differently. A le budget on a booted guest could only weaken
+# an equality that already holds without booting anything.
+#
+# openrc_started_service_count is that same set minus the two shutdown-runlevel
+# services. Reading it needs either OpenRC's runtime state directory, whose path
+# nothing in this repository pins, or seventeen privileged invocations on the one
+# boot that has to stay quiet. Its parked limit of 12 is stale either way: it was
+# measured on an image with 14 enabled services and this one enables 17, so the
+# honest ceiling is 15.
+#
+# This one is declined by argument and not by evidence, and it should be read as
+# unarmed rather than covered. sshd, nginx and podman are named on the console,
+# but only for clone A's first boot -- the boot the budgets are measured on has
+# no service assertion at all.
+#
+# package_installed_bytes is a function of a closure inputs.lock pins by digest,
+# and the only thing it can do to a host is take disk -- which filesystem_used_kib
+# already bounds hard, offline, in test/baseline-contract.tsv. It could not move
+# without one of those two moving first.
+#
+# The rows below are in the shape test/baseline-contract.tsv declares its own
+# budgets in: name, type, unit, enforcement, comparator, limit. Spaces rather
+# than tabs because this is a string and not a file; the vocabulary is the
+# contract's, and so is the hard/monitor split.
+#
+# process_rss_sum_kib keeps the number the ledger parked, and the headroom is
+# worth stating rather than glossing. 73728 was calibrated against a guest that
+# measured 62752 with podman started and a container running -- a 1.17x ceiling.
+# This guest starts no podman and runs no App and measures 18228, so the ceiling
+# it actually sits under here is 4x. That is much looser than the 1.10x below,
+# and deliberately so.
+#
+# Tightening it to fit an idle guest would make it fire the first time anything
+# real is deployed, and the failure it exists to catch is not an idle host
+# drifting by a megabyte -- it is a platform idling at the price of a tenant on a
+# 512 MiB host. 72 MiB is where that starts. The number is reported on every run,
+# so the day this headroom stops being defensible it will be visible rather than
+# inferred.
+#
+# filesystem_reserved_kib is lowered from the 131072 the ledger parked, which sat
+# 8% above a measurement of 121136 KiB -- enough to catch a large regression and
+# not enough to refuse the thing that mattered, because that measurement was
+# taken while the image still used ext4's default 5% reserve. The builder now
+# writes the root with mkfs.ext4 -m 1.
+#
+# This image measures 37332 KiB, so 40960 is a 1.10x ceiling and still refuses
+# the 5% default by nearly three times. That margin is thin on purpose and it is
+# safe because the number is deterministic, not noisy: clone B is the one clone
+# never resized, so the filesystem is exactly the size the builder wrote and only
+# a deliberate change to that size or to the mkfs options can move the reserve.
+# When one of those happens this budget fires, and re-deriving it is the right
+# response rather than an inconvenience.
+#
+# Both are reported on every run, so the numbers stay visible rather than merely
+# judged.
+guest_budgets='process_rss_sum_kib uint KiB hard le 73728
+filesystem_reserved_kib uint KiB hard le 40960'
+
+# The quietest thing this harness asks a guest, and it has to stay that way.
+#
+# What comes back is one line naming the shell ssh started, then two lines per
+# process. The arithmetic happens here rather than in the guest for the same
+# reason shadow_acme_client builds its stand-in here: a program poured through
+# this channel cannot contain a single quote, and awk is nothing but single
+# quotes. Keeping it on this side also puts it on the testable side of the
+# guest_ssh seam, where a fabricated process table can be handed to it.
+#
+# Lines that match neither shape are ignored on purpose: a process that exits
+# between the glob and the read leaves an error where its status was, and that is
+# normal. What is not normal is a wholesale failure, and the END guards below are
+# what separate the two -- init always has a resident set, and the shell that
+# asked is always in the table it produced.
+measure_guest_processes() {
+	process_label=$1
+	guest_process_rss_sum_kib=
+	process_table=$(guest_run 'printf "self %s\n" $$; grep -H -e ^PPid: -e ^VmRSS: /proc/[0-9]*/status')
+	# The measurement brings processes with it -- the sshd that took the
+	# connection, the shell, the grep -- and charging the host for them would
+	# put roughly 4 MiB of harness on a 23 MiB number. They are excluded by
+	# ancestry: the chain from the shell upwards, stopping BEFORE the child of
+	# init, plus anything whose parent is already on that chain. Stopping
+	# before the child of init is the whole point of the walk: that process is
+	# the listening sshd, it is part of what an idle host costs, and a rule
+	# that swallowed it would quietly under-report every run.
+	if ! guest_process_rss_sum_kib=$(
+		printf '%s\n' "$process_table" | awk '
+			function excluded(process_pid,   process_parent) {
+				if (chain[process_pid])
+					return 1
+				process_parent = parent[process_pid]
+				return chain[process_parent] ? 1 : 0
+			}
+			$1 == "self" && NF == 2 && $2 ~ /^[0-9]+$/ {
+				self = $2
+				self_seen++
+				next
+			}
+			/^\/proc\/[0-9]+\/status:PPid:[[:blank:]]+[0-9]+$/ {
+				split($0, field, "/")
+				value = $0
+				sub(/^[^:]*:PPid:[[:blank:]]*/, "", value)
+				parent[field[3]] = value
+				next
+			}
+			/^\/proc\/[0-9]+\/status:VmRSS:[[:blank:]]+[0-9]+ kB$/ {
+				split($0, field, "/")
+				value = $0
+				sub(/^[^:]*:VmRSS:[[:blank:]]*/, "", value)
+				sub(/ kB$/, "", value)
+				resident[field[3]] = value
+				next
+			}
+			END {
+				if (self_seen != 1 || !(self in parent))
+					exit 1
+				if (!(1 in parent) || resident[1] + 0 <= 0)
+					exit 1
+				current = self
+				for (step = 0; step < 128; step++) {
+					chain[current] = 1
+					if (parent[current] + 0 <= 1)
+						break
+					if (!(parent[current] in parent))
+						break
+					if (parent[parent[current]] + 0 <= 1)
+						break
+					current = parent[current]
+				}
+				# A parent cycle would otherwise be answered with
+				# a plausible number.
+				if (step >= 128)
+					exit 1
+				for (process_pid in parent)
+					if (!excluded(process_pid))
+						total += resident[process_pid]
+				print total + 0
+			}
+		'
+	); then
+		die "$process_label produced no readable idle process table"
+	fi
+}
+
+# Reserved blocks are disk no App can ever use, and the ext4 reserve percentage
+# is observable in exactly one place: the superblock of a mounted root. The
+# builder writes it with mkfs.ext4 -m 1 and nothing offline reads it back --
+# test/build.test.sh can only see that the string mkfs.ext4 appears at all.
+#
+# Measured on clone B, which is never resized, so the number is a property of the
+# image rather than of whatever container size the harness chose.
+measure_guest_filesystem() {
+	filesystem_label=$1
+	guest_filesystem_reserved_kib=
+	filesystem_report=$(guest_run 'df -Pk /')
+	# Matched, not counted. guest_ssh folds stderr into what it returns, so
+	# anything the client has to say -- a first-connection notice, a warning --
+	# arrives ahead of the answer, and a read fixed to the second line reads that
+	# instead and blames the guest for an unreadable filesystem.
+	if ! guest_filesystem_reserved_kib=$(
+		printf '%s\n' "$filesystem_report" | awk '
+			!valid && NF >= 6 && $6 == "/" && $2 ~ /^[0-9]+$/ &&
+				$3 ~ /^[0-9]+$/ && $4 ~ /^[0-9]+$/ &&
+				$2 > 0 && $2 >= $3 + $4 {
+				print $2 - $3 - $4
+				valid = 1
+			}
+			END { exit valid ? 0 : 1 }
+		'
+	); then
+		die "$filesystem_label reported no readable root filesystem usage"
+	fi
+}
+
+# One row, judged. The lookup is a case rather than a lookup table because a
+# budget naming something nothing measures has to DIE here: an unset actual
+# compares numerically as zero and would pass every le budget ever written, which
+# is exactly how a budget becomes a decoration.
+evaluate_guest_budget() {
+	budget_label=$1
+	# Intentional field splitting: the row is a fixed six-column record.
+	# shellcheck disable=SC2086
+	set -- $2
+	if [ "$#" -ne 6 ] || [ "$2" != uint ]; then
+		die "$budget_label declares a malformed guest budget row"
+	fi
+	budget_name=$1
+	budget_unit=$3
+	budget_enforcement=$4
+	budget_comparator=$5
+	budget_limit=$6
+	case $budget_name in
+		process_rss_sum_kib) budget_actual=$guest_process_rss_sum_kib ;;
+		filesystem_reserved_kib)
+			budget_actual=$guest_filesystem_reserved_kib
+			;;
+		*) die "$budget_label declares a guest budget nothing measures: $budget_name" ;;
+	esac
+	# Reported whether or not it is within budget. A budget nobody ever sees a
+	# number for cannot be tightened by evidence, only guessed at again.
+	log "$budget_label $budget_name=$budget_actual $budget_unit, budget $budget_enforcement $budget_comparator $budget_limit"
+	case $budget_comparator in
+		le)
+			if [ "$budget_actual" -le "$budget_limit" ]; then
+				return 0
+			fi
+			;;
+		ge)
+			if [ "$budget_actual" -ge "$budget_limit" ]; then
+				return 0
+			fi
+			;;
+		*) die "$budget_label declares an unknown guest budget comparator: $budget_comparator" ;;
+	esac
+	case $budget_enforcement in
+		hard)
+			die "$budget_label $budget_name=$budget_actual $budget_unit is outside its budget ($budget_comparator $budget_limit)"
+			;;
+		monitor)
+			warning "$budget_label $budget_name=$budget_actual $budget_unit is outside its budget ($budget_comparator $budget_limit)"
+			;;
+		*) die "$budget_label declares an unknown guest budget enforcement: $budget_enforcement" ;;
+	esac
+}
+
+assert_guest_budgets() {
+	budgets_label=$1
+	assert_owner_can_log_in "$budgets_label"
+	# Processes first, before doas and df have run anything.
+	measure_guest_processes "$budgets_label"
+	measure_guest_filesystem "$budgets_label"
+	while IFS= read -r guest_budget_row || [ -n "$guest_budget_row" ]; do
+		[ -n "$guest_budget_row" ] || continue
+		evaluate_guest_budget "$budgets_label" "$guest_budget_row"
+	done <<EOF
+$guest_budgets
+EOF
+}
+
 run_fault_boot() {
 	fault_label=$1
 	fault_slug=$2
@@ -1460,12 +1717,21 @@ then
 	die 'clone A root filesystem did not grow beyond its built size'
 fi
 
+# Armed for clone B and for neither clone A boot, because idle is the whole
+# claim. Clone A's first boot has just run an ingress contract, a failed renewal,
+# a renewal against a stand-in authority and a plant step; its reboot has just
+# deleted foreign TLS material and served a request. Clone B is the only boot
+# nothing else touches, and it is a first boot that reached ready, so the whole
+# service set is up -- which is the state the budgets are about. It is also never
+# resized, so its reserved blocks are the image's and not the harness's.
+boot_live_hook=assert_guest_budgets
 boot_clone \
 	'clone B first boot' \
 	"$clone_b_image" \
 	"$clone_b_first_log" \
 	"$clone_b_first_qemu_log" \
 	"$metadata_instance_id"
+boot_live_hook=
 read_console_result "$clone_b_first_log"
 clone_b_first_result=$console_result_value
 clone_b_first_machine_id=$console_machine_id_value

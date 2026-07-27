@@ -31,6 +31,7 @@ floor	L11	C	deferred	-	a real size or boot-time regression is measured	hard pack
 floor	L12	B	deferred	-	the first external user	100 zero-error canary cycles, RPO 1 min, RTO 60 min
 floor	L13	C	deferred	-	a second concrete profile proves the same contract	generic provider seam
 floor	L14	B	armed	test/build.test.sh	-	out-of-band recovery: the drill is done; the test guards the disk layout it needs
-floor	L15	C	deferred	-	step 3 restores booting, so a guest can be measured again	guest resource budgets: idle RSS, OpenRC counts, reserved filesystem, installed bytes
+floor	L15	C	armed	test/smoke.sh	-	guest resource budgets measured on a booted guest: idle process RSS and reserved filesystem
+floor	L15R	C	deferred	-	the guest starts a service no console assertion names, or installed bytes stop being bounded by filesystem_used_kib	the two budgets declined by argument rather than measured: started-service count and installed bytes
 floor	L16	B	armed	test/smoke.sh	-	renewal fails closed and stays scheduled: a failed order never reloads nginx, and run-parts reaches the wrapper
 floor	L16R	B	deferred	-	a host outlives its certificate, so a renewal has to succeed unattended for the first time	the successful half: acme-client exit 0 reloads nginx and the next generation is served

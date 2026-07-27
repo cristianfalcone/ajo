@@ -19,7 +19,7 @@ fail() {
 	exit 1
 }
 
-for required_command in awk cmp grep mktemp rm sort stat; do
+for required_command in awk cmp grep mktemp rm sed sort stat; do
 	if ! command -v "$required_command" >/dev/null 2>&1; then
 		fail "required command not found: $required_command"
 	fi
@@ -156,8 +156,14 @@ printf '%s\n' \
 # shellcheck source=/dev/null
 . "$helper_library"
 
+# The budget rows the library declares. A case that drives an enforcement or a
+# comparator the shipped rows do not use overrides this and arrange_healthy_guest
+# puts it back, so the evaluator is exercised on every branch it has.
+default_guest_budgets=$guest_budgets
+
 helper_stdout=$test_root/helper.stdout
 helper_stderr=$test_root/helper.stderr
+expected_stdout=$test_root/expected.stdout
 expected_stderr=$test_root/expected.stderr
 
 run_helper() {
@@ -208,6 +214,46 @@ expect_reject() {
 	printf '%s\n' "$expected_error" > "$expected_stderr"
 	if ! cmp -s "$expected_stderr" "$helper_stderr"; then
 		fail "$case_name did not emit the exact expected stderr message"
+	fi
+	passed=$((passed + 1))
+	printf 'ok %s - %s\n' "$passed" "$case_name"
+}
+
+# The budget assertion reports every number it measured, in budget or not, and
+# it reports them on the way to failing too. Judging it on its exit status alone
+# would be judging a decoration, and the two helpers above cannot see stdout on a
+# rejection at all, so this one takes the whole result: the values reported, the
+# message, and the status.
+expect_measured() {
+	case_name=$1
+	helper_fixture=$2
+	expected_status=$3
+	expected_report=$4
+	expected_message=$5
+	shift 5
+	run_helper "$helper_fixture" "$@"
+	if [ "$helper_status" -ne "$expected_status" ]; then
+		fail "$case_name returned status $helper_status instead of $expected_status"
+	fi
+	if [ -z "$expected_report" ]; then
+		if [ -s "$helper_stdout" ]; then
+			fail "$case_name reported values it had not measured"
+		fi
+	else
+		printf '%s\n' "$expected_report" > "$expected_stdout"
+		if ! cmp -s "$expected_stdout" "$helper_stdout"; then
+			fail "$case_name did not report the exact expected values"
+		fi
+	fi
+	if [ -z "$expected_message" ]; then
+		if [ -s "$helper_stderr" ]; then
+			fail "$case_name emitted an unexpected message"
+		fi
+	else
+		printf '%s\n' "$expected_message" > "$expected_stderr"
+		if ! cmp -s "$expected_stderr" "$helper_stderr"; then
+			fail "$case_name did not emit the exact expected message"
+		fi
 	fi
 	passed=$((passed + 1))
 	printf 'ok %s - %s\n' "$passed" "$case_name"
@@ -464,9 +510,76 @@ guest_answer() {
 		*'nginx status'*) printf '%s' "$guest_nginx_service" ;;
 		*'nginx -t'*) printf '%s' "$guest_nginx_test" ;;
 		*run-parts*) printf '%s' "$guest_periodic" ;;
+		*VmRSS*) printf '%s' "$guest_processes" ;;
+		*'df -Pk'*) printf '%s' "$guest_filesystem" ;;
 	esac
 	return 0
 }
+
+# /proc writes a tab after the field name, so the fixtures carry one.
+proc_tab=$(printf '\tX')
+proc_tab=${proc_tab%X}
+
+# A guest at rest, as the measurement finds it: init, the sshd that is listening,
+# an nginx master with one worker, two kernel threads with no resident set at all,
+# and then the three processes the measurement itself brought -- the sshd that
+# took this connection, the shell it started, and the grep that shell forked.
+#
+# 2252 + 3100 + 1800 + 2400 = 9552 KiB is the host. 4600 KiB is the harness, and
+# the whole reason the exclusion exists is that it is 48% of the host on a fixture
+# and would be about 4 MiB of a 23 MiB number on a real guest.
+healthy_processes=$(printf '%s\n' \
+	'self 812' \
+	"/proc/1/status:PPid:${proc_tab}0" \
+	"/proc/1/status:VmRSS:${proc_tab}    2252 kB" \
+	"/proc/2/status:PPid:${proc_tab}0" \
+	"/proc/60/status:PPid:${proc_tab}2" \
+	'/proc/700/status:PPid: 1' \
+	'/proc/700/status:VmRSS:    3100 kB' \
+	"/proc/720/status:PPid:${proc_tab}1" \
+	"/proc/720/status:VmRSS:${proc_tab}    1800 kB" \
+	"/proc/730/status:PPid:${proc_tab}720" \
+	"/proc/730/status:VmRSS:${proc_tab}    2400 kB" \
+	"/proc/810/status:PPid:${proc_tab}700" \
+	"/proc/810/status:VmRSS:${proc_tab}    2600 kB" \
+	"/proc/812/status:PPid:${proc_tab}810" \
+	"/proc/812/status:VmRSS:${proc_tab}     900 kB" \
+	"/proc/815/status:PPid:${proc_tab}812" \
+	"/proc/815/status:VmRSS:${proc_tab}    1100 kB")
+
+# The same guest, with the harness's own three processes inflated past every
+# budget there is. The reported number has to be the same 9552.
+noisy_processes=$(printf '%s\n' "$healthy_processes" |
+	sed -e 's/    2600 kB/  262600 kB/' \
+		-e 's/     900 kB/  260900 kB/' \
+		-e 's/    1100 kB/  261100 kB/')
+
+# The listening sshd is the parent of the connection's sshd, so the walk has to
+# stop one short of it. Point 810 straight at init and 700 stops being an
+# ancestor: only the shell and its grep come out, and 810's 2600 KiB joins the
+# host's total.
+shallow_processes=$(printf '%s\n' "$healthy_processes" |
+	sed -e "s|^/proc/810/status:PPid:.*|/proc/810/status:PPid:${proc_tab}1|")
+
+# PPid without VmRSS is how a kernel thread and a process that exited mid-read
+# both look, and neither has a resident set to charge. Dropping init's is
+# different: it is the only line that proves the read reached the guest at all.
+blind_processes=$(printf '%s\n' "$healthy_processes" |
+	sed -e '/^\/proc\/1\/status:VmRSS:/d')
+
+foreign_processes=$(printf '%s\n' "$healthy_processes" |
+	sed -e 's/^self 812$/self 9999/')
+
+cyclic_processes=$(printf '%s\n' "$healthy_processes" |
+	sed -e "s|^/proc/810/status:PPid:.*|/proc/810/status:PPid:${proc_tab}812|")
+
+# sshd forks: the process that took the connection has a second child beside the
+# shell. It belongs to the session and not to the host, and the only rule that
+# removes it is the one excluding anything whose parent is on the chain --
+# narrowing that to "parent is the measuring shell" leaves it charged.
+sibling_processes=$(printf '%s\n%s\n%s\n' "$healthy_processes" \
+	"/proc/811/status:PPid:${proc_tab}810" \
+	"/proc/811/status:VmRSS:${proc_tab}     700 kB")
 
 renewal_failed_closed='[ajo] [error] renew-cert: acme-client failed (1)
 [ajo] [error] renew-cert: nginx was NOT reloaded|exit=1'
@@ -504,6 +617,10 @@ arrange_healthy_guest() {
 	guest_probe_status_line='HTTP/1.1 503 Service Temporarily Unavailable'
 	guest_unknown_status=1
 	minted_line=AJOSMOKEFIXTURE
+	guest_processes=$healthy_processes
+	guest_filesystem='Filesystem 1024-blocks Used Available Capacity Mounted on
+/dev/vda3 2026344 165320 1840760 9% /'
+	guest_budgets=$default_guest_budgets
 	: > "$guest_site_calls"
 	: > "$guest_material_calls"
 }
@@ -886,5 +1003,254 @@ expect_reject \
 	'[ajo] [error] fixture boot left its TLS material behind: ajo-server.key ajo-server.pem  -> ajo-server.key ajo-server.pem extra.key ' \
 	assert_renewal_success_branch \
 	'fixture boot'
+
+healthy_report='[ajo] fixture boot process_rss_sum_kib=9552 KiB, budget hard le 73728
+[ajo] fixture boot filesystem_reserved_kib=20264 KiB, budget hard le 40960'
+
+arrange_healthy_guest
+expect_measured \
+	'assert_guest_budgets reports an idle guest within both budgets' \
+	"$ready_log" 0 "$healthy_report" '' \
+	assert_guest_budgets \
+	'fixture boot'
+# The number, not the exit status. If the exclusion ever stopped removing the
+# processes this measurement brings with it, the sum would be 14152 here and the
+# case above would already have caught it; this one is what a regression that
+# only matters at scale looks like -- the harness inflated past every budget
+# there is, and the reported host unchanged.
+arrange_healthy_guest
+guest_processes=$noisy_processes
+expect_measured \
+	'assert_guest_budgets charges the host nothing for the session that measured it' \
+	"$ready_log" 0 "$healthy_report" '' \
+	assert_guest_budgets \
+	'fixture boot'
+# And the other direction, which is the one that would go unnoticed: a walk that
+# climbed one step too far would swallow the listening sshd, and every run would
+# under-report an idle host by however much sshd costs.
+arrange_healthy_guest
+guest_processes=$sibling_processes
+expect_measured \
+	'assert_guest_budgets charges the host nothing for a sibling of the measuring shell' \
+	"$ready_log" 0 "$healthy_report" '' \
+	assert_guest_budgets \
+	'fixture boot'
+arrange_healthy_guest
+guest_processes=$shallow_processes
+expect_measured \
+	'assert_guest_budgets keeps the listening sshd in the host total' \
+	"$ready_log" 0 \
+	'[ajo] fixture boot process_rss_sum_kib=12152 KiB, budget hard le 73728
+[ajo] fixture boot filesystem_reserved_kib=20264 KiB, budget hard le 40960' '' \
+	assert_guest_budgets \
+	'fixture boot'
+
+arrange_healthy_guest
+guest_processes=
+expect_measured \
+	'assert_guest_budgets rejects a guest that answered with no process table' \
+	"$ready_log" 1 '' \
+	'[ajo] [error] fixture boot produced no readable idle process table' \
+	assert_guest_budgets \
+	'fixture boot'
+# A read that fails wholesale still returns lines, and every process without a
+# resident set contributes zero -- so the sum would be a small plausible number
+# rather than an error. init always has one.
+arrange_healthy_guest
+guest_processes=$blind_processes
+expect_measured \
+	'assert_guest_budgets rejects a table in which init has no resident set' \
+	"$ready_log" 1 '' \
+	'[ajo] [error] fixture boot produced no readable idle process table' \
+	assert_guest_budgets \
+	'fixture boot'
+arrange_healthy_guest
+guest_processes=$foreign_processes
+expect_measured \
+	'assert_guest_budgets rejects a table the measuring shell is absent from' \
+	"$ready_log" 1 '' \
+	'[ajo] [error] fixture boot produced no readable idle process table' \
+	assert_guest_budgets \
+	'fixture boot'
+arrange_healthy_guest
+guest_processes=$cyclic_processes
+expect_measured \
+	'assert_guest_budgets rejects an ancestry that never reaches init' \
+	"$ready_log" 1 '' \
+	'[ajo] [error] fixture boot produced no readable idle process table' \
+	assert_guest_budgets \
+	'fixture boot'
+
+# guest_ssh folds stderr into what it returns, so anything the client says lands
+# ahead of the answer. A read fixed to the second line would take the warning and
+# blame the guest -- and this is not hypothetical: every clone has its own host
+# key, so the second clone's every command carries a changed-key banner unless
+# the known-hosts file is cleared between boots.
+arrange_healthy_guest
+guest_filesystem='@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@
+@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @
+@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@
+Filesystem 1024-blocks Used Available Capacity Mounted on
+/dev/vda3 2026344 165320 1840760 9% /'
+expect_measured \
+	'assert_guest_budgets reads the filesystem report through leading client noise' \
+	"$ready_log" 0 "$healthy_report" '' \
+	assert_guest_budgets \
+	'fixture boot'
+
+arrange_healthy_guest
+guest_filesystem=
+expect_measured \
+	'assert_guest_budgets rejects a guest that answered with no filesystem report' \
+	"$ready_log" 1 '' \
+	'[ajo] [error] fixture boot reported no readable root filesystem usage' \
+	assert_guest_budgets \
+	'fixture boot'
+# Used and available adding up past the total is how a truncated or wrapped df
+# looks, and subtracting them would report a reserve of nothing at all.
+arrange_healthy_guest
+guest_filesystem='Filesystem 1024-blocks Used Available Capacity Mounted on
+/dev/vda3 2026344 165320 9840760 9% /'
+expect_measured \
+	'assert_guest_budgets rejects a filesystem report that does not add up' \
+	"$ready_log" 1 '' \
+	'[ajo] [error] fixture boot reported no readable root filesystem usage' \
+	assert_guest_budgets \
+	'fixture boot'
+
+arrange_healthy_guest
+guest_budgets='process_rss_sum_kib uint KiB hard le 9551'
+expect_measured \
+	'assert_guest_budgets rejects a measurement over a hard budget' \
+	"$ready_log" 1 \
+	'[ajo] fixture boot process_rss_sum_kib=9552 KiB, budget hard le 9551' \
+	'[ajo] [error] fixture boot process_rss_sum_kib=9552 KiB is outside its budget (le 9551)' \
+	assert_guest_budgets \
+	'fixture boot'
+arrange_healthy_guest
+guest_budgets='filesystem_reserved_kib uint KiB monitor le 20263'
+expect_measured \
+	'assert_guest_budgets warns without failing on a monitor budget' \
+	"$ready_log" 0 \
+	'[ajo] fixture boot filesystem_reserved_kib=20264 KiB, budget monitor le 20263' \
+	'[ajo] [warning] fixture boot filesystem_reserved_kib=20264 KiB is outside its budget (le 20263)' \
+	assert_guest_budgets \
+	'fixture boot'
+arrange_healthy_guest
+guest_budgets='process_rss_sum_kib uint KiB hard ge 9552'
+expect_measured \
+	'assert_guest_budgets accepts a floor the measurement meets' \
+	"$ready_log" 0 \
+	'[ajo] fixture boot process_rss_sum_kib=9552 KiB, budget hard ge 9552' '' \
+	assert_guest_budgets \
+	'fixture boot'
+
+# The one that keeps the table honest. An actual nobody produced is the empty
+# string, which compares numerically as zero and would pass every le budget ever
+# written -- so a row whose name nothing measures has to be a failure and not a
+# quiet pass.
+arrange_healthy_guest
+guest_budgets='guest_rss_kib uint KiB hard le 73728'
+expect_measured \
+	'assert_guest_budgets rejects a budget row nothing measures' \
+	"$ready_log" 1 '' \
+	'[ajo] [error] fixture boot declares a guest budget nothing measures: guest_rss_kib' \
+	assert_guest_budgets \
+	'fixture boot'
+arrange_healthy_guest
+guest_budgets='process_rss_sum_kib uint KiB hard le'
+expect_measured \
+	'assert_guest_budgets rejects a budget row missing a column' \
+	"$ready_log" 1 '' \
+	'[ajo] [error] fixture boot declares a malformed guest budget row' \
+	assert_guest_budgets \
+	'fixture boot'
+arrange_healthy_guest
+guest_budgets='process_rss_sum_kib bytes KiB hard le 73728'
+expect_measured \
+	'assert_guest_budgets rejects a budget row that is not a uint' \
+	"$ready_log" 1 '' \
+	'[ajo] [error] fixture boot declares a malformed guest budget row' \
+	assert_guest_budgets \
+	'fixture boot'
+arrange_healthy_guest
+guest_budgets='process_rss_sum_kib uint KiB hard lt 9551'
+expect_measured \
+	'assert_guest_budgets rejects a comparator it cannot apply' \
+	"$ready_log" 1 \
+	'[ajo] fixture boot process_rss_sum_kib=9552 KiB, budget hard lt 9551' \
+	'[ajo] [error] fixture boot declares an unknown guest budget comparator: lt' \
+	assert_guest_budgets \
+	'fixture boot'
+# Reached only by a row that is already outside its budget, which is the only
+# moment the enforcement column is consulted -- and the only moment a typo in it
+# could decide between stopping and shrugging.
+arrange_healthy_guest
+guest_budgets='process_rss_sum_kib uint KiB advisory le 9551'
+expect_measured \
+	'assert_guest_budgets rejects an enforcement it cannot apply' \
+	"$ready_log" 1 \
+	'[ajo] fixture boot process_rss_sum_kib=9552 KiB, budget advisory le 9551' \
+	'[ajo] [error] fixture boot declares an unknown guest budget enforcement: advisory' \
+	assert_guest_budgets \
+	'fixture boot'
+
+# The one property no shadowed guest can prove: which boot the budgets are taken
+# on. Clone A's first boot is where a live assertion naturally goes and the one
+# boot where idle means nothing -- by the time its hook returns it has answered
+# TLS handshakes, reloaded nginx and run the periodic hooks. That wiring lives
+# past the sentinel this suite stops extracting at, so it is read out of the
+# source instead.
+budgets_armed_on_clone_b() {
+	awk -v hook='boot_live_hook=assert_guest_budgets' \
+		-v boot="'clone B first boot' \\\\" '
+		$0 == hook {
+			armed = NR + 2
+			next
+		}
+		armed && NR == armed {
+			line = $0
+			sub(/^[[:blank:]]+/, "", line)
+			if (line == boot)
+				found = 1
+		}
+		END { exit found ? 0 : 1 }
+	' "$1"
+}
+
+expect_armed() {
+	case_name=$1
+	armed_subject=$2
+	armed_expectation=$3
+	if budgets_armed_on_clone_b "$armed_subject"; then
+		[ "$armed_expectation" = armed ] ||
+			fail "$case_name accepted a subject that arms them elsewhere"
+	else
+		[ "$armed_expectation" = elsewhere ] ||
+			fail "$case_name did not find them armed for clone B"
+	fi
+	passed=$((passed + 1))
+	printf 'ok %s - %s\n' "$passed" "$case_name"
+}
+
+unarmed_subject=$test_root/unarmed-smoke.sh
+misarmed_subject=$test_root/misarmed-smoke.sh
+sed 's/^boot_live_hook=assert_guest_budgets$/boot_live_hook=/' \
+	"$subject" > "$unarmed_subject" ||
+	fail 'cannot build the unarmed smoke subject'
+sed -e 's/^boot_live_hook=assert_guest_budgets$/boot_live_hook=/' \
+	-e 's/^boot_live_hook=assert_ingress_contract$/boot_live_hook=assert_guest_budgets/' \
+	"$subject" > "$misarmed_subject" ||
+	fail 'cannot build the misarmed smoke subject'
+
+expect_armed \
+	'the guest budgets are armed for clone B first boot' \
+	"$subject" armed
+expect_armed \
+	'the arming check rejects budgets that are never armed' \
+	"$unarmed_subject" elsewhere
+expect_armed \
+	'the arming check rejects budgets armed for clone A first boot' \
+	"$misarmed_subject" elsewhere
 
 printf '[ajo] smoke helper contract passed: %s cases\n' "$passed"
