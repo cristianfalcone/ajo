@@ -24,8 +24,8 @@ subject=$repo_root/inputs.sh
 [ -f "$subject" ] && [ ! -L "$subject" ] && [ -x "$subject" ] ||
 	fail 'inputs.sh is not an executable regular file'
 for required_command in \
-	awk cat chmod cmp cp cut find grep head id ln mkdir mktemp mv rm \
-	sha256sum sort stat tar
+	awk cat chmod chown cmp cp cut find grep head id ln mkdir mktemp mv \
+	rm rmdir sha256sum sort stat tar
 do
 	command -v "$required_command" >/dev/null 2>&1 ||
 		fail "required command not found: $required_command"
@@ -701,6 +701,18 @@ ln -s "$cas_source" "$cas_object"
 expect_rejection 'symbolic link in place of a cache object' \
 	'required cache object is unavailable' \
 	run_inputs_function verify_blob "$cas_object" "$cas_sha" "$cas_size"
+
+# A symlink is not the only wrong thing that can occupy an object path. A
+# directory answers `-e`, so a type gate relaxed that far lets one through to the
+# size comparison and the run dies reporting a size mismatch for something that
+# was never an object at all. The status is the same and the reason is not, and
+# the reason is the only part that says what is really in the cache.
+rm -f -- "$cas_object"
+mkdir "$cas_object"
+expect_rejection 'directory in place of a cache object' \
+	'required cache object is unavailable' \
+	run_inputs_function verify_blob "$cas_object" "$cas_sha" "$cas_size"
+rmdir "$cas_object"
 place_object "$cas_object" "$cas_source"
 
 # The digest is the only thing that decides where a read lands, so a lock row
@@ -827,6 +839,37 @@ expect_acceptance 'idempotent seal' \
 	fail 'idempotent seal: the sealed object was replaced'
 log 'create-only seal passed'
 
+# Sealing and verifying are two halves of one lifecycle and the build runs them
+# in this order, but nothing above ever ran the second over a cache the first
+# produced. Composing them is what puts the directories ensure_cas_dir creates
+# under assertion without restating the rule here: verify_objects already refuses
+# a group/world-writable bucket, so a seal that leaves one behind is rejected by
+# the very next step rather than sealing into a cache anyone can rewrite.
+new_cas_work sealed
+expect_acceptance 'sealed cache verifies' run_inputs_function verify_objects
+log 'sealed cache verifies passed'
+
+# The other half of that hardening is the owner, and it cannot be reached the way
+# validate_cas_dir's was. That one only inspects, so /usr does as a fixture;
+# ensure_cas_dir hardens before it inspects, and chmod on a directory this user
+# does not own fails first with a different diagnostic entirely. Only root can
+# both build a foreign-owned directory and get past the chmod, so a runner
+# without it is told the case did not run instead of being handed a comparison
+# that cannot fail.
+foreign_seal_target=$test_root/foreign-seal-target
+if [ "$(id -u)" -ne 0 ]; then
+	log 'foreign-owned seal target skipped: building one needs root'
+else
+	mkdir "$foreign_seal_target"
+	chown 65534 "$foreign_seal_target" ||
+		fail 'cannot install the foreign-owned seal target fixture'
+	[ "$(stat -c '%u' "$foreign_seal_target")" != "$(id -u)" ] ||
+		fail 'foreign-owned seal target fixture is owned by this user'
+	expect_rejection 'foreign-owned seal target' \
+		'cache object directory has an unexpected owner' \
+		run_inputs_function ensure_cas_dir "$foreign_seal_target"
+fi
+
 # The same name holding different bytes, sealed with the content the lock says
 # belongs there. Refusing is the point and so is what survives the refusal: the
 # object that was already on disk. Rewriting it would turn a cache somebody
@@ -884,6 +927,17 @@ expect_rejection 'published checksum states another digest' \
 
 : > "$cas_checksum"
 expect_rejection 'empty published checksum' \
+	'published sha256 checksum is invalid' \
+	run_inputs_function verify_published_checksum "$cas_checksum" sha256 \
+	"$cas_sha" input.tar.gz
+
+# The shape of the line is part of the binding too. sha256sum writes exactly two
+# fields, so a third one means this was not written by the tool whose output the
+# file claims to be. A parser that stops caring once it has matched a digest and
+# a name reads `DIGEST  wanted.tar.gz  other.tar.gz` as a statement about
+# wanted.tar.gz alone: a line that says two things, believed about one of them.
+printf '%s  %s  %s\n' "$cas_sha" input.tar.gz other.tar.gz > "$cas_checksum"
+expect_rejection 'published checksum with a trailing field' \
 	'published sha256 checksum is invalid' \
 	run_inputs_function verify_published_checksum "$cas_checksum" sha256 \
 	"$cas_sha" input.tar.gz
