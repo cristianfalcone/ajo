@@ -4,49 +4,72 @@
 DigitalOcean is the only active modernization slice; the repository is still
 pre-release.
 
+Dated claims below carry the label they were recorded under. `[LIVE]` means
+observed on real infrastructure on that date; a local build, a QEMU boot, or a
+mock never borrows the word.
+
 > [!CAUTION]
-> The current image is not production-ready. Host identity, first boot, build
-> isolation, sealed-input build integration, recovery, and live-provider
-> acceptance still have unresolved defects.
+> The current image is not production-ready. It has been built, booted, and
+> exercised end to end a handful of times, by one operator, in single-session
+> canaries that were deleted afterwards. There is no durable signing identity,
+> no backup or restore path, no host replacement or rollback, and no certificate
+> has ever been issued by a production authority.
 
 ## Support status
 
 | Area | Current state |
 | --- | --- |
-| DigitalOcean | Active sealed local build. No supported release or deployment yet. |
+| DigitalOcean | Active sealed local build, plus single-session live canaries deleted in the same session. No supported release channel or deployment yet. |
 | AWS, Azure, GCP | Frozen legacy profiles, not supported targets. |
 | Alpine | 3.24.1 inputs are locked, independently verifiable, and consumed by the DigitalOcean build without network access. |
-| Booting | **Nothing in this repository boots an image.** The build proves hermetic assembly, not that the artifact works. |
-| First boot | Not implemented in the sealed image. The legacy OpenRC bootstrap remains only in the frozen profiles. `cloud-init` is not installed. |
-| Cloud operations | No provision, replacement, DNS, rollback, or cleanup command is supported yet. |
+| Booting | `test/smoke.sh` boots a built release under QEMU eight times per run. QEMU evidence is not live-provider evidence. |
+| First boot | Implemented. The `ajo-first-boot` OpenRC service establishes host identity, Owner access, storage growth, the ingress vhost, and the metadata seal, and fails closed. `cloud-init` is not installed. |
+| Public TLS | The image configures `acme-client` against Let's Encrypt **staging**, baked at build time. Issuance and renewal against a real authority is `[LIVE]` evidence only; there is no local proof of a successful renewal. |
+| Cloud operations | `deploy/deploy.sh` puts one App on one reachable host; `canary/` adds one DNS record, erases recorded resources by ID, and verifies the account. There is no provision, image upload, replacement, or rollback command. |
 
 ## Current image
 
-The DigitalOcean profile builds an x86_64 BIOS-bootable qcow2 with a 2 GiB
-virtual ext4 disk and a bzip2-compressed upload artifact. The guest includes
-BusyBox, OpenRC, `linux-virt`, OpenSSH, doas, Podman, iptables, and nginx.
+The DigitalOcean profile builds an x86_64 BIOS-bootable qcow2: a single GPT
+partition named `root` holding ext4 on a 2 GiB virtual disk, booted by extlinux,
+published bzip2-compressed. The guest is a 112-package closure grown from twenty
+reviewed roots: BusyBox, OpenRC, `linux-virt`, OpenSSH **server only**, doas,
+Podman, iptables, nginx, `acme-client`, `wget`, `ifupdown-ng`, `sfdisk`,
+`partx`, `e2fsprogs-extra`, `syslinux`, and the base layout packages.
 
-The image does not configure Cloudflare, public TLS, application routes,
-backups, or the Ajo control plane.
+The root account is locked. One operator account, `ajo-ops` at UID/GID 1000, has
+no usable password, `doas` to root, and the subuid/subgid ranges rootless Podman
+needs. No SSH host key, no `machine-id`, and no authorized key is baked in; the
+build fails closed if it finds any of them, or an unlocked password, or the SSH
+client.
+
+nginx ships with a default-deny only: an unknown `Host` or a direct-IP request
+gets `444` on port 80 and a refused handshake on 443. The vhost that accepts is
+rendered at first boot, because its name can only come from the metadata
+service.
+
+The image does not configure Cloudflare, backups, or the Ajo control plane, and
+it carries no application.
 
 ```mermaid
 flowchart LR
-    cli["build.sh digitalocean"] --> build["build.sh"]
-    build --> disk["make.sh"]
-    build --> common["providers/common.sh"]
-    build --> profile["providers/digitalocean.sh"]
-    metadata["metadata.sh"] --> common
-    disk --> qcow2["qcow2 + qcow2.bz2"]
-    common --> qcow2
-    profile --> qcow2
+    conf["inputs.conf"] --> lockcmd["inputs.sh lock"]
+    lockcmd --> lock["inputs.lock"]
+    lockcmd --> cache[("content-addressed cache")]
+    cli["build.sh digitalocean"] --> image["digitalocean-image.sh"]
+    lock --> image
+    cache --> image
+    image --> release["release directory"]
+    release --> smoke["test/smoke.sh in QEMU"]
+    legacy["build.sh aws, azure, gcp"] --> make["make.sh + providers/"]
+    make --> frozen["frozen legacy images"]
 ```
 
 ## Sealed Alpine inputs
 
 `inputs.conf` is the single reviewed source for Alpine 3.24.1, its trust roots,
-and the direct DigitalOcean package set. `inputs.lock` records the exact base
-artifact, signed indexes, complete package closure, hashes, repositories, and
-apk-tools v3 toolchain.
+and the twenty direct packages of the DigitalOcean profile. `inputs.lock`
+records the exact base artifact, signed indexes, the complete 112-package
+closure, hashes, repositories, and apk-tools v3 toolchain.
 
 From the dedicated disposable Alpine builder, create or refresh the lock with
 network access:
@@ -57,11 +80,11 @@ doas ./inputs.sh lock digitalocean --cache /var/cache/ajo-inputs
 ```
 
 The cache path must be absolute, canonical, different from `/`, owned by the
-invoking root user, and not writable by group or world. The command accepts only HTTPS provenance,
-verifies the reviewed release and APK trust roots, signatures and checksums,
-publishes each blob create-only under its SHA-256 identity, materializes the
-complete package set with scripts and triggers, and publishes the lock last.
-Changing the lock is a reviewed supply-chain update.
+invoking root user, and not writable by group or world. The command accepts only
+HTTPS provenance, verifies the reviewed release and APK trust roots, signatures
+and checksums, publishes each blob create-only under its SHA-256 identity,
+materializes the complete package set with scripts and triggers, and publishes
+the lock last. Changing the lock is a reviewed supply-chain update.
 
 Verify the committed lock entirely from that cache:
 
@@ -72,22 +95,53 @@ doas unshare -n ./inputs.sh verify --cache /var/cache/ajo-inputs
 The network namespace is an external proof that no mirror is consulted.
 `verify` also asks apk-tools to disable network access, reconstructs a clean
 root, executes package scripts and triggers, and checks Alpine identity,
-toolchain, and the exact installed inventory. This verifies inputs; wiring the
-legacy image build to consume only this cache belongs to the next build phase.
+toolchain, and the exact installed inventory.
+
+The remaining two subcommands are what the image build uses:
+`inputs.sh materialize digitalocean --cache DIR --root DIR [--bundle FILE]`
+reconstructs the sealed root directly into the mounted image and emits the
+provenance bundle, and `inputs.sh verify-bundle FILE --sha256 SHA256` checks
+that bundle independently. `lock` is the only subcommand that touches the
+network.
 
 ## Build
 
-Use a dedicated disposable Alpine host with root access, KVM, NBD, outbound
-access to Alpine repositories, and all dependencies already installed:
+Use a dedicated disposable Alpine host with root access and every dependency
+already installed: `qemu-img` and `qemu-nbd` with the `nbd` module loaded and
+`max_part` configured, `sfdisk`, `partx`, `e2fsprogs` and `e2fsprogs-extra`,
+GNU tar, `git`, `gpg`, and BusyBox at `/bin/busybox`. The build enumerates the
+whole set in preflight and aborts naming what is missing. The cache must already
+be populated by `inputs.sh lock`.
 
 ```sh
 doas ./build.sh digitalocean
 ```
 
-The command creates
-`ajo-digitalocean-YYYY-MM-DD-HHMM.qcow2.bz2` and its matching qcow2 in the
-current directory. It does not upload an image or contact DigitalOcean or
-Cloudflare.
+The build needs no network. `digitalocean-image.sh` re-executes itself inside a
+private mount and network namespace and refuses to continue if a route survives,
+so the image is assembled from the content-addressed cache and nothing else. It
+does not upload an image or contact DigitalOcean or Cloudflare.
+
+`build.sh` also refuses to build from a dirty tree: source provenance comes from
+Git, so each build iteration costs a commit.
+
+The command publishes a release **directory** in the current directory, named
+`ajo-digitalocean-` plus the first sixteen hex characters of a build identity
+derived from the source commit, the module hashes, the lock, and the builder
+environment. It contains:
+
+```text
+image.qcow2.bz2
+inputs.bundle
+manifest.tsv
+inputs.lock
+checksums.sha256
+checksums.sha512
+```
+
+`manifest.tsv` reports `host_contract_ready true`, along with the source
+provenance, deterministic UUIDs, root filesystem usage, package count, and a
+GNU-tar tree digest of the finished root.
 
 `build.sh` never installs or removes a package on your machine: its dependency
 handling is preflight only, and it aborts naming what is missing. Provision the
@@ -135,18 +189,93 @@ Run the repository gate without root:
 - scans publishable paths and content for common private keys and credentials;
 - parses every publishable shell script with BusyBox `ash`;
 - runs ShellCheck using the `dash` shell contract;
-- runs the CLI, sealed-input boundary, build, release-signing,
-  host-measurement, guest-measurement, baseline-verifier, and baseline-runner
-  black-box suites;
+- runs every black-box contract suite in `test/` — the gate itself, the CLI
+  adapter, sealed inputs, the image build, release signing, host and guest
+  measurement, the boot harness, the canary tooling, deploy v0, and the baseline
+  runner and verifier;
 - verifies the safety-floor contract in `test/floor.tsv`: every armed row must
-  name evidence that exists, and every pending or deferred row must name a
-  trigger;
+  name publishable evidence that exists — a path Git would hand a stranger, not
+  a file that happens to be on the author's disk — and every deferred row must
+  name a trigger;
 - checks staged and unstaged diffs for whitespace errors.
 
 It enumerates with `git ls-files --cached --others`, so untracked work is
 covered without committing first.
 
-It accepts no arguments and never installs dependencies.
+It accepts no arguments, never installs dependencies, and boots nothing.
+
+## Boot smoke test
+
+`test/smoke.sh` is the only thing in this repository that boots an image. It
+takes a release directory produced by `build.sh` and runs it under QEMU with
+512 MiB and one vCPU against a local PHP metadata fixture:
+
+```sh
+./test/smoke.sh ./ajo-digitalocean-0123456789abcdef
+```
+
+It boots eight times per run — clone A, clone B, clone A again, and five fault
+clones — and needs KVM, `qemu-system-x86_64`, `php`, and an SSH client. It is
+deliberately outside `check.sh`: there is nothing for it to boot until a release
+exists.
+
+What the three healthy boots must satisfy:
+
+- OpenRC starts, the root filesystem checks clean, `eth0` obtains a DHCP lease,
+  and the serial login prompt appears;
+- first boot reports `ready`, and clone A and clone B report **different**
+  `machine-id` and host-key fingerprints while clone A preserves its own across
+  a reboot;
+- clone A, whose container was enlarged before boot, grows its root filesystem
+  exactly once and reports the verified no-op on reboot; unexpanded clone B
+  reports the no-op immediately;
+- the metadata route is sealed for the operator uid on **each** of them, the
+  reboot included, after access is reported and never before.
+
+The five fault boots each degrade with the expected reason, publish no
+`access-ready` and no `host-ready`, leave the metadata route unsealed so the
+next boot can retry, and never let OpenRC start sshd. Across all eight boots the
+observed metadata request set must be exactly the three allowlisted leaves —
+`id`, `hostname`, `public-keys` — and never user-data.
+
+One boot is also held open over loopback, because a serial log cannot judge
+everything: the Owner key from the metadata fixture logs in, root does not, the
+server offers `publickey` and nothing else, an unknown `Host` and a direct-IP
+request get no response line while the named one answers, `crond` is running
+with the daily renewal hook, and the renewal wrapper **fails closed** against an
+unreachable authority without reloading nginx.
+
+That last case is the failure half only. A successful renewal — `acme-client`
+exiting 0, nginx reloaded, the next certificate served — has no local proof and
+remains a deferred gate.
+
+This is QEMU evidence. It is not evidence that DigitalOcean boots the same
+artifact.
+
+## Deploy and canary tooling
+
+`deploy/deploy.sh` is deploy v0. It copies one OCI archive to a reachable host
+over SSH, loads it with `podman load` so the host trusts no remote repository,
+runs it bound to loopback only, and reports success only once the App answers —
+not merely once the container starts. It refuses to replace a running App, and
+it will not accept an untrusted host key on your behalf. Whether the container
+is rootless depends on the account in `<user@host>`, which goes to `ssh`
+untouched; nothing here checks the remote uid.
+
+```sh
+sh deploy/deploy.sh <oci-archive> <ssh-key> <user@host> <app-name>
+```
+
+`canary/` is the erase-and-prove half of a live session. `cleanup.sh` deletes
+only resources whose IDs were written to a state file; there is no path from a
+name, a tag, or "everything matching" to a delete. `verify.sh` is a separate
+read-only pass, because a delete that silently did nothing is indistinguishable
+from one that worked. `dns.sh` adds a single A record inside the one zone it
+resolves for itself, and refuses any name outside it.
+
+Nothing here creates a Droplet or uploads an image. The canary suite runs
+against a fake `doctl` and the deploy suite against a fake `ssh` and `scp`, so
+the local gate never touches an account or a host.
 
 ## DigitalOcean baseline
 
@@ -175,9 +304,9 @@ The baseline is one cohesive local transaction:
 
 > [!IMPORTANT]
 > The baseline does **not** boot the image. It proves the artifact was assembled
-> hermetically and reproducibly. It says nothing about whether the artifact gets
-> a DHCP lease, accepts SSH, or grows its filesystem — none of which any test in
-> this repository currently checks.
+> hermetically and reproducibly, and says nothing about whether it gets a DHCP
+> lease, accepts SSH, or grows its filesystem. `test/smoke.sh` is what checks
+> those, separately and against a release you already built.
 
 The build artifact and qcow2 remain inside the private session and are removed
 after measurement. Use `build.sh` directly when a local image output is
@@ -189,13 +318,11 @@ either non-writable by group/other or the standard sticky `/tmp`; this prevents
 an unprivileged rename race while root publishes evidence. `/tmp` is the
 recommended parent.
 
-The command does not access DigitalOcean or Cloudflare. The build contacts
-configured Alpine repositories, and the workload probe contacts the public
-container registry for this pinned image:
-
-```text
-docker.io/library/alpine@sha256:e0baf8c394150ac5a14925e179100519f5e37c53547f647acbd9f8eb3e5c4528
-```
+Nothing in the baseline reaches the network — not DigitalOcean, not Cloudflare,
+not an Alpine mirror, not a container registry. Both builds and the whole signing
+chain run under `unshare -n`, and the image module refuses to proceed if a route
+survives. The repository gate is the one step that runs without a network
+namespace; it starts no build and contacts nothing.
 
 ### Evidence contract
 
@@ -248,13 +375,16 @@ Hard ceilings are:
 | Root filesystem used | 192 MiB |
 | Installed packages | 112 |
 
+The package budget is at its ceiling: the closure is exactly 112 packages, so
+adding one direct dependency without removing another fails the baseline.
+
 Monitor-only thresholds are 45 seconds per build. Monitor failures remain
 explicit rows and warnings; they do not turn the hard budget result into
 failure.
 
 The guest resource budgets — idle process RSS, OpenRC service counts, reserved
-filesystem, installed bytes — are not enforced here, because nothing boots a
-guest to measure them. They are recorded as a deferred gate with an explicit
+filesystem, installed bytes — are not enforced here, because the baseline boots
+no guest to measure them. They are recorded as a deferred gate with an explicit
 re-arming trigger rather than dropped.
 
 These are local regression guardrails, not service-level objectives or proof of
@@ -274,58 +404,80 @@ evidence; recomputes the exact metric and budget contract; rejects every hard
 budget failure; and accepts monitor failures only when the hard result remains
 `pass`.
 
-The evidence records what one local run observed. The baseline still invokes
-the legacy build path, which is not wired to the sealed cache yet; that
-integration belongs to the next build phase.
+The evidence records what one local run observed, on one builder, by one
+operator.
 
 ## Known release blockers
 
-- **No image produced by the current build has been imported or booted on real
-  hardware**, and no test in this repository boots one. Bootability, DHCP,
-  filesystem growth, and SSH reachability are unproven by code.
-- The sealed image has no first boot, no network configuration, no user, and no
-  host keys. Its manifest reports `host_contract_ready false`, which is accurate
-  and deliberate.
-- Recovery on a real Droplet is untested. A key-only image with no `cloud-init`
-  and no baked password has exactly one out-of-band path back, and the Droplet
-  console depends on an agent this profile disables.
-- The frozen AWS and Azure profiles still bake reusable SSH host keys, permit
-  root login, and fetch and execute metadata user-data as root. They are not
-  supported targets, but the code remains in the tree.
+- The live evidence is thin: a handful of single-session canaries, one operator,
+  each host deleted in the same session it was created. Nothing has run
+  unattended, survived a day, or been reproduced on a second machine or by a
+  second person.
+- Every certificate this project has obtained came from Let's Encrypt staging,
+  which no browser trusts. Production is the same mechanism against a different
+  URL and has never been executed. A successful renewal has no proof either;
+  only the no-op and the fail-closed path have been exercised.
+- Recovery was drilled once, `[LIVE]` on 2026-07-26, through the provider's
+  Recovery ISO: the rescue environment mounted the disk on its own, without
+  being told anything about it, and root read the `0700`/`0600` paths the first
+  boot wrote and found the private receipt intact. That drill
+  had a healthy host and a network. Recovery of a degraded host, recovery with
+  no network over the serial console alone, and repairing rather than reading
+  are all unproven. The Recovery ISO is not in the provider API, so no test in a
+  clone can exercise it; `test/build.test.sh` guards only the ordinary disk
+  layout the path depends on.
 - Signing runs only inside the test harness, with an ephemeral identity minted
   per run. No release has been signed with a durable identity, and `build.sh`
   does not invoke the signing chain.
+- The frozen AWS, Azure, and GCP profiles bake reusable SSH host keys through
+  `providers/common.sh`, permit root login by key, and fetch and execute
+  metadata user-data as root while swallowing its failure. They are not
+  supported targets, but the code remains in the tree.
+- There is no backup, restore, host replacement, or rollback path, and no
+  command in this repository provisions a host or uploads an image.
 
-A successful local baseline proves only the local build, reproducibility,
-cleanup, and evidence contracts.
+A successful local baseline proves the local build, reproducibility, cleanup,
+and evidence contracts. A green smoke test proves what QEMU can show. Neither is
+a live-provider acceptance test.
 
 ## Repository map
 
 | Path | Responsibility |
 | --- | --- |
 | `build.sh` | Orchestration, provider selection, and output conversion |
-| `digitalocean-image.sh` | Sealed, network-isolated DigitalOcean image build and fail-closed root inspection |
+| `digitalocean-image.sh` | Sealed, network-isolated DigitalOcean image build, the guest first boot it installs, and fail-closed root inspection |
 | `hostimage-release.sh` | Offline signing, hash-chained trust bundle, and anti-rollback high-water mark |
-| `inputs.conf`, `inputs.lock`, `inputs.sh` | Reviewed Alpine inputs, exact lock, content-addressed sealing, and offline verification |
+| `inputs.conf`, `inputs.lock`, `inputs.sh` | Reviewed Alpine inputs, exact lock, content-addressed sealing, materialization, and offline verification |
 | `make.sh` | Legacy disk, filesystem, Alpine rootfs, and bootloader construction |
 | `metadata.sh` | Legacy metadata primitives installed in the guest |
 | `providers/common.sh` | Legacy common guest configuration |
-| `providers/digitalocean.sh` | Legacy DigitalOcean-specific bootstrap |
+| `providers/digitalocean.sh` | Legacy DigitalOcean bootstrap, unreachable from `build.sh` |
 | `check.sh` | Read-only secret, shell, contract-test, safety-floor, and whitespace gate |
 | `test/floor.tsv` | Executable safety-floor contract |
 | `measure.sh` | Read-only builder/host metrics |
 | `test/test.sh` | Thin local command adapter |
-| `test/baseline.sh` | Build, boot, measurement, cleanup, and publication |
+| `test/smoke.sh` | QEMU boot harness: eight boots per run against a metadata fixture |
+| `test/baseline.sh` | Build twice, compare, sign, measure, clean up, and publish evidence |
 | `test/baseline-contract.tsv` | Canonical evidence fields, metrics, and budgets |
 | `test/baseline-verify.sh` | Independent read-only evidence verifier |
 | `test/guest-metrics.sh` | Single in-guest idle metrics snapshot |
+| `test/check.sh`, `test/*.test.sh` | Black-box contract suites run by `check.sh`, one per subject |
 | `test/metadata/` | Local provider metadata fixtures |
+| `deploy/deploy.sh` | Deploy v0: one App on one reachable host, over SSH |
+| `canary/` | Delete recorded canary resources by ID, prove the account clean, add one DNS record |
+| `measurement/node-placeholder/` | Placeholder OCI image used to measure what an App costs a host |
 
 ## Modernization boundary
 
 The project keeps a small first-party first boot instead of adding
-`cloud-init`, Python, YAML, or a general initialization framework.
+`cloud-init`, Python, YAML, or a general initialization framework. That decision
+is closed, and it now has a working implementation behind it rather than an
+intention.
 
-That is not a compatibility claim. Release still requires unique host identity,
-fail-closed first boot, a lock-bound hermetic image build, recovery evidence,
-and a separately authorized live DigitalOcean canary.
+That is still not a compatibility claim. Importing and booting a custom Alpine
+image with a non-`cloud-init` first boot works; DigitalOcean *supporting* it is
+a separate question, and the answer is not in their documentation.
+
+Release still requires a durable signing identity, a backup and restore path,
+host replacement and rollback, a certificate from a production authority, and
+more than one live session to draw a line through.
