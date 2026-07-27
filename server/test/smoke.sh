@@ -33,7 +33,15 @@ ingress_port=18080
 # also the first demonstration that key-only SSH access actually works, rather
 # than that sshd_config contains the right directives.
 command_port=18022
+# The third forward, and the only one that carries TLS. Nothing answers on it for
+# most of the suite: :443 is the baked refusal until a certificate exists, so this
+# is idle except for the one assertion that drives the renewal wrapper's success
+# branch and then asks what the guest actually serves.
+tls_port=18443
 boot_live_hook=
+# Declared here because the assertion that reads it on failure runs whether or
+# not the probe that writes it ever did.
+probe_exchange=
 host_growth_occurred_value=
 host_filesystem_size_bytes_value=
 
@@ -528,6 +536,70 @@ ingress_request() {
 	set -e
 }
 
+# One TLS round trip to the guest under an explicit SNI, carrying the HTTP
+# exchange inside it. Two questions in one handshake, because a second handshake
+# could be answered by a different server block: which certificate this name is
+# served, and what the block behind it answers.
+#
+# openssl rather than wget, for the same reason the refusals above go over :80 --
+# an unknown name has to be asked at the TLS layer, and wget cannot separate the
+# SNI it sends from the host it connects to.
+#
+# -ign_eof or the request is never answered: without it openssl shuts the
+# connection down the moment the request has been written, and the response is
+# read by nobody. The timeout is the guard for the other direction, a peer that
+# accepts and then says nothing; a hang here would cost the whole suite.
+tls_probe() {
+	probe_name=$1
+	tls_probe_fingerprint=
+	tls_probe_status_line=
+	probe_log=$session_dir/tls-probe
+	probe_cert=$session_dir/tls-probe.pem
+	set +e
+	timeout 20 openssl s_client -connect "127.0.0.1:$tls_port" \
+		-servername "$probe_name" -showcerts \
+		< /dev/null > "$probe_log" 2>&1
+	tls_probe_status=$?
+	set -e
+	[ "$tls_probe_status" -eq 0 ] || return 0
+	# The first block only. -showcerts prints the chain, and the leaf is what the
+	# name was served.
+	awk '
+		!opened && $0 == "-----BEGIN CERTIFICATE-----" { opened = 1 }
+		opened && !closed { print }
+		opened && $0 == "-----END CERTIFICATE-----" { closed = 1 }
+		END { exit closed ? 0 : 1 }
+	' "$probe_log" > "$probe_cert" || return 0
+	tls_probe_fingerprint=$(
+		openssl x509 -in "$probe_cert" -noout -fingerprint -sha256 2>/dev/null
+	) || tls_probe_fingerprint=
+
+	# A second connection for the exchange, deliberately. The first one asks what
+	# certificate the name is served and has to stay a pure handshake -- an
+	# unknown name has no request to make. Mixing the two into one s_client also
+	# put the session dump between the request and the answer, and the answer
+	# never arrived at all: -quiet is what makes s_client relay rather than
+	# narrate, and the request goes in on its own descriptor.
+	probe_exchange=$session_dir/tls-exchange
+	set +e
+	printf 'GET / HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n' \
+		"$probe_name" |
+		timeout 20 openssl s_client -connect "127.0.0.1:$tls_port" \
+			-servername "$probe_name" -quiet -ign_eof \
+			> "$probe_exchange" 2>&1
+	set -e
+	tls_probe_status_line=$(
+		awk '
+			/^HTTP\// {
+				line = $0
+				sub(/\r$/, "", line)
+				print line
+				exit
+			}
+		' "$probe_exchange"
+	)
+}
+
 # The one place the SSH client is configured, so a login that should work and a
 # login that must not differ only in what they are trying to prove. Never
 # interactive, never prompting, and never writing a host key anywhere shared.
@@ -719,7 +791,7 @@ boot_clone() {
 		-smp 1 \
 		-smbios "type=1,serial=$boot_dmi_serial" \
 		-drive "file=$boot_image,format=qcow2,if=virtio" \
-		-netdev "user,id=n0,net=169.254.0.0/16,host=169.254.0.2,dhcpstart=169.254.0.20,guestfwd=tcp:169.254.169.254:80-cmd:php $metadata_responder,hostfwd=tcp:127.0.0.1:$ingress_port-169.254.0.20:80,hostfwd=tcp:127.0.0.1:$command_port-169.254.0.20:22" \
+		-netdev "user,id=n0,net=169.254.0.0/16,host=169.254.0.2,dhcpstart=169.254.0.20,guestfwd=tcp:169.254.169.254:80-cmd:php $metadata_responder,hostfwd=tcp:127.0.0.1:$ingress_port-169.254.0.20:80,hostfwd=tcp:127.0.0.1:$command_port-169.254.0.20:22,hostfwd=tcp:127.0.0.1:$tls_port-169.254.0.20:443" \
 		-device virtio-net-pci,netdev=n0 \
 		-nographic \
 		-serial "file:$serial_log" \
@@ -785,6 +857,7 @@ assert_ingress_contract() {
 	assert_ssh_offers_keys_only "$ingress_label"
 	assert_renewal_is_scheduled "$ingress_label"
 	assert_renewal_fails_closed "$ingress_label"
+	assert_renewal_success_branch "$ingress_label"
 	plant_tls_material "$ingress_label"
 }
 
@@ -914,6 +987,243 @@ assert_renewal_fails_closed() {
 	assert_ingress_answers "$renewal_label after a failed renewal" "$metadata_hostname"
 }
 
+# The certificate the stand-in below installs, minted on the host because nothing
+# in the guest can mint one. The image closure carries libcrypto3 and libssl3 for
+# nginx and acme-client to link against and no `openssl` command to drive them;
+# ssh-keygen makes keys and not X.509 certificates; and the one program in the
+# image that can produce a certificate is the one that would have to ask a real
+# authority for it.
+#
+# One day of validity, and an organisation no authority would ever put its name
+# to. Test material has to be unmistakable wherever it turns up.
+mint_tls_material() {
+	mint_name=$1
+	minted_cert=$session_dir/minted.pem
+	minted_key=$session_dir/minted.key
+	if ! openssl req -x509 -newkey ec \
+		-pkeyopt ec_paramgen_curve:prime256v1 -noenc -days 1 \
+		-subj "/O=ajo smoke test material/CN=$mint_name" \
+		-addext "subjectAltName=DNS:$mint_name" \
+		-keyout "$minted_key" -out "$minted_cert" \
+		> "$session_dir/mint.log" 2>&1
+	then
+		die "cannot mint smoke-test TLS material for $mint_name"
+	fi
+	if ! minted_fingerprint=$(
+		openssl x509 -in "$minted_cert" -noout -fingerprint -sha256
+	); then
+		die 'cannot fingerprint the minted smoke-test TLS material'
+	fi
+}
+
+# Stand in for acme-client for exactly one assertion. The stand-in installs the
+# material minted above and exits 0 -- the status the real binary uses to report
+# that the certificate changed -- and it contacts nothing.
+#
+# The real binary is moved aside rather than overwritten, because the reboot that
+# follows must find the image the builder produced. Nothing runs the wrapper
+# again in this boot -- the failure branch already ran, before this one.
+#
+# It arrives as one remote printf with every line of the stand-in, and of the
+# material it carries, as a separate single-quoted argument. There is no scp here
+# and nothing pipes into ssh: guest_ssh captures its own output, so the harness
+# keeps stdin.
+shadow_acme_client() {
+	shadow_label=$1
+	shadow_quote="'"
+	shadow_head="doas mv /usr/bin/acme-client /usr/bin/acme-client.real"
+	shadow_head="$shadow_head && printf ${shadow_quote}%s\\n${shadow_quote}"
+	shadow_tail=" | doas tee /usr/bin/acme-client > /dev/null"
+	shadow_tail="$shadow_tail && doas chmod 0755 /usr/bin/acme-client"
+	shadow_tail="$shadow_tail && printf STUB-OK"
+	if ! shadow_body=$(
+		awk -v cert="$minted_cert" -v key="$minted_key" '
+			function emit(text) { printf " %c%s%c", 39, text, 39 }
+			function pour(path,   lines, line, quote) {
+				quote = sprintf("%c", 39)
+				while ((getline line < path) > 0) {
+					# A quote inside single quotes cannot be
+					# escaped, so a file carrying one would be
+					# reparsed in the guest rather than
+					# written. Nothing openssl emits has one;
+					# refuse instead of finding out.
+					if (index(line, quote))
+						return 0
+					emit(line)
+					lines++
+				}
+				return lines
+			}
+			BEGIN {
+				emit("#!/bin/sh")
+				emit("# Written by test/smoke.sh in place of acme-client, and moved")
+				emit("# back afterwards. It contacts nothing: it installs material")
+				emit("# the harness minted and exits 0, the status the real binary")
+				emit("# uses to report that the certificate changed.")
+				emit("set -eu")
+				emit("for stub_name; do :; done")
+				emit("umask 077")
+				emit("cat > /etc/ssl/ajo/\"$stub_name\".key <<\\AJO_SMOKE_KEY")
+				if (!pour(key))
+					exit 1
+				emit("AJO_SMOKE_KEY")
+				emit("cat > /etc/ssl/ajo/\"$stub_name\".pem <<\\AJO_SMOKE_CERT")
+				if (!pour(cert))
+					exit 1
+				emit("AJO_SMOKE_CERT")
+				emit("chmod 0600 /etc/ssl/ajo/\"$stub_name\".key")
+				emit("chmod 0644 /etc/ssl/ajo/\"$stub_name\".pem")
+			}
+		' < /dev/null
+	); then
+		die "$shadow_label cannot build a stand-in from the minted TLS material"
+	fi
+	case $(guest_run "$shadow_head$shadow_body$shadow_tail") in
+		*STUB-OK*) ;;
+		*) die "$shadow_label could not put a stand-in in place of acme-client" ;;
+	esac
+}
+
+# Checked rather than assumed, because a stand-in left behind is invisible: the
+# rest of this boot would still pass, the periodic hook would still run, and the
+# host would be reported as one whose renewal reaches a certificate authority.
+restore_acme_client() {
+	restore_label=$1
+	guest_run 'doas mv -f /usr/bin/acme-client.real /usr/bin/acme-client' \
+		>/dev/null
+	case $(guest_run 'grep -Fq AJO_SMOKE_KEY /usr/bin/acme-client && printf STILL-STUBBED; test -e /usr/bin/acme-client.real && printf STILL-ASIDE') in
+		*STILL-*)
+			die "$restore_label could not put the real acme-client back"
+			;;
+	esac
+}
+
+# What the guest serves once the TLS block exists, which is also the only proof
+# that the reload happened at all: before it, :443 was the baked default server
+# and every handshake was refused.
+assert_tls_site_is_served() {
+	served_label=$1
+	tls_probe "$metadata_hostname"
+	[ "$tls_probe_status" -eq 0 ] ||
+		die "$served_label refused a TLS handshake for its own name"
+	[ -n "$tls_probe_fingerprint" ] ||
+		die "$served_label served no readable certificate for its own name"
+	[ "$tls_probe_fingerprint" = "$minted_fingerprint" ] ||
+		die "$served_label served a certificate this harness never installed"
+	# 503 over TLS proves the error_page wiring: 502 mapped to @absent, and
+	# @absent returning 503. Reading the block cannot tell an error_page that
+	# maps from one naming a location nginx does not have.
+	#
+	# It does NOT prove the upstream address. Nothing listens on any closed
+	# loopback port, so a proxy_pass to the wrong one yields the same 502 and the
+	# same 503, byte for byte. What pins the port is test/deploy.test.sh, which
+	# reads it out of deploy.sh and requires every vhost in the image to agree.
+	case $tls_probe_status_line in
+		'HTTP/1.1 503'*) ;;
+		*)
+			# The status line alone is empty when the handshake worked and the
+			# exchange did not, which is the same message for two very different
+			# failures. Say what came back.
+			if [ -f "$probe_exchange" ] && [ ! -L "$probe_exchange" ]
+			then
+				while IFS= read -r probe_line || [ -n "$probe_line" ]; do
+					error "[tls] $probe_line"
+				done <<EOF
+$(tail -n 12 -- "$probe_exchange")
+EOF
+			fi
+			die "$served_label did not answer its own name with 503 over TLS: $tls_probe_status_line"
+			;;
+	esac
+
+	# And the baked refusal is still the default server. ssl_reject_handshake has
+	# been asserted as text since the day it was written; this is the first thing
+	# that has ever made it refuse anything.
+	tls_probe unknown.example
+	[ "$tls_probe_status" -ne 0 ] ||
+		die "$served_label completed a TLS handshake for an unknown name"
+}
+
+# The renewal wrapper has three outcomes and only two of them had ever run. The
+# failure branch is asserted above; the branch that reports a change writes the
+# TLS server block, and that block had been produced exactly once, on a live host,
+# with nothing looking at it afterwards. An error_page that maps to a location
+# nginx does not have surfaces first on a host that already holds a certificate,
+# which is the worst possible place to find it.
+#
+# What this proves is the wrapper's success branch and the block it writes. It
+# proves NOTHING about renewal: acme-client is moved aside and a stand-in installs
+# material this harness minted, so no authority is contacted and the account key,
+# the order, the challenge and the renewal window are all untouched. Floor row
+# L16R stays deferred and nothing here arms it.
+assert_renewal_success_branch() {
+	success_label=$1
+	success_sites_before=$(guest_run 'doas ls /etc/nginx/http.d/ | tr "\n" " "')
+	success_material_before=$(guest_run 'doas ls /etc/ssl/ajo/ | tr "\n" " "')
+	mint_tls_material "$metadata_hostname"
+	shadow_acme_client "$success_label"
+
+	# The status alone would be a false pass waiting to happen, the same way it
+	# is on the failure branch: what separates a wrapper that ran to the end from
+	# one that exited 0 somewhere earlier is that only the first says so.
+	case $(guest_run 'doas /usr/local/libexec/ajo/renew-cert 2>&1; printf "|exit=%s" "$?"') in
+		*"[ajo] cert-renewed host=$metadata_hostname"*'|exit=0') ;;
+		*) die "$success_label renewal did not report the success branch" ;;
+	esac
+
+	case $(guest_run 'test -f /etc/nginx/http.d/20-tls.conf && printf SITE-OK') in
+		*SITE-OK*) ;;
+		*) die "$success_label wrote no TLS site on the success branch" ;;
+	esac
+	case $(guest_run 'cat /etc/nginx/http.d/20-tls.conf') in
+		*"server_name $metadata_hostname;"*) ;;
+		*) die "$success_label wrote a TLS site that does not name this host" ;;
+	esac
+	case $(guest_run 'doas nginx -t 2>&1 | tail -1') in
+		*successful*) ;;
+		*) die "$success_label TLS site left nginx invalid" ;;
+	esac
+	case $(guest_run 'doas rc-service nginx status 2>&1') in
+		*started*) ;;
+		*) die "$success_label did not leave nginx running after the reload" ;;
+	esac
+
+	assert_tls_site_is_served "$success_label"
+
+	restore_acme_client "$success_label"
+	# Everything this assertion put on the guest comes back off. The next one
+	# plants the TLS state a snapshot-derived host arrives with and the reboot is
+	# judged on exactly that, so a certificate left here would be judged as one
+	# the host had legitimately obtained.
+	#
+	# Only what was not there before. The failure branch ran first and the real
+	# acme-client mints the domain key before it ever contacts an authority, so
+	# this host's own .key already existed; removing it by name would leave the
+	# guest emptier than this assertion found it, which is a different lie from
+	# leaving something behind but a lie all the same.
+	success_removals=/etc/nginx/http.d/20-tls.conf
+	for success_material in "$metadata_hostname.pem" "$metadata_hostname.key"; do
+		case " $success_material_before " in
+			*" $success_material "*) ;;
+			*) success_removals="$success_removals /etc/ssl/ajo/$success_material" ;;
+		esac
+	done
+	guest_run "doas rm -f $success_removals" >/dev/null
+	guest_run 'doas nginx -s reload' >/dev/null
+	# QEMU is killed rather than shut down, so a removal still in the guest's page
+	# cache never reaches the image and the next boot would find what was deleted.
+	guest_run 'doas sync' >/dev/null
+
+	success_sites_after=$(guest_run 'doas ls /etc/nginx/http.d/ | tr "\n" " "')
+	[ "$success_sites_before" = "$success_sites_after" ] ||
+		die "$success_label left its TLS site behind: $success_sites_before -> $success_sites_after"
+	success_material_after=$(guest_run 'doas ls /etc/ssl/ajo/ | tr "\n" " "')
+	[ "$success_material_before" = "$success_material_after" ] ||
+		die "$success_label left its TLS material behind: $success_material_before -> $success_material_after"
+	assert_ingress_answers \
+		"$success_label after the success branch" "$metadata_hostname"
+}
+
 run_fault_boot() {
 	fault_label=$1
 	fault_slug=$2
@@ -1015,8 +1325,8 @@ built_image_size_bytes=$(
 ) || die 'release manifest has no valid built virtual size'
 
 require_commands \
-	awk bunzip2 cmp cp grep kill mktemp php qemu-img qemu-system-x86_64 rm sleep \
-	sort ssh ssh-keygen stat tail wget
+	awk bunzip2 cmp cp grep kill mktemp openssl php qemu-img qemu-system-x86_64 \
+	rm sleep sort ssh ssh-keygen stat tail timeout wget
 
 trap cleanup EXIT
 trap 'error "smoke test interrupted"; exit 1' HUP INT TERM

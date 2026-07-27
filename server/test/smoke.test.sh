@@ -359,6 +359,44 @@ assert_ingress_answers() {
 	:
 }
 
+# Minting is host work with openssl and never touches the guest, so it is
+# shadowed like the round trips are. What stays real is the material: the builder
+# in shadow_acme_client reads these two files and turns them into the command that
+# carries them into the guest, and that builder is one of the things under test.
+#
+# A single quote is the one byte the command cannot survive, so a case below
+# writes one here on purpose.
+smoke_fingerprint='sha256 Fingerprint=00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF'
+mint_tls_material() {
+	minted_cert=$test_root/minted.pem
+	minted_key=$test_root/minted.key
+	printf '%s\n' '-----BEGIN AJO SMOKE FIXTURE-----' "$minted_line" \
+		'-----END AJO SMOKE FIXTURE-----' > "$minted_cert"
+	printf '%s\n' '-----BEGIN AJO SMOKE FIXTURE-----' "$minted_line" \
+		'-----END AJO SMOKE FIXTURE-----' > "$minted_key"
+	minted_fingerprint=$smoke_fingerprint
+}
+
+# Keyed on the name rather than on call order, because the two questions the
+# served assertion asks are told apart by which name they ask about.
+tls_probe() {
+	# Read by the real assertions in the sourced library, which ShellCheck does
+	# not follow, so it sees three write-only variables.
+	# shellcheck disable=SC2034
+	case $1 in
+		unknown.example)
+			tls_probe_status=$guest_unknown_status
+			tls_probe_fingerprint=
+			tls_probe_status_line=
+			;;
+		*)
+			tls_probe_status=$guest_probe_status
+			tls_probe_fingerprint=$guest_probe_fingerprint
+			tls_probe_status_line=$guest_probe_status_line
+			;;
+	esac
+}
+
 guest_ssh() {
 	guest_user=
 	guest_key=absent
@@ -379,6 +417,10 @@ guest_ssh() {
 # cannot carry a counter back, so the calls are counted on disk.
 guest_site_calls=$test_root/guest-site-calls
 : > "$guest_site_calls" || fail 'cannot initialize the guest call counter'
+# The same trick for the TLS material, which the success branch reads before it
+# installs anything and again after it has taken everything back off.
+guest_material_calls=$test_root/guest-material-calls
+: > "$guest_material_calls" || fail 'cannot initialize the guest material counter'
 
 guest_answer() {
 	case $guest_command in
@@ -404,9 +446,22 @@ guest_answer() {
 			fi
 			;;
 		*STILL-THERE*) printf '%s' "$guest_tls_site" ;;
-		*'ls /etc/ssl/ajo/'*) printf '%s' "$guest_tls_material" ;;
+		*STILL-STUBBED*) printf '%s' "$guest_restored" ;;
+		*STUB-OK*) printf '%s' "$guest_stub" ;;
+		*SITE-OK*) printf '%s' "$guest_site_exists" ;;
+		*'cat /etc/nginx/http.d/'*) printf '%s' "$guest_site_content" ;;
+		*'ls /etc/ssl/ajo/'*)
+			printf 'x' >> "$guest_material_calls"
+			if [ "$(stat -c '%s' -- "$guest_material_calls")" -eq 1 ]
+			then
+				printf '%s' "$guest_tls_material"
+			else
+				printf '%s' "$guest_tls_material_after"
+			fi
+			;;
 		*'127.0.0.1:1/directory'*) printf '%s' "$guest_arranged" ;;
 		*'libexec/ajo/renew-cert'*) printf '%s' "$guest_renewal" ;;
+		*'nginx status'*) printf '%s' "$guest_nginx_service" ;;
 		*'nginx -t'*) printf '%s' "$guest_nginx_test" ;;
 		*run-parts*) printf '%s' "$guest_periodic" ;;
 	esac
@@ -432,7 +487,32 @@ arrange_healthy_guest() {
 	guest_periodic='[ajo] [error] renew-cert: acme-client failed (1)'
 	guest_tls_site=
 	guest_tls_material='ajo-server.key ajo-server.pem '
+	guest_tls_material_after=$guest_tls_material
+	guest_stub=STUB-OK
+	guest_restored=
+	guest_site_exists=SITE-OK
+	guest_site_content='server {
+	server_name ajo-server;
+}'
+	guest_nginx_service=' * status: started'
+	guest_probe_status=0
+	guest_probe_fingerprint=$smoke_fingerprint
+	# What mint_tls_material would have left behind. The served assertion is also
+	# driven on its own, without the success branch running the mint first.
+	# shellcheck disable=SC2034
+	minted_fingerprint=$smoke_fingerprint
+	guest_probe_status_line='HTTP/1.1 503 Service Temporarily Unavailable'
+	guest_unknown_status=1
+	minted_line=AJOSMOKEFIXTURE
 	: > "$guest_site_calls"
+	: > "$guest_material_calls"
+}
+
+# The failure branch and the success branch reach the guest through the same
+# command, so a case has to say which of the two it is arranging.
+arrange_renewed_guest() {
+	arrange_healthy_guest
+	guest_renewal="[ajo] cert-renewed host=$metadata_hostname|exit=0"
 }
 
 arrange_healthy_guest
@@ -608,6 +688,203 @@ expect_reject \
 	"$ready_log" \
 	'[ajo] [error] fixture boot discarded its own private key: ajo-server.pem ' \
 	assert_foreign_tls_discarded \
+	'fixture boot'
+
+arrange_renewed_guest
+expect_accept \
+	'assert_tls_site_is_served accepts the certificate the harness installed' \
+	"$ready_log" \
+	assert_tls_site_is_served \
+	'fixture boot'
+arrange_renewed_guest
+guest_probe_status=1
+expect_reject \
+	'assert_tls_site_is_served rejects a refused handshake for the host name' \
+	"$ready_log" \
+	'[ajo] [error] fixture boot refused a TLS handshake for its own name' \
+	assert_tls_site_is_served \
+	'fixture boot'
+arrange_renewed_guest
+guest_probe_fingerprint=
+expect_reject \
+	'assert_tls_site_is_served rejects a handshake that served nothing readable' \
+	"$ready_log" \
+	'[ajo] [error] fixture boot served no readable certificate for its own name' \
+	assert_tls_site_is_served \
+	'fixture boot'
+# The one that matters most: a host serving SOME certificate proves only that
+# nginx has one, not that the wrapper installed the one it was handed.
+arrange_renewed_guest
+guest_probe_fingerprint='sha256 Fingerprint=FF:EE:DD:CC:BB:AA:99:88:77:66:55:44:33:22:11:00:FF:EE:DD:CC:BB:AA:99:88:77:66:55:44:33:22:11:00'
+expect_reject \
+	'assert_tls_site_is_served rejects a certificate the harness never installed' \
+	"$ready_log" \
+	'[ajo] [error] fixture boot served a certificate this harness never installed' \
+	assert_tls_site_is_served \
+	'fixture boot'
+# 502 is what the block answers when error_page names a location nginx does not
+# have, which is the exact mistake nobody could have seen by reading it.
+arrange_renewed_guest
+guest_probe_status_line='HTTP/1.1 502 Bad Gateway'
+expect_reject \
+	'assert_tls_site_is_served rejects an unmapped upstream failure over TLS' \
+	"$ready_log" \
+	'[ajo] [error] fixture boot did not answer its own name with 503 over TLS: HTTP/1.1 502 Bad Gateway' \
+	assert_tls_site_is_served \
+	'fixture boot'
+arrange_renewed_guest
+guest_unknown_status=0
+expect_reject \
+	'assert_tls_site_is_served rejects a handshake completed for an unknown name' \
+	"$ready_log" \
+	'[ajo] [error] fixture boot completed a TLS handshake for an unknown name' \
+	assert_tls_site_is_served \
+	'fixture boot'
+
+arrange_renewed_guest
+expect_accept \
+	'assert_renewal_success_branch accepts a wrapper that installed and served a site' \
+	"$ready_log" \
+	assert_renewal_success_branch \
+	'fixture boot'
+arrange_renewed_guest
+minted_line="ajo'smoke"
+expect_reject \
+	'assert_renewal_success_branch rejects material the remote command cannot carry' \
+	"$ready_log" \
+	'[ajo] [error] fixture boot cannot build a stand-in from the minted TLS material' \
+	assert_renewal_success_branch \
+	'fixture boot'
+arrange_renewed_guest
+guest_stub=
+expect_reject \
+	'assert_renewal_success_branch rejects a stand-in that never landed' \
+	"$ready_log" \
+	'[ajo] [error] fixture boot could not put a stand-in in place of acme-client' \
+	assert_renewal_success_branch \
+	'fixture boot'
+arrange_renewed_guest
+guest_renewal='[ajo] [error] renew-cert: reload failed|exit=1'
+expect_reject \
+	'assert_renewal_success_branch rejects a wrapper that did not reach the end' \
+	"$ready_log" \
+	'[ajo] [error] fixture boot renewal did not report the success branch' \
+	assert_renewal_success_branch \
+	'fixture boot'
+# Exit 0 from something that is not the wrapper, which is what a stand-in that
+# swallowed the invocation would look like.
+arrange_renewed_guest
+guest_renewal='|exit=0'
+expect_reject \
+	'assert_renewal_success_branch rejects the right status from the wrong source' \
+	"$ready_log" \
+	'[ajo] [error] fixture boot renewal did not report the success branch' \
+	assert_renewal_success_branch \
+	'fixture boot'
+# The marker and the status are two observables and each has to be able to
+# reject alone. A wrapper that prints cert-renewed before reloading and then
+# fails the reload emits the marker with a nonzero exit, and the status is the
+# only thing that sees it.
+arrange_renewed_guest
+guest_renewal="[ajo] cert-renewed host=$metadata_hostname|exit=1"
+expect_reject \
+	'assert_renewal_success_branch rejects the success marker with a nonzero exit' \
+	"$ready_log" \
+	'[ajo] [error] fixture boot renewal did not report the success branch' \
+	assert_renewal_success_branch \
+	'fixture boot'
+# And the other way round: the marker names the host it renewed, so a marker for
+# somebody else with a clean exit must not pass either.
+arrange_renewed_guest
+guest_renewal='[ajo] cert-renewed host=other.example|exit=0'
+expect_reject \
+	'assert_renewal_success_branch rejects a success marker naming another host' \
+	"$ready_log" \
+	'[ajo] [error] fixture boot renewal did not report the success branch' \
+	assert_renewal_success_branch \
+	'fixture boot'
+arrange_renewed_guest
+guest_site_exists=
+expect_reject \
+	'assert_renewal_success_branch rejects a success that wrote no TLS site' \
+	"$ready_log" \
+	'[ajo] [error] fixture boot wrote no TLS site on the success branch' \
+	assert_renewal_success_branch \
+	'fixture boot'
+arrange_renewed_guest
+guest_site_content='server {
+	server_name other.example;
+}'
+expect_reject \
+	'assert_renewal_success_branch rejects a TLS site naming another host' \
+	"$ready_log" \
+	'[ajo] [error] fixture boot wrote a TLS site that does not name this host' \
+	assert_renewal_success_branch \
+	'fixture boot'
+arrange_renewed_guest
+guest_nginx_test='nginx: configuration file /etc/nginx/nginx.conf test failed'
+expect_reject \
+	'assert_renewal_success_branch rejects a TLS site that broke nginx' \
+	"$ready_log" \
+	'[ajo] [error] fixture boot TLS site left nginx invalid' \
+	assert_renewal_success_branch \
+	'fixture boot'
+# A reload that stops nginx takes plain HTTP down with TLS, which is the failure
+# the wrapper validates before reloading precisely to avoid.
+arrange_renewed_guest
+guest_nginx_service=' * status: stopped'
+expect_reject \
+	'assert_renewal_success_branch rejects a reload that left nginx down' \
+	"$ready_log" \
+	'[ajo] [error] fixture boot did not leave nginx running after the reload' \
+	assert_renewal_success_branch \
+	'fixture boot'
+arrange_renewed_guest
+guest_restored=STILL-STUBBED
+expect_reject \
+	'assert_renewal_success_branch rejects a stand-in left in place of acme-client' \
+	"$ready_log" \
+	'[ajo] [error] fixture boot could not put the real acme-client back' \
+	assert_renewal_success_branch \
+	'fixture boot'
+# The other half of the same check, and the one that would go unnoticed: the real
+# binary is back at its own path but a copy of it is still parked beside it.
+arrange_renewed_guest
+guest_restored=STILL-ASIDE
+expect_reject \
+	'assert_renewal_success_branch rejects the moved-aside binary left behind' \
+	"$ready_log" \
+	'[ajo] [error] fixture boot could not put the real acme-client back' \
+	assert_renewal_success_branch \
+	'fixture boot'
+# Nothing else proves the success branch still calls the served assertion: the
+# two are exercised in isolation above, and this is their only production seam.
+arrange_renewed_guest
+guest_probe_status=1
+expect_reject \
+	'assert_renewal_success_branch still asks what the guest actually serves' \
+	"$ready_log" \
+	'[ajo] [error] fixture boot refused a TLS handshake for its own name' \
+	assert_renewal_success_branch \
+	'fixture boot'
+# The two leftovers the reboot would be judged on: the next assertion plants the
+# state a snapshot-derived host arrives with, and anything left here would be
+# read as material this host had legitimately obtained.
+arrange_renewed_guest
+guest_sites_after='00-default.conf 10-host.conf 20-tls.conf '
+expect_reject \
+	'assert_renewal_success_branch rejects a TLS site left behind' \
+	"$ready_log" \
+	'[ajo] [error] fixture boot left its TLS site behind: 00-default.conf 20-tls.conf  -> 00-default.conf 10-host.conf 20-tls.conf ' \
+	assert_renewal_success_branch \
+	'fixture boot'
+arrange_renewed_guest
+guest_tls_material_after='ajo-server.key ajo-server.pem extra.key '
+expect_reject \
+	'assert_renewal_success_branch rejects TLS material left behind' \
+	"$ready_log" \
+	'[ajo] [error] fixture boot left its TLS material behind: ajo-server.key ajo-server.pem  -> ajo-server.key ajo-server.pem extra.key ' \
+	assert_renewal_success_branch \
 	'fixture boot'
 
 printf '[ajo] smoke helper contract passed: %s cases\n' "$passed"
