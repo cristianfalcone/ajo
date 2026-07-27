@@ -785,6 +785,63 @@ assert_ingress_contract() {
 	assert_ssh_offers_keys_only "$ingress_label"
 	assert_renewal_is_scheduled "$ingress_label"
 	assert_renewal_fails_closed "$ingress_label"
+	plant_tls_material "$ingress_label"
+}
+
+# A snapshot-derived Droplet arrives with the whole filesystem of the host it was
+# cloned from, and 20-tls.conf is the one file first boot never rewrote: it named
+# the previous host and pointed at that host's certificate and private key, both
+# of which came across too. This plants exactly that state so the next boot has
+# something to be judged on.
+#
+# Two sites, not one. Deleting a certificate that belongs to this host every boot
+# would be the worse bug -- the host would serve plain HTTP until 02:00 and
+# nobody would connect it to a reboot -- so the case that must SURVIVE is planted
+# alongside the case that must go.
+plant_tls_material() {
+	plant_label=$1
+	guest_run 'doas mkdir -p /etc/ssl/ajo' >/dev/null
+	for plant_name in other.example "$metadata_hostname"; do
+		guest_run "doas sh -c 'printf %s\\\\n planted > /etc/ssl/ajo/$plant_name.pem'" >/dev/null
+		guest_run "doas sh -c 'printf %s\\\\n planted > /etc/ssl/ajo/$plant_name.key'" >/dev/null
+	done
+	guest_run "doas sh -c 'printf \"server {\\n\\tserver_name other.example;\\n}\\n\" > /etc/nginx/http.d/20-tls.conf'" >/dev/null
+	# The harness stops QEMU rather than shutting the guest down, so anything
+	# still in the guest's page cache never reaches the image and the next boot
+	# would be judged on files that were never there.
+	guest_run 'doas sync' >/dev/null
+
+	case $(guest_run 'doas ls /etc/ssl/ajo/ | tr "\n" " "') in
+		*other.example.key*) ;;
+		*) die "$plant_label could not plant TLS material for another host" ;;
+	esac
+	case $(guest_run 'test -f /etc/nginx/http.d/20-tls.conf && printf PLANTED') in
+		*PLANTED*) ;;
+		*) die "$plant_label could not plant a TLS site for another host" ;;
+	esac
+}
+
+# And the judgement, one boot later. The site naming another host is gone with
+# its key, and this host's own material is untouched.
+assert_foreign_tls_discarded() {
+	discard_label=$1
+	assert_owner_can_log_in "$discard_label"
+	case $(guest_run 'test -e /etc/nginx/http.d/20-tls.conf && printf STILL-THERE') in
+		*STILL-THERE*) die "$discard_label kept a TLS site issued to another host" ;;
+	esac
+	remaining=$(guest_run 'doas ls /etc/ssl/ajo/ | tr "\n" " "')
+	case $remaining in
+		*other.example*) die "$discard_label kept TLS material for another host: $remaining" ;;
+	esac
+	case $remaining in
+		*"$metadata_hostname.pem"*) ;;
+		*) die "$discard_label discarded its own certificate: $remaining" ;;
+	esac
+	case $remaining in
+		*"$metadata_hostname.key"*) ;;
+		*) die "$discard_label discarded its own private key: $remaining" ;;
+	esac
+	assert_ingress_answers "$discard_label" "$metadata_hostname"
 }
 
 # Scheduling costs no crontab edit because alpine-baselayout already run-parts
@@ -1115,12 +1172,16 @@ if [ "$clone_b_first_growth_occurred" != no ]; then
 	die 'unexpanded clone B did not report the verified storage no-op'
 fi
 
+# Armed for the reboot because clone A's first boot planted the material a
+# snapshot-derived host would arrive with.
+boot_live_hook=assert_foreign_tls_discarded
 boot_clone \
 	'clone A second boot' \
 	"$clone_a_image" \
 	"$clone_a_second_log" \
 	"$clone_a_second_qemu_log" \
 	"$metadata_instance_id"
+boot_live_hook=
 read_console_result "$clone_a_second_log"
 clone_a_second_result=$console_result_value
 clone_a_second_machine_id=$console_machine_id_value

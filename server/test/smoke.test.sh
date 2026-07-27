@@ -403,6 +403,8 @@ guest_answer() {
 				printf '%s' "$guest_sites_after"
 			fi
 			;;
+		*STILL-THERE*) printf '%s' "$guest_tls_site" ;;
+		*'ls /etc/ssl/ajo/'*) printf '%s' "$guest_tls_material" ;;
 		*'127.0.0.1:1/directory'*) printf '%s' "$guest_arranged" ;;
 		*'libexec/ajo/renew-cert'*) printf '%s' "$guest_renewal" ;;
 		*'nginx -t'*) printf '%s' "$guest_nginx_test" ;;
@@ -428,6 +430,8 @@ arrange_healthy_guest() {
 	guest_renewal=$renewal_failed_closed
 	guest_nginx_test='nginx: configuration file /etc/nginx/nginx.conf test is successful'
 	guest_periodic='[ajo] [error] renew-cert: acme-client failed (1)'
+	guest_tls_site=
+	guest_tls_material='ajo-server.key ajo-server.pem '
 	: > "$guest_site_calls"
 }
 
@@ -563,6 +567,47 @@ expect_reject \
 	"$ready_log" \
 	'[ajo] [error] fixture boot periodic run did not reach the renewal wrapper' \
 	assert_renewal_fails_closed \
+	'fixture boot'
+
+arrange_healthy_guest
+expect_accept \
+	'assert_foreign_tls_discarded accepts a reboot that dropped only the foreign material' \
+	"$ready_log" \
+	assert_foreign_tls_discarded \
+	'fixture boot'
+arrange_healthy_guest
+guest_tls_site=STILL-THERE
+expect_reject \
+	'assert_foreign_tls_discarded rejects a TLS site issued to another host' \
+	"$ready_log" \
+	'[ajo] [error] fixture boot kept a TLS site issued to another host' \
+	assert_foreign_tls_discarded \
+	'fixture boot'
+arrange_healthy_guest
+guest_tls_material='ajo-server.key ajo-server.pem other.example.key other.example.pem '
+expect_reject \
+	'assert_foreign_tls_discarded rejects a private key left behind by another host' \
+	"$ready_log" \
+	'[ajo] [error] fixture boot kept TLS material for another host: ajo-server.key ajo-server.pem other.example.key other.example.pem ' \
+	assert_foreign_tls_discarded \
+	'fixture boot'
+# The mirror-image failure, and the worse one: a host that deletes its own
+# certificate every reboot serves plain HTTP and blames anything but the boot.
+arrange_healthy_guest
+guest_tls_material='ajo-server.key '
+expect_reject \
+	'assert_foreign_tls_discarded rejects a host that discarded its own certificate' \
+	"$ready_log" \
+	'[ajo] [error] fixture boot discarded its own certificate: ajo-server.key ' \
+	assert_foreign_tls_discarded \
+	'fixture boot'
+arrange_healthy_guest
+guest_tls_material='ajo-server.pem '
+expect_reject \
+	'assert_foreign_tls_discarded rejects a host that discarded its own private key' \
+	"$ready_log" \
+	'[ajo] [error] fixture boot discarded its own private key: ajo-server.pem ' \
+	assert_foreign_tls_discarded \
 	'fixture boot'
 
 printf '[ajo] smoke helper contract passed: %s cases\n' "$passed"

@@ -1968,6 +1968,55 @@ render_acme_authority() {
 	/bin/busybox sync "$acme_target"
 }
 
+# No TLS material for a name other than the one this host just applied survives
+# first boot.
+#
+# The hazard is not hypothetical and it is not about renaming: DigitalOcean builds
+# a snapshot from a running host, so a Droplet restored from one arrives with the
+# whole filesystem of the host it was cloned from. First boot rewrites
+# 10-host.conf and re-renders the ACME configuration, but 20-tls.conf is written
+# by renew-cert and nothing here ever touched it -- so it survived naming the OLD
+# server_name and the OLD /etc/ssl/ajo/<old>.{pem,key}, which survived too.
+# `nginx -t` passes, because every file it references is there, and the clone
+# serves the previous host's certificate AND its private key on :443.
+#
+# On an ordinary reboot the name matches and everything is kept. This only fires
+# when the host is not the host this material was issued to, and then renew-cert
+# obtains a new certificate for the new name on its own schedule.
+#
+# It does not make a clone safe. The SSH host key, the machine-id and the ACME
+# account key still come across, and the written rule -- do not create Droplets
+# from snapshots of booted hosts -- is still the operative one. What this closes
+# is the single case where a private key is not merely copied but served.
+discard_foreign_tls() {
+	tls_site=/etc/nginx/http.d/20-tls.conf
+	if [ -e "$tls_site" ] || [ -L "$tls_site" ]; then
+		if [ -L "$tls_site" ] || [ ! -f "$tls_site" ]; then
+			return 1
+		fi
+		if ! /bin/busybox grep -Fxq "	server_name $applied_hostname;" \
+			"$tls_site"
+		then
+			/bin/busybox rm -f -- "$tls_site" || return 1
+			printf '[ajo] discarded a TLS site issued to another host\n'
+		fi
+	fi
+
+	# The certificate and key too, not only the block that served them. A private
+	# key belonging to another host is duplication whether or not nginx offers
+	# it, and leaving it would also let a later renew-cert pick it back up.
+	for tls_material in /etc/ssl/ajo/*; do
+		if [ ! -e "$tls_material" ] && [ ! -L "$tls_material" ]; then
+			continue
+		fi
+		case ${tls_material##*/} in
+			"$applied_hostname.pem" | "$applied_hostname.key") continue ;;
+		esac
+		/bin/busybox rm -rf -- "$tls_material" || return 1
+		printf '[ajo] discarded TLS material for another host\n'
+	done
+}
+
 render_ingress_site() {
 	# The half of floor row B6 that accepts. The refusal is baked; this names the
 	# host, and the name can only come from the metadata service, so it can only
@@ -2027,6 +2076,8 @@ render_ingress_site() {
 		return 1
 	fi
 	/bin/busybox sync /etc/nginx/http.d/10-host.conf || return 1
+
+	discard_foreign_tls || return 1
 
 	# The init script does this before its own `nginx -t`, and so must we: nginx
 	# resolves the pid directory while parsing, so checking a config without it

@@ -911,6 +911,51 @@ done
 # it takes a certificate authority fetching that exact URL to find out.
 printf '%s\n' "$render_body" | grep -Fq 'root /var/www/acme' &&
 	fail 'the ACME challenge location uses root, which 404s the token'
+
+# discard_foreign_tls decides by matching one line of a file another program
+# wrote, so the two have to be pinned together. If renew-cert ever reindents its
+# server_name line, the match stops working and first boot deletes a certificate
+# that belongs to this host on every reboot -- the failure would be a host that
+# quietly serves plain HTTP, blamed on anything but a boot.
+renew_cert_body=$(awk '
+	/^AJO_RENEW_CERT$/ { exit }
+	capture { print }
+	/<<.AJO_RENEW_CERT.$/ { capture = 1 }
+' "$image_subject") ||
+	fail 'cannot inspect the sealed image renewal wrapper'
+[ -n "$renew_cert_body" ] ||
+	fail 'sealed image renewal wrapper is empty'
+# shellcheck disable=SC2016
+printf '%s\n' "$renew_cert_body" |
+	grep -Fq '"	server_name $renew_name;"' ||
+	fail 'the renewal wrapper no longer writes the server_name line first boot matches'
+discard_body=$(function_body discard_foreign_tls) ||
+	fail 'cannot inspect the sealed image foreign TLS discard'
+# shellcheck disable=SC2016
+printf '%s\n' "$discard_body" |
+	grep -Fq 'grep -Fxq "	server_name $applied_hostname;"' ||
+	fail 'first boot no longer matches the server_name line the renewal wrapper writes'
+# The certificate and the key, not only the block. Leaving the key behind is
+# still duplication, and a later renewal would pick it back up.
+# shellcheck disable=SC2016
+for discard_token in \
+	'/etc/nginx/http.d/20-tls.conf' \
+	'for tls_material in /etc/ssl/ajo/*; do' \
+	'"$applied_hostname.pem" | "$applied_hostname.key") continue ;;'
+do
+	printf '%s\n' "$discard_body" | grep -Fq "$discard_token" ||
+		fail "first boot foreign TLS discard omits: $discard_token"
+done
+# And it has to run where it can still stop the boot. Discarding after nginx -t
+# would mean a clone validated a config referencing another host's certificate
+# and only then dropped it.
+printf '%s\n' "$render_body" |
+	awk '
+		index($0, "discard_foreign_tls") { discard = NR }
+		index($0, "nginx -t") { checked = NR }
+		END { exit (discard && (!checked || discard < checked)) ? 0 : 1 }
+	' ||
+	fail 'first boot validates nginx before discarding another host TLS material'
 # The named vhost must not carry a default_server: the refusal owns that, and two
 # of them on one port stop nginx from starting.
 printf '%s\n' "$render_body" | grep -Fq 'default_server' &&

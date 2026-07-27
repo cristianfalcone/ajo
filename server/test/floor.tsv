@@ -8,6 +8,7 @@ floor	A1	A	armed	test/smoke.sh	-	never fetch user-data or vendor-data; the obser
 floor	A2	A	armed	digitalocean-image.sh	-	zero reusable credentials, host keys or machine-id in the image
 floor	A3	A	armed	test/canary.test.sh	-	every cloud mutation needs explicit authorization and one-session cleanup
 floor	A4	A	armed	check.sh	-	no secrets in code, image, logs, fixtures, docs or output
+floor	A5	A	armed	test/smoke.sh	-	no host serves TLS material issued to another host; first boot discards a foreign site and its key
 floor	B1	B	armed	test/smoke.sh	-	unique machine-id and Ed25519 host key per instance, preserved across reboot
 floor	B2	B	armed	test/smoke.sh	-	first boot fails closed on the sampled failure paths
 floor	B2R	B	deferred	-	the harness gains a way to read /var/lib/ajo/first-boot.receipt from outside a booted clone	the durable half of fail-closed: no failure path writes a ready Receipt to disk
