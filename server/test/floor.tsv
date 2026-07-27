@@ -35,3 +35,4 @@ floor	L15	C	armed	test/smoke.sh	-	guest resource budgets measured on a booted gu
 floor	L15R	C	deferred	-	the guest starts a service no console assertion names, or installed bytes stop being bounded by filesystem_used_kib	the two budgets declined by argument rather than measured: started-service count and installed bytes
 floor	L16	B	armed	test/smoke.sh	-	renewal fails closed and stays scheduled: a failed order never reloads nginx, and run-parts reaches the wrapper
 floor	L16R	B	deferred	-	a host outlives its certificate, so a renewal has to succeed unattended for the first time	the successful half: acme-client exit 0 reloads nginx and the next generation is served
+floor	L17	B	deferred	-	the first snapshot or automatic backup of a booted host, or the second host, whichever comes first	identity rotation on a clone: SSH host key, machine-id and the ACME account key
