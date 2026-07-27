@@ -1,7 +1,7 @@
 #!/bin/sh
 # Deploy v0. Put one App on one host, and prove it answers.
 #
-#   sh deploy.sh <oci-archive> <ssh-key> <user@host> <app-name> [port]
+#   sh deploy.sh <oci-archive> <ssh-key> <user@host> <app-name>
 #
 # <user@host> goes to ssh untouched, so anything ~/.ssh/config knows how to reach
 # is a valid target -- a non-default port, a jump host, an alias. There is no
@@ -14,16 +14,25 @@
 # has debugged.
 #
 # The image is sideloaded with `podman load`, so the host trusts no remote
-# repository. It publishes on loopback only -- a bare `-p 8080:8080` binds every
-# interface, which on a real Droplet is the open internet with no ingress in
-# front of it. nginx reaches it over loopback; anyone else needs an SSH tunnel.
+# repository. It publishes on loopback only -- a bare `-p` binds every interface,
+# which on a real Droplet is the open internet with no ingress in front of it.
+# nginx reaches it over loopback; anyone else needs an SSH tunnel.
 set -u
 
-archive=${1:?usage: deploy.sh <oci-archive> <ssh-key> <user@host> <app-name> [port]}
-key=${2:?usage: deploy.sh <oci-archive> <ssh-key> <user@host> <app-name> [port]}
-target=${3:?usage: deploy.sh <oci-archive> <ssh-key> <user@host> <app-name> [port]}
-app=${4:?usage: deploy.sh <oci-archive> <ssh-key> <user@host> <app-name> [port]}
-port=${5:-8080}
+# Not a default and deliberately not an argument. The host's nginx proxies to
+# this exact port from two vhosts baked into the image -- the plain-HTTP one
+# rendered at first boot and the TLS one the renew-cert wrapper writes -- and
+# nothing here can reach into either: a deploy on any other port leaves a
+# container that answers and an ingress that 503s every request. The wait below
+# cannot catch it either, because it probes the port it just published rather
+# than the port nginx asks for. The image is the authority; test/deploy.test.sh
+# fails if the two ever stop agreeing.
+APP_PORT=8080
+
+archive=${1:?usage: deploy.sh <oci-archive> <ssh-key> <user@host> <app-name>}
+key=${2:?usage: deploy.sh <oci-archive> <ssh-key> <user@host> <app-name>}
+target=${3:?usage: deploy.sh <oci-archive> <ssh-key> <user@host> <app-name>}
+app=${4:?usage: deploy.sh <oci-archive> <ssh-key> <user@host> <app-name>}
 
 log() { printf '[ajo] %s\n' "$*"; }
 err() { printf '[ajo] [error] %s\n' "$*" >&2; }
@@ -34,11 +43,11 @@ case $app in
 		die "app name must be lowercase letters, digits and dashes: $app"
 		;;
 esac
-case $port in
-	'' | *[!0-9]*) die "port must be a number: $port" ;;
-esac
-[ "$port" -ge 1024 ] && [ "$port" -le 65535 ] ||
-	die "port must be between 1024 and 65535: $port"
+# A fifth argument used to choose the port. Refusing one is the whole point of
+# removing it: accepting and ignoring it would leave a caller believing the port
+# it passed is the one being served.
+[ "$#" -le 4 ] ||
+	die "deploy.sh takes four arguments -- the App's port is fixed at $APP_PORT"
 [ -f "$archive" ] && [ ! -L "$archive" ] ||
 	die "OCI archive is unavailable: $archive"
 [ -f "$key" ] && [ ! -L "$key" ] ||
@@ -121,7 +130,7 @@ remote "podman run -d --name '$app' \
 	--mount type=bind,src=/var/lib/ajo-state,dst=/ajo/state,ro=true \
 	--cap-drop=ALL --security-opt=no-new-privileges \
 	--read-only --tmpfs /tmp:size=8m \
-	-p 127.0.0.1:$port:$port \
+	-p 127.0.0.1:$APP_PORT:$APP_PORT \
 	'$image'" >/dev/null ||
 	die 'cannot start the App'
 deployed=yes
@@ -131,8 +140,8 @@ deployed=yes
 log 'waiting for it to answer'
 attempt=1
 while [ "$attempt" -le 30 ]; do
-	if remote "wget -q -O /dev/null -T 5 'http://127.0.0.1:$port/'" 2>/dev/null; then
-		log "$app answers on 127.0.0.1:$port"
+	if remote "wget -q -O /dev/null -T 5 'http://127.0.0.1:$APP_PORT/'" 2>/dev/null; then
+		log "$app answers on 127.0.0.1:$APP_PORT"
 		remote "podman ps --filter 'name=$app' --format '  {{.Names}}  {{.Status}}'"
 		exit 0
 	fi
@@ -141,4 +150,4 @@ while [ "$attempt" -le 30 ]; do
 done
 
 remote "podman logs '$app' 2>&1 | tail -10" || true
-die "$app never answered on 127.0.0.1:$port"
+die "$app never answered on 127.0.0.1:$APP_PORT"

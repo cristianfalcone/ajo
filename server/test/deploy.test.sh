@@ -3,8 +3,9 @@
 # host and starts nothing.
 #
 # What it holds the script to is what a deploy can get wrong quietly: publishing
-# an App on every interface, replacing a running App by accident, and reporting
-# success because a container started rather than because it answered.
+# an App on every interface, publishing it on a port the host's nginx does not
+# proxy to, replacing a running App by accident, and reporting success because a
+# container started rather than because it answered.
 set -eu
 
 export LC_ALL=C
@@ -16,6 +17,9 @@ esac
 test_dir=$(CDPATH='' cd -- "$test_parent" && pwd -P) ||
 	{ printf '[ajo] [error] deploy test: cannot resolve test directory\n' >&2; exit 1; }
 subject=$test_dir/../deploy/deploy.sh
+# Read, never executed: the vhost the App has to be reachable through lives in
+# the image builder, and no other suite sees both halves of that coupling.
+image_subject=$test_dir/../digitalocean-image.sh
 
 fail() {
 	printf '[ajo] [error] deploy test: %s\n' "$*" >&2
@@ -23,10 +27,19 @@ fail() {
 }
 
 [ -f "$subject" ] && [ ! -L "$subject" ] || fail 'deploy/deploy.sh is missing or unsafe'
+[ -f "$image_subject" ] && [ ! -L "$image_subject" ] ||
+	fail 'digitalocean-image.sh is missing or unsafe'
 for required_command in awk grep mktemp printf rm sh; do
 	command -v "$required_command" >/dev/null 2>&1 ||
 		fail "required command not found: $required_command"
 done
+
+# Taken from the subject rather than written here. A test that spells the port
+# out itself cannot tell agreement from a third copy of the same number.
+deploy_port=$(awk -F= '$1 == "APP_PORT" { print $2; exit }' "$subject")
+case $deploy_port in
+	'' | *[!0-9]*) fail 'cannot read APP_PORT from deploy/deploy.sh' ;;
+esac
 
 umask 077
 test_root=$(mktemp -d /tmp/ajo-deploy-test.XXXXXX) || fail 'cannot create test directory'
@@ -113,11 +126,40 @@ ok 'deploy succeeds when the App answers'
 
 # The one that would be invisible in production and catastrophic on a Droplet: a
 # bare -p binds every interface, and the host runs no ingress in front of it.
-grep -Fq -- '-p 127.0.0.1:8080:8080' "$calls" ||
+grep -Fq -- "-p 127.0.0.1:$deploy_port:$deploy_port" "$calls" ||
 	fail 'deploy did not publish on loopback only'
 grep -Eq -- '-p [0-9]+:[0-9]+' "$calls" &&
 	fail 'deploy published a port on every interface'
 ok 'deploy publishes on loopback, never on every interface'
+
+# Loopback is only half of it: the App also has to be on the port the host will
+# ask for. deploy.sh cannot edit nginx -- the vhost is rendered into the image at
+# first boot by render_ingress_site, and again for the TLS block by the
+# renew-cert wrapper, both as `proxy_pass http://127.0.0.1:8080;`. Let those
+# numbers drift apart and the deploy still reports success, because it probes the
+# port it published, while every request through the ingress gets the 503 that
+# means "no App here". Nothing that runs at deploy time can see both numbers.
+#
+# Counted with -o and not -c: -c counts matching lines, so two directives sharing
+# one line would let a divergent port hide behind an agreeing one.
+grep -Fq "proxy_pass http://127.0.0.1:$deploy_port;" "$image_subject" ||
+	fail "the image vhost does not proxy to the port deploy publishes: $deploy_port"
+image_proxies=$(grep -o -F 'proxy_pass http://127.0.0.1:' "$image_subject" | wc -l)
+agreeing_proxies=$(grep -o -F "proxy_pass http://127.0.0.1:$deploy_port;" "$image_subject" | wc -l)
+[ "$image_proxies" -eq "$agreeing_proxies" ] ||
+	fail "the image proxies to a port deploy does not publish: $agreeing_proxies of $image_proxies vhosts agree on $deploy_port"
+ok 'deploy publishes the exact port the image vhost proxies to'
+
+# The retired argument had a second job nothing replaced. Its validation refused
+# 80, 443 and 0, and the constant that took its place inherited none of that:
+# rootless podman cannot bind below 1024, and nginx in the same image already
+# owns 80.
+case $deploy_port in
+	'' | *[!0-9]*) fail "the App port is not a number: $deploy_port" ;;
+esac
+[ "$deploy_port" -ge 1024 ] && [ "$deploy_port" -le 65535 ] ||
+	fail "the App port is one rootless podman cannot bind: $deploy_port"
+ok 'the App port stays in the unprivileged range'
 
 for hardening in '--cap-drop=ALL' '--security-opt=no-new-privileges' '--read-only' 'ro=true'; do
 	grep -Fq -- "$hardening" "$calls" ||
@@ -187,11 +229,17 @@ for bad_name in 'Admin' 'admin_app' '-admin' 'admin-'; do
 done
 ok 'deploy refuses an app name that is not a plain lowercase token'
 
-for bad_port in 80 443 0 99999 http; do
-	run_deploy "$archive" "$key" ajo-ops@host admin "$bad_port"
-	[ "$deploy_status" -ne 0 ] ||
-		fail "deploy accepted a port it cannot bind unprivileged: $bad_port"
-done
-ok 'deploy refuses a privileged or malformed port'
+# The grave of the port argument. It was reachable, documented and validated,
+# and still could not work: the image's vhost is the authority and no argument
+# can move it. Accepting a fifth argument and ignoring it would be the same bug
+# wearing a quieter face -- a caller that passes 9090, sees success and believes
+# 9090 is what the host serves.
+run_deploy "$archive" "$key" ajo-ops@host admin 9090
+[ "$deploy_status" -ne 0 ] || fail 'deploy accepted an argument it cannot honour'
+grep -Fq 'port is fixed' "$test_root/err" ||
+	fail 'deploy did not say the port is not the caller to choose'
+grep -Fq 'podman run' "$calls" &&
+	fail 'deploy started an App for a call it had already rejected'
+ok 'deploy refuses a port argument instead of silently ignoring it'
 
 printf '[ajo] deploy contract passed: %s cases\n' "$passed"
