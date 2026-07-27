@@ -11,8 +11,8 @@
 # and this does not replace it. Both, or neither is enough.
 #
 # A dangling record pointing at an address the provider recycles is not
-# untidiness, it is a subdomain takeover, so the id goes to disk before anything
-# is verified.
+# untidiness, it is a subdomain takeover, so the state file is proven writable
+# before the record exists, and the id goes to disk before anything is verified.
 set -u
 
 AJO_DNS_ZONE=${AJO_DNS_ZONE:-ajo.dev}
@@ -76,6 +76,22 @@ case $zone_id in
 esac
 log "zone $AJO_DNS_ZONE resolved"
 
+# The eraser can only reach what is in the state file, so a record that exists
+# and was never written there is a live name nobody owns. Cloudflare mints the
+# id, so "on disk before the resource" is only half reachable -- this is the half
+# that is: prove the append while nothing has been created yet. A read-only file,
+# a full filesystem or a state directory that went away then fails here at no
+# cost, instead of one call later with a live record and nowhere to put its id.
+# It sits immediately before the POST so that window is as small as it gets.
+#
+# What keeps the crumb out of the eraser is the `#`, not the missing id:
+# cleanup.sh keys on the FIRST tab-field, so `# dns` never matches a kind and a
+# row that said `dns <name>` would be handing it a name to delete. The crumb is
+# for the human who reads the state file after a crash and needs to know which
+# name to go looking for.
+printf '# dns %s %s\n' "$name" "$address" >> "$state" ||
+	die "cannot record to the state file: $state"
+
 # proxied:false is not a preference. With Cloudflare in front, TLS terminates at
 # their edge and an ACME http-01 challenge is answered by them, so the
 # certificate this project is trying to prove it can obtain would never be
@@ -94,5 +110,11 @@ case $record_id in
 		exit 1
 		;;
 esac
-printf 'dns\t%s\n' "$record_id" >> "$state"
+# Past this point the record is billing nobody but it is answering everybody, so
+# a failed append is not a warning. Say the id out loud: it is the only copy left.
+printf 'dns\t%s\n' "$record_id" >> "$state" || {
+	err "created record $record_id and CANNOT record it in $state"
+	err "delete it by hand now -- $name resolves and nothing owns it"
+	exit 1
+}
 log "$name -> $address (record $record_id, ttl 60, not proxied)"

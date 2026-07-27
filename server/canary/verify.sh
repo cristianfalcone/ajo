@@ -62,7 +62,13 @@ if [ -n "$protected" ]; then
 		exit 1
 	fi
 	printf '[ajo] everything below had to survive the canary:\n'
-	while IFS='	' read -r protected_kind protected_id; do
+	# The `|| [ -n "$protected_kind" ]` is not decoration: without it a last row
+	# written with no trailing newline is read into the variables and then
+	# silently dropped. What gets dropped here is a production resource, and the
+	# canary that destroyed it is reported as clean.
+	while IFS='	' read -r protected_kind protected_id ||
+		[ -n "$protected_kind" ]
+	do
 		[ -n "$protected_kind" ] || continue
 		case $protected_kind in
 			'#'*) continue ;;

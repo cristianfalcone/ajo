@@ -1,11 +1,19 @@
 #!/bin/sh
-# Contract suite for the canary tooling. Runs against a fake doctl, so it never
-# touches an account and never costs anything.
+# Contract suite for the canary tooling. Runs against a fake doctl and a fake
+# curl, so it never touches an account, never touches a zone, and never costs
+# anything.
 #
 # The property under test is the one the safety floor cares about: the eraser can
 # only reach resources whose IDs were written to the state file. A live host is
 # safe not because the script is careful with names, but because there is no path
 # from a name to a delete at all.
+#
+# That property has a creating half, and it is an ORDERING: a resource that came
+# into existence before the state file could name it is a resource nothing can
+# erase, which is the one-session cleanup broken at the only moment it matters.
+# Order is not visible in the files afterwards -- both orders leave the same two
+# lines on disk -- so the fakes log every call and snapshot the state file at the
+# instant of the create, and the assertions read that.
 set -eu
 
 export LC_ALL=C
@@ -113,6 +121,88 @@ esac
 FAKE
 chmod 0755 "$fake_bin/doctl"
 
+# The Cloudflare half, same shape: the world is files, every invocation is
+# logged, nothing leaves the machine. It also copies the state file at the moment
+# a record is created, because that is the only place the ordering is observable
+# -- after the call returns, "recorded then created" and "created then recorded"
+# look identical.
+cat > "$fake_bin/curl" <<'FAKE'
+#!/bin/sh
+method=GET
+url=
+body=
+while [ "$#" -gt 0 ]; do
+	case $1 in
+		-X) shift; method=${1:-GET} ;;
+		-H) shift ;;
+		--data) shift; body=${1:-} ;;
+		-s) ;;
+		*) url=$1 ;;
+	esac
+	shift
+done
+printf 'curl %s %s\n' "$method" "$url" >> "$AJO_FAKE_CALLS"
+
+world=$AJO_FAKE_WORLD
+
+case $url in
+	*'zones?name='*)
+		# Losing the state file here rather than at the POST is what makes the
+		# guard on the breadcrumb observable: dns.sh resolves the zone before it
+		# writes the crumb, so this fires while the crumb is still ahead of it
+		# and no record exists yet.
+		if [ "${AJO_FAKE_LOSE_STATE_EARLY:-0}" = 1 ] &&
+			[ -n "${AJO_FAKE_WATCH:-}" ]
+		then
+			rm -f -- "$AJO_FAKE_WATCH"
+			mkdir -p -- "$AJO_FAKE_WATCH"
+		fi
+		printf '{"result":[{"id":"aa11bb22cc33dd44ee55ff6600000001","name":"ajo.dev"}],"success":true}\n'
+		exit 0
+		;;
+esac
+
+record=${url##*/dns_records}
+record=${record#/}
+
+case $method in
+	POST)
+		if [ -n "${AJO_FAKE_WATCH:-}" ] && [ -f "${AJO_FAKE_WATCH:-}" ]; then
+			cp -- "$AJO_FAKE_WATCH" "$AJO_FAKE_WATCH.at-create"
+		fi
+		# Losing the state file exactly here is the failure the ordering exists
+		# for: the record is about to be real and its id has nowhere to go.
+		if [ "${AJO_FAKE_LOSE_STATE:-0}" = 1 ]; then
+			rm -f -- "$AJO_FAKE_WATCH"
+			mkdir -p -- "$AJO_FAKE_WATCH"
+		fi
+		seq=$(cat "$world/.dns-seq" 2>/dev/null || echo 0)
+		seq=$((seq + 1))
+		printf '%s' "$seq" > "$world/.dns-seq"
+		new=$(printf 'ff00ee11dd22cc33bb44aa5500000%03d' "$seq")
+		printf '%s' "$body" > "$world/dnsrecord.$new"
+		printf '{"result":{"id":"%s"},"success":true}\n' "$new"
+		;;
+	DELETE)
+		[ -f "$world/dnsrecord.$record" ] || {
+			printf '{"result":null,"success":false}\n'
+			exit 0
+		}
+		rm -f -- "$world/dnsrecord.$record"
+		printf '{"result":{"id":"%s"},"success":true}\n' "$record"
+		;;
+	GET)
+		[ -f "$world/dnsrecord.$record" ] || {
+			printf '{"result":null,"success":false}\n'
+			exit 0
+		}
+		printf '{"result":{"id":"%s"},"success":true}\n' "$record"
+		;;
+	*) exit 1 ;;
+esac
+FAKE
+chmod 0755 "$fake_bin/curl"
+
 PATH=$fake_bin:$PATH
 export PATH AJO_FAKE_CALLS AJO_FAKE_WORLD
 AJO_FAKE_CALLS=$calls
@@ -122,7 +212,7 @@ reset_world() {
 	rm -rf -- "$world" "$calls"
 	mkdir -p "$world"
 	: > "$calls"
-	unset AJO_FAKE_DELETE_LIES 2>/dev/null || true
+	unset AJO_FAKE_DELETE_LIES AJO_FAKE_WATCH AJO_FAKE_LOSE_STATE 2>/dev/null || true
 }
 
 exists() { printf '%s' "$2" > "$world/$1.$2"; }
@@ -136,7 +226,11 @@ ok() {
 
 run_cleanup() {
 	set +e
-	sh "$canary_dir/cleanup.sh" "$@" > "$test_root/out" 2> "$test_root/err"
+	# The fake curl dials nothing, but the base URL is a closed loopback port
+	# anyway: if the fake ever stopped shadowing the real one, this has to fail,
+	# not reach an API with a token in its hand.
+	CF_API_TOKEN=fake AJO_DNS_API=http://127.0.0.1:1 \
+		sh "$canary_dir/cleanup.sh" "$@" > "$test_root/out" 2> "$test_root/err"
 	cleanup_status=$?
 	set -e
 }
@@ -255,6 +349,21 @@ grep -Fq 'PROTECTED DROPLET' "$test_root/err" ||
 	fail 'verify did not name the missing protected droplet'
 ok 'verify fails when a protected resource was destroyed'
 
+# A file whose last line has no trailing newline is what an editor, a heredoc or
+# a `printf` without the final \n produces. Read without the `|| [ -n ... ]`
+# guard, that row is read into the variables and then dropped -- and it is the
+# LAST row, so the resource nobody checked is whichever one was added most
+# recently. The droplet exists here so only the unterminated row can fail.
+reset_world
+exists droplet 123456789
+printf 'droplet\t123456789\nssh-key\t222' > "$test_root/protected.tsv"
+run_verify ajo-canary "$test_root/protected.tsv"
+[ "$verify_status" -ne 0 ] ||
+	fail 'VERIFY SKIPPED THE LAST PROTECTED ROW BECAUSE IT HAD NO TRAILING NEWLINE'
+grep -Fq 'PROTECTED SSH KEY' "$test_root/err" ||
+	fail 'verify did not name the missing protected ssh key'
+ok 'verify reads the last protected row even with no trailing newline'
+
 reset_world
 run_verify 'ajo canary; rm -rf /'
 [ "$verify_status" -ne 0 ] || fail 'verify accepted an unsafe mark'
@@ -290,6 +399,7 @@ run_dns() {
 	set -e
 }
 
+reset_world
 : > "$test_root/dns-state.tsv"
 for outside in \
 	'canary.example.com' \
@@ -306,9 +416,12 @@ done
 ok 'dns.sh refuses every name that is not inside its one zone'
 
 # The refusal has to happen before the network, not after: a name that reaches an
-# API call has already left the guard behind.
+# API call has already left the guard behind. The call log says so directly now,
+# instead of being inferred from an empty state file.
 [ ! -s "$test_root/dns-state.tsv" ] ||
 	fail 'dns.sh recorded something while refusing'
+grep -q '^curl ' "$calls" &&
+	fail 'dns.sh reached the API while refusing a name outside the zone'
 ok 'dns.sh reaches no API and records nothing when it refuses'
 
 for malformed in 'CANARY.ajo.dev' 'a b.ajo.dev' '-x.ajo.dev'; do
@@ -337,9 +450,147 @@ printf '%s\n' "$(cat "$canary_dir/cleanup.sh")" |
 	fail 'cleanup.sh does not delete the DNS record before the Droplet holding its address'
 ok 'cleanup.sh owns DNS records and removes them before the address is recycled'
 
+# The rest of the dependency order, by position rather than by presence. The
+# Droplet holds the image and the tag is the handle that finds everything else,
+# so an image deleted while its Droplet still runs is a delete that can be
+# refused, and a tag deleted first is a teardown that dies halfway with nothing
+# left to search by.
+delete_order=$(awk '/^for kind in/ {
+	sub(/^for kind in /, ""); sub(/; do$/, ""); print; exit }' \
+	"$canary_dir/cleanup.sh")
+
+order_position() {
+	position=0
+	for order_kind in $delete_order; do
+		position=$((position + 1))
+		if [ "$order_kind" = "$1" ]; then
+			printf '%s\n' "$position"
+			return 0
+		fi
+	done
+	return 1
+}
+
+order_count=0
+for order_kind in $delete_order; do
+	order_count=$((order_count + 1))
+done
+at_droplet=$(order_position droplet) || fail 'cleanup.sh does not delete droplets'
+at_image=$(order_position image) || fail 'cleanup.sh does not delete images'
+at_tag=$(order_position tag) || fail 'cleanup.sh does not delete tags'
+[ "$at_droplet" -lt "$at_image" ] ||
+	fail 'cleanup.sh deletes the image before the Droplet that holds it'
+[ "$at_tag" -eq "$order_count" ] ||
+	fail 'cleanup.sh drops the recovery handle before the resources it finds'
+ok 'cleanup.sh erases in dependency order: the holder before the held, tag last'
+
+# --- dns.sh: recorded before it exists --------------------------------------
+
+# The creating half of the floor row. cleanup.sh can only reach ids that are in
+# the state file, so a create that lands before the state file can name it is a
+# resource with no eraser -- and DNS is the worst kind, because the address it
+# points at gets recycled to somebody else.
+#
+# 203.0.113.0/24 is TEST-NET-3. Nothing here may look like an address the project
+# has ever used.
+reset_world
+dns_state=$test_root/dns-order.tsv
+: > "$dns_state"
+rm -f -- "$dns_state.at-create"
+AJO_FAKE_WATCH=$dns_state
+export AJO_FAKE_WATCH
+run_dns add canary.ajo.dev 203.0.113.9 "$dns_state"
+[ "$dns_status" -eq 0 ] ||
+	fail "dns.sh failed against the fake API: $(cat "$test_root/err")"
+[ -f "$dns_state.at-create" ] ||
+	fail 'no record was created, so nothing here exercised the ordering'
+grep -Fq 'canary.ajo.dev' "$dns_state.at-create" ||
+	fail 'DNS.SH CREATED A RECORD BEFORE THE STATE FILE COULD NAME IT'
+ok 'dns.sh writes to the state file before the record exists, not after'
+
+# And the id it writes has to be the id the eraser consumes. A row the eraser
+# cannot parse is indistinguishable from no row at all, and every other case here
+# would still be green.
+[ "$(grep -c '^dns	' "$dns_state")" = 1 ] ||
+	fail 'dns.sh did not record exactly one dns row'
+created_id=$(awk -F'\t' '$1 == "dns" { print $2 }' "$dns_state")
+[ -f "$world/dnsrecord.$created_id" ] ||
+	fail 'the id dns.sh recorded is not the record it created'
+grep -Fq '"content":"203.0.113.9"' "$world/dnsrecord.$created_id" ||
+	fail 'the created record does not carry the address it was given'
+run_cleanup "$dns_state"
+[ "$cleanup_status" -eq 0 ] ||
+	fail "cleanup failed on a state file dns.sh wrote: $(cat "$test_root/err")"
+[ ! -e "$world/dnsrecord.$created_id" ] ||
+	fail 'cleanup did not erase the record dns.sh created'
+ok 'the id dns.sh records is exactly the id cleanup.sh erases'
+
+# The breadcrumb is a comment on purpose, and this is the writer and the eraser
+# held together: hand cleanup.sh exactly what dns.sh left behind, minus the id
+# row, and it must find nothing to do. A crumb that parsed as a kind row would be
+# handing the eraser a NAME, which is the one input the floor row says it must
+# never have.
+# The filter is allowed to come back empty, and then this case has to say so
+# rather than end the suite: under `set -e` a grep that matches nothing exits
+# non-zero, and the operator would get a bare exit with no [ajo] [error] line.
+if ! grep -v '^dns	' "$dns_state" > "$test_root/crumbs.tsv"; then
+	: > "$test_root/crumbs.tsv"
+fi
+[ -s "$test_root/crumbs.tsv" ] ||
+	fail 'dns.sh left no breadcrumb, or left one the eraser reads as a row'
+reset_world
+run_cleanup "$test_root/crumbs.tsv"
+[ "$cleanup_status" -eq 0 ] ||
+	fail 'cleanup failed on a state file holding only a breadcrumb'
+[ ! -s "$calls" ] ||
+	fail 'A BREADCRUMB IN THE STATE FILE REACHED AN API CALL'
+ok 'the breadcrumb dns.sh leaves behind is never a delete target'
+
+# The window the ordering cannot close: Cloudflare mints the id, so between the
+# record existing and the id being on disk there is nothing but this append. If
+# it fails, the run has to die saying the id out loud -- it is the only copy.
+reset_world
+dns_lost=$test_root/dns-lost.tsv
+: > "$dns_lost"
+AJO_FAKE_WATCH=$dns_lost
+AJO_FAKE_LOSE_STATE=1
+export AJO_FAKE_WATCH AJO_FAKE_LOSE_STATE
+run_dns add canary.ajo.dev 203.0.113.9 "$dns_lost"
+unset AJO_FAKE_LOSE_STATE
+[ "$dns_status" -ne 0 ] ||
+	fail 'dns.sh reported success after creating a record it could not record'
+orphan=
+for entry in "$world"/dnsrecord.*; do
+	[ -e "$entry" ] || continue
+	orphan=${entry##*/dnsrecord.}
+done
+[ -n "$orphan" ] || fail 'the fake never created the record'
+grep -Fq "$orphan" "$test_root/err" ||
+	fail 'dns.sh did not name the record it orphaned'
+ok 'dns.sh fails closed, and names the record, when the id cannot be recorded'
+
+# The window the ordering CAN close, and the reason the breadcrumb exists at all:
+# a state file that will not accept a write has to stop the run before anything
+# is created, not after. Proving the crumb was written is not the same as
+# proving a crumb that fails stops anything.
+reset_world
+dns_early=$test_root/dns-early.tsv
+: > "$dns_early"
+AJO_FAKE_WATCH=$dns_early
+AJO_FAKE_LOSE_STATE_EARLY=1
+export AJO_FAKE_WATCH AJO_FAKE_LOSE_STATE_EARLY
+run_dns add canary.ajo.dev 203.0.113.9 "$dns_early"
+unset AJO_FAKE_LOSE_STATE_EARLY
+[ "$dns_status" -ne 0 ] ||
+	fail 'dns.sh survived a state file that stopped accepting writes'
+grep -q '^curl POST' "$calls" &&
+	fail 'DNS.SH CREATED A RECORD THE STATE FILE HAD ALREADY REFUSED TO NAME'
+ok 'dns.sh refuses to create anything once the state file stops accepting writes'
+
 # Live account identifiers belong in the ignored snapshots, not in a tracked
-# file. A hardcoded id here is both an inventory leak and a loaded gun.
-for canary_script in cleanup.sh verify.sh; do
+# file. A hardcoded id here is both an inventory leak and a loaded gun, and
+# dns.sh is where an address would land most naturally of the three.
+for canary_script in cleanup.sh verify.sh dns.sh; do
 	if grep -Eq '[0-9]{8,}' "$canary_dir/$canary_script"; then
 		fail "canary/$canary_script carries what looks like a live account id"
 	fi
