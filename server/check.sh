@@ -287,7 +287,11 @@ $script_files
 EOF
 fi
 
+# check.sh is in this list like everything else. It was not, and test/check.sh
+# stopped running without anyone noticing -- the gate that guards every other
+# contract was the one subject whose own contract test nothing executed.
 contract_tests='
+check.sh
 test.test.sh
 inputs.test.sh
 build.test.sh
@@ -318,7 +322,12 @@ check_floor() {
 
 	floor_status=0
 	floor_rows=0
-	while IFS='	' read -r kind id tier state evidence trigger rest; do
+	# The `|| [ -n "$kind" ]` is not decoration: without it a last row written
+	# without a trailing newline is read into the variables and then silently
+	# dropped, so the floor would shrink by one row and still pass.
+	while IFS='	' read -r kind id tier state evidence trigger rest ||
+		[ -n "$kind" ]
+	do
 		[ "$kind" = floor ] || continue
 		floor_rows=$((floor_rows + 1))
 
@@ -327,12 +336,27 @@ check_floor() {
 			if [ -z "$evidence" ] || [ "$evidence" = '-' ]; then
 				printf '%s: armed row names no evidence\n' "$id"
 				floor_status=1
-			elif [ ! -e "$repo_root/$evidence" ]; then
-				printf '%s: evidence does not exist: %s\n' "$id" "$evidence"
+			elif [ ! -f "$repo_root/$evidence" ] ||
+				[ -L "$repo_root/$evidence" ]
+			then
+				printf '%s: evidence is not a regular file: %s\n' "$id" "$evidence"
+				floor_status=1
+			elif ! floor_evidence=$(git -c core.quotePath=false \
+				-C "$repo_root" ls-files --cached --others \
+				--exclude-standard -- "$evidence")
+			then
+				printf '%s: cannot enumerate evidence: %s\n' "$id" "$evidence"
+				floor_status=1
+			elif [ -z "$floor_evidence" ]; then
+				# armed_requires says "never ignored local context", and nothing
+				# checked it: the old test was `-e`, satisfied by anything on
+				# disk, including `ai/`, which does not survive a clone. A row
+				# armed on a file nobody else can read is armed on nothing.
+				printf '%s: evidence is not publishable: %s\n' "$id" "$evidence"
 				floor_status=1
 			fi
 			;;
-		pending | deferred)
+		deferred)
 			if [ -z "$trigger" ] || [ "$trigger" = '-' ]; then
 				printf '%s: %s row names no trigger\n' "$id" "$state"
 				floor_status=1

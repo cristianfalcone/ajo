@@ -554,6 +554,135 @@ do
 		grep -Fq "$state_atomic_contract" ||
 		fail "sealed image atomic host-state contract omits: $state_atomic_contract"
 done
+# Floor row B3, the eight steps. It says outright that rename atomicity comes
+# from the kernel and not from this code, so what is verifiable here is the
+# structure plus a digest round-trip -- and that is what follows.
+#
+# The primitive is one prologue and TWO bodies: host_key branches off and returns
+# before the common tail, with its own keygen, two files and a rollback. A test
+# written from the eight steps alone would cover five kinds and skip the riskiest
+# one, so both are checked.
+atomic_case_labels() {
+	printf '%s\n' "$atomic_write_body" | awk -v want="$1" '
+		$0 == "\tcase $atomic_kind in" { block++; inside = 1; next }
+		inside && $0 == "\tesac" { inside = 0; next }
+		inside && block == want && /^\t\t[a-z_*|]+\)/ {
+			label = $0
+			sub(/^\t\t/, "", label)
+			sub(/\).*/, "", label)
+			printf "%s%s", separator, label
+			separator = " "
+		}
+		END { printf "\n" }
+	'
+}
+# The dispatcher decides everything a kind gets. The other three blocks are where
+# a seventh kind would silently lose its content writer or -- worse -- its
+# validator and publish unchecked, which is the one mistake here that no runtime
+# check downstream would catch.
+[ "$(atomic_case_labels 1)" = \
+	'machine_id host_key hostname authorized_keys receipt state *' ] ||
+	fail 'sealed image atomic primitive dispatches an unexpected set of kinds'
+for atomic_block in 2 3 4; do
+	[ "$(atomic_case_labels "$atomic_block")" = \
+		'machine_id hostname authorized_keys receipt state' ] ||
+		fail "sealed image atomic primitive case block $atomic_block does not cover every kind"
+done
+
+atomic_tail_start=$(printf '%s\n' "$atomic_write_body" |
+	awk '$0 == "\t\treturn 0" { print NR + 1; exit }') ||
+	fail 'cannot locate the sealed image atomic common tail'
+[ -n "$atomic_tail_start" ] ||
+	fail 'sealed image atomic primitive has no host-key early return'
+
+atomic_marker() {
+	atomic_marker_line=$(printf '%s\n' "$atomic_write_body" |
+		awk -v marker="$1" -v from="$2" -v upto="$3" '
+			NR >= from && (upto == 0 || NR < upto) &&
+				index($0, marker) { print NR; exit }
+		')
+	[ -n "$atomic_marker_line" ] ||
+		fail "sealed image atomic primitive omits: $1"
+	printf '%s\n' "$atomic_marker_line"
+}
+
+# The common tail, in the order the eight steps require. Ordering is the whole
+# point: a digest taken after the rename proves nothing, and a rename that
+# precedes the validator publishes whatever was written.
+# shellcheck disable=SC2016
+atomic_step_digest=$(atomic_marker 'atomic_digest=$(file_digest "$atomic_temp")' \
+	"$atomic_tail_start" 0)
+# shellcheck disable=SC2016
+atomic_step_state=$(atomic_marker '[ "$atomic_state" = "$atomic_owner:${atomic_mode#0}:regular file" ]' \
+	"$atomic_tail_start" 0)
+# shellcheck disable=SC2016
+atomic_step_sync_temp=$(atomic_marker 'busybox sync "$atomic_temp"' \
+	"$atomic_tail_start" 0)
+# shellcheck disable=SC2016
+atomic_step_rename=$(atomic_marker 'busybox mv -f -- "$atomic_temp" "$atomic_target"' \
+	"$atomic_tail_start" 0)
+# shellcheck disable=SC2016
+atomic_step_sync_parent=$(atomic_marker 'busybox sync "$atomic_parent"' \
+	"$atomic_step_rename" 0)
+# shellcheck disable=SC2016
+atomic_step_reread=$(atomic_marker 'published_digest=$(file_digest "$atomic_target")' \
+	"$atomic_tail_start" 0)
+# shellcheck disable=SC2016
+atomic_step_compare=$(atomic_marker '[ "$published_digest" = "$atomic_digest" ]' \
+	"$atomic_tail_start" 0)
+[ "$atomic_step_digest" -lt "$atomic_step_state" ] &&
+	[ "$atomic_step_state" -lt "$atomic_step_sync_temp" ] &&
+	[ "$atomic_step_sync_temp" -lt "$atomic_step_rename" ] &&
+	[ "$atomic_step_rename" -lt "$atomic_step_sync_parent" ] &&
+	[ "$atomic_step_sync_parent" -lt "$atomic_step_reread" ] &&
+	[ "$atomic_step_reread" -lt "$atomic_step_compare" ] ||
+	fail 'sealed image atomic primitive performs the eight steps out of order'
+
+# The host-key body. It publishes the public half first on purpose: an interrupted
+# publish then leaves a public key with no private one, and the prologue refuses
+# to run again while either exists, so the host fails closed instead of booting
+# with a key nobody can prove it owns.
+# shellcheck disable=SC2016
+atomic_key_validate=$(atomic_marker 'validate_host_key_pair "$atomic_temp" "$atomic_public_temp"' \
+	1 "$atomic_tail_start")
+# shellcheck disable=SC2016
+atomic_key_publish_public=$(atomic_marker 'busybox mv -f -- "$atomic_public_temp" "$host_public_path"' \
+	1 "$atomic_tail_start")
+# shellcheck disable=SC2016
+atomic_key_publish_private=$(atomic_marker 'busybox mv -f -- "$atomic_temp" "$host_key_path"' \
+	1 "$atomic_tail_start")
+# shellcheck disable=SC2016
+atomic_key_compare=$(atomic_marker '[ "$published_private_digest" != "$new_private_digest" ]' \
+	1 "$atomic_tail_start")
+[ "$atomic_key_validate" -lt "$atomic_key_publish_public" ] &&
+	[ "$atomic_key_publish_public" -lt "$atomic_key_publish_private" ] &&
+	[ "$atomic_key_publish_private" -lt "$atomic_key_compare" ] ||
+	fail 'sealed image atomic host-key body publishes before it validates'
+
+# Once the public half is on disk, every failure has to undo it. A bare return
+# there is how a host ends up with a public key whose private half was thrown
+# away -- and the prologue would then refuse to ever regenerate it.
+#
+# The region starts at the assignment that clears the temp, not at the rename:
+# the rename's own failure branch discards temps and returns, correctly, because
+# nothing was published yet.
+# shellcheck disable=SC2016
+atomic_key_published=$(atomic_marker 'atomic_public_temp=' \
+	"$atomic_key_publish_public" "$atomic_tail_start")
+printf '%s\n' "$atomic_write_body" |
+	awk -v from="$atomic_key_published" -v upto="$atomic_tail_start" '
+		NR < from || NR >= upto { next }
+		index($0, "remove_new_host_key") { rolled_back = NR }
+		$0 ~ /^[\t ]*return 1$/ {
+			if (rolled_back < NR - 3) {
+				bare = NR
+				exit
+			}
+		}
+		END { exit bare ? 1 : 0 }
+	' ||
+	fail 'sealed image atomic host-key body can fail after publishing without rolling back'
+
 publish_receipt_body=$(function_body publish_receipt) ||
 	fail 'cannot inspect sealed image receipt publication'
 printf '%s\n' "$publish_receipt_body" |
@@ -657,10 +786,13 @@ for runlevel_service in \
 	boot:bootmisc \
 	boot:syslog \
 	boot:hostname \
+	boot:iptables \
 	default:local \
 	default:networking \
 	default:ajo-first-boot \
 	default:sshd \
+	default:nginx \
+	default:crond \
 	shutdown:killprocs \
 	shutdown:mount-ro
 do
@@ -753,10 +885,19 @@ hostname_fixture=$test_root/hostname-fixture
 # the 503 mapping a host with no App answers 502, which blames the App for not
 # existing; and without the challenge location the certificate half of L16 has
 # nowhere to put a token.
+#
+# The port is read out of deploy.sh rather than written here. deploy/deploy.sh is
+# the single source for it and test/deploy.test.sh holds the two ends together;
+# a third literal in this file would be a third place for them to drift apart.
+render_app_port=$(awk -F= '$1 == "APP_PORT" { print $2; exit }' \
+	"$script_dir/../deploy/deploy.sh")
+case $render_app_port in
+	'' | *[!0-9]*) fail 'cannot read APP_PORT from deploy/deploy.sh' ;;
+esac
 render_body=$(function_body render_ingress_site) ||
 	fail 'cannot inspect the rendered ingress site'
 for render_directive in \
-	'proxy_pass http://127.0.0.1:8080;' \
+	"proxy_pass http://127.0.0.1:$render_app_port;" \
 	'error_page 502 504 = @absent;' \
 	'return 503;' \
 	'alias /var/www/acme/;'
@@ -861,8 +1002,12 @@ printf '%s\n' "$render_body" | grep -Fq 'render_acme_authority "$AJO_ACME_AUTHOR
 # Nothing in the repository can test the rescue environment. What it can test is
 # the shape that made the rescue environment able to read us, which is the thing
 # a future change would break.
-disk_layout=$(function_body create_disk_image) ||
-	disk_layout=$(printf '%s\n' "$(cat "$image_subject")")
+# No fallback to the whole module. This used to degrade to grepping all of
+# digitalocean-image.sh if the function could not be found, and `label: gpt`
+# matches somewhere in 4,500 lines no matter where the layout moved -- so the
+# guard would have gone quiet exactly when the thing it guards was renamed.
+disk_layout=$(function_body partition_image) ||
+	fail 'cannot inspect the sealed image disk layout'
 printf '%s\n' "$disk_layout" | grep -Fq "'label: gpt'" ||
 	fail 'sealed image no longer builds a GPT, which out-of-band recovery relies on'
 printf '%s\n' "$disk_layout" | grep -Fq 'name=root,type=L' ||

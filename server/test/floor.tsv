@@ -1,9 +1,8 @@
 contract	ajo.floor.contract.v1
 meta	source	ai/floor.md
 meta	ledger	ai/ledger.md
-meta	states	armed pending deferred
+meta	states	armed deferred
 meta	armed_requires	an existing PUBLISHABLE evidence path, never ignored local context
-meta	pending_requires	an owning step in ai/now.md
 meta	deferred_requires	a non-empty re-arming trigger
 floor	A1	A	armed	test/smoke.sh	-	never fetch user-data or vendor-data; the observed request set must be exactly the three leaves
 floor	A2	A	armed	digitalocean-image.sh	-	zero reusable credentials, host keys or machine-id in the image
@@ -12,7 +11,7 @@ floor	A4	A	armed	check.sh	-	no secrets in code, image, logs, fixtures, docs or o
 floor	B1	B	armed	test/smoke.sh	-	unique machine-id and Ed25519 host key per instance, preserved across reboot
 floor	B2	B	armed	test/smoke.sh	-	first boot fails closed on the sampled failure paths
 floor	B2R	B	deferred	-	the harness gains a way to read /var/lib/ajo/first-boot.receipt from outside a booted clone	the durable half of fail-closed: no failure path writes a ready Receipt to disk
-floor	B3	B	pending	-	the eight steps are verified by structural inspection plus a digest round-trip, accepting that rename atomicity is inherited from the kernel	atomic write primitive for every sensitive file
+floor	B3	B	armed	test/build.test.sh	-	atomic write primitive for every sensitive file
 floor	B4	B	armed	test/build.test.sh	-	key-only access, root and password closed
 floor	B5	B	armed	test/build.test.sh	-	serial getty wired for out-of-band recovery; the drill itself is L14
 floor	B6	B	armed	test/smoke.sh	-	nginx rejects unknown Host and direct-IP; IMDS unreachable from containers
@@ -32,3 +31,5 @@ floor	L12	B	deferred	-	the first external user	100 zero-error canary cycles, RPO
 floor	L13	C	deferred	-	a second concrete profile proves the same contract	generic provider seam
 floor	L14	B	armed	test/build.test.sh	-	out-of-band recovery: the drill is done; the test guards the disk layout it needs
 floor	L15	C	deferred	-	step 3 restores booting, so a guest can be measured again	guest resource budgets: idle RSS, OpenRC counts, reserved filesystem, installed bytes
+floor	L16	B	armed	test/smoke.sh	-	renewal fails closed and stays scheduled: a failed order never reloads nginx, and run-parts reaches the wrapper
+floor	L16R	B	deferred	-	a host outlives its certificate, so a renewal has to succeed unattended for the first time	the successful half: acme-client exit 0 reloads nginx and the next generation is served
