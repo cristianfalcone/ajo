@@ -142,6 +142,26 @@ grep -Fq 'digitalocean' "$stdout_file" ||
 	fail 'help omitted the active profile'
 log 'help passed'
 
+# The frozen AWS, Azure and GCP profiles were removed rather than repaired: they
+# fetched provider user-data and executed it as root, and baked reusable SSH host
+# keys into every image, which are floor rows A1 and A2 respectively. Nothing
+# tested them and only build.sh reached them.
+#
+# This is here so they cannot come back by accident. A second profile is welcome
+# when L13 fires; it will be written against the sealed builder, not restored
+# from what used to be under providers/.
+for retired_provider in aws azure gcp all; do
+	run_build "$retired_provider"
+	[ "$build_status" -eq 2 ] ||
+		fail "build.sh accepted a retired provider: $retired_provider"
+	grep -Fq '[ajo] [error] unknown provider: expected digitalocean' \
+		"$stderr_file" ||
+		fail "build.sh rejected $retired_provider for the wrong reason"
+done
+grep -Eq 'aws|azure|gcp' "$fixture/build.sh" &&
+	fail 'build.sh still names a retired provider'
+log 'retired providers rejected'
+
 run_build digitalocean
 [ "$build_status" -eq 1 ] ||
 	fail 'unsealed source did not fail'

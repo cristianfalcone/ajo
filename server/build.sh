@@ -33,15 +33,10 @@ Build an Alpine Linux image for one provider profile.
 Requires a prepared Alpine Linux builder.
 
 Providers:
-  digitalocean  active sealed HostImage profile (default)
-  aws           frozen legacy profile
-  azure         frozen legacy profile
-  gcp           frozen legacy profile
-  all           legacy multi-provider build
+  digitalocean  sealed HostImage profile (default, and the only one)
 
 Example:
   $PROGNAME digitalocean
-  $PROGNAME all
 EOF
 }
 
@@ -71,11 +66,11 @@ parse_args() {
 		-h|--help|help)
 			usage 0
 			;;
-		aws|azure|gcp|digitalocean|all)
-			provider=${1:-digitalocean}
+		digitalocean)
+			provider=digitalocean
 			;;
 		*)
-			error 'unknown provider: expected aws, azure, gcp, digitalocean, or all'
+			error 'unknown provider: expected digitalocean'
 			usage 2
 			;;
 	esac
@@ -199,124 +194,15 @@ build_digitalocean() {
 		"$image_module" run "$output_parent"
 }
 
-check_legacy_dependencies() {
-	legacy_dependency_profile=$1
-	missing=
-	for command_name in \
-		bzip2 mkfs.ext4 mkfs.vfat qemu-img qemu-nbd sfdisk \
-		partx stat tar truncate
-	do
-		if ! command -v "$command_name" >/dev/null 2>&1; then
-			missing="$missing $command_name"
-		fi
-	done
-	[ -z "$missing" ] ||
-		die "required legacy build commands are unavailable:$missing"
-	case $legacy_dependency_profile in
-		gcp|all)
-			tar --format=oldgnu --version >/dev/null 2>&1 ||
-				die 'GNU tar is required for the legacy GCP image format'
-			;;
-	esac
-}
-
-convert_legacy_image() {
-	legacy_provider=$1
-	source_image=$2
-	final_image=$3
-
-	case $legacy_provider in
-		aws)
-			log 'converting the legacy AWS image to raw'
-			qemu-img convert -f qcow2 -O raw \
-				"$source_image" "$final_image"
-			;;
-		azure)
-			log 'converting the legacy Azure image to fixed VHD'
-			qemu-img convert -f qcow2 -O vpc \
-				-o subformat=fixed,force_size \
-				"$source_image" "$final_image"
-			;;
-		gcp)
-			log 'converting the legacy GCP image to raw'
-			legacy_temp=$(mktemp -d /tmp/ajo-gcp.XXXXXX) ||
-				die 'cannot create legacy GCP conversion workspace'
-			qemu-img convert -f qcow2 -O raw \
-				"$source_image" "$legacy_temp/disk.raw"
-			current_size=$(stat -c '%s' "$legacy_temp/disk.raw")
-			target_size=$((
-				(current_size + 1073741823) /
-					1073741824 * 1073741824
-			))
-			truncate -s "$target_size" "$legacy_temp/disk.raw"
-			tar --format=oldgnu -Sczf "$final_image" \
-				-C "$legacy_temp" disk.raw
-			rm -rf -- "$legacy_temp"
-			;;
-	esac
-}
-
-build_legacy_provider() {
-	legacy_provider=$1
-	base_name=ajo-$legacy_provider-$legacy_timestamp
-	qcow2_image=$base_name.qcow2
-	provider_script=$script_dir/providers/$legacy_provider.sh
-
-	case $legacy_provider in
-		aws)
-			boot_mode=uefi
-			final_image=$base_name.raw
-			;;
-		azure)
-			boot_mode=uefi
-			final_image=$base_name.vhd
-			;;
-		gcp)
-			boot_mode=uefi
-			final_image=$base_name.tar.gz
-			;;
-		*) die "unknown legacy provider: $legacy_provider" ;;
-	esac
-
-	log "building frozen legacy profile: $legacy_provider"
-	temp_setup=$(mktemp /tmp/ajo-setup.XXXXXX) ||
-		die 'cannot create legacy setup script'
-	{
-		printf '%s\n' '#!/bin/sh' 'set -e'
-		cat "$script_dir/providers/common.sh"
-		cat "$provider_script"
-	} > "$temp_setup"
-	chmod 0700 "$temp_setup"
-
-	BOOT_MODE=$boot_mode
-	AJO_IMAGE_PROFILE=$legacy_provider
-	PROJECT_DIR=$script_dir
-	export BOOT_MODE AJO_IMAGE_PROFILE PROJECT_DIR
-	"$script_dir/make.sh" "$qcow2_image" "$temp_setup"
-	rm -f -- "$temp_setup"
-	convert_legacy_image "$legacy_provider" "$qcow2_image" "$final_image"
-	rm -f -- "$qcow2_image"
-	log "legacy image built: $final_image"
-}
-
 resolve_script_dir
 parse_args "$@"
 
+# One provider, so parse_args has already rejected everything else and this is
+# the whole dispatch. It stays a case rather than a bare call because the next
+# profile lands here, and by then it will be written against the sealed builder
+# rather than against what used to be under providers/.
 case $provider in
 	digitalocean)
 		build_digitalocean
-		;;
-	aws|azure|gcp)
-		legacy_timestamp=$(date +%Y-%m-%d-%H%M)
-		check_legacy_dependencies "$provider"
-		build_legacy_provider "$provider"
-		;;
-	all)
-		legacy_timestamp=$(date +%Y-%m-%d-%H%M)
-		check_legacy_dependencies all
-		build_digitalocean
-		for legacy_provider in aws azure gcp; do
-			build_legacy_provider "$legacy_provider"
-		done
 		;;
 esac

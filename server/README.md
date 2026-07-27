@@ -20,7 +20,7 @@ mock never borrows the word.
 | Area | Current state |
 | --- | --- |
 | DigitalOcean | Active sealed local build, plus single-session live canaries deleted in the same session. No supported release channel or deployment yet. |
-| AWS, Azure, GCP | Frozen legacy profiles, not supported targets. |
+| AWS, Azure, GCP | Removed on 2026-07-27. They were frozen, untested, and violated two of this project's own tier-A rules; `git log` has them. |
 | Alpine | 3.24.1 inputs are locked, independently verifiable, and consumed by the DigitalOcean build without network access. |
 | Booting | `test/smoke.sh` boots a built release under QEMU eight times per run. QEMU evidence is not live-provider evidence. |
 | First boot | Implemented. The `ajo-first-boot` OpenRC service establishes host identity, Owner access, storage growth, the ingress vhost, and the metadata seal, and fails closed. `cloud-init` is not installed. |
@@ -60,8 +60,6 @@ flowchart LR
     cache --> image
     image --> release["release directory"]
     release --> smoke["test/smoke.sh in QEMU"]
-    legacy["build.sh aws, azure, gcp"] --> make["make.sh + providers/"]
-    make --> frozen["frozen legacy images"]
 ```
 
 ## Sealed Alpine inputs
@@ -147,8 +145,8 @@ GNU-tar tree digest of the finished root.
 handling is preflight only, and it aborts naming what is missing. Provision the
 toolchain yourself.
 
-The builder still accepts the frozen `aws`, `azure`, `gcp`, and `all` targets.
-They are not part of the active support surface.
+`digitalocean` is the only target. `aws`, `azure`, `gcp` and `all` are rejected,
+and a test holds them rejected so they cannot return by accident.
 
 ## Read-only host measurement
 
@@ -429,10 +427,13 @@ operator.
 - Signing runs only inside the test harness, with an ephemeral identity minted
   per run. No release has been signed with a durable identity, and `build.sh`
   does not invoke the signing chain.
-- The frozen AWS, Azure, and GCP profiles bake reusable SSH host keys through
-  `providers/common.sh`, permit root login by key, and fetch and execute
-  metadata user-data as root while swallowing its failure. They are not
-  supported targets, but the code remains in the tree.
+- The frozen AWS, Azure and GCP profiles were removed on 2026-07-27 rather than
+  repaired. They baked reusable SSH host keys into every image, permitted root
+  login by key, and fetched and executed metadata user-data as root while
+  swallowing its failure — the first and second of the rules this project holds
+  itself to. Nothing tested them and only `build.sh` reached them. Recover them
+  from `git log` if a second profile ever needs the reference; it will more
+  likely be written against the sealed builder, which they predate.
 - There is no backup, restore, host replacement, or rollback path, and no
   command in this repository provisions a host or uploads an image.
 
@@ -444,14 +445,10 @@ a live-provider acceptance test.
 
 | Path | Responsibility |
 | --- | --- |
-| `build.sh` | Orchestration, provider selection, and output conversion |
+| `build.sh` | Provenance, dispatch, and the sealed build's environment |
 | `digitalocean-image.sh` | Sealed, network-isolated DigitalOcean image build, the guest first boot it installs, and fail-closed root inspection |
 | `hostimage-release.sh` | Offline signing, hash-chained trust bundle, and anti-rollback high-water mark |
 | `inputs.conf`, `inputs.lock`, `inputs.sh` | Reviewed Alpine inputs, exact lock, content-addressed sealing, materialization, and offline verification |
-| `make.sh` | Legacy disk, filesystem, Alpine rootfs, and bootloader construction |
-| `metadata.sh` | Legacy metadata primitives installed in the guest |
-| `providers/common.sh` | Legacy common guest configuration |
-| `providers/digitalocean.sh` | Legacy DigitalOcean bootstrap, unreachable from `build.sh` |
 | `check.sh` | Read-only secret, shell, contract-test, safety-floor, and whitespace gate |
 | `test/floor.tsv` | Executable safety-floor contract |
 | `measure.sh` | Read-only builder/host metrics |
