@@ -14,8 +14,8 @@ importers:
         specifier: 0.1.35
         version: 0.1.35
       ajo-kit:
-        specifier: 0.1.0
-        version: 0.1.0(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))
+        specifier: 0.1.1
+        version: 0.1.1(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))
       ajo-ui-playa:
         specifier: 0.1.0
         version: 0.1.0(ajo@0.1.35)(unocss@66.7.2(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0)))
@@ -486,8 +486,8 @@ packages:
     peerDependencies:
       ajo: ^0.1.35
 
-  ajo-kit@0.1.0:
-    resolution: {integrity: sha512-4kqxqB92YBpZgdnV8K5Qx/eSnCEDOsx83Z+6WBfc42Ek2Gyweq3esDVDcAzF49QDNtr2BJgPafkKVpTA+6cRvA==}
+  ajo-kit@0.1.1:
+    resolution: {integrity: sha512-R2ML0nkb8vIO0vEiBVSmwXB3L6FXYCLfPHlc7nPXRXSBfOoAd18U/i/uI+PjS25ag8Q3Ih+7aNkc3kHoa4WpyQ==}
     engines: {node: '>=22.18.0'}
     hasBin: true
     peerDependencies:
@@ -1503,7 +1503,7 @@ snapshots:
     dependencies:
       ajo: 0.1.35
 
-  ajo-kit@0.1.0(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0)):
+  ajo-kit@0.1.1(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0)):
     dependencies:
       '@polka/parse': 1.0.0-next.28
       '@polka/send': 1.0.0-next.28

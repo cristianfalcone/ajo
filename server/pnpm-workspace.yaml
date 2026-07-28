@@ -4,3 +4,5 @@ autoInstallPeers: false
 allowBuilds:
   better-sqlite3: true
   esbuild: true
+minimumReleaseAgeExclude:
+  - ajo-kit@0.1.1

@@ -107,6 +107,17 @@ test('the build stays on the near side of the cliff', () => {
 	expect(assets('.css')).toBeLessThanOrEqual(60_000)
 })
 
+// A ceiling alone let zero bytes of CSS pass: the kit's css injection broke
+// for published-package consumers (client.tsx vs the compiled client.js) and
+// `0 <= 60_000` stayed green while production served an unstyled page — found
+// live on the first Droplet, 2026-07-28. The floor and the link are the two
+// halves a ceiling cannot see: a stylesheet must exist, and the built page
+// must actually reference it.
+test('the page ships its stylesheet, and references it', () => {
+	expect(assets('.css')).toBeGreaterThanOrEqual(20_000)
+	expect(read('dist/client/index.html')).toMatch(/<link rel="stylesheet"[^>]*\.css/)
+})
+
 /** `ajo/html` -> `ajo`, `@polka/parse` -> `@polka/parse`. */
 const owner = (specifier: string) => {
 	const parts = specifier.split('/')

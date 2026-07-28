@@ -13,7 +13,7 @@
   },
   "dependencies": {
     "ajo": "0.1.35",
-    "ajo-kit": "0.1.0",
+    "ajo-kit": "0.1.1",
     "ajo-ui-playa": "0.1.0"
   },
   "devDependencies": {
