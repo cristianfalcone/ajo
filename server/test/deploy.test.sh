@@ -16,7 +16,7 @@ case $0 in
 esac
 test_dir=$(CDPATH='' cd -- "$test_parent" && pwd -P) ||
 	{ printf '[ajo] [error] deploy test: cannot resolve test directory\n' >&2; exit 1; }
-subject=$test_dir/../deploy/deploy.sh
+subject=$test_dir/../packages/ajo-kit-server/deploy.sh
 # Read, never executed: the vhost the App has to be reachable through lives in
 # the image builder, and no other suite sees both halves of that coupling.
 image_subject=$test_dir/../digitalocean-image.sh
@@ -26,7 +26,8 @@ fail() {
 	exit 1
 }
 
-[ -f "$subject" ] && [ ! -L "$subject" ] || fail 'deploy/deploy.sh is missing or unsafe'
+[ -f "$subject" ] && [ ! -L "$subject" ] ||
+	fail 'packages/ajo-kit-server/deploy.sh is missing or unsafe'
 [ -f "$image_subject" ] && [ ! -L "$image_subject" ] ||
 	fail 'digitalocean-image.sh is missing or unsafe'
 for required_command in awk grep mktemp printf rm sh; do
@@ -38,7 +39,7 @@ done
 # out itself cannot tell agreement from a third copy of the same number.
 deploy_port=$(awk -F= '$1 == "APP_PORT" { print $2; exit }' "$subject")
 case $deploy_port in
-	'' | *[!0-9]*) fail 'cannot read APP_PORT from deploy/deploy.sh' ;;
+	'' | *[!0-9]*) fail 'cannot read APP_PORT from packages/ajo-kit-server/deploy.sh' ;;
 esac
 
 umask 077
@@ -89,7 +90,7 @@ case $remote in
 		[ "${AJO_FAKE_NAME_TAKEN:-0}" = 1 ] && exit 0
 		exit 1 ;;
 	*'podman load'*)
-		printf 'Loaded image: localhost/ajo-server-admin:0\n'; exit 0 ;;
+		printf 'Loaded image: localhost/admin:0\n'; exit 0 ;;
 	*'podman run'*)
 		[ "${AJO_FAKE_RUN_FAILS:-0}" = 1 ] && exit 1
 		exit 0 ;;

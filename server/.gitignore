@@ -10,6 +10,10 @@ ajo-digitalocean-*/
 test/test-*.img
 test/temp-*.qcow2
 
+# Node workspace
+node_modules
+packages/*/dist
+
 # Local AI tooling
 .claude
 .agents

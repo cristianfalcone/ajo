@@ -1,0 +1,48 @@
+# Built on the developer machine, from the WORKSPACE ROOT as build context:
+#
+#   podman build -f packages/admin/Containerfile -t admin .
+#
+# (`kit deploy` resolves the workspace root and passes exactly that.) The host
+# never builds — it has no toolchain and no registry credentials, and it must
+# not grow either.
+#
+# The base is pinned by digest, not by tag: `22-alpine` moves, and an image whose
+# contents change between the measurement and the deploy measures nothing.
+# node:22-alpine, resolved 2026-07-25.
+ARG BASE=node@sha256:16e22a550f3863206a3f701448c45f7912c6896a62de43add43bb9c86130c3e2
+
+FROM ${BASE} AS build
+# The workspace's package manager: corepack ships with the base image and pins
+# pnpm to the root packageManager field, so the container installs from the
+# same frozen lockfile the repository does.
+RUN corepack enable
+ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+WORKDIR /src
+COPY pnpm-workspace.yaml pnpm-lock.yaml package.json ./
+COPY packages/ajo-kit-server/package.json packages/ajo-kit-server/
+COPY packages/admin/package.json packages/admin/
+RUN pnpm install --frozen-lockfile --filter admin...
+COPY packages/ packages/
+WORKDIR /src/packages/admin
+RUN pnpm run build
+
+FROM ${BASE} AS runtime
+RUN corepack enable
+ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+WORKDIR /app
+# The runtime closure is its own three-dependency manifest, deliberately not the
+# build one: ajo, polka and sirv are the whole graph the built server needs.
+# better-sqlite3 reaches a kit server only through ajo-kit/database's dynamic
+# import, which this App does not use, and it must never appear here.
+COPY packages/admin/runtime/package.json ./package.json
+# Hoisted linker plus store cleanup in the same layer: a plain node_modules
+# with no pnpm store behind it, so the image pays for the closure once. The
+# symlinked default measured 39 MB heavier for the same eight packages.
+RUN pnpm install --prod --config.node-linker=hoisted \
+	&& rm -rf "$(pnpm store path)" /root/.cache
+COPY --from=build /src/packages/admin/dist ./dist
+COPY packages/admin/runtime/server.mjs ./server.mjs
+USER node
+EXPOSE 8080
+ENV NODE_ENV=production AJO_STATE_FILE=/ajo/state/host.tsv
+CMD ["node", "server.mjs"]

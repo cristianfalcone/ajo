@@ -1,0 +1,13 @@
+{
+  "name": "ajo-server-workspace",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.15.0",
+  "scripts": {
+    "dev": "pnpm --filter admin dev",
+    "build": "pnpm --filter admin build",
+    "start": "pnpm --filter admin start",
+    "test": "pnpm -r test",
+    "typecheck": "pnpm -r typecheck"
+  }
+}

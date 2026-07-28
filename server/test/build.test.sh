@@ -906,13 +906,14 @@ hostname_fixture=$test_root/hostname-fixture
 # existing; and without the challenge location the certificate half of L16 has
 # nowhere to put a token.
 #
-# The port is read out of deploy.sh rather than written here. deploy/deploy.sh is
-# the single source for it and test/deploy.test.sh holds the two ends together;
-# a third literal in this file would be a third place for them to drift apart.
+# The port is read out of deploy.sh rather than written here. The script in
+# packages/ajo-kit-server is the single source for it and test/deploy.test.sh
+# holds the two ends together; a third literal in this file would be a third
+# place for them to drift apart.
 render_app_port=$(awk -F= '$1 == "APP_PORT" { print $2; exit }' \
-	"$script_dir/../deploy/deploy.sh")
+	"$script_dir/../packages/ajo-kit-server/deploy.sh")
 case $render_app_port in
-	'' | *[!0-9]*) fail 'cannot read APP_PORT from deploy/deploy.sh' ;;
+	'' | *[!0-9]*) fail 'cannot read APP_PORT from packages/ajo-kit-server/deploy.sh' ;;
 esac
 render_body=$(function_body render_ingress_site) ||
 	fail 'cannot inspect the rendered ingress site'

@@ -1,0 +1,17 @@
+{
+  "name": "admin-runtime",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.15.0",
+  "comment": "The production closure, deliberately not the build one: ajo-kit and vite are absent from the image, so every specifier the built server still imports has to be named here. tests/budget.test.ts derives this list from dist/ and fails when the two drift, because the symptom otherwise is a container that crashes on its first line.",
+  "dependencies": {
+    "@polka/parse": "1.0.0-next.28",
+    "@polka/send": "1.0.0-next.28",
+    "ajo": "0.1.35",
+    "clsx": "2.1.1",
+    "devalue": "5.8.2",
+    "navaid": "1.2.0",
+    "polka": "1.0.0-next.28",
+    "sirv": "3.0.2"
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "name": "admin",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "The Apps administration App for an ajo-server host. Part of the ajo-server product, never published to npm; versioned so a host can receive it as an update.",
+  "scripts": {
+    "dev": "kit dev",
+    "build": "kit build",
+    "start": "kit start",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "ajo": "0.1.35",
+    "ajo-kit": "0.1.0",
+    "ajo-ui-playa": "0.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "25.9.3",
+    "ajo-kit-server": "workspace:*",
+    "typescript": "6.0.3",
+    "unocss": "66.7.2",
+    "vite": "8.0.16",
+    "vitest": "4.1.9"
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  }
+}

@@ -25,7 +25,7 @@ mock never borrows the word.
 | Booting | `test/smoke.sh` boots a built release under QEMU eight times per run. QEMU evidence is not live-provider evidence. |
 | First boot | Implemented. The `ajo-first-boot` OpenRC service establishes host identity, Owner access, storage growth, the ingress vhost, and the metadata seal, and fails closed. `cloud-init` is not installed. |
 | Public TLS | The image configures `acme-client` against Let's Encrypt **staging**, baked at build time. Issuance and renewal against a real authority is `[LIVE]` evidence only; there is no local proof of a successful renewal. |
-| Cloud operations | `deploy/deploy.sh` puts one App on one reachable host; `canary/` adds one DNS record, erases recorded resources by ID, and verifies the account. There is no provision, image upload, replacement, or rollback command. |
+| Cloud operations | `packages/ajo-kit-server/deploy.sh` puts one App on one reachable host; `canary/` adds one DNS record, erases recorded resources by ID, and verifies the account. There is no provision, image upload, replacement, or rollback command. |
 
 ## Current image
 
@@ -252,17 +252,25 @@ artifact.
 
 ## Deploy and canary tooling
 
-`deploy/deploy.sh` is deploy v0. It copies one OCI archive to a reachable host
-over SSH, loads it with `podman load` so the host trusts no remote repository,
-runs it bound to loopback only, and reports success only once the App answers —
-not merely once the container starts. It refuses to replace a running App, and
-it will not accept an untrusted host key on your behalf. Whether the container
-is rootless depends on the account in `<user@host>`, which goes to `ssh`
-untouched; nothing here checks the remote uid.
+`packages/ajo-kit-server/deploy.sh` is deploy v0. It copies one OCI archive to
+a reachable host over SSH, loads it with `podman load` so the host trusts no
+remote repository, runs it bound to loopback only, and reports success only
+once the App answers — not merely once the container starts. It refuses to
+replace a running App, and it will not accept an untrusted host key on your
+behalf. Whether the container is rootless depends on the account in
+`<user@host>`, which goes to `ssh` untouched; nothing here checks the remote
+uid.
 
 ```sh
-sh deploy/deploy.sh <oci-archive> <ssh-key> <user@host> <app-name>
+sh packages/ajo-kit-server/deploy.sh <oci-archive> <ssh-key> <user@host> <app-name>
 ```
+
+The script is owned by `ajo-kit-server`, a workspace package that registers a
+`kit deploy` command through ajo-kit's plugin discovery: it builds an App's
+`Containerfile` with podman, saves the OCI archive, and hands it to the script
+above. The repository is a pnpm workspace; `packages/admin` is the
+administration App an `ajo-server` host runs as its first tenant. Neither
+package takes part in building the HostImage.
 
 `canary/` is the erase-and-prove half of a live session. `cleanup.sh` deletes
 only resources whose IDs were written to a state file; there is no path from a
@@ -460,7 +468,8 @@ a live-provider acceptance test.
 | `test/guest-metrics.sh` | Single in-guest idle metrics snapshot |
 | `test/check.sh`, `test/*.test.sh` | Black-box contract suites run by `check.sh`, one per subject |
 | `test/metadata/` | Local provider metadata fixtures |
-| `deploy/deploy.sh` | Deploy v0: one App on one reachable host, over SSH |
+| `packages/ajo-kit-server/` | The `kit deploy` plugin for ajo-kit Apps, and deploy v0 (`deploy.sh`): one App on one reachable host, over SSH |
+| `packages/admin/` | The administration App for an `ajo-server` host, built with ajo-kit; runs as the first tenant |
 | `canary/` | Delete recorded canary resources by ID, prove the account clean, add one DNS record |
 | `measurement/node-placeholder/` | Placeholder OCI image used to measure what an App costs a host |
 

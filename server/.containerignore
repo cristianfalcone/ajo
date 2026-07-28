@@ -1,0 +1,15 @@
+# Context filter for container builds run from the workspace root
+# (packages/admin/Containerfile). Keeps release artifacts and
+# dependency trees out of the build context; mirrors .gitignore's artifact
+# section.
+.git
+**/node_modules
+**/dist
+ajo-*.qcow2
+ajo-*.qcow2.bz2
+ajo-*.raw
+ajo-*.vhd
+ajo-*.tar.gz
+ajo-digitalocean-*
+test/test-*.img
+test/temp-*.qcow2

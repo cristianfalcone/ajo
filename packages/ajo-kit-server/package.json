@@ -1,0 +1,27 @@
+{
+  "name": "ajo-kit-server",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "description": "Extends an ajo-kit App to work on an ajo-server host: kit deploy.",
+  "kit": {
+    "serverOnly": true,
+    "commands": "src/commands.ts"
+  },
+  "files": [
+    "src",
+    "deploy.sh"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "25.9.3",
+    "typescript": "6.0.3",
+    "vitest": "4.1.9"
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  }
+}

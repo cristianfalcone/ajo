@@ -1,0 +1,183 @@
+// The screen renders three data states and must tell the truth in all of them.
+// Each assertion names the regression it exists to catch; most of them guard
+// against the page becoming reassuring, which is the failure mode this design
+// was written to prevent.
+
+import { render } from 'ajo/html'
+import { describe, expect, test } from 'vitest'
+import Page from '../src/page'
+import { parseHostState, type Data, type HostRecord } from '../src/host'
+
+const record = (result: string, reason: string) => [
+	'schema\tajo.hostimage.state/v1',
+	`result\t${result}`,
+	'host_key_type\tssh-ed25519',
+	'host_key_fingerprint\tSHA256:0Q6bTLrCkKPGVJDLj4C1MoWMSC0kLmqYX1Amof2fdKs',
+	'dmi_vendor\tDigitalOcean',
+	'hostname\tajo-server',
+	'authorized_key_count\t1',
+	'growth_occurred\tno',
+	'filesystem_size_bytes\t25757220864',
+	`reason\t${reason}`,
+	'',
+].join('\n')
+
+const parse = (text: string) => {
+	const parsed = parseHostState(text)
+	expect(parsed.kind).toBe('ok')
+	return parsed
+}
+
+const data = (host: HostRecord): Data => ({
+	host,
+	self: { name: 'a1b2c3d4e5f6', uptime: 15120, rss: 60547072 },
+	memory: { total: 501508, available: 419280 },
+	load: ['0.08', '0.02', '0.00'],
+	uptime: 273060,
+	cpus: 1,
+})
+
+const screen = (host: HostRecord) => render(Page({ params: {}, loading: false, data: data(host) }))
+
+const READY = screen(parse(record('ready', '')))
+const DEGRADED = screen(parse(record('degraded', 'storage_growth_failed')))
+const MISSING = screen({ kind: 'missing' })
+
+const ALL: [string, string][] = [['ready', READY], ['degraded', DEGRADED], ['missing', MISSING]]
+
+describe('what the screen says about the host', () => {
+	// Turns red when someone reintroduces a success banner. An alert
+	// congratulating a host on being normal is noise.
+	test('a healthy host gets no banner at all', () => {
+		expect(READY).not.toContain('data-slot="alert-title"')
+	})
+
+	// Turns red when a reason-to-English mapping layer is added.
+	test('a degraded host shows its reason verbatim, uninterpreted', () => {
+		expect(DEGRADED).toContain('data-slot="alert-title"')
+		expect(DEGRADED).toContain('First boot degraded')
+		expect(DEGRADED).toContain('storage_growth_failed')
+	})
+
+	// Turns red when absence starts rendering as 0 or as an empty string.
+	test('no record means an em dash everywhere, never a zero', () => {
+		expect(MISSING).toContain('No boot record')
+		expect(MISSING).toContain('host identity unavailable')
+		expect(MISSING).not.toContain('ajo-server')
+		expect(MISSING).not.toContain('25757220864')
+		// Nine record fields plus the root-filesystem metric.
+		expect(MISSING.match(/—/g)?.length ?? 0).toBeGreaterThanOrEqual(10)
+	})
+
+	// Turns red when the tri-state gets mapped to a boolean or an icon.
+	test('growth_occurred renders as the literal the host wrote', () => {
+		expect(READY).toContain('>no<')
+		expect(READY).not.toContain('>false<')
+		expect(READY).not.toContain('>true<')
+	})
+
+	test('the result chip prints the literal result string, never a verdict', () => {
+		expect(READY).toContain('>ready<')
+		expect(DEGRADED).toContain('>degraded<')
+		for (const [state, html] of ALL) expect(html, state).not.toContain('>healthy<')
+		// No chip at all when there is nothing to report.
+		expect(MISSING).not.toContain('>unknown<')
+	})
+})
+
+describe('what the screen refuses to say', () => {
+	// The brief bans the literal string `Deploy` alongside the onboarding copy,
+	// but it also specifies a Section 6 row labelled Deploy whose whole point is
+	// that deploy does not exist here. Both cannot hold. The assertion is written
+	// against what the ban protects -- a fake control -- rather than the word:
+	// no <button> is rendered at all, and the only anchor is the reload link.
+	test('no onboarding copy anywhere', () => {
+		for (const [state, html] of ALL) {
+			for (const banned of ['nothing deployed', 'no apps yet', 'coming soon', 'get started']) {
+				expect(html.toLowerCase(), `${state}: ${banned}`).not.toContain(banned)
+			}
+		}
+	})
+
+	test('no control that cannot work: no button, and one anchor that is a reload', () => {
+		for (const [state, html] of ALL) {
+			expect(html, state).not.toContain('<button')
+			expect([...html.matchAll(/<a\s/g)].length, state).toBe(1)
+			expect(html, state).toContain('href="/"')
+			expect(html, state).toContain('>Reload<')
+		}
+	})
+
+	// ajo/html drops every set:* key during SSR and this page is not hydrated, so
+	// a handler on a control would render dead.
+	test('nothing is wired to an event that will never fire', () => {
+		for (const [state, html] of ALL) {
+			expect(html, state).not.toContain('onclick')
+			expect(html, state).not.toContain('set:')
+		}
+	})
+
+	// Turns red when a value for either identity field reaches the render. They
+	// are omitted from the projection artifact, so the only legal appearance is
+	// as a withheld row -- which is how the omission stays legible.
+	test('machine_id and instance_id appear only where they are declared withheld', () => {
+		for (const [state, html] of ALL) {
+			const mentions = html.split('<tr').filter(row => row.includes('machine_id') || row.includes('instance_id'))
+			expect(mentions.length, state).toBeGreaterThan(0)
+			for (const row of mentions) expect(row, state).toContain('withheld')
+		}
+	})
+
+	test('no synthesized health verdict and no fabricated percentage', () => {
+		for (const [state, html] of ALL) {
+			expect(html, state).not.toMatch(/\d+(\.\d+)?%/)
+		}
+	})
+})
+
+describe('the inventory', () => {
+	// Turns red when the self row becomes conditional on the projection. The row
+	// is true by construction: the process rendering it is serving this page.
+	test('exactly one App row, in every data state', () => {
+		for (const [state, html] of ALL) {
+			expect([...html.matchAll(/>self</g)].length, state).toBe(1)
+			expect([...html.matchAll(/>running</g)].length, state).toBe(1)
+			expect(html, state).toContain('a1b2c3d4e5f6')
+		}
+	})
+
+	test('the RSS cell carries both the readable figure and the byte-exact one', () => {
+		expect(READY).toContain('57.7 MiB')
+		expect(READY).toContain('59128 KiB')
+	})
+
+	test('the App uptime is the App uptime, and the host uptime is separate', () => {
+		expect(READY).toContain('4h 12m')
+		expect(READY).toContain('3d 03:51')
+	})
+})
+
+describe('the identity check', () => {
+	// The only verification an Owner can perform right now, from another window,
+	// with no auth. It is the most operationally useful line on the page and it
+	// disappears easily in a refactor.
+	test('the fingerprint comparison line survives', () => {
+		for (const [state, html] of ALL) {
+			expect(html, state).toContain('Compare this with what your ssh client printed.')
+		}
+	})
+
+	test('the fingerprint itself is shown when there is a record', () => {
+		expect(READY).toContain('SHA256:0Q6bTLrCkKPGVJDLj4C1MoWMSC0kLmqYX1Amof2fdKs')
+	})
+})
+
+describe('what is not running', () => {
+	test('every absent capability is listed with its condition', () => {
+		for (const [state, html] of ALL) {
+			expect(html, state).toContain('Not running')
+			expect([...html.matchAll(/>absent</g)].length, state).toBe(9)
+			expect(html, state).toContain('nginx is installed and in no runlevel')
+		}
+	})
+})
