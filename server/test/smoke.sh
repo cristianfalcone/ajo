@@ -1538,7 +1538,7 @@ if ! smoke_dir=$(CDPATH='' cd -- "$smoke_parent" 2>/dev/null && pwd -P)
 then
 	die 'cannot resolve the smoke-test directory'
 fi
-metadata_responder=$smoke_dir/metadata/imds/index.php
+metadata_responder=$smoke_dir/metadata/digitalocean/index.php
 if [ ! -f "$metadata_responder" ] || [ -L "$metadata_responder" ]; then
 	die 'metadata responder is missing or unsafe'
 fi
