@@ -54,7 +54,7 @@ it carries no application.
 flowchart LR
     conf["inputs.conf"] --> lockcmd["inputs.sh lock"]
     lockcmd --> lock["inputs.lock"]
-    lockcmd --> cache[("content-addressed cache")]
+    lockcmd --> cache[("verified input cache")]
     cli["build.sh digitalocean"] --> image["providers/digitalocean.sh"]
     lock --> image
     cache --> image
@@ -62,15 +62,21 @@ flowchart LR
     release --> smoke["test/smoke.sh in QEMU"]
 ```
 
-## Sealed Alpine inputs
+## Pinned Alpine inputs
 
-`inputs.conf` is the single reviewed source for Alpine 3.24.1, its trust roots,
-and the twenty direct packages of the DigitalOcean profile. `inputs.lock`
-records the exact base artifact, signed indexes, the complete 112-package
-closure, hashes, repositories, and apk-tools v3 toolchain.
+`inputs.conf` is the reviewed source for the shared Alpine 3.24.1 base and its
+trust roots; `providers/digitalocean.conf` declares the twenty direct packages
+of the DigitalOcean profile. `inputs.lock` is the pin list: the exact base
+artifact, signed indexes, the complete package closure with per-file SHA-256s,
+and the apk-tools v3 toolchain.
 
-From the dedicated disposable Alpine builder, create or refresh the lock with
-network access:
+The cache is a plain mirror of the lock — files under their published names,
+one directory per family (`release/`, `keys/`, `repositories/`, `packages/`).
+Nothing is trusted for being in the cache: every file is verified against the
+lock's checksum before every use.
+
+From the dedicated disposable Alpine builder, create or refresh the lock (and
+fill the cache) with network access:
 
 ```sh
 doas mkdir -p /var/cache/ajo-inputs
@@ -78,11 +84,10 @@ doas ./inputs.sh lock digitalocean --cache /var/cache/ajo-inputs
 ```
 
 The cache path must be absolute, canonical, different from `/`, owned by the
-invoking root user, and not writable by group or world. The command accepts only
-HTTPS provenance, verifies the reviewed release and APK trust roots, signatures
-and checksums, publishes each blob create-only under its SHA-256 identity,
-materializes the complete package set with scripts and triggers, and publishes
-the lock last. Changing the lock is a reviewed supply-chain update.
+invoking root user, and not writable by group or world. The command accepts
+only HTTPS provenance, verifies the reviewed release and APK trust roots,
+signatures and checksums, and publishes the lock last. Changing the lock is a
+reviewed supply-chain update.
 
 Verify the committed lock entirely from that cache:
 
@@ -95,12 +100,10 @@ The network namespace is an external proof that no mirror is consulted.
 root, executes package scripts and triggers, and checks Alpine identity,
 toolchain, and the exact installed inventory.
 
-The remaining two subcommands are what the image build uses:
-`inputs.sh materialize digitalocean --cache DIR --root DIR [--bundle FILE]`
-reconstructs the sealed root directly into the mounted image and emits the
-provenance bundle, and `inputs.sh verify-bundle FILE --sha256 SHA256` checks
-that bundle independently. `lock` is the only subcommand that touches the
-network.
+The image build uses the third subcommand,
+`inputs.sh materialize digitalocean --cache DIR --root DIR`, which
+reconstructs the pinned root directly into the mounted image. `lock` is the
+only subcommand that touches the network.
 
 ## Build
 
@@ -117,7 +120,7 @@ doas ./build.sh digitalocean
 
 The build needs no network. `providers/digitalocean.sh` re-executes itself inside a
 private mount and network namespace and refuses to continue if a route survives,
-so the image is assembled from the content-addressed cache and nothing else. It
+so the image is assembled from the verified input cache and nothing else. It
 does not upload an image or contact DigitalOcean or Cloudflare.
 
 `build.sh` also refuses to build from a dirty tree: source provenance comes from
@@ -130,7 +133,6 @@ environment. It contains:
 
 ```text
 image.qcow2.bz2
-inputs.bundle
 manifest.tsv
 inputs.lock
 checksums.sha256
@@ -320,7 +322,8 @@ acceptance test.
 | `build.sh` | Provenance, dispatch, and the sealed build's environment |
 | `providers/digitalocean.sh` | Sealed, network-isolated DigitalOcean image build, the guest first boot it installs, and fail-closed root inspection |
 | `release.sh` | Offline signing, hash-chained trust bundle, and anti-rollback high-water mark |
-| `inputs.conf`, `inputs.lock`, `inputs.sh` | Reviewed Alpine inputs, exact lock, content-addressed sealing, materialization, and offline verification |
+| `inputs.conf`, `inputs.lock`, `inputs.sh` | Reviewed Alpine base, exact pin list, checksum-verified cache, materialization, and offline verification |
+| `providers/digitalocean.conf` | The DigitalOcean profile's direct package roots |
 | `check.sh` | Read-only secret, shell, contract-test, and whitespace gate |
 | `measure.sh` | Read-only builder/host metrics |
 | `test/test.sh` | Thin local command adapter |

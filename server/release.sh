@@ -39,9 +39,9 @@ show_usage() {
 		"$prefix" 'usage: ./release.sh trust-create --output FILE --sequence N --previous-hash HASH|none --root ID --root ID --release-key ID PUBLIC_KEY FIRST RETIRE STATE [...]' \
 		"$prefix" '       ./release.sh trust-sign --bundle FILE --roots FILE --identity FILE --root-id ID --signature FILE' \
 		"$prefix" '       ./release.sh trust-accept --bundle FILE --signature FILE --roots FILE --root-id ID --state-dir DIR --high-water FILE --next-high-water FILE --allowed-signers FILE [--previous-bundle FILE] [--bootstrap]' \
-		"$prefix" '       ./release.sh release-create --output FILE --lock FILE --inputs-bundle FILE --manifest FILE --image FILE --key-id ID --trust FILE --trust-signature FILE --roots FILE --state-dir DIR --high-water FILE' \
+		"$prefix" '       ./release.sh release-create --output FILE --lock FILE --manifest FILE --image FILE --key-id ID --trust FILE --trust-signature FILE --roots FILE --state-dir DIR --high-water FILE' \
 		"$prefix" '       ./release.sh release-sign --release FILE --trust FILE --trust-signature FILE --roots FILE --state-dir DIR --high-water FILE --identity FILE --signature FILE --hash FILE' \
-		"$prefix" '       ./release.sh release-verify --release FILE --signature FILE --hash FILE --trust FILE --trust-signature FILE --roots FILE --state-dir DIR --high-water FILE --lock FILE --inputs-bundle FILE --manifest FILE --image FILE' \
+		"$prefix" '       ./release.sh release-verify --release FILE --signature FILE --hash FILE --trust FILE --trust-signature FILE --roots FILE --state-dir DIR --high-water FILE --lock FILE --manifest FILE --image FILE' \
 		"$prefix" '       ./release.sh --help'
 }
 
@@ -971,7 +971,6 @@ parse_release() {
 	release_key_id=
 	release_generation=
 	release_lock_hash=
-	release_bundle_hash=
 	release_manifest_hash=
 	release_image_hash=
 	release_extra=
@@ -980,12 +979,11 @@ parse_release() {
 		IFS= read -r release_key_id || :
 		IFS= read -r release_generation || :
 		IFS= read -r release_lock_hash || :
-		IFS= read -r release_bundle_hash || :
 		IFS= read -r release_manifest_hash || :
 		IFS= read -r release_image_hash || :
 		IFS= read -r release_extra || :
 	} < "$release_file"
-	[ "$release_schema" = 'schema=HostImageRelease/v1' ] ||
+	[ "$release_schema" = 'schema=HostImageRelease/v2' ] ||
 		die 'HostImage release schema is invalid'
 	case $release_key_id in
 		key_id=*) release_key_id=${release_key_id#key_id=} ;;
@@ -1007,14 +1005,6 @@ parse_release() {
 		*) die 'HostImage release lock hash is invalid' ;;
 	esac
 	validate_hash "$release_lock_hash" 'HostImage release lock hash'
-	case $release_bundle_hash in
-		inputs_bundle_sha256=*)
-			release_bundle_hash=${release_bundle_hash#inputs_bundle_sha256=}
-			;;
-		*) die 'HostImage release inputs bundle hash is invalid' ;;
-	esac
-	validate_hash "$release_bundle_hash" \
-		'HostImage release inputs bundle hash'
 	case $release_manifest_hash in
 		manifest_sha256=*)
 			release_manifest_hash=${release_manifest_hash#manifest_sha256=}
@@ -1033,11 +1023,10 @@ parse_release() {
 
 	{
 		printf '%s\n' \
-			'schema=HostImageRelease/v1' \
+			'schema=HostImageRelease/v2' \
 			"key_id=$release_key_id" \
 			"trust_generation=$release_generation" \
 			"inputs_lock_sha256=$release_lock_hash" \
-			"inputs_bundle_sha256=$release_bundle_hash" \
 			"manifest_sha256=$release_manifest_hash" \
 			"image_sha256=$release_image_hash"
 	} > "$work_dir/release.canonical"
@@ -1085,11 +1074,6 @@ verify_release_artifacts() {
 		die 'cannot verify inputs lock'
 	[ "$actual_lock_hash" = "$release_lock_hash" ] ||
 		die 'inputs lock does not match HostImage release'
-	actual_bundle_hash=$(stable_sha256 "$inputs_bundle_file" \
-		'inputs bundle') ||
-		die 'cannot verify inputs bundle'
-	[ "$actual_bundle_hash" = "$release_bundle_hash" ] ||
-		die 'inputs bundle does not match HostImage release'
 	actual_manifest_hash=$(stable_sha256 "$manifest_file" \
 		'image manifest') ||
 		die 'cannot verify image manifest'
@@ -1453,7 +1437,6 @@ command_trust_accept() {
 command_release_create() {
 	output_file=
 	lock_file=
-	inputs_bundle_file=
 	manifest_file=
 	image_file=
 	release_key_id=
@@ -1466,7 +1449,6 @@ command_release_create() {
 		case $1 in
 			--output) [ "$#" -ge 2 ] || usage_error; output_file=$2; shift 2 ;;
 			--lock) [ "$#" -ge 2 ] || usage_error; lock_file=$2; shift 2 ;;
-			--inputs-bundle) [ "$#" -ge 2 ] || usage_error; inputs_bundle_file=$2; shift 2 ;;
 			--manifest) [ "$#" -ge 2 ] || usage_error; manifest_file=$2; shift 2 ;;
 			--image) [ "$#" -ge 2 ] || usage_error; image_file=$2; shift 2 ;;
 			--key-id) [ "$#" -ge 2 ] || usage_error; release_key_id=$2; shift 2 ;;
@@ -1487,7 +1469,7 @@ command_release_create() {
 		esac
 	done
 	[ -n "$output_file" ] && [ -n "$lock_file" ] &&
-		[ -n "$inputs_bundle_file" ] && [ -n "$manifest_file" ] &&
+		[ -n "$manifest_file" ] &&
 		[ -n "$image_file" ] && [ -n "$release_key_id" ] &&
 		[ -n "$trust_file" ] && [ -n "$trust_signature_file" ] &&
 		[ -n "$roots_file" ] && [ -n "$state_dir" ] &&
@@ -1499,9 +1481,6 @@ command_release_create() {
 	validate_release_key current signing
 	release_lock_digest=$(stable_sha256 "$lock_file" 'inputs lock') ||
 		die 'cannot bind inputs lock'
-	release_bundle_digest=$(stable_sha256 "$inputs_bundle_file" \
-		'inputs bundle') ||
-		die 'cannot bind inputs bundle'
 	release_manifest_digest=$(stable_sha256 "$manifest_file" \
 		'image manifest') ||
 		die 'cannot bind image manifest'
@@ -1510,11 +1489,10 @@ command_release_create() {
 		die 'cannot bind HostImage artifact'
 	{
 		printf '%s\n' \
-			'schema=HostImageRelease/v1' \
+			'schema=HostImageRelease/v2' \
 			"key_id=$release_key_id" \
 			"trust_generation=$release_generation" \
 			"inputs_lock_sha256=$release_lock_digest" \
-			"inputs_bundle_sha256=$release_bundle_digest" \
 			"manifest_sha256=$release_manifest_digest" \
 			"image_sha256=$release_image_digest"
 	} > "$work_dir/release.new"
@@ -1635,7 +1613,6 @@ command_release_verify() {
 	state_dir=
 	high_water_file=
 	lock_file=
-	inputs_bundle_file=
 	manifest_file=
 	image_file=
 	while [ "$#" -gt 0 ]; do
@@ -1657,7 +1634,6 @@ command_release_verify() {
 				shift 2
 				;;
 			--lock) [ "$#" -ge 2 ] || usage_error; lock_file=$2; shift 2 ;;
-			--inputs-bundle) [ "$#" -ge 2 ] || usage_error; inputs_bundle_file=$2; shift 2 ;;
 			--manifest) [ "$#" -ge 2 ] || usage_error; manifest_file=$2; shift 2 ;;
 			--image) [ "$#" -ge 2 ] || usage_error; image_file=$2; shift 2 ;;
 			*) usage_error ;;
@@ -1667,8 +1643,7 @@ command_release_verify() {
 		[ -n "$hash_file" ] && [ -n "$trust_file" ] &&
 		[ -n "$trust_signature_file" ] && [ -n "$roots_file" ] &&
 		[ -n "$state_dir" ] && [ -n "$high_water_file" ] &&
-		[ -n "$lock_file" ] &&
-		[ -n "$inputs_bundle_file" ] && [ -n "$manifest_file" ] &&
+		[ -n "$lock_file" ] && [ -n "$manifest_file" ] &&
 		[ -n "$image_file" ] || usage_error
 	parse_release "$release_file"
 	stable_snapshot "$signature_file" 'HostImage release signature'

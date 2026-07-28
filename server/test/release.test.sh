@@ -238,7 +238,6 @@ high_water1=$test_root/high-water-1
 log 'genesis trust passed'
 
 printf 'sealed lock\n' > "$test_root/inputs.lock"
-printf 'sealed input bundle\n' > "$test_root/inputs.bundle"
 printf 'image manifest\n' > "$test_root/manifest"
 printf 'compressed image\n' > "$test_root/image.qcow2.bz2"
 
@@ -246,7 +245,6 @@ release1=$test_root/release-old
 "$subject" release-create \
 	--output "$release1" \
 	--lock "$test_root/inputs.lock" \
-	--inputs-bundle "$test_root/inputs.bundle" \
 	--manifest "$test_root/manifest" \
 	--image "$test_root/image.qcow2.bz2" \
 	--key-id old \
@@ -287,7 +285,6 @@ expect_failure 'release output alias' \
 	--state-dir "$state_dir" \
 	--high-water "$high_water1" \
 	--lock "$test_root/inputs.lock" \
-	--inputs-bundle "$test_root/inputs.bundle" \
 	--manifest "$test_root/manifest" \
 	--image "$test_root/image.qcow2.bz2"
 cp "$test_root/image.qcow2.bz2" "$test_root/tampered-image.qcow2.bz2"
@@ -304,7 +301,6 @@ expect_failure 'release artifact binding' \
 	--state-dir "$state_dir" \
 	--high-water "$high_water1" \
 	--lock "$test_root/inputs.lock" \
-	--inputs-bundle "$test_root/inputs.bundle" \
 	--manifest "$test_root/manifest" \
 	--image "$test_root/tampered-image.qcow2.bz2"
 log 'generation 1 release passed'
@@ -386,7 +382,6 @@ release2=$test_root/release-new
 "$subject" release-create \
 	--output "$release2" \
 	--lock "$test_root/inputs.lock" \
-	--inputs-bundle "$test_root/inputs.bundle" \
 	--manifest "$test_root/manifest" \
 	--image "$test_root/image.qcow2.bz2" \
 	--key-id new \
@@ -415,7 +410,6 @@ release2=$test_root/release-new
 	--state-dir "$state_dir" \
 	--high-water "$high_water2" \
 	--lock "$test_root/inputs.lock" \
-	--inputs-bundle "$test_root/inputs.bundle" \
 	--manifest "$test_root/manifest" \
 	--image "$test_root/image.qcow2.bz2"
 log 'release signer rotation canary passed'
@@ -484,7 +478,6 @@ high_water3=$test_root/high-water-3
 	--state-dir "$state_dir" \
 	--high-water "$high_water3" \
 	--lock "$test_root/inputs.lock" \
-	--inputs-bundle "$test_root/inputs.bundle" \
 	--manifest "$test_root/manifest" \
 	--image "$test_root/image.qcow2.bz2"
 expect_failure 'lost signer cannot create a new release' \
@@ -492,7 +485,6 @@ expect_failure 'lost signer cannot create a new release' \
 	"$subject" release-create \
 	--output "$test_root/release-after-loss" \
 	--lock "$test_root/inputs.lock" \
-	--inputs-bundle "$test_root/inputs.bundle" \
 	--manifest "$test_root/manifest" \
 	--image "$test_root/image.qcow2.bz2" \
 	--key-id old \
@@ -558,7 +550,6 @@ expect_failure 'wrong signature namespace' \
 	--state-dir "$state_dir" \
 	--high-water "$high_water3" \
 	--lock "$test_root/inputs.lock" \
-	--inputs-bundle "$test_root/inputs.bundle" \
 	--manifest "$test_root/manifest" \
 	--image "$test_root/image.qcow2.bz2"
 
@@ -583,7 +574,6 @@ expect_failure 'unknown release signer' \
 	--state-dir "$state_dir" \
 	--high-water "$high_water3" \
 	--lock "$test_root/inputs.lock" \
-	--inputs-bundle "$test_root/inputs.bundle" \
 	--manifest "$test_root/manifest" \
 	--image "$test_root/image.qcow2.bz2"
 
@@ -628,7 +618,6 @@ expect_failure 'compromised signer quarantine' \
 	--state-dir "$state_dir" \
 	--high-water "$high_water4" \
 	--lock "$test_root/inputs.lock" \
-	--inputs-bundle "$test_root/inputs.bundle" \
 	--manifest "$test_root/manifest" \
 	--image "$test_root/image.qcow2.bz2"
 "$subject" release-verify \
@@ -641,7 +630,6 @@ expect_failure 'compromised signer quarantine' \
 	--state-dir "$state_dir" \
 	--high-water "$high_water4" \
 	--lock "$test_root/inputs.lock" \
-	--inputs-bundle "$test_root/inputs.bundle" \
 	--manifest "$test_root/manifest" \
 	--image "$test_root/image.qcow2.bz2"
 
@@ -677,7 +665,6 @@ expect_failure 'durable high-water detects coherently rewritten trust history' \
 	--state-dir "$rewritten_state_dir" \
 	--high-water "$high_water4" \
 	--lock "$test_root/inputs.lock" \
-	--inputs-bundle "$test_root/inputs.bundle" \
 	--manifest "$test_root/manifest" \
 	--image "$test_root/image.qcow2.bz2"
 
@@ -698,7 +685,6 @@ expect_failure 'durable high-water detects truncated trust history' \
 	--state-dir "$truncated_state_dir" \
 	--high-water "$high_water4" \
 	--lock "$test_root/inputs.lock" \
-	--inputs-bundle "$test_root/inputs.bundle" \
 	--manifest "$test_root/manifest" \
 	--image "$test_root/image.qcow2.bz2"
 

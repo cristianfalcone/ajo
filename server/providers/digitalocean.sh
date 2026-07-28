@@ -7,7 +7,6 @@ PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export LC_ALL PATH
 
 IMAGE_SIZE_BYTES=2147483648
-PACKAGE_BUDGET=112
 BUSYBOX=/bin/busybox
 
 work_dir=
@@ -23,6 +22,7 @@ disk_dev=
 nbd_pid=
 pending_signal=
 build_module_sha256=
+profile_config_sha256=
 inputs_config_sha256=
 lock_sha256=
 inputs_module_sha256=
@@ -409,6 +409,7 @@ validate_object_id() {
 source_input_sha256() {
 	case $1 in
 		providers/digitalocean.sh) printf '%s\n' "$build_module_sha256" ;;
+		providers/digitalocean.conf) printf '%s\n' "$profile_config_sha256" ;;
 		inputs.conf) printf '%s\n' "$inputs_config_sha256" ;;
 		inputs.lock) printf '%s\n' "$lock_sha256" ;;
 		inputs.sh) printf '%s\n' "$inputs_module_sha256" ;;
@@ -641,7 +642,8 @@ validate_preflight() {
 	esac
 
 	for source_name in \
-		providers/digitalocean.sh inputs.conf inputs.lock inputs.sh
+		providers/digitalocean.sh providers/digitalocean.conf \
+		inputs.conf inputs.lock inputs.sh
 	do
 		source_path=$repo_root/$source_name
 		[ -f "$source_path" ] && [ ! -L "$source_path" ] ||
@@ -651,17 +653,19 @@ validate_preflight() {
 		die 'inputs.sh is not executable'
 
 	build_module_sha256=$(sha256_file "$repo_root/providers/digitalocean.sh")
+	profile_config_sha256=$(sha256_file "$repo_root/providers/digitalocean.conf")
 	inputs_config_sha256=$(sha256_file "$repo_root/inputs.conf")
 	lock_sha256=$(sha256_file "$repo_root/inputs.lock")
 	inputs_module_sha256=$(sha256_file "$repo_root/inputs.sh")
 	load_builder_mke2fs_config
 	identify_builder_environment
 	build_identity=$(
-		printf 'ajo.hostimage.build/v1\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+		printf 'ajo.hostimage.build/v2\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
 			"$source_commit" \
 			"$source_tree" \
 			"$source_date_epoch" \
 			"$build_module_sha256" \
+			"$profile_config_sha256" \
 			"$inputs_config_sha256" \
 			"$lock_sha256" \
 			"$inputs_module_sha256" \
@@ -717,7 +721,8 @@ copy_source_snapshot() {
 	mkdir -m 0700 "$source_snapshot"
 	mkdir -m 0700 "$source_snapshot/providers"
 	for source_name in \
-		providers/digitalocean.sh inputs.conf inputs.lock inputs.sh
+		providers/digitalocean.sh providers/digitalocean.conf \
+		inputs.conf inputs.lock inputs.sh
 	do
 		source_hash=$(source_input_sha256 "$source_name") ||
 			die "cannot resolve source input identity: $source_name"
@@ -752,7 +757,8 @@ copy_source_snapshot() {
 			[ "$declared_tree" = "$source_tree" ] ||
 				die 'declared source tree does not match the source commit'
 			for source_name in \
-				providers/digitalocean.sh inputs.conf inputs.lock inputs.sh
+				providers/digitalocean.sh providers/digitalocean.conf \
+				inputs.conf inputs.lock inputs.sh
 			do
 				expected_blob=$(source_git rev-parse \
 					--verify "$source_commit:$source_name") ||
@@ -4078,8 +4084,6 @@ write_package_inventory() {
 	case $package_count in
 		0|*[!0-9]*) die 'guest package count is invalid' ;;
 	esac
-	[ "$package_count" -le "$PACKAGE_BUDGET" ] ||
-		die "guest package budget exceeded: $package_count > $PACKAGE_BUDGET"
 }
 
 tree_digest() {
@@ -4238,17 +4242,10 @@ inspect_root() {
 
 write_manifest() {
 	artifact_path=$work_dir/image.qcow2.bz2
-	bundle_path=$work_dir/inputs.bundle
-	[ -f "$bundle_path" ] && [ ! -L "$bundle_path" ] ||
-		die 'inputs.bundle is unavailable'
 	artifact_sha256=$(sha256_file "$artifact_path")
 	artifact_sha512=$(sha512_file "$artifact_path")
 	artifact_bytes=$(stat -c '%s' "$artifact_path") ||
 		die 'cannot measure the final image'
-	bundle_sha256=$(sha256_file "$bundle_path")
-	bundle_sha512=$(sha512_file "$bundle_path")
-	bundle_bytes=$(stat -c '%s' "$bundle_path") ||
-		die 'cannot measure inputs.bundle'
 	manifest_path=$work_dir/manifest.tsv
 	{
 		printf 'format\tajo.hostimage.manifest/v1\n'
@@ -4259,6 +4256,7 @@ write_manifest() {
 		printf 'source_date_epoch\t%s\n' "$source_date_epoch"
 		printf 'build_identity_sha256\t%s\n' "$build_identity"
 		printf 'build_module_sha256\t%s\n' "$build_module_sha256"
+		printf 'profile_config_sha256\t%s\n' "$profile_config_sha256"
 		printf 'inputs_config_sha256\t%s\n' "$inputs_config_sha256"
 		printf 'inputs_lock_sha256\t%s\n' "$lock_sha256"
 		printf 'inputs_module_sha256\t%s\n' "$inputs_module_sha256"
@@ -4268,10 +4266,6 @@ write_manifest() {
 		printf 'builder_mke2fs_config_sha256\t%s\n' \
 			"$builder_mke2fs_config_sha256"
 		printf 'builder_kernel_release\t%s\n' "$builder_kernel_release"
-		printf 'inputs_bundle\tinputs.bundle\n'
-		printf 'inputs_bundle_size_bytes\t%s\n' "$bundle_bytes"
-		printf 'inputs_bundle_sha256\t%s\n' "$bundle_sha256"
-		printf 'inputs_bundle_sha512\t%s\n' "$bundle_sha512"
 		printf 'alpine_release\t%s\n' "$ALPINE_RELEASE"
 		printf 'architecture\t%s\n' "$ALPINE_ARCH"
 		printf 'boot_mode\tbios\n'
@@ -4316,19 +4310,17 @@ stage_release() {
 		die 'cannot identify image publication staging'
 	chmod 0700 "$stage_dir"
 	cp "$work_dir/image.qcow2.bz2" "$stage_dir/image.qcow2.bz2"
-	cp "$work_dir/inputs.bundle" "$stage_dir/inputs.bundle"
 	cp "$work_dir/manifest.tsv" "$stage_dir/manifest.tsv"
 	cp "$source_snapshot/inputs.lock" "$stage_dir/inputs.lock"
 	chmod 0644 \
 		"$stage_dir/image.qcow2.bz2" \
-		"$stage_dir/inputs.bundle" \
 		"$stage_dir/manifest.tsv" \
 		"$stage_dir/inputs.lock"
 	(
 		CDPATH='' cd -- "$stage_dir"
-		sha256sum image.qcow2.bz2 inputs.bundle manifest.tsv inputs.lock \
+		sha256sum image.qcow2.bz2 manifest.tsv inputs.lock \
 			> checksums.sha256
-		sha512sum image.qcow2.bz2 inputs.bundle manifest.tsv inputs.lock \
+		sha512sum image.qcow2.bz2 manifest.tsv inputs.lock \
 			> checksums.sha512
 	)
 	chmod 0644 "$stage_dir/checksums.sha256" "$stage_dir/checksums.sha512"
@@ -4415,6 +4407,8 @@ run_snapshot() {
 	source_snapshot=$repo_root
 	# shellcheck source=/dev/null
 	. "$source_snapshot/inputs.conf"
+	# shellcheck source=/dev/null
+	. "$source_snapshot/providers/digitalocean.conf"
 	prepare_private_cache
 	connect_image
 	partition_image
@@ -4447,8 +4441,7 @@ run_snapshot() {
 
 	"$source_snapshot/inputs.sh" materialize digitalocean \
 		--cache "$cache_mount_dir" \
-		--root "$mount_dir" \
-		--bundle "$work_dir/inputs.bundle"
+		--root "$mount_dir"
 	normalize_materialized_directory_modes
 	release_mount "$cache_mount_dir" "$cache_mount_record" ||
 		die 'cannot release the sealed input cache mount'
