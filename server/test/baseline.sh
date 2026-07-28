@@ -1116,7 +1116,7 @@ rm -f -- "$session_dir/source.tar" ||
 
 contract_file=$source_root/test/baseline-contract.tsv
 verifier_file=$source_root/test/baseline-verify.sh
-release_tool=$source_root/hostimage-release.sh
+release_tool=$source_root/release.sh
 for executable_file in \
 	"$source_root/build.sh" \
 	"$source_root/inputs.sh" \

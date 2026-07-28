@@ -22,7 +22,7 @@ repo_root=$(CDPATH='' cd -- "$script_dir/.." && pwd -P) ||
 	fail 'cannot resolve repository root'
 contract=$script_dir/baseline-contract.tsv
 verifier=$script_dir/baseline-verify.sh
-release_tool=$repo_root/hostimage-release.sh
+release_tool=$repo_root/release.sh
 for required_file in "$contract" "$verifier" "$release_tool"; do
 	[ -f "$required_file" ] && [ ! -L "$required_file" ] ||
 		fail 'required baseline test input is unavailable'

@@ -408,7 +408,7 @@ validate_object_id() {
 
 source_input_sha256() {
 	case $1 in
-		digitalocean-image.sh) printf '%s\n' "$build_module_sha256" ;;
+		providers/digitalocean.sh) printf '%s\n' "$build_module_sha256" ;;
 		inputs.conf) printf '%s\n' "$inputs_config_sha256" ;;
 		inputs.lock) printf '%s\n' "$lock_sha256" ;;
 		inputs.sh) printf '%s\n' "$inputs_module_sha256" ;;
@@ -425,10 +425,10 @@ source_git() {
 		GIT_CONFIG_GLOBAL=/dev/null \
 		GIT_NO_REPLACE_OBJECTS=1 \
 		git \
-		-c "safe.directory=$script_dir" \
+		-c "safe.directory=$repo_root" \
 		-c core.hooksPath=/dev/null \
 		-c core.fsmonitor=false \
-		-C "$script_dir" "$@"
+		-C "$repo_root" "$@"
 }
 
 load_builder_mke2fs_config() {
@@ -641,19 +641,19 @@ validate_preflight() {
 	esac
 
 	for source_name in \
-		digitalocean-image.sh inputs.conf inputs.lock inputs.sh
+		providers/digitalocean.sh inputs.conf inputs.lock inputs.sh
 	do
-		source_path=$script_dir/$source_name
+		source_path=$repo_root/$source_name
 		[ -f "$source_path" ] && [ ! -L "$source_path" ] ||
 			die "required source file is unavailable: $source_name"
 	done
-	[ -x "$script_dir/inputs.sh" ] ||
+	[ -x "$repo_root/inputs.sh" ] ||
 		die 'inputs.sh is not executable'
 
-	build_module_sha256=$(sha256_file "$script_dir/digitalocean-image.sh")
-	inputs_config_sha256=$(sha256_file "$script_dir/inputs.conf")
-	lock_sha256=$(sha256_file "$script_dir/inputs.lock")
-	inputs_module_sha256=$(sha256_file "$script_dir/inputs.sh")
+	build_module_sha256=$(sha256_file "$repo_root/providers/digitalocean.sh")
+	inputs_config_sha256=$(sha256_file "$repo_root/inputs.conf")
+	lock_sha256=$(sha256_file "$repo_root/inputs.lock")
+	inputs_module_sha256=$(sha256_file "$repo_root/inputs.sh")
 	load_builder_mke2fs_config
 	identify_builder_environment
 	build_identity=$(
@@ -715,23 +715,24 @@ write_builder_mke2fs_config() {
 copy_source_snapshot() {
 	source_snapshot=$work_dir/source
 	mkdir -m 0700 "$source_snapshot"
+	mkdir -m 0700 "$source_snapshot/providers"
 	for source_name in \
-		digitalocean-image.sh inputs.conf inputs.lock inputs.sh
+		providers/digitalocean.sh inputs.conf inputs.lock inputs.sh
 	do
 		source_hash=$(source_input_sha256 "$source_name") ||
 			die "cannot resolve source input identity: $source_name"
-		[ "$(sha256_file "$script_dir/$source_name")" = "$source_hash" ] ||
+		[ "$(sha256_file "$repo_root/$source_name")" = "$source_hash" ] ||
 			die "source input changed before snapshotting: $source_name"
-		cp "$script_dir/$source_name" "$source_snapshot/$source_name" ||
+		cp "$repo_root/$source_name" "$source_snapshot/$source_name" ||
 			die "cannot snapshot source file: $source_name"
 		[ "$(sha256_file "$source_snapshot/$source_name")" = \
 			"$source_hash" ] &&
-			[ "$(sha256_file "$script_dir/$source_name")" = \
+			[ "$(sha256_file "$repo_root/$source_name")" = \
 			"$source_hash" ] ||
 			die "source file changed while snapshotting: $source_name"
 	done
 	chmod 0755 \
-		"$source_snapshot/digitalocean-image.sh" \
+		"$source_snapshot/providers/digitalocean.sh" \
 		"$source_snapshot/inputs.sh"
 	[ "$(sha256_file "$source_snapshot/inputs.lock")" = "$lock_sha256" ] ||
 		die 'snapshotted inputs.lock changed'
@@ -743,7 +744,7 @@ copy_source_snapshot() {
 	fi
 	case $source_provenance in
 		git-verified)
-			[ "$source_repo" = "$script_dir" ] ||
+			[ "$source_repo" = "$repo_root" ] ||
 				die 'git-verified source is not the repository root'
 			declared_tree=$(source_git rev-parse \
 				--verify "$source_commit^{tree}") ||
@@ -751,7 +752,7 @@ copy_source_snapshot() {
 			[ "$declared_tree" = "$source_tree" ] ||
 				die 'declared source tree does not match the source commit'
 			for source_name in \
-				digitalocean-image.sh inputs.conf inputs.lock inputs.sh
+				providers/digitalocean.sh inputs.conf inputs.lock inputs.sh
 			do
 				expected_blob=$(source_git rev-parse \
 					--verify "$source_commit:$source_name") ||
@@ -764,7 +765,7 @@ copy_source_snapshot() {
 			done
 			;;
 		archive-declared)
-			[ "$source_repo" != "$script_dir" ] ||
+			[ "$source_repo" != "$repo_root" ] ||
 				die 'archive-declared source unexpectedly has Git authority'
 			;;
 	esac
@@ -4386,7 +4387,7 @@ run_worker() {
 	AJO_WORK_IDENTITY=$work_identity
 	AJO_IMAGE_NAMESPACE=snapshot
 	export AJO_WORK_DIR AJO_WORK_IDENTITY AJO_IMAGE_NAMESPACE
-	exec "$source_snapshot/digitalocean-image.sh" \
+	exec "$source_snapshot/providers/digitalocean.sh" \
 		snapshot "$output_parent"
 }
 
@@ -4400,7 +4401,7 @@ run_snapshot() {
 		/tmp/ajo-image.??????) ;;
 		*) die 'private image workspace path is invalid' ;;
 	esac
-	[ "$script_dir" = "$work_dir/source" ] ||
+	[ "$repo_root" = "$work_dir/source" ] ||
 		die 'private source snapshot path is invalid'
 	work_identity=$(path_identity "$work_dir") ||
 		die 'private image workspace is unavailable'
@@ -4411,7 +4412,7 @@ run_snapshot() {
 	trap 'handle_signal 130' INT
 	trap 'handle_signal 143' TERM
 
-	source_snapshot=$script_dir
+	source_snapshot=$repo_root
 	# shellcheck source=/dev/null
 	. "$source_snapshot/inputs.conf"
 	prepare_private_cache
@@ -4484,6 +4485,11 @@ output_parent=$2
 script_dir=${0%/*}
 script_dir=$(CDPATH='' cd -- "$script_dir" && pwd -P) ||
 	die 'cannot resolve DigitalOcean image module directory'
+# The module lives in providers/; every source path is repository-relative, so
+# the root above it is the working reference in all three modes (in snapshot
+# mode the copied source tree mirrors the same layout).
+repo_root=$(CDPATH='' cd -- "$script_dir/.." && pwd -P) ||
+	die 'cannot resolve the repository root'
 input_cache=${AJO_INPUT_CACHE:-/var/cache/ajo-inputs}
 source_commit=${AJO_SOURCE_COMMIT:-}
 source_tree=${AJO_SOURCE_TREE:-}
@@ -4498,7 +4504,7 @@ case $mode in
 		AJO_IMAGE_NAMESPACE=worker
 		export AJO_IMAGE_NAMESPACE
 		exec unshare -m -n --propagation private -- \
-			"$script_dir/digitalocean-image.sh" worker "$output_parent"
+			"$repo_root/providers/digitalocean.sh" worker "$output_parent"
 		;;
 	worker)
 		validate_preflight

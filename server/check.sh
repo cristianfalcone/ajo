@@ -295,7 +295,7 @@ check.sh
 test.test.sh
 inputs.test.sh
 build.test.sh
-hostimage-release.test.sh
+release.test.sh
 measure.test.sh
 guest-metrics.test.sh
 smoke.test.sh

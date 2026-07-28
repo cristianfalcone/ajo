@@ -55,7 +55,7 @@ flowchart LR
     conf["inputs.conf"] --> lockcmd["inputs.sh lock"]
     lockcmd --> lock["inputs.lock"]
     lockcmd --> cache[("content-addressed cache")]
-    cli["build.sh digitalocean"] --> image["digitalocean-image.sh"]
+    cli["build.sh digitalocean"] --> image["providers/digitalocean.sh"]
     lock --> image
     cache --> image
     image --> release["release directory"]
@@ -115,7 +115,7 @@ be populated by `inputs.sh lock`.
 doas ./build.sh digitalocean
 ```
 
-The build needs no network. `digitalocean-image.sh` re-executes itself inside a
+The build needs no network. `providers/digitalocean.sh` re-executes itself inside a
 private mount and network namespace and refuses to continue if a route survives,
 so the image is assembled from the content-addressed cache and nothing else. It
 does not upload an image or contact DigitalOcean or Cloudflare.
@@ -454,8 +454,8 @@ a live-provider acceptance test.
 | Path | Responsibility |
 | --- | --- |
 | `build.sh` | Provenance, dispatch, and the sealed build's environment |
-| `digitalocean-image.sh` | Sealed, network-isolated DigitalOcean image build, the guest first boot it installs, and fail-closed root inspection |
-| `hostimage-release.sh` | Offline signing, hash-chained trust bundle, and anti-rollback high-water mark |
+| `providers/digitalocean.sh` | Sealed, network-isolated DigitalOcean image build, the guest first boot it installs, and fail-closed root inspection |
+| `release.sh` | Offline signing, hash-chained trust bundle, and anti-rollback high-water mark |
 | `inputs.conf`, `inputs.lock`, `inputs.sh` | Reviewed Alpine inputs, exact lock, content-addressed sealing, materialization, and offline verification |
 | `check.sh` | Read-only secret, shell, contract-test, safety-floor, and whitespace gate |
 | `test/floor.tsv` | Executable safety-floor contract |

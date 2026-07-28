@@ -19,10 +19,10 @@ esac
 script_dir=$(CDPATH='' cd -- "$script_dir" && pwd -P) ||
 	fail 'cannot resolve test directory'
 subject=$script_dir/../build.sh
-image_subject=$script_dir/../digitalocean-image.sh
+image_subject=$script_dir/../providers/digitalocean.sh
 
 [ -f "$subject" ] || fail 'build.sh is missing'
-[ -f "$image_subject" ] || fail 'digitalocean-image.sh is missing'
+[ -f "$image_subject" ] || fail 'providers/digitalocean.sh is missing'
 for required_command in \
 	awk cat chmod chown cp find git grep ln mkdir mktemp mv pwd readlink rm \
 	sed sh stat wc
@@ -106,7 +106,8 @@ mkdir "$fixture" "$outside"
 cp "$subject" "$fixture/build.sh"
 chmod 0755 "$fixture/build.sh"
 
-cat > "$fixture/digitalocean-image.sh" <<'EOF'
+mkdir "$fixture/providers"
+cat > "$fixture/providers/digitalocean.sh" <<'EOF'
 #!/bin/sh
 set -eu
 [ "${TAR_OPTIONS+x}" != x ]
@@ -120,7 +121,7 @@ printf 'tree=%s\n' "$AJO_SOURCE_TREE"
 printf 'epoch=%s\n' "$SOURCE_DATE_EPOCH"
 printf 'provenance=%s\n' "$AJO_SOURCE_PROVENANCE"
 EOF
-chmod 0755 "$fixture/digitalocean-image.sh"
+chmod 0755 "$fixture/providers/digitalocean.sh"
 
 stdout_file=$test_root/stdout
 stderr_file=$test_root/stderr
@@ -1069,7 +1070,7 @@ printf '%s\n' "$render_body" | grep -Fq 'render_acme_authority "$AJO_ACME_AUTHOR
 # the shape that made the rescue environment able to read us, which is the thing
 # a future change would break.
 # No fallback to the whole module. This used to degrade to grepping all of
-# digitalocean-image.sh if the function could not be found, and `label: gpt`
+# providers/digitalocean.sh if the function could not be found, and `label: gpt`
 # matches somewhere in 4,500 lines no matter where the layout moved -- so the
 # guard would have gone quiet exactly when the thing it guards was renamed.
 disk_layout=$(function_body partition_image) ||

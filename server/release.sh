@@ -36,13 +36,13 @@ die() {
 show_usage() {
 	prefix=$1
 	printf '%s%s\n' \
-		"$prefix" 'usage: ./hostimage-release.sh trust-create --output FILE --sequence N --previous-hash HASH|none --root ID --root ID --release-key ID PUBLIC_KEY FIRST RETIRE STATE [...]' \
-		"$prefix" '       ./hostimage-release.sh trust-sign --bundle FILE --roots FILE --identity FILE --root-id ID --signature FILE' \
-		"$prefix" '       ./hostimage-release.sh trust-accept --bundle FILE --signature FILE --roots FILE --root-id ID --state-dir DIR --high-water FILE --next-high-water FILE --allowed-signers FILE [--previous-bundle FILE] [--bootstrap]' \
-		"$prefix" '       ./hostimage-release.sh release-create --output FILE --lock FILE --inputs-bundle FILE --manifest FILE --image FILE --key-id ID --trust FILE --trust-signature FILE --roots FILE --state-dir DIR --high-water FILE' \
-		"$prefix" '       ./hostimage-release.sh release-sign --release FILE --trust FILE --trust-signature FILE --roots FILE --state-dir DIR --high-water FILE --identity FILE --signature FILE --hash FILE' \
-		"$prefix" '       ./hostimage-release.sh release-verify --release FILE --signature FILE --hash FILE --trust FILE --trust-signature FILE --roots FILE --state-dir DIR --high-water FILE --lock FILE --inputs-bundle FILE --manifest FILE --image FILE' \
-		"$prefix" '       ./hostimage-release.sh --help'
+		"$prefix" 'usage: ./release.sh trust-create --output FILE --sequence N --previous-hash HASH|none --root ID --root ID --release-key ID PUBLIC_KEY FIRST RETIRE STATE [...]' \
+		"$prefix" '       ./release.sh trust-sign --bundle FILE --roots FILE --identity FILE --root-id ID --signature FILE' \
+		"$prefix" '       ./release.sh trust-accept --bundle FILE --signature FILE --roots FILE --root-id ID --state-dir DIR --high-water FILE --next-high-water FILE --allowed-signers FILE [--previous-bundle FILE] [--bootstrap]' \
+		"$prefix" '       ./release.sh release-create --output FILE --lock FILE --inputs-bundle FILE --manifest FILE --image FILE --key-id ID --trust FILE --trust-signature FILE --roots FILE --state-dir DIR --high-water FILE' \
+		"$prefix" '       ./release.sh release-sign --release FILE --trust FILE --trust-signature FILE --roots FILE --state-dir DIR --high-water FILE --identity FILE --signature FILE --hash FILE' \
+		"$prefix" '       ./release.sh release-verify --release FILE --signature FILE --hash FILE --trust FILE --trust-signature FILE --roots FILE --state-dir DIR --high-water FILE --lock FILE --inputs-bundle FILE --manifest FILE --image FILE' \
+		"$prefix" '       ./release.sh --help'
 }
 
 usage_error() {

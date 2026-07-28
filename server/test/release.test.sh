@@ -19,10 +19,10 @@ script_dir=$(CDPATH='' cd -- "$script_dir" && pwd -P) ||
 	fail 'cannot resolve test directory'
 repo_root=$(CDPATH='' cd -- "$script_dir/.." && pwd -P) ||
 	fail 'cannot resolve repository root'
-subject=$repo_root/hostimage-release.sh
+subject=$repo_root/release.sh
 
 [ -f "$subject" ] && [ ! -L "$subject" ] && [ -x "$subject" ] ||
-	fail 'hostimage-release.sh is not an executable regular file'
+	fail 'release.sh is not an executable regular file'
 for required_command in awk chmod cp find grep mkdir mktemp rm sed sha256sum \
 	ssh-keygen wc; do
 	command -v "$required_command" >/dev/null 2>&1 ||

@@ -176,7 +176,7 @@ build_digitalocean() {
 	output_parent=$(pwd -P) ||
 		die 'cannot resolve image output directory'
 	input_cache=${AJO_INPUT_CACHE:-/var/cache/ajo-inputs}
-	image_module=$script_dir/digitalocean-image.sh
+	image_module=$script_dir/providers/digitalocean.sh
 	[ -f "$image_module" ] && [ ! -L "$image_module" ] &&
 		[ -x "$image_module" ] ||
 		die 'DigitalOcean HostImage module is unavailable'
