@@ -44,5 +44,5 @@ COPY --from=build /src/packages/admin/dist ./dist
 COPY packages/admin/runtime/server.mjs ./server.mjs
 USER node
 EXPOSE 8080
-ENV NODE_ENV=production AJO_STATE_FILE=/ajo/state/host.tsv
+ENV NODE_ENV=production AJO_STATE_FILE=/ajo/state/host.tsv AJO_APPS_FILE=/ajo/state/apps/apps.tsv
 CMD ["node", "server.mjs"]

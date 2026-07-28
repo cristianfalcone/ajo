@@ -125,6 +125,13 @@ run_deploy "$archive" "$key" ajo-ops@host admin
 [ "$deploy_status" -eq 0 ] || fail 'deploy failed on the happy path'
 ok 'deploy succeeds when the App answers'
 
+# A deploy is the one event that changes what runs on the host, so it must
+# poke the apps projection -- that is what turns the admin screen's next
+# paint from "within a minute" into "now".
+grep -Fq 'apps-projection' "$calls" ||
+	fail 'deploy did not refresh the host apps projection'
+ok 'deploy refreshes the apps projection after the App answers'
+
 # The one that would be invisible in production and catastrophic on a Droplet: a
 # bare -p binds every interface, and the host runs no ingress in front of it.
 grep -Fq -- "-p 127.0.0.1:$deploy_port:$deploy_port" "$calls" ||

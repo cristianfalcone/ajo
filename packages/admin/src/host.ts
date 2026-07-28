@@ -5,12 +5,15 @@
 // pulled into the client graph. Every filesystem and process read lives in
 // handler.ts, which the plugin does block.
 
+import type { AppsRecord } from './apps'
+
 /**
  * Everything the screen renders. It lives here, not in handler.ts, so page.tsx
  * never imports the module that touches the filesystem — not even for a type.
  */
 export type Data = {
 	host: HostRecord
+	apps: AppsRecord
 	self: { name: string; uptime: number; rss: number }
 	memory?: Memory
 	load?: [string, string, string]

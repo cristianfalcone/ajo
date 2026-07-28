@@ -35,6 +35,7 @@ target=${3:?usage: deploy.sh <oci-archive> <ssh-key> <user@host> <app-name>}
 app=${4:?usage: deploy.sh <oci-archive> <ssh-key> <user@host> <app-name>}
 
 log() { printf '[ajo] %s\n' "$*"; }
+warn() { printf '[ajo] [warning] %s\n' "$*" >&2; }
 err() { printf '[ajo] [error] %s\n' "$*" >&2; }
 die() { err "$*"; exit 1; }
 
@@ -143,6 +144,13 @@ while [ "$attempt" -le 30 ]; do
 	if remote "wget -q -O /dev/null -T 5 'http://127.0.0.1:$APP_PORT/'" 2>/dev/null; then
 		log "$app answers on 127.0.0.1:$APP_PORT"
 		remote "podman ps --filter 'name=$app' --format '  {{.Names}}  {{.Status}}'"
+		# A deploy is the one event that changes what runs here, so it also
+		# refreshes the host apps projection: the admin screen reflects this
+		# deploy now instead of at the next cron minute. Best-effort by
+		# design -- the cron rewrite is the reliability net, so a failed
+		# refresh warns and never fails a deploy that already answered.
+		remote '/usr/local/libexec/ajo/apps-projection' 2>/dev/null ||
+			warn 'could not refresh the apps projection; the next cron minute will'
 		exit 0
 	fi
 	attempt=$((attempt + 1))

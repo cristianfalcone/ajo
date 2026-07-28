@@ -236,6 +236,7 @@ guest_root=$test_root/guest
 mkdir -p \
 	"$guest_root/etc/apk/keys" \
 	"$guest_root/etc/conf.d" \
+	"$guest_root/etc/crontabs" \
 	"$guest_root/etc/doas.d" \
 	"$guest_root/etc/init.d" \
 	"$guest_root/etc/local.d" \
@@ -308,7 +309,9 @@ chown() {
 				"$AJO_TEST_GUEST_ROOT/etc/nginx/http.d/00-default.conf" | \
 				"$AJO_TEST_GUEST_ROOT/etc/conf.d/nginx" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/renew-cert" | \
-				"$AJO_TEST_GUEST_ROOT/etc/periodic/daily/ajo-renew-cert")
+				"$AJO_TEST_GUEST_ROOT/etc/periodic/daily/ajo-renew-cert" | \
+				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/apps-projection" | \
+				"$AJO_TEST_GUEST_ROOT/etc/crontabs/ajo-ops")
 				return 0
 				;;
 		esac
@@ -418,6 +421,9 @@ assert_mode "$guest_root/usr/local/libexec" 755
 assert_mode "$guest_root/usr/local/libexec/ajo" 755
 assert_mode "$guest_root/var/lib/ajo" 700
 assert_mode "$guest_root/var/lib/ajo-state" 755
+assert_mode "$guest_root/var/lib/ajo-state/apps" 755
+assert_mode "$guest_root/usr/local/libexec/ajo/apps-projection" 755
+assert_mode "$guest_root/etc/crontabs/ajo-ops" 600
 assert_mode "$guest_root/root" 700
 assert_mode "$guest_root/etc/network/interfaces" 644
 assert_mode "$guest_root/etc/hostname" 644
@@ -836,6 +842,28 @@ prohibited_link=$guest_root/etc/runlevels/default/podman
 if [ -e "$prohibited_link" ] || [ -L "$prohibited_link" ]; then
 	fail 'sealed image enabled prohibited service: podman'
 fi
+
+# The apps projection: crond runs it as ajo-ops once a minute, and it must
+# publish atomically, guard against overlap, and declare its schema. It adds
+# no OpenRC service, which is why the link count above did not move.
+apps_projection=$guest_root/usr/local/libexec/ajo/apps-projection
+grep -Fqx '* * * * * /usr/local/libexec/ajo/apps-projection' \
+	"$guest_root/etc/crontabs/ajo-ops" ||
+	fail 'the operator crontab does not schedule the apps projection'
+grep -Fq 'schema	ajo.apps.state/v1' "$apps_projection" ||
+	fail 'the apps projection does not declare its schema'
+grep -Fq 'flock -n 9' "$apps_projection" ||
+	fail 'the apps projection does not guard against overlapping runs'
+# Literal source text under test, not expansions here.
+# shellcheck disable=SC2016
+{
+	grep -Fq 'mktemp "$state_dir/.ajo.apps.XXXXXX"' "$apps_projection" ||
+		fail 'the apps projection does not stage through mktemp'
+	grep -Fq 'mv -f -- "$projection_temp" "$state_path"' "$apps_projection" ||
+		fail 'the apps projection does not publish by rename'
+}
+grep -Fq 'degrade podman_unavailable' "$apps_projection" ||
+	fail 'the apps projection does not fail closed when podman is unavailable'
 
 grep -Fqx 'ajo-ops:x:1000:1000::/home/ajo-ops:/bin/ash' \
 	"$guest_root/etc/passwd" ||

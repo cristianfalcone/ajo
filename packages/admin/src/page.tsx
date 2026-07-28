@@ -2,9 +2,10 @@
 // beyond formatting. Every value shown here was produced by handler.ts on this
 // host, and every absence is an em dash or the literal word the host wrote.
 //
-// There is no onclick anywhere in this file. ajo/html drops every `set:*` key
-// during SSR and this page is not hydrated, so a handler attached to a control
-// would render dead. Every control is an anchor.
+// There is no onclick anywhere in this file, and no client code of its own:
+// the live updates ride the kit's own SSE channel — the handler tracks a topic,
+// a server ticker emits on it, and this same component re-renders with fresh
+// data. Every control stays an anchor.
 
 import { Alert, AlertDescription, AlertTitle } from 'ajo-ui-playa/alert'
 import Button from 'ajo-ui-playa/button'
@@ -14,6 +15,7 @@ import { Separator } from 'ajo-ui-playa/separator'
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from 'ajo-ui-playa/table'
 import { TypographyH2, TypographyH3, TypographyInlineCode, TypographyMuted, TypographySmall } from 'ajo-ui-playa/typography'
 import type { PageArgs } from 'ajo-kit'
+import type { AppsRecord } from './apps'
 import { bytesApprox, duration, mib, type Data, type HostState } from './host'
 
 const DASH = '—'
@@ -64,7 +66,24 @@ const Banner = ({ host }: { host: Data['host'] }) => {
 	)
 }
 
-const Apps = ({ self }: { self?: Data['self'] }) => {
+const inventoryCaption = (apps: AppsRecord) => {
+	if (apps.kind === 'missing') return (
+		'No apps projection yet: the host writes /ajo/state/apps/apps.tsv once a minute. ' +
+		'Until its first write, this page reports only itself.'
+	)
+	if (apps.kind === 'invalid') return (
+		`Unrecognized apps projection (${apps.schema || DASH}); the inventory is treated as absent.`
+	)
+	if (apps.record.result === 'degraded') return (
+		`The host apps projection is degraded: ${apps.record.reason || DASH}. This page reports only itself.`
+	)
+	return (
+		'The self row is this process seen from inside; the rest is what podman reported to the host ' +
+		'apps projection, rewritten once a minute.'
+	)
+}
+
+const Apps = ({ self, apps }: { self?: Data['self']; apps: AppsRecord }) => {
 	// Zero rows is a self-contradiction, not an empty state: a container serving
 	// a page that claims no containers. It is never onboarding copy.
 	if (!self) return (
@@ -77,11 +96,13 @@ const Apps = ({ self }: { self?: Data['self'] }) => {
 		</Alert>
 	)
 
+	const reported = apps.kind === 'ok' ? apps.record.apps : []
+
 	return (
 		<Card>
 			<CardHeader>
 				<CardTitle>Running</CardTitle>
-				<CardDescription>this process</CardDescription>
+				<CardDescription>this process, and what the host reports</CardDescription>
 			</CardHeader>
 			<CardContent>
 				<Table>
@@ -108,11 +129,23 @@ const Apps = ({ self }: { self?: Data['self'] }) => {
 								<TypographyMuted class="text-xs">{Math.round(self.rss / 1024)} KiB</TypographyMuted>
 							</TableCell>
 						</TableRow>
+						{reported.map(app => (
+							<TableRow>
+								<TableCell class={cell}>
+									<span class="flex items-center gap-2">
+										{app.name}
+										<TypographyMuted class="text-xs">{app.image}</TypographyMuted>
+									</span>
+								</TableCell>
+								<TableCell>
+									<Chip variant={app.state === 'running' ? 'success' : 'outline'}>{app.state}</Chip>
+								</TableCell>
+								<TableCell class={cell}>{app.status}</TableCell>
+								<TableCell class={`${cell} text-right`}>{DASH}</TableCell>
+							</TableRow>
+						))}
 					</TableBody>
-					<TableCaption>
-						One row: the process serving this page. Its state is running by construction. Other containers
-						become visible when a host-side snapshot producer exists; none does today.
-					</TableCaption>
+					<TableCaption>{inventoryCaption(apps)}</TableCaption>
 				</Table>
 			</CardContent>
 		</Card>
@@ -224,10 +257,7 @@ const Record = ({ host }: { host: Data['host'] }) => (
 // from a chip to an anchor as its capability lands, and the section shrinks as
 // the product grows.
 const ABSENT: [string, string][] = [
-	['Ingress', 'nginx is installed and in no runlevel. You reached this page on :8080 directly.'],
-	['TLS', 'This page is http. Do not send it anything you would not shout.'],
-	['Container inventory', 'Podman works on this host. There is no snapshot producer, so this page reports only itself.'],
-	['Deploy', 'Deploy happens over SSH today. There is no control plane.'],
+	['Deploy', 'Deploy happens over SSH today (kit deploy). This page cannot start or stop anything.'],
 	['App registry', 'No App has a name, an owner, or a desired state.'],
 	['Domains', DASH],
 	['Backups', DASH],
@@ -256,7 +286,7 @@ export default ({ data }: PageArgs<Data>) => (
 
 		<Banner host={data?.host ?? { kind: 'missing' }} />
 
-		<Apps self={data?.self} />
+		<Apps self={data?.self} apps={data?.apps ?? { kind: 'missing' }} />
 
 		<Separator />
 
@@ -290,6 +320,7 @@ export default ({ data }: PageArgs<Data>) => (
 			<TypographySmall class="text-muted-foreground">
 				<span class="block">
 					<TypographyInlineCode>/ajo/state/host.tsv</TypographyInlineCode>{' '}
+					<TypographyInlineCode>/ajo/state/apps/apps.tsv</TypographyInlineCode>{' '}
 					<TypographyInlineCode>/proc/meminfo</TypographyInlineCode>{' '}
 					<TypographyInlineCode>/proc/uptime</TypographyInlineCode>{' '}
 					<TypographyInlineCode>/proc/loadavg</TypographyInlineCode>{' '}

@@ -6,6 +6,7 @@
 import { render } from 'ajo/html'
 import { describe, expect, test } from 'vitest'
 import Page from '../src/page'
+import { parseAppsState, type AppsRecord } from '../src/apps'
 import { parseHostState, type Data, type HostRecord } from '../src/host'
 
 const record = (result: string, reason: string) => [
@@ -28,8 +29,24 @@ const parse = (text: string) => {
 	return parsed
 }
 
-const data = (host: HostRecord): Data => ({
+const projection = (rows: string[]) => [
+	'schema\tajo.apps.state/v1',
+	'generated\t1753747200',
+	'result\tready',
+	'reason\t',
+	...rows,
+	'',
+].join('\n')
+
+const parseApps = (text: string) => {
+	const parsed = parseAppsState(text)
+	expect(parsed.kind).toBe('ok')
+	return parsed
+}
+
+const data = (host: HostRecord, apps: AppsRecord = { kind: 'missing' }): Data => ({
 	host,
+	apps,
 	self: { name: 'a1b2c3d4e5f6', uptime: 15120, rss: 60547072 },
 	memory: { total: 501508, available: 419280 },
 	load: ['0.08', '0.02', '0.00'],
@@ -37,11 +54,17 @@ const data = (host: HostRecord): Data => ({
 	cpus: 1,
 })
 
-const screen = (host: HostRecord) => render(Page({ params: {}, loading: false, data: data(host) }))
+const screen = (host: HostRecord, apps?: AppsRecord) =>
+	render(Page({ params: {}, loading: false, data: data(host, apps) }))
 
 const READY = screen(parse(record('ready', '')))
 const DEGRADED = screen(parse(record('degraded', 'storage_growth_failed')))
 const MISSING = screen({ kind: 'missing' })
+
+const REPORTED = screen(parse(record('ready', '')), parseApps(projection([
+	'app\tadmin\tlocalhost/admin:deploy\trunning\t2026-07-28 12:00:00 +0000 UTC\tUp 2 hours',
+	'app\tdemo\tlocalhost/demo:deploy\texited\t2026-07-28 10:00:00 +0000 UTC\tExited (0) 3 hours ago',
+])))
 
 const ALL: [string, string][] = [['ready', READY], ['degraded', DEGRADED], ['missing', MISSING]]
 
@@ -108,8 +131,9 @@ describe('what the screen refuses to say', () => {
 		}
 	})
 
-	// ajo/html drops every set:* key during SSR and this page is not hydrated, so
-	// a handler on a control would render dead.
+	// ajo/html drops every set:* key during SSR. This page attaches no handlers
+	// of its own — the live channel is the kit's, not a control's — so any
+	// onclick or set:* in the HTML would be a control that renders dead.
 	test('nothing is wired to an event that will never fire', () => {
 		for (const [state, html] of ALL) {
 			expect(html, state).not.toContain('onclick')
@@ -138,12 +162,34 @@ describe('what the screen refuses to say', () => {
 describe('the inventory', () => {
 	// Turns red when the self row becomes conditional on the projection. The row
 	// is true by construction: the process rendering it is serving this page.
-	test('exactly one App row, in every data state', () => {
+	test('exactly one self row when the projection is absent, in every data state', () => {
 		for (const [state, html] of ALL) {
 			expect([...html.matchAll(/>self</g)].length, state).toBe(1)
 			expect([...html.matchAll(/>running</g)].length, state).toBe(1)
 			expect(html, state).toContain('a1b2c3d4e5f6')
 		}
+	})
+
+	// The reported inventory renders what podman said, verbatim: the state chip
+	// is the literal podman state and the Up cell is the literal status text.
+	test('reported apps appear beside the self row, states uninterpreted', () => {
+		expect([...REPORTED.matchAll(/>self</g)].length).toBe(1)
+		expect([...REPORTED.matchAll(/>running</g)].length).toBe(2)
+		expect(REPORTED).toContain('>admin<')
+		expect(REPORTED).toContain('localhost/admin:deploy')
+		expect(REPORTED).toContain('>exited<')
+		expect(REPORTED).toContain('Exited (0) 3 hours ago')
+		expect(REPORTED).toContain('rewritten once a minute')
+	})
+
+	test('an absent projection says so, and a degraded one carries its reason', () => {
+		expect(MISSING).toContain('No apps projection yet')
+		const degradedApps = screen(parse(record('ready', '')), {
+			kind: 'ok',
+			record: { generated: 1753747200, result: 'degraded', reason: 'podman_unavailable', apps: [] },
+		})
+		expect(degradedApps).toContain('podman_unavailable')
+		expect([...degradedApps.matchAll(/>self</g)].length).toBe(1)
 	})
 
 	test('the RSS cell carries both the readable figure and the byte-exact one', () => {
@@ -176,8 +222,17 @@ describe('what is not running', () => {
 	test('every absent capability is listed with its condition', () => {
 		for (const [state, html] of ALL) {
 			expect(html, state).toContain('Not running')
-			expect([...html.matchAll(/>absent</g)].length, state).toBe(9)
-			expect(html, state).toContain('nginx is installed and in no runlevel')
+			expect([...html.matchAll(/>absent</g)].length, state).toBe(6)
+			expect(html, state).toContain('kit deploy')
+		}
+	})
+
+	// These capabilities landed; a row still calling them absent would be the
+	// page lying in the reassuring direction's mirror image.
+	test('landed capabilities no longer appear as absent', () => {
+		for (const [state, html] of ALL) {
+			expect(html, state).not.toContain('Container inventory')
+			expect(html, state).not.toContain('nginx is installed and in no runlevel')
 		}
 	})
 })

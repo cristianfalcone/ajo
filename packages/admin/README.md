@@ -94,10 +94,12 @@ Port 8080 rather than 80 because a sub-1024 port would need
 pnpm test
 ```
 
-Three suites. `host.test.ts` holds the parser to the projection contract and
-fails closed on any drift in schema, field order or value shape.
-`screen.test.ts` renders the page in all three data states and asserts what it
-refuses to say. `budget.test.ts` builds the App and fails if a playa family
-carrying a positioner enters the SSR graph — that is an 8.49x cliff — or if the
-built server imports a package `runtime/package.json` does not declare, which
-would boot in dev and crash in the container.
+Five suites. `host.test.ts` and `apps.test.ts` hold the two projection parsers
+to their contracts and fail closed on any drift in schema, field order or
+value shape. `screen.test.ts` renders the page in every data state and asserts
+what it refuses to say. `live.test.ts` proves the event channel: an atomic
+rename into a watched state directory becomes an emit. `budget.test.ts` builds
+the App and fails if a playa family carrying a positioner enters the SSR
+graph — that is an 8.49x cliff — or if the built server imports a package
+`runtime/package.json` does not declare, which would boot in dev and crash in
+the container.

@@ -1180,6 +1180,120 @@ AJO_SHARED_ROOT
 	inspect_guest_modules
 }
 
+configure_apps_projection() {
+	# The apps projection is the read half of the admin channel: what podman
+	# runs, published where every tenant can read it -- the same pattern as
+	# the host.tsv projection, one directory deeper. It runs as ajo-ops from
+	# the operator crontab, because rootless podman state belongs to the
+	# operator and root cannot see it; BusyBox crond runs /etc/crontabs/<user>
+	# as that user, which makes it the only root-to-operator crossing this
+	# image needs -- no su, no doas rule in that direction.
+	apps_state_dir=$mount_dir/var/lib/ajo-state/apps
+	mkdir -p "$apps_state_dir" ||
+		die 'cannot create the guest apps projection directory'
+	chown 1000:1000 "$apps_state_dir" ||
+		die 'cannot own the guest apps projection directory'
+	set_guest_directory_mode "$apps_state_dir" 0755
+
+	apps_projection_path=$mount_dir/usr/local/libexec/ajo/apps-projection
+	[ ! -L "$apps_projection_path" ] ||
+		die 'guest apps projection path is a symlink'
+	cat > "$apps_projection_path" <<'AJO_APPS_PROJECTION'
+#!/bin/sh
+# Runs as ajo-ops from /etc/crontabs/ajo-ops, once a minute. Publishes the
+# public projection of what podman runs so the admin App can show it without
+# holding any privilege. Fail-closed: a podman failure publishes a degraded
+# projection with its reason; it never leaves a stale ready one in place.
+set -eu
+LC_ALL=C
+export LC_ALL
+
+state_dir=/var/lib/ajo-state/apps
+state_path=$state_dir/apps.tsv
+lock_path=$state_dir/.lock
+
+[ -d "$state_dir" ] || exit 1
+
+# One writer at a time; an overlapping minute is skipped, never queued.
+exec 9> "$lock_path"
+flock -n 9 || exit 0
+
+generated=$(date -u +%s)
+case $generated in
+	[1-9][0-9]*) ;;
+	*) exit 1 ;;
+esac
+
+publish() {
+	projection_temp=$(mktemp "$state_dir/.ajo.apps.XXXXXX") || exit 1
+	if ! printf '%s\n' "$1" > "$projection_temp" ||
+		! chmod 0644 "$projection_temp"
+	then
+		rm -f -- "$projection_temp"
+		exit 1
+	fi
+	mv -f -- "$projection_temp" "$state_path"
+}
+
+degrade() {
+	publish "schema	ajo.apps.state/v1
+generated	$generated
+result	degraded
+reason	$1"
+	exit 0
+}
+
+apps=$(timeout 45 podman ps --all --sort names --no-trunc \
+	--format '{{.Names}}	{{.Image}}	{{.State}}	{{.CreatedAt}}	{{.Status}}' \
+	2>/dev/null) || degrade podman_unavailable
+
+rows=$(printf '%s\n' "$apps" | awk -F '\t' '
+	NF == 0 { next }
+	{
+		if (NF != 5 || $1 !~ /^[A-Za-z0-9][A-Za-z0-9_.-]*$/ ||
+		    $2 == "" || $3 == "" || $4 == "" || $5 == "")
+			exit 1
+		print "app\t" $0
+	}
+') || degrade apps_format_invalid
+
+header="schema	ajo.apps.state/v1
+generated	$generated
+result	ready
+reason	"
+if [ -n "$rows" ]; then
+	publish "$header
+$rows"
+else
+	publish "$header"
+fi
+AJO_APPS_PROJECTION
+	chown 0:0 "$apps_projection_path" ||
+		die 'cannot own the guest apps projection executable'
+	set_guest_file_mode "$apps_projection_path" 0755
+	"$BUSYBOX" ash -n "$apps_projection_path" ||
+		die 'guest apps projection executable has invalid ash syntax'
+
+	crontabs_dir=$mount_dir/etc/crontabs
+	[ -d "$crontabs_dir" ] && [ ! -L "$crontabs_dir" ] ||
+		die 'guest crontabs directory is unavailable'
+	operator_crontab=$crontabs_dir/ajo-ops
+	[ ! -L "$operator_crontab" ] ||
+		die 'guest operator crontab path is a symlink'
+	printf '%s\n' \
+		'# BusyBox crond runs this file as ajo-ops: the apps projection must' \
+		'# see the operator rootless podman state, which root cannot.' \
+		'* * * * * /usr/local/libexec/ajo/apps-projection' \
+		> "$operator_crontab" ||
+		die 'cannot write the guest operator crontab'
+	chown 0:0 "$operator_crontab" ||
+		die 'cannot own the guest operator crontab'
+	set_guest_file_mode "$operator_crontab" 0600
+	grep -Fqx '* * * * * /usr/local/libexec/ajo/apps-projection' \
+		"$operator_crontab" ||
+		die 'guest operator crontab does not schedule the apps projection'
+}
+
 configure_ingress() {
 	# Floor row B6: an unknown Host and a direct-IP request must not select an
 	# App. This is the half that can be baked, because it names no hostname: it
@@ -3849,6 +3963,7 @@ configure_boot_access() {
 		die 'guest ajo-ops shadow record is not unique'
 
 	configure_rootless_runtime
+	configure_apps_projection
 	configure_metadata_route
 	configure_ingress
 
@@ -4176,6 +4291,7 @@ inspect_guest_directories() {
 	inspect_guest_directory "$mount_dir/usr/local/libexec/ajo" 0755 0:0
 	inspect_guest_directory "$mount_dir/var/lib/ajo" 0700 0:0
 	inspect_guest_directory "$mount_dir/var/lib/ajo-state" 0755 0:0
+	inspect_guest_directory "$mount_dir/var/lib/ajo-state/apps" 0755 1000:1000
 	inspect_guest_directory "$mount_dir/home/ajo-ops" 0700 1000:1000
 	inspect_guest_directory "$mount_dir/home/ajo-ops/.ssh" 0700 1000:1000
 }
