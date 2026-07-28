@@ -1180,6 +1180,29 @@ AJO_SHARED_ROOT
 	inspect_guest_modules
 }
 
+configure_app_data_root() {
+	# The write half of the tenant channel, and deliberately not a corner of
+	# /var/lib/ajo-state. That tree points one way: the host publishes, every
+	# App mounts it read-only, and its modes are public so a projection can be
+	# read by anyone. An App writing there would be writing inside the host's
+	# own namespace, under modes chosen to make host output legible.
+	#
+	# So a third tree with the opposite direction: tenants write here, the
+	# host does not read it -- except to carry a backup off the machine. Three
+	# names under /var/lib, three directions, nothing ambiguous in an ls:
+	# ajo/ is root's private receipt, ajo-state/ is what the host publishes,
+	# ajo-data/ is what the Apps own.
+	#
+	# Only the root is built in. The leaf per App is a deploy-time fact, and
+	# `kit deploy` creates it with no privilege at all.
+	app_data_dir=$mount_dir/var/lib/ajo-data
+	mkdir -p "$app_data_dir" ||
+		die 'cannot create the guest App data root'
+	chown 1000:1000 "$app_data_dir" ||
+		die 'cannot own the guest App data root'
+	set_guest_directory_mode "$app_data_dir" 0755
+}
+
 configure_apps_projection() {
 	# The apps projection is the read half of the admin channel: what podman
 	# runs, published where every tenant can read it -- the same pattern as
@@ -3975,6 +3998,7 @@ configure_boot_access() {
 
 	configure_rootless_runtime
 	configure_apps_projection
+	configure_app_data_root
 	configure_metadata_route
 	configure_ingress
 
@@ -4303,6 +4327,7 @@ inspect_guest_directories() {
 	inspect_guest_directory "$mount_dir/var/lib/ajo" 0700 0:0
 	inspect_guest_directory "$mount_dir/var/lib/ajo-state" 0755 0:0
 	inspect_guest_directory "$mount_dir/var/lib/ajo-state/apps" 0755 1000:1000
+	inspect_guest_directory "$mount_dir/var/lib/ajo-data" 0755 1000:1000
 	inspect_guest_directory "$mount_dir/home/ajo-ops" 0700 1000:1000
 	inspect_guest_directory "$mount_dir/home/ajo-ops/.ssh" 0700 1000:1000
 }

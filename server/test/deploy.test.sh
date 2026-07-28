@@ -184,6 +184,37 @@ for hardening in '--cap-drop=ALL' '--security-opt=no-new-privileges' '--read-onl
 done
 ok 'deploy keeps every hardening flag the App is documented to run with'
 
+# Two mounts now, pointing opposite ways, and the direction is the whole
+# contract. The state tree is what the host publishes and every App reads; an
+# edit that made it writable would let one tenant rewrite what the admin screen
+# reports about all of them -- so it is asserted by name, not by counting a
+# `ro=true` that the data mount could satisfy on its behalf.
+grep -Fq -- 'src=/var/lib/ajo-state,dst=/ajo/state,ro=true' "$calls" ||
+	fail 'deploy did not mount the host state tree read-only'
+grep -Fq -- 'src=/var/lib/ajo-data/admin,dst=/ajo/data' "$calls" ||
+	fail 'deploy did not mount the App its own data directory'
+grep -Eq -- 'src=/var/lib/ajo-data/[a-z0-9-]+,dst=/ajo/data,[^ ]*ro=true' "$calls" &&
+	fail 'deploy mounted the App data directory read-only'
+ok 'deploy mounts state read-only and data writable, each by name'
+
+# The uid the App writes as is not the uid a chown would naturally pick:
+# rootless podman maps container 1000 into the operator's subuid range. Doing
+# it inside `podman unshare` is what keeps the number out of the source and
+# correct across a range change; a plain chown here would produce a directory
+# the App cannot open, and the failure would arrive as a runtime EACCES.
+grep -Fq 'podman unshare chown 1000' "$calls" ||
+	fail 'deploy did not give the App data directory to the mapped App uid'
+grep -Eq 'chown (1000:1000|-R )?[^ ]*/var/lib/ajo-data' "$calls" &&
+	fail 'deploy chowned the App data directory outside the user namespace'
+ok 'deploy hands the data directory to the uid the App really writes as'
+
+# The recommended fix for the uid problem everywhere on the internet, and a
+# privilege escalation here: uid 1000 on this host is ajo-ops, which holds
+# passwordless doas to root.
+grep -Fq -- '--userns=keep-id' "$calls" &&
+	fail 'deploy mapped the App onto the operator account'
+ok 'deploy never maps a tenant onto the operator uid'
+
 grep -Fq 'podman load' "$calls" || fail 'deploy did not sideload the image'
 grep -Fq 'podman pull' "$calls" && fail 'deploy pulled from a registry'
 ok 'deploy sideloads and never pulls'

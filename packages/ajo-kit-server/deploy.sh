@@ -126,9 +126,25 @@ log "  $loaded"
 image=${loaded##*: }
 [ -n "$image" ] || die 'cannot determine the loaded image reference'
 
+# The App's own directory, made to belong to the uid the App actually writes
+# as. That uid is not 1000: rootless podman maps container uid 1000 into the
+# operator's subuid range, so a chown to 1000 on the host produces a directory
+# the App cannot open. `podman unshare` enters the same user namespace the
+# containers use, where 1000 means the App -- so the number is never spelled
+# here and stays correct if the range ever changes.
+#
+# Group stays the operator's, mode 0750: ajo-ops can walk in to carry a backup
+# out without doas, and cannot write or delete the live database. What
+# --userns=keep-id would do instead -- map the App onto uid 1000, which is
+# ajo-ops, which holds passwordless doas to root -- is the opposite of the point.
+log 'preparing the data directory'
+remote "mkdir -p -m 0750 '/var/lib/ajo-data/$app' && podman unshare chown 1000 '/var/lib/ajo-data/$app'" >/dev/null ||
+	die 'cannot prepare the App data directory'
+
 log "running $image"
 remote "podman run -d --name '$app' \
 	--mount type=bind,src=/var/lib/ajo-state,dst=/ajo/state,ro=true \
+	--mount type=bind,src=/var/lib/ajo-data/$app,dst=/ajo/data \
 	--cap-drop=ALL --security-opt=no-new-privileges \
 	--read-only --tmpfs /tmp:size=8m \
 	-p 127.0.0.1:$APP_PORT:$APP_PORT \
