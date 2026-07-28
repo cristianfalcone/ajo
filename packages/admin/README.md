@@ -17,17 +17,27 @@ an Owner deploys. That is the point, and the screen says so out loud.
 One screen, one route. Everything on it was computed on the host, and every
 absence is an em dash or the literal word the host wrote — never a zero.
 
-- **Running** — one row: the process serving the page. Its uptime and RSS.
-- **Host** — memory available, load, uptime, root filesystem size.
+- **Running** — this process's row, plus what the host's apps projection
+  reports, states verbatim.
+- **Host** — CPU busy, memory available and load, each over a 30-minute
+  sparkline of 5-second samples; host uptime and root filesystem size below.
 - **Boot record** — the nine fields of the first-boot projection, verbatim.
   `machine_id` and `instance_id` render as `withheld`.
-- **Not running** — nine capabilities that do not exist yet, each with its
+- **Not running** — the capabilities that do not exist yet, each with its
   condition. This is where a Deploy button would go.
 
-There is no deploy control, no chart, no auto-refresh, no health verdict. There
-is no control plane, no time series, and the page is not hydrated, so any of
-those would be a promise with an affordance attached. As each capability lands,
-its row in **Not running** turns into a link and the section shrinks.
+The page updates itself: the handler watches the state directories and samples
+`/proc` every five seconds, and each change rides the kit's SSE channel back
+into this same markup — no client code of its own, no polling. The sparklines
+are this page's own SVG paths wearing the playa chart family's data-slots (the
+family itself carries a positioner the bundle budget bans), animated by the
+preset CSS already shipped. Their history is a ring in process memory: thirty
+minutes, gone with the process, deliberately not a time series.
+
+There is no deploy control and no health verdict. There is no control plane
+and no persisted history, so any of those would be a promise with an
+affordance attached. As each capability lands, its row in **Not running**
+turns into a link and the section shrinks.
 
 ## Where its data comes from
 
@@ -36,7 +46,9 @@ Four sources, none of them privileged:
 | Source | Carries |
 | --- | --- |
 | `/ajo/state/host.tsv` | the boot-record projection, read-only bind mount |
+| `/ajo/state/apps/apps.tsv` | the apps projection, rewritten once a minute |
 | `/proc/{meminfo,uptime,loadavg,cpuinfo}` | host memory, load, uptime, vCPU count |
+| `/proc/stat` | CPU busy, derived from the delta of two five-second samples |
 | this process | its own name, uptime and RSS |
 | — | nothing else: no Podman socket, no `podman` CLI, no IMDS, no user-data |
 
@@ -94,12 +106,14 @@ Port 8080 rather than 80 because a sub-1024 port would need
 pnpm test
 ```
 
-Five suites. `host.test.ts` and `apps.test.ts` hold the two projection parsers
+Six suites. `host.test.ts` and `apps.test.ts` hold the two projection parsers
 to their contracts and fail closed on any drift in schema, field order or
-value shape. `screen.test.ts` renders the page in every data state and asserts
-what it refuses to say. `live.test.ts` proves the event channel: an atomic
-rename into a watched state directory becomes an emit. `budget.test.ts` builds
-the App and fails if a playa family carrying a positioner enters the SSR
-graph — that is an 8.49x cliff — or if the built server imports a package
-`runtime/package.json` does not declare, which would boot in dev and crash in
-the container.
+value shape. `metrics.test.ts` holds the sampling arithmetic to the same
+standard: a counter that cannot support the claim is absence, a missing sample
+is a gap in the path, never a zero or a spike. `screen.test.ts` renders the
+page in every data state and asserts what it refuses to say. `live.test.ts`
+proves the event channel: an atomic rename into a watched state directory
+becomes an emit. `budget.test.ts` builds the App and fails if a playa family
+carrying a positioner enters the SSR graph — that is an 8.49x cliff — or if
+the built server imports a package `runtime/package.json` does not declare,
+which would boot in dev and crash in the container.

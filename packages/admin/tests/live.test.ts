@@ -1,8 +1,8 @@
 // The live channel is event-driven, not polled: the handler watches the state
 // directories and emits when the host publishes into them. This test does what
 // the host does — an atomic rename into the watched directory — and expects
-// the emit. The fallback interval and the kit's hash gate are the reliability
-// layers around this; what must never regress is the event itself.
+// the emit. The five-second sampler tick and the kit's hash gate are the
+// reliability layers around this; what must never regress is the event itself.
 
 import { mkdirSync, mkdtempSync, renameSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -16,6 +16,11 @@ const appsDir = join(root, 'apps')
 mkdirSync(appsDir)
 process.env.AJO_STATE_FILE = join(root, 'host.tsv')
 process.env.AJO_APPS_FILE = join(appsDir, 'apps.tsv')
+// Park the sampler tick beyond the suite's lifetime. Without this, a tick
+// landing inside an expect.poll window could satisfy a watcher assertion for
+// a watcher that is completely broken — the emits below must be attributable
+// to the rename and nothing else.
+process.env.AJO_TICK_MS = '3600000'
 
 const { emit } = await import('ajo-kit/server')
 await import('../src/handler')
@@ -23,6 +28,12 @@ await import('../src/handler')
 const emitted = () => (emit as unknown as ReturnType<typeof vi.fn>).mock.calls.length
 
 describe('the live channel', () => {
+	// The sampler runs its first tick at module load — before any visitor —
+	// so the rings are already filling and an emit has already happened.
+	test('the sampler primes its rings and emits at startup', () => {
+		expect(emitted()).toBeGreaterThan(0)
+	})
+
 	test('a publish into the apps directory becomes an emit on the host topic', async () => {
 		const before = emitted()
 		// Publish the way the host does: write a temporary, rename it in.

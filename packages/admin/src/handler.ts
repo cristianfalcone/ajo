@@ -2,12 +2,13 @@
 // this module from the client graph, so reading /proc and the state mount here
 // is safe by construction.
 //
-// This handler tracks the `host` topic, and the host's own writes drive the
-// emits: the state directories are watched server-side, so the moment first
-// boot or the apps projection publishes a file — an atomic rename on the other
-// side of the bind mount, same kernel, same inotify — the kit re-runs this
-// loader and pushes over the EventSource every page load already opens. It
-// pushes only when the payload hash changed. Live, with zero client code.
+// This handler tracks the `host` topic. Two things drive the emits: the host's
+// own writes — the state directories are watched server-side, so the moment
+// first boot or the apps projection publishes a file, an atomic rename on the
+// other side of the bind mount, the kit re-runs this loader and pushes over the
+// EventSource every page load already opens — and the metrics sampler, which
+// ticks every five seconds to feed the rings. It pushes only when the payload
+// hash changed. Live, with zero client code.
 
 import { readFileSync, watch } from 'node:fs'
 import { hostname } from 'node:os'
@@ -24,46 +25,10 @@ import {
 	type Data,
 	type HostRecord,
 } from './host'
+import { cpuBusy, parseCpuStat, ring, type CpuSample, type Ring } from './metrics'
 
 const STATE = process.env.AJO_STATE_FILE ?? '/ajo/state/host.tsv'
 const APPS = process.env.AJO_APPS_FILE ?? '/ajo/state/apps/apps.tsv'
-
-// Watch the DIRECTORIES, not the files: both projections publish by atomic
-// rename, which replaces the inode a file watch would be pinned to. A directory
-// watch survives every rewrite. The 100 ms debounce folds one publish's burst
-// of events into one emit.
-//
-// Reliability is layered, not assumed: a watcher can fail to start (the mount
-// absent in dev) or die silently (inotify exhaustion), so a slow fallback
-// interval re-emits regardless — and the kit's hash gate makes every no-change
-// emit free. The host keeps its own net too: the projection cron rewrites
-// apps.tsv every minute even when no event fired.
-const DEBOUNCE_MS = 100
-const FALLBACK_MS = 30_000
-const shared = globalThis as { __ajoAdminLive?: boolean }
-if (!shared.__ajoAdminLive) {
-	shared.__ajoAdminLive = true
-	let settle: ReturnType<typeof setTimeout> | undefined
-	const poke = () => {
-		if (settle) return
-		settle = setTimeout(() => {
-			settle = undefined
-			emit('host')
-		}, DEBOUNCE_MS)
-		settle.unref?.()
-	}
-	for (const dir of new Set([dirname(STATE), dirname(APPS)])) {
-		try {
-			const watcher = watch(dir, poke)
-			watcher.on('error', () => { /* the fallback interval covers it */ })
-			watcher.unref?.()
-		} catch {
-			// Directory absent (dev without the state mount): fallback only.
-		}
-	}
-	const fallback = setInterval(() => emit('host'), FALLBACK_MS)
-	fallback.unref?.()
-}
 
 // Each source is wrapped on its own. A source that fails yields undefined, which
 // the screen renders as an em dash; it never throws the request, and it never
@@ -77,6 +42,82 @@ const of = <T>(path: string, parse: (text: string) => T | undefined) => {
 	const text = read(path)
 	return text === undefined ? undefined : parse(text)
 }
+
+// Watch the DIRECTORIES, not the files: both projections publish by atomic
+// rename, which replaces the inode a file watch would be pinned to. A directory
+// watch survives every rewrite. The 100 ms debounce folds one publish's burst
+// of events into one emit.
+//
+// Reliability is layered, not assumed: a watcher can fail to start (the mount
+// absent in dev) or die silently (inotify exhaustion), so the sampler tick
+// re-emits every five seconds regardless. The push rate is bounded by the
+// debounce and the tick — not by the kit's hash gate, which this payload
+// defeats on every read (uptime, rss and the rings all move). The host keeps
+// its own net too: the projection cron rewrites apps.tsv every minute even
+// when no event fired.
+const DEBOUNCE_MS = 100
+const TICK_MS = Number(process.env.AJO_TICK_MS ?? '') || 5_000
+const SPAN = 360
+
+// The singleton lives on globalThis so a dev reload finds the running
+// sampler's rings instead of empty ones no interval feeds. But the closures
+// below capture this evaluation's `emit`, and a dev reload that re-evaluates
+// the kit's server graph gives later evaluations a NEW connection set — so
+// the ticker calls emit through a channel that every evaluation rebinds,
+// keeping the one running sampler pointed at the graph that has the clients.
+type LiveState = {
+	rings: { cpu: Ring; mem: Ring; load: Ring }
+	channel: { emit: typeof emit }
+}
+const shared = globalThis as { __ajoAdminLive?: LiveState }
+
+const live = shared.__ajoAdminLive ??= (() => {
+	const channel = { emit }
+	const rings = { cpu: ring(SPAN), mem: ring(SPAN), load: ring(SPAN) }
+
+	let settle: ReturnType<typeof setTimeout> | undefined
+	const poke = () => {
+		if (settle) return
+		settle = setTimeout(() => {
+			settle = undefined
+			channel.emit('host')
+		}, DEBOUNCE_MS)
+		settle.unref?.()
+	}
+	for (const dir of new Set([dirname(STATE), dirname(APPS)])) {
+		try {
+			const watcher = watch(dir, poke)
+			watcher.on('error', () => { /* the sampler tick covers it */ })
+			watcher.unref?.()
+		} catch {
+			// Directory absent (dev without the state mount): the tick still emits.
+		}
+	}
+
+	// The sampler. CPU busy is the delta against the previous tick, so the
+	// first sample lands as null — an em dash, never a fabricated zero. It
+	// starts with the process, not with the first visitor, so the rings are
+	// already deep when someone connects; on a dev box without /proc every
+	// slot is null and the screen shows exactly that.
+	let prev: CpuSample | undefined
+	const sample = () => {
+		const stat = of('/proc/stat', parseCpuStat)
+		const memory = of('/proc/meminfo', parseMeminfo)
+		const loadavg = of('/proc/loadavg', parseLoadavg)
+		rings.cpu.push(prev && stat ? cpuBusy(prev, stat) ?? null : null)
+		prev = stat
+		rings.mem.push(memory ? memory.available : null)
+		rings.load.push(loadavg ? Number(loadavg[0]) : null)
+		channel.emit('host')
+	}
+	sample()
+	const ticker = setInterval(sample, TICK_MS)
+	ticker.unref?.()
+
+	return { rings, channel }
+})()
+
+live.channel.emit = emit
 
 /** The projection, or the reason there is none. Unreadable counts as missing. */
 const state = (): HostRecord => {
@@ -104,6 +145,13 @@ export async function page(req: Request): Promise<Data> {
 		load: of('/proc/loadavg', parseLoadavg),
 		uptime: of('/proc/uptime', parseUptime),
 		cpus: of('/proc/cpuinfo', parseCpuCount),
+		live: {
+			step: TICK_MS / 1000,
+			span: SPAN,
+			cpu: live.rings.cpu.values(),
+			mem: live.rings.mem.values(),
+			load: live.rings.load.values(),
+		},
 	}
 }
 

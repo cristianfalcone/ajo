@@ -4,8 +4,8 @@
 //
 // There is no onclick anywhere in this file, and no client code of its own:
 // the live updates ride the kit's own SSE channel — the handler tracks a topic,
-// a server ticker emits on it, and this same component re-renders with fresh
-// data. Every control stays an anchor.
+// the host's writes and a five-second sampler emit on it, and this same
+// component re-renders with fresh data. Every control stays an anchor.
 
 import { Alert, AlertDescription, AlertTitle } from 'ajo-ui-playa/alert'
 import Button from 'ajo-ui-playa/button'
@@ -17,6 +17,7 @@ import { TypographyH2, TypographyH3, TypographyInlineCode, TypographyMuted, Typo
 import type { PageArgs } from 'ajo-kit'
 import type { AppsRecord } from './apps'
 import { bytesApprox, duration, mib, type Data, type HostState } from './host'
+import { sparkPath } from './metrics'
 
 const DASH = '—'
 
@@ -152,43 +153,110 @@ const Apps = ({ self, apps }: { self?: Data['self']; apps: AppsRecord }) => {
 	)
 }
 
-const Metric = ({ label, value, sub, note }: { label: string; value: string; sub?: string; note?: string }) => (
+const Metric = ({ label, value, sub, note, children }: {
+	label: string
+	value: string
+	sub?: string
+	note?: string
+	children?: unknown
+}) => (
 	<Card size="sm">
 		<CardHeader>
 			<CardDescription>{label}</CardDescription>
 			<CardTitle class="font-mono text-lg">{value}</CardTitle>
 			{sub ? <TypographyMuted class="font-mono text-xs">{sub}</TypographyMuted> : null}
 			{note ? <CardDescription>{note}</CardDescription> : null}
+			{children}
 		</CardHeader>
 	</Card>
 )
 
+// The sparkline wears the playa chart family's data-slots, so the preset CSS
+// the page already ships animates it for free: the entrance draw, the 300 ms
+// morph when a push moves the line. The family itself cannot enter this
+// bundle — it carries a positioner the budget bans — so the path is this
+// page's own sparkPath over the loader's rings. The xmlns is load-bearing:
+// ajo creates elements with `h.xmlns ?? parent namespace`, and a sparkline
+// first created by a client re-render — the standard path while the rings
+// are young — would otherwise land in the XHTML namespace, present but never
+// painted. The round linecap is what turns a neighbourless point into a
+// visible dot.
+const SPARK_H = 40
+
+const Spark = ({ d, span, stroke }: { d: string; span: number; stroke: string }) => (
+	<div data-slot="chart" class="pt-1">
+		<svg xmlns="http://www.w3.org/2000/svg" viewBox={`0 0 ${span - 1} ${SPARK_H}`} preserveAspectRatio="none" class="h-10 w-full overflow-visible" aria-hidden="true">
+			<g data-slot="chart-line">
+				<path fill="none" stroke={stroke} stroke-width="1.5" stroke-linecap="round" vector-effect="non-scaling-stroke" pathLength={1} d={d} />
+			</g>
+		</svg>
+	</div>
+)
+
+/** The highest value a ring holds, for domains with no natural ceiling. */
+const top = (series: (number | null)[]) =>
+	series.reduce<number>((max, value) => (value !== null && value > max ? value : max), 0)
+
 const Host = ({ data }: { data?: Data }) => {
+	const live = data?.live
+	const cpu = live && live.cpu.length ? live.cpu[live.cpu.length - 1] : null
 	const size = data ? field(data.host, 'filesystem_size_bytes') : DASH
 
+	const spark = live ? {
+		cpu: sparkPath(live.cpu, [0, 100], live.span, SPARK_H),
+		mem: sparkPath(live.mem, [0, data?.memory?.total || top(live.mem) || 1], live.span, SPARK_H),
+		load: sparkPath(live.load, [0, Math.max(data?.cpus ?? 1, Math.ceil(top(live.load)))], live.span, SPARK_H),
+		// The window the rings actually hold, not their capacity: a process two
+		// minutes old says "last 2m", never "last 30m".
+		window: duration(Math.max(live.cpu.length, live.mem.length, live.load.length) * live.step),
+		step: live.step,
+	} : undefined
+	const drawn = spark !== undefined && Boolean(spark.cpu || spark.mem || spark.load)
+
 	return (
-		<div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-			<Metric
-				label="Memory available"
-				value={data?.memory ? `${mib(data.memory.available)} MiB` : DASH}
-				note={data?.memory ? `available of ${mib(data.memory.total)} MiB` : undefined}
-			/>
-			<Metric
-				label="Load"
-				value={data?.load ? data.load.join(' ') : DASH}
-				note={`1 / 5 / 15 min · ${data?.cpus ?? DASH} vCPU`}
-			/>
-			<Metric
-				label="Host uptime"
-				value={data?.uptime === undefined ? DASH : duration(data.uptime)}
-				note="since boot"
-			/>
-			<Metric
-				label="Root filesystem"
-				value={size}
-				sub={/^[0-9]+$/.test(size) ? `≈ ${bytesApprox(Number(size))}` : undefined}
-				note="size at first boot"
-			/>
+		<div class="flex flex-col gap-4">
+			<div class="grid gap-4 sm:grid-cols-3">
+				<Metric
+					label="CPU busy"
+					value={cpu === null ? DASH : `${cpu.toFixed(1)}%`}
+					note={`across ${data?.cpus ?? DASH} vCPU`}
+				>
+					{live && spark?.cpu ? <Spark d={spark.cpu} span={live.span} stroke="var(--chart-1)" /> : null}
+				</Metric>
+				<Metric
+					label="Memory available"
+					value={data?.memory ? `${mib(data.memory.available)} MiB` : DASH}
+					note={data?.memory ? `available of ${mib(data.memory.total)} MiB` : undefined}
+				>
+					{live && spark?.mem ? <Spark d={spark.mem} span={live.span} stroke="var(--chart-2)" /> : null}
+				</Metric>
+				<Metric
+					label="Load"
+					value={data?.load ? data.load.join(' ') : DASH}
+					note={`1 / 5 / 15 min · ${data?.cpus ?? DASH} vCPU`}
+				>
+					{live && spark?.load ? <Spark d={spark.load} span={live.span} stroke="var(--chart-3)" /> : null}
+				</Metric>
+			</div>
+			{spark && drawn ? (
+				<TypographyMuted class="text-xs">
+					Sparklines: last {spark.window}, {spark.step} s samples, held in this process's memory and
+					gone with it.
+				</TypographyMuted>
+			) : null}
+			<div class="grid gap-4 sm:grid-cols-2">
+				<Metric
+					label="Host uptime"
+					value={data?.uptime === undefined ? DASH : duration(data.uptime)}
+					note="since boot"
+				/>
+				<Metric
+					label="Root filesystem"
+					value={size}
+					sub={/^[0-9]+$/.test(size) ? `≈ ${bytesApprox(Number(size))}` : undefined}
+					note="size at first boot"
+				/>
+			</div>
 		</div>
 	)
 }
@@ -261,7 +329,7 @@ const ABSENT: [string, string][] = [
 	['App registry', 'No App has a name, an owner, or a desired state.'],
 	['Domains', DASH],
 	['Backups', DASH],
-	['Metrics history', 'Nothing on this host stores a time series.'],
+	['Metrics history', 'The sparklines above hold 30 minutes in process memory and die with it. Nothing persists a series.'],
 	['Auth', 'Which is why machine_id and instance_id are withheld above.'],
 ]
 
@@ -322,6 +390,7 @@ export default ({ data }: PageArgs<Data>) => (
 					<TypographyInlineCode>/ajo/state/host.tsv</TypographyInlineCode>{' '}
 					<TypographyInlineCode>/ajo/state/apps/apps.tsv</TypographyInlineCode>{' '}
 					<TypographyInlineCode>/proc/meminfo</TypographyInlineCode>{' '}
+					<TypographyInlineCode>/proc/stat</TypographyInlineCode>{' '}
 					<TypographyInlineCode>/proc/uptime</TypographyInlineCode>{' '}
 					<TypographyInlineCode>/proc/loadavg</TypographyInlineCode>{' '}
 					<TypographyInlineCode>/proc/cpuinfo</TypographyInlineCode>{' '}

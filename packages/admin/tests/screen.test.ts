@@ -44,7 +44,7 @@ const parseApps = (text: string) => {
 	return parsed
 }
 
-const data = (host: HostRecord, apps: AppsRecord = { kind: 'missing' }): Data => ({
+const data = (host: HostRecord, apps: AppsRecord = { kind: 'missing' }, live?: Data['live']): Data => ({
 	host,
 	apps,
 	self: { name: 'a1b2c3d4e5f6', uptime: 15120, rss: 60547072 },
@@ -52,14 +52,27 @@ const data = (host: HostRecord, apps: AppsRecord = { kind: 'missing' }): Data =>
 	load: ['0.08', '0.02', '0.00'],
 	uptime: 273060,
 	cpus: 1,
+	live,
 })
 
-const screen = (host: HostRecord, apps?: AppsRecord) =>
-	render(Page({ params: {}, loading: false, data: data(host, apps) }))
+const screen = (host: HostRecord, apps?: AppsRecord, live?: Data['live']) =>
+	render(Page({ params: {}, loading: false, data: data(host, apps, live) }))
 
 const READY = screen(parse(record('ready', '')))
 const DEGRADED = screen(parse(record('degraded', 'storage_growth_failed')))
 const MISSING = screen({ kind: 'missing' })
+
+// Three ticks of the sampler, shaped exactly as the handler primes them: the
+// first cpu slot is null because busy percent needs a delta to exist.
+const live = (cpu: number | null = 42.1): NonNullable<Data['live']> => ({
+	step: 5,
+	span: 360,
+	cpu: [null, 12.5, cpu],
+	mem: [419280, 419300, 419200],
+	load: [0.08, 0.1, 0.09],
+})
+
+const LIVE = screen(parse(record('ready', '')), undefined, live())
 
 const REPORTED = screen(parse(record('ready', '')), parseApps(projection([
 	'app\tadmin\tlocalhost/admin:deploy\trunning\t2026-07-28 12:00:00 +0000 UTC\tUp 2 hours',
@@ -152,10 +165,71 @@ describe('what the screen refuses to say', () => {
 		}
 	})
 
-	test('no synthesized health verdict and no fabricated percentage', () => {
+	// Written when every number on the page was a host literal, which made any
+	// percentage a fabrication by definition. The sampler changed that: CPU busy
+	// is measured, the delta of two /proc/stat readings. The guard now pins the
+	// only legal source — without live data the ban stays absolute, and with it
+	// the one percentage on the whole page is the CPU readout.
+	test('no synthesized health verdict and no percentage the host did not measure', () => {
 		for (const [state, html] of ALL) {
 			expect(html, state).not.toMatch(/\d+(\.\d+)?%/)
 		}
+		expect(LIVE.match(/\d+(\.\d+)?%/g)).toEqual(['42.1%'])
+	})
+})
+
+describe('the live row', () => {
+	// The playa chart family cannot enter this bundle (it carries a positioner
+	// the budget bans), so the sparkline is this page's own path wearing the
+	// family's data-slots to inherit the preset's animation CSS. If these slots
+	// drift, the charts silently stop animating — that is what this pins.
+	test('three sparklines wear the chart slots over this page\'s own path', () => {
+		expect([...LIVE.matchAll(/data-slot="chart-line"/g)].length).toBe(3)
+		expect([...LIVE.matchAll(/<path fill="none"/g)].length).toBe(3)
+		expect(LIVE).toContain('vector-effect="non-scaling-stroke"')
+	})
+
+	// ajo creates elements with `h.xmlns ?? parent namespace`. A sparkline
+	// first created by a client re-render — the standard path while the rings
+	// are young — would land in the XHTML namespace without this attribute:
+	// present in the DOM, never painted, and invisible to every SSR test.
+	test('the svg declares its namespace, or client re-renders never paint it', () => {
+		expect([...LIVE.matchAll(/<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg"/g)].length).toBe(3)
+	})
+
+	// Turns red when the caption goes back to reporting the ring's capacity.
+	// Three samples of five seconds are fifteen seconds of history; a process
+	// this young must say so, not claim the half hour it might hold one day.
+	test('the caption reports the window actually held, not the ring capacity', () => {
+		expect(LIVE).toContain('last 15s')
+		expect(LIVE).toContain('5 s samples')
+		expect(LIVE).not.toContain('last 30')
+	})
+
+	test('rings with nothing measured get no caption describing absent charts', () => {
+		const empty = screen(parse(record('ready', '')), undefined, {
+			step: 5,
+			span: 360,
+			cpu: [null, null],
+			mem: [null, null],
+			load: [null, null],
+		})
+		expect(empty).not.toContain('Sparklines')
+		expect(empty).not.toContain('<svg')
+	})
+
+	// Turns red when the chart becomes decoration: an empty frame drawn for
+	// data that does not exist would be the axis-and-grid version of a zero.
+	test('without live data there is no chart at all, not an empty frame', () => {
+		for (const [state, html] of ALL) {
+			expect(html, state).not.toContain('data-slot="chart"')
+			expect(html, state).not.toContain('<svg')
+		}
+	})
+
+	test('a sampler that cannot answer renders an em dash, never a stale figure', () => {
+		const blind = screen(parse(record('ready', '')), undefined, live(null))
+		expect(blind).not.toMatch(/\d+(\.\d+)?%/)
 	})
 })
 

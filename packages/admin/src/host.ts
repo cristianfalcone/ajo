@@ -6,6 +6,7 @@
 // handler.ts, which the plugin does block.
 
 import type { AppsRecord } from './apps'
+import type { Live } from './metrics'
 
 /**
  * Everything the screen renders. It lives here, not in handler.ts, so page.tsx
@@ -19,6 +20,7 @@ export type Data = {
 	load?: [string, string, string]
 	uptime?: number
 	cpus?: number
+	live?: Live
 }
 
 /** The nine fields of an `ajo.hostimage.state/v1` projection, in written order. */
