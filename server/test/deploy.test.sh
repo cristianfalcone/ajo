@@ -158,6 +158,15 @@ agreeing_proxies=$(grep -o -F "proxy_pass http://127.0.0.1:$deploy_port;" "$imag
 	fail "the image proxies to a port deploy does not publish: $agreeing_proxies of $image_proxies vhosts agree on $deploy_port"
 ok 'deploy publishes the exact port the image vhost proxies to'
 
+# The loopback story has a third leg: the admin's documented access path is an
+# ssh tunnel to this same port, and sshd's PermitOpen must name it -- an image
+# that publishes on loopback but refuses the tunnel serves nobody without DNS.
+grep -Fq "PermitOpen 127.0.0.1:$deploy_port" "$image_subject" ||
+	fail "the image does not permit the ssh tunnel to the port deploy publishes: $deploy_port"
+grep -Fq 'AllowTcpForwarding local' "$image_subject" ||
+	fail 'the image does not own the AllowTcpForwarding directive'
+ok 'the image permits the ssh tunnel to exactly the deployed port'
+
 # The retired argument had a second job nothing replaced. Its validation refused
 # 80, 443 and 0, and the constant that took its place inherited none of that:
 # rootless podman cannot bind below 1024, and nginx in the same image already

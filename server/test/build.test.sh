@@ -280,6 +280,7 @@ printf '%s\n' \
 	'passwordauthentication yes' \
 	'# KbdInteractiveAuthentication yes' \
 	'ChallengeResponseAuthentication yes' \
+	'AllowTcpForwarding no' \
 	'Subsystem sftp internal-sftp' > "$guest_root/etc/ssh/sshd_config"
 printf 'old=yes\n' > "$guest_root/etc/conf.d/sshd"
 for service_name in \
@@ -783,12 +784,19 @@ grep -Fqx '#rc_cgroup_mode="unified"' "$guest_root/etc/rc.conf" ||
 	fail 'sealed image left duplicate OpenRC cgroup mode directives'
 grep -Fqx 'rc_cgroup_mode="unified"' "$guest_root/etc/rc.conf" ||
 	fail 'sealed image did not select unified cgroups'
+# AllowTcpForwarding is in the fixture as Alpine ships it -- `no` -- because
+# that inherited line is exactly what a live session found deciding access
+# policy on a real Droplet: the tunnel the admin documents was refused until
+# the build started owning the directive. `local` is the tunnel direction and
+# nothing else; PermitOpen pins its one destination to the proxied App port.
 for sshd_directive in \
 	'PermitRootLogin no' \
 	'PasswordAuthentication no' \
 	'KbdInteractiveAuthentication no' \
 	'ChallengeResponseAuthentication no' \
-	'HostKey /etc/ssh/ssh_host_ed25519_key'
+	'HostKey /etc/ssh/ssh_host_ed25519_key' \
+	'AllowTcpForwarding local' \
+	'PermitOpen 127.0.0.1:8080'
 do
 	[ "$(grep -Fxc "$sshd_directive" \
 		"$guest_root/etc/ssh/sshd_config")" -eq 1 ] ||

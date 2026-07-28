@@ -3909,6 +3909,17 @@ configure_boot_access() {
 	set_sshd_directive KbdInteractiveAuthentication no
 	set_sshd_directive ChallengeResponseAuthentication no
 	set_sshd_directive HostKey /etc/ssh/ssh_host_ed25519_key
+	# Alpine's stock sshd_config ships `AllowTcpForwarding no`, and sshd takes
+	# the FIRST occurrence of a keyword -- an inherited default this build never
+	# wrote silently decided access policy until a live session hit it
+	# (2026-07-28). The tunnel is load-bearing product surface: the admin's
+	# documented access path, and later its auth, is `ssh -L` to the loopback
+	# port nginx proxies. `local` permits exactly that direction and PermitOpen
+	# pins the only destination -- the App port the image itself renders into
+	# both vhosts. A second permitted port must arrive with the vhost that
+	# proxies it.
+	set_sshd_directive AllowTcpForwarding local
+	set_sshd_directive PermitOpen 127.0.0.1:8080
 
 	for account_file in passwd group shadow; do
 		account_path=$mount_dir/etc/$account_file
