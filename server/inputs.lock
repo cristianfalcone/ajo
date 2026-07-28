@@ -6,8 +6,8 @@ checksum	sha512	alpine-minirootfs-3.24.1-x86_64.tar.gz.sha512	https://dl-cdn.alp
 signature	alpine-minirootfs-3.24.1-x86_64.tar.gz.asc	https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/x86_64/alpine-minirootfs-3.24.1-x86_64.tar.gz.asc	d42d84779434a6a9769cda29dcdb0307f61a097d98f0cb654097d1007a836dba	833	sha256
 trust	apk	6165ee59	alpine-devel@lists.alpinelinux.org-6165ee59.rsa.pub	https://gitlab.alpinelinux.org/alpine/aports/-/raw/5acbe0f2454ec7c0331387eac888cb33847afdf3/main/alpine-keys/alpine-devel%40lists.alpinelinux.org-6165ee59.rsa.pub	207e4696d3c05f7cb05966aee557307151f1f00217af4143c1bcaf33b8df733f	800	sha256
 trust	release	0482D84022F52DF1C4E7CD43293ACD0907D9495A	ncopa.asc	https://alpinelinux.org/keys/ncopa.asc	75a9a7e0cc35bfa946ce40c26133b3ed29a204fbd98a3b33331b659d927b3027	3092	sha256
-repository	community	https://dl-cdn.alpinelinux.org/alpine/v3.24/community/x86_64	APKINDEX.tar.gz	34c9e1649f3c6432106b9d992fcabfd66e2c1f922dda43bc07273c3a612f1963	2518939	6165ee59	sha256
-repository	main	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64	APKINDEX.tar.gz	6caf8df466732a977033e3fda41edbb38be0d848488826caf387ccd966f12496	528276	6165ee59	sha256
+repository	community	https://dl-cdn.alpinelinux.org/alpine/v3.24/community/x86_64	APKINDEX.tar.gz	67825b9ff215d00f54960e5e53c745aa1cda6afff60c01b41f2c9f28951ae95d	2519124	6165ee59	sha256
+repository	main	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64	APKINDEX.tar.gz	061dcf8ad98d1cf707244e94eefb855532195ee2d07820a6742b5bfea09c2f17	528317	6165ee59	sha256
 root	acme-client	1.3.7-r0
 root	alpine-baselayout	3.7.2-r1
 root	alpine-release	3.24.1-r0
@@ -19,7 +19,7 @@ root	doas	6.8.2-r8
 root	e2fsprogs-extra	1.47.4-r0
 root	ifupdown-ng	0.13.0-r0
 root	iptables	1.8.13-r0
-root	linux-virt	6.18.39-r0
+root	linux-virt	6.18.40-r0
 root	nginx	1.30.4-r1
 root	openrc	0.63.2-r0
 root	openssh-server	10.3_p1-r0
@@ -109,7 +109,7 @@ package	main	libunistring	1.4.2-r0	x86_64	libunistring-1.4.2-r0.apk	https://dl-c
 package	main	libuuid	2.42.1-r0	x86_64	libuuid-2.42.1-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libuuid-2.42.1-r0.apk	e86120f2d764e9a4e1713a79fd622d815754fbfa19e525170801b174a5a18273	14263	sha256
 package	main	libxtables	1.8.13-r0	x86_64	libxtables-1.8.13-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libxtables-1.8.13-r0.apk	4b5c981a77af40f965debe18f06c0c20268956f141a1bfc1c8ff6a406d914465	24615	sha256
 package	main	linux-pam	1.7.1-r2	x86_64	linux-pam-1.7.1-r2.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/linux-pam-1.7.1-r2.apk	73c327468bfd849bf078fb3d59516f1adc54685682dec6386d8d9d75c00e939d	203565	sha256
-package	main	linux-virt	6.18.39-r0	x86_64	linux-virt-6.18.39-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/linux-virt-6.18.39-r0.apk	3266cd0b6050f756af5c8eb34b1cd1461ffe8c40537ccc1c99cb11c8401f6d35	44294412	sha256
+package	main	linux-virt	6.18.40-r0	x86_64	linux-virt-6.18.40-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/linux-virt-6.18.40-r0.apk	6e6f3974ce1d36ccd086d9338be93f75e4ee079271d4884914863d80ee7420bc	44302778	sha256
 package	main	mdev-conf	4.10-r0	noarch	mdev-conf-4.10-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/mdev-conf-4.10-r0.apk	093c7e5e4cbc935f286d0cb2f2e4accfa94798d8bea922fb0a91b5d1eb188304	5416	sha256
 package	main	mkinitfs	3.14.0-r0	x86_64	mkinitfs-3.14.0-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/mkinitfs-3.14.0-r0.apk	66a8e7e29acd824f265542c348bc6422f3d9d0b36af872eca4e0327f2d24e0d5	36940	sha256
 package	main	mtools	4.0.49-r0	x86_64	mtools-4.0.49-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/mtools-4.0.49-r0.apk	1c184791987bd684c807fdb18454a254dfbc0c568d71e6b9c1b3918410ce06a3	94023	sha256
