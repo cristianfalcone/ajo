@@ -1,6 +1,6 @@
 contract	ajo.floor.contract.v1
-meta	source	ai/floor.md
-meta	ledger	ai/ledger.md
+meta	source	ai/estado.md
+meta	ledger	ai/estado.md
 meta	states	armed deferred
 meta	armed_requires	an existing PUBLISHABLE evidence path, never ignored local context
 meta	deferred_requires	a non-empty re-arming trigger
