@@ -81,8 +81,6 @@ EOF
 }
 
 write_fake "$fixture/check.sh"
-write_fake "$fixture_test/baseline.sh"
-write_fake "$fixture_test/baseline-verify.sh"
 
 run_cli() {
 	case_name=$1
@@ -163,11 +161,7 @@ run_cli help 0 0 --help
 [ ! -s "$stderr_file" ] || fail 'help: unexpected stderr'
 grep -Fq 'test/test.sh check' "$stdout_file" ||
 	fail 'help: missing check command'
-grep -Fq 'baseline digitalocean --output DIR' "$stdout_file" ||
-	fail 'help: missing baseline command'
-grep -Fq 'baseline verify DIR' "$stdout_file" ||
-	fail 'help: missing verifier command'
-for retired_name in start status aws azure gcp interactive; do
+for retired_name in start status aws azure gcp interactive baseline; do
 	! grep -Fq "$retired_name" "$stdout_file" ||
 		fail "help: retired surface advertised: $retired_name"
 done
@@ -176,11 +170,6 @@ done
 log 'help passed'
 
 expect_dispatch check check.sh 0 0 -- check
-expect_dispatch baseline-run baseline.sh 0 3 \
-	digitalocean --output "$test_root/evidence" -- \
-	baseline digitalocean --output "$test_root/evidence"
-expect_dispatch baseline-verify baseline-verify.sh 0 1 \
-	"$test_root/evidence" -- baseline verify "$test_root/evidence"
 expect_dispatch status-propagation check.sh 37 0 -- check
 
 expect_usage usage-missing
@@ -188,27 +177,13 @@ expect_usage usage-help-alias help
 expect_usage usage-short-help -h
 expect_usage usage-help-extra --help extra
 expect_usage usage-check-extra check extra
-expect_usage usage-baseline-missing baseline
-expect_usage usage-baseline-output-missing baseline digitalocean --output
-expect_usage usage-baseline-output-empty baseline digitalocean --output ''
-expect_usage usage-baseline-option baseline digitalocean --destination output
-expect_usage usage-baseline-extra baseline digitalocean --output output extra
-expect_usage usage-verify-missing baseline verify
-expect_usage usage-verify-empty baseline verify ''
-expect_usage usage-verify-extra baseline verify artifact extra
-expect_usage usage-provider-aws baseline aws --output output
-expect_usage usage-provider-azure baseline azure --output output
-expect_usage usage-provider-gcp baseline gcp --output output
+expect_usage usage-baseline baseline digitalocean --output output
+expect_usage usage-baseline-verify baseline verify artifact
 expect_usage usage-start start digitalocean
 expect_usage usage-status status
 expect_usage usage-test test digitalocean
 expect_usage usage-unknown unknown
 log 'usage matrix passed'
-
-rm "$fixture_test/baseline.sh"
-expect_target_failure missing-baseline \
-	baseline digitalocean --output "$test_root/evidence"
-write_fake "$fixture_test/baseline.sh"
 
 if chmod -x "$fixture/check.sh" 2>/dev/null &&
 	[ ! -x "$fixture/check.sh" ]; then
@@ -218,8 +193,8 @@ else
 fi
 chmod +x "$fixture/check.sh"
 
-rm "$fixture_test/baseline-verify.sh"
-mkdir "$fixture_test/baseline-verify.sh"
-expect_target_failure nonregular-verifier baseline verify "$test_root/evidence"
+rm "$fixture/check.sh"
+mkdir "$fixture/check.sh"
+expect_target_failure nonregular-check check
 
 log 'test CLI interface tests passed'

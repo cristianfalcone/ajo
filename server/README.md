@@ -189,12 +189,7 @@ Run the repository gate without root:
 - runs ShellCheck using the `dash` shell contract;
 - runs every black-box contract suite in `test/` — the gate itself, the CLI
   adapter, sealed inputs, the image build, release signing, host and guest
-  measurement, the boot harness, the canary tooling, deploy v0, and the baseline
-  runner and verifier;
-- verifies the safety-floor contract in `test/floor.tsv`: every armed row must
-  name publishable evidence that exists — a path Git would hand a stranger, not
-  a file that happens to be on the author's disk — and every deferred row must
-  name a trigger;
+  measurement, the boot harness, the canary tooling, and deploy v0;
 - checks staged and unstaged diffs for whitespace errors.
 
 It enumerates with `git ls-files --cached --others`, so untracked work is
@@ -283,136 +278,6 @@ Nothing here creates a Droplet or uploads an image. The canary suite runs
 against a fake `doctl` and the deploy suite against a fake `ssh` and `scp`, so
 the local gate never touches an account or a host.
 
-## DigitalOcean baseline
-
-From a clean checkout in the dedicated Alpine builder:
-
-```sh
-doas ./test/test.sh baseline digitalocean --output /tmp/ajo-baseline-evidence
-```
-
-The baseline is one cohesive local transaction:
-
-1. run the repository gate as the non-root `doas` operator who owns the
-   checkout;
-2. record the exact commit and tree, then build from a private `git archive`;
-3. build the image **twice** under network isolation and verify each build;
-4. compare the two results for structural equivalence, allowing difference only
-   in the three nondeterministic manifest fields declared in advance;
-5. verify that the build leaves NBD, mount, and temporary-resource state
-   unchanged, and the builder host byte-for-byte unchanged;
-6. exercise the offline signing chain — trust roots, hash-chained trust bundle,
-   release signature, and anti-rollback high-water mark — with an ephemeral
-   test-only identity minted per run;
-7. evaluate budgets, write `commit.tsv` last in the root-owned output, verify
-   it, remove the private build session, and then transfer the complete
-   directory to the non-root operator.
-
-> [!IMPORTANT]
-> The baseline does **not** boot the image. It proves the artifact was assembled
-> hermetically and reproducibly, and says nothing about whether it gets a DHCP
-> lease, accepts SSH, or grows its filesystem. `test/smoke.sh` is what checks
-> those, separately and against a release you already built.
-
-The build artifact and qcow2 remain inside the private session and are removed
-after measurement. Use `build.sh` directly when a local image output is
-required. A failed baseline publishes no evidence directory and no image as a
-passing result.
-
-The output must not exist. Its parent and ancestor chain must be root-owned and
-either non-writable by group/other or the standard sticky `/tmp`; this prevents
-an unprivileged rename race while root publishes evidence. `/tmp` is the
-recommended parent.
-
-Nothing in the baseline reaches the network — not DigitalOcean, not Cloudflare,
-not an Alpine mirror, not a container registry. Both builds and the whole signing
-chain run under `unshare -n`, and the image module refuses to proceed if a route
-survives. The repository gate is the one step that runs without a network
-namespace; it starts no build and contacts nothing.
-
-### Evidence contract
-
-A successful directory uses contract `ajo.baseline.contract.v2` with manifest
-schema `ajo.baseline.digitalocean.v4`, and contains exactly:
-
-```text
-manifest.tsv
-metrics.tsv
-budgets.tsv
-equivalence.tsv
-checksums.sha256
-repository-check.log
-build-a.log
-build-b.log
-verify-a.log
-verify-b.log
-qemu-img-a.log
-qemu-img-b.log
-qemu-img-compare.log
-manifest-a.tsv
-manifest-b.tsv
-inputs.lock
-release-roots
-release-trust
-release-trust.sig
-release-high-water
-release-a
-release-a.sig
-release-a.sha256
-release-b
-release-b.sig
-release-b.sha256
-commit.tsv
-```
-
-`test/baseline-contract.tsv` is the single definition of the allowed files,
-manifest fields, metric order, units, enforcement policy, comparator, and
-limit. `commit.tsv` is a three-line control file written after every checksummed
-file; it binds the SHA-256 of `checksums.sha256`. The directory is not delivered
-to the operator unless independent verification and private-session cleanup
-both succeed.
-
-Hard ceilings are:
-
-| Metric | Limit |
-| --- | ---: |
-| Compressed artifact, both builds | 100 MiB |
-| qcow2 file / allocated / virtual, both builds | 200 MiB / 200 MiB / 2 GiB |
-| Root filesystem used | 192 MiB |
-| Installed packages | 112 |
-
-The package budget is at its ceiling: the closure is exactly 112 packages, so
-adding one direct dependency without removing another fails the baseline.
-
-Monitor-only thresholds are 45 seconds per build. Monitor failures remain
-explicit rows and warnings; they do not turn the hard budget result into
-failure.
-
-The guest resource budgets — idle process RSS, OpenRC service counts, reserved
-filesystem, installed bytes — are not enforced here, because the baseline boots
-no guest to measure them. They are recorded as a deferred gate with an explicit
-re-arming trigger rather than dropped.
-
-These are local regression guardrails, not service-level objectives or proof of
-live DigitalOcean compatibility.
-
-### Independent verification
-
-Verify an existing receipt without root and without changing it:
-
-```sh
-./test/test.sh baseline verify /tmp/ajo-baseline-evidence
-```
-
-The verifier is a separate read-only executable. It rejects missing, extra,
-empty, non-regular, symlinked, tampered, misordered, malformed, or stale
-evidence; recomputes the exact metric and budget contract; rejects every hard
-budget failure; and accepts monitor failures only when the hard result remains
-`pass`.
-
-The evidence records what one local run observed, on one builder, by one
-operator.
-
 ## Known release blockers
 
 - The live evidence is thin: a handful of single-session canaries, one operator,
@@ -445,9 +310,8 @@ operator.
 - There is no backup, restore, host replacement, or rollback path, and no
   command in this repository provisions a host or uploads an image.
 
-A successful local baseline proves the local build, reproducibility, cleanup,
-and evidence contracts. A green smoke test proves what QEMU can show. Neither is
-a live-provider acceptance test.
+A green smoke test proves what QEMU can show. It is not a live-provider
+acceptance test.
 
 ## Repository map
 
@@ -457,14 +321,10 @@ a live-provider acceptance test.
 | `providers/digitalocean.sh` | Sealed, network-isolated DigitalOcean image build, the guest first boot it installs, and fail-closed root inspection |
 | `release.sh` | Offline signing, hash-chained trust bundle, and anti-rollback high-water mark |
 | `inputs.conf`, `inputs.lock`, `inputs.sh` | Reviewed Alpine inputs, exact lock, content-addressed sealing, materialization, and offline verification |
-| `check.sh` | Read-only secret, shell, contract-test, safety-floor, and whitespace gate |
-| `test/floor.tsv` | Executable safety-floor contract |
+| `check.sh` | Read-only secret, shell, contract-test, and whitespace gate |
 | `measure.sh` | Read-only builder/host metrics |
 | `test/test.sh` | Thin local command adapter |
 | `test/smoke.sh` | QEMU boot harness: eight boots per run against a metadata fixture |
-| `test/baseline.sh` | Build twice, compare, sign, measure, clean up, and publish evidence |
-| `test/baseline-contract.tsv` | Canonical evidence fields, metrics, and budgets |
-| `test/baseline-verify.sh` | Independent read-only evidence verifier |
 | `test/guest-metrics.sh` | Single in-guest idle metrics snapshot |
 | `test/check.sh`, `test/*.test.sh` | Black-box contract suites run by `check.sh`, one per subject |
 | `test/metadata/` | Local provider metadata fixtures |

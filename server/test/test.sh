@@ -10,8 +10,6 @@ show_usage() {
 	prefix=$1
 	printf '%s%s\n' \
 		"$prefix" 'usage: ./test/test.sh check' \
-		"$prefix" '       ./test/test.sh baseline digitalocean --output DIR' \
-		"$prefix" '       ./test/test.sh baseline verify DIR' \
 		"$prefix" '       ./test/test.sh --help'
 }
 
@@ -42,18 +40,6 @@ case $subcommand in
 		[ "$#" -eq 1 ] || usage_error
 		target_name=../check.sh
 		set --
-		;;
-	baseline)
-		if [ "$#" -eq 4 ] && [ "$2" = digitalocean ] &&
-			[ "$3" = --output ] && [ -n "$4" ]; then
-			target_name=baseline.sh
-			set -- "$2" "$3" "$4"
-		elif [ "$#" -eq 3 ] && [ "$2" = verify ] && [ -n "$3" ]; then
-			target_name=baseline-verify.sh
-			set -- "$3"
-		else
-			usage_error
-		fi
 		;;
 	*)
 		usage_error
