@@ -14,8 +14,12 @@ an Owner deploys. That is the point, and the screen says so out loud.
 
 ## What it shows
 
-One screen, one route. Everything on it was computed on the host, and every
-absence is an em dash or the literal word the host wrote — never a zero.
+One dashboard behind a passkey. The screen lives in a protected route group —
+an anonymous browser is redirected to `/login`, an API caller gets the honest
+401 — and signing in is a single button, because the whole credential lives in
+the authenticator: there are no passwords anywhere in this App. Everything on
+the screen was computed on the host, and every absence is an em dash or the
+literal word the host wrote — never a zero.
 
 - **Running** — this process's row, plus what the host's apps projection
   reports, states verbatim.
@@ -84,8 +88,59 @@ podman run -d --name admin \
   localhost/admin:0
 ```
 
-One mount, no socket, no `/proc` mount, no `/sys`. (`kit deploy` runs exactly
+Two mounts — the state projection read-only, the App's own data tree writable
+(`/var/lib/ajo-data/<app>` → `/ajo/data`, where `AJO_DB` keeps the account
+database) — no socket, no `/proc` mount, no `/sys`. (`kit deploy` runs exactly
 this shape for you, and refuses to replace a running App.)
+
+## The owner's way in
+
+At boot the entry migrates the schema, and when the host has no accounts and
+no live invitation it mints the owner's single-use one and prints it once to
+the container log:
+
+```
+ajo_admin_migration    plugin/ajo-kit-auth/0001_initial    success
+ajo_admin_bootstrap_invite    /claim/<token>
+```
+
+Read it over SSH (`podman logs admin`), open the tunnel, and claim it at
+`http://localhost:8080/claim/<token>`: pick a name and an email, register a
+passkey, done. The invitation dies on first credential or in 24 hours —
+whichever comes first — and an expired unused one is re-minted on the next
+boot. If the ceremony dies halfway the invitation stays claimable until a
+credential actually lands, so a closed browser prompt strands nothing.
+
+Passkeys bind to the relying party for life (`AJO_RP_ID`, default
+`localhost` for the tunnel), so the credentials registered against the tunnel
+are disposable by design: when the panel gets its durable name, register
+fresh ones against it.
+
+## Backup and restore
+
+The account database's way off the host, run inside the container so the host
+gains no package:
+
+```sh
+podman exec admin node backup.mjs export /ajo/data/backup-$(date +%Y%m%d).sqlite
+scp ajo-ops@<host>:/var/lib/ajo-data/admin/backup-<stamp>.sqlite .
+```
+
+The export is SQLite's online backup API — a `cp` of a WAL database ships torn
+state — and the receipt it prints (bytes, sha256, integrity, per-table row
+counts) is earned on the **copy**, never assumed from the source. Verify the
+pulled file where it landed, with the same image and the same receipt:
+
+```sh
+podman run --rm -v ./backup-<stamp>.sqlite:/x:ro localhost/admin:0 node backup.mjs verify /x
+```
+
+An upload is not a backup (D8): what counts is the restore. The drill is to
+boot the image on a directory containing only the copy, renamed
+`admin.sqlite`, and watch it come up as the host it was: migrations already
+applied, the restored state governing — then sign in through it. Same relying
+party as the tunnel, so the drill exercises the real credentials, not a
+simulation.
 
 **Loopback, not `0.0.0.0`.** A bare `-p 8080:8080` publishes on every interface,
 which on a real Droplet means the open internet with nothing in front of it.
@@ -106,7 +161,11 @@ Port 8080 rather than 80 because a sub-1024 port would need
 pnpm test
 ```
 
-Six suites. `host.test.ts` and `apps.test.ts` hold the two projection parsers
+Nine suites. `invite.test.ts` walks the invitation lifecycle — including the
+re-entry window and the token recipe the bundle and the entry must both spell.
+`ceremony.test.ts` holds the passkey actions to their uniform-failure
+contract. `backup.test.ts` copies a live WAL database and earns every verdict
+on the copy, tamper included. `host.test.ts` and `apps.test.ts` hold the two projection parsers
 to their contracts and fail closed on any drift in schema, field order or
 value shape. `metrics.test.ts` holds the sampling arithmetic to the same
 standard: a counter that cannot support the claim is absence, a missing sample

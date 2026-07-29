@@ -67,6 +67,7 @@ COPY --from=build /src/packages/admin/dist ./dist
 COPY --from=build /src/packages/admin/node_modules/ajo-kit-auth/dist/migrations/ ./migrations/plugin/ajo-kit-auth/
 COPY packages/admin/db/migrations/ ./migrations/project/
 COPY packages/admin/runtime/server.mjs ./server.mjs
+COPY packages/admin/runtime/backup.mjs ./backup.mjs
 USER node
 EXPOSE 8080
 ENV NODE_ENV=production AJO_STATE_FILE=/ajo/state/host.tsv AJO_APPS_FILE=/ajo/state/apps/apps.tsv AJO_DB=/ajo/data/admin.sqlite

@@ -16,9 +16,11 @@
     "ajo-kit": "0.1.2",
     "ajo-kit-auth": "0.1.1",
     "ajo-ui-playa": "0.1.0",
+    "better-sqlite3": "12.11.1",
     "kysely": "0.29.4"
   },
   "devDependencies": {
+    "@types/better-sqlite3": "7.6.13",
     "@types/node": "25.9.3",
     "ajo-kit-server": "workspace:*",
     "typescript": "6.0.3",

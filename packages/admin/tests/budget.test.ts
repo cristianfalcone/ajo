@@ -40,17 +40,18 @@ const server = () => {
 	return { files, source: files.map(read).join('\n') }
 }
 
-// kysely is a direct dependency for a measured reason, not because the App
-// imports it: the bundled kit imports kysely, and a package the App does not
-// declare is one vite cannot leave external — from the App root it would be
-// unresolvable at runtime — so it inlined the entire library into the SSR
-// bundle (458,534 B measured, against 174,310 with it declared). Declared,
-// the bundle imports it and the container resolves it from the same
-// node_modules the entry's migrations use: paid once, not twice.
+// The two database packages are direct dependencies for measured reasons, not
+// because src/ imports them. kysely: the bundled kit imports it, and a package
+// the App does not declare is one vite cannot leave external — from the App
+// root it would be unresolvable at runtime — so it inlined the entire library
+// into the SSR bundle (458,534 B measured, against 174,310 declared).
+// better-sqlite3: runtime/backup.mjs imports it bare, and the declaration is
+// what lets that entry (and its suite) resolve the driver in the workspace —
+// the binary already rides in transitively, so declaring it costs zero bytes.
 test('the App depends on the four public packages plus the database layer', () => {
 	const metadata = JSON.parse(read('package.json')) as { dependencies: Record<string, string> }
 
-	expect(Object.keys(metadata.dependencies).sort()).toEqual(['ajo', 'ajo-kit', 'ajo-kit-auth', 'ajo-ui-playa', 'kysely'])
+	expect(Object.keys(metadata.dependencies).sort()).toEqual(['ajo', 'ajo-kit', 'ajo-kit-auth', 'ajo-ui-playa', 'better-sqlite3', 'kysely'])
 	expect(metadata.dependencies).not.toHaveProperty('ajo-ui')
 	expect(metadata.dependencies).not.toHaveProperty('ajo-cloves')
 })
@@ -197,16 +198,25 @@ test('every package the built server imports is declared in the runtime closure'
 	for (const id of external) expect(declared, `${id} is imported but not declared`).toContain(owner(id))
 })
 
-// server.mjs is hand-written and outside the bundle, so nothing else checks it.
-test('the production entry imports only declared packages too', () => {
+// The hand-written entries live outside the bundle, so nothing else checks
+// them — and both import lazily as well as statically, so the dynamic form is
+// scanned too. This is what keeps `node server.mjs` and `node backup.mjs`
+// from crashing on their first line in a container whose node_modules is
+// exactly the runtime manifest.
+test('the production entries import only declared packages too', () => {
 	const declared = new Set(Object.keys(
 		(JSON.parse(read('runtime/package.json')) as { dependencies: Record<string, string> }).dependencies,
 	))
-	const entry = read('runtime/server.mjs')
-	const external = [...entry.matchAll(/from\s*["']([^"']+)["']/g)]
-		.map(m => m[1])
-		.filter(id => !id.startsWith('.') && !id.startsWith('node:'))
 
-	expect(external.length).toBeGreaterThan(0)
-	for (const id of external) expect(declared, `${id} is imported but not declared`).toContain(owner(id))
+	for (const file of ['runtime/server.mjs', 'runtime/backup.mjs']) {
+		const entry = read(file)
+		// Anchored on the import keyword: a SQL `from "table"` inside a template
+		// literal is not an import, and matched a bare `from` scan once.
+		const statics = [...entry.matchAll(/(?:^|[\s;}])import[^'"]*?from\s*["']([^"']+)["']/gm)].map(m => m[1])
+		const dynamics = [...entry.matchAll(/\bimport\(\s*["']([^"']+)["']\s*\)/g)].map(m => m[1])
+		const external = [...statics, ...dynamics].filter(id => !id.startsWith('.') && !id.startsWith('node:'))
+
+		expect(external.length, `${file} imports nothing external`).toBeGreaterThan(0)
+		for (const id of external) expect(declared, `${file}: ${id} is imported but not declared`).toContain(owner(id))
+	}
 })
