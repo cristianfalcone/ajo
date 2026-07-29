@@ -5,7 +5,7 @@
 
 import { render } from 'ajo/html'
 import { describe, expect, test } from 'vitest'
-import Page from '../src/page'
+import Page from '../src/(app)/page'
 import { parseAppsState, type AppsRecord } from '../src/apps'
 import { parseHostState, type Data, type HostRecord } from '../src/host'
 

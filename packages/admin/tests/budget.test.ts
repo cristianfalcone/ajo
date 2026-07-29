@@ -8,7 +8,7 @@
 
 import { execFile } from 'node:child_process'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 import { beforeAll, expect, test } from 'vitest'
 
@@ -18,7 +18,10 @@ const execute = promisify(execFile)
 
 const ALLOWED = new Set(['alert', 'button', 'card', 'chip', 'separator', 'table', 'typography'])
 
-const sources = () => readdirSync(`${app}src`).map(name => read(`src/${name}`)).join('\n')
+const walk = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap(entry =>
+	entry.isDirectory() ? walk(`${dir}/${entry.name}`) : [`${dir}/${entry.name}`])
+
+const sources = () => walk(`${app}src`).map(path => readFileSync(path, 'utf8')).join('\n')
 
 const assets = (kind: string) => {
 	const dir = `${app}dist/client/assets`
@@ -37,10 +40,17 @@ const server = () => {
 	return { files, source: files.map(read).join('\n') }
 }
 
-test('the App depends only on the three public packages', () => {
+// kysely is a direct dependency for a measured reason, not because the App
+// imports it: the bundled kit imports kysely, and a package the App does not
+// declare is one vite cannot leave external — from the App root it would be
+// unresolvable at runtime — so it inlined the entire library into the SSR
+// bundle (458,534 B measured, against 174,310 with it declared). Declared,
+// the bundle imports it and the container resolves it from the same
+// node_modules the entry's migrations use: paid once, not twice.
+test('the App depends on the four public packages plus the database layer', () => {
 	const metadata = JSON.parse(read('package.json')) as { dependencies: Record<string, string> }
 
-	expect(Object.keys(metadata.dependencies).sort()).toEqual(['ajo', 'ajo-kit', 'ajo-ui-playa'])
+	expect(Object.keys(metadata.dependencies).sort()).toEqual(['ajo', 'ajo-kit', 'ajo-kit-auth', 'ajo-ui-playa', 'kysely'])
 	expect(metadata.dependencies).not.toHaveProperty('ajo-ui')
 	expect(metadata.dependencies).not.toHaveProperty('ajo-cloves')
 })
@@ -54,12 +64,34 @@ test('only the stateless playa families are imported', () => {
 	for (const family of imports) expect(ALLOWED, family).toContain(family)
 })
 
+// argon2 stays out on purpose: this App authenticates with passkeys and never
+// hashes a password, and the auth package loads the addon on first use — the
+// one consumer shape its lazy loader exists for.
 test('the runtime closure never carries the build toolchain', () => {
 	const runtime = JSON.parse(read('runtime/package.json')) as { dependencies: Record<string, string> }
 
-	for (const absent of ['better-sqlite3', 'vite', 'ajo-kit', 'ajo-ui-playa', 'unocss', 'typescript']) {
+	for (const absent of ['vite', 'ajo-kit', 'ajo-kit-auth', 'ajo-ui-playa', 'unocss', 'typescript', 'argon2']) {
 		expect(runtime.dependencies, absent).not.toHaveProperty(absent)
 	}
+})
+
+// better-sqlite3 only ever appears in the bundle as a require() the specifier
+// derivation below cannot see, so its presence in the closure is asserted
+// here — pinned exact against the workspace lockfile, because the bare
+// runtime manifest has no lockfile of its own and a drifting pin would ship
+// an unmeasured driver. kysely rides the same contract, on both manifests.
+test('the database pins match the workspace lockfile exactly', () => {
+	const lock = read('../../pnpm-lock.yaml')
+	const runtime = JSON.parse(read('runtime/package.json')) as { dependencies: Record<string, string> }
+	const metadata = JSON.parse(read('package.json')) as { dependencies: Record<string, string> }
+
+	for (const name of ['better-sqlite3', 'kysely']) {
+		const resolved = lock.match(new RegExp(`^  ${name}@([0-9][^:]*):$`, 'm'))?.[1]
+		expect(resolved, `${name} is not in the workspace lockfile`).toBeTruthy()
+		expect(runtime.dependencies[name], `runtime ${name} pin`).toBe(resolved)
+	}
+
+	expect(metadata.dependencies.kysely).toBe(runtime.dependencies.kysely)
 })
 
 // The base must be pinned by digest: a moving tag means the image measured is
@@ -90,20 +122,42 @@ test('nothing that carries a positioner reaches the SSR graph', () => {
 
 	expect(source).not.toContain('floating')
 	expect(source).not.toContain('cloves')
-	// The database path is a dynamic import inside ajo-kit; it must never be
-	// resolved onto the default server graph.
-	expect(source).not.toContain('better-sqlite3')
 })
 
-// Measured 2026-07-25 on the first green build: SSR tree 86,733 B across four
-// chunks, client JS 33,456 B, CSS 48,274 B. The ceilings sit well above those so
-// ordinary edits pass; a category change -- the 8.49x cliff -- does not fit under
-// any of them.
+// The old `not.toContain('better-sqlite3')` guard held two assertions at once.
+// The weight half died when the App gained a database; this is the boot-order
+// half, translated: bringing the server up must not open it. A grep can no
+// longer say that — the string legitimately appears in the bundle now — so the
+// assertion does what the container's entry does before it listens: import the
+// bundle AND run create(), which is the moment every route module's scope
+// executes, with the database pointed somewhere unopenable (a directory that
+// does not exist, which better-sqlite3 refuses to create) — and demands it
+// survive. Only an auth query may open the base, on its first use.
+test('bringing the server up never opens the database', async () => {
+	const entry = pathToFileURL(`${app}dist/server/server.js`).href
+	const boot = `const { create } = await import(${JSON.stringify(entry)}); await create(() => '')`
+
+	await execute(process.execPath, ['--input-type=module', '-e', boot], {
+		cwd: app,
+		env: { ...process.env, CI: '1', NODE_ENV: 'production', AJO_DB: `${app}.tmp/absent/absent/db.sqlite` },
+		maxBuffer: 1024 * 1024,
+	})
+}, 30_000)
+
+// Re-measured 2026-07-28, the first build with auth aboard: SSR tree 174,310 B
+// (was 86,733 before ajo-kit-auth and the ceremony routes), client JS 44,265 B,
+// CSS 49,886 B. The ceilings are those baselines plus margin for ordinary
+// growth — not round numbers picked by eye, which is how the old 120,000 ended
+// up 29,000 short of the floating-ui cliff. The cliff is a +131,621 B step
+// (17,585 -> 149,206 measured), so the margin must stay well under it: at
+// +36,000 over baseline, a positioner entering the graph still overshoots the
+// SSR ceiling by ~95,000 even if the categorical guard above were somehow
+// dodged.
 test('the build stays on the near side of the cliff', () => {
 	const { source } = server()
 
-	expect(Buffer.byteLength(source)).toBeLessThanOrEqual(120_000)
-	expect(assets('.js')).toBeLessThanOrEqual(44_000)
+	expect(Buffer.byteLength(source)).toBeLessThanOrEqual(174_310 + 36_000)
+	expect(assets('.js')).toBeLessThanOrEqual(44_265 + 8_000)
 	expect(assets('.css')).toBeLessThanOrEqual(60_000)
 })
 

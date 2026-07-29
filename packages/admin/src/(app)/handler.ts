@@ -15,7 +15,7 @@ import { hostname } from 'node:os'
 import { dirname } from 'node:path'
 import type { Head, Request } from 'ajo-kit'
 import { emit } from 'ajo-kit/server'
-import { parseAppsState, type AppsRecord } from './apps'
+import { parseAppsState, type AppsRecord } from '../apps'
 import {
 	parseCpuCount,
 	parseHostState,
@@ -24,8 +24,8 @@ import {
 	parseUptime,
 	type Data,
 	type HostRecord,
-} from './host'
-import { cpuBusy, parseCpuStat, ring, type CpuSample, type Ring } from './metrics'
+} from '../host'
+import { cpuBusy, parseCpuStat, ring, type CpuSample, type Ring } from '../metrics'
 
 const STATE = process.env.AJO_STATE_FILE ?? '/ajo/state/host.tsv'
 const APPS = process.env.AJO_APPS_FILE ?? '/ajo/state/apps/apps.tsv'

@@ -23,7 +23,7 @@ process.env.AJO_APPS_FILE = join(appsDir, 'apps.tsv')
 process.env.AJO_TICK_MS = '3600000'
 
 const { emit } = await import('ajo-kit/server')
-await import('../src/handler')
+await import('../src/(app)/handler')
 
 const emitted = () => (emit as unknown as ReturnType<typeof vi.fn>).mock.calls.length
 

@@ -15,9 +15,9 @@ import { Separator } from 'ajo-ui-playa/separator'
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from 'ajo-ui-playa/table'
 import { TypographyH2, TypographyH3, TypographyInlineCode, TypographyMuted, TypographySmall } from 'ajo-ui-playa/typography'
 import type { PageArgs } from 'ajo-kit'
-import type { AppsRecord } from './apps'
-import { bytesApprox, duration, mib, type Data, type HostState } from './host'
-import { sparkPath } from './metrics'
+import type { AppsRecord } from '../apps'
+import { bytesApprox, duration, mib, type Data, type HostState } from '../host'
+import { sparkPath } from '../metrics'
 
 const DASH = '—'
 
