@@ -54,7 +54,7 @@ const People: Stateful<PageArgs<Data>> = function* (args) {
 		<main class="mx-auto flex max-w-6xl flex-col gap-6 px-6 py-8">
 			<header class="flex items-start justify-between gap-4">
 				<div>
-					<TypographyH2>People</TypographyH2>
+					<TypographyH2 class="border-b-0">People</TypographyH2>
 					<TypographyMuted>Passkeys only — no passwords, no recovery email</TypographyMuted>
 				</div>
 				<Button type="button" size="sm" set:onclick={toggle} disabled={mint.loading}>

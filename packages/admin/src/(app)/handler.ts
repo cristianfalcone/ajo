@@ -173,6 +173,14 @@ export type Shell = {
 }
 
 export async function layout(req: Request): Promise<Shell> {
+	// Every authenticated screen hangs off the live channel through this
+	// track: the sampler's five-second emit reaches whatever route is open,
+	// so the shell's beat keeps moving — and the freshness chip only says
+	// stale when the stream itself stopped, never because a screen's own
+	// topics happen to be quiet. Found on People, which went amber in 13
+	// seconds while the stream was perfectly healthy with nothing to say.
+	req.track?.('host')
+
 	// The group wares already refused anonymous requests; this names who got
 	// through. The role is worn openly in the topbar — Owner and Developer
 	// see different trees, and a person should know which one they are on.

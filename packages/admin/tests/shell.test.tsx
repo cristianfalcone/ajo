@@ -42,8 +42,10 @@ const owner = async () => {
 // The layout loader reads what the session ware already resolved — roles and
 // abilities merged onto req.user — and touches no database of its own.
 test('the layout loader names the person and the role they are on', async () => {
+	const tracked: string[] = []
 	const shell = await handler.layout({
 		path: '/people',
+		track: (topic: string) => tracked.push(topic),
 		user: { id: 1, name: 'Cris', email: 'shell@example.dev', roles: ['owner'], abilities: ['*'] },
 	} as never)
 
@@ -51,6 +53,10 @@ test('the layout loader names the person and the role they are on', async () => 
 	expect(shell.path).toBe('/people')
 	expect(shell.step).toBeGreaterThan(0)
 	expect(shell.beat).toBeTypeOf('number')
+	// The shell's beat rides the host topic on EVERY screen: without this,
+	// a screen whose own topics are quiet freezes the beat and the chip
+	// cries stale over a healthy stream.
+	expect(tracked).toContain('host')
 })
 
 test('a member of nothing gets no role, not a guessed one', async () => {
@@ -74,11 +80,14 @@ test('the topbar wears the person, the role, the section, and the stream health'
 		</Shell>,
 	)
 
-	expect(html).toContain('ajo-server')
+	// The wordmark left the topbar on review: the sections are the identity.
+	expect(html).not.toContain('ajo-server</span>')
 	expect(html).toContain('aria-current="page"')
 	expect(html).toContain('>Host')
 	expect(html).toContain('Cris')
-	expect(html).toContain('owner')
+	// The role stays in the payload for whoever needs it, but the topbar wears
+	// only the person: the sections already tell an owner from a developer.
+	expect(html).not.toContain('>owner<')
 	expect(html).toContain('>live')
 	expect(html).toContain('aria-label="Sign out"')
 	expect(html).toContain('aria-label="Theme"')

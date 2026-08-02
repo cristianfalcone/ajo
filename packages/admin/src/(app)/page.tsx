@@ -10,7 +10,6 @@
 import { Alert, AlertDescription, AlertTitle } from 'ajo-ui-playa/alert'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from 'ajo-ui-playa/card'
 import Chip from 'ajo-ui-playa/chip'
-import { Separator } from 'ajo-ui-playa/separator'
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from 'ajo-ui-playa/table'
 import { TypographyH2, TypographyH3, TypographyInlineCode, TypographyMuted, TypographySmall } from 'ajo-ui-playa/typography'
 import type { PageArgs } from 'ajo-kit'
@@ -29,10 +28,15 @@ const Banner = ({ host }: { host: Data['host'] }) => {
 		<Alert variant="warning">
 			<span data-slot="alert-icon" class="i-lucide-file-question" />
 			<AlertTitle>No boot record</AlertTitle>
+			{/* One child per row: the description slot is a grid, so a sentence
+			    mixing text and inline code must travel as a single span or the
+			    grid splits it into stacked lines. */}
 			<AlertDescription>
-				Nothing readable at <TypographyInlineCode>/ajo/state/host.tsv</TypographyInlineCode>. Either this
-				process is not running on an Ajo host, or the state mount is absent. Host identity fields below
-				render as an em dash.
+				<span>
+					Nothing readable at <TypographyInlineCode>/ajo/state/host.tsv</TypographyInlineCode>. Either this
+					process is not running on an Ajo host, or the state mount is absent. Host identity fields below
+					render as an em dash.
+				</span>
 			</AlertDescription>
 		</Alert>
 	)
@@ -42,9 +46,11 @@ const Banner = ({ host }: { host: Data['host'] }) => {
 			<span data-slot="alert-icon" class="i-lucide-triangle-alert" />
 			<AlertTitle>Unrecognized boot record</AlertTitle>
 			<AlertDescription>
-				Expected <TypographyInlineCode>ajo.hostimage.state/v1</TypographyInlineCode>, found{' '}
-				<TypographyInlineCode>{host.schema || DASH}</TypographyInlineCode>. Every record field is treated
-				as absent.
+				<span>
+					Expected <TypographyInlineCode>ajo.hostimage.state/v1</TypographyInlineCode>, found{' '}
+					<TypographyInlineCode>{host.schema || DASH}</TypographyInlineCode>. Every record field is treated
+					as absent.
+				</span>
 			</AlertDescription>
 		</Alert>
 	)
@@ -59,8 +65,10 @@ const Banner = ({ host }: { host: Data['host'] }) => {
 			<span data-slot="alert-icon" class="i-lucide-triangle-alert" />
 			<AlertTitle>First boot degraded</AlertTitle>
 			<AlertDescription>
-				<TypographyInlineCode>{host.record.reason || DASH}</TypographyInlineCode> This host never published
-				a ready receipt. SSH access may be missing.
+				<span>
+					<TypographyInlineCode>{host.record.reason || DASH}</TypographyInlineCode> This host never published
+					a ready receipt. SSH access may be missing.
+				</span>
 			</AlertDescription>
 		</Alert>
 	)
@@ -343,7 +351,9 @@ export default ({ data }: PageArgs<Data>) => (
 	<main class="mx-auto flex max-w-6xl flex-col gap-6 px-6 py-8">
 		<header class="flex items-start justify-between gap-4">
 			<div>
-				<TypographyH2>Host</TypographyH2>
+				{/* border-b-0 outsorts the recipe's border-b: panel titles
+				    separate by space, not by rule. Same override on every page. */}
+				<TypographyH2 class="border-b-0">Host</TypographyH2>
 				<TypographyMuted>
 					{data && data.host.kind === 'ok'
 						? `${data.host.record.hostname} · ${data.host.record.dmi_vendor} · one host, Apps in rootless containers`
@@ -362,8 +372,6 @@ export default ({ data }: PageArgs<Data>) => (
 		<Record host={data?.host ?? { kind: 'missing' }} />
 
 		<Apps self={data?.self} apps={data?.apps ?? { kind: 'missing' }} />
-
-		<Separator />
 
 		<TypographyH3>Not running</TypographyH3>
 		<Table>
@@ -386,7 +394,10 @@ export default ({ data }: PageArgs<Data>) => (
 		</Table>
 
 		<footer>
-			<TypographySmall class="text-muted-foreground">
+			{/* Muted prose, not a Small label: the small recipe carries
+			    leading-none for single-line labels, and this runs to several
+			    wrapped lines with inline code aboard. */}
+			<TypographyMuted class="leading-relaxed">
 				<span class="block">
 					<TypographyInlineCode>/ajo/state/host.tsv</TypographyInlineCode>{' '}
 					<TypographyInlineCode>/ajo/state/apps/apps.tsv</TypographyInlineCode>{' '}
@@ -397,12 +408,12 @@ export default ({ data }: PageArgs<Data>) => (
 					<TypographyInlineCode>/proc/cpuinfo</TypographyInlineCode>{' '}
 					<TypographyInlineCode>this process</TypographyInlineCode>
 				</span>
-				<span class="block">
+				<span class="mt-2 block">
 					Every value above was computed on this host. The boot record was written by root at first boot;
 					this page reads a projection of it and cannot verify it against the original. Nothing here is
 					signed.
 				</span>
-			</TypographySmall>
+			</TypographyMuted>
 		</footer>
 	</main>
 )

@@ -12,11 +12,14 @@ auth.configure(() => db())
 // origin the browser really saw against this list. Tunnel-first per D20 —
 // localhost is the relying party until the panel is served on its durable
 // name, and the passkeys registered against it will not migrate (an rpId is
-// for life), so tunnel credentials are disposable by design.
-auth.passkey.configure({
+// for life), so tunnel credentials are disposable by design. Exported so the
+// Configuration screen reports the values actually configured, not a copy
+// that could drift.
+export const party = {
 	rpId: process.env.AJO_RP_ID ?? 'localhost',
 	origins: (process.env.AJO_ORIGINS ?? 'http://localhost:8080').split(','),
-	name: 'ajo-server admin',
-})
+}
+
+auth.passkey.configure({ ...party, name: 'ajo-server admin' })
 
 export default [auth.wares.session(), auth.wares.csrf] satisfies Middleware[]

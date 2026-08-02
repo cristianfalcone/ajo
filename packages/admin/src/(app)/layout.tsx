@@ -17,28 +17,38 @@ import type { Shell } from './handler'
 const SECTIONS: { href: string; label: string; icon: string; needs?: string }[] = [
 	{ href: '/', label: 'Host', icon: 'i-lucide-server size-4' },
 	{ href: '/people', label: 'People', icon: 'i-lucide-users size-4', needs: 'people:manage' },
+	{ href: '/config', label: 'Configuration', icon: 'i-lucide-settings size-4', needs: 'config:manage' },
 ]
 
 const Shell: Stateful<LayoutArgs<Shell>> = function* (args) {
 
 	const signout = action<{ redirect?: string }>('signout')
 
-	for (args of this) yield (
+	// The kit yields one loading frame per navigation, with no data aboard.
+	// The shell renders the last known identity straight through it: a topbar
+	// that blinks away its sections and its person on every click would be
+	// the frame claiming, for a moment, that nobody is signed in — and the
+	// person did not go anywhere.
+	let known = args.data
+
+	for (args of this) {
+		if (args.data) known = args.data
+		const data = args.data ?? known
+
+		yield (
 		<>
 			<header class="sticky top-0 z-30 border-b bg-card/60 backdrop-blur-md">
 				{/* Wraps on narrow screens instead of overflowing: a topbar wider
 				    than the viewport is how the phone got its white strip. Desktop
-				    keeps the single 14-high row. */}
-				<div class="mx-auto flex min-h-14 max-w-6xl flex-wrap items-center gap-x-3 gap-y-1 px-4 py-1.5 sm:flex-nowrap sm:px-6 sm:py-0">
-					<div class="flex items-center gap-2.5">
-						<span class="size-2.5 rounded-sm bg-primary" aria-hidden="true" />
-						<span class="text-sm font-semibold tracking-tight">ajo-server</span>
-					</div>
-					<nav class="flex items-center gap-1" aria-label="Sections">
+				    keeps the single 14-high row. The container classes are the
+				    same mx-auto max-w-6xl px-6 every <main> uses — one string,
+				    so header and content edges cannot drift apart. */}
+				<div class="mx-auto flex min-h-14 max-w-6xl flex-wrap items-center gap-x-3 gap-y-1 px-6 py-1.5 sm:flex-nowrap sm:py-0">
+				<nav class="flex items-center gap-1" aria-label="Sections">
 						{SECTIONS
-							.filter(section => !section.needs || can(args.data?.user?.abilities ?? [], section.needs))
+							.filter(section => !section.needs || can(data?.user?.abilities ?? [], section.needs))
 							.map(section => {
-								const active = (args.data?.path ?? '/') === section.href
+								const active = (data?.path ?? '/') === section.href
 								return (
 									<a
 										key={section.href}
@@ -53,30 +63,30 @@ const Shell: Stateful<LayoutArgs<Shell>> = function* (args) {
 							})}
 					</nav>
 					<div class="flex-1" />
-					<Fresh beat={args.data?.beat} step={args.data?.step} />
-					<div class="hidden h-5 w-px bg-border sm:block" aria-hidden="true" />
-					<Theme />
-					{args.data?.user && (
-						<span class="flex h-9 min-w-0 items-center gap-2 rounded-md bg-accent px-3 text-sm font-medium">
-							<span class="i-lucide-user size-4 flex-none" aria-hidden="true" />
-							<span class="max-w-28 truncate sm:max-w-none">{args.data.user.name}</span>
-							{args.data.user.role && (
-								<span class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-									{args.data.user.role}
-								</span>
-							)}
-						</span>
-					)}
-					<form set:onsubmit={signout.submit} class="inline">
-						<Button type="submit" variant="ghost" size="icon" aria-label="Sign out" disabled={signout.loading}>
-							<span class="i-lucide-log-out size-4" aria-hidden="true" />
-						</Button>
-					</form>
+					{/* One cluster, same gap-1 rhythm as the section nav: the
+					    container's own gap only separates the major groups. */}
+					<div class="flex min-w-0 flex-wrap items-center gap-1">
+						<Fresh beat={data?.beat} step={data?.step} />
+						<div class="mx-1 hidden h-5 w-px bg-border sm:block" aria-hidden="true" />
+						<Theme />
+						{data?.user && (
+							<span class="flex h-9 min-w-0 items-center gap-2 rounded-md px-3 text-sm font-medium text-muted-foreground">
+								<span class="i-lucide-user size-4 flex-none" aria-hidden="true" />
+								<span class="max-w-28 truncate sm:max-w-none">{data.user.name}</span>
+							</span>
+						)}
+						<form set:onsubmit={signout.submit} class="inline">
+							<Button type="submit" variant="ghost" size="icon" aria-label="Sign out" disabled={signout.loading}>
+								<span class="i-lucide-log-out size-4" aria-hidden="true" />
+							</Button>
+						</form>
+					</div>
 				</div>
 			</header>
 			{args.children}
 		</>
-	)
+		)
+	}
 }
 
 export default Shell
@@ -87,6 +97,10 @@ export default Shell
 // either way; the chip is the health of the stream, which is why no screen
 // has a refresh button.
 const Fresh: Stateful<{ beat?: number; step?: number }> = function* ({ beat, step }) {
+
+	// (attrs below) The generator's host element is a block div: left alone it
+	// grows a text line box taller than the chip and the chip rides high in
+	// the row. A flex host hugs the chip and centers clean.
 
 	let seen = beat
 	let landed = Date.now()
@@ -116,6 +130,8 @@ const Fresh: Stateful<{ beat?: number; step?: number }> = function* ({ beat, ste
 		)
 	}
 }
+
+Fresh.attrs = { class: 'flex items-center' }
 
 // system → light → dark, the same rule the pre-paint script in index.html
 // applies before first paint. No clove: one key, one class, one listener-free
