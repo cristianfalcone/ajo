@@ -215,9 +215,39 @@ grep -Fq -- '--userns=keep-id' "$calls" &&
 	fail 'deploy mapped the App onto the operator account'
 ok 'deploy never maps a tenant onto the operator uid'
 
+# The typed-ops capability is a mount, not a flag the host-side agent could be
+# talked into. A plain deploy must not carry it -- an App that never asked has
+# no path to the agent at all.
+grep -Fq -- 'src=/var/lib/ajo-ops' "$calls" &&
+	fail 'deploy handed the ops FIFO to an App that never asked for it'
+ok 'deploy keeps the ops capability out of a plain deploy'
+
+# And when asked, it is the FIFO file alone, writable: the directory would
+# expose whatever the agent ever keeps beside it, and a read-only FIFO is a
+# capability that cannot be exercised while looking granted.
+run_deploy "$archive" "$key" ajo-ops@host admin --ops
+[ "$deploy_status" -eq 0 ] || fail 'deploy with --ops failed'
+grep -Fq -- 'src=/var/lib/ajo-ops/requests,dst=/ajo/ops/requests' "$calls" ||
+	fail 'deploy with --ops did not mount the request FIFO'
+grep -Eq -- 'src=/var/lib/ajo-ops/requests[^ ]*ro=true' "$calls" &&
+	fail 'deploy mounted the request FIFO read-only'
+grep -Eq -- 'src=/var/lib/ajo-ops,dst=' "$calls" &&
+	fail 'deploy mounted the whole ops directory instead of the FIFO'
+ok 'deploy hands the ops FIFO only when asked, writable, and file-only'
+
 grep -Fq 'podman load' "$calls" || fail 'deploy did not sideload the image'
 grep -Fq 'podman pull' "$calls" && fail 'deploy pulled from a registry'
 ok 'deploy sideloads and never pulls'
+
+# A fifth argument that is not the one literal is refused by name, so a typo
+# cannot deploy an App that silently lacks the capability it wanted.
+run_deploy "$archive" "$key" ajo-ops@host admin --ops-please
+[ "$deploy_status" -ne 0 ] || fail 'deploy accepted a fifth argument it does not know'
+grep -Fq 'only fifth argument is --ops' "$test_root/err" ||
+	fail 'deploy did not name the one admissible fifth argument'
+grep -Fq 'podman run' "$calls" &&
+	fail 'deploy started an App for an --ops typo it had already rejected'
+ok 'deploy admits exactly one fifth literal and refuses its typos'
 
 # A container that started is not a deploy. Answering is.
 AJO_FAKE_NEVER_ANSWERS=1 export AJO_FAKE_NEVER_ANSWERS

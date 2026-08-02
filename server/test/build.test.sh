@@ -312,6 +312,7 @@ chown() {
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/renew-cert" | \
 				"$AJO_TEST_GUEST_ROOT/etc/periodic/daily/ajo-renew-cert" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/apps-projection" | \
+				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/ops-agent" | \
 				"$AJO_TEST_GUEST_ROOT/etc/crontabs/ajo-ops")
 				return 0
 				;;
@@ -828,6 +829,7 @@ for runlevel_service in \
 	default:sshd \
 	default:nginx \
 	default:crond \
+	default:ajo-ops-agent \
 	shutdown:killprocs \
 	shutdown:mount-ro
 do
@@ -840,7 +842,7 @@ done
 link_count=$(find "$guest_root/etc/runlevels" -type l -print |
 	wc -l | awk '{ print $1 }') ||
 	fail 'cannot count sealed image runlevel links'
-[ "$link_count" -eq 17 ] ||
+[ "$link_count" -eq 18 ] ||
 	fail 'sealed image enabled an unexpected OpenRC service'
 # nginx is no longer prohibited: it is enabled behind rc_need="ajo-first-boot",
 # so OpenRC starts it only after first boot rendered a vhost and `nginx -t`
@@ -873,6 +875,52 @@ grep -Fq 'flock -n 9' "$apps_projection" ||
 }
 grep -Fq 'degrade podman_unavailable' "$apps_projection" ||
 	fail 'the apps projection does not fail closed when podman is unavailable'
+
+# The typed operations agent: the write half of the admin channel. These
+# contracts pin what makes it safe -- the closed verb set, the strict
+# patterns in front of every podman argument, the rename-published result,
+# and above all that it never runs as root.
+ops_agent=$guest_root/usr/local/libexec/ajo/ops-agent
+[ -f "$ops_agent" ] && [ -x "$ops_agent" ] ||
+	fail 'sealed image ops agent is missing or not executable'
+assert_mode "$guest_root/var/lib/ajo-ops" 700
+assert_mode "$guest_root/var/lib/ajo-state/ops" 755
+grep -Fq 'ajo.ops.request/v1' "$ops_agent" ||
+	fail 'the ops agent does not pin its request schema'
+grep -Fq 'ajo.ops.result/v1' "$ops_agent" ||
+	fail 'the ops agent does not publish the versioned result schema'
+grep -Eq '^[[:space:]]*start \| stop \| restart\) ;;$' "$ops_agent" ||
+	fail 'the ops agent verb set is not the closed three'
+grep -Fq 'refused verb_unknown' "$ops_agent" ||
+	fail 'the ops agent does not refuse unknown verbs by name'
+grep -Fq 'refused app_invalid' "$ops_agent" ||
+	fail 'the ops agent does not refuse malformed app names by name'
+grep -Fq 'refused container_unknown' "$ops_agent" ||
+	fail 'the ops agent does not refuse absent containers by name'
+grep -Fq "*[!a-z0-9-]* | -* | *-" "$ops_agent" ||
+	fail 'the ops agent does not hold app names to the deploy pattern'
+# Literal source text under test, not expansions here.
+# shellcheck disable=SC2016
+{
+	grep -Fq 'mktemp "$state_dir/.ajo.ops.XXXXXX"' "$ops_agent" ||
+		fail 'the ops agent does not stage its result in the state directory'
+	grep -Fq 'mv -f -- "$result_temp" "$result_path"' "$ops_agent" ||
+		fail 'the ops agent does not publish its result by rename'
+	grep -Fq 'mkfifo -m 0666 "$fifo"' "$ops_agent" ||
+		fail 'the ops agent does not create its FIFO with the bounded mode'
+}
+grep -Fq '/usr/local/libexec/ajo/apps-projection || true' "$ops_agent" ||
+	fail 'the ops agent does not refresh the apps projection after a verb'
+grep -Fq 'eval' "$ops_agent" &&
+	fail 'the ops agent contains an eval' || :
+
+ops_service=$guest_root/etc/init.d/ajo-ops-agent
+[ -f "$ops_service" ] && [ -x "$ops_service" ] ||
+	fail 'sealed image ops agent service is missing or not executable'
+grep -Fqx 'command_user="ajo-ops:ajo-ops"' "$ops_service" ||
+	fail 'the ops agent service does not drop to the operator'
+grep -Fqx 'supervisor=supervise-daemon' "$ops_service" ||
+	fail 'the ops agent service is not supervised for respawn'
 
 grep -Fqx 'ajo-ops:x:1000:1000::/home/ajo-ops:/bin/ash' \
 	"$guest_root/etc/passwd" ||

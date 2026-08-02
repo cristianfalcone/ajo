@@ -44,11 +44,20 @@ case $app in
 		die "app name must be lowercase letters, digits and dashes: $app"
 		;;
 esac
-# A fifth argument used to choose the port. Refusing one is the whole point of
-# removing it: accepting and ignoring it would leave a caller believing the port
-# it passed is the one being served.
-[ "$#" -le 4 ] ||
-	die "deploy.sh takes four arguments -- the App's port is fixed at $APP_PORT"
+# A fifth argument used to choose the port. Refusing free arguments is still
+# the point -- accepting and ignoring one leaves a caller believing it took
+# effect -- so exactly one literal is admitted: --ops, which bind-mounts the
+# host's typed operations FIFO into the App. The mount IS the capability: an
+# App deployed without it has no path to the agent at all, and no flag here
+# can ever widen what the agent accepts on the other side.
+ops=
+if [ "$#" -ge 5 ]; then
+	[ "$5" = '--ops' ] ||
+		die "the only fifth argument is --ops -- the App's port is fixed at $APP_PORT"
+	[ "$#" -eq 5 ] ||
+		die 'deploy.sh takes at most five arguments'
+	ops=yes
+fi
 [ -f "$archive" ] && [ ! -L "$archive" ] ||
 	die "OCI archive is unavailable: $archive"
 [ -f "$key" ] && [ ! -L "$key" ] ||
@@ -141,9 +150,13 @@ log 'preparing the data directory'
 remote "mkdir -p -m 0750 '/var/lib/ajo-data/$app' && podman unshare chown 1000 '/var/lib/ajo-data/$app'" >/dev/null ||
 	die 'cannot prepare the App data directory'
 
+ops_mount=
+[ -z "$ops" ] ||
+	ops_mount="--mount type=bind,src=/var/lib/ajo-ops/requests,dst=/ajo/ops/requests "
+
 log "running $image"
 remote "podman run -d --name '$app' \
-	--mount type=bind,src=/var/lib/ajo-state,dst=/ajo/state,ro=true \
+	$ops_mount--mount type=bind,src=/var/lib/ajo-state,dst=/ajo/state,ro=true \
 	--mount type=bind,src=/var/lib/ajo-data/$app,dst=/ajo/data \
 	--cap-drop=ALL --security-opt=no-new-privileges \
 	--read-only --tmpfs /tmp:size=8m \

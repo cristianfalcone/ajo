@@ -1317,6 +1317,191 @@ AJO_APPS_PROJECTION
 		die 'guest operator crontab does not schedule the apps projection'
 }
 
+configure_ops_agent() {
+	# The write half of the admin channel (D20): a typed agent, never the
+	# podman socket and never a shell. Requests arrive on a FIFO that only a
+	# deploy can hand to a container -- the bind mount is the capability --
+	# and results leave as a projection under ajo-state, riding the exact
+	# channel the admin already watches. The agent runs as ajo-ops under
+	# supervise-daemon: rootless podman state belongs to the operator, and
+	# nothing in this path may ever need root.
+	ops_dir=$mount_dir/var/lib/ajo-ops
+	if [ -e "$ops_dir" ] || [ -L "$ops_dir" ]; then
+		die 'guest ops directory path is already in use'
+	fi
+	mkdir -m 0700 "$ops_dir" ||
+		die 'cannot create the guest ops directory'
+	chown 1000:1000 "$ops_dir" ||
+		die 'cannot own the guest ops directory'
+	set_guest_directory_mode "$ops_dir" 0700
+
+	ops_state_dir=$mount_dir/var/lib/ajo-state/ops
+	if [ -e "$ops_state_dir" ] || [ -L "$ops_state_dir" ]; then
+		die 'guest ops results directory path is already in use'
+	fi
+	mkdir -m 0755 "$ops_state_dir" ||
+		die 'cannot create the guest ops results directory'
+	chown 1000:1000 "$ops_state_dir" ||
+		die 'cannot own the guest ops results directory'
+	set_guest_directory_mode "$ops_state_dir" 0755
+
+	ops_agent_path=$mount_dir/usr/local/libexec/ajo/ops-agent
+	[ ! -L "$ops_agent_path" ] ||
+		die 'guest ops agent path is a symlink'
+	cat > "$ops_agent_path" <<'AJO_OPS_AGENT'
+#!/bin/sh
+# The typed operations agent. One FIFO in, one projection out, a closed verb
+# set in between. One request is one TSV line:
+#
+#     ajo.ops.request/v1 <tab> id <tab> verb <tab> app
+#
+# Everything that is not exactly that -- wrong schema, malformed id, a verb
+# outside the set, an app that is not a container here -- publishes `refused`
+# with its reason and executes nothing. No argument this shell received is
+# passed to podman without matching a strict pattern first, and the result is
+# published by rename so no reader ever sees half of one.
+set -u
+LC_ALL=C
+export LC_ALL
+
+ops_dir=/var/lib/ajo-ops
+fifo=$ops_dir/requests
+state_dir=/var/lib/ajo-state/ops
+result_path=$state_dir/last.tsv
+tab=$(printf '\t')
+
+[ -d "$ops_dir" ] || exit 1
+[ -d "$state_dir" ] || exit 1
+
+# Created at first start, reused across restarts. 0666 is deliberate and
+# bounded: the directory is 0700 ajo-ops, so no other host uid reaches the
+# FIFO -- and a container reaches it only when its deploy bind-mounted it,
+# which is the capability.
+if [ ! -p "$fifo" ]; then
+	rm -f -- "$fifo" ||
+		exit 1
+	mkfifo -m 0666 "$fifo" ||
+		exit 1
+fi
+
+publish() {
+	result_temp=$(mktemp "$state_dir/.ajo.ops.XXXXXX") || return 1
+	if ! printf 'schema\tajo.ops.result/v1\ngenerated\t%s\nid\t%s\nverb\t%s\napp\t%s\nstatus\t%s\ndetail\t%s\n' \
+		"$(date -u +%s)" "$1" "$2" "$3" "$4" "$5" > "$result_temp" ||
+		! chmod 0644 "$result_temp"
+	then
+		rm -f -- "$result_temp"
+		return 1
+	fi
+	mv -f -- "$result_temp" "$result_path"
+}
+
+handle() {
+	request=$1
+
+	handle_ifs=$IFS
+	IFS=$tab
+	set -f
+	# shellcheck disable=SC2086
+	set -- $request
+	set +f
+	IFS=$handle_ifs
+
+	schema=${1-}
+	id=${2-}
+	verb=${3-}
+	app=${4-}
+
+	[ "$schema" = 'ajo.ops.request/v1' ] || {
+		publish - - - refused schema_unknown
+		return 0
+	}
+	case $id in
+		'' | *[!A-Za-z0-9-]*)
+			publish - - - refused id_invalid
+			return 0
+			;;
+	esac
+	[ "${#id}" -le 64 ] || {
+		publish - - - refused id_invalid
+		return 0
+	}
+	case $verb in
+		start | stop | restart) ;;
+		*)
+			publish "$id" - - refused verb_unknown
+			return 0
+			;;
+	esac
+	case $app in
+		'' | *[!a-z0-9-]* | -* | *-)
+			publish "$id" "$verb" - refused app_invalid
+			return 0
+			;;
+	esac
+	[ "$#" -eq 4 ] || {
+		publish "$id" "$verb" "$app" refused extra_fields
+		return 0
+	}
+	podman container exists "$app" 2>/dev/null || {
+		publish "$id" "$verb" "$app" refused container_unknown
+		return 0
+	}
+
+	if command_output=$(timeout 60 podman "$verb" "$app" 2>&1); then
+		publish "$id" "$verb" "$app" ok ''
+	else
+		command_status=$?
+		command_detail=$(printf '%s' "$command_output" | tail -n 1 | tr -d '\t' | cut -c 1-160)
+		publish "$id" "$verb" "$app" failed "exit_${command_status} ${command_detail}"
+	fi
+	# The state just changed; the projection says so now rather than at the
+	# next cron minute. Best-effort: the cron rewrite is the reliability net.
+	/usr/local/libexec/ajo/apps-projection || true
+	return 0
+}
+
+# The inner loop holds the FIFO open across a burst of lines; EOF -- every
+# writer gone -- falls through to the outer loop, which reopens and blocks.
+# Idle is a blocked open: zero polling.
+while :; do
+	while IFS= read -r request_line; do
+		[ -n "$request_line" ] || continue
+		handle "$request_line"
+	done < "$fifo"
+done
+AJO_OPS_AGENT
+	chown 0:0 "$ops_agent_path" ||
+		die 'cannot own the guest ops agent executable'
+	set_guest_file_mode "$ops_agent_path" 0755
+	"$BUSYBOX" ash -n "$ops_agent_path" ||
+		die 'guest ops agent executable has invalid ash syntax'
+
+	ops_service_path=$mount_dir/etc/init.d/ajo-ops-agent
+	[ ! -L "$ops_service_path" ] ||
+		die 'guest ops agent OpenRC service path is a symlink'
+	cat > "$ops_service_path" <<'AJO_OPS_AGENT_SERVICE'
+#!/sbin/openrc-run
+
+description="Typed operations agent for the admin channel"
+supervisor=supervise-daemon
+command="/usr/local/libexec/ajo/ops-agent"
+command_user="ajo-ops:ajo-ops"
+
+depend() {
+	# Everything it touches lives under /var/lib; the network is not among
+	# its needs. After first boot so the state tree it publishes into exists.
+	need localmount
+	after ajo-first-boot
+}
+AJO_OPS_AGENT_SERVICE
+	set_guest_file_mode "$ops_service_path" 0755
+	"$BUSYBOX" ash -n "$ops_service_path" ||
+		die 'guest ops agent OpenRC service has invalid ash syntax'
+	grep -Fqx 'command_user="ajo-ops:ajo-ops"' "$ops_service_path" ||
+		die 'guest ops agent service does not drop to the operator'
+}
+
 configure_ingress() {
 	# Floor row B6: an unknown Host and a direct-IP request must not select an
 	# App. This is the half that can be baked, because it names no hostname: it
@@ -3862,6 +4047,7 @@ configure_boot_access() {
 		default:sshd \
 		default:nginx \
 		default:crond \
+		default:ajo-ops-agent \
 		shutdown:killprocs \
 		shutdown:mount-ro
 	do
@@ -3998,6 +4184,7 @@ configure_boot_access() {
 
 	configure_rootless_runtime
 	configure_apps_projection
+	configure_ops_agent
 	configure_app_data_root
 	configure_metadata_route
 	configure_ingress
