@@ -21,9 +21,7 @@
     "noFallthroughCasesInSwitch": true,
 
     "paths": {
-      "/src/*": ["./src/*"],
-      "@kit": ["./node_modules/ajo-kit/src/index.ts"],
-      "@kit/*": ["./node_modules/ajo-kit/src/*"]
+      "/src/*": ["./src/*"]
     }
   }
 }
