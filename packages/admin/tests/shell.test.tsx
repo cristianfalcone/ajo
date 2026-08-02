@@ -19,6 +19,7 @@ const auth = await import('ajo-kit-auth')
 await import('../src/wares')
 const handler = await import('../src/(app)/handler')
 const { default: Shell } = await import('../src/(app)/layout')
+const { default: Frame } = await import('../src/layout')
 
 beforeAll(async () => {
 	await migrate(db())
@@ -38,26 +39,28 @@ const owner = async () => {
 	return created.id
 }
 
+// The layout loader reads what the session ware already resolved — roles and
+// abilities merged onto req.user — and touches no database of its own.
 test('the layout loader names the person and the role they are on', async () => {
-	const user = await owner()
-	const shell = await handler.layout({ user: { id: user, name: 'Cris', email: 'shell@example.dev' } } as never)
+	const shell = await handler.layout({
+		path: '/people',
+		user: { id: 1, name: 'Cris', email: 'shell@example.dev', roles: ['owner'], abilities: ['*'] },
+	} as never)
 
-	expect(shell.user).toEqual({ name: 'Cris', role: 'owner' })
+	expect(shell.user).toEqual({ name: 'Cris', role: 'owner', abilities: ['*'] })
+	expect(shell.path).toBe('/people')
 	expect(shell.step).toBeGreaterThan(0)
 	expect(shell.beat).toBeTypeOf('number')
 })
 
 test('a member of nothing gets no role, not a guessed one', async () => {
-	const created = await db()
-		.insertInto('users')
-		.values({ email: 'roleless@example.dev', name: '', password: null, verified: null })
-		.returning('id')
-		.executeTakeFirstOrThrow()
-
-	const shell = await handler.layout({ user: { id: created.id, name: '', email: 'roleless@example.dev' } } as never)
+	const shell = await handler.layout({
+		path: '/',
+		user: { id: 2, name: '', email: 'roleless@example.dev', roles: [], abilities: [] },
+	} as never)
 
 	// The email stands in for an empty name; the role is honestly absent.
-	expect(shell.user).toEqual({ name: 'roleless@example.dev', role: undefined })
+	expect(shell.user).toEqual({ name: 'roleless@example.dev', role: undefined, abilities: [] })
 })
 
 test('the topbar wears the person, the role, the section, and the stream health', () => {
@@ -65,7 +68,7 @@ test('the topbar wears the person, the role, the section, and the stream health'
 		<Shell
 			params={{}}
 			loading={false}
-			data={{ user: { name: 'Cris', role: 'owner' }, beat: 1, step: 5 }}
+			data={{ user: { name: 'Cris', role: 'owner', abilities: ['*'] }, path: '/', beat: 1, step: 5 }}
 		>
 			SCREEN-CONTENT
 		</Shell>,
@@ -83,6 +86,17 @@ test('the topbar wears the person, the role, the section, and the stream health'
 	// SSR must not leave a timer running (the freshness ticker is client-only);
 	// reaching this line without a hang is half the assertion, the guard in
 	// the component is the other half.
+})
+
+// Dark mode's first review found the components token-painted and the page
+// around them browser-white: nothing applied the background tokens at the
+// root. The frame is that paint, and it must wrap every route.
+test('the root frame paints the token background under everything', () => {
+	const html = render(<Frame params={{}} loading={false}>INNER</Frame>)
+
+	expect(html).toContain('bg-background')
+	expect(html).toContain('text-foreground')
+	expect(html).toContain('INNER')
 })
 
 test('sign-out destroys the session row, not merely the cookie', async () => {

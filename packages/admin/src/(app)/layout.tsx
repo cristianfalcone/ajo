@@ -7,9 +7,17 @@
 import type { Stateful } from 'ajo'
 import type { LayoutArgs } from 'ajo-kit'
 import { action } from 'ajo-kit/client'
+import { can } from 'ajo-kit-auth/ability'
 import Button from 'ajo-ui-playa/button'
 import Chip from 'ajo-ui-playa/chip'
 import type { Shell } from './handler'
+
+// What does not correspond does not exist: a section the role cannot enter
+// never renders as a disabled item — it simply is not in the list.
+const SECTIONS: { href: string; label: string; icon: string; needs?: string }[] = [
+	{ href: '/', label: 'Host', icon: 'i-lucide-server size-4' },
+	{ href: '/people', label: 'People', icon: 'i-lucide-users size-4', needs: 'people:manage' },
+]
 
 const Shell: Stateful<LayoutArgs<Shell>> = function* (args) {
 
@@ -18,29 +26,40 @@ const Shell: Stateful<LayoutArgs<Shell>> = function* (args) {
 	for (args of this) yield (
 		<>
 			<header class="sticky top-0 z-30 border-b bg-card/60 backdrop-blur-md">
-				<div class="mx-auto flex h-14 max-w-6xl items-center gap-3 px-6">
+				{/* Wraps on narrow screens instead of overflowing: a topbar wider
+				    than the viewport is how the phone got its white strip. Desktop
+				    keeps the single 14-high row. */}
+				<div class="mx-auto flex min-h-14 max-w-6xl flex-wrap items-center gap-x-3 gap-y-1 px-4 py-1.5 sm:flex-nowrap sm:px-6 sm:py-0">
 					<div class="flex items-center gap-2.5">
 						<span class="size-2.5 rounded-sm bg-primary" aria-hidden="true" />
 						<span class="text-sm font-semibold tracking-tight">ajo-server</span>
 					</div>
 					<nav class="flex items-center gap-1" aria-label="Sections">
-						<a
-							href="/"
-							aria-current="page"
-							class="flex h-9 items-center gap-2 rounded-md bg-accent px-3 text-sm font-medium text-accent-foreground"
-						>
-							<span class="i-lucide-server size-4" aria-hidden="true" />
-							Host
-						</a>
+						{SECTIONS
+							.filter(section => !section.needs || can(args.data?.user?.abilities ?? [], section.needs))
+							.map(section => {
+								const active = (args.data?.path ?? '/') === section.href
+								return (
+									<a
+										key={section.href}
+										href={section.href}
+										aria-current={active ? 'page' : undefined}
+										class={`flex h-9 items-center gap-2 rounded-md px-3 text-sm font-medium ${active ? 'bg-accent text-accent-foreground' : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground'}`}
+									>
+										<span class={section.icon} aria-hidden="true" />
+										{section.label}
+									</a>
+								)
+							})}
 					</nav>
 					<div class="flex-1" />
 					<Fresh beat={args.data?.beat} step={args.data?.step} />
-					<div class="h-5 w-px bg-border" aria-hidden="true" />
+					<div class="hidden h-5 w-px bg-border sm:block" aria-hidden="true" />
 					<Theme />
 					{args.data?.user && (
-						<span class="flex h-9 items-center gap-2 rounded-md bg-accent px-3 text-sm font-medium">
-							<span class="i-lucide-user size-4" aria-hidden="true" />
-							{args.data.user.name}
+						<span class="flex h-9 min-w-0 items-center gap-2 rounded-md bg-accent px-3 text-sm font-medium">
+							<span class="i-lucide-user size-4 flex-none" aria-hidden="true" />
+							<span class="max-w-28 truncate sm:max-w-none">{args.data.user.name}</span>
 							{args.data.user.role && (
 								<span class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
 									{args.data.user.role}

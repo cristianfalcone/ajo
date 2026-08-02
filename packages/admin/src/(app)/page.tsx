@@ -214,7 +214,10 @@ const Host = ({ data }: { data?: Data }) => {
 
 	return (
 		<div class="flex flex-col gap-4">
-			<div class="grid gap-4 sm:grid-cols-3">
+			{/* Five boxes, one desktop row: each stat is narrow enough that two
+			    rows would be width spent on nothing. Two columns on small
+			    screens; the sparklines ride only the three sampled ones. */}
+			<div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
 				<Metric
 					label="CPU busy"
 					value={cpu === null ? DASH : `${cpu.toFixed(1)}%`}
@@ -236,14 +239,6 @@ const Host = ({ data }: { data?: Data }) => {
 				>
 					{live && spark?.load ? <Spark d={spark.load} span={live.span} stroke="var(--chart-3)" /> : null}
 				</Metric>
-			</div>
-			{spark && drawn ? (
-				<TypographyMuted class="text-xs">
-					Sparklines: last {spark.window}, {spark.step} s samples, held in this process's memory and
-					gone with it.
-				</TypographyMuted>
-			) : null}
-			<div class="grid gap-4 sm:grid-cols-2">
 				<Metric
 					label="Host uptime"
 					value={data?.uptime === undefined ? DASH : duration(data.uptime)}
@@ -256,6 +251,12 @@ const Host = ({ data }: { data?: Data }) => {
 					note="size at first boot"
 				/>
 			</div>
+			{spark && drawn ? (
+				<TypographyMuted class="text-xs">
+					Sparklines: last {spark.window}, {spark.step} s samples, held in this process's memory and
+					gone with it.
+				</TypographyMuted>
+			) : null}
 		</div>
 	)
 }
@@ -263,7 +264,7 @@ const Host = ({ data }: { data?: Data }) => {
 const Withheld = ({ name, why }: { name: string; why: string }) => (
 	<TableRow>
 		<TableCell class={cell}>{name}</TableCell>
-		<TableCell class={cell}>
+		<TableCell class={`${cell} whitespace-normal`}>
 			withheld
 			<TypographyMuted class="text-xs">{why}</TypographyMuted>
 		</TableCell>
@@ -302,7 +303,11 @@ const Record = ({ host }: { host: Data['host'] }) => (
 					{RECORD_FIELDS.map(key => (
 						<TableRow>
 							<TableCell class={cell}>{key}</TableCell>
-							<TableCell class={cell}>{field(host, key) || DASH}</TableCell>
+							{/* The one column allowed to wrap: fingerprints and reasons are
+							    long, and a full-width table that still truncates its values
+							    would be width spent on nothing. The recipe's nowrap lives in
+							    the shortcuts layer, so the utility wins. */}
+							<TableCell class={`${cell} whitespace-normal break-all`}>{field(host, key) || DASH}</TableCell>
 							<TableCell><Chip variant="secondary">boot record</Chip></TableCell>
 						</TableRow>
 					))}
@@ -352,10 +357,9 @@ export default ({ data }: PageArgs<Data>) => (
 
 		<Banner host={data?.host ?? { kind: 'missing' }} />
 
-		<div class="grid items-start gap-6 lg:grid-cols-[2fr_3fr]">
-			<Record host={data?.host ?? { kind: 'missing' }} />
-			<Host data={data} />
-		</div>
+		<Host data={data} />
+
+		<Record host={data?.host ?? { kind: 'missing' }} />
 
 		<Apps self={data?.self} apps={data?.apps ?? { kind: 'missing' }} />
 

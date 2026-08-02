@@ -16,7 +16,6 @@ import { dirname } from 'node:path'
 import * as auth from 'ajo-kit-auth'
 import type { Head, Request, Response } from 'ajo-kit'
 import { emit } from 'ajo-kit/server'
-import { db } from '../data'
 import { parseAppsState, type AppsRecord } from '../apps'
 import {
 	parseCpuCount,
@@ -164,7 +163,8 @@ export async function head(): Promise<Head> {
 
 /** What the shell needs on every screen of this group. */
 export type Shell = {
-	user?: { name: string; role?: string }
+	user?: { name: string; role?: string; abilities: string[] }
+	path: string
 	/** Changes on every server render, so the client can tell a fresh push
 	 * from its own timer ticks. The payload already defeats the hash gate on
 	 * every read; this adds no pushes that were not already happening. */
@@ -176,20 +176,17 @@ export async function layout(req: Request): Promise<Shell> {
 	// The group wares already refused anonymous requests; this names who got
 	// through. The role is worn openly in the topbar — Owner and Developer
 	// see different trees, and a person should know which one they are on.
-	const membership = req.user
-		? await db()
-			.selectFrom('members')
-			.innerJoin('roles', 'roles.id', 'members.role')
-			.select('roles.name')
-			.where('members.user', '=', req.user.id)
-			.executeTakeFirst()
-		: undefined
+	// The session ware already merged roles and abilities into req.user, so
+	// nothing here touches the database.
+	const user = req.user as (typeof req.user & { roles?: string[]; abilities?: string[] }) | undefined
 
 	return {
-		user: req.user && {
-			name: String(req.user.name || req.user.email),
-			role: membership?.name,
+		user: user && {
+			name: String(user.name || user.email),
+			role: user.roles?.[0],
+			abilities: user.abilities ?? [],
 		},
+		path: req.path,
 		beat: Date.now(),
 		step: TICK_MS / 1000,
 	}

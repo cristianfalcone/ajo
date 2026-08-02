@@ -145,21 +145,22 @@ test('bringing the server up never opens the database', async () => {
 	})
 }, 30_000)
 
-// Re-measured 2026-07-28, the first build with auth aboard: SSR tree 174,310 B
-// (was 86,733 before ajo-kit-auth and the ceremony routes), client JS 44,265 B,
-// CSS 49,886 B. The ceilings are those baselines plus margin for ordinary
-// growth — not round numbers picked by eye, which is how the old 120,000 ended
-// up 29,000 short of the floating-ui cliff. The cliff is a +131,621 B step
-// (17,585 -> 149,206 measured), so the margin must stay well under it: at
-// +36,000 over baseline, a positioner entering the graph still overshoots the
-// SSR ceiling by ~95,000 even if the categorical guard above were somehow
-// dodged.
+// Re-measured 2026-07-30, with the shell and the People screen aboard: SSR
+// tree 194,684 B (174,310 when auth landed, 86,733 before it), client JS
+// 53,240 B, CSS 57,512 B. The ceilings are those baselines plus margin for
+// ordinary growth — not round numbers picked by eye, which is how the old
+// 120,000 ended up 29,000 short of the floating-ui cliff. The cliff is a
+// +131,621 B step (17,585 -> 149,206 measured), so the margin must stay well
+// under it: at +36,000 over the SSR baseline, a positioner entering the graph
+// still overshoots the ceiling by ~95,000 even if the categorical guard above
+// were somehow dodged. CSS gets headroom over its measure for the same
+// reason the others do; its floor below is the guard that actually bit once.
 test('the build stays on the near side of the cliff', () => {
 	const { source } = server()
 
-	expect(Buffer.byteLength(source)).toBeLessThanOrEqual(174_310 + 36_000)
-	expect(assets('.js')).toBeLessThanOrEqual(44_265 + 8_000)
-	expect(assets('.css')).toBeLessThanOrEqual(60_000)
+	expect(Buffer.byteLength(source)).toBeLessThanOrEqual(194_684 + 36_000)
+	expect(assets('.js')).toBeLessThanOrEqual(53_240 + 8_000)
+	expect(assets('.css')).toBeLessThanOrEqual(57_512 + 8_000)
 })
 
 // A ceiling alone let zero bytes of CSS pass: the kit's css injection broke
