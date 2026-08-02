@@ -865,6 +865,7 @@ assert_ingress_contract() {
 
 	assert_owner_can_log_in "$ingress_label"
 	assert_ssh_offers_keys_only "$ingress_label"
+	assert_ops_agent_answers "$ingress_label"
 	assert_renewal_is_scheduled "$ingress_label"
 	assert_renewal_fails_closed "$ingress_label"
 	assert_renewal_success_branch "$ingress_label"
@@ -943,6 +944,61 @@ assert_renewal_is_scheduled() {
 	case $(guest_run 'doas grep -q "run-parts /etc/periodic/daily" /etc/crontabs/root && printf CRON-OK') in
 		*CRON-OK*) ;;
 		*) die "$schedule_label has no crontab running the periodic hooks" ;;
+	esac
+}
+
+# The ops agent had been checked only as source text; a maintained boot is
+# where it runs. A refused request is the perfect probe: it exercises every
+# stage of the channel -- the FIFO the agent created, the supervised service,
+# the validation, the refusal by name, the atomic publication -- without a
+# single container existing yet. The verbs themselves belong to a boot that
+# has an App to verb, which this suite does not.
+assert_ops_agent_answers() {
+	ops_label=$1
+	case $(guest_run 'doas rc-service ajo-ops-agent status 2>&1') in
+		*started*) ;;
+		*) die "$ops_label is not running the ops agent" ;;
+	esac
+	# As ajo-ops, no doas anywhere below: the operator owns the directory,
+	# and the agent must be answering as the operator too.
+	case $(guest_run 'test -p /var/lib/ajo-ops/requests && printf FIFO-OK') in
+		*FIFO-OK*) ;;
+		*) die "$ops_label agent created no request FIFO" ;;
+	esac
+
+	guest_run 'printf "ajo.ops.request/v1\tsmoke-ops-1\tstart\tghost\n" > /var/lib/ajo-ops/requests' >/dev/null ||
+		die "$ops_label operator could not write the request FIFO"
+	ops_result=
+	ops_attempt=1
+	while [ "$ops_attempt" -le 20 ]; do
+		ops_result=$(guest_run 'cat /var/lib/ajo-state/ops/last.tsv 2>/dev/null || true')
+		case $ops_result in
+			*'id	smoke-ops-1'*) break ;;
+		esac
+		ops_attempt=$((ops_attempt + 1))
+		sleep 1
+	done
+	case $ops_result in
+		*'schema	ajo.ops.result/v1'*'id	smoke-ops-1'*'status	refused'*'detail	container_unknown'*) ;;
+		*) die "$ops_label agent did not refuse an unknown container by name: $ops_result" ;;
+	esac
+
+	# A verb outside the closed set is refused as such -- and the second
+	# result replacing the first also proves last-wins publication.
+	guest_run 'printf "ajo.ops.request/v1\tsmoke-ops-2\trm\tghost\n" > /var/lib/ajo-ops/requests' >/dev/null ||
+		die "$ops_label operator could not write the second request"
+	ops_attempt=1
+	while [ "$ops_attempt" -le 20 ]; do
+		ops_result=$(guest_run 'cat /var/lib/ajo-state/ops/last.tsv 2>/dev/null || true')
+		case $ops_result in
+			*'id	smoke-ops-2'*) break ;;
+		esac
+		ops_attempt=$((ops_attempt + 1))
+		sleep 1
+	done
+	case $ops_result in
+		*'status	refused'*'detail	verb_unknown'*) ;;
+		*) die "$ops_label agent did not refuse a verb outside the set: $ops_result" ;;
 	esac
 }
 
