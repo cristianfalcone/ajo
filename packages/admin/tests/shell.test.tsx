@@ -1,0 +1,107 @@
+// The shell: what the topbar says, who the layout loader names, and how a
+// session ends. The layout renders over every authenticated screen, so its
+// contracts are small and hard: the person and their role are worn openly,
+// the freshness chip exists (its live/stale flip is client behavior, driven
+// by pushes a server render cannot see), and sign-out destroys the session
+// row — not just the cookie.
+
+import { render } from 'ajo/html'
+import { beforeAll, expect, test } from 'vitest'
+import { migrate } from './database'
+
+process.env.AJO_DB = ':memory:'
+// Park the sampler tick beyond the suite: importing the handler starts it,
+// and a live tick would make emits unattributable (same rule as live.test).
+process.env.AJO_TICK_MS = '3600000'
+
+const { db } = await import('../src/data')
+const auth = await import('ajo-kit-auth')
+await import('../src/wares')
+const handler = await import('../src/(app)/handler')
+const { default: Shell } = await import('../src/(app)/layout')
+
+beforeAll(async () => {
+	await migrate(db())
+})
+
+const owner = async () => {
+	const existing = await db().selectFrom('users').select('id').where('email', '=', 'shell@example.dev').executeTakeFirst()
+	if (existing) return existing.id
+
+	const created = await db()
+		.insertInto('users')
+		.values({ email: 'shell@example.dev', name: 'Cris', password: null, verified: null })
+		.returning('id')
+		.executeTakeFirstOrThrow()
+	const role = await db().selectFrom('roles').select('id').where('name', '=', 'owner').executeTakeFirstOrThrow()
+	await db().insertInto('members').values({ user: created.id, role: role.id }).execute()
+	return created.id
+}
+
+test('the layout loader names the person and the role they are on', async () => {
+	const user = await owner()
+	const shell = await handler.layout({ user: { id: user, name: 'Cris', email: 'shell@example.dev' } } as never)
+
+	expect(shell.user).toEqual({ name: 'Cris', role: 'owner' })
+	expect(shell.step).toBeGreaterThan(0)
+	expect(shell.beat).toBeTypeOf('number')
+})
+
+test('a member of nothing gets no role, not a guessed one', async () => {
+	const created = await db()
+		.insertInto('users')
+		.values({ email: 'roleless@example.dev', name: '', password: null, verified: null })
+		.returning('id')
+		.executeTakeFirstOrThrow()
+
+	const shell = await handler.layout({ user: { id: created.id, name: '', email: 'roleless@example.dev' } } as never)
+
+	// The email stands in for an empty name; the role is honestly absent.
+	expect(shell.user).toEqual({ name: 'roleless@example.dev', role: undefined })
+})
+
+test('the topbar wears the person, the role, the section, and the stream health', () => {
+	const html = render(
+		<Shell
+			params={{}}
+			loading={false}
+			data={{ user: { name: 'Cris', role: 'owner' }, beat: 1, step: 5 }}
+		>
+			SCREEN-CONTENT
+		</Shell>,
+	)
+
+	expect(html).toContain('ajo-server')
+	expect(html).toContain('aria-current="page"')
+	expect(html).toContain('>Host')
+	expect(html).toContain('Cris')
+	expect(html).toContain('owner')
+	expect(html).toContain('>live')
+	expect(html).toContain('aria-label="Sign out"')
+	expect(html).toContain('aria-label="Theme"')
+	expect(html).toContain('SCREEN-CONTENT')
+	// SSR must not leave a timer running (the freshness ticker is client-only);
+	// reaching this line without a hang is half the assertion, the guard in
+	// the component is the other half.
+})
+
+test('sign-out destroys the session row, not merely the cookie', async () => {
+	const user = await owner()
+	const plain = await auth.session.create(user, false, '10.0.0.1', 'vitest')
+
+	const written: Record<string, string> = {}
+	const sink = { setHeader: (name: string, value: string) => { written[name.toLowerCase()] = String(value) } }
+	auth.cookie.write(sink as never, plain)
+	const cookie = written['set-cookie'].split(';')[0]
+
+	const cleared: Record<string, string> = {}
+	const result = await handler.actions.signout(
+		{ headers: { cookie } } as never,
+		{ setHeader: (name: string, value: string) => { cleared[name.toLowerCase()] = String(value) } } as never,
+	)
+
+	expect(result).toEqual({ redirect: '/login' })
+	const rows = await db().selectFrom('sessions').select('id').where('user', '=', user).execute()
+	expect(rows).toEqual([])
+	expect(cleared['set-cookie']).toBeTruthy()
+})

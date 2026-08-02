@@ -44,6 +44,7 @@ const credential = (user: number) => db()
 test('a minted invitation resolves and a foreign token does not', async () => {
 	const plain = await invite.create({ role: 'owner', name: 'The Owner' })
 
+	expect(plain).toMatch(/^ajoinv_[A-Za-z0-9_-]{43}$/)
 	expect(await invite.get(plain)).toEqual({ role: 'owner', name: 'The Owner', user: null })
 	expect(await invite.get('not-a-token')).toBeNull()
 })
@@ -107,7 +108,7 @@ test('expiry and revocation both kill a token', async () => {
 test('a token minted the bootstrap way redeems through this module', async () => {
 	// The exact recipe runtime/server.mjs uses, reproduced: if either side
 	// drifts, this stops resolving.
-	const plain = randomBytes(32).toString('base64url')
+	const plain = 'ajoinv_' + randomBytes(32).toString('base64url')
 
 	await db()
 		.insertInto('invitations')
@@ -130,7 +131,7 @@ test('both sides of the pairing spell the same token primitive', () => {
 	const bootstrap = readFileSync(`${app}runtime/server.mjs`, 'utf8')
 
 	for (const [name, recipe] of [
-		['mint', "randomBytes(32).toString('base64url')"],
+		['prefix', "'ajoinv_' + randomBytes(32).toString('base64url')"],
 		['digest', "createHash('sha256').update("],
 		['encoding', ".digest('hex')"],
 	] as const) {

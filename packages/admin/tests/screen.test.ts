@@ -135,12 +135,15 @@ describe('what the screen refuses to say', () => {
 		}
 	})
 
-	test('no control that cannot work: no button, and one anchor that is a reload', () => {
+	// The reload control died with the shell: every number arrives by push and
+	// the topbar's freshness chip reports the stream's health. The page itself
+	// now renders zero controls — no button, no anchor; navigation belongs to
+	// the layout, which has its own suite.
+	test('no control that cannot work: the page renders no button and no anchor at all', () => {
 		for (const [state, html] of ALL) {
 			expect(html, state).not.toContain('<button')
-			expect([...html.matchAll(/<a\s/g)].length, state).toBe(1)
-			expect(html, state).toContain('href="/"')
-			expect(html, state).toContain('>Reload<')
+			expect([...html.matchAll(/<a\s/g)].length, state).toBe(0)
+			expect(html, state).not.toContain('Reload')
 		}
 	})
 
@@ -296,17 +299,21 @@ describe('what is not running', () => {
 	test('every absent capability is listed with its condition', () => {
 		for (const [state, html] of ALL) {
 			expect(html, state).toContain('Not running')
-			expect([...html.matchAll(/>absent</g)].length, state).toBe(6)
+			expect([...html.matchAll(/>absent</g)].length, state).toBe(5)
 			expect(html, state).toContain('kit deploy')
 		}
 	})
 
 	// These capabilities landed; a row still calling them absent would be the
-	// page lying in the reassuring direction's mirror image.
+	// page lying in the reassuring direction's mirror image. Auth is the
+	// newest: the reader had to sign in to see this page, so a row calling
+	// auth absent — or a withheld reason blaming its absence — would be false.
 	test('landed capabilities no longer appear as absent', () => {
 		for (const [state, html] of ALL) {
 			expect(html, state).not.toContain('Container inventory')
 			expect(html, state).not.toContain('nginx is installed and in no runlevel')
+			expect(html, state).not.toContain('>Auth<')
+			expect(html, state).not.toContain('this page has no auth')
 		}
 	})
 })

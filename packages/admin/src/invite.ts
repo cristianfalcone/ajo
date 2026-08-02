@@ -17,8 +17,13 @@ const day = 24 * 60 * 60 * 1000
 
 const stamp = (at = Date.now()) => new Date(at).toISOString()
 
-/** Mints a plaintext invitation token. Shown once; only its hash is stored. */
-export const generate = () => randomBytes(32).toString('base64url')
+/**
+ * Mints a plaintext invitation token. Shown once; only its hash is stored.
+ * The prefix is recognition, not secrecy: a pasted `ajoinv_…` names itself in
+ * a log or a chat the way a bare base64url blob never would, and the hash
+ * covers the whole string, prefix included.
+ */
+export const generate = () => 'ajoinv_' + randomBytes(32).toString('base64url')
 
 /** The stored identity of a token: sha256 hex of the exact wire string. */
 export const identity = (token: string) => createHash('sha256').update(token).digest('hex')

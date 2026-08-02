@@ -90,7 +90,7 @@ if (database) {
 			.executeTakeFirst()
 
 		if (!pending) {
-			const plain = randomBytes(32).toString('base64url')
+			const plain = 'ajoinv_' + randomBytes(32).toString('base64url')
 
 			await db
 				.insertInto('invitations')

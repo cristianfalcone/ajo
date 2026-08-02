@@ -8,7 +8,6 @@
 // component re-renders with fresh data. Every control stays an anchor.
 
 import { Alert, AlertDescription, AlertTitle } from 'ajo-ui-playa/alert'
-import Button from 'ajo-ui-playa/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from 'ajo-ui-playa/card'
 import Chip from 'ajo-ui-playa/chip'
 import { Separator } from 'ajo-ui-playa/separator'
@@ -287,8 +286,8 @@ const RECORD_FIELDS: (keyof HostState)[] = [
 const Record = ({ host }: { host: Data['host'] }) => (
 	<Card>
 		<CardHeader>
-			<CardTitle>Boot record</CardTitle>
-			<CardDescription>ajo.hostimage.state/v1</CardDescription>
+			<CardTitle>Identity</CardTitle>
+			<CardDescription>ajo.hostimage.state/v1 — nothing here is editable from this panel</CardDescription>
 		</CardHeader>
 		<CardContent class="flex flex-col gap-3">
 			<Table>
@@ -307,8 +306,8 @@ const Record = ({ host }: { host: Data['host'] }) => (
 							<TableCell><Chip variant="secondary">boot record</Chip></TableCell>
 						</TableRow>
 					))}
-					<Withheld name="machine_id" why="stable host fingerprint; this page has no auth" />
-					<Withheld name="instance_id" why="DigitalOcean API object id; this page has no auth" />
+					<Withheld name="machine_id" why="left out of the projection artifact on purpose: a stable host fingerprint never reaches a tenant mount" />
+					<Withheld name="instance_id" why="left out of the projection artifact on purpose: the provider's object id stays with the host" />
 				</TableBody>
 				<TableCaption>
 					Written once by root at first boot and not re-checked. If you have changed this host by hand,
@@ -328,39 +327,37 @@ const ABSENT: [string, string][] = [
 	['Deploy', 'Deploy happens over SSH today (kit deploy). This page cannot start or stop anything.'],
 	['App registry', 'No App has a name, an owner, or a desired state.'],
 	['Domains', DASH],
-	['Backups', DASH],
+	['App data backups', 'The account database already exports verified (backup.mjs, an operator runbook). App data has no backup yet; that debt (L3) has a written trigger.'],
 	['Metrics history', 'The sparklines above hold 30 minutes in process memory and die with it. Nothing persists a series.'],
-	['Auth', 'Which is why machine_id and instance_id are withheld above.'],
 ]
 
+// No reload control anywhere: every number arrives by push, and the shell's
+// freshness chip is what reports the stream's health. A refresh button would
+// admit distrust of the stream instead of showing it.
 export default ({ data }: PageArgs<Data>) => (
-	<main class="mx-auto flex max-w-3xl flex-col gap-6 px-6 py-10">
+	<main class="mx-auto flex max-w-6xl flex-col gap-6 px-6 py-8">
 		<header class="flex items-start justify-between gap-4">
 			<div>
-				<TypographyH2>Apps</TypographyH2>
+				<TypographyH2>Host</TypographyH2>
 				<TypographyMuted>
 					{data && data.host.kind === 'ok'
-						? `${data.host.record.hostname} · ${data.host.record.dmi_vendor}`
+						? `${data.host.record.hostname} · ${data.host.record.dmi_vendor} · one host, Apps in rootless containers`
 						: 'host identity unavailable'}
 				</TypographyMuted>
 			</div>
-			<div class="flex items-center gap-2">
-				{data && data.host.kind === 'ok'
-					? <Chip variant={data.host.record.result === 'ready' ? 'success' : 'danger'}>{data.host.record.result}</Chip>
-					: null}
-				<Button as="a" href="/" size="sm" variant="outline">Reload</Button>
-			</div>
+			{data && data.host.kind === 'ok'
+				? <Chip variant={data.host.record.result === 'ready' ? 'success' : 'danger'}>{data.host.record.result}</Chip>
+				: null}
 		</header>
 
 		<Banner host={data?.host ?? { kind: 'missing' }} />
 
+		<div class="grid items-start gap-6 lg:grid-cols-[2fr_3fr]">
+			<Record host={data?.host ?? { kind: 'missing' }} />
+			<Host data={data} />
+		</div>
+
 		<Apps self={data?.self} apps={data?.apps ?? { kind: 'missing' }} />
-
-		<Separator />
-
-		<Host data={data} />
-
-		<Record host={data?.host ?? { kind: 'missing' }} />
 
 		<Separator />
 

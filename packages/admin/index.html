@@ -3,6 +3,15 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <script>
+    // Pre-paint theme: the same rule the topbar toggle applies, run before
+    // the stylesheet paints so a dark preference never flashes light.
+    (() => {
+      const mode = localStorage.getItem('theme.v1')
+      document.documentElement.classList.toggle('dark',
+        mode === 'dark' || (mode !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches))
+    })()
+  </script>
   <!-- ssr:head -->
 </head>
 <body>

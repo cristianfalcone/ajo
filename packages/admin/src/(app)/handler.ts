@@ -13,8 +13,10 @@
 import { readFileSync, watch } from 'node:fs'
 import { hostname } from 'node:os'
 import { dirname } from 'node:path'
-import type { Head, Request } from 'ajo-kit'
+import * as auth from 'ajo-kit-auth'
+import type { Head, Request, Response } from 'ajo-kit'
 import { emit } from 'ajo-kit/server'
+import { db } from '../data'
 import { parseAppsState, type AppsRecord } from '../apps'
 import {
 	parseCpuCount,
@@ -157,5 +159,49 @@ export async function page(req: Request): Promise<Data> {
 
 export async function head(): Promise<Head> {
 	const host = state()
-	return { title: host.kind === 'ok' ? `Apps · ${host.record.hostname}` : 'Apps' }
+	return { title: host.kind === 'ok' ? `Host · ${host.record.hostname}` : 'Host' }
+}
+
+/** What the shell needs on every screen of this group. */
+export type Shell = {
+	user?: { name: string; role?: string }
+	/** Changes on every server render, so the client can tell a fresh push
+	 * from its own timer ticks. The payload already defeats the hash gate on
+	 * every read; this adds no pushes that were not already happening. */
+	beat: number
+	step: number
+}
+
+export async function layout(req: Request): Promise<Shell> {
+	// The group wares already refused anonymous requests; this names who got
+	// through. The role is worn openly in the topbar — Owner and Developer
+	// see different trees, and a person should know which one they are on.
+	const membership = req.user
+		? await db()
+			.selectFrom('members')
+			.innerJoin('roles', 'roles.id', 'members.role')
+			.select('roles.name')
+			.where('members.user', '=', req.user.id)
+			.executeTakeFirst()
+		: undefined
+
+	return {
+		user: req.user && {
+			name: String(req.user.name || req.user.email),
+			role: membership?.name,
+		},
+		beat: Date.now(),
+		step: TICK_MS / 1000,
+	}
+}
+
+export const actions = {
+	signout: async (req: Request, res: Response) => {
+		const session = auth.cookie.read(req)
+
+		if (session) await auth.session.remove(session)
+		auth.cookie.clear(res)
+
+		return { redirect: '/login' }
+	},
 }
