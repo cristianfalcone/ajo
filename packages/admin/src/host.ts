@@ -21,6 +21,10 @@ export type Data = {
 	uptime?: number
 	cpus?: number
 	live?: Live
+	/** The last typed-operation result the host published, if any. */
+	ops?: import('./ops').OpsRecord
+	/** True when the deploy mounted the request FIFO: the capability itself. */
+	operable?: boolean
 }
 
 /** The nine fields of an `ajo.hostimage.state/v1` projection, in written order. */

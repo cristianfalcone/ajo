@@ -15,7 +15,10 @@ import { hostname } from 'node:os'
 import { dirname } from 'node:path'
 import * as auth from 'ajo-kit-auth'
 import type { Head, Request, Response } from 'ajo-kit'
+import { Failure } from 'ajo-kit'
 import { emit } from 'ajo-kit/server'
+import { maxLength, object, parse, pipe, string, trim } from 'ajo-kit/validate'
+import * as ops from '../ops'
 import { parseAppsState, type AppsRecord } from '../apps'
 import {
 	parseCpuCount,
@@ -30,6 +33,7 @@ import { cpuBusy, parseCpuStat, ring, type CpuSample, type Ring } from '../metri
 
 const STATE = process.env.AJO_STATE_FILE ?? '/ajo/state/host.tsv'
 const APPS = process.env.AJO_APPS_FILE ?? '/ajo/state/apps/apps.tsv'
+const OPS = process.env.AJO_OPS_RESULT ?? '/ajo/state/ops/last.tsv'
 
 // Each source is wrapped on its own. A source that fails yields undefined, which
 // the screen renders as an em dash; it never throws the request, and it never
@@ -85,7 +89,7 @@ const live = shared.__ajoAdminLive ??= (() => {
 		}, DEBOUNCE_MS)
 		settle.unref?.()
 	}
-	for (const dir of new Set([dirname(STATE), dirname(APPS)])) {
+	for (const dir of new Set([dirname(STATE), dirname(APPS), dirname(OPS)])) {
 		try {
 			const watcher = watch(dir, poke)
 			watcher.on('error', () => { /* the sampler tick covers it */ })
@@ -134,9 +138,12 @@ const apps = (): AppsRecord => {
 
 export async function page(req: Request): Promise<Data> {
 	req.track?.('host')
+	const opsText = read(OPS)
 	return {
 		host: state(),
 		apps: apps(),
+		ops: opsText === undefined ? { kind: 'missing' } : ops.parseOpsResult(opsText),
+		operable: ops.available(),
 		self: {
 			name: hostname(),
 			uptime: process.uptime(),
@@ -200,7 +207,36 @@ export async function layout(req: Request): Promise<Shell> {
 	}
 }
 
+const Operate = object({
+	verb: pipe(string(), trim(), maxLength(16)),
+	app: pipe(string(), trim(), maxLength(32)),
+})
+
 export const actions = {
+
+	// The typed write: one validated line into the FIFO the deploy mounted.
+	// The client refuses what it can prove invalid; the host agent refuses
+	// everything else. The result arrives as a projection push, not as this
+	// response — the id is what correlates the two.
+	operate: async (req: Request) => {
+		auth.authorize(req, 'apps:operate')
+
+		const input = parse(Operate, req.body)
+
+		try {
+			return { id: ops.request(input.verb, input.app) }
+		} catch (error) {
+			const code = (error as { code?: string }).code
+			const reason = error instanceof Error ? error.message : 'request failed'
+
+			// ENXIO: the FIFO has no reader — the agent is down. That is a
+			// host condition, not a caller mistake, and reads as one.
+			if (code === 'ENXIO') throw new Failure(503, 'The host agent is not listening')
+			if (reason === 'the operations capability is not mounted') throw new Failure(503, reason)
+			throw new Failure(400, reason)
+		}
+	},
+
 	signout: async (req: Request, res: Response) => {
 		const session = auth.cookie.read(req)
 

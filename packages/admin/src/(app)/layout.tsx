@@ -48,7 +48,12 @@ const Shell: Stateful<LayoutArgs<Shell>> = function* (args) {
 						{SECTIONS
 							.filter(section => !section.needs || can(data?.user?.abilities ?? [], section.needs))
 							.map(section => {
-								const active = (data?.path ?? '/') === section.href
+								// The client's own location wins: it already points at the
+								// target the moment a link is clicked, while data.path only
+								// catches up when the payload lands — the lag the review saw.
+								// SSR has no location and uses the loader's truth.
+								const here = globalThis.location?.pathname ?? data?.path ?? '/'
+								const active = here === section.href
 								return (
 									<a
 										key={section.href}

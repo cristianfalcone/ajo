@@ -16,7 +16,7 @@ const app = fileURLToPath(new URL('../', import.meta.url))
 const read = (file: string) => readFileSync(`${app}${file}`, 'utf8')
 const execute = promisify(execFile)
 
-const ALLOWED = new Set(['alert', 'button', 'card', 'chip', 'separator', 'table', 'typography'])
+const ALLOWED = new Set(['alert', 'button', 'card', 'chip', 'separator', 'skeleton', 'table', 'typography'])
 
 const walk = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap(entry =>
 	entry.isDirectory() ? walk(`${dir}/${entry.name}`) : [`${dir}/${entry.name}`])

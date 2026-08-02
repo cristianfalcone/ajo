@@ -12,6 +12,7 @@ import { Alert, AlertDescription, AlertTitle } from 'ajo-ui-playa/alert'
 import Button from 'ajo-ui-playa/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from 'ajo-ui-playa/card'
 import Chip from 'ajo-ui-playa/chip'
+import { Skeleton } from 'ajo-ui-playa/skeleton'
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from 'ajo-ui-playa/table'
 import { TypographyH2, TypographyInlineCode, TypographyMuted } from 'ajo-ui-playa/typography'
 import type { Pending, Person } from './handler'
@@ -50,7 +51,23 @@ const People: Stateful<PageArgs<Data>> = function* (args) {
 
 	const hide = () => mint.reset()
 
-	for (args of this) yield (
+	for (args of this) {
+		// The empty navigation frame is a skeleton, not a flash of zero
+		// accounts pretending nobody exists.
+		if (args.loading && !args.data) {
+			yield (
+				<main class="mx-auto flex max-w-6xl flex-col gap-6 px-6 py-8" aria-busy="true">
+					<div class="flex flex-col gap-2">
+						<Skeleton class="h-8 w-36" />
+						<Skeleton class="h-4 w-80" />
+					</div>
+					<Skeleton class="h-72" />
+				</main>
+			)
+			continue
+		}
+
+		yield (
 		<main class="mx-auto flex max-w-6xl flex-col gap-6 px-6 py-8">
 			<header class="flex items-start justify-between gap-4">
 				<div>
@@ -205,7 +222,8 @@ const People: Stateful<PageArgs<Data>> = function* (args) {
 				</CardContent>
 			</Card>
 		</main>
-	)
+		)
+	}
 }
 
 export default People

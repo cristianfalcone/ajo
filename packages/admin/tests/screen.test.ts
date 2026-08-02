@@ -280,6 +280,66 @@ describe('the inventory', () => {
 	})
 })
 
+describe('the loading frame and the operations column', () => {
+	// One navigation frame arrives with nothing aboard. It must read as
+	// loading — skeletons, aria-busy — never as em dashes, which are the
+	// page's word for "the host reported absence".
+	test('the empty navigation frame is a skeleton, never a report of absence', () => {
+		const html = render(Page({ params: {}, loading: true, data: undefined }))
+
+		expect(html).toContain('data-slot="skeleton"')
+		expect(html).toContain('aria-busy="true"')
+		expect(html).not.toContain('Not running')
+		expect(html).not.toContain('—')
+	})
+
+	const withOps = (operable: boolean) => render(Page({
+		params: {},
+		loading: false,
+		data: {
+			...data(parse(record('ready', '')), parseApps(projection([
+				'app\tdemo\tlocalhost/demo:deploy\trunning\t2026-08-02 12:00:00 +0000 UTC\tUp 2 hours',
+				'app\tledger\tlocalhost/ledger:deploy\texited\t2026-08-02 10:00:00 +0000 UTC\tExited (0) 3 hours ago',
+			]))),
+			operable,
+		},
+	}))
+
+	// The capability renders; an absent capability does not render disabled
+	// buttons pretending the panel could act if you asked nicer.
+	test('the actions column exists exactly when the request FIFO is mounted', () => {
+		const off = withOps(false)
+		expect(off).not.toContain('<button')
+		expect(off).not.toContain('>Actions<')
+
+		const on = withOps(true)
+		expect(on).toContain('>Actions<')
+		expect(on).toContain('>Restart<')
+		expect(on).toContain('>Stop<')
+		expect(on).toContain('>Start<')
+	})
+
+	// The in-flight strip belongs to a request THIS client sent: a result row
+	// arriving in the payload alone — someone else's operation — must not
+	// render a spinner nobody started here.
+	test('a foreign result renders no in-flight strip', () => {
+		const html = render(Page({
+			params: {},
+			loading: false,
+			data: {
+				...data(parse(record('ready', ''))),
+				operable: true,
+				ops: {
+					kind: 'ok',
+					record: { generated: 1754000000, id: 'deadbeef00000000', verb: 'restart', app: 'demo', status: 'ok', detail: '' },
+				},
+			},
+		}))
+
+		expect(html).not.toContain('Operation in flight')
+	})
+})
+
 describe('the identity check', () => {
 	// The only verification an Owner can perform right now, from another window,
 	// with no auth. It is the most operationally useful line on the page and it

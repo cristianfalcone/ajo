@@ -1,0 +1,101 @@
+// The admin's side of the typed operations channel: the client refuses what
+// it can prove invalid before any filesystem is touched, writes exactly one
+// well-formed line when it cannot, and parses results as fail-closed as
+// every other projection parser. The FIFO itself is POSIX; on Windows the
+// wire tests write through a regular file, which exercises everything except
+// ENXIO — and ENXIO's mapping is asserted at the action layer by code.
+
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { beforeAll, expect, test } from 'vitest'
+
+const dir = mkdtempSync(join(tmpdir(), 'admin-ops-'))
+const wire = join(dir, 'requests')
+// The stand-in for the FIFO must pre-exist, as the mounted FIFO would:
+// available() is an existence test, and O_WRONLY creates nothing.
+writeFileSync(wire, '')
+
+process.env.AJO_OPS_FIFO = wire
+process.env.AJO_DB = ':memory:'
+process.env.AJO_TICK_MS = '3600000'
+
+const ops = await import('../src/ops')
+await import('../src/wares')
+const handler = await import('../src/(app)/handler')
+const { migrate } = await import('./database')
+const { db } = await import('../src/data')
+
+beforeAll(async () => {
+	await migrate(db())
+	return () => rmSync(dir, { recursive: true, force: true })
+})
+
+test('the parser refuses everything that is not a well-formed result', () => {
+	expect(ops.parseOpsResult('')).toMatchObject({ kind: 'invalid' })
+	expect(ops.parseOpsResult('schema\tsomething/else\n')).toMatchObject({ kind: 'invalid', schema: 'something/else' })
+	expect(ops.parseOpsResult('schema\tajo.ops.result/v1\ngenerated\tnope\n')).toMatchObject({ kind: 'invalid' })
+	expect(ops.parseOpsResult('schema\tajo.ops.result/v1\ngenerated\t100\nstatus\tmaybe\n')).toMatchObject({ kind: 'invalid' })
+	expect(ops.parseOpsResult('no tabs here')).toMatchObject({ kind: 'invalid' })
+})
+
+test('a well-formed result parses to the letter, detail included', () => {
+	const parsed = ops.parseOpsResult(
+		'schema\tajo.ops.result/v1\ngenerated\t1754000000\nid\tabc123\nverb\trestart\napp\tdemo\nstatus\tfailed\ndetail\texit_1 no such thing\n',
+	)
+
+	expect(parsed).toEqual({
+		kind: 'ok',
+		record: {
+			generated: 1754000000,
+			id: 'abc123',
+			verb: 'restart',
+			app: 'demo',
+			status: 'failed',
+			detail: 'exit_1 no such thing',
+		},
+	})
+})
+
+test('the client refuses what it can prove before touching the wire', () => {
+	expect(() => ops.request('rm', 'demo')).toThrow('unknown verb')
+	expect(() => ops.request('start', 'Demo!')).toThrow('invalid app name')
+	expect(() => ops.request('start', '-demo')).toThrow('invalid app name')
+	expect(() => ops.request('start', 'demo-')).toThrow('invalid app name')
+})
+
+test('a valid request is one schema-lined TSV write carrying a fresh id', () => {
+	const id = ops.request('restart', 'demo')
+
+	expect(id).toMatch(/^[0-9a-f]{16}$/)
+	expect(readFileSync(wire, 'utf8')).toBe(`ajo.ops.request/v1\t${id}\trestart\tdemo\n`)
+})
+
+test('the operate action gates on the ability before anything else', async () => {
+	try {
+		await handler.actions.operate({ user: { id: 1, abilities: [] }, body: { verb: 'start', app: 'demo' } } as never)
+		throw new Error('expected a refusal')
+	} catch (error) {
+		expect((error as { status?: number }).status).toBe(403)
+	}
+})
+
+test('the operate action maps a provable mistake to a 400 that names it', async () => {
+	try {
+		await handler.actions.operate({ user: { id: 1, abilities: ['*'] }, body: { verb: 'rm', app: 'demo' } } as never)
+		throw new Error('expected a refusal')
+	} catch (error) {
+		expect((error as { status?: number; message?: string }).status).toBe(400)
+		expect((error as { message?: string }).message).toContain('unknown verb')
+	}
+})
+
+test('the operate action returns the id the projection will answer with', async () => {
+	const sent = await handler.actions.operate({
+		user: { id: 1, abilities: ['*'] },
+		body: { verb: 'stop', app: 'demo' },
+	} as never) as { id: string }
+
+	expect(sent.id).toMatch(/^[0-9a-f]{16}$/)
+	expect(readFileSync(wire, 'utf8')).toContain(`\t${sent.id}\tstop\tdemo\n`)
+})

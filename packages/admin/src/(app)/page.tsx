@@ -1,15 +1,21 @@
-// The Apps screen. Rendering only — no filesystem, no process, no computation
-// beyond formatting. Every value shown here was produced by handler.ts on this
+// The Host screen. Every value shown here was produced by handler.ts on this
 // host, and every absence is an em dash or the literal word the host wrote.
+// The live updates ride the kit's own SSE channel — the handler tracks a
+// topic, the host's writes and a five-second sampler emit on it, and this
+// same markup re-renders with fresh data.
 //
-// There is no onclick anywhere in this file, and no client code of its own:
-// the live updates ride the kit's own SSE channel — the handler tracks a topic,
-// the host's writes and a five-second sampler emit on it, and this same
-// component re-renders with fresh data. Every control stays an anchor.
+// Since phase 4 the screen also carries the panel's first real controls: the
+// typed operations column, which exists exactly when the deploy mounted the
+// request FIFO. The capability renders; an absent capability does not render
+// disabled buttons.
 
+import type { Stateful } from 'ajo'
+import { action } from 'ajo-kit/client'
 import { Alert, AlertDescription, AlertTitle } from 'ajo-ui-playa/alert'
+import Button from 'ajo-ui-playa/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from 'ajo-ui-playa/card'
 import Chip from 'ajo-ui-playa/chip'
+import { Skeleton } from 'ajo-ui-playa/skeleton'
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from 'ajo-ui-playa/table'
 import { TypographyH2, TypographyH3, TypographyInlineCode, TypographyMuted, TypographySmall } from 'ajo-ui-playa/typography'
 import type { PageArgs } from 'ajo-kit'
@@ -91,22 +97,130 @@ const inventoryCaption = (apps: AppsRecord) => {
 	)
 }
 
-const Apps = ({ self, apps }: { self?: Data['self']; apps: AppsRecord }) => {
-	// Zero rows is a self-contradiction, not an empty state: a container serving
-	// a page that claims no containers. It is never onboarding copy.
-	if (!self) return (
-		<Alert variant="danger">
-			<span data-slot="alert-icon" class="i-lucide-triangle-alert" />
-			<AlertTitle>Inventory contradiction</AlertTitle>
-			<AlertDescription>
-				This page was served by a process that does not appear in its own inventory.
-			</AlertDescription>
-		</Alert>
-	)
+// The write half of the panel, when the deploy granted it: the Actions
+// column exists exactly when the request FIFO is mounted — the capability
+// renders, an absent capability does not render disabled buttons. One
+// request rides one id; the result arrives as a projection push and prints
+// here, where it was triggered. Nothing retries itself.
+const Apps: Stateful<{
+	self?: Data['self']
+	apps: AppsRecord
+	ops?: Data['ops']
+	operable?: boolean
+}> = function* (args) {
 
-	const reported = apps.kind === 'ok' ? apps.record.apps : []
+	const operate = action<{ id?: string }>('operate')
 
-	return (
+	let pending: string | undefined
+	let done: { verb: string; app: string; status: string; detail: string } | undefined
+
+	const run = async (verb: string, app: string) => {
+		done = undefined
+		this.next()
+		const sent = await operate.invoke({ verb, app })
+		if (sent?.id) {
+			pending = sent.id
+			this.next()
+		}
+	}
+
+	const dismiss = () => {
+		done = undefined
+		this.next()
+	}
+
+	for (args of this) {
+		const { self, apps, ops, operable } = args
+
+		// The projection answering the pending id closes the loop.
+		if (pending && ops?.kind === 'ok' && ops.record.id === pending) {
+			done = {
+				verb: ops.record.verb,
+				app: ops.record.app,
+				status: ops.record.status,
+				detail: ops.record.detail,
+			}
+			pending = undefined
+		}
+
+		// Zero rows is a self-contradiction, not an empty state: a container
+		// serving a page that claims no containers. It is never onboarding copy.
+		if (!self) {
+			yield (
+				<Alert variant="danger">
+					<span data-slot="alert-icon" class="i-lucide-triangle-alert" />
+					<AlertTitle>Inventory contradiction</AlertTitle>
+					<AlertDescription>
+						This page was served by a process that does not appear in its own inventory.
+					</AlertDescription>
+				</Alert>
+			)
+			continue
+		}
+
+		const reported = apps.kind === 'ok' ? apps.record.apps : []
+
+		yield (
+			<div class="flex flex-col gap-4">
+				{operate.error && (
+					<Alert variant="danger">
+						<span data-slot="alert-icon" class="i-lucide-triangle-alert" />
+						<AlertTitle>Not sent</AlertTitle>
+						<AlertDescription>{operate.error.message}</AlertDescription>
+					</Alert>
+				)}
+				{pending && !done && (
+					<Alert variant="info">
+						<span data-slot="alert-icon" class="i-lucide-loader-circle animate-spin" />
+						<AlertTitle>Operation in flight</AlertTitle>
+						<AlertDescription>
+							The host agent has the request; the panel stays usable. The result will land
+							here with the next push.
+						</AlertDescription>
+					</Alert>
+				)}
+				{done && (
+					<Alert variant={done.status === 'ok' ? 'success' : 'danger'}>
+						<span
+							data-slot="alert-icon"
+							class={done.status === 'ok' ? 'i-lucide-check' : 'i-lucide-triangle-alert'}
+						/>
+						<AlertTitle>
+							{done.verb} {done.app} · {done.status}
+						</AlertTitle>
+						<AlertDescription>
+							<span>
+								{done.status === 'ok'
+									? 'The host confirmed it. The table below already reflects the new state.'
+									: `${done.detail || DASH} — nothing was retried on its own.`}
+							</span>
+							<span class="mt-2 block">
+								<Button type="button" size="sm" variant="outline" set:onclick={dismiss}>Dismiss</Button>
+							</span>
+						</AlertDescription>
+					</Alert>
+				)}
+				<AppsTable
+					self={self}
+					apps={apps}
+					reported={reported}
+					operable={Boolean(operable)}
+					busy={operate.loading || Boolean(pending)}
+					run={run}
+				/>
+			</div>
+		)
+	}
+}
+
+const AppsTable = ({ self, apps, reported, operable, busy, run }: {
+	self: NonNullable<Data['self']>
+	apps: AppsRecord
+	reported: Extract<AppsRecord, { kind: 'ok' }>['record']['apps']
+	operable: boolean
+	busy: boolean
+	run: (verb: string, app: string) => void
+}) => (
 		<Card>
 			<CardHeader>
 				<CardTitle>Running</CardTitle>
@@ -120,6 +234,7 @@ const Apps = ({ self, apps }: { self?: Data['self']; apps: AppsRecord }) => {
 							<TableHead>State</TableHead>
 							<TableHead>Up</TableHead>
 							<TableHead class="text-right">RSS</TableHead>
+							{operable && <TableHead class="text-right">Actions</TableHead>}
 						</TableRow>
 					</TableHeader>
 					<TableBody>
@@ -136,9 +251,10 @@ const Apps = ({ self, apps }: { self?: Data['self']; apps: AppsRecord }) => {
 								{bytesApprox(self.rss)}
 								<TypographyMuted class="text-xs">{Math.round(self.rss / 1024)} KiB</TypographyMuted>
 							</TableCell>
+							{operable && <TableCell class="text-right"><TypographyMuted class="text-xs">{DASH}</TypographyMuted></TableCell>}
 						</TableRow>
 						{reported.map(app => (
-							<TableRow>
+							<TableRow key={app.name}>
 								<TableCell class={cell}>
 									<span class="flex items-center gap-2">
 										{app.name}
@@ -150,6 +266,23 @@ const Apps = ({ self, apps }: { self?: Data['self']; apps: AppsRecord }) => {
 								</TableCell>
 								<TableCell class={cell}>{app.status}</TableCell>
 								<TableCell class={`${cell} text-right`}>{DASH}</TableCell>
+								{operable && (
+									<TableCell class="text-right">
+										<span class="inline-flex gap-1.5">
+											{app.state === 'running' ? (
+												<>
+													<Button type="button" size="sm" variant="outline" disabled={busy}
+														set:onclick={() => run('restart', app.name)}>Restart</Button>
+													<Button type="button" size="sm" variant="outline" disabled={busy}
+														set:onclick={() => run('stop', app.name)}>Stop</Button>
+												</>
+											) : (
+												<Button type="button" size="sm" variant="outline" disabled={busy}
+													set:onclick={() => run('start', app.name)}>Start</Button>
+											)}
+										</span>
+									</TableCell>
+								)}
 							</TableRow>
 						))}
 					</TableBody>
@@ -157,8 +290,7 @@ const Apps = ({ self, apps }: { self?: Data['self']; apps: AppsRecord }) => {
 				</Table>
 			</CardContent>
 		</Card>
-	)
-}
+)
 
 const Metric = ({ label, value, sub, note, children }: {
 	label: string
@@ -347,7 +479,23 @@ const ABSENT: [string, string][] = [
 // No reload control anywhere: every number arrives by push, and the shell's
 // freshness chip is what reports the stream's health. A refresh button would
 // admit distrust of the stream instead of showing it.
-export default ({ data }: PageArgs<Data>) => (
+//
+// The one navigation frame that arrives empty renders as a skeleton of this
+// screen's real shape — never as em dashes, which would claim the host
+// reported absence when nothing has been asked yet.
+export default ({ data, loading }: PageArgs<Data>) => loading && !data ? (
+	<main class="mx-auto flex max-w-6xl flex-col gap-6 px-6 py-8" aria-busy="true">
+		<div class="flex flex-col gap-2">
+			<Skeleton class="h-8 w-32" />
+			<Skeleton class="h-4 w-80" />
+		</div>
+		<div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+			{[1, 2, 3, 4, 5].map(slot => <Skeleton key={`s${slot}`} class="h-28" />)}
+		</div>
+		<Skeleton class="h-72" />
+		<Skeleton class="h-44" />
+	</main>
+) : (
 	<main class="mx-auto flex max-w-6xl flex-col gap-6 px-6 py-8">
 		<header class="flex items-start justify-between gap-4">
 			<div>
@@ -371,7 +519,7 @@ export default ({ data }: PageArgs<Data>) => (
 
 		<Record host={data?.host ?? { kind: 'missing' }} />
 
-		<Apps self={data?.self} apps={data?.apps ?? { kind: 'missing' }} />
+		<Apps self={data?.self} apps={data?.apps ?? { kind: 'missing' }} ops={data?.ops} operable={data?.operable} />
 
 		<TypographyH3>Not running</TypographyH3>
 		<Table>

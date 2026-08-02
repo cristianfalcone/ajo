@@ -7,6 +7,7 @@
 import type { PageArgs } from 'ajo-kit'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from 'ajo-ui-playa/card'
 import Chip from 'ajo-ui-playa/chip'
+import { Skeleton } from 'ajo-ui-playa/skeleton'
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from 'ajo-ui-playa/table'
 import { TypographyH2, TypographyMuted } from 'ajo-ui-playa/typography'
 import type { Mount, Setting } from './handler'
@@ -23,7 +24,17 @@ const IMAGE: [string, string][] = [
 	['host image version', 'not written into any projection yet'],
 ]
 
-export default ({ data }: PageArgs<Data>) => (
+export default ({ data, loading }: PageArgs<Data>) => loading && !data ? (
+	<main class="mx-auto flex max-w-6xl flex-col gap-6 px-6 py-8" aria-busy="true">
+		<div class="flex flex-col gap-2">
+			<Skeleton class="h-8 w-48" />
+			<Skeleton class="h-4 w-96" />
+		</div>
+		<Skeleton class="h-56" />
+		<Skeleton class="h-40" />
+		<Skeleton class="h-48" />
+	</main>
+) : (
 	<main class="mx-auto flex max-w-6xl flex-col gap-6 px-6 py-8">
 		<header>
 			<TypographyH2 class="border-b-0">Configuration</TypographyH2>
