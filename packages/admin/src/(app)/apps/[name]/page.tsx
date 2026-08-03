@@ -15,7 +15,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from 'a
 import { TypographyH2, TypographyInlineCode, TypographyMuted } from 'ajo-ui-playa/typography'
 import type { PageArgs } from 'ajo-kit'
 import { bytesApprox } from '../../../host'
-import type { LogLine, LogView } from '../../../logs'
+import { matchLines, type LogLine, type LogView } from '../../../logs'
 import type { UsageRow } from '../../../usage'
 import type { Detail } from './handler'
 
@@ -49,7 +49,7 @@ const Line = ({ line }: { line: LogLine }) => (
 	</div>
 )
 
-const LogPanel = ({ log, paused }: { log: LogView; paused: boolean }) => {
+const LogPanel = ({ log, paused, query }: { log: LogView; paused: boolean; query: string }) => {
 	if (log.kind === 'missing') return (
 		<Alert variant="warning">
 			<span data-slot="alert-icon" class="i-lucide-file-question" />
@@ -63,17 +63,22 @@ const LogPanel = ({ log, paused }: { log: LogView; paused: boolean }) => {
 		</Alert>
 	)
 
+	const searching = query.trim() !== ''
+	const shown = matchLines(log.lines, query)
+
 	return (
 		<Card>
 			<CardHeader>
 				<CardTitle>Log</CardTitle>
 				<CardDescription>
-					{`${log.lines.length} lines in view · ${kib(log.bytes)} on disk · one file, truncated in place when it reaches its cap — what rotated away is gone, not hidden`}
+					{searching
+						? `${shown.length} of ${log.lines.length} retained lines match — search covers what is in view, never the file`
+						: `${log.lines.length} lines in view · ${kib(log.bytes)} on disk · one file, truncated in place when it reaches its cap — what rotated away is gone, not hidden`}
 				</CardDescription>
 			</CardHeader>
 			<CardContent>
 				<div class="max-h-96 overflow-y-auto rounded-md border border-input p-3 font-mono text-xs leading-relaxed" aria-live={paused ? 'off' : 'polite'}>
-					{log.clipped && (
+					{log.clipped && !searching && (
 						<div class="select-none text-muted-foreground">
 							── the view starts here; older output exists beyond this window ──
 						</div>
@@ -81,7 +86,10 @@ const LogPanel = ({ log, paused }: { log: LogView; paused: boolean }) => {
 					{log.lines.length === 0 && (
 						<TypographyMuted class="text-xs">The file exists and is empty: the App has written nothing yet.</TypographyMuted>
 					)}
-					{log.lines.map(line => <Line line={line} />)}
+					{searching && shown.length === 0 && log.lines.length > 0 && (
+						<TypographyMuted class="text-xs">Nothing retained matches. Older output may have — it rotated away and cannot be searched.</TypographyMuted>
+					)}
+					{shown.map(line => <Line line={line} />)}
 				</div>
 			</CardContent>
 		</Card>
@@ -354,6 +362,7 @@ const Screen: Stateful<{ data: Detail }> = function* (args) {
 	let tab: string = 'overview'
 	let follow = true
 	let frozen: LogView | undefined
+	let query = ''
 	let pending: string | undefined
 	let done: { verb: string; status: string; detail: string } | undefined
 
@@ -448,11 +457,23 @@ const Screen: Stateful<{ data: Detail }> = function* (args) {
 						<Button type="button" size="sm" variant={tab === 'deploy' ? 'secondary' : 'ghost'}
 							set:onclick={() => show('deploy')}>Deploy</Button>
 					</span>
-					<span class="inline-flex gap-1.5">
+					<span class="inline-flex flex-wrap items-center gap-1.5">
 						{tab === 'logs' && data.log.kind === 'ok' && (
-							<Button type="button" size="sm" variant="outline" set:onclick={() => toggleFollow(data.log)}>
-								{follow ? 'Pause' : 'Resume'}
-							</Button>
+							<>
+								<input
+									type="search"
+									class="h-8 w-40 rounded-md border border-input bg-transparent px-2 font-mono text-sm outline-none focus-visible:ring-2"
+									placeholder="search retained"
+									aria-label="Search the retained log lines"
+									set:oninput={(event: Event) => {
+										query = (event.currentTarget as HTMLInputElement).value
+										this.next()
+									}}
+								/>
+								<Button type="button" size="sm" variant="outline" set:onclick={() => toggleFollow(data.log)}>
+									{follow ? 'Pause' : 'Resume'}
+								</Button>
+							</>
 						)}
 						{data.operable && row && (row.state === 'running' ? (
 							<>
@@ -477,7 +498,7 @@ const Screen: Stateful<{ data: Detail }> = function* (args) {
 				{tab === 'overview'
 					? <Overview data={data} />
 					: tab === 'logs'
-						? <LogPanel log={log} paused={!follow} />
+						? <LogPanel log={log} paused={!follow} query={query} />
 						: tab === 'data'
 							? <DataPanel data={data} />
 							: <DeployPanel data={data} />}

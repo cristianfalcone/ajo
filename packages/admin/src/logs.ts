@@ -35,6 +35,17 @@ export type LogView =
 const ENVELOPE = /^(\S+) (stdout|stderr) ([FP]) ?(.*)$/
 
 /**
+ * Case-insensitive substring match over the lines IN VIEW — search covers
+ * what is retained, never the file: what rotated away cannot be searched,
+ * and pretending otherwise would be the search box lying.
+ */
+export const matchLines = (lines: LogLine[], query: string): LogLine[] => {
+	const needle = query.trim().toLowerCase()
+	if (!needle) return lines
+	return lines.filter(line => line.text.toLowerCase().includes(needle))
+}
+
+/**
  * Parses one tail window. `windowStart` says whether the window began at the
  * start of the file — when it did not, the first (likely torn) line is
  * dropped and the view is marked clipped.

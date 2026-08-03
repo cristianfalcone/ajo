@@ -3,7 +3,7 @@
 // dropped and not attributed to a stream it never named.
 
 import { expect, test } from 'vitest'
-import { parseLogWindow } from '../src/logs'
+import { matchLines, parseLogWindow } from '../src/logs'
 
 const line = (n: number, stream = 'stdout', mark = 'F') =>
 	`2026-08-03T10:31:1${n % 10}.000000000+00:00 ${stream} ${mark} line ${n}`
@@ -61,6 +61,24 @@ test('the line cap drops from the top and reports both the count and the clip', 
 	expect(view.clipped).toBe(true)
 	expect(view.lines[0].text).toBe('line 10')
 	expect(view.lines[499].text).toBe('line 509')
+})
+
+test('search filters the view case-insensitively and an empty query is the whole view', () => {
+	const view = parseLogWindow(
+		'2026-08-03T10:31:15.0+00:00 stdout F GET /healthz 200\n2026-08-03T10:31:16.0+00:00 stderr F Slow LOADER warning\n',
+		256, true,
+	)
+	if (view.kind !== 'ok') throw new Error('fixture failed to parse')
+
+	expect(matchLines(view.lines, 'loader')).toHaveLength(1)
+	expect(matchLines(view.lines, 'loader')[0].stream).toBe('stderr')
+	expect(matchLines(view.lines, '')).toHaveLength(2)
+	expect(matchLines(view.lines, '   ')).toHaveLength(2)
+	expect(matchLines(view.lines, 'nothing-like-this')).toHaveLength(0)
+	// The envelope is not the App's text: a query matching only timestamps
+	// or stream names finds nothing.
+	expect(matchLines(view.lines, 'stderr')).toHaveLength(0)
+	expect(matchLines(view.lines, '2026-08-03')).toHaveLength(0)
 })
 
 test('a torn last line stays visible: it is the newest output there is', () => {
