@@ -1,5 +1,10 @@
 #!/bin/sh
-# Deploy v0. Put one App on one host, and prove it answers.
+# Deploy v1. Put one App on one host, prove it answers -- and replace one
+# that already runs, with a way back: every arriving version is retagged
+# localhost/<app>:v<epoch> so versions accumulate WITH NAMES, the running
+# version's image id is recorded before anything stops, and a new version
+# that never answers is removed and the recorded one started again. Success
+# prunes to the newest few tags; the disk is 10 GB and it is the budget.
 #
 #   sh deploy.sh <oci-archive> <ssh-key> <user@host> <app-name>
 #
@@ -28,6 +33,10 @@ set -u
 # than the port nginx asks for. The image is the authority; test/deploy.test.sh
 # fails if the two ever stop agreeing.
 APP_PORT=8080
+
+# How many named versions stay behind after a successful deploy. The disk is
+# 10 GB and a version is ~170 MB: the number IS the budget, not a preference.
+RETAIN=3
 
 archive=${1:?usage: deploy.sh <oci-archive> <ssh-key> <user@host> <app-name>}
 key=${2:?usage: deploy.sh <oci-archive> <ssh-key> <user@host> <app-name>}
@@ -67,6 +76,41 @@ remote() {
 	ssh -i "$key" -o BatchMode=yes -o ConnectTimeout=15 "$target" "$1"
 }
 
+# One launcher for both directions of travel: the new version on the way up,
+# the recorded one on the way back. Same flags to the letter -- a restore
+# that ran with different hardening would not be a restore. Defined this
+# early because the cleanup trap may need it while dying.
+#
+# k8s-file at a pinned path: the log outlives the container (a crashed App
+# still has a post-mortem), `podman logs` keeps working, and the admin can
+# follow the file through its read-only mount. max-size is the whole
+# retention story -- podman truncates the ONE file in place when it fills;
+# there is no rotation into numbered siblings to pretend otherwise.
+launch() {
+	remote "podman run -d --name '$app' \
+	$ops_mount--mount type=bind,src=/var/lib/ajo-state,dst=/ajo/state,ro=true \
+	--mount type=bind,src=/var/lib/ajo-data/$app,dst=/ajo/data \
+	--log-driver k8s-file \
+	--log-opt path=/var/lib/ajo-logs/$app/ctr.log \
+	--log-opt max-size=4mb \
+	--cap-drop=ALL --security-opt=no-new-privileges \
+	--read-only --tmpfs /tmp:size=8m \
+	-p 127.0.0.1:$APP_PORT:$APP_PORT \
+	'$1'" >/dev/null
+}
+
+answers() {
+	answers_attempt=1
+	while [ "$answers_attempt" -le "$1" ]; do
+		if remote "wget -q -O /dev/null -T 5 'http://127.0.0.1:$APP_PORT/'" 2>/dev/null; then
+			return 0
+		fi
+		answers_attempt=$((answers_attempt + 1))
+		sleep 2
+	done
+	return 1
+}
+
 log "target $target"
 
 # Reachability and capability are different failures and must read differently.
@@ -96,11 +140,27 @@ fi
 remote 'command -v podman >/dev/null 2>&1' ||
 	die 'the host is reachable but has no podman'
 
-# Refuse to replace. Taking a running App down and putting another up is a
-# different operation with a different blast radius, and v0 does not pretend to
-# do it safely: it would need a health gate and a way back.
+# Replace is legal since v1, and it is not pretended safe -- it is made
+# safe: v0's refusal ("remove it deliberately first") retired the day
+# versions gained names to go back to. What the running App uses is
+# recorded BEFORE anything stops, and the id as well as the name: a load
+# can steal a moving tag out from under its image, so the way back is the
+# id, which nothing can take.
+previous_name=
+previous_id=
 if remote "podman container exists '$app'" 2>/dev/null; then
-	die "an App named $app is already on this host -- remove it deliberately first"
+	previous=$(remote "podman inspect --format '{{.ImageName}} {{.Image}}' '$app'") ||
+		die "an App named $app is here and what it runs cannot be read"
+	previous_name=${previous% *}
+	previous_id=${previous#* }
+	case $previous_name in
+		"localhost/$app:"*) ;;
+		*) die "an App named $app is here but its image ($previous_name) is not this tool's naming -- not replacing what this tool did not deploy" ;;
+	esac
+	case $previous_id in
+		'' | *[!A-Za-z0-9:]*) die "an App named $app is here but its image id is unreadable" ;;
+	esac
+	log "replacing $previous_name"
 fi
 
 log 'copying the archive'
@@ -109,17 +169,29 @@ scp -i "$key" -o BatchMode=yes -o ConnectTimeout=15 \
 	die 'cannot copy the OCI archive'
 
 deployed=
+restored=
 # Invoked by the traps below, not by name.
 # shellcheck disable=SC2329
 cleanup() {
 	cleanup_status=$?
 	trap - EXIT HUP INT TERM
 	remote "rm -f '/tmp/$app.oci'" >/dev/null 2>&1
-	# A container that came up but never answered is worse than none: it holds
-	# the name and the port while serving nothing.
-	if [ "$cleanup_status" -ne 0 ] && [ -n "$deployed" ]; then
-		err "deploy failed -- removing $app"
-		remote "podman rm -f '$app'" >/dev/null 2>&1
+	if [ "$cleanup_status" -ne 0 ]; then
+		# A container that came up but never answered is worse than none: it
+		# holds the name and the port while serving nothing.
+		if [ -n "$deployed" ]; then
+			err "deploy failed -- removing $app"
+			remote "podman rm -f '$app'" >/dev/null 2>&1
+		fi
+		# A replace that died anywhere past the stop left nothing running.
+		# The explicit failure path already restored and reported; this is
+		# the net under everything else -- an interrupt, a die between the
+		# stop and the wait -- and it is best-effort by nature.
+		if [ -n "$previous_id" ] && [ -z "$restored" ]; then
+			err 'starting the previous version back (best effort)'
+			launch "$previous_id" 2>/dev/null ||
+				err "could not start it -- $app may be down"
+		fi
 	fi
 	exit "$cleanup_status"
 }
@@ -134,6 +206,20 @@ loaded=$(remote "podman load --input '/tmp/$app.oci' 2>&1 | tail -1") ||
 log "  $loaded"
 image=${loaded##*: }
 [ -n "$image" ] || die 'cannot determine the loaded image reference'
+
+# The arriving version gets its own name, now and forever: v<epoch> under
+# the App's repository. The build tag it arrived wearing is a moving name
+# (the next load would steal it), so it is retired immediately -- with two
+# names on the image, rmi only unties the moving one. Versions accumulating
+# under real names is what makes the way back possible at all.
+version=v$(date -u +%s)
+case $version in
+	v[1-9][0-9]*) ;;
+	*) die 'cannot mint a version tag' ;;
+esac
+remote "podman tag '$image' 'localhost/$app:$version' && podman rmi '$image'" >/dev/null ||
+	die 'cannot version the loaded image'
+log "this deploy is localhost/$app:$version"
 
 # The App's own directory, made to belong to the uid the App actually writes
 # as. That uid is not 1000: rootless podman maps container uid 1000 into the
@@ -165,49 +251,63 @@ ops_mount=
 [ -z "$ops" ] ||
 	ops_mount="--mount type=bind,src=/var/lib/ajo-ops/requests,dst=/ajo/ops/requests --mount type=bind,src=/var/lib/ajo-logs,dst=/ajo/logs,ro=true "
 
-# k8s-file at a pinned path: the log outlives the container (a crashed App
-# still has a post-mortem), `podman logs` keeps working, and the admin can
-# follow the file through its read-only mount. max-size is the whole
-# retention story -- podman truncates the ONE file in place when it fills;
-# there is no rotation into numbered siblings to pretend otherwise.
-log "running $image"
-remote "podman run -d --name '$app' \
-	$ops_mount--mount type=bind,src=/var/lib/ajo-state,dst=/ajo/state,ro=true \
-	--mount type=bind,src=/var/lib/ajo-data/$app,dst=/ajo/data \
-	--log-driver k8s-file \
-	--log-opt path=/var/lib/ajo-logs/$app/ctr.log \
-	--log-opt max-size=4mb \
-	--cap-drop=ALL --security-opt=no-new-privileges \
-	--read-only --tmpfs /tmp:size=8m \
-	-p 127.0.0.1:$APP_PORT:$APP_PORT \
-	'$image'" >/dev/null ||
-	die 'cannot start the App'
+# The moment of no overlap: one name, one port, so the old version has to
+# leave before the new one can listen. Everything after this line is why
+# previous_id was recorded first.
+if [ -n "$previous_id" ]; then
+	log 'stopping the running version'
+	remote "podman rm -f '$app'" >/dev/null ||
+		die "cannot stop the running $app -- nothing was replaced"
+fi
+
+log "running localhost/$app:$version"
+launch "localhost/$app:$version" || die 'cannot start the App'
 deployed=yes
 
 # The deploy is not done when the container is up. It is done when the App
 # answers, and nothing else is evidence of that.
 log 'waiting for it to answer'
-attempt=1
-while [ "$attempt" -le 30 ]; do
-	if remote "wget -q -O /dev/null -T 5 'http://127.0.0.1:$APP_PORT/'" 2>/dev/null; then
-		log "$app answers on 127.0.0.1:$APP_PORT"
-		remote "podman ps --filter 'name=$app' --format '  {{.Names}}  {{.Status}}'"
-		# A deploy is the one event that changes what runs here, so it also
-		# refreshes the host apps projection: the admin screen reflects this
-		# deploy now instead of at the next cron minute. Best-effort by
-		# design -- the cron rewrite is the reliability net, so a failed
-		# refresh warns and never fails a deploy that already answered.
-		remote '/usr/local/libexec/ajo/apps-projection' 2>/dev/null ||
-			warn 'could not refresh the apps projection; the next cron minute will'
-		# The load changed what images exist, so the same courtesy: the Deploy
-		# tab reflects this version now instead of at the next cron minute.
-		remote '/usr/local/libexec/ajo/images-projection' 2>/dev/null ||
-			warn 'could not refresh the images projection; the next cron minute will'
-		exit 0
-	fi
-	attempt=$((attempt + 1))
-	sleep 2
-done
+if answers 30; then
+	log "$app answers on 127.0.0.1:$APP_PORT"
+	remote "podman ps --filter 'name=$app' --format '  {{.Names}}  {{.Status}}'"
+	# Success is when retention is settled: keep the newest tags, untag the
+	# rest. Best-effort -- a failed untag is disk spent, not a failed
+	# deploy, and the images projection keeps telling the truth either way.
+	prunable=$(remote "podman images --format '{{.Tag}}' 'localhost/$app'" 2>/dev/null |
+		grep -E '^v[1-9][0-9]*$' | sed 's/^v//' | sort -rn | sed 's/^/v/' |
+		awk -v keep="$RETAIN" 'NR > keep') || prunable=
+	for prune_tag in $prunable; do
+		remote "podman rmi 'localhost/$app:$prune_tag'" >/dev/null 2>&1 ||
+			warn "could not prune localhost/$app:$prune_tag"
+	done
+	# A deploy is the one event that changes what runs here, so it also
+	# refreshes the host projections: the admin screen reflects this deploy
+	# now instead of at the next cron minute. Best-effort by design -- the
+	# cron rewrite is the reliability net, so a failed refresh warns and
+	# never fails a deploy that already answered.
+	remote '/usr/local/libexec/ajo/apps-projection' 2>/dev/null ||
+		warn 'could not refresh the apps projection; the next cron minute will'
+	remote '/usr/local/libexec/ajo/images-projection' 2>/dev/null ||
+		warn 'could not refresh the images projection; the next cron minute will'
+	exit 0
+fi
 
 remote "podman logs '$app' 2>&1 | tail -10" || true
+
+# The way back. The new version held the name and answered nothing; it is
+# removed, and the image id recorded before anything stopped is started
+# under the exact same flags. The deploy still FAILS -- a rollback that
+# reported success would teach the caller their version shipped.
+if [ -n "$previous_id" ]; then
+	err "the new version never answered -- starting the previous one back"
+	remote "podman rm -f '$app'" >/dev/null 2>&1
+	deployed=
+	restored=yes
+	if launch "$previous_id" && answers 15; then
+		err "the previous version ($previous_name) is back and answering"
+		err "the new version remains on the host as localhost/$app:$version, not running"
+	else
+		err "AND the previous version did not come back -- $app is down, intervene now"
+	fi
+fi
 die "$app never answered on 127.0.0.1:$APP_PORT"

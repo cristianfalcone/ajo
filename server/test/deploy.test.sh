@@ -89,6 +89,10 @@ case $remote in
 	*'podman container exists'*)
 		[ "${AJO_FAKE_NAME_TAKEN:-0}" = 1 ] && exit 0
 		exit 1 ;;
+	*'podman inspect'*)
+		printf 'localhost/admin:v100 sha256:aabbccddee\n'; exit 0 ;;
+	*'podman images'*)
+		printf 'v100\nv99\nv98\nv97\n'; exit 0 ;;
 	*'podman load'*)
 		printf 'Loaded image: localhost/admin:0\n'; exit 0 ;;
 	*'podman run'*)
@@ -105,6 +109,10 @@ chmod 0755 "$fake_bin/ssh"
 # shellcheck disable=SC2016
 printf '#!/bin/sh\nprintf "scp %%s\\n" "$*" >> "$AJO_FAKE_CALLS"\nexit 0\n' > "$fake_bin/scp"
 chmod 0755 "$fake_bin/scp"
+# The subject sleeps between health probes; a suite that really slept would
+# spend minutes proving nothing about time.
+printf '#!/bin/sh\nexit 0\n' > "$fake_bin/sleep"
+chmod 0755 "$fake_bin/sleep"
 
 PATH=$fake_bin:$PATH
 export PATH AJO_FAKE_CALLS
@@ -270,6 +278,31 @@ grep -Fq 'podman load' "$calls" || fail 'deploy did not sideload the image'
 grep -Fq 'podman pull' "$calls" && fail 'deploy pulled from a registry'
 ok 'deploy sideloads and never pulls'
 
+# Every arriving version gets its own permanent name, and the moving build
+# tag is retired in the same breath: versions accumulating under real names
+# is what makes the way back possible at all.
+grep -Eq "podman tag 'localhost/admin:0' 'localhost/admin:v[1-9][0-9]*'" "$calls" ||
+	fail 'deploy did not version the loaded image under its own tag'
+grep -Fq "podman rmi 'localhost/admin:0'" "$calls" ||
+	fail 'deploy left the moving build tag behind'
+grep -Eq "podman run .*'localhost/admin:v[1-9][0-9]*'" "$calls" ||
+	fail 'deploy ran something other than the versioned tag'
+ok 'deploy versions on arrival and runs the version, never the moving tag'
+
+# Success settles retention: the newest RETAIN tags stay, the rest are
+# untagged -- read from the subject, so the test cannot agree with a stale
+# copy of the number. The fake host lists v100 v99 v98 v97.
+deploy_retain=$(awk -F= '$1 == "RETAIN" { print $2; exit }' "$subject")
+[ "$deploy_retain" = 3 ] ||
+	fail "RETAIN is $deploy_retain, and this suite's fixture assumes 3"
+grep -Fq "podman rmi 'localhost/admin:v97'" "$calls" ||
+	fail 'deploy did not prune past the retention budget'
+for kept in v100 v99 v98; do
+	grep -Fq "podman rmi 'localhost/admin:$kept'" "$calls" &&
+		fail "deploy pruned $kept, which is inside the retention budget"
+done
+ok 'deploy keeps the newest versions and untags the rest'
+
 # A fifth argument that is not the one literal is refused by name, so a typo
 # cannot deploy an App that silently lacks the capability it wanted.
 run_deploy "$archive" "$key" ajo-ops@host admin --ops-please
@@ -295,14 +328,62 @@ grep -Fq 'podman rm -f' "$calls" ||
 	fail 'deploy left a container behind after failing'
 ok 'deploy removes the container it started when the deploy fails'
 
+# Replace is legal since v1 -- and only because there is a way back. What
+# the running App uses is read BEFORE anything stops (the id as well as the
+# name: a load can steal a moving tag, so the way back is the id), and the
+# stop happens only after the new version is loaded and named.
 AJO_FAKE_NAME_TAKEN=1 export AJO_FAKE_NAME_TAKEN
 run_deploy "$archive" "$key" ajo-ops@host admin
 unset AJO_FAKE_NAME_TAKEN
-[ "$deploy_status" -ne 0 ] || fail 'deploy replaced a running App'
-grep -Fq 'already on this host' "$test_root/err" ||
-	fail 'deploy did not refuse the taken name'
-grep -Fq 'podman run' "$calls" && fail 'deploy started a second App under a taken name'
-ok 'deploy refuses to replace a running App rather than doing it unsafely'
+[ "$deploy_status" -eq 0 ] || fail 'replace deploy failed on its happy path'
+inspect_at=$(grep -n 'podman inspect' "$calls" | head -1 | cut -d: -f1)
+load_at=$(grep -n 'podman load' "$calls" | head -1 | cut -d: -f1)
+stop_at=$(grep -n "podman rm -f 'admin'" "$calls" | head -1 | cut -d: -f1)
+run_at=$(grep -n 'podman run' "$calls" | head -1 | cut -d: -f1)
+[ -n "$inspect_at" ] && [ -n "$load_at" ] && [ -n "$stop_at" ] && [ -n "$run_at" ] ||
+	fail 'replace deploy is missing one of inspect/load/stop/run'
+[ "$inspect_at" -lt "$stop_at" ] ||
+	fail 'replace deploy stopped the running App before recording what it uses'
+[ "$load_at" -lt "$stop_at" ] ||
+	fail 'replace deploy stopped the running App before the new version had landed'
+[ "$stop_at" -lt "$run_at" ] ||
+	fail 'replace deploy ran the new version while the old one held the port'
+ok 'replace records the way back, lands the new version, and only then stops the old'
+
+# A new version that never answers is removed and the RECORDED IMAGE ID is
+# started again under the same flags -- and the deploy still fails: a
+# rollback that reported success would teach the caller their version
+# shipped.
+AJO_FAKE_NAME_TAKEN=1 AJO_FAKE_NEVER_ANSWERS=1
+export AJO_FAKE_NAME_TAKEN AJO_FAKE_NEVER_ANSWERS
+run_deploy "$archive" "$key" ajo-ops@host admin
+unset AJO_FAKE_NAME_TAKEN AJO_FAKE_NEVER_ANSWERS
+[ "$deploy_status" -ne 0 ] || fail 'a rollback reported success for a version that never answered'
+grep -Fq "'sha256:aabbccddee'" "$calls" ||
+	fail 'the failed replace did not start the previous version back by image id'
+grep -Fq 'previous version' "$test_root/err" ||
+	fail 'the failed replace did not report the way back it took'
+run_count=$(grep -c 'podman run' "$calls")
+[ "$run_count" -eq 2 ] ||
+	fail "the failed replace ran $run_count containers, not new-then-previous"
+ok 'a replace that never answers rolls back to the recorded id, and still fails'
+
+# The naming boundary: a container someone started by hand is not this
+# tool's to replace.
+AJO_FAKE_NAME_TAKEN=1 export AJO_FAKE_NAME_TAKEN
+sed 's|localhost/admin:v100|docker.io/library/nginx:latest|' "$fake_bin/ssh" > "$fake_bin/ssh.foreign"
+mv "$fake_bin/ssh.foreign" "$fake_bin/ssh"
+chmod 0755 "$fake_bin/ssh"
+run_deploy "$archive" "$key" ajo-ops@host admin
+unset AJO_FAKE_NAME_TAKEN
+sed 's|docker.io/library/nginx:latest|localhost/admin:v100|' "$fake_bin/ssh" > "$fake_bin/ssh.orig"
+mv "$fake_bin/ssh.orig" "$fake_bin/ssh"
+chmod 0755 "$fake_bin/ssh"
+[ "$deploy_status" -ne 0 ] || fail 'deploy replaced a container it did not deploy'
+grep -Fq 'not this tool' "$test_root/err" ||
+	fail 'deploy did not name the foreign-container refusal'
+grep -Fq 'podman rm -f' "$calls" && fail 'deploy stopped a container it refused to replace'
+ok 'deploy refuses to replace what it did not deploy, before anything stops'
 
 AJO_FAKE_NO_PODMAN=1 export AJO_FAKE_NO_PODMAN
 run_deploy "$archive" "$key" ajo-ops@host admin
