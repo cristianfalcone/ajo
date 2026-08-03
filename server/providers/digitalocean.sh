@@ -1427,7 +1427,7 @@ handle() {
 		return 0
 	}
 	case $verb in
-		start | stop | restart) ;;
+		start | stop | restart | remove) ;;
 		*)
 			publish "$id" - - refused verb_unknown
 			return 0
@@ -1448,7 +1448,15 @@ handle() {
 		return 0
 	}
 
-	if command_output=$(timeout 60 podman "$verb" "$app" 2>&1); then
+	# remove maps to bare `podman rm`, deliberately never forced: a running
+	# container refuses removal, so the only path to remove is stop first.
+	# That makes remove-while-serving impossible by construction (including
+	# the admin removing itself: it cannot click after its own stop), and the
+	# failed row that comes back names the real condition instead of forcing
+	# a state change the caller never asked for.
+	podman_verb=$verb
+	[ "$verb" != remove ] || podman_verb=rm
+	if command_output=$(timeout 60 podman "$podman_verb" "$app" 2>&1); then
 		publish "$id" "$verb" "$app" ok ''
 	else
 		command_status=$?

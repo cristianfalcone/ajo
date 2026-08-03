@@ -17,7 +17,7 @@ import * as auth from 'ajo-kit-auth'
 import type { Head, Request, Response } from 'ajo-kit'
 import { Failure } from 'ajo-kit'
 import { emit } from 'ajo-kit/server'
-import { maxLength, object, parse, pipe, string, trim } from 'ajo-kit/validate'
+import { maxLength, object, optional, parse, pipe, string, trim } from 'ajo-kit/validate'
 import * as ops from '../ops'
 import { parseAppsState, type AppsRecord } from '../apps'
 import {
@@ -210,6 +210,7 @@ export async function layout(req: Request): Promise<Shell> {
 const Operate = object({
 	verb: pipe(string(), trim(), maxLength(16)),
 	app: pipe(string(), trim(), maxLength(32)),
+	confirm: optional(pipe(string(), trim(), maxLength(32))),
 })
 
 export const actions = {
@@ -222,6 +223,13 @@ export const actions = {
 		auth.authorize(req, 'apps:operate')
 
 		const input = parse(Operate, req.body)
+
+		// remove is the first irreversible verb, so it alone demands the typed
+		// name — enforced here, where no client rendering its own button can
+		// skip it. The other verbs must not grow this friction.
+		if (input.verb === 'remove' && input.confirm !== input.app) {
+			throw new Failure(400, 'Type the App name to confirm removal')
+		}
 
 		try {
 			return { id: ops.request(input.verb, input.app) }

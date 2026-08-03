@@ -15,7 +15,7 @@ import { closeSync, constants, existsSync, openSync, writeSync } from 'node:fs'
 
 const FIFO = process.env.AJO_OPS_FIFO ?? '/ajo/ops/requests'
 
-export const VERBS = ['start', 'stop', 'restart'] as const
+export const VERBS = ['start', 'stop', 'restart', 'remove'] as const
 export type Verb = typeof VERBS[number]
 
 export type OpsRecord =

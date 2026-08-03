@@ -319,6 +319,25 @@ describe('the loading frame and the operations column', () => {
 		expect(on).toContain('>Start<')
 	})
 
+	// Remove mirrors what the host will actually do: the agent's bare
+	// `podman rm` refuses a running container, so only a stopped row offers
+	// the button. One running app, one exited app — exactly one Remove.
+	test('remove is offered only where the host would accept it', () => {
+		const on = withOps(true)
+		expect([...on.matchAll(/>Remove</g)].length).toBe(1)
+		const rows = on.split('<tr').filter(row => row.includes('>Remove<'))
+		expect(rows.length).toBe(1)
+		expect(rows[0]).toContain('ledger')
+		expect(rows[0]).not.toContain('>demo<')
+	})
+
+	// The confirmation strip is operator state, never a default: a fresh
+	// render asks nobody to type anything, and the danger button that sends
+	// the verb does not exist until Remove is clicked.
+	test('no confirmation strip renders unbidden', () => {
+		expect(withOps(true)).not.toContain('Type the App name to confirm')
+	})
+
 	// The in-flight strip belongs to a request THIS client sent: a result row
 	// arriving in the payload alone — someone else's operation — must not
 	// render a spinner nobody started here.

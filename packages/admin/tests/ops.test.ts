@@ -99,3 +99,30 @@ test('the operate action returns the id the projection will answer with', async 
 	expect(sent.id).toMatch(/^[0-9a-f]{16}$/)
 	expect(readFileSync(wire, 'utf8')).toContain(`\t${sent.id}\tstop\tdemo\n`)
 })
+
+// The typed confirmation is server-enforced: a client that renders its own
+// button — or a replayed request body missing the field — never reaches the
+// wire. Only remove carries this friction; the other verbs must never grow it.
+test('remove without the typed name is refused before the wire, with it it rides', async () => {
+	const attempt = (body: Record<string, string | undefined>) =>
+		handler.actions.operate({ user: { id: 1, abilities: ['*'] }, body } as never)
+
+	for (const body of [
+		{ verb: 'remove', app: 'demo' },
+		{ verb: 'remove', app: 'demo', confirm: 'demo-typo' },
+		{ verb: 'remove', app: 'demo', confirm: '' },
+	]) {
+		try {
+			await attempt(body)
+			throw new Error('expected a refusal')
+		} catch (error) {
+			expect((error as { status?: number }).status).toBe(400)
+			expect((error as { message?: string }).message).toContain('confirm')
+		}
+	}
+	expect(readFileSync(wire, 'utf8')).not.toContain('\tremove\t')
+
+	const sent = await attempt({ verb: 'remove', app: 'demo', confirm: 'demo' }) as { id: string }
+	expect(sent.id).toMatch(/^[0-9a-f]{16}$/)
+	expect(readFileSync(wire, 'utf8')).toContain(`\t${sent.id}\tremove\tdemo\n`)
+})

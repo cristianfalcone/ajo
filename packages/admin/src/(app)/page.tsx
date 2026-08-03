@@ -113,15 +113,36 @@ const Apps: Stateful<{
 
 	let pending: string | undefined
 	let done: { verb: string; app: string; status: string; detail: string } | undefined
+	// remove is the one verb behind a typed confirmation: `confirming` names
+	// the App whose strip is open, `typed` is what the operator has entered.
+	// The server enforces the same match — this state only decides when the
+	// danger button unlocks.
+	let confirming: string | undefined
+	let typed = ''
 
-	const run = async (verb: string, app: string) => {
+	const run = async (verb: string, app: string, confirm?: string) => {
 		done = undefined
 		this.next()
-		const sent = await operate.invoke({ verb, app })
+		const sent = await operate.invoke(confirm === undefined ? { verb, app } : { verb, app, confirm })
 		if (sent?.id) {
 			pending = sent.id
+			confirming = undefined
+			typed = ''
 			this.next()
 		}
+	}
+
+	const askRemove = (app: string) => {
+		confirming = app
+		typed = ''
+		done = undefined
+		this.next()
+	}
+
+	const cancelRemove = () => {
+		confirming = undefined
+		typed = ''
+		this.next()
 	}
 
 	const dismiss = () => {
@@ -131,6 +152,10 @@ const Apps: Stateful<{
 
 	for (args of this) {
 		const { self, apps, ops, operable } = args
+		const busy = operate.loading || Boolean(pending)
+		// A per-render const, so the strip's closures hold a string the type
+		// system trusts and the click sends the App the strip was opened for.
+		const removing = confirming
 
 		// The projection answering the pending id closes the loop.
 		if (pending && ops?.kind === 'ok' && ops.record.id === pending) {
@@ -200,26 +225,55 @@ const Apps: Stateful<{
 						</AlertDescription>
 					</Alert>
 				)}
+				{removing && (
+					<Alert variant="danger">
+						<span data-slot="alert-icon" class="i-lucide-trash-2" />
+						<AlertTitle>Remove {removing}</AlertTitle>
+						<AlertDescription>
+							<span>
+								The container is deleted from this host. Its data directory stays, and a later
+								deploy under the same name finds it again. Type the App name to confirm.
+							</span>
+							<span class="mt-2 flex flex-wrap items-center gap-2">
+								<input
+									type="text"
+									class="h-8 w-44 rounded-md border border-input bg-transparent px-2 font-mono text-sm outline-none focus-visible:ring-2"
+									placeholder={removing}
+									aria-label="Type the App name to confirm removal"
+									set:oninput={(event: Event) => {
+										typed = (event.currentTarget as HTMLInputElement).value
+										this.next()
+									}}
+								/>
+								<Button type="button" size="sm" variant="danger" disabled={busy || typed !== removing}
+									set:onclick={() => run('remove', removing, typed)}>Remove</Button>
+								<Button type="button" size="sm" variant="outline" set:onclick={cancelRemove}>Cancel</Button>
+							</span>
+						</AlertDescription>
+					</Alert>
+				)}
 				<AppsTable
 					self={self}
 					apps={apps}
 					reported={reported}
 					operable={Boolean(operable)}
-					busy={operate.loading || Boolean(pending)}
+					busy={busy}
 					run={run}
+					remove={askRemove}
 				/>
 			</div>
 		)
 	}
 }
 
-const AppsTable = ({ self, apps, reported, operable, busy, run }: {
+const AppsTable = ({ self, apps, reported, operable, busy, run, remove }: {
 	self: NonNullable<Data['self']>
 	apps: AppsRecord
 	reported: Extract<AppsRecord, { kind: 'ok' }>['record']['apps']
 	operable: boolean
 	busy: boolean
 	run: (verb: string, app: string) => void
+	remove: (app: string) => void
 }) => (
 		<Card>
 			<CardHeader>
@@ -277,8 +331,17 @@ const AppsTable = ({ self, apps, reported, operable, busy, run }: {
 														set:onclick={() => run('stop', app.name)}>Stop</Button>
 												</>
 											) : (
-												<Button type="button" size="sm" variant="outline" disabled={busy}
-													set:onclick={() => run('start', app.name)}>Start</Button>
+												<>
+													<Button type="button" size="sm" variant="outline" disabled={busy}
+														set:onclick={() => run('start', app.name)}>Start</Button>
+													{/* Only a stopped App offers Remove: the agent's bare
+													    `podman rm` refuses a running container, so the
+													    button mirrors what the host will actually do —
+													    and the admin can never remove itself, because it
+													    cannot click after its own stop. */}
+													<Button type="button" size="sm" variant="danger-ghost" disabled={busy}
+														set:onclick={() => remove(app.name)}>Remove</Button>
+												</>
 											)}
 										</span>
 									</TableCell>

@@ -889,8 +889,8 @@ grep -Fq 'ajo.ops.request/v1' "$ops_agent" ||
 	fail 'the ops agent does not pin its request schema'
 grep -Fq 'ajo.ops.result/v1' "$ops_agent" ||
 	fail 'the ops agent does not publish the versioned result schema'
-grep -Eq '^[[:space:]]*start \| stop \| restart\) ;;$' "$ops_agent" ||
-	fail 'the ops agent verb set is not the closed three'
+grep -Eq '^[[:space:]]*start \| stop \| restart \| remove\) ;;$' "$ops_agent" ||
+	fail 'the ops agent verb set is not the closed four'
 grep -Fq 'refused verb_unknown' "$ops_agent" ||
 	fail 'the ops agent does not refuse unknown verbs by name'
 grep -Fq 'refused app_invalid' "$ops_agent" ||
@@ -911,6 +911,19 @@ grep -Fq "*[!a-z0-9-]* | -* | *-" "$ops_agent" ||
 }
 grep -Fq '/usr/local/libexec/ajo/apps-projection || true' "$ops_agent" ||
 	fail 'the ops agent does not refresh the apps projection after a verb'
+# Literal source text under test, not expansions here.
+# shellcheck disable=SC2016
+{
+	grep -Fq '[ "$verb" != remove ] || podman_verb=rm' "$ops_agent" ||
+		fail 'the ops agent does not map remove to podman rm'
+	grep -Fq 'timeout 60 podman "$podman_verb" "$app"' "$ops_agent" ||
+		fail 'the ops agent execution line is not the pinned bounded form'
+}
+# Never a forced verb: force-removing a running container is a stop the
+# caller never asked for, and the stop-first requirement is what keeps the
+# admin from removing itself out from under its own panel.
+grep -Eq 'podman[^|]*[[:space:]]-f' "$ops_agent" &&
+	fail 'the ops agent passes a force flag to podman' || :
 grep -Fq 'eval' "$ops_agent" &&
 	fail 'the ops agent contains an eval' || :
 
