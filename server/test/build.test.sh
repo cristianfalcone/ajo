@@ -865,8 +865,21 @@ apps_projection=$guest_root/usr/local/libexec/ajo/apps-projection
 grep -Fqx '* * * * * /usr/local/libexec/ajo/apps-projection' \
 	"$guest_root/etc/crontabs/ajo-ops" ||
 	fail 'the operator crontab does not schedule the apps projection'
-grep -Fq 'schema	ajo.apps.state/v1' "$apps_projection" ||
+grep -Fq 'schema	ajo.apps.state/v2' "$apps_projection" ||
 	fail 'the apps projection does not declare its schema'
+# The v2 measurement's honesty rules, pinned: what cannot be measured is `-`
+# (a stopped container has pid 0 and gets no number), and the walk starts
+# from the pid podman knows, never from a name match over all of /proc.
+# Literal source text under test, not expansions here.
+# shellcheck disable=SC2016
+{
+	grep -Fq "podman inspect --format '{{.State.Pid}}' \"\$1\"" "$apps_projection" ||
+		fail 'the apps projection does not take the container pid from podman'
+	grep -Fq 'measured_rss=-' "$apps_projection" ||
+		fail 'the apps projection does not spell unmeasurable RSS as absence'
+	grep -Fq "'' | 0 | *[!0-9]*) return 0 ;;" "$apps_projection" ||
+		fail 'the apps projection does not treat pid 0 as unmeasurable'
+}
 grep -Fq 'flock -n 9' "$apps_projection" ||
 	fail 'the apps projection does not guard against overlapping runs'
 # Literal source text under test, not expansions here.

@@ -322,7 +322,16 @@ const AppsTable = ({ self, apps, reported, operable, busy, run, remove }: {
 									<Chip variant={app.state === 'running' ? 'success' : 'outline'}>{app.state}</Chip>
 								</TableCell>
 								<TableCell class={cell}>{app.status}</TableCell>
-								<TableCell class={`${cell} text-right`}>{DASH}</TableCell>
+								{/* v2 of the projection measures RSS and cumulative CPU over
+								    the container's own process subtree; a stopped App is an
+								    em dash, never a zero. CPU is a total burned since start,
+								    deliberately not a rate — one sample cannot honestly rate. */}
+								<TableCell class={`${cell} text-right`}>
+									{app.rss === undefined ? DASH : bytesApprox(app.rss * 1024)}
+									{app.cpu !== undefined && (
+										<TypographyMuted class="text-xs">{duration(app.cpu / 100)} cpu</TypographyMuted>
+									)}
+								</TableCell>
 								{operable && (
 									<TableCell class="text-right">
 										<span class="inline-flex gap-1.5">

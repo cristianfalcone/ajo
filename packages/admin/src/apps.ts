@@ -9,6 +9,13 @@ export type AppRow = {
 	state: string
 	created: string
 	status: string
+	/** KiB resident, summed over the container's process subtree; absent when
+	 * the host could not measure (a stopped container, a vanished process). */
+	rss?: number
+	/** Cumulative CPU ticks (100 Hz) of the same subtree — a total since
+	 * start, deliberately not a rate: a rate needs two samples and would be
+	 * fabricated from one. Absent when unmeasurable. */
+	cpu?: number
 }
 
 /** The `ajo.apps.state/v1` projection, parsed whole. */
@@ -30,7 +37,7 @@ export type AppsRecord =
 	| { kind: 'ok'; record: AppsState }
 
 /** The schema line the projection writes. A different value is a different contract. */
-export const APPS_SCHEMA = 'ajo.apps.state/v1'
+export const APPS_SCHEMA = 'ajo.apps.state/v2'
 
 // Header field order is the contract, exactly like the host projection: a
 // reordered file means the writer changed and this reader has not been
@@ -72,14 +79,24 @@ export const parseAppsState = (text: string): AppsRecord => {
 	if (header.result === 'ready' && header.reason !== '') return reject()
 	if (header.result === 'degraded' && header.reason === '') return reject()
 
+	const counted = /^(0|[1-9][0-9]*)$/
 	const apps: AppRow[] = []
 	for (let index = HEADER.length; index < lines.length; index++) {
 		const fields = lines[index].split('\t')
-		if (fields.length !== 6 || fields[0] !== 'app') return reject()
-		const [, name, image, state, created, status] = fields
+		if (fields.length !== 8 || fields[0] !== 'app') return reject()
+		const [, name, image, state, created, status, rss, cpu] = fields
 		if (!NAME.test(name)) return reject()
 		if (image === '' || state === '' || created === '' || status === '') return reject()
-		apps.push({ name, image, state, created, status })
+		// `-` is the host saying it could not measure; anything else must be
+		// an honest number. Both or neither would be a nicer invariant than
+		// the writer holds, so it is not invented here.
+		if (rss !== '-' && !counted.test(rss)) return reject()
+		if (cpu !== '-' && !counted.test(cpu)) return reject()
+		apps.push({
+			name, image, state, created, status,
+			rss: rss === '-' ? undefined : Number(rss),
+			cpu: cpu === '-' ? undefined : Number(cpu),
+		})
 	}
 	if (header.result === 'degraded' && apps.length > 0) return reject()
 

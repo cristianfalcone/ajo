@@ -13,7 +13,7 @@ import { parseUsageState } from '../src/usage'
 import type { Detail } from '../src/(app)/apps/[name]/handler'
 
 const projection = (rows: string[]) => [
-	'schema\tajo.apps.state/v1',
+	'schema\tajo.apps.state/v2',
 	'generated\t1753747200',
 	'result\tready',
 	'reason\t',
@@ -27,7 +27,7 @@ const apps = (rows: string[]) => {
 	return parsed
 }
 
-const DEMO = 'app\tdemo\tlocalhost/demo:deploy\trunning\t2026-08-02 12:00:00 +0000 UTC\tUp 2 hours'
+const DEMO = 'app\tdemo\tlocalhost/demo:deploy\trunning\t2026-08-02 12:00:00 +0000 UTC\tUp 2 hours\t51200\t9000'
 
 const logText = [
 	'2026-08-03T10:31:15.000000000+00:00 stdout F listening on 8080',
@@ -93,7 +93,7 @@ describe('the overview', () => {
 
 	test('a degraded projection carries its reason verbatim', () => {
 		const degraded = parseAppsState([
-			'schema\tajo.apps.state/v1',
+			'schema\tajo.apps.state/v2',
 			'generated\t1753747200',
 			'result\tdegraded',
 			'reason\tpodman_unavailable',

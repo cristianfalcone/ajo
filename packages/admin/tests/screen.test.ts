@@ -30,7 +30,7 @@ const parse = (text: string) => {
 }
 
 const projection = (rows: string[]) => [
-	'schema\tajo.apps.state/v1',
+	'schema\tajo.apps.state/v2',
 	'generated\t1753747200',
 	'result\tready',
 	'reason\t',
@@ -75,8 +75,8 @@ const live = (cpu: number | null = 42.1): NonNullable<Data['live']> => ({
 const LIVE = screen(parse(record('ready', '')), undefined, live())
 
 const REPORTED = screen(parse(record('ready', '')), parseApps(projection([
-	'app\tadmin\tlocalhost/admin:deploy\trunning\t2026-07-28 12:00:00 +0000 UTC\tUp 2 hours',
-	'app\tdemo\tlocalhost/demo:deploy\texited\t2026-07-28 10:00:00 +0000 UTC\tExited (0) 3 hours ago',
+	'app\tadmin\tlocalhost/admin:deploy\trunning\t2026-07-28 12:00:00 +0000 UTC\tUp 2 hours\t60484\t12345',
+	'app\tdemo\tlocalhost/demo:deploy\texited\t2026-07-28 10:00:00 +0000 UTC\tExited (0) 3 hours ago\t-\t-',
 ])))
 
 const ALL: [string, string][] = [['ready', READY], ['degraded', DEGRADED], ['missing', MISSING]]
@@ -259,6 +259,14 @@ describe('the inventory', () => {
 		expect(REPORTED).toContain('rewritten once a minute')
 	})
 
+	// v2 measured cells: RSS renders for the measured app, the stopped app
+	// renders absence, and CPU is a burned total, never a percentage.
+	test('per-app metrics render measured, absent stays absent', () => {
+		expect(REPORTED).toContain('59.1 MiB')
+		expect(REPORTED).toContain('cpu')
+		expect(REPORTED).not.toMatch(/\d+(\.\d+)?%/)
+	})
+
 	test('an absent projection says so, and a degraded one carries its reason', () => {
 		expect(MISSING).toContain('No apps projection yet')
 		const degradedApps = screen(parse(record('ready', '')), {
@@ -298,8 +306,8 @@ describe('the loading frame and the operations column', () => {
 		loading: false,
 		data: {
 			...data(parse(record('ready', '')), parseApps(projection([
-				'app\tdemo\tlocalhost/demo:deploy\trunning\t2026-08-02 12:00:00 +0000 UTC\tUp 2 hours',
-				'app\tledger\tlocalhost/ledger:deploy\texited\t2026-08-02 10:00:00 +0000 UTC\tExited (0) 3 hours ago',
+				'app\tdemo\tlocalhost/demo:deploy\trunning\t2026-08-02 12:00:00 +0000 UTC\tUp 2 hours\t51200\t9000',
+				'app\tledger\tlocalhost/ledger:deploy\texited\t2026-08-02 10:00:00 +0000 UTC\tExited (0) 3 hours ago\t-\t-',
 			]))),
 			operable,
 		},

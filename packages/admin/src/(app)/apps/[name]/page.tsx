@@ -14,7 +14,7 @@ import { Skeleton } from 'ajo-ui-playa/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from 'ajo-ui-playa/table'
 import { TypographyH2, TypographyInlineCode, TypographyMuted } from 'ajo-ui-playa/typography'
 import type { PageArgs } from 'ajo-kit'
-import { bytesApprox } from '../../../host'
+import { bytesApprox, duration } from '../../../host'
 import { matchLines, type LogLine, type LogView } from '../../../logs'
 import type { UsageRow } from '../../../usage'
 import type { Detail } from './handler'
@@ -363,6 +363,16 @@ const Overview = ({ data }: { data: Detail }) => {
 						<TableRow>
 							<TableCell class={cell}>created</TableCell>
 							<TableCell class={cell}>{row?.created || DASH}</TableCell>
+						</TableRow>
+						<TableRow>
+							<TableCell class={cell}>memory</TableCell>
+							<TableCell class={cell}>{row?.rss === undefined ? DASH : `${bytesApprox(row.rss * 1024)} resident`}</TableCell>
+						</TableRow>
+						<TableRow>
+							<TableCell class={cell}>cpu time</TableCell>
+							{/* A total burned since start, never a rate: one sample cannot
+							    honestly rate, and the projection is one sample a minute. */}
+							<TableCell class={cell}>{row?.cpu === undefined ? DASH : duration(row.cpu / 100)}</TableCell>
 						</TableRow>
 					</TableBody>
 				</Table>

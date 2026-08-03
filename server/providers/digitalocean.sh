@@ -1273,7 +1273,7 @@ publish() {
 }
 
 degrade() {
-	publish "schema	ajo.apps.state/v1
+	publish "schema	ajo.apps.state/v2
 generated	$generated
 result	degraded
 reason	$1"
@@ -1284,17 +1284,76 @@ apps=$(timeout 45 podman ps --all --sort names --no-trunc \
 	--format '{{.Names}}	{{.Image}}	{{.State}}	{{.CreatedAt}}	{{.Status}}' \
 	2>/dev/null) || degrade podman_unavailable
 
-rows=$(printf '%s\n' "$apps" | awk -F '\t' '
+printf '%s\n' "$apps" | awk -F '\t' '
 	NF == 0 { next }
 	{
 		if (NF != 5 || $1 !~ /^[A-Za-z0-9][A-Za-z0-9_.-]*$/ ||
 		    $2 == "" || $3 == "" || $4 == "" || $5 == "")
 			exit 1
-		print "app\t" $0
 	}
-') || degrade apps_format_invalid
+' >/dev/null || degrade apps_format_invalid
 
-header="schema	ajo.apps.state/v1
+# v2 carries what the host can actually measure per App without per-container
+# cgroups (this host runs OpenRC and cgroupfs -- measured live 2026-07-28):
+# RSS and cumulative CPU ticks, summed over the container init's process
+# subtree via /proc, walked from the pid podman knows. What cannot be
+# measured -- a stopped container (pid 0), a process gone mid-walk -- is `-`,
+# never a zero.
+measure_app() {
+	measured_rss=-
+	measured_ticks=-
+	app_pid=$(timeout 10 podman inspect --format '{{.State.Pid}}' "$1" 2>/dev/null) ||
+		return 0
+	case $app_pid in
+		'' | 0 | *[!0-9]*) return 0 ;;
+	esac
+	rss_total=0
+	ticks_total=0
+	measured_any=
+	queue=$app_pid
+	while [ -n "$queue" ]; do
+		queue_next=''
+		for walk_pid in $queue; do
+			case $walk_pid in
+				'' | *[!0-9]*) continue ;;
+			esac
+			[ -d "/proc/$walk_pid" ] || continue
+			walk_rss=$(awk '/^VmRSS:/ { print $2 }' "/proc/$walk_pid/status" 2>/dev/null) ||
+				walk_rss=
+			case $walk_rss in
+				[0-9]*) rss_total=$((rss_total + walk_rss)); measured_any=yes ;;
+			esac
+			walk_ticks=$(awk '{ print $14 + $15 }' "/proc/$walk_pid/stat" 2>/dev/null) ||
+				walk_ticks=
+			case $walk_ticks in
+				[0-9]*) ticks_total=$((ticks_total + walk_ticks)) ;;
+			esac
+			walk_children=$(cat "/proc/$walk_pid/task/"*/children 2>/dev/null) ||
+				walk_children=
+			queue_next="$queue_next $walk_children"
+		done
+		queue=$queue_next
+	done
+	[ -n "$measured_any" ] || return 0
+	measured_rss=$rss_total
+	measured_ticks=$ticks_total
+}
+
+rows=''
+while IFS= read -r apps_line; do
+	[ -n "$apps_line" ] || continue
+	measure_app "${apps_line%%	*}"
+	if [ -n "$rows" ]; then
+		rows="$rows
+app	$apps_line	$measured_rss	$measured_ticks"
+	else
+		rows="app	$apps_line	$measured_rss	$measured_ticks"
+	fi
+done <<AJO_APPS_ROWS
+$apps
+AJO_APPS_ROWS
+
+header="schema	ajo.apps.state/v2
 generated	$generated
 result	ready
 reason	"

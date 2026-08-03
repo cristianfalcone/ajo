@@ -37,7 +37,7 @@ describe('the live channel', () => {
 	test('a publish into the apps directory becomes an emit on the host topic', async () => {
 		const before = emitted()
 		// Publish the way the host does: write a temporary, rename it in.
-		writeFileSync(join(appsDir, '.ajo.apps.test'), 'schema\tajo.apps.state/v1\n')
+		writeFileSync(join(appsDir, '.ajo.apps.test'), 'schema\tajo.apps.state/v2\n')
 		renameSync(join(appsDir, '.ajo.apps.test'), join(appsDir, 'apps.tsv'))
 		await expect.poll(emitted, { timeout: 3000 }).toBeGreaterThan(before)
 		expect(emit).toHaveBeenCalledWith('host')
