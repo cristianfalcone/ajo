@@ -1640,6 +1640,78 @@ AJO_IMAGES_PROJECTION
 		die 'guest images projection executable has invalid ash syntax'
 }
 
+configure_app_launcher() {
+	# The ONE way an App container starts on this host. The run flags used to
+	# live in deploy.sh; the moment a second caller existed (the ops agent's
+	# activate verb) they moved here, into the image, next to the vhost that
+	# already names the port -- the image is the authority, and a launcher
+	# that two tools each half-copied would drift into two different security
+	# postures for the same App. deploy.sh and the agent both exec this.
+	launcher_path=$mount_dir/usr/local/libexec/ajo/app-launch
+	[ ! -L "$launcher_path" ] ||
+		die 'guest app launcher path is a symlink'
+	cat > "$launcher_path" <<'AJO_APP_LAUNCH'
+#!/bin/sh
+# app-launch <app> <image-ref> [--ops]
+#
+# Runs as the operator (rootless podman state is theirs). Every flag here is
+# a decision with a test somewhere: loopback publish (a bare -p is the open
+# internet), the read-only state mount, the App's own data leaf, the pinned
+# k8s-file log with its size cap, the hardening set, and 8080 -- the exact
+# port the baked vhost proxies to. --ops adds the typed-channel capability
+# mounts and is the caller's assertion, never a default.
+set -eu
+LC_ALL=C
+export LC_ALL
+
+app=${1:?usage: app-launch <app> <image-ref> [--ops]}
+image=${2:?usage: app-launch <app> <image-ref> [--ops]}
+
+case $app in
+	'' | *[!a-z0-9-]* | -* | *-)
+		printf 'app-launch: refusing an invalid app name\n' >&2
+		exit 1
+		;;
+esac
+case $image in
+	'' | *[!A-Za-z0-9:/._@-]*)
+		printf 'app-launch: refusing an invalid image reference\n' >&2
+		exit 1
+		;;
+esac
+
+ops_mount=
+if [ "$#" -ge 3 ]; then
+	[ "$3" = '--ops' ] || {
+		printf 'app-launch: the only third argument is --ops\n' >&2
+		exit 1
+	}
+	[ "$#" -eq 3 ] || {
+		printf 'app-launch: takes at most three arguments\n' >&2
+		exit 1
+	}
+	ops_mount="--mount type=bind,src=/var/lib/ajo-ops/requests,dst=/ajo/ops/requests --mount type=bind,src=/var/lib/ajo-logs,dst=/ajo/logs,ro=true "
+fi
+
+# shellcheck disable=SC2086
+exec podman run -d --name "$app" \
+	$ops_mount--mount type=bind,src=/var/lib/ajo-state,dst=/ajo/state,ro=true \
+	--mount "type=bind,src=/var/lib/ajo-data/$app,dst=/ajo/data" \
+	--log-driver k8s-file \
+	--log-opt "path=/var/lib/ajo-logs/$app/ctr.log" \
+	--log-opt max-size=4mb \
+	--cap-drop=ALL --security-opt=no-new-privileges \
+	--read-only --tmpfs /tmp:size=8m \
+	-p 127.0.0.1:8080:8080 \
+	"$image"
+AJO_APP_LAUNCH
+	chown 0:0 "$launcher_path" ||
+		die 'cannot own the guest app launcher executable'
+	set_guest_file_mode "$launcher_path" 0755
+	"$BUSYBOX" ash -n "$launcher_path" ||
+		die 'guest app launcher executable has invalid ash syntax'
+}
+
 configure_ops_agent() {
 	# The write half of the admin channel (D20): a typed agent, never the
 	# podman socket and never a shell. Requests arrive on a FIFO that only a
@@ -1734,6 +1806,7 @@ handle() {
 	id=${2-}
 	verb=${3-}
 	app=${4-}
+	arg=${5-}
 
 	[ "$schema" = 'ajo.ops.request/v1' ] || {
 		publish - - - refused schema_unknown
@@ -1750,7 +1823,7 @@ handle() {
 		return 0
 	}
 	case $verb in
-		start | stop | restart | remove) ;;
+		start | stop | restart | remove | activate) ;;
 		*)
 			publish "$id" - - refused verb_unknown
 			return 0
@@ -1762,33 +1835,87 @@ handle() {
 			return 0
 			;;
 	esac
-	[ "$#" -eq 4 ] || {
-		publish "$id" "$verb" "$app" refused extra_fields
-		return 0
-	}
+	# Arity is part of the verb: activate is the one verb that carries an
+	# argument -- a minted version tag, held to exactly that shape (v + a
+	# no-leading-zero number) before it goes anywhere near a podman line.
+	if [ "$verb" = activate ]; then
+		[ "$#" -eq 5 ] || {
+			publish "$id" "$verb" "$app" refused arg_missing
+			return 0
+		}
+		arg_body=${arg#v}
+		case $arg_body in
+			'' | *[!0-9]* | 0*)
+				publish "$id" "$verb" "$app" refused arg_invalid
+				return 0
+				;;
+		esac
+		[ "$arg" != "$arg_body" ] || {
+			publish "$id" "$verb" "$app" refused arg_invalid
+			return 0
+		}
+	else
+		[ "$#" -eq 4 ] || {
+			publish "$id" "$verb" "$app" refused extra_fields
+			return 0
+		}
+	fi
 	podman container exists "$app" 2>/dev/null || {
 		publish "$id" "$verb" "$app" refused container_unknown
 		return 0
 	}
 
-	# remove maps to bare `podman rm`, deliberately never forced: a running
-	# container refuses removal, so the only path to remove is stop first.
-	# That makes remove-while-serving impossible by construction (including
-	# the admin removing itself: it cannot click after its own stop), and the
-	# failed row that comes back names the real condition instead of forcing
-	# a state change the caller never asked for.
-	podman_verb=$verb
-	[ "$verb" != remove ] || podman_verb=rm
-	if command_output=$(timeout 60 podman "$podman_verb" "$app" 2>&1); then
-		publish "$id" "$verb" "$app" ok ''
+	if [ "$verb" = activate ]; then
+		# Switching versions of something that exists: the image must be a
+		# minted version of THIS app, and the container's own mounts say
+		# whether it held the ops capability -- the agent copies that fact,
+		# it never grants it.
+		podman image exists "localhost/$app:$arg" 2>/dev/null || {
+			publish "$id" "$verb" "$app" refused image_unknown
+			return 0
+		}
+		previous=$(podman inspect --format '{{.ImageName}}' "$app" 2>/dev/null) ||
+			previous=unknown
+		mounts=$(podman inspect --format '{{range .Mounts}}{{.Source}} {{end}}' "$app" 2>/dev/null) ||
+			mounts=
+		ops_flag=
+		case $mounts in
+			*'/var/lib/ajo-ops/requests'*) ops_flag=--ops ;;
+		esac
+		# Bare rm, never forced: a running container refuses it, so the only
+		# path to activate is stop first -- the same discipline as remove.
+		if command_output=$(timeout 60 podman rm "$app" 2>&1) &&
+			command_output=$(timeout 120 /usr/local/libexec/ajo/app-launch \
+				"$app" "localhost/$app:$arg" $ops_flag 2>&1)
+		then
+			publish "$id" "$verb" "$app" ok "$arg"
+		else
+			command_status=$?
+			command_detail=$(printf '%s' "$command_output" | tail -n 1 | tr -d '\t' | cut -c 1-120)
+			publish "$id" "$verb" "$app" failed "exit_${command_status} was_${previous##*:} ${command_detail}"
+		fi
 	else
-		command_status=$?
-		command_detail=$(printf '%s' "$command_output" | tail -n 1 | tr -d '\t' | cut -c 1-160)
-		publish "$id" "$verb" "$app" failed "exit_${command_status} ${command_detail}"
+		# remove maps to bare `podman rm`, deliberately never forced: a
+		# running container refuses removal, so the only path to remove is
+		# stop first. That makes remove-while-serving impossible by
+		# construction (including the admin removing itself: it cannot click
+		# after its own stop), and the failed row that comes back names the
+		# real condition instead of forcing a state change the caller never
+		# asked for.
+		podman_verb=$verb
+		[ "$verb" != remove ] || podman_verb=rm
+		if command_output=$(timeout 60 podman "$podman_verb" "$app" 2>&1); then
+			publish "$id" "$verb" "$app" ok ''
+		else
+			command_status=$?
+			command_detail=$(printf '%s' "$command_output" | tail -n 1 | tr -d '\t' | cut -c 1-160)
+			publish "$id" "$verb" "$app" failed "exit_${command_status} ${command_detail}"
+		fi
 	fi
 	# The state just changed; the projection says so now rather than at the
 	# next cron minute. Best-effort: the cron rewrite is the reliability net.
 	/usr/local/libexec/ajo/apps-projection || true
+	/usr/local/libexec/ajo/images-projection || true
 	return 0
 }
 
@@ -4520,6 +4647,7 @@ configure_boot_access() {
 	configure_apps_projection
 	configure_data_projection
 	configure_images_projection
+	configure_app_launcher
 	configure_ops_agent
 	configure_app_data_root
 	configure_metadata_route

@@ -14,6 +14,7 @@ const Operate = object({
 	verb: pipe(string(), trim(), maxLength(16)),
 	app: pipe(string(), trim(), maxLength(32)),
 	confirm: optional(pipe(string(), trim(), maxLength(32))),
+	arg: optional(pipe(string(), trim(), maxLength(32))),
 })
 
 export const operate = async (req: Request) => {
@@ -29,7 +30,7 @@ export const operate = async (req: Request) => {
 	}
 
 	try {
-		return { id: ops.request(input.verb, input.app) }
+		return { id: ops.request(input.verb, input.app, input.arg) }
 	} catch (error) {
 		const code = (error as { code?: string }).code
 		const reason = error instanceof Error ? error.message : 'request failed'

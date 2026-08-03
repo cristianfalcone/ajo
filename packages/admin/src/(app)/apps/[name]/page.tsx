@@ -194,11 +194,15 @@ const UsageLine = ({ row, label }: { row: UsageRow; label?: string }) => (
 	</TableRow>
 )
 
-// The read half of Deploy: which versions ever arrived, verbatim from the
-// host's images projection. There is no version registry yet — kit deploy
-// refuses to replace a running App, so one name holds one tag — and this
-// tab says exactly that instead of drawing a timeline nothing recorded.
-const DeployPanel = ({ data }: { data: Detail }) => {
+// The Deploy tab: which versions ever arrived, verbatim from the host's
+// images projection — and since D23 the way back by hand: a stopped App can
+// be switched to any minted version through the agent's activate verb. No
+// timeline is drawn, because nothing records one yet.
+const DeployPanel = ({ data, busy, run }: {
+	data: Detail
+	busy: boolean
+	run: (verb: string, app: string, arg?: string) => void
+}) => {
 	if (data.images.kind === 'missing') return (
 		<Alert variant="warning">
 			<span data-slot="alert-icon" class="i-lucide-file-question" />
@@ -239,6 +243,11 @@ const DeployPanel = ({ data }: { data: Detail }) => {
 	const row = rowOf(data)
 	const mine = data.images.record.images.filter(image => image.repository === `localhost/${data.name}`)
 	const orphans = data.images.record.dangling.length
+	// Activate mirrors what the host will accept, exactly like Remove: the
+	// agent's bare rm refuses a running container, so the switch is offered
+	// only when the App is stopped -- and only for minted v-tags, the one
+	// shape the agent admits as an argument.
+	const switchable = data.operable && row !== undefined && row.state !== 'running'
 
 	return (
 		<div class="flex flex-col gap-4">
@@ -247,7 +256,7 @@ const DeployPanel = ({ data }: { data: Detail }) => {
 					<CardTitle>Versions on this host</CardTitle>
 					<CardDescription>
 						what podman images reports for <TypographyInlineCode>{`localhost/${data.name}`}</TypographyInlineCode> —
-						there is no version registry yet, so one name holds one tag
+						every deploy leaves its version named, and the host keeps the newest few
 					</CardDescription>
 				</CardHeader>
 				<CardContent>
@@ -265,6 +274,7 @@ const DeployPanel = ({ data }: { data: Detail }) => {
 									<TableHead>Created</TableHead>
 									<TableHead class="text-right">Size</TableHead>
 									<TableHead>State</TableHead>
+									{switchable && <TableHead class="text-right">Actions</TableHead>}
 								</TableRow>
 							</TableHeader>
 							<TableBody>
@@ -279,6 +289,16 @@ const DeployPanel = ({ data }: { data: Detail }) => {
 												? <Chip variant="success">running now</Chip>
 												: <Chip variant="outline">on host</Chip>}
 										</TableCell>
+										{switchable && (
+											<TableCell class="text-right">
+												{/^v[1-9][0-9]*$/.test(image.tag) ? (
+													<Button type="button" size="sm" variant="outline" disabled={busy}
+														set:onclick={() => run('activate', data.name, image.tag)}>Activate</Button>
+												) : (
+													<TypographyMuted class="text-xs">not a minted version</TypographyMuted>
+												)}
+											</TableCell>
+										)}
 									</TableRow>
 								))}
 							</TableBody>
@@ -293,9 +313,10 @@ const DeployPanel = ({ data }: { data: Detail }) => {
 				<CardContent class="flex flex-col gap-2">
 					<TypographyMuted class="leading-relaxed">
 						<TypographyInlineCode>kit deploy</TypographyInlineCode> sideloads the image over SSH — the
-						browser never transports one, and the host trusts no registry. Deploy refuses to replace a
-						running App: stop and remove it deliberately first, then deploy the new version under the
-						same name; its data directory survives and is found again.
+						browser never transports one, and the host trusts no registry. A deploy over a running App
+						records the way back first, replaces, and rolls back to the recorded version if the new one
+						never answers. Activate, above, is the same way back by hand: stop the App, pick a version.
+						The data directory survives every one of these.
 					</TypographyMuted>
 					{orphans > 0 && (
 						<TypographyMuted class="leading-relaxed">
@@ -377,10 +398,10 @@ const Screen: Stateful<{ data: Detail }> = function* (args) {
 		this.next()
 	}
 
-	const run = async (verb: string, app: string) => {
+	const run = async (verb: string, app: string, arg?: string) => {
 		done = undefined
 		this.next()
-		const sent = await operate.invoke({ verb, app })
+		const sent = await operate.invoke(arg === undefined ? { verb, app } : { verb, app, arg })
 		if (sent?.id) {
 			pending = sent.id
 			this.next()
@@ -501,7 +522,7 @@ const Screen: Stateful<{ data: Detail }> = function* (args) {
 						? <LogPanel log={log} paused={!follow} query={query} />
 						: tab === 'data'
 							? <DataPanel data={data} />
-							: <DeployPanel data={data} />}
+							: <DeployPanel data={data} busy={busy} run={run} />}
 			</div>
 		)
 	}

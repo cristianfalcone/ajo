@@ -15,7 +15,7 @@ import { closeSync, constants, existsSync, openSync, writeSync } from 'node:fs'
 
 const FIFO = process.env.AJO_OPS_FIFO ?? '/ajo/ops/requests'
 
-export const VERBS = ['start', 'stop', 'restart', 'remove'] as const
+export const VERBS = ['start', 'stop', 'restart', 'remove', 'activate'] as const
 export type Verb = typeof VERBS[number]
 
 export type OpsRecord =
@@ -37,20 +37,34 @@ export type OpsRecord =
 export const available = () => existsSync(FIFO)
 
 const NAME = /^[a-z0-9-]{1,32}$/
+// The minted version shape, the same pattern the agent holds it to: v plus
+// a no-leading-zero number.
+const TAG = /^v[1-9][0-9]*$/
 
 /**
  * Writes one typed request and returns its id. Throws with a reason when the
  * arguments are provably invalid, the capability is absent, or the agent is
  * not listening (ENXIO: a FIFO with no reader refuses a non-blocking open —
  * exactly the honest failure, and better than blocking a loader forever).
+ *
+ * `arg` exists for exactly one verb: activate carries the version tag to
+ * switch to; every other verb refuses one — a silently dropped argument
+ * would leave the caller believing it took effect.
  */
-export function request(verb: string, app: string): string {
+export function request(verb: string, app: string, arg?: string): string {
 	if (!(VERBS as readonly string[]).includes(verb)) throw new Error(`unknown verb: ${verb}`)
 	if (!NAME.test(app) || app.startsWith('-') || app.endsWith('-')) throw new Error(`invalid app name`)
+	if (verb === 'activate') {
+		if (arg === undefined || !TAG.test(arg)) throw new Error('invalid version tag')
+	} else if (arg !== undefined) {
+		throw new Error(`${verb} takes no argument`)
+	}
 	if (!available()) throw new Error('the operations capability is not mounted')
 
 	const id = randomBytes(8).toString('hex')
-	const line = `ajo.ops.request/v1\t${id}\t${verb}\t${app}\n`
+	const line = arg === undefined
+		? `ajo.ops.request/v1\t${id}\t${verb}\t${app}\n`
+		: `ajo.ops.request/v1\t${id}\t${verb}\t${app}\t${arg}\n`
 
 	// O_NONBLOCK: an open that would otherwise wait for a reader fails with
 	// ENXIO instead. One write, well under PIPE_BUF, atomic by contract.

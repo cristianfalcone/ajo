@@ -314,6 +314,7 @@ chown() {
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/apps-projection" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/data-projection" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/images-projection" | \
+				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/app-launch" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/ops-agent" | \
 				"$AJO_TEST_GUEST_ROOT/etc/crontabs/ajo-ops")
 				return 0
@@ -960,8 +961,8 @@ grep -Fq 'ajo.ops.request/v1' "$ops_agent" ||
 	fail 'the ops agent does not pin its request schema'
 grep -Fq 'ajo.ops.result/v1' "$ops_agent" ||
 	fail 'the ops agent does not publish the versioned result schema'
-grep -Eq '^[[:space:]]*start \| stop \| restart \| remove\) ;;$' "$ops_agent" ||
-	fail 'the ops agent verb set is not the closed four'
+grep -Eq '^[[:space:]]*start \| stop \| restart \| remove \| activate\) ;;$' "$ops_agent" ||
+	fail 'the ops agent verb set is not the closed five'
 grep -Fq 'refused verb_unknown' "$ops_agent" ||
 	fail 'the ops agent does not refuse unknown verbs by name'
 grep -Fq 'refused app_invalid' "$ops_agent" ||
@@ -997,6 +998,41 @@ grep -Eq 'podman[^|]*[[:space:]]-f' "$ops_agent" &&
 	fail 'the ops agent passes a force flag to podman' || :
 grep -Fq 'eval' "$ops_agent" &&
 	fail 'the ops agent contains an eval' || :
+
+# activate: the one verb with an argument, and the argument is a minted
+# version tag held to exactly that shape before any podman line sees it.
+# The relaunch goes through the image's one launcher; the ops capability is
+# COPIED from the running container's own mounts, never granted here.
+grep -Fq 'refused arg_missing' "$ops_agent" ||
+	fail 'the ops agent does not refuse an activate without its tag'
+grep -Fq 'refused arg_invalid' "$ops_agent" ||
+	fail 'the ops agent does not refuse a malformed version tag by name'
+# The shape itself, pinned: v plus a no-leading-zero number. `refused
+# arg_invalid` appears on more than one branch, so its presence alone
+# cannot prove the guard survived -- this line is the guard.
+grep -Fq "'' | *[!0-9]* | 0*)" "$ops_agent" ||
+	fail 'the ops agent does not hold the version tag to its minted shape'
+grep -Fq 'refused image_unknown' "$ops_agent" ||
+	fail 'the ops agent does not refuse an absent version image by name'
+# Literal source text under test, not expansions here.
+# shellcheck disable=SC2016
+{
+	grep -Fq 'timeout 120 /usr/local/libexec/ajo/app-launch' "$ops_agent" ||
+		fail 'the ops agent activate does not relaunch through the one launcher'
+	grep -Fq 'podman image exists "localhost/$app:$arg"' "$ops_agent" ||
+		fail 'the ops agent activate does not pin the image to the app own repository'
+	grep -Fq "*'/var/lib/ajo-ops/requests'*) ops_flag=--ops ;;" "$ops_agent" ||
+		fail 'the ops agent activate does not copy the capability from the mounts'
+}
+
+# The one launcher itself: exists, executable, and the ONLY run line in the
+# image -- the agent and deploy.sh both exec it, so a second podman run
+# anywhere here would be a second security posture.
+app_launcher=$guest_root/usr/local/libexec/ajo/app-launch
+[ -f "$app_launcher" ] && [ -x "$app_launcher" ] ||
+	fail 'sealed image app launcher is missing or not executable'
+grep -Fq 'podman run' "$ops_agent" &&
+	fail 'the ops agent runs containers beside the one launcher' || :
 
 ops_service=$guest_root/etc/init.d/ajo-ops-agent
 [ -f "$ops_service" ] && [ -x "$ops_service" ] ||

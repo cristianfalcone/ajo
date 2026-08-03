@@ -95,7 +95,7 @@ case $remote in
 		printf 'v100\nv99\nv98\nv97\n'; exit 0 ;;
 	*'podman load'*)
 		printf 'Loaded image: localhost/admin:0\n'; exit 0 ;;
-	*'podman run'*)
+	*app-launch*)
 		[ "${AJO_FAKE_RUN_FAILS:-0}" = 1 ] && exit 1
 		exit 0 ;;
 	*wget*)
@@ -142,13 +142,28 @@ grep -Fq 'images-projection' "$calls" ||
 	fail 'deploy did not refresh the host images projection after the load'
 ok 'deploy refreshes the apps projection after the App answers'
 
+# The run flags moved into the image the day the ops agent became a second
+# launcher of App containers: /usr/local/libexec/ajo/app-launch is the ONE
+# run line, and deploy.sh execs it. The flag contracts below therefore read
+# the launcher's source out of the image builder; what the calls log proves
+# is that deploy actually goes through it.
+launcher_source=$test_root/app-launch
+awk '/^AJO_APP_LAUNCH$/{f=0} f{print} /<<.AJO_APP_LAUNCH.$/{f=1}' \
+	"$image_subject" > "$launcher_source"
+[ -s "$launcher_source" ] || fail 'cannot extract app-launch from the image builder'
+grep -Eq "app-launch 'admin' 'localhost/admin:v[1-9][0-9]*'" "$calls" ||
+	fail 'deploy did not launch through the image app launcher'
+grep -Fq 'podman run' "$calls" &&
+	fail 'deploy ran a container beside the one launcher'
+ok 'deploy launches only through the image one true launcher'
+
 # The one that would be invisible in production and catastrophic on a Droplet: a
 # bare -p binds every interface, and the host runs no ingress in front of it.
-grep -Fq -- "-p 127.0.0.1:$deploy_port:$deploy_port" "$calls" ||
-	fail 'deploy did not publish on loopback only'
-grep -Eq -- '-p [0-9]+:[0-9]+' "$calls" &&
-	fail 'deploy published a port on every interface'
-ok 'deploy publishes on loopback, never on every interface'
+grep -Fq -- "-p 127.0.0.1:$deploy_port:$deploy_port" "$launcher_source" ||
+	fail 'the launcher does not publish on loopback only'
+grep -Eq -- '-p [0-9]+:[0-9]+' "$launcher_source" &&
+	fail 'the launcher publishes a port on every interface'
+ok 'the launcher publishes on loopback, never on every interface'
 
 # Loopback is only half of it: the App also has to be on the port the host will
 # ask for. deploy.sh cannot edit nginx -- the vhost is rendered into the image at
@@ -189,23 +204,27 @@ esac
 ok 'the App port stays in the unprivileged range'
 
 for hardening in '--cap-drop=ALL' '--security-opt=no-new-privileges' '--read-only' 'ro=true'; do
-	grep -Fq -- "$hardening" "$calls" ||
-		fail "deploy dropped the hardening flag: $hardening"
+	grep -Fq -- "$hardening" "$launcher_source" ||
+		fail "the launcher dropped the hardening flag: $hardening"
 done
-ok 'deploy keeps every hardening flag the App is documented to run with'
+ok 'the launcher keeps every hardening flag the App is documented to run with'
 
-# Two mounts now, pointing opposite ways, and the direction is the whole
+# Two mounts, pointing opposite ways, and the direction is the whole
 # contract. The state tree is what the host publishes and every App reads; an
 # edit that made it writable would let one tenant rewrite what the admin screen
 # reports about all of them -- so it is asserted by name, not by counting a
 # `ro=true` that the data mount could satisfy on its behalf.
-grep -Fq -- 'src=/var/lib/ajo-state,dst=/ajo/state,ro=true' "$calls" ||
-	fail 'deploy did not mount the host state tree read-only'
-grep -Fq -- 'src=/var/lib/ajo-data/admin,dst=/ajo/data' "$calls" ||
-	fail 'deploy did not mount the App its own data directory'
-grep -Eq -- 'src=/var/lib/ajo-data/[a-z0-9-]+,dst=/ajo/data,[^ ]*ro=true' "$calls" &&
-	fail 'deploy mounted the App data directory read-only'
-ok 'deploy mounts state read-only and data writable, each by name'
+# Literal launcher source under test, not expansions here.
+# shellcheck disable=SC2016
+{
+	grep -Fq -- 'src=/var/lib/ajo-state,dst=/ajo/state,ro=true' "$launcher_source" ||
+		fail 'the launcher does not mount the host state tree read-only'
+	grep -Fq -- 'src=/var/lib/ajo-data/$app,dst=/ajo/data' "$launcher_source" ||
+		fail 'the launcher does not mount the App its own data directory'
+	grep -Eq -- 'src=/var/lib/ajo-data/\$app,dst=/ajo/data[^ "]*ro=true' "$launcher_source" &&
+		fail 'the launcher mounts the App data directory read-only'
+}
+ok 'the launcher mounts state read-only and data writable, each by name'
 
 # The uid the App writes as is not the uid a chown would naturally pick:
 # rootless podman maps container 1000 into the operator's subuid range. Doing
@@ -221,20 +240,25 @@ ok 'deploy hands the data directory to the uid the App really writes as'
 # The recommended fix for the uid problem everywhere on the internet, and a
 # privilege escalation here: uid 1000 on this host is ajo-ops, which holds
 # passwordless doas to root.
+grep -Fq -- '--userns=keep-id' "$launcher_source" &&
+	fail 'the launcher mapped the App onto the operator account'
 grep -Fq -- '--userns=keep-id' "$calls" &&
 	fail 'deploy mapped the App onto the operator account'
-ok 'deploy never maps a tenant onto the operator uid'
+ok 'nothing maps a tenant onto the operator uid'
 
 # The App's log is a pinned k8s-file with its size cap: the file outlives the
 # container, and max-size IS the retention story -- podman truncates the one
 # file in place; nothing here may imply numbered siblings that do not exist.
-grep -Fq -- '--log-driver k8s-file' "$calls" ||
-	fail 'deploy did not pin the k8s-file log driver'
-grep -Fq -- '--log-opt path=/var/lib/ajo-logs/admin/ctr.log' "$calls" ||
-	fail 'deploy did not pin the App log to its own leaf'
-grep -Eq -- '--log-opt max-size=[0-9]+[km]b' "$calls" ||
-	fail 'deploy set no size cap on the App log'
-ok 'deploy pins the App log to a capped file the container cannot outgrow'
+# shellcheck disable=SC2016
+{
+	grep -Fq -- '--log-driver k8s-file' "$launcher_source" ||
+		fail 'the launcher did not pin the k8s-file log driver'
+	grep -Fq -- 'path=/var/lib/ajo-logs/$app/ctr.log' "$launcher_source" ||
+		fail 'the launcher did not pin the App log to its own leaf'
+	grep -Eq -- 'max-size=[0-9]+[km]b' "$launcher_source" ||
+		fail 'the launcher set no size cap on the App log'
+}
+ok 'the launcher pins the App log to a capped file the container cannot outgrow'
 
 # conmon writes that file 0640 and no option widens it (measured, podman 5.8).
 # The directory is therefore setgid with the App gid, set INSIDE the user
@@ -250,29 +274,26 @@ ok 'deploy prepares the log leaf so the admin mapped uid can read what conmon wr
 # The typed-ops capability is a mount, not a flag the host-side agent could be
 # talked into. A plain deploy must not carry it -- an App that never asked has
 # no path to the agent at all. The logs tree rides the same bundle: a plain
-# App writes its own log and reads nobody's.
-grep -Fq -- 'src=/var/lib/ajo-ops' "$calls" &&
-	fail 'deploy handed the ops FIFO to an App that never asked for it'
-grep -Eq -- 'src=/var/lib/ajo-logs,dst=' "$calls" &&
-	fail 'deploy handed the logs tree to an App that never asked for it'
+# App writes its own log and reads nobody's. In the launcher the bundle
+# exists only inside the --ops branch; in the calls, a plain deploy's
+# launch carries no --ops at all.
+grep -Eq "app-launch 'admin' '[^']*' --ops" "$calls" &&
+	fail 'deploy handed the ops capability to an App that never asked for it'
+launcher_ops_mounts=$(grep -c 'src=/var/lib/ajo-ops/requests' "$launcher_source")
+[ "$launcher_ops_mounts" -eq 1 ] ||
+	fail 'the launcher does not confine the ops FIFO to one assignment'
+grep -Fq 'ops_mount="--mount type=bind,src=/var/lib/ajo-ops/requests,dst=/ajo/ops/requests --mount type=bind,src=/var/lib/ajo-logs,dst=/ajo/logs,ro=true "' "$launcher_source" ||
+	fail 'the launcher ops bundle is not the FIFO writable plus the logs tree read-only'
 ok 'deploy keeps the ops capability out of a plain deploy'
 
-# And when asked, it is the FIFO file alone, writable: the directory would
-# expose whatever the agent ever keeps beside it, and a read-only FIFO is a
-# capability that cannot be exercised while looking granted.
+# And when asked, the capability travels as the one literal into the one
+# launcher; the bundle's exact shape (FIFO writable and file-only, logs tree
+# read-only) was pinned against the launcher source above.
 run_deploy "$archive" "$key" ajo-ops@host admin --ops
 [ "$deploy_status" -eq 0 ] || fail 'deploy with --ops failed'
-grep -Fq -- 'src=/var/lib/ajo-ops/requests,dst=/ajo/ops/requests' "$calls" ||
-	fail 'deploy with --ops did not mount the request FIFO'
-grep -Eq -- 'src=/var/lib/ajo-ops/requests[^ ]*ro=true' "$calls" &&
-	fail 'deploy mounted the request FIFO read-only'
-grep -Eq -- 'src=/var/lib/ajo-ops,dst=' "$calls" &&
-	fail 'deploy mounted the whole ops directory instead of the FIFO'
-# The read half of the bundle: every App's log, strictly read-only. Writable
-# would let the admin rewrite the evidence it exists to show.
-grep -Fq -- 'src=/var/lib/ajo-logs,dst=/ajo/logs,ro=true' "$calls" ||
-	fail 'deploy with --ops did not mount the logs tree read-only'
-ok 'deploy hands the ops FIFO only when asked, writable, and file-only'
+grep -Eq "app-launch 'admin' 'localhost/admin:v[1-9][0-9]*' --ops$" "$calls" ||
+	fail 'deploy with --ops did not hand the capability to the launcher'
+ok 'deploy hands the ops capability only when asked, through the launcher'
 
 grep -Fq 'podman load' "$calls" || fail 'deploy did not sideload the image'
 grep -Fq 'podman pull' "$calls" && fail 'deploy pulled from a registry'
@@ -285,7 +306,7 @@ grep -Eq "podman tag 'localhost/admin:0' 'localhost/admin:v[1-9][0-9]*'" "$calls
 	fail 'deploy did not version the loaded image under its own tag'
 grep -Fq "podman rmi 'localhost/admin:0'" "$calls" ||
 	fail 'deploy left the moving build tag behind'
-grep -Eq "podman run .*'localhost/admin:v[1-9][0-9]*'" "$calls" ||
+grep -Eq "app-launch 'admin' 'localhost/admin:v[1-9][0-9]*'" "$calls" ||
 	fail 'deploy ran something other than the versioned tag'
 ok 'deploy versions on arrival and runs the version, never the moving tag'
 
@@ -309,7 +330,7 @@ run_deploy "$archive" "$key" ajo-ops@host admin --ops-please
 [ "$deploy_status" -ne 0 ] || fail 'deploy accepted a fifth argument it does not know'
 grep -Fq 'only fifth argument is --ops' "$test_root/err" ||
 	fail 'deploy did not name the one admissible fifth argument'
-grep -Fq 'podman run' "$calls" &&
+grep -Fq 'app-launch' "$calls" &&
 	fail 'deploy started an App for an --ops typo it had already rejected'
 ok 'deploy admits exactly one fifth literal and refuses its typos'
 
@@ -339,7 +360,7 @@ unset AJO_FAKE_NAME_TAKEN
 inspect_at=$(grep -n 'podman inspect' "$calls" | head -1 | cut -d: -f1)
 load_at=$(grep -n 'podman load' "$calls" | head -1 | cut -d: -f1)
 stop_at=$(grep -n "podman rm -f 'admin'" "$calls" | head -1 | cut -d: -f1)
-run_at=$(grep -n 'podman run' "$calls" | head -1 | cut -d: -f1)
+run_at=$(grep -n 'app-launch' "$calls" | head -1 | cut -d: -f1)
 [ -n "$inspect_at" ] && [ -n "$load_at" ] && [ -n "$stop_at" ] && [ -n "$run_at" ] ||
 	fail 'replace deploy is missing one of inspect/load/stop/run'
 [ "$inspect_at" -lt "$stop_at" ] ||
@@ -363,7 +384,7 @@ grep -Fq "'sha256:aabbccddee'" "$calls" ||
 	fail 'the failed replace did not start the previous version back by image id'
 grep -Fq 'previous version' "$test_root/err" ||
 	fail 'the failed replace did not report the way back it took'
-run_count=$(grep -c 'podman run' "$calls")
+run_count=$(grep -c 'app-launch' "$calls")
 [ "$run_count" -eq 2 ] ||
 	fail "the failed replace ran $run_count containers, not new-then-previous"
 ok 'a replace that never answers rolls back to the recorded id, and still fails'

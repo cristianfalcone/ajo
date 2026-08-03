@@ -64,7 +64,25 @@ test('the client refuses what it can prove before touching the wire', () => {
 	expect(() => ops.request('start', 'demo-')).toThrow('invalid app name')
 })
 
+// The argument exists for exactly one verb. A tag outside the minted shape
+// is refused here, and a verb that takes no argument refuses one instead of
+// silently dropping it -- a dropped argument would leave the caller
+// believing it took effect.
+test('activate demands a minted tag, and no other verb accepts an argument', () => {
+	for (const bad of [undefined, '', 'v0', 'v01', 'latest', 'deploy', 'v1.2', 'v-1']) {
+		expect(() => ops.request('activate', 'demo', bad), String(bad)).toThrow('invalid version tag')
+	}
+	expect(() => ops.request('restart', 'demo', 'v100')).toThrow('takes no argument')
+
+	const id = ops.request('activate', 'demo', 'v1785757788')
+	expect(readFileSync(wire, 'utf8')).toContain(`ajo.ops.request/v1\t${id}\tactivate\tdemo\tv1785757788\n`)
+})
+
 test('a valid request is one schema-lined TSV write carrying a fresh id', () => {
+	// The stand-in is a regular file, so an earlier test's longer write
+	// leaves a tail behind position zero; the exact-equality below needs a
+	// clean slate. The real FIFO has no such memory.
+	writeFileSync(wire, '')
 	const id = ops.request('restart', 'demo')
 
 	expect(id).toMatch(/^[0-9a-f]{16}$/)
@@ -125,4 +143,20 @@ test('remove without the typed name is refused before the wire, with it it rides
 	const sent = await attempt({ verb: 'remove', app: 'demo', confirm: 'demo' }) as { id: string }
 	expect(sent.id).toMatch(/^[0-9a-f]{16}$/)
 	expect(readFileSync(wire, 'utf8')).toContain(`\t${sent.id}\tremove\tdemo\n`)
+})
+
+test('the operate action carries the activate tag through, and 400s a bad one', async () => {
+	const attempt = (body: Record<string, string | undefined>) =>
+		handler.actions.operate({ user: { id: 1, abilities: ['*'] }, body } as never)
+
+	try {
+		await attempt({ verb: 'activate', app: 'demo', arg: 'latest' })
+		throw new Error('expected a refusal')
+	} catch (error) {
+		expect((error as { status?: number }).status).toBe(400)
+		expect((error as { message?: string }).message).toContain('version tag')
+	}
+
+	const sent = await attempt({ verb: 'activate', app: 'demo', arg: 'v100' }) as { id: string }
+	expect(readFileSync(wire, 'utf8')).toContain(`\t${sent.id}\tactivate\tdemo\tv100\n`)
 })

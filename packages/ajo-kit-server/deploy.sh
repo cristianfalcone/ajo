@@ -81,22 +81,15 @@ remote() {
 # that ran with different hardening would not be a restore. Defined this
 # early because the cleanup trap may need it while dying.
 #
-# k8s-file at a pinned path: the log outlives the container (a crashed App
-# still has a post-mortem), `podman logs` keeps working, and the admin can
-# follow the file through its read-only mount. max-size is the whole
-# retention story -- podman truncates the ONE file in place when it fills;
-# there is no rotation into numbered siblings to pretend otherwise.
+# The flags themselves live on the HOST, in the image's app-launch: the
+# moment the ops agent's activate verb became a second launcher of App
+# containers, the run line moved into the image next to the vhost that
+# names the port -- two tools each holding half a copy of the hardening
+# would drift into two security postures for the same App. What this
+# script keeps is the health gate and the way back; what the App runs
+# WITH is the image's word. test/deploy.test.sh holds the two together.
 launch() {
-	remote "podman run -d --name '$app' \
-	$ops_mount--mount type=bind,src=/var/lib/ajo-state,dst=/ajo/state,ro=true \
-	--mount type=bind,src=/var/lib/ajo-data/$app,dst=/ajo/data \
-	--log-driver k8s-file \
-	--log-opt path=/var/lib/ajo-logs/$app/ctr.log \
-	--log-opt max-size=4mb \
-	--cap-drop=ALL --security-opt=no-new-privileges \
-	--read-only --tmpfs /tmp:size=8m \
-	-p 127.0.0.1:$APP_PORT:$APP_PORT \
-	'$1'" >/dev/null
+	remote "/usr/local/libexec/ajo/app-launch '$app' '$1'${ops:+ --ops}" >/dev/null
 }
 
 answers() {
@@ -246,10 +239,6 @@ remote "mkdir -p -m 0750 '/var/lib/ajo-data/$app' && podman unshare chown 1000 '
 log 'preparing the log directory'
 remote "mkdir -p '/var/lib/ajo-logs/$app' && podman unshare sh -c \"chgrp 1000 '/var/lib/ajo-logs/$app' && chmod 2755 '/var/lib/ajo-logs/$app'\"" >/dev/null ||
 	die 'cannot prepare the App log directory'
-
-ops_mount=
-[ -z "$ops" ] ||
-	ops_mount="--mount type=bind,src=/var/lib/ajo-ops/requests,dst=/ajo/ops/requests --mount type=bind,src=/var/lib/ajo-logs,dst=/ajo/logs,ro=true "
 
 # The moment of no overlap: one name, one port, so the old version has to
 # leave before the new one can listen. Everything after this line is why
