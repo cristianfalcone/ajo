@@ -1151,6 +1151,12 @@ case $declared_directory in
 esac
 [ "$authority_stages" = "$directory_stages" ] ||
 	fail 'the declared ACME authority and directory disagree about staging'
+# The authority is production, by decision (2026-08-03): staging certificates
+# cannot be looked at behind the .dev HSTS preload, so every live session went
+# through a tunnel. A quiet revert to staging would bring the tunnel back
+# without a word -- this pin makes the choice loud.
+[ "$declared_directory" = 'https://acme-v02.api.letsencrypt.org/directory' ] ||
+	fail 'the declared ACME directory is not Let'"'"'s Encrypt production'
 # Source text matched literally: the point is that first boot passes the declared
 # constants rather than any literal of its own.
 # shellcheck disable=SC2016

@@ -1967,14 +1967,17 @@ dmi_serial_path=/sys/class/dmi/id/product_serial
 # rendered into ONE configuration, used by the ONE scheduled renewal. No flag, no
 # default to diverge from -- that divergence was a real defect: the daily hook
 # ran with no argument, no argument meant production, and the production path had
-# never executed anywhere, not live and not in a test. Every certificate this
-# project has obtained came from staging.
+# never executed anywhere, not live and not in a test.
 #
-# Staging until the production path is exercised. Flipping it is a rebuild, which
-# is the right weight: which CA vouches for a host is part of what the image is,
-# and a running host should not be able to change it.
-AJO_ACME_AUTHORITY=letsencrypt-staging
-AJO_ACME_DIRECTORY=https://acme-staging-v02.api.letsencrypt.org/directory
+# Production since 2026-08-03 (Owner decision): staging certificates cannot be
+# looked at -- .dev sits in the HSTS preload, so a browser refuses the panel by
+# name and every live session went through a tunnel instead. A real certificate
+# is the same price and exercises the path the product will actually run.
+# Flipping is still a rebuild, which is the right weight: which CA vouches for a
+# host is part of what the image is, and a running host should not be able to
+# change it. Rate limits fit the canary cadence (5 duplicate certs a week).
+AJO_ACME_AUTHORITY=letsencrypt
+AJO_ACME_DIRECTORY=https://acme-v02.api.letsencrypt.org/directory
 IMDS_BASE_URL=http://169.254.169.254/metadata/v1
 IMDS_ATTEMPT_LIMIT=3
 IMDS_CONNECT_TIMEOUT_SECONDS=1
