@@ -215,11 +215,36 @@ grep -Fq -- '--userns=keep-id' "$calls" &&
 	fail 'deploy mapped the App onto the operator account'
 ok 'deploy never maps a tenant onto the operator uid'
 
+# The App's log is a pinned k8s-file with its size cap: the file outlives the
+# container, and max-size IS the retention story -- podman truncates the one
+# file in place; nothing here may imply numbered siblings that do not exist.
+grep -Fq -- '--log-driver k8s-file' "$calls" ||
+	fail 'deploy did not pin the k8s-file log driver'
+grep -Fq -- '--log-opt path=/var/lib/ajo-logs/admin/ctr.log' "$calls" ||
+	fail 'deploy did not pin the App log to its own leaf'
+grep -Eq -- '--log-opt max-size=[0-9]+[km]b' "$calls" ||
+	fail 'deploy set no size cap on the App log'
+ok 'deploy pins the App log to a capped file the container cannot outgrow'
+
+# conmon writes that file 0640 and no option widens it (measured, podman 5.8).
+# The directory is therefore setgid with the App gid, set INSIDE the user
+# namespace: outside it, chmod silently drops setgid for a group the caller
+# is not in (also measured), and the failure would arrive later as an admin
+# that mounts logs it cannot open. 2755: nothing but conmon writes here.
+grep -Fq 'podman unshare sh -c' "$calls" ||
+	fail 'deploy did not enter the user namespace to prepare the log directory'
+grep -Fq "chgrp 1000 '/var/lib/ajo-logs/admin' && chmod 2755 '/var/lib/ajo-logs/admin'" "$calls" ||
+	fail 'deploy did not make the log directory setgid inside the user namespace'
+ok 'deploy prepares the log leaf so the admin mapped uid can read what conmon writes'
+
 # The typed-ops capability is a mount, not a flag the host-side agent could be
 # talked into. A plain deploy must not carry it -- an App that never asked has
-# no path to the agent at all.
+# no path to the agent at all. The logs tree rides the same bundle: a plain
+# App writes its own log and reads nobody's.
 grep -Fq -- 'src=/var/lib/ajo-ops' "$calls" &&
 	fail 'deploy handed the ops FIFO to an App that never asked for it'
+grep -Eq -- 'src=/var/lib/ajo-logs,dst=' "$calls" &&
+	fail 'deploy handed the logs tree to an App that never asked for it'
 ok 'deploy keeps the ops capability out of a plain deploy'
 
 # And when asked, it is the FIFO file alone, writable: the directory would
@@ -233,6 +258,10 @@ grep -Eq -- 'src=/var/lib/ajo-ops/requests[^ ]*ro=true' "$calls" &&
 	fail 'deploy mounted the request FIFO read-only'
 grep -Eq -- 'src=/var/lib/ajo-ops,dst=' "$calls" &&
 	fail 'deploy mounted the whole ops directory instead of the FIFO'
+# The read half of the bundle: every App's log, strictly read-only. Writable
+# would let the admin rewrite the evidence it exists to show.
+grep -Fq -- 'src=/var/lib/ajo-logs,dst=/ajo/logs,ro=true' "$calls" ||
+	fail 'deploy with --ops did not mount the logs tree read-only'
 ok 'deploy hands the ops FIFO only when asked, writable, and file-only'
 
 grep -Fq 'podman load' "$calls" || fail 'deploy did not sideload the image'

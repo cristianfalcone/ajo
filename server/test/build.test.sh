@@ -425,6 +425,7 @@ assert_mode "$guest_root/var/lib/ajo" 700
 assert_mode "$guest_root/var/lib/ajo-state" 755
 assert_mode "$guest_root/var/lib/ajo-state/apps" 755
 assert_mode "$guest_root/var/lib/ajo-data" 755
+assert_mode "$guest_root/var/lib/ajo-logs" 755
 assert_mode "$guest_root/usr/local/libexec/ajo/apps-projection" 755
 assert_mode "$guest_root/etc/crontabs/ajo-ops" 600
 assert_mode "$guest_root/root" 700

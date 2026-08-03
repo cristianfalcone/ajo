@@ -311,7 +311,10 @@ const AppsTable = ({ self, apps, reported, operable, busy, run, remove }: {
 							<TableRow key={app.name}>
 								<TableCell class={cell}>
 									<span class="flex items-center gap-2">
-										{app.name}
+										{/* The name is the door to the detail screen (Overview,
+										    the App's own log). It exists whenever the row does —
+										    reading about an App needs no capability. */}
+										<a href={`/apps/${app.name}`} class="underline-offset-4 hover:underline">{app.name}</a>
 										<TypographyMuted class="text-xs">{app.image}</TypographyMuted>
 									</span>
 								</TableCell>

@@ -1,0 +1,138 @@
+// The App detail screen renders one name's truth: the row the projection
+// reports, the log conmon wrote, and the words for every absence. Same
+// discipline as the Host screen suite — most assertions guard against the
+// page becoming reassuring.
+
+import { render } from 'ajo/html'
+import { describe, expect, test } from 'vitest'
+import Page from '../src/(app)/apps/[name]/page'
+import { parseAppsState } from '../src/apps'
+import { parseLogWindow } from '../src/logs'
+import type { Detail } from '../src/(app)/apps/[name]/handler'
+
+const projection = (rows: string[]) => [
+	'schema\tajo.apps.state/v1',
+	'generated\t1753747200',
+	'result\tready',
+	'reason\t',
+	...rows,
+	'',
+].join('\n')
+
+const apps = (rows: string[]) => {
+	const parsed = parseAppsState(projection(rows))
+	expect(parsed.kind).toBe('ok')
+	return parsed
+}
+
+const DEMO = 'app\tdemo\tlocalhost/demo:deploy\trunning\t2026-08-02 12:00:00 +0000 UTC\tUp 2 hours'
+
+const logText = [
+	'2026-08-03T10:31:15.000000000+00:00 stdout F listening on 8080',
+	'2026-08-03T10:31:16.000000000+00:00 stderr F something failed',
+	'',
+].join('\n')
+
+const data = (over: Partial<Detail> = {}): Detail => ({
+	name: 'demo',
+	apps: apps([DEMO]),
+	ops: { kind: 'missing' },
+	operable: false,
+	log: parseLogWindow(logText, 4096, true),
+	...over,
+})
+
+const screen = (over: Partial<Detail> = {}) =>
+	render(Page({ params: { name: 'demo' }, loading: false, data: data(over) }))
+
+describe('the loading frame', () => {
+	test('an empty navigation frame is a skeleton, never a report of absence', () => {
+		const html = render(Page({ params: { name: 'demo' }, loading: true, data: undefined }))
+
+		expect(html).toContain('data-slot="skeleton"')
+		expect(html).toContain('aria-busy="true"')
+		expect(html).not.toContain('—')
+	})
+})
+
+describe('the overview', () => {
+	test('a reported row renders its literals, uninterpreted', () => {
+		const html = screen()
+
+		expect(html).toContain('>demo<')
+		expect(html).toContain('localhost/demo:deploy')
+		expect(html).toContain('>running<')
+		expect(html).toContain('Up 2 hours')
+		expect(html).not.toContain('>healthy<')
+	})
+
+	test('an unreported name says so, and offers the log as the post-mortem', () => {
+		const html = screen({ apps: apps([]) })
+
+		expect(html).toContain('Not in the host inventory')
+		expect(html).toContain('post-mortem')
+	})
+
+	test('a degraded projection carries its reason verbatim', () => {
+		const degraded = parseAppsState([
+			'schema\tajo.apps.state/v1',
+			'generated\t1753747200',
+			'result\tdegraded',
+			'reason\tpodman_unavailable',
+			'',
+		].join('\n'))
+		const html = screen({ apps: degraded })
+
+		expect(html).toContain('podman_unavailable')
+	})
+})
+
+describe('the log panel is honest before it is useful', () => {
+	// SSR renders the overview tab; the log states are still asserted through
+	// the panel copy that ships in the page module. The tab switch is client
+	// state, so what the SSR carries is the overview — assert the absence
+	// words never leak into it.
+	test('the overview tab never renders log lines', () => {
+		const html = screen()
+
+		expect(html).not.toContain('listening on 8080')
+	})
+})
+
+describe('what the screen refuses to say', () => {
+	test('no controls render without the capability', () => {
+		const html = screen()
+
+		// The tab pills are controls the page owns; the operate buttons are
+		// not. Without the FIFO there is no Restart/Stop/Start at all.
+		expect(html).not.toContain('>Restart<')
+		expect(html).not.toContain('>Stop<')
+		expect(html).not.toContain('>Start<')
+	})
+
+	test('operate buttons exist exactly when the capability is mounted', () => {
+		const html = screen({ operable: true })
+
+		expect(html).toContain('>Restart<')
+		expect(html).toContain('>Stop<')
+	})
+
+	test('a foreign ops result renders no in-flight strip', () => {
+		const html = screen({
+			ops: {
+				kind: 'ok',
+				record: { generated: 1754000000, id: 'deadbeef00000000', verb: 'restart', app: 'demo', status: 'ok', detail: '' },
+			},
+			operable: true,
+		})
+
+		expect(html).not.toContain('Operation in flight')
+	})
+
+	test('no percentage and no verdict anywhere', () => {
+		for (const html of [screen(), screen({ apps: apps([]) })]) {
+			expect(html).not.toMatch(/\d+(\.\d+)?%/)
+			expect(html).not.toContain('healthy')
+		}
+	})
+})

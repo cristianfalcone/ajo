@@ -150,14 +150,33 @@ log 'preparing the data directory'
 remote "mkdir -p -m 0750 '/var/lib/ajo-data/$app' && podman unshare chown 1000 '/var/lib/ajo-data/$app'" >/dev/null ||
 	die 'cannot prepare the App data directory'
 
+# The log directory. conmon writes the App's k8s-file log 0640, owner-and-
+# group only, and no option changes that -- measured on podman 5.8. So the
+# directory is made setgid with the App gid FROM INSIDE the user namespace
+# (outside it, chmod silently drops setgid for a group the caller is not
+# in -- also measured), and every file conmon creates in it inherits a
+# group whose read bit the admin's mapped uid actually holds. 2755, not
+# 2775: nothing but conmon ever writes here.
+log 'preparing the log directory'
+remote "mkdir -p '/var/lib/ajo-logs/$app' && podman unshare sh -c \"chgrp 1000 '/var/lib/ajo-logs/$app' && chmod 2755 '/var/lib/ajo-logs/$app'\"" >/dev/null ||
+	die 'cannot prepare the App log directory'
+
 ops_mount=
 [ -z "$ops" ] ||
-	ops_mount="--mount type=bind,src=/var/lib/ajo-ops/requests,dst=/ajo/ops/requests "
+	ops_mount="--mount type=bind,src=/var/lib/ajo-ops/requests,dst=/ajo/ops/requests --mount type=bind,src=/var/lib/ajo-logs,dst=/ajo/logs,ro=true "
 
+# k8s-file at a pinned path: the log outlives the container (a crashed App
+# still has a post-mortem), `podman logs` keeps working, and the admin can
+# follow the file through its read-only mount. max-size is the whole
+# retention story -- podman truncates the ONE file in place when it fills;
+# there is no rotation into numbered siblings to pretend otherwise.
 log "running $image"
 remote "podman run -d --name '$app' \
 	$ops_mount--mount type=bind,src=/var/lib/ajo-state,dst=/ajo/state,ro=true \
 	--mount type=bind,src=/var/lib/ajo-data/$app,dst=/ajo/data \
+	--log-driver k8s-file \
+	--log-opt path=/var/lib/ajo-logs/$app/ctr.log \
+	--log-opt max-size=4mb \
 	--cap-drop=ALL --security-opt=no-new-privileges \
 	--read-only --tmpfs /tmp:size=8m \
 	-p 127.0.0.1:$APP_PORT:$APP_PORT \

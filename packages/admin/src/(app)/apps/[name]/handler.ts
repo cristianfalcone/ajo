@@ -1,0 +1,125 @@
+// The App detail screen's reads: the App's row from the same apps projection
+// the Host screen parses, and the App's own log — the k8s-file conmon writes
+// on the host, arriving through the --ops bundle's read-only mount. The kit
+// guard plugin keeps this module out of the client graph.
+//
+// Live like everything else: this route tracks its own topic, and a lazy
+// per-App directory watcher emits on it when conmon writes. The `host` topic
+// is tracked too, so the row updates when the apps projection republishes.
+
+import { closeSync, fstatSync, openSync, readFileSync, readSync, watch, type FSWatcher } from 'node:fs'
+import { join } from 'node:path'
+import type { Head, Request } from 'ajo-kit'
+import { Failure } from 'ajo-kit'
+import { emit } from 'ajo-kit/server'
+import * as ops from '../../../ops'
+import { parseAppsState, type AppsRecord } from '../../../apps'
+import { parseLogWindow, type LogView } from '../../../logs'
+import { operate } from '../../operate'
+
+const APPS = process.env.AJO_APPS_FILE ?? '/ajo/state/apps/apps.tsv'
+const LOGS = process.env.AJO_LOGS_DIR ?? '/ajo/logs'
+
+// The exact pattern deploy.sh holds App names to. A URL segment that does not
+// match never touches the filesystem: the name IS the path component, and
+// validation-before-join is what makes that safe.
+const NAME = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/
+
+/** How much of the file the view holds: the tail window, then a line cap. */
+const WINDOW_BYTES = 64 * 1024
+
+const read = (path: string) => {
+	try { return readFileSync(path, 'utf8') }
+	catch { return undefined }
+}
+
+/** Tails the log without loading the whole capped file into memory. */
+const tail = (path: string): LogView => {
+	let fd: number
+	try { fd = openSync(path, 'r') }
+	catch { return { kind: 'missing' } }
+	try {
+		const size = fstatSync(fd).size
+		const start = Math.max(0, size - WINDOW_BYTES)
+		const buffer = Buffer.alloc(Math.min(size, WINDOW_BYTES))
+		const got = readSync(fd, buffer, 0, buffer.length, start)
+		return parseLogWindow(buffer.toString('utf8', 0, got), size, start === 0)
+	} catch {
+		return { kind: 'missing' }
+	} finally {
+		closeSync(fd)
+	}
+}
+
+// One watcher per App directory, created on first visit, kept for the process
+// lifetime on globalThis so dev reloads find them instead of stacking new
+// ones. conmon's writes are chatty, so the debounce is wider than the state
+// watchers'; the emit is per-App, so only this route's open loaders re-run.
+const DEBOUNCE_MS = 300
+type LogWatchers = { watchers: Map<string, FSWatcher>; channel: { emit: typeof emit } }
+const shared = globalThis as { __ajoAdminLogWatch?: LogWatchers }
+const live = shared.__ajoAdminLogWatch ??= { watchers: new Map(), channel: { emit } }
+live.channel.emit = emit
+
+const observe = (name: string) => {
+	if (live.watchers.has(name)) return
+	try {
+		let settle: ReturnType<typeof setTimeout> | undefined
+		const watcher = watch(join(LOGS, name), () => {
+			if (settle) return
+			settle = setTimeout(() => {
+				settle = undefined
+				live.channel.emit(`app:${name}`)
+			}, DEBOUNCE_MS)
+			settle.unref?.()
+		})
+		watcher.on('error', () => {
+			// A dying watcher (inotify exhaustion, directory gone) must not
+			// leave a stale entry claiming coverage: drop it so the next
+			// visit re-arms, and the sampler-driven host beat still ticks.
+			watcher.close()
+			live.watchers.delete(name)
+		})
+		watcher.unref?.()
+		live.watchers.set(name, watcher)
+	} catch {
+		// Directory absent: the App predates the log leaf, or the logs mount
+		// is not there. The view says so; the next visit tries again.
+	}
+}
+
+export type Detail = {
+	name: string
+	apps: AppsRecord
+	ops: ReturnType<typeof ops.parseOpsResult> | { kind: 'missing' }
+	operable: boolean
+	log: LogView
+}
+
+const OPS = process.env.AJO_OPS_RESULT ?? '/ajo/state/ops/last.tsv'
+
+export async function page(req: Request): Promise<Detail> {
+	const name = String(req.params.name ?? '')
+	if (!NAME.test(name)) throw new Failure(404, 'No such App')
+
+	req.track?.('host')
+	req.track?.(`app:${name}`)
+	observe(name)
+
+	const appsText = read(APPS)
+	const opsText = read(OPS)
+
+	return {
+		name,
+		apps: appsText === undefined ? { kind: 'missing' } : parseAppsState(appsText),
+		ops: opsText === undefined ? { kind: 'missing' } : ops.parseOpsResult(opsText),
+		operable: ops.available(),
+		log: tail(join(LOGS, name, 'ctr.log')),
+	}
+}
+
+export async function head(req: Request): Promise<Head> {
+	return { title: `${String(req.params.name ?? 'App')} · App` }
+}
+
+export const actions = { operate }

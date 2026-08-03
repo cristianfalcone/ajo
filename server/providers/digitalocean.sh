@@ -1201,6 +1201,20 @@ configure_app_data_root() {
 	chown 1000:1000 "$app_data_dir" ||
 		die 'cannot own the guest App data root'
 	set_guest_directory_mode "$app_data_dir" 0755
+
+	# A fourth tree, a fourth direction: conmon writes each App's log here
+	# (k8s-file, one file per App, truncated in place at its size cap) and the
+	# admin reads it through the --ops mount. Neither state (the host did not
+	# publish it) nor data (the App did not choose to write it): it is what
+	# fell out of stdout. Only the root is built in -- the per-App leaf is a
+	# deploy-time fact, created setgid inside the user namespace so the 0640
+	# file conmon insists on inherits a group the admin's mapped uid holds.
+	app_logs_dir=$mount_dir/var/lib/ajo-logs
+	mkdir -p "$app_logs_dir" ||
+		die 'cannot create the guest App logs root'
+	chown 1000:1000 "$app_logs_dir" ||
+		die 'cannot own the guest App logs root'
+	set_guest_directory_mode "$app_logs_dir" 0755
 }
 
 configure_apps_projection() {
@@ -4526,6 +4540,7 @@ inspect_guest_directories() {
 	inspect_guest_directory "$mount_dir/var/lib/ajo-state" 0755 0:0
 	inspect_guest_directory "$mount_dir/var/lib/ajo-state/apps" 0755 1000:1000
 	inspect_guest_directory "$mount_dir/var/lib/ajo-data" 0755 1000:1000
+	inspect_guest_directory "$mount_dir/var/lib/ajo-logs" 0755 1000:1000
 	inspect_guest_directory "$mount_dir/home/ajo-ops" 0700 1000:1000
 	inspect_guest_directory "$mount_dir/home/ajo-ops/.ssh" 0700 1000:1000
 }
