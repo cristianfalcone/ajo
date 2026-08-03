@@ -199,6 +199,10 @@ while [ "$attempt" -le 30 ]; do
 		# refresh warns and never fails a deploy that already answered.
 		remote '/usr/local/libexec/ajo/apps-projection' 2>/dev/null ||
 			warn 'could not refresh the apps projection; the next cron minute will'
+		# The load changed what images exist, so the same courtesy: the Deploy
+		# tab reflects this version now instead of at the next cron minute.
+		remote '/usr/local/libexec/ajo/images-projection' 2>/dev/null ||
+			warn 'could not refresh the images projection; the next cron minute will'
 		exit 0
 	fi
 	attempt=$((attempt + 1))

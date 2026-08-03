@@ -1322,6 +1322,7 @@ AJO_APPS_PROJECTION
 		'# see the operator rootless podman state, which root cannot. The data' \
 		'# projection rides the same identity for the group-read walk grant.' \
 		'* * * * * /usr/local/libexec/ajo/apps-projection' \
+		'* * * * * /usr/local/libexec/ajo/images-projection' \
 		'*/5 * * * * /usr/local/libexec/ajo/data-projection' \
 		> "$operator_crontab" ||
 		die 'cannot write the guest operator crontab'
@@ -1334,6 +1335,9 @@ AJO_APPS_PROJECTION
 	grep -Fqx '*/5 * * * * /usr/local/libexec/ajo/data-projection' \
 		"$operator_crontab" ||
 		die 'guest operator crontab does not schedule the data projection'
+	grep -Fqx '* * * * * /usr/local/libexec/ajo/images-projection' \
+		"$operator_crontab" ||
+		die 'guest operator crontab does not schedule the images projection'
 }
 
 configure_data_projection() {
@@ -1526,6 +1530,114 @@ AJO_DATA_PROJECTION
 	set_guest_file_mode "$data_projection_path" 0755
 	"$BUSYBOX" ash -n "$data_projection_path" ||
 		die 'guest data projection executable has invalid ash syntax'
+}
+
+configure_images_projection() {
+	# Which versions ever arrived, as a projection: what podman images knows,
+	# published where every tenant can read it. This is the read half of the
+	# App detail's Deploy tab -- there is no version registry yet (kit deploy
+	# refuses to replace, so one name holds one tag), and this projection is
+	# deliberately built first: the activate/rollback write half has to have
+	# something true to stand on before it exists.
+	images_state_dir=$mount_dir/var/lib/ajo-state/images
+	if [ -e "$images_state_dir" ] || [ -L "$images_state_dir" ]; then
+		die 'guest images projection directory path is already in use'
+	fi
+	mkdir -m 0755 "$images_state_dir" ||
+		die 'cannot create the guest images projection directory'
+	chown 1000:1000 "$images_state_dir" ||
+		die 'cannot own the guest images projection directory'
+	set_guest_directory_mode "$images_state_dir" 0755
+
+	images_projection_path=$mount_dir/usr/local/libexec/ajo/images-projection
+	[ ! -L "$images_projection_path" ] ||
+		die 'guest images projection path is a symlink'
+	cat > "$images_projection_path" <<'AJO_IMAGES_PROJECTION'
+#!/bin/sh
+# Runs as ajo-ops from /etc/crontabs/ajo-ops, once a minute, and gets poked
+# by a deploy the moment a load lands. Publishes what podman images knows.
+# Two row kinds, both verbatim podman output:
+#
+#     image    <repository> <tag> <id> <created> <size>
+#     dangling <id> <created> <size>
+#
+# A replaced load leaves its predecessor unnamed -- podman moves the tag and
+# the old image becomes <none>:<none>. Nothing can say which App it belonged
+# to, so the projection does not pretend to: dangling rows carry no name.
+set -eu
+LC_ALL=C
+export LC_ALL
+
+state_dir=/var/lib/ajo-state/images
+state_path=$state_dir/images.tsv
+lock_path=$state_dir/.lock
+
+[ -d "$state_dir" ] || exit 1
+
+# One writer at a time; an overlapping run is skipped, never queued.
+exec 9> "$lock_path"
+flock -n 9 || exit 0
+
+generated=$(date -u +%s)
+case $generated in
+	[1-9][0-9]*) ;;
+	*) exit 1 ;;
+esac
+
+publish() {
+	projection_temp=$(mktemp "$state_dir/.ajo.images.XXXXXX") || exit 1
+	if ! printf '%s\n' "$1" > "$projection_temp" ||
+		! chmod 0644 "$projection_temp"
+	then
+		rm -f -- "$projection_temp"
+		exit 1
+	fi
+	mv -f -- "$projection_temp" "$state_path"
+}
+
+degrade() {
+	publish "schema	ajo.images.state/v1
+generated	$generated
+result	degraded
+reason	$1"
+	exit 0
+}
+
+images=$(timeout 45 podman images --all --no-trunc \
+	--format '{{.Repository}}	{{.Tag}}	{{.ID}}	{{.CreatedAt}}	{{.Size}}' \
+	2>/dev/null) || degrade podman_unavailable
+
+rows=$(printf '%s\n' "$images" | awk -F '\t' '
+	NF == 0 { next }
+	{
+		if (NF != 5 || $3 == "" || $4 == "" || $5 == "")
+			exit 1
+		if ($1 == "<none>") {
+			print "dangling\t" $3 "\t" $4 "\t" $5
+			next
+		}
+		if ($1 !~ /^[A-Za-z0-9][A-Za-z0-9\/_.-]*$/ || $2 == "")
+			exit 1
+		print "image\t" $0
+	}
+') || degrade images_format_invalid
+
+header="schema	ajo.images.state/v1
+generated	$generated
+result	ready
+reason	"
+if [ -n "$rows" ]; then
+	publish "$header
+$rows"
+else
+	publish "$header"
+fi
+AJO_IMAGES_PROJECTION
+	chown 0:0 "$images_projection_path" ||
+		die 'cannot own the guest images projection executable'
+	set_guest_file_mode "$images_projection_path" 0755
+	"$BUSYBOX" ash -n "$images_projection_path" ||
+		die 'guest images projection executable has invalid ash syntax'
 }
 
 configure_ops_agent() {
@@ -4407,6 +4519,7 @@ configure_boot_access() {
 	configure_rootless_runtime
 	configure_apps_projection
 	configure_data_projection
+	configure_images_projection
 	configure_ops_agent
 	configure_app_data_root
 	configure_metadata_route

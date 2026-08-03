@@ -313,6 +313,7 @@ chown() {
 				"$AJO_TEST_GUEST_ROOT/etc/periodic/daily/ajo-renew-cert" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/apps-projection" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/data-projection" | \
+				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/images-projection" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/ops-agent" | \
 				"$AJO_TEST_GUEST_ROOT/etc/crontabs/ajo-ops")
 				return 0
@@ -915,6 +916,36 @@ grep -Fq "'' | *[!a-z0-9-]* | -* | *-" "$data_projection" ||
 	fail 'the data projection does not hold app leaves to the deploy pattern'
 grep -Fq 'eval' "$data_projection" &&
 	fail 'the data projection contains an eval' || :
+
+# The images projection: what versions ever arrived, published verbatim.
+# The read half of the Deploy tab, built before any activate/rollback write
+# half exists to lean on it. A replaced load's predecessor is unnamed, and
+# the projection must say so instead of guessing an owner for it.
+images_projection=$guest_root/usr/local/libexec/ajo/images-projection
+[ -f "$images_projection" ] && [ -x "$images_projection" ] ||
+	fail 'sealed image images projection is missing or not executable'
+assert_mode "$guest_root/var/lib/ajo-state/images" 755
+grep -Fqx '* * * * * /usr/local/libexec/ajo/images-projection' \
+	"$guest_root/etc/crontabs/ajo-ops" ||
+	fail 'the operator crontab does not schedule the images projection'
+grep -Fq 'schema	ajo.images.state/v1' "$images_projection" ||
+	fail 'the images projection does not declare its schema'
+grep -Fq 'flock -n 9' "$images_projection" ||
+	fail 'the images projection does not guard against overlapping runs'
+# Literal source text under test, not expansions here.
+# shellcheck disable=SC2016
+{
+	grep -Fq 'mktemp "$state_dir/.ajo.images.XXXXXX"' "$images_projection" ||
+		fail 'the images projection does not stage through mktemp'
+	grep -Fq 'mv -f -- "$projection_temp" "$state_path"' "$images_projection" ||
+		fail 'the images projection does not publish by rename'
+	grep -Fq 'print "dangling\t" $3' "$images_projection" ||
+		fail 'the images projection does not publish unnamed images as dangling'
+}
+grep -Fq 'degrade podman_unavailable' "$images_projection" ||
+	fail 'the images projection does not fail closed when podman is unavailable'
+grep -Fq 'eval' "$images_projection" &&
+	fail 'the images projection contains an eval' || :
 
 # The typed operations agent: the write half of the admin channel. These
 # contracts pin what makes it safe -- the closed verb set, the strict

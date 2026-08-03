@@ -8,6 +8,7 @@ import { describe, expect, test } from 'vitest'
 import Page from '../src/(app)/apps/[name]/page'
 import { parseAppsState } from '../src/apps'
 import { parseLogWindow } from '../src/logs'
+import { parseImagesState } from '../src/images'
 import { parseUsageState } from '../src/usage'
 import type { Detail } from '../src/(app)/apps/[name]/handler'
 
@@ -46,6 +47,14 @@ const data = (over: Partial<Detail> = {}): Detail => ({
 		'result\tready',
 		'reason\t',
 		'data\tdemo\t.\t167936\t6\t1785756040\tcomplete',
+		'',
+	].join('\n')),
+	images: parseImagesState([
+		'schema\tajo.images.state/v1',
+		'generated\t1785757788',
+		'result\tready',
+		'reason\t',
+		'image\tlocalhost/demo\tdeploy\tsha256:d529dd0c6e55\t2026-08-03 09:00:00 +0000 UTC\t168 MB',
 		'',
 	].join('\n')),
 	...over,
@@ -107,13 +116,15 @@ describe('the log panel is honest before it is useful', () => {
 		expect(html).not.toContain('listening on 8080')
 	})
 
-	test('the three tab pills exist, and only the overview panel ships in SSR', () => {
+	test('the four tab pills exist, and only the overview panel ships in SSR', () => {
 		const html = screen()
 
 		expect(html).toContain('>Overview<')
 		expect(html).toContain('>Logs<')
 		expect(html).toContain('>Data<')
+		expect(html).toContain('>Deploy<')
 		expect(html).not.toContain('167936')
+		expect(html).not.toContain('168 MB')
 	})
 })
 

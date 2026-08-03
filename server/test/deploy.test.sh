@@ -130,6 +130,8 @@ ok 'deploy succeeds when the App answers'
 # paint from "within a minute" into "now".
 grep -Fq 'apps-projection' "$calls" ||
 	fail 'deploy did not refresh the host apps projection'
+grep -Fq 'images-projection' "$calls" ||
+	fail 'deploy did not refresh the host images projection after the load'
 ok 'deploy refreshes the apps projection after the App answers'
 
 # The one that would be invisible in production and catastrophic on a Droplet: a

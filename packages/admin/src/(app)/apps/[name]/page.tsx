@@ -186,6 +186,121 @@ const UsageLine = ({ row, label }: { row: UsageRow; label?: string }) => (
 	</TableRow>
 )
 
+// The read half of Deploy: which versions ever arrived, verbatim from the
+// host's images projection. There is no version registry yet — kit deploy
+// refuses to replace a running App, so one name holds one tag — and this
+// tab says exactly that instead of drawing a timeline nothing recorded.
+const DeployPanel = ({ data }: { data: Detail }) => {
+	if (data.images.kind === 'missing') return (
+		<Alert variant="warning">
+			<span data-slot="alert-icon" class="i-lucide-file-question" />
+			<AlertTitle>No images projection yet</AlertTitle>
+			<AlertDescription>
+				<span>
+					Nothing readable at <TypographyInlineCode>/ajo/state/images/images.tsv</TypographyInlineCode>. The
+					host rewrites it once a minute; a host running an image from before this projection never will.
+				</span>
+			</AlertDescription>
+		</Alert>
+	)
+
+	if (data.images.kind === 'invalid') return (
+		<Alert variant="danger">
+			<span data-slot="alert-icon" class="i-lucide-triangle-alert" />
+			<AlertTitle>Unrecognized images projection</AlertTitle>
+			<AlertDescription>
+				<span>
+					Expected <TypographyInlineCode>ajo.images.state/v1</TypographyInlineCode>, found{' '}
+					<TypographyInlineCode>{data.images.schema || DASH}</TypographyInlineCode>. The inventory is treated
+					as absent.
+				</span>
+			</AlertDescription>
+		</Alert>
+	)
+
+	if (data.images.record.result === 'degraded') return (
+		<Alert variant="danger">
+			<span data-slot="alert-icon" class="i-lucide-triangle-alert" />
+			<AlertTitle>Images projection degraded</AlertTitle>
+			<AlertDescription>
+				<TypographyInlineCode>{data.images.record.reason || DASH}</TypographyInlineCode>
+			</AlertDescription>
+		</Alert>
+	)
+
+	const row = rowOf(data)
+	const mine = data.images.record.images.filter(image => image.repository === `localhost/${data.name}`)
+	const orphans = data.images.record.dangling.length
+
+	return (
+		<div class="flex flex-col gap-4">
+			<Card>
+				<CardHeader>
+					<CardTitle>Versions on this host</CardTitle>
+					<CardDescription>
+						what podman images reports for <TypographyInlineCode>{`localhost/${data.name}`}</TypographyInlineCode> —
+						there is no version registry yet, so one name holds one tag
+					</CardDescription>
+				</CardHeader>
+				<CardContent>
+					{mine.length === 0 ? (
+						<TypographyMuted>
+							No image of this name is on the host. If the App runs anyway, its image was
+							retagged or removed after the container started.
+						</TypographyMuted>
+					) : (
+						<Table>
+							<TableHeader>
+								<TableRow>
+									<TableHead>Tag</TableHead>
+									<TableHead>Image id</TableHead>
+									<TableHead>Created</TableHead>
+									<TableHead class="text-right">Size</TableHead>
+									<TableHead>State</TableHead>
+								</TableRow>
+							</TableHeader>
+							<TableBody>
+								{mine.map(image => (
+									<TableRow>
+										<TableCell class={cell}>{image.tag}</TableCell>
+										<TableCell class={`${cell} whitespace-normal break-all`}>{image.id.replace('sha256:', '').slice(0, 12)}</TableCell>
+										<TableCell class={cell}>{image.created}</TableCell>
+										<TableCell class={`${cell} text-right`}>{image.size}</TableCell>
+										<TableCell>
+											{row && row.image === `${image.repository}:${image.tag}`
+												? <Chip variant="success">running now</Chip>
+												: <Chip variant="outline">on host</Chip>}
+										</TableCell>
+									</TableRow>
+								))}
+							</TableBody>
+						</Table>
+					)}
+				</CardContent>
+			</Card>
+			<Card>
+				<CardHeader>
+					<CardTitle>How a version arrives</CardTitle>
+				</CardHeader>
+				<CardContent class="flex flex-col gap-2">
+					<TypographyMuted class="leading-relaxed">
+						<TypographyInlineCode>kit deploy</TypographyInlineCode> sideloads the image over SSH — the
+						browser never transports one, and the host trusts no registry. Deploy refuses to replace a
+						running App: stop and remove it deliberately first, then deploy the new version under the
+						same name; its data directory survives and is found again.
+					</TypographyMuted>
+					{orphans > 0 && (
+						<TypographyMuted class="leading-relaxed">
+							{orphans} unnamed image{orphans === 1 ? '' : 's'} on the host: a replaced load leaves its
+							predecessor without a name, and nothing can say which App it belonged to.
+						</TypographyMuted>
+					)}
+				</CardContent>
+			</Card>
+		</div>
+	)
+}
+
 const Overview = ({ data }: { data: Detail }) => {
 	const row = rowOf(data)
 
@@ -242,7 +357,7 @@ const Screen: Stateful<{ data: Detail }> = function* (args) {
 	let pending: string | undefined
 	let done: { verb: string; status: string; detail: string } | undefined
 
-	const show = (next: 'overview' | 'logs' | 'data') => {
+	const show = (next: 'overview' | 'logs' | 'data' | 'deploy') => {
 		tab = next
 		this.next()
 	}
@@ -330,6 +445,8 @@ const Screen: Stateful<{ data: Detail }> = function* (args) {
 							set:onclick={() => show('logs')}>Logs</Button>
 						<Button type="button" size="sm" variant={tab === 'data' ? 'secondary' : 'ghost'}
 							set:onclick={() => show('data')}>Data</Button>
+						<Button type="button" size="sm" variant={tab === 'deploy' ? 'secondary' : 'ghost'}
+							set:onclick={() => show('deploy')}>Deploy</Button>
 					</span>
 					<span class="inline-flex gap-1.5">
 						{tab === 'logs' && data.log.kind === 'ok' && (
@@ -361,7 +478,9 @@ const Screen: Stateful<{ data: Detail }> = function* (args) {
 					? <Overview data={data} />
 					: tab === 'logs'
 						? <LogPanel log={log} paused={!follow} />
-						: <DataPanel data={data} />}
+						: tab === 'data'
+							? <DataPanel data={data} />
+							: <DeployPanel data={data} />}
 			</div>
 		)
 	}
