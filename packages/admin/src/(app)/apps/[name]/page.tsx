@@ -14,7 +14,9 @@ import { Skeleton } from 'ajo-ui-playa/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from 'ajo-ui-playa/table'
 import { TypographyH2, TypographyInlineCode, TypographyMuted } from 'ajo-ui-playa/typography'
 import type { PageArgs } from 'ajo-kit'
+import { bytesApprox } from '../../../host'
 import type { LogLine, LogView } from '../../../logs'
+import type { UsageRow } from '../../../usage'
 import type { Detail } from './handler'
 
 const DASH = '—'
@@ -22,6 +24,8 @@ const DASH = '—'
 const cell = 'font-mono text-xs'
 
 const kib = (bytes: number) => `${Math.max(1, Math.round(bytes / 1024))} KiB`
+
+const stamp = (epoch?: number) => epoch === undefined ? DASH : `${new Date(epoch * 1000).toISOString().slice(0, 19)}Z`
 
 // What the inventory has to say about this one name, reduced to a row or the
 // reason there is none. A missing row is not an error page: the log file can
@@ -84,6 +88,104 @@ const LogPanel = ({ log, paused }: { log: LogView; paused: boolean }) => {
 	)
 }
 
+// What is eating the disk, for this one App: the host's du projection,
+// rewritten every five minutes. Read-only on purpose — no browser, no
+// upload, no delete; data leaves this host by backup.
+const DataPanel = ({ data }: { data: Detail }) => {
+	if (data.usage.kind === 'missing') return (
+		<Alert variant="warning">
+			<span data-slot="alert-icon" class="i-lucide-file-question" />
+			<AlertTitle>No data projection yet</AlertTitle>
+			<AlertDescription>
+				<span>
+					Nothing readable at <TypographyInlineCode>/ajo/state/data/data.tsv</TypographyInlineCode>. The host
+					writes it every five minutes; a host running an image from before this projection never will.
+				</span>
+			</AlertDescription>
+		</Alert>
+	)
+
+	if (data.usage.kind === 'invalid') return (
+		<Alert variant="danger">
+			<span data-slot="alert-icon" class="i-lucide-triangle-alert" />
+			<AlertTitle>Unrecognized data projection</AlertTitle>
+			<AlertDescription>
+				<span>
+					Expected <TypographyInlineCode>ajo.data.state/v1</TypographyInlineCode>, found{' '}
+					<TypographyInlineCode>{data.usage.schema || DASH}</TypographyInlineCode>. The measurement is treated
+					as absent.
+				</span>
+			</AlertDescription>
+		</Alert>
+	)
+
+	if (data.usage.record.result === 'degraded') return (
+		<Alert variant="danger">
+			<span data-slot="alert-icon" class="i-lucide-triangle-alert" />
+			<AlertTitle>Data projection degraded</AlertTitle>
+			<AlertDescription>
+				<TypographyInlineCode>{data.usage.record.reason || DASH}</TypographyInlineCode>
+			</AlertDescription>
+		</Alert>
+	)
+
+	const rows = data.usage.record.rows.filter(row => row.app === data.name)
+	const total = rows.find(row => row.path === '.')
+	const entries = rows.filter(row => row.path !== '.')
+
+	return (
+		<Card>
+			<CardHeader>
+				<CardTitle>Data</CardTitle>
+				<CardDescription>
+					du over this App's data tree, measured by the host every five minutes. Read-only: data
+					leaves this host by backup, not by browser.
+				</CardDescription>
+			</CardHeader>
+			<CardContent>
+				{rows.length === 0 ? (
+					<TypographyMuted>
+						No measurement for this App: its data directory was absent at the last walk.
+					</TypographyMuted>
+				) : (
+					<Table>
+						<TableHeader>
+							<TableRow>
+								<TableHead>Path</TableHead>
+								<TableHead class="text-right">On disk</TableHead>
+								<TableHead class="text-right">Items</TableHead>
+								<TableHead>Modified</TableHead>
+								<TableHead>Coverage</TableHead>
+							</TableRow>
+						</TableHeader>
+						<TableBody>
+							{total && <UsageLine row={total} label="everything" />}
+							{entries.map(row => <UsageLine row={row} />)}
+						</TableBody>
+					</Table>
+				)}
+			</CardContent>
+		</Card>
+	)
+}
+
+const UsageLine = ({ row, label }: { row: UsageRow; label?: string }) => (
+	<TableRow>
+		<TableCell class={cell}>{label ?? row.path}</TableCell>
+		<TableCell class={`${cell} text-right`}>
+			{row.bytes === undefined ? DASH : bytesApprox(row.bytes)}
+		</TableCell>
+		<TableCell class={`${cell} text-right`}>{row.items === undefined ? DASH : row.items}</TableCell>
+		<TableCell class={cell}>{stamp(row.modified)}</TableCell>
+		<TableCell>
+			{/* partial is a fact worth a chip: something went uncounted (an
+			    unreadable subtree, a name TSV cannot carry, or a breakdown
+			    past the cap) — the totals row stays true regardless. */}
+			{row.coverage === 'partial' ? <Chip variant="outline">partial</Chip> : <Chip variant="secondary">complete</Chip>}
+		</TableCell>
+	</TableRow>
+)
+
 const Overview = ({ data }: { data: Detail }) => {
 	const row = rowOf(data)
 
@@ -140,7 +242,7 @@ const Screen: Stateful<{ data: Detail }> = function* (args) {
 	let pending: string | undefined
 	let done: { verb: string; status: string; detail: string } | undefined
 
-	const show = (next: 'overview' | 'logs') => {
+	const show = (next: 'overview' | 'logs' | 'data') => {
 		tab = next
 		this.next()
 	}
@@ -226,6 +328,8 @@ const Screen: Stateful<{ data: Detail }> = function* (args) {
 							set:onclick={() => show('overview')}>Overview</Button>
 						<Button type="button" size="sm" variant={tab === 'logs' ? 'secondary' : 'ghost'}
 							set:onclick={() => show('logs')}>Logs</Button>
+						<Button type="button" size="sm" variant={tab === 'data' ? 'secondary' : 'ghost'}
+							set:onclick={() => show('data')}>Data</Button>
 					</span>
 					<span class="inline-flex gap-1.5">
 						{tab === 'logs' && data.log.kind === 'ok' && (
@@ -253,7 +357,11 @@ const Screen: Stateful<{ data: Detail }> = function* (args) {
 					</TypographyMuted>
 				)}
 
-				{tab === 'overview' ? <Overview data={data} /> : <LogPanel log={log} paused={!follow} />}
+				{tab === 'overview'
+					? <Overview data={data} />
+					: tab === 'logs'
+						? <LogPanel log={log} paused={!follow} />
+						: <DataPanel data={data} />}
 			</div>
 		)
 	}
@@ -274,8 +382,9 @@ export default ({ data, loading }: PageArgs<Detail>) => loading && !data ? (
 			<div>
 				<TypographyH2 class="border-b-0">{data.name}</TypographyH2>
 				<TypographyMuted>
-					one App on this host · reads <TypographyInlineCode>/ajo/state/apps/apps.tsv</TypographyInlineCode> and{' '}
-					<TypographyInlineCode>{`/ajo/logs/${data.name}/ctr.log`}</TypographyInlineCode>
+					one App on this host · reads <TypographyInlineCode>/ajo/state/apps/apps.tsv</TypographyInlineCode>,{' '}
+					<TypographyInlineCode>{`/ajo/logs/${data.name}/ctr.log`}</TypographyInlineCode> and{' '}
+					<TypographyInlineCode>/ajo/state/data/data.tsv</TypographyInlineCode>
 				</TypographyMuted>
 			</div>
 			{(() => {

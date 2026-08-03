@@ -341,8 +341,11 @@ const AppsTable = ({ self, apps, reported, operable, busy, run, remove }: {
 													    `podman rm` refuses a running container, so the
 													    button mirrors what the host will actually do —
 													    and the admin can never remove itself, because it
-													    cannot click after its own stop. */}
-													<Button type="button" size="sm" variant="danger-ghost" disabled={busy}
+													    cannot click after its own stop. danger-ghost plus
+													    the edge shortcut = the outline look in danger; a
+													    text-danger utility over the outline variant would
+													    lose to its text-foreground (same-property order). */}
+													<Button type="button" size="sm" variant="danger-ghost" class="edge" disabled={busy}
 														set:onclick={() => remove(app.name)}>Remove</Button>
 												</>
 											)}

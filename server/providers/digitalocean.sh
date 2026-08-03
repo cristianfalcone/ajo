@@ -1319,8 +1319,10 @@ AJO_APPS_PROJECTION
 		die 'guest operator crontab path is a symlink'
 	printf '%s\n' \
 		'# BusyBox crond runs this file as ajo-ops: the apps projection must' \
-		'# see the operator rootless podman state, which root cannot.' \
+		'# see the operator rootless podman state, which root cannot. The data' \
+		'# projection rides the same identity for the group-read walk grant.' \
 		'* * * * * /usr/local/libexec/ajo/apps-projection' \
+		'*/5 * * * * /usr/local/libexec/ajo/data-projection' \
 		> "$operator_crontab" ||
 		die 'cannot write the guest operator crontab'
 	chown 0:0 "$operator_crontab" ||
@@ -1329,6 +1331,201 @@ AJO_APPS_PROJECTION
 	grep -Fqx '* * * * * /usr/local/libexec/ajo/apps-projection' \
 		"$operator_crontab" ||
 		die 'guest operator crontab does not schedule the apps projection'
+	grep -Fqx '*/5 * * * * /usr/local/libexec/ajo/data-projection' \
+		"$operator_crontab" ||
+		die 'guest operator crontab does not schedule the data projection'
+}
+
+configure_data_projection() {
+	# What is eating the disk, as a projection: du over each App's data leaf,
+	# published where every tenant can read it. It answers the one question
+	# the App detail's Data tab exists for, and nothing else -- no browser,
+	# no upload, no delete; data leaves this host by backup. ajo-ops can walk
+	# the leaves because deploy.sh makes them 0750 with the operator group,
+	# exactly the walk-in-to-carry-a-backup grant this reuses.
+	data_state_dir=$mount_dir/var/lib/ajo-state/data
+	if [ -e "$data_state_dir" ] || [ -L "$data_state_dir" ]; then
+		die 'guest data projection directory path is already in use'
+	fi
+	mkdir -m 0755 "$data_state_dir" ||
+		die 'cannot create the guest data projection directory'
+	chown 1000:1000 "$data_state_dir" ||
+		die 'cannot own the guest data projection directory'
+	set_guest_directory_mode "$data_state_dir" 0755
+
+	data_projection_path=$mount_dir/usr/local/libexec/ajo/data-projection
+	[ ! -L "$data_projection_path" ] ||
+		die 'guest data projection path is a symlink'
+	cat > "$data_projection_path" <<'AJO_DATA_PROJECTION'
+#!/bin/sh
+# Runs as ajo-ops from /etc/crontabs/ajo-ops, every five minutes -- du is a
+# real walk, not a podman question, and five-minute-old disk usage is still
+# the truth about disk usage. Fail-closed like every projection: what cannot
+# be measured publishes as absence or as a degraded record, never as a zero.
+#
+# Row shape, one kind:  data <app> <path> <bytes> <items> <modified> <coverage>
+# path `.` is the App's whole leaf; other rows are its top-level entries.
+# coverage `partial` means something was not counted -- an unreadable subtree,
+# or an entry whose name TSV cannot carry (skipped by name, counted in the
+# totals: du walked it even though no row names it).
+set -eu
+LC_ALL=C
+export LC_ALL
+
+data_root=/var/lib/ajo-data
+state_dir=/var/lib/ajo-state/data
+state_path=$state_dir/data.tsv
+lock_path=$state_dir/.lock
+entry_cap=64
+
+[ -d "$state_dir" ] || exit 1
+
+# One writer at a time; an overlapping run is skipped, never queued.
+exec 9> "$lock_path"
+flock -n 9 || exit 0
+
+generated=$(date -u +%s)
+case $generated in
+	[1-9][0-9]*) ;;
+	*) exit 1 ;;
+esac
+
+publish() {
+	projection_temp=$(mktemp "$state_dir/.ajo.data.XXXXXX") || exit 1
+	if ! printf '%s\n' "$1" > "$projection_temp" ||
+		! chmod 0644 "$projection_temp"
+	then
+		rm -f -- "$projection_temp"
+		exit 1
+	fi
+	mv -f -- "$projection_temp" "$state_path"
+}
+
+degrade() {
+	publish "schema	ajo.data.state/v1
+generated	$generated
+result	degraded
+reason	$1"
+	exit 0
+}
+
+[ -d "$data_root" ] || degrade data_root_missing
+
+# du prints what it could total even when a subtree refused it; the nonzero
+# exit is what downgrades coverage. A du that printed nothing measurable is
+# absence, spelled `-`, never 0.
+measure() {
+	measured_coverage=complete
+	measured_kib=$(du -sk -- "$1" 2>/dev/null | awk 'NR == 1 { print $1 }') ||
+		measured_coverage=partial
+	case $measured_kib in
+		'' | *[!0-9]*) measured_kib=- ; measured_coverage=partial ;;
+	esac
+	measured_items=$(find "$1" -mindepth 1 2>/dev/null | wc -l) ||
+		measured_coverage=partial
+	case $measured_items in
+		'' | *[!0-9]*) measured_items=- ; measured_coverage=partial ;;
+	esac
+	measured_modified=$(stat -c %Y -- "$1" 2>/dev/null) || measured_modified=-
+	case $measured_modified in
+		[1-9][0-9]*) ;;
+		*) measured_modified=- ;;
+	esac
+	if [ "$measured_kib" = - ]; then
+		measured_bytes=-
+	else
+		measured_bytes=$((measured_kib * 1024))
+	fi
+}
+
+rows=''
+append() {
+	if [ -n "$rows" ]; then
+		rows="$rows
+$1"
+	else
+		rows=$1
+	fi
+}
+
+for app_dir in "$data_root"/*/; do
+	[ -d "$app_dir" ] || continue
+	app=${app_dir%/}
+	app=${app##*/}
+	# The deploy name pattern. A leaf that matches nothing a deploy could
+	# have created is not an App and gets no row.
+	case $app in
+		'' | *[!a-z0-9-]* | -* | *-) continue ;;
+	esac
+
+	measure "$app_dir"
+	app_bytes=$measured_bytes
+	app_items=$measured_items
+	app_modified=$measured_modified
+	app_coverage=$measured_coverage
+
+	entry_rows=''
+	entry_count=0
+	# find, not a glob: dotfiles included, and a name with a newline shows
+	# up as garbage paths that fail their own stat instead of hiding.
+	entries=$(find "$app_dir" -mindepth 1 -maxdepth 1 2>/dev/null) ||
+		app_coverage=partial
+	old_ifs=$IFS
+	IFS='
+'
+	for entry in $entries; do
+		IFS=$old_ifs
+		name=${entry##*/}
+		case $name in
+			'' | *[!A-Za-z0-9._-]*)
+				# TSV cannot carry this name. The totals above already
+				# counted it; only the breakdown is short.
+				app_coverage=partial
+				IFS='
+'
+				continue
+				;;
+		esac
+		if [ "$entry_count" -ge "$entry_cap" ]; then
+			app_coverage=partial
+			IFS='
+'
+			continue
+		fi
+		entry_count=$((entry_count + 1))
+		measure "$entry"
+		append_row="data	$app	$name	$measured_bytes	$measured_items	$measured_modified	$measured_coverage"
+		if [ -n "$entry_rows" ]; then
+			entry_rows="$entry_rows
+$append_row"
+		else
+			entry_rows=$append_row
+		fi
+		IFS='
+'
+	done
+	IFS=$old_ifs
+
+	append "data	$app	.	$app_bytes	$app_items	$app_modified	$app_coverage"
+	[ -z "$entry_rows" ] || append "$entry_rows"
+done
+
+header="schema	ajo.data.state/v1
+generated	$generated
+result	ready
+reason	"
+if [ -n "$rows" ]; then
+	publish "$header
+$rows"
+else
+	publish "$header"
+fi
+AJO_DATA_PROJECTION
+	chown 0:0 "$data_projection_path" ||
+		die 'cannot own the guest data projection executable'
+	set_guest_file_mode "$data_projection_path" 0755
+	"$BUSYBOX" ash -n "$data_projection_path" ||
+		die 'guest data projection executable has invalid ash syntax'
 }
 
 configure_ops_agent() {
@@ -4209,6 +4406,7 @@ configure_boot_access() {
 
 	configure_rootless_runtime
 	configure_apps_projection
+	configure_data_projection
 	configure_ops_agent
 	configure_app_data_root
 	configure_metadata_route

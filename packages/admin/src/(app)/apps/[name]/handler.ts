@@ -15,10 +15,12 @@ import { emit } from 'ajo-kit/server'
 import * as ops from '../../../ops'
 import { parseAppsState, type AppsRecord } from '../../../apps'
 import { parseLogWindow, type LogView } from '../../../logs'
+import { parseUsageState, type UsageRecord } from '../../../usage'
 import { operate } from '../../operate'
 
 const APPS = process.env.AJO_APPS_FILE ?? '/ajo/state/apps/apps.tsv'
 const LOGS = process.env.AJO_LOGS_DIR ?? '/ajo/logs'
+const DATA = process.env.AJO_DATA_FILE ?? '/ajo/state/data/data.tsv'
 
 // The exact pattern deploy.sh holds App names to. A URL segment that does not
 // match never touches the filesystem: the name IS the path component, and
@@ -94,6 +96,7 @@ export type Detail = {
 	ops: ReturnType<typeof ops.parseOpsResult> | { kind: 'missing' }
 	operable: boolean
 	log: LogView
+	usage: UsageRecord
 }
 
 const OPS = process.env.AJO_OPS_RESULT ?? '/ajo/state/ops/last.tsv'
@@ -108,6 +111,7 @@ export async function page(req: Request): Promise<Detail> {
 
 	const appsText = read(APPS)
 	const opsText = read(OPS)
+	const usageText = read(DATA)
 
 	return {
 		name,
@@ -115,6 +119,7 @@ export async function page(req: Request): Promise<Detail> {
 		ops: opsText === undefined ? { kind: 'missing' } : ops.parseOpsResult(opsText),
 		operable: ops.available(),
 		log: tail(join(LOGS, name, 'ctr.log')),
+		usage: usageText === undefined ? { kind: 'missing' } : parseUsageState(usageText),
 	}
 }
 

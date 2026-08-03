@@ -33,6 +33,7 @@ import { cpuBusy, parseCpuStat, ring, type CpuSample, type Ring } from '../metri
 const STATE = process.env.AJO_STATE_FILE ?? '/ajo/state/host.tsv'
 const APPS = process.env.AJO_APPS_FILE ?? '/ajo/state/apps/apps.tsv'
 const OPS = process.env.AJO_OPS_RESULT ?? '/ajo/state/ops/last.tsv'
+const DATA = process.env.AJO_DATA_FILE ?? '/ajo/state/data/data.tsv'
 
 // Each source is wrapped on its own. A source that fails yields undefined, which
 // the screen renders as an em dash; it never throws the request, and it never
@@ -88,7 +89,7 @@ const live = shared.__ajoAdminLive ??= (() => {
 		}, DEBOUNCE_MS)
 		settle.unref?.()
 	}
-	for (const dir of new Set([dirname(STATE), dirname(APPS), dirname(OPS)])) {
+	for (const dir of new Set([dirname(STATE), dirname(APPS), dirname(OPS), dirname(DATA)])) {
 		try {
 			const watcher = watch(dir, poke)
 			watcher.on('error', () => { /* the sampler tick covers it */ })

@@ -312,6 +312,7 @@ chown() {
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/renew-cert" | \
 				"$AJO_TEST_GUEST_ROOT/etc/periodic/daily/ajo-renew-cert" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/apps-projection" | \
+				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/data-projection" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/ops-agent" | \
 				"$AJO_TEST_GUEST_ROOT/etc/crontabs/ajo-ops")
 				return 0
@@ -876,6 +877,44 @@ grep -Fq 'flock -n 9' "$apps_projection" ||
 }
 grep -Fq 'degrade podman_unavailable' "$apps_projection" ||
 	fail 'the apps projection does not fail closed when podman is unavailable'
+
+# The data projection: du over each App's data leaf, every five minutes, as
+# ajo-ops -- the group-read walk grant deploy.sh already made for backups.
+# Same publication discipline as every projection, plus the honesty rules
+# du forces: what could not be measured is `-` (never a zero), and a name
+# TSV cannot carry is skipped from the breakdown while the totals still
+# count it -- coverage says `partial` whenever either happened.
+data_projection=$guest_root/usr/local/libexec/ajo/data-projection
+[ -f "$data_projection" ] && [ -x "$data_projection" ] ||
+	fail 'sealed image data projection is missing or not executable'
+assert_mode "$guest_root/var/lib/ajo-state/data" 755
+grep -Fqx '*/5 * * * * /usr/local/libexec/ajo/data-projection' \
+	"$guest_root/etc/crontabs/ajo-ops" ||
+	fail 'the operator crontab does not schedule the data projection'
+grep -Fq 'schema	ajo.data.state/v1' "$data_projection" ||
+	fail 'the data projection does not declare its schema'
+grep -Fq 'flock -n 9' "$data_projection" ||
+	fail 'the data projection does not guard against overlapping runs'
+# Literal source text under test, not expansions here.
+# shellcheck disable=SC2016
+{
+	grep -Fq 'mktemp "$state_dir/.ajo.data.XXXXXX"' "$data_projection" ||
+		fail 'the data projection does not stage through mktemp'
+	grep -Fq 'mv -f -- "$projection_temp" "$state_path"' "$data_projection" ||
+		fail 'the data projection does not publish by rename'
+	grep -Fq 'du -sk -- "$1"' "$data_projection" ||
+		fail 'the data projection does not measure with du'
+	grep -Fq 'measured_kib=- ; measured_coverage=partial' "$data_projection" ||
+		fail 'the data projection does not spell unmeasurable as absence'
+}
+grep -Fq 'degrade data_root_missing' "$data_projection" ||
+	fail 'the data projection does not fail closed without its data root'
+grep -Fq "*[!A-Za-z0-9._-]*" "$data_projection" ||
+	fail 'the data projection does not guard entry names for TSV'
+grep -Fq "'' | *[!a-z0-9-]* | -* | *-" "$data_projection" ||
+	fail 'the data projection does not hold app leaves to the deploy pattern'
+grep -Fq 'eval' "$data_projection" &&
+	fail 'the data projection contains an eval' || :
 
 # The typed operations agent: the write half of the admin channel. These
 # contracts pin what makes it safe -- the closed verb set, the strict

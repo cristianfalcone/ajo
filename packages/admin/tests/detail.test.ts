@@ -8,6 +8,7 @@ import { describe, expect, test } from 'vitest'
 import Page from '../src/(app)/apps/[name]/page'
 import { parseAppsState } from '../src/apps'
 import { parseLogWindow } from '../src/logs'
+import { parseUsageState } from '../src/usage'
 import type { Detail } from '../src/(app)/apps/[name]/handler'
 
 const projection = (rows: string[]) => [
@@ -39,6 +40,14 @@ const data = (over: Partial<Detail> = {}): Detail => ({
 	ops: { kind: 'missing' },
 	operable: false,
 	log: parseLogWindow(logText, 4096, true),
+	usage: parseUsageState([
+		'schema\tajo.data.state/v1',
+		'generated\t1785756040',
+		'result\tready',
+		'reason\t',
+		'data\tdemo\t.\t167936\t6\t1785756040\tcomplete',
+		'',
+	].join('\n')),
 	...over,
 })
 
@@ -96,6 +105,15 @@ describe('the log panel is honest before it is useful', () => {
 		const html = screen()
 
 		expect(html).not.toContain('listening on 8080')
+	})
+
+	test('the three tab pills exist, and only the overview panel ships in SSR', () => {
+		const html = screen()
+
+		expect(html).toContain('>Overview<')
+		expect(html).toContain('>Logs<')
+		expect(html).toContain('>Data<')
+		expect(html).not.toContain('167936')
 	})
 })
 
