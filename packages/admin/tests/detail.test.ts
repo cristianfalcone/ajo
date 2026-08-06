@@ -71,6 +71,12 @@ describe('the loading frame', () => {
 		expect(html).toContain('aria-busy="true"')
 		expect(html).not.toContain('—')
 	})
+
+	test('no payload is a skeleton even when loading reads false, never a blank', () => {
+		const html = render(Page({ params: { name: 'demo' }, loading: false, data: undefined }))
+
+		expect(html).toContain('data-slot="skeleton"')
+	})
 })
 
 describe('the overview', () => {

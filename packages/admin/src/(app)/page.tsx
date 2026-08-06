@@ -560,8 +560,12 @@ const ABSENT: [string, string][] = [
 //
 // The one navigation frame that arrives empty renders as a skeleton of this
 // screen's real shape — never as em dashes, which would claim the host
-// reported absence when nothing has been asked yet.
-export default ({ data, loading }: PageArgs<Data>) => loading && !data ? (
+// reported absence when nothing has been asked yet. `!data` alone, not
+// `loading && !data`: hydration and navigation both pass frames where
+// loading already reads false while no payload has landed (the "No boot
+// record" flash, seen live 2026-08-06), and an absent payload is never a
+// report the host made.
+export default ({ data }: PageArgs<Data>) => !data ? (
 	<main class="mx-auto flex max-w-6xl flex-col gap-6 px-6 py-8" aria-busy="true">
 		<div class="flex flex-col gap-2">
 			<Skeleton class="h-8 w-32" />

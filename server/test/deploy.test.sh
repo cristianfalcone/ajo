@@ -183,6 +183,16 @@ agreeing_proxies=$(grep -o -F "proxy_pass http://127.0.0.1:$deploy_port;" "$imag
 	fail "the image proxies to a port deploy does not publish: $agreeing_proxies of $image_proxies vhosts agree on $deploy_port"
 ok 'deploy publishes the exact port the image vhost proxies to'
 
+# Every proxying vhost must switch buffering off: nginx's default pools SSE
+# beats in its proxy buffer, and the panel's freshness chip reads the pooled
+# silence as a dead stream. Found live 2026-08-06, the first session that
+# looked at the panel through nginx instead of the tunnel; verified fixed by
+# hot-patch on the same host before teardown.
+buffering_off=$(grep -o -F 'proxy_buffering off;' "$image_subject" | wc -l)
+[ "$buffering_off" -eq "$image_proxies" ] ||
+	fail "only $buffering_off of $image_proxies proxying vhosts switch buffering off"
+ok 'every vhost lets the SSE stream flush per event'
+
 # The loopback story has a third leg: the admin's documented access path is an
 # ssh tunnel to this same port, and sshd's PermitOpen must name it -- an image
 # that publishes on loopback but refuses the tunnel serves nobody without DNS.

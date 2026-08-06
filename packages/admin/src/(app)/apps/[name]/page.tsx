@@ -538,7 +538,10 @@ const Screen: Stateful<{ data: Detail }> = function* (args) {
 	}
 }
 
-export default ({ data, loading }: PageArgs<Detail>) => loading && !data ? (
+// `!data` alone: an absent payload is a loading frame (hydration and
+// navigation both pass them with loading already false — live 2026-08-06),
+// never a report of absence.
+export default ({ data }: PageArgs<Detail>) => !data ? (
 	<main class="mx-auto flex max-w-6xl flex-col gap-6 px-6 py-8" aria-busy="true">
 		<div class="flex flex-col gap-2">
 			<Skeleton class="h-8 w-40" />
@@ -547,7 +550,7 @@ export default ({ data, loading }: PageArgs<Detail>) => loading && !data ? (
 		<Skeleton class="h-9 w-64" />
 		<Skeleton class="h-72" />
 	</main>
-) : data ? (
+) : (
 	<main class="mx-auto flex max-w-6xl flex-col gap-6 px-6 py-8">
 		<header class="flex items-start justify-between gap-4">
 			<div>
@@ -567,4 +570,4 @@ export default ({ data, loading }: PageArgs<Detail>) => loading && !data ? (
 		</header>
 		<Screen data={data} />
 	</main>
-) : null
+)

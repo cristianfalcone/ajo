@@ -301,6 +301,19 @@ describe('the loading frame and the operations column', () => {
 		expect(html).not.toContain('—')
 	})
 
+	// The bug this pins was seen live 2026-08-06: hydration passes a frame
+	// with loading already false and no payload, and the page rendered the
+	// full "No boot record" state — claiming the host reported absence when
+	// nothing had been asked yet. An absent payload is a loading frame,
+	// whatever `loading` says.
+	test('no payload is a skeleton even when loading reads false', () => {
+		const html = render(Page({ params: {}, loading: false, data: undefined }))
+
+		expect(html).toContain('data-slot="skeleton"')
+		expect(html).not.toContain('No boot record')
+		expect(html).not.toContain('—')
+	})
+
 	const withOps = (operable: boolean) => render(Page({
 		params: {},
 		loading: false,

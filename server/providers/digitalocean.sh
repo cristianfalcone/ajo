@@ -2205,6 +2205,7 @@ renew_temp=$renew_site.ajo
 	"	location / {" \
 	"		proxy_pass http://127.0.0.1:8080;" \
 	"		proxy_http_version 1.1;" \
+	"		proxy_buffering off;" \
 	"		proxy_set_header Host \$host;" \
 	"		proxy_set_header X-Forwarded-For \$remote_addr;" \
 	"		proxy_set_header X-Forwarded-Proto \$scheme;" \
@@ -2901,6 +2902,7 @@ render_ingress_site() {
 		"	location / {" \
 		"		proxy_pass http://127.0.0.1:8080;" \
 		"		proxy_http_version 1.1;" \
+		"		proxy_buffering off;" \
 		"		proxy_set_header Host \$host;" \
 		"		proxy_set_header X-Forwarded-For \$remote_addr;" \
 		"		proxy_set_header X-Forwarded-Proto \$scheme;" \
