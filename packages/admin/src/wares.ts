@@ -52,6 +52,20 @@ export const party = partyOf(projection(), {
 	origins: process.env.AJO_ORIGINS,
 })
 
+/** What APP_URL should be for this party, or undefined to leave it alone. */
+export const appUrlOf = (relying: { rpId: string }) =>
+	relying.rpId === 'localhost' ? undefined : `https://${relying.rpId}`
+
+// The kit's origin(req) refuses to trust a Host header in production —
+// correctly: a spoofed Host must not become the trusted origin — and asks
+// for APP_URL instead. Nothing injects env through the one launcher, so the
+// projection supplies this too, the same one road the rpId and the vhost
+// and the certificate's subject already travel. Found live 2026-08-06: the
+// first no-tunnel ceremony answered 500 on exactly this line's absence.
+// Only when absent, and never for the tunnel's localhost.
+const appUrl = appUrlOf(party)
+if (!process.env.APP_URL && appUrl) process.env.APP_URL = appUrl
+
 auth.passkey.configure({ ...party, name: 'ajo-server admin' })
 
 export default [auth.wares.session(), auth.wares.csrf] satisfies Middleware[]
