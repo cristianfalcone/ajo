@@ -15,6 +15,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from 'a
 import { TypographyH2, TypographyInlineCode, TypographyMuted } from 'ajo-ui-playa/typography'
 import type { PageArgs } from 'ajo-kit'
 import { bytesApprox, duration } from '../../../host'
+import { urlOf } from '../../../ports'
 import { matchLines, type LogLine, type LogView } from '../../../logs'
 import type { UsageRow } from '../../../usage'
 import type { Detail } from './handler'
@@ -332,12 +333,17 @@ const DeployPanel = ({ data, busy, run }: {
 
 const Overview = ({ data }: { data: Detail }) => {
 	const row = rowOf(data)
+	// The claim is the registry's, the name is the boot record's, and the URL
+	// is derived from the two (D24) — nothing per App stores one. Either half
+	// unknown renders an em dash, never a guessed address.
+	const port = data.ports.kind === 'ok' ? data.ports.record.ports.find(claim => claim.app === data.name)?.port : undefined
+	const url = urlOf(data.name, port, data.site)
 
 	return (
 		<Card>
 			<CardHeader>
 				<CardTitle>Reported</CardTitle>
-				<CardDescription>what the host apps projection says about this name, rewritten once a minute</CardDescription>
+				<CardDescription>what the host apps projection and the port registry say about this name, rewritten once a minute</CardDescription>
 			</CardHeader>
 			<CardContent>
 				<Table>
@@ -373,6 +379,16 @@ const Overview = ({ data }: { data: Detail }) => {
 							{/* A total burned since start, never a rate: one sample cannot
 							    honestly rate, and the projection is one sample a minute. */}
 							<TableCell class={cell}>{row?.cpu === undefined ? DASH : duration(row.cpu / 100)}</TableCell>
+						</TableRow>
+						<TableRow>
+							<TableCell class={cell}>port</TableCell>
+							<TableCell class={cell}>{port === undefined ? DASH : String(port)}</TableCell>
+						</TableRow>
+						<TableRow>
+							<TableCell class={cell}>url</TableCell>
+							<TableCell class={cell}>
+								{url ? <a href={url} class="underline-offset-4 hover:underline">{url}</a> : DASH}
+							</TableCell>
 						</TableRow>
 					</TableBody>
 				</Table>
@@ -557,8 +573,9 @@ export default ({ data }: PageArgs<Detail>) => !data ? (
 				<TypographyH2 class="border-b-0">{data.name}</TypographyH2>
 				<TypographyMuted>
 					one App on this host · reads <TypographyInlineCode>/ajo/state/apps/apps.tsv</TypographyInlineCode>,{' '}
-					<TypographyInlineCode>{`/ajo/logs/${data.name}/ctr.log`}</TypographyInlineCode> and{' '}
-					<TypographyInlineCode>/ajo/state/data/data.tsv</TypographyInlineCode>
+					<TypographyInlineCode>{`/ajo/logs/${data.name}/ctr.log`}</TypographyInlineCode>,{' '}
+					<TypographyInlineCode>/ajo/state/data/data.tsv</TypographyInlineCode> and{' '}
+					<TypographyInlineCode>/ajo/state/ports/ports.tsv</TypographyInlineCode>
 				</TypographyMuted>
 			</div>
 			{(() => {

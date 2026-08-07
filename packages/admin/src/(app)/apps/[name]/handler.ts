@@ -17,12 +17,16 @@ import { parseAppsState, type AppsRecord } from '../../../apps'
 import { parseLogWindow, type LogView } from '../../../logs'
 import { parseImagesState, type ImagesRecord } from '../../../images'
 import { parseUsageState, type UsageRecord } from '../../../usage'
+import { parseHostState, publicName } from '../../../host'
+import { parsePortsState, type PortsRecord } from '../../../ports'
 import { operate } from '../../operate'
 
 const APPS = process.env.AJO_APPS_FILE ?? '/ajo/state/apps/apps.tsv'
 const LOGS = process.env.AJO_LOGS_DIR ?? '/ajo/logs'
 const DATA = process.env.AJO_DATA_FILE ?? '/ajo/state/data/data.tsv'
 const IMAGES = process.env.AJO_IMAGES_FILE ?? '/ajo/state/images/images.tsv'
+const STATE = process.env.AJO_STATE_FILE ?? '/ajo/state/host.tsv'
+const PORTS = process.env.AJO_PORTS_FILE ?? '/ajo/state/ports/ports.tsv'
 
 // The exact pattern deploy.sh holds App names to. A URL segment that does not
 // match never touches the filesystem: the name IS the path component, and
@@ -100,6 +104,11 @@ export type Detail = {
 	log: LogView
 	usage: UsageRecord
 	images: ImagesRecord
+	/** The port registry: the loopback port this App's name keeps for life. */
+	ports: PortsRecord
+	/** The host's public name, when the boot record carries one (D24: the
+	 * App's URL is derived from it, never stored anywhere per App). */
+	site?: string
 }
 
 const OPS = process.env.AJO_OPS_RESULT ?? '/ajo/state/ops/last.tsv'
@@ -116,6 +125,9 @@ export async function page(req: Request): Promise<Detail> {
 	const opsText = read(OPS)
 	const usageText = read(DATA)
 	const imagesText = read(IMAGES)
+	const portsText = read(PORTS)
+	const hostText = read(STATE)
+	const host = hostText === undefined ? undefined : parseHostState(hostText)
 
 	return {
 		name,
@@ -125,6 +137,8 @@ export async function page(req: Request): Promise<Detail> {
 		log: tail(join(LOGS, name, 'ctr.log')),
 		usage: usageText === undefined ? { kind: 'missing' } : parseUsageState(usageText),
 		images: imagesText === undefined ? { kind: 'missing' } : parseImagesState(imagesText),
+		ports: portsText === undefined ? { kind: 'missing' } : parsePortsState(portsText),
+		site: host?.kind === 'ok' ? publicName(host.record.hostname) : undefined,
 	}
 }
 

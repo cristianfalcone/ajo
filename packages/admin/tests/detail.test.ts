@@ -9,6 +9,7 @@ import Page from '../src/(app)/apps/[name]/page'
 import { parseAppsState } from '../src/apps'
 import { parseLogWindow } from '../src/logs'
 import { parseImagesState } from '../src/images'
+import { parsePortsState } from '../src/ports'
 import { parseUsageState } from '../src/usage'
 import type { Detail } from '../src/(app)/apps/[name]/handler'
 
@@ -57,8 +58,22 @@ const data = (over: Partial<Detail> = {}): Detail => ({
 		'image\tlocalhost/demo\tdeploy\tsha256:d529dd0c6e55\t2026-08-03 09:00:00 +0000 UTC\t168 MB',
 		'',
 	].join('\n')),
+	ports: { kind: 'missing' },
 	...over,
 })
+
+const registry = (rows: string[]) => {
+	const parsed = parsePortsState([
+		'schema\tajo.ports.state/v1',
+		'generated\t1754500000',
+		'result\tready',
+		'reason\t',
+		...rows,
+		'',
+	].join('\n'))
+	expect(parsed.kind).toBe('ok')
+	return parsed
+}
 
 const screen = (over: Partial<Detail> = {}) =>
 	render(Page({ params: { name: 'demo' }, loading: false, data: data(over) }))
@@ -95,6 +110,30 @@ describe('the overview', () => {
 
 		expect(html).toContain('Not in the host inventory')
 		expect(html).toContain('post-mortem')
+	})
+
+	// D24: the URL is derived from the registry's claim and the host's public
+	// name, never stored per App. The App on the host port rides the host
+	// name itself; everyone else rides `<app>.<host>`.
+	test('port and url derive from the registry claim and the host name', () => {
+		const html = screen({ ports: registry(['port\tdemo\t8081']), site: 'canary.ajo.dev' })
+
+		expect(html).toContain('>8081<')
+		expect(html).toContain('>https://demo.canary.ajo.dev<')
+	})
+
+	test('the App on the host port is served by the host name itself', () => {
+		const html = screen({ ports: registry(['port\tdemo\t8080']), site: 'canary.ajo.dev' })
+
+		expect(html).toContain('>https://canary.ajo.dev<')
+	})
+
+	// Turns red when someone starts guessing: half the derivation is not a
+	// derivation, and an em dash is the page's honest word for it.
+	test('a missing claim or a nameless host renders no URL at all', () => {
+		expect(screen()).not.toContain('https://')
+		expect(screen({ site: 'canary.ajo.dev' })).not.toContain('https://')
+		expect(screen({ ports: registry(['port\tdemo\t8081']) })).not.toContain('https://')
 	})
 
 	test('a degraded projection carries its reason verbatim', () => {

@@ -8,6 +8,7 @@ import { describe, expect, test } from 'vitest'
 import Page from '../src/(app)/page'
 import { parseAppsState, type AppsRecord } from '../src/apps'
 import { parseHostState, type Data, type HostRecord } from '../src/host'
+import { parsePortsState } from '../src/ports'
 
 const record = (result: string, reason: string) => [
 	'schema\tajo.hostimage.state/v1',
@@ -78,6 +79,38 @@ const REPORTED = screen(parse(record('ready', '')), parseApps(projection([
 	'app\tadmin\tlocalhost/admin:deploy\trunning\t2026-07-28 12:00:00 +0000 UTC\tUp 2 hours\t60484\t12345',
 	'app\tdemo\tlocalhost/demo:deploy\texited\t2026-07-28 10:00:00 +0000 UTC\tExited (0) 3 hours ago\t-\t-',
 ])))
+
+const registry = (rows: string[]) => {
+	const parsed = parsePortsState([
+		'schema\tajo.ports.state/v1',
+		'generated\t1754500000',
+		'result\tready',
+		'reason\t',
+		...rows,
+		'',
+	].join('\n'))
+	expect(parsed.kind).toBe('ok')
+	return parsed
+}
+
+// The registry beside a host that has a public name: the one arrangement in
+// which the panel is allowed to print an address it vouches for.
+const named = (hostname: string) => render(Page({
+	params: {},
+	loading: false,
+	data: {
+		...data(
+			parse(record('ready', '').replace('hostname\tajo-server', `hostname\t${hostname}`)),
+			parseApps(projection([
+				'app\tadmin\tlocalhost/admin:deploy\trunning\t2026-07-28 12:00:00 +0000 UTC\tUp 2 hours\t60484\t12345',
+				'app\tblog\tlocalhost/blog:v1754500000\trunning\t2026-08-07 10:00:00 +0000 UTC\tUp 1 hour\t51200\t900',
+			])),
+		),
+		ports: registry(['port\tadmin\t8080', 'port\tblog\t8081']),
+	},
+}))
+
+const NAMED = named('canary.ajo.dev')
 
 const ALL: [string, string][] = [['ready', READY], ['degraded', DEGRADED], ['missing', MISSING]]
 
@@ -392,6 +425,41 @@ describe('the identity check', () => {
 
 	test('the fingerprint itself is shown when there is a record', () => {
 		expect(READY).toContain('SHA256:0Q6bTLrCkKPGVJDLj4C1MoWMSC0kLmqYX1Amof2fdKs')
+	})
+})
+
+describe('the canonical URLs', () => {
+	// D24: the URL is derived from the registry's claim and the boot record's
+	// name — the App on the host port rides the host name itself, everyone
+	// else rides `<app>.<host>`. Turns red if a URL ever gets stored per App
+	// or composed any other way.
+	test('each claimed name shows the URL its claim derives', () => {
+		const rows = NAMED.split('<tr')
+		const admin = rows.find(row => row.includes('/apps/admin'))
+		const blog = rows.find(row => row.includes('/apps/blog'))
+
+		expect(admin).toContain('>https://canary.ajo.dev<')
+		expect(blog).toContain('>https://blog.canary.ajo.dev<')
+	})
+
+	// Turns red when someone starts composing URLs from the App name alone.
+	// No registry means no address: a guessed URL the panel vouches for is
+	// worse than none.
+	test('no registry means no URL, never one guessed from the name', () => {
+		expect(REPORTED).not.toContain('https://')
+	})
+
+	// The same public-name rule the ceremony's rpId rides: a flat hostname
+	// (QEMU's fixture, a bare test host) is not an address the panel may
+	// print, claims or not.
+	test('a flat hostname never becomes a URL even with claims aboard', () => {
+		expect(named('ajo-server')).not.toContain('https://')
+	})
+
+	test('the footer names the registry among its sources', () => {
+		for (const [state, html] of ALL) {
+			expect(html, state).toContain('/ajo/state/ports/ports.tsv')
+		}
 	})
 })
 

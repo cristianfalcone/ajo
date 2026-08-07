@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs'
 import * as auth from 'ajo-kit-auth'
 import type { Middleware } from 'ajo-kit'
 import { db } from './data'
-import { parseHostState } from './host'
+import { parseHostState, publicName } from './host'
 
 auth.configure(() => db())
 
@@ -21,19 +21,13 @@ auth.configure(() => db())
 // with the projection. Exported so the Configuration screen reports the
 // values actually configured, not a copy that could drift.
 export const partyOf = (state: string | undefined, env: { rpId?: string; origins?: string }) => {
+	// The public-name rule lives beside the parser now — the panel's URLs
+	// ride the same predicate, so an rpId the browser would refuse and a URL
+	// the panel would vouch for can never disagree about what a name is.
 	const projected = (() => {
 		if (state === undefined) return undefined
 		const parsed = parseHostState(state)
-		if (parsed.kind !== 'ok') return undefined
-		const name = parsed.record.hostname
-		// A public name has a dot. A flat one (QEMU's fixture, a bare test
-		// host) must not become an rpId the browser will refuse anyway —
-		// and empty labels or edge dashes are not a name at all, the same
-		// refusals first boot applies to the hostname it renders.
-		return name.includes('.') && !name.includes('..') &&
-			/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/.test(name) &&
-			!name.split('.').some(label => label.startsWith('-') || label.endsWith('-'))
-			? name : undefined
+		return parsed.kind === 'ok' ? publicName(parsed.record.hostname) : undefined
 	})()
 
 	return {

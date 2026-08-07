@@ -148,8 +148,10 @@ test('bringing the server up never opens the database', async () => {
 // Re-measured 2026-07-30, with the shell and the People screen aboard: SSR
 // tree 194,684 B (174,310 when auth landed, 86,733 before it), client JS
 // 53,240 B, CSS 57,512 B. Re-measured 2026-08-03 with the App detail route
-// and the data-usage tab aboard: SSR 237,236 B, client JS 67,712 B — a new
-// screen is ordinary growth, and the ceiling moves by re-measuring, never
+// and the data-usage tab aboard: SSR 237,236 B, client JS 67,712 B. Re-
+// measured 2026-08-07 with the port registry and the derived URLs aboard:
+// SSR 255,691 B, client JS 75,947 B, CSS 61,682 B — a new projection on two
+// screens is ordinary growth, and the ceiling moves by re-measuring, never
 // by rounding up until green. The
 // ceilings are those baselines plus margin — not round numbers picked by
 // eye, which is how the old 120,000 ended up 29,000 short of the floating-ui
@@ -162,9 +164,9 @@ test('bringing the server up never opens the database', async () => {
 test('the build stays on the near side of the cliff', () => {
 	const { source } = server()
 
-	expect(Buffer.byteLength(source)).toBeLessThanOrEqual(237_236 + 36_000)
-	expect(assets('.js')).toBeLessThanOrEqual(67_712 + 8_000)
-	expect(assets('.css')).toBeLessThanOrEqual(57_512 + 8_000)
+	expect(Buffer.byteLength(source)).toBeLessThanOrEqual(255_691 + 36_000)
+	expect(assets('.js')).toBeLessThanOrEqual(75_947 + 8_000)
+	expect(assets('.css')).toBeLessThanOrEqual(61_682 + 8_000)
 })
 
 // A ceiling alone let zero bytes of CSS pass: the kit's css injection broke

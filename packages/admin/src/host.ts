@@ -7,6 +7,7 @@
 
 import type { AppsRecord } from './apps'
 import type { Live } from './metrics'
+import type { PortsRecord } from './ports'
 
 /**
  * Everything the screen renders. It lives here, not in handler.ts, so page.tsx
@@ -25,6 +26,8 @@ export type Data = {
 	ops?: import('./ops').OpsRecord
 	/** True when the deploy mounted the request FIFO: the capability itself. */
 	operable?: boolean
+	/** The port registry: which loopback port each App's name keeps for life. */
+	ports?: PortsRecord
 }
 
 /** The nine fields of an `ajo.hostimage.state/v1` projection, in written order. */
@@ -118,6 +121,20 @@ export const parseHostState = (text: string): HostRecord => {
 
 	return { kind: 'ok', record: record as HostState }
 }
+
+/**
+ * The boot record's hostname past the public-name rule, or undefined. One rule
+ * for every use of the name: the ceremony's rpId, APP_URL, and now the URLs
+ * the panel prints. A public name has a dot; a flat one (QEMU's fixture, a
+ * bare test host) must never become a URL the panel vouches for — and empty
+ * labels or edge dashes are not a name at all, the same refusals first boot
+ * applies to the hostname it renders.
+ */
+export const publicName = (name: string | undefined) =>
+	name !== undefined && name.includes('.') && !name.includes('..') &&
+	/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/.test(name) &&
+	!name.split('.').some(label => label.startsWith('-') || label.endsWith('-'))
+		? name : undefined
 
 /** `MemTotal` and `MemAvailable`, both in kB as the kernel reports them. */
 export type Memory = { total: number; available: number }

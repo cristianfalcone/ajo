@@ -20,8 +20,9 @@ import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, Tabl
 import { TypographyH2, TypographyH3, TypographyInlineCode, TypographyMuted, TypographySmall } from 'ajo-ui-playa/typography'
 import type { PageArgs } from 'ajo-kit'
 import type { AppsRecord } from '../apps'
-import { bytesApprox, duration, mib, type Data, type HostState } from '../host'
+import { bytesApprox, duration, mib, publicName, type Data, type HostState } from '../host'
 import { sparkPath } from '../metrics'
+import { urlOf, type PortsRecord } from '../ports'
 
 const DASH = '—'
 
@@ -107,6 +108,8 @@ const Apps: Stateful<{
 	apps: AppsRecord
 	ops?: Data['ops']
 	operable?: boolean
+	ports?: PortsRecord
+	site?: string
 }> = function* (args) {
 
 	const operate = action<{ id?: string }>('operate')
@@ -151,7 +154,7 @@ const Apps: Stateful<{
 	}
 
 	for (args of this) {
-		const { self, apps, ops, operable } = args
+		const { self, apps, ops, operable, ports, site } = args
 		const busy = operate.loading || Boolean(pending)
 		// A per-render const, so the strip's closures hold a string the type
 		// system trusts and the click sends the App the strip was opened for.
@@ -260,13 +263,15 @@ const Apps: Stateful<{
 					busy={busy}
 					run={run}
 					remove={askRemove}
+					ports={ports}
+					site={site}
 				/>
 			</div>
 		)
 	}
 }
 
-const AppsTable = ({ self, apps, reported, operable, busy, run, remove }: {
+const AppsTable = ({ self, apps, reported, operable, busy, run, remove, ports, site }: {
 	self: NonNullable<Data['self']>
 	apps: AppsRecord
 	reported: Extract<AppsRecord, { kind: 'ok' }>['record']['apps']
@@ -274,7 +279,16 @@ const AppsTable = ({ self, apps, reported, operable, busy, run, remove }: {
 	busy: boolean
 	run: (verb: string, app: string) => void
 	remove: (app: string) => void
-}) => (
+	ports?: PortsRecord
+	site?: string
+}) => {
+	// The port registry's claims, keyed by name. The URL is derived from the
+	// claim and the host's public name (D24) — nothing per App stores one, and
+	// when either half is unknown no URL renders: a guessed address the panel
+	// vouches for would be worse than none.
+	const claims = ports?.kind === 'ok' ? new Map(ports.record.ports.map(row => [row.app, row.port])) : undefined
+
+	return (
 		<Card>
 			<CardHeader>
 				<CardTitle>Running</CardTitle>
@@ -317,6 +331,12 @@ const AppsTable = ({ self, apps, reported, operable, busy, run, remove }: {
 										<a href={`/apps/${app.name}`} class="underline-offset-4 hover:underline">{app.name}</a>
 										<TypographyMuted class="text-xs">{app.image}</TypographyMuted>
 									</span>
+									{(() => {
+										const url = urlOf(app.name, claims?.get(app.name), site)
+										return url && (
+											<a href={url} class="mt-0.5 block text-xs text-muted-foreground underline-offset-4 hover:underline">{url}</a>
+										)
+									})()}
 								</TableCell>
 								<TableCell>
 									<Chip variant={app.state === 'running' ? 'success' : 'outline'}>{app.state}</Chip>
@@ -368,7 +388,8 @@ const AppsTable = ({ self, apps, reported, operable, busy, run, remove }: {
 				</Table>
 			</CardContent>
 		</Card>
-)
+	)
+}
 
 const Metric = ({ label, value, sub, note, children }: {
 	label: string
@@ -601,7 +622,14 @@ export default ({ data }: PageArgs<Data>) => !data ? (
 
 		<Record host={data?.host ?? { kind: 'missing' }} />
 
-		<Apps self={data?.self} apps={data?.apps ?? { kind: 'missing' }} ops={data?.ops} operable={data?.operable} />
+		<Apps
+			self={data?.self}
+			apps={data?.apps ?? { kind: 'missing' }}
+			ops={data?.ops}
+			operable={data?.operable}
+			ports={data?.ports}
+			site={data && data.host.kind === 'ok' ? publicName(data.host.record.hostname) : undefined}
+		/>
 
 		<TypographyH3>Not running</TypographyH3>
 		<Table>
@@ -631,6 +659,7 @@ export default ({ data }: PageArgs<Data>) => !data ? (
 				<span class="block">
 					<TypographyInlineCode>/ajo/state/host.tsv</TypographyInlineCode>{' '}
 					<TypographyInlineCode>/ajo/state/apps/apps.tsv</TypographyInlineCode>{' '}
+					<TypographyInlineCode>/ajo/state/ports/ports.tsv</TypographyInlineCode>{' '}
 					<TypographyInlineCode>/proc/meminfo</TypographyInlineCode>{' '}
 					<TypographyInlineCode>/proc/stat</TypographyInlineCode>{' '}
 					<TypographyInlineCode>/proc/uptime</TypographyInlineCode>{' '}
