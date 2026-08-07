@@ -198,7 +198,7 @@ agreeing_proxies=$(grep -o -F "proxy_pass http://127.0.0.1:$deploy_port;" "$imag
 # Every literal-port proxy must still be the base port, and exactly those
 # two variable proxies may exist.
 # shellcheck disable=SC2016
-variable_proxies=$(grep -o -E 'proxy_pass http://127\.0\.0\.1:\$(port|site_port);' "$image_subject" | wc -l)
+variable_proxies=$(grep -o -E 'proxy_pass http://127\.0\.0\.1:\$(port|block_port);' "$image_subject" | wc -l)
 [ "$variable_proxies" -eq 2 ] ||
 	fail "expected exactly two variable-port proxies (the app templates), found $variable_proxies"
 [ "$((agreeing_proxies + variable_proxies))" -eq "$image_proxies" ] ||

@@ -1215,8 +1215,14 @@ renew_cert_body=$(awk '
 	fail 'sealed image renewal wrapper is empty'
 # shellcheck disable=SC2016
 printf '%s\n' "$renew_cert_body" |
-	grep -Fq '"	server_name $renew_name;"' ||
+	grep -Fq '"	server_name $block_name;"' ||
 	fail 'the renewal wrapper no longer writes the server_name line first boot matches'
+# And the host's own block must actually be rendered with the host name, or
+# the runtime file never carries the line discard_foreign_tls matches.
+# shellcheck disable=SC2016
+printf '%s\n' "$renew_cert_body" |
+	grep -Fq 'render_tls_block "$renew_name" 8080' ||
+	fail 'the renewal wrapper does not render the host block first boot matches'
 discard_body=$(function_body discard_foreign_tls) ||
 	fail 'cannot inspect the sealed image foreign TLS discard'
 # shellcheck disable=SC2016
@@ -1258,8 +1264,8 @@ renew_source=$guest_root/usr/local/libexec/ajo/renew-cert
 # are the point.
 # shellcheck disable=SC2016
 for renew_property in \
-	'acme-client $renew_force -f "$renew_config" "$renew_name"' \
-	'ssl_certificate $renew_cert;' \
+	'acme-client $name_force -f "$renew_config" "$domain_name"' \
+	'ssl_certificate /etc/ssl/ajo/$block_name.pem;' \
 	'nginx -s reload'
 do
 	grep -Fq -- "$renew_property" "$renew_source" ||
@@ -1277,18 +1283,17 @@ awk '
 # a bad block does not degrade TLS, it stops nginx and takes plain HTTP with it.
 grep -Fq 'the TLS site does not validate, removing it' "$renew_source" ||
 	fail 'guest renewal wrapper installs a TLS site without validating it'
-# Since the second App, one certificate covers every name the host serves
-# under its own (D24/D25): the wrapper derives the alternative names from
-# the App vhosts, refuses a name that is not strictly under the host (a
-# foreign name would fail its challenge and stall renewal for everyone),
-# forces the issue when the set changed, and never rewrites the authority
-# block -- one authority, one home.
-grep -Fq 'alternative names {' "$renew_source" ||
-	fail 'the renewal wrapper does not carry alternative names'
+# Since the second App, ONE CERTIFICATE PER NAME the host serves: the
+# host's own and one per App -- truly independent, because Apps can belong
+# to different clients: no App's handshake enumerates another's names, and
+# no App's failed challenge stalls anyone else's renewal (the loop
+# continues, the failure is reported by name). A name not strictly under
+# the host is refused loudly, a block that changed shape over an existing
+# certificate is forced, and the authority block is never rewritten.
 grep -Fq 'names a host it does not belong to' "$renew_source" ||
-	fail 'the renewal wrapper accepts foreign names onto the shared certificate'
-grep -Fq 'renew_force=-F' "$renew_source" ||
-	fail 'a changed name set does not force the issue'
+	fail 'the renewal wrapper accepts foreign names into the certificate set'
+grep -Fq 'name_force=-F' "$renew_source" ||
+	fail 'a changed domain block does not force the issue'
 grep -Fq 'the configuration carries no authority to preserve' "$renew_source" ||
 	fail 'the renewal wrapper would render a configuration with no authority'
 # Literal source text under test, not expansions here.
@@ -1296,7 +1301,13 @@ grep -Fq 'the configuration carries no authority to preserve' "$renew_source" ||
 {
 	grep -Fq 'sign with %s' "$renew_source" ||
 		fail 'the renewal wrapper does not sign with the preserved authority'
+	grep -Fq 'for domain_name in $renew_name$app_names; do' "$renew_source" ||
+		fail 'the renewal wrapper does not renew per name'
+	grep -Fq 'acme-client failed (%s) for %s' "$renew_source" ||
+		fail 'a per-name failure does not name its name'
 }
+grep -Fq 'renew_failed=yes' "$renew_source" ||
+	fail 'the renewal wrapper does not track per-name failures'
 
 # The daily hook exists so scheduling costs no crontab edit: alpine-baselayout
 # already run-parts /etc/periodic/daily.
