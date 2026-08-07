@@ -2348,7 +2348,11 @@ configure_tls_renewal() {
 	[ ! -L "$renew_path" ] || die 'guest renewal path is a symlink'
 	cat > "$renew_path" <<'AJO_RENEW_CERT'
 #!/bin/sh
-# Renew the host certificate, and only touch nginx when there is something new.
+# Renew the host certificate -- ONE certificate for every name this host
+# serves under its own (D24/D25): the host name plus each App vhost's name
+# ride the same certificate as alternative names. Only a custom domain would
+# ever get a certificate of its own. Touch nginx only when there is
+# something new.
 #
 #   renew-cert
 #
@@ -2361,6 +2365,11 @@ configure_tls_renewal() {
 # and 1 when it failed. Those three are the whole design: reload on 0, do nothing
 # on 2, and fail loudly on 1 without reloading -- a reload after a failed renewal
 # is how a working certificate gets replaced by nothing.
+#
+# When the set of names changed since the configuration was written, the
+# domain block is re-rendered and the issue is FORCED: a new App's name must
+# reach the certificate now, not at the next expiry. The authority block is
+# never rewritten here -- one authority, one home, preserved verbatim.
 set -u
 
 renew_config=/etc/acme-client.conf
@@ -2385,7 +2394,89 @@ renew_cert=/etc/ssl/ajo/$renew_name.pem
 renew_key=/etc/ssl/ajo/$renew_name.key
 renew_site=/etc/nginx/http.d/20-tls.conf
 
-/usr/bin/acme-client -f "$renew_config" "$renew_name"
+# Every App name this host serves, read from the vhosts root itself rendered
+# (fixed templates, never App-supplied text). A name that is not strictly
+# one App label under the host is refused loudly instead of skipped: a
+# foreign name in the request would fail its challenge and stall renewal
+# for every name on the certificate.
+app_names=
+for app_site in /etc/nginx/http.d/30-app-*.conf; do
+	[ -f "$app_site" ] || continue
+	site_name=$(/bin/busybox awk \
+		'$1 == "server_name" { gsub(";", "", $2); print $2; exit }' \
+		"$app_site") || site_name=
+	site_label=${site_name%".$renew_name"}
+	if [ "$site_label" = "$site_name" ]; then
+		printf '[ajo] [error] renew-cert: %s names a host it does not belong to\n' \
+			"$app_site" >&2
+		exit 1
+	fi
+	case $site_label in
+		'' | *[!a-z0-9-]* | -* | *-)
+			printf '[ajo] [error] renew-cert: %s carries an invalid app label\n' \
+				"$app_site" >&2
+			exit 1
+			;;
+	esac
+	app_names="$app_names $site_name"
+done
+
+# What the certificate should cover versus what the configuration says it
+# covers. The comparison is textual and order-stable: the vhost glob sorts.
+wanted_names=$renew_name$app_names
+current_names=$(/bin/busybox awk '
+	$1 == "domain" && $NF == "{" { printf "%s", $2 }
+	$1 == "alternative" && $2 == "names" {
+		for (i = 4; i <= NF; i++) if ($i != "}") printf " %s", $i
+	}
+' "$renew_config")
+
+renew_force=
+if [ "$wanted_names" != "$current_names" ]; then
+	# The names moved: re-render the domain block around the authority block
+	# this wrapper must never rewrite.
+	authority_block=$(/bin/busybox awk \
+		'/^authority /, /^}/' "$renew_config") || authority_block=
+	authority_name=$(printf '%s\n' "$authority_block" |
+		/bin/busybox awk 'NR == 1 { print $2 }') || authority_name=
+	case $authority_name in
+		'' | *[!a-z0-9-]*)
+			printf '[ajo] [error] renew-cert: the configuration carries no authority to preserve\n' >&2
+			exit 1
+			;;
+	esac
+	renew_config_temp=$renew_config.ajo
+	{
+		printf '%s\n' "$authority_block"
+		printf '\n'
+		printf 'domain %s {\n' "$renew_name"
+		[ -z "$app_names" ] ||
+			printf '	alternative names {%s }\n' "$app_names"
+		printf '	domain key "/etc/ssl/ajo/%s.key"\n' "$renew_name"
+		printf '	domain full chain certificate "/etc/ssl/ajo/%s.pem"\n' "$renew_name"
+		printf '	challengedir "/var/www/acme"\n'
+		printf '	sign with %s\n' "$authority_name"
+		printf '}\n'
+	} > "$renew_config_temp" || {
+		/bin/busybox rm -f -- "$renew_config_temp"
+		printf '[ajo] [error] renew-cert: cannot render the configuration\n' >&2
+		exit 1
+	}
+	if ! /bin/busybox chmod 0600 "$renew_config_temp" ||
+		! /bin/busybox chown 0:0 "$renew_config_temp" ||
+		! /bin/busybox mv -f "$renew_config_temp" "$renew_config"
+	then
+		/bin/busybox rm -f -- "$renew_config_temp"
+		printf '[ajo] [error] renew-cert: cannot install the configuration\n' >&2
+		exit 1
+	fi
+	renew_force=-F
+	printf '[ajo] renew-cert: the name set changed, forcing issue for:%s %s\n' \
+		'' "$wanted_names"
+fi
+
+# shellcheck disable=SC2086
+/usr/bin/acme-client $renew_force -f "$renew_config" "$renew_name"
 renew_status=$?
 
 case $renew_status in
@@ -2410,38 +2501,85 @@ esac
 
 # The TLS server block cannot exist before the certificate does: nginx refuses to
 # start at all when it references a file that is not there, which would take the
-# plain-HTTP refusal down with it.
+# plain-HTTP refusal down with it. Every name on the certificate gets its own
+# server block -- same certificate files, each App's claimed port -- mirrored
+# from the HTTP vhosts root itself rendered.
 renew_temp=$renew_site.ajo
-/bin/busybox printf '%s\n' \
-	"server {" \
-	"	listen 443 ssl;" \
-	"	listen [::]:443 ssl;" \
-	"	server_name $renew_name;" \
-	"	ssl_certificate $renew_cert;" \
-	"	ssl_certificate_key $renew_key;" \
-	"	ssl_protocols TLSv1.2 TLSv1.3;" \
-	"	ssl_prefer_server_ciphers off;" \
-	"	ssl_session_timeout 1d;" \
-	"	location / {" \
-	"		proxy_pass http://127.0.0.1:8080;" \
-	"		proxy_http_version 1.1;" \
-	"		proxy_buffering off;" \
-	"		proxy_set_header Host \$host;" \
-	"		proxy_set_header X-Forwarded-For \$remote_addr;" \
-	"		proxy_set_header X-Forwarded-Proto \$scheme;" \
-	"		proxy_connect_timeout 5s;" \
-	"		proxy_read_timeout 30s;" \
-	"		proxy_intercept_errors on;" \
-	"		error_page 502 504 = @absent;" \
-	"	}" \
-	"	location @absent {" \
-	"		return 503;" \
-	"	}" \
-	"}" > "$renew_temp" || {
-		/bin/busybox rm -f -- "$renew_temp"
-		printf '[ajo] [error] renew-cert: cannot write the TLS site\n' >&2
-		exit 1
-	}
+{
+	/bin/busybox printf '%s\n' \
+		"server {" \
+		"	listen 443 ssl;" \
+		"	listen [::]:443 ssl;" \
+		"	server_name $renew_name;" \
+		"	ssl_certificate $renew_cert;" \
+		"	ssl_certificate_key $renew_key;" \
+		"	ssl_protocols TLSv1.2 TLSv1.3;" \
+		"	ssl_prefer_server_ciphers off;" \
+		"	ssl_session_timeout 1d;" \
+		"	location / {" \
+		"		proxy_pass http://127.0.0.1:8080;" \
+		"		proxy_http_version 1.1;" \
+		"		proxy_buffering off;" \
+		"		proxy_set_header Host \$host;" \
+		"		proxy_set_header X-Forwarded-For \$remote_addr;" \
+		"		proxy_set_header X-Forwarded-Proto \$scheme;" \
+		"		proxy_connect_timeout 5s;" \
+		"		proxy_read_timeout 30s;" \
+		"		proxy_intercept_errors on;" \
+		"		error_page 502 504 = @absent;" \
+		"	}" \
+		"	location @absent {" \
+		"		return 503;" \
+		"	}" \
+		"}"
+	for app_site in /etc/nginx/http.d/30-app-*.conf; do
+		[ -f "$app_site" ] || continue
+		site_name=$(/bin/busybox awk \
+			'$1 == "server_name" { gsub(";", "", $2); print $2; exit }' \
+			"$app_site")
+		site_port=$(/bin/busybox awk \
+			'$1 == "proxy_pass" { gsub(";", "", $2); sub(/.*:/, "", $2); print $2; exit }' \
+			"$app_site")
+		case $site_port in
+			80[8-9][0-9]) ;;
+			*)
+				printf '[ajo] [error] renew-cert: %s proxies a port outside the claimed range\n' \
+					"$app_site" >&2
+				exit 1
+				;;
+		esac
+		/bin/busybox printf '%s\n' \
+			"server {" \
+			"	listen 443 ssl;" \
+			"	listen [::]:443 ssl;" \
+			"	server_name $site_name;" \
+			"	ssl_certificate $renew_cert;" \
+			"	ssl_certificate_key $renew_key;" \
+			"	ssl_protocols TLSv1.2 TLSv1.3;" \
+			"	ssl_prefer_server_ciphers off;" \
+			"	ssl_session_timeout 1d;" \
+			"	location / {" \
+			"		proxy_pass http://127.0.0.1:$site_port;" \
+			"		proxy_http_version 1.1;" \
+			"		proxy_buffering off;" \
+			"		proxy_set_header Host \$host;" \
+			"		proxy_set_header X-Forwarded-For \$remote_addr;" \
+			"		proxy_set_header X-Forwarded-Proto \$scheme;" \
+			"		proxy_connect_timeout 5s;" \
+			"		proxy_read_timeout 30s;" \
+			"		proxy_intercept_errors on;" \
+			"		error_page 502 504 = @absent;" \
+			"	}" \
+			"	location @absent {" \
+			"		return 503;" \
+			"	}" \
+			"}"
+	done
+} > "$renew_temp" || {
+	/bin/busybox rm -f -- "$renew_temp"
+	printf '[ajo] [error] renew-cert: cannot write the TLS site\n' >&2
+	exit 1
+}
 /bin/busybox chmod 0644 "$renew_temp"
 /bin/busybox chown 0:0 "$renew_temp"
 /bin/busybox mv -f "$renew_temp" "$renew_site" || {

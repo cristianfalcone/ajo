@@ -193,13 +193,14 @@ grep -Fq "proxy_pass http://127.0.0.1:$deploy_port;" "$image_subject" ||
 	fail "the image vhost does not proxy to the port deploy publishes: $deploy_port"
 image_proxies=$(grep -o -F 'proxy_pass http://127.0.0.1:' "$image_subject" | wc -l)
 agreeing_proxies=$(grep -o -F "proxy_pass http://127.0.0.1:$deploy_port;" "$image_subject" | wc -l)
-# The app-vhost template legitimately proxies a VARIABLE port (each App's
-# claimed one); every literal-port proxy must still be the base port, and
-# exactly one variable proxy may exist -- the template itself.
+# The app templates legitimately proxy a VARIABLE port (each App's claimed
+# one): the HTTP block app-vhost renders, and its TLS mirror in renew-cert.
+# Every literal-port proxy must still be the base port, and exactly those
+# two variable proxies may exist.
 # shellcheck disable=SC2016
-variable_proxies=$(grep -o -F 'proxy_pass http://127.0.0.1:$port;' "$image_subject" | wc -l)
-[ "$variable_proxies" -eq 1 ] ||
-	fail "expected exactly one variable-port proxy (the app template), found $variable_proxies"
+variable_proxies=$(grep -o -E 'proxy_pass http://127\.0\.0\.1:\$(port|site_port);' "$image_subject" | wc -l)
+[ "$variable_proxies" -eq 2 ] ||
+	fail "expected exactly two variable-port proxies (the app templates), found $variable_proxies"
 [ "$((agreeing_proxies + variable_proxies))" -eq "$image_proxies" ] ||
 	fail "the image proxies to a port deploy does not publish: $agreeing_proxies of $image_proxies literal vhosts agree on $deploy_port"
 ok 'deploy publishes the exact port the image vhost proxies to'

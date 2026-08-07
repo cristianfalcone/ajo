@@ -1258,7 +1258,7 @@ renew_source=$guest_root/usr/local/libexec/ajo/renew-cert
 # are the point.
 # shellcheck disable=SC2016
 for renew_property in \
-	'acme-client -f "$renew_config" "$renew_name"' \
+	'acme-client $renew_force -f "$renew_config" "$renew_name"' \
 	'ssl_certificate $renew_cert;' \
 	'nginx -s reload'
 do
@@ -1277,6 +1277,27 @@ awk '
 # a bad block does not degrade TLS, it stops nginx and takes plain HTTP with it.
 grep -Fq 'the TLS site does not validate, removing it' "$renew_source" ||
 	fail 'guest renewal wrapper installs a TLS site without validating it'
+# Since the second App, one certificate covers every name the host serves
+# under its own (D24/D25): the wrapper derives the alternative names from
+# the App vhosts, refuses a name that is not strictly under the host (a
+# foreign name would fail its challenge and stall renewal for everyone),
+# forces the issue when the set changed, and never rewrites the authority
+# block -- one authority, one home.
+grep -Fq 'alternative names {' "$renew_source" ||
+	fail 'the renewal wrapper does not carry alternative names'
+grep -Fq 'names a host it does not belong to' "$renew_source" ||
+	fail 'the renewal wrapper accepts foreign names onto the shared certificate'
+grep -Fq 'renew_force=-F' "$renew_source" ||
+	fail 'a changed name set does not force the issue'
+grep -Fq 'the configuration carries no authority to preserve' "$renew_source" ||
+	fail 'the renewal wrapper would render a configuration with no authority'
+# Literal source text under test, not expansions here.
+# shellcheck disable=SC2016
+{
+	grep -Fq 'sign with %s' "$renew_source" ||
+		fail 'the renewal wrapper does not sign with the preserved authority'
+}
+
 # The daily hook exists so scheduling costs no crontab edit: alpine-baselayout
 # already run-parts /etc/periodic/daily.
 grep -Fq '/usr/local/libexec/ajo/renew-cert' \
