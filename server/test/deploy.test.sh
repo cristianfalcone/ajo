@@ -86,6 +86,10 @@ case $remote in
 	*'command -v podman'*)
 		[ "${AJO_FAKE_NO_PODMAN:-0}" = 1 ] && exit 1
 		exit 0 ;;
+	*"port-claim 'admin'"*)
+		printf '8080\n'; exit 0 ;;
+	*port-claim*)
+		printf '8081\n'; exit 0 ;;
 	*'podman container exists'*)
 		[ "${AJO_FAKE_NAME_TAKEN:-0}" = 1 ] && exit 0
 		exit 1 ;;
@@ -159,11 +163,21 @@ ok 'deploy launches only through the image one true launcher'
 
 # The one that would be invisible in production and catastrophic on a Droplet: a
 # bare -p binds every interface, and the host runs no ingress in front of it.
-grep -Fq -- "-p 127.0.0.1:$deploy_port:$deploy_port" "$launcher_source" ||
-	fail 'the launcher does not publish on loopback only'
+# Since the port registry, the host-side port is looked up per App; inside the
+# container every App listens on the base port.
+# Literal launcher source under test, not expansions here.
+# shellcheck disable=SC2016
+{
+	grep -Fq -- "-p \"127.0.0.1:\$port:$deploy_port\"" "$launcher_source" ||
+		fail 'the launcher does not publish the claimed port on loopback only'
+	grep -Fq '/var/lib/ajo-state/ports/ports.tsv' "$launcher_source" ||
+		fail 'the launcher does not take its port from the registry'
+	grep -Fq 'app-launch: no claimed port for' "$launcher_source" ||
+		fail 'the launcher starts Apps that never claimed a port'
+}
 grep -Eq -- '-p [0-9]+:[0-9]+' "$launcher_source" &&
 	fail 'the launcher publishes a port on every interface'
-ok 'the launcher publishes on loopback, never on every interface'
+ok 'the launcher publishes the claimed port on loopback, never on every interface'
 
 # Loopback is only half of it: the App also has to be on the port the host will
 # ask for. deploy.sh cannot edit nginx -- the vhost is rendered into the image at
@@ -179,8 +193,15 @@ grep -Fq "proxy_pass http://127.0.0.1:$deploy_port;" "$image_subject" ||
 	fail "the image vhost does not proxy to the port deploy publishes: $deploy_port"
 image_proxies=$(grep -o -F 'proxy_pass http://127.0.0.1:' "$image_subject" | wc -l)
 agreeing_proxies=$(grep -o -F "proxy_pass http://127.0.0.1:$deploy_port;" "$image_subject" | wc -l)
-[ "$image_proxies" -eq "$agreeing_proxies" ] ||
-	fail "the image proxies to a port deploy does not publish: $agreeing_proxies of $image_proxies vhosts agree on $deploy_port"
+# The app-vhost template legitimately proxies a VARIABLE port (each App's
+# claimed one); every literal-port proxy must still be the base port, and
+# exactly one variable proxy may exist -- the template itself.
+# shellcheck disable=SC2016
+variable_proxies=$(grep -o -F 'proxy_pass http://127.0.0.1:$port;' "$image_subject" | wc -l)
+[ "$variable_proxies" -eq 1 ] ||
+	fail "expected exactly one variable-port proxy (the app template), found $variable_proxies"
+[ "$((agreeing_proxies + variable_proxies))" -eq "$image_proxies" ] ||
+	fail "the image proxies to a port deploy does not publish: $agreeing_proxies of $image_proxies literal vhosts agree on $deploy_port"
 ok 'deploy publishes the exact port the image vhost proxies to'
 
 # Every proxying vhost must switch buffering off: nginx's default pools SSE
@@ -334,6 +355,35 @@ for kept in v100 v99 v98; do
 done
 ok 'deploy keeps the newest versions and untags the rest'
 
+# The port comes from the host registry, claimed before anything exists to
+# clean up -- and the App on the HOST's own port gets no vhost of its own:
+# the baked vhosts own that name, and admin.<host> would mint passkeys
+# against a second relying party by accident.
+grep -Fq "port-claim 'admin'" "$calls" ||
+	fail 'deploy did not claim the App port from the registry'
+grep -Fq "127.0.0.1:$deploy_port/" "$calls" ||
+	fail 'deploy did not probe the claimed port'
+grep -Fq 'app-vhost' "$calls" &&
+	fail "deploy rendered a vhost for the App on the host's own port"
+ok 'deploy claims the port and leaves the host name to the baked vhosts'
+
+# A second App: its own port, and its name goes live only after the App
+# answers -- a vhost proxying to a dead port would be the ingress promising
+# what nothing serves.
+run_deploy "$archive" "$key" ajo-ops@host blog
+[ "$deploy_status" -eq 0 ] || fail 'second-App deploy failed'
+grep -Fq "port-claim 'blog'" "$calls" ||
+	fail 'the second App did not claim its port'
+grep -Fq '127.0.0.1:8081/' "$calls" ||
+	fail 'the second App health check did not probe its claimed port'
+grep -Fq "doas /usr/local/libexec/ajo/app-vhost 'blog' 8081" "$calls" ||
+	fail 'the second App name never went live'
+vhost_at=$(grep -n 'app-vhost' "$calls" | head -1 | cut -d: -f1)
+answered_at=$(grep -n '127.0.0.1:8081/' "$calls" | head -1 | cut -d: -f1)
+[ -n "$vhost_at" ] && [ -n "$answered_at" ] && [ "$answered_at" -lt "$vhost_at" ] ||
+	fail 'the vhost went live before the App answered'
+ok 'a second App gets its own port and its name goes live only after it answers'
+
 # A fifth argument that is not the one literal is refused by name, so a typo
 # cannot deploy an App that silently lacks the capability it wanted.
 run_deploy "$archive" "$key" ajo-ops@host admin --ops-please
@@ -457,9 +507,9 @@ ok 'deploy refuses an app name that is not a plain lowercase token'
 # 9090 is what the host serves.
 run_deploy "$archive" "$key" ajo-ops@host admin 9090
 [ "$deploy_status" -ne 0 ] || fail 'deploy accepted an argument it cannot honour'
-grep -Fq 'port is fixed' "$test_root/err" ||
+grep -Fq 'port comes from the host registry' "$test_root/err" ||
 	fail 'deploy did not say the port is not the caller to choose'
-grep -Fq 'podman run' "$calls" &&
+grep -Fq 'app-launch' "$calls" &&
 	fail 'deploy started an App for a call it had already rejected'
 ok 'deploy refuses a port argument instead of silently ignoring it'
 

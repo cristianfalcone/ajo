@@ -1699,6 +1699,210 @@ AJO_IMAGES_PROJECTION
 		die 'guest images projection executable has invalid ash syntax'
 }
 
+configure_port_registry() {
+	# One loopback port per App, claimed on first deploy and stable for the
+	# App's life (D24 family: the name is the identity; the port follows it).
+	# The registry is a projection like everything else the host publishes —
+	# readable by every tenant, written only through the claim helper, which
+	# runs as ajo-ops because deploy is the operator's hand.
+	ports_state_dir=$mount_dir/var/lib/ajo-state/ports
+	if [ -e "$ports_state_dir" ] || [ -L "$ports_state_dir" ]; then
+		die 'guest port registry directory path is already in use'
+	fi
+	mkdir -m 0755 "$ports_state_dir" ||
+		die 'cannot create the guest port registry directory'
+	chown 1000:1000 "$ports_state_dir" ||
+		die 'cannot own the guest port registry directory'
+	set_guest_directory_mode "$ports_state_dir" 0755
+
+	port_claim_path=$mount_dir/usr/local/libexec/ajo/port-claim
+	[ ! -L "$port_claim_path" ] ||
+		die 'guest port claim helper path is a symlink'
+	cat > "$port_claim_path" <<'AJO_PORT_CLAIM'
+#!/bin/sh
+# port-claim <app>: prints the App's loopback port, claiming the lowest free
+# one in the closed range on first ask. A name keeps its port for life —
+# stability over density; releasing a port would be a separate, explicit
+# decision. 8080 is the base: the first claim (the admin, in practice) lands
+# on the port the host's own baked vhost proxies to.
+set -eu
+LC_ALL=C
+export LC_ALL
+
+state_dir=/var/lib/ajo-state/ports
+state_path=$state_dir/ports.tsv
+lock_path=$state_dir/.lock
+port_base=8080
+port_top=8099
+
+app=${1:?usage: port-claim <app>}
+case $app in
+	'' | *[!a-z0-9-]* | -* | *-)
+		printf 'port-claim: invalid app name\n' >&2
+		exit 1
+		;;
+esac
+[ -d "$state_dir" ] || exit 1
+
+# One writer at a time; readers see only whole files (publish is a rename).
+exec 9> "$lock_path"
+flock 9
+
+claimed=
+[ ! -f "$state_path" ] ||
+	claimed=$(awk -F '\t' -v app="$app" \
+		'$1 == "port" && $2 == app { print $3 }' "$state_path")
+if [ -n "$claimed" ]; then
+	printf '%s\n' "$claimed"
+	exit 0
+fi
+
+port=$port_base
+while [ "$port" -le "$port_top" ]; do
+	taken=
+	[ ! -f "$state_path" ] ||
+		taken=$(awk -F '\t' -v p="$port" \
+			'$1 == "port" && $3 == p { print 1 }' "$state_path")
+	[ -n "$taken" ] || break
+	port=$((port + 1))
+done
+[ "$port" -le "$port_top" ] || {
+	printf 'port-claim: the port range is exhausted\n' >&2
+	exit 1
+}
+
+generated=$(date -u +%s)
+case $generated in
+	[1-9][0-9]*) ;;
+	*) exit 1 ;;
+esac
+
+rows=
+[ ! -f "$state_path" ] ||
+	rows=$(awk -F '\t' '$1 == "port"' "$state_path")
+
+registry_temp=$(mktemp "$state_dir/.ajo.ports.XXXXXX")
+{
+	printf 'schema\tajo.ports.state/v1\n'
+	printf 'generated\t%s\n' "$generated"
+	printf 'result\tready\n'
+	printf 'reason\t\n'
+	[ -z "$rows" ] || printf '%s\n' "$rows"
+	printf 'port\t%s\t%s\n' "$app" "$port"
+} > "$registry_temp" || {
+	rm -f -- "$registry_temp"
+	exit 1
+}
+chmod 0644 "$registry_temp" || {
+	rm -f -- "$registry_temp"
+	exit 1
+}
+mv -f -- "$registry_temp" "$state_path"
+
+printf '%s\n' "$port"
+AJO_PORT_CLAIM
+	chown 0:0 "$port_claim_path" ||
+		die 'cannot own the guest port claim helper'
+	set_guest_file_mode "$port_claim_path" 0755
+	"$BUSYBOX" ash -n "$port_claim_path" ||
+		die 'guest port claim helper has invalid ash syntax'
+}
+
+configure_app_vhost() {
+	# The server block an App's name earns (D24: <app>.<host>, derived, never
+	# chosen). Root renders it from a FIXED template — no App ever supplies
+	# nginx text, the invariant the consolidated design names out loud — and
+	# nginx -t judges the candidate before anything is activated; a candidate
+	# that fails validation is removed, never reloaded.
+	app_vhost_path=$mount_dir/usr/local/libexec/ajo/app-vhost
+	[ ! -L "$app_vhost_path" ] ||
+		die 'guest app vhost helper path is a symlink'
+	cat > "$app_vhost_path" <<'AJO_APP_VHOST'
+#!/bin/sh
+# app-vhost <app> <port>: render and activate the App's HTTP server block
+# for <app>.<hostname>, proxying to its claimed loopback port. Runs as root
+# (doas): /etc/nginx belongs to the host, never to a tenant.
+set -eu
+LC_ALL=C
+export LC_ALL
+
+app=${1:?usage: app-vhost <app> <port>}
+port=${2:?usage: app-vhost <app> <port>}
+
+case $app in
+	'' | *[!a-z0-9-]* | -* | *-)
+		printf 'app-vhost: invalid app name\n' >&2
+		exit 1
+		;;
+esac
+case $port in
+	80[8-9][0-9]) ;;
+	*)
+		printf 'app-vhost: port outside the claimed range\n' >&2
+		exit 1
+		;;
+esac
+
+host_name=$(/bin/busybox cat /etc/hostname 2>/dev/null) || host_name=
+case $host_name in
+	'' | *[!a-z0-9.-]* | [-.]* | *[-.])
+		printf 'app-vhost: the host has no valid name\n' >&2
+		exit 1
+		;;
+esac
+app_name=$app.$host_name
+
+vhost_path=/etc/nginx/http.d/30-app-$app.conf
+vhost_temp=$vhost_path.ajo
+
+printf '%s\n' \
+	"server {" \
+	"	listen 80;" \
+	"	listen [::]:80;" \
+	"	server_name $app_name;" \
+	"	location /.well-known/acme-challenge/ {" \
+	"		alias /var/www/acme/;" \
+	"	}" \
+	"	location / {" \
+	"		proxy_pass http://127.0.0.1:$port;" \
+	"		proxy_http_version 1.1;" \
+	"		proxy_buffering off;" \
+	"		proxy_set_header Host \$host;" \
+	"		proxy_set_header X-Forwarded-For \$remote_addr;" \
+	"		proxy_set_header X-Forwarded-Proto \$scheme;" \
+	"		proxy_connect_timeout 5s;" \
+	"		proxy_read_timeout 30s;" \
+	"		proxy_intercept_errors on;" \
+	"		error_page 502 504 = @absent;" \
+	"	}" \
+	"	location @absent {" \
+	"		return 503;" \
+	"	}" \
+	"}" > "$vhost_temp" || {
+	rm -f -- "$vhost_temp"
+	printf 'app-vhost: cannot write the candidate\n' >&2
+	exit 1
+}
+chmod 0644 "$vhost_temp"
+
+# nginx only includes *.conf, so the candidate is invisible until the move —
+# and the move is what -t judges: on failure the block is withdrawn whole.
+mv -f -- "$vhost_temp" "$vhost_path"
+if ! nginx -t >/dev/null 2>&1; then
+	rm -f -- "$vhost_path"
+	printf 'app-vhost: the rendered block does not validate, removed\n' >&2
+	exit 1
+fi
+nginx -s reload
+printf 'app-vhost: %s -> 127.0.0.1:%s\n' "$app_name" "$port"
+AJO_APP_VHOST
+	chown 0:0 "$app_vhost_path" ||
+		die 'cannot own the guest app vhost helper'
+	set_guest_file_mode "$app_vhost_path" 0755
+	"$BUSYBOX" ash -n "$app_vhost_path" ||
+		die 'guest app vhost helper has invalid ash syntax'
+}
+
 configure_app_launcher() {
 	# The ONE way an App container starts on this host. The run flags used to
 	# live in deploy.sh; the moment a second caller existed (the ops agent's
@@ -1752,6 +1956,22 @@ if [ "$#" -ge 3 ]; then
 	ops_mount="--mount type=bind,src=/var/lib/ajo-ops/requests,dst=/ajo/ops/requests --mount type=bind,src=/var/lib/ajo-logs,dst=/ajo/logs,ro=true "
 fi
 
+# The App's loopback port comes from the registry, and only from there: one
+# authority, so no caller — deploy, the ops agent's activate — can hand a
+# container someone else's port. Inside the container every App listens on
+# 8080; the claimed port is the host-side face of it. No claim, no launch:
+# deploy claims before it ever calls here.
+port=$(awk -F '\t' -v app="$app" \
+	'$1 == "port" && $2 == app { print $3 }' \
+	/var/lib/ajo-state/ports/ports.tsv 2>/dev/null) || port=
+case $port in
+	80[8-9][0-9]) ;;
+	*)
+		printf 'app-launch: no claimed port for %s\n' "$app" >&2
+		exit 1
+		;;
+esac
+
 # shellcheck disable=SC2086
 exec podman run -d --name "$app" \
 	$ops_mount--mount type=bind,src=/var/lib/ajo-state,dst=/ajo/state,ro=true \
@@ -1761,7 +1981,7 @@ exec podman run -d --name "$app" \
 	--log-opt max-size=4mb \
 	--cap-drop=ALL --security-opt=no-new-privileges \
 	--read-only --tmpfs /tmp:size=8m \
-	-p 127.0.0.1:8080:8080 \
+	-p "127.0.0.1:$port:8080" \
 	"$image"
 AJO_APP_LAUNCH
 	chown 0:0 "$launcher_path" ||
@@ -4708,6 +4928,8 @@ configure_boot_access() {
 	configure_apps_projection
 	configure_data_projection
 	configure_images_projection
+	configure_port_registry
+	configure_app_vhost
 	configure_app_launcher
 	configure_ops_agent
 	configure_app_data_root

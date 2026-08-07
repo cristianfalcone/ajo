@@ -24,14 +24,14 @@
 # nginx reaches it over loopback; anyone else needs an SSH tunnel.
 set -u
 
-# Not a default and deliberately not an argument. The host's nginx proxies to
-# this exact port from two vhosts baked into the image -- the plain-HTTP one
-# rendered at first boot and the TLS one the renew-cert wrapper writes -- and
-# nothing here can reach into either: a deploy on any other port leaves a
-# container that answers and an ingress that 503s every request. The wait below
-# cannot catch it either, because it probes the port it just published rather
-# than the port nginx asks for. The image is the authority; test/deploy.test.sh
-# fails if the two ever stop agreeing.
+# The port of the HOST's own name: the two vhosts baked into the image -- the
+# plain-HTTP one rendered at first boot and the TLS one the renew-cert wrapper
+# writes -- proxy to exactly this port, so whichever App claims it (the admin,
+# in practice, as the first deploy) is the one the host's name serves. Every
+# App's actual port comes from the host's port registry (port-claim), one
+# authority for deploy, the launcher and the agent alike. The image is the
+# authority on this number; test/deploy.test.sh fails if the two ever stop
+# agreeing.
 APP_PORT=8080
 
 # How many named versions stay behind after a successful deploy. The disk is
@@ -62,7 +62,7 @@ esac
 ops=
 if [ "$#" -ge 5 ]; then
 	[ "$5" = '--ops' ] ||
-		die "the only fifth argument is --ops -- the App's port is fixed at $APP_PORT"
+		die "the only fifth argument is --ops -- the App's port comes from the host registry, never from here"
 	[ "$#" -eq 5 ] ||
 		die 'deploy.sh takes at most five arguments'
 	ops=yes
@@ -95,7 +95,7 @@ launch() {
 answers() {
 	answers_attempt=1
 	while [ "$answers_attempt" -le "$1" ]; do
-		if remote "wget -q -O /dev/null -T 5 'http://127.0.0.1:$APP_PORT/'" 2>/dev/null; then
+		if remote "wget -q -O /dev/null -T 5 'http://127.0.0.1:$port/'" 2>/dev/null; then
 			return 0
 		fi
 		answers_attempt=$((answers_attempt + 1))
@@ -132,6 +132,19 @@ fi
 
 remote 'command -v podman >/dev/null 2>&1' ||
 	die 'the host is reachable but has no podman'
+
+# The App's port, claimed before anything else exists to clean up: the first
+# ask claims the lowest free port in the closed range, every later ask
+# returns the same number -- a name keeps its port for life. The launcher
+# reads the same registry, so this value is for health checks and the vhost,
+# never something to pass around.
+port=$(remote "/usr/local/libexec/ajo/port-claim '$app'") ||
+	die "cannot claim a port for $app"
+case $port in
+	80[8-9][0-9]) ;;
+	*) die "the claimed port is not one this deploy trusts: $port" ;;
+esac
+log "claimed port: 127.0.0.1:$port"
 
 # Replace is legal since v1, and it is not pretended safe -- it is made
 # safe: v0's refusal ("remove it deliberately first") retired the day
@@ -257,8 +270,18 @@ deployed=yes
 # answers, and nothing else is evidence of that.
 log 'waiting for it to answer'
 if answers 30; then
-	log "$app answers on 127.0.0.1:$APP_PORT"
+	log "$app answers on 127.0.0.1:$port"
 	remote "podman ps --filter 'name=$app' --format '  {{.Names}}  {{.Status}}'"
+	# The App's name goes live the moment the App answers (D24): the host
+	# renders <app>.<hostname> from its fixed template onto the claimed port.
+	# The App on the HOST's own port needs no block -- the baked vhosts own
+	# that name. A failed render warns instead of failing a deploy that
+	# already answered: the App is healthy on loopback, and app-vhost can be
+	# rerun by hand or by the next deploy.
+	if [ "$port" != "$APP_PORT" ]; then
+		remote "doas /usr/local/libexec/ajo/app-vhost '$app' $port" ||
+			warn "could not render the vhost for $app; rerun app-vhost by hand"
+	fi
 	# Success is when retention is settled: keep the newest tags, untag the
 	# rest. Best-effort -- a failed untag is disk spent, not a failed
 	# deploy, and the images projection keeps telling the truth either way.
@@ -299,4 +322,4 @@ if [ -n "$previous_id" ]; then
 		err "AND the previous version did not come back -- $app is down, intervene now"
 	fi
 fi
-die "$app never answered on 127.0.0.1:$APP_PORT"
+die "$app never answered on 127.0.0.1:$port"

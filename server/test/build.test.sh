@@ -314,6 +314,8 @@ chown() {
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/apps-projection" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/data-projection" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/images-projection" | \
+				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/port-claim" | \
+				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/app-vhost" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/app-launch" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/ops-agent" | \
 				"$AJO_TEST_GUEST_ROOT/etc/crontabs/ajo-ops")
@@ -1046,6 +1048,53 @@ app_launcher=$guest_root/usr/local/libexec/ajo/app-launch
 	fail 'sealed image app launcher is missing or not executable'
 grep -Fq 'podman run' "$ops_agent" &&
 	fail 'the ops agent runs containers beside the one launcher' || :
+
+# The port registry: one loopback port per App, claimed once, stable for
+# life, published like every projection. The claim is serialized and the
+# range is closed -- a port outside it never reaches a publish line.
+port_claim=$guest_root/usr/local/libexec/ajo/port-claim
+[ -f "$port_claim" ] && [ -x "$port_claim" ] ||
+	fail 'sealed image port claim helper is missing or not executable'
+assert_mode "$guest_root/var/lib/ajo-state/ports" 755
+grep -Fq 'schema\tajo.ports.state/v1' "$port_claim" ||
+	grep -Fq 'ajo.ports.state/v1' "$port_claim" ||
+	fail 'the port registry does not declare its schema'
+grep -Fq 'flock 9' "$port_claim" ||
+	fail 'the port claim does not serialize writers'
+grep -Fq 'port_base=8080' "$port_claim" ||
+	fail 'the port range does not start at the base port'
+grep -Fq 'port_top=8099' "$port_claim" ||
+	fail 'the port range is not closed'
+# Literal source text under test, not expansions here.
+# shellcheck disable=SC2016
+{
+	grep -Fq 'mktemp "$state_dir/.ajo.ports.XXXXXX"' "$port_claim" ||
+		fail 'the port registry does not stage through mktemp'
+	grep -Fq 'mv -f -- "$registry_temp" "$state_path"' "$port_claim" ||
+		fail 'the port registry does not publish by rename'
+}
+grep -Fq "'' | *[!a-z0-9-]* | -* | *-" "$port_claim" ||
+	fail 'the port claim does not hold app names to the deploy pattern'
+
+# The app vhost renderer: root's fixed template for <app>.<hostname>, with
+# nginx -t judging the candidate and a failed candidate withdrawn whole. No
+# App ever supplies nginx text -- the invariant is that the ONLY inputs are
+# a validated name and a validated port.
+app_vhost=$guest_root/usr/local/libexec/ajo/app-vhost
+[ -f "$app_vhost" ] && [ -x "$app_vhost" ] ||
+	fail 'sealed image app vhost helper is missing or not executable'
+grep -Fq "'' | *[!a-z0-9-]* | -* | *-" "$app_vhost" ||
+	fail 'the app vhost does not hold app names to the deploy pattern'
+grep -Fq '80[8-9][0-9])' "$app_vhost" ||
+	fail 'the app vhost does not hold the port to the claimed range'
+grep -Fq 'nginx -t' "$app_vhost" ||
+	fail 'the app vhost activates a block nginx never judged'
+grep -Fq 'the rendered block does not validate, removed' "$app_vhost" ||
+	fail 'the app vhost does not withdraw a failed candidate'
+grep -Fq 'proxy_buffering off;' "$app_vhost" ||
+	fail 'the app vhost buffers the SSE stream'
+grep -Fq 'eval' "$app_vhost" &&
+	fail 'the app vhost contains an eval' || :
 
 ops_service=$guest_root/etc/init.d/ajo-ops-agent
 [ -f "$ops_service" ] && [ -x "$ops_service" ] ||
