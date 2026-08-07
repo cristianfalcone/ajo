@@ -12,8 +12,9 @@ mock never borrows the word.
 > The current image is not production-ready. It has been built, booted, and
 > exercised end to end a handful of times, by one operator, in single-session
 > canaries that were deleted afterwards. There is no durable signing identity,
-> no backup or restore path, no host replacement or rollback, and no certificate
-> has ever been issued by a production authority.
+> no host replacement path, and no host has ever outlived its session — so
+> certificate *renewal* has never run unattended, and nothing has been
+> reproduced by a second person.
 
 ## Support status
 
@@ -24,8 +25,8 @@ mock never borrows the word.
 | Alpine | 3.24.1 inputs are locked, independently verifiable, and consumed by the DigitalOcean build without network access. |
 | Booting | `test/smoke.sh` boots a built release under QEMU eight times per run. QEMU evidence is not live-provider evidence. |
 | First boot | Implemented. The `ajo-first-boot` OpenRC service establishes host identity, Owner access, storage growth, the ingress vhost, and the metadata seal, and fails closed. `cloud-init` is not installed. |
-| Public TLS | The image configures `acme-client` against Let's Encrypt **staging**, baked at build time. Issuance and renewal against a real authority is `[LIVE]` evidence only; there is no local proof of a successful renewal. |
-| Cloud operations | `packages/ajo-kit-server/deploy.sh` puts one App on one reachable host; `canary/` adds one DNS record, erases recorded resources by ID, and verifies the account. There is no provision, image upload, replacement, or rollback command. |
+| Public TLS | The image configures `acme-client` against Let's Encrypt **production**, baked at build time (one authority, no flag; the pin is contract-tested). First real issuance `[LIVE]` 2026-08-06: a certificate for the host's own name, verified by a strict client from outside. A successful *renewal* — attended or not — has never been observed. |
+| Cloud operations | `packages/ajo-kit-server/deploy.sh` (deploy v1) puts one App on one reachable host and can replace a running one with a recorded way back. A typed on-host agent executes `start/stop/restart/remove/activate` for the admin panel. There is still no provision or image-upload command; `canary/` is this project's own test harness, not part of operating a host. |
 
 ## Current image
 
@@ -47,8 +48,20 @@ gets `444` on port 80 and a refused handshake on 443. The vhost that accepts is
 rendered at first boot, because its name can only come from the metadata
 service.
 
-The image does not configure Cloudflare, backups, or the Ajo control plane, and
-it carries no application.
+The host publishes its state as **projections** — TSV files with versioned
+schemas under `/var/lib/ajo-state`, bind-mounted read-only into every App:
+the first-boot record, what podman runs (with per-App RSS and CPU time
+measured from `/proc`), what images arrived, and what each App's data tree
+weighs. Writes travel the other way through one typed channel: an `ash`
+agent supervised from boot reads one-line requests from a FIFO that only a
+deploy can hand to a container, executes a closed verb set
+(`start|stop|restart|remove|activate`) with strict patterns in front of
+every argument, and publishes results as another projection. App containers
+are started by exactly one launcher baked into the image, so the agent and
+the deploy tool cannot drift into two security postures.
+
+The image does not configure Cloudflare or the Ajo control plane, and it
+carries no application.
 
 ```mermaid
 flowchart LR
@@ -150,6 +163,43 @@ toolchain yourself.
 `digitalocean` is the only target. `aws`, `azure`, `gcp` and `all` are rejected,
 and a test holds them rejected so they cannot return by accident.
 
+## Running it in your own cloud
+
+The domain is not configuration — it is data the host learns at first boot.
+No file in this repository names `ajo.dev`, and a build contract keeps it
+that way: the shipped image must not name a hostname. The name you give your
+Droplet travels, through the provider's metadata, into `/etc/hostname`, the
+nginx vhost's `server_name`, the certificate's subject, and the admin
+panel's passkey relying party. One source, zero fields to edit.
+
+So the whole third-party path is:
+
+1. **Build** the release on your disposable Alpine builder (above), or take
+   a release directory you trust.
+2. **Upload** `image.qcow2.bz2` as a DigitalOcean custom image, in the
+   region you will use. The image's own name in their panel is cosmetic.
+3. **Create a Droplet** from it, and — this is the one decision that
+   matters — name the Droplet **exactly the fully-qualified name you own**,
+   e.g. `panel.example.com`, with your SSH key attached. 512 MB is enough
+   to start.
+4. **Point your DNS** at the Droplet's address: one A record, wherever you
+   host your zone. Nothing here talks to your DNS provider for you.
+5. Wait for first boot to publish `ready`, then read the host-key
+   fingerprint it projected (`/var/lib/ajo-state/host.tsv`, over SSH as
+   `ajo-ops`) and add the host to your `known_hosts` yourself — deploy
+   refuses to trust a host key on your behalf, once, deliberately.
+6. **Deploy the admin panel** (optional, it is an App like any other):
+   `kit deploy` — or `deploy.sh` directly — with the `--ops` capability so
+   its buttons can act. First boot of the App prints a single-use
+   invitation URL to its container log; claim it in your browser at
+   `https://your-name/claim/…` and register a passkey. `acme-client`
+   will already have requested the certificate for your name on the
+   host's daily schedule, or run `doas /usr/local/libexec/ajo/renew-cert`
+   once over SSH to get it now.
+
+`canary/` and `ai/` are this project's own session harness and working
+notes. They are not part of that path.
+
 ## Read-only host measurement
 
 `measure.sh` emits one deterministic text snapshot:
@@ -249,18 +299,27 @@ artifact.
 
 ## Deploy and canary tooling
 
-`packages/ajo-kit-server/deploy.sh` is deploy v0. It copies one OCI archive to
+`packages/ajo-kit-server/deploy.sh` is deploy v1. It copies one OCI archive to
 a reachable host over SSH, loads it with `podman load` so the host trusts no
-remote repository, runs it bound to loopback only, and reports success only
-once the App answers — not merely once the container starts. It refuses to
-replace a running App, and it will not accept an untrusted host key on your
-behalf. Whether the container is rootless depends on the account in
-`<user@host>`, which goes to `ssh` untouched; nothing here checks the remote
-uid.
+remote repository, retags every arriving version `localhost/<app>:v<epoch>` so
+versions accumulate with names, and starts it through the image's one
+launcher — loopback only, hardened flags, a pinned per-App log. Success is
+the App answering, not the container starting. It can replace a running App
+because there is a way back: what the running App uses is recorded — the
+image id, which a moving tag cannot take — before anything stops, and a new
+version that never answers is removed and the recorded one started again
+while the deploy still reports failure. Success prunes to the newest three
+versions; a container wearing someone else's naming is refused. It will not
+accept an untrusted host key on your behalf.
 
 ```sh
-sh packages/ajo-kit-server/deploy.sh <oci-archive> <ssh-key> <user@host> <app-name>
+sh packages/ajo-kit-server/deploy.sh <oci-archive> <ssh-key> <user@host> <app-name> [--ops]
 ```
+
+`--ops` is the one optional flag: it bind-mounts the host agent's request
+FIFO and the read-only logs tree into the App. The mount **is** the
+capability — an App deployed without it has no path to the agent at all.
+Only the admin panel should receive it.
 
 The script is owned by `ajo-kit-server`, a workspace package that registers a
 `kit deploy` command through ajo-kit's plugin discovery: it builds an App's
@@ -286,10 +345,11 @@ the local gate never touches an account or a host.
   each host deleted in the same session it was created. Nothing has run
   unattended, survived a day, or been reproduced on a second machine or by a
   second person.
-- Every certificate this project has obtained came from Let's Encrypt staging,
-  which no browser trusts. Production is the same mechanism against a different
-  URL and has never been executed. A successful renewal has no proof either;
-  only the no-op and the fail-closed path have been exercised.
+- Certificate issuance against Let's Encrypt production ran for the first
+  time on 2026-08-06 `[LIVE]`, once, and the host was deleted the same day.
+  A successful renewal — the thing a durable host actually depends on — has
+  never been observed anywhere; only the no-op and the fail-closed paths
+  have been exercised.
 - Recovery was drilled once, `[LIVE]` on 2026-07-26, through the provider's
   Recovery ISO: the rescue environment mounted the disk on its own, without
   being told anything about it, and root read the `0700`/`0600` paths the first
@@ -309,8 +369,12 @@ the local gate never touches an account or a host.
   itself to. Nothing tested them and only `build.sh` reached them. Recover them
   from `git log` if a second profile ever needs the reference; it will more
   likely be written against the sealed builder, which they predate.
-- There is no backup, restore, host replacement, or rollback path, and no
-  command in this repository provisions a host or uploads an image.
+- Backup exists at its minimum: the admin's account database exports through
+  SQLite's online backup API with a receipt earned on the copy, drilled
+  `[LIVE]` including a boot on the restored file. App data has no backup
+  path. Per-App rollback exists (`activate` to a named version); **host**
+  replacement does not, and no command in this repository provisions a host
+  or uploads an image.
 
 A green smoke test proves what QEMU can show. It is not a live-provider
 acceptance test.
@@ -344,9 +408,10 @@ is closed, and it now has a working implementation behind it rather than an
 intention.
 
 That is still not a compatibility claim. Importing and booting a custom Alpine
-image with a non-`cloud-init` first boot works; DigitalOcean *supporting* it is
-a separate question, and the answer is not in their documentation.
+image with a non-`cloud-init` first boot has now worked across several live
+sessions; DigitalOcean *supporting* it is a separate question, and the answer
+is still not in their documentation.
 
-Release still requires a durable signing identity, a backup and restore path,
-host replacement and rollback, a certificate from a production authority, and
-more than one live session to draw a line through.
+Release still requires a durable signing identity, an unattended certificate
+renewal actually observed, App-data backup, host replacement, and a host that
+has survived longer than the session that created it.
