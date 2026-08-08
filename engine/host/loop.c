@@ -10,7 +10,7 @@
 #include <unistd.h>
 #include "loop.h"
 typedef struct {
-	int32_t id;
+	int64_t id;
 	int64_t deadline, interval;
 	JSValue func;
 	int argc; JSValue *argv;
@@ -22,7 +22,7 @@ struct AjoLoop {
 	JSRuntime *runtime;
 	int epoll_fd, wake_fd, fatal_error;
 	int64_t next_id, epoch;
-	int32_t active_id; int active_cancelled;
+	int64_t active_id; int active_cancelled;
 	AjoTimer *timers; size_t timer_count, timer_capacity;
 	AjoWatch *watches; size_t watch_count, watch_capacity;
 };
@@ -92,6 +92,7 @@ static void ajo_dump_exception(JSContext *ctx) {
 	JS_FreeCString(ctx, trace); JS_FreeCString(ctx, text);
 	JS_FreeValue(ctx, stack); JS_FreeValue(ctx, exception);
 }
+void ajo_loop_dump_exception(JSContext *ctx) { ajo_dump_exception(ctx); }
 static void ajo_drain_jobs(AjoLoop *loop) {
 	JSContext *ctx; int jobs;
 	while ((jobs = JS_ExecutePendingJob(loop->runtime, &ctx)) != 0)
@@ -106,9 +107,9 @@ static JSValue ajo_timer_schedule(JSContext *ctx, JSValueConst this_value,
 	if (argc < 1 || !JS_IsFunction(ctx, argv[0])) return JS_ThrowTypeError(ctx, "timer callback must be callable");
 	if (argc > 1 && JS_ToInt64(ctx, &delay, argv[1]) < 0) return JS_EXCEPTION;
 	if (delay < 0) delay = 0;
-	if (loop->next_id > INT32_MAX) return JS_ThrowInternalError(ctx, "timer id space exhausted");
+	if (loop->next_id > INT64_C(9007199254740991)) return JS_ThrowInternalError(ctx, "timer id space exhausted");
 	now = ajo_now(); if (now < 0) return JS_ThrowInternalError(ctx, "monotonic clock failed");
-	timer.id = (int32_t)loop->next_id;
+	timer.id = loop->next_id;
 	timer.deadline = delay > INT64_MAX - now ? INT64_MAX : now + delay;
 	timer.interval = magic ? (delay ? delay : 1) : 0;
 	timer.func = JS_DupValue(ctx, argv[0]); timer.argc = argc > 2 ? argc - 2 : 0; /* Own duplicates. */
@@ -120,7 +121,7 @@ static JSValue ajo_timer_schedule(JSContext *ctx, JSValueConst this_value,
 	if (ajo_timer_push(loop, timer) < 0) {
 		ajo_timer_free(loop, &timer); return JS_ThrowOutOfMemory(ctx);
 	}
-	loop->next_id++; return JS_NewInt32(ctx, timer.id);
+	loop->next_id++; return JS_NewFloat64(ctx, (double)timer.id);
 }
 static JSValue ajo_timer_clear(JSContext *ctx, JSValueConst this_value,
 	int argc, JSValueConst *argv) {

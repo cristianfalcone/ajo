@@ -3,6 +3,13 @@
 #include <string.h>
 #include "quickjs.h"
 #include "loop.h"
+#include "runtime_modules.h"
+typedef struct { const char *name; AjoRuntimeModuleInit *init; } RuntimeModule;
+#define AJO_RUNTIME_ENTRY(name, init, exports) { name, init },
+static const RuntimeModule runtime_modules[] = {
+	AJO_RUNTIME_MODULES(AJO_RUNTIME_ENTRY)
+};
+#undef AJO_RUNTIME_ENTRY
 static void dump_exception(JSContext *ctx)
 {
 	JSValue exception = JS_GetException(ctx), stack = JS_UNDEFINED;
@@ -44,11 +51,20 @@ static char *artifact_path(const char *dir, const char *name, int module)
 }
 static JSModuleDef *load_module(JSContext *ctx, const char *name, void *opaque)
 {
-	char *path = artifact_path(opaque, name, 1);
+	size_t index;
+	char *path;
 	size_t length;
 	uint8_t *bytes;
 	JSValue value;
 	JSModuleDef *module;
+	for (index = 0; index < sizeof(runtime_modules) / sizeof(*runtime_modules); index++)
+		if (!strcmp(name, runtime_modules[index].name))
+			return runtime_modules[index].init(ctx);
+	if (!strncmp(name, "runtime:", 8)) {
+		JS_ThrowReferenceError(ctx, "unknown runtime module '%s'", name);
+		return NULL;
+	}
+	path = artifact_path(opaque, name, 1);
 	if (!path) return JS_ThrowOutOfMemory(ctx), NULL;
 	bytes = read_file(path, &length);
 	if (!bytes) { JS_ThrowReferenceError(ctx, "cannot read artifact module '%s'", path);
@@ -76,7 +92,8 @@ static JSValue console_write(JSContext *ctx, JSValueConst this_value, int argc,
 		}
 		JS_FreeCString(ctx, text);
 	}
-	if (fputc('\n', stream) == EOF) return JS_ThrowInternalError(ctx, "console write failed");
+	if (fputc('\n', stream) == EOF || fflush(stream) == EOF)
+		return JS_ThrowInternalError(ctx, "console write failed");
 	return JS_UNDEFINED;
 }
 static const JSCFunctionListEntry console_functions[] = {

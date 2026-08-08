@@ -6,8 +6,27 @@
 #include <unistd.h>
 #include "quickjs.h"
 #include "quickjs-libc.h"
+#include "../host/runtime_modules.h"
 typedef struct { char *name, *path; JSModuleDef *module; } Module;
 typedef struct { Module *items; size_t length; } Modules;
+static int runtime_stub_init(JSContext *ctx, JSModuleDef *module)
+{
+	(void)ctx; (void)module;
+	return 0;
+}
+static JSModuleDef *runtime_stub(JSContext *ctx, const char *name)
+{
+	JSModuleDef *module;
+#define AJO_RUNTIME_STUB(module_name, init, export_name) \
+	if (!strcmp(name, module_name)) { \
+		module = JS_NewCModule(ctx, module_name, runtime_stub_init); \
+		return !module || JS_AddModuleExport(ctx, module, export_name) < 0 ? NULL : module; \
+	}
+	AJO_RUNTIME_MODULES(AJO_RUNTIME_STUB)
+#undef AJO_RUNTIME_STUB
+	JS_ThrowReferenceError(ctx, "unknown runtime module '%s'", name);
+	return NULL;
+}
 static void dump_exception(JSContext *ctx, const char *path)
 {
 	JSValue exception = JS_GetException(ctx);
@@ -20,8 +39,10 @@ static JSModuleDef *record_module(JSContext *ctx, const char *name, void *opaque
 	JSValueConst attributes)
 {
 	Modules *modules = opaque;
-	JSModuleDef *module = js_module_loader(ctx, name, NULL, attributes);
+	JSModuleDef *module;
 	Module *items;
+	if (!strncmp(name, "runtime:", 8)) return runtime_stub(ctx, name);
+	module = js_module_loader(ctx, name, NULL, attributes);
 	if (!module) return NULL;
 	items = js_realloc(ctx, modules->items,
 		(modules->length + 1) * sizeof(*items));
