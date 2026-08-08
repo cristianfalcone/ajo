@@ -8,11 +8,23 @@
 import { existsSync } from 'node:fs'
 import { dirname } from 'node:path'
 import type { Head, Request } from 'ajo-kit'
+import { Failure } from 'ajo-kit'
+import { emit } from 'ajo-kit/server'
+import { maxLength, object, optional, parse, pipe, string, trim } from 'ajo-kit/validate'
+import * as mailer from '../../mailer'
 import { party } from '../../wares'
 
 /** Where a setting's value came from: deployment env, or the code default. */
 export type Setting = { key: string; value: string; source: 'env' | 'default' }
 export type Mount = { path: string; present: boolean }
+/** The mail channel as the screen may see it: label and addresses, no key. */
+export type Mail = { label: string; from?: string; to?: string }
+
+const Channel = object({
+	key: optional(pipe(string(), trim(), maxLength(1024)), ''),
+	from: pipe(string(), trim(), maxLength(254)),
+	to: pipe(string(), trim(), maxLength(254)),
+})
 
 const setting = (key: string, name: string, value: string): Setting => ({
 	key,
@@ -44,5 +56,32 @@ export async function page(req: Request) {
 			{ path: apps, present: existsSync(apps) },
 			{ path: dirname(database), present: existsSync(dirname(database)) },
 		] satisfies Mount[],
+		mail: mailer.view() satisfies Mail,
 	}
+}
+
+export const actions = {
+
+	// The channel's whole write path: validated shape in, mailer.install's
+	// verdict out. A blank key keeps the configured one, so rotating an
+	// address never asks the Owner to retype the secret; the response is
+	// the new view — label and addresses, never the key.
+	channel: async (req: Request) => {
+		const input = parse(Channel, req.body)
+		const outcome = mailer.install(input)
+		if (!outcome.ok) throw new Failure(400, outcome.reason)
+		emit('host')
+		return { mail: mailer.view() }
+	},
+
+	// One real send through the configured transport, so "it is set up"
+	// never has to be taken on faith: the mail either lands in the inbox or
+	// this returns the classified failure.
+	probe: async () => {
+		const outcome = await mailer.post(
+			'[ajo] test: the mail channel works',
+			'Sent from the Configuration screen. If you are reading this, alerts can reach you.',
+		)
+		return outcome
+	},
 }

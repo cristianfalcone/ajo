@@ -66,3 +66,41 @@ test('host-image facts render as not projected, never with invented values', asy
 	expect(html).not.toContain('alpine-ajo')
 	expect(html).not.toContain('let’s encrypt')
 })
+
+test('the mail channel rides the payload as label and addresses, never a key', async () => {
+	const data = await config.page({} as Request)
+
+	// No file in this environment, NODE_ENV=test: the dev capture stands in.
+	expect(data.mail.label).toBe('capture (dev)')
+	expect(JSON.stringify(data.mail)).not.toContain('key')
+})
+
+test('the mail card renders the form, and the probe promises a real mail', async () => {
+	const data = await config.page({} as Request)
+	const html = render(<Screen params={{}} loading={false} data={data} />)
+
+	expect(html).toContain('Alert mail')
+	expect(html).toContain('>Save<')
+	expect(html).toContain('Send a test mail')
+	expect(html).toContain('/ajo/data/mail.json')
+})
+
+test('the channel action refuses bad addresses with the reason, not a stack', async () => {
+	try {
+		await config.actions.channel({ body: { key: 'k', from: 'Ajo <a@b.dev>', to: 'x@y.dev' } } as never)
+		throw new Error('expected a refusal')
+	} catch (error) {
+		expect((error as { status?: number }).status).toBe(400)
+		expect((error as Error).message).toContain('bare')
+	}
+})
+
+test('the channel action cannot write where no data leaf exists, and says so', async () => {
+	try {
+		await config.actions.channel({ body: { key: 're_1', from: 'a@b.dev', to: 'x@y.dev' } } as never)
+		throw new Error('expected a refusal')
+	} catch (error) {
+		expect((error as { status?: number }).status).toBe(400)
+		expect((error as Error).message).toContain('cannot write')
+	}
+})

@@ -9,7 +9,7 @@
 // production nothing is sent and the panel says so; in development the
 // capture transport stands in so the whole machinery runs.
 
-import { readFileSync } from 'node:fs'
+import { readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { configure, deliver } from 'ajo-kit-mail'
 import { capture } from 'ajo-kit-mail/capture'
 import { http } from 'ajo-kit-mail/http'
@@ -68,7 +68,7 @@ const resend = (config: MailConfig) => http({
 	label: 'resend',
 })
 
-type Channel = { label: string; to?: string }
+type Channel = { label: string; from?: string; to?: string }
 
 let seen: string | symbol | undefined
 let active: Channel = { label: 'unconfigured' }
@@ -87,10 +87,10 @@ const arm = (): Channel => {
 	const config = typeof raw === 'string' ? parseMailConfig(raw) : undefined
 	if (config) {
 		configure({ transport: resend(config), from: config.from })
-		active = { label: config.provider, to: config.to }
+		active = { label: config.provider, from: config.from, to: config.to }
 	} else if (process.env.NODE_ENV !== 'production') {
 		configure({ transport: capture({ log: true }), from: { address: 'alerts@ajo.test', name: 'Ajo Alerts' } })
-		active = { label: 'capture (dev)', to: 'owner@ajo.test' }
+		active = { label: 'capture (dev)', from: 'alerts@ajo.test', to: 'owner@ajo.test' }
 	} else {
 		// No file, or a file that does not parse: nothing is sent, and the
 		// panel wears the label. A wrong key still configures — that failure
@@ -102,6 +102,48 @@ const arm = (): Channel => {
 
 /** The label the panel shows for the channel. */
 export const channel = () => arm().label
+
+/** What the Configuration screen may show: label and addresses. The key
+ * never leaves this module — not masked, not last-four, not at all. */
+export const view = (): { label: string; from?: string; to?: string } => {
+	const current = arm()
+	return {
+		label: current.label,
+		...(current.from !== undefined && { from: current.from }),
+		...(current.to !== undefined && { to: current.to }),
+	}
+}
+
+/**
+ * Writes the channel configuration — the panel's hand, behind the
+ * config:manage ability. A blank key means "keep the one already
+ * configured", so rotating an address never asks the Owner to retype the
+ * secret. The candidate must survive parseMailConfig before it lands, the
+ * write is staged-then-renamed, and the next send re-arms from the file.
+ */
+export const install = (input: { key?: string; from: string; to: string }): { ok: true } | { ok: false; reason: string } => {
+	let key = input.key
+	if (!key) {
+		let raw: string | undefined
+		try { raw = readFileSync(FILE, 'utf8') } catch { raw = undefined }
+		key = raw === undefined ? undefined : parseMailConfig(raw)?.key
+	}
+	if (!key) return { ok: false, reason: 'a key is required the first time' }
+	const candidate = `${JSON.stringify({ provider: 'resend', key, from: input.from, to: input.to }, null, '\t')}\n`
+	if (!parseMailConfig(candidate)) {
+		return { ok: false, reason: 'addresses must be bare (alerts@mail.ajo.dev), the key clean' }
+	}
+	const staged = `${FILE}.staging`
+	try {
+		writeFileSync(staged, candidate, { mode: 0o600 })
+		renameSync(staged, FILE)
+	} catch {
+		try { unlinkSync(staged) } catch { /* nothing staged */ }
+		return { ok: false, reason: 'cannot write the channel file' }
+	}
+	seen = undefined
+	return { ok: true }
+}
 
 /** Sends one alert mail. Never throws; the outcome is the caller's to record. */
 export const post = async (subject: string, body: string): Promise<{ ok: boolean; code?: string }> => {
