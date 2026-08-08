@@ -336,5 +336,19 @@ static int ajo_sqlite_register(JSContext *ctx, JSClassID id, const JSClassDef *d
 }
 static int ajo_sqlite_exports(JSContext *ctx, JSModuleDef *module) { return JS_SetModuleExport(ctx, module, AJO_SQLITE_DEFAULT_EXPORT, JS_NewCFunction(ctx, ajo_sqlite_open, "open", 2)); }
 JSModuleDef *ajo_sqlite_module_init(JSContext *ctx) {
-	JSRuntime *runtime = JS_GetRuntime(ctx); JSModuleDef *module; if (!ajo_sqlite_database_class) { JS_NewClassID(runtime, &ajo_sqlite_database_class); JS_NewClassID(runtime, &ajo_sqlite_statement_class); JS_NewClassID(runtime, &ajo_sqlite_iterator_class); } if (ajo_sqlite_register(ctx, ajo_sqlite_database_class, &ajo_database_definition, ajo_database_functions, sizeof(ajo_database_functions) / sizeof(*ajo_database_functions)) < 0 || ajo_sqlite_register(ctx, ajo_sqlite_statement_class, &ajo_statement_definition, ajo_statement_functions, sizeof(ajo_statement_functions) / sizeof(*ajo_statement_functions)) < 0 || ajo_sqlite_register(ctx, ajo_sqlite_iterator_class, &ajo_iterator_definition, ajo_iterator_functions, sizeof(ajo_iterator_functions) / sizeof(*ajo_iterator_functions)) < 0) { return NULL; } module = JS_NewCModule(ctx, AJO_SQLITE_MODULE, ajo_sqlite_exports); return !module || JS_AddModuleExport(ctx, module, AJO_SQLITE_DEFAULT_EXPORT) < 0 ? NULL : module;
+	JSRuntime *runtime = JS_GetRuntime(ctx);
+	if (!ajo_sqlite_database_class) {
+		JS_NewClassID(runtime, &ajo_sqlite_database_class);
+		JS_NewClassID(runtime, &ajo_sqlite_statement_class);
+		JS_NewClassID(runtime, &ajo_sqlite_iterator_class);
+	}
+	if (ajo_sqlite_register(ctx, ajo_sqlite_database_class, &ajo_database_definition,
+		ajo_database_functions, sizeof(ajo_database_functions) / sizeof(*ajo_database_functions)) < 0 ||
+		ajo_sqlite_register(ctx, ajo_sqlite_statement_class, &ajo_statement_definition,
+			ajo_statement_functions, sizeof(ajo_statement_functions) / sizeof(*ajo_statement_functions)) < 0 ||
+		ajo_sqlite_register(ctx, ajo_sqlite_iterator_class, &ajo_iterator_definition,
+			ajo_iterator_functions, sizeof(ajo_iterator_functions) / sizeof(*ajo_iterator_functions)) < 0) {
+		return NULL;
+	}
+	return JS_NewCModule(ctx, AJO_SQLITE_MODULE, ajo_sqlite_exports);
 }

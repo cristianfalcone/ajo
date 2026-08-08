@@ -4,12 +4,21 @@
 #include "quickjs.h"
 #include "loop.h"
 #include "runtime_modules.h"
-typedef struct { const char *name; AjoRuntimeModuleInit *init; } RuntimeModule;
-#define AJO_RUNTIME_ENTRY(name, init, first, second) { name, init },
+AJO_DEFINE_RUNTIME_EXPORTS
+typedef struct { const char *name; AjoRuntimeModuleInit *init; const char *const *exports; } RuntimeModule;
+#define AJO_RUNTIME_ENTRY(name, init, exports) { name, init, exports },
 static const RuntimeModule runtime_modules[] = {
 	AJO_RUNTIME_MODULES(AJO_RUNTIME_ENTRY)
 };
 #undef AJO_RUNTIME_ENTRY
+static int add_runtime_exports(JSContext *ctx, JSModuleDef *module,
+	const char *const *exports)
+{
+	for (; *exports; exports++) {
+		if (JS_AddModuleExport(ctx, module, *exports) < 0) { return -1; }
+	}
+	return 0;
+}
 static void dump_exception(JSContext *ctx)
 {
 	JSValue exception = JS_GetException(ctx), stack = JS_UNDEFINED;
@@ -57,9 +66,12 @@ static JSModuleDef *load_module(JSContext *ctx, const char *name, void *opaque)
 	uint8_t *bytes;
 	JSValue value;
 	JSModuleDef *module;
-	for (index = 0; index < sizeof(runtime_modules) / sizeof(*runtime_modules); index++)
-		if (!strcmp(name, runtime_modules[index].name))
-			return runtime_modules[index].init(ctx);
+	for (index = 0; index < sizeof(runtime_modules) / sizeof(*runtime_modules); index++) {
+		if (!strcmp(name, runtime_modules[index].name)) {
+			module = runtime_modules[index].init(ctx);
+			return !module || add_runtime_exports(ctx, module, runtime_modules[index].exports) < 0 ? NULL : module;
+		}
+	}
 	if (!strncmp(name, "runtime:", 8)) {
 		JS_ThrowReferenceError(ctx, "unknown runtime module '%s'", name);
 		return NULL;

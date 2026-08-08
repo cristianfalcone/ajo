@@ -7,6 +7,7 @@
 #include "quickjs.h"
 #include "quickjs-libc.h"
 #include "../host/runtime_modules.h"
+AJO_DEFINE_RUNTIME_EXPORTS
 typedef struct { char *name, *path; JSModuleDef *module; } Module;
 typedef struct { Module *items; size_t length; } Modules;
 static int runtime_stub_init(JSContext *ctx, JSModuleDef *module)
@@ -14,16 +15,22 @@ static int runtime_stub_init(JSContext *ctx, JSModuleDef *module)
 	(void)ctx; (void)module;
 	return 0;
 }
-static int runtime_stub_export(JSContext *ctx, JSModuleDef *module,
-	const char *name) { return name ? JS_AddModuleExport(ctx, module, name) : 0; }
+static int runtime_stub_exports(JSContext *ctx, JSModuleDef *module,
+	const char *const *exports)
+{
+	for (; *exports; exports++) {
+		if (JS_AddModuleExport(ctx, module, *exports) < 0) { return -1; }
+	}
+	return 0;
+}
 static JSModuleDef *runtime_stub(JSContext *ctx, const char *name)
 {
 	JSModuleDef *module;
-#define AJO_RUNTIME_STUB(module_name, init, first, second) \
+#define AJO_RUNTIME_STUB(module_name, init, exports) \
 	if (!strcmp(name, module_name)) { \
 		module = JS_NewCModule(ctx, module_name, runtime_stub_init); \
-		return !module || runtime_stub_export(ctx, module, first) < 0 || \
-			runtime_stub_export(ctx, module, second) < 0 ? NULL : module; \
+		return !module || runtime_stub_exports(ctx, module, exports) < 0 ? \
+			NULL : module; \
 	}
 	AJO_RUNTIME_MODULES(AJO_RUNTIME_STUB)
 #undef AJO_RUNTIME_STUB

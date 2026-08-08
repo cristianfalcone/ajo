@@ -67,8 +67,7 @@ static int ajo_app_exports(JSContext *ctx, JSModuleDef *module) {
 	app->registered = 1; return JS_SetModuleExport(ctx, module, AJO_APP_DEFAULT_EXPORT, object); }
 
 JSModuleDef *ajo_app_module_init(JSContext *ctx) {
-	JSModuleDef *module = JS_NewCModule(ctx, AJO_APP_MODULE, ajo_app_exports);
-	return !module || JS_AddModuleExport(ctx, module, AJO_APP_DEFAULT_EXPORT) < 0 ? NULL : module; }
+	return JS_NewCModule(ctx, AJO_APP_MODULE, ajo_app_exports); }
 
 int ajo_app_configure(JSContext *ctx, const char *root, char **argv, int argc) {
 	AjoApp *app; struct stat info; char *resolved;
