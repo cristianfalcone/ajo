@@ -1,0 +1,11 @@
+# Local agent context — never committed (see AGENTS.md)
+AGENTS.md
+CLAUDE.md
+ai/
+.agents/
+.claude/
+
+# Build outputs
+bin/
+obj/
+.tmp/
