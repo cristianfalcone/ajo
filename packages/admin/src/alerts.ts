@@ -12,6 +12,7 @@
 import type { AppsRecord } from './apps'
 import type { CertsRecord } from './certs'
 import type { Memory } from './host'
+import type { PreviewsRecord } from './previews'
 import type { SecurityRecord } from './security'
 
 /** One thing currently wrong, keyed so it can open once and close once. */
@@ -44,6 +45,8 @@ export type Reading = {
 	certs?: CertsRecord
 	/** The daily secdb comparison: known vulnerabilities with fixes. */
 	security?: SecurityRecord
+	/** What the preview sweep left alive, each with its appointment. */
+	previews?: PreviewsRecord
 	/** When the last verified export was taken, and how old the data is —
 	 * both epoch seconds, both optional: absence is honestly not knowing. */
 	backup?: { taken?: number; dataBorn?: number }
@@ -246,6 +249,31 @@ export const evaluate = (reading: Reading, previous: AlertState): Evaluation => 
 			open('security',
 				`${findings.length} known ${findings.length === 1 ? 'vulnerability' : 'vulnerabilities'} with fixes available`,
 				`${shown}${findings.length > 5 ? ` — and ${findings.length - 5} more` : ''}. The database already names the fixed versions; a rebuilt image carries them durably.`)
+		}
+	}
+
+	// Previews about to expire: the 24-hour warning the design promises.
+	// The mail is the warning; the panel carries the same words. A deploy
+	// resets the clock and closes the incident; the retirement itself
+	// removes the row, which closes it too — either way the story ends.
+	// Missing/invalid/stale mirror the other daily projections.
+	const previews = reading.previews
+	if (previews && previews.kind === 'invalid') {
+		open('projection:previews',
+			'the previews projection no longer parses',
+			'The previews projection exists but does not parse. The writer changed, or the file is corrupt; expiring previews are invisible until it recovers.')
+	} else if (previews && previews.kind === 'ok') {
+		if (reading.now / 1000 - previews.record.generated > DAILY_STALE_SECONDS) {
+			open('projection:previews',
+				'the preview sweep stopped running',
+				'The previews projection has not been republished for over a day. The sweep runs daily; its cron, or the host itself, has stopped — expired previews are accumulating unretired.')
+		}
+		for (const row of previews.record.previews) {
+			const left = row.expires - reading.now / 1000
+			if (left > 86400 || left <= 0) continue
+			open(`preview:${row.name}`,
+				`preview ${row.name} expires tomorrow`,
+				`About ${Math.max(1, Math.round(left / 3600))} h left. A deploy resets its seven days; otherwise the retirement is total — container, name, certificate, data.`)
 		}
 	}
 

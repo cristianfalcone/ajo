@@ -8,6 +8,7 @@ import { describe, expect, test } from 'vitest'
 import { closing, evaluate, initial, opening, parseBackupReceipt, type AlertState, type Reading } from '../src/alerts'
 import { parseAppsState, type AppsRecord } from '../src/apps'
 import { parseCertsState } from '../src/certs'
+import { parsePreviewsState } from '../src/previews'
 import { parseSecurityState } from '../src/security'
 
 // Epoch ms of every reading; the projection is written 30 s before it.
@@ -390,6 +391,56 @@ describe('the backup receipt parser', () => {
 		expect(parseBackupReceipt('ajo.backup.receipt/v1\nbytes\t143360\n')).toBeUndefined()
 		expect(parseBackupReceipt('ajo.backup.receipt/v1\ntaken\tyesterday\n')).toBeUndefined()
 		expect(parseBackupReceipt('')).toBeUndefined()
+	})
+})
+
+describe('expiring previews', () => {
+	const previews = (rows: string[], generated = GENERATED) => {
+		const parsed = parsePreviewsState([
+			'schema\tajo.previews.state/v1',
+			`generated\t${generated}`,
+			'result\tready',
+			'reason\t',
+			...rows,
+			'',
+		].join('\n'))
+		expect(parsed.kind).toBe('ok')
+		return parsed
+	}
+	const at = (expires: number) => `preview\tdf7c7a.blog\t${NOW / 1000 - 6 * 86400}\t${expires}`
+
+	test('inside the last day opens the warning; a redeploy closes it', () => {
+		const steps = run([
+			reading({ previews: previews([at(NOW / 1000 + 3600 * 12)]) }),
+			reading({ previews: previews([at(NOW / 1000 + 7 * 86400)]) }),
+		])
+
+		expect(steps[0].opened.map(incident => incident.key)).toEqual(['preview:df7c7a.blog'])
+		expect(steps[0].opened[0].title).toBe('preview df7c7a.blog expires tomorrow')
+		expect(steps[0].opened[0].detail).toContain('12 h')
+		expect(steps[1].closed.map(incident => incident.key)).toEqual(['preview:df7c7a.blog'])
+	})
+
+	test('the retirement itself closes the warning: the row is simply gone', () => {
+		const steps = run([
+			reading({ previews: previews([at(NOW / 1000 + 3600)]) }),
+			reading({ previews: previews([]) }),
+		])
+
+		expect(steps[1].closed.map(incident => incident.key)).toEqual(['preview:df7c7a.blog'])
+	})
+
+	test('a comfortable preview, an empty sweep, and missing are silence', () => {
+		expect(run([reading({ previews: previews([at(NOW / 1000 + 5 * 86400)]) })])[0].opened).toEqual([])
+		expect(run([reading({ previews: previews([]) })])[0].opened).toEqual([])
+		expect(run([reading({ previews: { kind: 'missing' } })])[0].opened).toEqual([])
+	})
+
+	test('a sweep silent past a day means retirements are not happening', () => {
+		const [step] = run([reading({ previews: previews([], NOW / 1000 - 27 * 3600) })])
+
+		expect(step.opened.map(incident => incident.key)).toEqual(['projection:previews'])
+		expect(step.opened[0].title).toContain('stopped running')
 	})
 })
 

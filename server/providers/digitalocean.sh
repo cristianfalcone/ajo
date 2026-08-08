@@ -1862,6 +1862,43 @@ case $host_name in
 esac
 app_name=$app.$host_name
 
+# A preview (a dotted name that is not staging) is PRIVATE BY DEFAULT: its
+# server blocks carry a guard nginx enforces before the App ever sees a
+# request. The guard file holds the secret, 0600 under root's own tree --
+# a tenant reading a sibling's secret would be a private preview that is
+# not -- and every deploy mints a fresh link: rotation is the revocation.
+guard_path=/etc/nginx/ajo-guards/$app_name.conf
+preview=
+case $app in
+	staging.*) ;;
+	*.*) preview=yes ;;
+esac
+if [ -n "$preview" ]; then
+	secret=$(/bin/busybox head -c 16 /dev/urandom | /bin/busybox od -An -tx1 |
+		/bin/busybox tr -d ' \n')
+	case $secret in
+		[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]*) ;;
+		*)
+			printf 'app-vhost: cannot mint a preview secret\n' >&2
+			exit 1
+			;;
+	esac
+	guard_temp=$guard_path.ajo
+	{
+		printf 'set $ajo_preview_grant 0;\n'
+		printf 'if ($arg_preview = "%s") { set $ajo_preview_grant 1; }\n' "$secret"
+		printf 'if ($cookie_ajo_preview = "%s") { set $ajo_preview_grant 1; }\n' "$secret"
+		printf 'if ($ajo_preview_grant = 0) { return 403; }\n'
+		printf 'add_header Set-Cookie "ajo_preview=%s; Path=/; Secure; HttpOnly" always;\n' "$secret"
+	} > "$guard_temp" || {
+		/bin/busybox rm -f -- "$guard_temp"
+		printf 'app-vhost: cannot write the preview guard\n' >&2
+		exit 1
+	}
+	/bin/busybox chmod 0600 "$guard_temp"
+	/bin/busybox mv -f -- "$guard_temp" "$guard_path"
+fi
+
 vhost_path=/etc/nginx/http.d/30-app-$app.conf
 vhost_temp=$vhost_path.ajo
 
@@ -1870,6 +1907,7 @@ printf '%s\n' \
 	"	listen 80;" \
 	"	listen [::]:80;" \
 	"	server_name $app_name;" \
+	"	include /etc/nginx/ajo-guards/$app_name.conf*;" \
 	"	location /.well-known/acme-challenge/ {" \
 	"		alias /var/www/acme/;" \
 	"	}" \
@@ -1905,6 +1943,10 @@ if ! nginx -t >/dev/null 2>&1; then
 fi
 nginx -s reload
 printf 'app-vhost: %s -> 127.0.0.1:%s\n' "$app_name" "$port"
+# The link crosses stdout exactly once, on its way to the person deploying:
+# nothing on the host keeps it outside the 0600 guard file.
+[ -z "$preview" ] ||
+	printf 'preview-link: https://%s/?preview=%s\n' "$app_name" "$secret"
 AJO_APP_VHOST
 	chown 0:0 "$app_vhost_path" ||
 		die 'cannot own the guest app vhost helper'
@@ -2623,6 +2665,7 @@ render_tls_block() {
 		"	listen 443 ssl;" \
 		"	listen [::]:443 ssl;" \
 		"	server_name $block_name;" \
+		"	include /etc/nginx/ajo-guards/$block_name.conf*;" \
 		"	ssl_certificate /etc/ssl/ajo/$block_name.pem;" \
 		"	ssl_certificate_key /etc/ssl/ajo/$block_name.key;" \
 		"	ssl_protocols TLSv1.2 TLSv1.3;" \
@@ -3115,6 +3158,224 @@ AJO_CONTAIN_APPS
 	set_guest_file_mode "$root_crontab" 0600
 	grep -Fqx '* * * * * /usr/local/libexec/ajo/contain-apps' "$root_crontab" ||
 		die 'guest root crontab does not schedule the containment sweep'
+}
+
+configure_preview_lifecycle() {
+	# Previews expire: seven days after their last successful deploy, visits
+	# not extending the clock (archive/design/01 rule 30, ratified by the
+	# Owner 2026-08-08), and the retirement is TOTAL -- container, images,
+	# vhost, guard, certificate material, port claim, data and logs. The
+	# claim release exists ONLY here: production and staging keep their
+	# ports for life; a preview's claim lives exactly as long as its name.
+	previews_state_dir=$mount_dir/var/lib/ajo-state/previews
+	if [ -e "$previews_state_dir" ] || [ -L "$previews_state_dir" ]; then
+		die 'guest previews projection directory path is already in use'
+	fi
+	mkdir -m 0755 "$previews_state_dir" ||
+		die 'cannot create the guest previews projection directory'
+	set_guest_directory_mode "$previews_state_dir" 0755
+
+	# The signed-link guards' home: 0700, root's -- a guard file carries the
+	# preview's secret, and a tenant reading a sibling's secret would be a
+	# private preview that is not.
+	guards_dir=$mount_dir/etc/nginx/ajo-guards
+	if [ -e "$guards_dir" ] || [ -L "$guards_dir" ]; then
+		die 'guest preview guards directory path is already in use'
+	fi
+	mkdir -m 0700 "$guards_dir" ||
+		die 'cannot create the guest preview guards directory'
+	set_guest_directory_mode "$guards_dir" 0700
+
+	port_release_path=$mount_dir/usr/local/libexec/ajo/port-release
+	[ ! -L "$port_release_path" ] ||
+		die 'guest port release helper path is a symlink'
+	cat > "$port_release_path" <<'AJO_PORT_RELEASE'
+#!/bin/sh
+# port-release <name>: removes a PREVIEW's claim from the registry. The
+# separate, explicit decision port-claim's header promised: a name keeps its
+# port for life -- except a preview, whose claim lives exactly as long as
+# its name. Production and undotted names are refused; staging is refused;
+# the registry republishes whole under the same lock port-claim takes.
+set -eu
+LC_ALL=C
+export LC_ALL
+
+state_dir=/var/lib/ajo-state/ports
+state_path=$state_dir/ports.tsv
+lock_path=$state_dir/.lock
+
+app=${1:?usage: port-release <preview-name>}
+case $app in
+	'' | *[!a-z0-9.-]* | [-.]* | *[-.] | *..* | *.-* | *-.*)
+		printf 'port-release: invalid name\n' >&2
+		exit 1
+		;;
+esac
+case $app in
+	*.*) ;;
+	*)
+		printf 'port-release: only a preview releases its claim\n' >&2
+		exit 1
+		;;
+esac
+case $app in
+	staging.*)
+		printf 'port-release: staging keeps its port for life\n' >&2
+		exit 1
+		;;
+esac
+[ -d "$state_dir" ] || exit 1
+[ -f "$state_path" ] || exit 0
+
+exec 9> "$lock_path"
+flock 9
+
+rows=$(awk -F '\t' -v app="$app" \
+	'$1 == "port" && $2 != app' "$state_path")
+
+generated=$(date -u +%s)
+case $generated in
+	[1-9][0-9]*) ;;
+	*) exit 1 ;;
+esac
+
+registry_temp=$(mktemp "$state_dir/.ajo.ports.XXXXXX")
+{
+	printf 'schema\tajo.ports.state/v1\n'
+	printf 'generated\t%s\n' "$generated"
+	printf 'result\tready\n'
+	printf 'reason\t\n'
+	[ -z "$rows" ] || printf '%s\n' "$rows"
+} > "$registry_temp" || {
+	rm -f -- "$registry_temp"
+	exit 1
+}
+chmod 0644 "$registry_temp" || {
+	rm -f -- "$registry_temp"
+	exit 1
+}
+mv -f -- "$registry_temp" "$state_path"
+AJO_PORT_RELEASE
+	chown 0:0 "$port_release_path" ||
+		die 'cannot own the guest port release helper'
+	set_guest_file_mode "$port_release_path" 0755
+	"$BUSYBOX" ash -n "$port_release_path" ||
+		die 'guest port release helper has invalid ash syntax'
+
+	preview_sweep_path=$mount_dir/usr/local/libexec/ajo/preview-sweep
+	[ ! -L "$preview_sweep_path" ] ||
+		die 'guest preview sweep path is a symlink'
+	cat > "$preview_sweep_path" <<'AJO_PREVIEW_SWEEP'
+#!/bin/sh
+# preview-sweep: the previews' clock. A preview's age is its newest minted
+# version tag (v<epoch> -- the moment its last deploy landed); seven days
+# past it, the retirement is total. What survives is published as
+# `ajo.previews.state/v1`, one row per living preview with its expiry, so
+# the admin can mail "expires tomorrow" without this script knowing about
+# mail at all. Runs as root from /etc/periodic/daily.
+set -u
+LC_ALL=C
+export LC_ALL
+
+ports_path=/var/lib/ajo-state/ports/ports.tsv
+state_dir=/var/lib/ajo-state/previews
+ttl=604800
+
+host_name=$(/bin/busybox cat /etc/hostname 2>/dev/null) || host_name=
+
+now=$(/bin/busybox date -u +%s)
+case $now in
+	[1-9][0-9]*) ;;
+	*)
+		printf '[ajo] [error] preview-sweep: no clock\n' >&2
+		exit 1
+		;;
+esac
+
+operator() {
+	/bin/busybox su -s /bin/ash ajo-ops -c "$1"
+}
+
+rows=
+sweep_failed=
+[ -f "$ports_path" ] || exit 0
+for preview_name in $(/bin/busybox awk -F '\t' \
+	'$1 == "port" && $2 ~ /\./ && $2 !~ /^staging\./ { print $2 }' \
+	"$ports_path"); do
+	case $preview_name in
+		'' | *[!a-z0-9.-]* | [-.]* | *[-.] | *..* | *.-* | *-.*) continue ;;
+	esac
+	last=$(operator "podman images --format '{{.Tag}}' 'localhost/$preview_name'" 2>/dev/null |
+		/bin/busybox awk '/^v[1-9][0-9]*$/ { n = substr($0, 2) + 0; if (n > max) max = n } END { print max + 0 }')
+	expires=$((last + ttl))
+	if [ "$now" -lt "$expires" ] && [ "$last" -gt 0 ]; then
+		rows="${rows}preview	$preview_name	$last	$expires
+"
+		continue
+	fi
+	# Expired, or nothing minted at all: retire everything the name held.
+	printf '[ajo] preview-sweep: retiring %s\n' "$preview_name"
+	operator "podman rm -f '$preview_name'" >/dev/null 2>&1 || true
+	# Untag, NEVER force: -f cascades into removing every container that
+	# shares the underlying image id -- measured in the drill, where one
+	# rmi -f took staging and production down with the preview. Without -f
+	# a shared id merely loses this preview's tags; a refusal leaves a
+	# dangling image the images projection already reports.
+	operator "podman images --format '{{.Repository}}:{{.Tag}}' 'localhost/$preview_name' | while IFS= read -r ref; do podman rmi \"\$ref\" >/dev/null 2>&1 || true; done" || true
+	/bin/busybox rm -f "/etc/nginx/http.d/30-app-$preview_name.conf"
+	[ -z "$host_name" ] || {
+		/bin/busybox rm -f "/etc/nginx/ajo-guards/$preview_name.$host_name.conf"
+		/bin/busybox rm -f "/etc/ssl/ajo/$preview_name.$host_name.pem" \
+			"/etc/ssl/ajo/$preview_name.$host_name.key"
+	}
+	# renew-cert rebuilds the ACME config and the TLS site from the vhosts
+	# that remain, and reloads nginx behind its own validation. Its exit is
+	# tolerated: another name's failed renewal is that name's alert, not
+	# this retirement's failure.
+	/usr/local/libexec/ajo/renew-cert >/dev/null 2>&1 || true
+	operator "/usr/local/libexec/ajo/port-release '$preview_name'" || {
+		printf '[ajo] [error] preview-sweep: could not release the claim for %s\n' \
+			"$preview_name" >&2
+		sweep_failed=yes
+	}
+	/bin/busybox rm -rf "/var/lib/ajo-data/$preview_name" \
+		"/var/lib/ajo-logs/$preview_name"
+done
+
+[ -d "$state_dir" ] || exit 0
+sweep_temp=$(/bin/busybox mktemp "$state_dir/.previews.XXXXXX") || exit 1
+{
+	/bin/busybox printf 'schema\tajo.previews.state/v1\n'
+	/bin/busybox printf 'generated\t%s\n' "$now"
+	/bin/busybox printf 'result\tready\n'
+	/bin/busybox printf 'reason\t\n'
+	/bin/busybox printf '%s' "$rows"
+} > "$sweep_temp" &&
+	/bin/busybox chmod 0644 "$sweep_temp" &&
+	/bin/busybox mv -f "$sweep_temp" "$state_dir/previews.tsv" || {
+	/bin/busybox rm -f -- "$sweep_temp"
+	printf '[ajo] [warning] preview-sweep: could not publish the projection\n' >&2
+}
+[ -z "$sweep_failed" ] || exit 1
+exit 0
+AJO_PREVIEW_SWEEP
+	chown 0:0 "$preview_sweep_path" ||
+		die 'cannot own the guest preview sweep executable'
+	set_guest_file_mode "$preview_sweep_path" 0755
+	"$BUSYBOX" ash -n "$preview_sweep_path" ||
+		die 'guest preview sweep has invalid ash syntax'
+
+	preview_periodic_path=$mount_dir/etc/periodic/daily/ajo-preview-sweep
+	[ ! -L "$preview_periodic_path" ] ||
+		die 'guest periodic preview sweep path is a symlink'
+	printf '%s\n' \
+		'#!/bin/sh' \
+		'# Daily. Retires expired previews whole and publishes what survives.' \
+		'exec /usr/local/libexec/ajo/preview-sweep' > "$preview_periodic_path" ||
+		die 'cannot write the guest periodic preview sweep hook'
+	chown 0:0 "$preview_periodic_path" ||
+		die 'cannot own the guest periodic preview sweep hook'
+	set_guest_file_mode "$preview_periodic_path" 0755
 }
 
 configure_metadata_route() {
@@ -5541,6 +5802,7 @@ configure_boot_access() {
 	configure_port_registry
 	configure_security_check
 	configure_containment
+	configure_preview_lifecycle
 	configure_app_vhost
 	configure_app_launcher
 	configure_ops_agent

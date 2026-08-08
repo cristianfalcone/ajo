@@ -324,6 +324,9 @@ chown() {
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/app-launch" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/ops-agent" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/contain-apps" | \
+				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/port-release" | \
+				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/preview-sweep" | \
+				"$AJO_TEST_GUEST_ROOT/etc/periodic/daily/ajo-preview-sweep" | \
 				"$AJO_TEST_GUEST_ROOT/etc/crontabs/root" | \
 				"$AJO_TEST_GUEST_ROOT/etc/crontabs/ajo-ops")
 				return 0
@@ -1447,6 +1450,55 @@ grep -Fq 'pgrep -P "$tree_pid"' "$contain_source" ||
 grep -Fqx '* * * * * /usr/local/libexec/ajo/contain-apps' \
 	"$guest_root/etc/crontabs/root" ||
 	fail 'the root crontab does not schedule the containment sweep'
+
+# The preview lifecycle (design/01 rule 30, ratified 2026-08-08): seven
+# days after the last successful deploy, the retirement is TOTAL, and the
+# claim release exists only for previews -- production and staging keep
+# their ports for life. The signed link is the privacy: a preview's server
+# blocks include a 0600 guard nginx enforces before the App sees a request,
+# and the secret crosses stdout exactly once.
+assert_mode "$guest_root/var/lib/ajo-state/previews" 755
+assert_mode "$guest_root/etc/nginx/ajo-guards" 700
+assert_mode "$guest_root/usr/local/libexec/ajo/port-release" 755
+assert_mode "$guest_root/usr/local/libexec/ajo/preview-sweep" 755
+assert_mode "$guest_root/etc/periodic/daily/ajo-preview-sweep" 755
+grep -Fq 'only a preview releases its claim' \
+	"$guest_root/usr/local/libexec/ajo/port-release" ||
+	fail 'port-release would release a production claim'
+grep -Fq 'staging keeps its port for life' \
+	"$guest_root/usr/local/libexec/ajo/port-release" ||
+	fail 'port-release would release a staging claim'
+preview_sweep=$guest_root/usr/local/libexec/ajo/preview-sweep
+grep -Fq 'ttl=604800' "$preview_sweep" ||
+	fail 'the preview sweep lost its seven days'
+grep -Fq 'ajo.previews.state/v1' "$preview_sweep" ||
+	fail 'the preview sweep does not publish its projection'
+grep -Fq 'port-release' "$preview_sweep" ||
+	fail 'the retirement does not release the claim'
+# Literal source text under test, not expansions here.
+# shellcheck disable=SC2016
+{
+	grep -Fq '$2 !~ /^staging\./' "$preview_sweep" ||
+		fail 'the sweep would expire staging'
+	grep -Fq 'podman rmi -f' "$preview_sweep" &&
+		fail 'rmi -f cascades into containers sharing the image id (measured)'
+	grep -Fq 'rm -rf "/var/lib/ajo-data/$preview_name"' "$preview_sweep" ||
+		fail 'the retirement leaves the data leaf behind'
+	grep -Fq 'set $ajo_preview_grant 0;' "$guest_root/usr/local/libexec/ajo/app-vhost" ||
+		fail 'the preview guard lost its default-deny'
+	grep -Fq 'include /etc/nginx/ajo-guards/$app_name.conf*;' \
+		"$guest_root/usr/local/libexec/ajo/app-vhost" ||
+		fail 'the plain vhost does not include the guard'
+	grep -Fq 'include /etc/nginx/ajo-guards/$block_name.conf*;' \
+		"$guest_root/usr/local/libexec/ajo/renew-cert" ||
+		fail 'the TLS block does not include the guard -- https would bypass the link'
+	grep -Fq 'preview-link: https://%s/?preview=%s' \
+		"$guest_root/usr/local/libexec/ajo/app-vhost" ||
+		fail 'the deploy never learns the signed link'
+}
+grep -Fq '/usr/local/libexec/ajo/preview-sweep' \
+	"$guest_root/etc/periodic/daily/ajo-preview-sweep" ||
+	fail 'the daily hook does not call the preview sweep'
 
 # The host's clock: renewal is scheduled by wall clock and acme-client's
 # validation requires a sane one. Resident busybox ntpd -- the applet and

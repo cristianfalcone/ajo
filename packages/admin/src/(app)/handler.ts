@@ -22,6 +22,7 @@ import * as ops from '../ops'
 import { operate } from './operate'
 import { parseAppsState, type AppsRecord } from '../apps'
 import { parseCertsState } from '../certs'
+import { parsePreviewsState } from '../previews'
 import { parseSecurityState } from '../security'
 import {
 	parseCpuCount,
@@ -44,6 +45,7 @@ const IMAGES = process.env.AJO_IMAGES_FILE ?? '/ajo/state/images/images.tsv'
 const PORTS = process.env.AJO_PORTS_FILE ?? '/ajo/state/ports/ports.tsv'
 const CERTS = process.env.AJO_CERTS_FILE ?? '/ajo/state/certs/certs.tsv'
 const SECURITY = process.env.AJO_SECURITY_FILE ?? '/ajo/state/security/security.tsv'
+const PREVIEWS = process.env.AJO_PREVIEWS_FILE ?? '/ajo/state/previews/previews.tsv'
 // The filesystem the disk rule watches: the data leaf rides the host's root
 // filesystem, so statfs on it measures the disk that actually fills.
 const DB = process.env.AJO_DB ?? '/ajo/data/admin.sqlite'
@@ -110,7 +112,7 @@ const live = shared.__ajoAdminLive ??= (() => {
 		}, DEBOUNCE_MS)
 		settle.unref?.()
 	}
-	for (const dir of new Set([dirname(STATE), dirname(APPS), dirname(OPS), dirname(DATA), dirname(IMAGES), dirname(PORTS), dirname(CERTS), dirname(SECURITY)])) {
+	for (const dir of new Set([dirname(STATE), dirname(APPS), dirname(OPS), dirname(DATA), dirname(IMAGES), dirname(PORTS), dirname(CERTS), dirname(SECURITY), dirname(PREVIEWS)])) {
 		try {
 			const watcher = watch(dir, poke)
 			watcher.on('error', () => { /* the sampler tick covers it */ })
@@ -181,6 +183,10 @@ const live = shared.__ajoAdminLive ??= (() => {
 				memory: of('/proc/meminfo', parseMeminfo),
 				certs: certsText === undefined ? { kind: 'missing' } : parseCertsState(certsText),
 				security: securityText === undefined ? { kind: 'missing' } : parseSecurityState(securityText),
+				previews: (() => {
+					const text = read(PREVIEWS)
+					return text === undefined ? { kind: 'missing' as const } : parsePreviewsState(text)
+				})(),
 				backup: backup(),
 			}
 			const result = alerts.evaluate(reading, watchdog.state)
