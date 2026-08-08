@@ -10,7 +10,7 @@
 // ticks every five seconds to feed the rings. It pushes only when the payload
 // hash changed. Live, with zero client code.
 
-import { readFileSync, statfsSync, watch } from 'node:fs'
+import { readFileSync, statSync, statfsSync, watch } from 'node:fs'
 import { hostname } from 'node:os'
 import { dirname } from 'node:path'
 import * as auth from 'ajo-kit-auth'
@@ -46,7 +46,10 @@ const CERTS = process.env.AJO_CERTS_FILE ?? '/ajo/state/certs/certs.tsv'
 const SECURITY = process.env.AJO_SECURITY_FILE ?? '/ajo/state/security/security.tsv'
 // The filesystem the disk rule watches: the data leaf rides the host's root
 // filesystem, so statfs on it measures the disk that actually fills.
-const DATA_DIR = dirname(process.env.AJO_DB ?? '/ajo/data/admin.sqlite')
+const DB = process.env.AJO_DB ?? '/ajo/data/admin.sqlite'
+const DATA_DIR = dirname(DB)
+// backup.mjs writes this beside the database after every verified export.
+const BACKUP_RECEIPT = process.env.AJO_BACKUP_RECEIPT ?? `${DATA_DIR}/backup-receipt.tsv`
 
 // Each source is wrapped on its own. A source that fails yields undefined, which
 // the screen renders as an em dash; it never throws the request, and it never
@@ -128,6 +131,23 @@ const live = shared.__ajoAdminLive ??= (() => {
 		}
 	}
 
+	// The backup reading: the receipt's epoch when one exists, and the
+	// database's birth time so a host that never exported can still owe one.
+	// A filesystem that cannot report birth reports nothing — the safe
+	// direction is silence, never a guessed age.
+	const backup = (): alerts.Reading['backup'] => {
+		const text = read(BACKUP_RECEIPT)
+		const taken = text === undefined ? undefined : alerts.parseBackupReceipt(text)
+		let dataBorn: number | undefined
+		try {
+			const born = statSync(DB).birthtimeMs
+			dataBorn = born > 0 ? Math.floor(born / 1000) : undefined
+		} catch {
+			dataBorn = undefined
+		}
+		return { ...(taken !== undefined && { taken }), ...(dataBorn !== undefined && { dataBorn }) }
+	}
+
 	// One send, outcome recorded where the panel reads it: without a
 	// heartbeat (declined on purpose — no daily "all good" mail), the
 	// channel's own health has to be visible somewhere, and that somewhere
@@ -161,6 +181,7 @@ const live = shared.__ajoAdminLive ??= (() => {
 				memory: of('/proc/meminfo', parseMeminfo),
 				certs: certsText === undefined ? { kind: 'missing' } : parseCertsState(certsText),
 				security: securityText === undefined ? { kind: 'missing' } : parseSecurityState(securityText),
+				backup: backup(),
 			}
 			const result = alerts.evaluate(reading, watchdog.state)
 			watchdog.state = result.state

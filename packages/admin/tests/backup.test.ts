@@ -125,3 +125,27 @@ test('a tampered copy dies by its integrity, not by its counts', async () => {
 
 	expect(failure.stderr).toContain('integrity_check')
 })
+
+test('a successful export writes the receipt the watchdog reads', async () => {
+	const marker = join(dir, 'receipt.tsv')
+	await run(['export', join(dir, 'receipted.sqlite')], { AJO_DB: source, AJO_BACKUP_RECEIPT: marker })
+
+	const receipt = readFileSync(marker, 'utf8')
+	expect(receipt.startsWith('ajo.backup.receipt/v1\n')).toBe(true)
+	expect(receipt).toMatch(/^taken\t[1-9][0-9]*$/m)
+	expect(receipt).toMatch(/^sha256\t[0-9a-f]{64}$/m)
+})
+
+test('verify never writes a receipt: judging a copy is not taking one', async () => {
+	const marker = join(dir, 'verify-receipt.tsv')
+	await run(['verify', join(dir, 'receipted.sqlite')], { AJO_BACKUP_RECEIPT: marker })
+
+	expect(() => readFileSync(marker)).toThrow()
+})
+
+test('a failed export leaves no receipt behind', async () => {
+	const marker = join(dir, 'failed-receipt.tsv')
+	await refused(run(['export', join(dir, 'receipted.sqlite')], { AJO_DB: source, AJO_BACKUP_RECEIPT: marker }))
+
+	expect(() => readFileSync(marker)).toThrow()
+})

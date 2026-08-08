@@ -5,7 +5,7 @@
 // the same outage twice) and silence (an outage that never opens).
 
 import { describe, expect, test } from 'vitest'
-import { closing, evaluate, initial, opening, type AlertState, type Reading } from '../src/alerts'
+import { closing, evaluate, initial, opening, parseBackupReceipt, type AlertState, type Reading } from '../src/alerts'
 import { parseAppsState, type AppsRecord } from '../src/apps'
 import { parseCertsState } from '../src/certs'
 import { parseSecurityState } from '../src/security'
@@ -334,6 +334,62 @@ describe('known vulnerabilities', () => {
 
 		expect(step.opened.map(incident => incident.key)).toEqual(['projection:security'])
 		expect(step.opened[0].title).toContain('stopped running')
+	})
+})
+
+describe('the backup age', () => {
+	const DAY = 24 * 3600
+
+	test('a fresh export is silence; a week-old one opens; a new one closes', () => {
+		const steps = run([
+			reading({ backup: { taken: NOW / 1000 - DAY } }),
+			reading({ backup: { taken: NOW / 1000 - 9 * DAY } }),
+			reading({ backup: { taken: NOW / 1000 - DAY } }),
+		])
+
+		expect(steps[0].opened).toEqual([])
+		expect(steps[1].opened.map(incident => incident.key)).toEqual(['backup'])
+		expect(steps[1].opened[0].title).toBe('the last backup is 9 days old')
+		expect(steps[2].closed.map(incident => incident.key)).toEqual(['backup'])
+	})
+
+	test('never backed up opens once the data itself is a week old', () => {
+		const [step] = run([reading({ backup: { dataBorn: NOW / 1000 - 10 * DAY } })])
+
+		expect(step.opened.map(incident => incident.key)).toEqual(['backup'])
+		expect(step.opened[0].title).toBe('this host has never been backed up')
+		expect(step.opened[0].detail).toContain('10 days old')
+	})
+
+	// Young data has nothing worth losing yet, and a host that cannot know
+	// must not guess: both are silence, never a manufactured incident.
+	test('young data without an export, and not knowing at all, are silence', () => {
+		expect(run([reading({ backup: { dataBorn: NOW / 1000 - 2 * DAY } })])[0].opened).toEqual([])
+		expect(run([reading({ backup: {} })])[0].opened).toEqual([])
+		expect(run([reading({})])[0].opened).toEqual([])
+	})
+
+	// A receipt beats the birth time: an old database with a fresh export
+	// owes nothing.
+	test('a fresh export silences old data', () => {
+		const [step] = run([
+			reading({ backup: { taken: NOW / 1000 - DAY, dataBorn: NOW / 1000 - 100 * DAY } }),
+		])
+		expect(step.opened).toEqual([])
+	})
+})
+
+describe('the backup receipt parser', () => {
+	test('reads the taken epoch from a well-formed receipt', () => {
+		expect(parseBackupReceipt('ajo.backup.receipt/v1\ntaken\t1786500000\nbytes\t143360\nsha256\tabc\n'))
+			.toBe(1786500000)
+	})
+
+	test('refuses a different schema, a missing line, or garbage', () => {
+		expect(parseBackupReceipt('ajo.backup.receipt/v2\ntaken\t1786500000\n')).toBeUndefined()
+		expect(parseBackupReceipt('ajo.backup.receipt/v1\nbytes\t143360\n')).toBeUndefined()
+		expect(parseBackupReceipt('ajo.backup.receipt/v1\ntaken\tyesterday\n')).toBeUndefined()
+		expect(parseBackupReceipt('')).toBeUndefined()
 	})
 })
 

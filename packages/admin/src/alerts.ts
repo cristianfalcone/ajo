@@ -44,6 +44,9 @@ export type Reading = {
 	certs?: CertsRecord
 	/** The daily secdb comparison: known vulnerabilities with fixes. */
 	security?: SecurityRecord
+	/** When the last verified export was taken, and how old the data is —
+	 * both epoch seconds, both optional: absence is honestly not knowing. */
+	backup?: { taken?: number; dataBorn?: number }
 }
 
 /** What the evaluator carries between readings. */
@@ -101,6 +104,12 @@ const STALE_SECONDS = 300
 // slack of silence means the cron itself died — a run that never happened
 // must not read as a clean bill.
 const DAILY_STALE_SECONDS = 26 * 3600
+
+// Backups are the operator's hand (D8: an upload counts for nothing, what
+// counts is what the destination can open) — a week without one is the
+// point where forgetting becomes a risk worth a mail. The same floor
+// governs never-having-one: young data has nothing worth losing yet.
+const BACKUP_STALE_SECONDS = 7 * 24 * 3600
 
 const megabytes = (bytes: number) => Math.round(bytes / (1024 * 1024))
 
@@ -240,6 +249,27 @@ export const evaluate = (reading: Reading, previous: AlertState): Evaluation => 
 		}
 	}
 
+	// The backup's age. Two ways to owe one: the last export is a week old,
+	// or the data is a week old and NO export was ever taken — the worse
+	// case wears the louder words. Absence of both readings is silence:
+	// a host that cannot know must not guess.
+	const backup = reading.backup
+	if (backup) {
+		const days = (seconds: number) => Math.floor((reading.now / 1000 - seconds) / 86400)
+		if (backup.taken !== undefined) {
+			if (reading.now / 1000 - backup.taken > BACKUP_STALE_SECONDS) {
+				open('backup',
+					`the last backup is ${days(backup.taken)} days old`,
+					'Everything the accounts database gained since then exists in exactly one place. backup.mjs export, then verify off-host — an upload counts for nothing (D8).')
+			}
+		} else if (backup.dataBorn !== undefined &&
+			reading.now / 1000 - backup.dataBorn > BACKUP_STALE_SECONDS) {
+			open('backup',
+				'this host has never been backed up',
+				`The accounts database is ${days(backup.dataBorn)} days old and no verified export was ever taken. Everything on it exists in exactly one place.`)
+		}
+	}
+
 	// Disk, with hysteresis around the floor.
 	const disk = reading.disk
 	if (disk && disk.total > 0) {
@@ -272,6 +302,18 @@ export const evaluate = (reading: Reading, previous: AlertState): Evaluation => 
 	const closed = previous.incidents.filter(incident => !wanted.has(incident.key))
 
 	return { state: { incidents, states, starving }, opened, closed }
+}
+
+/**
+ * The backup receipt backup.mjs writes beside the database after a verified
+ * export: when the last backup was taken, or undefined for anything that
+ * does not parse — a receipt that cannot be read is honestly not knowing.
+ */
+export const parseBackupReceipt = (text: string): number | undefined => {
+	const lines = text.split('\n')
+	if (lines[0] !== 'ajo.backup.receipt/v1') return undefined
+	const taken = lines.find(line => line.startsWith('taken\t'))?.slice(6)
+	return taken !== undefined && /^[1-9][0-9]*$/.test(taken) ? Number(taken) : undefined
 }
 
 /** The mail for an incident opening. The subject carries the host's name so

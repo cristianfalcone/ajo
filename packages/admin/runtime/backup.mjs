@@ -21,7 +21,8 @@
 // dies.
 
 import { createHash } from 'node:crypto'
-import { existsSync, readFileSync, statSync, unlinkSync } from 'node:fs'
+import { existsSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 
 const refuse = (reason) => {
 	const error = new Error(reason)
@@ -109,6 +110,26 @@ const main = async () => {
 		flat.close()
 
 		receipt(command, target, verify(target))
+
+		// The local marker: the watchdog's only honest source for "when was
+		// the last backup taken". Written ONLY after a successful, verified
+		// export, atomically, beside the database it copies. Failing to write
+		// it must not fail the backup itself — the alert then ages toward
+		// "backup overdue", which is the fail-visible direction.
+		try {
+			const marker = process.env.AJO_BACKUP_RECEIPT ?? join(dirname(source), 'backup-receipt.tsv')
+			const staged = `${marker}.staging`
+			writeFileSync(staged, [
+				'ajo.backup.receipt/v1',
+				`taken\t${Math.floor(Date.now() / 1000)}`,
+				`bytes\t${statSync(target).size}`,
+				`sha256\t${createHash('sha256').update(readFileSync(target)).digest('hex')}`,
+				'',
+			].join('\n'))
+			renameSync(staged, marker)
+		} catch {
+			process.stderr.write('ajo_admin_backup_warning\treceipt not written\n')
+		}
 	} catch (error) {
 		try { unlinkSync(target) } catch { /* nothing landed */ }
 		throw error
