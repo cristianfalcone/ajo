@@ -305,6 +305,8 @@ chown() {
 			"$AJO_TEST_GUEST_ROOT/etc/subuid" | \
 				"$AJO_TEST_GUEST_ROOT/etc/subgid" | \
 				"$AJO_TEST_GUEST_ROOT/etc/local.d/mount-rshared.start" | \
+				"$AJO_TEST_GUEST_ROOT/etc/local.d/podman-run.start" | \
+				"$AJO_TEST_GUEST_ROOT/etc/local.d/restart-apps.start" | \
 				"$AJO_TEST_GUEST_ROOT/etc/modules" | \
 				"$AJO_TEST_GUEST_ROOT/etc/iptables/rules-save" | \
 				"$AJO_TEST_GUEST_ROOT/etc/nginx/http.d/00-default.conf" | \
@@ -320,6 +322,8 @@ chown() {
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/app-vhost" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/app-launch" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/ops-agent" | \
+				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/contain-apps" | \
+				"$AJO_TEST_GUEST_ROOT/etc/crontabs/root" | \
 				"$AJO_TEST_GUEST_ROOT/etc/crontabs/ajo-ops")
 				return 0
 				;;
@@ -337,6 +341,8 @@ stat() {
 			"$AJO_TEST_GUEST_ROOT/etc/subuid" | \
 				"$AJO_TEST_GUEST_ROOT/etc/subgid" | \
 				"$AJO_TEST_GUEST_ROOT/etc/local.d/mount-rshared.start" | \
+				"$AJO_TEST_GUEST_ROOT/etc/local.d/podman-run.start" | \
+				"$AJO_TEST_GUEST_ROOT/etc/local.d/restart-apps.start" | \
 				"$AJO_TEST_GUEST_ROOT/etc/modules" | \
 				"$AJO_TEST_GUEST_ROOT/etc/iptables/rules-save" | \
 				"$AJO_TEST_GUEST_ROOT/etc/nginx/http.d/00-default.conf" | \
@@ -1371,6 +1377,70 @@ grep -Fq 'fail_closed source_unparseable' "$security_source" ||
 grep -Fq '/usr/local/libexec/ajo/security-check' \
 	"$guest_root/etc/periodic/daily/ajo-security-check" ||
 	fail 'the daily hook does not call the security check'
+
+# Surviving a reboot (cgroups experiment, 2026-08-08): podman's boot-scoped
+# state must live on a filesystem that dies with the boot, or a rebooted
+# host refuses podman until a hand clears the stale cache -- and something
+# must relaunch the Apps, or a reboot leaves them all down. The lexical
+# order of the two local.d hooks is load-bearing: the runroot must exist
+# before anything asks podman to start containers.
+assert_mode "$guest_root/etc/local.d/podman-run.start" 755
+assert_mode "$guest_root/etc/local.d/restart-apps.start" 755
+# The whole /tmp corner, not a config override: the rootless pause-pid path
+# is hardcoded past containers.conf (measured), so partial moves leave two
+# environments disagreeing about where podman lives.
+grep -Fq 'rm -rf /tmp/storage-run-1000' \
+	"$guest_root/etc/local.d/podman-run.start" ||
+	fail 'the boot hook does not clear the stale podman boot state'
+[ "$(printf '%s\n' podman-run.start restart-apps.start | LC_ALL=C sort | head -1)" = \
+	'podman-run.start' ] ||
+	fail 'the restart hook would run before the stale state is cleared'
+grep -Fq 'restart-policy=always' \
+	"$guest_root/etc/local.d/restart-apps.start" ||
+	fail 'the restart hook does not relaunch the always set'
+grep -Fq "su -s /bin/ash ajo-ops" \
+	"$guest_root/etc/local.d/restart-apps.start" ||
+	fail 'the restart hook does not drop to the operator'
+# The policy is the durable record of intent: the typed stop lowers it, the
+# typed start raises it. Without these, a reboot either resurrects what the
+# operator stopped or loses what merely crashed.
+# Literal source text under test, not expansions here.
+# shellcheck disable=SC2016
+{
+	grep -Fq -- 'podman update --restart=no "$app"' \
+		"$guest_root/usr/local/libexec/ajo/ops-agent" ||
+		fail 'a typed stop does not record the operator intent'
+	grep -Fq -- 'podman update --restart=always "$app"' \
+		"$guest_root/usr/local/libexec/ajo/ops-agent" ||
+		fail 'a typed start does not clear the stop record'
+}
+grep -Fq -- '--restart=always' \
+	"$guest_root/usr/local/libexec/ajo/app-launch" ||
+	fail 'the launcher does not mark Apps for relaunch after a reboot'
+
+# The containment sweep (cgroups experiment, 2026-08-08): rootless podman
+# drops --memory silently on this host, so containment is root's hand -- a
+# once-a-minute reconciler over podman ps, one authority for every path a
+# container starts by. The pins hold the load-bearing pieces: the ceiling
+# judged by reading it back, the operator boundary, the tree migration,
+# and the schedule.
+assert_mode "$guest_root/usr/local/libexec/ajo/contain-apps" 755
+contain_source=$guest_root/usr/local/libexec/ajo/contain-apps
+grep -Fq 'memory_ceiling=268435456' "$contain_source" ||
+	fail 'the containment sweep lost its ceiling'
+grep -Fq 'the ceiling did not land for' "$contain_source" ||
+	fail 'a ceiling that does not land would pass silently'
+grep -Fq 'su -s /bin/ash ajo-ops' "$contain_source" ||
+	fail 'the sweep does not ask podman through the operator'
+grep -Fq 'cgroup.procs' "$contain_source" ||
+	fail 'the sweep does not migrate the container tree'
+# Literal source text under test, not expansions here.
+# shellcheck disable=SC2016
+grep -Fq 'pgrep -P "$tree_pid"' "$contain_source" ||
+	fail 'the sweep does not walk descendants'
+grep -Fqx '* * * * * /usr/local/libexec/ajo/contain-apps' \
+	"$guest_root/etc/crontabs/root" ||
+	fail 'the root crontab does not schedule the containment sweep'
 # One authority, one configuration, one caller. This block exists because the
 # alternative shipped and was wrong: two configurations with a flag to choose
 # between them meant the daily hook -- which passes no flag -- ran against

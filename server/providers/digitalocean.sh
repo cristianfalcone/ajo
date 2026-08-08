@@ -1981,6 +1981,7 @@ exec podman run -d --name "$app" \
 	--log-opt max-size=4mb \
 	--cap-drop=ALL --security-opt=no-new-privileges \
 	--read-only --tmpfs /tmp:size=8m \
+	--restart=always \
 	-p "127.0.0.1:$port:8080" \
 	"$image"
 AJO_APP_LAUNCH
@@ -2183,7 +2184,18 @@ handle() {
 		# asked for.
 		podman_verb=$verb
 		[ "$verb" != remove ] || podman_verb=rm
+		# The restart policy is the durable record of the operator's intent
+		# (podman's own stopped-by-user bit dies with the boot state): a
+		# typed start raises it before starting, a typed stop lowers it
+		# after stopping, and the boot hook relaunches exactly the `always`
+		# set. A crash, or a kill no verb ever recorded, comes back.
+		if [ "$verb" = start ]; then
+			timeout 60 podman update --restart=always "$app" >/dev/null 2>&1 || true
+		fi
 		if command_output=$(timeout 60 podman "$podman_verb" "$app" 2>&1); then
+			if [ "$verb" = stop ]; then
+				timeout 60 podman update --restart=no "$app" >/dev/null 2>&1 || true
+			fi
 			publish "$id" "$verb" "$app" ok ''
 		else
 			command_status=$?
@@ -2938,6 +2950,161 @@ inspect_ingress() {
 	) || die 'cannot inspect guest nginx site directory'
 	[ -z "$guest_ingress_extra" ] ||
 		die 'guest nginx site directory holds a second site definition'
+}
+
+configure_podman_runroot() {
+	# Found by the cgroups experiment (2026-08-08): rootless podman parks its
+	# boot-scoped state -- runroot, the libpod tmp with its boot-ID cache,
+	# and the rootless pause pid -- under /tmp/storage-run-1000, and this
+	# image's /tmp survives reboots, so after ANY reboot podman refused to
+	# run ("boot ID differs") until someone deleted the stale cache by hand.
+	# Config overrides were tried and rejected: the pause-pid path is
+	# HARDCODED past containers.conf (measured -- /tmp/storage-run-1000 came
+	# back with both overrides in place), and half-moved state is two
+	# environments disagreeing about where podman lives. So the whole corner
+	# dies with the boot instead, by this hook's hand: everything under it
+	# is boot-scoped by podman's own design, and a fresh boot starting from
+	# nothing is exactly the tmpfs semantics /tmp failed to provide.
+	podman_run_hook=$mount_dir/etc/local.d/podman-run.start
+	[ ! -L "$podman_run_hook" ] ||
+		die 'guest podman runroot hook path is a symlink'
+	cat > "$podman_run_hook" <<'AJO_PODMAN_RUN'
+#!/bin/sh
+set -eu
+rm -rf /tmp/storage-run-1000
+AJO_PODMAN_RUN
+	chown 0:0 "$podman_run_hook" ||
+		die 'cannot own the guest podman runroot hook'
+	set_guest_file_mode "$podman_run_hook" 0755
+	"$BUSYBOX" ash -n "$podman_run_hook" ||
+		die 'guest podman runroot hook has invalid ash syntax'
+
+	# The other half of surviving a reboot: nothing relaunched the Apps (the
+	# other cgroups-experiment finding). The restart POLICY is the durable
+	# record of the operator's intent -- the launcher marks every App
+	# `always`, the agent's typed stop lowers it to `no` and its typed start
+	# raises it back -- because podman's own stopped-by-user bit rides the
+	# boot-scoped state this image deliberately clears. This hook, which
+	# must run AFTER podman-run.start (an ordering local.d grants lexically
+	# and these names preserve), starts what the policy says: a typed stop
+	# stays stopped across the reboot; a crash or an unrecorded kill comes
+	# back.
+	app_restart_hook=$mount_dir/etc/local.d/restart-apps.start
+	[ ! -L "$app_restart_hook" ] ||
+		die 'guest App restart hook path is a symlink'
+	cat > "$app_restart_hook" <<'AJO_RESTART_APPS'
+#!/bin/sh
+set -eu
+su -s /bin/ash ajo-ops -c \
+	'podman start --all --filter restart-policy=always'
+AJO_RESTART_APPS
+	chown 0:0 "$app_restart_hook" ||
+		die 'cannot own the guest App restart hook'
+	set_guest_file_mode "$app_restart_hook" 0755
+	"$BUSYBOX" ash -n "$app_restart_hook" ||
+		die 'guest App restart hook has invalid ash syntax'
+}
+
+configure_containment() {
+	# The containment sweep. The cgroups experiment (2026-08-08) measured
+	# that rootless podman on this host DROPS --memory silently -- no
+	# delegation without systemd, and containers land in the sshd service's
+	# cgroup -- while root writing the limit into a cgroup works and the
+	# kernel enforces it (OOM kill demonstrated). So containment is root's
+	# hand: a reconciler over `podman ps`, not a launcher flag, so every
+	# path a container starts by -- deploy, the agent's verbs, the boot
+	# relaunch -- is covered by ONE authority, self-healing within a minute.
+	contain_path=$mount_dir/usr/local/libexec/ajo/contain-apps
+	[ ! -L "$contain_path" ] || die 'guest containment sweep path is a symlink'
+	cat > "$contain_path" <<'AJO_CONTAIN_APPS'
+#!/bin/sh
+# contain-apps: every running container gets a cgroup of its own under
+# /sys/fs/cgroup/ajo/<name> with a hard memory ceiling. Runs as root from
+# /etc/crontabs/root, once a minute, idempotent. The verdicts are judged by
+# reading the limit back -- a ceiling that did not land is a loud failure,
+# never a silent pass.
+set -u
+LC_ALL=C
+export LC_ALL
+
+cgroup_base=/sys/fs/cgroup/ajo
+# The v1 ceiling: no single App may take the host down. 256 MiB on a
+# 512 MiB host leaves the admin, nginx and the kernel standing whatever one
+# tenant does. Per-App budgets arrive with the App registry, not before.
+memory_ceiling=268435456
+
+[ -d /sys/fs/cgroup ] || exit 0
+/bin/busybox grep -qw memory /sys/fs/cgroup/cgroup.controllers 2>/dev/null || {
+	printf '[ajo] [error] contain-apps: no memory controller on this kernel\n' >&2
+	exit 1
+}
+# Idempotent enables; OpenRC may already have them on. Success is judged
+# below by whether the limit file actually accepts the ceiling.
+echo '+memory +cpu' > /sys/fs/cgroup/cgroup.subtree_control 2>/dev/null || true
+/bin/busybox mkdir -p "$cgroup_base"
+echo '+memory +cpu' > "$cgroup_base/cgroup.subtree_control" 2>/dev/null || true
+
+# Rootless containers are the operator's; root asks podman itself, through
+# the operator, and validates every answer before trusting it near a write.
+app_names=$(/bin/busybox su -s /bin/ash ajo-ops -c \
+	"podman ps --format '{{.Names}}'" 2>/dev/null) || app_names=
+
+sweep_failed=
+for app_name in $app_names; do
+	case $app_name in
+		'' | *[!a-z0-9-]* | -* | *-) continue ;;
+	esac
+	app_pid=$(/bin/busybox su -s /bin/ash ajo-ops -c \
+		"podman inspect --format '{{.State.Pid}}' '$app_name'" 2>/dev/null) ||
+		continue
+	case $app_pid in
+		'' | *[!0-9]* | 0) continue ;;
+	esac
+	[ -d "/proc/$app_pid" ] || continue
+	app_cgroup=$cgroup_base/$app_name
+	/bin/busybox mkdir -p "$app_cgroup"
+	echo "$memory_ceiling" > "$app_cgroup/memory.max" 2>/dev/null || true
+	if [ "$(/bin/busybox cat "$app_cgroup/memory.max" 2>/dev/null)" != "$memory_ceiling" ]
+	then
+		printf '[ajo] [error] contain-apps: the ceiling did not land for %s\n' \
+			"$app_name" >&2
+		sweep_failed=yes
+		continue
+	fi
+	# Migrate the container's process tree, breadth-first. A process forked
+	# after its parent moved inherits the new cgroup, so one pass converges.
+	set -- "$app_pid"
+	while [ "$#" -gt 0 ]; do
+		tree_pid=$1
+		shift
+		printf '%s' "$tree_pid" > "$app_cgroup/cgroup.procs" 2>/dev/null || true
+		set -- "$@" $(/bin/busybox pgrep -P "$tree_pid" 2>/dev/null || true)
+	done
+done
+[ -z "$sweep_failed" ] || exit 1
+exit 0
+AJO_CONTAIN_APPS
+	chown 0:0 "$contain_path" ||
+		die 'cannot own the guest containment sweep executable'
+	set_guest_file_mode "$contain_path" 0755
+	"$BUSYBOX" ash -n "$contain_path" ||
+		die 'guest containment sweep has invalid ash syntax'
+
+	# BusyBox crond runs /etc/crontabs/root as root; Alpine ships that file
+	# with its run-parts entries, and the sweep line is appended, never a
+	# rewrite -- the periodic hooks (renewal, security) ride what is already
+	# there.
+	root_crontab=$mount_dir/etc/crontabs/root
+	[ ! -L "$root_crontab" ] || die 'guest root crontab path is a symlink'
+	printf '%s\n' \
+		'# ajo: the containment sweep -- see /usr/local/libexec/ajo/contain-apps' \
+		'* * * * * /usr/local/libexec/ajo/contain-apps' \
+		>> "$root_crontab" ||
+		die 'cannot schedule the guest containment sweep'
+	chown 0:0 "$root_crontab" || die 'cannot own the guest root crontab'
+	set_guest_file_mode "$root_crontab" 0600
+	grep -Fqx '* * * * * /usr/local/libexec/ajo/contain-apps' "$root_crontab" ||
+		die 'guest root crontab does not schedule the containment sweep'
 }
 
 configure_metadata_route() {
@@ -5342,6 +5509,7 @@ configure_boot_access() {
 	configure_images_projection
 	configure_port_registry
 	configure_security_check
+	configure_containment
 	configure_app_vhost
 	configure_app_launcher
 	configure_ops_agent
@@ -5375,6 +5543,8 @@ configure_boot_access() {
 		die 'cannot inspect the guest ajo-ops SSH directory contents'
 	[ -z "$operator_ssh_entry" ] ||
 		die 'guest ajo-ops SSH directory is not empty'
+
+	configure_podman_runroot
 
 	doas_path=$mount_dir/etc/doas.conf
 	[ ! -L "$doas_path" ] ||
