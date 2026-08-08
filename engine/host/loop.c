@@ -1,0 +1,270 @@
+#define _GNU_SOURCE 1
+#include <errno.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/epoll.h>
+#include <sys/eventfd.h>
+#include <time.h>
+#include <unistd.h>
+#include "loop.h"
+typedef struct {
+	int32_t id;
+	int64_t deadline, interval;
+	JSValue func;
+	int argc; JSValue *argv;
+} AjoTimer; /* Owns func, argv, and every argv value. */
+typedef struct {
+	int fd; AjoFdCallback *callback; void *opaque;
+} AjoWatch;
+struct AjoLoop {
+	JSRuntime *runtime;
+	int epoll_fd, wake_fd, fatal_error;
+	int64_t next_id, epoch;
+	int32_t active_id; int active_cancelled;
+	AjoTimer *timers; size_t timer_count, timer_capacity;
+	AjoWatch *watches; size_t watch_count, watch_capacity;
+};
+static int64_t ajo_now(void) {
+	struct timespec time; if (clock_gettime(CLOCK_MONOTONIC, &time) < 0) return -1;
+	return (int64_t)time.tv_sec * 1000 + time.tv_nsec / 1000000;
+}
+static int ajo_timer_before(const AjoTimer *left, const AjoTimer *right) {
+	return left->deadline < right->deadline || (left->deadline == right->deadline && left->id < right->id);
+}
+static void ajo_timer_swap(AjoTimer *left, AjoTimer *right) {
+	AjoTimer timer = *left; *left = *right; *right = timer;
+}
+static void ajo_heap_up(AjoLoop *loop, size_t index) {
+	while (index) {
+		size_t parent = (index - 1) / 2;
+		if (!ajo_timer_before(&loop->timers[index], &loop->timers[parent])) break;
+		ajo_timer_swap(&loop->timers[index], &loop->timers[parent]); index = parent;
+	}
+}
+static void ajo_heap_down(AjoLoop *loop, size_t index) {
+	for (;;) {
+		size_t left = index * 2 + 1, best = index;
+		if (left < loop->timer_count && ajo_timer_before(&loop->timers[left], &loop->timers[best])) best = left;
+		if (left + 1 < loop->timer_count && ajo_timer_before(&loop->timers[left + 1], &loop->timers[best])) best = left + 1;
+		if (best == index) break;
+		ajo_timer_swap(&loop->timers[index], &loop->timers[best]); index = best;
+	}
+}
+static int ajo_timer_push(AjoLoop *loop, AjoTimer timer) { /* Consumes timer on success. */
+	if (loop->timer_count == loop->timer_capacity) {
+		size_t capacity = loop->timer_capacity ? loop->timer_capacity * 2 : 8;
+		AjoTimer *timers;
+		if (capacity < loop->timer_capacity || capacity > SIZE_MAX / sizeof(*timers)) return -1;
+		timers = realloc(loop->timers, capacity * sizeof(*timers));
+		if (!timers) return -1;
+		loop->timers = timers; loop->timer_capacity = capacity;
+	}
+	loop->timers[loop->timer_count] = timer;
+	ajo_heap_up(loop, loop->timer_count++); return 0;
+}
+static AjoTimer ajo_timer_take(AjoLoop *loop, size_t index) { /* Returns an owned timer. */
+	AjoTimer timer = loop->timers[index];
+	loop->timer_count--;
+	if (index != loop->timer_count) {
+		loop->timers[index] = loop->timers[loop->timer_count];
+		if (index && ajo_timer_before(&loop->timers[index],
+			&loop->timers[(index - 1) / 2])) ajo_heap_up(loop, index);
+		else ajo_heap_down(loop, index);
+	}
+	return timer;
+}
+static void ajo_timer_free(AjoLoop *loop, AjoTimer *timer) { /* Consumes owned values. */
+	int index;
+	for (index = 0; index < timer->argc; index++) JS_FreeValueRT(loop->runtime, timer->argv[index]);
+	free(timer->argv); JS_FreeValueRT(loop->runtime, timer->func);
+}
+static void ajo_dump_exception(JSContext *ctx) {
+	JSValue exception = JS_GetException(ctx), stack = JS_UNDEFINED;
+	const char *text = JS_ToCString(ctx, exception), *trace = NULL;
+	fprintf(stderr, "[ajo] [error] %s\n", text ? text : "JavaScript exception");
+	if (JS_IsObject(exception)) {
+		stack = JS_GetPropertyStr(ctx, exception, "stack");
+		if (!JS_IsException(stack) && !JS_IsUndefined(stack)) trace = JS_ToCString(ctx, stack);
+		if (trace) fprintf(stderr, "%s\n", trace);
+	}
+	JS_FreeCString(ctx, trace); JS_FreeCString(ctx, text);
+	JS_FreeValue(ctx, stack); JS_FreeValue(ctx, exception);
+}
+static void ajo_drain_jobs(AjoLoop *loop) {
+	JSContext *ctx; int jobs;
+	while ((jobs = JS_ExecutePendingJob(loop->runtime, &ctx)) != 0)
+		if (jobs < 0) ajo_dump_exception(ctx);
+}
+static JSValue ajo_timer_schedule(JSContext *ctx, JSValueConst this_value,
+	int argc, JSValueConst *argv, int magic) {
+	AjoLoop *loop = JS_GetContextOpaque(ctx); AjoTimer timer = {0};
+	int64_t delay = 0, now; int index;
+	(void)this_value;
+	if (!loop) return JS_ThrowInternalError(ctx, "event loop is not installed");
+	if (argc < 1 || !JS_IsFunction(ctx, argv[0])) return JS_ThrowTypeError(ctx, "timer callback must be callable");
+	if (argc > 1 && JS_ToInt64(ctx, &delay, argv[1]) < 0) return JS_EXCEPTION;
+	if (delay < 0) delay = 0;
+	if (loop->next_id > INT32_MAX) return JS_ThrowInternalError(ctx, "timer id space exhausted");
+	now = ajo_now(); if (now < 0) return JS_ThrowInternalError(ctx, "monotonic clock failed");
+	timer.id = (int32_t)loop->next_id;
+	timer.deadline = delay > INT64_MAX - now ? INT64_MAX : now + delay;
+	timer.interval = magic ? (delay ? delay : 1) : 0;
+	timer.func = JS_DupValue(ctx, argv[0]); timer.argc = argc > 2 ? argc - 2 : 0; /* Own duplicates. */
+	if (timer.argc) {
+		timer.argv = malloc((size_t)timer.argc * sizeof(*timer.argv));
+		if (!timer.argv) { JS_FreeValue(ctx, timer.func); return JS_ThrowOutOfMemory(ctx); }
+		for (index = 0; index < timer.argc; index++) timer.argv[index] = JS_DupValue(ctx, argv[index + 2]);
+	}
+	if (ajo_timer_push(loop, timer) < 0) {
+		ajo_timer_free(loop, &timer); return JS_ThrowOutOfMemory(ctx);
+	}
+	loop->next_id++; return JS_NewInt32(ctx, timer.id);
+}
+static JSValue ajo_timer_clear(JSContext *ctx, JSValueConst this_value,
+	int argc, JSValueConst *argv) {
+	AjoLoop *loop = JS_GetContextOpaque(ctx); int64_t id = 0; size_t index;
+	(void)this_value;
+	if (!loop) return JS_UNDEFINED;
+	if (argc && JS_ToInt64(ctx, &id, argv[0]) < 0) return JS_EXCEPTION;
+	if (loop->active_id && id == loop->active_id) loop->active_cancelled = 1;
+	for (index = 0; index < loop->timer_count; index++)
+		if (loop->timers[index].id == id) {
+			AjoTimer timer = ajo_timer_take(loop, index);
+			ajo_timer_free(loop, &timer); break;
+		}
+	return JS_UNDEFINED;
+}
+static JSValue ajo_performance_now(JSContext *ctx, JSValueConst this_value,
+	int argc, JSValueConst *argv) {
+	AjoLoop *loop = JS_GetContextOpaque(ctx); int64_t now = ajo_now();
+	(void)this_value; (void)argc; (void)argv;
+	if (!loop || now < 0) return JS_ThrowInternalError(ctx, "monotonic clock failed");
+	return JS_NewFloat64(ctx, (double)(now - loop->epoch));
+}
+static const JSCFunctionListEntry ajo_performance_functions[] = { JS_CFUNC_DEF("now", 0, ajo_performance_now) };
+static const JSCFunctionListEntry ajo_timer_functions[] = {
+	JS_CFUNC_MAGIC_DEF("setTimeout", 1, ajo_timer_schedule, 0),
+	JS_CFUNC_MAGIC_DEF("setInterval", 1, ajo_timer_schedule, 1),
+	JS_CFUNC_DEF("clearTimeout", 1, ajo_timer_clear),
+	JS_CFUNC_DEF("clearInterval", 1, ajo_timer_clear),
+	JS_OBJECT_DEF("performance", ajo_performance_functions, 1, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE),
+};
+static void ajo_wakeup_ready(AjoLoop *loop, int fd, int events, void *opaque) {
+	uint64_t value; ssize_t count;
+	(void)events; (void)opaque;
+	do count = read(fd, &value, sizeof(value)); while (count < 0 && errno == EINTR);
+	if (count < 0 && errno != EAGAIN) loop->fatal_error = errno;
+}
+AjoLoop *ajo_loop_new(JSRuntime *runtime) {
+	AjoLoop *loop = calloc(1, sizeof(*loop));
+	if (!loop) return NULL;
+	loop->runtime = runtime; loop->epoll_fd = -1; loop->wake_fd = -1;
+	loop->next_id = 1; loop->epoch = ajo_now();
+	loop->epoll_fd = epoll_create1(EPOLL_CLOEXEC);
+	loop->wake_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+	if (loop->epoch < 0 || loop->epoll_fd < 0 || loop->wake_fd < 0) { ajo_loop_free(loop); return NULL; }
+	return loop;
+}
+void ajo_loop_free(AjoLoop *loop) {
+	size_t index;
+	if (!loop) return;
+	for (index = 0; index < loop->timer_count; index++) ajo_timer_free(loop, &loop->timers[index]);
+	free(loop->timers); free(loop->watches);
+	if (loop->wake_fd >= 0) close(loop->wake_fd);
+	if (loop->epoll_fd >= 0) close(loop->epoll_fd);
+	free(loop);
+}
+int ajo_loop_add_fd(AjoLoop *loop, int fd, int events, AjoFdCallback *callback,
+	void *opaque) {
+	struct epoll_event event = { .events = (uint32_t)events, .data.fd = fd };
+	AjoWatch *watches; size_t capacity;
+	if (fd < 0 || !callback || (events & (EPOLLET | EPOLLONESHOT)))
+		{ errno = EINVAL; return -1; }
+	if (loop->watch_count == loop->watch_capacity) {
+		capacity = loop->watch_capacity ? loop->watch_capacity * 2 : 8;
+		if (capacity < loop->watch_capacity || capacity > SIZE_MAX / sizeof(*watches)) { errno = ENOMEM; return -1; }
+		watches = realloc(loop->watches, capacity * sizeof(*watches));
+		if (!watches) return -1;
+		loop->watches = watches; loop->watch_capacity = capacity;
+	}
+	if (epoll_ctl(loop->epoll_fd, EPOLL_CTL_ADD, fd, &event) < 0) return -1;
+	loop->watches[loop->watch_count++] = (AjoWatch){fd, callback, opaque};
+	return 0;
+}
+int ajo_loop_del_fd(AjoLoop *loop, int fd) {
+	size_t index; int result;
+	for (index = 0; index < loop->watch_count; index++)
+		if (loop->watches[index].fd == fd) break;
+	if (index == loop->watch_count) { errno = ENOENT; return -1; }
+	result = epoll_ctl(loop->epoll_fd, EPOLL_CTL_DEL, fd, NULL);
+	loop->watches[index] = loop->watches[--loop->watch_count];
+	return result;
+}
+void ajo_loop_wakeup(AjoLoop *loop) {
+	uint64_t value = 1; int saved = errno; ssize_t count;
+	do count = write(loop->wake_fd, &value, sizeof(value));
+	while (count < 0 && errno == EINTR);
+	errno = saved;
+}
+void ajo_timers_install(AjoLoop *loop, JSContext *ctx) {
+	JSValue global;
+	if (JS_GetContextOpaque(ctx) ||
+		ajo_loop_add_fd(loop, loop->wake_fd, EPOLLIN, ajo_wakeup_ready, loop) < 0) {
+		JS_ThrowInternalError(ctx, "cannot install event loop"); return;
+	}
+	JS_SetContextOpaque(ctx, loop); global = JS_GetGlobalObject(ctx);
+	if (JS_IsException(global) || JS_SetPropertyFunctionList(ctx, global,
+		ajo_timer_functions, 5) < 0) {
+		JS_FreeValue(ctx, global); JS_SetContextOpaque(ctx, NULL);
+		ajo_loop_del_fd(loop, loop->wake_fd); return;
+	}
+	JS_FreeValue(ctx, global);
+}
+int ajo_loop_run(AjoLoop *loop, JSContext *ctx) {
+	struct epoll_event ready[32]; int count, index, timeout;
+	for (;;) {
+		int64_t now = ajo_now(), wait;
+		if (now < 0) return -1;
+		if (!loop->timer_count && (!loop->watch_count || (loop->watch_count == 1 && loop->watches[0].fd == loop->wake_fd))) {
+			if (JS_IsJobPending(loop->runtime)) { ajo_drain_jobs(loop); continue; }
+			return 0; }
+		if (!loop->timer_count) timeout = -1;
+		else {
+			wait = loop->timers[0].deadline - now;
+			timeout = wait <= 0 ? 0 : wait > INT_MAX ? INT_MAX : (int)wait;
+		}
+		count = epoll_wait(loop->epoll_fd, ready, 32, timeout);
+		if (count < 0) { if (errno == EINTR) continue; return -1; }
+		for (index = 0; index < count; index++) {
+			size_t watch;
+			for (watch = 0; watch < loop->watch_count; watch++)
+				if (loop->watches[watch].fd == ready[index].data.fd) break;
+			if (watch < loop->watch_count) {
+				AjoFdCallback *callback = loop->watches[watch].callback;
+				void *opaque = loop->watches[watch].opaque;
+				callback(loop, ready[index].data.fd, (int)ready[index].events, opaque);
+				ajo_drain_jobs(loop);
+			}
+		}
+		if (loop->fatal_error) return -1;
+		now = ajo_now(); if (now < 0) return -1;
+		while (loop->timer_count && loop->timers[0].deadline <= now) {
+			AjoTimer timer = ajo_timer_take(loop, 0); JSValue result; /* JS_Call borrows timer values. */
+			loop->active_id = timer.id; loop->active_cancelled = 0;
+			result = JS_Call(ctx, timer.func, JS_UNDEFINED, timer.argc,
+				(JSValueConst *)timer.argv);
+			if (JS_IsException(result)) ajo_dump_exception(ctx);
+			else JS_FreeValue(ctx, result);
+			ajo_drain_jobs(loop); loop->active_id = 0;
+			if (timer.interval && !loop->active_cancelled) {
+				timer.deadline = timer.interval > INT64_MAX - timer.deadline ?
+					INT64_MAX : timer.deadline + timer.interval;
+				if (ajo_timer_push(loop, timer) < 0)
+					{ ajo_timer_free(loop, &timer); return -1; }
+			} else ajo_timer_free(loop, &timer);
+			now = ajo_now(); if (now < 0) return -1;
+		}
+	}
+}

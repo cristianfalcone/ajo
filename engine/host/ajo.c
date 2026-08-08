@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "quickjs.h"
+#include "loop.h"
 static void dump_exception(JSContext *ctx)
 {
 	JSValue exception = JS_GetException(ctx), stack = JS_UNDEFINED;
@@ -85,6 +86,7 @@ int main(int argc, char **argv)
 {
 	JSRuntime *runtime = NULL;
 	JSContext *ctx = NULL, *job_ctx;
+	AjoLoop *loop = NULL;
 	JSValue global = JS_UNDEFINED, console = JS_UNDEFINED, entry = JS_UNDEFINED;
 	JSValue result = JS_UNDEFINED;
 	char *path = NULL;
@@ -96,10 +98,14 @@ int main(int argc, char **argv)
 	runtime = JS_NewRuntime();
 	ctx = runtime ? JS_NewContextRaw(runtime) : NULL;
 	if (!ctx) goto system_error;
+	loop = ajo_loop_new(runtime);
+	if (!loop) goto loop_error;
 	if (JS_AddIntrinsicBaseObjects(ctx) || JS_AddIntrinsicDate(ctx) ||
 		JS_AddIntrinsicRegExp(ctx) || JS_AddIntrinsicJSON(ctx) ||
 		JS_AddIntrinsicProxy(ctx) || JS_AddIntrinsicMapSet(ctx) ||
 		JS_AddIntrinsicTypedArrays(ctx) || JS_AddIntrinsicPromise(ctx)) goto exception;
+	ajo_timers_install(loop, ctx);
+	if (JS_HasException(ctx)) goto exception;
 	global = JS_GetGlobalObject(ctx); console = JS_NewObject(ctx);
 	if (JS_IsException(global) || JS_IsException(console) ||
 		JS_SetPropertyFunctionList(ctx, console, console_functions, 2)) goto exception;
@@ -126,6 +132,7 @@ int main(int argc, char **argv)
 	if (JS_IsException(result)) goto exception;
 	while ((jobs = JS_ExecutePendingJob(runtime, &job_ctx)) > 0) {}
 	if (jobs < 0) { dump_exception(job_ctx); goto done; }
+	if (ajo_loop_run(loop, ctx) < 0) goto loop_error;
 	state = JS_PromiseState(ctx, result);
 	if (state == JS_PROMISE_PENDING) {
 		fprintf(stderr, "[ajo] [error] artifact did not settle\n"); goto done; }
@@ -136,10 +143,13 @@ artifact_error:
 	fprintf(stderr, "[ajo] [error] invalid artifact file %s\n", path ? path : argv[1]); goto done;
 system_error:
 	fprintf(stderr, "[ajo] [error] out of memory\n"); goto done;
+loop_error:
+	fprintf(stderr, "[ajo] [error] event loop failure\n"); goto done;
 exception:
 	dump_exception(ctx);
 done:
 	free(bytes); free(path);
+	ajo_loop_free(loop);
 	if (ctx) {
 		JS_FreeValue(ctx, result); JS_FreeValue(ctx, entry);
 		JS_FreeValue(ctx, console); JS_FreeValue(ctx, global);
