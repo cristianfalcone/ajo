@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -29,6 +30,28 @@ export function appName(dir = process.cwd()): string {
 	return pkg.name
 }
 
+/**
+ * The environment, derived from the git branch — the developer never names
+ * one (D24/D25). The production branches deploy production; `staging`
+ * deploys `staging.<app>`; ANY other branch is a preview whose label is the
+ * short hash of the branch NAME — not the commit, so a preview keeps its
+ * URL while the branch advances.
+ */
+export function environmentOf(branch: string): string | undefined {
+	if (branch === 'main' || branch === 'master' || branch === 'production') return undefined
+	if (branch === 'staging') return 'staging'
+	return createHash('sha256').update(branch).digest('hex').slice(0, 6)
+}
+
+/** The current branch, or the reason a deploy cannot know its environment. */
+export function currentBranch(dir = process.cwd()): string {
+	const result = spawnSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: dir, encoding: 'utf8' })
+	const branch = result.status === 0 ? (result.stdout ?? '').trim() : ''
+	if (!branch) throw new Error('cannot read the git branch: kit deploy derives the environment from it')
+	if (branch === 'HEAD') throw new Error('detached HEAD has no branch: previews derive from the branch name')
+	return branch
+}
+
 export interface Context {
 	context: string
 	file: string
@@ -47,12 +70,13 @@ export function buildContext(dir = process.cwd()): Context {
 	}
 }
 
-export function plan(target: string, name: string, key: string, archive: string, where: Context = buildContext()): Step[] {
+export function plan(target: string, name: string, key: string, archive: string, where: Context = buildContext(), environment?: string): Step[] {
 	const image = `localhost/${name}:deploy`
+	const unit = environment ? `${environment}.${name}` : name
 	return [
 		{ title: `build ${image}`, cmd: 'podman', args: ['build', '-f', where.file, '-t', image, where.context] },
 		{ title: `save ${archive}`, cmd: 'podman', args: ['save', '--format', 'oci-archive', '-o', archive, image] },
-		{ title: `deploy ${name} to ${target}`, cmd: 'sh', args: [script, archive, key, target, name] },
+		{ title: `deploy ${unit} to ${target}`, cmd: 'sh', args: [script, archive, key, target, name, ...(environment ? ['--env', environment] : [])] },
 	]
 }
 
@@ -72,14 +96,23 @@ export async function deploy(target: string, opts: DeployOptions, run: (step: St
 	const name = opts.name || appName()
 	if (!/^[a-z][a-z0-9-]*$/.test(name)) throw new Error(`App name must be lowercase alphanumeric with dashes: ${name}`)
 
+	// The branch decides where this lands, and the derivation is said OUT
+	// LOUD before anything builds: a deploy that silently went to production
+	// because someone forgot which branch they were on is the accident this
+	// line exists to prevent.
+	const branch = currentBranch()
+	const environment = environmentOf(branch)
+	const unit = environment ? `${environment}.${name}` : name
+	console.log(`\x1b[33m○\x1b[0m branch ${branch} → ${environment ? (environment === 'staging' ? 'staging' : `preview ${environment}`) : 'production'} (${unit})`)
+
 	const workdir = mkdtempSync(join(tmpdir(), 'ajo-deploy-'))
 
 	try {
-		for (const step of plan(target, name, key, join(workdir, `${name}.oci`))) {
+		for (const step of plan(target, name, key, join(workdir, `${name}.oci`), buildContext(), environment)) {
 			console.log(`\x1b[33m○\x1b[0m ${step.title}`)
 			run(step)
 		}
-		console.log(`\x1b[32m✓\x1b[0m ${name} deployed to ${target}`)
+		console.log(`\x1b[32m✓\x1b[0m ${unit} deployed to ${target}`)
 	} finally {
 		rmSync(workdir, { recursive: true, force: true })
 	}

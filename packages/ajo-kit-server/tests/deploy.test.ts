@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { appName, buildContext, deploy, plan, register, script, type Step } from '../src/commands.ts'
+import { appName, buildContext, currentBranch, deploy, environmentOf, plan, register, script, type Step } from '../src/commands.ts'
 
 describe('register', () => {
 	it('wires a deploy command with a target and both options', () => {
@@ -86,6 +86,67 @@ describe('deploy', () => {
 			if (step.args[0] === 'save') throw new Error(`${step.title} failed with status 1`)
 		})).rejects.toThrow(/save .* failed/)
 		expect(ran).toEqual(['podman', 'podman'])
+	})
+})
+
+describe('environmentOf', () => {
+	// The developer never names an environment (D24/D25): the branch decides.
+	it('production branches deploy production', () => {
+		expect(environmentOf('main')).toBeUndefined()
+		expect(environmentOf('master')).toBeUndefined()
+		expect(environmentOf('production')).toBeUndefined()
+	})
+
+	it('the staging branch deploys staging', () => {
+		expect(environmentOf('staging')).toBe('staging')
+	})
+
+	// The label derives from the branch NAME, not the commit: the preview
+	// keeps its URL while the branch advances. Pinned literals, so a hash
+	// or slice change cannot silently move every preview URL.
+	it('any other branch is a preview named by its branch hash', () => {
+		expect(environmentOf('feature/login')).toBe('df7c7a')
+		expect(environmentOf('fix-nav')).toBe('e3a2f6')
+	})
+
+	it('the same branch always lands on the same preview', () => {
+		expect(environmentOf('feature/login')).toBe(environmentOf('feature/login'))
+		expect(environmentOf('feature/login')).not.toBe(environmentOf('fix-nav'))
+	})
+
+	// The hash label always fits the segment grammar deploy.sh enforces.
+	it('the label is six lowercase hex characters', () => {
+		expect(environmentOf('AnY/wEiRd branch~name!')).toMatch(/^[0-9a-f]{6}$/)
+	})
+})
+
+describe('currentBranch', () => {
+	it('reads the branch of this repository', () => {
+		expect(currentBranch(fileURLToPath(new URL('..', import.meta.url)))).toMatch(/^[^\s]+$/)
+	})
+
+	it('outside a repository, says the environment cannot be derived', () => {
+		const dir = mkdtempSync(join(tmpdir(), 'ajo-nogit-'))
+		try {
+			expect(() => currentBranch(dir)).toThrow(/derives the environment/)
+		} finally {
+			rmSync(dir, { recursive: true, force: true })
+		}
+	})
+})
+
+describe('plan with an environment', () => {
+	it('hands --env to deploy.sh and titles the composed unit', () => {
+		const where = { context: '/ws', file: '/ws/blog/Containerfile' }
+		const steps = plan('ajo-ops@host', 'blog', '/keys/id', '/tmp/blog.oci', where, 'staging')
+		expect(steps[2].args).toEqual([script, '/tmp/blog.oci', '/keys/id', 'ajo-ops@host', 'blog', '--env', 'staging'])
+		expect(steps[2].title).toContain('staging.blog')
+	})
+
+	it('without an environment the argument list stays exactly as before', () => {
+		const where = { context: '/ws', file: '/ws/blog/Containerfile' }
+		const steps = plan('ajo-ops@host', 'blog', '/keys/id', '/tmp/blog.oci', where)
+		expect(steps[2].args).toEqual([script, '/tmp/blog.oci', '/keys/id', 'ajo-ops@host', 'blog'])
 	})
 })
 
