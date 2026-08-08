@@ -28,6 +28,8 @@ export type Data = {
 	operable?: boolean
 	/** The port registry: which loopback port each App's name keeps for life. */
 	ports?: PortsRecord
+	/** The alert watchdog: channel label, last evaluation, active incidents. */
+	alerts?: import('./alerts').AlertsView
 }
 
 /** The nine fields of an `ajo.hostimage.state/v1` projection, in written order. */

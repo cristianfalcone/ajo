@@ -1,0 +1,251 @@
+// The alert rules are transitions, not conditions: a mail leaves when
+// something BECOMES wrong, one more when it stops being wrong, silence in
+// between. Most assertions here guard the two failure modes of any alerting
+// system — noise (mailing what the operator already did on purpose, mailing
+// the same outage twice) and silence (an outage that never opens).
+
+import { describe, expect, test } from 'vitest'
+import { closing, evaluate, initial, opening, type AlertState, type Reading } from '../src/alerts'
+import { parseAppsState, type AppsRecord } from '../src/apps'
+
+// Epoch ms of every reading; the projection is written 30 s before it.
+const NOW = 1786200000000
+const GENERATED = NOW / 1000 - 30
+
+const projection = (rows: string[], generated = GENERATED) => {
+	const parsed = parseAppsState([
+		'schema\tajo.apps.state/v2',
+		`generated\t${generated}`,
+		'result\tready',
+		'reason\t',
+		...rows,
+		'',
+	].join('\n'))
+	expect(parsed.kind).toBe('ok')
+	return parsed
+}
+
+const app = (name: string, state: string) =>
+	`app\t${name}\tlocalhost/${name}:v1\t${state}\t2026-08-07 12:00:00 +0000 UTC\tUp\t1024\t10`
+
+// A healthy, empty projection by default: a reading about disk or memory
+// must not drag a projection incident into its assertions.
+const reading = (over: Partial<Reading> = {}): Reading => ({
+	now: NOW,
+	apps: projection([]) as AppsRecord,
+	...over,
+})
+
+/** Runs the evaluator over a sequence of readings, returning every step. */
+const run = (readings: Reading[], from: AlertState = initial) => {
+	const steps = []
+	let state = from
+	for (const current of readings) {
+		const step = evaluate(current, state)
+		steps.push(step)
+		state = step.state
+	}
+	return steps
+}
+
+describe('App transitions', () => {
+	test('an App first seen stopped opens nothing: only a transition alerts', () => {
+		const [step] = run([reading({ apps: projection([app('demo', 'exited')]) })])
+
+		expect(step.opened).toEqual([])
+		expect(step.state.incidents).toEqual([])
+	})
+
+	test('running to exited opens once, holds, and closes on recovery', () => {
+		const steps = run([
+			reading({ apps: projection([app('demo', 'running')]) }),
+			reading({ apps: projection([app('demo', 'exited')]) }),
+			reading({ apps: projection([app('demo', 'exited')]) }),
+			reading({ apps: projection([app('demo', 'running')]) }),
+		])
+
+		expect(steps[0].opened).toEqual([])
+		expect(steps[1].opened.map(incident => incident.key)).toEqual(['app:demo'])
+		expect(steps[1].opened[0].title).toBe('App demo is down')
+		// The second look at the same outage opens nothing new.
+		expect(steps[2].opened).toEqual([])
+		expect(steps[2].state.incidents.map(incident => incident.key)).toEqual(['app:demo'])
+		// Recovery closes exactly the incident that opened.
+		expect(steps[3].closed.map(incident => incident.key)).toEqual(['app:demo'])
+		expect(steps[3].state.incidents).toEqual([])
+	})
+
+	test('a stop the operator asked for is not an outage', () => {
+		const steps = run([
+			reading({ apps: projection([app('demo', 'running')]) }),
+			reading({
+				apps: projection([app('demo', 'exited')]),
+				ops: { generated: NOW / 1000 - 10, verb: 'stop', app: 'demo', status: 'ok' },
+			}),
+		])
+
+		expect(steps[1].opened).toEqual([])
+	})
+
+	test('an old stop result does not excuse a fresh outage', () => {
+		const steps = run([
+			reading({ apps: projection([app('demo', 'running')]) }),
+			reading({
+				apps: projection([app('demo', 'exited')]),
+				ops: { generated: NOW / 1000 - 3600, verb: 'stop', app: 'demo', status: 'ok' },
+			}),
+		])
+
+		expect(steps[1].opened.map(incident => incident.key)).toEqual(['app:demo'])
+	})
+
+	test('a running App that vanishes from the inventory opens', () => {
+		const steps = run([
+			reading({ apps: projection([app('demo', 'running')]) }),
+			reading({ apps: projection([]) }),
+		])
+
+		expect(steps[1].opened.map(incident => incident.key)).toEqual(['app:demo'])
+		expect(steps[1].opened[0].detail).toContain('no longer reports')
+	})
+
+	test('removing a crashed App on purpose ends its incident', () => {
+		const steps = run([
+			reading({ apps: projection([app('demo', 'running')]) }),
+			reading({ apps: projection([app('demo', 'exited')]) }),
+			reading({
+				apps: projection([]),
+				ops: { generated: NOW / 1000 - 5, verb: 'remove', app: 'demo', status: 'ok' },
+			}),
+		])
+
+		expect(steps[2].closed.map(incident => incident.key)).toEqual(['app:demo'])
+	})
+})
+
+describe('the projection itself', () => {
+	test('an unreadable projection opens its own incident and holds App state', () => {
+		const steps = run([
+			reading({ apps: projection([app('demo', 'running')]) }),
+			reading({ apps: { kind: 'missing' } }),
+		])
+
+		expect(steps[1].opened.map(incident => incident.key)).toEqual(['projection:apps'])
+		// No data is not the claim "demo stopped": the App incident set is untouched.
+		expect(steps[1].state.incidents.some(incident => incident.key === 'app:demo')).toBe(false)
+		expect(steps[1].state.states).toEqual({ demo: 'running' })
+	})
+
+	test('a projection five minutes stale means the writer died', () => {
+		const [step] = run([
+			reading({ apps: projection([app('demo', 'running')], NOW / 1000 - 400) }),
+		])
+
+		expect(step.opened.map(incident => incident.key)).toEqual(['projection:apps'])
+		expect(step.opened[0].title).toContain('stopped reporting')
+	})
+
+	test('a degraded projection carries its reason into the incident', () => {
+		const degraded = parseAppsState([
+			'schema\tajo.apps.state/v2',
+			`generated\t${GENERATED}`,
+			'result\tdegraded',
+			'reason\tpodman_unavailable',
+			'',
+		].join('\n'))
+		const [step] = run([reading({ apps: degraded })])
+
+		expect(step.opened.map(incident => incident.key)).toEqual(['projection:apps'])
+		expect(step.opened[0].detail).toContain('podman_unavailable')
+	})
+
+	test('the projection recovering closes the incident', () => {
+		const steps = run([
+			reading({ apps: { kind: 'missing' } }),
+			reading({ apps: projection([]) }),
+		])
+
+		expect(steps[1].closed.map(incident => incident.key)).toEqual(['projection:apps'])
+	})
+})
+
+describe('disk, with hysteresis', () => {
+	const GiB = 1024 * 1024 * 1024
+
+	test('low disk opens; hovering above the open floor does not close; real recovery does', () => {
+		const total = 10 * GiB
+		const steps = run([
+			reading({ disk: { free: 0.5 * GiB, total } }),
+			reading({ disk: { free: 0.9 * GiB, total } }),
+			reading({ disk: { free: 2 * GiB, total } }),
+		])
+
+		expect(steps[0].opened.map(incident => incident.key)).toEqual(['disk'])
+		// 0.9 GiB is 9% — above the open floor, below the close floor: held.
+		expect(steps[1].closed).toEqual([])
+		expect(steps[1].state.incidents.map(incident => incident.key)).toEqual(['disk'])
+		expect(steps[2].closed.map(incident => incident.key)).toEqual(['disk'])
+	})
+
+	test('a healthy disk never opens', () => {
+		const [step] = run([reading({ disk: { free: 5 * GiB, total: 10 * GiB } })])
+		expect(step.opened).toEqual([])
+	})
+})
+
+describe('memory, sustained', () => {
+	const memory = (available: number) => ({ available, total: 500000 })
+
+	test('one bad sample is noise; three consecutive are an incident', () => {
+		const steps = run([
+			reading({ memory: memory(20000) }),
+			reading({ memory: memory(20000) }),
+			reading({ memory: memory(20000) }),
+		])
+
+		expect(steps[0].opened).toEqual([])
+		expect(steps[1].opened).toEqual([])
+		expect(steps[2].opened.map(incident => incident.key)).toEqual(['memory'])
+	})
+
+	test('a good sample between bad ones resets the count', () => {
+		const steps = run([
+			reading({ memory: memory(20000) }),
+			reading({ memory: memory(200000) }),
+			reading({ memory: memory(20000) }),
+			reading({ memory: memory(20000) }),
+		])
+
+		expect(steps.flatMap(step => step.opened)).toEqual([])
+	})
+
+	test('recovery above the close floor ends it', () => {
+		const steps = run([
+			reading({ memory: memory(20000) }),
+			reading({ memory: memory(20000) }),
+			reading({ memory: memory(20000) }),
+			reading({ memory: memory(200000) }),
+		])
+
+		expect(steps[3].closed.map(incident => incident.key)).toEqual(['memory'])
+	})
+})
+
+describe('the letters', () => {
+	const incident = { key: 'app:demo', title: 'App demo is down', detail: 'The host reports demo as "exited".', since: NOW - 120000 }
+
+	test('opening carries the host in the subject and the panel in the body', () => {
+		const letter = opening(incident, 'canary.ajo.dev')
+
+		expect(letter.subject).toBe('[ajo] canary.ajo.dev: App demo is down')
+		expect(letter.text).toContain('The host reports demo as "exited".')
+		expect(letter.text).toContain('https://canary.ajo.dev/')
+	})
+
+	test('closing is the one follow-up that ends the story', () => {
+		const letter = closing(incident, 'canary.ajo.dev', NOW)
+
+		expect(letter.subject).toBe('[ajo] canary.ajo.dev: resolved: App demo is down')
+		expect(letter.text).toContain('2 min')
+	})
+})

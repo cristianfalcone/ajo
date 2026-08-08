@@ -463,6 +463,78 @@ describe('the canonical URLs', () => {
 	})
 })
 
+describe('the alerts card', () => {
+	const withAlerts = (view: NonNullable<Data['alerts']>) => render(Page({
+		params: {},
+		loading: false,
+		data: { ...data(parse(record('ready', ''))), alerts: view },
+	}))
+
+	// The three legacy states carry no alerts payload — an old server or a
+	// test fixture — and must not render a card about a watchdog that is
+	// not reporting.
+	test('no payload, no card', () => {
+		for (const [state, html] of ALL) expect(html, state).not.toContain('>Alerts<')
+	})
+
+	test('the channel wears its label, and quiet is a sentence, not a chart', () => {
+		const html = withAlerts({ channel: 'resend', ran: 1786200000000, incidents: [] })
+
+		expect(html).toContain('>Alerts<')
+		expect(html).toContain('>resend<')
+		expect(html).toContain('Nothing observed wrong right now')
+	})
+
+	// Turns red when "unconfigured" starts rendering as if mail could leave:
+	// the panel must say NO mail leaves, and hand the operator the exact file.
+	test('unconfigured says no mail leaves, and names the file', () => {
+		const html = withAlerts({ channel: 'unconfigured', ran: 1786200000000, incidents: [] })
+
+		expect(html).toContain('No mail leaves this host')
+		expect(html).toContain('/ajo/data/mail.json')
+	})
+
+	test('an active incident renders title, detail and since', () => {
+		const html = withAlerts({
+			channel: 'resend',
+			ran: 1786200000000,
+			incidents: [{ key: 'app:demo', title: 'App demo is down', detail: 'The host reports demo as "exited".', since: 1786199000000 }],
+		})
+
+		expect(html).toContain('App demo is down')
+		expect(html).toContain('exited')
+		expect(html).not.toContain('Nothing observed wrong')
+	})
+
+	// The channel's own health, visible without a heartbeat: a failed send
+	// wears its classified code where the operator already looks.
+	test('a failed send wears its classified code', () => {
+		const html = withAlerts({
+			channel: 'resend',
+			ran: 1786200000000,
+			incidents: [],
+			sent: { at: 1786200000000, ok: false, code: 'auth', subject: '[ajo] host: x' },
+		})
+
+		expect(html).toContain('last mail failed: auth')
+	})
+
+	test('a sent mail reads sent, and no recipient address reaches the render', () => {
+		const html = withAlerts({
+			channel: 'resend',
+			ran: 1786200000000,
+			incidents: [],
+			sent: { at: 1786200000000, ok: true, subject: '[ajo] host: x' },
+		})
+
+		expect(html).toContain('last mail sent')
+		// The view carries label and outcomes only — an address showing up
+		// would mean the configuration leaked into the payload.
+		expect(html).not.toContain('owner@')
+		expect(html).not.toContain('alerts@')
+	})
+})
+
 describe('what is not running', () => {
 	test('every absent capability is listed with its condition', () => {
 		for (const [state, html] of ALL) {

@@ -10,12 +10,14 @@
 // ticks every five seconds to feed the rings. It pushes only when the payload
 // hash changed. Live, with zero client code.
 
-import { readFileSync, watch } from 'node:fs'
+import { readFileSync, statfsSync, watch } from 'node:fs'
 import { hostname } from 'node:os'
 import { dirname } from 'node:path'
 import * as auth from 'ajo-kit-auth'
 import type { Head, Request, Response } from 'ajo-kit'
 import { emit } from 'ajo-kit/server'
+import * as alerts from '../alerts'
+import * as mailer from '../mailer'
 import * as ops from '../ops'
 import { operate } from './operate'
 import { parseAppsState, type AppsRecord } from '../apps'
@@ -25,6 +27,7 @@ import {
 	parseLoadavg,
 	parseMeminfo,
 	parseUptime,
+	publicName,
 	type Data,
 	type HostRecord,
 } from '../host'
@@ -37,6 +40,9 @@ const OPS = process.env.AJO_OPS_RESULT ?? '/ajo/state/ops/last.tsv'
 const DATA = process.env.AJO_DATA_FILE ?? '/ajo/state/data/data.tsv'
 const IMAGES = process.env.AJO_IMAGES_FILE ?? '/ajo/state/images/images.tsv'
 const PORTS = process.env.AJO_PORTS_FILE ?? '/ajo/state/ports/ports.tsv'
+// The filesystem the disk rule watches: the data leaf rides the host's root
+// filesystem, so statfs on it measures the disk that actually fills.
+const DATA_DIR = dirname(process.env.AJO_DB ?? '/ajo/data/admin.sqlite')
 
 // Each source is wrapped on its own. A source that fails yields undefined, which
 // the screen renders as an em dash; it never throws the request, and it never
@@ -76,12 +82,17 @@ const SPAN = 360
 type LiveState = {
 	rings: { cpu: Ring; mem: Ring; load: Ring }
 	channel: { emit: typeof emit }
+	alerts: { state: alerts.AlertState; view: alerts.AlertsView }
 }
 const shared = globalThis as { __ajoAdminLive?: LiveState }
 
 const live = shared.__ajoAdminLive ??= (() => {
 	const channel = { emit }
 	const rings = { cpu: ring(SPAN), mem: ring(SPAN), load: ring(SPAN) }
+	const watchdog: LiveState['alerts'] = {
+		state: alerts.initial,
+		view: { channel: 'unconfigured', ran: 0, incidents: [] },
+	}
 
 	let settle: ReturnType<typeof setTimeout> | undefined
 	const poke = () => {
@@ -102,6 +113,64 @@ const live = shared.__ajoAdminLive ??= (() => {
 		}
 	}
 
+	// The disk the alert rule watches, measured where it can fill: statfs on
+	// the data leaf's directory. Absent (dev without the mount) is absent.
+	const disk = () => {
+		try {
+			const stat = statfsSync(DATA_DIR)
+			return { free: Number(stat.bavail) * Number(stat.bsize), total: Number(stat.blocks) * Number(stat.bsize) }
+		} catch {
+			return undefined
+		}
+	}
+
+	// One send, outcome recorded where the panel reads it: without a
+	// heartbeat (declined on purpose — no daily "all good" mail), the
+	// channel's own health has to be visible somewhere, and that somewhere
+	// is the screen the operator already watches.
+	const dispatch = (letter: { subject: string; text: string }) => {
+		void mailer.post(letter.subject, letter.text).then(outcome => {
+			watchdog.view = {
+				...watchdog.view,
+				sent: { at: Date.now(), ok: outcome.ok, ...(outcome.code && { code: outcome.code }), subject: letter.subject },
+			}
+			channel.emit('host')
+		})
+	}
+
+	// The evaluator rides the sampler tick: transitions in, at most a few
+	// mails out, and silence while nothing changes. It must never take the
+	// sampler down with it.
+	const guard = () => {
+		try {
+			const now = Date.now()
+			const appsText = read(APPS)
+			const opsText = read(OPS)
+			const parsedOps = opsText === undefined ? undefined : ops.parseOpsResult(opsText)
+			const reading: alerts.Reading = {
+				now,
+				apps: appsText === undefined ? { kind: 'missing' } : parseAppsState(appsText),
+				ops: parsedOps?.kind === 'ok' ? parsedOps.record : undefined,
+				disk: disk(),
+				memory: of('/proc/meminfo', parseMeminfo),
+			}
+			const result = alerts.evaluate(reading, watchdog.state)
+			watchdog.state = result.state
+			watchdog.view = { ...watchdog.view, channel: mailer.channel(), ran: now, incidents: result.state.incidents }
+			if (result.opened.length || result.closed.length) {
+				const hostText = read(STATE)
+				const parsedHost = hostText === undefined ? undefined : parseHostState(hostText)
+				const site = parsedHost?.kind === 'ok'
+					? publicName(parsedHost.record.hostname) ?? parsedHost.record.hostname
+					: 'host'
+				for (const incident of result.opened) dispatch(alerts.opening(incident, site))
+				for (const incident of result.closed) dispatch(alerts.closing(incident, site, now))
+			}
+		} catch {
+			// The sampler must never die of its watchdog.
+		}
+	}
+
 	// The sampler. CPU busy is the delta against the previous tick, so the
 	// first sample lands as null — an em dash, never a fabricated zero. It
 	// starts with the process, not with the first visitor, so the rings are
@@ -116,13 +185,14 @@ const live = shared.__ajoAdminLive ??= (() => {
 		prev = stat
 		rings.mem.push(memory ? memory.available : null)
 		rings.load.push(loadavg ? Number(loadavg[0]) : null)
+		guard()
 		channel.emit('host')
 	}
 	sample()
 	const ticker = setInterval(sample, TICK_MS)
 	ticker.unref?.()
 
-	return { rings, channel }
+	return { rings, channel, alerts: watchdog }
 })()
 
 live.channel.emit = emit
@@ -163,6 +233,7 @@ export async function page(req: Request): Promise<Data> {
 		load: of('/proc/loadavg', parseLoadavg),
 		uptime: of('/proc/uptime', parseUptime),
 		cpus: of('/proc/cpuinfo', parseCpuCount),
+		alerts: live.alerts.view,
 		live: {
 			step: TICK_MS / 1000,
 			span: SPAN,

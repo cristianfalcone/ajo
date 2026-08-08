@@ -391,6 +391,69 @@ const AppsTable = ({ self, apps, reported, operable, busy, run, remove, ports, s
 	)
 }
 
+// The watchdog card: what the evaluator sees and what the channel did with
+// it. Mail leaves on transitions only — the Owner declined a daily heartbeat
+// — so this card is where a broken channel becomes visible: the last send's
+// outcome wears its classified code, and an unconfigured channel says so
+// instead of pretending mail could leave.
+const Alerts = ({ view }: { view?: Data['alerts'] }) => {
+	if (!view) return null
+
+	return (
+		<Card>
+			<CardHeader>
+				<CardTitle>Alerts</CardTitle>
+				<CardDescription>
+					mail on transitions: something breaks, one message; it recovers, one more — silence in between
+				</CardDescription>
+			</CardHeader>
+			<CardContent class="flex flex-col gap-3">
+				<div class="flex flex-wrap items-center gap-2">
+					<TypographySmall>Channel</TypographySmall>
+					<Chip variant={view.channel === 'unconfigured' ? 'outline' : 'secondary'}>{view.channel}</Chip>
+					{view.sent && (
+						<Chip variant={view.sent.ok ? 'success' : 'danger'}>
+							{view.sent.ok ? 'last mail sent' : `last mail failed: ${view.sent.code ?? 'unknown'}`}
+						</Chip>
+					)}
+				</div>
+				{view.channel === 'unconfigured' && (
+					<TypographyMuted class="text-xs">
+						No mail leaves this host. Create{' '}
+						<TypographyInlineCode>/ajo/data/mail.json</TypographyInlineCode> with{' '}
+						<TypographyInlineCode>{'{"provider":"resend","key":"…","from":"alerts@…","to":"you@…"}'}</TypographyInlineCode>
+						{' '}— read fresh on every send, no restart needed.
+					</TypographyMuted>
+				)}
+				{view.incidents.length === 0 ? (
+					<TypographyMuted class="text-xs">
+						Nothing observed wrong right now. When something breaks, it lands here and in the inbox.
+					</TypographyMuted>
+				) : (
+					<Table>
+						<TableHeader>
+							<TableRow>
+								<TableHead>Incident</TableHead>
+								<TableHead>Detail</TableHead>
+								<TableHead>Since</TableHead>
+							</TableRow>
+						</TableHeader>
+						<TableBody>
+							{view.incidents.map(incident => (
+								<TableRow key={incident.key}>
+									<TableCell class={cell}>{incident.title}</TableCell>
+									<TableCell class={`${cell} whitespace-normal`}>{incident.detail}</TableCell>
+									<TableCell class={cell}>{`${new Date(incident.since).toISOString().slice(0, 19)}Z`}</TableCell>
+								</TableRow>
+							))}
+						</TableBody>
+					</Table>
+				)}
+			</CardContent>
+		</Card>
+	)
+}
+
 const Metric = ({ label, value, sub, note, children }: {
 	label: string
 	value: string
@@ -630,6 +693,8 @@ export default ({ data }: PageArgs<Data>) => !data ? (
 			ports={data?.ports}
 			site={data && data.host.kind === 'ok' ? publicName(data.host.record.hostname) : undefined}
 		/>
+
+		<Alerts view={data?.alerts} />
 
 		<TypographyH3>Not running</TypographyH3>
 		<Table>

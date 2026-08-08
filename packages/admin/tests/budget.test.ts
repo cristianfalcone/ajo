@@ -48,10 +48,10 @@ const server = () => {
 // better-sqlite3: runtime/backup.mjs imports it bare, and the declaration is
 // what lets that entry (and its suite) resolve the driver in the workspace —
 // the binary already rides in transitively, so declaring it costs zero bytes.
-test('the App depends on the four public packages plus the database layer', () => {
+test('the App depends on the five public packages plus the database layer', () => {
 	const metadata = JSON.parse(read('package.json')) as { dependencies: Record<string, string> }
 
-	expect(Object.keys(metadata.dependencies).sort()).toEqual(['ajo', 'ajo-kit', 'ajo-kit-auth', 'ajo-ui-playa', 'better-sqlite3', 'kysely'])
+	expect(Object.keys(metadata.dependencies).sort()).toEqual(['ajo', 'ajo-kit', 'ajo-kit-auth', 'ajo-kit-mail', 'ajo-ui-playa', 'better-sqlite3', 'kysely'])
 	expect(metadata.dependencies).not.toHaveProperty('ajo-ui')
 	expect(metadata.dependencies).not.toHaveProperty('ajo-cloves')
 })
