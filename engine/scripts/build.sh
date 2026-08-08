@@ -1,6 +1,6 @@
 #!/bin/sh
 # Build the vendor engine in the canonical builder (ajo-builder WSL distro).
-# Usage (from Windows): wsl.exe -d ajo-builder -- sh /work/ajo-js/scripts/build.sh [release|static|all]
+# Usage: scripts/build.sh [release|static|ajoc|ajo|all]
 # Copies vendor + patches to the builder's native fs, applies the patch stack,
 # then builds the requested profile(s). Outputs stay in /root/ajo.
 set -eu
@@ -8,6 +8,10 @@ LC_ALL=C
 REPO=/work/ajo-js
 WORK=/root/ajo
 PROFILE="${1:-all}"
+case "$PROFILE" in
+	release|static|ajoc|ajo|all) ;;
+	*) echo "[ajo] [error] unknown build profile: $PROFILE" >&2; exit 1 ;;
+esac
 
 echo "[ajo] syncing source to $WORK/src"
 rm -rf "$WORK/src"
@@ -22,12 +26,23 @@ done
 
 cd "$WORK/src"
 
-if [ "$PROFILE" = release ] || [ "$PROFILE" = all ]; then
+mkdir -p "$WORK/bin"
+
+if [ "$PROFILE" = release ] || [ "$PROFILE" = ajoc ] || [ "$PROFILE" = all ]; then
 	echo "[ajo] building release"
 	cmake -B "$WORK/build-release" -G Ninja -DCMAKE_BUILD_TYPE=Release \
 		-DQJS_BUILD_EXAMPLES=OFF > "$WORK/build-release.log" 2>&1
 	cmake --build "$WORK/build-release" -j"$(nproc)" >> "$WORK/build-release.log" 2>&1
 	echo "[ajo] release: $WORK/build-release/qjs ($(stat -c %s "$WORK/build-release/qjs") bytes)"
+fi
+
+if [ "$PROFILE" = ajoc ] || [ "$PROFILE" = all ]; then
+	echo "[ajo] building ajoc"
+	cc -std=c11 -O3 -DNDEBUG -Wall -Wextra -Werror -fvisibility=hidden \
+		-I "$WORK/src" "$REPO/tools/ajoc.c" "$WORK/build-release/libqjs.a" \
+		"$WORK/build-release/libqjs-libc.a" -lm -lpthread \
+		-o "$WORK/bin/ajoc"
+	echo "[ajo] ajoc: $WORK/bin/ajoc ($(stat -c %s "$WORK/bin/ajoc") bytes)"
 fi
 
 if [ "$PROFILE" = static ] || [ "$PROFILE" = all ]; then
@@ -39,6 +54,24 @@ if [ "$PROFILE" = static ] || [ "$PROFILE" = all ]; then
 	cp "$WORK/build-static/qjs" "$WORK/qjs-static-stripped"
 	strip "$WORK/qjs-static-stripped"
 	echo "[ajo] static stripped: $WORK/qjs-static-stripped ($(stat -c %s "$WORK/qjs-static-stripped") bytes)"
+fi
+
+if [ "$PROFILE" = ajo ] || [ "$PROFILE" = all ]; then
+	echo "[ajo] building parserless library (MinSizeRel + LTO)"
+	cmake -B "$WORK/build-noparser" -G Ninja -DCMAKE_BUILD_TYPE=MinSizeRel \
+		-DQJS_BUILD_CLI_STATIC=ON -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON \
+		-DQJS_DISABLE_PARSER=ON -DQJS_BUILD_EXAMPLES=OFF \
+		> "$WORK/build-noparser.log" 2>&1
+	cmake --build "$WORK/build-noparser" --target qjs -j"$(nproc)" \
+		>> "$WORK/build-noparser.log" 2>&1
+	echo "[ajo] building ajo"
+	cc -std=c11 -Os -DNDEBUG -Wall -Wextra -Werror -flto -ffunction-sections \
+		-fdata-sections -fvisibility=hidden -I "$WORK/src" "$REPO/host/ajo.c" \
+		"$WORK/build-noparser/libqjs.a" -Wl,--gc-sections -static-pie \
+		-lm -lpthread -o "$WORK/bin/ajo"
+	cp "$WORK/bin/ajo" "$WORK/bin/ajo-stripped"
+	strip "$WORK/bin/ajo-stripped"
+	echo "[ajo] ajo stripped: $WORK/bin/ajo-stripped ($(stat -c %s "$WORK/bin/ajo-stripped") bytes)"
 fi
 
 echo "[ajo] build done"
