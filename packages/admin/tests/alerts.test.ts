@@ -8,6 +8,7 @@ import { describe, expect, test } from 'vitest'
 import { closing, evaluate, initial, opening, type AlertState, type Reading } from '../src/alerts'
 import { parseAppsState, type AppsRecord } from '../src/apps'
 import { parseCertsState } from '../src/certs'
+import { parseSecurityState } from '../src/security'
 
 // Epoch ms of every reading; the projection is written 30 s before it.
 const NOW = 1786200000000
@@ -278,6 +279,60 @@ describe('certificate renewal', () => {
 		])
 
 		expect(step.opened.map(incident => incident.key)).toEqual(['projection:certs'])
+		expect(step.opened[0].title).toContain('stopped running')
+	})
+})
+
+describe('known vulnerabilities', () => {
+	const security = (rows: string[], over: { generated?: number; result?: string; reason?: string } = {}) => {
+		const parsed = parseSecurityState([
+			'schema\tajo.security.state/v1',
+			`generated\t${over.generated ?? GENERATED}`,
+			`result\t${over.result ?? 'ready'}`,
+			`reason\t${over.reason ?? ''}`,
+			...rows,
+			'',
+		].join('\n'))
+		expect(parsed.kind).toBe('ok')
+		return parsed
+	}
+	const FINDING = 'finding\tnginx\t1.30.4-r0\t1.30.5-r0\tCVE-2026-1234'
+
+	test('findings open one incident for the set; zero closes it', () => {
+		const steps = run([
+			reading({ security: security([FINDING]) }),
+			reading({ security: security([FINDING, 'finding\tbusybox\t1.37.0-r31\t1.37.0-r32\tCVE-2026-9999']) }),
+			reading({ security: security([]) }),
+		])
+
+		expect(steps[0].opened.map(incident => incident.key)).toEqual(['security'])
+		expect(steps[0].opened[0].title).toContain('1 known vulnerability')
+		expect(steps[0].opened[0].detail).toContain('CVE-2026-1234')
+		// A second finding arriving refreshes the words without a second
+		// mail — the daily cadence would otherwise mail every count drift.
+		expect(steps[1].opened).toEqual([])
+		expect(steps[1].state.incidents.find(incident => incident.key === 'security')?.title)
+			.toContain('2 known vulnerabilities')
+		expect(steps[2].closed.map(incident => incident.key)).toEqual(['security'])
+	})
+
+	test('a clean report opens nothing, and missing is silence', () => {
+		expect(run([reading({ security: security([]) })])[0].opened).toEqual([])
+		expect(run([reading({ security: { kind: 'missing' } })])[0].opened).toEqual([])
+	})
+
+	// A checker that cannot see must never read as a clean bill.
+	test('a degraded check is its own incident, reason verbatim', () => {
+		const [step] = run([reading({ security: security([], { result: 'degraded', reason: 'source_unreachable' }) })])
+
+		expect(step.opened.map(incident => incident.key)).toEqual(['projection:security'])
+		expect(step.opened[0].detail).toContain('source_unreachable')
+	})
+
+	test('a check silent past a day means the cron died', () => {
+		const [step] = run([reading({ security: security([], { generated: NOW / 1000 - 27 * 3600 }) })])
+
+		expect(step.opened.map(incident => incident.key)).toEqual(['projection:security'])
 		expect(step.opened[0].title).toContain('stopped running')
 	})
 })

@@ -12,6 +12,7 @@
 import type { AppsRecord } from './apps'
 import type { CertsRecord } from './certs'
 import type { Memory } from './host'
+import type { SecurityRecord } from './security'
 
 /** One thing currently wrong, keyed so it can open once and close once. */
 export type Incident = {
@@ -41,6 +42,8 @@ export type Reading = {
 	memory?: Memory
 	/** renew-cert's per-name outcomes, republished after every run. */
 	certs?: CertsRecord
+	/** The daily secdb comparison: known vulnerabilities with fixes. */
+	security?: SecurityRecord
 }
 
 /** What the evaluator carries between readings. */
@@ -94,10 +97,10 @@ const DELIBERATE_SECONDS = 300
 // the writer, not the network, stopped.
 const STALE_SECONDS = 300
 
-// The certs projection rewrites once a day (the periodic renewal); a day
-// plus slack of silence means the renewal cron itself died — which left
-// unattended WOULD eventually become an expiry.
-const CERTS_STALE_SECONDS = 26 * 3600
+// The daily projections (certs, security) rewrite once a day; a day plus
+// slack of silence means the cron itself died — a run that never happened
+// must not read as a clean bill.
+const DAILY_STALE_SECONDS = 26 * 3600
 
 const megabytes = (bytes: number) => Math.round(bytes / (1024 * 1024))
 
@@ -112,9 +115,14 @@ const deliberate = (reading: Reading, app: string) => {
 
 export const evaluate = (reading: Reading, previous: AlertState): Evaluation => {
 	const wanted = new Map<string, Incident>()
+	// The key opens once (one mail) and closes once; while it stays open the
+	// WORDS refresh — a disk figure or a findings count must not freeze at
+	// what it was when the incident began — but `since` survives.
 	const open = (key: string, title: string, detail: string) => {
 		const held = previous.incidents.find(incident => incident.key === key)
-		wanted.set(key, held ?? { key, title, detail, since: reading.now })
+		wanted.set(key, held
+			? { key, title, detail, since: held.since }
+			: { key, title, detail, since: reading.now })
 	}
 
 	// The apps projection, and the Apps in it. When the projection cannot be
@@ -186,7 +194,7 @@ export const evaluate = (reading: Reading, previous: AlertState): Evaluation => 
 			'the certs projection no longer parses',
 			'The certs projection exists but does not parse. The writer changed, or the file is corrupt; renewal outcomes are invisible until it recovers.')
 	} else if (certs && certs.kind === 'ok') {
-		if (reading.now / 1000 - certs.record.generated > CERTS_STALE_SECONDS) {
+		if (reading.now / 1000 - certs.record.generated > DAILY_STALE_SECONDS) {
 			open('projection:certs',
 				'certificate renewal stopped running',
 				'The certs projection has not been republished for over a day. renew-cert runs daily; its cron, or the host itself, has stopped — left unattended this eventually becomes an expiry.')
@@ -196,6 +204,39 @@ export const evaluate = (reading: Reading, previous: AlertState): Evaluation => 
 			open(`cert:${row.name}`,
 				`certificate renewal is failing for ${row.name}`,
 				`renew-cert reported "${row.detail}" for ${row.name}. Nothing is down yet — the served certificate keeps working until its expiry — but every day this stays red eats into that window.`)
+		}
+	}
+
+	// Known vulnerabilities: the daily secdb comparison. ONE incident for
+	// the whole set — the alternative mails every count drift — opened when
+	// findings appear, closed when they reach zero, words refreshing in
+	// between. A degraded check is its own incident: a checker that cannot
+	// see must never read as a clean bill. Missing stays silence, exactly
+	// like certs: a host may predate the projection.
+	const security = reading.security
+	if (security && security.kind === 'invalid') {
+		open('projection:security',
+			'the security projection no longer parses',
+			'The security projection exists but does not parse. The writer changed, or the file is corrupt; the vulnerability picture is invisible until it recovers.')
+	} else if (security && security.kind === 'ok') {
+		if (reading.now / 1000 - security.record.generated > DAILY_STALE_SECONDS) {
+			open('projection:security',
+				'the security check stopped running',
+				'The security projection has not been republished for over a day. The check runs daily; its cron, or the host itself, has stopped — a run that never happened is not a clean bill.')
+		}
+		if (security.record.result === 'degraded') {
+			open('projection:security',
+				'the security check cannot see',
+				`The last run published degraded: ${security.record.reason || '(no reason)'}. An unreachable or unparseable source is not a clean bill.`)
+		}
+		const findings = security.record.findings
+		if (findings.length > 0) {
+			const shown = findings.slice(0, 5)
+				.map(finding => `${finding.package} ${finding.installed} -> ${finding.fixed} (${finding.advisory})`)
+				.join('; ')
+			open('security',
+				`${findings.length} known ${findings.length === 1 ? 'vulnerability' : 'vulnerabilities'} with fixes available`,
+				`${shown}${findings.length > 5 ? ` — and ${findings.length - 5} more` : ''}. The database already names the fixed versions; a rebuilt image carries them durably.`)
 		}
 	}
 

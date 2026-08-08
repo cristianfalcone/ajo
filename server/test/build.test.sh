@@ -311,6 +311,8 @@ chown() {
 				"$AJO_TEST_GUEST_ROOT/etc/conf.d/nginx" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/renew-cert" | \
 				"$AJO_TEST_GUEST_ROOT/etc/periodic/daily/ajo-renew-cert" | \
+				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/security-check" | \
+				"$AJO_TEST_GUEST_ROOT/etc/periodic/daily/ajo-security-check" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/apps-projection" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/data-projection" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/images-projection" | \
@@ -340,7 +342,9 @@ stat() {
 				"$AJO_TEST_GUEST_ROOT/etc/nginx/http.d/00-default.conf" | \
 				"$AJO_TEST_GUEST_ROOT/etc/conf.d/nginx" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/renew-cert" | \
-				"$AJO_TEST_GUEST_ROOT/etc/periodic/daily/ajo-renew-cert")
+				"$AJO_TEST_GUEST_ROOT/etc/periodic/daily/ajo-renew-cert" | \
+				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/security-check" | \
+				"$AJO_TEST_GUEST_ROOT/etc/periodic/daily/ajo-security-check")
 				file_mode=$("$real_stat" -c '%a' -- "$4") ||
 					return 1
 				printf '%s:%s\n' "$AJO_TEST_FILE_OWNER" "$file_mode"
@@ -1336,6 +1340,37 @@ grep -Fq 'ajo.certs.state/v1' "$renew_source" ||
 grep -Fq '/usr/local/libexec/ajo/renew-cert' \
 	"$guest_root/etc/periodic/daily/ajo-renew-cert" ||
 	fail 'the daily hook does not call the renewal wrapper'
+
+# The daily security check: everything installed against the Alpine Security
+# Database, published as a projection the admin alerts on. The pins hold the
+# fail-closed shape -- a fetch or parse failure publishes degraded, never an
+# empty all-clear -- the verified fetch, apk as the one verdict engine, and
+# the publish-by-rename.
+assert_mode "$guest_root/var/lib/ajo-state/security" 755
+assert_mode "$guest_root/usr/local/libexec/ajo/security-check" 755
+assert_mode "$guest_root/etc/periodic/daily/ajo-security-check" 755
+security_source=$guest_root/usr/local/libexec/ajo/security-check
+grep -Fq 'ajo.security.state/v1' "$security_source" ||
+	fail 'the security check does not publish its projection'
+grep -Fq 'https://secdb.alpinelinux.org' "$security_source" ||
+	fail 'the security check does not read the Alpine Security Database'
+grep -Fq 'fail_closed source_unreachable' "$security_source" ||
+	fail 'an unreachable source does not fail closed'
+grep -Fq 'fail_closed source_unparseable' "$security_source" ||
+	fail 'an unparseable source does not fail closed'
+! grep -Fq 'no-check-certificate' "$security_source" ||
+	fail 'the security check skips TLS verification'
+# Literal source text under test, not expansions here.
+# shellcheck disable=SC2016
+{
+	grep -Fq '/sbin/apk version -t "$hit_installed" "$hit_fixed"' "$security_source" ||
+		fail 'the verdict engine is not apk itself'
+	grep -Fq 'mv -f "$publish_temp" "$state_dir/security.tsv"' "$security_source" ||
+		fail 'the security projection is not published by rename'
+}
+grep -Fq '/usr/local/libexec/ajo/security-check' \
+	"$guest_root/etc/periodic/daily/ajo-security-check" ||
+	fail 'the daily hook does not call the security check'
 # One authority, one configuration, one caller. This block exists because the
 # alternative shipped and was wrong: two configurations with a flag to choose
 # between them meant the daily hook -- which passes no flag -- ran against
