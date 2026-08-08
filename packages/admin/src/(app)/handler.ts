@@ -21,6 +21,7 @@ import * as mailer from '../mailer'
 import * as ops from '../ops'
 import { operate } from './operate'
 import { parseAppsState, type AppsRecord } from '../apps'
+import { parseCertsState } from '../certs'
 import {
 	parseCpuCount,
 	parseHostState,
@@ -40,6 +41,7 @@ const OPS = process.env.AJO_OPS_RESULT ?? '/ajo/state/ops/last.tsv'
 const DATA = process.env.AJO_DATA_FILE ?? '/ajo/state/data/data.tsv'
 const IMAGES = process.env.AJO_IMAGES_FILE ?? '/ajo/state/images/images.tsv'
 const PORTS = process.env.AJO_PORTS_FILE ?? '/ajo/state/ports/ports.tsv'
+const CERTS = process.env.AJO_CERTS_FILE ?? '/ajo/state/certs/certs.tsv'
 // The filesystem the disk rule watches: the data leaf rides the host's root
 // filesystem, so statfs on it measures the disk that actually fills.
 const DATA_DIR = dirname(process.env.AJO_DB ?? '/ajo/data/admin.sqlite')
@@ -103,7 +105,7 @@ const live = shared.__ajoAdminLive ??= (() => {
 		}, DEBOUNCE_MS)
 		settle.unref?.()
 	}
-	for (const dir of new Set([dirname(STATE), dirname(APPS), dirname(OPS), dirname(DATA), dirname(IMAGES), dirname(PORTS)])) {
+	for (const dir of new Set([dirname(STATE), dirname(APPS), dirname(OPS), dirname(DATA), dirname(IMAGES), dirname(PORTS), dirname(CERTS)])) {
 		try {
 			const watcher = watch(dir, poke)
 			watcher.on('error', () => { /* the sampler tick covers it */ })
@@ -146,6 +148,7 @@ const live = shared.__ajoAdminLive ??= (() => {
 			const now = Date.now()
 			const appsText = read(APPS)
 			const opsText = read(OPS)
+			const certsText = read(CERTS)
 			const parsedOps = opsText === undefined ? undefined : ops.parseOpsResult(opsText)
 			const reading: alerts.Reading = {
 				now,
@@ -153,6 +156,7 @@ const live = shared.__ajoAdminLive ??= (() => {
 				ops: parsedOps?.kind === 'ok' ? parsedOps.record : undefined,
 				disk: disk(),
 				memory: of('/proc/meminfo', parseMeminfo),
+				certs: certsText === undefined ? { kind: 'missing' } : parseCertsState(certsText),
 			}
 			const result = alerts.evaluate(reading, watchdog.state)
 			watchdog.state = result.state

@@ -2344,15 +2344,27 @@ configure_tls_renewal() {
 	mkdir -p "$tls_material_dir" || die 'cannot create the guest TLS material directory'
 	set_guest_directory_mode "$tls_material_dir" 0755
 
+	# The certs projection's home: renew-cert publishes its per-name outcomes
+	# here after every run, and the admin alerts on failed rows — or on this
+	# file aging past the daily cadence, which means the cron itself died.
+	# Root writes it (renewal is root's), every tenant may read it.
+	certs_state_dir=$mount_dir/var/lib/ajo-state/certs
+	if [ -e "$certs_state_dir" ] || [ -L "$certs_state_dir" ]; then
+		die 'guest certs projection directory path is already in use'
+	fi
+	mkdir -m 0755 "$certs_state_dir" ||
+		die 'cannot create the guest certs projection directory'
+	set_guest_directory_mode "$certs_state_dir" 0755
+
 	renew_path=$mount_dir/usr/local/libexec/ajo/renew-cert
 	[ ! -L "$renew_path" ] || die 'guest renewal path is a symlink'
 	cat > "$renew_path" <<'AJO_RENEW_CERT'
 #!/bin/sh
-# Renew the host certificate -- ONE certificate for every name this host
-# serves under its own (D24/D25): the host name plus each App vhost's name
-# ride the same certificate as alternative names. Only a custom domain would
-# ever get a certificate of its own. Touch nginx only when there is
-# something new.
+# Renew every certificate this host serves under its own name (D26): the
+# host's certificate for the admin, and ONE PER App -- independence is the
+# point, so one client's handshake never enumerates another client's names
+# and one dead challenge never holds the rest hostage. Touch nginx only when
+# there is something new.
 #
 #   renew-cert
 #
@@ -2495,6 +2507,15 @@ domain_block() {
 # stall the host or its neighbours. A name whose block changed shape while
 # a certificate already exists is forced -- the change must land now, not
 # at the next expiry; a fresh name needs no forcing, absence does that.
+#
+# Every attempt also becomes a row of the certs projection: the admin has no
+# openssl and no business reading pem files -- what it alerts on is renewal
+# FAILING, which precedes any expiry by the whole renewal window.
+certs_rows=
+record_cert() {
+	certs_rows="${certs_rows}cert	$1	$2	$3
+"
+}
 renew_failed=
 renew_reload=
 for domain_name in $renew_name$app_names; do
@@ -2513,6 +2534,7 @@ for domain_name in $renew_name$app_names; do
 		2)
 			# Current. The overwhelmingly common outcome, and it must be
 			# silent enough that a daily log stays readable.
+			record_cert "$domain_name" ok current
 			;;
 		0)
 			if [ -s "/etc/ssl/ajo/$domain_name.pem" ] &&
@@ -2524,18 +2546,42 @@ for domain_name in $renew_name$app_names; do
 				else
 					printf '[ajo] cert-renewed app=%s\n' "$domain_name"
 				fi
+				record_cert "$domain_name" ok renewed
 			else
 				printf '[ajo] [error] renew-cert: acme-client reported success with no material\n' >&2
 				renew_failed=yes
+				record_cert "$domain_name" failed no_material
 			fi
 			;;
 		*)
 			printf '[ajo] [error] renew-cert: acme-client failed (%s) for %s\n' \
 				"$name_status" "$domain_name" >&2
 			renew_failed=yes
+			record_cert "$domain_name" failed "acme_status_$name_status"
 			;;
 	esac
 done
+
+# Publish what this run knew, name by name, the moment the attempts are
+# done: a site-install failure below must not cost the projection its
+# truth. mktemp + mv is the same create-then-rename every projection uses.
+# A publish failure is a warning, not a failure of the renewal itself --
+# the file then ages, and aging is exactly what the admin alerts on.
+certs_state_dir=/var/lib/ajo-state/certs
+if [ -d "$certs_state_dir" ]; then
+	certs_temp=$(/bin/busybox mktemp "$certs_state_dir/.certs.XXXXXX") || certs_temp=
+	if [ -n "$certs_temp" ] && {
+		/bin/busybox printf 'schema\tajo.certs.state/v1\ngenerated\t%s\nresult\tready\nreason\t\n%s' \
+			"$(/bin/busybox date +%s)" "$certs_rows" > "$certs_temp" &&
+		/bin/busybox chmod 0644 "$certs_temp" &&
+		/bin/busybox mv -f "$certs_temp" "$certs_state_dir/certs.tsv"
+	}; then
+		:
+	else
+		[ -z "$certs_temp" ] || /bin/busybox rm -f -- "$certs_temp"
+		printf '[ajo] [warning] renew-cert: could not publish the certs projection\n' >&2
+	fi
+fi
 
 # The TLS site serves every name whose material actually exists -- a block
 # referencing files that are not there stops nginx from starting, which

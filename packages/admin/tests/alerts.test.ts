@@ -7,6 +7,7 @@
 import { describe, expect, test } from 'vitest'
 import { closing, evaluate, initial, opening, type AlertState, type Reading } from '../src/alerts'
 import { parseAppsState, type AppsRecord } from '../src/apps'
+import { parseCertsState } from '../src/certs'
 
 // Epoch ms of every reading; the projection is written 30 s before it.
 const NOW = 1786200000000
@@ -228,6 +229,56 @@ describe('memory, sustained', () => {
 		])
 
 		expect(steps[3].closed.map(incident => incident.key)).toEqual(['memory'])
+	})
+})
+
+describe('certificate renewal', () => {
+	const certs = (rows: string[], generated = GENERATED) => {
+		const parsed = parseCertsState([
+			'schema\tajo.certs.state/v1',
+			`generated\t${generated}`,
+			'result\tready',
+			'reason\t',
+			...rows,
+			'',
+		].join('\n'))
+		expect(parsed.kind).toBe('ok')
+		return parsed
+	}
+
+	test('a failing name opens; its recovery closes', () => {
+		const steps = run([
+			reading({ certs: certs(['cert\tdemo.canary.ajo.dev\tfailed\tacme_status_1']) }),
+			reading({ certs: certs(['cert\tdemo.canary.ajo.dev\tfailed\tacme_status_1']) }),
+			reading({ certs: certs(['cert\tdemo.canary.ajo.dev\tok\trenewed']) }),
+		])
+
+		expect(steps[0].opened.map(incident => incident.key)).toEqual(['cert:demo.canary.ajo.dev'])
+		expect(steps[0].opened[0].detail).toContain('acme_status_1')
+		expect(steps[1].opened).toEqual([])
+		expect(steps[2].closed.map(incident => incident.key)).toEqual(['cert:demo.canary.ajo.dev'])
+	})
+
+	test('healthy names open nothing, and an absent projection is silence', () => {
+		expect(run([reading({ certs: certs(['cert\tcanary.ajo.dev\tok\tcurrent']) })])[0].opened).toEqual([])
+		// A host may predate the projection, or have no certificate work yet:
+		// missing must not manufacture an incident.
+		expect(run([reading({ certs: { kind: 'missing' } })])[0].opened).toEqual([])
+		expect(run([reading({})])[0].opened).toEqual([])
+	})
+
+	test('a projection that no longer parses is drift worth a mail', () => {
+		const [step] = run([reading({ certs: { kind: 'invalid', schema: 'ajo.certs.state/v9' } })])
+		expect(step.opened.map(incident => incident.key)).toEqual(['projection:certs'])
+	})
+
+	test('a projection older than a day means the renewal cron died', () => {
+		const [step] = run([
+			reading({ certs: certs(['cert\tcanary.ajo.dev\tok\tcurrent'], NOW / 1000 - 27 * 3600) }),
+		])
+
+		expect(step.opened.map(incident => incident.key)).toEqual(['projection:certs'])
+		expect(step.opened[0].title).toContain('stopped running')
 	})
 })
 

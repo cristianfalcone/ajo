@@ -1308,6 +1308,28 @@ grep -Fq 'the configuration carries no authority to preserve' "$renew_source" ||
 }
 grep -Fq 'renew_failed=yes' "$renew_source" ||
 	fail 'the renewal wrapper does not track per-name failures'
+# The certs projection: every run publishes its per-name outcomes, because
+# the admin has no openssl and alerts on renewal FAILING -- a wrapper that
+# stops publishing blinds that alert into silence. Create-then-rename like
+# every projection, and EVERY branch of the acme-client case leaves its row:
+# a branch without one under-reports exactly when it matters.
+assert_mode "$guest_root/var/lib/ajo-state/certs" 755
+grep -Fq 'ajo.certs.state/v1' "$renew_source" ||
+	fail 'the renewal wrapper does not publish the certs projection'
+# Literal source text under test, not expansions here.
+# shellcheck disable=SC2016
+{
+	grep -Fq 'record_cert "$domain_name" ok current' "$renew_source" ||
+		fail 'a current certificate leaves no projection row'
+	grep -Fq 'record_cert "$domain_name" ok renewed' "$renew_source" ||
+		fail 'a renewed certificate leaves no projection row'
+	grep -Fq 'record_cert "$domain_name" failed no_material' "$renew_source" ||
+		fail 'a success without material leaves no projection row'
+	grep -Fq 'record_cert "$domain_name" failed "acme_status_$name_status"' "$renew_source" ||
+		fail 'a failed renewal leaves no projection row naming its status'
+	grep -Fq 'mv -f "$certs_temp" "$certs_state_dir/certs.tsv"' "$renew_source" ||
+		fail 'the certs projection is not published by rename'
+}
 
 # The daily hook exists so scheduling costs no crontab edit: alpine-baselayout
 # already run-parts /etc/periodic/daily.

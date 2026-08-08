@@ -10,6 +10,7 @@
 // chip already taught the eye to look.
 
 import type { AppsRecord } from './apps'
+import type { CertsRecord } from './certs'
 import type { Memory } from './host'
 
 /** One thing currently wrong, keyed so it can open once and close once. */
@@ -38,6 +39,8 @@ export type Reading = {
 	disk?: { free: number; total: number }
 	/** kB, as /proc/meminfo reports them. */
 	memory?: Memory
+	/** renew-cert's per-name outcomes, republished after every run. */
+	certs?: CertsRecord
 }
 
 /** What the evaluator carries between readings. */
@@ -90,6 +93,11 @@ const DELIBERATE_SECONDS = 300
 // The apps projection rewrites once a minute; five minutes of silence means
 // the writer, not the network, stopped.
 const STALE_SECONDS = 300
+
+// The certs projection rewrites once a day (the periodic renewal); a day
+// plus slack of silence means the renewal cron itself died — which left
+// unattended WOULD eventually become an expiry.
+const CERTS_STALE_SECONDS = 26 * 3600
 
 const megabytes = (bytes: number) => Math.round(bytes / (1024 * 1024))
 
@@ -162,6 +170,32 @@ export const evaluate = (reading: Reading, previous: AlertState): Evaluation => 
 				: 'The apps projection no longer parses. The writer changed, or the file is corrupt.')
 		for (const incident of previous.incidents) {
 			if (incident.key.startsWith('app:')) wanted.set(incident.key, incident)
+		}
+	}
+
+	// Certificates: renewal failing, name by name. There is no expiry
+	// countdown on purpose — the admin cannot read pem files and does not
+	// need to: with a working renewal certificates never approach expiry,
+	// so renewal FAILING is the earlier, actionable event. A missing
+	// projection is silence, not an incident (a host may predate it, or
+	// have no certificate work yet); an unreadable one is drift; a stale
+	// one means the daily renewal cron itself died.
+	const certs = reading.certs
+	if (certs && certs.kind === 'invalid') {
+		open('projection:certs',
+			'the certs projection no longer parses',
+			'The certs projection exists but does not parse. The writer changed, or the file is corrupt; renewal outcomes are invisible until it recovers.')
+	} else if (certs && certs.kind === 'ok') {
+		if (reading.now / 1000 - certs.record.generated > CERTS_STALE_SECONDS) {
+			open('projection:certs',
+				'certificate renewal stopped running',
+				'The certs projection has not been republished for over a day. renew-cert runs daily; its cron, or the host itself, has stopped — left unattended this eventually becomes an expiry.')
+		}
+		for (const row of certs.record.certs) {
+			if (row.status !== 'failed') continue
+			open(`cert:${row.name}`,
+				`certificate renewal is failing for ${row.name}`,
+				`renew-cert reported "${row.detail}" for ${row.name}. Nothing is down yet — the served certificate keeps working until its expiry — but every day this stays red eats into that window.`)
 		}
 	}
 
