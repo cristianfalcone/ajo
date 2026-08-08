@@ -5,7 +5,7 @@
 #include "loop.h"
 #include "runtime_modules.h"
 typedef struct { const char *name; AjoRuntimeModuleInit *init; } RuntimeModule;
-#define AJO_RUNTIME_ENTRY(name, init, exports) { name, init },
+#define AJO_RUNTIME_ENTRY(name, init, first, second) { name, init },
 static const RuntimeModule runtime_modules[] = {
 	AJO_RUNTIME_MODULES(AJO_RUNTIME_ENTRY)
 };
