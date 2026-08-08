@@ -1,14 +1,18 @@
 #define _GNU_SOURCE 1
 #include <errno.h>
 #include <limits.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
+#include <sys/signalfd.h>
 #include <time.h>
 #include <unistd.h>
 #include "loop.h"
+#define AJO_SHUTDOWN_CAP 4
 typedef struct {
 	int64_t id;
 	int64_t deadline, interval;
@@ -18,13 +22,16 @@ typedef struct {
 typedef struct {
 	int fd; AjoFdCallback *callback; void *opaque;
 } AjoWatch;
+typedef struct { AjoShutdownCallback *callback; void *opaque; } AjoShutdown;
 struct AjoLoop {
 	JSRuntime *runtime;
-	int epoll_fd, wake_fd, fatal_error;
+	int epoll_fd, wake_fd, signal_fd, fatal_error, draining, forced, shutdown_ms, mask_set;
 	int64_t next_id, epoch;
+	int64_t shutdown_deadline;
 	int64_t active_id; int active_cancelled;
 	AjoTimer *timers; size_t timer_count, timer_capacity;
 	AjoWatch *watches; size_t watch_count, watch_capacity;
+	AjoShutdown shutdown[AJO_SHUTDOWN_CAP]; size_t shutdown_count; sigset_t old_mask;
 };
 static int64_t ajo_now(void) {
 	struct timespec time; if (clock_gettime(CLOCK_MONOTONIC, &time) < 0) return -1;
@@ -158,14 +165,42 @@ static void ajo_wakeup_ready(AjoLoop *loop, int fd, int events, void *opaque) {
 	do count = read(fd, &value, sizeof(value)); while (count < 0 && errno == EINTR);
 	if (count < 0 && errno != EAGAIN) loop->fatal_error = errno;
 }
+static void ajo_signal_ready(AjoLoop *loop, int fd, int events, void *opaque) {
+	struct signalfd_siginfo signal; ssize_t count; (void)events; (void)opaque;
+	for (;;) {
+		do count = read(fd, &signal, sizeof(signal)); while (count < 0 && errno == EINTR);
+		if (count == (ssize_t)sizeof(signal)) {
+			if (!loop->draining) {
+				int64_t now; loop->draining = 1;
+				while (loop->shutdown_count) {
+					AjoShutdown shutdown = loop->shutdown[0];
+					memmove(loop->shutdown, &loop->shutdown[1], --loop->shutdown_count * sizeof(*loop->shutdown));
+					shutdown.callback(shutdown.opaque);
+				}
+				now = ajo_now(); if (now < 0) { loop->fatal_error = errno; return; }
+				loop->shutdown_deadline = loop->shutdown_ms > INT64_MAX - now ? INT64_MAX : now + loop->shutdown_ms;
+			} else if (!loop->forced) { loop->forced = 1; loop->shutdown_deadline = 0; }
+			continue;
+		}
+		if (count < 0 && errno != EAGAIN) loop->fatal_error = errno;
+		return;
+	}
+}
 AjoLoop *ajo_loop_new(JSRuntime *runtime) {
-	AjoLoop *loop = calloc(1, sizeof(*loop));
+	AjoLoop *loop = calloc(1, sizeof(*loop)); sigset_t signals; const char *value; char *end; long milliseconds;
 	if (!loop) return NULL;
-	loop->runtime = runtime; loop->epoll_fd = -1; loop->wake_fd = -1;
+	loop->runtime = runtime; loop->epoll_fd = loop->wake_fd = loop->signal_fd = -1; loop->shutdown_ms = 10000;
 	loop->next_id = 1; loop->epoch = ajo_now();
+	value = getenv("AJO_SHUTDOWN_MS");
+	if (value) { errno = 0; milliseconds = strtol(value, &end, 10); if (errno || *end || milliseconds < 0 || milliseconds > INT_MAX) { errno = EINVAL; ajo_loop_free(loop); return NULL; } loop->shutdown_ms = (int)milliseconds; }
+	sigemptyset(&signals); sigaddset(&signals, SIGTERM); sigaddset(&signals, SIGINT);
+	if (sigprocmask(SIG_BLOCK, &signals, &loop->old_mask) < 0) { ajo_loop_free(loop); return NULL; }
+	loop->mask_set = 1;
 	loop->epoll_fd = epoll_create1(EPOLL_CLOEXEC);
 	loop->wake_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
-	if (loop->epoch < 0 || loop->epoll_fd < 0 || loop->wake_fd < 0) { ajo_loop_free(loop); return NULL; }
+	loop->signal_fd = signalfd(-1, &signals, SFD_NONBLOCK | SFD_CLOEXEC);
+	if (loop->epoch < 0 || loop->epoll_fd < 0 || loop->wake_fd < 0 || loop->signal_fd < 0 ||
+		ajo_loop_add_fd(loop, loop->signal_fd, EPOLLIN, ajo_signal_ready, loop) < 0) { ajo_loop_free(loop); return NULL; }
 	return loop;
 }
 void ajo_loop_free(AjoLoop *loop) {
@@ -173,8 +208,10 @@ void ajo_loop_free(AjoLoop *loop) {
 	if (!loop) return;
 	for (index = 0; index < loop->timer_count; index++) ajo_timer_free(loop, &loop->timers[index]);
 	free(loop->timers); free(loop->watches);
+	if (loop->signal_fd >= 0) close(loop->signal_fd);
 	if (loop->wake_fd >= 0) close(loop->wake_fd);
 	if (loop->epoll_fd >= 0) close(loop->epoll_fd);
+	if (loop->mask_set) sigprocmask(SIG_SETMASK, &loop->old_mask, NULL);
 	free(loop);
 }
 int ajo_loop_add_fd(AjoLoop *loop, int fd, int events, AjoFdCallback *callback,
@@ -203,6 +240,17 @@ int ajo_loop_del_fd(AjoLoop *loop, int fd) {
 	loop->watches[index] = loop->watches[--loop->watch_count];
 	return result;
 }
+int ajo_loop_on_shutdown(AjoLoop *loop, AjoShutdownCallback *callback, void *opaque) {
+	if (!callback || loop->draining || loop->shutdown_count == AJO_SHUTDOWN_CAP) { errno = EINVAL; return -1; }
+	loop->shutdown[loop->shutdown_count++] = (AjoShutdown){callback, opaque}; return 0;
+}
+void ajo_loop_off_shutdown(AjoLoop *loop, AjoShutdownCallback *callback, void *opaque) {
+	size_t index; for (index = 0; index < loop->shutdown_count; index++) if (loop->shutdown[index].callback == callback && loop->shutdown[index].opaque == opaque) { memmove(&loop->shutdown[index], &loop->shutdown[index + 1], (--loop->shutdown_count - index) * sizeof(*loop->shutdown)); return; }
+}
+static int ajo_loop_has_work(AjoLoop *loop) {
+	size_t index; for (index = 0; index < loop->watch_count; index++) if (loop->watches[index].fd != loop->wake_fd && loop->watches[index].fd != loop->signal_fd) { return 1; }
+	return 0;
+}
 void ajo_loop_wakeup(AjoLoop *loop) {
 	uint64_t value = 1; int saved = errno; ssize_t count;
 	do count = write(loop->wake_fd, &value, sizeof(value));
@@ -228,7 +276,8 @@ int ajo_loop_run(AjoLoop *loop, JSContext *ctx) {
 	for (;;) {
 		int64_t now = ajo_now(), wait;
 		if (now < 0) return -1;
-		if (!loop->timer_count && (!loop->watch_count || (loop->watch_count == 1 && loop->watches[0].fd == loop->wake_fd))) {
+		if (loop->draining && now >= loop->shutdown_deadline) return 2;
+		if (!loop->timer_count && !ajo_loop_has_work(loop)) {
 			if (JS_IsJobPending(loop->runtime)) { ajo_drain_jobs(loop); continue; }
 			return 0; }
 		if (!loop->timer_count) timeout = -1;
@@ -236,6 +285,7 @@ int ajo_loop_run(AjoLoop *loop, JSContext *ctx) {
 			wait = loop->timers[0].deadline - now;
 			timeout = wait <= 0 ? 0 : wait > INT_MAX ? INT_MAX : (int)wait;
 		}
+		if (loop->draining) { wait = loop->shutdown_deadline - now; if (wait < timeout || timeout < 0) timeout = wait > INT_MAX ? INT_MAX : (int)wait; }
 		count = epoll_wait(loop->epoll_fd, ready, 32, timeout);
 		if (count < 0) { if (errno == EINTR) continue; return -1; }
 		for (index = 0; index < count; index++) {

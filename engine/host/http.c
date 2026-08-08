@@ -34,8 +34,8 @@ struct AjoHttpConnection {
 	JSValue ref, request, pending, settled[2], body_promise, body_resolve, body_reject;
 	JSValue stream_open, stream_writer, stream_resolve; }; /* Owns every JSValue. */
 static JSClassID ajo_http_ref_class; static const JSClassDef ajo_http_ref_definition = { "AjoHttpRef", NULL, NULL, NULL, NULL };
-extern void ajo_loop_dump_exception(JSContext *ctx); static void ajo_connection_ready(AjoLoop *, int, int, void *);
-static void ajo_connection_close(AjoHttpConnection *connection); static int ajo_connection_drive(AjoHttpConnection *connection);
+static void ajo_connection_ready(AjoLoop *, int, int, void *);
+static void ajo_connection_close(AjoHttpConnection *connection); static int ajo_connection_drive(AjoHttpConnection *connection); static void ajo_server_stop(void *opaque);
 static int ajo_buffer_add(AjoBuffer *buffer, const void *data, size_t length) {
 	size_t capacity; uint8_t *bytes;
 	if (length > SIZE_MAX - buffer->length) return -1;
@@ -74,6 +74,7 @@ static int ajo_watch(AjoHttpConnection *connection, int events) {
 		ajo_connection_ready, connection) < 0) return -1;
 	connection->watching = !!events; return 0; }
 static void ajo_server_free(AjoHttpServer *server) {
+	ajo_loop_off_shutdown(server->loop, ajo_server_stop, server);
 	if (server->fd >= 0) { ajo_loop_del_fd(server->loop, server->fd); close(server->fd); }
 	JS_SetOpaque(server->ref, NULL); JS_FreeValue(server->ctx, server->ref); JS_FreeValue(server->ctx, server->handler); free(server); }
 static void ajo_request_free(AjoHttpConnection *connection) {
@@ -505,7 +506,8 @@ static void ajo_accept_ready(AjoLoop *loop, int fd, int events, void *opaque) {
 		connection->next = server->connections; server->connections = connection;
 		if (ajo_watch(connection, EPOLLIN | EPOLLRDHUP) < 0) ajo_connection_close(connection);
 	} }
-static void ajo_server_stop(AjoHttpServer *server) {
+static void ajo_server_stop(void *opaque) {
+	AjoHttpServer *server = opaque;
 	AjoHttpConnection *connection, *next;
 	if (server->closing) { return; } server->closing = 1;
 	if (server->fd >= 0) { ajo_loop_del_fd(server->loop, server->fd); close(server->fd); server->fd = -1; }
@@ -545,13 +547,14 @@ static JSValue ajo_serve(JSContext *ctx, JSValueConst this_value, int argc, JSVa
 	if (JS_IsException(server->ref) || JS_SetOpaque(server->ref, server) < 0 || JS_IsException(object)) goto failed;
 	close_function = JS_NewCFunctionData2(ctx, ajo_server_close, "close", 0, 0, 1, (JSValueConst *)&server->ref);
 	if (JS_IsException(close_function) || ajo_put(ctx, object, "close", &close_function) < 0) goto failed;
-	if (ajo_loop_add_fd(loop, server->fd, EPOLLIN, ajo_accept_ready, server) < 0) { JS_ThrowInternalError(ctx, "cannot watch listener"); goto failed; }
+	if (ajo_loop_on_shutdown(loop, ajo_server_stop, server) < 0 ||
+		ajo_loop_add_fd(loop, server->fd, EPOLLIN, ajo_accept_ready, server) < 0) { JS_ThrowInternalError(ctx, "cannot register server lifecycle"); goto failed; }
 	JS_FreeCString(ctx, JS_IsUndefined(host_value) ? NULL : host); freeaddrinfo(addresses);
 	JS_FreeValue(ctx, port_value); JS_FreeValue(ctx, host_value); return object;
 failed:
 	JS_FreeCString(ctx, JS_IsUndefined(host_value) ? NULL : host); if (addresses) { freeaddrinfo(addresses); } if (listener >= 0) { close(listener); }
 	JS_FreeValue(ctx, close_function); JS_FreeValue(ctx, object); JS_FreeValue(ctx, port_value); JS_FreeValue(ctx, host_value);
-	if (server) { if (server->fd >= 0) { close(server->fd); } if (!JS_IsException(server->ref)) { JS_SetOpaque(server->ref, NULL); } JS_FreeValue(ctx, server->ref); JS_FreeValue(ctx, server->handler); free(server); }
+	if (server) { ajo_loop_off_shutdown(loop, ajo_server_stop, server); if (server->fd >= 0) { ajo_loop_del_fd(loop, server->fd); close(server->fd); } if (!JS_IsException(server->ref)) { JS_SetOpaque(server->ref, NULL); } JS_FreeValue(ctx, server->ref); JS_FreeValue(ctx, server->handler); free(server); }
 	return JS_EXCEPTION; }
 static int ajo_http_exports(JSContext *ctx, JSModuleDef *module) {
 	return JS_SetModuleExport(ctx, module, AJO_HTTP_SERVE_EXPORT, JS_NewCFunction(ctx, ajo_serve, AJO_HTTP_SERVE_EXPORT, 2)) < 0 ||

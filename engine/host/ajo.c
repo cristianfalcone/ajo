@@ -109,9 +109,9 @@ int main(int argc, char **argv)
 	char *path = NULL;
 	uint8_t *bytes = NULL;
 	size_t length;
-	int jobs, status = 1;
+	int jobs, loop_status, status = 1;
 	JSPromiseStateEnum state;
-	if (argc != 2) { fprintf(stderr, "usage: ajo <artifact-dir>\n"); return 1; }
+	if (argc < 2) { fprintf(stderr, "usage: ajo <artifact-dir> [args...]\n"); return 1; }
 	runtime = JS_NewRuntime();
 	ctx = runtime ? JS_NewContextRaw(runtime) : NULL;
 	if (!ctx) goto system_error;
@@ -123,6 +123,7 @@ int main(int argc, char **argv)
 		JS_AddIntrinsicTypedArrays(ctx) || JS_AddIntrinsicPromise(ctx)) goto exception;
 	ajo_timers_install(loop, ctx);
 	if (JS_HasException(ctx)) goto exception;
+	if (ajo_app_configure(ctx, argv[1], argv + 2, argc - 2) < 0) goto exception;
 	global = JS_GetGlobalObject(ctx); console = JS_NewObject(ctx);
 	if (JS_IsException(global) || JS_IsException(console) ||
 		JS_SetPropertyFunctionList(ctx, console, console_functions, 2)) goto exception;
@@ -149,7 +150,9 @@ int main(int argc, char **argv)
 	if (JS_IsException(result)) goto exception;
 	while ((jobs = JS_ExecutePendingJob(runtime, &job_ctx)) > 0) {}
 	if (jobs < 0) { dump_exception(job_ctx); goto done; }
-	if (ajo_loop_run(loop, ctx) < 0) goto loop_error;
+	loop_status = ajo_loop_run(loop, ctx);
+	if (loop_status < 0) goto loop_error;
+	if (loop_status == 2) { fprintf(stderr, "[ajo] [error] shutdown deadline exceeded\n"); fflush(stderr); _Exit(2); }
 	state = JS_PromiseState(ctx, result);
 	if (state == JS_PROMISE_PENDING) {
 		fprintf(stderr, "[ajo] [error] artifact did not settle\n"); goto done; }
@@ -166,6 +169,7 @@ exception:
 	dump_exception(ctx);
 done:
 	free(bytes); free(path);
+	if (ctx) ajo_app_cleanup(ctx);
 	ajo_loop_free(loop);
 	if (ctx) {
 		JS_FreeValue(ctx, result); JS_FreeValue(ctx, entry);
