@@ -1518,7 +1518,7 @@ for app_dir in "$data_root"/*/; do
 	# The deploy name pattern. A leaf that matches nothing a deploy could
 	# have created is not an App and gets no row.
 	case $app in
-		'' | *[!a-z0-9-]* | -* | *-) continue ;;
+		'' | *[!a-z0-9.-]* | [-.]* | *[-.] | *..* | *.-* | *-.*) continue ;;
 	esac
 
 	measure "$app_dir"
@@ -1736,9 +1736,19 @@ port_base=8080
 port_top=8099
 
 app=${1:?usage: port-claim <app>}
+# Since environments (D24 family): a name is `<app>` or `<env>.<app>` — one
+# dot at most, every dot-separated segment a valid label. This is the gate
+# where names are BORN (everything downstream requires an existing claim),
+# so the depth cap lives here once.
 case $app in
-	'' | *[!a-z0-9-]* | -* | *-)
+	'' | *[!a-z0-9.-]* | [-.]* | *[-.] | *..* | *.-* | *-.*)
 		printf 'port-claim: invalid app name\n' >&2
+		exit 1
+		;;
+esac
+case ${app#*.} in
+	*.*)
+		printf 'port-claim: at most one dot -- an environment of an environment is not a name\n' >&2
 		exit 1
 		;;
 esac
@@ -1830,7 +1840,7 @@ app=${1:?usage: app-vhost <app> <port>}
 port=${2:?usage: app-vhost <app> <port>}
 
 case $app in
-	'' | *[!a-z0-9-]* | -* | *-)
+	'' | *[!a-z0-9.-]* | [-.]* | *[-.] | *..* | *.-* | *-.*)
 		printf 'app-vhost: invalid app name\n' >&2
 		exit 1
 		;;
@@ -1931,7 +1941,7 @@ app=${1:?usage: app-launch <app> <image-ref> [--ops]}
 image=${2:?usage: app-launch <app> <image-ref> [--ops]}
 
 case $app in
-	'' | *[!a-z0-9-]* | -* | *-)
+	'' | *[!a-z0-9.-]* | [-.]* | *[-.] | *..* | *.-* | *-.*)
 		printf 'app-launch: refusing an invalid app name\n' >&2
 		exit 1
 		;;
@@ -2110,7 +2120,7 @@ handle() {
 			;;
 	esac
 	case $app in
-		'' | *[!a-z0-9-]* | -* | *-)
+		'' | *[!a-z0-9.-]* | [-.]* | *[-.] | *..* | *.-* | *-.*)
 			publish "$id" "$verb" - refused app_invalid
 			return 0
 			;;
@@ -2437,7 +2447,7 @@ for app_site in /etc/nginx/http.d/30-app-*.conf; do
 		exit 1
 	fi
 	case $site_label in
-		'' | *[!a-z0-9-]* | -* | *-)
+		'' | *[!a-z0-9.-]* | [-.]* | *[-.] | *..* | *.-* | *-.*)
 			printf '[ajo] [error] renew-cert: %s carries an invalid app label\n' \
 				"$app_site" >&2
 			exit 1
@@ -3052,7 +3062,7 @@ app_names=$(/bin/busybox su -s /bin/ash ajo-ops -c \
 sweep_failed=
 for app_name in $app_names; do
 	case $app_name in
-		'' | *[!a-z0-9-]* | -* | *-) continue ;;
+		'' | *[!a-z0-9.-]* | [-.]* | *[-.] | *..* | *.-* | *-.*) continue ;;
 	esac
 	app_pid=$(/bin/busybox su -s /bin/ash ajo-ops -c \
 		"podman inspect --format '{{.State.Pid}}' '$app_name'" 2>/dev/null) ||

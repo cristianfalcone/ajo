@@ -53,20 +53,49 @@ case $app in
 		die "app name must be lowercase letters, digits and dashes: $app"
 		;;
 esac
-# A fifth argument used to choose the port. Refusing free arguments is still
+# After the four positionals, two flags. Refusing free arguments is still
 # the point -- accepting and ignoring one leaves a caller believing it took
-# effect -- so exactly one literal is admitted: --ops, which bind-mounts the
-# host's typed operations FIFO into the App. The mount IS the capability: an
-# App deployed without it has no path to the agent at all, and no flag here
-# can ever widen what the agent accepts on the other side.
+# effect -- so exactly two are admitted. `--ops` bind-mounts the host's
+# typed operations FIFO into the App: the mount IS the capability, and no
+# flag here can widen what the agent accepts. `--env <label>` deploys an
+# ENVIRONMENT of the App: the unit becomes `<label>.<app>`, and every
+# claim, hostname, leaf and tag derives from that one name -- D24 says the
+# developer never computes a hostname, and this composition is where that
+# promise is kept. The two never combine: the typed channel is the admin's
+# capability, and the admin has no environments.
 ops=
-if [ "$#" -ge 5 ]; then
-	[ "$5" = '--ops' ] ||
-		die "the only fifth argument is --ops -- the App's port comes from the host registry, never from here"
-	[ "$#" -eq 5 ] ||
-		die 'deploy.sh takes at most five arguments'
-	ops=yes
+environment=
+shift 4
+while [ "$#" -gt 0 ]; do
+	case $1 in
+		--ops)
+			ops=yes
+			shift
+			;;
+		--env)
+			[ "$#" -ge 2 ] || die '--env takes a label: --env staging'
+			environment=$2
+			case $environment in
+				'' | *[!a-z0-9-]* | -* | *-)
+					die "environment label must be lowercase letters, digits and dashes: $environment"
+					;;
+			esac
+			shift 2
+			;;
+		[0-9]*)
+			# The retired fifth argument, still arriving from old habits: a
+			# port here would be refusal wearing a quieter face.
+			die "the App's port comes from the host registry, never from here"
+			;;
+		*)
+			die "unknown argument: $1"
+			;;
+	esac
+done
+if [ -n "$ops" ] && [ -n "$environment" ]; then
+	die 'an environment never carries --ops -- the typed channel is the admin capability'
 fi
+[ -z "$environment" ] || app=$environment.$app
 [ -f "$archive" ] && [ ! -L "$archive" ] ||
 	die "OCI archive is unavailable: $archive"
 [ -f "$key" ] && [ ! -L "$key" ] ||
@@ -140,6 +169,12 @@ remote 'command -v podman >/dev/null 2>&1' ||
 # never something to pass around.
 port=$(remote "/usr/local/libexec/ajo/port-claim '$app'") ||
 	die "cannot claim a port for $app"
+# The host port belongs to the host's own name. An environment claiming it
+# means this host has no production App yet -- refuse rather than let a
+# staging quietly become what the host's name serves.
+if [ -n "$environment" ] && [ "$port" = "$APP_PORT" ]; then
+	die 'the host port belongs to the host name; deploy the App itself before its environments'
+fi
 case $port in
 	80[8-9][0-9]) ;;
 	*) die "the claimed port is not one this deploy trusts: $port" ;;

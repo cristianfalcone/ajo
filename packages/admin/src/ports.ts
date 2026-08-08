@@ -27,7 +27,9 @@ export const PORTS_SCHEMA = 'ajo.ports.state/v1'
 const HEADER = ['schema', 'generated', 'result', 'reason']
 const RESULTS = ['ready', 'degraded']
 const positive = /^[1-9][0-9]*$/
-const APP = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/
+// A name is `<app>` or `<env>.<app>` (D24 family): one dot at most, every
+// segment a valid label — the same shape port-claim enforces at birth.
+const APP = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)?$/
 // The exact closed range the host claims from; anything else is drift.
 const PORT = /^80[8-9][0-9]$/
 

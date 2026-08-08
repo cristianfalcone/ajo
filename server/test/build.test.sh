@@ -940,7 +940,7 @@ grep -Fq 'degrade data_root_missing' "$data_projection" ||
 	fail 'the data projection does not fail closed without its data root'
 grep -Fq "*[!A-Za-z0-9._-]*" "$data_projection" ||
 	fail 'the data projection does not guard entry names for TSV'
-grep -Fq "'' | *[!a-z0-9-]* | -* | *-" "$data_projection" ||
+grep -Fq "'' | *[!a-z0-9.-]* | [-.]* | *[-.] | *..* | *.-* | *-.*" "$data_projection" ||
 	fail 'the data projection does not hold app leaves to the deploy pattern'
 grep -Fq 'eval' "$data_projection" &&
 	fail 'the data projection contains an eval' || :
@@ -996,7 +996,7 @@ grep -Fq 'refused app_invalid' "$ops_agent" ||
 	fail 'the ops agent does not refuse malformed app names by name'
 grep -Fq 'refused container_unknown' "$ops_agent" ||
 	fail 'the ops agent does not refuse absent containers by name'
-grep -Fq "*[!a-z0-9-]* | -* | *-" "$ops_agent" ||
+grep -Fq "*[!a-z0-9.-]* | [-.]* | *[-.] | *..* | *.-* | *-.*" "$ops_agent" ||
 	fail 'the ops agent does not hold app names to the deploy pattern'
 # Literal source text under test, not expansions here.
 # shellcheck disable=SC2016
@@ -1085,8 +1085,12 @@ grep -Fq 'port_top=8099' "$port_claim" ||
 	grep -Fq 'mv -f -- "$registry_temp" "$state_path"' "$port_claim" ||
 		fail 'the port registry does not publish by rename'
 }
-grep -Fq "'' | *[!a-z0-9-]* | -* | *-" "$port_claim" ||
+grep -Fq "'' | *[!a-z0-9.-]* | [-.]* | *[-.] | *..* | *.-* | *-.*" "$port_claim" ||
 	fail 'the port claim does not hold app names to the deploy pattern'
+# One dot at most, enforced where names are born: `staging.blog` is an
+# environment, `a.b.blog` is nothing.
+grep -Fq 'an environment of an environment is not a name' "$port_claim" ||
+	fail 'the port claim does not cap name depth'
 
 # The app vhost renderer: root's fixed template for <app>.<hostname>, with
 # nginx -t judging the candidate and a failed candidate withdrawn whole. No
@@ -1095,7 +1099,7 @@ grep -Fq "'' | *[!a-z0-9-]* | -* | *-" "$port_claim" ||
 app_vhost=$guest_root/usr/local/libexec/ajo/app-vhost
 [ -f "$app_vhost" ] && [ -x "$app_vhost" ] ||
 	fail 'sealed image app vhost helper is missing or not executable'
-grep -Fq "'' | *[!a-z0-9-]* | -* | *-" "$app_vhost" ||
+grep -Fq "'' | *[!a-z0-9.-]* | [-.]* | *[-.] | *..* | *.-* | *-.*" "$app_vhost" ||
 	fail 'the app vhost does not hold app names to the deploy pattern'
 grep -Fq '80[8-9][0-9])' "$app_vhost" ||
 	fail 'the app vhost does not hold the port to the claimed range'

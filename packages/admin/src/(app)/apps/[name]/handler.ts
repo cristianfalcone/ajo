@@ -28,10 +28,12 @@ const IMAGES = process.env.AJO_IMAGES_FILE ?? '/ajo/state/images/images.tsv'
 const STATE = process.env.AJO_STATE_FILE ?? '/ajo/state/host.tsv'
 const PORTS = process.env.AJO_PORTS_FILE ?? '/ajo/state/ports/ports.tsv'
 
-// The exact pattern deploy.sh holds App names to. A URL segment that does not
+// The exact shape port-claim holds names to: `<app>` or `<env>.<app>`, one
+// dot at most, every segment a valid label. A URL segment that does not
 // match never touches the filesystem: the name IS the path component, and
-// validation-before-join is what makes that safe.
-const NAME = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/
+// validation-before-join is what makes that safe — the label grammar cannot
+// produce `.` or `..` or a separator.
+const NAME = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?)?$/
 
 /** How much of the file the view holds: the tail window, then a line cap. */
 const WINDOW_BYTES = 64 * 1024

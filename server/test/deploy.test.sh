@@ -89,6 +89,7 @@ case $remote in
 	*"port-claim 'admin'"*)
 		printf '8080\n'; exit 0 ;;
 	*port-claim*)
+		[ "${AJO_FAKE_CLAIM_HOSTPORT:-0}" = 1 ] && { printf '8080\n'; exit 0; }
 		printf '8081\n'; exit 0 ;;
 	*'podman container exists'*)
 		[ "${AJO_FAKE_NAME_TAKEN:-0}" = 1 ] && exit 0
@@ -385,15 +386,61 @@ answered_at=$(grep -n '127.0.0.1:8081/' "$calls" | head -1 | cut -d: -f1)
 	fail 'the vhost went live before the App answered'
 ok 'a second App gets its own port and its name goes live only after it answers'
 
-# A fifth argument that is not the one literal is refused by name, so a typo
+# A flag that is not one of the two admitted is refused by name, so a typo
 # cannot deploy an App that silently lacks the capability it wanted.
 run_deploy "$archive" "$key" ajo-ops@host admin --ops-please
-[ "$deploy_status" -ne 0 ] || fail 'deploy accepted a fifth argument it does not know'
-grep -Fq 'only fifth argument is --ops' "$test_root/err" ||
-	fail 'deploy did not name the one admissible fifth argument'
+[ "$deploy_status" -ne 0 ] || fail 'deploy accepted a flag it does not know'
+grep -Fq 'unknown argument' "$test_root/err" ||
+	fail 'deploy did not refuse the unknown flag by name'
 grep -Fq 'app-launch' "$calls" &&
 	fail 'deploy started an App for an --ops typo it had already rejected'
-ok 'deploy admits exactly one fifth literal and refuses its typos'
+ok 'deploy admits exactly two flags and refuses their typos'
+
+# An environment is an App whose name has a dot: --env composes the unit
+# once, and every claim, tag, leaf and hostname derives from that one name.
+# The developer typed `blog --env staging`; nothing they typed is a hostname
+# (D24), and staging.blog.<host> exists the moment the App answers.
+run_deploy "$archive" "$key" ajo-ops@host blog --env staging
+[ "$deploy_status" -eq 0 ] || fail 'the staging deploy failed'
+grep -Fq "port-claim 'staging.blog'" "$calls" ||
+	fail 'the environment did not claim under its composed name'
+grep -Eq "app-launch 'staging.blog' 'localhost/staging.blog:v[1-9][0-9]*'" "$calls" ||
+	fail 'the environment did not launch under its composed name'
+grep -Fq "mkdir -p -m 0750 '/var/lib/ajo-data/staging.blog'" "$calls" ||
+	fail 'the environment did not get its own data leaf'
+grep -Fq "doas /usr/local/libexec/ajo/app-vhost 'staging.blog' 8081" "$calls" ||
+	fail 'the environment name never went live'
+ok 'an environment is one composed name, derived everywhere'
+
+# The typed channel is the admin's capability, and the admin has no
+# environments: the combination is refused before anything is claimed.
+run_deploy "$archive" "$key" ajo-ops@host blog --env staging --ops
+[ "$deploy_status" -ne 0 ] || fail 'an environment accepted the ops capability'
+grep -Fq 'never carries --ops' "$test_root/err" ||
+	fail 'the refusal did not name the rule'
+grep -Fq 'port-claim' "$calls" &&
+	fail 'the refusal came after something was already claimed'
+ok 'an environment never carries the typed-channel capability'
+
+# The label grammar is the same one every name segment obeys.
+run_deploy "$archive" "$key" ajo-ops@host blog --env 'Staging'
+[ "$deploy_status" -ne 0 ] || fail 'a garbage environment label deployed'
+grep -Fq 'environment label must be' "$test_root/err" ||
+	fail 'the label refusal did not name its grammar'
+ok 'an environment label is held to the segment grammar'
+
+# The host port belongs to the host name. An environment claiming it means
+# no production App exists yet: refuse, rather than let a staging quietly
+# become what the host's name serves.
+AJO_FAKE_CLAIM_HOSTPORT=1 export AJO_FAKE_CLAIM_HOSTPORT
+run_deploy "$archive" "$key" ajo-ops@host blog --env staging
+unset AJO_FAKE_CLAIM_HOSTPORT
+[ "$deploy_status" -ne 0 ] || fail 'an environment took the host port'
+grep -Fq 'deploy the App itself before its environments' "$test_root/err" ||
+	fail 'the host-port refusal did not say the way out'
+grep -Fq 'app-launch' "$calls" &&
+	fail 'an environment launched on the host port anyway'
+ok 'an environment can never become what the host name serves'
 
 # A container that started is not a deploy. Answering is.
 AJO_FAKE_NEVER_ANSWERS=1 export AJO_FAKE_NEVER_ANSWERS

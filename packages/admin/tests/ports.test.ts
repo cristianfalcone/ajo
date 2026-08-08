@@ -37,6 +37,18 @@ describe('the golden file', () => {
 		})
 	})
 
+	// An environment is an App whose name has a dot (D24 family): the
+	// registry holds it like any name, and the URL derives the same way.
+	test('an environment claim parses like any name', () => {
+		const parsed = parsePortsState(projection([
+			'port\tblog\t8081',
+			'port\tstaging.blog\t8082',
+		]))
+
+		expect(parsed.kind).toBe('ok')
+		expect(parsed.kind === 'ok' && parsed.record.ports[1]).toEqual({ app: 'staging.blog', port: 8082 })
+	})
+
 	test('a registry with no claims yet is legal and empty', () => {
 		const parsed = parsePortsState(projection([]))
 
@@ -106,6 +118,16 @@ describe('what the parser refuses', () => {
 		invalid(projection(['port\tblog-\t8081']))
 	})
 
+	// One dot at most, every segment a valid label — the same shape
+	// port-claim enforces where names are born.
+	test('a dotted name is one environment deep, with clean segments', () => {
+		invalid(projection(['port\ta.b.blog\t8081']))
+		invalid(projection(['port\t.blog\t8081']))
+		invalid(projection(['port\tblog.\t8081']))
+		invalid(projection(['port\tstaging..blog\t8081']))
+		invalid(projection(['port\tstaging.-blog\t8081']))
+	})
+
 	test('a port outside the closed range is drift, not a claim', () => {
 		invalid(projection(['port\tblog\t8079']))
 		invalid(projection(['port\tblog\t8100']))
@@ -129,6 +151,10 @@ describe('the URL is derived, never guessed', () => {
 
 	test('every other App rides its name under the host (D24)', () => {
 		expect(urlOf('blog', 8081, 'canary.ajo.dev')).toBe('https://blog.canary.ajo.dev')
+	})
+
+	test('an environment rides its composed name the same way', () => {
+		expect(urlOf('staging.blog', 8082, 'canary.ajo.dev')).toBe('https://staging.blog.canary.ajo.dev')
 	})
 
 	test('either half unknown means no URL at all', () => {
