@@ -285,7 +285,7 @@ printf '%s\n' \
 printf 'old=yes\n' > "$guest_root/etc/conf.d/sshd"
 for service_name in \
 	devfs mdev cgroups modules sysctl bootmisc syslog hostname local networking \
-	iptables killprocs mount-ro sshd nginx crond
+	iptables killprocs mount-ro sshd nginx crond ntpd
 do
 	: > "$guest_root/etc/init.d/$service_name"
 	chmod 0755 "$guest_root/etc/init.d/$service_name"
@@ -311,6 +311,7 @@ chown() {
 				"$AJO_TEST_GUEST_ROOT/etc/iptables/rules-save" | \
 				"$AJO_TEST_GUEST_ROOT/etc/nginx/http.d/00-default.conf" | \
 				"$AJO_TEST_GUEST_ROOT/etc/conf.d/nginx" | \
+				"$AJO_TEST_GUEST_ROOT/etc/conf.d/ntpd" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/renew-cert" | \
 				"$AJO_TEST_GUEST_ROOT/etc/periodic/daily/ajo-renew-cert" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/security-check" | \
@@ -845,6 +846,7 @@ for runlevel_service in \
 	default:sshd \
 	default:nginx \
 	default:crond \
+	default:ntpd \
 	default:ajo-ops-agent \
 	shutdown:killprocs \
 	shutdown:mount-ro
@@ -858,7 +860,7 @@ done
 link_count=$(find "$guest_root/etc/runlevels" -type l -print |
 	wc -l | awk '{ print $1 }') ||
 	fail 'cannot count sealed image runlevel links'
-[ "$link_count" -eq 18 ] ||
+[ "$link_count" -eq 19 ] ||
 	fail 'sealed image enabled an unexpected OpenRC service'
 # nginx is no longer prohibited: it is enabled behind rc_need="ajo-first-boot",
 # so OpenRC starts it only after first boot rendered a vhost and `nginx -t`
@@ -1441,6 +1443,16 @@ grep -Fq 'pgrep -P "$tree_pid"' "$contain_source" ||
 grep -Fqx '* * * * * /usr/local/libexec/ajo/contain-apps' \
 	"$guest_root/etc/crontabs/root" ||
 	fail 'the root crontab does not schedule the containment sweep'
+
+# The host's clock: renewal is scheduled by wall clock and acme-client's
+# validation requires a sane one. Resident busybox ntpd -- the applet and
+# its init script already ship in the closure; a one-shot would leave the
+# clock drifting between runs on the machine whose certificates depend
+# on it.
+[ -L "$guest_root/etc/runlevels/default/ntpd" ] ||
+	fail 'ntpd is not enabled in the default runlevel'
+grep -Fqx 'NTPD_OPTS="-N -p pool.ntp.org"' "$guest_root/etc/conf.d/ntpd" ||
+	fail 'the ntpd configuration lost its pool'
 # One authority, one configuration, one caller. This block exists because the
 # alternative shipped and was wrong: two configurations with a flag to choose
 # between them meant the daily hook -- which passes no flag -- ran against

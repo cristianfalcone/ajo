@@ -5326,7 +5326,7 @@ configure_boot_access() {
 
 	for service_name in \
 		devfs mdev modules sysctl bootmisc syslog hostname local networking \
-		iptables killprocs mount-ro ajo-first-boot sshd crond
+		iptables killprocs mount-ro ajo-first-boot sshd crond ntpd
 	do
 		service_path=$mount_dir/etc/init.d/$service_name
 		[ -e "$service_path" ] ||
@@ -5368,6 +5368,7 @@ configure_boot_access() {
 		default:sshd \
 		default:nginx \
 		default:crond \
+		default:ntpd \
 		default:ajo-ops-agent \
 		shutdown:killprocs \
 		shutdown:mount-ro
@@ -5382,6 +5383,26 @@ configure_boot_access() {
 		[ "$service_target" = "/etc/init.d/$service_name" ] ||
 			die "guest OpenRC service link is invalid: $runlevel_name/$service_name"
 	done
+	# The host's clock, resident: renewal is scheduled by wall clock and
+	# acme-client's TLS validation requires a sane one, so the design's
+	# [MEASURE] (resident vs one-shot) resolves itself once the numbers are
+	# on the table -- the ntpd applet already ships inside busybox and its
+	# init script inside busybox-openrc (zero new packages; the resident
+	# cost lands in the smoke's process budget where it is measured), while
+	# a one-shot leaves the clock drifting between runs on exactly the
+	# machine whose certificates depend on it. The pool is the
+	# vendor-neutral default; -N keeps the daemon at normal priority.
+	ntpd_conf_path=$mount_dir/etc/conf.d/ntpd
+	[ ! -L "$ntpd_conf_path" ] ||
+		die 'guest ntpd configuration path is a symlink'
+	printf '%s\n' 'NTPD_OPTS="-N -p pool.ntp.org"' > "$ntpd_conf_path" ||
+		die 'cannot write guest ntpd configuration'
+	chown 0:0 "$ntpd_conf_path" ||
+		die 'cannot own guest ntpd configuration'
+	set_guest_file_mode "$ntpd_conf_path" 0644
+	grep -Fqx 'NTPD_OPTS="-N -p pool.ntp.org"' "$ntpd_conf_path" ||
+		die 'guest ntpd configuration is invalid'
+
 	securetty_path=$mount_dir/etc/securetty
 	if [ ! -f "$securetty_path" ] || [ -L "$securetty_path" ]; then
 		die 'guest securetty file is unavailable'
