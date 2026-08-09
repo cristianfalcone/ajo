@@ -20,3 +20,6 @@ packages/*/dist
 CLAUDE.md
 AGENTS.md
 ai
+
+.ajo/
+.tarballs/
