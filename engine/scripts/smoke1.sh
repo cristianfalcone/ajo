@@ -27,7 +27,7 @@ printf '%s\n' 'true {"ready":true}' '7' > "$EXPECTED"
 	echo "[ajo] [error] smoke stdout mismatch" >&2
 	exit 1
 }
-IFS= read -r ENTRY < "$ARTIFACT/entry.txt"
+ENTRY=$(sed -n '/"file": / { s/.*"file": "\([^"]*\)".*/\1/; p; q; }' "$ARTIFACT/manifest.json")
 BIN="$ARTIFACT/$ENTRY"
 [ -n "$ENTRY" ] && [ -f "$BIN" ] && [ -s "$BIN" ] || {
 	echo "[ajo] [error] entry bytecode missing" >&2; exit 1
