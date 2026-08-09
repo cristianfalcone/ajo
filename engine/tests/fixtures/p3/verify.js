@@ -1,6 +1,10 @@
-import { verify } from 'runtime:crypto'
+import { validatePublicKey, verify } from 'runtime:crypto'
 
 const b64 = value => Uint8Array.fromBase64(value, { alphabet: 'base64url' })
+const throwsTypeError = operation => {
+	try { operation() } catch (error) { return error instanceof TypeError }
+	return false
+}
 const data = Uint8Array.from('ajo-webauthn-test-payload', value => value.charCodeAt(0))
 const ec = {
 	kty: 'EC', crv: 'P-256',
@@ -37,3 +41,18 @@ console.log('7', !verify(ed, changedEdData, edSignature))
 const changedEdSignature = edSignature.slice()
 changedEdSignature[0] ^= 1
 console.log('8', !verify(ed, data, changedEdSignature))
+console.log('9', validatePublicKey(ec))
+console.log('10', validatePublicKey(rsa))
+console.log('11', validatePublicKey(ed))
+const offCurve = { ...ec, x: ec.x.slice() }
+offCurve.x[0] ^= 1
+console.log('12', throwsTypeError(() => validatePublicKey(offCurve)))
+console.log('13', throwsTypeError(() => validatePublicKey({ ...rsa, n: rsa.n.slice(1) })))
+console.log('14', throwsTypeError(() => validatePublicKey({ ...ec, crv: 'P-384' })))
+console.log('15', throwsTypeError(() => validatePublicKey({ kty: 'oct', k: b64('AA') })))
+const encodedEc = { ...ec,
+	x: ec.x.toBase64({ alphabet: 'base64url', omitPadding: true }),
+	y: ec.y.toBase64({ alphabet: 'base64url', omitPadding: true }) }
+console.log('16', validatePublicKey(encodedEc))
+console.log('17', throwsTypeError(() => validatePublicKey({ ...encodedEc, x: 'not-base64url!' })))
+console.log('18', throwsTypeError(() => validatePublicKey({ ...ec, d: b64('AA') })))

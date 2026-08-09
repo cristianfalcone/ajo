@@ -25,14 +25,15 @@ if ! AJO_DATA="$DATA" "$WORK/bin/ajo" "$ARTIFACT" > "$OUT" 2> "$ERR"; then
 	fail 'fixture run failed'
 fi
 printf '%s\n' \
-	'1 true true' \
+	'1 true true true' \
 	'2 true true' \
 	'3 true true' \
 	'4 true true' \
 	'5 true' \
 	'6 true' \
-	'7 true true' \
-	'8 true' > "$EXPECTED"
+	'7 true' \
+	'8 true true' \
+	'9 true' > "$EXPECTED"
 [ -s "$OUT" ] && [ -s "$EXPECTED" ] || fail 'fixture output was empty'
 cmp -s "$EXPECTED" "$OUT" || fail 'fixture stdout mismatch'
 [ ! -s "$ERR" ] || fail 'fixture wrote stderr'

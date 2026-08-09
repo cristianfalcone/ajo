@@ -10,8 +10,8 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include "filebody.h"
 #include "runtime_modules.h"
-#define AJO_STATIC_CAP (8 * 1024 * 1024)
 typedef struct { const char *extension, *type; } AjoMime;
 static const AjoMime ajo_mimes[] = {
 	{"html", "text/html; charset=utf-8"}, {"css", "text/css; charset=utf-8"},
@@ -21,6 +21,23 @@ static const AjoMime ajo_mimes[] = {
 	{"webp", "image/webp"}, {"ico", "image/x-icon"}, {"woff2", "font/woff2"},
 	{"txt", "text/plain; charset=utf-8"}, {"wasm", "application/wasm"}, {"map", "application/json"}
 };
+static JSClassID ajo_file_body_class;
+static void ajo_file_body_finalizer(JSRuntime *runtime, JSValueConst value) {
+	AjoFileBody *body = JS_GetOpaque(value, ajo_file_body_class); (void)runtime;
+	if (body) { ajo_file_body_discard(body); free(body); }
+}
+static const JSClassDef ajo_file_body_definition = { "AjoFileBody", ajo_file_body_finalizer, NULL, NULL, NULL };
+int ajo_file_body_register(JSRuntime *runtime) {
+	if (!ajo_file_body_class) { JS_NewClassID(runtime, &ajo_file_body_class); }
+	return !JS_IsRegisteredClass(runtime, ajo_file_body_class) ? JS_NewClass(runtime, ajo_file_body_class, &ajo_file_body_definition) : 0; }
+JSValue ajo_file_body_new(JSContext *ctx, int fd, off_t offset, size_t length) {
+	AjoFileBody *body = malloc(sizeof(*body)); JSValue object;
+	if (!body) { return JS_ThrowOutOfMemory(ctx); }
+	*body = (AjoFileBody){fd, offset, length}; object = JS_NewObjectClass(ctx, ajo_file_body_class);
+	if (JS_IsException(object) || JS_SetOpaque(object, body) < 0) { JS_FreeValue(ctx, object); free(body); return JS_EXCEPTION; }
+	return object; }
+AjoFileBody *ajo_file_body_get(JSValueConst value) { return JS_GetOpaque(value, ajo_file_body_class); }
+void ajo_file_body_discard(AjoFileBody *body) { if (body->fd >= 0) { close(body->fd); body->fd = -1; } }
 static int ajo_static_set(JSContext *ctx, JSValueConst object, const char *name, JSValue value) {
 	return JS_DefinePropertyValueStr(ctx, object, name, value, JS_PROP_C_W_E); } /* Consumes value. */
 static int ajo_static_put(JSContext *ctx, JSValueConst object, const char *name, JSValue *value) {
@@ -76,8 +93,8 @@ static JSValue ajo_static_request(JSContext *ctx, JSValueConst this_value, int a
 	JSValueConst *argv, int magic, JSValueConst *data) {
 	JSValue method = JS_UNDEFINED, path_value = JS_UNDEFINED, headers = JS_UNDEFINED, condition = JS_UNDEFINED;
 	JSValue response = JS_NULL, output_headers = JS_UNDEFINED, body = JS_UNDEFINED; const char *root = NULL, *path = NULL, *text = NULL;
-	char *decoded = NULL, *relative, *candidate = NULL, *resolved = NULL, *bytes = NULL; struct stat status; struct tm time; int fd = -1, code = 200, range = 0;
-	size_t root_length, start = 0, end = 0, length = 0, offset = 0; char modified[64], etag[80], content_range[96]; ssize_t count;
+	char *decoded = NULL, *relative, *candidate = NULL, *resolved = NULL; struct stat status; struct tm time; int fd = -1, code = 200, range = 0;
+	size_t root_length, start = 0, end = 0, length = 0; char modified[64], etag[80], content_range[96];
 	(void)this_value; (void)magic;
 	if (argc != 1 || !JS_IsObject(argv[0])) return JS_ThrowTypeError(ctx, "static handler requires a request");
 	method = JS_GetPropertyStr(ctx, argv[0], "method"); path_value = JS_GetPropertyStr(ctx, argv[0], "path"); headers = JS_GetPropertyStr(ctx, argv[0], "headers");
@@ -92,7 +109,6 @@ static JSValue ajo_static_request(JSContext *ctx, JSValueConst this_value, int a
 	resolved = realpath(candidate, NULL); if (!resolved) goto done; root_length = strlen(root);
 	if (strncmp(resolved, root, root_length) || (strcmp(root, "/") && resolved[root_length] && resolved[root_length] != '/')) goto done;
 	fd = open(resolved, O_RDONLY | O_CLOEXEC); if (fd < 0 || fstat(fd, &status) || !S_ISREG(status.st_mode) || status.st_size < 0) goto done;
-	if (status.st_size > AJO_STATIC_CAP) { fprintf(stderr, "[ajo] [warning] static file exceeds 8 MiB cap: %s\n", resolved); goto done; }
 	if (!gmtime_r(&status.st_mtime, &time) || !strftime(modified, sizeof(modified), "%a, %d %b %Y %H:%M:%S GMT", &time)) goto done;
 	if (snprintf(etag, sizeof(etag), "\"%jx-%jx\"", (uintmax_t)status.st_mtime, (uintmax_t)status.st_size) < 0) goto done;
 	condition = ajo_header(ctx, headers, "if-none-match"); if (JS_IsException(condition)) goto exception;
@@ -110,10 +126,8 @@ static JSValue ajo_static_request(JSContext *ctx, JSValueConst this_value, int a
 	}
 	if (code == 200) { start = 0; end = status.st_size ? (size_t)status.st_size - 1 : 0; }
 	if (code == 200 || code == 206) {
-		length = status.st_size ? end - start + 1 : 0; bytes = malloc(length ? length : 1); if (!bytes) goto memory;
-		if (start && lseek(fd, (off_t)start, SEEK_SET) < 0) goto done;
-		while (offset < length) { count = read(fd, bytes + offset, length - offset); if (count > 0) offset += (size_t)count; else if (count < 0 && errno == EINTR) continue; else goto done; }
-		body = JS_NewUint8ArrayCopy(ctx, (uint8_t *)bytes, length); if (JS_IsException(body)) goto exception;
+		length = status.st_size ? end - start + 1 : 0; body = ajo_file_body_new(ctx, fd, (off_t)start, length);
+		if (JS_IsException(body)) { goto exception; } fd = -1;
 	}
 	response = JS_NewObject(ctx); output_headers = JS_NewObject(ctx); if (JS_IsException(response) || JS_IsException(output_headers)) goto exception;
 	if (ajo_static_set(ctx, output_headers, "content-type", JS_NewString(ctx, ajo_mime(resolved))) < 0 ||
@@ -127,7 +141,7 @@ memory:
 exception:
 	JS_FreeValue(ctx, response); response = JS_EXCEPTION;
 done:
-	if (fd >= 0) { close(fd); } free(decoded); free(candidate); free(resolved); free(bytes); JS_FreeCString(ctx, root); JS_FreeCString(ctx, path); JS_FreeCString(ctx, text);
+	if (fd >= 0) { close(fd); } free(decoded); free(candidate); free(resolved); JS_FreeCString(ctx, root); JS_FreeCString(ctx, path); JS_FreeCString(ctx, text);
 	JS_FreeValue(ctx, method); JS_FreeValue(ctx, path_value); JS_FreeValue(ctx, headers); JS_FreeValue(ctx, condition); JS_FreeValue(ctx, output_headers); JS_FreeValue(ctx, body); return response; }
 JSValue ajo_static_files(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv) {
 	char *root; JSValue value, function; (void)this_value;

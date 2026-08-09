@@ -1,4 +1,5 @@
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <psa/crypto.h>
 #include "quickjs.h"
@@ -14,20 +15,49 @@
 typedef struct {
 	JSValue value;
 	const uint8_t *data;
+	uint8_t *owned;
 	size_t length;
-} AjoVerifyBytes; /* Owns value; borrows its Uint8Array data synchronously. */
+} AjoVerifyBytes; /* Owns value/owned; otherwise borrows Uint8Array data synchronously. */
+typedef struct {
+	mbedtls_svc_key_id_t handle;
+	int kind;
+	uint8_t ed25519[32];
+} AjoVerifyKey; /* Owns handle when kind is EC/RSA; contains the raw public key for OKP. */
 static int ajo_psa_initialized;
 
 static void ajo_verify_bytes_free(JSContext *ctx, AjoVerifyBytes *bytes) {
-	JS_FreeValue(ctx, bytes->value); bytes->value = JS_UNDEFINED;
+	free(bytes->owned); JS_FreeValue(ctx, bytes->value); bytes->value = JS_UNDEFINED;
+}
+static int ajo_base64url_value(unsigned char byte) {
+	if (byte >= 'A' && byte <= 'Z') { return byte - 'A'; }
+	if (byte >= 'a' && byte <= 'z') { return byte - 'a' + 26; }
+	if (byte >= '0' && byte <= '9') { return byte - '0' + 52; }
+	return byte == '-' ? 62 : byte == '_' ? 63 : -1;
+}
+static int ajo_verify_base64url(JSContext *ctx, const char *name, const char *text, size_t size, AjoVerifyBytes *bytes) {
+	size_t index, target = 0; unsigned int value = 0; int bits = 0, digit;
+	if (size % 4 == 1 || size > (AJO_RSA_MAX_BYTES * 4 + 2) / 3) { goto invalid; }
+	bytes->owned = malloc(size * 3 / 4 + 1); if (!bytes->owned) { JS_ThrowOutOfMemory(ctx); return -1; }
+	for (index = 0; index < size; index++) {
+		digit = ajo_base64url_value((unsigned char)text[index]); if (digit < 0) { goto invalid; }
+		value = (value << 6) | (unsigned int)digit; bits += 6;
+		if (bits >= 8) { bits -= 8; bytes->owned[target++] = (uint8_t)(value >> bits); value = bits ? value & ((1u << bits) - 1) : 0; }
+	}
+	if (value) { goto invalid; }
+	bytes->data = bytes->owned; bytes->length = target; return 0;
+invalid:
+	free(bytes->owned); bytes->owned = NULL; JS_ThrowTypeError(ctx, "key.%s must be canonical unpadded base64url", name); return -1;
 }
 static int ajo_verify_property(JSContext *ctx, JSValueConst key, const char *name, AjoVerifyBytes *bytes) {
-	bytes->value = JS_GetPropertyStr(ctx, key, name); bytes->data = NULL; bytes->length = 0;
+	const char *text; size_t length; int result;
+	bytes->value = JS_GetPropertyStr(ctx, key, name); bytes->data = NULL; bytes->owned = NULL; bytes->length = 0;
 	if (JS_IsException(bytes->value)) { return -1; }
-	if (JS_GetTypedArrayType(bytes->value) != JS_TYPED_ARRAY_UINT8) {
-		ajo_verify_bytes_free(ctx, bytes); JS_ThrowTypeError(ctx, "key.%s must be a Uint8Array", name); return -1;
+	if (JS_GetTypedArrayType(bytes->value) == JS_TYPED_ARRAY_UINT8) { return 0; }
+	if (!JS_IsString(bytes->value)) {
+		ajo_verify_bytes_free(ctx, bytes); JS_ThrowTypeError(ctx, "key.%s must be a Uint8Array or base64url string", name); return -1;
 	}
-	return 0;
+	text = JS_ToCStringLen(ctx, &length, bytes->value); if (!text) { return -1; }
+	result = ajo_verify_base64url(ctx, name, text, length, bytes); JS_FreeCString(ctx, text); return result;
 }
 static int ajo_verify_string(JSContext *ctx, JSValueConst key, const char *property, const char *expected) {
 	JSValue value = JS_GetPropertyStr(ctx, key, property); const char *text; size_t length, wanted = strlen(expected); int match;
@@ -56,6 +86,13 @@ static int ajo_verify_kind(JSContext *ctx, JSValueConst key) {
 	if (!curve) { JS_ThrowTypeError(ctx, "unsupported key curve"); return -1; }
 	return kind;
 }
+static int ajo_verify_shape(JSContext *ctx, JSValueConst key, int kind) {
+	JSPropertyEnum *properties = NULL; uint32_t length = 0, expected = kind == AJO_VERIFY_EC ? 4 : 3;
+	if (JS_GetOwnPropertyNames(ctx, &properties, &length, key, JS_GPN_STRING_MASK | JS_GPN_SYMBOL_MASK) < 0) { return -1; }
+	JS_FreePropertyEnum(ctx, properties, length);
+	if (length != expected) { JS_ThrowTypeError(ctx, "public key has an unsupported shape"); return -1; }
+	return 0;
+}
 static JSValue ajo_psa_error(JSContext *ctx, const char *message, psa_status_t code) {
 	JSValue error = JS_NewError(ctx);
 	if (JS_IsException(error) || JS_DefinePropertyValueStr(ctx, error, "message", JS_NewString(ctx, message), JS_PROP_C_W_E) < 0 ||
@@ -70,23 +107,6 @@ static int ajo_psa_initialize(JSContext *ctx) {
 	status = psa_crypto_init();
 	if (status != PSA_SUCCESS) { ajo_psa_error(ctx, "PSA crypto initialization failed", status); return -1; }
 	ajo_psa_initialized = 1; return 0;
-}
-static JSValue ajo_psa_verify(JSContext *ctx, psa_key_type_t type, size_t bits, psa_algorithm_t algorithm,
-	const uint8_t *key_data, size_t key_length, const uint8_t *data, size_t data_length,
-	const uint8_t *signature, size_t signature_length) {
-	psa_key_attributes_t attributes = PSA_KEY_ATTRIBUTES_INIT; mbedtls_svc_key_id_t key; psa_status_t status, destroyed;
-	psa_set_key_type(&attributes, type); psa_set_key_bits(&attributes, bits);
-	psa_set_key_algorithm(&attributes, algorithm); psa_set_key_usage_flags(&attributes, PSA_KEY_USAGE_VERIFY_MESSAGE);
-	status = psa_import_key(&attributes, key_data, key_length, &key); psa_reset_key_attributes(&attributes);
-	if (status != PSA_SUCCESS) {
-		if (status == PSA_ERROR_INVALID_ARGUMENT) { return JS_ThrowTypeError(ctx, "public key is invalid"); }
-		return ajo_psa_error(ctx, "PSA public key import failed", status);
-	}
-	status = psa_verify_message(key, algorithm, data, data_length, signature, signature_length);
-	destroyed = psa_destroy_key(key);
-	if (destroyed != PSA_SUCCESS) { return ajo_psa_error(ctx, "PSA public key destruction failed", destroyed); }
-	if (status == PSA_SUCCESS || status == PSA_ERROR_INVALID_SIGNATURE) { return JS_NewBool(ctx, status == PSA_SUCCESS); }
-	return ajo_psa_error(ctx, "PSA signature verification failed", status);
 }
 static int ajo_der_length(const uint8_t *der, size_t size, size_t *offset, size_t *length) {
 	size_t count, value = 0, index; uint8_t first;
@@ -140,51 +160,90 @@ static size_t ajo_rsa_der(uint8_t der[AJO_RSA_DER_MAX], const uint8_t *modulus, 
 	if (exponent_value != exponent_length) { der[offset++] = 0; }
 	memcpy(der + offset, exponent, exponent_length); return offset + exponent_length;
 }
+static int ajo_verify_key_import(JSContext *ctx, JSValueConst value, AjoVerifyKey *key) {
+	AjoVerifyBytes first = { JS_UNDEFINED, NULL, NULL, 0 }, second = { JS_UNDEFINED, NULL, NULL, 0 };
+	psa_key_attributes_t attributes = PSA_KEY_ATTRIBUTES_INIT; psa_status_t status; uint8_t data[AJO_RSA_DER_MAX];
+	psa_key_type_t type; psa_algorithm_t algorithm; JSValue secret; size_t bits, length; int kind, result = -1;
+	memset(key, 0, sizeof(*key)); secret = JS_GetPropertyStr(ctx, value, "d");
+	if (JS_IsException(secret)) { return -1; }
+	if (!JS_IsUndefined(secret)) { JS_FreeValue(ctx, secret); JS_ThrowTypeError(ctx, "private key material is not accepted"); return -1; }
+	JS_FreeValue(ctx, secret); kind = ajo_verify_kind(ctx, value); if (kind < 0 || ajo_verify_shape(ctx, value, kind) < 0) { return -1; }
+	if (ajo_verify_property(ctx, value, kind == AJO_VERIFY_RSA ? "n" : "x", &first) < 0 ||
+		(kind != AJO_VERIFY_OKP && ajo_verify_property(ctx, value, kind == AJO_VERIFY_EC ? "y" : "e", &second) < 0)) { goto done; }
+	if (!first.data) { first.data = JS_GetUint8Array(ctx, &first.length, first.value); } if (!first.data && JS_HasException(ctx)) { goto done; }
+	if (kind == AJO_VERIFY_OKP) {
+		if (first.length != 32) { JS_ThrowTypeError(ctx, "Ed25519 public key must be 32 bytes"); goto done; }
+		memcpy(key->ed25519, first.data, sizeof(key->ed25519)); key->kind = kind; result = 0; goto done;
+	}
+	if (!second.data) { second.data = JS_GetUint8Array(ctx, &second.length, second.value); } if (!second.data && JS_HasException(ctx)) { goto done; }
+	if (kind == AJO_VERIFY_EC) {
+		if (first.length != 32 || second.length != 32) { JS_ThrowTypeError(ctx, "EC P-256 coordinates must be 32 bytes"); goto done; }
+		data[0] = 0x04; memcpy(data + 1, first.data, 32); memcpy(data + 33, second.data, 32); length = 65;
+		type = PSA_KEY_TYPE_ECC_PUBLIC_KEY(PSA_ECC_FAMILY_SECP_R1); bits = 256; algorithm = PSA_ALG_ECDSA(PSA_ALG_SHA_256);
+	} else {
+		if (first.length < 256 || (first.length == 256 && !(first.data[0] & 0x80))) { JS_ThrowTypeError(ctx, "RSA modulus too small"); goto done; }
+		if (first.length > AJO_RSA_MAX_BYTES || !second.length || second.length > AJO_RSA_MAX_BYTES || first.data[0] == 0 || second.data[0] == 0) { JS_ThrowTypeError(ctx, "RSA public key is malformed"); goto done; }
+		length = ajo_rsa_der(data, first.data, first.length, second.data, second.length);
+		if (!length) { JS_ThrowTypeError(ctx, "RSA public key is too large"); goto done; }
+		type = PSA_KEY_TYPE_RSA_PUBLIC_KEY; bits = 0; algorithm = PSA_ALG_RSA_PKCS1V15_SIGN(PSA_ALG_SHA_256);
+	}
+	if (ajo_psa_initialize(ctx) < 0) { goto done; }
+	psa_set_key_type(&attributes, type); psa_set_key_bits(&attributes, bits); psa_set_key_algorithm(&attributes, algorithm);
+	psa_set_key_usage_flags(&attributes, PSA_KEY_USAGE_VERIFY_MESSAGE);
+	status = psa_import_key(&attributes, data, length, &key->handle); psa_reset_key_attributes(&attributes);
+	if (status != PSA_SUCCESS) {
+		if (status == PSA_ERROR_INVALID_ARGUMENT || status == PSA_ERROR_DATA_INVALID) { JS_ThrowTypeError(ctx, "public key is invalid"); }
+		else { ajo_psa_error(ctx, "PSA public key import failed", status); }
+		goto done;
+	}
+	key->kind = kind; result = 0;
+done:
+	ajo_verify_bytes_free(ctx, &second); ajo_verify_bytes_free(ctx, &first); return result;
+}
+static int ajo_verify_key_destroy(JSContext *ctx, AjoVerifyKey *key) {
+	psa_status_t status = key->kind == AJO_VERIFY_OKP ? PSA_SUCCESS : psa_destroy_key(key->handle);
+	memset(key, 0, sizeof(*key));
+	if (status != PSA_SUCCESS) { ajo_psa_error(ctx, "PSA public key destruction failed", status); return -1; }
+	return 0;
+}
+static JSValue ajo_psa_verify(JSContext *ctx, AjoVerifyKey *key, psa_algorithm_t algorithm,
+	const uint8_t *data, size_t data_length, const uint8_t *signature, size_t signature_length) {
+	psa_status_t status = psa_verify_message(key->handle, algorithm, data, data_length, signature, signature_length);
+	if (ajo_verify_key_destroy(ctx, key) < 0) { return JS_EXCEPTION; }
+	if (status == PSA_SUCCESS || status == PSA_ERROR_INVALID_SIGNATURE) { return JS_NewBool(ctx, status == PSA_SUCCESS); }
+	return ajo_psa_error(ctx, "PSA signature verification failed", status);
+}
+JSValue ajo_validate_public_key(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv) {
+	AjoVerifyKey key; (void)this_value;
+	if (argc != 1 || !JS_IsObject(argv[0]) || JS_IsArray(argv[0]) || JS_IsFunction(ctx, argv[0]) || JS_IsProxy(argv[0])) { return JS_ThrowTypeError(ctx, "validatePublicKey requires a plain key object"); }
+	if (ajo_verify_key_import(ctx, argv[0], &key) < 0) { return JS_EXCEPTION; }
+	if (ajo_verify_key_destroy(ctx, &key) < 0) { return JS_EXCEPTION; }
+	return JS_TRUE;
+}
 JSValue ajo_verify_signature(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv) {
-	AjoVerifyBytes first = { JS_UNDEFINED, NULL, 0 }, second = { JS_UNDEFINED, NULL, 0 };
-	const uint8_t *data, *signature; size_t data_length, signature_length, key_length;
-	uint8_t key_data[AJO_RSA_DER_MAX], raw[64]; JSValue result = JS_EXCEPTION; int kind, verified;
+	AjoVerifyKey key; const uint8_t *data, *signature; size_t data_length, signature_length; uint8_t raw[64]; int verified;
 	(void)this_value;
-	if (argc != 3 || !JS_IsObject(argv[0]) || JS_IsArray(argv[0])) {
+	if (argc != 3 || !JS_IsObject(argv[0]) || JS_IsArray(argv[0]) || JS_IsFunction(ctx, argv[0]) || JS_IsProxy(argv[0])) {
 		return JS_ThrowTypeError(ctx, "verify requires a plain key object, data, and signature");
 	}
 	if (JS_GetTypedArrayType(argv[1]) != JS_TYPED_ARRAY_UINT8 || JS_GetTypedArrayType(argv[2]) != JS_TYPED_ARRAY_UINT8) {
 		return JS_ThrowTypeError(ctx, "data and signature must be Uint8Arrays");
 	}
-	kind = ajo_verify_kind(ctx, argv[0]);
-	if (kind < 0) { return JS_EXCEPTION; }
-	if (ajo_verify_property(ctx, argv[0], kind == AJO_VERIFY_RSA ? "n" : "x", &first) < 0 ||
-		(kind != AJO_VERIFY_OKP && ajo_verify_property(ctx, argv[0], kind == AJO_VERIFY_EC ? "y" : "e", &second) < 0)) { goto done; }
-	first.data = JS_GetUint8Array(ctx, &first.length, first.value);
 	data = JS_GetUint8Array(ctx, &data_length, argv[1]); signature = JS_GetUint8Array(ctx, &signature_length, argv[2]);
-	if (!first.data || !data || !signature) { goto done; }
-	if (kind == AJO_VERIFY_OKP) {
-		if (first.length != 32) { result = JS_ThrowTypeError(ctx, "Ed25519 public key must be 32 bytes"); goto done; }
-		if (signature_length != 64) { result = JS_FALSE; goto done; }
-		verified = ajo_ed25519_verify(first.data, data, data_length, signature);
-		result = verified < 0 ? JS_ThrowInternalError(ctx, "Ed25519 verification failed internally") : JS_NewBool(ctx, verified);
-		goto done;
+	if (!data || !signature) { return JS_EXCEPTION; }
+	if (ajo_verify_key_import(ctx, argv[0], &key) < 0) { return JS_EXCEPTION; }
+	if (key.kind == AJO_VERIFY_OKP) {
+		if (signature_length != 64) { verified = 0; }
+		else { verified = ajo_ed25519_verify(key.ed25519, data, data_length, signature); }
+		if (ajo_verify_key_destroy(ctx, &key) < 0) { return JS_EXCEPTION; }
+		return verified < 0 ? JS_ThrowInternalError(ctx, "Ed25519 verification failed internally") : JS_NewBool(ctx, verified);
 	}
-	second.data = JS_GetUint8Array(ctx, &second.length, second.value);
-	if (!second.data) { goto done; }
-	if (kind == AJO_VERIFY_EC) {
-		if (first.length != 32 || second.length != 32) { result = JS_ThrowTypeError(ctx, "EC P-256 coordinates must be 32 bytes"); goto done; }
-		if (!ajo_ecdsa_signature(signature, signature_length, raw)) { result = JS_FALSE; goto done; }
-		key_data[0] = 0x04; memcpy(key_data + 1, first.data, 32); memcpy(key_data + 33, second.data, 32); key_length = 65;
-		if (ajo_psa_initialize(ctx) < 0) { goto done; }
-		result = ajo_psa_verify(ctx, PSA_KEY_TYPE_ECC_PUBLIC_KEY(PSA_ECC_FAMILY_SECP_R1), 256,
-			PSA_ALG_ECDSA(PSA_ALG_SHA_256), key_data, key_length, data, data_length, raw, sizeof(raw));
-	} else {
-		if (first.length < 256 || (first.length == 256 && !(first.data[0] & 0x80))) { result = JS_ThrowTypeError(ctx, "RSA modulus too small"); goto done; }
-		if (first.length > AJO_RSA_MAX_BYTES || !second.length || second.length > AJO_RSA_MAX_BYTES || first.data[0] == 0 || second.data[0] == 0) {
-			result = JS_ThrowTypeError(ctx, "RSA public key is malformed"); goto done;
+	if (key.kind == AJO_VERIFY_EC) {
+		if (!ajo_ecdsa_signature(signature, signature_length, raw)) {
+			if (ajo_verify_key_destroy(ctx, &key) < 0) { return JS_EXCEPTION; }
+			return JS_FALSE;
 		}
-		key_length = ajo_rsa_der(key_data, first.data, first.length, second.data, second.length);
-		if (!key_length) { result = JS_ThrowTypeError(ctx, "RSA public key is too large"); goto done; }
-		if (ajo_psa_initialize(ctx) < 0) { goto done; }
-		result = ajo_psa_verify(ctx, PSA_KEY_TYPE_RSA_PUBLIC_KEY, 0, PSA_ALG_RSA_PKCS1V15_SIGN(PSA_ALG_SHA_256),
-			key_data, key_length, data, data_length, signature, signature_length);
+		return ajo_psa_verify(ctx, &key, PSA_ALG_ECDSA(PSA_ALG_SHA_256), data, data_length, raw, sizeof(raw));
 	}
-done:
-	ajo_verify_bytes_free(ctx, &second); ajo_verify_bytes_free(ctx, &first); return result;
+	return ajo_psa_verify(ctx, &key, PSA_ALG_RSA_PKCS1V15_SIGN(PSA_ALG_SHA_256), data, data_length, signature, signature_length);
 }

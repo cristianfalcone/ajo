@@ -9,14 +9,18 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/epoll.h>
+#include <sys/sendfile.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include "filebody.h"
 #include "loop.h"
 #include "runtime_modules.h"
 #define AJO_HTTP_HEAD_CAP 16384
 #define AJO_HTTP_CHUNK_LINE_CAP 8192
 #define AJO_HTTP_DRAIN_CAP (1024 * 1024)
 #define AJO_HTTP_SSE_CAP (256 * 1024)
+#define AJO_HTTP_FILE_PASS (256 * 1024)
+#define AJO_HTTP_FILE_CHUNK 16384
 typedef enum { AJO_READ_HEAD, AJO_READ_BODY, AJO_HANDLER, AJO_WRITE, AJO_STREAM } AjoHttpState;
 typedef enum { AJO_BODY_NONE, AJO_BODY_LENGTH, AJO_BODY_CHUNKED } AjoBodyKind;
 typedef enum { AJO_CHUNK_SIZE, AJO_CHUNK_DATA, AJO_CHUNK_CRLF, AJO_CHUNK_TRAILER } AjoChunkState;
@@ -31,8 +35,9 @@ struct AjoHttpConnection {
 	int close_after, head_method, response_ready, body_called, body_done, streaming, writer_closed;
 	char remote[NI_MAXHOST], head[AJO_HTTP_HEAD_CAP + 1]; size_t head_length, body_expected, body_seen, chunk_left, body_limit;
 	uint8_t *body, *write; size_t body_length, body_capacity, write_length, write_offset;
+	int file_fd, file_fallback; off_t file_offset; size_t file_remaining;
 	JSValue ref, request, pending, settled[2], body_promise, body_resolve, body_reject;
-	JSValue stream_open, stream_writer, stream_resolve; }; /* Owns every JSValue. */
+	JSValue stream_open, stream_writer, stream_resolve; }; /* Owns every JSValue and nonnegative file_fd. */
 static JSClassID ajo_http_ref_class; static const JSClassDef ajo_http_ref_definition = { "AjoHttpRef", NULL, NULL, NULL, NULL };
 static void ajo_connection_ready(AjoLoop *, int, int, void *);
 static void ajo_connection_close(AjoHttpConnection *connection); static int ajo_connection_drive(AjoHttpConnection *connection); static void ajo_server_stop(void *opaque);
@@ -86,6 +91,38 @@ static void ajo_request_free(AjoHttpConnection *connection) {
 	connection->body_promise = connection->body_resolve = connection->body_reject = JS_UNDEFINED;
 	connection->stream_open = connection->stream_writer = connection->stream_resolve = JS_UNDEFINED;
 	free(connection->body); connection->body = NULL; connection->body_length = connection->body_capacity = 0; }
+static void ajo_connection_file_close(AjoHttpConnection *connection) {
+	if (connection->file_fd >= 0) { close(connection->file_fd); connection->file_fd = -1; }
+	connection->file_offset = 0; connection->file_remaining = 0; }
+static int ajo_connection_file_write(AjoHttpConnection *connection) {
+	size_t passed = 0;
+	while (connection->file_remaining && passed < AJO_HTTP_FILE_PASS) {
+		size_t amount = connection->file_remaining;
+		ssize_t count;
+		if (amount > AJO_HTTP_FILE_PASS - passed) { amount = AJO_HTTP_FILE_PASS - passed; }
+		if (!connection->file_fallback) {
+			count = sendfile(connection->fd, connection->file_fd, &connection->file_offset, amount);
+			if (count > 0) { connection->file_remaining -= (size_t)count; passed += (size_t)count; continue; }
+			if (count < 0 && errno == EINTR) { continue; }
+			if (count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) { return 0; }
+			if (count < 0 && (errno == EINVAL || errno == ENOSYS)) { connection->file_fallback = 1; continue; }
+			return -1;
+		} else {
+			uint8_t bytes[AJO_HTTP_FILE_CHUNK]; size_t offset = 0;
+			if (amount > sizeof(bytes)) { amount = sizeof(bytes); }
+			count = pread(connection->file_fd, bytes, amount, connection->file_offset);
+			if (count < 0 && errno == EINTR) { continue; } if (count <= 0) { return -1; }
+			while (offset < (size_t)count) {
+				ssize_t written = send(connection->fd, bytes + offset, (size_t)count - offset, MSG_NOSIGNAL);
+				if (written > 0) { offset += (size_t)written; connection->file_offset += written;
+					connection->file_remaining -= (size_t)written; passed += (size_t)written; continue; }
+				if (written < 0 && errno == EINTR) { continue; }
+				if (written < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) { return 0; }
+				return -1;
+			}
+		}
+	}
+	return !connection->file_remaining; }
 static void ajo_connection_close(AjoHttpConnection *connection) {
 	AjoHttpServer *server = connection->server; AjoHttpConnection **link; JSValue result;
 	if (!JS_IsUndefined(connection->stream_resolve)) {
@@ -94,7 +131,7 @@ static void ajo_connection_close(AjoHttpConnection *connection) {
 		if (JS_IsException(result)) ajo_loop_dump_exception(server->ctx); else JS_FreeValue(server->ctx, result);
 		JS_FreeValue(server->ctx, resolve);
 	}
-	if (connection->watching) { ajo_loop_del_fd(server->loop, connection->fd); } close(connection->fd); JS_SetOpaque(connection->ref, NULL); ajo_request_free(connection);
+	if (connection->watching) { ajo_loop_del_fd(server->loop, connection->fd); } close(connection->fd); ajo_connection_file_close(connection); JS_SetOpaque(connection->ref, NULL); ajo_request_free(connection);
 	JS_FreeValue(server->ctx, connection->ref); free(connection->write);
 	for (link = &server->connections; *link != connection; link = &(*link)->next) {}
 	*link = connection->next; free(connection);
@@ -109,7 +146,7 @@ static int ajo_hard_error(AjoHttpConnection *connection, int status) {
 	AjoBuffer output = {0}; char line[128]; const char *reason = ajo_reason(status);
 	int count = snprintf(line, sizeof(line), "HTTP/1.1 %d %s\r\nConnection: close\r\nContent-Length: %zu\r\n\r\n",
 		status, reason, strlen(reason));
-	free(connection->write); connection->write = NULL; if (count < 0 || (size_t)count >= sizeof(line) || ajo_buffer_add(&output, line, (size_t)count) < 0 ||
+	ajo_connection_file_close(connection); free(connection->write); connection->write = NULL; if (count < 0 || (size_t)count >= sizeof(line) || ajo_buffer_add(&output, line, (size_t)count) < 0 ||
 		ajo_buffer_text(&output, reason) < 0) { free(output.data); return -1; }
 	connection->write = output.data; connection->write_length = output.length; connection->write_offset = 0;
 	connection->close_after = connection->response_ready = 1; connection->state = AJO_WRITE; return 0; }
@@ -286,18 +323,20 @@ static int ajo_header_line(AjoHttpConnection *connection, AjoBuffer *output,
 static int ajo_response(AjoHttpConnection *connection, JSValueConst response) { /* Borrows response. */
 	JSContext *ctx = connection->server->ctx; JSPropertyEnum *properties = NULL; uint32_t count = 0, index;
 	JSValue status_value = JS_UNDEFINED, headers = JS_UNDEFINED, body = JS_UNDEFINED, sse = JS_UNDEFINED; AjoBuffer output = {0};
-	const char *body_text = NULL; const uint8_t *body_bytes = NULL; size_t body_length = 0; double status_number; int32_t status = 200;
+	AjoFileBody *file_body = NULL; const char *body_text = NULL; const uint8_t *body_bytes = NULL; size_t body_length = 0; double status_number; int32_t status = 200;
 	char line[128]; int size, suppress, stream;
 	if (!JS_IsObject(response)) return JS_ThrowTypeError(ctx, "handler response must be an object"), -1;
 	status_value = JS_GetPropertyStr(ctx, response, "status"); headers = JS_GetPropertyStr(ctx, response, "headers");
 	body = JS_GetPropertyStr(ctx, response, "body"); sse = JS_GetPropertyStr(ctx, response, "sse");
 	if (JS_IsException(status_value) || JS_IsException(headers) || JS_IsException(body) || JS_IsException(sse)) goto failed;
+	file_body = ajo_file_body_get(body);
 	stream = !JS_IsUndefined(sse); if (stream && !JS_IsUndefined(body)) { JS_ThrowTypeError(ctx, "response body and sse are mutually exclusive"); goto failed; }
 	if (stream && !JS_IsFunction(ctx, sse)) { JS_ThrowTypeError(ctx, "response sse must be a function"); goto failed; }
 	if (!JS_IsUndefined(status_value) && (!JS_IsNumber(status_value) || JS_ToFloat64(ctx, &status_number, status_value) < 0 ||
 		!isfinite(status_number) || status_number < 100 || status_number > 999 || floor(status_number) != status_number || JS_ToInt32(ctx, &status, status_value) < 0))
 		{ JS_ThrowRangeError(ctx, "response status must be an integer from 100 to 999"); goto failed; }
 	if (JS_IsUndefined(body)) body_length = 0;
+	else if (file_body) { if (file_body->fd < 0) { JS_ThrowInternalError(ctx, "response file body is no longer available"); goto failed; } body_length = file_body->remaining; }
 	else if (JS_IsString(body)) { body_text = JS_ToCStringLen(ctx, &body_length, body); if (!body_text) { goto failed; } body_bytes = (const uint8_t *)body_text; }
 	else if (JS_GetTypedArrayType(body) == JS_TYPED_ARRAY_UINT8) { body_bytes = JS_GetUint8Array(ctx, &body_length, body); if (!body_bytes && body_length) goto failed; }
 	else { JS_ThrowTypeError(ctx, "response body must be a string or Uint8Array"); goto failed; }
@@ -326,16 +365,24 @@ static int ajo_response(AjoHttpConnection *connection, JSValueConst response) { 
 		size = snprintf(line, sizeof(line), "Content-Length: %zu\r\n", body_length);
 		if (size < 0 || (size_t)size >= sizeof(line) || ajo_buffer_add(&output, line, (size_t)size) < 0) goto memory;
 	}
-	if (ajo_buffer_text(&output, "\r\n") < 0 || (!suppress && !connection->head_method &&
+	if (ajo_buffer_text(&output, "\r\n") < 0 || (!file_body && !suppress && !connection->head_method &&
 		body_length && ajo_buffer_add(&output, body_bytes, body_length) < 0)) goto memory;
 	if (stream && ajo_sse_prepare(connection, sse) < 0) goto failed;
+	if (file_body) {
+		if (suppress || connection->head_method) { ajo_file_body_discard(file_body); }
+		else {
+			/* The response opaque owns fd through validation; the connection owns it after this handoff. */
+			connection->file_fd = file_body->fd; connection->file_offset = file_body->offset;
+			connection->file_remaining = file_body->remaining; file_body->fd = -1;
+		}
+	}
 	free(connection->write); connection->write = output.data; connection->write_length = output.length;
 	connection->write_offset = 0; connection->streaming = stream; JS_FreePropertyEnum(ctx, properties, count);
 	JS_FreeCString(ctx, body_text); JS_FreeValue(ctx, status_value); JS_FreeValue(ctx, headers); JS_FreeValue(ctx, body); JS_FreeValue(ctx, sse); return 0;
 memory:
 	JS_ThrowOutOfMemory(ctx);
 failed:
-	free(output.data); JS_FreePropertyEnum(ctx, properties, count); JS_FreeCString(ctx, body_text);
+	if (file_body) { ajo_file_body_discard(file_body); } free(output.data); JS_FreePropertyEnum(ctx, properties, count); JS_FreeCString(ctx, body_text);
 	JS_FreeValue(ctx, status_value); JS_FreeValue(ctx, headers); JS_FreeValue(ctx, body); JS_FreeValue(ctx, sse); return -1; }
 static void ajo_handler_values_free(AjoHttpConnection *connection) {
 	JSContext *ctx = connection->server->ctx;
@@ -444,7 +491,7 @@ exception:
 malformed:
 	free(headers); return ajo_hard_error(connection, 400); }
 static void ajo_next_request(AjoHttpConnection *connection) {
-	free(connection->write); connection->write = NULL; ajo_request_free(connection);
+	ajo_connection_file_close(connection); free(connection->write); connection->write = NULL; ajo_request_free(connection);
 	connection->state = AJO_READ_HEAD; connection->body_kind = AJO_BODY_NONE; connection->close_after = connection->head_method = 0;
 	connection->response_ready = connection->body_called = connection->body_done = connection->streaming = connection->writer_closed = 0;
 	connection->body_expected = connection->body_seen = connection->chunk_left = connection->body_limit = connection->write_length = connection->write_offset = 0; }
@@ -472,6 +519,8 @@ static void ajo_connection_ready(AjoLoop *loop, int fd, int events, void *opaque
 		while (connection->write_offset < connection->write_length) { count = send(connection->fd, connection->write + connection->write_offset,
 			connection->write_length - connection->write_offset, MSG_NOSIGNAL); if (count > 0) connection->write_offset += (size_t)count;
 			else if (count < 0 && errno == EINTR) continue; else if (count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return; else { ajo_connection_close(connection); return; } }
+		if (connection->file_fd >= 0) { int result = ajo_connection_file_write(connection);
+			if (result < 0) { ajo_connection_close(connection); return; } if (!result) { return; } ajo_connection_file_close(connection); }
 		if (connection->close_after || connection->server->closing) { ajo_connection_close(connection); return; }
 		ajo_next_request(connection); if (ajo_connection_drive(connection) < 0) { ajo_connection_close(connection); } return;
 	}
@@ -496,7 +545,7 @@ static void ajo_accept_ready(AjoLoop *loop, int fd, int events, void *opaque) {
 		if (client < 0) { if (errno == EINTR) { continue; } if (errno != EAGAIN && errno != EWOULDBLOCK) fprintf(stderr, "[ajo] [error] accept failed: %s\n", strerror(errno)); return; }
 		connection = calloc(1, sizeof(*connection));
 		if (!connection) { close(client); continue; }
-		connection->server = server; connection->fd = client; connection->state = AJO_READ_HEAD;
+		connection->server = server; connection->fd = client; connection->file_fd = -1; connection->state = AJO_READ_HEAD;
 		connection->request = connection->pending = connection->settled[0] = connection->settled[1] = JS_UNDEFINED;
 		connection->body_promise = connection->body_resolve = connection->body_reject = JS_UNDEFINED;
 		connection->stream_open = connection->stream_writer = connection->stream_resolve = JS_UNDEFINED;
@@ -561,6 +610,7 @@ static int ajo_http_exports(JSContext *ctx, JSModuleDef *module) {
 		JS_SetModuleExport(ctx, module, AJO_HTTP_FILES_EXPORT, JS_NewCFunction(ctx, ajo_static_files, AJO_HTTP_FILES_EXPORT, 1)) < 0 ? -1 : 0; }
 JSModuleDef *ajo_http_module_init(JSContext *ctx) {
 	JSRuntime *runtime = JS_GetRuntime(ctx);
+	if (ajo_file_body_register(runtime) < 0) { return NULL; }
 	if (!ajo_http_ref_class) { JS_NewClassID(runtime, &ajo_http_ref_class); }
 	if (!JS_IsRegisteredClass(runtime, ajo_http_ref_class) && JS_NewClass(runtime, ajo_http_ref_class, &ajo_http_ref_definition) < 0) { return NULL; }
 	return JS_NewCModule(ctx, AJO_HTTP_MODULE, ajo_http_exports); }

@@ -173,18 +173,20 @@ static const JSCFunctionListEntry ajo_crypto_functions[] = {
 static const JSClassDef ajo_crypto_context_definition = { "AjoCryptoContext", ajo_crypto_context_finalizer, NULL, NULL, NULL };
 static const JSClassDef ajo_crypto_module_definition = { "AjoCryptoModule", ajo_crypto_module_finalizer, NULL, NULL, NULL };
 static int ajo_crypto_exports(JSContext *ctx, JSModuleDef *module) {
-	JSValue holder = JS_GetModulePrivateValue(ctx, module), hash, argon_verify, verify;
+	JSValue holder = JS_GetModulePrivateValue(ctx, module), hash, argon_verify, validate, verify;
 	int result;
 	if (JS_IsException(holder)) { return -1; }
 	hash = JS_NewCFunctionData2(ctx, ajo_argon2_hash, AJO_CRYPTO_ARGON2_HASH_EXPORT, 1, 0, 1, (JSValueConst *)&holder);
 	argon_verify = JS_NewCFunctionData2(ctx, ajo_argon2_verify, AJO_CRYPTO_ARGON2_VERIFY_EXPORT, 2, 0, 1, (JSValueConst *)&holder);
+	validate = JS_NewCFunction(ctx, ajo_validate_public_key, AJO_CRYPTO_VALIDATE_PUBLIC_KEY_EXPORT, 1);
 	verify = JS_NewCFunction(ctx, ajo_verify_signature, AJO_CRYPTO_VERIFY_EXPORT, 3);
-	if (JS_IsException(hash) || JS_IsException(argon_verify) || JS_IsException(verify)) { JS_FreeValue(ctx, hash); JS_FreeValue(ctx, argon_verify); JS_FreeValue(ctx, verify); JS_FreeValue(ctx, holder); return -1; }
+	if (JS_IsException(hash) || JS_IsException(argon_verify) || JS_IsException(validate) || JS_IsException(verify)) { JS_FreeValue(ctx, hash); JS_FreeValue(ctx, argon_verify); JS_FreeValue(ctx, validate); JS_FreeValue(ctx, verify); JS_FreeValue(ctx, holder); return -1; }
 	result = JS_SetModuleExportList(ctx, module, ajo_crypto_functions, sizeof(ajo_crypto_functions) / sizeof(*ajo_crypto_functions));
 	if (!result) { result = JS_SetModuleExport(ctx, module, AJO_CRYPTO_ARGON2_HASH_EXPORT, hash); hash = JS_UNDEFINED; }
 	if (!result) { result = JS_SetModuleExport(ctx, module, AJO_CRYPTO_ARGON2_VERIFY_EXPORT, argon_verify); argon_verify = JS_UNDEFINED; }
+	if (!result) { result = JS_SetModuleExport(ctx, module, AJO_CRYPTO_VALIDATE_PUBLIC_KEY_EXPORT, validate); validate = JS_UNDEFINED; }
 	if (!result) { result = JS_SetModuleExport(ctx, module, AJO_CRYPTO_VERIFY_EXPORT, verify); verify = JS_UNDEFINED; }
-	JS_FreeValue(ctx, hash); JS_FreeValue(ctx, argon_verify); JS_FreeValue(ctx, verify); JS_FreeValue(ctx, holder); return result;
+	JS_FreeValue(ctx, hash); JS_FreeValue(ctx, argon_verify); JS_FreeValue(ctx, validate); JS_FreeValue(ctx, verify); JS_FreeValue(ctx, holder); return result;
 }
 JSModuleDef *ajo_crypto_module_init(JSContext *ctx) {
 	JSRuntime *runtime = JS_GetRuntime(ctx); AjoLoop *loop = JS_GetContextOpaque(ctx); AjoCryptoModule *state;

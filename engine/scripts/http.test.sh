@@ -8,10 +8,17 @@ for TOOL in ajoc ajo; do
 done
 TEMP=$(mktemp -d /tmp/ajo-http.XXXXXX)
 PID=
+SLOW_PID=
+BIG=
+BIG_CREATED=0
 cleanup() {
+	if [ -n "$SLOW_PID" ] && kill -0 "$SLOW_PID" 2>/dev/null; then
+		if kill "$SLOW_PID" 2>/dev/null; then if wait "$SLOW_PID" 2>/dev/null; then :; fi; fi
+	fi
 	if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then
 		if kill "$PID" 2>/dev/null; then if wait "$PID" 2>/dev/null; then :; fi; fi
 	fi
+	if [ "$BIG_CREATED" = 1 ]; then rm -f "$BIG"; fi
 	rm -rf "$TEMP"
 }
 trap cleanup EXIT HUP INT TERM
@@ -19,6 +26,20 @@ fail() { echo "[ajo] [error] $1" >&2; exit 1; }
 equal() { [ -n "$1" ] && [ -n "$2" ] && [ "$1" = "$2" ] || fail "$3"; }
 present() { [ -n "$1" ] || fail "$2"; }
 request() { curl --max-time 5 "$@"; }
+fd_count() {
+	set -- "/proc/$PID/fd/"*
+	[ -L "$1" ] || fail 'cannot inspect server fd table'
+	printf '%s\n' "$#"
+}
+vm_hwm() { awk '/^VmHWM:/{print $2}' "/proc/$PID/status"; }
+BIG_ROOT="$REPO/tests/fixtures/p2/static"
+BIG_NAME="stream-$$.bin"
+BIG="$BIG_ROOT/$BIG_NAME"
+[ ! -e "$BIG" ] || fail 'generated static fixture already exists'
+BIG_CREATED=1
+awk 'BEGIN { for (i = 0; i < 196608; i++) printf "%08x0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRS\n", i }' > "$BIG"
+BIG_SIZE=$(wc -c < "$BIG" | tr -d ' ')
+equal "$BIG_SIZE" 12582912 'generated static fixture size'
 ARTIFACT="$TEMP/artifact" OUT="$TEMP/stdout" ERR="$TEMP/stderr"
 "$WORK/bin/ajoc" "$REPO/tests/fixtures/p2/http.js" "$ARTIFACT" || fail 'fixture compile failed'
 "$WORK/bin/ajo" "$ARTIFACT" > "$OUT" 2> "$ERR" & PID=$!
@@ -81,6 +102,60 @@ CODE=$(request -sS -D "$TEMP/head" -H 'Range: bytes=0-4' -o "$TEMP/body" -w '%{h
 equal "$CODE" 206 'range status'; equal "$BODY" hello 'range body'; equal "$(grep -ic '^content-range: bytes 0-4/20' "$TEMP/head")" 1 'range Content-Range'
 : > "$TEMP/body"; CODE=$(request -sS -D "$TEMP/head" -H 'Range: bytes=999-' -o "$TEMP/body" -w '%{http_code}' "$URL/static/hello.txt")
 equal "$CODE" 416 'unsatisfiable range status'; equal "$(wc -c < "$TEMP/body" | tr -d ' ')" 0 '416 body'; equal "$(grep -ic '^content-range: bytes \*/20' "$TEMP/head")" 1 '416 Content-Range'
+BASE_HWM=$(vm_hwm); present "$BASE_HWM" 'static stream baseline VmHWM missing'
+CODE=$(request -sS -D "$TEMP/big-head" -o "$TEMP/big-body" -w '%{http_code}' "$URL/static/$BIG_NAME")
+equal "$CODE" 200 'large static status'
+sha256sum "$BIG" > "$TEMP/big-file.sha" || fail 'large static fixture hash failed'
+sha256sum "$TEMP/big-body" > "$TEMP/big-body.sha" || fail 'large static body hash failed'
+BIG_HASH=$(awk '{print $1}' "$TEMP/big-file.sha"); BODY_HASH=$(awk '{print $1}' "$TEMP/big-body.sha")
+equal "$BODY_HASH" "$BIG_HASH" 'large static body hash'
+BIG_ETAG=$(awk 'BEGIN{IGNORECASE=1} /^ETag:/{sub("\r$",""); sub(/^[^:]*: /,""); print}' "$TEMP/big-head")
+present "$BIG_ETAG" 'large static ETag missing'
+AFTER_HWM=$(vm_hwm); present "$AFTER_HWM" 'static stream final VmHWM missing'
+case "$BASE_HWM$AFTER_HWM" in *[!0-9]*) fail 'static stream VmHWM is not numeric' ;; esac
+[ "$AFTER_HWM" -ge "$BASE_HWM" ] || fail 'static stream VmHWM decreased'
+HWM_DELTA=$((AFTER_HWM - BASE_HWM)); [ "$HWM_DELTA" -lt 4096 ] || fail "static stream raised VmHWM by $HWM_DELTA KiB"
+if ! dd if="$BIG" of="$TEMP/range-expected" bs=1000 skip=1000 count=1 2> "$TEMP/dd-error"; then fail 'large static range fixture extraction failed'; fi
+CODE=$(request -sS -D "$TEMP/head" -H 'Range: bytes=1000000-1000999' -o "$TEMP/body" -w '%{http_code}' "$URL/static/$BIG_NAME")
+equal "$CODE" 206 'large static range status'; equal "$(wc -c < "$TEMP/body" | tr -d ' ')" 1000 'large static range length'
+cmp -s "$TEMP/body" "$TEMP/range-expected" || fail 'large static range body'
+equal "$(grep -ic "^content-range: bytes 1000000-1000999/$BIG_SIZE" "$TEMP/head")" 1 'large static range Content-Range'
+tail -c 1000 "$BIG" > "$TEMP/suffix-expected" || fail 'large static suffix fixture extraction failed'
+CODE=$(request -sS -D "$TEMP/head" -H 'Range: bytes=-1000' -o "$TEMP/body" -w '%{http_code}' "$URL/static/$BIG_NAME")
+equal "$CODE" 206 'large static suffix status'; equal "$(wc -c < "$TEMP/body" | tr -d ' ')" 1000 'large static suffix length'
+cmp -s "$TEMP/body" "$TEMP/suffix-expected" || fail 'large static suffix body'
+SUFFIX_START=$((BIG_SIZE - 1000)); equal "$(grep -ic "^content-range: bytes $SUFFIX_START-$((BIG_SIZE - 1))/$BIG_SIZE" "$TEMP/head")" 1 'large static suffix Content-Range'
+: > "$TEMP/body"; CODE=$(request -sS -D "$TEMP/head" -H "Range: bytes=$BIG_SIZE-" -o "$TEMP/body" -w '%{http_code}' "$URL/static/$BIG_NAME")
+equal "$CODE" 416 'large static unsatisfiable range status'; equal "$(wc -c < "$TEMP/body" | tr -d ' ')" 0 'large static 416 body'
+equal "$(grep -ic "^content-range: bytes \*/$BIG_SIZE" "$TEMP/head")" 1 'large static 416 Content-Range'
+HEAD_RESULT=$(request -sS -I -D "$TEMP/head" -o /dev/null -w '%{http_code} %{size_download}' "$URL/static/$BIG_NAME")
+HEAD_CODE=${HEAD_RESULT%% *}; HEAD_BODY=${HEAD_RESULT#* }
+equal "$HEAD_CODE" 200 'large static HEAD status'; equal "$HEAD_BODY" 0 'large static HEAD body'
+equal "$(awk 'BEGIN{IGNORECASE=1} /^Content-Length:/{gsub("\r",""); print $2}' "$TEMP/head")" "$BIG_SIZE" 'large static HEAD length'
+request -s -I "$URL/static/$BIG_NAME" --next -s "$URL/echo" -o "$TEMP/after-big-head" > /dev/null || fail 'large static HEAD keep-alive failed'
+equal "$(cat "$TEMP/after-big-head")" 'GET /echo' 'framing after large static HEAD'
+: > "$TEMP/body"; CODE=$(request -sS -H "If-None-Match: $BIG_ETAG" -o "$TEMP/body" -w '%{http_code}' "$URL/static/$BIG_NAME")
+equal "$CODE" 304 'large static If-None-Match status'; equal "$(wc -c < "$TEMP/body" | tr -d ' ')" 0 'large static If-None-Match body'
+CODE=$(request -sS -H 'Connection: close' -o "$TEMP/body" -w '%{http_code}' "$URL/echo")
+equal "$CODE" 200 'fd baseline request status'; sleep 0.1
+BASE_FDS=$(fd_count); present "$BASE_FDS" 'static stream baseline fd count missing'
+curl --max-time 30 --limit-rate 100k -sS -o "$TEMP/slow-big" "$URL/static/$BIG_NAME" > "$TEMP/slow-big-out" 2> "$TEMP/slow-big-error" & SLOW_PID=$!
+sleep 0.5
+kill -0 "$SLOW_PID" 2>/dev/null || fail 'large static slow client exited before disconnect'
+ACTIVE_FDS=$(fd_count); present "$ACTIVE_FDS" 'static stream active fd count missing'
+[ "$ACTIVE_FDS" -gt "$BASE_FDS" ] || fail 'large static transfer did not open server fds'
+kill "$SLOW_PID" 2>/dev/null || fail 'large static slow client kill failed'
+if wait "$SLOW_PID" 2>/dev/null; then fail 'large static slow client exited cleanly after kill'; fi
+SLOW_PID=
+CODE=$(request -sS -H 'Connection: close' -o "$TEMP/body" -w '%{http_code}' "$URL/echo"); BODY=$(cat "$TEMP/body")
+equal "$CODE" 200 'request after static disconnect status'; equal "$BODY" 'GET /echo' 'request after static disconnect body'
+FDS_RECOVERED=0
+for _ in $(seq 1 20); do
+	CURRENT_FDS=$(fd_count)
+	if [ "$CURRENT_FDS" = "$BASE_FDS" ]; then FDS_RECOVERED=1; break; fi
+	sleep 0.1
+done
+equal "$FDS_RECOVERED" 1 'static stream fd count did not return to baseline'
 CODE=$(request --path-as-is -sS -o "$TEMP/body" -w '%{http_code}' "$URL/static/../http.js"); BODY=$(cat "$TEMP/body"); equal "$CODE" 404 'raw traversal status'; equal "$BODY" 'Not Found' 'raw traversal rejection'
 CODE=$(request --path-as-is -sS -o "$TEMP/body" -w '%{http_code}' "$URL/static/%2e%2e/http.js"); BODY=$(cat "$TEMP/body"); equal "$CODE" 404 'encoded traversal status'; equal "$BODY" 'Not Found' 'encoded traversal rejection'
 CODE=$(request -sS -D "$TEMP/head" -o "$TEMP/body" -w '%{http_code}' "$URL/static/blob"); BODY=$(cat "$TEMP/body")

@@ -22,7 +22,10 @@ fi
 if ! "$WORK/bin/ajo" "$ARTIFACT" > "$OUT" 2> "$ERR"; then
 	fail 'fixture run failed'
 fi
-printf '%s\n' '1 true' '2 true' '3 true' '4 true' '5 true' '6 true' '7 true' '8 true' > "$EXPECTED"
+printf '%s\n' \
+	'1 true' '2 true' '3 true' '4 true' '5 true' '6 true' '7 true' '8 true' \
+	'9 true' '10 true' '11 true' '12 true' '13 true' '14 true' '15 true' \
+	'16 true' '17 true' '18 true' > "$EXPECTED"
 [ -s "$OUT" ] && [ -s "$EXPECTED" ] || fail 'fixture output was empty'
 cmp -s "$EXPECTED" "$OUT" || fail 'fixture stdout mismatch'
 [ ! -s "$ERR" ] || fail 'fixture wrote stderr'
