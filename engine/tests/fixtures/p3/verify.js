@@ -28,6 +28,12 @@ console.log('4', verify(rsa, data, rsaSignature))
 const changedRsaData = data.slice()
 changedRsaData[0] ^= 1
 console.log('5', !verify(rsa, changedRsaData, rsaSignature))
-let unsupported = false
-try { verify({ kty: 'OKP', crv: 'Ed25519', x: new Uint8Array(32) }, data, new Uint8Array(64)) } catch { unsupported = true }
-console.log('6', unsupported)
+const ed = { kty: 'OKP', crv: 'Ed25519', x: b64('n20H85BKEwUpC2qDFcpX7h3PJHczvWg3Vpj7n2dTyus') }
+const edSignature = Uint8Array.fromHex('d2c928d7336665d98c0ca5c79b0a109f4d09119c5d774a977042591cd4e1251a53740614eb0d44d0f6854fab2431b7bc4a60ed4fd07c33e4aa31b8017486de05')
+console.log('6', verify(ed, data, edSignature))
+const changedEdData = data.slice()
+changedEdData[0] ^= 1
+console.log('7', !verify(ed, changedEdData, edSignature))
+const changedEdSignature = edSignature.slice()
+changedEdSignature[0] ^= 1
+console.log('8', !verify(ed, data, changedEdSignature))

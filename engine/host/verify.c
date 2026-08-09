@@ -2,6 +2,7 @@
 #include <string.h>
 #include <psa/crypto.h>
 #include "quickjs.h"
+#include "ed25519.h"
 #include "runtime_modules.h"
 
 #define AJO_VERIFY_EC 1
@@ -142,7 +143,7 @@ static size_t ajo_rsa_der(uint8_t der[AJO_RSA_DER_MAX], const uint8_t *modulus, 
 JSValue ajo_verify_signature(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv) {
 	AjoVerifyBytes first = { JS_UNDEFINED, NULL, 0 }, second = { JS_UNDEFINED, NULL, 0 };
 	const uint8_t *data, *signature; size_t data_length, signature_length, key_length;
-	uint8_t key_data[AJO_RSA_DER_MAX], raw[64]; JSValue result = JS_EXCEPTION; int kind;
+	uint8_t key_data[AJO_RSA_DER_MAX], raw[64]; JSValue result = JS_EXCEPTION; int kind, verified;
 	(void)this_value;
 	if (argc != 3 || !JS_IsObject(argv[0]) || JS_IsArray(argv[0])) {
 		return JS_ThrowTypeError(ctx, "verify requires a plain key object, data, and signature");
@@ -152,12 +153,20 @@ JSValue ajo_verify_signature(JSContext *ctx, JSValueConst this_value, int argc, 
 	}
 	kind = ajo_verify_kind(ctx, argv[0]);
 	if (kind < 0) { return JS_EXCEPTION; }
-	if (kind == AJO_VERIFY_OKP) { return JS_ThrowInternalError(ctx, "Ed25519 verification is not yet supported"); }
-	if (ajo_verify_property(ctx, argv[0], kind == AJO_VERIFY_EC ? "x" : "n", &first) < 0 ||
-		ajo_verify_property(ctx, argv[0], kind == AJO_VERIFY_EC ? "y" : "e", &second) < 0) { goto done; }
-	first.data = JS_GetUint8Array(ctx, &first.length, first.value); second.data = JS_GetUint8Array(ctx, &second.length, second.value);
+	if (ajo_verify_property(ctx, argv[0], kind == AJO_VERIFY_RSA ? "n" : "x", &first) < 0 ||
+		(kind != AJO_VERIFY_OKP && ajo_verify_property(ctx, argv[0], kind == AJO_VERIFY_EC ? "y" : "e", &second) < 0)) { goto done; }
+	first.data = JS_GetUint8Array(ctx, &first.length, first.value);
 	data = JS_GetUint8Array(ctx, &data_length, argv[1]); signature = JS_GetUint8Array(ctx, &signature_length, argv[2]);
-	if (!first.data || !second.data || !data || !signature) { goto done; }
+	if (!first.data || !data || !signature) { goto done; }
+	if (kind == AJO_VERIFY_OKP) {
+		if (first.length != 32) { result = JS_ThrowTypeError(ctx, "Ed25519 public key must be 32 bytes"); goto done; }
+		if (signature_length != 64) { result = JS_FALSE; goto done; }
+		verified = ajo_ed25519_verify(first.data, data, data_length, signature);
+		result = verified < 0 ? JS_ThrowInternalError(ctx, "Ed25519 verification failed internally") : JS_NewBool(ctx, verified);
+		goto done;
+	}
+	second.data = JS_GetUint8Array(ctx, &second.length, second.value);
+	if (!second.data) { goto done; }
 	if (kind == AJO_VERIFY_EC) {
 		if (first.length != 32 || second.length != 32) { result = JS_ThrowTypeError(ctx, "EC P-256 coordinates must be 32 bytes"); goto done; }
 		if (!ajo_ecdsa_signature(signature, signature_length, raw)) { result = JS_FALSE; goto done; }
