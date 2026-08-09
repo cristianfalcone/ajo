@@ -1,0 +1,4 @@
+FROM localhost/ajo-base:latest
+COPY artifact /app
+COPY backup /backup
+CMD ["/app"]

@@ -23,3 +23,7 @@ ai
 
 .ajo/
 .tarballs/
+.oci/base/ajo
+.oci/base/ca-certificates.crt
+.oci/admin/artifact/
+.oci/admin/backup/
