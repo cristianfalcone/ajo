@@ -1,0 +1,11 @@
+{
+	"schema": 1,
+	"entry": "backup-inspect.js",
+	"modules": ["backup-inspect.js"],
+	"migrations": [],
+	"env": {"required": [], "optional": []},
+	"data": {"required": false},
+	"fs": {"roots": []},
+	"ipc": {"pipes": []},
+	"capabilities": []
+}

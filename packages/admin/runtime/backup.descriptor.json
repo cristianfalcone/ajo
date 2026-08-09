@@ -1,0 +1,14 @@
+{
+	"schema": 1,
+	"entry": "backup.ajo.js",
+	"modules": ["backup.ajo.js"],
+	"migrations": [],
+	"env": {
+		"required": [],
+		"optional": ["AJO_BACKUP_RECEIPT", "AJO_DB"]
+	},
+	"data": {"required": true},
+	"fs": {"roots": ["/ajo/data"]},
+	"ipc": {"pipes": []},
+	"capabilities": []
+}
