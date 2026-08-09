@@ -1,0 +1,5 @@
+schema	ajo.security.state/v1
+generated	__NOW__
+result	ready
+reason	
+finding	musl	1.2.6-r0	1.2.6-r1	CVE-2026-4242

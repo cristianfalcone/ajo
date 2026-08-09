@@ -1,0 +1,7 @@
+schema	ajo.data.state/v1
+generated	__NOW__
+result	ready
+reason	
+data	seeded-app	.	167936	6	__NOW__	complete
+data	seeded-app	cache	65536	2	__NOW__	complete
+data	stopped-app	.	4096	1	__NOW__	complete
