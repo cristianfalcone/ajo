@@ -3,6 +3,7 @@
 #include <string.h>
 #include "quickjs.h"
 #include "loop.h"
+#include "prelude.h"
 #include "runtime_modules.h"
 AJO_DEFINE_RUNTIME_EXPORTS
 typedef struct { const char *name; AjoRuntimeModuleInit *init; const char *const *exports; } RuntimeModule;
@@ -31,6 +32,29 @@ static void dump_exception(JSContext *ctx)
 	}
 	JS_FreeCString(ctx, trace); JS_FreeCString(ctx, text);
 	JS_FreeValue(ctx, stack); JS_FreeValue(ctx, exception);
+}
+static int ajo_run_prelude(JSRuntime *runtime, JSContext *ctx)
+{
+	JSContext *job_ctx;
+	JSValue value;
+	int jobs;
+	value = JS_ReadObject(ctx, ajo_prelude_bytecode,
+		ajo_prelude_bytecode_len, JS_READ_OBJ_BYTECODE);
+	if (JS_IsException(value)) { goto exception; }
+	value = JS_EvalFunction(ctx, value); /* Consumes the bytecode value. */
+	if (JS_IsException(value)) { goto exception; }
+	JS_FreeValue(ctx, value);
+	while ((jobs = JS_ExecutePendingJob(runtime, &job_ctx)) > 0) {}
+	if (jobs < 0) {
+		fprintf(stderr, "[ajo] [error] runtime prelude job failed\n");
+		dump_exception(job_ctx);
+		return -1;
+	}
+	return 0;
+exception:
+	fprintf(stderr, "[ajo] [error] runtime prelude failed\n");
+	dump_exception(ctx);
+	return -1;
 }
 static uint8_t *read_file(const char *path, size_t *length)
 {
@@ -142,6 +166,7 @@ int main(int argc, char **argv)
 	jobs = JS_SetPropertyStr(ctx, global, "console", console);
 	console = JS_UNDEFINED; /* JS_SetPropertyStr consumes console. */
 	if (jobs < 0) goto exception;
+	if (ajo_run_prelude(runtime, ctx) < 0) { goto done; }
 	JS_SetModuleLoaderFunc(runtime, NULL, load_module, argv[1]);
 	path = artifact_path(argv[1], "entry.txt", 0); bytes = path ? read_file(path, &length) : NULL;
 	if (!bytes || length < 5 || memcmp(bytes + length - 5, ".bin\n", 5) ||

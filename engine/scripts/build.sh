@@ -28,7 +28,8 @@ cd "$WORK/src"
 
 mkdir -p "$WORK/bin"
 
-if [ "$PROFILE" = release ] || [ "$PROFILE" = ajoc ] || [ "$PROFILE" = all ]; then
+if [ "$PROFILE" = release ] || [ "$PROFILE" = ajoc ] || \
+	[ "$PROFILE" = ajo ] || [ "$PROFILE" = all ]; then
 	echo "[ajo] building release"
 	cmake -B "$WORK/build-release" -G Ninja -DCMAKE_BUILD_TYPE=Release \
 		-DQJS_BUILD_EXAMPLES=OFF > "$WORK/build-release.log" 2>&1
@@ -57,6 +58,14 @@ if [ "$PROFILE" = static ] || [ "$PROFILE" = all ]; then
 fi
 
 if [ "$PROFILE" = ajo ] || [ "$PROFILE" = all ]; then
+	echo "[ajo] compiling runtime prelude"
+	mkdir -p "$WORK/gen"
+	cc -std=c11 -O3 -DNDEBUG -Wall -Wextra -Werror -fvisibility=hidden \
+		-I "$WORK/src" "$REPO/tools/ajo-precompile.c" \
+		"$WORK/build-release/libqjs.a" "$WORK/build-release/libqjs-libc.a" \
+		-lm -lpthread -o "$WORK/bin/ajo-precompile"
+	"$WORK/bin/ajo-precompile" "$REPO/runtime/prelude.js" \
+		"$WORK/gen/prelude.c"
 	echo "[ajo] building parserless library (MinSizeRel + LTO)"
 	cmake -B "$WORK/build-noparser" -G Ninja -DCMAKE_BUILD_TYPE=MinSizeRel \
 		-DQJS_BUILD_CLI_STATIC=ON -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON \
@@ -67,7 +76,7 @@ if [ "$PROFILE" = ajo ] || [ "$PROFILE" = all ]; then
 	echo "[ajo] building ajo"
 	cc -std=c11 -Os -w -ffunction-sections -fdata-sections -fvisibility=hidden -c "$REPO/vendor/tweetnacl/tweetnacl.c" -o "$WORK/build-noparser/tweetnacl.o"
 	cc -std=c11 -Os -DNDEBUG -Wall -Wextra -Werror -flto -ffunction-sections \
-		-fdata-sections -fvisibility=hidden -I "$WORK/src" "$REPO/host/ajo.c" "$REPO/host/loop.c" "$REPO/host/pool.c" "$REPO/host/http.c" "$REPO/host/static.c" "$REPO/host/app.c" "$REPO/host/sqlite.c" "$REPO/host/crypto.c" "$REPO/host/argon2.c" "$REPO/host/verify.c" "$REPO/host/ed25519.c" \
+		-fdata-sections -fvisibility=hidden -I "$WORK/src" "$REPO/host/ajo.c" "$REPO/host/loop.c" "$REPO/host/pool.c" "$REPO/host/http.c" "$REPO/host/static.c" "$REPO/host/app.c" "$REPO/host/sqlite.c" "$REPO/host/crypto.c" "$REPO/host/argon2.c" "$REPO/host/verify.c" "$REPO/host/ed25519.c" "$WORK/gen/prelude.c" \
 		"$WORK/build-noparser/tweetnacl.o" "$WORK/build-noparser/libqjs.a" -Wl,--gc-sections -static-pie \
 		-lsqlite3 -largon2 -lmbedcrypto -lm -lpthread -o "$WORK/bin/ajo"
 	cp "$WORK/bin/ajo" "$WORK/bin/ajo-stripped"
