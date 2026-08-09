@@ -96,6 +96,10 @@ mv "$TEMP/manifest" "$DATA/manifest.json"; expect_fail 'missing data root' "$DAT
 NO_NET="$TEMP/no-net"
 if ! "$WORK/bin/ajoc" --input "$FIXTURE/no-net.json" --output "$NO_NET"; then fail 'no-net build failed'; fi
 expect_fail 'undeclared fetch' "$NO_NET" 'undeclared'
-expect_build_fail 'unused listed module' "$FIXTURE/unused.json" 'server/unused.js'
+# A listed module the static graph never imports compiles as an extra root
+# (kit route chunks are reached only through literal dynamic imports).
+EXTRA="$TEMP/extra"
+if ! "$WORK/bin/ajoc" --input "$FIXTURE/unused.json" --output "$EXTRA"; then fail 'multi-root build failed'; fi
+grep -F '"server/unused.js"' "$EXTRA/manifest.json" > /dev/null || fail 'multi-root chunk missing from manifest'
 expect_build_fail 'unlisted graph module' "$FIXTURE/missing.json" './chunks/a.js'
 echo '[ajo] manifest tests passed'

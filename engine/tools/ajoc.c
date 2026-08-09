@@ -404,7 +404,24 @@ int main(int argc, char **argv)
 	if (JS_IsException(entry) || JS_ResolveModule(ctx, entry) < 0) { dump_exception(ctx, build.entry); goto done; }
 	entry_module = find_module(&build, build.entry); /* record_module reallocs the array during resolution. */
 	entry_module->module = JS_VALUE_GET_PTR(entry); entry_module->seen = 1;
-	for (index = 0; index < build.module_count; index++) if (!build.modules[index].seen) { fail("descriptor lists unused module %s", build.modules[index].name); goto done; }
+	/* Multi-root: listed modules the static graph never imports (route chunks
+	   reached only through literal dynamic imports) compile as extra roots.
+	   The seal holds — unlisted imports still fail during resolution, and the
+	   kit build audits that the staging tree equals the emitted graph. */
+	for (index = 0; index < build.module_count; index++) {
+		Module *extra = &build.modules[index];
+		JSValue value;
+		if (extra->seen) { continue; }
+		source = js_load_file(ctx, &length, extra->file);
+		if (!source) { fail("cannot read %s", extra->file); goto done; }
+		value = JS_Eval(ctx, (char *)source, length, extra->name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+		js_free(ctx, source); source = NULL;
+		if (JS_IsException(value) || JS_ResolveModule(ctx, value) < 0) {
+			JS_FreeValue(ctx, value); dump_exception(ctx, extra->name); goto done;
+		}
+		extra->module = JS_VALUE_GET_PTR(value); extra->seen = 1;
+		JS_FreeValue(ctx, value);
+	}
 	if (build.capability_count > 1) qsort(build.capabilities, build.capability_count, sizeof(*build.capabilities), compare_string);
 	temp = malloc(strlen(output) + 32);
 	if (!temp) { goto done; }
