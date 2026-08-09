@@ -49,6 +49,7 @@ JSValue ajo_static_files(JSContext *ctx, JSValueConst this_value, int argc,
 #define AJO_FS_MODULE "runtime:fs"
 #define AJO_FS_READ_TEXT_EXPORT "readText"
 #define AJO_FS_READ_RANGE_EXPORT "readRange"
+#define AJO_FS_SHA256_FILE_EXPORT "sha256File"
 #define AJO_FS_STAT_EXPORT "stat"
 #define AJO_FS_STATFS_EXPORT "statfs"
 #define AJO_FS_WATCH_DIRECTORY_EXPORT "watchDirectory"
@@ -73,8 +74,9 @@ JSValue ajo_static_files(JSContext *ctx, JSValueConst this_value, int argc,
 	static const char *const ajo_app_export_names[] = \
 		{ AJO_APP_DEFAULT_EXPORT, NULL }; \
 	static const char *const ajo_fs_export_names[] = { \
-		AJO_FS_READ_TEXT_EXPORT, AJO_FS_READ_RANGE_EXPORT, AJO_FS_STAT_EXPORT, \
-		AJO_FS_STATFS_EXPORT, AJO_FS_WATCH_DIRECTORY_EXPORT, \
+		AJO_FS_READ_TEXT_EXPORT, AJO_FS_READ_RANGE_EXPORT, \
+		AJO_FS_SHA256_FILE_EXPORT, AJO_FS_STAT_EXPORT, AJO_FS_STATFS_EXPORT, \
+		AJO_FS_WATCH_DIRECTORY_EXPORT, \
 		AJO_FS_WRITE_ATOMIC_EXPORT, NULL \
 	}; \
 	static const char *const ajo_ipc_export_names[] = \

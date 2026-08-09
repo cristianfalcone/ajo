@@ -82,12 +82,24 @@ if (app.argv[0] === 'verify') {
 	file.close()
 	const source = open(app.data + '/stable.db')
 	source.exec('PRAGMA journal_mode=DELETE; CREATE TABLE stable(value TEXT); INSERT INTO stable VALUES(\'same pages\')')
+	const existingPath = app.data + '/existing-copy.db'
+	let existingRejected = false
+	try { backup(source, existingPath) } catch (error) {
+		existingRejected = error instanceof Error && error.message.includes('already exists') && error.message.includes(existingPath)
+	}
 	backup(source, app.data + '/stable-copy.db')
 	backup(source, app.data + '/stable-copy2.db')
+	source.exec('BEGIN IMMEDIATE; INSERT INTO stable VALUES(\'uncommitted\')')
+	let partialRejected = false
+	try { backup(source, app.data + '/partial-copy.db') } catch (error) {
+		partialRejected = error instanceof Error && (error.code === 5 || error.code === 6)
+	}
+	source.exec('ROLLBACK')
 	source.close()
 	const readonly = open(app.data + '/stable-copy.db', { readonly: true, create: false })
 	let rejected = false
 	try { readonly.exec('INSERT INTO stable VALUES(\'rejected\')') } catch { rejected = true }
 	console.log('10', readonly.prepare('SELECT value FROM stable').get().value === 'same pages', rejected)
 	readonly.close()
+	console.log('11', existingRejected, partialRejected)
 }

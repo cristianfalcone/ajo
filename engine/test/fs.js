@@ -1,8 +1,9 @@
 import app from 'runtime:app'
-import { readRange, readText, stat, statfs, watchDirectory, writeAtomic } from 'runtime:fs'
+import { readRange, readText, sha256File, stat, statfs, watchDirectory, writeAtomic } from 'runtime:fs'
 
-const [root, outside, oversized] = app.argv
+const [root, outside, oversized, textHash, binaryHash, oversizedHash] = app.argv
 const input = `${root}/input.txt`
+const binary = `${root}/binary.dat`
 const atomic = `${root}/atomic.txt`
 const watched = `${root}/watched.txt`
 
@@ -17,6 +18,19 @@ const rejects = (call, fragment) => {
 
 const text = readText(input)
 console.log('read', text === 'alpha beta gamma\n', readRange(input, 6, 4) === 'beta')
+const textReceipt = sha256File(input)
+const binaryReceipt = sha256File(binary)
+const oversizedReceipt = sha256File(oversized)
+console.log('sha256',
+	textReceipt.length > 0 && textHash.length > 0 && textReceipt === textHash,
+	binaryReceipt.length > 0 && binaryHash.length > 0 && binaryReceipt === binaryHash,
+	oversizedReceipt.length > 0 && oversizedHash.length > 0 && oversizedReceipt === oversizedHash,
+)
+console.log('hash-confine',
+	rejects(() => sha256File(`${outside}/secret.txt`), 'outside declared roots'),
+	rejects(() => sha256File(root), 'must name a file'),
+	rejects(() => sha256File(`${root}/missing`), 'cannot resolve filesystem path'),
+)
 
 const file = stat(input)
 const directory = stat(root)

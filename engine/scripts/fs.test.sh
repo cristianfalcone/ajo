@@ -14,8 +14,9 @@ OUTSIDE="$TEMP/outside"
 ARTIFACT="$TEMP/artifact"
 mkdir "$ROOT" "$OUTSIDE"
 printf '%s\n' 'alpha beta gamma' > "$ROOT/input.txt"
+printf '\000\377\376\200A\n' > "$ROOT/binary.dat"
 printf '%s\n' 'outside' > "$OUTSIDE/secret.txt"
-dd if=/dev/zero of="$ROOT/oversized.txt" bs=1024 count=1025 2>/dev/null
+dd if=/dev/zero of="$ROOT/oversized.txt" bs=1024 count=8193 2>/dev/null
 ln -s "$OUTSIDE" "$ROOT/link"
 cp "$REPO/test/fs.js" "$TEMP/fs.js"
 printf '%s\n' \
@@ -35,12 +36,18 @@ if ! "$WORK/bin/ajoc" --input "$TEMP/descriptor.json" --output "$ARTIFACT"; then
 fi
 grep -F '"runtime:app"' "$ARTIFACT/manifest.json" > /dev/null || fail 'app capability was not inferred'
 grep -F '"runtime:fs"' "$ARTIFACT/manifest.json" > /dev/null || fail 'fs capability was not inferred'
-if ! "$WORK/bin/ajo" "$ARTIFACT" "$ROOT" "$OUTSIDE" "$ROOT/oversized.txt" > "$TEMP/stdout" 2> "$TEMP/stderr"; then
+TEXT_HASH=$(sha256sum "$ROOT/input.txt" | awk '{ print $1 }')
+BINARY_HASH=$(sha256sum "$ROOT/binary.dat" | awk '{ print $1 }')
+OVERSIZED_HASH=$(sha256sum "$ROOT/oversized.txt" | awk '{ print $1 }')
+[ -n "$TEXT_HASH" ] && [ -n "$BINARY_HASH" ] && [ -n "$OVERSIZED_HASH" ] || fail 'fixture hashes were empty'
+if ! "$WORK/bin/ajo" "$ARTIFACT" "$ROOT" "$OUTSIDE" "$ROOT/oversized.txt" "$TEXT_HASH" "$BINARY_HASH" "$OVERSIZED_HASH" > "$TEMP/stdout" 2> "$TEMP/stderr"; then
 	cat "$TEMP/stderr" >&2
 	fail 'fixture run failed'
 fi
 printf '%s\n' \
 	'read true true' \
+	'sha256 true true true' \
+	'hash-confine true true true' \
 	'stat true true true' \
 	'statfs true' \
 	'atomic true' \

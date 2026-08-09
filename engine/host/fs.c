@@ -15,9 +15,11 @@
 #include "artifact.h"
 #include "loop.h"
 #include "runtime_modules.h"
+#include "sha256.h"
 
 #define AJO_FS_READ_DEFAULT (1024 * 1024)
 #define AJO_FS_BYTE_LIMIT (8 * 1024 * 1024)
+#define AJO_FS_HASH_CHUNK (64 * 1024)
 #define AJO_FS_WATCH_LIMIT 64
 #define AJO_FS_WATCH_MASK (IN_CREATE | IN_MODIFY | IN_CLOSE_WRITE | IN_MOVED_TO | \
 	IN_DELETE | IN_ATTRIB | IN_MOVE_SELF | IN_DELETE_SELF)
@@ -216,6 +218,43 @@ static JSValue ajo_fs_read_range(JSContext *ctx, JSValueConst this_value, int ar
 	free(bytes); free(path); close(fd); return result;
 failed:
 	free(bytes); free(path); if (fd >= 0) { close(fd); } return JS_EXCEPTION;
+}
+
+static JSValue ajo_fs_sha256_file(JSContext *ctx, JSValueConst this_value, int argc,
+	JSValueConst *argv, int magic, JSValueConst *data) {
+	static const char hex[] = "0123456789abcdef";
+	AjoFsModule *module = JS_GetOpaque(data[0], ajo_fs_module_class); AjoSha256 sha;
+	char *path = NULL, output[65]; uint8_t bytes[AJO_FS_HASH_CHUNK], digest[32];
+	int fd = -1, saved, index; ssize_t count;
+	(void)this_value; (void)magic;
+	if (!module || argc != 1) { return JS_ThrowTypeError(ctx, "sha256File requires a path"); }
+	if (ajo_fs_text(ctx, argv[0], "filesystem path", &path) < 0) { return JS_EXCEPTION; }
+	fd = ajo_fs_open_path(ctx, module, path, O_RDONLY | O_NONBLOCK);
+	if (fd < 0) { goto failed; }
+	{
+		struct stat info;
+		if (fstat(fd, &info) < 0) {
+			saved = errno; JS_ThrowInternalError(ctx, "cannot inspect filesystem path: %s", strerror(saved)); goto failed;
+		}
+		if (!S_ISREG(info.st_mode)) { JS_ThrowTypeError(ctx, "sha256File path must name a file"); goto failed; }
+	}
+	ajo_sha256_init(&sha);
+	for (;;) {
+		do { count = read(fd, bytes, sizeof(bytes)); } while (count < 0 && errno == EINTR);
+		if (count < 0) {
+			saved = errno; JS_ThrowInternalError(ctx, "cannot hash filesystem path: %s", strerror(saved)); goto failed;
+		}
+		if (!count) { break; }
+		ajo_sha256_update(&sha, bytes, (size_t)count);
+	}
+	ajo_sha256_final(&sha, digest);
+	for (index = 0; index < 32; index++) {
+		output[index * 2] = hex[digest[index] >> 4];
+		output[index * 2 + 1] = hex[digest[index] & 15];
+	}
+	output[64] = 0; free(path); close(fd); return JS_NewStringLen(ctx, output, 64);
+failed:
+	free(path); if (fd >= 0) { close(fd); } return JS_EXCEPTION;
 }
 
 static JSValue ajo_fs_stat(JSContext *ctx, JSValueConst this_value, int argc,
@@ -461,24 +500,24 @@ static const JSClassDef ajo_fs_watcher_definition = {
 };
 
 static int ajo_fs_exports(JSContext *ctx, JSModuleDef *definition) {
-	JSValue holder = JS_GetModulePrivateValue(ctx, definition), functions[6]; size_t index;
+	JSValue holder = JS_GetModulePrivateValue(ctx, definition), functions[7]; size_t index;
 	static const char *const names[] = {
-		AJO_FS_READ_TEXT_EXPORT, AJO_FS_READ_RANGE_EXPORT, AJO_FS_STAT_EXPORT,
+		AJO_FS_READ_TEXT_EXPORT, AJO_FS_READ_RANGE_EXPORT, AJO_FS_SHA256_FILE_EXPORT, AJO_FS_STAT_EXPORT,
 		AJO_FS_STATFS_EXPORT, AJO_FS_WATCH_DIRECTORY_EXPORT, AJO_FS_WRITE_ATOMIC_EXPORT,
 	};
-	JSCFunctionData *calls[] = { ajo_fs_read, ajo_fs_read_range, ajo_fs_stat,
+	JSCFunctionData *calls[] = { ajo_fs_read, ajo_fs_read_range, ajo_fs_sha256_file, ajo_fs_stat,
 		ajo_fs_statfs, ajo_fs_watch, ajo_fs_write_atomic };
-	int lengths[] = {2, 3, 1, 1, 2, 2};
+	int lengths[] = {2, 3, 1, 1, 1, 2, 2};
 	if (JS_IsException(holder)) { return -1; }
-	for (index = 0; index < 6; index++) { functions[index] = JS_UNDEFINED; }
-	for (index = 0; index < 6; index++) {
+	for (index = 0; index < 7; index++) { functions[index] = JS_UNDEFINED; }
+	for (index = 0; index < 7; index++) {
 		functions[index] = JS_NewCFunctionData2(ctx, calls[index], names[index], lengths[index], 0, 1, (JSValueConst *)&holder);
 		if (JS_IsException(functions[index]) || JS_SetModuleExport(ctx, definition, names[index], functions[index]) < 0) { goto failed; }
 		functions[index] = JS_UNDEFINED;
 	}
 	JS_FreeValue(ctx, holder); return 0;
 failed:
-	for (index = 0; index < 6; index++) { JS_FreeValue(ctx, functions[index]); }
+	for (index = 0; index < 7; index++) { JS_FreeValue(ctx, functions[index]); }
 	JS_FreeValue(ctx, holder); return -1;
 }
 

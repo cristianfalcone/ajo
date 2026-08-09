@@ -22,6 +22,8 @@ OUT="$TEMP/stdout"
 ERR="$TEMP/stderr"
 EXPECTED="$TEMP/expected"
 mkdir "$DATA"
+printf '%s\n' 'existing backup sentinel' > "$DATA/existing-copy.db"
+cp "$DATA/existing-copy.db" "$TEMP/existing-copy.expected"
 if ! "$WORK/bin/ajoc" "$REPO/tests/fixtures/p3/sqlite.js" "$ARTIFACT"; then
 	fail 'fixture compile failed'
 fi
@@ -38,7 +40,8 @@ printf '%s\n' \
 	'7 true' \
 	'8 true true' \
 	'9 true' \
-	'10 true true' > "$EXPECTED"
+	'10 true true' \
+	'11 true true' > "$EXPECTED"
 [ -s "$OUT" ] && [ -s "$EXPECTED" ] || fail 'fixture output was empty'
 cmp -s "$EXPECTED" "$OUT" || fail 'fixture stdout mismatch'
 [ ! -s "$ERR" ] || fail 'fixture wrote stderr'
@@ -46,6 +49,9 @@ cmp -s "$EXPECTED" "$OUT" || fail 'fixture stdout mismatch'
 # change counter. Two backups of one unchanged source must match exactly
 # (logical equality with the source is asserted by the fixture itself).
 cmp -s "$DATA/stable-copy.db" "$DATA/stable-copy2.db" || fail 'stable backups were not byte-identical'
+[ -s "$TEMP/existing-copy.expected" ] && [ -s "$DATA/existing-copy.db" ] || fail 'existing backup fixture was empty'
+cmp -s "$TEMP/existing-copy.expected" "$DATA/existing-copy.db" || fail 'existing backup destination was modified'
+[ ! -e "$DATA/partial-copy.db" ] || fail 'failed backup left a partial destination'
 [ ! -e "$DATA/stable-copy.db-wal" ] && [ ! -e "$DATA/stable-copy.db-shm" ] || fail 'readonly open created WAL sidecars'
 if ! AJO_DATA="$DATA" "$WORK/bin/ajo" "$ARTIFACT" verify > "$OUT" 2> "$ERR"; then
 	fail 'persistence run failed'
