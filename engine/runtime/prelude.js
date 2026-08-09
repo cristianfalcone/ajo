@@ -158,6 +158,177 @@
 		}
 	}
 
+	/* D13 Intl profile: en-US and UTC only; DateTimeFormat.format,
+	 * RelativeTimeFormat.format, and the three Date toLocale methods are the
+	 * complete surface. Extensions require a new decision entry. */
+	const intlMonths = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+		'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+	const intlWeekdays = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+	const intlFields = ['weekday', 'year', 'month', 'day', 'hour', 'minute']
+	const intlValues = {
+		weekday: ['short'], year: ['numeric'], month: ['short', 'numeric'],
+		day: ['numeric'], hour: ['2-digit', 'numeric'], minute: ['2-digit']
+	}
+	const intlText = value => {
+		try { return String(value) } catch (_) { return '<unprintable>' }
+	}
+	const intlReject = (owner, key, value) => {
+		throw new RangeError(`Unsupported ${owner} option ${intlText(key)}='${intlText(value)}' in the ajo Intl profile`)
+	}
+	const intlKeys = options => {
+		const keys = Reflect.ownKeys(options)
+		for (const key in options) if (!keys.includes(key)) keys.push(key)
+		return keys
+	}
+	const intlLocale = locales => {
+		if (locales === undefined || locales === 'en-US') return
+		if (Array.isArray(locales)) {
+			for (const locale of locales)
+				if (locale !== 'en-US')
+					throw new RangeError(`Unsupported locale tag '${intlText(locale)}' in the ajo Intl profile`)
+			return
+		}
+		throw new RangeError(`Unsupported locale tag '${intlText(locales)}' in the ajo Intl profile`)
+	}
+	const intlOptions = (owner, options, allowed = intlFields) => {
+		if (options === undefined) return {}
+		if (options === null || typeof options !== 'object')
+			throw new RangeError(`Unsupported ${owner} options '${intlText(options)}' in the ajo Intl profile`)
+		const result = {}
+		for (const key of intlKeys(options)) {
+			if (typeof key !== 'string') intlReject(owner, key, options[key])
+			const value = options[key]
+			if (intlFields.includes(key)) {
+				if (!allowed.includes(key) || !intlValues[key].includes(value)) intlReject(owner, key, value)
+			} else if (key === 'dateStyle') {
+				if (value !== 'medium') intlReject(owner, key, value)
+			} else if (key === 'timeStyle') {
+				if (value !== 'short') intlReject(owner, key, value)
+			} else intlReject(owner, key, value)
+			result[key] = value
+		}
+		const style = result.dateStyle !== undefined ? 'dateStyle' :
+			result.timeStyle !== undefined ? 'timeStyle' : null
+		const field = intlFields.find(key => result[key] !== undefined)
+		if (style && field)
+			throw new TypeError(`${style}='${result[style]}' cannot be mixed with ${field}='${result[field]}' in the ajo Intl profile`)
+		return result
+	}
+	const intlDate = value => {
+		const date = new Date(value === undefined ? Date.now() : Number(value))
+		if (!Number.isFinite(date.getTime())) throw new RangeError('Invalid time value')
+		return date
+	}
+	const intlPad = value => String(value).padStart(2, '0')
+	const intlFormatDate = (date, options) => {
+		if (options.dateStyle === 'medium')
+			return `${intlMonths[date.getUTCMonth()]} ${date.getUTCDate()}, ${date.getUTCFullYear()}`
+		const weekday = options.weekday ? intlWeekdays[date.getUTCDay()] : ''
+		const year = options.year ? String(date.getUTCFullYear()) : ''
+		const day = options.day ? String(date.getUTCDate()) : ''
+		let body = ''
+		if (options.month === 'short') {
+			body = intlMonths[date.getUTCMonth()]
+			if (day) body += ` ${day}`
+			if (year) body += `${day ? ', ' : ' '}${year}`
+		} else if (options.month === 'numeric') {
+			body = String(date.getUTCMonth() + 1)
+			if (day) body += `/${day}`
+			if (year) body += `/${year}`
+		} else if (day && year) body = `${day}/${year}`
+		else body = day || year
+		return weekday && body ? `${weekday}, ${body}` : weekday || body
+	}
+	const intlFormatTime = (date, options) => {
+		if (!options.hour) return options.minute ? intlPad(date.getUTCMinutes()) : ''
+		const hours = date.getUTCHours()
+		let output = String(hours % 12 || 12)
+		if (options.hour === '2-digit') output = intlPad(output)
+		if (options.minute) output += `:${intlPad(date.getUTCMinutes())}`
+		if (options.second) output += `:${intlPad(date.getUTCSeconds())}`
+		// ASCII space before AM/PM: CLDR 46 reverted the U+202F experiment and
+		// ICU 78 (the differential's Node) emits U+0020; the fixtures agree.
+		return `${output} ${hours < 12 ? 'AM' : 'PM'}`
+	}
+	const intlFormat = (value, source) => {
+		const options = { ...source }
+		if (options.dateStyle === 'medium')
+			Object.assign(options, { year: 'numeric', month: 'short', day: 'numeric' })
+		if (options.timeStyle === 'short') Object.assign(options, { hour: 'numeric', minute: '2-digit' })
+		const date = intlDate(value)
+		const dateText = intlFormatDate(date, options)
+		const timeText = intlFormatTime(date, options)
+		return dateText && timeText ? `${dateText}, ${timeText}` : dateText || timeText
+	}
+	function DateTimeFormat(locales, options) {
+		intlLocale(locales)
+		const profile = intlOptions('Intl.DateTimeFormat', options)
+		if (!Reflect.ownKeys(profile).length)
+			Object.assign(profile, { year: 'numeric', month: 'numeric', day: 'numeric' })
+		return {
+			format: value => intlFormat(value, profile),
+			formatToParts() { throw new Error('Intl.DateTimeFormat.formatToParts is not in the ajo Intl profile') },
+			resolvedOptions() { throw new Error('Intl.DateTimeFormat.resolvedOptions is not in the ajo Intl profile') }
+		}
+	}
+	const intlNumber = value => {
+		const rounded = Math.round(value * 1000) / 1000
+		const [integer, fraction] = String(rounded).split('.')
+		const grouped = integer.replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+		return fraction === undefined ? grouped : `${grouped}.${fraction}`
+	}
+	function RelativeTimeFormat(locales, options) {
+		intlLocale(locales)
+		if (options === undefined) options = {}
+		else if (options === null || typeof options !== 'object')
+			throw new RangeError(`Unsupported Intl.RelativeTimeFormat options '${intlText(options)}' in the ajo Intl profile`)
+		const profile = {}
+		for (const key of intlKeys(options)) {
+			const value = options[key]
+			if (key === 'numeric') {
+				if (!['auto', 'always'].includes(value)) intlReject('Intl.RelativeTimeFormat', key, value)
+			} else if (key === 'style') {
+				if (value !== 'long') intlReject('Intl.RelativeTimeFormat', key, value)
+			} else intlReject('Intl.RelativeTimeFormat', key, value)
+			profile[key] = value
+		}
+		const numeric = profile.numeric ?? 'always'
+		return { format(value, unit) {
+			value = Number(value); unit = String(unit)
+			if (!Number.isFinite(value))
+				throw new RangeError(`Unsupported relative time value '${intlText(value)}' in the ajo Intl profile`)
+			if (!['second', 'seconds', 'minute', 'minutes', 'hour', 'hours', 'day', 'days'].includes(unit))
+				throw new RangeError(`Unsupported relative time unit '${unit}' in the ajo Intl profile`)
+			unit = unit.endsWith('s') ? unit.slice(0, -1) : unit
+			if (numeric === 'auto' && value === 0) {
+				if (unit === 'second') return 'now'
+				if (unit !== 'day') return `this ${unit}`
+			}
+			if (numeric === 'auto' && unit === 'day' && value >= -1 && value <= 1)
+				return ['yesterday', 'today', 'tomorrow'][value + 1]
+			const amount = Math.abs(value)
+			const text = `${intlNumber(amount)} ${unit}${amount === 1 ? '' : 's'}`
+			return value < 0 || Object.is(value, -0) ? `${text} ago` : `in ${text}`
+		} }
+	}
+	const intlDateMethod = (name, allowed, defaults, forbiddenStyle) => function(locales, options) {
+		const time = Date.prototype.getTime.call(this)
+		if (!Number.isFinite(time)) return 'Invalid Date'
+		intlLocale(locales)
+		const profile = intlOptions(`Date.prototype.${name}`, options, allowed)
+		if (profile[forbiddenStyle] !== undefined)
+			throw new TypeError(`${forbiddenStyle}='${profile[forbiddenStyle]}' is not allowed by Date.prototype.${name} in the ajo Intl profile`)
+		if (!Reflect.ownKeys(profile).length) Object.assign(profile, defaults)
+		return intlFormat(time, profile)
+	}
+	Date.prototype.toLocaleDateString = intlDateMethod('toLocaleDateString',
+		['weekday', 'year', 'month', 'day'], { year: 'numeric', month: 'numeric', day: 'numeric' }, 'timeStyle')
+	Date.prototype.toLocaleTimeString = intlDateMethod('toLocaleTimeString',
+		['hour', 'minute'], { hour: 'numeric', minute: '2-digit', second: '2-digit' }, 'dateStyle')
+	Date.prototype.toLocaleString = intlDateMethod('toLocaleString', intlFields,
+		{ year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit' })
+	globalThis.Intl = Object.freeze({ DateTimeFormat, RelativeTimeFormat })
+
 	const paramsStates = new WeakMap()
 	const urls = new WeakMap()
 	const paramsState = value => {
