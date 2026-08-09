@@ -17,13 +17,15 @@ const wire = join(dir, 'requests')
 writeFileSync(wire, '')
 
 process.env.AJO_OPS_FIFO = wire
-process.env.AJO_DB = ':memory:'
+process.env.DATABASE_PATH = ':memory:'
 process.env.AJO_TICK_MS = '3600000'
 
 const ops = await import('../src/ops')
 await import('../src/wares')
 const handler = await import('../src/(app)/handler')
 const { migrate } = await import('./database')
+const database = await import('ajo-kit/database')
+database.connect(':memory:')
 const { db } = await import('../src/data')
 
 beforeAll(async () => {

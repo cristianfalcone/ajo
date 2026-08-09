@@ -10,10 +10,10 @@
 // should fail here, now, with a message, instead of as a refused row a
 // moment later.
 
-import { randomBytes } from 'node:crypto'
-import { closeSync, constants, existsSync, openSync, writeSync } from 'node:fs'
+import { randomBase64Url, sha256Hex } from 'ajo-kit/platform'
+import { env, stat, writePipe } from 'ajo-admin-host'
 
-const FIFO = process.env.AJO_OPS_FIFO ?? '/ajo/ops/requests'
+const FIFO = env.get('AJO_OPS_FIFO') ?? '/ajo/ops/requests'
 
 export const VERBS = ['start', 'stop', 'restart', 'remove', 'activate'] as const
 export type Verb = typeof VERBS[number]
@@ -34,7 +34,10 @@ export type OpsRecord =
 	}
 
 /** True when the deploy handed this container the request FIFO. */
-export const available = () => existsSync(FIFO)
+export const available = () => {
+	try { stat(FIFO); return true }
+	catch { return false }
+}
 
 const NAME = /^[a-z0-9-]{1,32}$/
 // The minted version shape, the same pattern the agent holds it to: v plus
@@ -61,19 +64,14 @@ export function request(verb: string, app: string, arg?: string): string {
 	}
 	if (!available()) throw new Error('the operations capability is not mounted')
 
-	const id = randomBytes(8).toString('hex')
+	const id = sha256Hex(randomBase64Url(32)).slice(0, 16)
 	const line = arg === undefined
 		? `ajo.ops.request/v1\t${id}\t${verb}\t${app}\n`
 		: `ajo.ops.request/v1\t${id}\t${verb}\t${app}\t${arg}\n`
 
-	// O_NONBLOCK: an open that would otherwise wait for a reader fails with
-	// ENXIO instead. One write, well under PIPE_BUF, atomic by contract.
-	const fd = openSync(FIFO, constants.O_WRONLY | constants.O_NONBLOCK)
-	try {
-		writeSync(fd, line)
-	} finally {
-		closeSync(fd)
-	}
+	// Both faces perform one non-blocking write, well under PIPE_BUF. A FIFO
+	// with no reader therefore fails honestly with ENXIO instead of hanging.
+	writePipe(FIFO, line)
 
 	return id
 }

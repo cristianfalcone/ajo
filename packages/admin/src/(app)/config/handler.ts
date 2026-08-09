@@ -5,13 +5,12 @@
 // says so instead of quoting values it cannot verify. Changing those is
 // replacing the host image, never editing a field.
 
-import { existsSync } from 'node:fs'
-import { dirname } from 'node:path'
-import type { Head, Request } from 'ajo-kit'
+import { env, stat } from 'ajo-admin-host'
+import type { ActionContext, Head, Request, Response } from 'ajo-kit'
 import { Failure } from 'ajo-kit'
-import { emit } from 'ajo-kit/server'
 import { maxLength, object, optional, parse, pipe, string, trim } from 'ajo-kit/validate'
 import * as mailer from '../../mailer'
+import { databaseFile, dirname } from '../../path'
 import { party } from '../../wares'
 
 /** Where a setting's value came from: deployment env, or the code default. */
@@ -29,8 +28,13 @@ const Channel = object({
 const setting = (key: string, name: string, value: string): Setting => ({
 	key,
 	value,
-	source: process.env[name] === undefined ? 'default' : 'env',
+	source: env.get(name) === undefined ? 'default' : 'env',
 })
+
+const present = (path: string) => {
+	try { stat(path); return true }
+	catch { return false }
+}
 
 export async function head(): Promise<Head> {
 	return { title: 'Configuration' }
@@ -39,22 +43,23 @@ export async function head(): Promise<Head> {
 export async function page(req: Request) {
 	req.track?.('host')
 
-	const database = process.env.AJO_DB ?? './database.sqlite'
-	const state = process.env.AJO_STATE_FILE ?? '/ajo/state/host.tsv'
-	const apps = process.env.AJO_APPS_FILE ?? '/ajo/state/apps/apps.tsv'
+	const database = env.get('DATABASE_PATH') ?? './database.sqlite'
+	const state = env.get('AJO_STATE_FILE') ?? '/ajo/state/host.tsv'
+	const apps = env.get('AJO_APPS_FILE') ?? '/ajo/state/apps/apps.tsv'
+	const databaseDirectory = dirname(databaseFile(database))
 
 	return {
 		panel: [
 			setting('relying party', 'AJO_RP_ID', party.rpId),
 			setting('origins', 'AJO_ORIGINS', party.origins.join(', ')),
-			setting('port', 'PORT', process.env.PORT ?? '8080'),
-			setting('environment', 'NODE_ENV', process.env.NODE_ENV ?? 'development'),
-			setting('database', 'AJO_DB', database),
+			setting('port', 'PORT', env.get('PORT') ?? '8080'),
+			setting('environment', 'NODE_ENV', env.get('NODE_ENV') ?? 'development'),
+			setting('database', 'DATABASE_PATH', database),
 		],
 		mounts: [
-			{ path: state, present: existsSync(state) },
-			{ path: apps, present: existsSync(apps) },
-			{ path: dirname(database), present: existsSync(dirname(database)) },
+			{ path: state, present: present(state) },
+			{ path: apps, present: present(apps) },
+			{ path: databaseDirectory, present: present(databaseDirectory) },
 		] satisfies Mount[],
 		mail: mailer.view() satisfies Mail,
 	}
@@ -66,11 +71,11 @@ export const actions = {
 	// verdict out. A blank key keeps the configured one, so rotating an
 	// address never asks the Owner to retype the secret; the response is
 	// the new view — label and addresses, never the key.
-	channel: async (req: Request) => {
+	channel: async (req: Request, _res: Response, context: ActionContext) => {
 		const input = parse(Channel, req.body)
 		const outcome = mailer.install(input)
 		if (!outcome.ok) throw new Failure(400, outcome.reason)
-		emit('host')
+		context.emit('host')
 		return { mail: mailer.view() }
 	},
 

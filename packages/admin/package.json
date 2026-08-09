@@ -4,6 +4,44 @@
   "private": true,
   "type": "module",
   "description": "The Apps administration App for an ajo-server host. Part of the ajo-server product, never published to npm; versioned so a host can receive it as an update.",
+  "kit": {
+    "engine": {
+      "env": {
+        "optional": [
+          "AJO_APPS_FILE",
+          "AJO_BACKUP_RECEIPT",
+          "AJO_CERTS_FILE",
+          "AJO_DATA_FILE",
+          "AJO_IMAGES_FILE",
+          "AJO_LOGS_DIR",
+          "AJO_MAIL_FILE",
+          "AJO_OPS_FIFO",
+          "AJO_OPS_RESULT",
+          "AJO_ORIGINS",
+          "AJO_PORTS_FILE",
+          "AJO_PREVIEWS_FILE",
+          "AJO_RP_ID",
+          "AJO_SECURITY_FILE",
+          "AJO_STATE_FILE",
+          "AJO_TICK_MS"
+        ]
+      },
+      "fs": {
+        "roots": [
+          "/ajo/data",
+          "/ajo/logs",
+          "/ajo/ops",
+          "/ajo/state",
+          "/proc"
+        ]
+      },
+      "ipc": {
+        "pipes": [
+          "/ajo/ops/requests"
+        ]
+      }
+    }
+  },
   "scripts": {
     "dev": "kit dev",
     "build": "kit build",
@@ -13,6 +51,7 @@
   },
   "dependencies": {
     "ajo": "0.1.35",
+    "ajo-admin-host": "workspace:*",
     "ajo-kit": "0.1.3",
     "ajo-kit-auth": "0.1.2",
     "ajo-kit-mail": "0.1.1",

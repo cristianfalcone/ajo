@@ -2,11 +2,12 @@
 // writes pass CSRF. Both configure() calls are pure assignment — nothing here
 // opens the database or the network.
 
-import { readFileSync } from 'node:fs'
 import * as auth from 'ajo-kit-auth'
-import type { Middleware } from 'ajo-kit'
-import { db } from './data'
+import type { Bootstrap, Middleware } from 'ajo-kit'
+import { env, readText } from 'ajo-admin-host'
+import { attach, db, type DB } from './data'
 import { parseHostState, publicName } from './host'
+import * as invite from './invite'
 
 auth.configure(() => db())
 
@@ -37,29 +38,51 @@ export const partyOf = (state: string | undefined, env: { rpId?: string; origins
 }
 
 const projection = () => {
-	try { return readFileSync(process.env.AJO_STATE_FILE ?? '/ajo/state/host.tsv', 'utf8') }
+	try { return readText(env.get('AJO_STATE_FILE') ?? '/ajo/state/host.tsv') }
 	catch { return undefined }
 }
 
 export const party = partyOf(projection(), {
-	rpId: process.env.AJO_RP_ID,
-	origins: process.env.AJO_ORIGINS,
+	rpId: env.get('AJO_RP_ID'),
+	origins: env.get('AJO_ORIGINS'),
 })
 
 /** What APP_URL should be for this party, or undefined to leave it alone. */
 export const appUrlOf = (relying: { rpId: string }) =>
 	relying.rpId === 'localhost' ? undefined : `https://${relying.rpId}`
 
-// The kit's origin(req) refuses to trust a Host header in production —
-// correctly: a spoofed Host must not become the trusted origin — and asks
-// for APP_URL instead. Nothing injects env through the one launcher, so the
-// projection supplies this too, the same one road the rpId and the vhost
-// and the certificate's subject already travel. Found live 2026-08-06: the
-// first no-tunnel ceremony answered 500 on exactly this line's absence.
-// Only when absent, and never for the tunnel's localhost.
+// The Node reference historically derives APP_URL from the projection. The
+// engine validates its immutable APP_URL before this module can run, so this
+// assignment is reached only by Node and keeps that reference behavior.
 const appUrl = appUrlOf(party)
-if (!process.env.APP_URL && appUrl) process.env.APP_URL = appUrl
+if (!env.get('APP_URL') && appUrl) env.set('APP_URL', appUrl)
 
 auth.passkey.configure({ ...party, name: 'ajo-server admin' })
+
+/** Mints the Owner's one-time way in after migrations and before listening. */
+export const bootstrap: Bootstrap<DB> = async ({ db: database }) => {
+	attach(database)
+
+	const now = new Date().toISOString()
+	const accounts = await database
+		.selectFrom('users')
+		.select(({ fn }) => fn.countAll().as('total'))
+		.executeTakeFirst()
+
+	if (Number(accounts?.total ?? 0) !== 0) return
+
+	const pending = await database
+		.selectFrom('invitations')
+		.select('id')
+		.where('accepted', 'is', null)
+		.where('revoked', 'is', null)
+		.where('expiry', '>=', now)
+		.executeTakeFirst()
+
+	if (pending) return
+
+	const plain = await invite.create({ role: 'owner' })
+	console.log(`ajo_admin_bootstrap_invite\t/claim/${plain}`)
+}
 
 export default [auth.wares.session(), auth.wares.csrf] satisfies Middleware[]

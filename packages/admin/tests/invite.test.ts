@@ -1,22 +1,21 @@
-// The invitation lifecycle against a real database, and the pairing contract
-// with the bootstrap: src/invite.ts mints and redeems inside the bundle,
-// runtime/server.mjs mints the owner's first invitation outside it, and the
-// two files cannot import each other — so the token recipe is asserted
-// textually on both, and behaviorally by redeeming a token minted the
-// bootstrap's way.
+// The invitation lifecycle against a real database, including the root
+// bootstrap that now uses the same bundled invitation primitive.
 
 import { createHash, randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { beforeAll, expect, test } from 'vitest'
+import { beforeAll, expect, test, vi } from 'vitest'
 import { migrate } from './database'
 
 const app = fileURLToPath(new URL('../', import.meta.url))
 
-process.env.AJO_DB = ':memory:'
+process.env.DATABASE_PATH = ':memory:'
 
+const database = await import('ajo-kit/database')
+database.connect(':memory:')
 const { db } = await import('../src/data')
 const invite = await import('../src/invite')
+const wares = await import('../src/wares')
 
 beforeAll(async () => {
 	await migrate(db())
@@ -40,6 +39,25 @@ const credential = (user: number) => db()
 		last: null,
 	})
 	.execute()
+
+test('bootstrap mints one live Owner invitation and is idempotent', async () => {
+	const output = vi.spyOn(console, 'log').mockImplementation(() => undefined)
+	const config = { database: ':memory:', host: '127.0.0.1', port: 8080 }
+
+	await wares.bootstrap({ db: db(), config })
+	await wares.bootstrap({ db: db(), config })
+
+	const pending = await db()
+		.selectFrom('invitations')
+		.select(['role', 'accepted', 'revoked'])
+		.where('role', '=', 'owner')
+		.execute()
+
+	expect(pending).toEqual([{ role: 'owner', accepted: null, revoked: null }])
+	expect(output).toHaveBeenCalledTimes(1)
+	expect(output.mock.calls[0]?.[0]).toMatch(/^ajo_admin_bootstrap_invite\t\/claim\/ajoinv_/)
+	output.mockRestore()
+})
 
 test('a minted invitation resolves and a foreign token does not', async () => {
 	const plain = await invite.create({ role: 'owner', name: 'The Owner' })
@@ -106,8 +124,7 @@ test('expiry and revocation both kill a token', async () => {
 })
 
 test('a token minted the bootstrap way redeems through this module', async () => {
-	// The exact recipe runtime/server.mjs uses, reproduced: if either side
-	// drifts, this stops resolving.
+	// A wire-compatible token created outside the module still redeems.
 	const plain = 'ajoinv_' + randomBytes(32).toString('base64url')
 
 	await db()
@@ -126,16 +143,14 @@ test('a token minted the bootstrap way redeems through this module', async () =>
 	expect(await invite.get(plain)).toEqual({ role: 'owner', name: '', user: null })
 })
 
-test('both sides of the pairing spell the same token primitive', () => {
+test('bootstrap delegates to the one token primitive in the bundle', () => {
 	const module = readFileSync(`${app}src/invite.ts`, 'utf8')
-	const bootstrap = readFileSync(`${app}runtime/server.mjs`, 'utf8')
+	const bootstrap = readFileSync(`${app}src/wares.ts`, 'utf8')
+	const node = readFileSync(`${app}runtime/server.mjs`, 'utf8')
 
-	for (const [name, recipe] of [
-		['prefix', "'ajoinv_' + randomBytes(32).toString('base64url')"],
-		['digest', "createHash('sha256').update("],
-		['encoding', ".digest('hex')"],
-	] as const) {
-		expect(module, `src/invite.ts lost the ${name} recipe`).toContain(recipe)
-		expect(bootstrap, `runtime/server.mjs lost the ${name} recipe`).toContain(recipe)
-	}
+	expect(module).toContain("'ajoinv_' + randomBase64Url(32)")
+	expect(module).toContain('sha256Hex(token)')
+	expect(bootstrap).toContain("invite.create({ role: 'owner' })")
+	expect(node).not.toContain('randomBytes')
+	expect(node).not.toContain('createHash')
 })

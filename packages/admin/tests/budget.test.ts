@@ -48,10 +48,10 @@ const server = () => {
 // better-sqlite3: runtime/backup.mjs imports it bare, and the declaration is
 // what lets that entry (and its suite) resolve the driver in the workspace —
 // the binary already rides in transitively, so declaring it costs zero bytes.
-test('the App depends on the five public packages plus the database layer', () => {
+test('the App depends on the public packages, internal host seam, and database layer', () => {
 	const metadata = JSON.parse(read('package.json')) as { dependencies: Record<string, string> }
 
-	expect(Object.keys(metadata.dependencies).sort()).toEqual(['ajo', 'ajo-kit', 'ajo-kit-auth', 'ajo-kit-mail', 'ajo-ui-playa', 'better-sqlite3', 'kysely'])
+	expect(Object.keys(metadata.dependencies).sort()).toEqual(['ajo', 'ajo-admin-host', 'ajo-kit', 'ajo-kit-auth', 'ajo-kit-mail', 'ajo-ui-playa', 'better-sqlite3', 'kysely'])
 	expect(metadata.dependencies).not.toHaveProperty('ajo-ui')
 	expect(metadata.dependencies).not.toHaveProperty('ajo-cloves')
 })
@@ -63,6 +63,13 @@ test('only the stateless playa families are imported', () => {
 
 	expect(imports.length).toBeGreaterThan(0)
 	for (const family of imports) expect(ALLOWED, family).toContain(family)
+})
+
+test('the admin source graph reaches host APIs only through its seam', () => {
+	expect(sources()).not.toMatch(/\b(?:import|export)[^'"\n]*['"]node:/)
+	expect(sources()).not.toMatch(/['"]runtime:/)
+	expect(sources()).not.toMatch(/\bprocess\./)
+	expect(sources()).not.toMatch(/\bBuffer\./)
 })
 
 // argon2 stays out on purpose: this App authenticates with passkeys and never
@@ -140,7 +147,7 @@ test('bringing the server up never opens the database', async () => {
 
 	await execute(process.execPath, ['--input-type=module', '-e', boot], {
 		cwd: app,
-		env: { ...process.env, CI: '1', NODE_ENV: 'production', AJO_DB: `${app}.tmp/absent/absent/db.sqlite` },
+		env: { ...process.env, CI: '1', NODE_ENV: 'production', DATABASE_PATH: `${app}.tmp/absent/absent/db.sqlite` },
 		maxBuffer: 1024 * 1024,
 	})
 }, 30_000)

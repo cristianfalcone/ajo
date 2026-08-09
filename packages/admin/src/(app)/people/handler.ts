@@ -4,9 +4,8 @@
 // returns it and the row never held it; what the table lists is the hash,
 // which is an identity, not a credential.
 
-import type { Head, Request } from 'ajo-kit'
+import type { ActionContext, Head, Request, Response } from 'ajo-kit'
 import { Failure } from 'ajo-kit'
-import { emit } from 'ajo-kit/server'
 import { maxLength, object, optional, parse, pipe, string, trim } from 'ajo-kit/validate'
 import { db } from '../../data'
 import * as invite from '../../invite'
@@ -85,7 +84,7 @@ export async function page(req: Request) {
 
 export const actions = {
 
-	invite: async (req: Request) => {
+	invite: async (req: Request, _res: Response, context: ActionContext) => {
 		const input = parse(Invite, req.body)
 
 		// Data decides, not an enum in this file: a role the database does not
@@ -99,16 +98,16 @@ export const actions = {
 		if (!role) throw new Failure(400, 'Unknown role')
 
 		const token = await invite.create({ role: role.name, name: input.name })
-		emit('people')
+		context.emit('people')
 
 		return { token }
 	},
 
-	revoke: async (req: Request) => {
+	revoke: async (req: Request, _res: Response, context: ActionContext) => {
 		const input = parse(Revoke, req.body)
 
 		await invite.revoke(input.id)
-		emit('people')
+		context.emit('people')
 
 		return {}
 	},

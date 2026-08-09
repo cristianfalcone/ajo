@@ -10,9 +10,7 @@
 // ticks every five seconds to feed the rings. It pushes only when the payload
 // hash changed. Live, with zero client code.
 
-import { readFileSync, statSync, statfsSync, watch } from 'node:fs'
-import { hostname } from 'node:os'
-import { dirname } from 'node:path'
+import { env, hostname, readText, rssBytes, stat, statfs, uptimeSeconds, watchDirectory } from 'ajo-admin-host'
 import * as auth from 'ajo-kit-auth'
 import type { Head, Request, Response } from 'ajo-kit'
 import { emit } from 'ajo-kit/server'
@@ -36,28 +34,29 @@ import {
 } from '../host'
 import { cpuBusy, parseCpuStat, ring, type CpuSample, type Ring } from '../metrics'
 import { parsePortsState, type PortsRecord } from '../ports'
+import { databaseFile, dirname } from '../path'
 
-const STATE = process.env.AJO_STATE_FILE ?? '/ajo/state/host.tsv'
-const APPS = process.env.AJO_APPS_FILE ?? '/ajo/state/apps/apps.tsv'
-const OPS = process.env.AJO_OPS_RESULT ?? '/ajo/state/ops/last.tsv'
-const DATA = process.env.AJO_DATA_FILE ?? '/ajo/state/data/data.tsv'
-const IMAGES = process.env.AJO_IMAGES_FILE ?? '/ajo/state/images/images.tsv'
-const PORTS = process.env.AJO_PORTS_FILE ?? '/ajo/state/ports/ports.tsv'
-const CERTS = process.env.AJO_CERTS_FILE ?? '/ajo/state/certs/certs.tsv'
-const SECURITY = process.env.AJO_SECURITY_FILE ?? '/ajo/state/security/security.tsv'
-const PREVIEWS = process.env.AJO_PREVIEWS_FILE ?? '/ajo/state/previews/previews.tsv'
+const STATE = env.get('AJO_STATE_FILE') ?? '/ajo/state/host.tsv'
+const APPS = env.get('AJO_APPS_FILE') ?? '/ajo/state/apps/apps.tsv'
+const OPS = env.get('AJO_OPS_RESULT') ?? '/ajo/state/ops/last.tsv'
+const DATA = env.get('AJO_DATA_FILE') ?? '/ajo/state/data/data.tsv'
+const IMAGES = env.get('AJO_IMAGES_FILE') ?? '/ajo/state/images/images.tsv'
+const PORTS = env.get('AJO_PORTS_FILE') ?? '/ajo/state/ports/ports.tsv'
+const CERTS = env.get('AJO_CERTS_FILE') ?? '/ajo/state/certs/certs.tsv'
+const SECURITY = env.get('AJO_SECURITY_FILE') ?? '/ajo/state/security/security.tsv'
+const PREVIEWS = env.get('AJO_PREVIEWS_FILE') ?? '/ajo/state/previews/previews.tsv'
 // The filesystem the disk rule watches: the data leaf rides the host's root
 // filesystem, so statfs on it measures the disk that actually fills.
-const DB = process.env.AJO_DB ?? '/ajo/data/admin.sqlite'
+const DB = databaseFile(env.get('DATABASE_PATH') ?? './database.sqlite')
 const DATA_DIR = dirname(DB)
 // backup.mjs writes this beside the database after every verified export.
-const BACKUP_RECEIPT = process.env.AJO_BACKUP_RECEIPT ?? `${DATA_DIR}/backup-receipt.tsv`
+const BACKUP_RECEIPT = env.get('AJO_BACKUP_RECEIPT') ?? `${DATA_DIR}/backup-receipt.tsv`
 
 // Each source is wrapped on its own. A source that fails yields undefined, which
 // the screen renders as an em dash; it never throws the request, and it never
 // degrades into a zero.
 const read = (path: string) => {
-	try { return readFileSync(path, 'utf8') }
+	try { return readText(path) }
 	catch { return undefined }
 }
 
@@ -79,7 +78,7 @@ const of = <T>(path: string, parse: (text: string) => T | undefined) => {
 // its own net too: the projection cron rewrites apps.tsv every minute even
 // when no event fired.
 const DEBOUNCE_MS = 100
-const TICK_MS = Number(process.env.AJO_TICK_MS ?? '') || 5_000
+const TICK_MS = Number(env.get('AJO_TICK_MS') ?? '') || 5_000
 const SPAN = 360
 
 // The singleton lives on globalThis so a dev reload finds the running
@@ -114,9 +113,7 @@ const live = shared.__ajoAdminLive ??= (() => {
 	}
 	for (const dir of new Set([dirname(STATE), dirname(APPS), dirname(OPS), dirname(DATA), dirname(IMAGES), dirname(PORTS), dirname(CERTS), dirname(SECURITY), dirname(PREVIEWS)])) {
 		try {
-			const watcher = watch(dir, poke)
-			watcher.on('error', () => { /* the sampler tick covers it */ })
-			watcher.unref?.()
+			watchDirectory(dir, poke)
 		} catch {
 			// Directory absent (dev without the state mount): the tick still emits.
 		}
@@ -126,24 +123,25 @@ const live = shared.__ajoAdminLive ??= (() => {
 	// the data leaf's directory. Absent (dev without the mount) is absent.
 	const disk = () => {
 		try {
-			const stat = statfsSync(DATA_DIR)
-			return { free: Number(stat.bavail) * Number(stat.bsize), total: Number(stat.blocks) * Number(stat.bsize) }
+			const disk = statfs(DATA_DIR)
+			return { free: disk.freeBytes, total: disk.totalBytes }
 		} catch {
 			return undefined
 		}
 	}
 
 	// The backup reading: the receipt's epoch when one exists, and the
-	// database's birth time so a host that never exported can still owe one.
-	// A filesystem that cannot report birth reports nothing — the safe
-	// direction is silence, never a guessed age.
+	// database's age so a host that never exported can still owe one. Node
+	// retains the former birth-time reading; the engine uses its only bounded
+	// timestamp, mtime, as the conservative portable fallback.
 	const backup = (): alerts.Reading['backup'] => {
 		const text = read(BACKUP_RECEIPT)
 		const taken = text === undefined ? undefined : alerts.parseBackupReceipt(text)
 		let dataBorn: number | undefined
 		try {
-			const born = statSync(DB).birthtimeMs
-			dataBorn = born > 0 ? Math.floor(born / 1000) : undefined
+			const file = stat(DB)
+			const born = file.birthtime ?? file.mtime
+			dataBorn = born > 0 ? Math.floor(born) : undefined
 		} catch {
 			dataBorn = undefined
 		}
@@ -261,8 +259,8 @@ export async function page(req: Request): Promise<Data> {
 		operable: ops.available(),
 		self: {
 			name: hostname(),
-			uptime: process.uptime(),
-			rss: process.memoryUsage.rss(),
+			uptime: uptimeSeconds(),
+			rss: rssBytes(),
 		},
 		memory: of('/proc/meminfo', parseMeminfo),
 		load: of('/proc/loadavg', parseLoadavg),

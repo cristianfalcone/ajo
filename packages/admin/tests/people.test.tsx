@@ -8,9 +8,11 @@ import { render } from 'ajo/html'
 import { beforeAll, expect, test } from 'vitest'
 import { migrate } from './database'
 
-process.env.AJO_DB = ':memory:'
+process.env.DATABASE_PATH = ':memory:'
 process.env.AJO_TICK_MS = '3600000'
 
+const database = await import('ajo-kit/database')
+database.connect(':memory:')
 const { db } = await import('../src/data')
 await import('../src/wares')
 const invite = await import('../src/invite')
@@ -21,6 +23,8 @@ const { default: Screen } = await import('../src/(app)/people/page')
 type Request = Parameters<typeof people.page>[0]
 
 const request = (body: unknown = {}) => ({ body, headers: {}, socket: {} }) as unknown as Request
+const context = { emit: () => { /* topic sink */ } }
+const respond = {} as never
 
 const failure = async (work: Promise<unknown>) => {
 	try {
@@ -80,26 +84,26 @@ test('the loader projects accounts with role and passkey count, and only live in
 })
 
 test('minting returns the token exactly once, and an unknown role cannot be invited into existence', async () => {
-	const minted = await people.actions.invite(request({ name: ' Ana ', role: 'developer' })) as { token: string }
+	const minted = await people.actions.invite(request({ name: ' Ana ', role: 'developer' }), respond, context) as { token: string }
 
 	expect(minted.token).toMatch(/^ajoinv_/)
 	expect((await invite.get(minted.token))?.role).toBe('developer')
 
-	const refused = await failure(people.actions.invite(request({ name: '', role: 'root' })))
+	const refused = await failure(people.actions.invite(request({ name: '', role: 'root' }), respond, context))
 	expect(refused.status).toBe(400)
 	expect(refused.message).toBe('Unknown role')
 })
 
 test('revoking a pending invitation kills its token', async () => {
-	const minted = await people.actions.invite(request({ name: '', role: 'developer' })) as { token: string }
+	const minted = await people.actions.invite(request({ name: '', role: 'developer' }), respond, context) as { token: string }
 
-	await people.actions.revoke(request({ id: invite.identity(minted.token) }))
+	await people.actions.revoke(request({ id: invite.identity(minted.token) }), respond, context)
 
 	expect(await invite.get(minted.token)).toBeNull()
 })
 
 test('the rendered screen never carries a token: not in rows, not anywhere', async () => {
-	const minted = await people.actions.invite(request({ name: 'Band Check', role: 'developer' })) as { token: string }
+	const minted = await people.actions.invite(request({ name: 'Band Check', role: 'developer' }), respond, context) as { token: string }
 	const data = await people.page(request())
 
 	const html = render(<Screen params={{}} loading={false} data={data} />)

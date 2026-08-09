@@ -10,8 +10,10 @@ import { migrate } from './database'
 
 fileURLToPath(new URL('../', import.meta.url))
 
-process.env.AJO_DB = ':memory:'
+process.env.DATABASE_PATH = ':memory:'
 
+const database = await import('ajo-kit/database')
+database.connect(':memory:')
 const { db } = await import('../src/data')
 // Configures the auth store and the relying party — the same module the
 // server composes in front of every route.

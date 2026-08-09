@@ -1,0 +1,13 @@
+{
+  "name": "ajo-admin-host",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "ajo": "./src/ajo.js",
+      "default": "./src/node.js"
+    }
+  }
+}

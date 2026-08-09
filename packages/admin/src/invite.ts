@@ -5,12 +5,10 @@
 // flow never faced (two round trips instead of one atomic accept), and the
 // package should not generalize from a single consumer.
 //
-// The token protocol is shared with the bootstrap in runtime/server.mjs, which
-// cannot import this module (it runs outside the bundle): 32 random bytes,
-// base64url on the wire, stored as the sha256 hex. tests/invite.test.ts pins
-// the recipe on both files so they cannot drift apart.
+// The bootstrap calls this same module, so every invitation has one token
+// protocol: 32 random bytes, base64url on the wire, stored as the sha256 hex.
 
-import { createHash, randomBytes } from 'node:crypto'
+import { randomBase64Url, sha256Hex } from 'ajo-kit/platform'
 import { db } from './data'
 
 const day = 24 * 60 * 60 * 1000
@@ -23,10 +21,10 @@ const stamp = (at = Date.now()) => new Date(at).toISOString()
  * a log or a chat the way a bare base64url blob never would, and the hash
  * covers the whole string, prefix included.
  */
-export const generate = () => 'ajoinv_' + randomBytes(32).toString('base64url')
+export const generate = () => 'ajoinv_' + randomBase64Url(32)
 
 /** The stored identity of a token: sha256 hex of the exact wire string. */
-export const identity = (token: string) => createHash('sha256').update(token).digest('hex')
+export const identity = (token: string) => sha256Hex(token)
 
 export type Invitation = {
 	role: string

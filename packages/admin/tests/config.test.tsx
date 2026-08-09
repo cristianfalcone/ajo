@@ -6,7 +6,7 @@
 import { render } from 'ajo/html'
 import { afterAll, expect, test } from 'vitest'
 
-process.env.AJO_DB = ':memory:'
+process.env.DATABASE_PATH = ':memory:'
 // PORT is the env-provenance probe: nothing else in the suite reads it, so it
 // cannot leak meaning into another test file sharing this worker.
 process.env.PORT = '9999'
@@ -20,6 +20,7 @@ afterAll(() => {
 })
 
 type Request = Parameters<typeof config.page>[0]
+const context = { emit: () => { /* topic sink */ } }
 
 test('the gate: config:manage passes, an empty ability set is refused', () => {
 	const next = () => { /* reached only when admitted */ }
@@ -87,7 +88,7 @@ test('the mail card renders the form, and the probe promises a real mail', async
 
 test('the channel action refuses bad addresses with the reason, not a stack', async () => {
 	try {
-		await config.actions.channel({ body: { key: 'k', from: 'Ajo <a@b.dev>', to: 'x@y.dev' } } as never)
+		await config.actions.channel({ body: { key: 'k', from: 'Ajo <a@b.dev>', to: 'x@y.dev' } } as never, {} as never, context)
 		throw new Error('expected a refusal')
 	} catch (error) {
 		expect((error as { status?: number }).status).toBe(400)
@@ -97,7 +98,7 @@ test('the channel action refuses bad addresses with the reason, not a stack', as
 
 test('the channel action cannot write where no data leaf exists, and says so', async () => {
 	try {
-		await config.actions.channel({ body: { key: 're_1', from: 'a@b.dev', to: 'x@y.dev' } } as never)
+		await config.actions.channel({ body: { key: 're_1', from: 'a@b.dev', to: 'x@y.dev' } } as never, {} as never, context)
 		throw new Error('expected a refusal')
 	} catch (error) {
 		expect((error as { status?: number }).status).toBe(400)

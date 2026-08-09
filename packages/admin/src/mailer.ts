@@ -9,12 +9,12 @@
 // production nothing is sent and the panel says so; in development the
 // capture transport stands in so the whole machinery runs.
 
-import { readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { env, readText, writeAtomic } from 'ajo-admin-host'
 import { configure, deliver } from 'ajo-kit-mail'
 import { capture } from 'ajo-kit-mail/capture'
 import { http } from 'ajo-kit-mail/http'
 
-const FILE = process.env.AJO_MAIL_FILE ?? '/ajo/data/mail.json'
+const FILE = env.get('AJO_MAIL_FILE') ?? '/ajo/data/mail.json'
 
 /** The one provider wired so far. The shape leaves room for a second. */
 export type MailConfig = {
@@ -78,7 +78,7 @@ const NOTHING = Symbol('no file')
 /** Reads the configuration and (re)installs the transport when it changed. */
 const arm = (): Channel => {
 	let raw: string | symbol
-	try { raw = readFileSync(FILE, 'utf8') }
+	try { raw = readText(FILE) }
 	catch { raw = NOTHING }
 
 	if (raw === seen) return active
@@ -88,7 +88,7 @@ const arm = (): Channel => {
 	if (config) {
 		configure({ transport: resend(config), from: config.from })
 		active = { label: config.provider, from: config.from, to: config.to }
-	} else if (process.env.NODE_ENV !== 'production') {
+	} else if (env.get('NODE_ENV') !== 'production') {
 		configure({ transport: capture({ log: true }), from: { address: 'alerts@ajo.test', name: 'Ajo Alerts' } })
 		active = { label: 'capture (dev)', from: 'alerts@ajo.test', to: 'owner@ajo.test' }
 	} else {
@@ -125,7 +125,7 @@ export const install = (input: { key?: string; from: string; to: string }): { ok
 	let key = input.key
 	if (!key) {
 		let raw: string | undefined
-		try { raw = readFileSync(FILE, 'utf8') } catch { raw = undefined }
+		try { raw = readText(FILE) } catch { raw = undefined }
 		key = raw === undefined ? undefined : parseMailConfig(raw)?.key
 	}
 	if (!key) return { ok: false, reason: 'a key is required the first time' }
@@ -133,12 +133,9 @@ export const install = (input: { key?: string; from: string; to: string }): { ok
 	if (!parseMailConfig(candidate)) {
 		return { ok: false, reason: 'addresses must be bare (alerts@mail.ajo.dev), the key clean' }
 	}
-	const staged = `${FILE}.staging`
 	try {
-		writeFileSync(staged, candidate, { mode: 0o600 })
-		renameSync(staged, FILE)
+		writeAtomic(FILE, candidate)
 	} catch {
-		try { unlinkSync(staged) } catch { /* nothing staged */ }
 		return { ok: false, reason: 'cannot write the channel file' }
 	}
 	seen = undefined

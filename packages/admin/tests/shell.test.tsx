@@ -9,11 +9,13 @@ import { render } from 'ajo/html'
 import { beforeAll, expect, test } from 'vitest'
 import { migrate } from './database'
 
-process.env.AJO_DB = ':memory:'
+process.env.DATABASE_PATH = ':memory:'
 // Park the sampler tick beyond the suite: importing the handler starts it,
 // and a live tick would make emits unattributable (same rule as live.test).
 process.env.AJO_TICK_MS = '3600000'
 
+const database = await import('ajo-kit/database')
+database.connect(':memory:')
 const { db } = await import('../src/data')
 const auth = await import('ajo-kit-auth')
 await import('../src/wares')

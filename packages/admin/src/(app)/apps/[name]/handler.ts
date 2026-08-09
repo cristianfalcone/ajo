@@ -7,8 +7,7 @@
 // per-App directory watcher emits on it when conmon writes. The `host` topic
 // is tracked too, so the row updates when the apps projection republishes.
 
-import { closeSync, fstatSync, openSync, readFileSync, readSync, watch, type FSWatcher } from 'node:fs'
-import { join } from 'node:path'
+import { env, readRange, readText, stat, watchDirectory } from 'ajo-admin-host'
 import type { Head, Request } from 'ajo-kit'
 import { Failure } from 'ajo-kit'
 import { emit } from 'ajo-kit/server'
@@ -20,13 +19,14 @@ import { parseUsageState, type UsageRecord } from '../../../usage'
 import { parseHostState, publicName } from '../../../host'
 import { parsePortsState, type PortsRecord } from '../../../ports'
 import { operate } from '../../operate'
+import { join } from '../../../path'
 
-const APPS = process.env.AJO_APPS_FILE ?? '/ajo/state/apps/apps.tsv'
-const LOGS = process.env.AJO_LOGS_DIR ?? '/ajo/logs'
-const DATA = process.env.AJO_DATA_FILE ?? '/ajo/state/data/data.tsv'
-const IMAGES = process.env.AJO_IMAGES_FILE ?? '/ajo/state/images/images.tsv'
-const STATE = process.env.AJO_STATE_FILE ?? '/ajo/state/host.tsv'
-const PORTS = process.env.AJO_PORTS_FILE ?? '/ajo/state/ports/ports.tsv'
+const APPS = env.get('AJO_APPS_FILE') ?? '/ajo/state/apps/apps.tsv'
+const LOGS = env.get('AJO_LOGS_DIR') ?? '/ajo/logs'
+const DATA = env.get('AJO_DATA_FILE') ?? '/ajo/state/data/data.tsv'
+const IMAGES = env.get('AJO_IMAGES_FILE') ?? '/ajo/state/images/images.tsv'
+const STATE = env.get('AJO_STATE_FILE') ?? '/ajo/state/host.tsv'
+const PORTS = env.get('AJO_PORTS_FILE') ?? '/ajo/state/ports/ports.tsv'
 
 // The exact shape port-claim holds names to: `<app>` or `<env>.<app>`, one
 // dot at most, every segment a valid label. A URL segment that does not
@@ -39,25 +39,18 @@ const NAME = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,3
 const WINDOW_BYTES = 64 * 1024
 
 const read = (path: string) => {
-	try { return readFileSync(path, 'utf8') }
+	try { return readText(path) }
 	catch { return undefined }
 }
 
 /** Tails the log without loading the whole capped file into memory. */
 const tail = (path: string): LogView => {
-	let fd: number
-	try { fd = openSync(path, 'r') }
-	catch { return { kind: 'missing' } }
 	try {
-		const size = fstatSync(fd).size
+		const size = stat(path).size
 		const start = Math.max(0, size - WINDOW_BYTES)
-		const buffer = Buffer.alloc(Math.min(size, WINDOW_BYTES))
-		const got = readSync(fd, buffer, 0, buffer.length, start)
-		return parseLogWindow(buffer.toString('utf8', 0, got), size, start === 0)
+		return parseLogWindow(readRange(path, start, Math.min(size, WINDOW_BYTES)), size, start === 0)
 	} catch {
 		return { kind: 'missing' }
-	} finally {
-		closeSync(fd)
 	}
 }
 
@@ -66,7 +59,7 @@ const tail = (path: string): LogView => {
 // ones. conmon's writes are chatty, so the debounce is wider than the state
 // watchers'; the emit is per-App, so only this route's open loaders re-run.
 const DEBOUNCE_MS = 300
-type LogWatchers = { watchers: Map<string, FSWatcher>; channel: { emit: typeof emit } }
+type LogWatchers = { watchers: Map<string, () => void>; channel: { emit: typeof emit } }
 const shared = globalThis as { __ajoAdminLogWatch?: LogWatchers }
 const live = shared.__ajoAdminLogWatch ??= { watchers: new Map(), channel: { emit } }
 live.channel.emit = emit
@@ -75,7 +68,7 @@ const observe = (name: string) => {
 	if (live.watchers.has(name)) return
 	try {
 		let settle: ReturnType<typeof setTimeout> | undefined
-		const watcher = watch(join(LOGS, name), () => {
+		const dispose = watchDirectory(join(LOGS, name), () => {
 			if (settle) return
 			settle = setTimeout(() => {
 				settle = undefined
@@ -83,15 +76,7 @@ const observe = (name: string) => {
 			}, DEBOUNCE_MS)
 			settle.unref?.()
 		})
-		watcher.on('error', () => {
-			// A dying watcher (inotify exhaustion, directory gone) must not
-			// leave a stale entry claiming coverage: drop it so the next
-			// visit re-arms, and the sampler-driven host beat still ticks.
-			watcher.close()
-			live.watchers.delete(name)
-		})
-		watcher.unref?.()
-		live.watchers.set(name, watcher)
+		live.watchers.set(name, dispose)
 	} catch {
 		// Directory absent: the App predates the log leaf, or the logs mount
 		// is not there. The view says so; the next visit tries again.
@@ -113,7 +98,7 @@ export type Detail = {
 	site?: string
 }
 
-const OPS = process.env.AJO_OPS_RESULT ?? '/ajo/state/ops/last.tsv'
+const OPS = env.get('AJO_OPS_RESULT') ?? '/ajo/state/ops/last.tsv'
 
 export async function page(req: Request): Promise<Detail> {
 	const name = String(req.params.name ?? '')

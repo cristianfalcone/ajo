@@ -4,6 +4,14 @@ settings:
   autoInstallPeers: false
   excludeLinksFromLockfile: false
 
+overrides:
+  ajo-kit: file:.tarballs/ajo-kit-0.1.3.tgz
+  ajo-kit-auth: file:.tarballs/ajo-kit-auth-0.1.2.tgz
+  ajo-kit-mail: file:.tarballs/ajo-kit-mail-0.1.1.tgz
+  ajo-cloves: file:.tarballs/ajo-cloves-0.1.1.tgz
+  ajo-ui: file:.tarballs/ajo-ui-0.1.1.tgz
+  ajo-ui-playa: file:.tarballs/ajo-ui-playa-0.1.1.tgz
+
 importers:
 
   .: {}
@@ -13,18 +21,21 @@ importers:
       ajo:
         specifier: 0.1.35
         version: 0.1.35
+      ajo-admin-host:
+        specifier: workspace:*
+        version: link:../admin-host
       ajo-kit:
-        specifier: 0.1.3
-        version: 0.1.3(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))
+        specifier: file:../../.tarballs/ajo-kit-0.1.3.tgz
+        version: file:.tarballs/ajo-kit-0.1.3.tgz(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))
       ajo-kit-auth:
-        specifier: 0.1.2
-        version: 0.1.2(ajo-kit@0.1.3(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0)))
+        specifier: file:../../.tarballs/ajo-kit-auth-0.1.2.tgz
+        version: file:.tarballs/ajo-kit-auth-0.1.2.tgz(ajo-kit@file:.tarballs/ajo-kit-0.1.3.tgz(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0)))
       ajo-kit-mail:
-        specifier: 0.1.1
-        version: 0.1.1(ajo-kit@0.1.3(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0)))
+        specifier: file:../../.tarballs/ajo-kit-mail-0.1.1.tgz
+        version: file:.tarballs/ajo-kit-mail-0.1.1.tgz(ajo-kit@file:.tarballs/ajo-kit-0.1.3.tgz(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0)))
       ajo-ui-playa:
-        specifier: 0.1.1
-        version: 0.1.1(ajo@0.1.35)(unocss@66.7.2(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0)))
+        specifier: file:../../.tarballs/ajo-ui-playa-0.1.1.tgz
+        version: file:.tarballs/ajo-ui-playa-0.1.1.tgz(ajo@0.1.35)(unocss@66.7.2(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0)))
       better-sqlite3:
         specifier: 12.11.1
         version: 12.11.1
@@ -53,6 +64,8 @@ importers:
       vitest:
         specifier: 4.1.9
         version: 4.1.9(@types/node@25.9.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))
+
+  packages/admin-host: {}
 
   packages/ajo-kit-server:
     devDependencies:
@@ -117,11 +130,12 @@ packages:
   '@jridgewell/trace-mapping@0.3.31':
     resolution: {integrity: sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw==}
 
-  '@napi-rs/wasm-runtime@1.1.6':
-    resolution: {integrity: sha512-ZLv/JdUfkvOy9eCnnBaGfiO+XimbjebAeO+MRQqD/B+FR1tnRN0tpKSJHRbE8sFfS6aqsXZ67TQjfwfsxULVbg==}
+  '@napi-rs/wasm-runtime@1.2.2':
+    resolution: {integrity: sha512-JfB4kuJQjaoHuCTseIINHtHWeJnvgEcxjwA5t/Y00ZgaOO1Crz3fjT/p8kT28zA/Caz7oiUMn3d6H2yOVCVwuw==}
+    engines: {node: ^20.19.0 || ^22.13.0 || >=23.5.0}
     peerDependencies:
-      '@emnapi/core': ^1.7.1
-      '@emnapi/runtime': ^1.7.1
+      '@emnapi/core': ^1.7.1 || ^2.0.0-alpha.3
+      '@emnapi/runtime': ^1.7.1 || ^2.0.0-alpha.3
 
   '@oxc-parser/binding-android-arm-eabi@0.131.0':
     resolution: {integrity: sha512-t2xicr9pfzkSRYx5aPqZqlLaayIwJTqgQ81Jor31Xep2nGyL2Aq3d0K5wOfeR7VevaSdxaS9dzSQP9xDwn8fDg==}
@@ -259,13 +273,6 @@ packages:
   '@phc/format@1.0.0':
     resolution: {integrity: sha512-m7X9U6BG2+J+R1lSOdCiITLLrxm+cWlNI3HUFA92oLO77ObGNzaKdh8pMLqdZcshtkKuV84olNNXDfMc4FezBQ==}
     engines: {node: '>=10'}
-
-  '@polka/parse@1.0.0-next.28':
-    resolution: {integrity: sha512-ONgPWMIQXQTpVAzIvINrQfwLrhU+OQ/tpj2D/3a7U7p/QBK+8rI248YIPQg0K8hW891jX3B6W5d9/vCeYD3FdQ==}
-
-  '@polka/send@1.0.0-next.28':
-    resolution: {integrity: sha512-dmDOQD322UiNvlPR7/ugq3bM4JSvZsr27lXs6QE6EBwvvaPyoNfYu5y7cBQ6C8/UnXzBqxhpItNEkUqnkOShtA==}
-    engines: {node: '>=6'}
 
   '@polka/url@1.0.0-next.29':
     resolution: {integrity: sha512-wwQAWhWSuHaag8c4q/KN/vCoeOJYshAIvMQwD4GpSb3OiZklFfvAgmj0VCBBImRpuF/aFgIRzllXlVX93Jevww==}
@@ -490,25 +497,28 @@ packages:
   '@vitest/utils@4.1.9':
     resolution: {integrity: sha512-A51o8ymO5PpqlWNnBP9ZHPXDIpuMtTLlGSjN7la4US+LJzoUMyhwjA5QXlm39JexgwHKW4Xjs8Z2d3dLCXOeuA==}
 
-  acorn@8.17.0:
-    resolution: {integrity: sha512-xRQbDb9BnwDafYNn6Vwl839DYVjqXYb1XVGtWAZ1kcDc6iwAL4hg3B1dZlRiuENFeO2H53gFG3in621AdERVAg==}
+  acorn@8.18.0:
+    resolution: {integrity: sha512-lGq+9yr1/GuAWaVYIHRjvvySG5/4VfKIvC8EWxStPdcDh/Ka7FG3twP6v4d5BkravUilhIAsG4Qj83t02LWUPQ==}
     engines: {node: '>=0.4.0'}
     hasBin: true
 
-  ajo-cloves@0.1.1:
-    resolution: {integrity: sha512-/5JkzOCZXVfXtSspkVnPErv9+AqIRl/bZ+kd9wkpAgYGc6IB6SsTGmWpp1cn5v6Qt8jmbmzAmOptNFTXztplDQ==}
+  ajo-cloves@file:.tarballs/ajo-cloves-0.1.1.tgz:
+    resolution: {integrity: sha512-/5JkzOCZXVfXtSspkVnPErv9+AqIRl/bZ+kd9wkpAgYGc6IB6SsTGmWpp1cn5v6Qt8jmbmzAmOptNFTXztplDQ==, tarball: file:.tarballs/ajo-cloves-0.1.1.tgz}
+    version: 0.1.1
     engines: {node: '>=22.18.0'}
     peerDependencies:
       ajo: ^0.1.35
 
-  ajo-kit-auth@0.1.2:
-    resolution: {integrity: sha512-7pXZZEf+m8z9wWnxRQQLXHC4E7CieUKFakAfTI2FPCROH4iHahTjfxeRsTvh8owjOk/r2RzjzTELvCKsInsX8Q==}
+  ajo-kit-auth@file:.tarballs/ajo-kit-auth-0.1.2.tgz:
+    resolution: {integrity: sha512-5JvfqEFXrCN6MsgPojuk+cL1L7t2JIvczlgolNl4MLL9GuvdCnDk8o+koUd+AYh4GAsDuh03Bw868q3RTeU2ow==, tarball: file:.tarballs/ajo-kit-auth-0.1.2.tgz}
+    version: 0.1.2
     engines: {node: '>=22.18.0'}
     peerDependencies:
       ajo-kit: ^0.1.3
 
-  ajo-kit-mail@0.1.1:
-    resolution: {integrity: sha512-o0kLJej4w5KEXqS6dNkUGzZ3AP/zqpiFBD541qvWW6eUtbwVNT/q3XJquzYrkKfExTETmSL/mQ0NUNs78RLFbw==}
+  ajo-kit-mail@file:.tarballs/ajo-kit-mail-0.1.1.tgz:
+    resolution: {integrity: sha512-I2qvbBsiSY99Cyw8p7wrk0Rd/1hxJdOjqNca1OT+6y299+4zt2m4sxV3UMgaZpO8ZAqA9JpbIiXdb62Dj0Mlrg==, tarball: file:.tarballs/ajo-kit-mail-0.1.1.tgz}
+    version: 0.1.1
     engines: {node: '>=22.18.0'}
     peerDependencies:
       ajo-kit: ^0.1.3
@@ -517,23 +527,26 @@ packages:
       nodemailer:
         optional: true
 
-  ajo-kit@0.1.3:
-    resolution: {integrity: sha512-NeAat4UHGQGBCwIRdN7rAyeP/y9cx+J71hMiPN57iox31Fz0lv2zYnYBrIwpmdbVarhKFp/v7DoSkkVU36KO2w==}
+  ajo-kit@file:.tarballs/ajo-kit-0.1.3.tgz:
+    resolution: {integrity: sha512-mPd/VS2uS11TrK6MHFFf6x125nJ4wJjCBYUIw20/0T4OjcCMbiNCvW0kzA8a8PsrzFGhIAVt+4evLfdY5kSaxQ==, tarball: file:.tarballs/ajo-kit-0.1.3.tgz}
+    version: 0.1.3
     engines: {node: '>=22.18.0'}
     hasBin: true
     peerDependencies:
       ajo: ^0.1.35
       vite: ^8.0.16
 
-  ajo-ui-playa@0.1.1:
-    resolution: {integrity: sha512-6bA8D2O6KClwDvMzB2NCfeDtBlZ45t3FO6PpbhGbLw6lsHFy67tCVvQtmRzD+draApQhGNCuG+0HQx4jDCfXOQ==}
+  ajo-ui-playa@file:.tarballs/ajo-ui-playa-0.1.1.tgz:
+    resolution: {integrity: sha512-6bA8D2O6KClwDvMzB2NCfeDtBlZ45t3FO6PpbhGbLw6lsHFy67tCVvQtmRzD+draApQhGNCuG+0HQx4jDCfXOQ==, tarball: file:.tarballs/ajo-ui-playa-0.1.1.tgz}
+    version: 0.1.1
     engines: {node: '>=22.18.0'}
     peerDependencies:
       ajo: ^0.1.35
       unocss: 66.7.2
 
-  ajo-ui@0.1.1:
-    resolution: {integrity: sha512-BNUlJjPyflwpe6i7XSQBWl6HqL2ftr3OajEDPTHCo5H3Cg3YNiE7SIwNYAH3R4hwvc7A8rfkHarYchFtte/Euw==}
+  ajo-ui@file:.tarballs/ajo-ui-0.1.1.tgz:
+    resolution: {integrity: sha512-BNUlJjPyflwpe6i7XSQBWl6HqL2ftr3OajEDPTHCo5H3Cg3YNiE7SIwNYAH3R4hwvc7A8rfkHarYchFtte/Euw==, tarball: file:.tarballs/ajo-ui-0.1.1.tgz}
+    version: 0.1.1
     engines: {node: '>=22.18.0'}
     peerDependencies:
       ajo: ^0.1.35
@@ -628,8 +641,8 @@ packages:
     resolution: {integrity: sha512-Btj2BOOO83o3WyH59e8MgXsxEQVcarkUOpEYrubB0urwnN10yQ364rsiByU11nZlqWYZm05i/of7io4mzihBtQ==}
     engines: {node: '>=8'}
 
-  devalue@5.8.2:
-    resolution: {integrity: sha512-DObPPAfdtFbXjxLqK8s2Xk9ZuWz5+ZoFEhC7J76es4GU/rEiXwHTmbImoCdyoCOcBH1UF3+Cz6Z2sYD4hyl5TA==}
+  devalue@5.9.0:
+    resolution: {integrity: sha512-RWrqdArjvPbsATEhOPUo6Wndc/iWnkWKlhIrdlF3zMMYo/c3CVtoaVAyLtWxz5h8nSlkHzxnzV2uLydPXmtF+A==}
 
   dotenv@17.4.2:
     resolution: {integrity: sha512-nI4U3TottKAcAD9LLud4Cb7b2QztQMUEfHbvhTH09bqXTxnSie8WnjPALV/WMCrJZ6UV/qHJ6L03OqO3LcdYZw==}
@@ -809,8 +822,8 @@ packages:
     resolution: {integrity: sha512-Y3wQdFg2Va6etvQ5I82yUhGdsKrcYox6p7FfL1LbK2J4V01F9TGlepTIhnK24t7koZibmg82KGglhA1XK5IsLQ==}
     engines: {node: '>=10'}
 
-  nanoid@3.3.16:
-    resolution: {integrity: sha512-bzlKTyNJ7+LdGIIwy8ijFpIqEQIvafahV7eYykJ8Cvh42EdJeODoJ6gUJXpQJvej1BddH8OqTXZNE/KfbWAu8Q==}
+  nanoid@3.3.18:
+    resolution: {integrity: sha512-DTg4MJbGMWkfi6VZFdNt2/caMbQy4Ou+Op/hJQvGEWcnVfoA1QA+xzRKAzw9jD6+GVOOeYr/mIcuDSdug6F6+w==}
     engines: {node: ^10 || ^12 || ^13.7 || ^14 || >=15.0.1}
     hasBin: true
 
@@ -825,8 +838,8 @@ packages:
     resolution: {integrity: sha512-W5ZNO5KRPB5TkYmGVD9F6YqhsglXJzE6etpbmT+f6EQElhiX/UTG551cnsRGvLG3fyZEg9HwaDmNmj5nwJ4z9g==}
     engines: {node: '>=10'}
 
-  node-addon-api@8.9.0:
-    resolution: {integrity: sha512-ekZMeaaIzSQTSpr7X2X3iJM7lTzgnx8ahAG9pJfT/7+14mlEM8ZYQ9cgCDvSSRbReFK0oHli3WrZdCiRsgAT9Q==}
+  node-addon-api@8.9.1:
+    resolution: {integrity: sha512-4eUQWVPCUUUiBjLnHS3cXWeC6ryoPUc0U3rP7IuzapoGbzMqd/r6KKO0clr0b+snQhsrueFEhCZDdK+LK7hxKg==}
     engines: {node: ^18 || ^20 || >= 21}
 
   node-fetch-native@1.6.7:
@@ -882,8 +895,8 @@ packages:
     resolution: {integrity: sha512-ryc8D/B5E/YnlWHkNMnRvNntPc4GwU1/+iDBjiXVz1SUjDRqlxYX5Ic0IaDLA/cQ+g7/x+jUzEjv2K16u1J+wA==}
     engines: {node: '>=8'}
 
-  postcss@8.5.23:
-    resolution: {integrity: sha512-g50586zr4bZmwFiTlflMu8E0bDTb5I5gertgwAKmsdUlTQIhZtunzUlD1WSzwcVWPoAVpsrA6vlfCD7oXvRwgg==}
+  postcss@8.5.26:
+    resolution: {integrity: sha512-u82N74LFzG8ca+dD8puPnplTXoGH4fTPpVGuIbt36G3qvNlkvfD0lEAZSxaly3KX8TS/L1A1gsCEmvKmBcVbkQ==}
     engines: {node: ^10 || ^12 || >=14}
 
   prebuild-install@7.1.3:
@@ -906,8 +919,8 @@ packages:
     resolution: {integrity: sha512-9u/sniCrY3D5WdsERHzHE4G2YCXqoG5FTHUiCC4SIbr6XcLZBY05ya9EKjYek9O5xOAwjGq+1JdGBAS7Q9ScoA==}
     engines: {node: '>= 6'}
 
-  readdirp@5.0.0:
-    resolution: {integrity: sha512-9u/XQ1pvrQtYyMpZe7DXKv2p5CNvyVwzUB6uhLAnQwHMSgKMBR62lc7AHljaeteeHXn11XTAaLLUVZYVZyuRBQ==}
+  readdirp@5.1.1:
+    resolution: {integrity: sha512-Kko+Y5XQ6fM+Ce3dq3m9YGxnacYZYl9cA1wZjaF3Vbry2L3i1qVg8+CAgNPsXRArPMUMCaOR7oa9Nqntc43JKA==}
     engines: {node: '>= 20.19.0'}
 
   regexp-tree@0.1.27:
@@ -987,16 +1000,16 @@ packages:
   tinybench@2.9.0:
     resolution: {integrity: sha512-0+DUvqWMValLmha6lr4kD8iAMK1HzV0/aKnCtWb9v9641TnP/MFb7Pc2bxoxQjTXAErryXVgUOfv2YqNllqGeg==}
 
-  tinyexec@1.2.4:
-    resolution: {integrity: sha512-SHf/r48b7vOrjve9PxJo3MN5v5yuyjHvdUcrQffT3WXMUfnGmHDVbC4k3sHJaJTgZCwpUplIaAo5ANtMyp3YHg==}
+  tinyexec@1.3.0:
+    resolution: {integrity: sha512-QKAl9m8gWWGHV8jZcPeym6j+XULi6tOf1mT83WYJ4Lk2ytW/uwAWkrP0uFsdoYMdueVJ0qs26wZ+23xeB4ibNQ==}
     engines: {node: '>=18'}
 
   tinyglobby@0.2.17:
     resolution: {integrity: sha512-wXR/dYpcqKmfWpEdZjiKJOwCNFndD0DMnrW/cYjVGttEkBfVgcLFHoNrlj47mjOVic9yyNu65alsgF4NQyTa2g==}
     engines: {node: '>=12.0.0'}
 
-  tinyrainbow@3.1.0:
-    resolution: {integrity: sha512-Bf+ILmBgretUrdJxzXM0SgXLZ3XfiaUuOj/IKQHuTXip+05Xn+uyEYdVg0kYDipTBcLrCVyUzAPz7QmArb0mmw==}
+  tinyrainbow@3.1.1:
+    resolution: {integrity: sha512-yau8yJdTt989Mm0Bd/236QnzEiPf2xLLTqUZRUJOo/3CB078LSwzei343DgtJVmfJKJE3TMINY1u42SQsP6mXw==}
     engines: {node: '>=14.0.0'}
 
   totalist@3.0.1:
@@ -1171,7 +1184,7 @@ snapshots:
   '@antfu/install-pkg@1.1.0':
     dependencies:
       package-manager-detector: 1.8.0
-      tinyexec: 1.2.4
+      tinyexec: 1.3.0
 
   '@emnapi/core@1.10.0':
     dependencies:
@@ -1233,7 +1246,7 @@ snapshots:
       '@jridgewell/resolve-uri': 3.1.2
       '@jridgewell/sourcemap-codec': 1.5.5
 
-  '@napi-rs/wasm-runtime@1.1.6(@emnapi/core@1.10.0)(@emnapi/runtime@1.10.0)':
+  '@napi-rs/wasm-runtime@1.2.2(@emnapi/core@1.10.0)(@emnapi/runtime@1.10.0)':
     dependencies:
       '@emnapi/core': 1.10.0
       '@emnapi/runtime': 1.10.0
@@ -1292,7 +1305,7 @@ snapshots:
     dependencies:
       '@emnapi/core': 1.10.0
       '@emnapi/runtime': 1.10.0
-      '@napi-rs/wasm-runtime': 1.1.6(@emnapi/core@1.10.0)(@emnapi/runtime@1.10.0)
+      '@napi-rs/wasm-runtime': 1.2.2(@emnapi/core@1.10.0)(@emnapi/runtime@1.10.0)
     optional: true
 
   '@oxc-parser/binding-win32-arm64-msvc@0.131.0':
@@ -1309,10 +1322,6 @@ snapshots:
   '@oxc-project/types@0.133.0': {}
 
   '@phc/format@1.0.0': {}
-
-  '@polka/parse@1.0.0-next.28': {}
-
-  '@polka/send@1.0.0-next.28': {}
 
   '@polka/url@1.0.0-next.29': {}
 
@@ -1360,7 +1369,7 @@ snapshots:
     dependencies:
       '@emnapi/core': 1.10.0
       '@emnapi/runtime': 1.10.0
-      '@napi-rs/wasm-runtime': 1.1.6(@emnapi/core@1.10.0)(@emnapi/runtime@1.10.0)
+      '@napi-rs/wasm-runtime': 1.2.2(@emnapi/core@1.10.0)(@emnapi/runtime@1.10.0)
     optional: true
 
   '@rolldown/binding-win32-arm64-msvc@1.0.3':
@@ -1533,7 +1542,7 @@ snapshots:
       '@vitest/spy': 4.1.9
       '@vitest/utils': 4.1.9
       chai: 6.2.2
-      tinyrainbow: 3.1.0
+      tinyrainbow: 3.1.1
 
   '@vitest/mocker@4.1.9(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))':
     dependencies:
@@ -1545,7 +1554,7 @@ snapshots:
 
   '@vitest/pretty-format@4.1.9':
     dependencies:
-      tinyrainbow: 3.1.0
+      tinyrainbow: 3.1.1
 
   '@vitest/runner@4.1.9':
     dependencies:
@@ -1565,31 +1574,29 @@ snapshots:
     dependencies:
       '@vitest/pretty-format': 4.1.9
       convert-source-map: 2.0.0
-      tinyrainbow: 3.1.0
+      tinyrainbow: 3.1.1
 
-  acorn@8.17.0: {}
+  acorn@8.18.0: {}
 
-  ajo-cloves@0.1.1(ajo@0.1.35):
+  ajo-cloves@file:.tarballs/ajo-cloves-0.1.1.tgz(ajo@0.1.35):
     dependencies:
       ajo: 0.1.35
 
-  ajo-kit-auth@0.1.2(ajo-kit@0.1.3(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))):
+  ajo-kit-auth@file:.tarballs/ajo-kit-auth-0.1.2.tgz(ajo-kit@file:.tarballs/ajo-kit-0.1.3.tgz(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))):
     dependencies:
-      ajo-kit: 0.1.3(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))
+      ajo-kit: file:.tarballs/ajo-kit-0.1.3.tgz(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))
       argon2: 0.44.0
 
-  ajo-kit-mail@0.1.1(ajo-kit@0.1.3(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))):
+  ajo-kit-mail@file:.tarballs/ajo-kit-mail-0.1.1.tgz(ajo-kit@file:.tarballs/ajo-kit-0.1.3.tgz(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))):
     dependencies:
-      ajo-kit: 0.1.3(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))
+      ajo-kit: file:.tarballs/ajo-kit-0.1.3.tgz(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))
 
-  ajo-kit@0.1.3(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0)):
+  ajo-kit@file:.tarballs/ajo-kit-0.1.3.tgz(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0)):
     dependencies:
-      '@polka/parse': 1.0.0-next.28
-      '@polka/send': 1.0.0-next.28
       '@types/better-sqlite3': 7.6.13
       ajo: 0.1.35
       better-sqlite3: 12.11.1
-      devalue: 5.8.2
+      devalue: 5.9.0
       dotenv: 17.4.2
       kysely: 0.29.4
       navaid: 1.2.0
@@ -1601,20 +1608,20 @@ snapshots:
     transitivePeerDependencies:
       - typescript
 
-  ajo-ui-playa@0.1.1(ajo@0.1.35)(unocss@66.7.2(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))):
+  ajo-ui-playa@file:.tarballs/ajo-ui-playa-0.1.1.tgz(ajo@0.1.35)(unocss@66.7.2(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))):
     dependencies:
       '@iconify-json/lucide': 1.2.113
       ajo: 0.1.35
-      ajo-ui: 0.1.1(ajo@0.1.35)
+      ajo-ui: file:.tarballs/ajo-ui-0.1.1.tgz(ajo@0.1.35)
       clsx: 2.1.1
       unocss: 66.7.2(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))
 
-  ajo-ui@0.1.1(ajo@0.1.35):
+  ajo-ui@file:.tarballs/ajo-ui-0.1.1.tgz(ajo@0.1.35):
     dependencies:
       '@floating-ui/dom': 1.8.0
       '@tanstack/virtual-core': 3.17.4
       ajo: 0.1.35
-      ajo-cloves: 0.1.1(ajo@0.1.35)
+      ajo-cloves: file:.tarballs/ajo-cloves-0.1.1.tgz(ajo@0.1.35)
 
   ajo@0.1.35: {}
 
@@ -1622,7 +1629,7 @@ snapshots:
     dependencies:
       '@phc/format': 1.0.0
       cross-env: 10.1.0
-      node-addon-api: 8.9.0
+      node-addon-api: 8.9.1
       node-gyp-build: 4.8.4
 
   assertion-error@2.0.1: {}
@@ -1655,7 +1662,7 @@ snapshots:
 
   chokidar@5.0.0:
     dependencies:
-      readdirp: 5.0.0
+      readdirp: 5.1.1
 
   chownr@1.1.4: {}
 
@@ -1697,7 +1704,7 @@ snapshots:
 
   detect-libc@2.1.2: {}
 
-  devalue@5.8.2: {}
+  devalue@5.9.0: {}
 
   dotenv@17.4.2: {}
 
@@ -1821,7 +1828,7 @@ snapshots:
 
   mlly@1.8.2:
     dependencies:
-      acorn: 8.17.0
+      acorn: 8.18.0
       pathe: 2.0.3
       pkg-types: 1.3.1
       ufo: 1.6.4
@@ -1830,7 +1837,7 @@ snapshots:
 
   mrmime@2.0.1: {}
 
-  nanoid@3.3.16: {}
+  nanoid@3.3.18: {}
 
   napi-build-utils@2.0.0: {}
 
@@ -1842,7 +1849,7 @@ snapshots:
     dependencies:
       semver: 7.8.5
 
-  node-addon-api@8.9.0: {}
+  node-addon-api@8.9.1: {}
 
   node-fetch-native@1.6.7: {}
 
@@ -1913,9 +1920,9 @@ snapshots:
       '@polka/url': 1.0.0-next.29
       trouter: 4.0.0
 
-  postcss@8.5.23:
+  postcss@8.5.26:
     dependencies:
-      nanoid: 3.3.16
+      nanoid: 3.3.18
       picocolors: 1.1.1
       source-map-js: 1.2.1
 
@@ -1954,7 +1961,7 @@ snapshots:
       string_decoder: 1.3.0
       util-deprecate: 1.0.2
 
-  readdirp@5.0.0: {}
+  readdirp@5.1.1: {}
 
   regexp-tree@0.1.27: {}
 
@@ -2042,14 +2049,14 @@ snapshots:
 
   tinybench@2.9.0: {}
 
-  tinyexec@1.2.4: {}
+  tinyexec@1.3.0: {}
 
   tinyglobby@0.2.17:
     dependencies:
       fdir: 6.5.0(picomatch@4.0.5)
       picomatch: 4.0.5
 
-  tinyrainbow@3.1.0: {}
+  tinyrainbow@3.1.1: {}
 
   totalist@3.0.1: {}
 
@@ -2115,7 +2122,7 @@ snapshots:
   unplugin@2.3.11:
     dependencies:
       '@jridgewell/remapping': 2.3.5
-      acorn: 8.17.0
+      acorn: 8.18.0
       picomatch: 4.0.5
       webpack-virtual-modules: 0.6.2
 
@@ -2129,7 +2136,7 @@ snapshots:
     dependencies:
       lightningcss: 1.33.0
       picomatch: 4.0.5
-      postcss: 8.5.23
+      postcss: 8.5.26
       rolldown: 1.0.3
       tinyglobby: 0.2.17
     optionalDependencies:
@@ -2154,9 +2161,9 @@ snapshots:
       picomatch: 4.0.5
       std-env: 4.2.0
       tinybench: 2.9.0
-      tinyexec: 1.2.4
+      tinyexec: 1.3.0
       tinyglobby: 0.2.17
-      tinyrainbow: 3.1.0
+      tinyrainbow: 3.1.1
       vite: 8.0.16(@types/node@25.9.3)(jiti@2.7.0)
       why-is-node-running: 2.3.0
     optionalDependencies:
