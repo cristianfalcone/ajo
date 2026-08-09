@@ -13,6 +13,7 @@
 #include <unistd.h>
 #include "loop.h"
 #define AJO_SHUTDOWN_CAP 4
+#define AJO_REJECTION_CAP 64
 typedef struct {
 	int64_t id;
 	int64_t deadline, interval;
@@ -23,6 +24,9 @@ typedef struct {
 	int fd; AjoFdCallback *callback; void *opaque;
 } AjoWatch;
 typedef struct { AjoShutdownCallback *callback; void *opaque; } AjoShutdown;
+typedef struct {
+	void *key; JSContext *ctx; JSValue promise, reason;
+} AjoRejection; /* Owns promise and reason; key is the promise object's stable pointer. */
 struct AjoLoop {
 	JSRuntime *runtime;
 	int epoll_fd, wake_fd, signal_fd, fatal_error, draining, forced, shutdown_ms, mask_set;
@@ -31,6 +35,8 @@ struct AjoLoop {
 	int64_t active_id; int active_cancelled;
 	AjoTimer *timers; size_t timer_count, timer_capacity;
 	AjoWatch *watches; size_t watch_count, watch_capacity;
+	AjoRejection *rejections; size_t rejection_count, rejection_capacity;
+	int rejection_overflow;
 	AjoShutdown shutdown[AJO_SHUTDOWN_CAP]; size_t shutdown_count; sigset_t old_mask;
 };
 static int64_t ajo_now(void) {
@@ -87,8 +93,8 @@ static void ajo_timer_free(AjoLoop *loop, AjoTimer *timer) { /* Consumes owned v
 	for (index = 0; index < timer->argc; index++) JS_FreeValueRT(loop->runtime, timer->argv[index]);
 	free(timer->argv); JS_FreeValueRT(loop->runtime, timer->func);
 }
-static void ajo_dump_exception(JSContext *ctx) {
-	JSValue exception = JS_GetException(ctx), stack = JS_UNDEFINED;
+static void ajo_dump_value(JSContext *ctx, JSValueConst exception) {
+	JSValue stack = JS_UNDEFINED;
 	const char *text = JS_ToCString(ctx, exception), *trace = NULL;
 	fprintf(stderr, "[ajo] [error] %s\n", text ? text : "JavaScript exception");
 	if (JS_IsObject(exception)) {
@@ -97,13 +103,59 @@ static void ajo_dump_exception(JSContext *ctx) {
 		if (trace) fprintf(stderr, "%s\n", trace);
 	}
 	JS_FreeCString(ctx, trace); JS_FreeCString(ctx, text);
-	JS_FreeValue(ctx, stack); JS_FreeValue(ctx, exception);
+	JS_FreeValue(ctx, stack);
+}
+static void ajo_dump_exception(JSContext *ctx) {
+	JSValue exception = JS_GetException(ctx);
+	ajo_dump_value(ctx, exception); JS_FreeValue(ctx, exception);
 }
 void ajo_loop_dump_exception(JSContext *ctx) { ajo_dump_exception(ctx); }
+static void ajo_rejection_tracker(JSContext *ctx, JSValueConst promise,
+	JSValueConst reason, bool is_handled, void *opaque) {
+	AjoLoop *loop = opaque; void *pointer = JS_VALUE_GET_PTR(promise);
+	size_t index, capacity; AjoRejection *rejections;
+	for (index = 0; index < loop->rejection_count; index++) {
+		if (loop->rejections[index].key == pointer) { break; }
+	}
+	if (is_handled) {
+		if (index < loop->rejection_count) {
+			JS_FreeValue(ctx, loop->rejections[index].promise);
+			JS_FreeValue(ctx, loop->rejections[index].reason);
+			loop->rejections[index] = loop->rejections[--loop->rejection_count];
+		}
+		return;
+	}
+	if (index < loop->rejection_count) { return; }
+	if (loop->rejection_count == AJO_REJECTION_CAP) {
+		loop->rejection_overflow = 1; return;
+	}
+	if (loop->rejection_count == loop->rejection_capacity) {
+		capacity = loop->rejection_capacity ? loop->rejection_capacity * 2 : 8;
+		rejections = realloc(loop->rejections, capacity * sizeof(*rejections));
+		if (!rejections) { loop->rejection_overflow = 1; return; }
+		loop->rejections = rejections; loop->rejection_capacity = capacity;
+	}
+	loop->rejections[loop->rejection_count++] =
+		(AjoRejection){pointer, ctx, JS_DupValue(ctx, promise), JS_DupValue(ctx, reason)};
+}
+static void ajo_rejections_fatal(AjoLoop *loop) {
+	size_t index;
+	if (!loop->rejection_count && !loop->rejection_overflow) { return; }
+	fputs("[ajo] [error] unhandled promise rejection\n", stderr);
+	if (loop->rejection_count) {
+		ajo_dump_value(loop->rejections[0].ctx, loop->rejections[0].reason);
+	}
+	for (index = 0; index < loop->rejection_count; index++) {
+		JS_FreeValueRT(loop->runtime, loop->rejections[index].promise);
+		JS_FreeValueRT(loop->runtime, loop->rejections[index].reason);
+	}
+	free(loop->rejections); fflush(stderr); _Exit(1);
+}
 static void ajo_drain_jobs(AjoLoop *loop) {
 	JSContext *ctx; int jobs;
 	while ((jobs = JS_ExecutePendingJob(loop->runtime, &ctx)) != 0)
 		if (jobs < 0) ajo_dump_exception(ctx);
+	ajo_rejections_fatal(loop);
 }
 static JSValue ajo_timer_schedule(JSContext *ctx, JSValueConst this_value,
 	int argc, JSValueConst *argv, int magic) {
@@ -201,13 +253,19 @@ AjoLoop *ajo_loop_new(JSRuntime *runtime) {
 	loop->signal_fd = signalfd(-1, &signals, SFD_NONBLOCK | SFD_CLOEXEC);
 	if (loop->epoch < 0 || loop->epoll_fd < 0 || loop->wake_fd < 0 || loop->signal_fd < 0 ||
 		ajo_loop_add_fd(loop, loop->signal_fd, EPOLLIN, ajo_signal_ready, loop) < 0) { ajo_loop_free(loop); return NULL; }
+	JS_SetHostPromiseRejectionTracker(runtime, ajo_rejection_tracker, loop);
 	return loop;
 }
 void ajo_loop_free(AjoLoop *loop) {
 	size_t index;
 	if (!loop) return;
+	JS_SetHostPromiseRejectionTracker(loop->runtime, NULL, NULL);
 	for (index = 0; index < loop->timer_count; index++) ajo_timer_free(loop, &loop->timers[index]);
-	free(loop->timers); free(loop->watches);
+	for (index = 0; index < loop->rejection_count; index++) {
+		JS_FreeValueRT(loop->runtime, loop->rejections[index].promise);
+		JS_FreeValueRT(loop->runtime, loop->rejections[index].reason);
+	}
+	free(loop->timers); free(loop->watches); free(loop->rejections);
 	if (loop->signal_fd >= 0) close(loop->signal_fd);
 	if (loop->wake_fd >= 0) close(loop->wake_fd);
 	if (loop->epoll_fd >= 0) close(loop->epoll_fd);
@@ -273,6 +331,7 @@ void ajo_timers_install(AjoLoop *loop, JSContext *ctx) {
 }
 int ajo_loop_run(AjoLoop *loop, JSContext *ctx) {
 	struct epoll_event ready[32]; int count, index, timeout;
+	ajo_rejections_fatal(loop); /* Checks ajo.c's initial job drain. */
 	for (;;) {
 		int64_t now = ajo_now(), wait;
 		if (now < 0) return -1;

@@ -6,6 +6,7 @@
 #include "quickjs.h"
 #include "artifact.h"
 #include "loop.h"
+#include "pool.h"
 #include "sha256.h"
 #include "prelude.h"
 #include "runtime_modules.h"
@@ -378,12 +379,40 @@ static JSValue console_write(JSContext *ctx, JSValueConst this_value, int argc,
 static const JSCFunctionListEntry console_functions[] = {
 	JS_CFUNC_MAGIC_DEF("log", 1, console_write, 0), JS_CFUNC_MAGIC_DEF("error", 1, console_write, 1),
 };
+static JSValue ajo_encode_utf8(JSContext *ctx, JSValueConst this_value, int argc,
+	JSValueConst *argv)
+{
+	const char *text; size_t length; JSValue result; (void)this_value;
+	if (argc != 1 || !JS_IsString(argv[0])) {
+		return JS_ThrowTypeError(ctx, "encodeUtf8 requires a string");
+	}
+	text = JS_ToCStringLen(ctx, &length, argv[0]);
+	if (!text) { return JS_EXCEPTION; }
+	result = JS_NewUint8ArrayCopy(ctx, (const uint8_t *)text, length);
+	JS_FreeCString(ctx, text); return result;
+}
+static JSValue ajo_decode_utf8(JSContext *ctx, JSValueConst this_value, int argc,
+	JSValueConst *argv)
+{
+	const uint8_t *bytes; size_t length; (void)this_value;
+	if (argc != 1 || JS_GetTypedArrayType(argv[0]) != JS_TYPED_ARRAY_UINT8) {
+		return JS_ThrowTypeError(ctx, "decodeUtf8 requires a Uint8Array");
+	}
+	bytes = JS_GetUint8Array(ctx, &length, argv[0]);
+	if (!bytes && length) { return JS_EXCEPTION; }
+	return JS_NewStringLen(ctx, (const char *)(bytes ? bytes : (const uint8_t *)""), length);
+}
+static const JSCFunctionListEntry ajo_native_functions[] = {
+	JS_CFUNC_DEF("encodeUtf8", 1, ajo_encode_utf8),
+	JS_CFUNC_DEF("decodeUtf8", 1, ajo_decode_utf8),
+};
 int main(int argc, char **argv)
 {
 	JSRuntime *runtime = NULL;
 	JSContext *ctx = NULL, *job_ctx;
 	AjoLoop *loop = NULL;
-	JSValue global = JS_UNDEFINED, console = JS_UNDEFINED, entry = JS_UNDEFINED;
+	JSValue global = JS_UNDEFINED, console = JS_UNDEFINED, natives = JS_UNDEFINED;
+	JSValue entry = JS_UNDEFINED;
 	JSValue result = JS_UNDEFINED;
 	AjoArtifact artifact = {0};
 	AjoArtifactChunk *entry_chunk;
@@ -412,6 +441,12 @@ int main(int argc, char **argv)
 		JS_SetPropertyFunctionList(ctx, console, console_functions, 2)) goto exception;
 	jobs = JS_SetPropertyStr(ctx, global, "console", console);
 	console = JS_UNDEFINED; /* JS_SetPropertyStr consumes console. */
+	if (jobs < 0) goto exception;
+	natives = JS_NewObject(ctx);
+	if (JS_IsException(natives) || JS_SetPropertyFunctionList(ctx, natives,
+		ajo_native_functions, 2) < 0) goto exception;
+	jobs = JS_SetPropertyStr(ctx, global, "__ajo", natives);
+	natives = JS_UNDEFINED; /* JS_SetPropertyStr consumes the natives object. */
 	if (jobs < 0) goto exception;
 	if (ajo_run_prelude(runtime, ctx) < 0) { goto done; }
 	entry_chunk = artifact_chunk(&artifact, artifact.entry);
@@ -446,10 +481,11 @@ exception:
 done:
 	free(bytes); free(path);
 	if (ctx) ajo_app_cleanup(ctx);
+	ajo_pool_shared_free();
 	ajo_loop_free(loop);
 	if (ctx) {
 		JS_FreeValue(ctx, result); JS_FreeValue(ctx, entry);
-		JS_FreeValue(ctx, console); JS_FreeValue(ctx, global);
+		JS_FreeValue(ctx, natives); JS_FreeValue(ctx, console); JS_FreeValue(ctx, global);
 		JS_FreeContext(ctx);
 	}
 	if (runtime) JS_FreeRuntime(runtime);

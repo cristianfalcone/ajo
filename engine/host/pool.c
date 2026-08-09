@@ -25,6 +25,7 @@ struct AjoPool {
 	AjoPoolJob *pending_head, *pending_tail;
 	AjoPoolJob *completed_head, *completed_tail;
 };
+static AjoPool *ajo_shared_pool;
 static AjoPoolJob *ajo_pool_pop(AjoPoolJob **head, AjoPoolJob **tail) {
 	AjoPoolJob *job = *head;
 	if (job) {
@@ -132,6 +133,16 @@ AjoPool *ajo_pool_new(AjoLoop *loop, JSContext *ctx) {
 	}
 	return pool;
 }
+AjoPool *ajo_pool_shared(AjoLoop *loop, JSContext *ctx) {
+	if (!ajo_shared_pool) {
+		ajo_shared_pool = ajo_pool_new(loop, ctx);
+	}
+	return ajo_shared_pool;
+}
+void ajo_pool_shared_free(void) {
+	ajo_pool_free(ajo_shared_pool);
+	ajo_shared_pool = NULL;
+}
 int ajo_pool_submit(AjoPool *pool, void *(*run)(void *arg),
 	void (*done)(JSContext *ctx, void *arg, void *result), void *arg) {
 	AjoPoolJob *job = malloc(sizeof(*job));
@@ -169,10 +180,10 @@ void ajo_pool_free(AjoPool *pool) {
 	for (index = 0; index < pool->thread_count; index++) {
 		pthread_join(pool->threads[index], NULL);
 	}
-	/* Teardown only: the loop has already returned from ajo_loop_run, so its
-	 * epoll will not fire again — closing the fd below is enough, and calling
-	 * ajo_loop_del_fd here would depend on the loop still being alive (it may
-	 * already be freed during context/runtime teardown). */
+	/* Teardown runs after ajo_loop_run but before ajo_loop_free. */
+	if (pool->outstanding) {
+		ajo_loop_del_fd(pool->loop, pool->completion_fd);
+	}
 	while ((job = ajo_pool_pop(&pool->pending_head, &pool->pending_tail))) {
 		ajo_pool_discard(job);
 	}

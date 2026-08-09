@@ -11,7 +11,7 @@
 
 typedef struct { AjoSha256 inner, outer; int hmac, done; } AjoCryptoContext; /* Owned by its JSClass object. */
 typedef struct { const uint8_t *data; size_t length; const char *owned; } AjoCryptoBytes; /* Borrows Uint8Array data; owns string data. */
-typedef struct { AjoPool *pool; } AjoCryptoModule; /* Owned by the hidden module holder. */
+typedef struct { AjoPool *pool; } AjoCryptoModule; /* Holder-owned state; borrows the shared pool. */
 static JSClassID ajo_crypto_context_class, ajo_crypto_module_class;
 static void ajo_crypto_clear(void *data, size_t length) {
 	volatile uint8_t *bytes = data;
@@ -118,7 +118,7 @@ static void ajo_crypto_context_finalizer(JSRuntime *runtime, JSValueConst value)
 }
 static void ajo_crypto_module_finalizer(JSRuntime *runtime, JSValueConst value) {
 	AjoCryptoModule *module = JS_GetOpaque(value, ajo_crypto_module_class); (void)runtime;
-	if (module) { ajo_pool_free(module->pool); free(module); }
+	free(module);
 }
 AjoPool *ajo_crypto_module_pool(JSValueConst holder) {
 	AjoCryptoModule *module = JS_GetOpaque(holder, ajo_crypto_module_class);
@@ -198,10 +198,10 @@ JSModuleDef *ajo_crypto_module_init(JSContext *ctx) {
 	JS_SetClassProto(ctx, ajo_crypto_context_class, prototype);
 	state = calloc(1, sizeof(*state));
 	if (!state) { JS_ThrowOutOfMemory(ctx); return NULL; }
-	state->pool = loop ? ajo_pool_new(loop, ctx) : NULL;
+	state->pool = loop ? ajo_pool_shared(loop, ctx) : NULL;
 	if (!state->pool) { code = errno ? errno : ENOMEM; free(state); JS_ThrowInternalError(ctx, "cannot create crypto worker pool: %s", strerror(code)); return NULL; }
 	holder = JS_NewObjectClass(ctx, ajo_crypto_module_class);
-	if (JS_IsException(holder) || JS_SetOpaque(holder, state) < 0) { JS_FreeValue(ctx, holder); ajo_pool_free(state->pool); free(state); return NULL; }
+	if (JS_IsException(holder) || JS_SetOpaque(holder, state) < 0) { JS_FreeValue(ctx, holder); free(state); return NULL; }
 	module = JS_NewCModule(ctx, AJO_CRYPTO_MODULE, ajo_crypto_exports);
 	if (!module) { JS_FreeValue(ctx, holder); return NULL; }
 	JS_SetModulePrivateValue(ctx, module, holder); return module;

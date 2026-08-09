@@ -27,7 +27,7 @@ typedef enum { AJO_NET_CHUNK_SIZE, AJO_NET_CHUNK_DATA, AJO_NET_CHUNK_CRLF,
 	AJO_NET_CHUNK_TRAILER } AjoNetChunk;
 typedef struct AjoNetRequest AjoNetRequest;
 typedef struct { uint8_t *data; size_t length, capacity; } AjoNetBuffer;
-typedef struct { AjoPool *pool; } AjoNetModule;
+typedef struct { AjoPool *pool; } AjoNetModule; /* Holder-owned state; borrows the shared pool. */
 struct AjoNetRequest {
 	AjoLoop *loop; JSContext *ctx; AjoPool *pool; AjoNetState state;
 	AjoNetBody body_kind; AjoNetChunk chunk_state;
@@ -649,18 +649,9 @@ failed:
 	}
 	return JS_EXCEPTION;
 }
-static JSValue ajo_net_decode_utf8(JSContext *ctx, JSValueConst this_value,
-	int argc, JSValueConst *argv) {
-	const uint8_t *bytes; size_t length; (void)this_value;
-	if (argc != 1 || JS_GetTypedArrayType(argv[0]) != JS_TYPED_ARRAY_UINT8) {
-		return JS_ThrowTypeError(ctx, "decodeUtf8 requires a Uint8Array"); }
-	bytes = JS_GetUint8Array(ctx, &length, argv[0]);
-	if (!bytes && length) { return JS_EXCEPTION; }
-	/* TextDecoder proper, including fatal mode, is a P4 prelude payload. */
-	return JS_NewStringLen(ctx, (const char *)(bytes ? bytes : (const uint8_t *)""), length); }
 static void ajo_net_module_finalizer(JSRuntime *runtime, JSValueConst value) {
 	AjoNetModule *module = JS_GetOpaque(value, ajo_net_module_class); (void)runtime;
-	if (module) { ajo_pool_free(module->pool); free(module); } }
+	free(module); }
 static void ajo_net_handle_finalizer(JSRuntime *runtime, JSValueConst value) {
 	AjoNetRequest *request = JS_GetOpaque(value, ajo_net_handle_class);
 	if (!request) { return; }
@@ -682,8 +673,6 @@ static int ajo_net_exports(JSContext *ctx, JSModuleDef *module) {
 	if (JS_IsException(request)) { JS_FreeValue(ctx, holder); return -1; }
 	result = JS_SetModuleExport(ctx, module, AJO_NET_REQUEST_EXPORT, request);
 	if (result < 0) { JS_FreeValue(ctx, request); }
-	if (!result) { result = JS_SetModuleExport(ctx, module, AJO_NET_DECODE_UTF8_EXPORT,
-		JS_NewCFunction(ctx, ajo_net_decode_utf8, AJO_NET_DECODE_UTF8_EXPORT, 1)); }
 	JS_FreeValue(ctx, holder); return result; }
 JSModuleDef *ajo_net_module_init(JSContext *ctx) {
 	JSRuntime *runtime = JS_GetRuntime(ctx); AjoLoop *loop = JS_GetContextOpaque(ctx);
@@ -696,12 +685,12 @@ JSModuleDef *ajo_net_module_init(JSContext *ctx) {
 		JS_NewClass(runtime, ajo_net_module_class, &ajo_net_module_definition) < 0)) { return NULL; }
 	state = calloc(1, sizeof(*state));
 	if (!state) { JS_ThrowOutOfMemory(ctx); return NULL; }
-	state->pool = loop ? ajo_pool_new(loop, ctx) : NULL;
+	state->pool = loop ? ajo_pool_shared(loop, ctx) : NULL;
 	if (!state->pool) {
 		code = errno ? errno : ENOMEM; free(state);
 		JS_ThrowInternalError(ctx, "cannot create net worker pool: %s", strerror(code)); return NULL; }
 	holder = JS_NewObjectClass(ctx, ajo_net_module_class);
 	if (JS_IsException(holder) || JS_SetOpaque(holder, state) < 0) {
-		JS_FreeValue(ctx, holder); ajo_pool_free(state->pool); free(state); return NULL; }
+		JS_FreeValue(ctx, holder); free(state); return NULL; }
 	module = JS_NewCModule(ctx, AJO_NET_MODULE, ajo_net_exports); if (!module) { JS_FreeValue(ctx, holder); return NULL; }
 	JS_SetModulePrivateValue(ctx, module, holder); return module; }

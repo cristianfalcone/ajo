@@ -1,4 +1,6 @@
 (() => {
+	const natives = globalThis.__ajo
+	delete globalThis.__ajo
 	const token = {}
 	const signals = new WeakMap()
 	const controllers = new WeakMap()
@@ -208,8 +210,7 @@
 			return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
 		}
 		async text() {
-			const bytes = takeBody(this)
-			return (await load()).decodeUtf8(bytes)
+			return natives.decodeUtf8(takeBody(this))
 		}
 		async json() { return JSON.parse(await this.text()) }
 	}
