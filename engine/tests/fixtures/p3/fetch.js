@@ -18,6 +18,7 @@ const server = serve({ host: '127.0.0.1', port: 18930 }, async request => {
 		return { body: 'late' }
 	}
 	if (request.path === '/a') return { status: 302, headers: { location: '/b' } }
+	if (request.path === '/b-relative') return { status: 302, headers: { location: 'b' } }
 	if (request.path === '/b') return { body: 'redirected' }
 	if (request.path === '/post') return { status: 303, headers: { location: '/target' } }
 	if (request.path === '/target') return { body: request.method }
@@ -73,5 +74,7 @@ await used.text()
 let second = false
 try { await used.arrayBuffer() } catch (error) { second = error instanceof TypeError }
 console.log('13', used.bodyUsed, second)
+const relative = await fetch(`${base}/b-relative`)
+console.log('14', relative.url === `${base}/b`, relative.redirected, await relative.text() === 'redirected')
 
 server.close()
