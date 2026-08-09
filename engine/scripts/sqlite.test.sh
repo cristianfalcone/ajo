@@ -7,7 +7,11 @@ for TOOL in ajoc ajo; do
 	[ -x "$WORK/bin/$TOOL" ] || { echo "[ajo] [error] bin/$TOOL missing" >&2; exit 1; }
 done
 TEMP=$(mktemp -d /tmp/ajo-sqlite.XXXXXX)
+WRITER=
 cleanup() {
+	if [ -n "$WRITER" ] && kill -0 "$WRITER" 2>/dev/null; then
+		if kill "$WRITER" 2>/dev/null; then if wait "$WRITER" 2>/dev/null; then :; fi; fi
+	fi
 	rm -rf "$TEMP"
 }
 trap cleanup EXIT HUP INT TERM
@@ -33,10 +37,16 @@ printf '%s\n' \
 	'6 true' \
 	'7 true' \
 	'8 true true' \
-	'9 true' > "$EXPECTED"
+	'9 true' \
+	'10 true true' > "$EXPECTED"
 [ -s "$OUT" ] && [ -s "$EXPECTED" ] || fail 'fixture output was empty'
 cmp -s "$EXPECTED" "$OUT" || fail 'fixture stdout mismatch'
 [ ! -s "$ERR" ] || fail 'fixture wrote stderr'
+# Source-vs-copy raw compare is invalid: sqlite3_backup rewrites the header
+# change counter. Two backups of one unchanged source must match exactly
+# (logical equality with the source is asserted by the fixture itself).
+cmp -s "$DATA/stable-copy.db" "$DATA/stable-copy2.db" || fail 'stable backups were not byte-identical'
+[ ! -e "$DATA/stable-copy.db-wal" ] && [ ! -e "$DATA/stable-copy.db-shm" ] || fail 'readonly open created WAL sidecars'
 if ! AJO_DATA="$DATA" "$WORK/bin/ajo" "$ARTIFACT" verify > "$OUT" 2> "$ERR"; then
 	fail 'persistence run failed'
 fi
@@ -44,4 +54,34 @@ printf '%s\n' 'persist true' > "$EXPECTED"
 [ -s "$OUT" ] && [ -s "$EXPECTED" ] || fail 'persistence output was empty'
 cmp -s "$EXPECTED" "$OUT" || fail 'WAL database did not persist'
 [ ! -s "$ERR" ] || fail 'persistence run wrote stderr'
+if ! AJO_DATA="$DATA" "$WORK/bin/ajo" "$ARTIFACT" concurrent-seed > "$OUT" 2> "$ERR"; then
+	fail 'concurrent backup seed failed'
+fi
+printf '%s\n' 'seed true' > "$EXPECTED"
+[ -s "$OUT" ] && cmp -s "$EXPECTED" "$OUT" || fail 'concurrent backup seed mismatch'
+[ ! -s "$ERR" ] || fail 'concurrent backup seed wrote stderr'
+AJO_DATA="$DATA" "$WORK/bin/ajo" "$ARTIFACT" concurrent-writer > "$TEMP/writer-out" 2> "$TEMP/writer-err" & WRITER=$!
+READY=0
+for _ in $(seq 1 100); do
+	if grep -qx 'writer-ready' "$TEMP/writer-out" 2>/dev/null; then READY=1; break; fi
+	kill -0 "$WRITER" 2>/dev/null || fail 'concurrent writer exited before ready'
+	sleep 0.05
+done
+[ "$READY" -eq 1 ] || fail 'concurrent writer ready timeout'
+if ! AJO_DATA="$DATA" "$WORK/bin/ajo" "$ARTIFACT" concurrent-backup > "$OUT" 2> "$ERR"; then
+	cat "$ERR" >&2
+	fail 'online backup failed during writes'
+fi
+printf '%s\n' 'concurrent true true true true' > "$EXPECTED"
+[ -s "$OUT" ] && cmp -s "$EXPECTED" "$OUT" || fail 'online backup snapshot was inconsistent'
+[ ! -s "$ERR" ] || fail 'online backup wrote stderr'
+if wait "$WRITER"; then :; else fail 'concurrent writer failed'; fi
+WRITER=
+printf '%s\n' 'writer-ready' 'writer-done' > "$EXPECTED"
+[ -s "$TEMP/writer-out" ] && cmp -s "$EXPECTED" "$TEMP/writer-out" || fail 'concurrent writer output mismatch'
+[ ! -s "$TEMP/writer-err" ] || fail 'concurrent writer wrote stderr'
+cmp -s "$DATA/concurrent-copy.db" "$DATA/concurrent-reference.db" || fail 'concurrent snapshot backups were not byte-identical'
+for COPY in concurrent-copy.db concurrent-reference.db; do
+	[ ! -e "$DATA/$COPY-wal" ] && [ ! -e "$DATA/$COPY-shm" ] || fail 'readonly backup verification created WAL sidecars'
+done
 echo '[ajo] sqlite tests passed'

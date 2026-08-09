@@ -1,14 +1,19 @@
 #define _GNU_SOURCE 1
+#include <errno.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
 #include "loop.h"
 #include "runtime_modules.h"
 
 typedef struct {
 	JSContext *ctx; AjoLoop *loop; char *root, *data; char **argv; int argc, fired, registered;
-	JSValue *callbacks; size_t callback_count;
+	JSValue *callbacks; size_t callback_count; struct timespec started;
+	AjoRuntimeAuthority authority;
 } AjoApp; /* Owns root, data, and every callback value; argv is borrowed from main. */
 
 static AjoApp *ajo_app_state(JSContext *ctx) { return JS_GetRuntimeOpaque(JS_GetRuntime(ctx)); }
@@ -20,6 +25,33 @@ static JSValue ajo_app_env(JSContext *ctx, JSValueConst this_value, int argc, JS
 	if (argc != 1 || !JS_IsString(argv[0])) { return JS_ThrowTypeError(ctx, "environment name must be a string"); }
 	name = JS_ToCString(ctx, argv[0]); if (!name) { return JS_EXCEPTION; }
 	value = getenv(name); result = value ? JS_NewString(ctx, value) : JS_UNDEFINED; JS_FreeCString(ctx, name); return result; }
+
+static JSValue ajo_app_hostname(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv) {
+	char name[256]; (void)this_value; (void)argv;
+	if (argc) { return JS_ThrowTypeError(ctx, "hostname takes no arguments"); }
+	if (gethostname(name, sizeof(name)) < 0) { return JS_ThrowInternalError(ctx, "gethostname failed: %s", strerror(errno)); }
+	name[sizeof(name) - 1] = 0; return JS_NewString(ctx, name); }
+
+static JSValue ajo_app_uptime(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv) {
+	AjoApp *app = ajo_app_state(ctx); struct timespec now; double seconds; (void)this_value; (void)argv;
+	if (argc) { return JS_ThrowTypeError(ctx, "uptimeSeconds takes no arguments"); }
+	if (!app || clock_gettime(CLOCK_MONOTONIC, &now) < 0) { return JS_ThrowInternalError(ctx, "monotonic clock failed"); }
+	seconds = (double)(now.tv_sec - app->started.tv_sec) + (double)(now.tv_nsec - app->started.tv_nsec) / 1000000000.0;
+	return JS_NewFloat64(ctx, seconds < 0 ? 0 : seconds); }
+
+static JSValue ajo_app_rss(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv) {
+	FILE *file; char line[256]; unsigned long long kib = 0; int found = 0, failed = 0; (void)this_value; (void)argv;
+	if (argc) { return JS_ThrowTypeError(ctx, "rssBytes takes no arguments"); }
+	file = fopen("/proc/self/status", "r");
+	if (!file) { return JS_ThrowInternalError(ctx, "cannot read /proc/self/status: %s", strerror(errno)); }
+	while (fgets(line, sizeof(line), file)) {
+		if (sscanf(line, "VmRSS: %llu kB", &kib) == 1) { found = 1; break; }
+	}
+	if (ferror(file)) { failed = 1; }
+	if (fclose(file)) { failed = 1; }
+	if (failed) { return JS_ThrowInternalError(ctx, "cannot read /proc/self/status"); }
+	if (!found || kib > (unsigned long long)INT64_MAX / 1024) { return JS_ThrowInternalError(ctx, "VmRSS is missing or invalid"); }
+	return JS_NewInt64(ctx, (int64_t)(kib * 1024)); }
 
 static JSValue ajo_app_on_shutdown(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv) {
 	AjoApp *app = ajo_app_state(ctx); JSValue *callbacks; (void)this_value;
@@ -54,6 +86,9 @@ static JSValue ajo_app_object(JSContext *ctx, AjoApp *state) {
 	value = JS_NewString(ctx, state->root); if (ajo_app_put(ctx, app, "root", &value) < 0) { goto failed; }
 	value = state->data ? JS_NewString(ctx, state->data) : JS_UNDEFINED; if (ajo_app_put(ctx, app, "data", &value) < 0) { goto failed; }
 	value = arguments; arguments = JS_UNDEFINED; if (ajo_app_put(ctx, app, "argv", &value) < 0) { goto failed; }
+	value = JS_NewCFunction(ctx, ajo_app_hostname, "hostname", 0); if (ajo_app_put(ctx, app, "hostname", &value) < 0) { goto failed; }
+	value = JS_NewCFunction(ctx, ajo_app_uptime, "uptimeSeconds", 0); if (ajo_app_put(ctx, app, "uptimeSeconds", &value) < 0) { goto failed; }
+	value = JS_NewCFunction(ctx, ajo_app_rss, "rssBytes", 0); if (ajo_app_put(ctx, app, "rssBytes", &value) < 0) { goto failed; }
 	value = JS_NewCFunction(ctx, ajo_app_on_shutdown, "onShutdown", 1); if (ajo_app_put(ctx, app, "onShutdown", &value) < 0 || JS_FreezeObject(ctx, app) < 0) { goto failed; }
 	return app;
 failed:
@@ -69,14 +104,21 @@ static int ajo_app_exports(JSContext *ctx, JSModuleDef *module) {
 JSModuleDef *ajo_app_module_init(JSContext *ctx) {
 	return JS_NewCModule(ctx, AJO_APP_MODULE, ajo_app_exports); }
 
-int ajo_app_configure(JSContext *ctx, const char *root, char **argv, int argc) {
+int ajo_app_configure(JSContext *ctx, const char *root, char **argv, int argc,
+	const AjoRuntimeAuthority *authority, const struct timespec *started) {
 	AjoApp *app; struct stat info; char *resolved;
 	if (ajo_app_state(ctx)) { return JS_ThrowInternalError(ctx, "runtime:app is already configured"), -1; }
 	resolved = realpath(root, NULL);
 	if (!resolved || stat(resolved, &info) < 0 || !S_ISDIR(info.st_mode)) { free(resolved); return JS_ThrowInternalError(ctx, "artifact root must name an existing directory"), -1; }
 	app = calloc(1, sizeof(*app)); if (!app) { free(resolved); return JS_ThrowOutOfMemory(ctx), -1; }
 	app->ctx = ctx; app->loop = JS_GetContextOpaque(ctx); app->root = resolved; app->argv = argv; app->argc = argc;
+	if (started) { app->started = *started; }
+	else if (clock_gettime(CLOCK_MONOTONIC, &app->started) < 0) { free(resolved); free(app); return JS_ThrowInternalError(ctx, "monotonic clock failed"), -1; }
+	if (authority) { app->authority = *authority; }
 	JS_SetRuntimeOpaque(JS_GetRuntime(ctx), app); return 0; }
+
+const AjoRuntimeAuthority *ajo_app_authority(JSContext *ctx) {
+	AjoApp *app = ajo_app_state(ctx); return app ? &app->authority : NULL; }
 
 void ajo_app_cleanup(JSContext *ctx) {
 	AjoApp *app = ajo_app_state(ctx); size_t index; if (!app) { return; }

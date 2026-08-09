@@ -5,6 +5,9 @@ console.log('root', typeof app.root === 'string' && app.root.length > 0)
 console.log('env', app.env('AJO_TEST_VAR'))
 console.log('argv', app.argv.join(','))
 console.log('data', app.data === undefined)
+console.log('hostname', typeof app.hostname() === 'string' && app.hostname().length > 0)
+console.log('uptime', typeof app.uptimeSeconds() === 'number' && app.uptimeSeconds() >= 0)
+console.log('rss', Number.isInteger(app.rssBytes()) && app.rssBytes() > 0)
 app.onShutdown(() => console.log('shutdown ok'))
 
 serve({ port: 8124, host: '127.0.0.1' }, async request => {

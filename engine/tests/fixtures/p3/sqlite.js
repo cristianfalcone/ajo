@@ -1,5 +1,5 @@
 import app from 'runtime:app'
-import open from 'runtime:sqlite'
+import open, { backup } from 'runtime:sqlite'
 
 const path = app.data + '/sqlite.db'
 if (app.argv[0] === 'verify') {
@@ -7,6 +7,50 @@ if (app.argv[0] === 'verify') {
 	const row = file.prepare('SELECT count(*) AS count FROM durable').get()
 	console.log('persist', row.count === 1)
 	file.close()
+} else if (app.argv[0] === 'concurrent-seed') {
+	const file = open(app.data + '/concurrent.db')
+	file.exec('CREATE TABLE state(value INTEGER NOT NULL); INSERT INTO state VALUES(0); CREATE TABLE events(value INTEGER PRIMARY KEY); INSERT INTO events VALUES(0); CREATE TABLE payload(data BLOB NOT NULL); INSERT INTO payload VALUES(zeroblob(20971520))')
+	file.close()
+	console.log('seed true')
+} else if (app.argv[0] === 'concurrent-writer') {
+	const file = open(app.data + '/concurrent.db')
+	let value = 1
+	file.exec('BEGIN IMMEDIATE; UPDATE state SET value=1; INSERT INTO events VALUES(1); COMMIT')
+	console.log('writer-ready')
+	await new Promise((resolve, reject) => {
+		const timer = setInterval(() => {
+			try {
+				value++
+				file.exec(`BEGIN IMMEDIATE; UPDATE state SET value=${value}; INSERT INTO events VALUES(${value}); COMMIT`)
+				if (value === 300) {
+					clearInterval(timer)
+					file.close()
+					console.log('writer-done')
+					resolve()
+				}
+			} catch (error) {
+				clearInterval(timer)
+				try { file.close() } catch {}
+				reject(error)
+			}
+		}, 1)
+	})
+} else if (app.argv[0] === 'concurrent-backup') {
+	const source = open(app.data + '/concurrent.db', { readonly: true, create: false })
+	source.exec('BEGIN')
+	const before = source.prepare('SELECT value FROM state').get().value
+	backup(source, app.data + '/concurrent-copy.db')
+	backup(source, app.data + '/concurrent-reference.db')
+	source.exec('COMMIT')
+	const after = source.prepare('SELECT value FROM state').get().value
+	source.close()
+	const copy = open(app.data + '/concurrent-copy.db', { readonly: true, create: false })
+	const state = copy.prepare('SELECT value FROM state').get().value
+	const events = copy.prepare('SELECT count(*) AS count, max(value) AS maximum FROM events').get()
+	const integrity = copy.prepare('PRAGMA integrity_check').get().integrity_check
+	const mode = copy.prepare('PRAGMA journal_mode').get().journal_mode
+	console.log('concurrent', state === events.maximum && events.count === state + 1, integrity === 'ok', mode === 'delete', after > before)
+	copy.close()
 } else {
 	const memory = open(':memory:')
 	memory.exec('CREATE TABLE item(id INTEGER PRIMARY KEY, name TEXT UNIQUE, amount REAL, blob BLOB)')
@@ -36,4 +80,14 @@ if (app.argv[0] === 'verify') {
 	file.exec('CREATE TABLE durable(value TEXT); INSERT INTO durable VALUES(\'kept\')')
 	console.log('9', file.prepare('PRAGMA journal_mode').get().journal_mode === 'wal')
 	file.close()
+	const source = open(app.data + '/stable.db')
+	source.exec('PRAGMA journal_mode=DELETE; CREATE TABLE stable(value TEXT); INSERT INTO stable VALUES(\'same pages\')')
+	backup(source, app.data + '/stable-copy.db')
+	backup(source, app.data + '/stable-copy2.db')
+	source.close()
+	const readonly = open(app.data + '/stable-copy.db', { readonly: true, create: false })
+	let rejected = false
+	try { readonly.exec('INSERT INTO stable VALUES(\'rejected\')') } catch { rejected = true }
+	console.log('10', readonly.prepare('SELECT value FROM stable').get().value === 'same pages', rejected)
+	readonly.close()
 }

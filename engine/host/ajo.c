@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include "quickjs.h"
 #include "artifact.h"
 #include "loop.h"
@@ -27,6 +28,10 @@ typedef struct {
 	size_t chunk_count;
 	char **capabilities;
 	size_t capability_count;
+	char **fs_roots;
+	size_t fs_root_count;
+	char **ipc_pipes;
+	size_t ipc_pipe_count;
 } AjoArtifact;
 static int add_runtime_exports(JSContext *ctx, JSModuleDef *module,
 	const char *const *exports)
@@ -191,9 +196,54 @@ static int artifact_environment_name(const char *name)
 		(*byte >= 'a' && *byte <= 'z') || (*byte >= '0' && *byte <= '9'))) return 0;
 	return 1;
 }
+static int artifact_absolute_path(const char *path)
+{
+	const char *segment, *end;
+	size_t length;
+	if (path[0] != '/' || strchr(path, '\\')) return 0;
+	if (!path[1]) return 1;
+	for (segment = path + 1;; segment = end + 1) {
+		end = strchr(segment, '/');
+		length = end ? (size_t)(end - segment) : strlen(segment);
+		if (!length || (length == 1 && segment[0] == '.') ||
+			(length == 2 && segment[0] == '.' && segment[1] == '.')) return 0;
+		if (!end) return 1;
+	}
+}
 static void artifact_strings_free(char **items, size_t count)
 {
 	size_t index; for (index = 0; index < count; index++) free(items[index]); free(items);
+}
+static int artifact_paths(JSContext *ctx, JSValueConst object, const char *field,
+	char ***output, size_t *count, int directories)
+{
+	JSValue value = JS_GetPropertyStr(ctx, object, field), item = JS_UNDEFINED;
+	int64_t length;
+	size_t index;
+	*output = NULL; *count = 0;
+	if (!JS_IsArray(value) || JS_GetLength(ctx, value, &length) < 0 || length < 0 ||
+		length > AJO_ARTIFACT_CAPABILITY_LIMIT) goto failed;
+	*output = length ? calloc((size_t)length, sizeof(**output)) : NULL;
+	if (length && !*output) goto failed;
+	*count = (size_t)length;
+	for (index = 0; index < *count; index++) {
+		item = JS_GetPropertyUint32(ctx, value, (uint32_t)index);
+		if (artifact_copy_string(ctx, item, &(*output)[index]) <= 0 ||
+			!artifact_absolute_path((*output)[index]) ||
+			(index && strcmp((*output)[index - 1], (*output)[index]) >= 0)) goto failed;
+		JS_FreeValue(ctx, item); item = JS_UNDEFINED;
+	}
+	if (directories) for (index = 0; index < *count; index++) {
+		char *resolved = realpath((*output)[index], NULL); struct stat info;
+		if (!resolved || strcmp(resolved, (*output)[index]) ||
+			stat(resolved, &info) < 0 || !S_ISDIR(info.st_mode)) {
+			free(resolved); goto failed;
+		}
+		free(resolved);
+	}
+	JS_FreeValue(ctx, value); return 0;
+failed:
+	JS_FreeValue(ctx, item); JS_FreeValue(ctx, value); return -1;
 }
 static int artifact_names(JSContext *ctx, JSValueConst object, const char *field,
 	char ***output, size_t *count)
@@ -259,16 +309,19 @@ static void artifact_free(AjoArtifact *artifact)
 		free(artifact->chunks[index].name); free(artifact->chunks[index].file);
 	}
 	for (index = 0; index < artifact->capability_count; index++) free(artifact->capabilities[index]);
+	artifact_strings_free(artifact->fs_roots, artifact->fs_root_count);
+	artifact_strings_free(artifact->ipc_pipes, artifact->ipc_pipe_count);
 	free(artifact->chunks); free(artifact->capabilities);
 	free(artifact->dir);
 	memset(artifact, 0, sizeof(*artifact));
 }
 static int artifact_load(JSContext *ctx, const char *dir, AjoArtifact *artifact)
 {
-	static const char *const manifest_fields[] = {"schema", "engine", "entry", "chunks", "capabilities", "client", "env", "data", "migrations"};
+	static const char *const manifest_fields[] = {"schema", "engine", "entry", "chunks", "capabilities", "client", "env", "data", "fs", "ipc", "migrations"};
 	static const char *const chunk_fields[] = {"name", "file", "sha256"};
 	static const char *const client_fields[] = {"root", "assets"}, *const asset_fields[] = {"file", "size", "sha256"};
 	static const char *const env_fields[] = {"required", "optional"}, *const data_fields[] = {"required"};
+	static const char *const fs_fields[] = {"roots"}, *const ipc_fields[] = {"pipes"};
 	static const char *const migration_fields[] = {"name", "module"};
 	JSValue root = JS_UNDEFINED, value = JS_UNDEFINED, item = JS_UNDEFINED;
 	char *path = NULL, *engine = NULL, *hash = NULL, *name = NULL, *module = NULL, *client_root = NULL;
@@ -401,7 +454,17 @@ static int artifact_load(JSContext *ctx, const char *dir, AjoArtifact *artifact)
 		if (!resolved || stat(resolved, &info) < 0 || !S_ISDIR(info.st_mode)) { free(resolved); artifact_fail("artifact requires a valid data root through AJO_DATA"); goto done; }
 		free(resolved);
 	}
-	JS_FreeValue(ctx, item); item = JS_UNDEFINED; JS_FreeValue(ctx, value); value = JS_GetPropertyStr(ctx, root, "migrations");
+	JS_FreeValue(ctx, item); item = JS_UNDEFINED; JS_FreeValue(ctx, value); value = JS_GetPropertyStr(ctx, root, "fs");
+	if (artifact_shape(ctx, value, fs_fields, 1) != 1 ||
+		artifact_paths(ctx, value, "roots", &artifact->fs_roots, &artifact->fs_root_count, 1)) {
+		artifact_fail("artifact fs roots are invalid or unavailable"); goto done;
+	}
+	JS_FreeValue(ctx, value); value = JS_GetPropertyStr(ctx, root, "ipc");
+	if (artifact_shape(ctx, value, ipc_fields, 1) != 1 ||
+		artifact_paths(ctx, value, "pipes", &artifact->ipc_pipes, &artifact->ipc_pipe_count, 0)) {
+		artifact_fail("artifact ipc pipes are invalid"); goto done;
+	}
+	JS_FreeValue(ctx, value); value = JS_GetPropertyStr(ctx, root, "migrations");
 	if (!JS_IsArray(value) || JS_GetLength(ctx, value, &count) < 0 || count < 0 || count > AJO_ARTIFACT_ITEM_LIMIT) { artifact_fail("artifact migrations are invalid"); goto done; }
 	names = count ? calloc((size_t)count, sizeof(*names)) : NULL; if (count && !names) goto done; name_count = (size_t)count;
 	for (index = 0; index < name_count; index++) {
@@ -516,6 +579,8 @@ int main(int argc, char **argv)
 	JSValue entry = JS_UNDEFINED;
 	JSValue result = JS_UNDEFINED;
 	AjoArtifact artifact = {0};
+	AjoRuntimeAuthority authority;
+	struct timespec started;
 	AjoArtifactChunk *entry_chunk;
 	char *path = NULL;
 	uint8_t *bytes = NULL;
@@ -523,6 +588,9 @@ int main(int argc, char **argv)
 	int jobs, loop_status, status = 1;
 	JSPromiseStateEnum state;
 	if (argc < 2) { fprintf(stderr, "usage: ajo <artifact-dir> [args...]\n"); return 1; }
+	if (clock_gettime(CLOCK_MONOTONIC, &started) < 0) {
+		fprintf(stderr, "[ajo] [error] monotonic clock failed\n"); return 1;
+	}
 	runtime = JS_NewRuntime();
 	ctx = runtime ? JS_NewContextRaw(runtime) : NULL;
 	if (!ctx) goto system_error;
@@ -536,7 +604,12 @@ int main(int argc, char **argv)
 	JS_SetModuleLoaderFunc(runtime, NULL, load_module, &artifact);
 	ajo_timers_install(loop, ctx);
 	if (JS_HasException(ctx)) goto exception;
-	if (ajo_app_configure(ctx, argv[1], argv + 2, argc - 2) < 0) goto exception;
+	authority = (AjoRuntimeAuthority){
+		.fs_roots = artifact.fs_roots, .fs_root_count = artifact.fs_root_count,
+		.ipc_pipes = artifact.ipc_pipes, .ipc_pipe_count = artifact.ipc_pipe_count,
+	};
+	if (ajo_app_configure(ctx, argv[1], argv + 2, argc - 2, &authority,
+		&started) < 0) goto exception;
 	global = JS_GetGlobalObject(ctx); console = JS_NewObject(ctx);
 	if (JS_IsException(global) || JS_IsException(console) ||
 		JS_SetPropertyFunctionList(ctx, console, console_functions, 2)) goto exception;

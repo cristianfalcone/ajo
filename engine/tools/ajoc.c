@@ -21,6 +21,7 @@ typedef struct {
 	char *root, *entry, *client; Module *modules; size_t module_count;
 	char **capabilities; size_t capability_count; char **required, **optional;
 	size_t required_count, optional_count; Migration *migrations; size_t migration_count;
+	char **fs_roots; size_t fs_root_count; char **ipc_pipes; size_t ipc_pipe_count;
 	Asset *assets; size_t asset_count; int data_required, closed;
 } Build;
 static int fail(const char *format, const char *detail)
@@ -67,6 +68,18 @@ static int safe_relative(const char *path)
 			(length == 2 && segment[0] == '.' && segment[1] == '.')) return 0;
 		if (!end) { return 1; }
 		segment = end + 1;
+	}
+}
+static int absolute_path(const char *path)
+{
+	const char *segment, *end; size_t length;
+	if (path[0] != '/' || strchr(path, '\\')) return 0;
+	if (!path[1]) return 1;
+	for (segment = path + 1;; segment = end + 1) {
+		end = strchr(segment, '/'); length = end ? (size_t)(end - segment) : strlen(segment);
+		if (!length || (length == 1 && segment[0] == '.') ||
+			(length == 2 && segment[0] == '.' && segment[1] == '.')) return 0;
+		if (!end) return 1;
 	}
 }
 static char *resolve_path(const char *root, const char *name, int directory, int no_link)
@@ -125,6 +138,28 @@ static int string_array(JSContext *ctx, JSValueConst object, const char *field,
 failed:
 	JS_FreeValue(ctx, item); JS_FreeValue(ctx, value); return -1;
 }
+static int path_array(JSContext *ctx, JSValueConst object, const char *field,
+	char ***output, size_t *count)
+{
+	JSValue value = JS_GetPropertyStr(ctx, object, field), item = JS_UNDEFINED;
+	int64_t length; size_t index;
+	*output = NULL; *count = 0;
+	if (!JS_IsArray(value) || JS_GetLength(ctx, value, &length) < 0 || length < 0 ||
+		length > AJO_ARTIFACT_CAPABILITY_LIMIT) goto failed;
+	*output = length ? calloc((size_t)length, sizeof(**output)) : NULL;
+	if (length && !*output) goto failed;
+	*count = (size_t)length;
+	for (index = 0; index < *count; index++) {
+		item = JS_GetPropertyUint32(ctx, value, (uint32_t)index);
+		(*output)[index] = copy_text(ctx, item); JS_FreeValue(ctx, item); item = JS_UNDEFINED;
+		if (!(*output)[index] || !absolute_path((*output)[index])) goto failed;
+	}
+	if (*count > 1) qsort(*output, *count, sizeof(**output), compare_string);
+	for (index = 1; index < *count; index++) if (!strcmp((*output)[index - 1], (*output)[index])) goto failed;
+	JS_FreeValue(ctx, value); return 0;
+failed:
+	JS_FreeValue(ctx, item); JS_FreeValue(ctx, value); return -1;
+}
 static Module *find_module(Build *build, const char *name)
 {
 	size_t index; for (index = 0; index < build->module_count; index++)
@@ -133,9 +168,10 @@ static Module *find_module(Build *build, const char *name)
 }
 static int parse_descriptor(JSContext *ctx, const char *input, Build *build)
 {
-	static const char *const fields[] = {"schema", "entry", "modules", "client", "migrations", "env", "data", "capabilities"};
-	static const char *const fields_no_client[] = {"schema", "entry", "modules", "migrations", "env", "data", "capabilities"};
+	static const char *const fields[] = {"schema", "entry", "modules", "client", "migrations", "env", "data", "fs", "ipc", "capabilities"};
+	static const char *const fields_no_client[] = {"schema", "entry", "modules", "migrations", "env", "data", "fs", "ipc", "capabilities"};
 	static const char *const env_fields[] = {"required", "optional"}, *const data_fields[] = {"required"};
+	static const char *const fs_fields[] = {"roots"}, *const ipc_fields[] = {"pipes"};
 	static const char *const migration_fields[] = {"name", "module"};
 	JSValue root = JS_UNDEFINED, value = JS_UNDEFINED, item = JS_UNDEFINED; uint8_t *bytes = NULL;
 	char *path = NULL, *slash, *client_path = NULL; struct stat info; size_t length, index, other; int64_t count; double schema; int valid, result = -1;
@@ -145,7 +181,7 @@ static int parse_descriptor(JSContext *ctx, const char *input, Build *build)
 	bytes = js_load_file(ctx, &length, path); if (!bytes) { fail("cannot read descriptor %s", input); goto done; }
 	root = JS_ParseJSON(ctx, (char *)bytes, length, path); js_free(ctx, bytes); bytes = NULL;
 	if (JS_IsException(root)) { fail("invalid descriptor %s", path); goto done; }
-	valid = shape(ctx, root, fields, 8); if (!valid) valid = shape(ctx, root, fields_no_client, 7);
+	valid = shape(ctx, root, fields, 10); if (!valid) valid = shape(ctx, root, fields_no_client, 9);
 	if (valid <= 0) { fail("descriptor has invalid fields: %s", path); goto done; }
 	value = JS_GetPropertyStr(ctx, root, "schema");
 	if (!JS_IsNumber(value) || JS_ToFloat64(ctx, &schema, value) < 0 || schema != 1) { fail("descriptor schema must be 1: %s", path); goto done; }
@@ -186,6 +222,15 @@ static int parse_descriptor(JSContext *ctx, const char *input, Build *build)
 	JS_FreeValue(ctx, value); value = JS_GetPropertyStr(ctx, root, "data"); item = JS_GetPropertyStr(ctx, value, "required");
 	if (!JS_IsBool(item)) { fail("descriptor data.required must be boolean: %s", path); goto done; } build->data_required = JS_ToBool(ctx, item);
 	JS_FreeValue(ctx, item); item = JS_UNDEFINED; JS_FreeValue(ctx, value); value = JS_UNDEFINED;
+	value = JS_GetPropertyStr(ctx, root, "fs");
+	if (shape(ctx, value, fs_fields, 1) != 1 || path_array(ctx, value, "roots", &build->fs_roots, &build->fs_root_count)) {
+		fail("descriptor fs roots are invalid: %s", path); goto done;
+	}
+	JS_FreeValue(ctx, value); value = JS_GetPropertyStr(ctx, root, "ipc");
+	if (shape(ctx, value, ipc_fields, 1) != 1 || path_array(ctx, value, "pipes", &build->ipc_pipes, &build->ipc_pipe_count)) {
+		fail("descriptor ipc pipes are invalid: %s", path); goto done;
+	}
+	JS_FreeValue(ctx, value); value = JS_UNDEFINED;
 	if (string_array(ctx, root, "capabilities", &build->capabilities, &build->capability_count, 0, 1)) { fail("descriptor capabilities are invalid: %s", path); goto done; }
 	value = JS_GetPropertyStr(ctx, root, "migrations");
 	if (!JS_IsArray(value) || JS_GetLength(ctx, value, &count) < 0 || count < 0 || count > AJO_ARTIFACT_ITEM_LIMIT) { fail("descriptor migrations are invalid: %s", path); goto done; }
@@ -348,7 +393,10 @@ static int write_manifest(const char *path, Build *build)
 	PUT("\n\t],\n\t\"capabilities\": ["); for (index = 0; index < build->capability_count; index++) { PUT(index ? ", " : " "); STRING(build->capabilities[index]); } PUT(build->capability_count ? " ],\n" : "],\n");
 	PUT("\t\"client\": "); if (!build->client) PUT("null"); else { PUT("{ \"root\": \"client\", \"assets\": ["); for (index = 0; index < build->asset_count; index++) { PUT(index ? ", " : " "); PUT("{ \"file\": "); STRING(build->assets[index].file); if (!failed && fprintf(file, ", \"size\": %zu, \"sha256\": \"%s\" }", build->assets[index].size, build->assets[index].hash) < 0) failed = 1; } PUT(build->asset_count ? " ] }" : "] }"); }
 	PUT(",\n\t\"env\": { \"required\": ["); for (index = 0; index < build->required_count; index++) { PUT(index ? ", " : " "); STRING(build->required[index]); } PUT(build->required_count ? " ], \"optional\": [" : "], \"optional\": ["); for (index = 0; index < build->optional_count; index++) { PUT(index ? ", " : " "); STRING(build->optional[index]); } PUT(build->optional_count ? " ] },\n" : "] },\n");
-	PUT("\t\"data\": { \"required\": "); PUT(build->data_required ? "true" : "false"); PUT(" },\n\t\"migrations\": ["); for (index = 0; index < build->migration_count; index++) { PUT(index ? ", " : " "); PUT("{ \"name\": "); STRING(build->migrations[index].name); PUT(", \"module\": "); STRING(build->migrations[index].module); PUT(" }"); } PUT(build->migration_count ? " ]\n}\n" : "]\n}\n");
+	PUT("\t\"data\": { \"required\": "); PUT(build->data_required ? "true" : "false"); PUT(" },\n");
+	PUT("\t\"fs\": { \"roots\": ["); for (index = 0; index < build->fs_root_count; index++) { PUT(index ? ", " : " "); STRING(build->fs_roots[index]); } PUT(build->fs_root_count ? " ] },\n" : "] },\n");
+	PUT("\t\"ipc\": { \"pipes\": ["); for (index = 0; index < build->ipc_pipe_count; index++) { PUT(index ? ", " : " "); STRING(build->ipc_pipes[index]); } PUT(build->ipc_pipe_count ? " ] },\n" : "] },\n");
+	PUT("\t\"migrations\": ["); for (index = 0; index < build->migration_count; index++) { PUT(index ? ", " : " "); PUT("{ \"name\": "); STRING(build->migrations[index].name); PUT(", \"module\": "); STRING(build->migrations[index].module); PUT(" }"); } PUT(build->migration_count ? " ]\n}\n" : "]\n}\n");
 	if (file && fclose(file)) failed = 1;
 #undef STRING
 #undef PUT
@@ -372,9 +420,12 @@ static void free_build(Build *build)
 	for (index = 0; index < build->capability_count; index++) free(build->capabilities[index]);
 	for (index = 0; index < build->required_count; index++) { free(build->required[index]); }
 	for (index = 0; index < build->optional_count; index++) { free(build->optional[index]); }
+	for (index = 0; index < build->fs_root_count; index++) { free(build->fs_roots[index]); }
+	for (index = 0; index < build->ipc_pipe_count; index++) { free(build->ipc_pipes[index]); }
 	for (index = 0; index < build->migration_count; index++) { free(build->migrations[index].name); free(build->migrations[index].module); }
 	for (index = 0; index < build->asset_count; index++) free(build->assets[index].file);
-	free(build->modules); free(build->capabilities); free(build->required); free(build->optional); free(build->migrations); free(build->assets);
+	free(build->modules); free(build->capabilities); free(build->required); free(build->optional);
+	free(build->fs_roots); free(build->ipc_pipes); free(build->migrations); free(build->assets);
 }
 int main(int argc, char **argv)
 {

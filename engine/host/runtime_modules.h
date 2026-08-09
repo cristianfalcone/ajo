@@ -3,6 +3,7 @@
 
 #include "quickjs.h"
 
+struct timespec;
 typedef JSModuleDef *AjoRuntimeModuleInit(JSContext *ctx);
 
 JSModuleDef *ajo_http_module_init(JSContext *ctx);
@@ -10,7 +11,15 @@ JSModuleDef *ajo_sqlite_module_init(JSContext *ctx);
 JSModuleDef *ajo_crypto_module_init(JSContext *ctx);
 JSModuleDef *ajo_net_module_init(JSContext *ctx);
 JSModuleDef *ajo_app_module_init(JSContext *ctx);
-int ajo_app_configure(JSContext *ctx, const char *root, char **argv, int argc);
+JSModuleDef *ajo_fs_module_init(JSContext *ctx);
+JSModuleDef *ajo_ipc_module_init(JSContext *ctx);
+typedef struct {
+	char *const *fs_roots; size_t fs_root_count;
+	char *const *ipc_pipes; size_t ipc_pipe_count;
+} AjoRuntimeAuthority; /* Borrows artifact-owned declaration arrays. */
+int ajo_app_configure(JSContext *ctx, const char *root, char **argv, int argc,
+	const AjoRuntimeAuthority *authority, const struct timespec *started);
+const AjoRuntimeAuthority *ajo_app_authority(JSContext *ctx);
 void ajo_app_cleanup(JSContext *ctx);
 JSValue ajo_static_files(JSContext *ctx, JSValueConst this_value, int argc,
 	JSValueConst *argv);
@@ -20,6 +29,7 @@ JSValue ajo_static_files(JSContext *ctx, JSValueConst this_value, int argc,
 #define AJO_HTTP_FILES_EXPORT "files"
 #define AJO_SQLITE_MODULE "runtime:sqlite"
 #define AJO_SQLITE_DEFAULT_EXPORT "default"
+#define AJO_SQLITE_BACKUP_EXPORT "backup"
 #define AJO_CRYPTO_MODULE "runtime:crypto"
 #define AJO_CRYPTO_RANDOM_BYTES_EXPORT "randomBytes"
 #define AJO_CRYPTO_RANDOM_UUID_EXPORT "randomUUID"
@@ -36,11 +46,20 @@ JSValue ajo_static_files(JSContext *ctx, JSValueConst this_value, int argc,
 #define AJO_NET_REQUEST_EXPORT "request"
 #define AJO_APP_MODULE "runtime:app"
 #define AJO_APP_DEFAULT_EXPORT "default"
+#define AJO_FS_MODULE "runtime:fs"
+#define AJO_FS_READ_TEXT_EXPORT "readText"
+#define AJO_FS_READ_RANGE_EXPORT "readRange"
+#define AJO_FS_STAT_EXPORT "stat"
+#define AJO_FS_STATFS_EXPORT "statfs"
+#define AJO_FS_WATCH_DIRECTORY_EXPORT "watchDirectory"
+#define AJO_FS_WRITE_ATOMIC_EXPORT "writeAtomic"
+#define AJO_IPC_MODULE "runtime:ipc"
+#define AJO_IPC_WRITE_PIPE_EXPORT "writePipe"
 #define AJO_DEFINE_RUNTIME_EXPORTS \
 	static const char *const ajo_http_export_names[] = \
 		{ AJO_HTTP_SERVE_EXPORT, AJO_HTTP_FILES_EXPORT, NULL }; \
 	static const char *const ajo_sqlite_export_names[] = \
-		{ AJO_SQLITE_DEFAULT_EXPORT, NULL }; \
+		{ AJO_SQLITE_DEFAULT_EXPORT, AJO_SQLITE_BACKUP_EXPORT, NULL }; \
 	static const char *const ajo_crypto_export_names[] = { \
 		AJO_CRYPTO_RANDOM_BYTES_EXPORT, AJO_CRYPTO_RANDOM_UUID_EXPORT, \
 		AJO_CRYPTO_SHA256_EXPORT, AJO_CRYPTO_HMAC_SHA256_EXPORT, \
@@ -52,13 +71,22 @@ JSValue ajo_static_files(JSContext *ctx, JSValueConst this_value, int argc,
 	static const char *const ajo_net_export_names[] = \
 		{ AJO_NET_REQUEST_EXPORT, NULL }; \
 	static const char *const ajo_app_export_names[] = \
-		{ AJO_APP_DEFAULT_EXPORT, NULL };
+		{ AJO_APP_DEFAULT_EXPORT, NULL }; \
+	static const char *const ajo_fs_export_names[] = { \
+		AJO_FS_READ_TEXT_EXPORT, AJO_FS_READ_RANGE_EXPORT, AJO_FS_STAT_EXPORT, \
+		AJO_FS_STATFS_EXPORT, AJO_FS_WATCH_DIRECTORY_EXPORT, \
+		AJO_FS_WRITE_ATOMIC_EXPORT, NULL \
+	}; \
+	static const char *const ajo_ipc_export_names[] = \
+		{ AJO_IPC_WRITE_PIPE_EXPORT, NULL };
 #define AJO_RUNTIME_MODULES(X) \
 	X(AJO_HTTP_MODULE, ajo_http_module_init, ajo_http_export_names) \
 	X(AJO_SQLITE_MODULE, ajo_sqlite_module_init, ajo_sqlite_export_names) \
 	X(AJO_CRYPTO_MODULE, ajo_crypto_module_init, ajo_crypto_export_names) \
 	X(AJO_NET_MODULE, ajo_net_module_init, ajo_net_export_names) \
-	X(AJO_APP_MODULE, ajo_app_module_init, ajo_app_export_names)
+	X(AJO_APP_MODULE, ajo_app_module_init, ajo_app_export_names) \
+	X(AJO_FS_MODULE, ajo_fs_module_init, ajo_fs_export_names) \
+	X(AJO_IPC_MODULE, ajo_ipc_module_init, ajo_ipc_export_names)
 
 struct AjoPool;
 struct AjoPool *ajo_crypto_module_pool(JSValueConst holder);
