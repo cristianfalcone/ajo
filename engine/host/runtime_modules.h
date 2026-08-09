@@ -8,6 +8,7 @@ typedef JSModuleDef *AjoRuntimeModuleInit(JSContext *ctx);
 JSModuleDef *ajo_http_module_init(JSContext *ctx);
 JSModuleDef *ajo_sqlite_module_init(JSContext *ctx);
 JSModuleDef *ajo_crypto_module_init(JSContext *ctx);
+JSModuleDef *ajo_net_module_init(JSContext *ctx);
 JSModuleDef *ajo_app_module_init(JSContext *ctx);
 int ajo_app_configure(JSContext *ctx, const char *root, char **argv, int argc);
 void ajo_app_cleanup(JSContext *ctx);
@@ -30,6 +31,9 @@ JSValue ajo_static_files(JSContext *ctx, JSValueConst this_value, int argc,
 #define AJO_CRYPTO_ARGON2_HASH_EXPORT "argon2Hash"
 #define AJO_CRYPTO_ARGON2_VERIFY_EXPORT "argon2Verify"
 #define AJO_CRYPTO_VERIFY_EXPORT "verify"
+#define AJO_NET_MODULE "runtime:net"
+#define AJO_NET_REQUEST_EXPORT "request"
+#define AJO_NET_DECODE_UTF8_EXPORT "decodeUtf8"
 #define AJO_APP_MODULE "runtime:app"
 #define AJO_APP_DEFAULT_EXPORT "default"
 #define AJO_DEFINE_RUNTIME_EXPORTS \
@@ -44,12 +48,15 @@ JSValue ajo_static_files(JSContext *ctx, JSValueConst this_value, int argc,
 		AJO_CRYPTO_CREATE_HMAC_EXPORT, AJO_CRYPTO_ARGON2_HASH_EXPORT, \
 		AJO_CRYPTO_ARGON2_VERIFY_EXPORT, AJO_CRYPTO_VERIFY_EXPORT, NULL \
 	}; \
+	static const char *const ajo_net_export_names[] = \
+		{ AJO_NET_REQUEST_EXPORT, AJO_NET_DECODE_UTF8_EXPORT, NULL }; \
 	static const char *const ajo_app_export_names[] = \
 		{ AJO_APP_DEFAULT_EXPORT, NULL };
 #define AJO_RUNTIME_MODULES(X) \
 	X(AJO_HTTP_MODULE, ajo_http_module_init, ajo_http_export_names) \
 	X(AJO_SQLITE_MODULE, ajo_sqlite_module_init, ajo_sqlite_export_names) \
 	X(AJO_CRYPTO_MODULE, ajo_crypto_module_init, ajo_crypto_export_names) \
+	X(AJO_NET_MODULE, ajo_net_module_init, ajo_net_export_names) \
 	X(AJO_APP_MODULE, ajo_app_module_init, ajo_app_export_names)
 
 struct AjoPool;

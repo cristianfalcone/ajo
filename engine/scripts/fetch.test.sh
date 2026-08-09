@@ -1,0 +1,88 @@
+#!/bin/sh
+set -eu
+LC_ALL=C
+REPO=/work/ajo-js
+WORK=/root/ajo
+for TOOL in ajoc ajo; do
+	[ -x "$WORK/bin/$TOOL" ] || { echo "[ajo] [error] bin/$TOOL missing" >&2; exit 1; }
+done
+TEMP=$(mktemp -d /tmp/ajo-fetch.XXXXXX)
+TLS_PID=
+CHUNK_PID=
+cleanup() {
+	for PID in "$TLS_PID" "$CHUNK_PID"; do
+		if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then
+			if kill "$PID" 2>/dev/null; then if wait "$PID" 2>/dev/null; then :; fi; fi
+		fi
+	done
+	rm -rf "$TEMP"
+}
+trap cleanup EXIT HUP INT TERM
+fail() { echo "[ajo] [error] $1" >&2; exit 1; }
+check() {
+	[ -s "$1" ] && [ -s "$2" ] || fail "$4 output was empty"
+	cmp -s "$1" "$2" || fail "$4 stdout mismatch"
+	[ ! -s "$3" ] || fail "$4 wrote stderr"
+}
+wait_port() {
+	TRIES=0
+	while [ "$TRIES" -lt 20 ]; do
+		if nc -w 1 127.0.0.1 "$1" </dev/null >/dev/null 2>&1; then return; fi
+		TRIES=$((TRIES + 1)); sleep 0.1
+	done
+	fail "port $1 did not open"
+}
+MAIN="$TEMP/main"
+"$WORK/bin/ajoc" "$REPO/tests/fixtures/p3/fetch.js" "$MAIN" || fail 'fetch fixture compile failed'
+timeout 30 "$WORK/bin/ajo" "$MAIN" > "$TEMP/main.out" 2> "$TEMP/main.err" || fail 'fetch fixture run failed'
+printf '%s\n' \
+	'1 true true true true' \
+	'2 true' \
+	'3 true true true' \
+	'4 true true true' \
+	'5 true true true' \
+	'6 true true' \
+	'7 true true true' \
+	'8 true' \
+	'9 true' \
+	'10 true' \
+	'11 true' \
+	'12 true true true' \
+	'13 true true' > "$TEMP/main.expected"
+check "$TEMP/main.out" "$TEMP/main.expected" "$TEMP/main.err" 'fetch fixture'
+
+TLS="$TEMP/tls"
+mkdir "$TLS"
+printf 'trusted tls body\n' > "$TLS/known.txt"
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -sha256 -days 1 \
+	-subj '/CN=localhost' -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1' \
+	-keyout "$TLS/key.pem" -out "$TLS/cert.pem" > "$TEMP/openssl.out" 2> "$TEMP/openssl.err" || fail 'certificate generation failed'
+(cd "$TLS" && exec openssl s_server -4 -accept 18443 -cert cert.pem -key key.pem -quiet -WWW) \
+	> "$TEMP/server.out" 2> "$TEMP/server.err" & TLS_PID=$!
+wait_port 18443
+TRANSPORT="$TEMP/transport"
+"$WORK/bin/ajoc" "$REPO/tests/fixtures/p3/fetch.tls.js" "$TRANSPORT" || fail 'transport fixture compile failed'
+AJO_CA_FILE="$TLS/cert.pem" timeout 15 "$WORK/bin/ajo" "$TRANSPORT" > "$TEMP/tls.out" 2> "$TEMP/tls.err" || fail 'trusted TLS run failed'
+printf 'tls trusted tls body\n' > "$TEMP/tls.expected"
+check "$TEMP/tls.out" "$TEMP/tls.expected" "$TEMP/tls.err" 'trusted TLS'
+env -u AJO_CA_FILE timeout 15 "$WORK/bin/ajo" "$TRANSPORT" bad-ca > "$TEMP/bad.out" 2> "$TEMP/bad.err" || fail 'untrusted TLS run failed'
+printf 'tls-error true\n' > "$TEMP/bad.expected"
+check "$TEMP/bad.out" "$TEMP/bad.expected" "$TEMP/bad.err" 'untrusted TLS'
+
+printf 'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n6\r\nhello \r\n5\r\nworld\r\n0\r\n\r\n' > "$TEMP/chunk.response"
+if nc -h 2>&1 | grep -q -- '-p PORT'; then NC_PORT=1; else NC_PORT=0; fi
+(
+	for _ in 1 2; do
+		if [ "$NC_PORT" -eq 1 ]; then nc -l -p 18946 < "$TEMP/chunk.response"
+		else nc -l 18946 < "$TEMP/chunk.response"
+		fi
+	done
+) > "$TEMP/chunk.server.out" 2> "$TEMP/chunk.server.err" & CHUNK_PID=$!
+wait_port 18946
+sleep 0.1
+timeout 15 "$WORK/bin/ajo" "$TRANSPORT" chunked > "$TEMP/chunk.out" 2> "$TEMP/chunk.err" || fail 'chunked run failed'
+printf 'chunked hello world\n' > "$TEMP/chunk.expected"
+check "$TEMP/chunk.out" "$TEMP/chunk.expected" "$TEMP/chunk.err" 'chunked response'
+if ! wait "$CHUNK_PID"; then fail 'chunked server failed'; fi
+CHUNK_PID=
+echo '[ajo] fetch tests passed'
