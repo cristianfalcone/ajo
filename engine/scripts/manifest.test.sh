@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
 LC_ALL=C
+unset AJO_DATA
 REPO=/work/ajo-js
 WORK=/root/ajo
 for TOOL in ajoc ajo; do
@@ -12,6 +13,19 @@ fail() { echo "[ajo] [error] $1" >&2; exit 1; }
 expect_fail() {
 	LABEL=$1 ARTIFACT=$2 EXPECTED=$3
 	if "$WORK/bin/ajo" "$ARTIFACT" > "$TEMP/stdout" 2> "$TEMP/stderr"; then
+		fail "$LABEL was accepted"
+	else
+		STATUS=$?
+	fi
+	[ "$STATUS" -eq 1 ] || fail "$LABEL exited $STATUS instead of 1"
+	[ -s "$TEMP/stderr" ] || fail "$LABEL had no error message"
+	grep -F "$EXPECTED" "$TEMP/stderr" > /dev/null || {
+		cat "$TEMP/stderr" >&2; fail "$LABEL reported the wrong error"
+	}
+}
+expect_build_fail() {
+	LABEL=$1 DESCRIPTOR=$2 EXPECTED=$3
+	if "$WORK/bin/ajoc" --input "$DESCRIPTOR" --output "$TEMP/rejected" > "$TEMP/stdout" 2> "$TEMP/stderr"; then
 		fail "$LABEL was accepted"
 	else
 		STATUS=$?
@@ -46,13 +60,42 @@ mv "$TEMP/manifest" "$ENGINE/manifest.json"; expect_fail 'engine mismatch' "$ENG
 MISSING="$TEMP/missing"; cp -R "$BASE" "$MISSING"; rm "$MISSING/$CHUNK"
 expect_fail 'missing chunk' "$MISSING" "$NAME"
 SCHEMA="$TEMP/schema"; cp -R "$BASE" "$SCHEMA"
-sed 's/"schema": 1/"schema": 2/' "$SCHEMA/manifest.json" > "$TEMP/manifest"
+sed 's/"schema": 2/"schema": 1/' "$SCHEMA/manifest.json" > "$TEMP/manifest"
 mv "$TEMP/manifest" "$SCHEMA/manifest.json"; expect_fail 'schema mismatch' "$SCHEMA" 'schema'
 CAP="$TEMP/capability"
 if ! "$WORK/bin/ajoc" "$REPO/tests/fixtures/p4/capability.js" "$CAP"; then
 	fail 'capability fixture compile failed'
 fi
 grep -F '"runtime:sqlite"' "$CAP/manifest.json" > /dev/null || fail 'ajoc omitted direct capability'
-sed 's/"runtime:sqlite"//g' "$CAP/manifest.json" > "$TEMP/manifest"
+sed 's/, "runtime:sqlite"//g' "$CAP/manifest.json" > "$TEMP/manifest"
 mv "$TEMP/manifest" "$CAP/manifest.json"; expect_fail 'undeclared import' "$CAP" 'undeclared'
+FIXTURE="$REPO/tests/fixtures/p4/schema2"
+SCHEMA2="$TEMP/schema2"
+if ! "$WORK/bin/ajoc" --input "$FIXTURE/descriptor.json" --output "$SCHEMA2"; then
+	fail 'descriptor build failed'
+fi
+grep -F '"runtime:app"' "$SCHEMA2/manifest.json" > /dev/null || fail 'descriptor omitted inferred capability'
+grep -F '"runtime:net"' "$SCHEMA2/manifest.json" > /dev/null || fail 'descriptor omitted explicit capability'
+[ -f "$SCHEMA2/client/index.html" ] && [ -f "$SCHEMA2/client/assets/tiny.txt" ] || fail 'client copy incomplete'
+if ! "$WORK/bin/ajo" "$SCHEMA2" > "$TEMP/stdout" 2> "$TEMP/stderr"; then
+	cat "$TEMP/stderr" >&2; fail 'descriptor artifact failed'
+fi
+printf '%s\n' 'schema2 42 true' > "$TEMP/expected"
+[ -s "$TEMP/stdout" ] && cmp -s "$TEMP/expected" "$TEMP/stdout" || fail 'descriptor stdout mismatch'
+ASSET_TAMPER="$TEMP/asset-tamper"; cp -R "$SCHEMA2" "$ASSET_TAMPER"
+printf 'X' | dd of="$ASSET_TAMPER/client/index.html" bs=1 count=1 conv=notrunc 2>/dev/null
+expect_fail 'tampered client asset' "$ASSET_TAMPER" 'client/index.html'
+ASSET_MISSING="$TEMP/asset-missing"; cp -R "$SCHEMA2" "$ASSET_MISSING"; rm "$ASSET_MISSING/client/assets/tiny.txt"
+expect_fail 'missing client asset' "$ASSET_MISSING" 'client/assets/tiny.txt'
+MIGRATION="$TEMP/migration"; cp -R "$SCHEMA2" "$MIGRATION"
+sed 's|"module": "server/migrations/0001.js"|"module": "server/migrations/missing.js"|' "$MIGRATION/manifest.json" > "$TEMP/manifest"
+mv "$TEMP/manifest" "$MIGRATION/manifest.json"; expect_fail 'missing migration module' "$MIGRATION" 'migration'
+DATA="$TEMP/data"; cp -R "$SCHEMA2" "$DATA"
+sed 's/"required": false/"required": true/' "$DATA/manifest.json" > "$TEMP/manifest"
+mv "$TEMP/manifest" "$DATA/manifest.json"; expect_fail 'missing data root' "$DATA" 'data'
+NO_NET="$TEMP/no-net"
+if ! "$WORK/bin/ajoc" --input "$FIXTURE/no-net.json" --output "$NO_NET"; then fail 'no-net build failed'; fi
+expect_fail 'undeclared fetch' "$NO_NET" 'undeclared'
+expect_build_fail 'unused listed module' "$FIXTURE/unused.json" 'server/unused.js'
+expect_build_fail 'unlisted graph module' "$FIXTURE/missing.json" './chunks/a.js'
 echo '[ajo] manifest tests passed'

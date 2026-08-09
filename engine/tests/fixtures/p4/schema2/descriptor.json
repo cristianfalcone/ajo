@@ -1,0 +1,10 @@
+{
+	"schema": 1,
+	"entry": "server/entry.js",
+	"modules": ["server/entry.js", "server/chunks/a.js", "server/migrations/0001.js"],
+	"client": "client",
+	"migrations": [{"name": "project/0001_initial", "module": "server/migrations/0001.js"}],
+	"env": {"required": ["NODE_ENV"], "optional": ["PORT"]},
+	"data": {"required": false},
+	"capabilities": ["runtime:net"]
+}
