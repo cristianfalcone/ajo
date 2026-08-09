@@ -66,9 +66,9 @@ if [ "$PROFILE" = ajo ] || [ "$PROFILE" = all ]; then
 		>> "$WORK/build-noparser.log" 2>&1
 	echo "[ajo] building ajo"
 	cc -std=c11 -Os -DNDEBUG -Wall -Wextra -Werror -flto -ffunction-sections \
-		-fdata-sections -fvisibility=hidden -I "$WORK/src" "$REPO/host/ajo.c" "$REPO/host/loop.c" "$REPO/host/http.c" "$REPO/host/static.c" "$REPO/host/app.c" "$REPO/host/sqlite.c" "$REPO/host/crypto.c" \
+		-fdata-sections -fvisibility=hidden -I "$WORK/src" "$REPO/host/ajo.c" "$REPO/host/loop.c" "$REPO/host/pool.c" "$REPO/host/http.c" "$REPO/host/static.c" "$REPO/host/app.c" "$REPO/host/sqlite.c" "$REPO/host/crypto.c" "$REPO/host/argon2.c" \
 		"$WORK/build-noparser/libqjs.a" -Wl,--gc-sections -static-pie \
-		-lsqlite3 -lm -lpthread -o "$WORK/bin/ajo"
+		-lsqlite3 -largon2 -lm -lpthread -o "$WORK/bin/ajo"
 	cp "$WORK/bin/ajo" "$WORK/bin/ajo-stripped"
 	strip "$WORK/bin/ajo-stripped"
 	echo "[ajo] ajo stripped: $WORK/bin/ajo-stripped ($(stat -c %s "$WORK/bin/ajo-stripped") bytes)"
