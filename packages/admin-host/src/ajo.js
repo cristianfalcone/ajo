@@ -17,3 +17,4 @@ export const writePipe = ipc.writePipe
 export const hostname = app.hostname
 export const uptimeSeconds = app.uptimeSeconds
 export const rssBytes = app.rssBytes
+export const onShutdown = callback => app.onShutdown(callback)

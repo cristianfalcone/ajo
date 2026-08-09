@@ -105,3 +105,6 @@ export const writePipe = (path, text) => {
 export const hostname = hostName
 export const uptimeSeconds = () => process.uptime()
 export const rssBytes = () => process.memoryUsage.rss()
+// Node's launcher owns process shutdown and unref'd timers never block
+// exit there; the engine face routes this to the reactor's shutdown.
+export const onShutdown = () => {}

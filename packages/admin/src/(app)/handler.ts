@@ -10,7 +10,7 @@
 // ticks every five seconds to feed the rings. It pushes only when the payload
 // hash changed. Live, with zero client code.
 
-import { env, hostname, readText, rssBytes, stat, statfs, uptimeSeconds, watchDirectory } from 'ajo-admin-host'
+import { env, hostname, onShutdown, readText, rssBytes, stat, statfs, uptimeSeconds, watchDirectory } from 'ajo-admin-host'
 import * as auth from 'ajo-kit-auth'
 import type { Head, Request, Response } from 'ajo-kit'
 import { emit } from 'ajo-kit/server'
@@ -223,7 +223,10 @@ const live = shared.__ajoAdminLive ??= (() => {
 	}
 	sample()
 	const ticker = setInterval(sample, TICK_MS)
+	// Node lets unref'd timers die with the process; the engine reactor has
+	// no unref, so the sampler must clear itself or SIGTERM never drains.
 	ticker.unref?.()
+	onShutdown(() => clearInterval(ticker))
 
 	return { rings, channel, alerts: watchdog }
 })()

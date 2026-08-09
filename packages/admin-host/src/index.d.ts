@@ -31,3 +31,5 @@ export declare function writePipe(path: string, text: string): void
 export declare function hostname(): string
 export declare function uptimeSeconds(): number
 export declare function rssBytes(): number
+/** Runs on engine shutdown; a no-op on Node, where unref'd timers never block exit. */
+export declare function onShutdown(callback: () => void): void
