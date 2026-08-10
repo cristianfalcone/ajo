@@ -10,6 +10,17 @@ done
 TEMP=$(mktemp -d /tmp/ajo-manifest.XXXXXX)
 trap 'rm -rf "$TEMP"' EXIT HUP INT TERM
 fail() { echo "[ajo] [error] $1" >&2; exit 1; }
+chunk_bytes() {
+	DIRECTORY=$1 TOTAL=0 FOUND=0
+	for FILE in "$DIRECTORY"/chunk-*.bin; do
+		[ -f "$FILE" ] || return 1
+		BYTES=$(wc -c < "$FILE") || return 1
+		case "$BYTES" in ''|*[!0-9]*) return 1 ;; esac
+		TOTAL=$((TOTAL + BYTES)); FOUND=1
+	done
+	[ "$FOUND" -eq 1 ] || return 1
+	printf '%s\n' "$TOTAL"
+}
 expect_fail() {
 	LABEL=$1 ARTIFACT=$2 EXPECTED=$3
 	if "$WORK/bin/ajo" "$ARTIFACT" > "$TEMP/stdout" 2> "$TEMP/stderr"; then
@@ -46,6 +57,28 @@ fi
 printf '%s\n' 'manifest 42' > "$TEMP/expected"
 [ -s "$TEMP/stdout" ] && cmp -s "$TEMP/expected" "$TEMP/stdout" || fail 'intact stdout mismatch'
 [ ! -s "$TEMP/stderr" ] || fail 'intact artifact wrote stderr'
+STRIP_FIXTURE="$REPO/tests/fixtures/p6/strip"
+SOURCE_ARTIFACT="$TEMP/source-artifact"
+STRIPPED_ARTIFACT="$TEMP/stripped-artifact"
+STRIPPED_AGAIN="$TEMP/stripped-again"
+# Stripping is the default since the P6.2 A/B; --keep-source is the debug seal.
+if ! "$WORK/bin/ajoc" --keep-source --input "$STRIP_FIXTURE/descriptor.json" --output "$SOURCE_ARTIFACT"; then
+	fail 'source-preserving fixture build failed'
+fi
+if ! "$WORK/bin/ajoc" --strip-source --input "$STRIP_FIXTURE/descriptor.json" --output "$STRIPPED_ARTIFACT"; then
+	fail 'stripped fixture build failed'
+fi
+if ! "$WORK/bin/ajoc" --strip-source --input "$STRIP_FIXTURE/descriptor.json" --output "$STRIPPED_AGAIN"; then
+	fail 'stripped fixture reseal failed'
+fi
+SOURCE_BYTES=$(chunk_bytes "$SOURCE_ARTIFACT") || fail 'cannot count source-bearing chunks'
+STRIPPED_BYTES=$(chunk_bytes "$STRIPPED_ARTIFACT") || fail 'cannot count stripped chunks'
+[ -n "$SOURCE_BYTES" ] && [ -n "$STRIPPED_BYTES" ] || fail 'strip byte counts are empty'
+[ "$STRIPPED_BYTES" -lt "$SOURCE_BYTES" ] || fail 'strip-source did not reduce fixture bytecode'
+if ! diff -r "$STRIPPED_ARTIFACT" "$STRIPPED_AGAIN" > "$TEMP/strip-determinism.diff"; then
+	cat "$TEMP/strip-determinism.diff" >&2
+	fail 'stripped reseals are not byte-identical'
+fi
 CHUNK=$(sed -n '/"file": / { s/.*"file": "\([^"]*\)".*/\1/; p; q; }' "$BASE/manifest.json")
 NAME=$(sed -n '/"name": / { s/.*"name": "\([^"]*\)".*/\1/; p; q; }' "$BASE/manifest.json")
 [ -n "$CHUNK" ] && [ -n "$NAME" ] || fail 'manifest chunk fields missing'

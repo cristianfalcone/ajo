@@ -1,0 +1,11 @@
+{
+	"schema": 1,
+	"entry": "entry.js",
+	"modules": ["entry.js", "deep.js"],
+	"migrations": [],
+	"env": {"required": [], "optional": []},
+	"data": {"required": false},
+	"fs": {"roots": []},
+	"ipc": {"pipes": []},
+	"capabilities": []
+}

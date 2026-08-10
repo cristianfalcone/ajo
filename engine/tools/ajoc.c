@@ -576,11 +576,16 @@ static void free_scan(Scan *scan)
 	strings_free(&scan->opcodes); strings_free(&scan->properties);
 	strings_free(&scan->uncertainty);
 }
-static int write_module(JSContext *ctx, Module *module, const char *directory, size_t index)
+static int write_module(JSContext *ctx, Module *module, const char *directory,
+	size_t index, int strip_source)
 {
-	size_t length, path_length = strlen(directory) + 32; uint8_t *bytes; FILE *file; int failed;
+	size_t length, path_length = strlen(directory) + 32; uint8_t *bytes; FILE *file;
+	int failed, flags = JS_WRITE_OBJ_BYTECODE;
 	module->output = malloc(path_length); if (!module->output) return -1; snprintf(module->output, path_length, "%s/chunk-%zu.bin", directory, index);
-	bytes = JS_WriteObject(ctx, &length, JS_MKPTR(JS_TAG_MODULE, module->module), JS_WRITE_OBJ_BYTECODE); file = bytes ? fopen(module->output, "wb") : NULL; failed = !bytes || !file;
+	if (strip_source) flags |= JS_WRITE_OBJ_STRIP_SOURCE;
+	bytes = JS_WriteObject(ctx, &length,
+		JS_MKPTR(JS_TAG_MODULE, module->module), flags);
+	file = bytes ? fopen(module->output, "wb") : NULL; failed = !bytes || !file;
 	if (bytes) { ajo_sha256_hex(bytes, length, module->hash); }
 	if (!failed && fwrite(bytes, 1, length, file) != length) { failed = 1; }
 	if (file && fclose(file)) { failed = 1; }
@@ -781,15 +786,29 @@ int main(int argc, char **argv)
 	JSRuntime *runtime = NULL; JSContext *ctx = NULL; JSValue entry = JS_UNDEFINED; Build build = {0};
 	Scan scan = {0};
 	Module *entry_module;
-	uint8_t *source = NULL; size_t length, index; char *temp = NULL, *manifest = NULL, *scan_path = NULL, *client_source = NULL, *client_target = NULL, *real = NULL; const char *output; int status = 1, created = 0;
-	if (argc == 3 && strcmp(argv[1], "--input")) output = argv[2];
-	else if (argc == 5 && !strcmp(argv[1], "--input") && !strcmp(argv[3], "--output")) output = argv[4];
-	else { fprintf(stderr, "usage: ajoc <entry.js> <outdir> | ajoc --input <descriptor.json> --output <outdir>\n"); return 1; }
+	uint8_t *source = NULL; size_t length, index; char *temp = NULL, *manifest = NULL, *scan_path = NULL, *client_source = NULL, *client_target = NULL, *real = NULL; const char *output; int status = 1, created = 0, argument = 1, strip_source = 1, descriptor = 0;
+	/* Stripping is the production default (P6.2 A/B: -50% artifact bytes,
+	 * -1 MiB private RSS, stacks keep names+lines); --keep-source seals a
+	 * debug artifact with embedded source. */
+	if (argument < argc && !strcmp(argv[argument], "--strip-source")) {
+		strip_source = 1; argument++;
+	} else if (argument < argc && !strcmp(argv[argument], "--keep-source")) {
+		strip_source = 0; argument++;
+	}
+	if (argc - argument == 2 && strcmp(argv[argument], "--input"))
+		output = argv[argument + 1];
+	else if (argc - argument == 4 && !strcmp(argv[argument], "--input") &&
+		!strcmp(argv[argument + 2], "--output")) {
+		descriptor = 1; output = argv[argument + 3];
+	} else {
+		fprintf(stderr, "usage: ajoc [--keep-source] <entry.js> <outdir> | ajoc [--keep-source] --input <descriptor.json> --output <outdir>\n");
+		return 1;
+	}
 	runtime = JS_NewRuntime(); ctx = runtime ? JS_NewContext(runtime) : NULL; if (!ctx) { fputs("[ajo] [error] cannot create compiler context\n", stderr); goto done; }
-	if (argc == 5) { if (parse_descriptor(ctx, argv[2], &build)) goto descriptor_error; }
+	if (descriptor) { if (parse_descriptor(ctx, argv[argument + 1], &build)) goto descriptor_error; }
 	else {
-		real = realpath(argv[1], NULL); build.modules = calloc(1, sizeof(*build.modules));
-		if (!real || !build.modules) { fail("cannot read %s", argv[1]); goto done; }
+		real = realpath(argv[argument], NULL); build.modules = calloc(1, sizeof(*build.modules));
+		if (!real || !build.modules) { fail("cannot read %s", argv[argument]); goto done; }
 		build.entry = strdup(real); build.modules[0].name = strdup(real); build.modules[0].file = real; real = NULL; build.module_count = 1;
 		if (!build.entry || !build.modules[0].name) goto done;
 		/* Legacy mode is the dev/test harness: grant every runtime capability.
@@ -834,7 +853,9 @@ int main(int argc, char **argv)
 	if (!temp) { goto done; }
 	sprintf(temp, "%s.tmp.%ld", output, (long)getpid());
 	if (mkdir(temp, 0700)) { fprintf(stderr, "[ajo] [error] cannot create %s: %s\n", temp, strerror(errno)); goto done; } created = 1;
-	for (index = 0; index < build.module_count; index++) if (write_module(ctx, &build.modules[index], temp, index)) goto done;
+	for (index = 0; index < build.module_count; index++)
+		if (write_module(ctx, &build.modules[index], temp, index,
+			strip_source)) goto done;
 	if (build.client) {
 		client_source = resolve_path(build.root, build.client, 1, 1); client_target = malloc(strlen(temp) + 8);
 		if (!client_source || !client_target) { goto done; }
@@ -853,7 +874,7 @@ int main(int argc, char **argv)
 	if (rename(temp, output)) { fprintf(stderr, "[ajo] [error] cannot publish %s: %s\n", output, strerror(errno)); goto done; }
 	created = 0; status = 0; goto done;
 descriptor_error:
-	if (JS_HasException(ctx)) dump_exception(ctx, argv[2]);
+	if (JS_HasException(ctx)) dump_exception(ctx, argv[argument + 1]);
 done:
 	if (created) { remove_tree(temp); }
 	free(real); free(client_source); free(client_target); free(manifest); free(scan_path); free(temp);
