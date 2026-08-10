@@ -19,7 +19,7 @@ script_dir=$(CDPATH='' cd -- "$script_dir" && pwd -P) ||
 	fail 'cannot resolve test directory'
 repo_root=$(CDPATH='' cd -- "$script_dir/.." && pwd -P) ||
 	fail 'cannot resolve repository root'
-subject=$repo_root/measure.sh
+subject=$repo_root/src/measure.sh
 
 [ -f "$subject" ] || fail 'measure.sh is missing'
 for required_command in awk cat chmod cmp env grep ln mkdir mktemp rm sh; do

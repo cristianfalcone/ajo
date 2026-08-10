@@ -64,7 +64,7 @@ const Banner = ({ host }: { host: Data['host'] }) => {
 
 	// A ready host gets no banner. An alert congratulating a host on being normal
 	// is noise, and prose composed from the record would be wrong on a legal
-	// growth_occurred=no host — which test/smoke.sh explicitly exercises.
+	// growth_occurred=no host — which tests/smoke.sh explicitly exercises.
 	if (host.record.result !== 'degraded') return null
 
 	// The receipt describes THE BOOT, not the present: a host recovered in

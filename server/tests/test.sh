@@ -9,8 +9,8 @@ error() {
 show_usage() {
 	prefix=$1
 	printf '%s%s\n' \
-		"$prefix" 'usage: ./test/test.sh check' \
-		"$prefix" '       ./test/test.sh --help'
+		"$prefix" 'usage: ./tests/test.sh check' \
+		"$prefix" '       ./tests/test.sh --help'
 }
 
 usage_error() {

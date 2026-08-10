@@ -8,12 +8,12 @@ error() {
 
 show_help() {
 	printf '%s\n' \
-		'[ajo] usage: ./measure.sh host' \
-		'[ajo]        ./measure.sh --help'
+		'[ajo] usage: ./src/measure.sh host' \
+		'[ajo]        ./src/measure.sh --help'
 }
 
 usage_error() {
-	error 'usage: ./measure.sh host'
+	error 'usage: ./src/measure.sh host'
 	exit 2
 }
 

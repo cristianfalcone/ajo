@@ -23,7 +23,7 @@ mock never borrows the word.
 | DigitalOcean | Active sealed local build, plus single-session live canaries deleted in the same session. No supported release channel or deployment yet. |
 | AWS, Azure, GCP | Removed on 2026-07-27. They were frozen, untested, and violated two of this project's own tier-A rules; `git log` has them. |
 | Alpine | 3.24.1 inputs are locked, independently verifiable, and consumed by the DigitalOcean build without network access. |
-| Booting | `test/smoke.sh` boots a built release under QEMU eight times per run. QEMU evidence is not live-provider evidence. |
+| Booting | `tests/smoke.sh` boots a built release under QEMU eight times per run. QEMU evidence is not live-provider evidence. |
 | First boot | Implemented. The `ajo-first-boot` OpenRC service establishes host identity, Owner access, storage growth, the ingress vhost, and the metadata seal, and fails closed. `cloud-init` is not installed. |
 | Public TLS | The image configures `acme-client` against Let's Encrypt **production**, baked at build time (one authority, no flag; the pin is contract-tested). First real issuance `[LIVE]` 2026-08-06: a certificate for the host's own name, verified by a strict client from outside. A successful *renewal* — attended or not — has never been observed. |
 | Cloud operations | `packages/ajo-kit-server/deploy.sh` (deploy v1) puts one App on one reachable host and can replace a running one with a recorded way back. A typed on-host agent executes `start/stop/restart/remove/activate` for the admin panel. There is still no provision or image-upload command; `canary/` is this project's own test harness, not part of operating a host. |
@@ -65,21 +65,21 @@ carries no application.
 
 ```mermaid
 flowchart LR
-    conf["inputs.conf"] --> lockcmd["inputs.sh lock"]
-    lockcmd --> lock["inputs.lock"]
+    conf["src/inputs.conf"] --> lockcmd["src/inputs.sh lock"]
+    lockcmd --> lock["src/inputs.lock"]
     lockcmd --> cache[("verified input cache")]
-    cli["build.sh digitalocean"] --> image["providers/digitalocean.sh"]
+    cli["src/build.sh digitalocean"] --> image["src/providers/digitalocean.sh"]
     lock --> image
     cache --> image
     image --> release["release directory"]
-    release --> smoke["test/smoke.sh in QEMU"]
+    release --> smoke["tests/smoke.sh in QEMU"]
 ```
 
 ## Pinned Alpine inputs
 
-`inputs.conf` is the reviewed source for the shared Alpine 3.24.1 base and its
-trust roots; `providers/digitalocean.conf` declares the twenty direct packages
-of the DigitalOcean profile. `inputs.lock` is the pin list: the exact base
+`src/inputs.conf` is the reviewed source for the shared Alpine 3.24.1 base and its
+trust roots; `src/providers/digitalocean.conf` declares the twenty direct packages
+of the DigitalOcean profile. `src/inputs.lock` is the pin list: the exact base
 artifact, signed indexes, the complete package closure with per-file SHA-256s,
 and the apk-tools v3 toolchain.
 
@@ -93,7 +93,7 @@ fill the cache) with network access:
 
 ```sh
 doas mkdir -p /var/cache/ajo-inputs
-doas ./inputs.sh lock digitalocean --cache /var/cache/ajo-inputs
+doas ./src/inputs.sh lock digitalocean --cache /var/cache/ajo-inputs
 ```
 
 The cache path must be absolute, canonical, different from `/`, owned by the
@@ -105,7 +105,7 @@ reviewed supply-chain update.
 Verify the committed lock entirely from that cache:
 
 ```sh
-doas unshare -n ./inputs.sh verify --cache /var/cache/ajo-inputs
+doas unshare -n ./src/inputs.sh verify --cache /var/cache/ajo-inputs
 ```
 
 The network namespace is an external proof that no mirror is consulted.
@@ -128,10 +128,10 @@ whole set in preflight and aborts naming what is missing. The cache must already
 be populated by `inputs.sh lock`.
 
 ```sh
-doas ./build.sh digitalocean
+doas ./src/build.sh digitalocean
 ```
 
-The build needs no network. `providers/digitalocean.sh` re-executes itself inside a
+The build needs no network. `src/providers/digitalocean.sh` re-executes itself inside a
 private mount and network namespace and refuses to continue if a route survives,
 so the image is assembled from the verified input cache and nothing else. It
 does not upload an image or contact DigitalOcean or Cloudflare.
@@ -205,8 +205,8 @@ notes. They are not part of that path.
 `measure.sh` emits one deterministic text snapshot:
 
 ```sh
-./measure.sh host
-./measure.sh --help
+./src/measure.sh host
+./src/measure.sh --help
 ```
 
 Schema `ajo.metrics.host.v2` includes capture epoch, kernel and Alpine release,
@@ -231,7 +231,7 @@ not supported.
 Run the repository gate without root:
 
 ```sh
-./test/test.sh check
+./tests/test.sh check
 ```
 
 `check.sh`:
@@ -239,7 +239,7 @@ Run the repository gate without root:
 - scans publishable paths and content for common private keys and credentials;
 - parses every publishable shell script with BusyBox `ash`;
 - runs ShellCheck using the `dash` shell contract;
-- runs every black-box contract suite in `test/` — the gate itself, the CLI
+- runs every black-box contract suite in `tests/` — the gate itself, the CLI
   adapter, sealed inputs, the image build, release signing, host and guest
   measurement, the boot harness, the canary tooling, and deploy v0;
 - checks staged and unstaged diffs for whitespace errors.
@@ -251,12 +251,12 @@ It accepts no arguments, never installs dependencies, and boots nothing.
 
 ## Boot smoke test
 
-`test/smoke.sh` is the only thing in this repository that boots an image. It
+`tests/smoke.sh` is the only thing in this repository that boots an image. It
 takes a release directory produced by `build.sh` and runs it under QEMU with
 512 MiB and one vCPU against a local PHP metadata fixture:
 
 ```sh
-./test/smoke.sh ./ajo-digitalocean-0123456789abcdef
+./tests/smoke.sh ./ajo-digitalocean-0123456789abcdef
 ```
 
 It boots eight times per run — clone A, clone B, clone A again, and five fault
@@ -357,7 +357,7 @@ the local gate never touches an account or a host.
   had a healthy host and a network. Recovery of a degraded host, recovery with
   no network over the serial console alone, and repairing rather than reading
   are all unproven. The Recovery ISO is not in the provider API, so no test in a
-  clone can exercise it; `test/build.test.sh` guards only the ordinary disk
+  clone can exercise it; `tests/build.test.sh` guards only the ordinary disk
   layout the path depends on.
 - Signing runs only inside the test harness, with an ephemeral identity minted
   per run. No release has been signed with a durable identity, and `build.sh`
@@ -383,22 +383,21 @@ acceptance test.
 
 | Path | Responsibility |
 | --- | --- |
-| `build.sh` | Provenance, dispatch, and the sealed build's environment |
-| `providers/digitalocean.sh` | Sealed, network-isolated DigitalOcean image build, the guest first boot it installs, and fail-closed root inspection |
-| `release.sh` | Offline signing, hash-chained trust bundle, and anti-rollback high-water mark |
-| `inputs.conf`, `inputs.lock`, `inputs.sh` | Reviewed Alpine base, exact pin list, checksum-verified cache, materialization, and offline verification |
-| `providers/digitalocean.conf` | The DigitalOcean profile's direct package roots |
+| `src/build.sh` | Provenance, dispatch, and the sealed build's environment |
+| `src/providers/digitalocean.sh` | Sealed, network-isolated DigitalOcean image build, the guest first boot it installs, and fail-closed root inspection |
+| `src/release.sh` | Offline signing, hash-chained trust bundle, and anti-rollback high-water mark |
+| `src/inputs.conf`, `src/inputs.lock`, `src/inputs.sh` | Reviewed Alpine base, exact pin list, checksum-verified cache, materialization, and offline verification |
+| `src/providers/digitalocean.conf` | The DigitalOcean profile's direct package roots |
 | `check.sh` | Read-only secret, shell, contract-test, and whitespace gate |
-| `measure.sh` | Read-only builder/host metrics |
-| `test/test.sh` | Thin local command adapter |
-| `test/smoke.sh` | QEMU boot harness: eight boots per run against a metadata fixture |
-| `test/guest-metrics.sh` | Single in-guest idle metrics snapshot |
-| `test/check.sh`, `test/*.test.sh` | Black-box contract suites run by `check.sh`, one per subject |
-| `test/metadata/` | Local provider metadata fixtures |
+| `src/measure.sh` | Read-only builder/host metrics |
+| `tests/test.sh` | Thin local command adapter |
+| `tests/smoke.sh` | QEMU boot harness: eight boots per run against a metadata fixture |
+| `tests/guest-metrics.sh` | Single in-guest idle metrics snapshot |
+| `tests/check.sh`, `tests/*.test.sh` | Black-box contract suites run by `check.sh`, one per subject |
+| `tests/metadata/` | Local provider metadata fixtures |
 | `packages/ajo-kit-server/` | The `kit deploy` plugin for ajo-kit Apps, and deploy v0 (`deploy.sh`): one App on one reachable host, over SSH |
 | `packages/admin/` | The administration App for an `ajo-server` host, built with ajo-kit; runs as the first tenant |
 | `canary/` | Delete recorded canary resources by ID, prove the account clean, add one DNS record |
-| `measurement/node-placeholder/` | Placeholder OCI image used to measure what an App costs a host |
 
 ## Modernization boundary
 

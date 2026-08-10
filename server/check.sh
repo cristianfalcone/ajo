@@ -287,7 +287,7 @@ $script_files
 EOF
 fi
 
-# check.sh is in this list like everything else. It was not, and test/check.sh
+# check.sh is in this list like everything else. It was not, and tests/check.sh
 # stopped running without anyone noticing -- the gate that guards every other
 # contract was the one subject whose own contract test nothing executed.
 contract_tests='
@@ -302,7 +302,7 @@ smoke.test.sh
 canary.test.sh
 deploy.test.sh'
 for contract_test in $contract_tests; do
-	contract_path=$repo_root/test/$contract_test
+	contract_path=$repo_root/tests/$contract_test
 	[ -f "$contract_path" ] && [ ! -L "$contract_path" ] || {
 		error "required contract test is unavailable: $contract_test"
 		exit 1

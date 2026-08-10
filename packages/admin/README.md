@@ -6,7 +6,7 @@ The Apps administration App for an `ajo-server` host.
 a host can receive it as an update, and never published to npm. It depends on
 the **published** ajo-kit packages like any other consumer, so `ajo-kit` stays
 an independent library. The projection it reads is written by
-`providers/digitalocean.sh`, at the workspace root.
+`src/providers/digitalocean.sh`, at the workspace root.
 
 It is an ajo-kit App that runs in a rootless Podman pod on the host it
 administers, with no privilege of any kind — the same kind of tenant as any App

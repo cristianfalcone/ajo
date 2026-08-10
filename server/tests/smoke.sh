@@ -59,7 +59,7 @@ warning() {
 }
 
 usage_error() {
-	error 'usage: ./test/smoke.sh RELEASE_DIR'
+	error 'usage: ./tests/smoke.sh RELEASE_DIR'
 	exit 2
 }
 
@@ -1132,7 +1132,7 @@ shadow_acme_client() {
 			}
 			BEGIN {
 				emit("#!/bin/sh")
-				emit("# Written by test/smoke.sh in place of acme-client, and moved")
+				emit("# Written by tests/smoke.sh in place of acme-client, and moved")
 				emit("# back afterwards. It contacts nothing: it installs material")
 				emit("# the harness minted and exits 0, the status the real binary")
 				emit("# uses to report that the certificate changed.")
@@ -1192,7 +1192,7 @@ assert_tls_site_is_served() {
 	#
 	# It does NOT prove the upstream address. Nothing listens on any closed
 	# loopback port, so a proxy_pass to the wrong one yields the same 502 and the
-	# same 503, byte for byte. What pins the port is test/deploy.test.sh, which
+	# same 503, byte for byte. What pins the port is tests/deploy.test.sh, which
 	# reads it out of deploy.sh and requires every vhost in the image to agree.
 	case $tls_probe_status_line in
 		'HTTP/1.1 503'*) ;;
@@ -1306,7 +1306,7 @@ assert_renewal_success_branch() {
 # that are not "later":
 #
 # openrc_runlevel_link_count and openrc_enabled_service_count are already armed
-# offline and harder. test/build.test.sh names all seventeen runlevel links by
+# offline and harder. tests/build.test.sh names all seventeen runlevel links by
 # runlevel and by target and pins the total at exactly seventeen, against the
 # built root. Every name in that set is distinct, so the enabled count is the
 # same set counted differently. A le budget on a booted guest could only weaken
@@ -1326,10 +1326,10 @@ assert_renewal_success_branch() {
 #
 # package_installed_bytes is a function of a closure inputs.lock pins by digest,
 # and the only thing it can do to a host is take disk -- which filesystem_used_kib
-# already bounds hard, offline, in test/baseline-contract.tsv. It could not move
+# already bounds hard, offline, in tests/baseline-contract.tsv. It could not move
 # without one of those two moving first.
 #
-# The rows below are in the shape test/baseline-contract.tsv declares its own
+# The rows below are in the shape tests/baseline-contract.tsv declares its own
 # budgets in: name, type, unit, enforcement, comparator, limit. Spaces rather
 # than tabs because this is a string and not a file; the vocabulary is the
 # contract's, and so is the hard/monitor split.
@@ -1455,7 +1455,7 @@ measure_guest_processes() {
 # Reserved blocks are disk no App can ever use, and the ext4 reserve percentage
 # is observable in exactly one place: the superblock of a mounted root. The
 # builder writes it with mkfs.ext4 -m 1 and nothing offline reads it back --
-# test/build.test.sh can only see that the string mkfs.ext4 appears at all.
+# tests/build.test.sh can only see that the string mkfs.ext4 appears at all.
 #
 # Measured on clone B, which is never resized, so the number is a property of the
 # image rather than of whatever container size the harness chose.

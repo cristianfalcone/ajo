@@ -30,7 +30,7 @@ set -u
 # in practice, as the first deploy) is the one the host's name serves. Every
 # App's actual port comes from the host's port registry (port-claim), one
 # authority for deploy, the launcher and the agent alike. The image is the
-# authority on this number; test/deploy.test.sh fails if the two ever stop
+# authority on this number; tests/deploy.test.sh fails if the two ever stop
 # agreeing.
 APP_PORT=8080
 
@@ -116,7 +116,7 @@ remote() {
 # names the port -- two tools each holding half a copy of the hardening
 # would drift into two security postures for the same App. What this
 # script keeps is the health gate and the way back; what the App runs
-# WITH is the image's word. test/deploy.test.sh holds the two together.
+# WITH is the image's word. tests/deploy.test.sh holds the two together.
 launch() {
 	remote "/usr/local/libexec/ajo/app-launch '$app' '$1'${ops:+ --ops}" >/dev/null
 }

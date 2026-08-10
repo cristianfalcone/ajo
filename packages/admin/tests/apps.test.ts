@@ -1,5 +1,5 @@
 ﻿// The parser is the contract between this App and the apps projection written
-// by providers/digitalocean.sh at the workspace root. Same discipline as
+// by src/providers/digitalocean.sh at the workspace root. Same discipline as
 // host.test.ts: every assertion names the drift it exists to catch, because a
 // projection that changes shape silently is exactly how this screen would
 // start printing confident wrong inventory.

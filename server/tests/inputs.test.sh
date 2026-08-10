@@ -19,7 +19,7 @@ script_dir=$(CDPATH='' cd -- "$script_dir" && pwd -P) ||
 	fail 'cannot resolve test directory'
 repo_root=$(CDPATH='' cd -- "$script_dir/.." && pwd -P) ||
 	fail 'cannot resolve repository root'
-subject=$repo_root/inputs.sh
+subject=$repo_root/src/inputs.sh
 
 [ -f "$subject" ] && [ ! -L "$subject" ] && [ -x "$subject" ] ||
 	fail 'inputs.sh is not an executable regular file'
@@ -87,7 +87,7 @@ lock_agreement() {
 	(
 		# The reviewed surface is shell, so it is read as shell, the way
 		# inputs.sh reads it: the shared Alpine base from inputs.conf and
-		# the provider's roots from providers/<target>.conf. The subshell
+		# the provider's roots from src/providers/<target>.conf. The subshell
 		# is what keeps a deliberately mutated copy from reaching the
 		# next case.
 		# shellcheck source=/dev/null
@@ -260,8 +260,8 @@ lock_agreement() {
 
 : >"$agreement_report"
 set +e
-lock_agreement "$repo_root/inputs.conf" \
-	"$repo_root/providers/digitalocean.conf" "$repo_root/inputs.lock" \
+lock_agreement "$repo_root/src/inputs.conf" \
+	"$repo_root/src/providers/digitalocean.conf" "$repo_root/src/inputs.lock" \
 	>"$agreement_report" 2>&1
 status=$?
 set -e
@@ -278,7 +278,7 @@ log 'lock agreement passed'
 # not re-sealed. It is invisible today because everything derived from the
 # release is spelled out in the lock rather than recomputed from it.
 release_mutant=$test_root/release-mutant.conf
-cp "$repo_root/inputs.conf" "$release_mutant"
+cp "$repo_root/src/inputs.conf" "$release_mutant"
 cat >> "$release_mutant" <<'EOF'
 ALPINE_RELEASE='3.25.0'
 EOF
@@ -286,7 +286,7 @@ EOF
 : >"$agreement_report"
 set +e
 lock_agreement "$release_mutant" \
-	"$repo_root/providers/digitalocean.conf" "$repo_root/inputs.lock" \
+	"$repo_root/src/providers/digitalocean.conf" "$repo_root/src/inputs.lock" \
 	>"$agreement_report" 2>&1
 status=$?
 set -e
@@ -305,7 +305,7 @@ log 'stale release passed'
 # and the closure still predates it. The roots are provider data, so the
 # mutation lands on the provider configuration.
 roots_mutant=$test_root/roots-mutant.conf
-cp "$repo_root/providers/digitalocean.conf" "$roots_mutant"
+cp "$repo_root/src/providers/digitalocean.conf" "$roots_mutant"
 cat >> "$roots_mutant" <<'EOF'
 AJO_INPUT_ROOTS="$AJO_INPUT_ROOTS
 chrony"
@@ -313,8 +313,8 @@ EOF
 
 : >"$agreement_report"
 set +e
-lock_agreement "$repo_root/inputs.conf" "$roots_mutant" \
-	"$repo_root/inputs.lock" \
+lock_agreement "$repo_root/src/inputs.conf" "$roots_mutant" \
+	"$repo_root/src/inputs.lock" \
 	>"$agreement_report" 2>&1
 status=$?
 set -e
@@ -329,12 +329,12 @@ log 'unlocked root passed'
 # cannot contain what was reviewed.
 closure_mutant=$test_root/closure-mutant.lock
 awk -F '\t' '!($1 == "package" && $3 == "doas")' \
-	"$repo_root/inputs.lock" > "$closure_mutant"
+	"$repo_root/src/inputs.lock" > "$closure_mutant"
 
 : >"$agreement_report"
 set +e
-lock_agreement "$repo_root/inputs.conf" \
-	"$repo_root/providers/digitalocean.conf" "$closure_mutant" \
+lock_agreement "$repo_root/src/inputs.conf" \
+	"$repo_root/src/providers/digitalocean.conf" "$closure_mutant" \
 	>"$agreement_report" 2>&1
 status=$?
 set -e
@@ -354,12 +354,12 @@ awk -F '\t' '
 	$1 == "trust" && $2 == "apk" { apk = $0 }
 	$1 == "trust" && $2 == "release" { print apk; next }
 	{ print }
-' "$repo_root/inputs.lock" > "$trust_mutant"
+' "$repo_root/src/inputs.lock" > "$trust_mutant"
 
 : >"$agreement_report"
 set +e
-lock_agreement "$repo_root/inputs.conf" \
-	"$repo_root/providers/digitalocean.conf" "$trust_mutant" \
+lock_agreement "$repo_root/src/inputs.conf" \
+	"$repo_root/src/providers/digitalocean.conf" "$trust_mutant" \
 	>"$agreement_report" 2>&1
 status=$?
 set -e
@@ -453,7 +453,7 @@ log 'root materialization passed'
 # that does not match its checksum is a substituted input that every other gate
 # in this repository still reports as pinned. The functions that decide it sit
 # behind subcommands needing root, a network fetch and a populated cache, so they
-# are lifted out of the subject the way test/build.test.sh lifts the sealed image
+# are lifted out of the subject the way tests/build.test.sh lifts the sealed image
 # library: cut at the dispatch, sourced into a subshell, called directly.
 inputs_library=$test_root/inputs-library.sh
 awk '

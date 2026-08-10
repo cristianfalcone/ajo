@@ -1,5 +1,5 @@
 // The parser is the contract between this App and `write_state_content` in
-// providers/digitalocean.sh at the workspace root. Every assertion here names the drift it
+// src/providers/digitalocean.sh at the workspace root. Every assertion here names the drift it
 // exists to catch, because a projection that changes shape silently is exactly
 // how this screen would start printing confident wrong numbers.
 

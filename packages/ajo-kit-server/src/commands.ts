@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process'
 // The host-side half is deploy.sh, shipped with this package. It owns the
 // careful parts of the contract -- loopback-only publish, refusing to replace
 // a running App, never accepting an unknown host key, success only when the
-// App answers -- and test/deploy.test.sh holds it to them. This module only
+// App answers -- and tests/deploy.test.sh holds it to them. This module only
 // builds the OCI archive and hands it over.
 
 export const script = fileURLToPath(new URL('../deploy.sh', import.meta.url))

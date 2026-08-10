@@ -19,7 +19,7 @@ test_dir=$(CDPATH='' cd -- "$test_parent" && pwd -P) ||
 subject=$test_dir/../packages/ajo-kit-server/deploy.sh
 # Read, never executed: the vhost the App has to be reachable through lives in
 # the image builder, and no other suite sees both halves of that coupling.
-image_subject=$test_dir/../providers/digitalocean.sh
+image_subject=$test_dir/../src/providers/digitalocean.sh
 
 fail() {
 	printf '[ajo] [error] deploy test: %s\n' "$*" >&2
@@ -29,7 +29,7 @@ fail() {
 [ -f "$subject" ] && [ ! -L "$subject" ] ||
 	fail 'packages/ajo-kit-server/deploy.sh is missing or unsafe'
 [ -f "$image_subject" ] && [ ! -L "$image_subject" ] ||
-	fail 'providers/digitalocean.sh is missing or unsafe'
+	fail 'src/providers/digitalocean.sh is missing or unsafe'
 for required_command in awk grep mktemp printf rm sh; do
 	command -v "$required_command" >/dev/null 2>&1 ||
 		fail "required command not found: $required_command"

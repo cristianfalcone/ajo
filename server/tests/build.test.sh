@@ -18,11 +18,11 @@ case $0 in
 esac
 script_dir=$(CDPATH='' cd -- "$script_dir" && pwd -P) ||
 	fail 'cannot resolve test directory'
-subject=$script_dir/../build.sh
-image_subject=$script_dir/../providers/digitalocean.sh
+subject=$script_dir/../src/build.sh
+image_subject=$script_dir/../src/providers/digitalocean.sh
 
 [ -f "$subject" ] || fail 'build.sh is missing'
-[ -f "$image_subject" ] || fail 'providers/digitalocean.sh is missing'
+[ -f "$image_subject" ] || fail 'src/providers/digitalocean.sh is missing'
 for required_command in \
 	awk cat chmod chown cp find git grep ln mkdir mktemp mv pwd readlink rm \
 	sed sh stat wc
@@ -102,12 +102,12 @@ trap 'exit 143' TERM
 
 fixture=$test_root/source
 outside=$test_root/outside
-mkdir "$fixture" "$outside"
-cp "$subject" "$fixture/build.sh"
-chmod 0755 "$fixture/build.sh"
+mkdir -p "$fixture/src" "$outside"
+cp "$subject" "$fixture/src/build.sh"
+chmod 0755 "$fixture/src/build.sh"
 
-mkdir "$fixture/providers"
-cat > "$fixture/providers/digitalocean.sh" <<'EOF'
+mkdir -p "$fixture/src/providers"
+cat > "$fixture/src/providers/digitalocean.sh" <<'EOF'
 #!/bin/sh
 set -eu
 [ "${TAR_OPTIONS+x}" != x ]
@@ -121,7 +121,7 @@ printf 'tree=%s\n' "$AJO_SOURCE_TREE"
 printf 'epoch=%s\n' "$SOURCE_DATE_EPOCH"
 printf 'provenance=%s\n' "$AJO_SOURCE_PROVENANCE"
 EOF
-chmod 0755 "$fixture/providers/digitalocean.sh"
+chmod 0755 "$fixture/src/providers/digitalocean.sh"
 
 stdout_file=$test_root/stdout
 stderr_file=$test_root/stderr
@@ -130,7 +130,7 @@ run_build() {
 	set +e
 	(
 		CDPATH='' cd -- "$outside"
-		"$fixture/build.sh" "$@"
+		"$fixture/src/build.sh" "$@"
 	) > "$stdout_file" 2> "$stderr_file"
 	build_status=$?
 	set -e
@@ -159,7 +159,7 @@ for retired_provider in aws azure gcp all; do
 		"$stderr_file" ||
 		fail "build.sh rejected $retired_provider for the wrong reason"
 done
-grep -Eq 'aws|azure|gcp' "$fixture/build.sh" &&
+grep -Eq 'aws|azure|gcp' "$fixture/src/build.sh" &&
 	fail 'build.sh still names a retired provider'
 log 'retired providers rejected'
 
@@ -184,7 +184,7 @@ set +e
 	AJO_SOURCE_COMMIT=$source_commit \
 	AJO_SOURCE_TREE=$source_tree \
 	SOURCE_DATE_EPOCH=1234567890 \
-		"$fixture/build.sh" digitalocean
+		"$fixture/src/build.sh" digitalocean
 ) > "$stdout_file" 2> "$stderr_file"
 build_status=$?
 set -e
@@ -472,9 +472,9 @@ assert_mode "$guest_root/etc/doas.conf" 400
 # libcrypto3, libssl3) were already pinned when it entered the closure.
 grep -Fq 'usr/bin/acme-client' "$image_subject" ||
 	fail 'sealed image does not require the ACME client to be present'
-grep -Fqx 'acme-client' "$script_dir/../providers/digitalocean.conf" ||
+grep -Fqx 'acme-client' "$script_dir/../src/providers/digitalocean.conf" ||
 	fail 'the profile roots no longer declare the ACME client as a direct package'
-grep -Fq 'root	acme-client	' "$script_dir/../inputs.lock" ||
+grep -Fq 'root	acme-client	' "$script_dir/../src/inputs.lock" ||
 	fail 'inputs.lock no longer pins the ACME client'
 
 for growth_command in \
@@ -1211,7 +1211,7 @@ hostname_fixture=$test_root/hostname-fixture
 # nowhere to put a token.
 #
 # The port is read out of deploy.sh rather than written here. The script in
-# packages/ajo-kit-server is the single source for it and test/deploy.test.sh
+# packages/ajo-kit-server is the single source for it and tests/deploy.test.sh
 # holds the two ends together; a third literal in this file would be a third
 # place for them to drift apart.
 render_app_port=$(awk -F= '$1 == "APP_PORT" { print $2; exit }' \
@@ -1620,7 +1620,7 @@ printf '%s\n' "$render_body" | grep -Fq 'render_acme_authority "$AJO_ACME_AUTHOR
 # the shape that made the rescue environment able to read us, which is the thing
 # a future change would break.
 # No fallback to the whole module. This used to degrade to grepping all of
-# providers/digitalocean.sh if the function could not be found, and `label: gpt`
+# src/providers/digitalocean.sh if the function could not be found, and `label: gpt`
 # matches somewhere in 4,500 lines no matter where the layout moved -- so the
 # guard would have gone quiet exactly when the thing it guards was renamed.
 disk_layout=$(function_body partition_image) ||

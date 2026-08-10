@@ -65,7 +65,7 @@ fixture_repo=$test_root/repo
 fake_bin=$test_root/bin
 stdout_file=$test_root/stdout
 stderr_file=$test_root/stderr
-mkdir -p "$fixture_repo/test" "$fake_bin"
+mkdir -p "$fixture_repo/tests" "$fake_bin"
 cp "$subject" "$fixture_repo/check.sh"
 chmod +x "$fixture_repo/check.sh"
 printf 'clean\n' > "$fixture_repo/README.md"
@@ -94,8 +94,8 @@ for contract_test in $contract_tests; do
 	case $contract_test in
 		*/* | '' | .*) fail "check.sh declares an unsafe contract test: $contract_test" ;;
 	esac
-	printf '%s\n' '#!/bin/sh' 'exit 0' > "$fixture_repo/test/$contract_test"
-	chmod +x "$fixture_repo/test/$contract_test"
+	printf '%s\n' '#!/bin/sh' 'exit 0' > "$fixture_repo/tests/$contract_test"
+	chmod +x "$fixture_repo/tests/$contract_test"
 done
 
 git -C "$fixture_repo" init -q
@@ -189,11 +189,11 @@ expect_runner_status() {
 	runner_status=$1
 	expected_status=$2
 	reset_fixture
-	cat > "$fixture_repo/test/test.test.sh" <<EOF
+	cat > "$fixture_repo/tests/test.test.sh" <<EOF
 #!/bin/sh
 exit $runner_status
 EOF
-	chmod +x "$fixture_repo/test/test.test.sh"
+	chmod +x "$fixture_repo/tests/test.test.sh"
 	expect_check_status "runner-$runner_status" "$expected_status" 0 0
 }
 

@@ -13,7 +13,7 @@
 # It deletes by ID, and only IDs that are in the state file. That is the whole
 # safety property: a live host cannot be reached by this script because its ID is
 # never written there, and there is no path that deletes by name, by tag, or by
-# "everything matching". test/canary.test.sh holds it to that.
+# "everything matching". tests/canary.test.sh holds it to that.
 set -u
 
 state=${1:?usage: cleanup.sh <state-file>}

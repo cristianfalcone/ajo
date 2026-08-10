@@ -7,8 +7,8 @@ ajo-*.tar.gz
 ajo-digitalocean-*/
 
 # Test artifacts
-test/test-*.img
-test/temp-*.qcow2
+tests/test-*.img
+tests/temp-*.qcow2
 
 # Node workspace
 node_modules

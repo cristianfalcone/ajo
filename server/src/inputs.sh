@@ -52,10 +52,10 @@ die_with_log() {
 show_usage() {
 	prefix=$1
 	printf '%s%s\n' \
-		"$prefix" 'usage: ./inputs.sh lock digitalocean --cache DIR' \
-		"$prefix" '       ./inputs.sh verify --cache DIR' \
-		"$prefix" '       ./inputs.sh materialize digitalocean --cache DIR --root DIR' \
-		"$prefix" '       ./inputs.sh --help'
+		"$prefix" 'usage: ./src/inputs.sh lock digitalocean --cache DIR' \
+		"$prefix" '       ./src/inputs.sh verify --cache DIR' \
+		"$prefix" '       ./src/inputs.sh materialize digitalocean --cache DIR --root DIR' \
+		"$prefix" '       ./src/inputs.sh --help'
 }
 
 usage_error() {
@@ -1757,7 +1757,7 @@ if [ -z "$input_target" ]; then
 fi
 profile_config=$script_dir/providers/$input_target.conf
 [ -f "$profile_config" ] && [ ! -L "$profile_config" ] ||
-	die "provider input configuration is unavailable: providers/$input_target.conf"
+	die "provider input configuration is unavailable: src/providers/$input_target.conf"
 # shellcheck source=/dev/null
 . "$profile_config"
 

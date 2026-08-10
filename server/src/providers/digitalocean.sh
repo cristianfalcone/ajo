@@ -408,11 +408,11 @@ validate_object_id() {
 
 source_input_sha256() {
 	case $1 in
-		providers/digitalocean.sh) printf '%s\n' "$build_module_sha256" ;;
-		providers/digitalocean.conf) printf '%s\n' "$profile_config_sha256" ;;
-		inputs.conf) printf '%s\n' "$inputs_config_sha256" ;;
-		inputs.lock) printf '%s\n' "$lock_sha256" ;;
-		inputs.sh) printf '%s\n' "$inputs_module_sha256" ;;
+		src/providers/digitalocean.sh) printf '%s\n' "$build_module_sha256" ;;
+		src/providers/digitalocean.conf) printf '%s\n' "$profile_config_sha256" ;;
+		src/inputs.conf) printf '%s\n' "$inputs_config_sha256" ;;
+		src/inputs.lock) printf '%s\n' "$lock_sha256" ;;
+		src/inputs.sh) printf '%s\n' "$inputs_module_sha256" ;;
 		*) return 1 ;;
 	esac
 }
@@ -642,21 +642,21 @@ validate_preflight() {
 	esac
 
 	for source_name in \
-		providers/digitalocean.sh providers/digitalocean.conf \
-		inputs.conf inputs.lock inputs.sh
+		src/providers/digitalocean.sh src/providers/digitalocean.conf \
+		src/inputs.conf src/inputs.lock src/inputs.sh
 	do
 		source_path=$repo_root/$source_name
 		[ -f "$source_path" ] && [ ! -L "$source_path" ] ||
 			die "required source file is unavailable: $source_name"
 	done
-	[ -x "$repo_root/inputs.sh" ] ||
-		die 'inputs.sh is not executable'
+	[ -x "$repo_root/src/inputs.sh" ] ||
+		die 'src/inputs.sh is not executable'
 
-	build_module_sha256=$(sha256_file "$repo_root/providers/digitalocean.sh")
-	profile_config_sha256=$(sha256_file "$repo_root/providers/digitalocean.conf")
-	inputs_config_sha256=$(sha256_file "$repo_root/inputs.conf")
-	lock_sha256=$(sha256_file "$repo_root/inputs.lock")
-	inputs_module_sha256=$(sha256_file "$repo_root/inputs.sh")
+	build_module_sha256=$(sha256_file "$repo_root/src/providers/digitalocean.sh")
+	profile_config_sha256=$(sha256_file "$repo_root/src/providers/digitalocean.conf")
+	inputs_config_sha256=$(sha256_file "$repo_root/src/inputs.conf")
+	lock_sha256=$(sha256_file "$repo_root/src/inputs.lock")
+	inputs_module_sha256=$(sha256_file "$repo_root/src/inputs.sh")
 	load_builder_mke2fs_config
 	identify_builder_environment
 	build_identity=$(
@@ -719,10 +719,10 @@ write_builder_mke2fs_config() {
 copy_source_snapshot() {
 	source_snapshot=$work_dir/source
 	mkdir -m 0700 "$source_snapshot"
-	mkdir -m 0700 "$source_snapshot/providers"
+	mkdir -m 0700 "$source_snapshot/src" "$source_snapshot/src/providers"
 	for source_name in \
-		providers/digitalocean.sh providers/digitalocean.conf \
-		inputs.conf inputs.lock inputs.sh
+		src/providers/digitalocean.sh src/providers/digitalocean.conf \
+		src/inputs.conf src/inputs.lock src/inputs.sh
 	do
 		source_hash=$(source_input_sha256 "$source_name") ||
 			die "cannot resolve source input identity: $source_name"
@@ -737,9 +737,9 @@ copy_source_snapshot() {
 			die "source file changed while snapshotting: $source_name"
 	done
 	chmod 0755 \
-		"$source_snapshot/providers/digitalocean.sh" \
-		"$source_snapshot/inputs.sh"
-	[ "$(sha256_file "$source_snapshot/inputs.lock")" = "$lock_sha256" ] ||
+		"$source_snapshot/src/providers/digitalocean.sh" \
+		"$source_snapshot/src/inputs.sh"
+	[ "$(sha256_file "$source_snapshot/src/inputs.lock")" = "$lock_sha256" ] ||
 		die 'snapshotted inputs.lock changed'
 
 	source_repo=
@@ -757,8 +757,8 @@ copy_source_snapshot() {
 			[ "$declared_tree" = "$source_tree" ] ||
 				die 'declared source tree does not match the source commit'
 			for source_name in \
-				providers/digitalocean.sh providers/digitalocean.conf \
-				inputs.conf inputs.lock inputs.sh
+				src/providers/digitalocean.sh src/providers/digitalocean.conf \
+				src/inputs.conf src/inputs.lock src/inputs.sh
 			do
 				expected_blob=$(source_git rev-parse \
 					--verify "$source_commit:$source_name") ||
@@ -6129,7 +6129,7 @@ write_package_inventory() {
 			arch = $5 == "noarch" ? "x86_64" : $5
 			print $3 "\t" $4 "\t" arch
 		}
-	' "$source_snapshot/inputs.lock" > "$locked_packages_unsorted"
+	' "$source_snapshot/src/inputs.lock" > "$locked_packages_unsorted"
 	then
 		die 'cannot inspect the locked package inventory'
 	fi
@@ -6373,7 +6373,7 @@ stage_release() {
 	chmod 0700 "$stage_dir"
 	cp "$work_dir/image.qcow2.bz2" "$stage_dir/image.qcow2.bz2"
 	cp "$work_dir/manifest.tsv" "$stage_dir/manifest.tsv"
-	cp "$source_snapshot/inputs.lock" "$stage_dir/inputs.lock"
+	cp "$source_snapshot/src/inputs.lock" "$stage_dir/inputs.lock"
 	chmod 0644 \
 		"$stage_dir/image.qcow2.bz2" \
 		"$stage_dir/manifest.tsv" \
@@ -6441,7 +6441,7 @@ run_worker() {
 	AJO_WORK_IDENTITY=$work_identity
 	AJO_IMAGE_NAMESPACE=snapshot
 	export AJO_WORK_DIR AJO_WORK_IDENTITY AJO_IMAGE_NAMESPACE
-	exec "$source_snapshot/providers/digitalocean.sh" \
+	exec "$source_snapshot/src/providers/digitalocean.sh" \
 		snapshot "$output_parent"
 }
 
@@ -6468,9 +6468,9 @@ run_snapshot() {
 
 	source_snapshot=$repo_root
 	# shellcheck source=/dev/null
-	. "$source_snapshot/inputs.conf"
+	. "$source_snapshot/src/inputs.conf"
 	# shellcheck source=/dev/null
-	. "$source_snapshot/providers/digitalocean.conf"
+	. "$source_snapshot/src/providers/digitalocean.conf"
 	prepare_private_cache
 	connect_image
 	partition_image
@@ -6501,7 +6501,7 @@ run_snapshot() {
 		die 'cannot identify the image root mount'
 	fi
 
-	"$source_snapshot/inputs.sh" materialize digitalocean \
+	"$source_snapshot/src/inputs.sh" materialize digitalocean \
 		--cache "$cache_mount_dir" \
 		--root "$mount_dir"
 	normalize_materialized_directory_modes
@@ -6540,10 +6540,10 @@ output_parent=$2
 script_dir=${0%/*}
 script_dir=$(CDPATH='' cd -- "$script_dir" && pwd -P) ||
 	die 'cannot resolve DigitalOcean image module directory'
-# The module lives in providers/; every source path is repository-relative, so
+# The module lives in src/providers/; every source path is repository-relative, so
 # the root above it is the working reference in all three modes (in snapshot
 # mode the copied source tree mirrors the same layout).
-repo_root=$(CDPATH='' cd -- "$script_dir/.." && pwd -P) ||
+repo_root=$(CDPATH='' cd -- "$script_dir/../.." && pwd -P) ||
 	die 'cannot resolve the repository root'
 input_cache=${AJO_INPUT_CACHE:-/var/cache/ajo-inputs}
 source_commit=${AJO_SOURCE_COMMIT:-}
@@ -6559,7 +6559,7 @@ case $mode in
 		AJO_IMAGE_NAMESPACE=worker
 		export AJO_IMAGE_NAMESPACE
 		exec unshare -m -n --propagation private -- \
-			"$repo_root/providers/digitalocean.sh" worker "$output_parent"
+			"$repo_root/src/providers/digitalocean.sh" worker "$output_parent"
 		;;
 	worker)
 		validate_preflight

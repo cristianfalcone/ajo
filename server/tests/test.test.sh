@@ -159,13 +159,13 @@ expect_target_failure() {
 
 run_cli help 0 0 --help
 [ ! -s "$stderr_file" ] || fail 'help: unexpected stderr'
-grep -Fq 'test/test.sh check' "$stdout_file" ||
+grep -Fq 'tests/test.sh check' "$stdout_file" ||
 	fail 'help: missing check command'
 for retired_name in start status aws azure gcp interactive baseline; do
 	! grep -Fq "$retired_name" "$stdout_file" ||
 		fail "help: retired surface advertised: $retired_name"
 done
-! grep -Eq 'test/test[.]sh test( |$)' "$stdout_file" ||
+! grep -Eq 'tests/test[.]sh test( |$)' "$stdout_file" ||
 	fail 'help: retired test command advertised'
 log 'help passed'
 

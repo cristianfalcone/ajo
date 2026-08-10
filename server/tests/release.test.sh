@@ -19,7 +19,7 @@ script_dir=$(CDPATH='' cd -- "$script_dir" && pwd -P) ||
 	fail 'cannot resolve test directory'
 repo_root=$(CDPATH='' cd -- "$script_dir/.." && pwd -P) ||
 	fail 'cannot resolve repository root'
-subject=$repo_root/release.sh
+subject=$repo_root/src/release.sh
 
 [ -f "$subject" ] && [ ! -L "$subject" ] && [ -x "$subject" ] ||
 	fail 'release.sh is not an executable regular file'
