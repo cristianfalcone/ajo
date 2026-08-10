@@ -3135,6 +3135,11 @@ configure_containment() {
 set -u
 LC_ALL=C
 export LC_ALL
+# crond runs root jobs from /root, which the operator cannot even stand in:
+# busybox su dies on "cannot chdir to /root" before podman ever runs. The
+# sweep asks nothing of its working directory — pin it somewhere everyone
+# can be (live capture, 2026-08-10 evening).
+cd /
 
 cgroup_base=/sys/fs/cgroup/ajo
 contain_state_dir=/var/lib/ajo-state/contain

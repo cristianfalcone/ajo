@@ -1477,6 +1477,11 @@ grep -Fq 'pgrep -P "$tree_pid"' "$contain_source" ||
 # an empty list mistaken for an empty host.
 grep -Fq 'ajo.contain.state/v1' "$contain_source" ||
 	fail 'the containment sweep does not publish its projection'
+# crond runs root jobs from /root; busybox su cannot put the operator there
+# and dies before podman runs (live capture 2026-08-10). The sweep pins its
+# own working directory.
+grep -Fqx 'cd /' "$contain_source" ||
+	fail 'the sweep depends on a working directory the operator cannot enter'
 grep -Fq 'publish failed operator_listing_failed 0' "$contain_source" ||
 	fail 'a failed container listing would pass as an empty host'
 grep -Fq "publish ok '' \"\$contained\"" "$contain_source" ||
