@@ -7,6 +7,7 @@
 #include <time.h>
 #include "quickjs.h"
 #include "artifact.h"
+#include "context.h"
 #include "loop.h"
 #include "pool.h"
 #include "sha256.h"
@@ -713,10 +714,7 @@ int main(int argc, char **argv)
 	if (!ctx) goto system_error;
 	loop = ajo_loop_new(runtime);
 	if (!loop) goto loop_error;
-	if (JS_AddIntrinsicBaseObjects(ctx) || JS_AddIntrinsicDate(ctx) ||
-		JS_AddIntrinsicRegExp(ctx) || JS_AddIntrinsicJSON(ctx) ||
-		JS_AddIntrinsicProxy(ctx) || JS_AddIntrinsicMapSet(ctx) ||
-		JS_AddIntrinsicTypedArrays(ctx) || JS_AddIntrinsicPromise(ctx)) goto exception;
+	if (ajo_context_add_intrinsics(ctx)) goto exception;
 	if (artifact_load(ctx, argv[1], &artifact) < 0) goto done;
 	JS_SetModuleLoaderFunc(runtime, NULL, load_module, &artifact);
 	ajo_timers_install(loop, ctx);

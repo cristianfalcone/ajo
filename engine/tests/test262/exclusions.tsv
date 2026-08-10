@@ -1,0 +1,3 @@
+ajo-test262-exclusions/v1	kind	name	reason	owner	revisit
+ajo-test262-exclusions/v1	feature	Temporal	Future surface is outside the ajo profile	P6.4	When the product profile admits Temporal
+ajo-test262-exclusions/v1	path	test/excluded.js	Self-test path is deliberately outside the admitted set	P6.4	Never

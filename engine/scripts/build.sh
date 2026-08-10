@@ -1,6 +1,6 @@
 #!/bin/sh
 # Build the vendor engine in the canonical builder (ajo-builder WSL distro).
-# Usage: scripts/build.sh [release|static|ajoc|ajo|all]
+# Usage: scripts/build.sh [release|static|ajoc|ajo|test262|all]
 # Copies vendor + patches to the builder's native fs, applies the patch stack,
 # then builds the requested profile(s). Outputs stay in /root/ajo.
 set -eu
@@ -9,7 +9,7 @@ REPO=/work/ajo-js
 WORK=/root/ajo
 PROFILE="${1:-all}"
 case "$PROFILE" in
-	release|static|ajoc|ajo|all) ;;
+	release|static|ajoc|ajo|test262|all) ;;
 	*) echo "[ajo] [error] unknown build profile: $PROFILE" >&2; exit 1 ;;
 esac
 
@@ -29,7 +29,8 @@ cd "$WORK/src"
 mkdir -p "$WORK/bin"
 
 if [ "$PROFILE" = release ] || [ "$PROFILE" = ajoc ] || \
-	[ "$PROFILE" = ajo ] || [ "$PROFILE" = all ]; then
+	[ "$PROFILE" = ajo ] || [ "$PROFILE" = test262 ] || \
+	[ "$PROFILE" = all ]; then
 	echo "[ajo] building release"
 	cmake -B "$WORK/build-release" -G Ninja -DCMAKE_BUILD_TYPE=Release \
 		-DQJS_BUILD_EXAMPLES=OFF > "$WORK/build-release.log" 2>&1
@@ -67,6 +68,10 @@ if [ "$PROFILE" = ajo ] || [ "$PROFILE" = all ]; then
 		-lm -lpthread -o "$WORK/bin/ajo-precompile"
 	"$WORK/bin/ajo-precompile" "$REPO/runtime/prelude.js" \
 		"$WORK/gen/prelude.c"
+fi
+
+if [ "$PROFILE" = ajo ] || [ "$PROFILE" = test262 ] || \
+	[ "$PROFILE" = all ]; then
 	echo "[ajo] building parserless library (MinSizeRel + LTO)"
 	cmake -B "$WORK/build-noparser" -G Ninja -DCMAKE_BUILD_TYPE=MinSizeRel \
 		-DQJS_BUILD_CLI_STATIC=ON -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON \
@@ -74,6 +79,9 @@ if [ "$PROFILE" = ajo ] || [ "$PROFILE" = all ]; then
 		> "$WORK/build-noparser.log" 2>&1
 	cmake --build "$WORK/build-noparser" --target qjs -j"$(nproc)" \
 		>> "$WORK/build-noparser.log" 2>&1
+fi
+
+if [ "$PROFILE" = ajo ] || [ "$PROFILE" = all ]; then
 	echo "[ajo] building ajo"
 	cc -std=c11 -Os -w -ffunction-sections -fdata-sections -fvisibility=hidden -c "$REPO/vendor/tweetnacl/tweetnacl.c" -o "$WORK/build-noparser/tweetnacl.o"
 	cc -std=c11 -Os -DNDEBUG -Wall -Wextra -Werror -flto -ffunction-sections \
@@ -84,6 +92,22 @@ if [ "$PROFILE" = ajo ] || [ "$PROFILE" = all ]; then
 	cp "$WORK/bin/ajo" "$WORK/bin/ajo-stripped"
 	strip "$WORK/bin/ajo-stripped"
 	echo "[ajo] ajo stripped: $WORK/bin/ajo-stripped ($(stat -c %s "$WORK/bin/ajo-stripped") bytes)"
+fi
+
+if [ "$PROFILE" = test262 ] || [ "$PROFILE" = all ]; then
+	echo "[ajo] building Gate 2A test262 tools"
+	cc -std=c11 -O2 -DNDEBUG -Wall -Wextra -Werror -fvisibility=hidden \
+		-I "$WORK/src" -I "$REPO/tools" \
+		"$REPO/tools/test262-compile.c" "$REPO/host/sha256.c" \
+		"$WORK/build-release/libqjs.a" \
+		"$WORK/build-release/libqjs-libc.a" -lm -lpthread \
+		-o "$WORK/bin/ajo-test262-compile"
+	cc -std=c11 -O2 -DNDEBUG -Wall -Wextra -Werror -fvisibility=hidden \
+		-I "$WORK/src" -I "$REPO/tools" \
+		"$REPO/tools/test262-run.c" "$REPO/host/sha256.c" \
+		"$WORK/build-noparser/libqjs.a" \
+		"$WORK/build-noparser/libqjs-libc.a" -lm -lpthread \
+		-o "$WORK/bin/ajo-test262-run"
 fi
 
 echo "[ajo] build done"
