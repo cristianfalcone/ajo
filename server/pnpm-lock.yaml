@@ -528,7 +528,7 @@ packages:
         optional: true
 
   ajo-kit@file:.tarballs/ajo-kit-0.1.3.tgz:
-    resolution: {integrity: sha512-mPd/VS2uS11TrK6MHFFf6x125nJ4wJjCBYUIw20/0T4OjcCMbiNCvW0kzA8a8PsrzFGhIAVt+4evLfdY5kSaxQ==, tarball: file:.tarballs/ajo-kit-0.1.3.tgz}
+    resolution: {integrity: sha512-CvgdzQqYLgl9im+yuE1BFg7yPcdms9kZMB3zA/FComx5s5KuXjenhN5Gxotxmhg/7j7bb/aujxok/0yItdqQvA==, tarball: file:.tarballs/ajo-kit-0.1.3.tgz}
     version: 0.1.3
     engines: {node: '>=22.18.0'}
     hasBin: true
@@ -1602,7 +1602,6 @@ snapshots:
       navaid: 1.2.0
       polka: 1.0.0-next.28
       sade: 1.8.1
-      sirv: 3.0.2
       valibot: 1.4.2(typescript@6.0.3)
       vite: 8.0.16(@types/node@25.9.3)(jiti@2.7.0)
     transitivePeerDependencies:

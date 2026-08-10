@@ -5,7 +5,7 @@
 	"migrations": [],
 	"env": {
 		"required": [],
-		"optional": ["AJO_BACKUP_RECEIPT", "AJO_DB"]
+		"optional": ["AJO_BACKUP_RECEIPT", "DATABASE_PATH"]
 	},
 	"data": {"required": true},
 	"fs": {"roots": ["/ajo/data"]},

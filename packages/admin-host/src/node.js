@@ -1,3 +1,4 @@
+// D19: dev-time shim; the engine face is the only production path.
 import {
 	closeSync,
 	constants,
@@ -105,6 +106,6 @@ export const writePipe = (path, text) => {
 export const hostname = hostName
 export const uptimeSeconds = () => process.uptime()
 export const rssBytes = () => process.memoryUsage.rss()
-// Node's launcher owns process shutdown and unref'd timers never block
-// exit there; the engine face routes this to the reactor's shutdown.
+// Unref'd timers never block the dev/test host; the engine face routes
+// shutdown to the reactor.
 export const onShutdown = () => {}

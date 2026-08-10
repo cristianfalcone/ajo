@@ -49,7 +49,7 @@ const PREVIEWS = env.get('AJO_PREVIEWS_FILE') ?? '/ajo/state/previews/previews.t
 // filesystem, so statfs on it measures the disk that actually fills.
 const DB = databaseFile(env.get('DATABASE_PATH') ?? './database.sqlite')
 const DATA_DIR = dirname(DB)
-// backup.mjs writes this beside the database after every verified export.
+// The sealed backup artifact writes this after every verified export.
 const BACKUP_RECEIPT = env.get('AJO_BACKUP_RECEIPT') ?? `${DATA_DIR}/backup-receipt.tsv`
 
 // Each source is wrapped on its own. A source that fails yields undefined, which

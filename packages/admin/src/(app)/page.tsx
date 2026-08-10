@@ -634,7 +634,7 @@ const ABSENT: [string, string][] = [
 	['Deploy', 'Deploy happens over SSH today (kit deploy). This page cannot start or stop anything.'],
 	['App registry', 'No App has a name, an owner, or a desired state.'],
 	['Domains', DASH],
-	['App data backups', 'The account database already exports verified (backup.mjs, an operator runbook). App data has no backup yet; that debt (L3) has a written trigger.'],
+	['App data backups', 'The account database already exports through a sealed ajo artifact and verifies off-host. App data has no backup yet; that debt (L3) has a written trigger.'],
 	['Metrics history', 'The sparklines above hold 30 minutes in process memory and die with it. Nothing persists a series.'],
 ]
 

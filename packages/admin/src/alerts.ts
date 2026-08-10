@@ -288,7 +288,7 @@ export const evaluate = (reading: Reading, previous: AlertState): Evaluation => 
 			if (reading.now / 1000 - backup.taken > BACKUP_STALE_SECONDS) {
 				open('backup',
 					`the last backup is ${days(backup.taken)} days old`,
-					'Everything the accounts database gained since then exists in exactly one place. backup.mjs export, then verify off-host — an upload counts for nothing (D8).')
+					'Everything the accounts database gained since then exists in exactly one place. Run the sealed backup export, then verify off-host — an upload counts for nothing (D8).')
 			}
 		} else if (backup.dataBorn !== undefined &&
 			reading.now / 1000 - backup.dataBorn > BACKUP_STALE_SECONDS) {
@@ -333,7 +333,7 @@ export const evaluate = (reading: Reading, previous: AlertState): Evaluation => 
 }
 
 /**
- * The backup receipt backup.mjs writes beside the database after a verified
+ * The receipt the sealed backup artifact writes after a verified
  * export: when the last backup was taken, or undefined for anything that
  * does not parse — a receipt that cannot be read is honestly not knowing.
  */

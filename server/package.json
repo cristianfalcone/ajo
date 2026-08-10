@@ -6,7 +6,6 @@
   "scripts": {
     "dev": "pnpm --filter admin dev",
     "build": "pnpm --filter admin build",
-    "start": "pnpm --filter admin start",
     "test": "pnpm -r test",
     "typecheck": "pnpm -r typecheck"
   }

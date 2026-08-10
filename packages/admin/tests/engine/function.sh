@@ -176,7 +176,7 @@ report_contract() {
 		'REPORT admin/port bugs found and fixed:' \
 		'  None. No admin source file is modified by this harness.' \
 		'REPORT exact orchestrator command (PowerShell, one foreground WSL lifetime):' \
-		"  wsl.exe -d ajo-builder -- sh -lc 'set -eu; rm -rf /root/ajo/admin-artifact /root/ajo/admin-session-artifact; /root/ajo/bin/ajoc --input /work/ajo-server-engine/packages/admin/.ajo/ajoc.json --output /root/ajo/admin-artifact; /root/ajo/bin/ajoc /work/ajo-server-engine/packages/admin/tests/engine/auth-session.js /root/ajo/admin-session-artifact; exec sh /work/ajo-server-engine/packages/admin/tests/engine/function.sh'"
+		"  wsl.exe -d ajo-builder -- sh -lc 'set -eu; rm -rf /root/ajo/admin-artifact /root/ajo/admin-session-artifact; /root/ajo/bin/ajoc --input /work/ajo-server/packages/admin/.ajo/ajoc.json --output /root/ajo/admin-artifact; /root/ajo/bin/ajoc /work/ajo-server/packages/admin/tests/engine/auth-session.js /root/ajo/admin-session-artifact; exec sh /work/ajo-server/packages/admin/tests/engine/function.sh'"
 }
 
 report_contract

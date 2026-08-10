@@ -90,12 +90,12 @@ report_contract() {
 		'  02 export prints the v1 receipt with bytes, raw-file SHA-256, integrity, and rows' \
 		'  03 backup is DELETE mode and every user-table row count equals the live source' \
 		'  04 local receipt has the exact v1 fields, matching bytes/hash, mode 0600, and no temp residue' \
-		'  05 verify succeeds without AJO_DB and prints command verify plus matching rows' \
+		'  05 verify succeeds without DATABASE_PATH and prints command verify plus matching rows' \
 		'  06 a second unchanged-source export is byte-identical to the first' \
 		'  07 an existing destination is refused intact, with no receipt or temp residue' \
 		'  08 an uncreatable destination path fails with no destination, receipt, or partial residue' \
 		'REPORT exact orchestrator command (PowerShell, one foreground WSL lifetime):' \
-		"  wsl.exe -d ajo-builder -- sh -lc 'set -eu; rm -rf /root/ajo/admin-artifact /root/ajo/admin-backup-artifact /root/ajo/admin-backup-inspect-artifact; /root/ajo/bin/ajoc --input /work/ajo-server-engine/packages/admin/.ajo/ajoc.json --output /root/ajo/admin-artifact; /root/ajo/bin/ajoc --input /work/ajo-server-engine/packages/admin/runtime/backup.descriptor.json --output /root/ajo/admin-backup-artifact; /root/ajo/bin/ajoc --input /work/ajo-server-engine/packages/admin/tests/engine/backup-inspect.descriptor.json --output /root/ajo/admin-backup-inspect-artifact; exec sh /work/ajo-server-engine/packages/admin/tests/engine/backup.sh'"
+		"  wsl.exe -d ajo-builder -- sh -lc 'set -eu; rm -rf /root/ajo/admin-artifact /root/ajo/admin-backup-artifact /root/ajo/admin-backup-inspect-artifact; /root/ajo/bin/ajoc --input /work/ajo-server/packages/admin/.ajo/ajoc.json --output /root/ajo/admin-artifact; /root/ajo/bin/ajoc --input /work/ajo-server/packages/admin/runtime/backup.descriptor.json --output /root/ajo/admin-backup-artifact; /root/ajo/bin/ajoc --input /work/ajo-server/packages/admin/tests/engine/backup-inspect.descriptor.json --output /root/ajo/admin-backup-inspect-artifact; exec sh /work/ajo-server/packages/admin/tests/engine/backup.sh'"
 }
 
 report_contract
@@ -165,7 +165,7 @@ fi
 FIRST=/ajo/data/backup-one.sqlite
 SECOND=/ajo/data/backup-two.sqlite
 RECEIPT=/ajo/data/backup-receipt.tsv
-if AJO_DATA=/ajo/data AJO_DB=/ajo/data/admin.sqlite AJO_BACKUP_RECEIPT=$RECEIPT \
+if AJO_DATA=/ajo/data DATABASE_PATH=admin.sqlite AJO_BACKUP_RECEIPT=$RECEIPT \
 	"$ENGINE" "$BACKUP_ARTIFACT" export "$FIRST" > "$TMP/export.out" 2> "$TMP/export.err"; then :
 else
 	sed -n '1,200p' "$TMP/export.err" >&2
@@ -228,13 +228,13 @@ if AJO_DATA=/ajo/data "$ENGINE" "$BACKUP_ARTIFACT" verify "$FIRST" \
 	grep -Fx 'command	verify' "$TMP/verify.out" >/dev/null 2>&1 &&
 	[ "$(awk -F '\t' '$1 == "sha256" { print $2; exit }' "$TMP/verify.out")" = "$ACTUAL_HASH" ] &&
 	[ "$(awk -F '\t' '$1 == "rows" { count++ } END { print count + 0 }' "$TMP/verify.out")" -eq "$EXPORT_ROWS" ]; then
-	pass '05 verify works without AJO_DB and recounts the finished copy'
+	pass '05 verify works without DATABASE_PATH and recounts the finished copy'
 else
 	sed -n '1,200p' "$TMP/verify.err" >&2
-	fail_assert '05 verify works without AJO_DB and recounts the finished copy'
+	fail_assert '05 verify works without DATABASE_PATH and recounts the finished copy'
 fi
 
-if AJO_DATA=/ajo/data AJO_DB=/ajo/data/admin.sqlite AJO_BACKUP_RECEIPT=$RECEIPT \
+if AJO_DATA=/ajo/data DATABASE_PATH=admin.sqlite AJO_BACKUP_RECEIPT=$RECEIPT \
 	"$ENGINE" "$BACKUP_ARTIFACT" export "$SECOND" > "$TMP/export-two.out" 2> "$TMP/export-two.err" &&
 	cmp -s "$FIRST" "$SECOND"; then
 	pass '06 unchanged-source exports are byte-identical'
@@ -246,7 +246,7 @@ fi
 printf 'existing destination sentinel\n' > "$TMP/existing.expected"
 cp "$TMP/existing.expected" /ajo/data/existing.sqlite
 rm -f "$RECEIPT"
-if AJO_DATA=/ajo/data AJO_DB=/ajo/data/admin.sqlite AJO_BACKUP_RECEIPT=$RECEIPT \
+if AJO_DATA=/ajo/data DATABASE_PATH=admin.sqlite AJO_BACKUP_RECEIPT=$RECEIPT \
 	"$ENGINE" "$BACKUP_ARTIFACT" export /ajo/data/existing.sqlite > "$TMP/existing.out" 2> "$TMP/existing.err"; then
 	fail_assert '07 existing destination is refused'
 else
@@ -261,7 +261,7 @@ else
 fi
 
 rm -f "$RECEIPT"
-if AJO_DATA=/ajo/data AJO_DB=/ajo/data/admin.sqlite AJO_BACKUP_RECEIPT=$RECEIPT \
+if AJO_DATA=/ajo/data DATABASE_PATH=admin.sqlite AJO_BACKUP_RECEIPT=$RECEIPT \
 	"$ENGINE" "$BACKUP_ARTIFACT" export /ajo/data/missing/partial.sqlite > "$TMP/partial.out" 2> "$TMP/partial.err"; then
 	fail_assert '08 failed destination leaves no partial file'
 else

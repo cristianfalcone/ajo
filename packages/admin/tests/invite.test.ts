@@ -143,14 +143,11 @@ test('a token minted the bootstrap way redeems through this module', async () =>
 	expect(await invite.get(plain)).toEqual({ role: 'owner', name: '', user: null })
 })
 
-test('bootstrap delegates to the one token primitive in the bundle', () => {
+test('bootstrap delegates to the one token primitive in the engine bundle', () => {
 	const module = readFileSync(`${app}src/invite.ts`, 'utf8')
 	const bootstrap = readFileSync(`${app}src/wares.ts`, 'utf8')
-	const node = readFileSync(`${app}runtime/server.mjs`, 'utf8')
 
 	expect(module).toContain("'ajoinv_' + randomBase64Url(32)")
 	expect(module).toContain('sha256Hex(token)')
 	expect(bootstrap).toContain("invite.create({ role: 'owner' })")
-	expect(node).not.toContain('randomBytes')
-	expect(node).not.toContain('createHash')
 })

@@ -51,9 +51,9 @@ export const party = partyOf(projection(), {
 export const appUrlOf = (relying: { rpId: string }) =>
 	relying.rpId === 'localhost' ? undefined : `https://${relying.rpId}`
 
-// The Node reference historically derives APP_URL from the projection. The
-// engine validates its immutable APP_URL before this module can run, so this
-// assignment is reached only by Node and keeps that reference behavior.
+// The dev-time host shim derives APP_URL from the projection. The engine
+// validates its immutable APP_URL before this module can run, so production
+// never reaches this fallback.
 const appUrl = appUrlOf(party)
 if (!env.get('APP_URL') && appUrl) env.set('APP_URL', appUrl)
 

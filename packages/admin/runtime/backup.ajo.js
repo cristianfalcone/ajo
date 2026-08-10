@@ -3,10 +3,10 @@
 //   ajo <artifact> export <dest>
 //   ajo <artifact> verify <file>
 //
-// It keeps backup.mjs's receipts and AJO_DB/AJO_BACKUP_RECEIPT environment
-// contract. The sealed variant deliberately requires AJO_DATA=/ajo/data and
-// confines every database/receipt argument beneath that declared root; unlike
-// backup.mjs, it also refuses surplus arguments.
+// It owns the receipts and DATABASE_PATH/AJO_BACKUP_RECEIPT environment
+// contract. The sealed artifact deliberately requires AJO_DATA=/ajo/data,
+// confines every database/receipt argument beneath that declared root, and
+// refuses surplus arguments.
 
 import app from 'runtime:app'
 import { sha256File, stat, writeAtomic } from 'runtime:fs'
@@ -22,6 +22,11 @@ const path = (value, label) => {
 		refuse(`${label} must be an absolute normalized file path beneath ${root}`)
 	}
 	return value
+}
+
+const databasePath = value => {
+	if (value === ':memory:') refuse(`DATABASE_PATH must name a file beneath ${root}`)
+	return path(value.startsWith('/') ? value : `${root}/${value.replace(/^\.\//, '')}`, 'DATABASE_PATH')
 }
 
 const file = (value, reason) => {
@@ -109,9 +114,9 @@ const main = () => {
 		return
 	}
 
-	const configured = app.env('AJO_DB')
-	if (!configured) refuse('AJO_DB is not set')
-	const source = path(configured, 'AJO_DB')
+	const configured = app.env('DATABASE_PATH')
+	if (!configured) refuse('DATABASE_PATH is not set')
+	const source = databasePath(configured)
 	file(source, `no database at ${source}`)
 	if (exists(target)) refuse(`destination exists: ${target}`)
 	directory(target)

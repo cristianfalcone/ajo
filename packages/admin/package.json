@@ -45,7 +45,6 @@
   "scripts": {
     "dev": "kit dev",
     "build": "kit build",
-    "start": "kit start",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },

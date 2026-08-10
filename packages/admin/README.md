@@ -89,9 +89,9 @@ podman run -d --name admin \
 ```
 
 Two mounts — the state projection read-only, the App's own data tree writable
-(`/var/lib/ajo-data/<app>` → `/ajo/data`, where `AJO_DB` keeps the account
-database) — no socket, no `/proc` mount, no `/sys`. (`kit deploy` runs exactly
-this shape for you, and refuses to replace a running App.)
+(`/var/lib/ajo-data/<app>` → `/ajo/data`, with `DATABASE_PATH` naming the
+account database) — no socket, no `/proc` mount, no `/sys`. (`kit deploy` runs
+exactly this shape for you, and refuses to replace a running App.)
 
 ## The owner's way in
 
@@ -118,21 +118,29 @@ fresh ones against it.
 
 ## Backup and restore
 
-The account database's way off the host, run inside the container so the host
-gains no package:
+The account database's way off the host is the separately sealed ajo artifact
+defined by `runtime/backup.descriptor.json`. It runs through the ajo engine;
+there is no Node backup entry or supported Node production path. The artifact
+interface is:
 
 ```sh
-podman exec admin node backup.mjs export /ajo/data/backup-$(date +%Y%m%d).sqlite
+AJO_DATA=/ajo/data DATABASE_PATH=admin.sqlite \
+  ajo <sealed-backup-artifact> export /ajo/data/backup-<stamp>.sqlite
 scp ajo-ops@<host>:/var/lib/ajo-data/admin/backup-<stamp>.sqlite .
 ```
 
+The kit OCI repack owns the artifact's concrete in-image path; until that
+parallel slice lands, `<sealed-backup-artifact>` is intentionally a packaging
+placeholder rather than a second launcher maintained here.
+
 The export is SQLite's online backup API — a `cp` of a WAL database ships torn
 state — and the receipt it prints (bytes, sha256, integrity, per-table row
-counts) is earned on the **copy**, never assumed from the source. Verify the
-pulled file where it landed, with the same image and the same receipt:
+counts) is earned on the **copy**, never assumed from the source. Mount the
+pulled file beneath the artifact's sealed `/ajo/data` root and verify it with
+the same artifact:
 
 ```sh
-podman run --rm -v ./backup-<stamp>.sqlite:/x:ro localhost/admin:0 node backup.mjs verify /x
+AJO_DATA=/ajo/data ajo <sealed-backup-artifact> verify /ajo/data/backup-<stamp>.sqlite
 ```
 
 An upload is not a backup (D8): what counts is the restore. The drill is to
@@ -161,18 +169,13 @@ Port 8080 rather than 80 because a sub-1024 port would need
 pnpm test
 ```
 
-Nine suites. `invite.test.ts` walks the invitation lifecycle — including the
-re-entry window and the token recipe the bundle and the entry must both spell.
-`ceremony.test.ts` holds the passkey actions to their uniform-failure
-contract. `backup.test.ts` copies a live WAL database and earns every verdict
-on the copy, tamper included. `host.test.ts` and `apps.test.ts` hold the two projection parsers
-to their contracts and fail closed on any drift in schema, field order or
-value shape. `metrics.test.ts` holds the sampling arithmetic to the same
-standard: a counter that cannot support the claim is absence, a missing sample
-is a gap in the path, never a zero or a spike. `screen.test.ts` renders the
-page in every data state and asserts what it refuses to say. `live.test.ts`
-proves the event channel: an atomic rename into a watched state directory
-becomes an emit. `budget.test.ts` builds the App and fails if a playa family
-carrying a positioner enters the SSR graph — that is an 8.49x cliff — or if
-the built server imports a package `runtime/package.json` does not declare,
-which would boot in dev and crash in the container.
+Vitest runs on Node strictly as the dev/test host. `invite.test.ts` walks the
+invitation lifecycle, `ceremony.test.ts` holds passkey actions to their
+uniform-failure contract, and the projection, metrics, screen, live-channel,
+operations, mail and alert suites exercise the application seams. The sealed
+backup contract has its own eight-case engine harness in
+`tests/engine/backup.sh`; no Node reference implementation remains.
+
+`budget.test.ts` stages the engine build and holds the SSR graph and asset
+budgets to the measured side of the playa positioner cliff. Production boot is
+covered by the sealed-artifact engine harnesses under `tests/engine/`.
