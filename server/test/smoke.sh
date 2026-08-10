@@ -885,7 +885,7 @@ assert_ingress_contract() {
 plant_tls_material() {
 	plant_label=$1
 	guest_run 'doas mkdir -p /etc/ssl/ajo' >/dev/null
-	for plant_name in other.example "$metadata_hostname"; do
+	for plant_name in other.example "$metadata_hostname" "demo.$metadata_hostname"; do
 		guest_run "doas sh -c 'printf %s\\\\n planted > /etc/ssl/ajo/$plant_name.pem'" >/dev/null
 		guest_run "doas sh -c 'printf %s\\\\n planted > /etc/ssl/ajo/$plant_name.key'" >/dev/null
 	done
@@ -924,6 +924,16 @@ assert_foreign_tls_discarded() {
 	case $remaining in
 		*"$metadata_hostname.key"*) ;;
 		*) die "$discard_label discarded its own private key: $remaining" ;;
+	esac
+	# The tenant case the 2026-08-10 live reboot proved: material named
+	# strictly UNDER this host is not foreign and must survive the boot.
+	case $remaining in
+		*"demo.$metadata_hostname.pem"*) ;;
+		*) die "$discard_label discarded a tenant certificate: $remaining" ;;
+	esac
+	case $remaining in
+		*"demo.$metadata_hostname.key"*) ;;
+		*) die "$discard_label discarded a tenant private key: $remaining" ;;
 	esac
 	assert_ingress_answers "$discard_label" "$metadata_hostname"
 }

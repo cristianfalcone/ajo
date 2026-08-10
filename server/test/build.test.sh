@@ -1064,6 +1064,24 @@ app_launcher=$guest_root/usr/local/libexec/ajo/app-launch
 grep -Fq 'podman run' "$ops_agent" &&
 	fail 'the ops agent runs containers beside the one launcher' || :
 
+# An App's secrets: the host-owned env file the launcher hands to podman.
+# Never in an image, never through the typed channel or a projection; the
+# 2026-08-10 live drill proved an auth-bearing engine App had NO channel at
+# all. Absent is normal; present but wrong-shaped refuses the launch.
+assert_mode "$guest_root/var/lib/ajo-env" 700
+# Literal source text under test, not expansions here.
+# shellcheck disable=SC2016
+{
+	grep -Fq 'env_file=/var/lib/ajo-env/$app.env' "$app_launcher" ||
+		fail 'the launcher does not read the host-owned env file'
+	grep -Fq 'env_flag="--env-file $env_file "' "$app_launcher" ||
+		fail 'the launcher does not hand the env file to podman'
+	grep -Fq 'must be mode 0600' "$app_launcher" ||
+		fail 'a world-readable env file would still launch'
+	grep -Fq 'is not a regular file' "$app_launcher" ||
+		fail 'a symlinked env file would still launch'
+}
+
 # The port registry: one loopback port per App, claimed once, stable for
 # life, published like every projection. The claim is serialized and the
 # range is closed -- a port outside it never reaches a publish line.
@@ -1249,12 +1267,17 @@ printf '%s\n' "$discard_body" |
 	grep -Fq 'grep -Fxq "	server_name $applied_hostname;"' ||
 	fail 'first boot no longer matches the server_name line the renewal wrapper writes'
 # The certificate and the key, not only the block. Leaving the key behind is
-# still duplication, and a later renewal would pick it back up.
+# still duplication, and a later renewal would pick it back up. The whitelist
+# keeps every name strictly under this host: tenant material
+# (`<unit>.$applied_hostname.{pem,key}`) is NOT foreign — the narrower filter
+# discarded every tenant certificate on an ordinary reboot (live 2026-08-10)
+# and nginx could not start against the surviving vhosts.
 # shellcheck disable=SC2016
 for discard_token in \
 	'/etc/nginx/http.d/20-tls.conf' \
 	'for tls_material in /etc/ssl/ajo/*; do' \
-	'"$applied_hostname.pem" | "$applied_hostname.key") continue ;;'
+	'"$applied_hostname.pem" | "$applied_hostname.key" |' \
+	'*".$applied_hostname.pem" | *".$applied_hostname.key") continue ;;'
 do
 	printf '%s\n' "$discard_body" | grep -Fq "$discard_token" ||
 		fail "first boot foreign TLS discard omits: $discard_token"
@@ -1434,6 +1457,7 @@ grep -Fq -- '--restart=always' \
 # judged by reading it back, the operator boundary, the tree migration,
 # and the schedule.
 assert_mode "$guest_root/usr/local/libexec/ajo/contain-apps" 755
+assert_mode "$guest_root/var/lib/ajo-state/contain" 755
 contain_source=$guest_root/usr/local/libexec/ajo/contain-apps
 grep -Fq 'memory_ceiling=268435456' "$contain_source" ||
 	fail 'the containment sweep lost its ceiling'
@@ -1447,6 +1471,19 @@ grep -Fq 'cgroup.procs' "$contain_source" ||
 # shellcheck disable=SC2016
 grep -Fq 'pgrep -P "$tree_pid"' "$contain_source" ||
 	fail 'the sweep does not walk descendants'
+# Every run publishes its outcome (live 2026-08-10: cron discards stderr,
+# so a sweep that only complained there ran blind for nine minutes). A
+# failed operator listing is a failed SWEEP, published and exit 1 -- never
+# an empty list mistaken for an empty host.
+grep -Fq 'ajo.contain.state/v1' "$contain_source" ||
+	fail 'the containment sweep does not publish its projection'
+grep -Fq 'publish failed operator_listing_failed 0' "$contain_source" ||
+	fail 'a failed container listing would pass as an empty host'
+grep -Fq "publish ok '' \"\$contained\"" "$contain_source" ||
+	fail 'a clean sweep does not publish its count'
+grep -Fq 'mv -f -- "$contain_temp" "$contain_state_dir/last.tsv"' \
+	"$contain_source" ||
+	fail 'the containment projection is not rename-published'
 grep -Fqx '* * * * * /usr/local/libexec/ajo/contain-apps' \
 	"$guest_root/etc/crontabs/root" ||
 	fail 'the root crontab does not schedule the containment sweep'
@@ -1486,6 +1523,14 @@ grep -Fq 'port-release' "$preview_sweep" ||
 		fail 'the retirement leaves the data leaf behind'
 	grep -Fq 'set $ajo_preview_grant 0;' "$guest_root/usr/local/libexec/ajo/app-vhost" ||
 		fail 'the preview guard lost its default-deny'
+	# The guard runs in the server rewrite phase, before location matching:
+	# without an explicit exemption the CA's challenge gets the 403 and a
+	# preview can never obtain its certificate (live 2026-08-10). The
+	# escaped dot is part of the contract -- a lax pattern would open the
+	# preview to any /Xwell-known/... path.
+	grep -Fq 'if ($uri ~ "^/\.well-known/acme-challenge/") { set $ajo_preview_grant 1; }' \
+		"$guest_root/usr/local/libexec/ajo/app-vhost" ||
+		fail 'the preview guard blocks its own ACME challenge'
 	grep -Fq 'include /etc/nginx/ajo-guards/$app_name.conf*;' \
 		"$guest_root/usr/local/libexec/ajo/app-vhost" ||
 		fail 'the plain vhost does not include the guard'

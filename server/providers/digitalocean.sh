@@ -1888,6 +1888,13 @@ if [ -n "$preview" ]; then
 		printf 'set $ajo_preview_grant 0;\n'
 		printf 'if ($arg_preview = "%s") { set $ajo_preview_grant 1; }\n' "$secret"
 		printf 'if ($cookie_ajo_preview = "%s") { set $ajo_preview_grant 1; }\n' "$secret"
+		# The ACME challenge is exempt, judged BEFORE the 403: the guard runs
+		# in the server rewrite phase, ahead of location matching, so without
+		# this line the CA gets 403 and a preview can never obtain its
+		# certificate (live 2026-08-10). The dot is escaped on purpose -- a
+		# lax pattern would open the preview to any /Xwell-known/... path.
+		# Challenge tokens are public by design; nothing private is exposed.
+		printf '%s\n' 'if ($uri ~ "^/\.well-known/acme-challenge/") { set $ajo_preview_grant 1; }'
 		printf 'if ($ajo_preview_grant = 0) { return 403; }\n'
 		printf 'add_header Set-Cookie "ajo_preview=%s; Path=/; Secure; HttpOnly" always;\n' "$secret"
 	} > "$guard_temp" || {
@@ -1962,6 +1969,20 @@ configure_app_launcher() {
 	# already names the port -- the image is the authority, and a launcher
 	# that two tools each half-copied would drift into two different security
 	# postures for the same App. deploy.sh and the agent both exec this.
+	# The env-file home the launcher reads secrets from: the operator's, 0700,
+	# one <app>.env per App that needs one. Rootless podman reads it as the
+	# operator; tenants only ever see their own values, already inside their
+	# container.
+	app_env_dir=$mount_dir/var/lib/ajo-env
+	if [ -e "$app_env_dir" ] || [ -L "$app_env_dir" ]; then
+		die 'guest app env directory path is already in use'
+	fi
+	mkdir -m 0700 "$app_env_dir" ||
+		die 'cannot create the guest app env directory'
+	chown 1000:1000 "$app_env_dir" ||
+		die 'cannot own the guest app env directory'
+	set_guest_directory_mode "$app_env_dir" 0700
+
 	launcher_path=$mount_dir/usr/local/libexec/ajo/app-launch
 	[ ! -L "$launcher_path" ] ||
 		die 'guest app launcher path is a symlink'
@@ -2008,6 +2029,28 @@ if [ "$#" -ge 3 ]; then
 	ops_mount="--mount type=bind,src=/var/lib/ajo-ops/requests,dst=/ajo/ops/requests --mount type=bind,src=/var/lib/ajo-logs,dst=/ajo/logs,ro=true "
 fi
 
+# An App's secrets arrive as an env file the HOST owns: /var/lib/ajo-env/
+# <app>.env, mode 0600, written by the operator's hand over SSH — never
+# baked into an image, never crossing the typed channel or a projection.
+# Absent is the normal case (most Apps need none); present but wrong-shaped
+# is refusal, never a launch running without the secrets it was given.
+env_file=/var/lib/ajo-env/$app.env
+env_flag=
+if [ -e "$env_file" ] || [ -L "$env_file" ]; then
+	if [ -L "$env_file" ] || [ ! -f "$env_file" ]; then
+		printf 'app-launch: the env file for %s is not a regular file\n' "$app" >&2
+		exit 1
+	fi
+	case $(/bin/busybox stat -c %a "$env_file") in
+		600) ;;
+		*)
+			printf 'app-launch: the env file for %s must be mode 0600\n' "$app" >&2
+			exit 1
+			;;
+	esac
+	env_flag="--env-file $env_file "
+fi
+
 # The App's loopback port comes from the registry, and only from there: one
 # authority, so no caller — deploy, the ops agent's activate — can hand a
 # container someone else's port. Inside the container every App listens on
@@ -2026,7 +2069,7 @@ esac
 
 # shellcheck disable=SC2086
 exec podman run -d --name "$app" \
-	$ops_mount--mount type=bind,src=/var/lib/ajo-state,dst=/ajo/state,ro=true \
+	$env_flag$ops_mount--mount type=bind,src=/var/lib/ajo-state,dst=/ajo/state,ro=true \
 	--mount "type=bind,src=/var/lib/ajo-data/$app,dst=/ajo/data" \
 	--log-driver k8s-file \
 	--log-opt "path=/var/lib/ajo-logs/$app/ctr.log" \
@@ -3067,6 +3110,16 @@ configure_containment() {
 	# hand: a reconciler over `podman ps`, not a launcher flag, so every
 	# path a container starts by -- deploy, the agent's verbs, the boot
 	# relaunch -- is covered by ONE authority, self-healing within a minute.
+	contain_state_dir=$mount_dir/var/lib/ajo-state/contain
+	if [ -e "$contain_state_dir" ] || [ -L "$contain_state_dir" ]; then
+		die 'guest containment state directory path is already in use'
+	fi
+	# Root writes this projection (the sweep runs from root's crontab); the
+	# admin only ever reads it through the read-only /ajo/state mount.
+	mkdir -m 0755 "$contain_state_dir" ||
+		die 'cannot create the guest containment state directory'
+	set_guest_directory_mode "$contain_state_dir" 0755
+
 	contain_path=$mount_dir/usr/local/libexec/ajo/contain-apps
 	[ ! -L "$contain_path" ] || die 'guest containment sweep path is a symlink'
 	cat > "$contain_path" <<'AJO_CONTAIN_APPS'
@@ -3074,21 +3127,45 @@ configure_containment() {
 # contain-apps: every running container gets a cgroup of its own under
 # /sys/fs/cgroup/ajo/<name> with a hard memory ceiling. Runs as root from
 # /etc/crontabs/root, once a minute, idempotent. The verdicts are judged by
-# reading the limit back -- a ceiling that did not land is a loud failure,
-# never a silent pass.
+# reading the limit back, and EVERY run publishes its outcome to
+# /var/lib/ajo-state/contain/last.tsv -- cron discards stderr, so a sweep
+# that only complained there was a silent pass wearing a loud costume: the
+# 2026-08-10 live reboot ran blind for nine minutes and nothing said so.
+# The projection is what the watchdog alerts on, by staleness or by result.
 set -u
 LC_ALL=C
 export LC_ALL
 
 cgroup_base=/sys/fs/cgroup/ajo
+contain_state_dir=/var/lib/ajo-state/contain
 # The v1 ceiling: no single App may take the host down. 256 MiB on a
 # 512 MiB host leaves the admin, nginx and the kernel standing whatever one
 # tenant does. Per-App budgets arrive with the App registry, not before.
 memory_ceiling=268435456
 
-[ -d /sys/fs/cgroup ] || exit 0
+# Rename-published like every projection; last-wins, readers never see a
+# torn file. Root writes it, the admin reads it through /ajo/state.
+publish() {
+	/bin/busybox mkdir -p "$contain_state_dir" || return 1
+	contain_temp=$contain_state_dir/.last.tsv.$$
+	{
+		printf 'schema\tajo.contain.state/v1\n'
+		printf 'generated\t%s\n' "$(/bin/busybox date +%s)"
+		printf 'result\t%s\n' "$1"
+		printf 'reason\t%s\n' "$2"
+		printf 'contained\t%s\n' "$3"
+	} > "$contain_temp" &&
+		/bin/busybox chmod 0644 "$contain_temp" &&
+		/bin/busybox mv -f -- "$contain_temp" "$contain_state_dir/last.tsv" || {
+		/bin/busybox rm -f -- "$contain_temp"
+		return 1
+	}
+}
+
+[ -d /sys/fs/cgroup ] || { publish failed no_cgroup_filesystem 0; exit 1; }
 /bin/busybox grep -qw memory /sys/fs/cgroup/cgroup.controllers 2>/dev/null || {
 	printf '[ajo] [error] contain-apps: no memory controller on this kernel\n' >&2
+	publish failed no_memory_controller 0
 	exit 1
 }
 # Idempotent enables; OpenRC may already have them on. Success is judged
@@ -3099,10 +3176,17 @@ echo '+memory +cpu' > "$cgroup_base/cgroup.subtree_control" 2>/dev/null || true
 
 # Rootless containers are the operator's; root asks podman itself, through
 # the operator, and validates every answer before trusting it near a write.
+# A failed listing is a failed SWEEP: nothing was contained and the
+# projection says so -- never an empty list mistaken for an empty host.
 app_names=$(/bin/busybox su -s /bin/ash ajo-ops -c \
-	"podman ps --format '{{.Names}}'" 2>/dev/null) || app_names=
+	"podman ps --format '{{.Names}}'" 2>/dev/null) || {
+	printf '[ajo] [error] contain-apps: cannot list containers through the operator\n' >&2
+	publish failed operator_listing_failed 0
+	exit 1
+}
 
 sweep_failed=
+contained=0
 for app_name in $app_names; do
 	case $app_name in
 		'' | *[!a-z0-9.-]* | [-.]* | *[-.] | *..* | *.-* | *-.*) continue ;;
@@ -3133,8 +3217,13 @@ for app_name in $app_names; do
 		printf '%s' "$tree_pid" > "$app_cgroup/cgroup.procs" 2>/dev/null || true
 		set -- "$@" $(/bin/busybox pgrep -P "$tree_pid" 2>/dev/null || true)
 	done
+	contained=$((contained + 1))
 done
-[ -z "$sweep_failed" ] || exit 1
+if [ -n "$sweep_failed" ]; then
+	publish failed ceiling_did_not_land "$contained"
+	exit 1
+fi
+publish ok '' "$contained" || exit 1
 exit 0
 AJO_CONTAIN_APPS
 	chown 0:0 "$contain_path" ||
@@ -3900,9 +3989,13 @@ render_acme_authority() {
 # `nginx -t` passes, because every file it references is there, and the clone
 # serves the previous host's certificate AND its private key on :443.
 #
-# On an ordinary reboot the name matches and everything is kept. This only fires
-# when the host is not the host this material was issued to, and then renew-cert
-# obtains a new certificate for the new name on its own schedule.
+# On an ordinary reboot the name matches and everything is kept — the host's
+# own pair AND every tenant's: an App, environment or preview certificate is
+# named strictly under this host (`<unit>.$applied_hostname`), so "foreign"
+# means exactly "neither this host's name nor under it". The 2026-08-10 live
+# reboot proved the narrower filter wrong: it kept only the host pair,
+# discarded every tenant certificate, and nginx could not start against the
+# surviving vhosts that referenced them — the host came back without ingress.
 #
 # It does not make a clone safe. The SSH host key, the machine-id and the ACME
 # account key still come across, and the written rule -- do not create Droplets
@@ -3930,7 +4023,8 @@ discard_foreign_tls() {
 			continue
 		fi
 		case ${tls_material##*/} in
-			"$applied_hostname.pem" | "$applied_hostname.key") continue ;;
+			"$applied_hostname.pem" | "$applied_hostname.key" | \
+			*".$applied_hostname.pem" | *".$applied_hostname.key") continue ;;
 		esac
 		/bin/busybox rm -rf -- "$tls_material" || return 1
 		printf '[ajo] discarded TLS material for another host\n'
