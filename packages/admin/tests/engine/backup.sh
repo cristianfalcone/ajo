@@ -132,7 +132,7 @@ BOOT_LOG=$TMP/admin.boot.log
 	trap - 0 1 2 15
 	export NODE_ENV=production
 	export APP_URL=$BASE
-	export APP_SECRET=admin-engine-backup-test-only-secret-000000000000
+	export APP_SECRET='engine backup harness test only secret'
 	export DATABASE_PATH=admin.sqlite
 	export HOST=127.0.0.1
 	export PORT=$PORT_NUMBER

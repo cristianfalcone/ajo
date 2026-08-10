@@ -20,6 +20,7 @@ import * as ops from '../ops'
 import { operate } from './operate'
 import { parseAppsState, type AppsRecord } from '../apps'
 import { parseCertsState } from '../certs'
+import { parseContainState } from '../contain'
 import { parsePreviewsState } from '../previews'
 import { parseSecurityState } from '../security'
 import {
@@ -43,6 +44,7 @@ const DATA = env.get('AJO_DATA_FILE') ?? '/ajo/state/data/data.tsv'
 const IMAGES = env.get('AJO_IMAGES_FILE') ?? '/ajo/state/images/images.tsv'
 const PORTS = env.get('AJO_PORTS_FILE') ?? '/ajo/state/ports/ports.tsv'
 const CERTS = env.get('AJO_CERTS_FILE') ?? '/ajo/state/certs/certs.tsv'
+const CONTAIN = env.get('AJO_CONTAIN_FILE') ?? '/ajo/state/contain/last.tsv'
 const SECURITY = env.get('AJO_SECURITY_FILE') ?? '/ajo/state/security/security.tsv'
 const PREVIEWS = env.get('AJO_PREVIEWS_FILE') ?? '/ajo/state/previews/previews.tsv'
 // The filesystem the disk rule watches: the data leaf rides the host's root
@@ -111,7 +113,7 @@ const live = shared.__ajoAdminLive ??= (() => {
 		}, DEBOUNCE_MS)
 		settle.unref?.()
 	}
-	for (const dir of new Set([dirname(STATE), dirname(APPS), dirname(OPS), dirname(DATA), dirname(IMAGES), dirname(PORTS), dirname(CERTS), dirname(SECURITY), dirname(PREVIEWS)])) {
+	for (const dir of new Set([dirname(STATE), dirname(APPS), dirname(OPS), dirname(DATA), dirname(IMAGES), dirname(PORTS), dirname(CERTS), dirname(CONTAIN), dirname(SECURITY), dirname(PREVIEWS)])) {
 		try {
 			watchDirectory(dir, poke)
 		} catch {
@@ -172,6 +174,7 @@ const live = shared.__ajoAdminLive ??= (() => {
 			const opsText = read(OPS)
 			const certsText = read(CERTS)
 			const securityText = read(SECURITY)
+			const containText = read(CONTAIN)
 			const parsedOps = opsText === undefined ? undefined : ops.parseOpsResult(opsText)
 			const reading: alerts.Reading = {
 				now,
@@ -181,6 +184,7 @@ const live = shared.__ajoAdminLive ??= (() => {
 				memory: of('/proc/meminfo', parseMeminfo),
 				certs: certsText === undefined ? { kind: 'missing' } : parseCertsState(certsText),
 				security: securityText === undefined ? { kind: 'missing' } : parseSecurityState(securityText),
+				contain: containText === undefined ? { kind: 'missing' } : parseContainState(containText),
 				previews: (() => {
 					const text = read(PREVIEWS)
 					return text === undefined ? { kind: 'missing' as const } : parsePreviewsState(text)

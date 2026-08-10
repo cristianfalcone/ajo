@@ -8,6 +8,7 @@ import { describe, expect, test } from 'vitest'
 import { closing, evaluate, initial, opening, parseBackupReceipt, type AlertState, type Reading } from '../src/alerts'
 import { parseAppsState, type AppsRecord } from '../src/apps'
 import { parseCertsState } from '../src/certs'
+import { parseContainState } from '../src/contain'
 import { parsePreviewsState } from '../src/previews'
 import { parseSecurityState } from '../src/security'
 
@@ -231,6 +232,52 @@ describe('memory, sustained', () => {
 		])
 
 		expect(steps[3].closed.map(incident => incident.key)).toEqual(['memory'])
+	})
+})
+
+describe('the containment sweep', () => {
+	const contain = (over: Partial<Record<string, string>> = {}) => {
+		const parsed = parseContainState([
+			'schema\tajo.contain.state/v1',
+			`generated\t${over.generated ?? GENERATED}`,
+			`result\t${over.result ?? 'ok'}`,
+			`reason\t${over.reason ?? ''}`,
+			`contained\t${over.contained ?? '3'}`,
+			'',
+		].join('\n'))
+		expect(parsed.kind).toBe('ok')
+		return parsed
+	}
+
+	test('a failing sweep opens; a clean run closes', () => {
+		const steps = run([
+			reading({ contain: contain({ result: 'failed', reason: 'operator_listing_failed', contained: '0' }) }),
+			reading({ contain: contain({ result: 'failed', reason: 'operator_listing_failed', contained: '0' }) }),
+			reading({ contain: contain() }),
+		])
+
+		expect(steps[0].opened.map(incident => incident.key)).toEqual(['projection:contain'])
+		expect(steps[0].opened[0].detail).toContain('operator_listing_failed')
+		expect(steps[1].opened).toEqual([])
+		expect(steps[2].closed.map(incident => incident.key)).toEqual(['projection:contain'])
+	})
+
+	test('five minutes of silence means the guardian stopped', () => {
+		const [step] = run([reading({ contain: contain({ generated: String(NOW / 1000 - 400) }) })])
+		expect(step.opened.map(incident => incident.key)).toEqual(['projection:contain'])
+		expect(step.opened[0].title).toContain('stopped running')
+	})
+
+	test('a clean fresh sweep opens nothing, and missing is silence', () => {
+		expect(run([reading({ contain: contain() })])[0].opened).toEqual([])
+		// A host may predate the projection: missing must not manufacture
+		// an incident.
+		expect(run([reading({ contain: { kind: 'missing' } })])[0].opened).toEqual([])
+	})
+
+	test('a projection that no longer parses is drift worth a mail', () => {
+		const [step] = run([reading({ contain: { kind: 'invalid', schema: 'ajo.contain.state/v9' } })])
+		expect(step.opened.map(incident => incident.key)).toEqual(['projection:contain'])
 	})
 })
 

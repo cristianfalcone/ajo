@@ -11,7 +11,7 @@ SCRIPT_DIR=$(CDPATH= cd "$(dirname "$0")" && pwd)
 FIXTURES=$SCRIPT_DIR/fixtures
 PORT_NUMBER=18080
 BASE=http://127.0.0.1:$PORT_NUMBER
-APP_SECRET=admin-engine-function-test-only-secret-000000000000
+APP_SECRET='engine function harness test only secret'
 TMP=
 SERVER_PID=
 FAKE_PID=

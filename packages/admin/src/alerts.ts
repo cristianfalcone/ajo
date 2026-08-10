@@ -11,6 +11,7 @@
 
 import type { AppsRecord } from './apps'
 import type { CertsRecord } from './certs'
+import type { ContainRecord } from './contain'
 import type { Memory } from './host'
 import type { PreviewsRecord } from './previews'
 import type { SecurityRecord } from './security'
@@ -45,6 +46,8 @@ export type Reading = {
 	certs?: CertsRecord
 	/** The daily secdb comparison: known vulnerabilities with fixes. */
 	security?: SecurityRecord
+	/** The containment sweep's per-run outcome, republished every minute. */
+	contain?: ContainRecord
 	/** What the preview sweep left alive, each with its appointment. */
 	previews?: PreviewsRecord
 	/** When the last verified export was taken, and how old the data is —
@@ -249,6 +252,29 @@ export const evaluate = (reading: Reading, previous: AlertState): Evaluation => 
 			open('security',
 				`${findings.length} known ${findings.length === 1 ? 'vulnerability' : 'vulnerabilities'} with fixes available`,
 				`${shown}${findings.length > 5 ? ` — and ${findings.length - 5} more` : ''}. The database already names the fixed versions; a rebuilt image carries them durably.`)
+		}
+	}
+
+	// The containment sweep: the one guardian of the per-App memory ceiling.
+	// It publishes every minute; five minutes of silence means it stopped,
+	// and a failed run means tenants are running UNCONTAINED — the live
+	// 2026-08-10 reboot ran exactly that way for nine minutes and only a
+	// manual probe noticed. Missing stays silence: a host may predate the
+	// projection.
+	const contain = reading.contain
+	if (contain && contain.kind === 'invalid') {
+		open('projection:contain',
+			'the containment projection no longer parses',
+			'The containment projection exists but does not parse. The writer changed, or the file is corrupt; whether tenants are contained is invisible until it recovers.')
+	} else if (contain && contain.kind === 'ok') {
+		if (reading.now / 1000 - contain.record.generated > STALE_SECONDS) {
+			open('projection:contain',
+				'the containment sweep stopped running',
+				'The containment projection has not been republished for over five minutes. The sweep runs once a minute from root’s crontab; while it is silent, newly started tenants run without their memory ceiling.')
+		} else if (contain.record.result === 'failed') {
+			open('projection:contain',
+				'the containment sweep is failing',
+				`The last run published "${contain.record.reason}" with ${contain.record.contained} contained. Tenants it could not reach are running without their memory ceiling.`)
 		}
 	}
 

@@ -67,14 +67,19 @@ const Banner = ({ host }: { host: Data['host'] }) => {
 	// growth_occurred=no host — which test/smoke.sh explicitly exercises.
 	if (host.record.result !== 'degraded') return null
 
+	// The receipt describes THE BOOT, not the present: a host recovered in
+	// place keeps this banner until its next boot re-judges it — say that,
+	// instead of guessing about SSH on a host the reader is logged into.
 	return (
 		<Alert variant="danger">
 			<span data-slot="alert-icon" class="i-lucide-triangle-alert" />
 			<AlertTitle>First boot degraded</AlertTitle>
 			<AlertDescription>
 				<span>
-					<TypographyInlineCode>{host.record.reason || DASH}</TypographyInlineCode> This host never published
-					a ready receipt. SSH access may be missing.
+					The last boot published{' '}
+					<TypographyInlineCode>{host.record.reason || DASH}</TypographyInlineCode>. Something in that
+					boot did not complete; if it was repaired in place, the verdict stands until a reboot
+					re-judges it.
 				</span>
 			</AlertDescription>
 		</Alert>
