@@ -1014,11 +1014,11 @@ expect_reject \
 	assert_renewal_success_branch \
 	'fixture boot'
 arrange_renewed_guest
-guest_tls_material_after='ajo-server.key ajo-server.pem extra.key '
+guest_tls_material_after='ajo-server.key ajo-server.pem demo.ajo-server.key demo.ajo-server.pem extra.key '
 expect_reject \
 	'assert_renewal_success_branch rejects TLS material left behind' \
 	"$ready_log" \
-	'[ajo] [error] fixture boot left its TLS material behind: ajo-server.key ajo-server.pem  -> ajo-server.key ajo-server.pem extra.key ' \
+	'[ajo] [error] fixture boot left its TLS material behind: ajo-server.key ajo-server.pem demo.ajo-server.key demo.ajo-server.pem  -> ajo-server.key ajo-server.pem demo.ajo-server.key demo.ajo-server.pem extra.key ' \
 	assert_renewal_success_branch \
 	'fixture boot'
 
