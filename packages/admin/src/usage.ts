@@ -39,7 +39,11 @@ const HEADER = ['schema', 'generated', 'result', 'reason']
 const RESULTS = ['ready', 'degraded']
 const positive = /^[1-9][0-9]*$/
 const counted = /^(0|[1-9][0-9]*)$/
-const APP = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/
+// One dot at most, the same depth port-claim enforces: 'staging.demo' is an
+// environment, 'a.b.demo' is nothing. The dotless original predated D27 and
+// rejected the whole projection the moment an environment appeared in it
+// (live 2026-08-10).
+const APP = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)?$/
 const PATH = /^(\.|[A-Za-z0-9._-]+)$/
 
 const split = (line: string): [string, string] | undefined => {

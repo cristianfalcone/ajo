@@ -114,15 +114,20 @@ const DataPanel = ({ data }: { data: Detail }) => {
 		</Alert>
 	)
 
+	// A parser rejection is not always a schema mismatch: when the schema
+	// line matched and a later row did not, blaming the schema shows two
+	// identical strings side by side (live 2026-08-10). Say which case it is.
 	if (data.usage.kind === 'invalid') return (
 		<Alert variant="danger">
 			<span data-slot="alert-icon" class="i-lucide-triangle-alert" />
 			<AlertTitle>Unrecognized data projection</AlertTitle>
 			<AlertDescription>
 				<span>
-					Expected <TypographyInlineCode>ajo.data.state/v1</TypographyInlineCode>, found{' '}
-					<TypographyInlineCode>{data.usage.schema || DASH}</TypographyInlineCode>. The measurement is treated
-					as absent.
+					{data.usage.schema === 'ajo.data.state/v1'
+						? <>The schema matched but the projection body did not parse — a row the reader does not recognize. The measurement is treated as absent.</>
+						: <>Expected <TypographyInlineCode>ajo.data.state/v1</TypographyInlineCode>, found{' '}
+							<TypographyInlineCode>{data.usage.schema || DASH}</TypographyInlineCode>. The measurement is treated
+							as absent.</>}
 				</span>
 			</AlertDescription>
 		</Alert>
