@@ -1481,6 +1481,7 @@ grep -Fq 'publish failed operator_listing_failed 0' "$contain_source" ||
 	fail 'a failed container listing would pass as an empty host'
 grep -Fq "publish ok '' \"\$contained\"" "$contain_source" ||
 	fail 'a clean sweep does not publish its count'
+# shellcheck disable=SC2016
 grep -Fq 'mv -f -- "$contain_temp" "$contain_state_dir/last.tsv"' \
 	"$contain_source" ||
 	fail 'the containment projection is not rename-published'
