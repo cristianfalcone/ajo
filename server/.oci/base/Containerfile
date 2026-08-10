@@ -1,4 +1,5 @@
 FROM scratch
 COPY ajo-engine /bin/ajo-engine
 COPY ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+USER 1000
 ENTRYPOINT ["/bin/ajo-engine"]
