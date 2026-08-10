@@ -658,8 +658,13 @@ static JSValue console_write(JSContext *ctx, JSValueConst this_value, int argc,
 		return JS_ThrowInternalError(ctx, "console write failed");
 	return JS_UNDEFINED;
 }
+/* The standard console quartet: info/debug join log on stdout, warn joins
+ * error on stderr. A missing method is a fatal TypeError under D14, so the
+ * surface apps reasonably call must exist. */
 static const JSCFunctionListEntry console_functions[] = {
 	JS_CFUNC_MAGIC_DEF("log", 1, console_write, 0), JS_CFUNC_MAGIC_DEF("error", 1, console_write, 1),
+	JS_CFUNC_MAGIC_DEF("info", 1, console_write, 0), JS_CFUNC_MAGIC_DEF("debug", 1, console_write, 0),
+	JS_CFUNC_MAGIC_DEF("warn", 1, console_write, 1),
 };
 static JSValue ajo_encode_utf8(JSContext *ctx, JSValueConst this_value, int argc,
 	JSValueConst *argv)
@@ -727,7 +732,7 @@ int main(int argc, char **argv)
 		&started) < 0) goto exception;
 	global = JS_GetGlobalObject(ctx); console = JS_NewObject(ctx);
 	if (JS_IsException(global) || JS_IsException(console) ||
-		JS_SetPropertyFunctionList(ctx, console, console_functions, 2)) goto exception;
+		JS_SetPropertyFunctionList(ctx, console, console_functions, 5)) goto exception;
 	jobs = JS_SetPropertyStr(ctx, global, "console", console);
 	console = JS_UNDEFINED; /* JS_SetPropertyStr consumes console. */
 	if (jobs < 0) goto exception;
