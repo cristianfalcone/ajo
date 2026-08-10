@@ -27,3 +27,4 @@ ai
 .oci/base/ca-certificates.crt
 .oci/admin/artifact/
 .oci/admin/backup/
+.oci/engine/artifact/
