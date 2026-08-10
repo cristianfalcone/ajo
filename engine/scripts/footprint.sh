@@ -5,7 +5,7 @@ set -eu
 LC_ALL=C
 export LC_ALL
 
-RUNTIME=/root/ajo/bin/ajo
+RUNTIME=/root/ajo/bin/ajo-engine
 ARTIFACT=
 NAME=
 OUTPUT=

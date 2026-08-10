@@ -10,7 +10,7 @@
 #include <unistd.h>
 #include "quickjs.h"
 #include "quickjs-libc.h"
-#include "../host/sha256.h"
+#include "sha256.h"
 #include "test262-artifact.h"
 
 /* Reuse NG's frontmatter tokenization and option semantics verbatim. */

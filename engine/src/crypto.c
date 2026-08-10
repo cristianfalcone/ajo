@@ -6,7 +6,7 @@
 #include <sys/random.h>
 #include "quickjs.h"
 #include "pool.h"
-#include "runtime_modules.h"
+#include "modules.h"
 #include "sha256.h"
 
 typedef struct { AjoSha256 inner, outer; int hmac, done; } AjoCryptoContext; /* Owned by its JSClass object. */

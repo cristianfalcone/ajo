@@ -7,7 +7,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include "artifact.h"
-#include "runtime_modules.h"
+#include "modules.h"
 
 static int ajo_ipc_set(JSContext *ctx, JSValueConst object, const char *name,
 	JSValue value) {

@@ -6,7 +6,7 @@
 #include <sys/random.h>
 #include "loop.h"
 #include "pool.h"
-#include "runtime_modules.h"
+#include "modules.h"
 #define AJO_ARGON2_MEMORY 19456
 #define AJO_ARGON2_TIME 2
 #define AJO_ARGON2_PARALLELISM 1

@@ -9,8 +9,8 @@ REPO=/work/ajo-js
 WORK=/root/ajo
 PGO_ROOT=$WORK/pgo
 BIN=$WORK/bin
-DEMO_DESCRIPTOR=/work/ajo-kit/packages/demo/.ajo/ajoc.json
-ADMIN_DESCRIPTOR=/work/ajo-server/packages/admin/.ajo/ajoc.json
+DEMO_DESCRIPTOR=/work/ajo-kit/packages/demo/.ajo/compiler.json
+ADMIN_DESCRIPTOR=/work/ajo-server/packages/admin/.ajo/compiler.json
 ADMIN_TESTS=/work/ajo-server/packages/admin/tests/engine
 ADMIN_FIXTURES=$ADMIN_TESTS/fixtures
 BACKUP_DESCRIPTOR=/work/ajo-server/packages/admin/runtime/backup.descriptor.json
@@ -32,7 +32,7 @@ fatal() {
 
 restore_staged() {
 	[ "$STAGED" -eq 1 ] || return 0
-	for name in ajo ajoc ajo-test262-compile ajo-test262-run; do
+	for name in ajo-engine ajo-engine-compiler ajo-engine-test262-compile ajo-engine-test262-run; do
 		target=$BIN/$name
 		rm -f "$target"
 		if [ -f "$RUN/saved/$name" ]; then mv "$RUN/saved/$name" "$target"; fi
@@ -180,8 +180,8 @@ build_runtime() {
 	name=$1
 	mode=$2
 	build=$RUN/build/$name
-	output=$RUN/bin/ajo-$name
-	map=$RUN/bin/ajo-$name.map
+	output=$RUN/bin/ajo-engine-$name
+	map=$RUN/bin/ajo-engine-$name.map
 	set -- -std=c11 -Os -DNDEBUG -Wall -Wextra -Werror -flto \
 		-ffunction-sections -fdata-sections -fvisibility=hidden
 	case "$mode" in
@@ -193,11 +193,11 @@ build_runtime() {
 	*) fatal "unknown runtime build mode: $mode" ;;
 	esac
 	set -- "$@" -I "$RUN/src" \
-		"$REPO/host/ajo.c" "$REPO/host/loop.c" "$REPO/host/pool.c" \
-		"$REPO/host/http.c" "$REPO/host/net.c" "$REPO/host/static.c" \
-		"$REPO/host/app.c" "$REPO/host/fs.c" "$REPO/host/ipc.c" \
-		"$REPO/host/sqlite.c" "$REPO/host/crypto.c" "$REPO/host/sha256.c" \
-		"$REPO/host/argon2.c" "$REPO/host/verify.c" "$REPO/host/ed25519.c" \
+		"$REPO/src/engine.c" "$REPO/src/loop.c" "$REPO/src/pool.c" \
+		"$REPO/src/http.c" "$REPO/src/net.c" "$REPO/src/static.c" \
+		"$REPO/src/app.c" "$REPO/src/fs.c" "$REPO/src/ipc.c" \
+		"$REPO/src/sqlite.c" "$REPO/src/crypto.c" "$REPO/src/sha256.c" \
+		"$REPO/src/argon2.c" "$REPO/src/verify.c" "$REPO/src/ed25519.c" \
 		"$RUN/gen/prelude.c" "$build/tweetnacl.o" "$build/libqjs.a" \
 		-Wl,--gc-sections "-Wl,-Map,$map" -static-pie \
 		-lsqlite3 -largon2 -lmbedtls -lmbedx509 -lmbedcrypto -lm -lpthread -o "$output"
@@ -231,25 +231,25 @@ cmake -S "$RUN/src" -B "$TOOLS_BUILD" -G Ninja \
 check_clang_cache "$TOOLS_BUILD"
 cmake --build "$TOOLS_BUILD" --target qjs qjs-libc -j"$(nproc)" >> "$RUN/tools.log" 2>&1
 "$CC" -std=c11 -O3 -DNDEBUG -Wall -Wextra -Werror -fvisibility=hidden \
-	-I "$RUN/src" "$REPO/tools/ajo-precompile.c" \
+	-I "$RUN/src" "$REPO/src/precompiler.c" \
 	"$TOOLS_BUILD/libqjs.a" "$TOOLS_BUILD/libqjs-libc.a" -lm -lpthread \
-	-o "$RUN/bin/ajo-precompile"
-"$RUN/bin/ajo-precompile" "$REPO/runtime/prelude.js" "$RUN/gen/prelude.c"
+	-o "$RUN/bin/ajo-engine-precompiler"
+"$RUN/bin/ajo-engine-precompiler" "$REPO/runtime/prelude.js" "$RUN/gen/prelude.c"
 "$CC" -std=c11 -O3 -DNDEBUG -Wall -Wextra -Werror -fvisibility=hidden \
-	-I "$RUN/src" "$REPO/tools/ajoc.c" "$REPO/host/sha256.c" \
+	-I "$RUN/src" "$REPO/src/compiler.c" "$REPO/src/sha256.c" \
 	"$TOOLS_BUILD/libqjs.a" "$TOOLS_BUILD/libqjs-libc.a" -lm -lpthread \
-	-o "$RUN/bin/ajoc"
+	-o "$RUN/bin/ajo-engine-compiler"
 "$CC" -std=c11 -O2 -DNDEBUG -Wall -Wextra -Werror -fvisibility=hidden \
-	-I "$RUN/src" -I "$REPO/tools" "$REPO/tools/test262-compile.c" \
-	"$REPO/host/sha256.c" "$TOOLS_BUILD/libqjs.a" "$TOOLS_BUILD/libqjs-libc.a" \
-	-lm -lpthread -o "$RUN/bin/ajo-test262-compile"
+	-I "$RUN/src" -I "$REPO/src" "$REPO/src/test262-compile.c" \
+	"$REPO/src/sha256.c" "$TOOLS_BUILD/libqjs.a" "$TOOLS_BUILD/libqjs-libc.a" \
+	-lm -lpthread -o "$RUN/bin/ajo-engine-test262-compile"
 
 printf '[ajo] sealing stripped training artifacts\n'
-"$RUN/bin/ajoc" --input "$DEMO_DESCRIPTOR" --output "$RUN/artifacts/demo"
-"$RUN/bin/ajoc" --input "$ADMIN_DESCRIPTOR" --output "$RUN/artifacts/admin"
-"$RUN/bin/ajoc" "$ADMIN_TESTS/auth-session.js" "$RUN/artifacts/admin-session"
-"$RUN/bin/ajoc" --input "$BACKUP_DESCRIPTOR" --output "$RUN/artifacts/admin-backup"
-"$RUN/bin/ajoc" --input "$BACKUP_INSPECT_DESCRIPTOR" --output "$RUN/artifacts/admin-backup-inspect"
+"$RUN/bin/ajo-engine-compiler" --input "$DEMO_DESCRIPTOR" --output "$RUN/artifacts/demo"
+"$RUN/bin/ajo-engine-compiler" --input "$ADMIN_DESCRIPTOR" --output "$RUN/artifacts/admin"
+"$RUN/bin/ajo-engine-compiler" "$ADMIN_TESTS/auth-session.js" "$RUN/artifacts/admin-session"
+"$RUN/bin/ajo-engine-compiler" --input "$BACKUP_DESCRIPTOR" --output "$RUN/artifacts/admin-backup"
+"$RUN/bin/ajo-engine-compiler" --input "$BACKUP_INSPECT_DESCRIPTOR" --output "$RUN/artifacts/admin-backup-inspect"
 
 TRAINING_MANIFEST=$RUN/training/manifest.tsv
 {
@@ -279,7 +279,7 @@ TRAINING_MANIFEST=$RUN/training/manifest.tsv
 
 build_profile plain plain
 build_profile generate generate
-INSTRUMENTED=$RUN/bin/ajo-generate-stripped
+INSTRUMENTED=$RUN/bin/ajo-engine-generate-stripped
 [ -z "$(find "$RUN/profiles" -type f -name '*.profraw' -print -quit)" ] ||
 	fatal 'raw profile files predate this training run'
 
@@ -322,7 +322,7 @@ remove_world
 
 stage_originals() {
 	[ "$STAGED" -eq 0 ] || return 0
-	for name in ajo ajoc ajo-test262-compile ajo-test262-run; do
+	for name in ajo-engine ajo-engine-compiler ajo-engine-test262-compile ajo-engine-test262-run; do
 		if [ -f "$BIN/$name" ]; then mv "$BIN/$name" "$RUN/saved/$name"; fi
 	done
 	for name in admin-artifact admin-session-artifact admin-backup-artifact admin-backup-inspect-artifact; do
@@ -339,14 +339,14 @@ install_guard_tools() {
 	runtime=$1
 	runner=$2
 	cp "$runtime" "$BIN/.ajo-pgo.$$"
-	mv "$BIN/.ajo-pgo.$$" "$BIN/ajo"
-	cp "$RUN/bin/ajoc" "$BIN/.ajoc-pgo.$$"
-	mv "$BIN/.ajoc-pgo.$$" "$BIN/ajoc"
-	cp "$RUN/bin/ajo-test262-compile" "$BIN/.ajo-test262-compile-pgo.$$"
-	mv "$BIN/.ajo-test262-compile-pgo.$$" "$BIN/ajo-test262-compile"
+	mv "$BIN/.ajo-pgo.$$" "$BIN/ajo-engine"
+	cp "$RUN/bin/ajo-engine-compiler" "$BIN/.compiler-pgo.$$"
+	mv "$BIN/.compiler-pgo.$$" "$BIN/ajo-engine-compiler"
+	cp "$RUN/bin/ajo-engine-test262-compile" "$BIN/.ajo-test262-compile-pgo.$$"
+	mv "$BIN/.ajo-test262-compile-pgo.$$" "$BIN/ajo-engine-test262-compile"
 	if [ -n "$runner" ]; then
 		cp "$runner" "$BIN/.ajo-test262-run-pgo.$$"
-		mv "$BIN/.ajo-test262-run-pgo.$$" "$BIN/ajo-test262-run"
+		mv "$BIN/.ajo-test262-run-pgo.$$" "$BIN/ajo-engine-test262-run"
 	fi
 }
 
@@ -403,19 +403,19 @@ while IFS= read -r raw_file; do set -- "$@" "$raw_file"; done < "$RUN/profile-fi
 [ -s "$RUN/merged.profdata" ] || fatal 'llvm-profdata produced an empty profile'
 
 build_profile use use
-PGO_CANDIDATE=$RUN/bin/ajo-use-stripped
+PGO_CANDIDATE=$RUN/bin/ajo-engine-use-stripped
 "$CC" -std=c11 -O2 -DNDEBUG -Wall -Wextra -Werror -fvisibility=hidden -flto \
-	-I "$RUN/src" -I "$REPO/tools" -c "$REPO/tools/test262-run.c" \
+	-I "$RUN/src" -I "$REPO/src" -c "$REPO/src/test262-run.c" \
 	-o "$RUN/build/use/test262-run.o"
 "$CC" -std=c11 -O2 -DNDEBUG -Wall -Wextra -Werror -fvisibility=hidden -flto \
-	-I "$RUN/src" -I "$REPO/tools" -c "$REPO/host/sha256.c" \
+	-I "$RUN/src" -I "$REPO/src" -c "$REPO/src/sha256.c" \
 	-o "$RUN/build/use/test262-sha256.o"
 "$CC" -flto "$RUN/build/use/test262-run.o" "$RUN/build/use/test262-sha256.o" \
 	"$RUN/build/use/libqjs.a" -lm -lpthread \
-	-o "$RUN/bin/ajo-test262-run-pgo"
+	-o "$RUN/bin/ajo-engine-test262-run-pgo"
 
 printf '[ajo] guarding optimized candidate with the full regression\n'
-install_guard_tools "$PGO_CANDIDATE" "$RUN/bin/ajo-test262-run-pgo"
+install_guard_tools "$PGO_CANDIDATE" "$RUN/bin/ajo-engine-test262-run-pgo"
 sh "$REPO/scripts/regress.sh" > "$RUN/guard/regression.log" 2>&1 || {
 	sed -n '1,240p' "$RUN/guard/regression.log" >&2
 	fatal 'optimized candidate failed the regression'
@@ -453,7 +453,7 @@ sh "$ADMIN_TESTS/backup.sh" > "$RUN/guard/admin-backup.log" 2>&1 || {
 
 TRAINING_HASH=$(sha256sum "$TRAINING_MANIFEST" | awk '{ print $1 }')
 PROFILE_HASH=$(sha256sum "$RUN/merged.profdata" | awk '{ print $1 }')
-PLAIN_HASH=$(sha256sum "$RUN/bin/ajo-plain-stripped" | awk '{ print $1 }')
+PLAIN_HASH=$(sha256sum "$RUN/bin/ajo-engine-plain-stripped" | awk '{ print $1 }')
 PGO_HASH=$(sha256sum "$PGO_CANDIDATE" | awk '{ print $1 }')
 ENGINE_PIN=$(sed -n 's/^[[:space:]]*"engine": "\([^"]*\)",$/\1/p' "$RUN/artifacts/demo/manifest.json")
 VENDOR_COMMIT=$(sed -n 's/^commit: //p' "$REPO/vendor/quickjs/VENDOR")
@@ -477,19 +477,19 @@ READY=$RUN/ready.tsv
 	printf 'ajo-pgo-ready/v1\tguards\tregression; gate2a; demo loop; admin loop; admin function; admin backup\n'
 } > "$READY"
 
-cp "$RUN/bin/ajo-plain-stripped" "$BIN/.ajo-release-stripped.$$"
-mv "$BIN/.ajo-release-stripped.$$" "$BIN/ajo-release-stripped"
-cp "$RUN/bin/ajo-plain.map" "$BIN/.ajo-release.map.$$"
-mv "$BIN/.ajo-release.map.$$" "$BIN/ajo-release.map"
-cp "$PGO_CANDIDATE" "$BIN/.ajo-pgo-stripped.$$"
-mv "$BIN/.ajo-pgo-stripped.$$" "$BIN/ajo-pgo-stripped"
-cp "$RUN/bin/ajo-use.map" "$BIN/.ajo-pgo.map.$$"
-mv "$BIN/.ajo-pgo.map.$$" "$BIN/ajo-pgo.map"
+cp "$RUN/bin/ajo-engine-plain-stripped" "$BIN/.ajo-engine-release-stripped.$$"
+mv "$BIN/.ajo-engine-release-stripped.$$" "$BIN/ajo-engine-release-stripped"
+cp "$RUN/bin/ajo-engine-plain.map" "$BIN/.ajo-engine-release.map.$$"
+mv "$BIN/.ajo-engine-release.map.$$" "$BIN/ajo-engine-release.map"
+cp "$PGO_CANDIDATE" "$BIN/.ajo-engine-pgo-stripped.$$"
+mv "$BIN/.ajo-engine-pgo-stripped.$$" "$BIN/ajo-engine-pgo-stripped"
+cp "$RUN/bin/ajo-engine-use.map" "$BIN/.ajo-engine-pgo.map.$$"
+mv "$BIN/.ajo-engine-pgo.map.$$" "$BIN/ajo-engine-pgo.map"
 cp "$READY" "$PGO_ROOT/.ready.tsv.$$"
 mv "$PGO_ROOT/.ready.tsv.$$" "$PGO_ROOT/ready.tsv"
 
 restore_staged
 COMPLETE=1
-printf '[ajo] plain Clang stripped: %s bytes\n' "$(stat -c %s "$BIN/ajo-release-stripped")"
-printf '[ajo] PGO stripped: %s bytes\n' "$(stat -c %s "$BIN/ajo-pgo-stripped")"
+printf '[ajo] plain Clang stripped: %s bytes\n' "$(stat -c %s "$BIN/ajo-engine-release-stripped")"
+printf '[ajo] PGO stripped: %s bytes\n' "$(stat -c %s "$BIN/ajo-engine-pgo-stripped")"
 printf '[ajo] PGO ready: %s\n' "$PGO_ROOT/ready.tsv"

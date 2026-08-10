@@ -1,5 +1,5 @@
-#ifndef AJO_RUNTIME_MODULES_H
-#define AJO_RUNTIME_MODULES_H
+#ifndef AJO_MODULES_H
+#define AJO_MODULES_H
 
 #include "quickjs.h"
 

@@ -3,7 +3,7 @@ set -eu
 LC_ALL=C
 REPO=/work/ajo-js
 WORK=/root/ajo
-for TOOL in ajoc ajo; do
+for TOOL in ajo-engine-compiler ajo-engine; do
 	[ -x "$WORK/bin/$TOOL" ] || { echo "[ajo] [error] bin/$TOOL missing" >&2; exit 1; }
 done
 TEMP=$(mktemp -d /tmp/ajo-url.XXXXXX)
@@ -16,8 +16,8 @@ ARTIFACT="$TEMP/artifact"
 OUT="$TEMP/stdout"
 ERR="$TEMP/stderr"
 EXPECTED="$TEMP/expected"
-if ! "$WORK/bin/ajoc" "$REPO/tests/fixtures/p4/url.js" "$ARTIFACT"; then fail 'fixture compile failed'; fi
-if ! "$WORK/bin/ajo" "$ARTIFACT" > "$OUT" 2> "$ERR"; then fail 'fixture run failed'; fi
+if ! "$WORK/bin/ajo-engine-compiler" "$REPO/tests/fixtures/p4/url.js" "$ARTIFACT"; then fail 'fixture compile failed'; fi
+if ! "$WORK/bin/ajo-engine" "$ARTIFACT" > "$OUT" 2> "$ERR"; then fail 'fixture run failed'; fi
 printf '%s\n' \
 	'1 true true true true true true true true true true' '2 true true true' \
 	'3 true true true' '4 true true true' '5 true true true' '6 true true' \

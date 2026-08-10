@@ -3,9 +3,9 @@ set -eu
 LC_ALL=C
 REPO=/work/ajo-js
 WORK=/root/ajo
-for TOOL in ajoc ajo; do
+for TOOL in ajo-engine-compiler ajo-engine; do
 	[ -x "$WORK/bin/$TOOL" ] || {
-		echo "[ajo] [error] bin/$TOOL missing; run scripts/build.sh $TOOL" >&2
+		echo "[ajo] [error] bin/$TOOL missing; run scripts/build.sh all" >&2
 		exit 1
 	}
 done
@@ -13,11 +13,11 @@ TEMP=$(mktemp -d /tmp/ajo-smoke2.XXXXXX)
 trap 'rm -rf "$TEMP"' EXIT HUP INT TERM
 ARTIFACT="$TEMP/artifact"
 OUT="$TEMP/stdout" ERR="$TEMP/stderr" EXPECTED="$TEMP/expected"
-if ! "$WORK/bin/ajoc" "$REPO/tests/fixtures/p2/timers.js" "$ARTIFACT"; then
-	echo "[ajo] [error] ajoc smoke compile failed" >&2
+if ! "$WORK/bin/ajo-engine-compiler" "$REPO/tests/fixtures/p2/timers.js" "$ARTIFACT"; then
+	echo "[ajo] [error] compiler smoke compile failed" >&2
 	exit 1
 fi
-if ! "$WORK/bin/ajo" "$ARTIFACT" > "$OUT" 2> "$ERR"; then
+if ! "$WORK/bin/ajo-engine" "$ARTIFACT" > "$OUT" 2> "$ERR"; then
 	echo "[ajo] [error] ajo smoke execution failed" >&2
 	cat "$ERR" >&2
 	exit 1

@@ -3,7 +3,7 @@ set -eu
 LC_ALL=C
 REPO=/work/ajo-js
 WORK=/root/ajo
-for TOOL in ajoc ajo; do
+for TOOL in ajo-engine-compiler ajo-engine; do
 	[ -x "$WORK/bin/$TOOL" ] || { echo "[ajo] [error] bin/$TOOL missing" >&2; exit 1; }
 done
 TEMP=$(mktemp -d /tmp/ajo-sqlite.XXXXXX)
@@ -24,10 +24,10 @@ EXPECTED="$TEMP/expected"
 mkdir "$DATA"
 printf '%s\n' 'existing backup sentinel' > "$DATA/existing-copy.db"
 cp "$DATA/existing-copy.db" "$TEMP/existing-copy.expected"
-if ! "$WORK/bin/ajoc" "$REPO/tests/fixtures/p3/sqlite.js" "$ARTIFACT"; then
+if ! "$WORK/bin/ajo-engine-compiler" "$REPO/tests/fixtures/p3/sqlite.js" "$ARTIFACT"; then
 	fail 'fixture compile failed'
 fi
-if ! AJO_DATA="$DATA" "$WORK/bin/ajo" "$ARTIFACT" > "$OUT" 2> "$ERR"; then
+if ! AJO_DATA="$DATA" "$WORK/bin/ajo-engine" "$ARTIFACT" > "$OUT" 2> "$ERR"; then
 	fail 'fixture run failed'
 fi
 printf '%s\n' \
@@ -53,20 +53,20 @@ cmp -s "$DATA/stable-copy.db" "$DATA/stable-copy2.db" || fail 'stable backups we
 cmp -s "$TEMP/existing-copy.expected" "$DATA/existing-copy.db" || fail 'existing backup destination was modified'
 [ ! -e "$DATA/partial-copy.db" ] || fail 'failed backup left a partial destination'
 [ ! -e "$DATA/stable-copy.db-wal" ] && [ ! -e "$DATA/stable-copy.db-shm" ] || fail 'readonly open created WAL sidecars'
-if ! AJO_DATA="$DATA" "$WORK/bin/ajo" "$ARTIFACT" verify > "$OUT" 2> "$ERR"; then
+if ! AJO_DATA="$DATA" "$WORK/bin/ajo-engine" "$ARTIFACT" verify > "$OUT" 2> "$ERR"; then
 	fail 'persistence run failed'
 fi
 printf '%s\n' 'persist true' > "$EXPECTED"
 [ -s "$OUT" ] && [ -s "$EXPECTED" ] || fail 'persistence output was empty'
 cmp -s "$EXPECTED" "$OUT" || fail 'WAL database did not persist'
 [ ! -s "$ERR" ] || fail 'persistence run wrote stderr'
-if ! AJO_DATA="$DATA" "$WORK/bin/ajo" "$ARTIFACT" concurrent-seed > "$OUT" 2> "$ERR"; then
+if ! AJO_DATA="$DATA" "$WORK/bin/ajo-engine" "$ARTIFACT" concurrent-seed > "$OUT" 2> "$ERR"; then
 	fail 'concurrent backup seed failed'
 fi
 printf '%s\n' 'seed true' > "$EXPECTED"
 [ -s "$OUT" ] && cmp -s "$EXPECTED" "$OUT" || fail 'concurrent backup seed mismatch'
 [ ! -s "$ERR" ] || fail 'concurrent backup seed wrote stderr'
-AJO_DATA="$DATA" "$WORK/bin/ajo" "$ARTIFACT" concurrent-writer > "$TEMP/writer-out" 2> "$TEMP/writer-err" & WRITER=$!
+AJO_DATA="$DATA" "$WORK/bin/ajo-engine" "$ARTIFACT" concurrent-writer > "$TEMP/writer-out" 2> "$TEMP/writer-err" & WRITER=$!
 READY=0
 for _ in $(seq 1 100); do
 	if grep -qx 'writer-ready' "$TEMP/writer-out" 2>/dev/null; then READY=1; break; fi
@@ -74,7 +74,7 @@ for _ in $(seq 1 100); do
 	sleep 0.05
 done
 [ "$READY" -eq 1 ] || fail 'concurrent writer ready timeout'
-if ! AJO_DATA="$DATA" "$WORK/bin/ajo" "$ARTIFACT" concurrent-backup > "$OUT" 2> "$ERR"; then
+if ! AJO_DATA="$DATA" "$WORK/bin/ajo-engine" "$ARTIFACT" concurrent-backup > "$OUT" 2> "$ERR"; then
 	cat "$ERR" >&2
 	fail 'online backup failed during writes'
 fi

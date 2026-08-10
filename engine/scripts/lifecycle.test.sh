@@ -3,7 +3,7 @@ set -eu
 LC_ALL=C
 REPO=/work/ajo-js
 WORK=/root/ajo
-for TOOL in ajoc ajo; do
+for TOOL in ajo-engine-compiler ajo-engine; do
 	[ -x "$WORK/bin/$TOOL" ] || { echo "[ajo] [error] bin/$TOOL missing" >&2; exit 1; }
 done
 TEMP=$(mktemp -d /tmp/ajo-lifecycle.XXXXXX)
@@ -29,8 +29,8 @@ wait_for() {
 	fail "$3: timeout"
 }
 ARTIFACT="$TEMP/artifact" OUT="$TEMP/stdout" ERR="$TEMP/stderr"
-"$WORK/bin/ajoc" "$REPO/tests/fixtures/p2/app.js" "$ARTIFACT" || fail 'fixture compile failed'
-AJO_TEST_VAR=hello "$WORK/bin/ajo" "$ARTIFACT" first second > "$OUT" 2> "$ERR" & PID=$!
+"$WORK/bin/ajo-engine-compiler" "$REPO/tests/fixtures/p2/app.js" "$ARTIFACT" || fail 'fixture compile failed'
+AJO_TEST_VAR=hello "$WORK/bin/ajo-engine" "$ARTIFACT" first second > "$OUT" 2> "$ERR" & PID=$!
 wait_for "$OUT" listening 'clean startup'
 equal "$(count "$OUT" 'root true')" 1 'app.root was not a present string'
 equal "$(count "$OUT" 'env hello')" 1 'app.env did not return AJO_TEST_VAR'
@@ -51,7 +51,7 @@ PID=
 equal "$STATUS" 0 'clean shutdown exit status'
 equal "$(count "$OUT" 'shutdown ok')" 1 'shutdown callback did not run exactly once'
 : > "$OUT"; : > "$ERR"
-AJO_TEST_VAR=hello AJO_SHUTDOWN_MS=500 "$WORK/bin/ajo" "$ARTIFACT" > "$OUT" 2> "$ERR" & PID=$!
+AJO_TEST_VAR=hello AJO_SHUTDOWN_MS=500 "$WORK/bin/ajo-engine" "$ARTIFACT" > "$OUT" 2> "$ERR" & PID=$!
 wait_for "$OUT" listening 'deadline startup'
 curl --max-time 5 -sS -N http://127.0.0.1:8124/stuck > "$TEMP/stuck-body" 2> "$TEMP/stuck-error" & CURL_PID=$!
 wait_for "$OUT" 'stuck start' 'stuck SSE request'
@@ -70,7 +70,7 @@ equal "$(count "$ERR" '[ajo] [error] shutdown deadline exceeded')" 1 'shutdown d
 wait "$CURL_PID" 2>/dev/null || true
 CURL_PID=
 equal "$(count "$OUT" 'shutdown ok')" 1 'deadline shutdown callback did not run exactly once'
-if AJO_DATA="$TEMP/missing" "$WORK/bin/ajo" "$ARTIFACT" > "$OUT" 2> "$ERR"; then STATUS=0; else STATUS=$?; fi
+if AJO_DATA="$TEMP/missing" "$WORK/bin/ajo-engine" "$ARTIFACT" > "$OUT" 2> "$ERR"; then STATUS=0; else STATUS=$?; fi
 equal "$STATUS" 1 'invalid AJO_DATA exit status'
 equal "$(count "$ERR" '[ajo] [error] InternalError: AJO_DATA must name an existing directory')" 1 'invalid AJO_DATA message'
 echo '[ajo] lifecycle PASS'

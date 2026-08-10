@@ -9,9 +9,9 @@
 #include <unistd.h>
 #include "quickjs.h"
 #include "quickjs-libc.h"
-#include "../host/artifact.h"
-#include "../host/sha256.h"
-#include "../host/runtime_modules.h"
+#include "artifact.h"
+#include "sha256.h"
+#include "modules.h"
 AJO_DEFINE_RUNTIME_EXPORTS
 #define AJO_DESCRIPTOR_LIMIT (1024 * 1024)
 typedef struct { char **items; size_t count; } Strings;
@@ -801,7 +801,7 @@ int main(int argc, char **argv)
 		!strcmp(argv[argument + 2], "--output")) {
 		descriptor = 1; output = argv[argument + 3];
 	} else {
-		fprintf(stderr, "usage: ajoc [--keep-source] <entry.js> <outdir> | ajoc [--keep-source] --input <descriptor.json> --output <outdir>\n");
+		fprintf(stderr, "usage: ajo-engine-compiler [--keep-source] <entry.js> <outdir> | ajo-engine-compiler [--keep-source] --input <descriptor.json> --output <outdir>\n");
 		return 1;
 	}
 	runtime = JS_NewRuntime(); ctx = runtime ? JS_NewContext(runtime) : NULL; if (!ctx) { fputs("[ajo] [error] cannot create compiler context\n", stderr); goto done; }

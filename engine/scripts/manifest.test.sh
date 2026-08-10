@@ -4,7 +4,7 @@ LC_ALL=C
 unset AJO_DATA
 REPO=/work/ajo-js
 WORK=/root/ajo
-for TOOL in ajoc ajo; do
+for TOOL in ajo-engine-compiler ajo-engine; do
 	[ -x "$WORK/bin/$TOOL" ] || { echo "[ajo] [error] bin/$TOOL missing" >&2; exit 1; }
 done
 TEMP=$(mktemp -d /tmp/ajo-manifest.XXXXXX)
@@ -23,7 +23,7 @@ chunk_bytes() {
 }
 expect_fail() {
 	LABEL=$1 ARTIFACT=$2 EXPECTED=$3
-	if "$WORK/bin/ajo" "$ARTIFACT" > "$TEMP/stdout" 2> "$TEMP/stderr"; then
+	if "$WORK/bin/ajo-engine" "$ARTIFACT" > "$TEMP/stdout" 2> "$TEMP/stderr"; then
 		fail "$LABEL was accepted"
 	else
 		STATUS=$?
@@ -36,7 +36,7 @@ expect_fail() {
 }
 expect_build_fail() {
 	LABEL=$1 DESCRIPTOR=$2 EXPECTED=$3
-	if "$WORK/bin/ajoc" --input "$DESCRIPTOR" --output "$TEMP/rejected" > "$TEMP/stdout" 2> "$TEMP/stderr"; then
+	if "$WORK/bin/ajo-engine-compiler" --input "$DESCRIPTOR" --output "$TEMP/rejected" > "$TEMP/stdout" 2> "$TEMP/stderr"; then
 		fail "$LABEL was accepted"
 	else
 		STATUS=$?
@@ -48,10 +48,10 @@ expect_build_fail() {
 	}
 }
 BASE="$TEMP/base"
-if ! "$WORK/bin/ajoc" "$REPO/tests/fixtures/p4/main.js" "$BASE"; then
+if ! "$WORK/bin/ajo-engine-compiler" "$REPO/tests/fixtures/p4/main.js" "$BASE"; then
 	fail 'fixture compile failed'
 fi
-if ! "$WORK/bin/ajo" "$BASE" > "$TEMP/stdout" 2> "$TEMP/stderr"; then
+if ! "$WORK/bin/ajo-engine" "$BASE" > "$TEMP/stdout" 2> "$TEMP/stderr"; then
 	cat "$TEMP/stderr" >&2; fail 'intact artifact failed'
 fi
 printf '%s\n' 'manifest 42' > "$TEMP/expected"
@@ -62,13 +62,13 @@ SOURCE_ARTIFACT="$TEMP/source-artifact"
 STRIPPED_ARTIFACT="$TEMP/stripped-artifact"
 STRIPPED_AGAIN="$TEMP/stripped-again"
 # Stripping is the default since the P6.2 A/B; --keep-source is the debug seal.
-if ! "$WORK/bin/ajoc" --keep-source --input "$STRIP_FIXTURE/descriptor.json" --output "$SOURCE_ARTIFACT"; then
+if ! "$WORK/bin/ajo-engine-compiler" --keep-source --input "$STRIP_FIXTURE/descriptor.json" --output "$SOURCE_ARTIFACT"; then
 	fail 'source-preserving fixture build failed'
 fi
-if ! "$WORK/bin/ajoc" --strip-source --input "$STRIP_FIXTURE/descriptor.json" --output "$STRIPPED_ARTIFACT"; then
+if ! "$WORK/bin/ajo-engine-compiler" --strip-source --input "$STRIP_FIXTURE/descriptor.json" --output "$STRIPPED_ARTIFACT"; then
 	fail 'stripped fixture build failed'
 fi
-if ! "$WORK/bin/ajoc" --strip-source --input "$STRIP_FIXTURE/descriptor.json" --output "$STRIPPED_AGAIN"; then
+if ! "$WORK/bin/ajo-engine-compiler" --strip-source --input "$STRIP_FIXTURE/descriptor.json" --output "$STRIPPED_AGAIN"; then
 	fail 'stripped fixture reseal failed'
 fi
 SOURCE_BYTES=$(chunk_bytes "$SOURCE_ARTIFACT") || fail 'cannot count source-bearing chunks'
@@ -112,21 +112,21 @@ sed 's/, "weakref-finalization-registry"//' "$FEATURE_COVER/manifest.json" > "$T
 mv "$TEMP/manifest" "$FEATURE_COVER/manifest.json"
 expect_fail 'incomplete feature states' "$FEATURE_COVER" 'cover each feature'
 CAP="$TEMP/capability"
-if ! "$WORK/bin/ajoc" "$REPO/tests/fixtures/p4/capability.js" "$CAP"; then
+if ! "$WORK/bin/ajo-engine-compiler" "$REPO/tests/fixtures/p4/capability.js" "$CAP"; then
 	fail 'capability fixture compile failed'
 fi
-grep -F '"runtime:sqlite"' "$CAP/manifest.json" > /dev/null || fail 'ajoc omitted direct capability'
+grep -F '"runtime:sqlite"' "$CAP/manifest.json" > /dev/null || fail 'compiler omitted direct capability'
 sed 's/, "runtime:sqlite"//g' "$CAP/manifest.json" > "$TEMP/manifest"
 mv "$TEMP/manifest" "$CAP/manifest.json"; expect_fail 'undeclared import' "$CAP" 'undeclared'
 FIXTURE="$REPO/tests/fixtures/p4/schema2"
 SCHEMA2="$TEMP/schema2"
-if ! "$WORK/bin/ajoc" --input "$FIXTURE/descriptor.json" --output "$SCHEMA2"; then
+if ! "$WORK/bin/ajo-engine-compiler" --input "$FIXTURE/descriptor.json" --output "$SCHEMA2"; then
 	fail 'descriptor build failed'
 fi
 grep -F '"runtime:app"' "$SCHEMA2/manifest.json" > /dev/null || fail 'descriptor omitted inferred capability'
 grep -F '"runtime:net"' "$SCHEMA2/manifest.json" > /dev/null || fail 'descriptor omitted explicit capability'
 [ -f "$SCHEMA2/client/index.html" ] && [ -f "$SCHEMA2/client/assets/tiny.txt" ] || fail 'client copy incomplete'
-if ! "$WORK/bin/ajo" "$SCHEMA2" > "$TEMP/stdout" 2> "$TEMP/stderr"; then
+if ! "$WORK/bin/ajo-engine" "$SCHEMA2" > "$TEMP/stdout" 2> "$TEMP/stderr"; then
 	cat "$TEMP/stderr" >&2; fail 'descriptor artifact failed'
 fi
 printf '%s\n' 'schema2 42 true' > "$TEMP/expected"
@@ -143,17 +143,17 @@ DATA="$TEMP/data"; cp -R "$SCHEMA2" "$DATA"
 sed 's/"required": false/"required": true/' "$DATA/manifest.json" > "$TEMP/manifest"
 mv "$TEMP/manifest" "$DATA/manifest.json"; expect_fail 'missing data root' "$DATA" 'data'
 NO_NET="$TEMP/no-net"
-if ! "$WORK/bin/ajoc" --input "$FIXTURE/no-net.json" --output "$NO_NET"; then fail 'no-net build failed'; fi
+if ! "$WORK/bin/ajo-engine-compiler" --input "$FIXTURE/no-net.json" --output "$NO_NET"; then fail 'no-net build failed'; fi
 expect_fail 'undeclared fetch' "$NO_NET" 'undeclared'
 # A listed module the static graph never imports compiles as an extra root
 # (kit route chunks are reached only through literal dynamic imports).
 EXTRA="$TEMP/extra"
-if ! "$WORK/bin/ajoc" --input "$FIXTURE/unused.json" --output "$EXTRA"; then fail 'multi-root build failed'; fi
+if ! "$WORK/bin/ajo-engine-compiler" --input "$FIXTURE/unused.json" --output "$EXTRA"; then fail 'multi-root build failed'; fi
 grep -F '"server/unused.js"' "$EXTRA/manifest.json" > /dev/null || fail 'multi-root chunk missing from manifest'
 expect_build_fail 'unlisted graph module' "$FIXTURE/missing.json" './chunks/a.js'
 SCAN_FIXTURE="$REPO/tests/fixtures/p6/scan"
 SCAN="$TEMP/scan-evidence"
-if ! "$WORK/bin/ajoc" --input "$SCAN_FIXTURE/descriptor.json" --output "$SCAN"; then
+if ! "$WORK/bin/ajo-engine-compiler" --input "$SCAN_FIXTURE/descriptor.json" --output "$SCAN"; then
 	fail 'scan evidence fixture build failed'
 fi
 grep -F '"schema": 3' "$SCAN/manifest.json" > /dev/null || fail 'manifest schema 3 missing'
@@ -171,14 +171,14 @@ grep -F '"name": "main.js", "imports": ["child.js", "lazy.js"]' "$SCAN/scan.json
 if grep -F 'module-graph:dynamic-import' "$SCAN/manifest.json" > /dev/null; then
 	fail 'constant dynamic import reported as uncertain'
 fi
-if ! "$WORK/bin/ajo" "$SCAN" > "$TEMP/stdout" 2> "$TEMP/stderr"; then
+if ! "$WORK/bin/ajo-engine" "$SCAN" > "$TEMP/stdout" 2> "$TEMP/stderr"; then
 	cat "$TEMP/stderr" >&2; fail 'scan evidence artifact failed'
 fi
 printf '%s\n' 'scan 0 3' > "$TEMP/expected"
 [ -s "$TEMP/stdout" ] && cmp -s "$TEMP/expected" "$TEMP/stdout" || fail 'scan fixture stdout mismatch'
 DYNAMIC_FIXTURE="$REPO/tests/fixtures/p6/dynamic"
 DYNAMIC="$TEMP/dynamic-evidence"
-if ! "$WORK/bin/ajoc" --input "$DYNAMIC_FIXTURE/descriptor.json" --output "$DYNAMIC"; then
+if ! "$WORK/bin/ajo-engine-compiler" --input "$DYNAMIC_FIXTURE/descriptor.json" --output "$DYNAMIC"; then
 	fail 'dynamic uncertainty fixture build failed'
 fi
 grep -F '*:dynamic-global-property' "$DYNAMIC/manifest.json" > /dev/null || fail 'dynamic global uncertainty missing'
@@ -186,7 +186,7 @@ grep -F '*:reflective-global-access' "$DYNAMIC/manifest.json" > /dev/null || fai
 grep -F 'module-graph:dynamic-import' "$DYNAMIC/manifest.json" > /dev/null || fail 'dynamic import uncertainty missing'
 DISPOSAL_FIXTURE="$REPO/tests/fixtures/p6/disposal"
 DISPOSAL="$TEMP/disposal-evidence"
-if ! "$WORK/bin/ajoc" --input "$DISPOSAL_FIXTURE/descriptor.json" --output "$DISPOSAL"; then
+if ! "$WORK/bin/ajo-engine-compiler" --input "$DISPOSAL_FIXTURE/descriptor.json" --output "$DISPOSAL"; then
 	fail 'disposal evidence fixture build failed'
 fi
 for OPCODE in using_dispose_init using_dispose using_dispose_async using_dispose_merge using_dispose_end using_check; do
@@ -195,7 +195,7 @@ done
 grep -F '"disposable-stack"' "$DISPOSAL/manifest.json" > /dev/null || fail 'disposable stack feature missing'
 grep -F '"disposal-symbols"' "$DISPOSAL/manifest.json" > /dev/null || fail 'disposal symbols feature missing'
 WEAK="$TEMP/weak-feature"
-if ! "$WORK/bin/ajoc" "$REPO/tests/fixtures/p6/weak.js" "$WEAK"; then
+if ! "$WORK/bin/ajo-engine-compiler" "$REPO/tests/fixtures/p6/weak.js" "$WEAK"; then
 	fail 'unsupported feature fixture build failed'
 fi
 WEAK_CHUNK=$(sed -n '/"file": / { s/.*"file": "\([^"]*\)".*/\1/; p; q; }' "$WEAK/manifest.json")
@@ -207,7 +207,7 @@ AUTH_PIPE="$TEMP/authority.pipe"
 AUTH_SOURCE="$TEMP/authority-source"
 AUTHORITY="$TEMP/authority"
 mkdir "$AUTH_ROOT" "$AUTH_SOURCE"
-cp "$REPO/test/authority.js" "$AUTH_SOURCE/authority.js"
+cp "$REPO/tests/authority.js" "$AUTH_SOURCE/authority.js"
 printf '%s\n' \
 	'{' \
 	'  "schema": 1,' \
@@ -220,12 +220,12 @@ printf '%s\n' \
 	"  \"ipc\": {\"pipes\": [\"$AUTH_PIPE\"]}," \
 	'  "capabilities": []' \
 	'}' > "$AUTH_SOURCE/descriptor.json"
-if ! "$WORK/bin/ajoc" --input "$AUTH_SOURCE/descriptor.json" --output "$AUTHORITY"; then
+if ! "$WORK/bin/ajo-engine-compiler" --input "$AUTH_SOURCE/descriptor.json" --output "$AUTHORITY"; then
 	fail 'authority descriptor build failed'
 fi
 grep -F '"runtime:fs"' "$AUTHORITY/manifest.json" > /dev/null || fail 'descriptor omitted inferred fs capability'
 grep -F '"runtime:ipc"' "$AUTHORITY/manifest.json" > /dev/null || fail 'descriptor omitted inferred ipc capability'
-if ! "$WORK/bin/ajo" "$AUTHORITY" > "$TEMP/stdout" 2> "$TEMP/stderr"; then
+if ! "$WORK/bin/ajo-engine" "$AUTHORITY" > "$TEMP/stdout" 2> "$TEMP/stderr"; then
 	cat "$TEMP/stderr" >&2; fail 'declared authority artifact failed'
 fi
 printf '%s\n' 'authority function function' > "$TEMP/expected"

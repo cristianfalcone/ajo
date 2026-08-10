@@ -3,7 +3,7 @@ set -eu
 LC_ALL=C
 REPO=/work/ajo-js
 WORK=/root/ajo
-for TOOL in ajoc ajo; do
+for TOOL in ajo-engine-compiler ajo-engine; do
 	[ -x "$WORK/bin/$TOOL" ] || { echo "[ajo] [error] bin/$TOOL missing" >&2; exit 1; }
 done
 TEMP=$(mktemp -d /tmp/ajo-fs.XXXXXX)
@@ -18,7 +18,7 @@ printf '\000\377\376\200A\n' > "$ROOT/binary.dat"
 printf '%s\n' 'outside' > "$OUTSIDE/secret.txt"
 dd if=/dev/zero of="$ROOT/oversized.txt" bs=1024 count=8193 2>/dev/null
 ln -s "$OUTSIDE" "$ROOT/link"
-cp "$REPO/test/fs.js" "$TEMP/fs.js"
+cp "$REPO/tests/fs.js" "$TEMP/fs.js"
 printf '%s\n' \
 	'{' \
 	'  "schema": 1,' \
@@ -31,7 +31,7 @@ printf '%s\n' \
 	'  "ipc": {"pipes": []},' \
 	'  "capabilities": []' \
 	'}' > "$TEMP/descriptor.json"
-if ! "$WORK/bin/ajoc" --input "$TEMP/descriptor.json" --output "$ARTIFACT"; then
+if ! "$WORK/bin/ajo-engine-compiler" --input "$TEMP/descriptor.json" --output "$ARTIFACT"; then
 	fail 'fixture compile failed'
 fi
 grep -F '"runtime:app"' "$ARTIFACT/manifest.json" > /dev/null || fail 'app capability was not inferred'
@@ -40,7 +40,7 @@ TEXT_HASH=$(sha256sum "$ROOT/input.txt" | awk '{ print $1 }')
 BINARY_HASH=$(sha256sum "$ROOT/binary.dat" | awk '{ print $1 }')
 OVERSIZED_HASH=$(sha256sum "$ROOT/oversized.txt" | awk '{ print $1 }')
 [ -n "$TEXT_HASH" ] && [ -n "$BINARY_HASH" ] && [ -n "$OVERSIZED_HASH" ] || fail 'fixture hashes were empty'
-if ! "$WORK/bin/ajo" "$ARTIFACT" "$ROOT" "$OUTSIDE" "$ROOT/oversized.txt" "$TEXT_HASH" "$BINARY_HASH" "$OVERSIZED_HASH" > "$TEMP/stdout" 2> "$TEMP/stderr"; then
+if ! "$WORK/bin/ajo-engine" "$ARTIFACT" "$ROOT" "$OUTSIDE" "$ROOT/oversized.txt" "$TEXT_HASH" "$BINARY_HASH" "$OVERSIZED_HASH" > "$TEMP/stdout" 2> "$TEMP/stderr"; then
 	cat "$TEMP/stderr" >&2
 	fail 'fixture run failed'
 fi

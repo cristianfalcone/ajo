@@ -8,7 +8,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "loop.h"
-#include "runtime_modules.h"
+#include "modules.h"
 
 typedef struct {
 	JSContext *ctx; AjoLoop *loop; char *root, *data; char **argv; int argc, fired, registered;

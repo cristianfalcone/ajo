@@ -14,7 +14,7 @@
 #include <unistd.h>
 #include "filebody.h"
 #include "loop.h"
-#include "runtime_modules.h"
+#include "modules.h"
 #define AJO_HTTP_HEAD_CAP 16384
 #define AJO_HTTP_CHUNK_LINE_CAP 8192
 #define AJO_HTTP_DRAIN_CAP (1024 * 1024)

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Full regression: every suite, in order. Run after any build of ajo/ajoc.
+# Full regression: every suite, in order. Run after any build of the engine or compiler.
 # Usage: scripts/regress.sh
 set -eu
 DIR=$(dirname "$0")

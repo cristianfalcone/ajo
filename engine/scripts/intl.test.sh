@@ -3,12 +3,12 @@ set -eu
 LC_ALL=C
 REPO=/work/ajo-js
 WORK=/root/ajo
-for TOOL in ajoc ajo; do
+for TOOL in ajo-engine-compiler ajo-engine; do
 	[ -x "$WORK/bin/$TOOL" ] || { echo "[ajo] [error] bin/$TOOL missing" >&2; exit 1; }
 done
-FIXTURES="$REPO/test/intl-fixtures.json"
+FIXTURES="$REPO/tests/intl-fixtures.json"
 [ -s "$FIXTURES" ] || {
-	echo '[ajo] [error] test/intl-fixtures.json missing; run TZ=UTC node test/intl-fixtures.gen.mjs' >&2
+	echo '[ajo] [error] tests/intl-fixtures.json missing; run TZ=UTC node tests/intl-fixtures.gen.mjs' >&2
 	exit 1
 }
 TEMP=$(mktemp -d /tmp/ajo-intl.XXXXXX)
@@ -18,9 +18,9 @@ cleanup() {
 trap cleanup EXIT HUP INT TERM
 fail() { echo "[ajo] [error] $1" >&2; exit 1; }
 sed '1s/^/export default /' "$FIXTURES" > "$TEMP/intl-fixtures.js" || fail 'fixture module generation failed'
-cp "$REPO/test/intl.js" "$TEMP/intl.js" || fail 'fixture copy failed'
-if ! "$WORK/bin/ajoc" "$TEMP/intl.js" "$TEMP/artifact"; then fail 'fixture compile failed'; fi
-if ! TZ=PST8PDT "$WORK/bin/ajo" "$TEMP/artifact" > "$TEMP/stdout" 2> "$TEMP/stderr"; then
+cp "$REPO/tests/intl.js" "$TEMP/intl.js" || fail 'fixture copy failed'
+if ! "$WORK/bin/ajo-engine-compiler" "$TEMP/intl.js" "$TEMP/artifact"; then fail 'fixture compile failed'; fi
+if ! TZ=PST8PDT "$WORK/bin/ajo-engine" "$TEMP/artifact" > "$TEMP/stdout" 2> "$TEMP/stderr"; then
 	fail 'fixture run failed'
 fi
 printf 'intl true\n' > "$TEMP/expected"

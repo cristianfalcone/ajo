@@ -8,7 +8,7 @@
 #define AJO_ARTIFACT_CAPABILITY_LIMIT 256
 
 /* The scan families are an artifact-format contract. The support bit names
-   the current parserless runtime profile; ajoc still records unsupported use
+   the current parserless runtime profile; the compiler still records unsupported use
    so ajo can reject it before opening bytecode. */
 #define AJO_ARTIFACT_FEATURES(X) \
 	X(ARRAY_FROM_ASYNC, "array-from-async", 1) \

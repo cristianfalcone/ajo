@@ -3,7 +3,7 @@ set -eu
 LC_ALL=C
 REPO=/work/ajo-js
 WORK=/root/ajo
-for TOOL in ajoc ajo; do
+for TOOL in ajo-engine-compiler ajo-engine; do
 	[ -x "$WORK/bin/$TOOL" ] || { echo "[ajo] [error] bin/$TOOL missing" >&2; exit 1; }
 done
 TEMP=$(mktemp -d /tmp/ajo-http.XXXXXX)
@@ -41,8 +41,8 @@ awk 'BEGIN { for (i = 0; i < 196608; i++) printf "%08x0123456789abcdefghijklmnop
 BIG_SIZE=$(wc -c < "$BIG" | tr -d ' ')
 equal "$BIG_SIZE" 12582912 'generated static fixture size'
 ARTIFACT="$TEMP/artifact" OUT="$TEMP/stdout" ERR="$TEMP/stderr"
-"$WORK/bin/ajoc" "$REPO/tests/fixtures/p2/http.js" "$ARTIFACT" || fail 'fixture compile failed'
-"$WORK/bin/ajo" "$ARTIFACT" > "$OUT" 2> "$ERR" & PID=$!
+"$WORK/bin/ajo-engine-compiler" "$REPO/tests/fixtures/p2/http.js" "$ARTIFACT" || fail 'fixture compile failed'
+"$WORK/bin/ajo-engine" "$ARTIFACT" > "$OUT" 2> "$ERR" & PID=$!
 READY=0
 for _ in $(seq 1 50); do
 	if grep -qx 'listening' "$OUT" 2>/dev/null; then READY=1; break; fi

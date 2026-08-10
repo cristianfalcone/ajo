@@ -3,7 +3,7 @@ set -eu
 LC_ALL=C
 REPO=/work/ajo-js
 WORK=/root/ajo
-for TOOL in ajoc ajo; do
+for TOOL in ajo-engine-compiler ajo-engine; do
 	[ -x "$WORK/bin/$TOOL" ] || { echo "[ajo] [error] bin/$TOOL missing" >&2; exit 1; }
 done
 TEMP=$(mktemp -d /tmp/ajo-fetch.XXXXXX)
@@ -33,8 +33,8 @@ wait_port() {
 	fail "port $1 did not open"
 }
 MAIN="$TEMP/main"
-"$WORK/bin/ajoc" "$REPO/tests/fixtures/p3/fetch.js" "$MAIN" || fail 'fetch fixture compile failed'
-timeout 30 "$WORK/bin/ajo" "$MAIN" > "$TEMP/main.out" 2> "$TEMP/main.err" || fail 'fetch fixture run failed'
+"$WORK/bin/ajo-engine-compiler" "$REPO/tests/fixtures/p3/fetch.js" "$MAIN" || fail 'fetch fixture compile failed'
+timeout 30 "$WORK/bin/ajo-engine" "$MAIN" > "$TEMP/main.out" 2> "$TEMP/main.err" || fail 'fetch fixture run failed'
 printf '%s\n' \
 	'1 true true true true' \
 	'2 true' \
@@ -62,11 +62,11 @@ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -sha256 -da
 	> "$TEMP/server.out" 2> "$TEMP/server.err" & TLS_PID=$!
 wait_port 18443
 TRANSPORT="$TEMP/transport"
-"$WORK/bin/ajoc" "$REPO/tests/fixtures/p3/fetch.tls.js" "$TRANSPORT" || fail 'transport fixture compile failed'
-AJO_CA_FILE="$TLS/cert.pem" timeout 15 "$WORK/bin/ajo" "$TRANSPORT" > "$TEMP/tls.out" 2> "$TEMP/tls.err" || fail 'trusted TLS run failed'
+"$WORK/bin/ajo-engine-compiler" "$REPO/tests/fixtures/p3/fetch.tls.js" "$TRANSPORT" || fail 'transport fixture compile failed'
+AJO_CA_FILE="$TLS/cert.pem" timeout 15 "$WORK/bin/ajo-engine" "$TRANSPORT" > "$TEMP/tls.out" 2> "$TEMP/tls.err" || fail 'trusted TLS run failed'
 printf 'tls trusted tls body\n' > "$TEMP/tls.expected"
 check "$TEMP/tls.out" "$TEMP/tls.expected" "$TEMP/tls.err" 'trusted TLS'
-env -u AJO_CA_FILE timeout 15 "$WORK/bin/ajo" "$TRANSPORT" bad-ca > "$TEMP/bad.out" 2> "$TEMP/bad.err" || fail 'untrusted TLS run failed'
+env -u AJO_CA_FILE timeout 15 "$WORK/bin/ajo-engine" "$TRANSPORT" bad-ca > "$TEMP/bad.out" 2> "$TEMP/bad.err" || fail 'untrusted TLS run failed'
 printf 'tls-error true\n' > "$TEMP/bad.expected"
 check "$TEMP/bad.out" "$TEMP/bad.expected" "$TEMP/bad.err" 'untrusted TLS'
 
@@ -81,7 +81,7 @@ if nc -h 2>&1 | grep -q -- '-p PORT'; then NC_PORT=1; else NC_PORT=0; fi
 ) > "$TEMP/chunk.server.out" 2> "$TEMP/chunk.server.err" & CHUNK_PID=$!
 wait_port 18946
 sleep 0.1
-timeout 15 "$WORK/bin/ajo" "$TRANSPORT" chunked > "$TEMP/chunk.out" 2> "$TEMP/chunk.err" || fail 'chunked run failed'
+timeout 15 "$WORK/bin/ajo-engine" "$TRANSPORT" chunked > "$TEMP/chunk.out" 2> "$TEMP/chunk.err" || fail 'chunked run failed'
 printf 'chunked hello world\n' > "$TEMP/chunk.expected"
 check "$TEMP/chunk.out" "$TEMP/chunk.expected" "$TEMP/chunk.err" 'chunked response'
 if ! wait "$CHUNK_PID"; then fail 'chunked server failed'; fi

@@ -3,7 +3,7 @@ set -eu
 LC_ALL=C
 REPO=/work/ajo-js
 WORK=/root/ajo
-for TOOL in ajoc ajo; do
+for TOOL in ajo-engine-compiler ajo-engine; do
 	[ -x "$WORK/bin/$TOOL" ] || { echo "[ajo] [error] bin/$TOOL missing" >&2; exit 1; }
 done
 TEMP=$(mktemp -d /tmp/ajo-argon2.XXXXXX)
@@ -16,10 +16,10 @@ ARTIFACT="$TEMP/artifact"
 OUT="$TEMP/stdout"
 ERR="$TEMP/stderr"
 EXPECTED="$TEMP/expected"
-if ! "$WORK/bin/ajoc" "$REPO/tests/fixtures/p3/argon2.js" "$ARTIFACT"; then
+if ! "$WORK/bin/ajo-engine-compiler" "$REPO/tests/fixtures/p3/argon2.js" "$ARTIFACT"; then
 	fail 'fixture compile failed'
 fi
-if ! "$WORK/bin/ajo" "$ARTIFACT" > "$OUT" 2> "$ERR"; then
+if ! "$WORK/bin/ajo-engine" "$ARTIFACT" > "$OUT" 2> "$ERR"; then
 	fail 'fixture run failed'
 fi
 printf '%s\n' \

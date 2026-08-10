@@ -1,6 +1,6 @@
 #!/bin/sh
 # Build the vendor engine in the canonical builder (ajo-builder WSL distro).
-# Usage: scripts/build.sh [release|static|ajoc|ajo|test262|all]
+# Usage: scripts/build.sh [release|static|compiler|engine|test262|all]
 # Copies vendor + patches to the builder's native fs, applies the patch stack,
 # then builds the requested profile(s). Outputs stay in /root/ajo.
 set -eu
@@ -9,7 +9,7 @@ REPO=/work/ajo-js
 WORK=/root/ajo
 PROFILE="${1:-all}"
 case "$PROFILE" in
-	release|static|ajoc|ajo|test262|all) ;;
+	release|static|compiler|engine|test262|all) ;;
 	*) echo "[ajo] [error] unknown build profile: $PROFILE" >&2; exit 1 ;;
 esac
 
@@ -28,8 +28,8 @@ cd "$WORK/src"
 
 mkdir -p "$WORK/bin"
 
-if [ "$PROFILE" = release ] || [ "$PROFILE" = ajoc ] || \
-	[ "$PROFILE" = ajo ] || [ "$PROFILE" = test262 ] || \
+if [ "$PROFILE" = release ] || [ "$PROFILE" = compiler ] || \
+	[ "$PROFILE" = engine ] || [ "$PROFILE" = test262 ] || \
 	[ "$PROFILE" = all ]; then
 	echo "[ajo] building release"
 	cmake -B "$WORK/build-release" -G Ninja -DCMAKE_BUILD_TYPE=Release \
@@ -38,14 +38,14 @@ if [ "$PROFILE" = release ] || [ "$PROFILE" = ajoc ] || \
 	echo "[ajo] release: $WORK/build-release/qjs ($(stat -c %s "$WORK/build-release/qjs") bytes)"
 fi
 
-if [ "$PROFILE" = ajoc ] || [ "$PROFILE" = all ]; then
-	echo "[ajo] building ajoc"
+if [ "$PROFILE" = compiler ] || [ "$PROFILE" = all ]; then
+	echo "[ajo] building compiler"
 	cc -std=c11 -O3 -DNDEBUG -Wall -Wextra -Werror -fvisibility=hidden \
-		-I "$WORK/src" "$REPO/tools/ajoc.c" "$REPO/host/sha256.c" \
+		-I "$WORK/src" "$REPO/src/compiler.c" "$REPO/src/sha256.c" \
 		"$WORK/build-release/libqjs.a" \
 		"$WORK/build-release/libqjs-libc.a" -lm -lpthread \
-		-o "$WORK/bin/ajoc"
-	echo "[ajo] ajoc: $WORK/bin/ajoc ($(stat -c %s "$WORK/bin/ajoc") bytes)"
+		-o "$WORK/bin/ajo-engine-compiler"
+	echo "[ajo] compiler: $WORK/bin/ajo-engine-compiler ($(stat -c %s "$WORK/bin/ajo-engine-compiler") bytes)"
 fi
 
 if [ "$PROFILE" = static ] || [ "$PROFILE" = all ]; then
@@ -59,18 +59,18 @@ if [ "$PROFILE" = static ] || [ "$PROFILE" = all ]; then
 	echo "[ajo] static stripped: $WORK/qjs-static-stripped ($(stat -c %s "$WORK/qjs-static-stripped") bytes)"
 fi
 
-if [ "$PROFILE" = ajo ] || [ "$PROFILE" = all ]; then
+if [ "$PROFILE" = engine ] || [ "$PROFILE" = all ]; then
 	echo "[ajo] compiling runtime prelude"
 	mkdir -p "$WORK/gen"
 	cc -std=c11 -O3 -DNDEBUG -Wall -Wextra -Werror -fvisibility=hidden \
-		-I "$WORK/src" "$REPO/tools/ajo-precompile.c" \
+		-I "$WORK/src" "$REPO/src/precompiler.c" \
 		"$WORK/build-release/libqjs.a" "$WORK/build-release/libqjs-libc.a" \
-		-lm -lpthread -o "$WORK/bin/ajo-precompile"
-	"$WORK/bin/ajo-precompile" "$REPO/runtime/prelude.js" \
+		-lm -lpthread -o "$WORK/bin/ajo-engine-precompiler"
+	"$WORK/bin/ajo-engine-precompiler" "$REPO/runtime/prelude.js" \
 		"$WORK/gen/prelude.c"
 fi
 
-if [ "$PROFILE" = ajo ] || [ "$PROFILE" = test262 ] || \
+if [ "$PROFILE" = engine ] || [ "$PROFILE" = test262 ] || \
 	[ "$PROFILE" = all ]; then
 	echo "[ajo] building parserless library (MinSizeRel + LTO)"
 	cmake -B "$WORK/build-noparser" -G Ninja -DCMAKE_BUILD_TYPE=MinSizeRel \
@@ -81,33 +81,33 @@ if [ "$PROFILE" = ajo ] || [ "$PROFILE" = test262 ] || \
 		>> "$WORK/build-noparser.log" 2>&1
 fi
 
-if [ "$PROFILE" = ajo ] || [ "$PROFILE" = all ]; then
-	echo "[ajo] building ajo"
+if [ "$PROFILE" = engine ] || [ "$PROFILE" = all ]; then
+	echo "[ajo] building engine"
 	cc -std=c11 -Os -w -ffunction-sections -fdata-sections -fvisibility=hidden -c "$REPO/vendor/tweetnacl/tweetnacl.c" -o "$WORK/build-noparser/tweetnacl.o"
 	cc -std=c11 -Os -DNDEBUG -Wall -Wextra -Werror -flto -ffunction-sections \
-		-fdata-sections -fvisibility=hidden -I "$WORK/src" "$REPO/host/ajo.c" "$REPO/host/loop.c" "$REPO/host/pool.c" "$REPO/host/http.c" "$REPO/host/net.c" "$REPO/host/static.c" "$REPO/host/app.c" "$REPO/host/fs.c" "$REPO/host/ipc.c" "$REPO/host/sqlite.c" "$REPO/host/crypto.c" "$REPO/host/sha256.c" "$REPO/host/argon2.c" "$REPO/host/verify.c" "$REPO/host/ed25519.c" "$WORK/gen/prelude.c" \
+		-fdata-sections -fvisibility=hidden -I "$WORK/src" "$REPO/src/engine.c" "$REPO/src/loop.c" "$REPO/src/pool.c" "$REPO/src/http.c" "$REPO/src/net.c" "$REPO/src/static.c" "$REPO/src/app.c" "$REPO/src/fs.c" "$REPO/src/ipc.c" "$REPO/src/sqlite.c" "$REPO/src/crypto.c" "$REPO/src/sha256.c" "$REPO/src/argon2.c" "$REPO/src/verify.c" "$REPO/src/ed25519.c" "$WORK/gen/prelude.c" \
 		"$WORK/build-noparser/tweetnacl.o" "$WORK/build-noparser/libqjs.a" \
-		-Wl,--gc-sections -Wl,-Map,"$WORK/bin/ajo.map" -static-pie \
-		-lsqlite3 -largon2 -lmbedtls -lmbedx509 -lmbedcrypto -lm -lpthread -o "$WORK/bin/ajo"
-	cp "$WORK/bin/ajo" "$WORK/bin/ajo-stripped"
-	strip "$WORK/bin/ajo-stripped"
-	echo "[ajo] ajo stripped: $WORK/bin/ajo-stripped ($(stat -c %s "$WORK/bin/ajo-stripped") bytes)"
+		-Wl,--gc-sections -Wl,-Map,"$WORK/bin/ajo-engine.map" -static-pie \
+		-lsqlite3 -largon2 -lmbedtls -lmbedx509 -lmbedcrypto -lm -lpthread -o "$WORK/bin/ajo-engine"
+	cp "$WORK/bin/ajo-engine" "$WORK/bin/ajo-engine-stripped"
+	strip "$WORK/bin/ajo-engine-stripped"
+	echo "[ajo] engine stripped: $WORK/bin/ajo-engine-stripped ($(stat -c %s "$WORK/bin/ajo-engine-stripped") bytes)"
 fi
 
 if [ "$PROFILE" = test262 ] || [ "$PROFILE" = all ]; then
 	echo "[ajo] building Gate 2A test262 tools"
 	cc -std=c11 -O2 -DNDEBUG -Wall -Wextra -Werror -fvisibility=hidden \
-		-I "$WORK/src" -I "$REPO/tools" \
-		"$REPO/tools/test262-compile.c" "$REPO/host/sha256.c" \
+		-I "$WORK/src" -I "$REPO/src" \
+		"$REPO/src/test262-compile.c" "$REPO/src/sha256.c" \
 		"$WORK/build-release/libqjs.a" \
 		"$WORK/build-release/libqjs-libc.a" -lm -lpthread \
-		-o "$WORK/bin/ajo-test262-compile"
+		-o "$WORK/bin/ajo-engine-test262-compile"
 	cc -std=c11 -O2 -DNDEBUG -Wall -Wextra -Werror -fvisibility=hidden \
-		-I "$WORK/src" -I "$REPO/tools" \
-		"$REPO/tools/test262-run.c" "$REPO/host/sha256.c" \
+		-I "$WORK/src" -I "$REPO/src" \
+		"$REPO/src/test262-run.c" "$REPO/src/sha256.c" \
 		"$WORK/build-noparser/libqjs.a" \
 		"$WORK/build-noparser/libqjs-libc.a" -lm -lpthread \
-		-o "$WORK/bin/ajo-test262-run"
+		-o "$WORK/bin/ajo-engine-test262-run"
 fi
 
 echo "[ajo] build done"

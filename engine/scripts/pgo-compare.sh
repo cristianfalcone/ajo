@@ -7,12 +7,12 @@ export LC_ALL
 
 REPO=/work/ajo-js
 WORK=/root/ajo
-PLAIN=$WORK/bin/ajo-release-stripped
-PGO=$WORK/bin/ajo-pgo-stripped
+PLAIN=$WORK/bin/ajo-engine-release-stripped
+PGO=$WORK/bin/ajo-engine-pgo-stripped
 READY=$WORK/pgo/ready.tsv
-AJOC=$WORK/bin/ajoc
-DEMO_DESCRIPTOR=/work/ajo-kit/packages/demo/.ajo/ajoc.json
-ADMIN_DESCRIPTOR=/work/ajo-server/packages/admin/.ajo/ajoc.json
+COMPILER=$WORK/bin/ajo-engine-compiler
+DEMO_DESCRIPTOR=/work/ajo-kit/packages/demo/.ajo/compiler.json
+ADMIN_DESCRIPTOR=/work/ajo-server/packages/admin/.ajo/compiler.json
 ADMIN_FIXTURES=/work/ajo-server/packages/admin/tests/engine/fixtures
 . "$REPO/scripts/p6-world.sh"
 REQUESTS=50
@@ -81,7 +81,7 @@ case "$REQUESTS" in ''|*[!0-9]*) fatal 'request count must be numeric' ;; esac
 [ "$REQUESTS" -ge 1 ] || fatal 'request count must be positive'
 [ -x "$PLAIN" ] || fatal "plain Clang binary is missing: $PLAIN"
 [ -x "$PGO" ] || fatal "PGO binary is missing: $PGO"
-[ -x "$AJOC" ] || fatal 'ajoc is missing; run scripts/build.sh ajoc'
+[ -x "$COMPILER" ] || fatal 'compiler is missing; run scripts/build.sh compiler'
 [ -f "$READY" ] || fatal 'PGO ready record is missing; run scripts/pgo.sh'
 [ -f "$DEMO_DESCRIPTOR" ] || fatal 'demo staging descriptor is missing'
 [ -f "$ADMIN_DESCRIPTOR" ] || fatal 'admin staging descriptor is missing'
@@ -115,8 +115,8 @@ append() {
 }
 
 printf '[ajo] resealing comparison artifacts\n'
-"$AJOC" --input "$DEMO_DESCRIPTOR" --output "$TEMP/artifacts/demo"
-"$AJOC" --input "$ADMIN_DESCRIPTOR" --output "$TEMP/artifacts/admin"
+"$COMPILER" --input "$DEMO_DESCRIPTOR" --output "$TEMP/artifacts/demo"
+"$COMPILER" --input "$ADMIN_DESCRIPTOR" --output "$TEMP/artifacts/admin"
 
 append binary all plain 0 bytes "$(stat -c %s "$PLAIN")" bytes exact
 append binary all pgo 0 bytes "$(stat -c %s "$PGO")" bytes exact

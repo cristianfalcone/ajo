@@ -14,7 +14,7 @@
 #include <unistd.h>
 #include "artifact.h"
 #include "loop.h"
-#include "runtime_modules.h"
+#include "modules.h"
 #include "sha256.h"
 
 #define AJO_FS_READ_DEFAULT (1024 * 1024)

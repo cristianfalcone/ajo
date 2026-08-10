@@ -6,8 +6,8 @@ export LC_ALL
 
 REPO=/work/ajo-js
 WORK=/root/ajo
-COMPILER=$WORK/bin/ajo-test262-compile
-RUNNER=$WORK/bin/ajo-test262-run
+COMPILER=$WORK/bin/ajo-engine-test262-compile
+RUNNER=$WORK/bin/ajo-engine-test262-run
 TEST262=/root/test262
 TEMP=$WORK/gate2a-selftest.$$
 

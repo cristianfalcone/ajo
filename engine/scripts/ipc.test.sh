@@ -3,7 +3,7 @@ set -eu
 LC_ALL=C
 REPO=/work/ajo-js
 WORK=/root/ajo
-for TOOL in ajoc ajo; do
+for TOOL in ajo-engine-compiler ajo-engine; do
 	[ -x "$WORK/bin/$TOOL" ] || { echo "[ajo] [error] bin/$TOOL missing" >&2; exit 1; }
 done
 TEMP=$(mktemp -d /tmp/ajo-ipc.XXXXXX)
@@ -18,7 +18,7 @@ trap cleanup EXIT HUP INT TERM
 fail() { echo "[ajo] [error] $1" >&2; exit 1; }
 run() {
 	MODE=$1 PATH_ARG=$2 EXPECTED=$3
-	if ! "$WORK/bin/ajo" "$TEMP/artifact" "$MODE" "$PATH_ARG" > "$TEMP/stdout" 2> "$TEMP/stderr"; then
+	if ! "$WORK/bin/ajo-engine" "$TEMP/artifact" "$MODE" "$PATH_ARG" > "$TEMP/stdout" 2> "$TEMP/stderr"; then
 		cat "$TEMP/stderr" >&2
 		fail "$MODE fixture failed"
 	fi
@@ -30,7 +30,7 @@ run() {
 FIFO="$TEMP/ops.fifo"
 MISSING="$TEMP/missing.fifo"
 mkfifo "$FIFO"
-cp "$REPO/test/ipc.js" "$TEMP/ipc.js"
+cp "$REPO/tests/ipc.js" "$TEMP/ipc.js"
 printf '%s\n' \
 	'{' \
 	'  "schema": 1,' \
@@ -43,7 +43,7 @@ printf '%s\n' \
 	"  \"ipc\": {\"pipes\": [\"$FIFO\", \"$MISSING\"]}," \
 	'  "capabilities": []' \
 	'}' > "$TEMP/descriptor.json"
-if ! "$WORK/bin/ajoc" --input "$TEMP/descriptor.json" --output "$TEMP/artifact"; then
+if ! "$WORK/bin/ajo-engine-compiler" --input "$TEMP/descriptor.json" --output "$TEMP/artifact"; then
 	fail 'fixture compile failed'
 fi
 grep -F '"runtime:ipc"' "$TEMP/artifact/manifest.json" > /dev/null || fail 'ipc capability was not inferred'

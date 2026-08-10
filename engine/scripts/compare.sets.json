@@ -2,10 +2,10 @@
   "defaultSet": "async-surface",
   "engines": [
     {
-      "name": "ajo",
-      "displayName": "ajo",
-      "family": "ajo",
-      "exe": "bin/ajo",
+      "name": "ajo-engine",
+      "displayName": "ajo-engine",
+      "family": "ajo-engine",
+      "exe": "bin/ajo-engine",
       "argsPrefix": [],
       "absentOk": true
     },
@@ -37,7 +37,7 @@
           "kind": "suite_total",
           "suite": "Startup",
           "label": "startup total",
-          "subject": "ajo",
+          "subject": "ajo-engine",
           "baseline": "best",
           "maxRatio": 1.0
         },
@@ -46,7 +46,7 @@
           "kind": "suite_total",
           "suite": "Steady",
           "label": "steady total",
-          "subject": "ajo",
+          "subject": "ajo-engine",
           "baseline": "best",
           "maxRatio": 1.0
         },
@@ -55,7 +55,7 @@
           "kind": "workload",
           "workload": "steady-call-recursion",
           "label": "call-recursion",
-          "subject": "ajo",
+          "subject": "ajo-engine",
           "baseline": "best",
           "maxRatio": 1.0
         },
@@ -65,7 +65,7 @@
           "suite": "Startup",
           "metric": "median_peak_rss_bytes",
           "label": "startup peak RSS",
-          "subject": "ajo",
+          "subject": "ajo-engine",
           "baseline": "best",
           "maxRatio": 1.0
         },
@@ -75,7 +75,7 @@
           "suite": "Steady",
           "metric": "median_peak_rss_bytes",
           "label": "steady peak RSS",
-          "subject": "ajo",
+          "subject": "ajo-engine",
           "baseline": "best",
           "maxRatio": 1.0
         }
@@ -99,7 +99,7 @@
           "kind": "suite_total",
           "suite": "Startup",
           "label": "startup total",
-          "subject": "ajo",
+          "subject": "ajo-engine",
           "baseline": "qjs",
           "maxRatio": 1.0
         },
@@ -108,7 +108,7 @@
           "kind": "suite_total",
           "suite": "Steady",
           "label": "steady total",
-          "subject": "ajo",
+          "subject": "ajo-engine",
           "baseline": "qjs",
           "maxRatio": 1.0
         },
@@ -117,7 +117,7 @@
           "kind": "workload",
           "workload": "steady-call-recursion",
           "label": "call-recursion",
-          "subject": "ajo",
+          "subject": "ajo-engine",
           "baseline": "qjs",
           "maxRatio": 1.0
         },
@@ -127,7 +127,7 @@
           "suite": "Startup",
           "metric": "median_peak_rss_bytes",
           "label": "startup peak RSS",
-          "subject": "ajo",
+          "subject": "ajo-engine",
           "baseline": "qjs",
           "maxRatio": 1.0
         },
@@ -137,7 +137,7 @@
           "suite": "Steady",
           "metric": "median_peak_rss_bytes",
           "label": "steady peak RSS",
-          "subject": "ajo",
+          "subject": "ajo-engine",
           "baseline": "qjs",
           "maxRatio": 1.0
         }
@@ -193,7 +193,7 @@
           "kind": "suite_total",
           "suite": "Startup",
           "label": "startup total",
-          "subject": "ajo",
+          "subject": "ajo-engine",
           "baseline": "qjs",
           "maxRatio": 1.0
         },
@@ -202,7 +202,7 @@
           "kind": "suite_total",
           "suite": "Steady",
           "label": "steady total",
-          "subject": "ajo",
+          "subject": "ajo-engine",
           "baseline": "qjs",
           "maxRatio": 1.0
         },
@@ -211,7 +211,7 @@
           "kind": "workload",
           "workload": "steady-call-recursion",
           "label": "call-recursion",
-          "subject": "ajo",
+          "subject": "ajo-engine",
           "baseline": "qjs",
           "maxRatio": 1.0
         },
@@ -221,7 +221,7 @@
           "suite": "Startup",
           "metric": "median_peak_rss_bytes",
           "label": "startup peak RSS",
-          "subject": "ajo",
+          "subject": "ajo-engine",
           "baseline": "qjs",
           "maxRatio": 1.0
         },
@@ -231,7 +231,7 @@
           "suite": "Steady",
           "metric": "median_peak_rss_bytes",
           "label": "steady peak RSS",
-          "subject": "ajo",
+          "subject": "ajo-engine",
           "baseline": "qjs",
           "maxRatio": 1.0
         }
@@ -275,7 +275,7 @@
           "kind": "suite_total",
           "suite": "Startup",
           "label": "startup total",
-          "subject": "ajo",
+          "subject": "ajo-engine",
           "baseline": "qjs",
           "maxRatio": 1.0
         },
@@ -284,7 +284,7 @@
           "kind": "suite_total",
           "suite": "Steady",
           "label": "steady total",
-          "subject": "ajo",
+          "subject": "ajo-engine",
           "baseline": "qjs",
           "maxRatio": 1.0
         },
@@ -293,7 +293,7 @@
           "kind": "workload",
           "workload": "steady-call-recursion",
           "label": "call-recursion",
-          "subject": "ajo",
+          "subject": "ajo-engine",
           "baseline": "qjs",
           "maxRatio": 1.0
         },
@@ -303,7 +303,7 @@
           "suite": "Startup",
           "metric": "median_peak_rss_bytes",
           "label": "startup peak RSS",
-          "subject": "ajo",
+          "subject": "ajo-engine",
           "baseline": "qjs",
           "maxRatio": 1.0
         },
@@ -313,7 +313,7 @@
           "suite": "Steady",
           "metric": "median_peak_rss_bytes",
           "label": "steady peak RSS",
-          "subject": "ajo",
+          "subject": "ajo-engine",
           "baseline": "qjs",
           "maxRatio": 1.0
         }

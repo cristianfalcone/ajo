@@ -43,7 +43,7 @@ int main(int argc, char **argv)
 	FILE *output = NULL;
 	int failed, status = 1;
 	if (argc != 3) {
-		fprintf(stderr, "usage: ajo-precompile <script.js> <output.c>\n");
+		fprintf(stderr, "usage: ajo-engine-precompiler <script.js> <output.c>\n");
 		return 1;
 	}
 	runtime = JS_NewRuntime();

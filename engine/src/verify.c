@@ -4,7 +4,7 @@
 #include <psa/crypto.h>
 #include "quickjs.h"
 #include "ed25519.h"
-#include "runtime_modules.h"
+#include "modules.h"
 
 #define AJO_VERIFY_EC 1
 #define AJO_VERIFY_RSA 2

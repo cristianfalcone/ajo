@@ -7,8 +7,8 @@
 #include <sys/stat.h>
 #include "quickjs.h"
 #include "quickjs-libc.h"
-#include "../host/context.h"
-#include "../host/sha256.h"
+#include "context.h"
+#include "sha256.h"
 #include "test262-artifact.h"
 
 typedef struct {

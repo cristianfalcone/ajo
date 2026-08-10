@@ -7,8 +7,8 @@ LC_ALL=C
 export LC_ALL
 
 REPO=/work/ajo-js
-DEMO_DESCRIPTOR=/work/ajo-kit/packages/demo/.ajo/ajoc.json
-ADMIN_DESCRIPTOR=/work/ajo-server/packages/admin/.ajo/ajoc.json
+DEMO_DESCRIPTOR=/work/ajo-kit/packages/demo/.ajo/compiler.json
+ADMIN_DESCRIPTOR=/work/ajo-server/packages/admin/.ajo/compiler.json
 OUTPUT=
 PORT=18087
 TEMP=
@@ -55,7 +55,7 @@ for rehearsal_tool in awk basename cat cc cmake cmp cp curl diff dirname find gi
 	command -v "$rehearsal_tool" >/dev/null 2>&1 || fatal "$rehearsal_tool is required"
 done
 
-[ -f "$REPO/host/artifact.h" ] || fatal 'host/artifact.h is missing'
+[ -f "$REPO/src/artifact.h" ] || fatal 'src/artifact.h is missing'
 [ -f "$REPO/runtime/prelude.js" ] || fatal 'runtime prelude is missing'
 [ -f "$DEMO_DESCRIPTOR" ] || fatal 'demo staging descriptor is missing'
 [ -f "$ADMIN_DESCRIPTOR" ] || fatal 'admin staging descriptor is missing'
@@ -209,7 +209,7 @@ PATCH_HASH_BEFORE=$(tree_hash "$REPO/patches" "$TEMP/patches-before") ||
 INPUT_STATUS_HASH=$(file_hash "$TEMP/input-status") || fatal 'cannot hash input status'
 INPUT_SCOPE_STATUS_HASH=$(file_hash "$TEMP/input-scope-status") ||
 	fatal 'cannot hash scoped input status'
-OLD_PIN=$(sed -n 's/^#define AJO_ENGINE_PIN "\([^"]*\)"$/\1/p' "$REPO/host/artifact.h")
+OLD_PIN=$(sed -n 's/^#define AJO_ENGINE_PIN "\([^"]*\)"$/\1/p' "$REPO/src/artifact.h")
 [ -n "$OLD_PIN" ] || fatal 'cannot read AJO_ENGINE_PIN'
 TEST262_PIN=$(awk -F '\t' '
 	NR == 1 {
@@ -265,7 +265,7 @@ stage_repo() {
 	cp -r "$REPO/vendor/quickjs" "$stage_target/vendor/quickjs"
 	cp -r "$REPO/vendor/tweetnacl" "$stage_target/vendor/tweetnacl"
 	cp -r "$REPO/host" "$stage_target/host"
-	cp -r "$REPO/tools" "$stage_target/tools"
+	cp -r "$REPO/src" "$stage_target/tools"
 	cp -r "$REPO/runtime" "$stage_target/runtime"
 }
 
@@ -375,11 +375,11 @@ BC_VERSION=$(sed -n 's/^#define BC_VERSION \([0-9][0-9]*\)$/\1/p' \
 	"$CANDIDATE_REPO/vendor/quickjs/quickjs.c")
 [ -n "$BC_VERSION" ] || fatal 'cannot read candidate bytecode version'
 NEW_PIN="quickjs-ng-0.16.2-bc$BC_VERSION"
-grep -Fqx "#define AJO_ENGINE_PIN \"$OLD_PIN\"" "$CANDIDATE_REPO/host/artifact.h" ||
+grep -Fqx "#define AJO_ENGINE_PIN \"$OLD_PIN\"" "$CANDIDATE_REPO/src/artifact.h" ||
 	fatal 'scratch engine-pin anchor changed'
 sed -i "s|^#define AJO_ENGINE_PIN \"$OLD_PIN\"$|#define AJO_ENGINE_PIN \"$NEW_PIN\"|" \
-	"$CANDIDATE_REPO/host/artifact.h"
-grep -Fqx "#define AJO_ENGINE_PIN \"$NEW_PIN\"" "$CANDIDATE_REPO/host/artifact.h" ||
+	"$CANDIDATE_REPO/src/artifact.h"
+grep -Fqx "#define AJO_ENGINE_PIN \"$NEW_PIN\"" "$CANDIDATE_REPO/src/artifact.h" ||
 	fatal 'scratch engine-pin bump failed'
 receipt pin old "$OLD_PIN" text
 receipt pin new "$NEW_PIN" text
@@ -421,23 +421,23 @@ build_world() {
 	cp "$build_root/build-static/qjs" "$build_root/bin/qjs-static-stripped"
 	strip "$build_root/bin/qjs-static-stripped"
 
-	printf '[ajo] %s: ajoc profile\n' "$build_label"
+	printf '[ajo] %s: compiler profile\n' "$build_label"
 	if cc -std=c11 -O3 -DNDEBUG -Wall -Wextra -Werror -fvisibility=hidden \
-		-I "$build_source" "$build_repo/tools/ajoc.c" "$build_repo/host/sha256.c" \
+		-I "$build_source" "$build_repo/src/compiler.c" "$build_repo/src/sha256.c" \
 		"$build_root/build-release/libqjs.a" "$build_root/build-release/libqjs-libc.a" \
-		-lm -lpthread -o "$build_root/bin/ajoc" > "$build_root/ajoc-build.log" 2>&1; then :
-	else show_build_failure "$build_root/ajoc-build.log" "$build_label ajoc build"
+		-lm -lpthread -o "$build_root/bin/ajo-engine-compiler" > "$build_root/compiler-build.log" 2>&1; then :
+	else show_build_failure "$build_root/compiler-build.log" "$build_label compiler build"
 	fi
 
 	printf '[ajo] %s: runtime prelude re-embed\n' "$build_label"
 	if cc -std=c11 -O3 -DNDEBUG -Wall -Wextra -Werror -fvisibility=hidden \
-		-I "$build_source" "$build_repo/tools/ajo-precompile.c" \
+		-I "$build_source" "$build_repo/src/precompiler.c" \
 		"$build_root/build-release/libqjs.a" "$build_root/build-release/libqjs-libc.a" \
-		-lm -lpthread -o "$build_root/bin/ajo-precompile" \
+		-lm -lpthread -o "$build_root/bin/ajo-engine-precompiler" \
 		> "$build_root/precompile-build.log" 2>&1; then :
 	else show_build_failure "$build_root/precompile-build.log" "$build_label precompile build"
 	fi
-	if "$build_root/bin/ajo-precompile" "$build_repo/runtime/prelude.js" \
+	if "$build_root/bin/ajo-engine-precompiler" "$build_repo/runtime/prelude.js" \
 		"$build_root/gen/prelude.c" > "$build_root/prelude.log" 2>&1; then :
 	else show_build_failure "$build_root/prelude.log" "$build_label prelude generation"
 	fi
@@ -458,21 +458,21 @@ build_world() {
 	fi
 	if cc -std=c11 -Os -DNDEBUG -Wall -Wextra -Werror -flto -ffunction-sections \
 		-fdata-sections -fvisibility=hidden -I "$build_source" \
-		"$build_repo/host/ajo.c" "$build_repo/host/loop.c" "$build_repo/host/pool.c" \
-		"$build_repo/host/http.c" "$build_repo/host/net.c" "$build_repo/host/static.c" \
-		"$build_repo/host/app.c" "$build_repo/host/fs.c" "$build_repo/host/ipc.c" \
-		"$build_repo/host/sqlite.c" "$build_repo/host/crypto.c" \
-		"$build_repo/host/sha256.c" "$build_repo/host/argon2.c" \
-		"$build_repo/host/verify.c" "$build_repo/host/ed25519.c" \
+		"$build_repo/src/engine.c" "$build_repo/src/loop.c" "$build_repo/src/pool.c" \
+		"$build_repo/src/http.c" "$build_repo/src/net.c" "$build_repo/src/static.c" \
+		"$build_repo/src/app.c" "$build_repo/src/fs.c" "$build_repo/src/ipc.c" \
+		"$build_repo/src/sqlite.c" "$build_repo/src/crypto.c" \
+		"$build_repo/src/sha256.c" "$build_repo/src/argon2.c" \
+		"$build_repo/src/verify.c" "$build_repo/src/ed25519.c" \
 		"$build_root/gen/prelude.c" "$build_root/build-noparser/tweetnacl.o" \
 		"$build_root/build-noparser/libqjs.a" -Wl,--gc-sections \
-		-Wl,-Map,"$build_root/bin/ajo.map" -static-pie -lsqlite3 -largon2 \
-		-lmbedtls -lmbedx509 -lmbedcrypto -lm -lpthread -o "$build_root/bin/ajo" \
+		-Wl,-Map,"$build_root/bin/ajo-engine.map" -static-pie -lsqlite3 -largon2 \
+		-lmbedtls -lmbedx509 -lmbedcrypto -lm -lpthread -o "$build_root/bin/ajo-engine" \
 		> "$build_root/ajo-build.log" 2>&1; then :
 	else show_build_failure "$build_root/ajo-build.log" "$build_label ajo build"
 	fi
-	cp "$build_root/bin/ajo" "$build_root/bin/ajo-stripped"
-	strip "$build_root/bin/ajo-stripped"
+	cp "$build_root/bin/ajo-engine" "$build_root/bin/ajo-engine-stripped"
+	strip "$build_root/bin/ajo-engine-stripped"
 }
 
 BASE_BUILD="$TEMP/old/build"
@@ -497,9 +497,9 @@ report_binary() {
 
 report_binary qjs-static-stripped "$BASE_BUILD/bin/qjs-static-stripped" \
 	"$CANDIDATE_BUILD/bin/qjs-static-stripped"
-report_binary ajoc "$BASE_BUILD/bin/ajoc" "$CANDIDATE_BUILD/bin/ajoc"
-report_binary ajo "$BASE_BUILD/bin/ajo" "$CANDIDATE_BUILD/bin/ajo"
-report_binary ajo-stripped "$BASE_BUILD/bin/ajo-stripped" "$CANDIDATE_BUILD/bin/ajo-stripped"
+report_binary compiler "$BASE_BUILD/bin/ajo-engine-compiler" "$CANDIDATE_BUILD/bin/ajo-engine-compiler"
+report_binary ajo "$BASE_BUILD/bin/ajo-engine" "$CANDIDATE_BUILD/bin/ajo-engine"
+report_binary engine-stripped "$BASE_BUILD/bin/ajo-engine-stripped" "$CANDIDATE_BUILD/bin/ajo-engine-stripped"
 report_binary prelude.c "$BASE_BUILD/gen/prelude.c" "$CANDIDATE_BUILD/gen/prelude.c"
 
 if "$CANDIDATE_BUILD/build-release/qjs" --version > "$TEMP/candidate-version" 2>&1; then :
@@ -508,7 +508,7 @@ fi
 grep -F '0.16.2' "$TEMP/candidate-version" >/dev/null 2>&1 ||
 	fatal 'candidate qjs did not report the synthetic version'
 receipt build candidate-version "$(sed -n '1p' "$TEMP/candidate-version")" text
-receipt build ajoc-profile pass status
+receipt build compiler-profile pass status
 receipt build ajo-parserless-profile pass status
 receipt build prelude-reembedded pass status
 
@@ -567,14 +567,14 @@ fi
 mkdir -p "$TEMP/artifacts"
 OLD_FIXTURE="$TEMP/artifacts/fixture-old"
 NEW_FIXTURE="$TEMP/artifacts/fixture-new"
-if "$BASE_BUILD/bin/ajoc" "$REPO/tests/fixtures/p1/main.js" "$OLD_FIXTURE" \
+if "$BASE_BUILD/bin/ajo-engine-compiler" "$REPO/tests/fixtures/p1/main.js" "$OLD_FIXTURE" \
 	> "$TEMP/old-fixture-seal.log" 2>&1; then :
 else show_build_failure "$TEMP/old-fixture-seal.log" 'old fixture seal'
 fi
 [ "$(manifest_pin "$OLD_FIXTURE/manifest.json")" = "$OLD_PIN" ] ||
 	fatal 'old fixture manifest has the wrong pin'
 printf '%s\n' 'true {"ready":true}' '7' > "$TEMP/fixture.expected"
-if "$BASE_BUILD/bin/ajo-stripped" "$OLD_FIXTURE" \
+if "$BASE_BUILD/bin/ajo-engine-stripped" "$OLD_FIXTURE" \
 	> "$TEMP/old-fixture.stdout" 2> "$TEMP/old-fixture.stderr"; then :
 else
 	sed -n '1,80p' "$TEMP/old-fixture.stderr" >&2
@@ -585,7 +585,7 @@ fi
 	fatal 'old fixture baseline stdout mismatch'
 [ ! -s "$TEMP/old-fixture.stderr" ] || fatal 'old fixture baseline wrote stderr'
 receipt pin old-artifact-runs-on-old pass status
-if "$CANDIDATE_BUILD/bin/ajo-stripped" "$OLD_FIXTURE" \
+if "$CANDIDATE_BUILD/bin/ajo-engine-stripped" "$OLD_FIXTURE" \
 	> "$OUTPUT_TEMP/logs/old-artifact.stdout" \
 	2> "$OUTPUT_TEMP/logs/old-artifact.stderr"; then
 	fatal 'candidate runtime accepted the old artifact'
@@ -608,7 +608,7 @@ receipt pin rejection-evidence "$EXPECTED_REJECTION" text
 receipt pin old-artifact-sha256 \
 	"$(tree_hash "$OLD_FIXTURE" "$TEMP/old-fixture-tree")" sha256
 
-if "$CANDIDATE_BUILD/bin/ajoc" "$REPO/tests/fixtures/p1/main.js" "$NEW_FIXTURE" \
+if "$CANDIDATE_BUILD/bin/ajo-engine-compiler" "$REPO/tests/fixtures/p1/main.js" "$NEW_FIXTURE" \
 	> "$TEMP/new-fixture-seal.log" 2>&1; then :
 else show_build_failure "$TEMP/new-fixture-seal.log" 'new fixture reseal'
 fi
@@ -618,7 +618,7 @@ fi
 	[ "$(manifest_schema "$NEW_FIXTURE/manifest.json")" = 3 ] ||
 	fatal 'engine-pin drill changed the artifact schema'
 receipt pin artifact-schema unchanged-3 status
-if "$CANDIDATE_BUILD/bin/ajo-stripped" "$NEW_FIXTURE" \
+if "$CANDIDATE_BUILD/bin/ajo-engine-stripped" "$NEW_FIXTURE" \
 	> "$TEMP/new-fixture.stdout" 2> "$TEMP/new-fixture.stderr"; then :
 else
 	sed -n '1,80p' "$TEMP/new-fixture.stderr" >&2
@@ -639,21 +639,21 @@ ADMIN_OLD_ARTIFACT="$TEMP/artifacts/admin-old"
 DEMO_ARTIFACT="$TEMP/artifacts/demo-new"
 ADMIN_ARTIFACT="$TEMP/artifacts/admin-new"
 printf '[ajo] baseline: sealing demo/admin comparison artifacts\n'
-if "$BASE_BUILD/bin/ajoc" --input "$DEMO_DESCRIPTOR" --output "$DEMO_OLD_ARTIFACT" \
+if "$BASE_BUILD/bin/ajo-engine-compiler" --input "$DEMO_DESCRIPTOR" --output "$DEMO_OLD_ARTIFACT" \
 	> "$OUTPUT_TEMP/logs/demo-old-seal.log" 2>&1; then :
 else show_build_failure "$OUTPUT_TEMP/logs/demo-old-seal.log" 'baseline demo seal'
 fi
-if "$BASE_BUILD/bin/ajoc" --input "$ADMIN_DESCRIPTOR" --output "$ADMIN_OLD_ARTIFACT" \
+if "$BASE_BUILD/bin/ajo-engine-compiler" --input "$ADMIN_DESCRIPTOR" --output "$ADMIN_OLD_ARTIFACT" \
 	> "$OUTPUT_TEMP/logs/admin-old-seal.log" 2>&1; then :
 else show_build_failure "$OUTPUT_TEMP/logs/admin-old-seal.log" 'baseline admin seal'
 fi
 printf '[ajo] candidate: resealing demo staging graph\n'
-if "$CANDIDATE_BUILD/bin/ajoc" --input "$DEMO_DESCRIPTOR" --output "$DEMO_ARTIFACT" \
+if "$CANDIDATE_BUILD/bin/ajo-engine-compiler" --input "$DEMO_DESCRIPTOR" --output "$DEMO_ARTIFACT" \
 	> "$OUTPUT_TEMP/logs/demo-reseal.log" 2>&1; then :
 else show_build_failure "$OUTPUT_TEMP/logs/demo-reseal.log" 'demo reseal'
 fi
 printf '[ajo] candidate: resealing admin staging graph\n'
-if "$CANDIDATE_BUILD/bin/ajoc" --input "$ADMIN_DESCRIPTOR" --output "$ADMIN_ARTIFACT" \
+if "$CANDIDATE_BUILD/bin/ajo-engine-compiler" --input "$ADMIN_DESCRIPTOR" --output "$ADMIN_ARTIFACT" \
 	> "$OUTPUT_TEMP/logs/admin-reseal.log" 2>&1; then :
 else show_build_failure "$OUTPUT_TEMP/logs/admin-reseal.log" 'admin reseal'
 fi
@@ -701,7 +701,7 @@ if [ "$LISTEN_ALLOWED" -eq 1 ]; then
 		export DATABASE_PATH=rehearsal.sqlite TRUST_PROXY=false
 		export HOST=127.0.0.1 PORT="$4" AJO_DATA="$5"
 		exec "$2" "$3"
-	' sh "$DEMO_PIDFILE" "$CANDIDATE_BUILD/bin/ajo-stripped" "$DEMO_ARTIFACT" \
+	' sh "$DEMO_PIDFILE" "$CANDIDATE_BUILD/bin/ajo-engine-stripped" "$DEMO_ARTIFACT" \
 		"$PORT" "$DEMO_DATA" "$DEMO_BASE" > "$OUTPUT_TEMP/logs/demo-boot.log" 2>&1 &
 	pid_count=0
 	while [ "$pid_count" -lt 100 ]; do

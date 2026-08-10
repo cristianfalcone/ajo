@@ -331,7 +331,7 @@ void ajo_timers_install(AjoLoop *loop, JSContext *ctx) {
 }
 int ajo_loop_run(AjoLoop *loop, JSContext *ctx) {
 	struct epoll_event ready[32]; int count, index, timeout;
-	ajo_rejections_fatal(loop); /* Checks ajo.c's initial job drain. */
+	ajo_rejections_fatal(loop); /* Checks engine.c's initial job drain. */
 	for (;;) {
 		int64_t now = ajo_now(), wait;
 		if (now < 0) return -1;

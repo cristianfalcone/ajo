@@ -12,7 +12,7 @@
 #include "pool.h"
 #include "sha256.h"
 #include "prelude.h"
-#include "runtime_modules.h"
+#include "modules.h"
 AJO_DEFINE_RUNTIME_EXPORTS
 typedef struct { const char *name; AjoRuntimeModuleInit *init; const char *const *exports; } RuntimeModule;
 #define AJO_RUNTIME_ENTRY(name, init, exports) { name, init, exports },

@@ -11,7 +11,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "filebody.h"
-#include "runtime_modules.h"
+#include "modules.h"
 typedef struct { const char *extension, *type; } AjoMime;
 static const AjoMime ajo_mimes[] = {
 	{"html", "text/html; charset=utf-8"}, {"css", "text/css; charset=utf-8"},

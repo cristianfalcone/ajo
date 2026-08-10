@@ -7,11 +7,11 @@ export LC_ALL
 
 REPO=/work/ajo-js
 WORK=/root/ajo
-AJOC=$WORK/bin/ajoc
-RUNTIME=$WORK/bin/ajo-stripped
-MAP=$WORK/bin/ajo.map
-DEMO_DESCRIPTOR=/work/ajo-kit/packages/demo/.ajo/ajoc.json
-ADMIN_DESCRIPTOR=/work/ajo-server/packages/admin/.ajo/ajoc.json
+COMPILER=$WORK/bin/ajo-engine-compiler
+RUNTIME=$WORK/bin/ajo-engine-stripped
+MAP=$WORK/bin/ajo-engine.map
+DEMO_DESCRIPTOR=/work/ajo-kit/packages/demo/.ajo/compiler.json
+ADMIN_DESCRIPTOR=/work/ajo-server/packages/admin/.ajo/compiler.json
 ADMIN_FIXTURES=/work/ajo-server/packages/admin/tests/engine/fixtures
 . "$REPO/scripts/p6-world.sh"
 OUTPUT=
@@ -35,7 +35,7 @@ done
 	fatal 'P6 baseline requires Alpine 3.24.1'
 [ -n "$OUTPUT" ] || fatal 'usage: p6-baseline.sh --output <new-directory>'
 [ ! -e "$OUTPUT" ] || fatal 'output already exists'
-[ -x "$AJOC" ] || fatal 'build ajoc first'
+[ -x "$COMPILER" ] || fatal 'build the compiler first'
 [ -x "$RUNTIME" ] || fatal 'build the stripped ajo runtime first'
 [ -f "$MAP" ] || fatal 'ajo link map is missing'
 [ -f "$DEMO_DESCRIPTOR" ] || fatal 'current demo staging descriptor is missing'
@@ -82,9 +82,9 @@ summarize_footprint() {
 }
 
 printf '[ajo] resealing demo from %s\n' "$DEMO_DESCRIPTOR"
-"$AJOC" --input "$DEMO_DESCRIPTOR" --output "$TEMP/artifacts/demo"
+"$COMPILER" --input "$DEMO_DESCRIPTOR" --output "$TEMP/artifacts/demo"
 printf '[ajo] resealing admin from %s\n' "$ADMIN_DESCRIPTOR"
-"$AJOC" --input "$ADMIN_DESCRIPTOR" --output "$TEMP/artifacts/admin"
+"$COMPILER" --input "$ADMIN_DESCRIPTOR" --output "$TEMP/artifacts/admin"
 cp "$MAP" "$TEMP/ajo.map"
 
 p6_admin_world_create "$ADMIN_FIXTURES"

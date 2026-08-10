@@ -8,7 +8,7 @@
 #include <unistd.h>
 #include <sqlite3.h>
 #include "quickjs.h"
-#include "runtime_modules.h"
+#include "modules.h"
 typedef struct AjoSqliteDatabase AjoSqliteDatabase; typedef struct AjoSqliteStatement AjoSqliteStatement; typedef struct AjoSqliteIterator AjoSqliteIterator;
 struct AjoSqliteDatabase { sqlite3 *handle; AjoSqliteStatement *statements; };
 struct AjoSqliteStatement {
