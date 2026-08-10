@@ -1,4 +1,5 @@
 FROM localhost/ajo-base:latest
 COPY artifact /app
+USER 1000
 ENV NODE_ENV=production APP_URL=https://engine.canary.ajo.dev AJO_DATA=/ajo/data
 CMD ["/app"]
