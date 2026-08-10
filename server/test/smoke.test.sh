@@ -599,7 +599,7 @@ arrange_healthy_guest() {
 	guest_nginx_test='nginx: configuration file /etc/nginx/nginx.conf test is successful'
 	guest_periodic='[ajo] [error] renew-cert: acme-client failed (1)'
 	guest_tls_site=
-	guest_tls_material='ajo-server.key ajo-server.pem '
+	guest_tls_material='ajo-server.key ajo-server.pem demo.ajo-server.key demo.ajo-server.pem '
 	guest_tls_material_after=$guest_tls_material
 	guest_stub=STUB-OK
 	guest_restored=
@@ -786,6 +786,24 @@ expect_reject \
 	'assert_foreign_tls_discarded rejects a private key left behind by another host' \
 	"$ready_log" \
 	'[ajo] [error] fixture boot kept TLS material for another host: ajo-server.key ajo-server.pem other.example.key other.example.pem ' \
+	assert_foreign_tls_discarded \
+	'fixture boot'
+# The tenant case the 2026-08-10 live reboot proved: a boot that kept the
+# host pair but dropped a tenant's material must be rejected.
+arrange_healthy_guest
+guest_tls_material='ajo-server.key ajo-server.pem demo.ajo-server.key '
+expect_reject \
+	'assert_foreign_tls_discarded rejects a boot that discarded a tenant certificate' \
+	"$ready_log" \
+	'[ajo] [error] fixture boot discarded a tenant certificate: ajo-server.key ajo-server.pem demo.ajo-server.key ' \
+	assert_foreign_tls_discarded \
+	'fixture boot'
+arrange_healthy_guest
+guest_tls_material='ajo-server.key ajo-server.pem demo.ajo-server.pem '
+expect_reject \
+	'assert_foreign_tls_discarded rejects a boot that discarded a tenant private key' \
+	"$ready_log" \
+	'[ajo] [error] fixture boot discarded a tenant private key: ajo-server.key ajo-server.pem demo.ajo-server.pem ' \
 	assert_foreign_tls_discarded \
 	'fixture boot'
 # The mirror-image failure, and the worse one: a host that deletes its own
