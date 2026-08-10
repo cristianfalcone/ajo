@@ -11,6 +11,7 @@ NAME=
 OUTPUT=
 PORT=
 REQUEST_PATH=/login
+HOST_ADDRESS=127.0.0.1
 RUNS=3
 IDLE_SECONDS=2
 DATA_PARENT=
@@ -29,6 +30,7 @@ while [ "$#" -gt 0 ]; do
 		--output) [ "$#" -ge 2 ] || fatal 'missing --output value'; OUTPUT=$2; shift 2 ;;
 		--port) [ "$#" -ge 2 ] || fatal 'missing --port value'; PORT=$2; shift 2 ;;
 		--request-path) [ "$#" -ge 2 ] || fatal 'missing --request-path value'; REQUEST_PATH=$2; shift 2 ;;
+		--host) [ "$#" -ge 2 ] || fatal 'missing --host value'; HOST_ADDRESS=$2; shift 2 ;;
 		--runs) [ "$#" -ge 2 ] || fatal 'missing --runs value'; RUNS=$2; shift 2 ;;
 		--idle-seconds) [ "$#" -ge 2 ] || fatal 'missing --idle-seconds value'; IDLE_SECONDS=$2; shift 2 ;;
 		--data-parent) [ "$#" -ge 2 ] || fatal 'missing --data-parent value'; DATA_PARENT=$2; shift 2 ;;
@@ -49,6 +51,7 @@ case "$RUNS" in ''|*[!0-9]*) fatal 'runs must be numeric' ;; esac
 [ "$PORT" -ge 1024 ] && [ "$PORT" -le 65535 ] || fatal 'port is outside 1024-65535'
 [ "$RUNS" -ge 1 ] || fatal 'runs must be positive'
 [ "${REQUEST_PATH#/}" != "$REQUEST_PATH" ] || fatal 'request path must be absolute'
+case "$HOST_ADDRESS" in 127.0.0.1|0.0.0.0) ;; *) fatal 'host must be 127.0.0.1 or 0.0.0.0' ;; esac
 [ -x "$RUNTIME" ] || fatal 'runtime is missing or not executable'
 [ -n "$DESCRIPTOR" ] && [ -f "$DESCRIPTOR" ] || fatal 'descriptor is missing'
 [ -f "$ARTIFACT/manifest.json" ] && [ -f "$ARTIFACT/scan.json" ] ||
@@ -289,12 +292,12 @@ while [ "$RUN" -le "$RUNS" ]; do
 	# exec preserves, and that pidfile is the authority.
 	SECRET="${APP_SECRET:-ajo-p6-footprint-test-only-secret-000000000000}"
 	sh -c 'printf %s "$$" > "$2"
-		export NODE_ENV=production HOST=127.0.0.1
+		export NODE_ENV=production HOST="$8"
 		export PORT="$4" APP_URL="$5" APP_SECRET="$6" AJO_DATA="$7"
 		env | sort > "$3"
 		exec "$0" "$1"' \
 		"$RUNTIME" "$ARTIFACT" "$RUN_DIR/server.pid" "$RUN_DIR/environment.txt" \
-		"$PORT" "$BASE" "$SECRET" "$DATA" > "$RUN_DIR/server.log" 2>&1 &
+		"$PORT" "$BASE" "$SECRET" "$DATA" "$HOST_ADDRESS" > "$RUN_DIR/server.log" 2>&1 &
 	SERVER_PID=$!
 	pid_count=0
 	while [ "$pid_count" -lt 100 ]; do

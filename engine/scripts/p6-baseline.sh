@@ -13,6 +13,7 @@ MAP=$WORK/bin/ajo.map
 DEMO_DESCRIPTOR=/work/ajo-kit/packages/demo/.ajo/ajoc.json
 ADMIN_DESCRIPTOR=/work/ajo-server/packages/admin/.ajo/ajoc.json
 ADMIN_FIXTURES=/work/ajo-server/packages/admin/tests/engine/fixtures
+. "$REPO/scripts/p6-world.sh"
 OUTPUT=
 WORLD_CREATED=0
 TEMP=
@@ -50,7 +51,7 @@ cleanup() {
 	cleanup_status=$?
 	trap - 0 1 2 15
 	set +e
-	if [ "$WORLD_CREATED" -eq 1 ] && [ -d /ajo ]; then rm -rf /ajo; fi
+	if [ "$WORLD_CREATED" -eq 1 ] && [ -d /ajo ]; then p6_admin_world_remove; fi
 	if [ "$COMPLETE" -ne 1 ] && [ -n "$TEMP" ] && [ -d "$TEMP" ]; then rm -rf "$TEMP"; fi
 	exit "$cleanup_status"
 }
@@ -58,16 +59,6 @@ trap cleanup 0
 trap 'exit 129' 1
 trap 'exit 130' 2
 trap 'exit 143' 15
-
-render_fixture() {
-	source=$1
-	target=$2
-	sed \
-		-e "s/__NOW__/$NOW/g" \
-		-e "s/__PREVIEW_DEPLOYED__/$PREVIEW_DEPLOYED/g" \
-		-e "s/__PREVIEW_EXPIRES__/$PREVIEW_EXPIRES/g" \
-		"$ADMIN_FIXTURES/$source" > "$target"
-}
 
 report_scan() {
 	name=$1
@@ -96,27 +87,8 @@ printf '[ajo] resealing admin from %s\n' "$ADMIN_DESCRIPTOR"
 "$AJOC" --input "$ADMIN_DESCRIPTOR" --output "$TEMP/artifacts/admin"
 cp "$MAP" "$TEMP/ajo.map"
 
-mkdir -p /ajo/data /ajo/ops
-mkdir -p /ajo/logs/seeded-app /ajo/logs/stopped-app
-mkdir -p /ajo/state/apps /ajo/state/ops /ajo/state/data /ajo/state/images
-mkdir -p /ajo/state/ports /ajo/state/certs /ajo/state/security /ajo/state/previews
+p6_admin_world_create "$ADMIN_FIXTURES"
 WORLD_CREATED=1
-NOW=$(date +%s)
-PREVIEW_DEPLOYED=$((NOW - 518400))
-PREVIEW_EXPIRES=$((NOW + 86400))
-cp "$ADMIN_FIXTURES/host.tsv" /ajo/state/host.tsv
-render_fixture apps.initial.tsv.in /ajo/state/apps/apps.tsv
-render_fixture images.tsv.in /ajo/state/images/images.tsv
-render_fixture ports.tsv.in /ajo/state/ports/ports.tsv
-render_fixture certs.tsv.in /ajo/state/certs/certs.tsv
-render_fixture security.tsv.in /ajo/state/security/security.tsv
-render_fixture previews.tsv.in /ajo/state/previews/previews.tsv
-render_fixture data.tsv.in /ajo/state/data/data.tsv
-render_fixture ops-result.tsv.in /ajo/state/ops/last.tsv
-render_fixture backup-receipt.tsv.in /ajo/data/backup-receipt.tsv
-cp "$ADMIN_FIXTURES/seeded-app.log" /ajo/logs/seeded-app/ctr.log
-cp "$ADMIN_FIXTURES/stopped-app.log" /ajo/logs/stopped-app/ctr.log
-mkfifo /ajo/ops/requests
 
 export APP_SECRET=admin-p6-baseline-test-only-secret-000000000000
 export DATABASE_PATH=admin.sqlite
