@@ -398,8 +398,8 @@ ok 'deploy admits exactly two flags and refuses their typos'
 
 # An environment is an App whose name has a dot: --env composes the unit
 # once, and every claim, tag, leaf and hostname derives from that one name.
-# The developer typed `blog --env staging`; nothing they typed is a hostname
-# (D24), and staging.blog.<host> exists the moment the App answers.
+# The developer typed `blog --env staging`; they never computed a hostname,
+# and staging.blog.<host> exists the moment the App answers.
 run_deploy "$archive" "$key" ajo-ops@host blog --env staging
 [ "$deploy_status" -eq 0 ] || fail 'the staging deploy failed'
 grep -Fq "port-claim 'staging.blog'" "$calls" ||

@@ -93,8 +93,8 @@ export type Detail = {
 	images: ImagesRecord
 	/** The port registry: the loopback port this App's name keeps for life. */
 	ports: PortsRecord
-	/** The host's public name, when the boot record carries one (D24: the
-	 * App's URL is derived from it, never stored anywhere per App). */
+	/** The host's public name, when the boot record carries one. The App's URL
+	 * is derived from it, never stored anywhere per App. */
 	site?: string
 }
 

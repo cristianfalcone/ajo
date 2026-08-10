@@ -429,10 +429,10 @@ describe('the identity check', () => {
 })
 
 describe('the canonical URLs', () => {
-	// D24: the URL is derived from the registry's claim and the boot record's
-	// name — the App on the host port rides the host name itself, everyone
-	// else rides `<app>.<host>`. Turns red if a URL ever gets stored per App
-	// or composed any other way.
+	// The URL is derived from the registry's claim and the boot record's name —
+	// the App on the host port rides the host name itself, everyone else rides
+	// `<app>.<host>`. Turns red if a URL ever gets stored per App or composed
+	// any other way.
 	test('each claimed name shows the URL its claim derives', () => {
 		const rows = NAMED.split('<tr')
 		const admin = rows.find(row => row.includes('/apps/admin'))

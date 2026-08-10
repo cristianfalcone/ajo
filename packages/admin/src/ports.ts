@@ -27,8 +27,8 @@ export const PORTS_SCHEMA = 'ajo.ports.state/v1'
 const HEADER = ['schema', 'generated', 'result', 'reason']
 const RESULTS = ['ready', 'degraded']
 const positive = /^[1-9][0-9]*$/
-// A name is `<app>` or `<env>.<app>` (D24 family): one dot at most, every
-// segment a valid label — the same shape port-claim enforces at birth.
+// A name is `<app>` or `<env>.<app>`: one dot at most, every segment a valid
+// label — the same shape port-claim enforces at birth.
 const APP = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)?$/
 // The exact closed range the host claims from; anything else is drift.
 const PORT = /^80[8-9][0-9]$/
@@ -91,9 +91,9 @@ export const parsePortsState = (text: string): PortsRecord => {
 }
 
 /**
- * The App's canonical URL under the host (D24): the App on the host's own
- * port is served by the host's name; every other App by `<app>.<host>`.
- * Undefined when either half is unknown — never a guessed name.
+ * The App's canonical URL is derived from its claim and the host's public
+ * name: the App on the host's own port uses the host name; every other App
+ * uses `<app>.<host>`. Undefined when either half is unknown — never guessed.
  */
 export const urlOf = (app: string, port: number | undefined, hostname: string | undefined) => {
 	if (!hostname || port === undefined) return undefined

@@ -108,9 +108,9 @@ const STALE_SECONDS = 300
 // must not read as a clean bill.
 const DAILY_STALE_SECONDS = 26 * 3600
 
-// Backups are the operator's hand (D8: an upload counts for nothing, what
-// counts is what the destination can open) — a week without one is the
-// point where forgetting becomes a risk worth a mail. The same floor
+// Backups are the operator's hand: an upload counts for nothing; what counts
+// is what the off-host destination can open and restore. A week without one
+// is the point where forgetting becomes a risk worth a mail. The same floor
 // governs never-having-one: young data has nothing worth losing yet.
 const BACKUP_STALE_SECONDS = 7 * 24 * 3600
 
@@ -288,7 +288,7 @@ export const evaluate = (reading: Reading, previous: AlertState): Evaluation => 
 			if (reading.now / 1000 - backup.taken > BACKUP_STALE_SECONDS) {
 				open('backup',
 					`the last backup is ${days(backup.taken)} days old`,
-					'Everything the accounts database gained since then exists in exactly one place. Run the sealed backup export, then verify off-host — an upload counts for nothing (D8).')
+					'Everything the accounts database gained since then exists in exactly one place. Run the sealed backup export, then verify the copy off-host — an upload alone is not a backup.')
 			}
 		} else if (backup.dataBorn !== undefined &&
 			reading.now / 1000 - backup.dataBorn > BACKUP_STALE_SECONDS) {

@@ -143,7 +143,8 @@ the same artifact:
 AJO_DATA=/ajo/data ajo <sealed-backup-artifact> verify /ajo/data/backup-<stamp>.sqlite
 ```
 
-An upload is not a backup (D8): what counts is the restore. The drill is to
+An upload is not a backup: what counts is the restore
+(`docs/decisions.md: backups-are-the-operators-hand`). The drill is to
 boot the image on a directory containing only the copy, renamed
 `admin.sqlite`, and watch it come up as the host it was: migrations already
 applied, the restored state governing — then sign in through it. Same relying

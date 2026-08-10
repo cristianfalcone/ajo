@@ -31,11 +31,11 @@ export function appName(dir = process.cwd()): string {
 }
 
 /**
- * The environment, derived from the git branch — the developer never names
- * one (D24/D25). The production branches deploy production; `staging`
- * deploys `staging.<app>`; ANY other branch is a preview whose label is the
- * short hash of the branch NAME — not the commit, so a preview keeps its
- * URL while the branch advances.
+ * The environment is derived from the git branch; the developer never names
+ * one. The production branches deploy production; `staging` deploys
+ * `staging.<app>`; ANY other branch is a preview whose label is the short
+ * hash of the branch NAME — not the commit, so a preview keeps its URL while
+ * the branch advances.
  */
 export function environmentOf(branch: string): string | undefined {
 	if (branch === 'main' || branch === 'master' || branch === 'production') return undefined

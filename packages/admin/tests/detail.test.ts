@@ -112,9 +112,9 @@ describe('the overview', () => {
 		expect(html).toContain('post-mortem')
 	})
 
-	// D24: the URL is derived from the registry's claim and the host's public
-	// name, never stored per App. The App on the host port rides the host
-	// name itself; everyone else rides `<app>.<host>`.
+	// The URL is derived from the registry's claim and the host's public name,
+	// never stored per App. The App on the host port rides the host name itself;
+	// everyone else rides `<app>.<host>`.
 	test('port and url derive from the registry claim and the host name', () => {
 		const html = screen({ ports: registry(['port\tdemo\t8081']), site: 'canary.ajo.dev' })
 

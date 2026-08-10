@@ -1,4 +1,4 @@
-// D19: dev-time shim; the engine face is the only production path.
+// Dev-time shim: the engine face is the only production path.
 import {
 	closeSync,
 	constants,

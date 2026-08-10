@@ -112,11 +112,11 @@ test('nothing that carries a positioner reaches the SSR graph', () => {
 })
 
 // The old "bringing the server up never opens the database" test imported the
-// Node dist bundle and ran create() under Node. Both halves are gone under
-// D19: sealed engine modules import runtime:* (unresolvable on Node), and the
-// engine launcher legitimately opens the database at boot — to migrate —
-// before create(). Its surviving intent (create() connects the db lazily) is
-// covered by the kit's engine launcher tests.
+// Node dist bundle and ran create() under Node. The single-production-runtime
+// rule removes both halves: sealed engine modules import runtime:* (which Node
+// cannot resolve), and the engine launcher legitimately opens the database at
+// boot — to migrate — before create(). Its surviving intent (create() connects
+// the db lazily) is covered by the kit's engine launcher tests.
 
 // Re-measured 2026-07-30, with the shell and the People screen aboard: SSR
 // tree 194,684 B (174,310 when auth landed, 86,733 before it), client JS
@@ -126,9 +126,9 @@ test('nothing that carries a positioner reaches the SSR graph', () => {
 // SSR 255,691 B, client JS 75,947 B, CSS 61,682 B. Re-measured 2026-08-08
 // with the alert watchdog (ajo-kit-mail inlined, like ajo-kit-auth) and
 // the certs and security projections aboard: SSR 293,290 B, client JS
-// 77,308 B. Re-measured 2026-08-09 on the ENGINE staging (D19: .ajo/server
+// 77,308 B. Re-measured 2026-08-09 on the engine staging: `.ajo/server`
 // entry+chunks, migrations excluded; the engine graph bundles what the Node
-// build left external — ajo-kit itself and the host seam): SSR 328,012 B,
+// build left external — ajo-kit itself and the host seam. SSR 328,012 B,
 // client JS 82,141 B, CSS 61,682 B unchanged. The ceiling moves by
 // re-measuring, never by rounding up until green. The ceilings are those
 // baselines plus margin — not round numbers picked by eye, which is how the

@@ -1,6 +1,7 @@
-// D19 removes every Node production surface while retaining Node as the
-// dev/test host. These are shape guards: behavior belongs to the Vitest dev
-// suite and the sealed-artifact engine harnesses.
+// The admin has one production runtime: the ajo engine. Node remains only the
+// dev, build, and test host, so every Node production surface must stay gone.
+// These are shape guards; behavior belongs to the Vitest dev suite and the
+// sealed-artifact engine harnesses.
 
 import { existsSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -60,7 +61,7 @@ const cases: [string, () => void][] = [
 	}],
 	['the admin-host default face is marked as a dev-time shim', () => {
 		expect(read(`${root}packages/admin-host/src/node.js`)).toContain(
-			'D19: dev-time shim; the engine face is the only production path.',
+			'Dev-time shim: the engine face is the only production path.',
 		)
 	}],
 	['the admin runbook names the sealed backup and no Node production command', () => {

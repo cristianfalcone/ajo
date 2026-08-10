@@ -37,8 +37,8 @@ describe('the golden file', () => {
 		})
 	})
 
-	// An environment is an App whose name has a dot (D24 family): the
-	// registry holds it like any name, and the URL derives the same way.
+	// An environment is an App whose name has a dot: the registry holds it like
+	// any name, and the URL derives the same way.
 	test('an environment claim parses like any name', () => {
 		const parsed = parsePortsState(projection([
 			'port\tblog\t8081',
@@ -149,7 +149,7 @@ describe('the URL is derived, never guessed', () => {
 		expect(urlOf('admin', 8080, 'canary.ajo.dev')).toBe('https://canary.ajo.dev')
 	})
 
-	test('every other App rides its name under the host (D24)', () => {
+	test('every other App rides its name under the host (the app\'s name derives its URL)', () => {
 		expect(urlOf('blog', 8081, 'canary.ajo.dev')).toBe('https://blog.canary.ajo.dev')
 	})
 

@@ -90,7 +90,7 @@ describe('deploy', () => {
 })
 
 describe('environmentOf', () => {
-	// The developer never names an environment (D24/D25): the branch decides.
+	// The developer never names an environment; the branch decides.
 	it('production branches deploy production', () => {
 		expect(environmentOf('main')).toBeUndefined()
 		expect(environmentOf('master')).toBeUndefined()

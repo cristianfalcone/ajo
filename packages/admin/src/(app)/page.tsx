@@ -283,8 +283,8 @@ const AppsTable = ({ self, apps, reported, operable, busy, run, remove, ports, s
 	site?: string
 }) => {
 	// The port registry's claims, keyed by name. The URL is derived from the
-	// claim and the host's public name (D24) — nothing per App stores one, and
-	// when either half is unknown no URL renders: a guessed address the panel
+	// claim and the host's public name — nothing per App stores one, and when
+	// either half is unknown no URL renders: a guessed address the panel
 	// vouches for would be worse than none.
 	const claims = ports?.kind === 'ok' ? new Map(ports.record.ports.map(row => [row.app, row.port])) : undefined
 

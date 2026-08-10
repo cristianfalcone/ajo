@@ -58,10 +58,10 @@ esac
 # effect -- so exactly two are admitted. `--ops` bind-mounts the host's
 # typed operations FIFO into the App: the mount IS the capability, and no
 # flag here can widen what the agent accepts. `--env <label>` deploys an
-# ENVIRONMENT of the App: the unit becomes `<label>.<app>`, and every
-# claim, hostname, leaf and tag derives from that one name -- D24 says the
-# developer never computes a hostname, and this composition is where that
-# promise is kept. The two never combine: the typed channel is the admin's
+# ENVIRONMENT of the App: the unit becomes `<label>.<app>`, and every claim,
+# hostname, leaf and tag derives from that one name -- the developer never
+# computes a hostname, and this composition is where that promise is kept.
+# The two never combine: the typed channel is the admin's
 # capability, and the admin has no environments.
 ops=
 environment=
@@ -307,8 +307,8 @@ log 'waiting for it to answer'
 if answers 30; then
 	log "$app answers on 127.0.0.1:$port"
 	remote "podman ps --filter 'name=$app' --format '  {{.Names}}  {{.Status}}'"
-	# The App's name goes live the moment the App answers (D24): the host
-	# renders <app>.<hostname> from its fixed template onto the claimed port.
+	# The App's name goes live the moment the App answers: the host renders
+	# <app>.<hostname> from its fixed template onto the claimed port.
 	# The App on the HOST's own port needs no block -- the baked vhosts own
 	# that name. A failed render warns instead of failing a deploy that
 	# already answered: the App is healthy on loopback, and app-vhost can be

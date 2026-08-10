@@ -196,9 +196,9 @@ const UsageLine = ({ row, label }: { row: UsageRow; label?: string }) => (
 )
 
 // The Deploy tab: which versions ever arrived, verbatim from the host's
-// images projection — and since D23 the way back by hand: a stopped App can
-// be switched to any minted version through the agent's activate verb. No
-// timeline is drawn, because nothing records one yet.
+// images projection — and the deliberate way back by hand: a stopped App can
+// be switched to any retained, permanently tagged version through the agent's
+// activate verb. No timeline is drawn, because nothing records one yet.
 const DeployPanel = ({ data, busy, run }: {
 	data: Detail
 	busy: boolean
@@ -334,8 +334,8 @@ const DeployPanel = ({ data, busy, run }: {
 const Overview = ({ data }: { data: Detail }) => {
 	const row = rowOf(data)
 	// The claim is the registry's, the name is the boot record's, and the URL
-	// is derived from the two (D24) — nothing per App stores one. Either half
-	// unknown renders an em dash, never a guessed address.
+	// is derived from the two — nothing per App stores one. Either half unknown
+	// renders an em dash, never a guessed address.
 	const port = data.ports.kind === 'ok' ? data.ports.record.ports.find(claim => claim.app === data.name)?.port : undefined
 	const url = urlOf(data.name, port, data.site)
 
