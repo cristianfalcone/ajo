@@ -78,7 +78,8 @@ if [ "$PROFILE" = ajo ] || [ "$PROFILE" = all ]; then
 	cc -std=c11 -Os -w -ffunction-sections -fdata-sections -fvisibility=hidden -c "$REPO/vendor/tweetnacl/tweetnacl.c" -o "$WORK/build-noparser/tweetnacl.o"
 	cc -std=c11 -Os -DNDEBUG -Wall -Wextra -Werror -flto -ffunction-sections \
 		-fdata-sections -fvisibility=hidden -I "$WORK/src" "$REPO/host/ajo.c" "$REPO/host/loop.c" "$REPO/host/pool.c" "$REPO/host/http.c" "$REPO/host/net.c" "$REPO/host/static.c" "$REPO/host/app.c" "$REPO/host/fs.c" "$REPO/host/ipc.c" "$REPO/host/sqlite.c" "$REPO/host/crypto.c" "$REPO/host/sha256.c" "$REPO/host/argon2.c" "$REPO/host/verify.c" "$REPO/host/ed25519.c" "$WORK/gen/prelude.c" \
-		"$WORK/build-noparser/tweetnacl.o" "$WORK/build-noparser/libqjs.a" -Wl,--gc-sections -static-pie \
+		"$WORK/build-noparser/tweetnacl.o" "$WORK/build-noparser/libqjs.a" \
+		-Wl,--gc-sections -Wl,-Map,"$WORK/bin/ajo.map" -static-pie \
 		-lsqlite3 -largon2 -lmbedtls -lmbedx509 -lmbedcrypto -lm -lpthread -o "$WORK/bin/ajo"
 	cp "$WORK/bin/ajo" "$WORK/bin/ajo-stripped"
 	strip "$WORK/bin/ajo-stripped"

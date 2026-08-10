@@ -60,8 +60,24 @@ mv "$TEMP/manifest" "$ENGINE/manifest.json"; expect_fail 'engine mismatch' "$ENG
 MISSING="$TEMP/missing"; cp -R "$BASE" "$MISSING"; rm "$MISSING/$CHUNK"
 expect_fail 'missing chunk' "$MISSING" "$NAME"
 SCHEMA="$TEMP/schema"; cp -R "$BASE" "$SCHEMA"
-sed 's/"schema": 2/"schema": 1/' "$SCHEMA/manifest.json" > "$TEMP/manifest"
+sed 's/"schema": 3/"schema": 2/' "$SCHEMA/manifest.json" > "$TEMP/manifest"
 mv "$TEMP/manifest" "$SCHEMA/manifest.json"; expect_fail 'schema mismatch' "$SCHEMA" 'schema'
+SCAN_TAMPER="$TEMP/scan-tamper"; cp -R "$BASE" "$SCAN_TAMPER"
+printf '\n' >> "$SCAN_TAMPER/scan.json"
+expect_fail 'tampered scan sidecar' "$SCAN_TAMPER" 'scan sidecar'
+EVIDENCE_SHAPE="$TEMP/evidence-shape"; cp -R "$BASE" "$EVIDENCE_SHAPE"
+sed 's/"uncertainty":/"unknown":/' "$EVIDENCE_SHAPE/manifest.json" > "$TEMP/manifest"
+mv "$TEMP/manifest" "$EVIDENCE_SHAPE/manifest.json"
+expect_fail 'invalid evidence shape' "$EVIDENCE_SHAPE" 'evidence'
+EVIDENCE_ORDER="$TEMP/evidence-order"; cp -R "$BASE" "$EVIDENCE_ORDER"
+sed 's/"globals": \["console"\]/"globals": ["console", "console"]/' \
+	"$EVIDENCE_ORDER/manifest.json" > "$TEMP/manifest"
+mv "$TEMP/manifest" "$EVIDENCE_ORDER/manifest.json"
+expect_fail 'unsorted evidence list' "$EVIDENCE_ORDER" 'evidence globals'
+FEATURE_COVER="$TEMP/feature-cover"; cp -R "$BASE" "$FEATURE_COVER"
+sed 's/, "weakref-finalization-registry"//' "$FEATURE_COVER/manifest.json" > "$TEMP/manifest"
+mv "$TEMP/manifest" "$FEATURE_COVER/manifest.json"
+expect_fail 'incomplete feature states' "$FEATURE_COVER" 'cover each feature'
 CAP="$TEMP/capability"
 if ! "$WORK/bin/ajoc" "$REPO/tests/fixtures/p4/capability.js" "$CAP"; then
 	fail 'capability fixture compile failed'
@@ -102,6 +118,57 @@ EXTRA="$TEMP/extra"
 if ! "$WORK/bin/ajoc" --input "$FIXTURE/unused.json" --output "$EXTRA"; then fail 'multi-root build failed'; fi
 grep -F '"server/unused.js"' "$EXTRA/manifest.json" > /dev/null || fail 'multi-root chunk missing from manifest'
 expect_build_fail 'unlisted graph module' "$FIXTURE/missing.json" './chunks/a.js'
+SCAN_FIXTURE="$REPO/tests/fixtures/p6/scan"
+SCAN="$TEMP/scan-evidence"
+if ! "$WORK/bin/ajoc" --input "$SCAN_FIXTURE/descriptor.json" --output "$SCAN"; then
+	fail 'scan evidence fixture build failed'
+fi
+grep -F '"schema": 3' "$SCAN/manifest.json" > /dev/null || fail 'manifest schema 3 missing'
+[ -s "$SCAN/scan.json" ] || fail 'scan sidecar missing'
+grep -F '"imports": ["child.js", "lazy.js"]' "$SCAN/manifest.json" > /dev/null || fail 'import evidence missing'
+grep -F '"runtime:sqlite"' "$SCAN/manifest.json" > /dev/null || fail 'constant dynamic capability missing'
+grep -F '"Atomics"' "$SCAN/manifest.json" > /dev/null || fail 'constant computed global use not detected'
+if grep -F '"WeakRef"' "$SCAN/manifest.json" > /dev/null; then fail 'absent global reported as used'; fi
+grep -F '"required": ["atomics-shared-array-buffer"]' "$SCAN/manifest.json" > /dev/null || fail 'required feature decision missing'
+grep -F '"absent": ["array-from-async", "disposable-stack", "disposal-symbols", "dynamic-code", "weakref-finalization-registry"]' \
+	"$SCAN/manifest.json" > /dev/null || fail 'absent feature decision missing'
+grep -F '"uncertain": ["iterator-helpers"' "$SCAN/manifest.json" > /dev/null || fail 'iterator uncertainty not surfaced'
+grep -F 'iterator-helpers:property-receiver' "$SCAN/manifest.json" > /dev/null || fail 'iterator uncertainty reason missing'
+grep -F '"name": "main.js", "imports": ["child.js", "lazy.js"]' "$SCAN/scan.json" > /dev/null || fail 'per-module import evidence missing'
+if grep -F 'module-graph:dynamic-import' "$SCAN/manifest.json" > /dev/null; then
+	fail 'constant dynamic import reported as uncertain'
+fi
+if ! "$WORK/bin/ajo" "$SCAN" > "$TEMP/stdout" 2> "$TEMP/stderr"; then
+	cat "$TEMP/stderr" >&2; fail 'scan evidence artifact failed'
+fi
+printf '%s\n' 'scan 0 3' > "$TEMP/expected"
+[ -s "$TEMP/stdout" ] && cmp -s "$TEMP/expected" "$TEMP/stdout" || fail 'scan fixture stdout mismatch'
+DYNAMIC_FIXTURE="$REPO/tests/fixtures/p6/dynamic"
+DYNAMIC="$TEMP/dynamic-evidence"
+if ! "$WORK/bin/ajoc" --input "$DYNAMIC_FIXTURE/descriptor.json" --output "$DYNAMIC"; then
+	fail 'dynamic uncertainty fixture build failed'
+fi
+grep -F '*:dynamic-global-property' "$DYNAMIC/manifest.json" > /dev/null || fail 'dynamic global uncertainty missing'
+grep -F '*:reflective-global-access' "$DYNAMIC/manifest.json" > /dev/null || fail 'reflective global uncertainty missing'
+grep -F 'module-graph:dynamic-import' "$DYNAMIC/manifest.json" > /dev/null || fail 'dynamic import uncertainty missing'
+DISPOSAL_FIXTURE="$REPO/tests/fixtures/p6/disposal"
+DISPOSAL="$TEMP/disposal-evidence"
+if ! "$WORK/bin/ajoc" --input "$DISPOSAL_FIXTURE/descriptor.json" --output "$DISPOSAL"; then
+	fail 'disposal evidence fixture build failed'
+fi
+for OPCODE in using_dispose_init using_dispose using_dispose_async using_dispose_merge using_dispose_end using_check; do
+	grep -F "\"$OPCODE\"" "$DISPOSAL/manifest.json" > /dev/null || fail "disposal opcode $OPCODE missing"
+done
+grep -F '"disposable-stack"' "$DISPOSAL/manifest.json" > /dev/null || fail 'disposable stack feature missing'
+grep -F '"disposal-symbols"' "$DISPOSAL/manifest.json" > /dev/null || fail 'disposal symbols feature missing'
+WEAK="$TEMP/weak-feature"
+if ! "$WORK/bin/ajoc" "$REPO/tests/fixtures/p6/weak.js" "$WEAK"; then
+	fail 'unsupported feature fixture build failed'
+fi
+WEAK_CHUNK=$(sed -n '/"file": / { s/.*"file": "\([^"]*\)".*/\1/; p; q; }' "$WEAK/manifest.json")
+[ -n "$WEAK_CHUNK" ] || fail 'unsupported feature chunk missing'
+rm "$WEAK/$WEAK_CHUNK"
+expect_fail 'unsupported required feature' "$WEAK" 'unsupported feature'
 AUTH_ROOT="$TEMP/authority-root"
 AUTH_PIPE="$TEMP/authority.pipe"
 AUTH_SOURCE="$TEMP/authority-source"

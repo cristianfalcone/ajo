@@ -19,6 +19,12 @@ static const RuntimeModule runtime_modules[] = {
 	AJO_RUNTIME_MODULES(AJO_RUNTIME_ENTRY)
 };
 #undef AJO_RUNTIME_ENTRY
+typedef struct { const char *name; int supported; } ArtifactFeature;
+#define AJO_FEATURE_ENTRY(identifier, name, supported) {name, supported},
+static const ArtifactFeature artifact_features[] = {
+	AJO_ARTIFACT_FEATURES(AJO_FEATURE_ENTRY)
+};
+#undef AJO_FEATURE_ENTRY
 #define AJO_MANIFEST_LIMIT (1024 * 1024)
 typedef struct { char *name, *file; char hash[65]; } AjoArtifactChunk;
 typedef struct {
@@ -266,6 +272,48 @@ static int artifact_names(JSContext *ctx, JSValueConst object, const char *field
 failed:
 	JS_FreeValue(ctx, item); JS_FreeValue(ctx, value); return -1;
 }
+static int artifact_sorted_strings(JSContext *ctx, JSValueConst object,
+	const char *field, size_t limit, char ***output, size_t *count)
+{
+	JSValue value = JS_GetPropertyStr(ctx, object, field), item = JS_UNDEFINED;
+	int64_t length;
+	size_t index;
+	*output = NULL; *count = 0;
+	if (!JS_IsArray(value) || JS_GetLength(ctx, value, &length) < 0 ||
+		length < 0 || (uint64_t)length > limit) goto failed;
+	*output = length ? calloc((size_t)length, sizeof(**output)) : NULL;
+	if (length && !*output) goto failed;
+	*count = (size_t)length;
+	for (index = 0; index < *count; index++) {
+		item = JS_GetPropertyUint32(ctx, value, (uint32_t)index);
+		if (artifact_copy_string(ctx, item, &(*output)[index]) <= 0 ||
+			(index && strcmp((*output)[index - 1], (*output)[index]) >= 0)) goto failed;
+		JS_FreeValue(ctx, item); item = JS_UNDEFINED;
+	}
+	JS_FreeValue(ctx, value); return 0;
+failed:
+	JS_FreeValue(ctx, item); JS_FreeValue(ctx, value); return -1;
+}
+static int artifact_feature_mask(JSContext *ctx, JSValueConst object,
+	const char *field, uint32_t *mask)
+{
+	char **items = NULL;
+	size_t count = 0, feature, index;
+	int result = -1;
+	*mask = 0;
+	if (artifact_sorted_strings(ctx, object, field, AJO_FEATURE_COUNT,
+		&items, &count)) goto done;
+	for (index = 0; index < count; index++) {
+		for (feature = 0; feature < AJO_FEATURE_COUNT; feature++)
+			if (!strcmp(items[index], artifact_features[feature].name)) break;
+		if (feature == AJO_FEATURE_COUNT) goto done;
+		*mask |= (uint32_t)1 << feature;
+	}
+	result = 0;
+done:
+	artifact_strings_free(items, count);
+	return result;
+}
 static int artifact_runtime_known(const char *name)
 {
 	size_t index; for (index = 0; index < sizeof(runtime_modules) / sizeof(*runtime_modules); index++)
@@ -317,17 +365,23 @@ static void artifact_free(AjoArtifact *artifact)
 }
 static int artifact_load(JSContext *ctx, const char *dir, AjoArtifact *artifact)
 {
-	static const char *const manifest_fields[] = {"schema", "engine", "entry", "chunks", "capabilities", "client", "env", "data", "fs", "ipc", "migrations"};
+	static const char *const manifest_fields[] = {"schema", "engine", "entry", "chunks", "capabilities", "client", "env", "data", "fs", "ipc", "migrations", "evidence"};
 	static const char *const chunk_fields[] = {"name", "file", "sha256"};
 	static const char *const client_fields[] = {"root", "assets"}, *const asset_fields[] = {"file", "size", "sha256"};
 	static const char *const env_fields[] = {"required", "optional"}, *const data_fields[] = {"required"};
 	static const char *const fs_fields[] = {"roots"}, *const ipc_fields[] = {"pipes"};
 	static const char *const migration_fields[] = {"name", "module"};
-	JSValue root = JS_UNDEFINED, value = JS_UNDEFINED, item = JS_UNDEFINED;
-	char *path = NULL, *engine = NULL, *hash = NULL, *name = NULL, *module = NULL, *client_root = NULL;
+	static const char *const evidence_fields[] = {"schema", "imports", "globals", "opcodes", "features", "uncertainty", "sidecar"};
+	static const char *const feature_fields[] = {"required", "absent", "uncertain"};
+	static const char *const sidecar_fields[] = {"file", "sha256"};
+	JSValue root = JS_UNDEFINED, value = JS_UNDEFINED, item = JS_UNDEFINED,
+		scan_value = JS_UNDEFINED;
+	char *path = NULL, *engine = NULL, *hash = NULL, *name = NULL,
+		*module = NULL, *client_root = NULL, *sidecar = NULL;
 	char **names = NULL, **other_names = NULL;
 	uint8_t *bytes = NULL;
 	size_t length = 0, index, prior, name_count = 0, other_count = 0;
+	uint32_t required_features, absent_features, uncertain_features, feature_mask;
 	int64_t count;
 	double schema, declared_size;
 	int valid, result = -1;
@@ -342,20 +396,81 @@ static int artifact_load(JSContext *ctx, const char *dir, AjoArtifact *artifact)
 	valid = artifact_shape(ctx, root, manifest_fields, sizeof(manifest_fields) / sizeof(*manifest_fields));
 	if (valid <= 0) {
 		value = JS_GetPropertyStr(ctx, root, "schema");
-		if (JS_IsNumber(value) && JS_ToFloat64(ctx, &schema, value) >= 0 && schema == 1)
-			artifact_fail("artifact schema 1 is unsupported; expected 2");
+		if (JS_IsNumber(value) && JS_ToFloat64(ctx, &schema, value) >= 0 &&
+			(schema == 1 || schema == 2))
+			artifact_fail("artifact schema %.0f is unsupported; expected 3", schema);
 		else artifact_fail("artifact manifest has invalid fields");
 		goto done;
 	}
 	value = JS_GetPropertyStr(ctx, root, "schema");
-	if (!JS_IsNumber(value) || JS_ToFloat64(ctx, &schema, value) < 0 || schema != 2) {
-		artifact_fail("artifact schema must be 2"); goto done;
+	if (!JS_IsNumber(value) || JS_ToFloat64(ctx, &schema, value) < 0 || schema != 3) {
+		artifact_fail("artifact schema must be 3"); goto done;
 	}
 	JS_FreeValue(ctx, value); value = JS_UNDEFINED;
 	valid = artifact_string(ctx, root, "engine", &engine);
 	if (valid <= 0 || strcmp(engine, AJO_ENGINE_PIN)) {
 		artifact_fail("artifact engine mismatch: expected %s", AJO_ENGINE_PIN); goto done;
 	}
+	value = JS_GetPropertyStr(ctx, root, "evidence");
+	if (artifact_shape(ctx, value, evidence_fields,
+		sizeof(evidence_fields) / sizeof(*evidence_fields)) != 1) {
+		artifact_fail("artifact evidence has invalid fields"); goto done;
+	}
+	item = JS_GetPropertyStr(ctx, value, "schema");
+	if (!JS_IsNumber(item) || JS_ToFloat64(ctx, &schema, item) < 0 || schema != 1) {
+		artifact_fail("artifact evidence schema must be 1"); goto done;
+	}
+	JS_FreeValue(ctx, item); item = JS_UNDEFINED;
+	if (artifact_sorted_strings(ctx, value, "imports", AJO_ARTIFACT_ITEM_LIMIT,
+		&names, &name_count)) { artifact_fail("artifact evidence imports are invalid"); goto done; }
+	artifact_strings_free(names, name_count); names = NULL; name_count = 0;
+	if (artifact_sorted_strings(ctx, value, "globals", AJO_ARTIFACT_ITEM_LIMIT,
+		&names, &name_count)) { artifact_fail("artifact evidence globals are invalid"); goto done; }
+	artifact_strings_free(names, name_count); names = NULL; name_count = 0;
+	if (artifact_sorted_strings(ctx, value, "opcodes", AJO_ARTIFACT_ITEM_LIMIT,
+		&names, &name_count)) { artifact_fail("artifact evidence opcodes are invalid"); goto done; }
+	artifact_strings_free(names, name_count); names = NULL; name_count = 0;
+	if (artifact_sorted_strings(ctx, value, "uncertainty", AJO_ARTIFACT_ITEM_LIMIT,
+		&names, &name_count)) { artifact_fail("artifact evidence uncertainty is invalid"); goto done; }
+	artifact_strings_free(names, name_count); names = NULL; name_count = 0;
+	scan_value = JS_GetPropertyStr(ctx, value, "features");
+	if (artifact_shape(ctx, scan_value, feature_fields, 3) != 1) {
+		artifact_fail("artifact evidence features have invalid fields"); goto done;
+	}
+	if (artifact_feature_mask(ctx, scan_value, "required", &required_features)) {
+		artifact_fail("artifact evidence required features are invalid"); goto done;
+	}
+	if (artifact_feature_mask(ctx, scan_value, "absent", &absent_features)) {
+		artifact_fail("artifact evidence absent features are invalid"); goto done;
+	}
+	if (artifact_feature_mask(ctx, scan_value, "uncertain", &uncertain_features)) {
+		artifact_fail("artifact evidence uncertain features are invalid"); goto done;
+	}
+	feature_mask = required_features | absent_features | uncertain_features;
+	if ((required_features & absent_features) ||
+		(required_features & uncertain_features) ||
+		(absent_features & uncertain_features) ||
+		feature_mask != (((uint32_t)1 << AJO_FEATURE_COUNT) - 1)) {
+		artifact_fail("artifact evidence feature states must cover each feature exactly once"); goto done;
+	}
+	for (index = 0; index < AJO_FEATURE_COUNT; index++)
+		if ((required_features & ((uint32_t)1 << index)) &&
+			!artifact_features[index].supported) {
+			artifact_fail("artifact requires unsupported feature '%s'",
+				artifact_features[index].name); goto done;
+		}
+	JS_FreeValue(ctx, scan_value); scan_value = JS_GetPropertyStr(ctx, value, "sidecar");
+	if (artifact_shape(ctx, scan_value, sidecar_fields, 2) != 1 ||
+		artifact_string(ctx, scan_value, "file", &sidecar) <= 0 ||
+		strcmp(sidecar, "scan.json") ||
+		artifact_string(ctx, scan_value, "sha256", &hash) <= 0 ||
+		strlen(hash) != 64 || strspn(hash, "0123456789abcdef") != 64) {
+		artifact_fail("artifact evidence sidecar is invalid"); goto done;
+	}
+	if (artifact_verify_file(artifact, sidecar, "scan sidecar", hash, 0, 0)) goto done;
+	free(hash); hash = NULL; free(sidecar); sidecar = NULL;
+	JS_FreeValue(ctx, scan_value); scan_value = JS_UNDEFINED;
+	JS_FreeValue(ctx, value); value = JS_UNDEFINED;
 	valid = artifact_string(ctx, root, "entry", &artifact->entry);
 	if (valid <= 0) { artifact_fail("artifact entry must be a non-empty string"); goto done; }
 	value = JS_GetPropertyStr(ctx, root, "chunks");
@@ -476,9 +591,11 @@ static int artifact_load(JSContext *ctx, const char *dir, AjoArtifact *artifact)
 	}
 	result = 0;
 done:
-	free(bytes); free(path); free(engine); free(hash); free(name); free(module); free(client_root);
+	free(bytes); free(path); free(engine); free(hash); free(name); free(module);
+	free(client_root); free(sidecar);
 	artifact_strings_free(names, name_count); artifact_strings_free(other_names, other_count);
-	JS_FreeValue(ctx, item); JS_FreeValue(ctx, value); JS_FreeValue(ctx, root);
+	JS_FreeValue(ctx, scan_value); JS_FreeValue(ctx, item);
+	JS_FreeValue(ctx, value); JS_FreeValue(ctx, root);
 	if (result) artifact_free(artifact);
 	return result;
 }
