@@ -7,7 +7,7 @@ export LC_ALL
 ENGINE=/root/ajo/bin/ajo-engine
 ADMIN_ARTIFACT=/root/ajo/admin-artifact
 SESSION_ARTIFACT=/root/ajo/admin-session-artifact
-SCRIPT_DIR=$(CDPATH= cd "$(dirname "$0")" && pwd)
+SCRIPT_DIR=$(CDPATH='' cd "$(dirname "$0")" && pwd)
 FIXTURES=$SCRIPT_DIR/fixtures
 PORT_NUMBER=18080
 BASE=http://127.0.0.1:$PORT_NUMBER
@@ -33,6 +33,8 @@ stop_process() {
 	wait "$stop_pid" 2>/dev/null || :
 }
 
+# Invoked by the trap below; SC2329 cannot see through a trap.
+# shellcheck disable=SC2329
 cleanup() {
 	cleanup_status=$?
 	trap - 0 1 2 15
@@ -275,6 +277,7 @@ fake_agent() {
 		fake_tab=$(printf '\t')
 		fake_saved_ifs=$IFS
 		IFS=$fake_tab
+		# shellcheck disable=SC2086
 		set -- $fake_line
 		IFS=$fake_saved_ifs
 		[ "$#" -ge 4 ] || continue

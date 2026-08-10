@@ -15,6 +15,8 @@ SERVER_PID=
 WORLD_CREATED=0
 FAILURES=0
 
+# Invoked from cleanup, which the trap below invokes -- indirect twice over.
+# shellcheck disable=SC2329
 stop_process() {
 	stop_pid=$1
 	[ -n "$stop_pid" ] || return 0
@@ -29,6 +31,8 @@ stop_process() {
 	wait "$stop_pid" 2>/dev/null || :
 }
 
+# Invoked by the trap below; SC2329 cannot see through a trap.
+# shellcheck disable=SC2329
 cleanup() {
 	cleanup_status=$?
 	trap - 0 1 2 15
@@ -65,17 +69,6 @@ fatal() {
 	exit 1
 }
 
-poll_contains() {
-	poll_file=$1
-	poll_text=$2
-	poll_count=0
-	while [ "$poll_count" -lt 200 ]; do
-		if [ -f "$poll_file" ] && grep -F "$poll_text" "$poll_file" >/dev/null 2>&1; then return 0; fi
-		poll_count=$((poll_count + 1))
-		sleep 0.05
-	done
-	return 1
-}
 
 report_contract() {
 	printf '%s\n' \
