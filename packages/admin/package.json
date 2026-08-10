@@ -51,7 +51,7 @@
   "dependencies": {
     "ajo": "0.1.35",
     "ajo-admin-host": "workspace:*",
-    "ajo-kit": "0.1.3",
+    "ajo-kit": "0.1.4",
     "ajo-kit-auth": "0.1.2",
     "ajo-kit-mail": "0.1.1",
     "ajo-ui-playa": "0.1.1",

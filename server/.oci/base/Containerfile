@@ -1,4 +1,4 @@
 FROM scratch
-COPY ajo /bin/ajo
+COPY ajo-engine /bin/ajo-engine
 COPY ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
-ENTRYPOINT ["/bin/ajo"]
+ENTRYPOINT ["/bin/ajo-engine"]

@@ -5,7 +5,7 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
-  ajo-kit: file:.tarballs/ajo-kit-0.1.3.tgz
+  ajo-kit: file:.tarballs/ajo-kit-0.1.4.tgz
   ajo-kit-auth: file:.tarballs/ajo-kit-auth-0.1.2.tgz
   ajo-kit-mail: file:.tarballs/ajo-kit-mail-0.1.1.tgz
   ajo-cloves: file:.tarballs/ajo-cloves-0.1.1.tgz
@@ -25,14 +25,14 @@ importers:
         specifier: workspace:*
         version: link:../admin-host
       ajo-kit:
-        specifier: file:../../.tarballs/ajo-kit-0.1.3.tgz
-        version: file:.tarballs/ajo-kit-0.1.3.tgz(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))
+        specifier: file:../../.tarballs/ajo-kit-0.1.4.tgz
+        version: file:.tarballs/ajo-kit-0.1.4.tgz(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))
       ajo-kit-auth:
         specifier: file:../../.tarballs/ajo-kit-auth-0.1.2.tgz
-        version: file:.tarballs/ajo-kit-auth-0.1.2.tgz(ajo-kit@file:.tarballs/ajo-kit-0.1.3.tgz(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0)))
+        version: file:.tarballs/ajo-kit-auth-0.1.2.tgz(ajo-kit@file:.tarballs/ajo-kit-0.1.4.tgz(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0)))
       ajo-kit-mail:
         specifier: file:../../.tarballs/ajo-kit-mail-0.1.1.tgz
-        version: file:.tarballs/ajo-kit-mail-0.1.1.tgz(ajo-kit@file:.tarballs/ajo-kit-0.1.3.tgz(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0)))
+        version: file:.tarballs/ajo-kit-mail-0.1.1.tgz(ajo-kit@file:.tarballs/ajo-kit-0.1.4.tgz(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0)))
       ajo-ui-playa:
         specifier: file:../../.tarballs/ajo-ui-playa-0.1.1.tgz
         version: file:.tarballs/ajo-ui-playa-0.1.1.tgz(ajo@0.1.35)(unocss@66.7.2(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0)))
@@ -527,9 +527,9 @@ packages:
       nodemailer:
         optional: true
 
-  ajo-kit@file:.tarballs/ajo-kit-0.1.3.tgz:
-    resolution: {integrity: sha512-CvgdzQqYLgl9im+yuE1BFg7yPcdms9kZMB3zA/FComx5s5KuXjenhN5Gxotxmhg/7j7bb/aujxok/0yItdqQvA==, tarball: file:.tarballs/ajo-kit-0.1.3.tgz}
-    version: 0.1.3
+  ajo-kit@file:.tarballs/ajo-kit-0.1.4.tgz:
+    resolution: {integrity: sha512-nBw6N+I8nz/TXXP4/HqaGB6GHh4O7qB6Rywmon5gR7FH5TZ7dJudd+/LsLwzRpGy7oZos1NTXl7oI+ab4MZenA==, tarball: file:.tarballs/ajo-kit-0.1.4.tgz}
+    version: 0.1.4
     engines: {node: '>=22.18.0'}
     hasBin: true
     peerDependencies:
@@ -1582,16 +1582,16 @@ snapshots:
     dependencies:
       ajo: 0.1.35
 
-  ajo-kit-auth@file:.tarballs/ajo-kit-auth-0.1.2.tgz(ajo-kit@file:.tarballs/ajo-kit-0.1.3.tgz(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))):
+  ajo-kit-auth@file:.tarballs/ajo-kit-auth-0.1.2.tgz(ajo-kit@file:.tarballs/ajo-kit-0.1.4.tgz(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))):
     dependencies:
-      ajo-kit: file:.tarballs/ajo-kit-0.1.3.tgz(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))
+      ajo-kit: file:.tarballs/ajo-kit-0.1.4.tgz(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))
       argon2: 0.44.0
 
-  ajo-kit-mail@file:.tarballs/ajo-kit-mail-0.1.1.tgz(ajo-kit@file:.tarballs/ajo-kit-0.1.3.tgz(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))):
+  ajo-kit-mail@file:.tarballs/ajo-kit-mail-0.1.1.tgz(ajo-kit@file:.tarballs/ajo-kit-0.1.4.tgz(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))):
     dependencies:
-      ajo-kit: file:.tarballs/ajo-kit-0.1.3.tgz(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))
+      ajo-kit: file:.tarballs/ajo-kit-0.1.4.tgz(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))
 
-  ajo-kit@file:.tarballs/ajo-kit-0.1.3.tgz(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0)):
+  ajo-kit@file:.tarballs/ajo-kit-0.1.4.tgz(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0)):
     dependencies:
       '@types/better-sqlite3': 7.6.13
       ajo: 0.1.35
