@@ -158,9 +158,10 @@
 		}
 	}
 
-	/* D13 Intl profile: en-US and UTC only; DateTimeFormat.format,
+	/* Frozen Intl profile: en-US and UTC only; DateTimeFormat.format,
 	 * RelativeTimeFormat.format, and the three Date toLocale methods are the
-	 * complete surface. Extensions require a new decision entry. */
+	 * complete surface. Extensions require a new public decision
+	 * (docs/decisions.md: frozen-intl-profile). */
 	const intlMonths = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
 		'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 	const intlWeekdays = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']

@@ -659,8 +659,9 @@ static JSValue console_write(JSContext *ctx, JSValueConst this_value, int argc,
 	return JS_UNDEFINED;
 }
 /* The standard console quartet: info/debug join log on stdout, warn joins
- * error on stderr. A missing method is a fatal TypeError under D14, so the
- * surface apps reasonably call must exist. */
+ * error on stderr. Unhandled rejections abort the process, so a missing
+ * console method in an async path kills the app; the surface apps reasonably
+ * call must exist. */
 static const JSCFunctionListEntry console_functions[] = {
 	JS_CFUNC_MAGIC_DEF("log", 1, console_write, 0), JS_CFUNC_MAGIC_DEF("error", 1, console_write, 1),
 	JS_CFUNC_MAGIC_DEF("info", 1, console_write, 0), JS_CFUNC_MAGIC_DEF("debug", 1, console_write, 0),
