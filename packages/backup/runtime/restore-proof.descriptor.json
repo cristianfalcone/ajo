@@ -1,0 +1,11 @@
+{
+	"schema": 1,
+	"entry": "restore-proof.ajo.js",
+	"modules": ["restore-proof.ajo.js", "sqlite.js"],
+	"migrations": [],
+	"env": {"required": [], "optional": []},
+	"data": {"required": true},
+	"fs": {"roots": ["/ajo/restore"]},
+	"ipc": {"pipes": []},
+	"capabilities": []
+}

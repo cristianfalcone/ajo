@@ -1,0 +1,14 @@
+{
+	"schema": 1,
+	"entry": "coordinator.ajo.js",
+	"modules": ["coordinator.ajo.js", "descriptor.js", "logic.js"],
+	"migrations": [],
+	"env": {
+		"required": ["AJO_BKP_RECIPIENT"],
+		"optional": ["AJO_BKP_CADENCE_SECONDS", "AJO_BKP_GENERATION_SECONDS"]
+	},
+	"data": {"required": true},
+	"fs": {"roots": ["/ajo/data", "/ajo/spool", "/ajo/state"]},
+	"ipc": {"pipes": []},
+	"capabilities": []
+}
