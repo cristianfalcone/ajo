@@ -1,6 +1,19 @@
+import app from 'runtime:app'
 import { files, serve } from 'runtime:http'
 
-const staticFiles = files('/work/ajo-js/tests/fixtures/p2/static')
+const staticFiles = files(`${app.root}/client`)
+files('/work/ajo-js/tests/fixtures/p2/static')
+const refused = ['/', '/etc', app.argv[0]].map(root => {
+	try { files(root) } catch (error) {
+		return error instanceof ReferenceError &&
+			error.message.includes('outside declared filesystem roots and artifact root')
+	}
+	return false
+})
+if (refused.some(result => !result)) {
+	throw new Error('static root confinement did not name the authority deviation')
+}
+console.log('static-confine', refused.every(Boolean))
 
 const server = serve({ port: 8123, host: '127.0.0.1' }, async request => {
 	if (request.path === '/echo') {

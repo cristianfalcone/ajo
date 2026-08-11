@@ -1,4 +1,5 @@
 #define _GNU_SOURCE 1
+#include <arpa/inet.h>
 #include <errno.h>
 #include <math.h>
 #include <netdb.h>
@@ -32,7 +33,8 @@ struct AjoNetRequest {
 	AjoLoop *loop; JSContext *ctx; AjoPool *pool; AjoNetState state;
 	AjoNetBody body_kind; AjoNetChunk chunk_state;
 	int fd, watching, tls, tls_ready, dead, dns_pending, dns_code, status;
-	int connect_timeout; size_t max_body, expected, chunk_left, write_offset;
+	int connect_timeout, destination_blocked, destination_attempted;
+	size_t max_body, expected, chunk_left, write_offset;
 	char *host, service[6], *method, *reason;
 	struct addrinfo *addresses, *address;
 	uint8_t input[AJO_NET_HEAD_CAP + 1]; size_t input_length;
@@ -75,6 +77,57 @@ static int ajo_net_field(const char *text, int allow_tab) {
 	const unsigned char *at = (const unsigned char *)text;
 	for (; *at; at++) { if ((*at < 32 && (!allow_tab || *at != '\t')) || *at == 127) { return 0; } }
 	return 1; }
+static int ajo_net_ipv4_global(const struct in_addr *address) {
+	uint32_t value;
+	memcpy(&value, address, sizeof(value)); value = ntohl(value);
+	return (value & 0xff000000U) != 0x00000000U &&
+		(value & 0xff000000U) != 0x0a000000U &&
+		(value & 0xffc00000U) != 0x64400000U &&
+		(value & 0xff000000U) != 0x7f000000U &&
+		(value & 0xffff0000U) != 0xa9fe0000U &&
+		(value & 0xfff00000U) != 0xac100000U &&
+		(value & 0xffffff00U) != 0xc0000000U &&
+		(value & 0xffffff00U) != 0xc0000200U &&
+		(value & 0xffffff00U) != 0xc0586300U &&
+		(value & 0xffff0000U) != 0xc0a80000U &&
+		(value & 0xfffe0000U) != 0xc6120000U &&
+		(value & 0xffffff00U) != 0xc6336400U &&
+		(value & 0xffffff00U) != 0xcb007100U &&
+		(value & 0xf0000000U) != 0xe0000000U &&
+		(value & 0xf0000000U) != 0xf0000000U;
+}
+static int ajo_net_address_global(const struct sockaddr *address) {
+	if (address->sa_family == AF_INET) {
+		return ajo_net_ipv4_global(&((const struct sockaddr_in *)address)->sin_addr);
+	}
+	if (address->sa_family == AF_INET6) {
+		const struct in6_addr *value = &((const struct sockaddr_in6 *)address)->sin6_addr;
+		if (IN6_IS_ADDR_V4MAPPED(value)) {
+			struct in_addr mapped;
+			memcpy(&mapped, value->s6_addr + 12, sizeof(mapped));
+			return ajo_net_ipv4_global(&mapped);
+		}
+		if (IN6_IS_ADDR_UNSPECIFIED(value) || IN6_IS_ADDR_LOOPBACK(value) ||
+			IN6_IS_ADDR_LINKLOCAL(value) || IN6_IS_ADDR_SITELOCAL(value) ||
+			IN6_IS_ADDR_MULTICAST(value) || (value->s6_addr[0] & 0xfe) == 0xfc ||
+			(value->s6_addr[0] & 0xe0) != 0x20) { return 0; }
+		return 1;
+	}
+	return 0;
+}
+static int ajo_net_reserved_header(const char *name) {
+	static const char *const reserved[] = {
+		"Host", "Content-Length", "Transfer-Encoding", "Connection",
+		"Proxy-Connection", "Keep-Alive", "Proxy-Authenticate",
+		"Proxy-Authorization", "TE", "Trailer", "Upgrade", "Expect",
+		"Accept-Encoding",
+	};
+	size_t index;
+	for (index = 0; index < sizeof(reserved) / sizeof(*reserved); index++) {
+		if (!strcasecmp(name, reserved[index])) { return 1; }
+	}
+	return 0;
+}
 static int ajo_net_text(JSContext *ctx, JSValueConst value, const char *name,
 	char **output) {
 	const char *text; size_t length;
@@ -454,6 +507,10 @@ static int ajo_net_timer_start(AjoNetRequest *request) {
 static void ajo_net_connect_next(AjoNetRequest *request) {
 	for (request->address = request->address ? request->address->ai_next : request->addresses;
 		request->address; request->address = request->address->ai_next) {
+		if (!ajo_net_address_global(request->address->ai_addr)) {
+			request->destination_blocked = 1; continue;
+		}
+		request->destination_attempted = 1;
 		request->fd = socket(request->address->ai_family,
 			SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, request->address->ai_protocol);
 		if (request->fd < 0) { continue; }
@@ -465,7 +522,9 @@ static void ajo_net_connect_next(AjoNetRequest *request) {
 				ajo_net_watch(request, EPOLLOUT | EPOLLRDHUP) == 0) { return; }
 			ajo_net_timer_clear(request); }
 		close(request->fd); request->fd = -1; }
-	ajo_net_fail(request, "ECONNECT", "all connection attempts failed"); }
+	ajo_net_fail(request, "ECONNECT", request->destination_blocked &&
+		!request->destination_attempted ?
+		"destination address is not global unicast" : "all connection attempts failed"); }
 static void ajo_net_ready(AjoLoop *loop, int fd, int events, void *opaque) {
 	AjoNetRequest *request = opaque; int error = 0; socklen_t length = sizeof(error);
 	(void)loop; (void)fd;
@@ -513,6 +572,10 @@ static int ajo_net_headers(JSContext *ctx, JSValueConst value,
 		if (!ajo_net_token(header) || !ajo_net_field(text, 1)) {
 			free(header); free(text); JS_FreeValue(ctx, name); JS_FreeValue(ctx, item);
 			JS_FreeValue(ctx, pair); JS_ThrowTypeError(ctx, "invalid request header"); return -1; }
+		if (ajo_net_reserved_header(header)) {
+			JS_ThrowTypeError(ctx, "request header is reserved: %s", header);
+			free(header); free(text); JS_FreeValue(ctx, name); JS_FreeValue(ctx, item);
+			JS_FreeValue(ctx, pair); return -1; }
 		if (ajo_net_buffer_text(output, header) < 0 || ajo_net_buffer_text(output, ": ") < 0 ||
 			ajo_net_buffer_text(output, text) < 0 || ajo_net_buffer_text(output, "\r\n") < 0) {
 			free(header); free(text); JS_FreeValue(ctx, name); JS_FreeValue(ctx, item);

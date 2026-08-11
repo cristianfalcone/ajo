@@ -18,18 +18,58 @@ trap cleanup EXIT HUP INT TERM
 fail() { echo "[ajo] [error] $1" >&2; exit 1; }
 ARTIFACT="$TEMP/artifact"
 DATA="$TEMP/data"
+OUTSIDE="$TEMP/outside"
 OUT="$TEMP/stdout"
 ERR="$TEMP/stderr"
 EXPECTED="$TEMP/expected"
-mkdir "$DATA"
+mkdir "$DATA" "$OUTSIDE"
+ln -s "$OUTSIDE" "$DATA/outside-link"
 printf '%s\n' 'existing backup sentinel' > "$DATA/existing-copy.db"
 cp "$DATA/existing-copy.db" "$TEMP/existing-copy.expected"
-if ! "$WORK/bin/ajo-engine-compiler" "$REPO/tests/fixtures/p3/sqlite.js" "$ARTIFACT"; then
+if ! cc -std=c11 -O2 -Wall -Wextra -Werror \
+	"$REPO/tests/sqlite-confinement.c" -lsqlite3 -o "$TEMP/sqlite-confinement"; then
+	fail 'SQLite confinement probe compile failed'
+fi
+if ! "$TEMP/sqlite-confinement" > "$TEMP/probe.out"; then
+	fail 'SQLite confinement probe failed'
+fi
+case "$(sed -n '1p' "$TEMP/probe.out")" in
+	sqlite-version\ 3.53.*) ;;
+	*) fail 'SQLite confinement probe did not use SQLite 3.53.x' ;;
+esac
+printf '%s\n' \
+	'create-new PASS' \
+	'admin-authorizer PASS' \
+	'wal-checkpoint PASS' \
+	'journal PASS' \
+	'reopen PASS' \
+	'backup-coordinator PASS' \
+	'backup PASS' \
+	'memory PASS' \
+	'attach-denied PASS' \
+	'vacuum-into-denied PASS' > "$TEMP/probe.expected"
+sed -n '2,$p' "$TEMP/probe.out" > "$TEMP/probe.cases"
+cmp -s "$TEMP/probe.expected" "$TEMP/probe.cases" ||
+	fail 'SQLite confinement probe case output deviated'
+cp "$REPO/tests/fixtures/p3/sqlite.js" "$TEMP/sqlite.js"
+printf '%s\n' \
+	'{' \
+	'  "schema": 1,' \
+	'  "entry": "sqlite.js",' \
+	'  "modules": ["sqlite.js"],' \
+	'  "migrations": [],' \
+	'  "env": {"required": [], "optional": []},' \
+	'  "data": {"required": true},' \
+	"  \"fs\": {\"roots\": [\"$DATA\"]}," \
+	'  "ipc": {"pipes": []},' \
+	'  "capabilities": []' \
+	'}' > "$TEMP/descriptor.json"
+if ! "$WORK/bin/ajo-engine-compiler" --input "$TEMP/descriptor.json" --output "$ARTIFACT"; then
 	fail 'fixture compile failed'
 fi
 if ! (
 	umask 000
-	AJO_DATA="$DATA" "$WORK/bin/ajo-engine" "$ARTIFACT" > "$OUT" 2> "$ERR"
+	AJO_DATA="$DATA" "$WORK/bin/ajo-engine" "$ARTIFACT" "$OUTSIDE" > "$OUT" 2> "$ERR"
 ); then
 	fail 'fixture run failed'
 fi
@@ -44,7 +84,10 @@ printf '%s\n' \
 	'8 true true' \
 	'9 true' \
 	'10 true true' \
-	'11 true true' > "$EXPECTED"
+	'11 true true' \
+	'12 true true true true' \
+	'13 true' \
+	'14 true' > "$EXPECTED"
 [ -s "$OUT" ] && [ -s "$EXPECTED" ] || fail 'fixture output was empty'
 cmp -s "$EXPECTED" "$OUT" || fail 'fixture stdout mismatch'
 [ ! -s "$ERR" ] || fail 'fixture wrote stderr'
@@ -60,6 +103,10 @@ done
 [ -s "$TEMP/existing-copy.expected" ] && [ -s "$DATA/existing-copy.db" ] || fail 'existing backup fixture was empty'
 cmp -s "$TEMP/existing-copy.expected" "$DATA/existing-copy.db" || fail 'existing backup destination was modified'
 [ ! -e "$DATA/partial-copy.db" ] || fail 'failed backup left a partial destination'
+[ ! -e "$OUTSIDE/outside.db" ] && [ ! -e "$OUTSIDE/symlink.db" ] &&
+	[ ! -e "$OUTSIDE/attached.db" ] &&
+	[ ! -e "$OUTSIDE/outside-copy.db" ] && [ ! -e "$OUTSIDE/vacuum.db" ] ||
+	fail 'SQLite confinement created a file outside the declared root'
 [ ! -e "$DATA/stable-copy.db-wal" ] && [ ! -e "$DATA/stable-copy.db-shm" ] || fail 'readonly open created WAL sidecars'
 if ! AJO_DATA="$DATA" "$WORK/bin/ajo-engine" "$ARTIFACT" verify > "$OUT" 2> "$ERR"; then
 	fail 'persistence run failed'

@@ -183,6 +183,9 @@ static int ajo_verify_key_import(JSContext *ctx, JSValueConst value, AjoVerifyKe
 	if (!first.data) { first.data = JS_GetUint8Array(ctx, &first.length, first.value); } if (!first.data && JS_HasException(ctx)) { goto done; }
 	if (kind == AJO_VERIFY_OKP) {
 		if (first.length != 32) { JS_ThrowTypeError(ctx, "Ed25519 public key must be 32 bytes"); goto done; }
+		if (!ajo_ed25519_public_key_valid(first.data)) {
+			JS_ThrowTypeError(ctx, "Ed25519 public key is invalid or has small order"); goto done;
+		}
 		memcpy(key->ed25519, first.data, sizeof(key->ed25519)); key->kind = kind; result = 0; goto done;
 	}
 	if (!second.data) { second.data = JS_GetUint8Array(ctx, &second.length, second.value); } if (!second.data && JS_HasException(ctx)) { goto done; }
@@ -240,7 +243,10 @@ JSValue ajo_verify_signature(JSContext *ctx, JSValueConst this_value, int argc, 
 		return JS_ThrowTypeError(ctx, "data and signature must be Uint8Arrays");
 	}
 	data = JS_GetUint8Array(ctx, &data_length, argv[1]); signature = JS_GetUint8Array(ctx, &signature_length, argv[2]);
-	if (!data || !signature) { return JS_EXCEPTION; }
+	if (JS_HasException(ctx)) { return JS_EXCEPTION; }
+	if ((!data && data_length) || (!signature && signature_length)) {
+		return JS_ThrowInternalError(ctx, "typed array storage is unavailable");
+	}
 	if (ajo_verify_key_import(ctx, argv[0], &key) < 0) { return JS_EXCEPTION; }
 	if (key.kind == AJO_VERIFY_OKP) {
 		if (signature_length != 64) { verified = 0; }

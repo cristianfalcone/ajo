@@ -41,8 +41,26 @@ awk 'BEGIN { for (i = 0; i < 196608; i++) printf "%08x0123456789abcdefghijklmnop
 BIG_SIZE=$(wc -c < "$BIG" | tr -d ' ')
 equal "$BIG_SIZE" 12582912 'generated static fixture size'
 ARTIFACT="$TEMP/artifact" OUT="$TEMP/stdout" ERR="$TEMP/stderr"
-"$WORK/bin/ajo-engine-compiler" "$REPO/tests/fixtures/p2/http.js" "$ARTIFACT" || fail 'fixture compile failed'
-"$WORK/bin/ajo-engine" "$ARTIFACT" > "$OUT" 2> "$ERR" & PID=$!
+cp "$REPO/tests/fixtures/p2/http.js" "$TEMP/http.js"
+cp -R "$BIG_ROOT" "$TEMP/client"
+mkdir -p "$TEMP/outside/static"
+printf '%s\n' 'inside static swap' > "$TEMP/client/swap.txt"
+printf '%s\n' 'outside static secret' > "$TEMP/outside/secret.txt"
+printf '%s\n' \
+	'{' \
+	'  "schema": 1,' \
+	'  "entry": "http.js",' \
+	'  "modules": ["http.js"],' \
+	'  "client": "client",' \
+	'  "migrations": [],' \
+	'  "env": {"required": [], "optional": []},' \
+	'  "data": {"required": false},' \
+	"  \"fs\": {\"roots\": [\"$BIG_ROOT\"]}," \
+	'  "ipc": {"pipes": []},' \
+	'  "capabilities": []' \
+	'}' > "$TEMP/descriptor.json"
+"$WORK/bin/ajo-engine-compiler" --input "$TEMP/descriptor.json" --output "$ARTIFACT" || fail 'fixture compile failed'
+"$WORK/bin/ajo-engine" "$ARTIFACT" "$TEMP/outside/static" > "$OUT" 2> "$ERR" & PID=$!
 READY=0
 for _ in $(seq 1 50); do
 	if grep -qx 'listening' "$OUT" 2>/dev/null; then READY=1; break; fi
@@ -50,6 +68,7 @@ for _ in $(seq 1 50); do
 	sleep 0.1
 done
 equal "$READY" 1 'listening timeout'
+grep -qx 'static-confine true' "$OUT" || fail 'static root authority construction checks did not pass'
 URL=http://127.0.0.1:8123
 CODE=$(request -sS -D "$TEMP/head" -o "$TEMP/body" -w '%{http_code}' -H 'X-Repeat: one' -H 'X-Repeat: two' "$URL/echo")
 BODY=$(cat "$TEMP/body"); equal "$CODE" 200 'GET status'; equal "$BODY" 'GET /echo' 'GET body'
@@ -158,6 +177,10 @@ done
 equal "$FDS_RECOVERED" 1 'static stream fd count did not return to baseline'
 CODE=$(request --path-as-is -sS -o "$TEMP/body" -w '%{http_code}' "$URL/static/../http.js"); BODY=$(cat "$TEMP/body"); equal "$CODE" 404 'raw traversal status'; equal "$BODY" 'Not Found' 'raw traversal rejection'
 CODE=$(request --path-as-is -sS -o "$TEMP/body" -w '%{http_code}' "$URL/static/%2e%2e/http.js"); BODY=$(cat "$TEMP/body"); equal "$CODE" 404 'encoded traversal status'; equal "$BODY" 'Not Found' 'encoded traversal rejection'
+mv "$ARTIFACT/client/swap.txt" "$ARTIFACT/client/swap-original.txt"
+ln -s "$TEMP/outside/secret.txt" "$ARTIFACT/client/swap.txt"
+CODE=$(request -sS -o "$TEMP/body" -w '%{http_code}' "$URL/static/swap.txt"); BODY=$(cat "$TEMP/body")
+equal "$CODE" 404 'swapped static symlink status'; equal "$BODY" 'Not Found' 'swapped static symlink rejection'
 CODE=$(request -sS -D "$TEMP/head" -o "$TEMP/body" -w '%{http_code}' "$URL/static/blob"); BODY=$(cat "$TEMP/body")
 equal "$CODE" 200 'unknown extension status'; equal "$BODY" 'plain bytes' 'unknown extension body'; equal "$(grep -ic '^content-type: application/octet-stream' "$TEMP/head")" 1 'unknown extension content type'
 request -sv "$URL/echo" --next --max-time 5 "$URL/echo" > "$TEMP/reuse-body" 2> "$TEMP/reuse-log" || fail 'keep-alive requests failed'

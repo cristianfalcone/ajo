@@ -80,9 +80,10 @@ int ajo_fs_path_value(JSContext *ctx, JSValueConst value, const char *label,
 	memcpy(*output, text, length + 1); JS_FreeCString(ctx, text); return 0;
 }
 
-static int ajo_fs_within(const AjoFsRoot *root, const char *path) {
-	return !strcmp(root->path, "/") || (!strncmp(path, root->path, root->length) &&
-		(!path[root->length] || path[root->length] == '/'));
+int ajo_fs_within(const char *root, size_t root_length, const char *path) {
+	return (root_length == 1 && root[0] == '/') ||
+		(!strncmp(path, root, root_length) &&
+		(!path[root_length] || path[root_length] == '/'));
 }
 
 static AjoFsRoot *ajo_fs_root(JSContext *ctx, AjoFsModule *module,
@@ -92,7 +93,7 @@ static AjoFsRoot *ajo_fs_root(JSContext *ctx, AjoFsModule *module,
 		JS_ThrowTypeError(ctx, "filesystem path must be absolute and normalized without '.' or '..'"); return NULL;
 	}
 	for (index = 0; index < module->root_count; index++) {
-		if (ajo_fs_within(&module->roots[index], path) &&
+		if (ajo_fs_within(module->roots[index].path, module->roots[index].length, path) &&
 			(!best || module->roots[index].length > best->length)) { best = &module->roots[index]; }
 	}
 	if (!best) { JS_ThrowReferenceError(ctx, "filesystem path is outside declared roots"); return NULL; }
@@ -118,7 +119,7 @@ static int ajo_fs_open(AjoFsRoot *root, const char *relative, int flags) {
 		snprintf(joined, length, "%s/%s", root->path, relative);
 		resolved = realpath(joined, NULL); free(joined);
 		if (!resolved) { return -1; }
-		if (!ajo_fs_within(root, resolved)) { free(resolved); errno = EXDEV; return -1; }
+		if (!ajo_fs_within(root->path, root->length, resolved)) { free(resolved); errno = EXDEV; return -1; }
 		fd = open(resolved, flags | O_CLOEXEC); saved = errno; free(resolved); errno = saved; return fd;
 	}
 }
@@ -158,27 +159,89 @@ static int ajo_fs_open_parent(JSContext *ctx, AjoFsModule *module,
 	return fd;
 }
 
-int ajo_fs_open_authorized(JSContext *ctx, const char *path, int flags) {
-	const AjoRuntimeAuthority *authority = ajo_app_authority(ctx); AjoFsRoot root = {0};
-	const char *best = NULL, *relative; size_t best_length = 0, index; int fd, saved;
-	if (!ajo_fs_path_normalized(path)) {
-		JS_ThrowTypeError(ctx, "filesystem path must be absolute and normalized without '.' or '..'"); return -1;
-	}
+static const char *ajo_fs_authority_root(const AjoRuntimeAuthority *authority,
+	const char *path, int include_artifact, size_t *root_length) {
+	const char *best = NULL; size_t best_length = 0, index;
 	if (authority) for (index = 0; index < authority->fs_root_count; index++) {
 		size_t length = strlen(authority->fs_roots[index]);
-		AjoFsRoot candidate = {(char *)authority->fs_roots[index], length, -1};
-		if (ajo_fs_within(&candidate, path) && (!best || length > best_length)) {
+		if (ajo_fs_within(authority->fs_roots[index], length, path) &&
+			(!best || length > best_length)) {
 			best = authority->fs_roots[index]; best_length = length;
 		}
 	}
-	if (!best) { JS_ThrowReferenceError(ctx, "filesystem path is outside declared roots"); return -1; }
+	if (include_artifact && authority && authority->artifact_root) {
+		size_t length = strlen(authority->artifact_root);
+		if (ajo_fs_within(authority->artifact_root, length, path) &&
+			(!best || length > best_length)) {
+			best = authority->artifact_root; best_length = length;
+		}
+	}
+	if (root_length) { *root_length = best_length; }
+	return best;
+}
+
+int ajo_fs_require_static_authority(JSContext *ctx, const char *path) {
+	if (!ajo_fs_path_normalized(path)) {
+		JS_ThrowTypeError(ctx,
+			"filesystem path must be absolute and normalized without '.' or '..'"); return -1;
+	}
+	if (!ajo_fs_authority_root(ajo_app_authority(ctx), path, 1, NULL)) {
+		JS_ThrowReferenceError(ctx,
+			"static file path is outside declared filesystem roots and artifact root");
+		return -1;
+	}
+	return 0;
+}
+
+static int ajo_fs_open_authority(JSContext *ctx, const char *path, int flags,
+	int include_artifact) {
+	const AjoRuntimeAuthority *authority = ajo_app_authority(ctx); AjoFsRoot root = {0};
+	const char *best, *relative; size_t best_length; int fd, saved;
+	if (!ajo_fs_path_normalized(path)) {
+		JS_ThrowTypeError(ctx, "filesystem path must be absolute and normalized without '.' or '..'"); return -1;
+	}
+	best = ajo_fs_authority_root(authority, path, include_artifact, &best_length);
+	if (!best) {
+		if (include_artifact) {
+			JS_ThrowReferenceError(ctx,
+				"static file path is outside declared filesystem roots and artifact root");
+		} else { JS_ThrowReferenceError(ctx, "filesystem path is outside declared roots"); }
+		return -1;
+	}
 	relative = path + best_length; if (*relative == '/') { relative++; } if (!*relative) { relative = "."; }
 	root.path = (char *)best; root.length = best_length;
 	root.fd = open(best, O_PATH | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
-	if (root.fd < 0) { JS_ThrowInternalError(ctx, "cannot open declared filesystem root: %s", strerror(errno)); return -1; }
+	if (root.fd < 0) {
+		if (include_artifact) {
+			JS_ThrowInternalError(ctx, "cannot open static read authority root: %s",
+				strerror(errno));
+		} else {
+			JS_ThrowInternalError(ctx, "cannot open declared filesystem root: %s",
+				strerror(errno));
+		}
+		return -1;
+	}
 	fd = ajo_fs_open(&root, relative, flags); saved = errno; close(root.fd); errno = saved;
-	if (fd < 0) { JS_ThrowInternalError(ctx, "cannot resolve filesystem path within declared roots: %s", strerror(errno)); }
+	if (fd < 0) {
+		if (include_artifact) {
+			JS_ThrowInternalError(ctx,
+				"cannot resolve static file path within static read authority: %s",
+				strerror(errno));
+		} else {
+			JS_ThrowInternalError(ctx,
+				"cannot resolve filesystem path within declared roots: %s",
+				strerror(errno));
+		}
+	}
 	return fd;
+}
+
+int ajo_fs_open_authorized(JSContext *ctx, const char *path, int flags) {
+	return ajo_fs_open_authority(ctx, path, flags, 0);
+}
+
+int ajo_fs_open_static_authorized(JSContext *ctx, const char *path, int flags) {
+	return ajo_fs_open_authority(ctx, path, flags, 1);
 }
 
 int ajo_fs_open_parent_authorized(JSContext *ctx, const char *path,

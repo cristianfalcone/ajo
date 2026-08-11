@@ -5,6 +5,12 @@ const throwsTypeError = operation => {
 	try { operation() } catch (error) { return error instanceof TypeError }
 	return false
 }
+const rejectsSmallOrder = operation => {
+	try { operation() } catch (error) {
+		return error instanceof TypeError && error.message.includes('small order')
+	}
+	return false
+}
 const data = Uint8Array.from('ajo-webauthn-test-payload', value => value.charCodeAt(0))
 const ec = {
 	kty: 'EC', crv: 'P-256',
@@ -56,3 +62,34 @@ const encodedEc = { ...ec,
 console.log('16', validatePublicKey(encodedEc))
 console.log('17', throwsTypeError(() => validatePublicKey({ ...encodedEc, x: 'not-base64url!' })))
 console.log('18', throwsTypeError(() => validatePublicKey({ ...ec, d: b64('AA') })))
+
+// RFC 8032 section 7.1, test vector 1 (empty message).
+const rfcKey = {
+	kty: 'OKP', crv: 'Ed25519',
+	x: Uint8Array.fromHex('d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a')
+}
+const rfcSignature = Uint8Array.fromHex('e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b')
+console.log('19', verify(rfcKey, new Uint8Array(), rfcSignature))
+
+const identity = { kty: 'OKP', crv: 'Ed25519', x: Uint8Array.fromHex(`01${'00'.repeat(31)}`) }
+const magic = Uint8Array.fromHex(`58${'66'.repeat(31)}01${'00'.repeat(31)}`)
+console.log('20', rejectsSmallOrder(() => validatePublicKey(identity)))
+console.log('21', rejectsSmallOrder(() => verify(identity, data, magic)))
+const lowOrderKeys = [
+	`01${'00'.repeat(31)}`,
+	'c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a',
+	`${'00'.repeat(31)}80`,
+	'26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05',
+	`ec${'ff'.repeat(30)}7f`,
+	'26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85',
+	'00'.repeat(32),
+	'c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa'
+]
+console.log('22', lowOrderKeys.every(x => rejectsSmallOrder(() =>
+	validatePublicKey({ kty: 'OKP', crv: 'Ed25519', x: Uint8Array.fromHex(x) }))))
+const nonCanonicalScalar = rfcSignature.slice()
+nonCanonicalScalar.set(Uint8Array.fromHex('edd3f55c1a631258d69cf7a2def9de1400000000000000000000000000000010'), 32)
+console.log('23', !verify(rfcKey, new Uint8Array(), nonCanonicalScalar))
+const lowOrderCommitment = rfcSignature.slice()
+lowOrderCommitment.fill(0, 0, 32)
+console.log('24', !verify(rfcKey, new Uint8Array(), lowOrderCommitment))

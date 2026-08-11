@@ -89,11 +89,19 @@ static int ajo_range(const char *text, size_t size, size_t *start, size_t *end) 
 	if (!dash[1]) last = size ? size - 1 : 0;
 	else if (ajo_number(dash + 1, text + strlen(text), &last) < 0 || last < first) return 0;
 	if (first >= size) { return 2; } *start = first; *end = last >= size ? size - 1 : last; return 1; }
+static char *ajo_static_fd_path(int fd) {
+	char descriptor[64]; int length;
+	length = snprintf(descriptor, sizeof(descriptor), "/proc/self/fd/%d", fd);
+	if (length < 0 || (size_t)length >= sizeof(descriptor)) {
+		errno = ENAMETOOLONG; return NULL;
+	}
+	return realpath(descriptor, NULL);
+}
 static JSValue ajo_static_request(JSContext *ctx, JSValueConst this_value, int argc,
 	JSValueConst *argv, int magic, JSValueConst *data) {
 	JSValue method = JS_UNDEFINED, path_value = JS_UNDEFINED, headers = JS_UNDEFINED, condition = JS_UNDEFINED;
 	JSValue response = JS_NULL, output_headers = JS_UNDEFINED, body = JS_UNDEFINED; const char *root = NULL, *path = NULL, *text = NULL;
-	char *decoded = NULL, *relative, *candidate = NULL, *resolved = NULL; struct stat status; struct tm time; int fd = -1, code = 200, range = 0;
+	char *decoded = NULL, *relative, *candidate = NULL, *resolved = NULL, *opened = NULL; struct stat status; struct tm time; int fd = -1, code = 200, range = 0;
 	size_t root_length, start = 0, end = 0, length = 0; char modified[64], etag[80], content_range[96];
 	(void)this_value; (void)magic;
 	if (argc != 1 || !JS_IsObject(argv[0])) return JS_ThrowTypeError(ctx, "static handler requires a request");
@@ -107,8 +115,11 @@ static JSValue ajo_static_request(JSContext *ctx, JSValueConst this_value, int a
 	for (relative = decoded; *relative == '/'; relative++) {}
 	candidate = malloc(strlen(root) + strlen(relative) + 2); if (!candidate) goto memory; sprintf(candidate, "%s/%s", root, relative);
 	resolved = realpath(candidate, NULL); if (!resolved) goto done; root_length = strlen(root);
-	if (strncmp(resolved, root, root_length) || (strcmp(root, "/") && resolved[root_length] && resolved[root_length] != '/')) goto done;
-	fd = open(resolved, O_RDONLY | O_CLOEXEC); if (fd < 0 || fstat(fd, &status) || !S_ISREG(status.st_mode) || status.st_size < 0) goto done;
+	if (!ajo_fs_within(root, root_length, resolved)) goto done;
+	fd = ajo_fs_open_static_authorized(ctx, resolved, O_RDONLY); if (fd < 0) goto exception;
+	opened = ajo_static_fd_path(fd); if (!opened || !ajo_fs_within(root, root_length, opened)) goto done;
+	free(resolved); resolved = opened; opened = NULL;
+	if (fstat(fd, &status) || !S_ISREG(status.st_mode) || status.st_size < 0) goto done;
 	if (!gmtime_r(&status.st_mtime, &time) || !strftime(modified, sizeof(modified), "%a, %d %b %Y %H:%M:%S GMT", &time)) goto done;
 	if (snprintf(etag, sizeof(etag), "\"%jx-%jx\"", (uintmax_t)status.st_mtime, (uintmax_t)status.st_size) < 0) goto done;
 	condition = ajo_header(ctx, headers, "if-none-match"); if (JS_IsException(condition)) goto exception;
@@ -141,12 +152,16 @@ memory:
 exception:
 	JS_FreeValue(ctx, response); response = JS_EXCEPTION;
 done:
-	if (fd >= 0) { close(fd); } free(decoded); free(candidate); free(resolved); JS_FreeCString(ctx, root); JS_FreeCString(ctx, path); JS_FreeCString(ctx, text);
+	if (fd >= 0) { close(fd); } free(decoded); free(candidate); free(resolved); free(opened); JS_FreeCString(ctx, root); JS_FreeCString(ctx, path); JS_FreeCString(ctx, text);
 	JS_FreeValue(ctx, method); JS_FreeValue(ctx, path_value); JS_FreeValue(ctx, headers); JS_FreeValue(ctx, condition); JS_FreeValue(ctx, output_headers); JS_FreeValue(ctx, body); return response; }
 JSValue ajo_static_files(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv) {
-	char *root; JSValue value, function; (void)this_value;
-	if (argc != 1 || !JS_IsString(argv[0])) return JS_ThrowTypeError(ctx, "files root must be a string");
-	{ const char *path = JS_ToCString(ctx, argv[0]); if (!path) return JS_EXCEPTION; root = realpath(path, NULL); JS_FreeCString(ctx, path); }
+	char *path = NULL, *root; JSValue value, function; int fd, saved; (void)this_value;
+	if (argc != 1) return JS_ThrowTypeError(ctx, "files requires one root path");
+	if (ajo_fs_path_value(ctx, argv[0], "files root", &path) < 0) { return JS_EXCEPTION; }
+	fd = ajo_fs_open_static_authorized(ctx, path, O_RDONLY | O_DIRECTORY);
+	if (fd < 0) { free(path); return JS_EXCEPTION; }
+	root = ajo_static_fd_path(fd); saved = errno; close(fd); free(path); errno = saved;
 	if (!root) return JS_ThrowInternalError(ctx, "cannot resolve static root: %s", strerror(errno));
+	if (ajo_fs_require_static_authority(ctx, root) < 0) { free(root); return JS_EXCEPTION; }
 	value = JS_NewString(ctx, root); free(root); if (JS_IsException(value)) return value;
 	function = JS_NewCFunctionData2(ctx, ajo_static_request, "staticFiles", 1, 0, 1, (JSValueConst *)&value); JS_FreeValue(ctx, value); return function; }

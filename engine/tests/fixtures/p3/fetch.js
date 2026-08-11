@@ -1,7 +1,8 @@
 import { serve } from 'runtime:http'
 
-const base = 'http://127.0.0.1:18930'
-const server = serve({ host: '127.0.0.1', port: 18930 }, async request => {
+const host = '93.184.216.34'
+const base = `http://${host}:18930`
+const server = serve({ host, port: 18930 }, async request => {
 	if (request.path === '/text') return {
 		headers: { 'x-pair': ['one', 'two'] }, body: 'hello'
 	}
@@ -22,6 +23,7 @@ const server = serve({ host: '127.0.0.1', port: 18930 }, async request => {
 	if (request.path === '/b') return { body: 'redirected' }
 	if (request.path === '/post') return { status: 303, headers: { location: '/target' } }
 	if (request.path === '/target') return { body: request.method }
+	if (request.path === '/private') return { status: 302, headers: { location: 'http://127.0.0.1:18930/text' } }
 	if (request.path === '/big') return { body: 'x'.repeat(64) }
 	return { status: 404, body: 'missing' }
 })
@@ -62,9 +64,9 @@ try {
 }
 try {
 	await fetch('http://127.0.0.1:18999/', { connectTimeoutMs: 100 })
-	console.log('11 false')
+	console.log('11 false false')
 } catch (error) {
-	console.log('11', error.code === 'ECONNECT')
+	console.log('11', error.code === 'ECONNECT', error.message.includes('not global unicast'))
 }
 const headers = new Headers({ Mixed: 'one' })
 headers.append('MIXED', 'two')
@@ -76,5 +78,44 @@ try { await used.arrayBuffer() } catch (error) { second = error instanceof TypeE
 console.log('13', used.bodyUsed, second)
 const relative = await fetch(`${base}/b-relative`)
 console.log('14', relative.url === `${base}/b`, relative.redirected, await relative.text() === 'redirected')
+try {
+	await fetch('http://169.254.169.254/latest/meta-data/', { connectTimeoutMs: 100 })
+	console.log('15 false false')
+} catch (error) {
+	console.log('15', error.code === 'ECONNECT', error.message.includes('not global unicast'))
+}
+try {
+	await fetch(`${base}/private`)
+	console.log('16 false false')
+} catch (error) {
+	console.log('16', error.code === 'ECONNECT', error.message.includes('not global unicast'))
+}
+let reservedRejected = true
+let reservedNamed = true
+for (const name of ['Host', 'Content-Length', 'Transfer-Encoding', 'Connection',
+	'Proxy-Connection', 'Keep-Alive', 'Proxy-Authenticate', 'Proxy-Authorization',
+	'TE', 'Trailer', 'Upgrade', 'Expect', 'Accept-Encoding']) {
+	try {
+		await fetch(`${base}/text`, { headers: { [name]: 'forbidden' } })
+		reservedRejected = false
+	} catch (error) {
+		reservedRejected = reservedRejected && error instanceof TypeError
+		reservedNamed = reservedNamed &&
+			error.message.toLowerCase().includes(`reserved: ${name.toLowerCase()}`)
+	}
+}
+console.log('17', reservedRejected, reservedNamed)
+try {
+	await fetch('http://[::1]:18999/', { connectTimeoutMs: 100 })
+	console.log('18 false false')
+} catch (error) {
+	console.log('18', error.code === 'ECONNECT', error.message.includes('not global unicast'))
+}
+try {
+	await fetch('http://[::ffff:7f00:1]:18999/', { connectTimeoutMs: 100 })
+	console.log('19 false false')
+} catch (error) {
+	console.log('19', error.code === 'ECONNECT', error.message.includes('not global unicast'))
+}
 
 server.close()

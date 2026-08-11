@@ -115,6 +115,7 @@ int ajo_app_configure(JSContext *ctx, const char *root, char **argv, int argc,
 	if (started) { app->started = *started; }
 	else if (clock_gettime(CLOCK_MONOTONIC, &app->started) < 0) { free(resolved); free(app); return JS_ThrowInternalError(ctx, "monotonic clock failed"), -1; }
 	if (authority) { app->authority = *authority; }
+	app->authority.artifact_root = app->root;
 	JS_SetRuntimeOpaque(JS_GetRuntime(ctx), app); return 0; }
 
 const AjoRuntimeAuthority *ajo_app_authority(JSContext *ctx) {

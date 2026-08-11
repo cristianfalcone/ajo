@@ -6,6 +6,14 @@ WORK=/root/ajo
 for TOOL in ajo-engine-compiler ajo-engine; do
 	[ -x "$WORK/bin/$TOOL" ] || { echo "[ajo] [error] bin/$TOOL missing" >&2; exit 1; }
 done
+if [ "${AJO_FETCH_NETNS:-}" != 1 ]; then
+	command -v unshare >/dev/null 2>&1 || { echo '[ajo] [error] unshare missing' >&2; exit 1; }
+	exec unshare -Urn env AJO_FETCH_NETNS=1 /bin/sh "$0"
+fi
+command -v ip >/dev/null 2>&1 || { echo '[ajo] [error] ip missing' >&2; exit 1; }
+PUBLIC=93.184.216.34
+ip link set lo up || { echo '[ajo] [error] cannot enable isolated loopback' >&2; exit 1; }
+ip address add "$PUBLIC/32" dev lo || { echo '[ajo] [error] cannot assign isolated public test address' >&2; exit 1; }
 TEMP=$(mktemp -d /tmp/ajo-fetch.XXXXXX)
 TLS_PID=
 CHUNK_PID=
@@ -27,7 +35,7 @@ check() {
 wait_port() {
 	TRIES=0
 	while [ "$TRIES" -lt 20 ]; do
-		if nc -w 1 127.0.0.1 "$1" </dev/null >/dev/null 2>&1; then return; fi
+		if nc -w 1 "$PUBLIC" "$1" </dev/null >/dev/null 2>&1; then return; fi
 		TRIES=$((TRIES + 1)); sleep 0.1
 	done
 	fail "port $1 did not open"
@@ -46,19 +54,24 @@ printf '%s\n' \
 	'8 true' \
 	'9 true' \
 	'10 true' \
-	'11 true' \
+	'11 true true' \
 	'12 true true true' \
 	'13 true true' \
-	'14 true true true' > "$TEMP/main.expected"
+	'14 true true true' \
+	'15 true true' \
+	'16 true true' \
+	'17 true true' \
+	'18 true true' \
+	'19 true true' > "$TEMP/main.expected"
 check "$TEMP/main.out" "$TEMP/main.expected" "$TEMP/main.err" 'fetch fixture'
 
 TLS="$TEMP/tls"
 mkdir "$TLS"
 printf 'trusted tls body\n' > "$TLS/known.txt"
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -sha256 -days 1 \
-	-subj '/CN=localhost' -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1' \
+	-subj "/CN=$PUBLIC" -addext "subjectAltName=IP:$PUBLIC" \
 	-keyout "$TLS/key.pem" -out "$TLS/cert.pem" > "$TEMP/openssl.out" 2> "$TEMP/openssl.err" || fail 'certificate generation failed'
-(cd "$TLS" && exec openssl s_server -4 -accept 18443 -cert cert.pem -key key.pem -quiet -WWW) \
+(cd "$TLS" && exec openssl s_server -4 -accept "$PUBLIC:18443" -cert cert.pem -key key.pem -quiet -WWW) \
 	> "$TEMP/server.out" 2> "$TEMP/server.err" & TLS_PID=$!
 wait_port 18443
 TRANSPORT="$TEMP/transport"

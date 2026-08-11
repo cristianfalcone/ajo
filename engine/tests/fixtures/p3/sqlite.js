@@ -52,6 +52,7 @@ if (app.argv[0] === 'verify') {
 	console.log('concurrent', state === events.maximum && events.count === state + 1, integrity === 'ok', mode === 'delete', after > before)
 	copy.close()
 } else {
+	const outside = app.argv[0]
 	const memory = open(':memory:')
 	memory.exec('CREATE TABLE item(id INTEGER PRIMARY KEY, name TEXT UNIQUE, amount REAL, blob BLOB)')
 	const insert = memory.prepare('INSERT INTO item VALUES(?1, ?2, ?3, ?4)')
@@ -102,4 +103,48 @@ if (app.argv[0] === 'verify') {
 	console.log('10', readonly.prepare('SELECT value FROM stable').get().value === 'same pages', rejected)
 	readonly.close()
 	console.log('11', existingRejected, partialRejected)
+	let outsideOpenRejected = false
+	try { open(outside + '/outside.db') } catch (error) {
+		outsideOpenRejected = error instanceof ReferenceError &&
+			error.message.includes('outside declared roots')
+	}
+	let symlinkOpenRejected = false
+	try { open(app.data + '/outside-link/symlink.db') } catch (error) {
+		symlinkOpenRejected = error instanceof Error &&
+			error.message.includes('within declared roots')
+	}
+	let attachRejected = false
+	const policyMemory = open(':memory:')
+	let policyAllowed = true
+	try {
+		policyMemory.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=MEMORY; PRAGMA busy_timeout=1000; PRAGMA synchronous=NORMAL; CREATE TABLE policy(id INTEGER PRIMARY KEY, value TEXT); CREATE INDEX policy_value ON policy(value); BEGIN; INSERT INTO policy VALUES(1, \'before\'); INSERT INTO policy VALUES(2, \'delete\'); SAVEPOINT nested; UPDATE policy SET value=\'temporary\' WHERE id=1; ROLLBACK TO nested; UPDATE policy SET value=\'after\' WHERE id=1; RELEASE nested; DELETE FROM policy WHERE id=2; COMMIT')
+		const selected = policyMemory.prepare('SELECT value FROM policy WHERE id=1').get()
+		const schema = policyMemory.prepare('PRAGMA schema_version').get().schema_version
+		const data = policyMemory.prepare('PRAGMA data_version').get().data_version
+		policyAllowed = selected.value === 'after' && Number.isInteger(schema) &&
+			Number.isInteger(data)
+	} catch {
+		policyAllowed = false
+	}
+	try { policyMemory.exec(`ATTACH DATABASE '${outside}/attached.db' AS attached`) } catch (error) {
+		attachRejected = error instanceof Error && error.code === 23 &&
+			error.message.toLowerCase().includes('authoriz')
+	}
+	policyMemory.close()
+	let outsideBackupRejected = false
+	const backupSource = open(app.data + '/security.db')
+	backupSource.exec('CREATE TABLE security(value INTEGER)')
+	try { backup(backupSource, outside + '/outside-copy.db') } catch (error) {
+		outsideBackupRejected = error instanceof ReferenceError &&
+			error.message.includes('outside declared roots')
+	}
+	let vacuumRejected = false
+	try { backupSource.exec(`VACUUM INTO '${outside}/vacuum.db'`) } catch (error) {
+		vacuumRejected = error instanceof Error && error.code === 23 &&
+			error.message.toLowerCase().includes('authoriz')
+	}
+	backupSource.close()
+	console.log('12', outsideOpenRejected, symlinkOpenRejected, attachRejected, outsideBackupRejected)
+	console.log('13', vacuumRejected)
+	console.log('14', policyAllowed)
 }

@@ -5,12 +5,14 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <unistd.h>
 #include <sqlite3.h>
 #include "quickjs.h"
 #include "modules.h"
 typedef struct AjoSqliteDatabase AjoSqliteDatabase; typedef struct AjoSqliteStatement AjoSqliteStatement; typedef struct AjoSqliteIterator AjoSqliteIterator;
-struct AjoSqliteDatabase { sqlite3 *handle; AjoSqliteStatement *statements; };
+typedef struct { char *path; const char *base; int directory; } AjoSqlitePath; /* Owns path and directory; base borrows path. */
+struct AjoSqliteDatabase { sqlite3 *handle; AjoSqliteStatement *statements; }; /* Owns handle and statement links. */
 struct AjoSqliteStatement {
 	sqlite3_stmt *handle; AjoSqliteDatabase *database; AjoSqliteStatement *next;
 	AjoSqliteIterator *iterator; JSValue database_value;
@@ -29,6 +31,36 @@ static JSValue ajo_sqlite_error(JSContext *ctx, sqlite3 *database, int code) {
 		JS_FreeValue(ctx, error); return JS_EXCEPTION;
 	}
 	return JS_Throw(ctx, error);
+}
+static void ajo_sqlite_path_free(AjoSqlitePath *path) {
+	if (path->directory >= 0) { close(path->directory); }
+	free(path->path); memset(path, 0, sizeof(*path)); path->directory = -1;
+}
+static int ajo_sqlite_path_validate(JSContext *ctx, JSValueConst value,
+	const char *label, int allow_memory, AjoSqlitePath *path) {
+	memset(path, 0, sizeof(*path)); path->directory = -1;
+	if (ajo_fs_path_value(ctx, value, label, &path->path) < 0) { return -1; }
+	if (!strcmp(path->path, ":memory:")) {
+		if (!allow_memory) {
+			JS_ThrowTypeError(ctx, "backup destination must be an absolute file path"); return -1;
+		}
+		return 0;
+	}
+	/* Prove the real parent through fs authority; SQLite needs a plain path for its VFS sidecars. */
+	path->directory = ajo_fs_open_parent_authorized(ctx, path->path, &path->base);
+	if (path->directory < 0) { return -1; }
+	return 0;
+}
+static int ajo_sqlite_authorize(void *opaque, int action, const char *first,
+	const char *second, const char *database, const char *trigger) {
+	(void)opaque; (void)database; (void)trigger;
+	if (action == SQLITE_ATTACH) { return SQLITE_DENY; }
+	if (action == SQLITE_PRAGMA && first && (!strcasecmp(first, "temp_store_directory") ||
+		!strcasecmp(first, "data_store_directory"))) { return SQLITE_DENY; }
+	if (action == SQLITE_FUNCTION && second && !strcasecmp(second, "load_extension")) {
+		return SQLITE_DENY;
+	}
+	return SQLITE_OK;
 }
 static JSValue ajo_sqlite_integer(JSContext *ctx, sqlite3_int64 value) {
 	return value >= -9007199254740991LL && value <= 9007199254740991LL ?
@@ -86,7 +118,7 @@ static void ajo_database_finalizer(JSRuntime *runtime, JSValueConst value) {
 		AjoSqliteStatement *statement = database->statements; ajo_statement_native_finalize(statement);
 		JS_FreeValueRT(runtime, statement->database_value); statement->database_value = JS_UNDEFINED;
 	}
-	if (database->handle) { sqlite3_close(database->handle); }
+	if (database->handle) { sqlite3_close_v2(database->handle); }
 	free(database);
 }
 static void ajo_iterator_finalizer(JSRuntime *runtime, JSValueConst value) {
@@ -331,43 +363,49 @@ static int ajo_sqlite_wal(void *opaque, int count, char **values, char **names) 
 static int ajo_sqlite_delete(void *opaque, int count, char **values, char **names) {
 	(void)names; if (count != 1 || !values[0] || strcmp(values[0], "delete")) { return 1; } *(int *)opaque = 1; return 0;
 }
-static JSValue ajo_sqlite_remove_partial(JSContext *ctx, const char *path, JSValue error) {
+static JSValue ajo_sqlite_remove_partial(JSContext *ctx, AjoSqlitePath *path,
+	JSValue error) {
 	JSValue cause; int saved;
-	if (unlink(path) == 0 || errno == ENOENT) { return error; }
+	if (unlinkat(path->directory, path->base, 0) == 0 || errno == ENOENT) { return error; }
 	saved = errno;
 	if (JS_HasException(ctx)) { cause = JS_GetException(ctx); JS_FreeValue(ctx, cause); }
-	return JS_ThrowInternalError(ctx, "cannot remove partial backup destination %s: %s", path, strerror(saved));
+	return JS_ThrowInternalError(ctx, "cannot remove partial backup destination %s: %s",
+		path->path, strerror(saved));
 }
 static JSValue ajo_sqlite_backup(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv) {
 	AjoSqliteDatabase *source; sqlite3 *destination = NULL; sqlite3_backup *backup = NULL;
-	const char *path; size_t length; JSValue error; int code, finish, saved, waits = 0, deleted = 0, fd; (void)this_value;
+	AjoSqlitePath path = {NULL, NULL, -1}; JSValue error;
+	int code, finish, saved, waits = 0, deleted = 0, fd; (void)this_value;
 	if (argc != 2 || !(source = JS_GetOpaque2(ctx, argv[0], ajo_sqlite_database_class)) || !JS_IsString(argv[1])) {
 		if (!JS_HasException(ctx)) { JS_ThrowTypeError(ctx, "backup requires an open database and destination path"); }
 		return JS_EXCEPTION;
 	}
 	if (!source->handle) { return JS_ThrowInternalError(ctx, "database is closed"); }
-	path = JS_ToCStringLen(ctx, &length, argv[1]); if (!path) { return JS_EXCEPTION; }
-	if (!length || memchr(path, '\0', length) || !strcmp(path, ":memory:")) {
-		JS_FreeCString(ctx, path); return JS_ThrowTypeError(ctx, "backup destination must be a non-empty file path without NUL");
+	if (ajo_sqlite_path_validate(ctx, argv[1], "backup destination", 0, &path) < 0) {
+		ajo_sqlite_path_free(&path); return JS_EXCEPTION;
 	}
 	/* SQLITE_OPEN_EXCLUSIVE is VFS-only; reserve the name atomically and privately. */
-	fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+	fd = openat(path.directory, path.base,
+		O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
 	if (fd < 0) {
 		saved = errno;
-		error = saved == EEXIST ? JS_ThrowInternalError(ctx, "backup destination already exists: %s", path) :
-			JS_ThrowInternalError(ctx, "cannot create backup destination %s: %s", path, strerror(saved));
-		JS_FreeCString(ctx, path); return error;
+		error = saved == EEXIST ? JS_ThrowInternalError(ctx, "backup destination already exists: %s", path.path) :
+			JS_ThrowInternalError(ctx, "cannot create backup destination %s: %s", path.path, strerror(saved));
+		ajo_sqlite_path_free(&path); return error;
 	}
 	if (close(fd) < 0) {
 		saved = errno;
-		error = JS_ThrowInternalError(ctx, "cannot close new backup destination %s: %s", path, strerror(saved));
-		error = ajo_sqlite_remove_partial(ctx, path, error);
-		JS_FreeCString(ctx, path); return error;
+		error = JS_ThrowInternalError(ctx, "cannot close new backup destination %s: %s", path.path, strerror(saved));
+		error = ajo_sqlite_remove_partial(ctx, &path, error);
+		ajo_sqlite_path_free(&path); return error;
 	}
-	code = sqlite3_open_v2(path, &destination, SQLITE_OPEN_READWRITE, NULL);
+	code = sqlite3_open_v2(path.path, &destination,
+		SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW, NULL);
 	if (code != SQLITE_OK) {
 		goto failed;
 	}
+	code = sqlite3_set_authorizer(destination, ajo_sqlite_authorize, NULL);
+	if (code != SQLITE_OK) { goto failed; }
 	backup = sqlite3_backup_init(destination, "main", source->handle, "main");
 	if (!backup) { code = sqlite3_errcode(destination); goto failed; }
 	/* SQLite is synchronous in this module; bounded page steps preserve that contract. */
@@ -388,19 +426,57 @@ static JSValue ajo_sqlite_backup(JSContext *ctx, JSValueConst this_value, int ar
 	if (code != SQLITE_OK) {
 		goto failed;
 	}
-	destination = NULL; JS_FreeCString(ctx, path); return JS_UNDEFINED;
+	destination = NULL; ajo_sqlite_path_free(&path); return JS_UNDEFINED;
 failed:
 	if (backup) { finish = sqlite3_backup_finish(backup); if (code == SQLITE_OK) { code = finish; } }
 	error = ajo_sqlite_error(ctx, destination, code);
 	if (destination && sqlite3_close(destination) != SQLITE_OK) { sqlite3_close_v2(destination); }
-	error = ajo_sqlite_remove_partial(ctx, path, error);
-	JS_FreeCString(ctx, path); return error;
+	error = ajo_sqlite_remove_partial(ctx, &path, error);
+	ajo_sqlite_path_free(&path); return error;
 }
 static JSValue ajo_sqlite_open(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv) {
-	AjoSqliteDatabase *database; sqlite3 *handle = NULL; JSValue object, error; const char *path; size_t length; int readonly = 0, create = 1, wal = 0, flags, code; (void)this_value; if (argc < 1 || argc > 2 || !JS_IsString(argv[0])) { return JS_ThrowTypeError(ctx, "open requires a path and optional options"); } if (argc == 2 && !JS_IsUndefined(argv[1])) { if (!JS_IsObject(argv[1]) || ajo_sqlite_option(ctx, argv[1], "readonly", 0, &readonly) < 0 || ajo_sqlite_option(ctx, argv[1], "create", 1, &create) < 0) { if (!JS_HasException(ctx)) { JS_ThrowTypeError(ctx, "SQLite options must be an object"); } return JS_EXCEPTION; } }
-	path = JS_ToCStringLen(ctx, &length, argv[0]); if (!path) { return JS_EXCEPTION; } if (!length || memchr(path, '\0', length)) { JS_FreeCString(ctx, path); return JS_ThrowTypeError(ctx, "SQLite path must be a non-empty string without NUL"); } flags = readonly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE | (create ? SQLITE_OPEN_CREATE : 0); code = sqlite3_open_v2(path, &handle, flags, NULL); if (code != SQLITE_OK) { error = ajo_sqlite_error(ctx, handle, code); if (handle) { sqlite3_close(handle); } JS_FreeCString(ctx, path); return error; }
-	code = sqlite3_busy_timeout(handle, 5000); if (code == SQLITE_OK) { code = sqlite3_exec(handle, "PRAGMA foreign_keys=ON", NULL, NULL, NULL); } if (code == SQLITE_OK && !readonly && strcmp(path, ":memory:")) { code = sqlite3_exec(handle, "PRAGMA journal_mode=WAL", ajo_sqlite_wal, &wal, NULL); if (code == SQLITE_OK && !wal) { code = SQLITE_ERROR; } } if (code == SQLITE_OK) { code = sqlite3_exec(handle, "PRAGMA synchronous=NORMAL", NULL, NULL, NULL); } JS_FreeCString(ctx, path); if (code != SQLITE_OK) { error = ajo_sqlite_error(ctx, handle, code); sqlite3_close(handle); return error; }
-	database = calloc(1, sizeof(*database)); if (!database) { sqlite3_close(handle); return JS_ThrowOutOfMemory(ctx); } object = JS_NewObjectClass(ctx, ajo_sqlite_database_class); if (JS_IsException(object) || JS_SetOpaque(object, database) < 0) { JS_FreeValue(ctx, object); sqlite3_close(handle); free(database); return JS_EXCEPTION; } database->handle = handle; return object;
+	AjoSqliteDatabase *database; sqlite3 *handle = NULL; JSValue object, error;
+	AjoSqlitePath path = {NULL, NULL, -1}; int readonly = 0, create = 1;
+	int wal = 0, flags, code; (void)this_value;
+	if (argc < 1 || argc > 2 || !JS_IsString(argv[0])) { return JS_ThrowTypeError(ctx, "open requires a path and optional options"); }
+	if (argc == 2 && !JS_IsUndefined(argv[1])) {
+		if (!JS_IsObject(argv[1]) || ajo_sqlite_option(ctx, argv[1], "readonly", 0, &readonly) < 0 ||
+			ajo_sqlite_option(ctx, argv[1], "create", 1, &create) < 0) {
+			if (!JS_HasException(ctx)) { JS_ThrowTypeError(ctx, "SQLite options must be an object"); }
+			return JS_EXCEPTION;
+		}
+	}
+	if (ajo_sqlite_path_validate(ctx, argv[0], "SQLite path", 1, &path) < 0) {
+		ajo_sqlite_path_free(&path); return JS_EXCEPTION;
+	}
+	flags = (readonly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE |
+		(create ? SQLITE_OPEN_CREATE : 0)) | SQLITE_OPEN_NOFOLLOW;
+	code = sqlite3_open_v2(path.path, &handle, flags, NULL);
+	if (code == SQLITE_OK) { code = sqlite3_set_authorizer(handle, ajo_sqlite_authorize, NULL); }
+	if (code != SQLITE_OK) {
+		error = ajo_sqlite_error(ctx, handle, code); if (handle) { sqlite3_close(handle); }
+		ajo_sqlite_path_free(&path); return error;
+	}
+	code = sqlite3_busy_timeout(handle, 5000);
+	if (code == SQLITE_OK) { code = sqlite3_exec(handle, "PRAGMA foreign_keys=ON", NULL, NULL, NULL); }
+	if (code == SQLITE_OK && !readonly && path.directory >= 0) {
+		code = sqlite3_exec(handle, "PRAGMA journal_mode=WAL", ajo_sqlite_wal, &wal, NULL);
+		if (code == SQLITE_OK && !wal) { code = SQLITE_ERROR; }
+	}
+	if (code == SQLITE_OK) { code = sqlite3_exec(handle, "PRAGMA synchronous=NORMAL", NULL, NULL, NULL); }
+	if (code != SQLITE_OK) {
+		error = ajo_sqlite_error(ctx, handle, code); sqlite3_close(handle);
+		ajo_sqlite_path_free(&path); return error;
+	}
+	database = calloc(1, sizeof(*database));
+	if (!database) { sqlite3_close(handle); ajo_sqlite_path_free(&path); return JS_ThrowOutOfMemory(ctx); }
+	database->handle = handle;
+	object = JS_NewObjectClass(ctx, ajo_sqlite_database_class);
+	if (JS_IsException(object) || JS_SetOpaque(object, database) < 0) {
+		JS_FreeValue(ctx, object); sqlite3_close(handle); free(database);
+		ajo_sqlite_path_free(&path); return JS_EXCEPTION;
+	}
+	ajo_sqlite_path_free(&path); return object;
 }
 static const JSCFunctionListEntry ajo_database_functions[] = { JS_CFUNC_DEF("prepare", 1, ajo_database_prepare), JS_CFUNC_DEF("exec", 1, ajo_database_exec), JS_CFUNC_DEF("close", 0, ajo_database_close) };
 static const JSCFunctionListEntry ajo_statement_functions[] = { JS_CFUNC_MAGIC_DEF("all", 1, ajo_statement_step, 0), JS_CFUNC_MAGIC_DEF("get", 1, ajo_statement_step, 1), JS_CFUNC_MAGIC_DEF("run", 1, ajo_statement_step, 2), JS_CFUNC_DEF("iterate", 1, ajo_statement_iterate), JS_CFUNC_DEF("finalize", 0, ajo_statement_finalize) };
