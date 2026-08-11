@@ -109,6 +109,10 @@ resolve_script_dir() {
 	[ -n "$script_dir" ] || script_dir=.
 	script_dir=$(CDPATH='' cd -- "$script_dir" && pwd -P) ||
 		die 'cannot resolve build command directory'
+	# The script lives in src/; the source tree that provenance speaks for is
+	# the directory above it.
+	source_root=$(CDPATH='' cd -- "$script_dir/.." && pwd -P) ||
+		die 'cannot resolve the source root'
 }
 
 source_git() {
@@ -120,10 +124,10 @@ source_git() {
 		GIT_CONFIG_GLOBAL=/dev/null \
 		GIT_NO_REPLACE_OBJECTS=1 \
 		git \
-		-c "safe.directory=$script_dir" \
+		-c "safe.directory=$source_root" \
 		-c core.hooksPath=/dev/null \
 		-c core.fsmonitor=false \
-		-C "$script_dir" "$@"
+		-C "$source_root" "$@"
 }
 
 resolve_source_provenance() {
@@ -133,7 +137,7 @@ resolve_source_provenance() {
 	repo_root=$(source_git rev-parse --show-toplevel \
 		2>/dev/null || :)
 
-	if [ "$repo_root" = "$script_dir" ]; then
+	if [ "$repo_root" = "$source_root" ]; then
 		source_status=$(source_git status \
 			--porcelain=v1 --untracked-files=all \
 			--ignore-submodules=all -- 2>/dev/null) ||

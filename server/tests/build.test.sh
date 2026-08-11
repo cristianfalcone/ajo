@@ -206,6 +206,37 @@ grep -Fqx 'provenance=archive-declared' "$stdout_file" ||
 
 log 'build interface tests passed'
 
+# Provenance from git: with the source root committed clean, the build derives
+# commit, tree, and epoch from HEAD. The source root is the parent of src/,
+# not src/ itself -- the distinction a flat-layout assumption gets wrong, and
+# nothing below exercises it if this block goes quiet.
+git -C "$fixture" init -q
+git -C "$fixture" add -A
+git -C "$fixture" -c user.email=fixture@test -c user.name=fixture \
+	commit -qm fixture
+fixture_commit=$(git -C "$fixture" rev-parse HEAD)
+fixture_tree=$(git -C "$fixture" rev-parse 'HEAD^{tree}')
+fixture_epoch=$(git -C "$fixture" show -s --format=%ct HEAD)
+run_build digitalocean
+[ "$build_status" -eq 0 ] || fail 'git-verified build failed'
+grep -Fqx 'provenance=git-verified' "$stdout_file" ||
+	fail 'committed source was not verified from git'
+grep -Fqx "commit=$fixture_commit" "$stdout_file" ||
+	fail 'git-verified commit was not derived from HEAD'
+grep -Fqx "tree=$fixture_tree" "$stdout_file" ||
+	fail 'git-verified tree was not derived from HEAD'
+grep -Fqx "epoch=$fixture_epoch" "$stdout_file" ||
+	fail 'git-verified epoch was not derived from the commit'
+
+printf 'dirt\n' > "$fixture/dirty"
+run_build digitalocean
+[ "$build_status" -eq 1 ] || fail 'dirty source did not fail'
+grep -Fq 'source must be fully committed' "$stderr_file" ||
+	fail 'dirty source emitted the wrong error'
+rm -f "$fixture/dirty"
+
+log 'git provenance tests passed'
+
 image_library=$test_root/image-library.sh
 awk '
 	/^\[ "\$#" -eq 2 \] \|\| die / { found = 1; exit }
