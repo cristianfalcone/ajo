@@ -13,6 +13,7 @@ import { Failure } from 'ajo-kit'
 import { emit } from 'ajo-kit/server'
 import * as ops from '../../../ops'
 import { parseAppsState, type AppsRecord } from '../../../apps'
+import { parseBackupState, type BackupRecord } from '../../../backup'
 import { parseCertsState, type CertsRecord } from '../../../certs'
 import { parseLogWindow, type LogView } from '../../../logs'
 import { parseImagesState, type ImagesRecord } from '../../../images'
@@ -96,6 +97,8 @@ export type Detail = {
 	ports: PortsRecord
 	/** The certs projection: whether this name's URL actually serves yet. */
 	certs: CertsRecord
+	/** The backup projection: this leaf's last verified archive, if any. */
+	backups: BackupRecord
 	/** The host's public name, when the boot record carries one. The App's URL
 	 * is derived from it, never stored anywhere per App. */
 	site?: string
@@ -103,6 +106,7 @@ export type Detail = {
 
 const OPS = env.get('AJO_OPS_RESULT') ?? '/ajo/state/ops/last.tsv'
 const CERTS = env.get('AJO_CERTS_FILE') ?? '/ajo/state/certs/certs.tsv'
+const BACKUPS = env.get('AJO_BACKUP_FILE') ?? '/ajo/state/backup/last.tsv'
 
 export async function page(req: Request): Promise<Detail> {
 	const name = String(req.params.name ?? '')
@@ -118,6 +122,7 @@ export async function page(req: Request): Promise<Detail> {
 	const imagesText = read(IMAGES)
 	const portsText = read(PORTS)
 	const certsText = read(CERTS)
+	const backupsText = read(BACKUPS)
 	const hostText = read(STATE)
 	const host = hostText === undefined ? undefined : parseHostState(hostText)
 
@@ -131,6 +136,7 @@ export async function page(req: Request): Promise<Detail> {
 		images: imagesText === undefined ? { kind: 'missing' } : parseImagesState(imagesText),
 		ports: portsText === undefined ? { kind: 'missing' } : parsePortsState(portsText),
 		certs: certsText === undefined ? { kind: 'missing' } : parseCertsState(certsText),
+		backups: backupsText === undefined ? { kind: 'missing' } : parseBackupState(backupsText),
 		site: host?.kind === 'ok' ? publicName(host.record.hostname) : undefined,
 	}
 }

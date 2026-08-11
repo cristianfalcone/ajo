@@ -8,6 +8,7 @@ import { describe, expect, test } from 'vitest'
 import { closing, evaluate, initial, opening, parseBackupReceipt, type AlertState, type Reading } from '../src/alerts'
 import { parseAppsState, type AppsRecord } from '../src/apps'
 import { parseCertsState } from '../src/certs'
+import { parseBackupState } from '../src/backup'
 import { parseContainState } from '../src/contain'
 import { parsePreviewsState } from '../src/previews'
 import { parseSecurityState } from '../src/security'
@@ -278,6 +279,59 @@ describe('the containment sweep', () => {
 	test('a projection that no longer parses is drift worth a mail', () => {
 		const [step] = run([reading({ contain: { kind: 'invalid', schema: 'ajo.contain.state/v9' } })])
 		expect(step.opened.map(incident => incident.key)).toEqual(['projection:contain'])
+	})
+})
+
+describe('the App-data backup sweep', () => {
+	const SHA = 'a'.repeat(64)
+	const backups = (rows: string[], over: Partial<Record<string, string>> = {}) => {
+		const parsed = parseBackupState([
+			'schema\tajo.backup.state/v1',
+			`generated\t${over.generated ?? GENERATED}`,
+			`result\t${over.result ?? 'ok'}`,
+			`reason\t${over.reason ?? ''}`,
+			...rows,
+			'',
+		].join('\n'))
+		expect(parsed.kind).toBe('ok')
+		return parsed
+	}
+
+	test('a leaf the sweep could not archive opens; a clean run closes', () => {
+		const steps = run([
+			reading({ appBackups: backups(['backup\tdemo\t1786199000\t0\t-\tfailed']) }),
+			reading({ appBackups: backups(['backup\tdemo\t1786199000\t0\t-\tfailed']) }),
+			reading({ appBackups: backups([`backup\tdemo\t1786199000\t20480\t${SHA}\tok`]) }),
+		])
+
+		expect(steps[0].opened.map(incident => incident.key)).toEqual(['projection:backup'])
+		expect(steps[0].opened[0].detail).toContain('demo')
+		expect(steps[1].opened).toEqual([])
+		expect(steps[2].closed.map(incident => incident.key)).toEqual(['projection:backup'])
+	})
+
+	test('a sweep that failed whole names its reason', () => {
+		const [step] = run([reading({ appBackups: backups([], { result: 'failed', reason: 'container_listing_failed' }) })])
+		expect(step.opened.map(incident => incident.key)).toEqual(['projection:backup'])
+		expect(step.opened[0].detail).toContain('container_listing_failed')
+	})
+
+	test('a day of silence means data is aging with no copy', () => {
+		const [step] = run([reading({ appBackups: backups([], { generated: String(NOW / 1000 - 27 * 3600) }) })])
+		expect(step.opened.map(incident => incident.key)).toEqual(['projection:backup'])
+		expect(step.opened[0].title).toContain('stopped running')
+	})
+
+	test('a clean fresh sweep opens nothing, and missing is silence', () => {
+		expect(run([reading({ appBackups: backups([`backup\tdemo\t1786199000\t20480\t${SHA}\tok`]) })])[0].opened).toEqual([])
+		// A host may predate the projection: missing must not manufacture
+		// an incident.
+		expect(run([reading({ appBackups: { kind: 'missing' } })])[0].opened).toEqual([])
+	})
+
+	test('a projection that no longer parses is drift worth a mail', () => {
+		const [step] = run([reading({ appBackups: { kind: 'invalid', schema: 'ajo.backup.state/v9' } })])
+		expect(step.opened.map(incident => incident.key)).toEqual(['projection:backup'])
 	})
 })
 

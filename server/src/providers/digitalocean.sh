@@ -3254,6 +3254,339 @@ AJO_CONTAIN_APPS
 		die 'guest root crontab does not schedule the containment sweep'
 }
 
+configure_app_backups() {
+	# L3's App half: every data leaf becomes a verified archive the operator
+	# can carry off the machine, and a restore is a first-class verb with a
+	# checksum gate. The sweep is root's hand for the same measured reason
+	# containment is -- rootless podman gets no cgroup delegation on this
+	# host, so `podman pause` is not the operator's to use; the freezer file
+	# on the containment cgroup is. The tar itself crosses BACK to the
+	# operator with su: the leaves belong to the operator user namespace,
+	# and the archives stay the operator's to carry off the machine.
+	backups_dir=$mount_dir/var/lib/ajo-backups
+	mkdir -p "$backups_dir" ||
+		die 'cannot create the guest App backups root'
+	chown 1000:1000 "$backups_dir" ||
+		die 'cannot own the guest App backups root'
+	# 0700, not 0755: these are copies of App data. Only the operator (and
+	# whatever the operator carries them to) may read them.
+	set_guest_directory_mode "$backups_dir" 0700
+
+	# Root writes this projection (the sweep runs from root's crontab); the
+	# admin only ever reads it through the read-only /ajo/state mount.
+	backup_state_dir=$mount_dir/var/lib/ajo-state/backup
+	if [ -e "$backup_state_dir" ] || [ -L "$backup_state_dir" ]; then
+		die 'guest backup state directory path is already in use'
+	fi
+	mkdir -m 0755 "$backup_state_dir" ||
+		die 'cannot create the guest backup state directory'
+	set_guest_directory_mode "$backup_state_dir" 0755
+
+	backup_sweep_path=$mount_dir/usr/local/libexec/ajo/backup-apps
+	[ ! -L "$backup_sweep_path" ] || die 'guest backup sweep path is a symlink'
+	cat > "$backup_sweep_path" <<'AJO_BACKUP_APPS'
+#!/bin/sh
+# backup-apps: every App data leaf becomes a crash-consistent archive under
+# /var/lib/ajo-backups/<app>/, checksummed, read back whole, retained two
+# deep. Runs as root from /etc/crontabs/root daily, and on demand over a
+# root SSH session. EVERY run publishes ajo.backup.state/v1 -- the
+# containment sweep's lesson: cron discards stderr, and a backup that only
+# complained there never happened as far as the operator can tell.
+#
+# Why root: rootless podman gets no cgroup delegation on this host (the
+# containment measurement), so `podman pause` is not the operator's to
+# use. Root already owns each running container's cgroup under
+# /sys/fs/cgroup/ajo; its freezer file is the same authority containment
+# rides, and a frozen App around its tar makes the archive exactly what a
+# power loss would leave: sqlite recovers its journal on open -- the same
+# contract, taken deliberately. The tar crosses BACK to the operator with
+# su: the leaves belong to the operator user namespace, and the archives
+# stay the operator's to carry off the machine. Env files
+# (/var/lib/ajo-env) live outside the leaves and are never archived:
+# secrets return by the operator's hand, not from a backup.
+set -u
+LC_ALL=C
+export LC_ALL
+cd /
+
+data_root=/var/lib/ajo-data
+backup_root=/var/lib/ajo-backups
+backup_state_dir=/var/lib/ajo-state/backup
+cgroup_base=/sys/fs/cgroup/ajo
+keep=2
+
+rows_file=$(/bin/busybox mktemp) || exit 1
+trap '/bin/busybox rm -f "$rows_file"' EXIT HUP INT TERM
+
+# Rename-published like every projection; last-wins, readers never see a
+# torn file. Root writes it, the admin reads it through /ajo/state.
+publish() {
+	/bin/busybox mkdir -p "$backup_state_dir" || return 1
+	backup_temp=$backup_state_dir/.last.tsv.$$
+	{
+		printf 'schema\tajo.backup.state/v1\n'
+		printf 'generated\t%s\n' "$(/bin/busybox date +%s)"
+		printf 'result\t%s\n' "$1"
+		printf 'reason\t%s\n' "$2"
+		/bin/busybox cat "$rows_file"
+	} > "$backup_temp" &&
+		/bin/busybox chmod 0644 "$backup_temp" &&
+		/bin/busybox mv -f -- "$backup_temp" "$backup_state_dir/last.tsv" || {
+		/bin/busybox rm -f -- "$backup_temp"
+		return 1
+	}
+}
+
+row() {
+	printf 'backup\t%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" "$5" \
+		>> "$rows_file"
+}
+
+# The freezer is judged by reading it back, both ways: a freeze that did
+# not land would tar a live database, and a thaw that did not land is an
+# outage wearing a success message.
+freeze() {
+	freeze_file=$cgroup_base/$1/cgroup.freeze
+	[ -f "$freeze_file" ] || return 1
+	echo 1 > "$freeze_file" 2>/dev/null || return 1
+	[ "$(/bin/busybox cat "$freeze_file" 2>/dev/null)" = 1 ]
+}
+
+thaw() {
+	freeze_file=$cgroup_base/$1/cgroup.freeze
+	[ -f "$freeze_file" ] || return 0
+	echo 0 > "$freeze_file" 2>/dev/null &&
+		[ "$(/bin/busybox cat "$freeze_file" 2>/dev/null)" = 0 ]
+}
+
+[ -d "$data_root" ] || { publish failed no_data_root; exit 1; }
+
+# Rootless containers are the operator's; root asks podman through the
+# operator. A failed listing is a failed SWEEP: a running App would be
+# tarred live because nothing said to freeze it -- never an empty list
+# mistaken for an idle host.
+running=$(/bin/busybox su -s /bin/ash ajo-ops -c \
+	"podman ps --format '{{.Names}}'" 2>/dev/null) || {
+	printf '[ajo] [error] backup-apps: cannot list containers through the operator\n' >&2
+	publish failed operator_listing_failed
+	exit 1
+}
+
+sweep_failed=
+for leaf in "$data_root"/*; do
+	[ -d "$leaf" ] || continue
+	app=${leaf##*/}
+	case $app in
+		'' | *[!a-z0-9.-]* | [-.]* | *[-.] | *..* | *.-* | *-.*) continue ;;
+	esac
+	taken=$(/bin/busybox date +%s)
+	dest_dir=$backup_root/$app
+	archive=$dest_dir/$app-$taken.tar.gz
+	archive_temp=$dest_dir/.partial.$$.tar.gz
+	if ! /bin/busybox mkdir -p "$dest_dir" ||
+		! /bin/busybox chown 1000:1000 "$dest_dir"; then
+		row "$app" "$taken" 0 - failed
+		sweep_failed=yes
+		continue
+	fi
+	frozen=
+	if printf '%s\n' "$running" | /bin/busybox grep -Fqx "$app"; then
+		if freeze "$app"; then
+			frozen=yes
+		else
+			# Running but not freezable: the containment sweep creates the
+			# cgroup within a minute of any start. This leaf waits for the
+			# next run rather than get a torn copy.
+			printf '[ajo] [error] backup-apps: cannot freeze %s\n' "$app" >&2
+			row "$app" "$taken" 0 - failed
+			sweep_failed=yes
+			continue
+		fi
+	fi
+	/bin/busybox su -s /bin/ash ajo-ops -c \
+		"podman unshare tar -czf '$archive_temp' -C '$data_root' '$app'" \
+		>/dev/null 2>&1
+	tar_status=$?
+	if [ -n "$frozen" ] && ! thaw "$app"; then
+		printf '[ajo] [error] backup-apps: %s did not thaw\n' "$app" >&2
+		sweep_failed=yes
+	fi
+	# The archive is only a backup once it read back whole.
+	if [ "$tar_status" -ne 0 ] ||
+		! /bin/busybox tar -tzf "$archive_temp" >/dev/null 2>&1
+	then
+		/bin/busybox rm -f -- "$archive_temp"
+		row "$app" "$taken" 0 - failed
+		sweep_failed=yes
+		continue
+	fi
+	digest=$(/bin/busybox sha256sum "$archive_temp") || digest=
+	digest=${digest%% *}
+	case $digest in '' | *[!0-9a-f]*) digest=- ;; esac
+	bytes=$(/bin/busybox stat -c %s "$archive_temp" 2>/dev/null) || bytes=
+	if [ "$digest" = - ] || [ -z "$bytes" ] ||
+		! /bin/busybox mv -f -- "$archive_temp" "$archive" ||
+		! printf '%s  %s\n' "$digest" "${archive##*/}" > "$archive.sha256" ||
+		! /bin/busybox chown 1000:1000 "$archive.sha256"
+	then
+		/bin/busybox rm -f -- "$archive_temp"
+		row "$app" "$taken" 0 - failed
+		sweep_failed=yes
+		continue
+	fi
+	row "$app" "$taken" "$bytes" "$digest" ok
+	# Retention: the newest $keep stay, the rest go with their sidecars.
+	# Epochs are fixed-width for the next two centuries, so the reverse
+	# lexical sort IS the numeric one.
+	kept=0
+	for candidate in $(/bin/busybox ls -1r "$dest_dir" 2>/dev/null); do
+		case $candidate in
+			"$app"-*.tar.gz) ;;
+			*) continue ;;
+		esac
+		kept=$((kept + 1))
+		[ "$kept" -le "$keep" ] && continue
+		/bin/busybox rm -f -- "$dest_dir/$candidate" \
+			"$dest_dir/$candidate.sha256"
+	done
+done
+if [ -n "$sweep_failed" ]; then
+	publish failed leaf_backup_failed
+	exit 1
+fi
+publish ok '' || exit 1
+exit 0
+AJO_BACKUP_APPS
+	chown 0:0 "$backup_sweep_path" ||
+		die 'cannot own the guest backup sweep executable'
+	set_guest_file_mode "$backup_sweep_path" 0755
+	"$BUSYBOX" ash -n "$backup_sweep_path" ||
+		die 'guest backup sweep has invalid ash syntax'
+
+	app_restore_path=$mount_dir/usr/local/libexec/ajo/app-restore
+	[ ! -L "$app_restore_path" ] || die 'guest app restore path is a symlink'
+	cat > "$app_restore_path" <<'AJO_APP_RESTORE'
+#!/bin/sh
+# app-restore <app> <archive.tar.gz>: put a verified backup back under the
+# App's name. The archive must match its .sha256 sidecar -- an unverified
+# restore is a guess, not a recovery -- and may only contain the App's own
+# leaf. The current leaf is set aside, never deleted: this tool restores
+# data; only the operator deletes data.
+set -u
+LC_ALL=C
+export LC_ALL
+cd /
+
+data_root=/var/lib/ajo-data
+
+app=${1:?usage: app-restore <app> <archive.tar.gz>}
+archive=${2:?usage: app-restore <app> <archive.tar.gz>}
+[ "$#" -eq 2 ] || {
+	printf 'app-restore: takes exactly two arguments\n' >&2
+	exit 1
+}
+
+case $app in
+	'' | *[!a-z0-9.-]* | [-.]* | *[-.] | *..* | *.-* | *-.*)
+		printf 'app-restore: refusing an invalid app name\n' >&2
+		exit 1
+		;;
+esac
+# The path crosses into a quoted user-namespace shell below: hold it to
+# characters that cannot escape the quoting.
+case $archive in
+	'' | *[!A-Za-z0-9/._-]* | *..*)
+		printf 'app-restore: refusing an unsafe archive path\n' >&2
+		exit 1
+		;;
+esac
+[ -f "$archive" ] && [ ! -L "$archive" ] || {
+	printf 'app-restore: the archive is not a regular file\n' >&2
+	exit 1
+}
+[ -f "$archive.sha256" ] && [ ! -L "$archive.sha256" ] || {
+	printf 'app-restore: no checksum sidecar beside the archive\n' >&2
+	exit 1
+}
+expected=$(awk '{ print $1; exit }' "$archive.sha256")
+case $expected in
+	'' | *[!0-9a-f]*)
+		printf 'app-restore: the checksum sidecar is not a checksum\n' >&2
+		exit 1
+		;;
+esac
+actual=$(sha256sum "$archive") || {
+	printf 'app-restore: cannot hash the archive\n' >&2
+	exit 1
+}
+actual=${actual%% *}
+[ "$expected" = "$actual" ] || {
+	printf 'app-restore: the archive does not match its checksum\n' >&2
+	exit 1
+}
+# Only this App's leaf may come out of the archive: a member outside it
+# would restore one App by overwriting another.
+foreign=$(tar -tzf "$archive" | awk -v app="$app" '
+	$0 != app && $0 != app "/" && index($0, app "/") != 1 { print; exit }
+') || {
+	printf 'app-restore: cannot read the archive\n' >&2
+	exit 1
+}
+[ -z "$foreign" ] || {
+	printf 'app-restore: the archive carries a member outside the App leaf\n' >&2
+	exit 1
+}
+
+was_running=
+if podman ps --format '{{.Names}}' 2>/dev/null | grep -Fqx "$app"; then
+	was_running=yes
+	podman stop "$app" >/dev/null || {
+		printf 'app-restore: cannot stop %s\n' "$app" >&2
+		exit 1
+	}
+fi
+
+stamp=$(date +%s)
+if ! podman unshare sh -c "set -e
+	if [ -e '$data_root/$app' ] || [ -L '$data_root/$app' ]; then
+		mv -- '$data_root/$app' '$data_root/.$app.pre-restore.$stamp'
+	fi
+	tar -xzf '$archive' -C '$data_root'"
+then
+	printf 'app-restore: the restore failed; the previous leaf is %s\n' \
+		"$data_root/.$app.pre-restore.$stamp" >&2
+	exit 1
+fi
+if [ -n "$was_running" ] && ! podman start "$app" >/dev/null; then
+	printf 'app-restore: restored, but %s did not start\n' "$app" >&2
+	exit 1
+fi
+printf 'app-restore: %s restored from %s\n' "$app" "$archive"
+printf 'app-restore: the previous leaf was set aside at %s\n' \
+	"$data_root/.$app.pre-restore.$stamp"
+exit 0
+AJO_APP_RESTORE
+	chown 0:0 "$app_restore_path" ||
+		die 'cannot own the guest app restore executable'
+	set_guest_file_mode "$app_restore_path" 0755
+	"$BUSYBOX" ash -n "$app_restore_path" ||
+		die 'guest app restore has invalid ash syntax'
+
+	# Daily, as root: the freezer is root's hand, like containment. The line
+	# is appended to what is already scheduled, never a rewrite.
+	root_crontab=$mount_dir/etc/crontabs/root
+	[ -f "$root_crontab" ] && [ ! -L "$root_crontab" ] ||
+		die 'guest root crontab is unavailable for the backup sweep'
+	printf '%s\n' \
+		'# ajo: the App data backup sweep -- see /usr/local/libexec/ajo/backup-apps' \
+		'17 3 * * * /usr/local/libexec/ajo/backup-apps' \
+		>> "$root_crontab" ||
+		die 'cannot schedule the guest backup sweep'
+	grep -Fqx '17 3 * * * /usr/local/libexec/ajo/backup-apps' \
+		"$root_crontab" ||
+		die 'guest root crontab does not schedule the backup sweep'
+}
+
 configure_preview_lifecycle() {
 	# Previews expire: seven days after their last successful deploy, visits
 	# not extending the clock (archive/design/01 rule 30, ratified by the
@@ -5901,6 +6234,7 @@ configure_boot_access() {
 	configure_port_registry
 	configure_security_check
 	configure_containment
+	configure_app_backups
 	configure_preview_lifecycle
 	configure_app_vhost
 	configure_app_launcher
@@ -6236,8 +6570,10 @@ inspect_guest_directories() {
 	inspect_guest_directory "$mount_dir/var/lib/ajo" 0700 0:0
 	inspect_guest_directory "$mount_dir/var/lib/ajo-state" 0755 0:0
 	inspect_guest_directory "$mount_dir/var/lib/ajo-state/apps" 0755 1000:1000
+	inspect_guest_directory "$mount_dir/var/lib/ajo-state/backup" 0755 0:0
 	inspect_guest_directory "$mount_dir/var/lib/ajo-data" 0755 1000:1000
 	inspect_guest_directory "$mount_dir/var/lib/ajo-logs" 0755 1000:1000
+	inspect_guest_directory "$mount_dir/var/lib/ajo-backups" 0700 1000:1000
 	inspect_guest_directory "$mount_dir/home/ajo-ops" 0700 1000:1000
 	inspect_guest_directory "$mount_dir/home/ajo-ops/.ssh" 0700 1000:1000
 }

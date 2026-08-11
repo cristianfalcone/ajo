@@ -355,6 +355,8 @@ chown() {
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/app-launch" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/ops-agent" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/contain-apps" | \
+				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/backup-apps" | \
+				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/app-restore" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/port-release" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/preview-sweep" | \
 				"$AJO_TEST_GUEST_ROOT/etc/periodic/daily/ajo-preview-sweep" | \
@@ -1524,6 +1526,61 @@ grep -Fq 'mv -f -- "$contain_temp" "$contain_state_dir/last.tsv"' \
 grep -Fqx '* * * * * /usr/local/libexec/ajo/contain-apps' \
 	"$guest_root/etc/crontabs/root" ||
 	fail 'the root crontab does not schedule the containment sweep'
+
+# The App-data backup sweep (L3, 2026-08-10): every leaf becomes a
+# checksummed archive read back whole, and every run publishes -- silence
+# is never a pass. The pins hold the load-bearing pieces: the freezer
+# around the tar (judged by reading it back, both ways -- rootless pause
+# is not the operator's on this host, measured), the user namespace for
+# the walk, the read-back, the operator boundary of a failed listing, the
+# schedule, and the restore's gates.
+assert_mode "$guest_root/usr/local/libexec/ajo/backup-apps" 755
+assert_mode "$guest_root/usr/local/libexec/ajo/app-restore" 755
+assert_mode "$guest_root/var/lib/ajo-state/backup" 755
+assert_mode "$guest_root/var/lib/ajo-backups" 700
+backup_source=$guest_root/usr/local/libexec/ajo/backup-apps
+grep -Fq 'ajo.backup.state/v1' "$backup_source" ||
+	fail 'the backup sweep does not publish its projection'
+grep -Fq 'cgroup.freeze' "$backup_source" ||
+	fail 'a running App would be tarred mid-write'
+grep -Fq 'did not thaw' "$backup_source" ||
+	fail 'an App left frozen after its backup would pass silently'
+grep -Fq 'su -s /bin/ash ajo-ops' "$backup_source" ||
+	fail 'the sweep does not cross to the operator for podman'
+# Literal source text under test, not expansions here.
+# shellcheck disable=SC2016
+{
+	grep -Fq "podman unshare tar -czf '\$archive_temp' -C '\$data_root' '\$app'" \
+		"$backup_source" ||
+		fail 'the sweep does not archive exactly the leaf inside the user namespace'
+	grep -Fq 'tar -tzf "$archive_temp"' "$backup_source" ||
+		fail 'an archive that cannot be read back would count as a backup'
+	grep -Fq 'mv -f -- "$backup_temp" "$backup_state_dir/last.tsv"' \
+		"$backup_source" ||
+		fail 'the backup projection is not rename-published'
+}
+grep -Fq 'publish failed operator_listing_failed' "$backup_source" ||
+	fail 'a failed container listing would pass as an idle host'
+grep -Fqx 'cd /' "$backup_source" ||
+	fail 'the backup sweep depends on a working directory cron cannot grant'
+grep -Fq '/var/lib/ajo-env' "$backup_source" ||
+	fail 'the sweep no longer states that env files never enter a backup'
+grep -Fqx '17 3 * * * /usr/local/libexec/ajo/backup-apps' \
+	"$guest_root/etc/crontabs/root" ||
+	fail 'the root crontab does not schedule the backup sweep'
+restore_source=$guest_root/usr/local/libexec/ajo/app-restore
+grep -Fq 'does not match its checksum' "$restore_source" ||
+	fail 'the restore would accept an archive its checksum disowns'
+grep -Fq 'no checksum sidecar beside the archive' "$restore_source" ||
+	fail 'the restore would accept an archive with nothing to verify against'
+grep -Fq 'member outside the App leaf' "$restore_source" ||
+	fail 'a foreign archive member could overwrite another App'
+grep -Fq 'pre-restore' "$restore_source" ||
+	fail 'the restore would destroy the current leaf instead of setting it aside'
+awk '/eval/ { found = 1 } END { exit found ? 0 : 1 }' "$backup_source" &&
+	fail 'the backup sweep contains an eval' || :
+awk '/eval/ { found = 1 } END { exit found ? 0 : 1 }' "$restore_source" &&
+	fail 'the app restore contains an eval' || :
 
 # The preview lifecycle (design/01 rule 30, ratified 2026-08-08): seven
 # days after the last successful deploy, the retirement is TOTAL, and the

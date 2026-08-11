@@ -403,6 +403,24 @@ const Overview = ({ data }: { data: Detail }) => {
 								})()}
 							</TableCell>
 						</TableRow>
+						<TableRow>
+							<TableCell class={cell}>last backup</TableCell>
+							{/* The backup projection's row for this leaf: a verified
+							    archive with its epoch and size, the word for a failed
+							    attempt, or an em dash — a leaf the sweep has not
+							    reached is data in exactly one place, and the dash is
+							    that fact, not a decoration. */}
+							<TableCell class={cell}>
+								{(() => {
+									if (data.backups.kind !== 'ok') return DASH
+									const backup = data.backups.record.backups.find(entry => entry.app === data.name)
+									if (!backup) return DASH
+									return backup.status === 'ok'
+										? `${stamp(backup.taken)} · ${kib(backup.bytes)}`
+										: <span class="text-danger">failed at {stamp(backup.taken)}</span>
+								})()}
+							</TableCell>
+						</TableRow>
 					</TableBody>
 				</Table>
 			</CardContent>

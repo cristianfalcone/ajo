@@ -10,6 +10,7 @@
 // chip already taught the eye to look.
 
 import type { AppsRecord } from './apps'
+import type { BackupRecord } from './backup'
 import type { CertsRecord } from './certs'
 import type { ContainRecord } from './contain'
 import type { Memory } from './host'
@@ -48,6 +49,8 @@ export type Reading = {
 	security?: SecurityRecord
 	/** The containment sweep's per-run outcome, republished every minute. */
 	contain?: ContainRecord
+	/** The App-data backup sweep's outcome, republished after every run. */
+	appBackups?: BackupRecord
 	/** What the preview sweep left alive, each with its appointment. */
 	previews?: PreviewsRecord
 	/** When the last verified export was taken, and how old the data is —
@@ -275,6 +278,33 @@ export const evaluate = (reading: Reading, previous: AlertState): Evaluation => 
 			open('projection:contain',
 				'the containment sweep is failing',
 				`The last run published "${contain.record.reason}" with ${contain.record.contained} contained. Tenants it could not reach are running without their memory ceiling.`)
+		}
+	}
+
+	// The App-data backup sweep (L3): daily, and every run publishes. A day
+	// of silence means data is aging with no copy being made; a failed run
+	// names the leaves it could not archive. Missing stays silence: a host
+	// may predate the projection.
+	const appBackups = reading.appBackups
+	if (appBackups && appBackups.kind === 'invalid') {
+		open('projection:backup',
+			'the backup projection no longer parses',
+			'The backup projection exists but does not parse. The writer changed, or the file is corrupt; whether App data has a current copy is invisible until it recovers.')
+	} else if (appBackups && appBackups.kind === 'ok') {
+		if (reading.now / 1000 - appBackups.record.generated > DAILY_STALE_SECONDS) {
+			open('projection:backup',
+				'the App backup sweep stopped running',
+				'The backup projection has not been republished for over a day. The sweep runs daily from root’s crontab; while it is silent, every App is accumulating data that exists in exactly one place.')
+		} else if (appBackups.record.result === 'failed' ||
+			appBackups.record.backups.some(row => row.status === 'failed')) {
+			const failing = appBackups.record.backups
+				.filter(row => row.status === 'failed')
+				.map(row => row.app)
+			open('projection:backup',
+				'the App backup sweep is failing',
+				failing.length
+					? `The last run could not archive: ${failing.join(', ')}. Whatever those Apps hold exists in exactly one place until a run succeeds.`
+					: `The last run published "${appBackups.record.reason}" and archived nothing. Every App's data exists in exactly one place until a run succeeds.`)
 		}
 	}
 

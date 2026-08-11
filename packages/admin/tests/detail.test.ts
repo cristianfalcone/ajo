@@ -7,6 +7,7 @@ import { render } from 'ajo/html'
 import { describe, expect, test } from 'vitest'
 import Page from '../src/(app)/apps/[name]/page'
 import { parseAppsState } from '../src/apps'
+import { parseBackupState } from '../src/backup'
 import { parseLogWindow } from '../src/logs'
 import { parseImagesState } from '../src/images'
 import { parsePortsState } from '../src/ports'
@@ -60,6 +61,7 @@ const data = (over: Partial<Detail> = {}): Detail => ({
 	].join('\n')),
 	ports: { kind: 'missing' },
 	certs: { kind: 'missing' },
+	backups: { kind: 'missing' },
 	...over,
 })
 
@@ -167,6 +169,41 @@ describe('the overview', () => {
 
 		expect(html).toContain('href="https://demo.canary.ajo.dev"')
 		expect(html).not.toContain('arriving')
+	})
+
+	// The backup projection's word for this leaf: a verified archive with its
+	// epoch and size, a failed attempt in red, or a dash — data in exactly
+	// one place, stated, never decorated away.
+	test('the last verified backup shows when and how much; absence is a dash', () => {
+		const covered = parseBackupState([
+			'schema\tajo.backup.state/v1',
+			'generated\t1786200000',
+			'result\tok',
+			'reason\t',
+			`backup\tdemo\t1786199000\t20480\t${'a'.repeat(64)}\tok`,
+			'',
+		].join('\n'))
+		expect(covered.kind).toBe('ok')
+
+		const html = screen({ backups: covered })
+		expect(html).toContain('last backup')
+		expect(html).toContain('20 KiB')
+
+		expect(screen()).toContain('last backup')
+	})
+
+	test('a failed backup attempt renders as a failure, not a dash', () => {
+		const failing = parseBackupState([
+			'schema\tajo.backup.state/v1',
+			'generated\t1786200000',
+			'result\tfailed',
+			'reason\tleaf_backup_failed',
+			'backup\tdemo\t1786199000\t0\t-\tfailed',
+			'',
+		].join('\n'))
+		expect(failing.kind).toBe('ok')
+
+		expect(screen({ backups: failing })).toContain('failed at')
 	})
 
 	test('a degraded projection carries its reason verbatim', () => {
