@@ -61,9 +61,13 @@ JSValue ajo_static_files(JSContext *ctx, JSValueConst this_value, int argc,
 #define AJO_FS_SHA256_FILE_EXPORT "sha256File"
 #define AJO_FS_STAT_EXPORT "stat"
 #define AJO_FS_STATFS_EXPORT "statfs"
+#define AJO_FS_LIST_DIRECTORY_EXPORT "listDirectory"
+#define AJO_FS_MAKE_DIRECTORY_EXPORT "makeDirectory"
+#define AJO_FS_REMOVE_FILE_EXPORT "removeFile"
 #define AJO_FS_WATCH_DIRECTORY_EXPORT "watchDirectory"
 #define AJO_FS_WRITE_ATOMIC_EXPORT "writeAtomic"
 #define AJO_FS_WRITE_BYTES_ATOMIC_EXPORT "writeBytesAtomic"
+#define AJO_FS_WRITE_BYTES_CREATE_EXPORT "writeBytesCreate"
 #define AJO_FS_DIFF_PAGES_EXPORT "diffPages"
 #define AJO_FS_APPLY_PAGES_EXPORT "applyPages"
 #define AJO_IPC_MODULE "runtime:ipc"
@@ -89,8 +93,10 @@ JSValue ajo_static_files(JSContext *ctx, JSValueConst this_value, int argc,
 	static const char *const ajo_fs_export_names[] = { \
 		AJO_FS_READ_TEXT_EXPORT, AJO_FS_READ_RANGE_EXPORT, AJO_FS_READ_BYTES_EXPORT, \
 		AJO_FS_SHA256_FILE_EXPORT, AJO_FS_STAT_EXPORT, AJO_FS_STATFS_EXPORT, \
-		AJO_FS_WATCH_DIRECTORY_EXPORT, \
+		AJO_FS_LIST_DIRECTORY_EXPORT, AJO_FS_MAKE_DIRECTORY_EXPORT, \
+		AJO_FS_REMOVE_FILE_EXPORT, AJO_FS_WATCH_DIRECTORY_EXPORT, \
 		AJO_FS_WRITE_ATOMIC_EXPORT, AJO_FS_WRITE_BYTES_ATOMIC_EXPORT, \
+		AJO_FS_WRITE_BYTES_CREATE_EXPORT, \
 		AJO_FS_DIFF_PAGES_EXPORT, AJO_FS_APPLY_PAGES_EXPORT, NULL \
 	}; \
 	static const char *const ajo_ipc_export_names[] = \

@@ -1,7 +1,8 @@
 import app from 'runtime:app'
 import {
-	applyPages, diffPages, readBytes, readRange, readText, sha256File,
-	stat, statfs, watchDirectory, writeAtomic, writeBytesAtomic
+	applyPages, diffPages, listDirectory, makeDirectory, readBytes, readRange,
+	readText, removeFile, sha256File, stat, statfs, watchDirectory, writeAtomic,
+	writeBytesAtomic, writeBytesCreate
 } from 'runtime:fs'
 import open from 'runtime:sqlite'
 
@@ -12,6 +13,15 @@ const binary = `${root}/binary.dat`
 const atomic = `${root}/atomic.txt`
 const atomicBinary = `${root}/atomic.bin`
 const watched = `${root}/watched.txt`
+const listing = `${root}/listing`
+const crowded = `${root}/crowded`
+const made = `${root}/made`
+const removed = `${root}/remove.txt`
+const removeDirectory = `${root}/remove-directory`
+const removeLink = `${root}/remove-link`
+const created = `${root}/created.bin`
+const createExisting = `${root}/create-existing.bin`
+const createOversized = `${root}/create-oversized.bin`
 
 const rejects = (call, fragment) => {
 	try {
@@ -72,6 +82,56 @@ console.log('confine',
 	rejects(() => readText(input, { maxBytes: 8 }), 'exceeds maxBytes'),
 	rejects(() => readText(oversized), 'exceeds maxBytes'),
 	rejects(() => readText(input, { maxBytes: byteLimit + 1 }), 'maxBytes'),
+)
+
+const entries = listDirectory(listing)
+const joinedEntries = entries.join(',')
+console.log('directory', entries.length === 3,
+	joinedEntries.length > 0 && joinedEntries === 'Beta,alpha,zeta')
+console.log('directory-reject',
+	rejects(() => listDirectory(input), 'must name a directory'),
+	rejects(() => listDirectory(`${root}/missing-directory`), 'cannot resolve filesystem path'),
+	rejects(() => listDirectory(outside), 'outside declared roots'),
+	rejects(() => listDirectory(crowded), 'more than 4096 entries'),
+)
+
+makeDirectory(made)
+const madeType = stat(made).type
+console.log('mkdir', madeType.length > 0 && madeType === 'directory', listDirectory(root).includes('made'))
+console.log('mkdir-reject',
+	rejects(() => makeDirectory(made), 'destination already exists'),
+	rejects(() => makeDirectory(`${root}/missing-parent/child`), 'parent directory'),
+	rejects(() => makeDirectory(`${outside}/made`), 'outside declared roots'),
+)
+
+removeFile(removed)
+console.log('remove',
+	rejects(() => stat(removed), 'cannot resolve filesystem path'),
+	!listDirectory(root).includes('remove.txt'))
+console.log('remove-reject',
+	rejects(() => removeFile(removed), 'cannot inspect removeFile path'),
+	rejects(() => removeFile(removeDirectory), 'must name a regular file'),
+	rejects(() => removeFile(removeLink), 'must name a regular file'),
+	rejects(() => removeFile(`${outside}/secret.txt`), 'outside declared roots'),
+)
+
+const createBytes = Uint8Array.fromHex('0001feff')
+writeBytesCreate(created, createBytes)
+const createdHex = readBytes(created, 0, createBytes.length).toHex()
+const expectedCreatedHex = createBytes.toHex()
+const existingRejected = rejects(() => writeBytesCreate(createExisting, createBytes),
+	'destination already exists')
+const existingHex = readBytes(createExisting, 0, 4).toHex()
+console.log('create', createdHex.length > 0 && expectedCreatedHex.length > 0 &&
+	createdHex === expectedCreatedHex)
+console.log('create-reject',
+	existingRejected,
+	existingHex.length > 0 && existingHex === '6b656570',
+	rejects(() => writeBytesCreate(createOversized, new Uint8Array(byteLimit + 1)), byteLimitText),
+	rejects(() => stat(createOversized), 'cannot resolve filesystem path'),
+	rejects(() => writeBytesCreate(`${root}/missing-parent/file`, createBytes), 'parent directory'),
+	rejects(() => writeBytesCreate(`${outside}/created.bin`, createBytes), 'outside declared roots'),
+	rejects(() => writeBytesCreate(`${root}/wrong-bytes.bin`, 'bytes'), 'Uint8Array'),
 )
 
 const pageBase = `${root}/page-base.db`

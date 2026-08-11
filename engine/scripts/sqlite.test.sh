@@ -27,7 +27,10 @@ cp "$DATA/existing-copy.db" "$TEMP/existing-copy.expected"
 if ! "$WORK/bin/ajo-engine-compiler" "$REPO/tests/fixtures/p3/sqlite.js" "$ARTIFACT"; then
 	fail 'fixture compile failed'
 fi
-if ! AJO_DATA="$DATA" "$WORK/bin/ajo-engine" "$ARTIFACT" > "$OUT" 2> "$ERR"; then
+if ! (
+	umask 000
+	AJO_DATA="$DATA" "$WORK/bin/ajo-engine" "$ARTIFACT" > "$OUT" 2> "$ERR"
+); then
 	fail 'fixture run failed'
 fi
 printf '%s\n' \
@@ -49,6 +52,11 @@ cmp -s "$EXPECTED" "$OUT" || fail 'fixture stdout mismatch'
 # change counter. Two backups of one unchanged source must match exactly
 # (logical equality with the source is asserted by the fixture itself).
 cmp -s "$DATA/stable-copy.db" "$DATA/stable-copy2.db" || fail 'stable backups were not byte-identical'
+for COPY in stable-copy.db stable-copy2.db; do
+	MODE=$(stat -c '%a' "$DATA/$COPY") || fail 'cannot inspect backup destination mode'
+	[ -n "$MODE" ] || fail 'backup destination mode was empty'
+	[ "$MODE" = 600 ] || fail 'backup destination mode was not 0600 under a permissive umask'
+done
 [ -s "$TEMP/existing-copy.expected" ] && [ -s "$DATA/existing-copy.db" ] || fail 'existing backup fixture was empty'
 cmp -s "$TEMP/existing-copy.expected" "$DATA/existing-copy.db" || fail 'existing backup destination was modified'
 [ ! -e "$DATA/partial-copy.db" ] || fail 'failed backup left a partial destination'

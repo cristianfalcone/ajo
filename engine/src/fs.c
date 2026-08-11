@@ -1,4 +1,5 @@
 #define _GNU_SOURCE 1
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
@@ -20,6 +21,8 @@
 #define AJO_FS_READ_DEFAULT (1024 * 1024)
 /* Binary and text calls share the established 8 MiB per-call allocation bound. */
 #define AJO_FS_BYTE_LIMIT (8 * 1024 * 1024)
+/* Bound both native name storage and the returned JavaScript array. */
+#define AJO_FS_DIRECTORY_ENTRY_LIMIT 4096
 #define AJO_FS_HASH_CHUNK (64 * 1024)
 #define AJO_FS_WATCH_LIMIT 64
 #define AJO_FS_WATCH_MASK (IN_CREATE | IN_MODIFY | IN_CLOSE_WRITE | IN_MOVED_TO | \
@@ -126,6 +129,32 @@ static int ajo_fs_open_path(JSContext *ctx, AjoFsModule *module, const char *pat
 	if (!root) { return -1; }
 	fd = ajo_fs_open(root, relative, flags);
 	if (fd < 0) { JS_ThrowInternalError(ctx, "cannot resolve filesystem path within declared roots: %s", strerror(errno)); }
+	return fd;
+}
+
+static int ajo_fs_open_parent(JSContext *ctx, AjoFsModule *module,
+	const char *path, const char *operation, const char **base) {
+	AjoFsRoot *root; const char *relative, *slash, *parent_relative = ".";
+	char *parent = NULL; size_t length; int fd, saved;
+	root = ajo_fs_root(ctx, module, path, &relative);
+	if (!root) { return -1; }
+	if (!strcmp(relative, ".")) {
+		JS_ThrowTypeError(ctx, "%s path must name an entry beneath a declared root", operation); return -1;
+	}
+	slash = strrchr(relative, '/');
+	if (!slash) { *base = relative; }
+	else {
+		length = (size_t)(slash - relative); parent = malloc(length + 1);
+		if (!parent) { JS_ThrowOutOfMemory(ctx); return -1; }
+		memcpy(parent, relative, length); parent[length] = 0;
+		parent_relative = parent; *base = slash + 1;
+	}
+	fd = ajo_fs_open(root, parent_relative, O_RDONLY | O_DIRECTORY);
+	saved = errno; free(parent); errno = saved;
+	if (fd < 0) {
+		JS_ThrowInternalError(ctx, "cannot open %s parent directory within declared roots: %s",
+			operation, strerror(saved));
+	}
 	return fd;
 }
 
@@ -355,6 +384,113 @@ static JSValue ajo_fs_statfs(JSContext *ctx, JSValueConst this_value, int argc,
 	return object;
 }
 
+static int ajo_fs_name_compare(const void *left, const void *right) {
+	return strcmp(*(const char *const *)left, *(const char *const *)right);
+}
+
+static JSValue ajo_fs_list_directory(JSContext *ctx, JSValueConst this_value,
+	int argc, JSValueConst *argv, int magic, JSValueConst *data) {
+	AjoFsModule *module = JS_GetOpaque(data[0], ajo_fs_module_class); char *path = NULL;
+	char **names = NULL; struct dirent *entry; DIR *directory = NULL; struct stat info;
+	size_t count = 0, index; int fd = -1, saved; JSValue result = JS_UNDEFINED;
+	(void)this_value; (void)magic;
+	if (!module || argc != 1) { return JS_ThrowTypeError(ctx, "listDirectory requires a path"); }
+	if (ajo_fs_path_value(ctx, argv[0], "filesystem path", &path) < 0) { return JS_EXCEPTION; }
+	fd = ajo_fs_open_path(ctx, module, path, O_RDONLY | O_NONBLOCK); free(path); path = NULL;
+	if (fd < 0) { goto failed; }
+	if (fstat(fd, &info) < 0) {
+		saved = errno; JS_ThrowInternalError(ctx, "cannot inspect listDirectory path: %s", strerror(saved)); goto failed;
+	}
+	if (!S_ISDIR(info.st_mode)) { JS_ThrowTypeError(ctx, "listDirectory path must name a directory"); goto failed; }
+	directory = fdopendir(fd);
+	if (!directory) {
+		saved = errno; JS_ThrowInternalError(ctx, "cannot open directory stream: %s", strerror(saved)); goto failed;
+	}
+	fd = -1; names = calloc(AJO_FS_DIRECTORY_ENTRY_LIMIT, sizeof(*names));
+	if (!names) { JS_ThrowOutOfMemory(ctx); goto failed; }
+	for (;;) {
+		errno = 0; entry = readdir(directory);
+		if (!entry) {
+			if (errno) {
+				saved = errno; JS_ThrowInternalError(ctx, "cannot read directory entries: %s", strerror(saved)); goto failed;
+			}
+			break;
+		}
+		if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) { continue; }
+		if (count == AJO_FS_DIRECTORY_ENTRY_LIMIT) {
+			JS_ThrowRangeError(ctx, "directory contains more than 4096 entries"); goto failed;
+		}
+		names[count] = strdup(entry->d_name);
+		if (!names[count]) { JS_ThrowOutOfMemory(ctx); goto failed; }
+		count++;
+	}
+	if (closedir(directory) < 0) {
+		saved = errno; directory = NULL;
+		JS_ThrowInternalError(ctx, "cannot close directory stream: %s", strerror(saved)); goto failed;
+	}
+	directory = NULL; qsort(names, count, sizeof(*names), ajo_fs_name_compare);
+	result = JS_NewArray(ctx); if (JS_IsException(result)) { goto failed; }
+	for (index = 0; index < count; index++) {
+		JSValue name = JS_NewString(ctx, names[index]);
+		if (JS_IsException(name) || JS_SetPropertyUint32(ctx, result, (uint32_t)index, name) < 0) {
+			goto failed;
+		}
+	}
+	for (index = 0; index < count; index++) { free(names[index]); }
+	free(names); return result;
+failed:
+	if (directory) { closedir(directory); } if (fd >= 0) { close(fd); }
+	for (index = 0; index < count; index++) { free(names[index]); }
+	free(names); free(path); JS_FreeValue(ctx, result); return JS_EXCEPTION;
+}
+
+static JSValue ajo_fs_make_directory(JSContext *ctx, JSValueConst this_value,
+	int argc, JSValueConst *argv, int magic, JSValueConst *data) {
+	AjoFsModule *module = JS_GetOpaque(data[0], ajo_fs_module_class); char *path = NULL;
+	const char *base; int directory = -1, saved;
+	(void)this_value; (void)magic;
+	if (!module || argc != 1) { return JS_ThrowTypeError(ctx, "makeDirectory requires a path"); }
+	if (ajo_fs_path_value(ctx, argv[0], "filesystem path", &path) < 0) { return JS_EXCEPTION; }
+	directory = ajo_fs_open_parent(ctx, module, path, "makeDirectory", &base);
+	if (directory < 0) { goto failed; }
+	if (mkdirat(directory, base, 0700) < 0) {
+		saved = errno;
+		if (saved == EEXIST) { JS_ThrowInternalError(ctx, "makeDirectory destination already exists"); }
+		else { JS_ThrowInternalError(ctx, "cannot create directory: %s", strerror(saved)); }
+		goto failed;
+	}
+	if (fsync(directory) < 0) {
+		saved = errno; JS_ThrowInternalError(ctx, "cannot sync makeDirectory parent directory: %s", strerror(saved)); goto failed;
+	}
+	close(directory); free(path); return JS_UNDEFINED;
+failed:
+	if (directory >= 0) { close(directory); } free(path); return JS_EXCEPTION;
+}
+
+static JSValue ajo_fs_remove_file(JSContext *ctx, JSValueConst this_value,
+	int argc, JSValueConst *argv, int magic, JSValueConst *data) {
+	AjoFsModule *module = JS_GetOpaque(data[0], ajo_fs_module_class); char *path = NULL;
+	const char *base; struct stat info; int directory = -1, saved;
+	(void)this_value; (void)magic;
+	if (!module || argc != 1) { return JS_ThrowTypeError(ctx, "removeFile requires a path"); }
+	if (ajo_fs_path_value(ctx, argv[0], "filesystem path", &path) < 0) { return JS_EXCEPTION; }
+	directory = ajo_fs_open_parent(ctx, module, path, "removeFile", &base);
+	if (directory < 0) { goto failed; }
+	if (fstatat(directory, base, &info, AT_SYMLINK_NOFOLLOW) < 0) {
+		saved = errno; JS_ThrowInternalError(ctx, "cannot inspect removeFile path: %s", strerror(saved)); goto failed;
+	}
+	if (!S_ISREG(info.st_mode)) { JS_ThrowTypeError(ctx, "removeFile path must name a regular file"); goto failed; }
+	if (unlinkat(directory, base, 0) < 0) {
+		saved = errno; JS_ThrowInternalError(ctx, "cannot remove file: %s", strerror(saved)); goto failed;
+	}
+	if (fsync(directory) < 0) {
+		saved = errno; JS_ThrowInternalError(ctx, "cannot sync removeFile parent directory: %s", strerror(saved)); goto failed;
+	}
+	close(directory); free(path); return JS_UNDEFINED;
+failed:
+	if (directory >= 0) { close(directory); } free(path); return JS_EXCEPTION;
+}
+
 static void ajo_fs_watcher_unlink(AjoFsWatcher *watcher) {
 	AjoFsWatcher **link;
 	if (!watcher->module) { return; }
@@ -467,10 +603,20 @@ failed:
 	free(path); JS_FreeValue(ctx, result); JS_FreeValue(ctx, disposer); JS_FreeValue(ctx, handle); return JS_EXCEPTION;
 }
 
+static int ajo_fs_write_full(int fd, const uint8_t *bytes, size_t length) {
+	size_t offset = 0; ssize_t count; int saved;
+	while (offset < length) {
+		do { count = write(fd, bytes + offset, length - offset); } while (count < 0 && errno == EINTR);
+		if (count <= 0) { saved = count < 0 ? errno : EIO; errno = saved; return -1; }
+		offset += (size_t)count;
+	}
+	return 0;
+}
+
 static int ajo_fs_atomic(JSContext *ctx, AjoFsModule *module, const char *path,
 	const uint8_t *bytes, size_t length) {
-	char *parent = NULL; const char *base; size_t parent_length, offset = 0;
-	char temp[80]; int directory = -1, fd = -1, saved, attempt, published = 0; ssize_t count;
+	char *parent = NULL; const char *base; size_t parent_length;
+	char temp[80]; int directory = -1, fd = -1, saved, attempt, published = 0;
 	if (length > AJO_FS_BYTE_LIMIT) { JS_ThrowRangeError(ctx, "atomic write exceeds 8388608 bytes"); goto failed; }
 	base = strrchr(path, '/');
 	if (!base || !base[1]) { JS_ThrowTypeError(ctx, "atomic write path must name a file"); goto failed; }
@@ -487,10 +633,8 @@ static int ajo_fs_atomic(JSContext *ctx, AjoFsModule *module, const char *path,
 		if (fd >= 0 || errno != EEXIST) { break; }
 	}
 	if (fd < 0) { saved = errno; JS_ThrowInternalError(ctx, "cannot create atomic temporary file: %s", strerror(saved)); goto failed; }
-	while (offset < length) {
-		do { count = write(fd, bytes + offset, length - offset); } while (count < 0 && errno == EINTR);
-		if (count <= 0) { saved = count < 0 ? errno : EIO; JS_ThrowInternalError(ctx, "cannot write atomic temporary file: %s", strerror(saved)); goto failed_temp; }
-		offset += (size_t)count;
+	if (ajo_fs_write_full(fd, bytes, length) < 0) {
+		saved = errno; JS_ThrowInternalError(ctx, "cannot write atomic temporary file: %s", strerror(saved)); goto failed_temp;
 	}
 	if (fsync(fd) < 0) {
 		saved = errno; close(fd); fd = -1;
@@ -540,6 +684,61 @@ static JSValue ajo_fs_write_bytes_atomic(JSContext *ctx, JSValueConst this_value
 	free(path); return result < 0 ? JS_EXCEPTION : JS_UNDEFINED;
 }
 
+static JSValue ajo_fs_write_bytes_create(JSContext *ctx, JSValueConst this_value,
+	int argc, JSValueConst *argv, int magic, JSValueConst *data) {
+	AjoFsModule *module = JS_GetOpaque(data[0], ajo_fs_module_class); char *path = NULL;
+	const char *base; const uint8_t *bytes; size_t length; JSValue cause;
+	int directory = -1, fd = -1, saved;
+	(void)this_value; (void)magic;
+	if (!module || argc != 2 || JS_GetTypedArrayType(argv[1]) != JS_TYPED_ARRAY_UINT8) {
+		return JS_ThrowTypeError(ctx, "writeBytesCreate requires a path and Uint8Array");
+	}
+	if (ajo_fs_path_value(ctx, argv[0], "filesystem path", &path) < 0) { return JS_EXCEPTION; }
+	bytes = JS_GetUint8Array(ctx, &length, argv[1]);
+	if (!bytes && JS_HasException(ctx)) { goto failed; }
+	if (length > AJO_FS_BYTE_LIMIT) {
+		JS_ThrowRangeError(ctx, "create write exceeds 8388608 bytes"); goto failed;
+	}
+	directory = ajo_fs_open_parent(ctx, module, path, "writeBytesCreate", &base);
+	if (directory < 0) { goto failed; }
+	fd = openat(directory, base, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+	if (fd < 0) {
+		saved = errno;
+		if (saved == EEXIST) { JS_ThrowInternalError(ctx, "writeBytesCreate destination already exists"); }
+		else { JS_ThrowInternalError(ctx, "cannot create file: %s", strerror(saved)); }
+		goto failed;
+	}
+	if (ajo_fs_write_full(fd, bytes, length) < 0) {
+		saved = errno; JS_ThrowInternalError(ctx, "cannot write created file: %s", strerror(saved)); goto failed_created;
+	}
+	if (fsync(fd) < 0) {
+		saved = errno; JS_ThrowInternalError(ctx, "cannot sync created file: %s", strerror(saved)); goto failed_created;
+	}
+	if (close(fd) < 0) {
+		saved = errno; fd = -1;
+		JS_ThrowInternalError(ctx, "cannot close created file: %s", strerror(saved)); goto failed_created;
+	}
+	fd = -1;
+	if (fsync(directory) < 0) {
+		saved = errno; JS_ThrowInternalError(ctx, "cannot sync writeBytesCreate parent directory: %s", strerror(saved)); goto failed_created;
+	}
+	close(directory); free(path); return JS_UNDEFINED;
+failed_created:
+	if (fd >= 0) { close(fd); fd = -1; }
+	if (unlinkat(directory, base, 0) < 0) {
+		saved = errno;
+		if (JS_HasException(ctx)) { cause = JS_GetException(ctx); JS_FreeValue(ctx, cause); }
+		JS_ThrowInternalError(ctx, "cannot remove partial created file: %s", strerror(saved));
+	} else if (fsync(directory) < 0) {
+		saved = errno;
+		if (JS_HasException(ctx)) { cause = JS_GetException(ctx); JS_FreeValue(ctx, cause); }
+		JS_ThrowInternalError(ctx, "cannot sync removal of partial created file: %s", strerror(saved));
+	}
+failed:
+	if (fd >= 0) { close(fd); } if (directory >= 0) { close(directory); }
+	free(path); return JS_EXCEPTION;
+}
+
 static void ajo_fs_shutdown(void *opaque) {
 	AjoFsModule *module = opaque; module->shutdown_registered = 0;
 	while (module->watchers) { ajo_fs_watcher_stop(module->watchers, 1); }
@@ -578,27 +777,31 @@ static const JSClassDef ajo_fs_watcher_definition = {
 };
 
 static int ajo_fs_exports(JSContext *ctx, JSModuleDef *definition) {
-	JSValue holder = JS_GetModulePrivateValue(ctx, definition), functions[11]; size_t index;
+	JSValue holder = JS_GetModulePrivateValue(ctx, definition), functions[15]; size_t index;
 	static const char *const names[] = {
 		AJO_FS_READ_TEXT_EXPORT, AJO_FS_READ_RANGE_EXPORT, AJO_FS_READ_BYTES_EXPORT,
 		AJO_FS_SHA256_FILE_EXPORT, AJO_FS_STAT_EXPORT, AJO_FS_STATFS_EXPORT,
+		AJO_FS_LIST_DIRECTORY_EXPORT, AJO_FS_MAKE_DIRECTORY_EXPORT, AJO_FS_REMOVE_FILE_EXPORT,
 		AJO_FS_WATCH_DIRECTORY_EXPORT, AJO_FS_WRITE_ATOMIC_EXPORT, AJO_FS_WRITE_BYTES_ATOMIC_EXPORT,
+		AJO_FS_WRITE_BYTES_CREATE_EXPORT,
 		AJO_FS_DIFF_PAGES_EXPORT, AJO_FS_APPLY_PAGES_EXPORT,
 	};
 	JSCFunctionData *calls[] = { ajo_fs_read, ajo_fs_read_range, ajo_fs_read_bytes,
-		ajo_fs_sha256_file, ajo_fs_stat, ajo_fs_statfs, ajo_fs_watch,
-		ajo_fs_write_atomic, ajo_fs_write_bytes_atomic, ajo_diff_pages, ajo_apply_pages };
-	int lengths[] = {2, 3, 3, 1, 1, 1, 2, 2, 2, 3, 3};
+		ajo_fs_sha256_file, ajo_fs_stat, ajo_fs_statfs, ajo_fs_list_directory,
+		ajo_fs_make_directory, ajo_fs_remove_file, ajo_fs_watch,
+		ajo_fs_write_atomic, ajo_fs_write_bytes_atomic, ajo_fs_write_bytes_create,
+		ajo_diff_pages, ajo_apply_pages };
+	int lengths[] = {2, 3, 3, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3};
 	if (JS_IsException(holder)) { return -1; }
-	for (index = 0; index < 11; index++) { functions[index] = JS_UNDEFINED; }
-	for (index = 0; index < 11; index++) {
+	for (index = 0; index < 15; index++) { functions[index] = JS_UNDEFINED; }
+	for (index = 0; index < 15; index++) {
 		functions[index] = JS_NewCFunctionData2(ctx, calls[index], names[index], lengths[index], 0, 1, (JSValueConst *)&holder);
 		if (JS_IsException(functions[index]) || JS_SetModuleExport(ctx, definition, names[index], functions[index]) < 0) { goto failed; }
 		functions[index] = JS_UNDEFINED;
 	}
 	JS_FreeValue(ctx, holder); return 0;
 failed:
-	for (index = 0; index < 11; index++) { JS_FreeValue(ctx, functions[index]); }
+	for (index = 0; index < 15; index++) { JS_FreeValue(ctx, functions[index]); }
 	JS_FreeValue(ctx, holder); return -1;
 }
 

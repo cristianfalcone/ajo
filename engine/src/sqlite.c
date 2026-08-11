@@ -350,8 +350,8 @@ static JSValue ajo_sqlite_backup(JSContext *ctx, JSValueConst this_value, int ar
 	if (!length || memchr(path, '\0', length) || !strcmp(path, ":memory:")) {
 		JS_FreeCString(ctx, path); return JS_ThrowTypeError(ctx, "backup destination must be a non-empty file path without NUL");
 	}
-	/* SQLITE_OPEN_EXCLUSIVE is VFS-only; reserve the name atomically. */
-	fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
+	/* SQLITE_OPEN_EXCLUSIVE is VFS-only; reserve the name atomically and privately. */
+	fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
 	if (fd < 0) {
 		saved = errno;
 		error = saved == EEXIST ? JS_ThrowInternalError(ctx, "backup destination already exists: %s", path) :
