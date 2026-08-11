@@ -1,5 +1,9 @@
 FROM scratch
 COPY ajo-engine /bin/ajo-engine
 COPY ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
-USER 1000
+# uid AND gid: with no /etc/passwd in a scratch image, `USER 1000` alone runs
+# the process with gid 0, which maps outside the group deploy grants read on
+# the log leaf -- measured on podman 5.8: gid 1000 reads conmon's 0640 log
+# through the setgid directory, gid 0 cannot.
+USER 1000:1000
 ENTRYPOINT ["/bin/ajo-engine"]

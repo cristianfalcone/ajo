@@ -304,6 +304,15 @@ grep -Fq "chgrp 1000 '/var/lib/ajo-logs/admin' && chmod 2755 '/var/lib/ajo-logs/
 	fail 'deploy did not make the log directory setgid inside the user namespace'
 ok 'deploy prepares the log leaf so the admin mapped uid can read what conmon writes'
 
+# The read grant lands on the App's GID -- and a scratch image has no
+# /etc/passwd, so `USER 1000` alone runs the process with gid 0, outside the
+# group the directory grants (measured, podman 5.8: gid 1000 reads conmon's
+# 0640 file, gid 0 cannot; live 2026-08-10 as the Logs tab's "no log file").
+# The base image every tenant inherits from must pin BOTH halves.
+grep -Fqx 'USER 1000:1000' "$test_dir/../.oci/base/Containerfile" ||
+	fail 'the base image does not pin USER 1000:1000, so the log grant misses its gid'
+ok 'the base image runs tenants as 1000:1000 so the log grant lands'
+
 # The typed-ops capability is a mount, not a flag the host-side agent could be
 # talked into. A plain deploy must not carry it -- an App that never asked has
 # no path to the agent at all. The logs tree rides the same bundle: a plain
