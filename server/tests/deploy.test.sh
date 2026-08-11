@@ -270,6 +270,16 @@ grep -Eq 'chown (1000:1000|-R )?[^ ]*/var/lib/ajo-data' "$calls" &&
 	fail 'deploy chowned the App data directory outside the user namespace'
 ok 'deploy hands the data directory to the uid the App really writes as'
 
+# The disk decision happens before even the stable port claim changes state,
+# and it is the root helper's published free-block/free-inode measurement.
+floor_at=$(grep -n 'app-boundary floor deploy' "$calls" | head -1 | cut -d: -f1)
+claim_at=$(grep -n "port-claim 'admin'" "$calls" | head -1 | cut -d: -f1)
+copy_at=$(grep -n '^scp ' "$calls" | head -1 | cut -d: -f1)
+[ -n "$floor_at" ] && [ -n "$claim_at" ] && [ -n "$copy_at" ] &&
+	[ "$floor_at" -lt "$claim_at" ] && [ "$floor_at" -lt "$copy_at" ] ||
+	fail 'deploy did not prove the storage floor before changing or copying state'
+ok 'deploy proves the published storage floor before the port claim and upload'
+
 # The recommended fix for the uid problem everywhere on the internet, and a
 # privilege escalation here: uid 1000 on this host is ajo-ops, which holds
 # passwordless doas to root.

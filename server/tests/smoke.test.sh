@@ -101,6 +101,7 @@ unsealed_log=$test_root/unsealed.serial.log
 early_seal_log=$test_root/early-seal.serial.log
 printf '%s\r\n' \
 	' * Establish Ajo host identity and Owner access ...[ajo] access-ready instance_id=123456789 hostname=ajo-server authorized_key_count=1' \
+	'[ajo] resource-boundaries-ready cgroup=memory,cpu,pids storage_floor=measured' \
 	'[ajo] metadata-sealed uid=1000 address=169.254.169.254' \
 	'[ajo] host-ready growth_occurred=yes filesystem_size_bytes=2147483648' \
 	'[ajo] result=ready machine_id=0123456789abcdef0123456789abcdef host_key_fingerprint=SHA256:fixture instance_id=123456789 hostname=ajo-server authorized_key_count=1' \
@@ -510,6 +511,7 @@ guest_answer() {
 		*'nginx status'*) printf '%s' "$guest_nginx_service" ;;
 		*'nginx -t'*) printf '%s' "$guest_nginx_test" ;;
 		*run-parts*) printf '%s' "$guest_periodic" ;;
+		*'app-boundary floor deploy'*) printf '%s' "$guest_storage_projection" ;;
 		*VmRSS*) printf '%s' "$guest_processes" ;;
 		*'df -Pk'*) printf '%s' "$guest_filesystem" ;;
 	esac
@@ -616,6 +618,16 @@ arrange_healthy_guest() {
 	minted_fingerprint=$smoke_fingerprint
 	guest_probe_status_line='HTTP/1.1 503 Service Temporarily Unavailable'
 	guest_unknown_status=1
+	guest_storage_projection='schema	ajo.storage.state/v1
+generated	1786406400
+context	deploy
+result	ready
+free_kib	1048576
+free_inodes	100000
+required_free_kib	1048576
+required_free_inodes	24576
+host_floor_kib	524288
+host_floor_inodes	8192'
 	minted_line=AJOSMOKEFIXTURE
 	guest_processes=$healthy_processes
 	guest_filesystem='Filesystem 1024-blocks Used Available Capacity Mounted on
@@ -764,6 +776,45 @@ expect_reject \
 	"$ready_log" \
 	'[ajo] [error] fixture boot periodic run did not reach the renewal wrapper' \
 	assert_renewal_fails_closed \
+	'fixture boot'
+
+arrange_healthy_guest
+expect_accept \
+	'assert_storage_floor accepts mounted free-block and free-inode headroom' \
+	"$ready_log" \
+	assert_storage_floor \
+	'fixture boot'
+arrange_healthy_guest
+guest_storage_projection='schema	ajo.storage.state/v1
+generated	1786406400
+context	deploy
+result	refused
+reason	free_space_below_reserve
+host_floor_kib	524288
+host_floor_inodes	8192'
+expect_reject \
+	'assert_storage_floor rejects a floor helper that did not publish ready' \
+	"$ready_log" \
+	'[ajo] [error] fixture boot did not enforce and publish the host storage floor' \
+	assert_storage_floor \
+	'fixture boot'
+arrange_healthy_guest
+guest_storage_projection=$(printf '%s\n' "$guest_storage_projection" |
+	sed 's/^required_free_kib	1048576$/required_free_kib	524288/')
+expect_reject \
+	'assert_storage_floor rejects deploy admission that omits write headroom' \
+	"$ready_log" \
+	'[ajo] [error] fixture boot did not enforce and publish the host storage floor' \
+	assert_storage_floor \
+	'fixture boot'
+arrange_healthy_guest
+guest_storage_projection=$(printf '%s\n' "$guest_storage_projection" |
+	sed 's/^required_free_inodes	24576$/required_free_inodes	8192/')
+expect_reject \
+	'assert_storage_floor rejects deploy admission that omits inode headroom' \
+	"$ready_log" \
+	'[ajo] [error] fixture boot did not enforce and publish the host storage floor' \
+	assert_storage_floor \
 	'fixture boot'
 
 arrange_healthy_guest

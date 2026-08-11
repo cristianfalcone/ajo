@@ -453,22 +453,31 @@ assert_access_result() {
 	then
 		die "$result_label did not report access-ready"
 	fi
+	if ! grep -Fq -- \
+		'[ajo] resource-boundaries-ready cgroup=memory,cpu,pids storage_floor=measured' \
+		"$result_log"
+	then
+		die "$result_label did not report cgroup and storage-floor readiness"
+	fi
 	if ! awk '
 		{
 			line = $0
 			sub(/\r$/, "", line)
 			if (index(line, "[ajo] access-ready"))
 				access_ready = NR
+			if (index(line, "[ajo] resource-boundaries-ready"))
+				boundaries_ready = NR
 			if (index(line, "[ajo] host-ready"))
 				host_ready = NR
 		}
 		END {
-			exit access_ready && host_ready &&
-				access_ready < host_ready ? 0 : 1
+			exit access_ready && boundaries_ready && host_ready &&
+				access_ready < boundaries_ready &&
+				boundaries_ready < host_ready ? 0 : 1
 		}
 	' "$result_log"
 	then
-		die "$result_label did not order access-ready before host-ready"
+		die "$result_label did not order access, resource boundaries and host-ready"
 	fi
 }
 
@@ -644,6 +653,26 @@ assert_owner_can_log_in() {
 		sleep 2
 	done
 	die "$login_label did not accept the Owner key over SSH"
+}
+
+# A mounted guest proves the free-block and free-inode admission decision with
+# the same helper deploy and backup call. This is a filesystem headroom check,
+# not a per-tenant storage ceiling.
+assert_storage_floor() {
+	storage_label=$1
+	storage_projection=$(guest_run 'doas /usr/local/libexec/ajo/app-boundary floor deploy >/dev/null && doas cat /var/lib/ajo-state/storage/last.tsv')
+	printf '%s\n' "$storage_projection" | awk -F '\t' '
+		$1 == "schema" && $2 == "ajo.storage.state/v1" { schema++ }
+		$1 == "context" && $2 == "deploy" { context++ }
+		$1 == "result" && $2 == "ready" { ready++ }
+		$1 == "required_free_kib" && $2 == "1048576" { required_blocks++ }
+		$1 == "required_free_inodes" && $2 == "24576" { required_inodes++ }
+		$1 == "host_floor_kib" && $2 == "524288" { blocks++ }
+		$1 == "host_floor_inodes" && $2 == "8192" { inodes++ }
+		END { exit schema == 1 && context == 1 && ready == 1 &&
+			required_blocks == 1 && required_inodes == 1 &&
+			blocks == 1 && inodes == 1 ? 0 : 1 }
+	' || die "$storage_label did not enforce and publish the host storage floor"
 }
 
 # And the other half of B4: root stays shut, and the only method the server will
@@ -864,6 +893,7 @@ assert_ingress_contract() {
 	assert_ingress_answers "$ingress_label" "$metadata_hostname"
 
 	assert_owner_can_log_in "$ingress_label"
+	assert_storage_floor "$ingress_label"
 	assert_ssh_offers_keys_only "$ingress_label"
 	assert_ops_agent_answers "$ingress_label"
 	assert_renewal_is_scheduled "$ingress_label"
@@ -910,6 +940,7 @@ plant_tls_material() {
 assert_foreign_tls_discarded() {
 	discard_label=$1
 	assert_owner_can_log_in "$discard_label"
+	assert_storage_floor "$discard_label"
 	case $(guest_run 'test -e /etc/nginx/http.d/20-tls.conf && printf STILL-THERE') in
 		*STILL-THERE*) die "$discard_label kept a TLS site issued to another host" ;;
 	esac
@@ -1545,6 +1576,7 @@ assert_guest_budgets() {
 	done <<EOF
 $guest_budgets
 EOF
+	assert_storage_floor "$budgets_label"
 }
 
 run_fault_boot() {

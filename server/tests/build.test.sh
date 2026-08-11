@@ -281,6 +281,19 @@ mkdir -p \
 	"$guest_root/usr/local" \
 	"$guest_root/usr/sbin" \
 	"$guest_root/var/lib"
+# Alpine's nginx package owns the main-context and events-context skeleton.
+# The sealed image keeps that skeleton but pins the shared ingress FD budget,
+# so the fixture has to carry the two shipped seams the configurator edits.
+printf '%s\n' \
+	'user nginx;' \
+	'worker_processes auto;' \
+	'events {' \
+	'	worker_connections 1024;' \
+	'}' \
+	'http {' \
+	'	include /etc/nginx/http.d/*.conf;' \
+	'}' > "$guest_root/etc/nginx/nginx.conf"
+chmod 0644 "$guest_root/etc/nginx/nginx.conf"
 # The seal refuses to build unless these exist, because the only symptom of a
 # wrong path was a booted host degrading with metadata_route_seal_failed.
 for seal_binary in iptables iptables-save nginx; do
@@ -333,6 +346,8 @@ real_stat=$(command -v stat) ||
 chown() {
 	if [ "$#" -eq 2 ] && [ "$1" = '0:0' ]; then
 		case $2 in
+			"$AJO_TEST_GUEST_ROOT/etc/nginx/nginx.conf.ajo" | \
+				"$AJO_TEST_GUEST_ROOT/etc/ajo-resource-limits.conf" | \
 			"$AJO_TEST_GUEST_ROOT/etc/subuid" | \
 				"$AJO_TEST_GUEST_ROOT/etc/subgid" | \
 				"$AJO_TEST_GUEST_ROOT/etc/local.d/mount-rshared.start" | \
@@ -341,6 +356,7 @@ chown() {
 				"$AJO_TEST_GUEST_ROOT/etc/modules" | \
 				"$AJO_TEST_GUEST_ROOT/etc/iptables/rules-save" | \
 				"$AJO_TEST_GUEST_ROOT/etc/nginx/http.d/00-default.conf" | \
+				"$AJO_TEST_GUEST_ROOT/etc/nginx/http.d/01-connection-limits.conf" | \
 				"$AJO_TEST_GUEST_ROOT/etc/conf.d/nginx" | \
 				"$AJO_TEST_GUEST_ROOT/etc/conf.d/ntpd" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/renew-cert" | \
@@ -353,6 +369,7 @@ chown() {
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/port-claim" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/app-vhost" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/app-launch" | \
+				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/app-boundary" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/ops-agent" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/contain-apps" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/backup-apps" | \
@@ -375,6 +392,7 @@ stat() {
 		[ "$2" = '%u:%g:%a' ] &&
 		[ "$3" = '--' ]; then
 		case $4 in
+			"$AJO_TEST_GUEST_ROOT/etc/nginx/nginx.conf" | \
 			"$AJO_TEST_GUEST_ROOT/etc/subuid" | \
 				"$AJO_TEST_GUEST_ROOT/etc/subgid" | \
 				"$AJO_TEST_GUEST_ROOT/etc/local.d/mount-rshared.start" | \
@@ -383,6 +401,7 @@ stat() {
 				"$AJO_TEST_GUEST_ROOT/etc/modules" | \
 				"$AJO_TEST_GUEST_ROOT/etc/iptables/rules-save" | \
 				"$AJO_TEST_GUEST_ROOT/etc/nginx/http.d/00-default.conf" | \
+				"$AJO_TEST_GUEST_ROOT/etc/nginx/http.d/01-connection-limits.conf" | \
 				"$AJO_TEST_GUEST_ROOT/etc/conf.d/nginx" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/renew-cert" | \
 				"$AJO_TEST_GUEST_ROOT/etc/periodic/daily/ajo-renew-cert" | \
@@ -794,22 +813,24 @@ first_boot_order=$(
 	awk '
 		index($0, "[ajo] access-ready") { access_ready = NR }
 		$0 == "if ! grow_root_filesystem; then" { grow = NR }
+		index($0, "app-boundary initialize") { boundaries = NR }
 		$0 == "if ! publish_receipt ready '\'''\''; then" { ready = NR }
 		END {
-			if (access_ready && grow && ready)
-				print access_ready "|" grow "|" ready
+			if (access_ready && grow && boundaries && ready)
+				print access_ready "|" grow "|" boundaries "|" ready
 			else
 				exit 1
 		}
 	' "$guest_root/usr/local/libexec/ajo/first-boot"
 ) || fail 'cannot inspect sealed image first-boot ordering'
-IFS='|' read -r access_ready_line grow_line ready_line <<EOF
+IFS='|' read -r access_ready_line grow_line boundaries_line ready_line <<EOF
 $first_boot_order
 EOF
 if [ "$access_ready_line" -ge "$grow_line" ] ||
-	[ "$grow_line" -ge "$ready_line" ]
+	[ "$grow_line" -ge "$boundaries_line" ] ||
+	[ "$boundaries_line" -ge "$ready_line" ]
 then
-	fail 'sealed image does not order access-ready before grow before host-ready'
+	fail 'sealed image does not order access-ready before grow, boundaries and host-ready'
 fi
 post_access_degrade_body=$(function_body degrade_after_access) ||
 	fail 'cannot inspect sealed image post-access degradation'
@@ -1049,7 +1070,7 @@ grep -Fq '/usr/local/libexec/ajo/apps-projection || true' "$ops_agent" ||
 # Literal source text under test, not expansions here.
 # shellcheck disable=SC2016
 {
-	grep -Fq '[ "$verb" != remove ] || podman_verb=rm' "$ops_agent" ||
+	grep -Fq "[ \"\$verb\" != remove ] || podman_verb='rm'" "$ops_agent" ||
 		fail 'the ops agent does not map remove to podman rm'
 	grep -Fq 'timeout 60 podman "$podman_verb" "$app"' "$ops_agent" ||
 		fail 'the ops agent execution line is not the pinned bounded form'
@@ -1109,6 +1130,10 @@ assert_mode "$guest_root/var/lib/ajo-env" 700
 		fail 'the launcher does not read the host-owned env file'
 	grep -Fq 'env_flag="--env-file $env_file "' "$app_launcher" ||
 		fail 'the launcher does not hand the env file to podman'
+	grep -Fq "admin) platform_env='--env TRUST_PROXY=true ' ;;" "$app_launcher" ||
+		fail 'the sealed admin launch does not trust its loopback proxy'
+	grep -Fq '$env_flag$platform_env$ops_mount--mount' "$app_launcher" ||
+		fail 'the host-owned admin environment does not override the optional env file'
 	grep -Fq 'must be mode 0600' "$app_launcher" ||
 		fail 'a world-readable env file would still launch'
 	grep -Fq 'is not a regular file' "$app_launcher" ||
@@ -1163,6 +1188,8 @@ grep -Fq 'the rendered block does not validate, removed' "$app_vhost" ||
 	fail 'the app vhost does not withdraw a failed candidate'
 grep -Fq 'proxy_buffering off;' "$app_vhost" ||
 	fail 'the app vhost buffers the SSE stream'
+grep -Fq 'limit_conn ajo_per_ip 256;' "$app_vhost" ||
+	fail 'an App vhost can hold unbounded ingress connections per client'
 grep -Fq 'eval' "$app_vhost" &&
 	fail 'the app vhost contains an eval' || :
 
@@ -1254,11 +1281,15 @@ case $render_app_port in
 esac
 render_body=$(function_body render_ingress_site) ||
 	fail 'cannot inspect the rendered ingress site'
+# Source text matched literally, not expansions in this test process.
+# shellcheck disable=SC2016
 for render_directive in \
 	"proxy_pass http://127.0.0.1:$render_app_port;" \
 	'error_page 502 504 = @absent;' \
 	'return 503;' \
-	'alias /var/www/acme/;'
+	'alias /var/www/acme/;' \
+	'limit_conn ajo_per_ip 32;' \
+	'proxy_set_header X-Forwarded-For \$remote_addr;'
 do
 	printf '%s\n' "$render_body" | grep -Fq "$render_directive" ||
 		fail "first boot ingress site omits: $render_directive"
@@ -1269,6 +1300,10 @@ done
 # it takes a certificate authority fetching that exact URL to find out.
 printf '%s\n' "$render_body" | grep -Fq 'root /var/www/acme' &&
 	fail 'the ACME challenge location uses root, which 404s the token'
+printf '%s\n' "$render_body" | grep -Fq "\$proxy_add_x_forwarded_for" &&
+	fail 'the admin proxy appends an attacker-supplied X-Forwarded-For value'
+grep -Fq "\$proxy_add_x_forwarded_for" "$image_subject" &&
+	fail 'an nginx proxy trusts an attacker-supplied X-Forwarded-For chain'
 
 # discard_foreign_tls decides by matching one line of a file another program
 # wrote, so the two have to be pinned together. If renew-cert ever reindents its
@@ -1341,7 +1376,10 @@ renew_source=$guest_root/usr/local/libexec/ajo/renew-cert
 for renew_property in \
 	'acme-client $name_force -f "$renew_config" "$domain_name"' \
 	'ssl_certificate /etc/ssl/ajo/$block_name.pem;' \
-	'nginx -s reload'
+	'nginx -s reload' \
+	'limit_conn ajo_per_ip $block_connections;' \
+	'[ "$block_port" = 8080 ] && block_connections=32' \
+	'proxy_set_header X-Forwarded-For \$remote_addr;'
 do
 	grep -Fq -- "$renew_property" "$renew_source" ||
 		fail "guest renewal wrapper omits: $renew_property"
@@ -1472,10 +1510,10 @@ grep -Fq "su -s /bin/ash ajo-ops" \
 # Literal source text under test, not expansions here.
 # shellcheck disable=SC2016
 {
-	grep -Fq -- 'podman update --restart=no "$app"' \
+	grep -Fq -- '--restart=no "$app"' \
 		"$guest_root/usr/local/libexec/ajo/ops-agent" ||
 		fail 'a typed stop does not record the operator intent'
-	grep -Fq -- 'podman update --restart=always "$app"' \
+	grep -Fq -- 'podman update --restart=always' \
 		"$guest_root/usr/local/libexec/ajo/ops-agent" ||
 		fail 'a typed start does not clear the stop record'
 }
@@ -1483,27 +1521,121 @@ grep -Fq -- '--restart=always' \
 	"$guest_root/usr/local/libexec/ajo/app-launch" ||
 	fail 'the launcher does not mark Apps for relaunch after a reboot'
 
-# The containment sweep (cgroups experiment, 2026-08-08): rootless podman
-# drops --memory silently on this host, so containment is root's hand -- a
-# once-a-minute reconciler over podman ps, one authority for every path a
-# container starts by. The pins hold the load-bearing pieces: the ceiling
-# judged by reading it back, the operator boundary, the tree migration,
-# and the schedule.
+# Resource boundaries: rootless podman drops cgroup limits on this host, so
+# app-boundary is the one root authority. app-launch creates the process,
+# proves all three cgroup values and membership, and only then emits the
+# container ID. The same helper publishes plain filesystem headroom decisions.
+resource_config=$guest_root/etc/ajo-resource-limits.conf
+boundary_source=$guest_root/usr/local/libexec/ajo/app-boundary
+assert_mode "$resource_config" 644
+assert_mode "$boundary_source" 755
+assert_mode "$guest_root/var/lib/ajo-state/storage" 755
+for resource_contract in \
+	'AJO_APP_MEMORY_MAX=268435456' \
+	"AJO_APP_CPU_MAX='50000 100000'" \
+	'AJO_APP_PIDS_MAX=128' \
+	'AJO_HOST_FREE_KIB_FLOOR=524288' \
+	'AJO_HOST_FREE_INODE_FLOOR=8192' \
+	'AJO_DEPLOY_WRITE_KIB_HEADROOM=524288' \
+	'AJO_DEPLOY_WRITE_INODE_HEADROOM=16384' \
+	'AJO_BACKUP_WRITE_KIB_HEADROOM=589824' \
+	'AJO_BACKUP_WRITE_INODE_HEADROOM=128'
+do
+	grep -Fqx "$resource_contract" "$resource_config" ||
+		fail "the named resource contract omits: $resource_contract"
+done
+# Literal helper source under test, not expansions here.
+# shellcheck disable=SC2016
+{
+	grep -Fq 'while [ "$migration_pass" -lt 8 ]' "$boundary_source" ||
+		fail 'process-tree migration has no bounded convergence proof'
+	grep -Fq "podman stop --time 5 '\$stop_app_name'" "$boundary_source" ||
+		fail 'the root boundary does not stop a process tree it could not contain'
+	grep -Fq 'schema\tajo.storage.state/v1' "$boundary_source" ||
+		fail 'storage floor decisions are not published'
+	grep -Fq 'free_space_below_reserve' "$boundary_source" ||
+		fail 'low free blocks are not refused by name'
+	grep -Fq 'free_inodes_below_reserve' "$boundary_source" ||
+		fail 'low free inodes are not refused by name'
+	grep -Fq 'write_kib=$AJO_DEPLOY_WRITE_KIB_HEADROOM' "$boundary_source" ||
+		fail 'deploy admission does not preserve its filesystem headroom'
+	grep -Fq 'write_inodes=$AJO_DEPLOY_WRITE_INODE_HEADROOM' \
+		"$boundary_source" ||
+		fail 'deploy admission does not preserve its inode headroom'
+	grep -Fq 'check_floor initialize' "$boundary_source" ||
+		fail 'first boot can report resource boundaries without measuring filesystem headroom'
+	if ! grep -Fq 'mv -f -- "$storage_temp"' "$boundary_source" ||
+		! grep -Fq '"$storage_state_dir/last.tsv"' "$boundary_source"
+	then
+		fail 'the storage decision is not rename-published'
+	fi
+}
+# Literal helper source under test, not expansions here.
+# shellcheck disable=SC2016
+for cgroup_contract in \
+	'"$app_cgroup/memory.max"' \
+	'"$app_cgroup/cpu.max"' \
+	'"$app_cgroup/pids.max"' \
+	'"$app_cgroup/cgroup.procs"' \
+	'"/proc/$membership_pid/cgroup"'
+do
+	grep -Fq "$cgroup_contract" "$boundary_source" ||
+		fail "the synchronous cgroup boundary omits: $cgroup_contract"
+done
+grep -Fq 'for controller in memory cpu pids' "$boundary_source" ||
+	fail 'the cgroup boundary does not require all three controllers'
+# Literal helper source under test, not expansions here.
+# shellcheck disable=SC2016
+for limit_readback in \
+	'cat "$app_cgroup/memory.max")" = "$AJO_APP_MEMORY_MAX"' \
+	'cat "$app_cgroup/cpu.max")" = "$AJO_APP_CPU_MAX"' \
+	'cat "$app_cgroup/pids.max")" = "$AJO_APP_PIDS_MAX"'
+do
+	grep -Fq "$limit_readback" "$boundary_source" ||
+		fail "the synchronous cgroup boundary omits readback: $limit_readback"
+done
+launch_boundary_order=$(awk '
+	index($0, "container_id=$(podman run") { run = NR }
+	index($0, "app-boundary contain") { contain = NR }
+	index($0, "printf '\''%s\\n'\'' \"$container_id\"") { success = NR }
+	END {
+		if (run && contain && success)
+			print run "|" contain "|" success
+		else
+			exit 1
+	}
+' "$app_launcher") || fail 'cannot inspect the synchronous launch boundary ordering'
+IFS='|' read -r run_line contain_line launch_success_line <<EOF
+$launch_boundary_order
+EOF
+[ "$run_line" -lt "$contain_line" ] &&
+	[ "$contain_line" -lt "$launch_success_line" ] ||
+	fail 'app-launch can report success before containment is proven'
+# Literal launcher source under test, not an expansion here.
+# shellcheck disable=SC2016
+grep -Fq 'podman rm -f "$app"' "$app_launcher" ||
+	fail 'a containment failure leaves the unbounded container running'
+# Literal helper source under test, not expansions here.
+# shellcheck disable=SC2016
+{
+	grep -Fq 'app-boundary contain "$app"' "$ops_agent" ||
+		fail 'typed start/restart bypasses synchronous containment'
+	grep -Fq 'app-boundary contain "$restart_app"' \
+		"$guest_root/etc/local.d/restart-apps.start" ||
+		fail 'boot relaunch bypasses synchronous containment'
+}
+
+# The minute sweep remains as drift reconciliation and delegates to the exact
+# synchronous helper rather than carrying a second copy of the limits.
 assert_mode "$guest_root/usr/local/libexec/ajo/contain-apps" 755
 assert_mode "$guest_root/var/lib/ajo-state/contain" 755
 contain_source=$guest_root/usr/local/libexec/ajo/contain-apps
-grep -Fq 'memory_ceiling=268435456' "$contain_source" ||
-	fail 'the containment sweep lost its ceiling'
-grep -Fq 'the ceiling did not land for' "$contain_source" ||
-	fail 'a ceiling that does not land would pass silently'
 grep -Fq 'su -s /bin/ash ajo-ops' "$contain_source" ||
 	fail 'the sweep does not ask podman through the operator'
-grep -Fq 'cgroup.procs' "$contain_source" ||
-	fail 'the sweep does not migrate the container tree'
-# Literal source text under test, not expansions here.
+# Literal sweep source under test, not expansions here.
 # shellcheck disable=SC2016
-grep -Fq 'pgrep -P "$tree_pid"' "$contain_source" ||
-	fail 'the sweep does not walk descendants'
+grep -Fq '"$boundary" contain "$app_name"' "$contain_source" ||
+	fail 'the drift sweep does not re-prove the synchronous boundary'
 # Every run publishes its outcome (live 2026-08-10: cron discards stderr,
 # so a sweep that only complained there ran blind for nine minutes). A
 # failed operator listing is a failed SWEEP, published and exit 1 -- never
@@ -1517,6 +1649,8 @@ grep -Fqx 'cd /' "$contain_source" ||
 	fail 'the sweep depends on a working directory the operator cannot enter'
 grep -Fq 'publish failed operator_listing_failed 0' "$contain_source" ||
 	fail 'a failed container listing would pass as an empty host'
+grep -Fq 'failure_reason=boundary_did_not_land' "$contain_source" ||
+	fail 'a drifted cgroup would not be named in the projection'
 grep -Fq "publish ok '' \"\$contained\"" "$contain_source" ||
 	fail 'a clean sweep does not publish its count'
 # shellcheck disable=SC2016
@@ -1545,12 +1679,70 @@ grep -Fq 'cgroup.freeze' "$backup_source" ||
 	fail 'a running App would be tarred mid-write'
 grep -Fq 'did not thaw' "$backup_source" ||
 	fail 'an App left frozen after its backup would pass silently'
+grep -Fqx 'max_apparent_bytes=536870912' "$backup_source" ||
+	fail 'the backup sweep lost its apparent-byte refusal budget'
+grep -Fqx 'max_entries=50000' "$backup_source" ||
+	fail 'the backup sweep lost its entry-count refusal budget'
+# Literal source text under test, not expansions here.
+# shellcheck disable=SC2016
+{
+	grep -Fq 'du -sxb "$leaf"' "$backup_source" ||
+		fail 'the backup sweep does not measure sparse holes by apparent size'
+	grep -Fq 'find "$leaf" -xdev -exec' "$backup_source" ||
+		fail 'the backup sweep does not count entries without crossing filesystems'
+	grep -Fq 'for entry do printf x; done' "$backup_source" ||
+		fail 'the backup entry count can be amplified by hostile path text'
+	grep -Fq 'exceeds its backup budget' "$backup_source" ||
+		fail 'an over-budget leaf is not refused loudly'
+	grep -Fq '"$boundary" floor backup' "$backup_source" ||
+		fail 'the backup sweep can write without preserving the host floor'
+	grep -Fq 'publish failed host_floor_low' "$backup_source" ||
+		fail 'a low-floor backup refusal is not published'
+	grep -Fq 'operation_timeout=300' "$backup_source" ||
+		fail 'the backup archiver has no hard time budget'
+	grep -Fq 'timeout -k 5 "$operation_timeout"' "$backup_source" ||
+		fail 'the backup archiver is not killed after its hard timeout'
+	grep -Fq 'archive_memory_max=67108864' "$backup_source" ||
+		fail 'the backup worker has no documented memory ceiling'
+	grep -Fq 'archive_cpu_max="50000 100000"' "$backup_source" ||
+		fail 'the backup worker has no documented CPU ceiling'
+	for backup_cgroup_contract in \
+		'archive_cgroup=$cgroup_base/.backup-$$' \
+		'"$archive_cgroup/memory.max"' \
+		'"$archive_cgroup/cpu.max"' \
+		'"$cgroup_path/cgroup.procs"' \
+		'kill -KILL "$worker_pid"'
+	do
+		grep -Fq "$backup_cgroup_contract" "$backup_source" ||
+			fail "the backup worker cgroup omits: $backup_cgroup_contract"
+	done
+	# A timeout kills the constrained child. A signal kills the sweep. Both paths
+	# converge on EXIT cleanup, which first reaps any worker still in the backup
+	# cgroup and then judges the thaw before it can leave the host.
+	grep -Fq 'trap cleanup EXIT' "$backup_source" ||
+		fail 'the backup sweep has no exit cleanup'
+	grep -Fq 'frozen_app=$app' "$backup_source" ||
+		fail 'the cleanup cannot name the App it must thaw'
+}
+backup_cleanup=$(awk '
+	$0 == "cleanup() {" { capture = 1 }
+	capture { print }
+	capture && $0 == "}" { found = 1; exit }
+	END { exit found ? 0 : 1 }
+' "$backup_source") || fail 'cannot inspect backup exit cleanup'
+cleanup_worker_line=$(printf '%s\n' "$backup_cleanup" |
+	grep -n 'stop_workers' | cut -d: -f1)
+cleanup_thaw_line=$(printf '%s\n' "$backup_cleanup" |
+	grep -n "thaw \"\$frozen_app\"" | cut -d: -f1)
+[ -n "$cleanup_worker_line" ] && [ -n "$cleanup_thaw_line" ] &&
+	[ "$cleanup_worker_line" -lt "$cleanup_thaw_line" ] ||
+	fail 'backup exit cleanup does not stop the archiver before thawing the App'
 grep -Fq 'su -s /bin/ash ajo-ops' "$backup_source" ||
 	fail 'the sweep does not cross to the operator for podman'
 # Literal source text under test, not expansions here.
 # shellcheck disable=SC2016
 {
-	grep -Fq "podman unshare tar -czf '\$archive_temp' -C '\$data_root' '\$app'" \
+	grep -Fq "exec podman unshare tar -czf '\$archive_temp' -C '\$data_root' '\$app'" \
 		"$backup_source" ||
 		fail 'the sweep does not archive exactly the leaf inside the user namespace'
 	grep -Fq 'tar -tzf "$archive_temp"' "$backup_source" ||
@@ -1577,6 +1769,9 @@ grep -Fq 'member outside the App leaf' "$restore_source" ||
 	fail 'a foreign archive member could overwrite another App'
 grep -Fq 'pre-restore' "$restore_source" ||
 	fail 'the restore would destroy the current leaf instead of setting it aside'
+# shellcheck disable=SC2016
+grep -Fq 'app-boundary contain "$app"' "$restore_source" ||
+	fail 'restore can restart an App without synchronous containment'
 awk '/eval/ { found = 1 } END { exit found ? 0 : 1 }' "$backup_source" &&
 	fail 'the backup sweep contains an eval' || :
 awk '/eval/ { found = 1 } END { exit found ? 0 : 1 }' "$restore_source" &&
@@ -1617,14 +1812,28 @@ grep -Fq 'port-release' "$preview_sweep" ||
 		fail 'the retirement leaves the data leaf behind'
 	grep -Fq 'set $ajo_preview_grant 0;' "$guest_root/usr/local/libexec/ajo/app-vhost" ||
 		fail 'the preview guard lost its default-deny'
+	grep -Fq 'set $ajo_preview_cookie "";' "$guest_root/usr/local/libexec/ajo/app-vhost" ||
+		fail 'the preview guard has no empty cookie default for a 403 response'
+	grep -Fq 'if ($arg_preview = "%s") { set $ajo_preview_grant 1; set $ajo_preview_cookie "ajo_preview=%s; Path=/; Secure; HttpOnly"; }' \
+		"$guest_root/usr/local/libexec/ajo/app-vhost" ||
+		fail 'a valid preview argument no longer grants access and mints its cookie'
+	grep -Fq 'if ($cookie_ajo_preview = "%s") { set $ajo_preview_grant 1; }' \
+		"$guest_root/usr/local/libexec/ajo/app-vhost" ||
+		fail 'an existing preview cookie no longer grants access'
 	# The guard runs in the server rewrite phase, before location matching:
 	# without an explicit exemption the CA's challenge gets the 403 and a
 	# preview can never obtain its certificate (live 2026-08-10). The
 	# escaped dot is part of the contract -- a lax pattern would open the
 	# preview to any /Xwell-known/... path.
-	grep -Fq 'if ($uri ~ "^/\.well-known/acme-challenge/") { set $ajo_preview_grant 1; }' \
+	grep -Fq 'if ($uri ~ "^/\.well-known/acme-challenge/") { set $ajo_preview_grant 1; set $ajo_preview_cookie ""; }' \
 		"$guest_root/usr/local/libexec/ajo/app-vhost" ||
-		fail 'the preview guard blocks its own ACME challenge'
+		fail 'the preview guard blocks ACME or leaks a cookie on its response'
+	grep -Fq 'add_header Set-Cookie $ajo_preview_cookie always;' \
+		"$guest_root/usr/local/libexec/ajo/app-vhost" ||
+		fail 'the preview guard does not omit Set-Cookie when its value is empty'
+	grep -Fq 'add_header Set-Cookie "ajo_preview=' \
+		"$guest_root/usr/local/libexec/ajo/app-vhost" &&
+		fail 'the preview secret is still emitted in an unconditional response header'
 	grep -Fq 'include /etc/nginx/ajo-guards/$app_name.conf*;' \
 		"$guest_root/usr/local/libexec/ajo/app-vhost" ||
 		fail 'the plain vhost does not include the guard'
@@ -1723,6 +1932,19 @@ grep -Fq 'mkfs.ext4' "$image_subject" ||
 # The refusal half of floor row B6, baked because it names no hostname. The half
 # that accepts belongs to first boot, which learns the name from the metadata
 # service.
+assert_mode "$guest_root/etc/nginx/nginx.conf" 644
+grep -Fqx 'worker_rlimit_nofile 2048;' "$guest_root/etc/nginx/nginx.conf" ||
+	fail 'nginx has no explicit worker FD budget'
+grep -Eq '^[[:space:]]*worker_connections 1024;$' \
+	"$guest_root/etc/nginx/nginx.conf" ||
+	fail 'nginx has no explicit worker connection budget'
+assert_mode "$guest_root/etc/nginx/http.d/01-connection-limits.conf" 644
+grep -Fqx "limit_conn_zone \$binary_remote_addr zone=ajo_per_ip:1m;" \
+	"$guest_root/etc/nginx/http.d/01-connection-limits.conf" ||
+	fail 'nginx has no per-client connection zone'
+grep -Fqx 'limit_conn_status 429;' \
+	"$guest_root/etc/nginx/http.d/01-connection-limits.conf" ||
+	fail 'nginx does not identify a connection-limit rejection'
 assert_mode "$guest_root/etc/nginx/http.d/00-default.conf" 644
 run_image_function inspect_ingress \
 	> "$stdout_file" 2> "$stderr_file" ||

@@ -1194,7 +1194,7 @@ configure_app_data_root() {
 	# ajo-data/ is what the Apps own.
 	#
 	# Only the root is built in. The leaf per App is a deploy-time fact, and
-	# `kit deploy` creates it with no privilege at all.
+	# `kit deploy` creates it inside the operator's user namespace.
 	app_data_dir=$mount_dir/var/lib/ajo-data
 	mkdir -p "$app_data_dir" ||
 		die 'cannot create the guest App data root'
@@ -1886,7 +1886,12 @@ if [ -n "$preview" ]; then
 	guard_temp=$guard_path.ajo
 	{
 		printf 'set $ajo_preview_grant 0;\n'
-		printf 'if ($arg_preview = "%s") { set $ajo_preview_grant 1; }\n' "$secret"
+		# add_header suppresses an empty value. Only the client that already
+		# presented the bearer argument earns the cookie; the default 403 and
+		# the public ACME path carry no copy of the secret.
+		printf 'set $ajo_preview_cookie "";\n'
+		printf 'if ($arg_preview = "%s") { set $ajo_preview_grant 1; set $ajo_preview_cookie "ajo_preview=%s; Path=/; Secure; HttpOnly"; }\n' \
+			"$secret" "$secret"
 		printf 'if ($cookie_ajo_preview = "%s") { set $ajo_preview_grant 1; }\n' "$secret"
 		# The ACME challenge is exempt, judged BEFORE the 403: the guard runs
 		# in the server rewrite phase, ahead of location matching, so without
@@ -1894,9 +1899,9 @@ if [ -n "$preview" ]; then
 		# certificate (live 2026-08-10). The dot is escaped on purpose -- a
 		# lax pattern would open the preview to any /Xwell-known/... path.
 		# Challenge tokens are public by design; nothing private is exposed.
-		printf '%s\n' 'if ($uri ~ "^/\.well-known/acme-challenge/") { set $ajo_preview_grant 1; }'
+		printf '%s\n' 'if ($uri ~ "^/\.well-known/acme-challenge/") { set $ajo_preview_grant 1; set $ajo_preview_cookie ""; }'
 		printf 'if ($ajo_preview_grant = 0) { return 403; }\n'
-		printf 'add_header Set-Cookie "ajo_preview=%s; Path=/; Secure; HttpOnly" always;\n' "$secret"
+		printf 'add_header Set-Cookie $ajo_preview_cookie always;\n'
 	} > "$guard_temp" || {
 		/bin/busybox rm -f -- "$guard_temp"
 		printf 'app-vhost: cannot write the preview guard\n' >&2
@@ -1914,6 +1919,7 @@ printf '%s\n' \
 	"	listen 80;" \
 	"	listen [::]:80;" \
 	"	server_name $app_name;" \
+	"	limit_conn ajo_per_ip 256;" \
 	"	include /etc/nginx/ajo-guards/$app_name.conf*;" \
 	"	location /.well-known/acme-challenge/ {" \
 	"		alias /var/www/acme/;" \
@@ -2051,6 +2057,16 @@ if [ -e "$env_file" ] || [ -L "$env_file" ]; then
 	env_flag="--env-file $env_file "
 fi
 
+# TRUST_PROXY belongs to the sealed admin deployment, not to an editable App
+# env file. Its published port is loopback-only and every nginx proxy block
+# overwrites X-Forwarded-For with its socket peer, so no network client can
+# supply the address ajo-kit trusts. A direct SSH tunnel is the trusted
+# operator boundary.
+platform_env=
+case $app in
+	admin) platform_env='--env TRUST_PROXY=true ' ;;
+esac
+
 # The App's loopback port comes from the registry, and only from there: one
 # authority, so no caller — deploy, the ops agent's activate — can hand a
 # container someone else's port. Inside the container every App listens on
@@ -2067,9 +2083,13 @@ case $port in
 		;;
 esac
 
+# podman must create the process before root can learn its PID. The container
+# ID stays private until root has written AND read all three cgroup limits and
+# proved the process moved. A failure removes the unbounded process and returns
+# no success for deploy's health gate or vhost activation to consume.
 # shellcheck disable=SC2086
-exec podman run -d --name "$app" \
-	$env_flag$ops_mount--mount type=bind,src=/var/lib/ajo-state,dst=/ajo/state,ro=true \
+if container_id=$(podman run -d --name "$app" \
+	$env_flag$platform_env$ops_mount--mount type=bind,src=/var/lib/ajo-state,dst=/ajo/state,ro=true \
 	--mount "type=bind,src=/var/lib/ajo-data/$app,dst=/ajo/data" \
 	--log-driver k8s-file \
 	--log-opt "path=/var/lib/ajo-logs/$app/ctr.log" \
@@ -2078,7 +2098,29 @@ exec podman run -d --name "$app" \
 	--read-only --tmpfs /tmp:size=8m \
 	--restart=always \
 	-p "127.0.0.1:$port:8080" \
-	"$image"
+	"$image")
+then
+	:
+else
+	printf 'app-launch: podman could not create %s\n' "$app" >&2
+	exit 1
+fi
+if ! doas /usr/local/libexec/ajo/app-boundary contain "$app"; then
+	if podman container exists "$app" 2>/dev/null &&
+		! podman rm -f "$app" >/dev/null 2>&1
+	then
+		printf 'app-launch: containment failed and %s could not be removed\n' \
+			"$app" >&2
+		exit 1
+	fi
+	if podman container exists "$app" 2>/dev/null; then
+		printf 'app-launch: containment failed and %s still exists\n' "$app" >&2
+		exit 1
+	fi
+	printf 'app-launch: containment did not land for %s; removed\n' "$app" >&2
+	exit 1
+fi
+printf '%s\n' "$container_id"
 AJO_APP_LAUNCH
 	chown 0:0 "$launcher_path" ||
 		die 'cannot own the guest app launcher executable'
@@ -2093,8 +2135,8 @@ configure_ops_agent() {
 	# deploy can hand to a container -- the bind mount is the capability --
 	# and results leave as a projection under ajo-state, riding the exact
 	# channel the admin already watches. The agent runs as ajo-ops under
-	# supervise-daemon: rootless podman state belongs to the operator, and
-	# nothing in this path may ever need root.
+	# supervise-daemon: rootless podman state belongs to the operator. Starts
+	# cross to the closed root helper only to prove synchronous containment.
 	ops_dir=$mount_dir/var/lib/ajo-ops
 	if [ -e "$ops_dir" ] || [ -L "$ops_dir" ]; then
 		die 'guest ops directory path is already in use'
@@ -2129,7 +2171,9 @@ configure_ops_agent() {
 # outside the set, an app that is not a container here -- publishes `refused`
 # with its reason and executes nothing. No argument this shell received is
 # passed to podman without matching a strict pattern first, and the result is
-# published by rename so no reader ever sees half of one.
+# published by rename so no reader ever sees half of one. Start and restart
+# cross through the same closed root boundary app-launch uses; podman state
+# itself remains the operator's.
 set -u
 LC_ALL=C
 export LC_ALL
@@ -2278,24 +2322,65 @@ handle() {
 		# real condition instead of forcing a state change the caller never
 		# asked for.
 		podman_verb=$verb
-		[ "$verb" != remove ] || podman_verb=rm
+		[ "$verb" != remove ] || podman_verb='rm'
 		# The restart policy is the durable record of the operator's intent
 		# (podman's own stopped-by-user bit dies with the boot state): a
 		# typed start raises it before starting, a typed stop lowers it
 		# after stopping, and the boot hook relaunches exactly the `always`
 		# set. A crash, or a kill no verb ever recorded, comes back.
+		start_intent_status=0
 		if [ "$verb" = start ]; then
-			timeout 60 podman update --restart=always "$app" >/dev/null 2>&1 || true
-		fi
-		if command_output=$(timeout 60 podman "$podman_verb" "$app" 2>&1); then
-			if [ "$verb" = stop ]; then
-				timeout 60 podman update --restart=no "$app" >/dev/null 2>&1 || true
+			if command_output=$(timeout 60 podman update --restart=always \
+				"$app" 2>&1)
+			then
+				:
+			else
+				start_intent_status=$?
 			fi
-			publish "$id" "$verb" "$app" ok ''
-		else
-			command_status=$?
+		fi
+		if [ "$start_intent_status" -ne 0 ]; then
 			command_detail=$(printf '%s' "$command_output" | tail -n 1 | tr -d '\t' | cut -c 1-160)
-			publish "$id" "$verb" "$app" failed "exit_${command_status} ${command_detail}"
+			publish "$id" "$verb" "$app" failed "intent_exit_${start_intent_status} ${command_detail}"
+		else
+			if command_output=$(timeout 60 podman "$podman_verb" "$app" 2>&1); then
+				containment_status=0
+				case $verb in
+					start | restart)
+						if command_output=$(timeout 120 doas \
+							/usr/local/libexec/ajo/app-boundary contain "$app" 2>&1)
+						then
+							:
+						else
+							containment_status=$?
+						fi
+						;;
+				esac
+				if [ "$containment_status" -ne 0 ]; then
+					command_detail=$(printf '%s' "$command_output" | tail -n 1 | tr -d '\t' | cut -c 1-160)
+					publish "$id" "$verb" "$app" failed "contain_exit_${containment_status} ${command_detail}"
+				else
+					intent_status=0
+					if [ "$verb" = stop ]; then
+						if command_output=$(timeout 60 podman update \
+							--restart=no "$app" 2>&1)
+						then
+							:
+						else
+							intent_status=$?
+						fi
+					fi
+					if [ "$intent_status" -ne 0 ]; then
+						command_detail=$(printf '%s' "$command_output" | tail -n 1 | tr -d '\t' | cut -c 1-160)
+						publish "$id" "$verb" "$app" failed "intent_exit_${intent_status} ${command_detail}"
+					else
+						publish "$id" "$verb" "$app" ok ''
+					fi
+				fi
+			else
+				command_status=$?
+				command_detail=$(printf '%s' "$command_output" | tail -n 1 | tr -d '\t' | cut -c 1-160)
+				publish "$id" "$verb" "$app" failed "exit_${command_status} ${command_detail}"
+			fi
 		fi
 	fi
 	# The state just changed; the projection says so now rather than at the
@@ -2334,7 +2419,8 @@ command_user="ajo-ops:ajo-ops"
 
 depend() {
 	# Everything it touches lives under /var/lib; the network is not among
-	# its needs. After first boot so the state tree it publishes into exists.
+	# its needs. After first boot so cgroup controllers and the state tree are
+	# proven before a typed start can reach the root helper.
 	need localmount
 	after ajo-first-boot
 }
@@ -2363,6 +2449,61 @@ configure_ingress() {
 	if [ ! -d "$ingress_dir" ] || [ -L "$ingress_dir" ]; then
 		die 'guest nginx site directory is unavailable'
 	fi
+
+	# The canonical host has one worker (one vCPU). worker_connections counts
+	# client AND upstream sockets, so 1024 bounds the shared ingress while the
+	# 2048 descriptor ceiling leaves room for logs, listening sockets and
+	# reload overlap. Keep Alpine's main configuration and normalize only the
+	# two resource-budget directives it owns.
+	nginx_main_path=$mount_dir/etc/nginx/nginx.conf
+	nginx_main_temp=$nginx_main_path.ajo
+	if [ ! -f "$nginx_main_path" ] || [ -L "$nginx_main_path" ]; then
+		die 'guest nginx main configuration is unavailable'
+	fi
+	if [ -e "$nginx_main_temp" ] || [ -L "$nginx_main_temp" ]; then
+		die 'guest nginx resource budget staging path is already in use'
+	fi
+	nginx_worker_connections_count=$(grep -Ec \
+		'^[[:space:]]*worker_connections[[:space:]]+[0-9]+;[[:space:]]*$' \
+		"$nginx_main_path") ||
+		die 'cannot inspect guest nginx worker connection budget'
+	[ "$nginx_worker_connections_count" -eq 1 ] ||
+		die 'guest nginx worker connection directive is not unique'
+	! grep -Eq '^[[:space:]]*worker_rlimit_nofile[[:space:]]' \
+		"$nginx_main_path" ||
+		die 'guest nginx main configuration already carries an FD budget'
+	awk '
+		/^[[:space:]]*worker_connections[[:space:]]+[0-9]+;[[:space:]]*$/ {
+			print "\tworker_connections 1024;"
+			next
+		}
+		{ print }
+		END { print "worker_rlimit_nofile 2048;" }
+	' "$nginx_main_path" > "$nginx_main_temp" ||
+		die 'cannot render guest nginx resource budgets'
+	chown 0:0 "$nginx_main_temp" ||
+		die 'cannot own guest nginx main configuration'
+	set_guest_file_mode "$nginx_main_temp" 0644
+	mv -f -- "$nginx_main_temp" "$nginx_main_path" ||
+		die 'cannot install guest nginx resource budgets'
+
+	# A per-address ceiling is the second boundary around the framework's own
+	# SSE ceilings. It is shared by the admin and tenant vhosts: every accepted
+	# name uses the same zone, so another hostname cannot bypass the cap. 32
+	# leaves ample room for normal browser tabs and concurrent live streams.
+	connection_limits_path=$ingress_dir/01-connection-limits.conf
+	if [ -e "$connection_limits_path" ] || [ -L "$connection_limits_path" ]; then
+		die 'guest nginx connection limit path is already in use'
+	fi
+	# nginx variable written literally into its configuration.
+	# shellcheck disable=SC2016
+	printf '%s\n' \
+		'limit_conn_zone $binary_remote_addr zone=ajo_per_ip:1m;' \
+		'limit_conn_status 429;' > "$connection_limits_path" ||
+		die 'cannot write guest nginx connection limits'
+	chown 0:0 "$connection_limits_path" ||
+		die 'cannot own guest nginx connection limits'
+	set_guest_file_mode "$connection_limits_path" 0644
 	# nginx's post-install copies its own catch-all here. It has to go, and not
 	# for taste: it also declares `listen 80 default_server`, and two of those on
 	# one port make nginx refuse to start -- which would take the refusal down
@@ -2375,7 +2516,8 @@ configure_ingress() {
 	fi
 	# Anything else in here is unaccounted for, and a stray server block can
 	# outrank the default-deny without anyone noticing.
-	ingress_stray=$(find "$ingress_dir" -mindepth 1 -maxdepth 1 -print) ||
+	ingress_stray=$(find "$ingress_dir" -mindepth 1 -maxdepth 1 \
+		! -name 01-connection-limits.conf -print) ||
 		die 'cannot inspect guest nginx site directory'
 	[ -z "$ingress_stray" ] ||
 		die 'guest nginx site directory holds an unaccounted file'
@@ -2703,11 +2845,19 @@ renew_temp=$renew_site.ajo
 render_tls_block() {
 	block_name=$1
 	block_port=$2
+	# The panel answers one operator, so a tight per-address ceiling costs
+	# nothing there. A tenant App answers the public, where an office or a
+	# carrier NAT puts many real users behind one address: the same tight
+	# ceiling would read as an outage. Both stop a single address from
+	# holding the shared ingress.
+	block_connections=256
+	[ "$block_port" = 8080 ] && block_connections=32
 	/bin/busybox printf '%s\n' \
 		"server {" \
 		"	listen 443 ssl;" \
 		"	listen [::]:443 ssl;" \
 		"	server_name $block_name;" \
+		"	limit_conn ajo_per_ip $block_connections;" \
 		"	include /etc/nginx/ajo-guards/$block_name.conf*;" \
 		"	ssl_certificate /etc/ssl/ajo/$block_name.pem;" \
 		"	ssl_certificate_key /etc/ssl/ajo/$block_name.key;" \
@@ -3009,6 +3159,37 @@ AJO_SECURITY_CHECK
 }
 
 inspect_ingress() {
+	guest_nginx_main=$mount_dir/etc/nginx/nginx.conf
+	if [ ! -f "$guest_nginx_main" ] || [ -L "$guest_nginx_main" ]; then
+		die 'guest nginx main configuration is unavailable'
+	fi
+	guest_nginx_main_state=$(stat -c '%u:%g:%a' -- "$guest_nginx_main") ||
+		die 'cannot inspect guest nginx main configuration'
+	[ "$guest_nginx_main_state" = '0:0:644' ] ||
+		die 'guest nginx main configuration has invalid ownership or mode'
+	[ "$(grep -Ec '^[[:space:]]*worker_connections 1024;$' \
+		"$guest_nginx_main")" -eq 1 ] ||
+		die 'guest nginx worker connection budget is invalid'
+	[ "$(grep -Fxc 'worker_rlimit_nofile 2048;' "$guest_nginx_main")" -eq 1 ] ||
+		die 'guest nginx worker FD budget is invalid'
+
+	guest_limits_path=$mount_dir/etc/nginx/http.d/01-connection-limits.conf
+	if [ ! -f "$guest_limits_path" ] || [ -L "$guest_limits_path" ]; then
+		die 'guest nginx connection limits are unavailable'
+	fi
+	guest_limits_state=$(stat -c '%u:%g:%a' -- "$guest_limits_path") ||
+		die 'cannot inspect guest nginx connection limits'
+	[ "$guest_limits_state" = '0:0:644' ] ||
+		die 'guest nginx connection limits have invalid ownership or mode'
+	awk '
+		NR == 1 {
+			valid = $0 == "limit_conn_zone $binary_remote_addr zone=ajo_per_ip:1m;"
+		}
+		NR == 2 { valid = valid && $0 == "limit_conn_status 429;" }
+		END { exit NR == 2 && valid ? 0 : 1 }
+	' "$guest_limits_path" ||
+		die 'guest nginx connection limits are invalid'
+
 	guest_ingress_path=$mount_dir/etc/nginx/http.d/00-default.conf
 	if [ ! -f "$guest_ingress_path" ] || [ -L "$guest_ingress_path" ]; then
 		die 'guest nginx default site is unavailable'
@@ -3042,7 +3223,8 @@ inspect_ingress() {
 	guest_ingress_dir=$mount_dir/etc/nginx/http.d
 	guest_ingress_extra=$(
 		find "$guest_ingress_dir" -mindepth 1 -maxdepth 1 \
-			! -name 00-default.conf -print
+			! -name 00-default.conf \
+			! -name 01-connection-limits.conf -print
 	) || die 'cannot inspect guest nginx site directory'
 	[ -z "$guest_ingress_extra" ] ||
 		die 'guest nginx site directory holds a second site definition'
@@ -3091,8 +3273,24 @@ AJO_PODMAN_RUN
 	cat > "$app_restart_hook" <<'AJO_RESTART_APPS'
 #!/bin/sh
 set -eu
-su -s /bin/ash ajo-ops -c \
-	'podman start --all --filter restart-policy=always'
+cd /
+restart_apps=$(su -s /bin/ash ajo-ops -c \
+	"podman ps -a --filter restart-policy=always --format '{{.Names}}'")
+for restart_app in $restart_apps; do
+	case $restart_app in
+		'' | *[!a-z0-9.-]* | [-.]* | *[-.] | *..* | *.-* | *-.*) exit 1 ;;
+	esac
+	su -s /bin/ash ajo-ops -c "podman start '$restart_app'" >/dev/null || exit 1
+	if ! /usr/local/libexec/ajo/app-boundary contain "$restart_app"; then
+		if ! su -s /bin/ash ajo-ops -c "podman stop '$restart_app'" \
+			>/dev/null 2>&1
+		then
+			printf '[ajo] [error] restart-apps: cannot stop uncontained %s\n' \
+				"$restart_app" >&2
+		fi
+		exit 1
+	fi
+done
 AJO_RESTART_APPS
 	chown 0:0 "$app_restart_hook" ||
 		die 'cannot own the guest App restart hook'
@@ -3101,15 +3299,359 @@ AJO_RESTART_APPS
 		die 'guest App restart hook has invalid ash syntax'
 }
 
+configure_resource_boundaries() {
+	# One root-owned contract for cgroup placement and filesystem headroom.
+	# The operator may invoke the helper through doas, but its verbs and App
+	# names are closed before any value reaches a root-owned path or command.
+	resource_config=$mount_dir/etc/ajo-resource-limits.conf
+	[ ! -L "$resource_config" ] ||
+		die 'guest resource limit configuration path is a symlink'
+	cat > "$resource_config" <<'AJO_RESOURCE_LIMITS'
+# 256 MiB lets one App use half of the canonical 512 MiB host, preserving the host half.
+AJO_APP_MEMORY_MAX=268435456
+# 50% of one vCPU leaves an equal scheduler share for nginx, admin and host work.
+AJO_APP_CPU_MAX='50000 100000'
+# 128 processes is ample for one normal App and terminates a fork bomb early.
+AJO_APP_PIDS_MAX=128
+# 512 MiB stays unavailable to tenants and backups for host control-plane writes.
+AJO_HOST_FREE_KIB_FLOOR=524288
+# 8,192 free inodes preserve projections, certificates, logs and the admin database.
+AJO_HOST_FREE_INODE_FLOOR=8192
+# A deploy reserves another 512 MiB for the arriving archive and loaded image layers.
+AJO_DEPLOY_WRITE_KIB_HEADROOM=524288
+# A deploy may unpack a dependency-rich image, so it reserves 16,384 extra inodes.
+AJO_DEPLOY_WRITE_INODE_HEADROOM=16384
+# A backup reserves 576 MiB: one 512 MiB leaf plus tar and gzip expansion overhead.
+AJO_BACKUP_WRITE_KIB_HEADROOM=589824
+# One archive and checksum need few entries; 128 covers staging and cleanup safely.
+AJO_BACKUP_WRITE_INODE_HEADROOM=128
+AJO_RESOURCE_LIMITS
+	chown 0:0 "$resource_config" ||
+		die 'cannot own the guest resource limit configuration'
+	set_guest_file_mode "$resource_config" 0644
+
+	storage_state_dir=$mount_dir/var/lib/ajo-state/storage
+	if [ -e "$storage_state_dir" ] || [ -L "$storage_state_dir" ]; then
+		die 'guest storage projection directory path is already in use'
+	fi
+	mkdir -m 0755 "$storage_state_dir" ||
+		die 'cannot create the guest storage projection directory'
+	set_guest_directory_mode "$storage_state_dir" 0755
+
+	boundary_path=$mount_dir/usr/local/libexec/ajo/app-boundary
+	[ ! -L "$boundary_path" ] ||
+		die 'guest App resource boundary path is a symlink'
+	cat > "$boundary_path" <<'AJO_APP_BOUNDARY'
+#!/bin/sh
+# app-boundary initialize
+# app-boundary floor deploy|backup
+# app-boundary contain <app>
+#
+# Root owns cgroup v2 placement because rootless podman has no delegation on
+# this host. It also publishes a plain mounted-filesystem free-block and
+# free-inode admission check before deploy and backup writes. Every cgroup
+# value written is read back before success. The root-owned runtime config
+# deliberately does not exist in the source tree.
+# shellcheck disable=SC1091
+set -eu
+LC_ALL=C
+export LC_ALL
+cd /
+
+config=/etc/ajo-resource-limits.conf
+storage_state_dir=/var/lib/ajo-state/storage
+cgroup_base=/sys/fs/cgroup/ajo
+
+[ "$(/bin/busybox id -u)" = 0 ] || {
+	printf '[ajo] [error] app-boundary: root is required\n' >&2
+	exit 1
+}
+[ -f "$config" ] && [ ! -L "$config" ] &&
+	[ "$(/bin/busybox stat -c '%u:%g:%a' "$config")" = '0:0:644' ] || {
+	printf '[ajo] [error] app-boundary: resource limit configuration is unsafe\n' >&2
+	exit 1
+}
+# shellcheck source=/etc/ajo-resource-limits.conf
+. "$config"
+
+for unsigned_value in \
+	"$AJO_APP_MEMORY_MAX" \
+	"$AJO_APP_PIDS_MAX" \
+	"$AJO_HOST_FREE_KIB_FLOOR" \
+	"$AJO_HOST_FREE_INODE_FLOOR" \
+	"$AJO_DEPLOY_WRITE_KIB_HEADROOM" \
+	"$AJO_DEPLOY_WRITE_INODE_HEADROOM" \
+	"$AJO_BACKUP_WRITE_KIB_HEADROOM" \
+	"$AJO_BACKUP_WRITE_INODE_HEADROOM"
+do
+	case $unsigned_value in
+		'' | *[!0-9]* | 0)
+			printf '[ajo] [error] app-boundary: invalid resource limit configuration\n' >&2
+			exit 1
+			;;
+	esac
+done
+printf '%s\n' "$AJO_APP_CPU_MAX" | /bin/busybox awk '
+	NF == 2 && $1 ~ /^[1-9][0-9]*$/ && $2 ~ /^[1-9][0-9]*$/ { valid = 1 }
+	END { exit valid ? 0 : 1 }
+' || {
+	printf '[ajo] [error] app-boundary: invalid CPU limit configuration\n' >&2
+	exit 1
+}
+
+valid_app() {
+	case $1 in
+		'' | *[!a-z0-9.-]* | [-.]* | *[-.] | *..* | *.-* | *-.*) return 1 ;;
+	esac
+}
+
+publish_storage() {
+	storage_result=$1
+	storage_reason=$2
+	storage_context=$3
+	[ -d "$storage_state_dir" ] && [ ! -L "$storage_state_dir" ] || return 1
+	storage_temp=$(/bin/busybox mktemp "$storage_state_dir/.storage.XXXXXX") ||
+		return 1
+	if {
+		{
+			printf 'schema\tajo.storage.state/v1\n'
+			printf 'generated\t%s\n' "$(/bin/busybox date +%s)"
+			printf 'context\t%s\n' "$storage_context"
+			printf 'result\t%s\n' "$storage_result"
+			printf 'reason\t%s\n' "$storage_reason"
+			printf 'free_kib\t%s\n' "$free_kib"
+			printf 'free_inodes\t%s\n' "$free_inodes"
+			printf 'required_free_kib\t%s\n' "$required_free_kib"
+			printf 'required_free_inodes\t%s\n' "$required_free_inodes"
+			printf 'host_floor_kib\t%s\n' "$AJO_HOST_FREE_KIB_FLOOR"
+			printf 'host_floor_inodes\t%s\n' "$AJO_HOST_FREE_INODE_FLOOR"
+		} > "$storage_temp" &&
+			/bin/busybox chmod 0644 "$storage_temp" &&
+			/bin/busybox mv -f -- "$storage_temp" \
+				"$storage_state_dir/last.tsv"
+	}; then
+		:
+	else
+		/bin/busybox rm -f -- "$storage_temp"
+		return 1
+	fi
+}
+
+check_floor() {
+	floor_context=$1
+	case $floor_context in
+		initialize)
+			write_kib=0
+			write_inodes=0
+			;;
+		deploy)
+			# The archive and unpack may consume this headroom; the check makes
+			# no claim about later tenant growth without an enforced ceiling.
+			write_kib=$AJO_DEPLOY_WRITE_KIB_HEADROOM
+			write_inodes=$AJO_DEPLOY_WRITE_INODE_HEADROOM
+			;;
+		backup)
+			write_kib=$AJO_BACKUP_WRITE_KIB_HEADROOM
+			write_inodes=$AJO_BACKUP_WRITE_INODE_HEADROOM
+			;;
+		*) return 1 ;;
+	esac
+	required_free_kib=$((AJO_HOST_FREE_KIB_FLOOR + write_kib))
+	required_free_inodes=$((AJO_HOST_FREE_INODE_FLOOR + write_inodes))
+	free_kib=$(/bin/busybox df -Pk / | /bin/busybox awk '
+		$6 == "/" && $4 ~ /^[0-9]+$/ { value = $4; count++ }
+		END { if (count == 1) print value; else exit 1 }
+	') || return 1
+	free_inodes=$(/bin/busybox df -Pi / | /bin/busybox awk '
+		$6 == "/" && $4 ~ /^[0-9]+$/ { value = $4; count++ }
+		END { if (count == 1) print value; else exit 1 }
+	') || return 1
+	if [ "$free_kib" -lt "$required_free_kib" ]; then
+		publish_storage refused free_space_below_reserve "$floor_context" || return 1
+		printf '[ajo] [error] app-boundary: %s needs %s free KiB; only %s remain\n' \
+			"$floor_context" "$required_free_kib" "$free_kib" >&2
+		return 1
+	fi
+	if [ "$free_inodes" -lt "$required_free_inodes" ]; then
+		publish_storage refused free_inodes_below_reserve "$floor_context" || return 1
+		printf '[ajo] [error] app-boundary: %s needs %s free inodes; only %s remain\n' \
+			"$floor_context" "$required_free_inodes" "$free_inodes" >&2
+		return 1
+	fi
+	publish_storage ready '' "$floor_context"
+}
+
+enable_controllers() {
+	[ -d /sys/fs/cgroup ] && [ ! -L /sys/fs/cgroup ] || return 1
+	for controller in memory cpu pids; do
+		/bin/busybox grep -qw "$controller" /sys/fs/cgroup/cgroup.controllers ||
+			return 1
+	done
+	printf '%s\n' '+memory +cpu +pids' \
+		> /sys/fs/cgroup/cgroup.subtree_control || return 1
+	for controller in memory cpu pids; do
+		/bin/busybox grep -qw "$controller" /sys/fs/cgroup/cgroup.subtree_control ||
+			return 1
+	done
+	/bin/busybox mkdir -p "$cgroup_base" || return 1
+	[ -d "$cgroup_base" ] && [ ! -L "$cgroup_base" ] || return 1
+	printf '%s\n' '+memory +cpu +pids' > "$cgroup_base/cgroup.subtree_control" ||
+		return 1
+	for controller in memory cpu pids; do
+		/bin/busybox grep -qw "$controller" "$cgroup_base/cgroup.subtree_control" ||
+			return 1
+	done
+}
+
+read_container_pid() {
+	pid_app=$1
+	container_pid=$(/bin/busybox su -s /bin/ash ajo-ops -c \
+		"podman inspect --format '{{.State.Pid}}' '$pid_app'" 2>/dev/null) ||
+		return 1
+	case $container_pid in '' | *[!0-9]* | 0) return 1 ;; esac
+	[ -d "/proc/$container_pid" ] || return 1
+	printf '%s\n' "$container_pid"
+}
+
+verify_membership() {
+	membership_pid=$1
+	membership_path=$2
+	[ -d "/proc/$membership_pid" ] || return 0
+	/bin/busybox awk -F: -v expected="$membership_path" '
+		$1 == "0" && $2 == "" && $3 == expected { found++ }
+		END { exit found == 1 ? 0 : 1 }
+	' "/proc/$membership_pid/cgroup"
+}
+
+contain_app() {
+	contain_app_name=$1
+	valid_app "$contain_app_name" || return 1
+	enable_controllers || return 1
+	app_pid=$(read_container_pid "$contain_app_name") || return 1
+	app_cgroup=$cgroup_base/$contain_app_name
+	/bin/busybox mkdir -p "$app_cgroup" || return 1
+	[ -d "$app_cgroup" ] && [ ! -L "$app_cgroup" ] || return 1
+	printf '%s\n' "$AJO_APP_MEMORY_MAX" > "$app_cgroup/memory.max" || return 1
+	printf '%s\n' "$AJO_APP_CPU_MAX" > "$app_cgroup/cpu.max" || return 1
+	printf '%s\n' "$AJO_APP_PIDS_MAX" > "$app_cgroup/pids.max" || return 1
+	[ "$(/bin/busybox cat "$app_cgroup/memory.max")" = "$AJO_APP_MEMORY_MAX" ] ||
+		return 1
+	[ "$(/bin/busybox cat "$app_cgroup/cpu.max")" = "$AJO_APP_CPU_MAX" ] ||
+		return 1
+	[ "$(/bin/busybox cat "$app_cgroup/pids.max")" = "$AJO_APP_PIDS_MAX" ] ||
+		return 1
+
+	# Parent first: every fork after that point inherits the bounded cgroup.
+	# A child can fork between discovery and its own move, so convergence means
+	# one complete pass observed every live descendant already inside. Eight
+	# bounded passes either prove that state or fail the launch closed.
+	migration_pass=0
+	while [ "$migration_pass" -lt 8 ]; do
+		migration_pass=$((migration_pass + 1))
+		moved_process=
+		set -- "$app_pid"
+		while [ "$#" -gt 0 ]; do
+			tree_pid=$1
+			shift
+			case $tree_pid in '' | *[!0-9]* | 0) return 1 ;; esac
+			[ -d "/proc/$tree_pid" ] || continue
+			if tree_children=$(/bin/busybox pgrep -P "$tree_pid" 2>/dev/null); then
+				:
+			else
+				pgrep_status=$?
+				[ "$pgrep_status" -eq 1 ] || return 1
+				tree_children=
+			fi
+			if ! verify_membership "$tree_pid" "/ajo/$contain_app_name"; then
+				printf '%s\n' "$tree_pid" > "$app_cgroup/cgroup.procs" ||
+					return 1
+				verify_membership "$tree_pid" "/ajo/$contain_app_name" ||
+					return 1
+				moved_process=yes
+			fi
+			# Intentional splitting: pgrep emits decimal PIDs, one per line.
+			# shellcheck disable=SC2086
+			set -- "$@" $tree_children
+		done
+		verified_pid=$(read_container_pid "$contain_app_name") || return 1
+		[ "$verified_pid" = "$app_pid" ] || return 1
+		verify_membership "$verified_pid" "/ajo/$contain_app_name" || return 1
+		[ -n "$moved_process" ] || return 0
+	done
+	return 1
+}
+
+stop_uncontained() {
+	stop_app_name=$1
+	valid_app "$stop_app_name" || return 1
+	if /bin/busybox su -s /bin/ash ajo-ops -c \
+		"podman stop --time 5 '$stop_app_name'" >/dev/null 2>&1
+	then
+		:
+	elif /bin/busybox su -s /bin/ash ajo-ops -c \
+		"podman rm -f '$stop_app_name'" >/dev/null 2>&1
+	then
+		return 0
+	else
+		return 1
+	fi
+	container_running=$(/bin/busybox su -s /bin/ash ajo-ops -c \
+		"podman inspect --format '{{.State.Running}}' '$stop_app_name'" \
+		2>/dev/null) || return 1
+	[ "$container_running" = false ]
+}
+
+verb=${1:?usage: app-boundary initialize | floor deploy|backup | contain <app>}
+case $verb in
+	initialize)
+		[ "$#" -eq 1 ] || exit 1
+		enable_controllers || {
+			printf '[ajo] [error] app-boundary: cgroup controllers are unavailable\n' >&2
+			exit 1
+		}
+		check_floor initialize || {
+			printf '[ajo] [error] app-boundary: host storage floor is unavailable\n' >&2
+			exit 1
+		}
+		printf '[ajo] resource-boundaries-ready cgroup=memory,cpu,pids storage_floor=measured\n'
+		;;
+	floor)
+		[ "$#" -eq 2 ] || exit 1
+		case $2 in deploy | backup) ;; *) exit 1 ;; esac
+		check_floor "$2" || exit 1
+		;;
+	contain)
+		if [ "$#" -ne 2 ] || ! valid_app "$2"; then
+			printf '[ajo] [error] app-boundary: invalid App containment request\n' >&2
+			exit 1
+		fi
+		if ! contain_app "$2"; then
+			if ! stop_uncontained "$2"; then
+				printf '[ajo] [error] app-boundary: cannot stop uncontained %s\n' \
+					"$2" >&2
+			fi
+			printf '[ajo] [error] app-boundary: containment did not land for %s\n' "$2" >&2
+			exit 1
+		fi
+		;;
+	*)
+		printf '[ajo] [error] app-boundary: unknown verb\n' >&2
+		exit 1
+		;;
+esac
+AJO_APP_BOUNDARY
+	chown 0:0 "$boundary_path" ||
+		die 'cannot own the guest App resource boundary executable'
+	set_guest_file_mode "$boundary_path" 0755
+	"$BUSYBOX" ash -n "$boundary_path" ||
+		die 'guest App resource boundary executable has invalid ash syntax'
+}
+
 configure_containment() {
-	# The containment sweep. The cgroups experiment (2026-08-08) measured
-	# that rootless podman on this host DROPS --memory silently -- no
-	# delegation without systemd, and containers land in the sshd service's
-	# cgroup -- while root writing the limit into a cgroup works and the
-	# kernel enforces it (OOM kill demonstrated). So containment is root's
-	# hand: a reconciler over `podman ps`, not a launcher flag, so every
-	# path a container starts by -- deploy, the agent's verbs, the boot
-	# relaunch -- is covered by ONE authority, self-healing within a minute.
+	# app-launch owns the synchronous precondition; this root sweep is drift
+	# reconciliation. It asks the same closed helper to prove all three limits
+	# and membership again, then publishes exactly how many running Apps it
+	# found bounded. No second implementation can drift from launch semantics.
 	contain_state_dir=$mount_dir/var/lib/ajo-state/contain
 	if [ -e "$contain_state_dir" ] || [ -L "$contain_state_dir" ]; then
 		die 'guest containment state directory path is already in use'
@@ -3124,10 +3666,10 @@ configure_containment() {
 	[ ! -L "$contain_path" ] || die 'guest containment sweep path is a symlink'
 	cat > "$contain_path" <<'AJO_CONTAIN_APPS'
 #!/bin/sh
-# contain-apps: every running container gets a cgroup of its own under
-# /sys/fs/cgroup/ajo/<name> with a hard memory ceiling. Runs as root from
-# /etc/crontabs/root, once a minute, idempotent. The verdicts are judged by
-# reading the limit back, and EVERY run publishes its outcome to
+# contain-apps: re-prove every running App's cgroup under
+# /sys/fs/cgroup/ajo/<name>. Runs as root from /etc/crontabs/root, once a
+# minute, idempotent. app-boundary writes and reads back memory.max, cpu.max,
+# pids.max and process membership. EVERY run publishes its outcome to
 # /var/lib/ajo-state/contain/last.tsv -- cron discards stderr, so a sweep
 # that only complained there was a silent pass wearing a loud costume: the
 # 2026-08-10 live reboot ran blind for nine minutes and nothing said so.
@@ -3141,18 +3683,16 @@ export LC_ALL
 # can be (live capture, 2026-08-10 evening).
 cd /
 
-cgroup_base=/sys/fs/cgroup/ajo
 contain_state_dir=/var/lib/ajo-state/contain
-# The v1 ceiling: no single App may take the host down. 256 MiB on a
-# 512 MiB host leaves the admin, nginx and the kernel standing whatever one
-# tenant does. Per-App budgets arrive with the App registry, not before.
-memory_ceiling=268435456
+boundary=/usr/local/libexec/ajo/app-boundary
 
 # Rename-published like every projection; last-wins, readers never see a
 # torn file. Root writes it, the admin reads it through /ajo/state.
 publish() {
 	/bin/busybox mkdir -p "$contain_state_dir" || return 1
 	contain_temp=$contain_state_dir/.last.tsv.$$
+	# A failed chmod or rename also enters the cleanup arm.
+	# shellcheck disable=SC2015
 	{
 		printf 'schema\tajo.contain.state/v1\n'
 		printf 'generated\t%s\n' "$(/bin/busybox date +%s)"
@@ -3167,17 +3707,7 @@ publish() {
 	}
 }
 
-[ -d /sys/fs/cgroup ] || { publish failed no_cgroup_filesystem 0; exit 1; }
-/bin/busybox grep -qw memory /sys/fs/cgroup/cgroup.controllers 2>/dev/null || {
-	printf '[ajo] [error] contain-apps: no memory controller on this kernel\n' >&2
-	publish failed no_memory_controller 0
-	exit 1
-}
-# Idempotent enables; OpenRC may already have them on. Success is judged
-# below by whether the limit file actually accepts the ceiling.
-echo '+memory +cpu' > /sys/fs/cgroup/cgroup.subtree_control 2>/dev/null || true
-/bin/busybox mkdir -p "$cgroup_base"
-echo '+memory +cpu' > "$cgroup_base/cgroup.subtree_control" 2>/dev/null || true
+[ -x "$boundary" ] || { publish failed helper_unavailable 0; exit 1; }
 
 # Rootless containers are the operator's; root asks podman itself, through
 # the operator, and validates every answer before trusting it near a write.
@@ -3191,41 +3721,27 @@ app_names=$(/bin/busybox su -s /bin/ash ajo-ops -c \
 }
 
 sweep_failed=
+failure_reason=
 contained=0
 for app_name in $app_names; do
 	case $app_name in
-		'' | *[!a-z0-9.-]* | [-.]* | *[-.] | *..* | *.-* | *-.*) continue ;;
+		'' | *[!a-z0-9.-]* | [-.]* | *[-.] | *..* | *.-* | *-.*)
+			sweep_failed=yes
+			failure_reason=container_name_invalid
+			continue
+			;;
 	esac
-	app_pid=$(/bin/busybox su -s /bin/ash ajo-ops -c \
-		"podman inspect --format '{{.State.Pid}}' '$app_name'" 2>/dev/null) ||
-		continue
-	case $app_pid in
-		'' | *[!0-9]* | 0) continue ;;
-	esac
-	[ -d "/proc/$app_pid" ] || continue
-	app_cgroup=$cgroup_base/$app_name
-	/bin/busybox mkdir -p "$app_cgroup"
-	echo "$memory_ceiling" > "$app_cgroup/memory.max" 2>/dev/null || true
-	if [ "$(/bin/busybox cat "$app_cgroup/memory.max" 2>/dev/null)" != "$memory_ceiling" ]
-	then
-		printf '[ajo] [error] contain-apps: the ceiling did not land for %s\n' \
+	if ! "$boundary" contain "$app_name"; then
+		printf '[ajo] [error] contain-apps: the boundary did not land for %s\n' \
 			"$app_name" >&2
 		sweep_failed=yes
+		failure_reason=boundary_did_not_land
 		continue
 	fi
-	# Migrate the container's process tree, breadth-first. A process forked
-	# after its parent moved inherits the new cgroup, so one pass converges.
-	set -- "$app_pid"
-	while [ "$#" -gt 0 ]; do
-		tree_pid=$1
-		shift
-		printf '%s' "$tree_pid" > "$app_cgroup/cgroup.procs" 2>/dev/null || true
-		set -- "$@" $(/bin/busybox pgrep -P "$tree_pid" 2>/dev/null || true)
-	done
 	contained=$((contained + 1))
 done
 if [ -n "$sweep_failed" ]; then
-	publish failed ceiling_did_not_land "$contained"
+	publish failed "$failure_reason" "$contained"
 	exit 1
 fi
 publish ok '' "$contained" || exit 1
@@ -3304,7 +3820,10 @@ configure_app_backups() {
 # stay the operator's to carry off the machine. Env files
 # (/var/lib/ajo-env) live outside the leaves and are never archived:
 # secrets return by the operator's hand, not from a backup.
-set -u
+# Embedded awk/ash bodies expand in their own processes; cleanup is trap-owned,
+# and the root-owned runtime config deliberately is not in the source tree.
+# shellcheck disable=SC1091,SC2015,SC2016,SC2329
+set -eu
 LC_ALL=C
 export LC_ALL
 cd /
@@ -3313,10 +3832,27 @@ data_root=/var/lib/ajo-data
 backup_root=/var/lib/ajo-backups
 backup_state_dir=/var/lib/ajo-state/backup
 cgroup_base=/sys/fs/cgroup/ajo
+archive_cgroup=$cgroup_base/.backup-$$
+boundary=/usr/local/libexec/ajo/app-boundary
 keep=2
 
-rows_file=$(/bin/busybox mktemp) || exit 1
-trap '/bin/busybox rm -f "$rows_file"' EXIT HUP INT TERM
+# These refusal budgets bound backup measurement and duplication work. They do
+# not claim to limit what a running tenant can write. Apparent bytes
+# deliberately include sparse holes.
+max_apparent_bytes=536870912
+max_entries=50000
+
+# The archive worker gets at most half of the canonical host's one CPU, 64 MiB
+# of memory, and five minutes. tar/gzip streams normal leaves well below the
+# memory ceiling; the CPU share keeps nginx and the Apps schedulable.
+archive_memory_max=67108864
+archive_cpu_max="50000 100000"
+operation_timeout=300
+
+rows_file=
+apparent_file=
+entries_file=
+frozen_app=
 
 # Rename-published like every projection; last-wins, readers never see a
 # torn file. Root writes it, the admin reads it through /ajo/state.
@@ -3359,7 +3895,154 @@ thaw() {
 		[ "$(/bin/busybox cat "$freeze_file" 2>/dev/null)" = 0 ]
 }
 
+prepare_archive_cgroup() {
+	/bin/busybox grep -qw memory /sys/fs/cgroup/cgroup.controllers 2>/dev/null ||
+		return 1
+	/bin/busybox grep -qw cpu /sys/fs/cgroup/cgroup.controllers 2>/dev/null ||
+		return 1
+	printf '%s\n' '+memory +cpu' > /sys/fs/cgroup/cgroup.subtree_control \
+		2>/dev/null || return 1
+	/bin/busybox mkdir -p "$cgroup_base" || return 1
+	printf '%s\n' '+memory +cpu' > "$cgroup_base/cgroup.subtree_control" \
+		2>/dev/null || return 1
+	/bin/busybox mkdir "$archive_cgroup" || return 1
+	printf '%s\n' "$archive_memory_max" > "$archive_cgroup/memory.max" \
+		2>/dev/null || return 1
+	printf '%s\n' "$archive_cpu_max" > "$archive_cgroup/cpu.max" \
+		2>/dev/null || return 1
+	[ "$(/bin/busybox cat "$archive_cgroup/memory.max" 2>/dev/null)" = \
+		"$archive_memory_max" ] || return 1
+	[ "$(/bin/busybox cat "$archive_cgroup/cpu.max" 2>/dev/null)" = \
+		"$archive_cpu_max" ]
+}
+
+# Stop anything the timeout left behind before the App thaws. cgroup.kill is
+# the atomic path on this kernel; the PID loop is a fail-closed fallback for a
+# kernel that exposes the controllers but not that file.
+stop_workers() {
+	[ -d "$archive_cgroup" ] || return 0
+	worker_pids=$(/bin/busybox cat "$archive_cgroup/cgroup.procs" 2>/dev/null) ||
+		return 1
+	[ -n "$worker_pids" ] || return 0
+	if [ -f "$archive_cgroup/cgroup.kill" ]; then
+		printf '1\n' > "$archive_cgroup/cgroup.kill" 2>/dev/null || return 1
+	else
+		for worker_pid in $worker_pids; do
+			case $worker_pid in '' | *[!0-9]*) return 1 ;; esac
+			/bin/busybox kill -KILL "$worker_pid" 2>/dev/null || {
+				[ ! -d "/proc/$worker_pid" ] || return 1
+			}
+		done
+	fi
+	worker_wait=0
+	while [ "$worker_wait" -lt 5 ]; do
+		worker_pids=$(/bin/busybox cat "$archive_cgroup/cgroup.procs" \
+			2>/dev/null) || return 1
+		[ -n "$worker_pids" ] || return 0
+		worker_wait=$((worker_wait + 1))
+		/bin/busybox sleep 1
+	done
+	return 1
+}
+
+# The wrapper moves itself before exec, so su, podman-unshare, tar and every
+# descendant inherit the constrained cgroup without a launch race.
+run_constrained() {
+	/bin/busybox timeout -k 5 "$operation_timeout" /bin/busybox ash -c '
+		cgroup_path=$1
+		shift
+		printf "%s" "$$" > "$cgroup_path/cgroup.procs" || exit 125
+		exec "$@"
+	' ajo-backup "$archive_cgroup" "$@"
+}
+
+run_bounded() {
+	if run_constrained "$@"; then
+		operation_status=0
+	else
+		operation_status=$?
+	fi
+	stop_workers || return 125
+	return "$operation_status"
+}
+
+release_freeze() {
+	[ "$frozen_app" = "$1" ] || return 0
+	thaw "$1" || return 1
+	frozen_app=
+}
+
+# EXIT owns thaw. HUP/INT/TERM only choose the status and converge here. A
+# timeout kills the child, while a signal can interrupt the sweep itself; both
+# stop the cgroup worker before the freezer is released.
+cleanup() {
+	cleanup_status=$?
+	trap - EXIT HUP INT TERM
+	set +e
+	if ! stop_workers; then
+		printf '[ajo] [error] backup-apps: cannot stop the backup worker\n' >&2
+		cleanup_status=1
+	fi
+	if [ -n "$frozen_app" ] && ! thaw "$frozen_app"; then
+		printf '[ajo] [error] backup-apps: %s did not thaw during cleanup\n' \
+			"$frozen_app" >&2
+		cleanup_status=1
+	fi
+	[ -z "$rows_file" ] || /bin/busybox rm -f -- "$rows_file"
+	[ -z "$apparent_file" ] || /bin/busybox rm -f -- "$apparent_file"
+	[ -z "$entries_file" ] || /bin/busybox rm -f -- "$entries_file"
+	if [ -d "$archive_cgroup" ] && ! /bin/busybox rmdir "$archive_cgroup"; then
+		printf '[ajo] [error] backup-apps: cannot remove the backup cgroup\n' >&2
+		cleanup_status=1
+	fi
+	exit "$cleanup_status"
+}
+
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+rows_file=$(/bin/busybox mktemp) || exit 1
+apparent_file=$(/bin/busybox mktemp) || exit 1
+entries_file=$(/bin/busybox mktemp) || exit 1
+
+if ! "$boundary" floor backup; then
+	printf '[ajo] [error] backup-apps: host storage reserve is unavailable\n' >&2
+	publish failed host_floor_low
+	exit 1
+fi
+
+measure_leaf() {
+	: > "$apparent_file"
+	: > "$entries_file"
+	if ! run_bounded /bin/busybox du -sxb "$leaf" > "$apparent_file"; then
+		return 1
+	fi
+	apparent_bytes=$(/bin/busybox awk '
+		NR == 1 && $1 ~ /^[0-9]+$/ { value = $1 }
+		END { if (NR != 1 || value == "") exit 1; print value }
+	' "$apparent_file") || return 1
+	# One byte per entry, batched through find's `+` form: hostile path lengths
+	# and newlines never become output, and even a huge tree cannot amplify the
+	# counting scratch beyond its own entry count.
+	if ! run_bounded /bin/busybox find "$leaf" -xdev -exec \
+		/bin/busybox ash -c 'for entry do printf x; done' ajo-count '{}' + \
+		> "$entries_file"
+	then
+		return 1
+	fi
+	entries=$(/bin/busybox stat -c %s "$entries_file") || return 1
+	case $apparent_bytes in '' | *[!0-9]*) return 1 ;; esac
+	case $entries in '' | *[!0-9]*) return 1 ;; esac
+}
+
 [ -d "$data_root" ] || { publish failed no_data_root; exit 1; }
+if ! prepare_archive_cgroup; then
+	printf '[ajo] [error] backup-apps: cannot constrain the backup worker\n' >&2
+	publish failed worker_cgroup_failed
+	exit 1
+fi
 
 # Rootless containers are the operator's; root asks podman through the
 # operator. A failed listing is a failed SWEEP: a running App would be
@@ -3379,6 +4062,13 @@ for leaf in "$data_root"/*; do
 	case $app in
 		'' | *[!a-z0-9.-]* | [-.]* | *[-.] | *..* | *.-* | *-.*) continue ;;
 	esac
+	if ! "$boundary" floor backup; then
+		printf '[ajo] [error] backup-apps: host storage reserve reached before %s\n' \
+			"$app" >&2
+		row "$app" "$(/bin/busybox date +%s)" 0 - failed
+		sweep_failed=yes
+		break
+	fi
 	taken=$(/bin/busybox date +%s)
 	dest_dir=$backup_root/$app
 	archive=$dest_dir/$app-$taken.tar.gz
@@ -3393,23 +4083,56 @@ for leaf in "$data_root"/*; do
 	if printf '%s\n' "$running" | /bin/busybox grep -Fqx "$app"; then
 		if freeze "$app"; then
 			frozen=yes
+			frozen_app=$app
 		else
-			# Running but not freezable: the containment sweep creates the
-			# cgroup within a minute of any start. This leaf waits for the
-			# next run rather than get a torn copy.
+			# Running but not freezable means the synchronous launch boundary
+			# drifted. This leaf waits rather than get a torn copy.
 			printf '[ajo] [error] backup-apps: cannot freeze %s\n' "$app" >&2
 			row "$app" "$taken" 0 - failed
 			sweep_failed=yes
 			continue
 		fi
 	fi
-	/bin/busybox su -s /bin/ash ajo-ops -c \
-		"podman unshare tar -czf '$archive_temp' -C '$data_root' '$app'" \
-		>/dev/null 2>&1
-	tar_status=$?
-	if [ -n "$frozen" ] && ! thaw "$app"; then
-		printf '[ajo] [error] backup-apps: %s did not thaw\n' "$app" >&2
+	if ! measure_leaf; then
+		printf '[ajo] [error] backup-apps: cannot measure the backup budget for %s\n' \
+			"$app" >&2
+		row "$app" "$taken" 0 - failed
 		sweep_failed=yes
+		if [ -n "$frozen" ] && ! release_freeze "$app"; then
+			printf '[ajo] [error] backup-apps: %s did not thaw\n' "$app" >&2
+			publish failed thaw_failed
+			exit 1
+		fi
+		continue
+	fi
+	if [ "$apparent_bytes" -gt "$max_apparent_bytes" ] ||
+		[ "$entries" -gt "$max_entries" ]
+	then
+		printf '[ajo] [error] backup-apps: %s exceeds its backup budget (apparent_bytes=%s/%s entries=%s/%s)\n' \
+			"$app" "$apparent_bytes" "$max_apparent_bytes" \
+			"$entries" "$max_entries" >&2
+		row "$app" "$taken" 0 - failed
+		sweep_failed=yes
+		if [ -n "$frozen" ] && ! release_freeze "$app"; then
+			printf '[ajo] [error] backup-apps: %s did not thaw\n' "$app" >&2
+			publish failed thaw_failed
+			exit 1
+		fi
+		continue
+	fi
+	if run_bounded /bin/busybox su -s /bin/ash ajo-ops -c \
+		"exec podman unshare tar -czf '$archive_temp' -C '$data_root' '$app'" \
+		>/dev/null 2>&1
+	then
+		tar_status=0
+	else
+		tar_status=$?
+	fi
+	if [ -n "$frozen" ] && ! release_freeze "$app"; then
+		printf '[ajo] [error] backup-apps: %s did not thaw\n' "$app" >&2
+		row "$app" "$taken" 0 - failed
+		publish failed thaw_failed
+		exit 1
 	fi
 	# The archive is only a backup once it read back whole.
 	if [ "$tar_status" -ne 0 ] ||
@@ -3450,6 +4173,12 @@ for leaf in "$data_root"/*; do
 			"$dest_dir/$candidate.sha256"
 	done
 done
+if ! stop_workers || ! /bin/busybox rmdir "$archive_cgroup"; then
+	printf '[ajo] [error] backup-apps: cannot retire the backup worker cgroup\n' >&2
+	publish failed worker_cleanup_failed
+	exit 1
+fi
+archive_cgroup=
 if [ -n "$sweep_failed" ]; then
 	publish failed leaf_backup_failed
 	exit 1
@@ -3547,19 +4276,33 @@ if podman ps --format '{{.Names}}' 2>/dev/null | grep -Fqx "$app"; then
 fi
 
 stamp=$(date +%s)
-if ! podman unshare sh -c "set -e
-	if [ -e '$data_root/$app' ] || [ -L '$data_root/$app' ]; then
-		mv -- '$data_root/$app' '$data_root/.$app.pre-restore.$stamp'
+if [ -e "$data_root/$app" ] || [ -L "$data_root/$app" ]; then
+	if ! podman unshare mv -- "$data_root/$app" \
+		"$data_root/.$app.pre-restore.$stamp"
+	then
+		printf 'app-restore: cannot set the current leaf aside\n' >&2
+		exit 1
 	fi
-	tar -xzf '$archive' -C '$data_root'"
-then
+fi
+if ! podman unshare tar -xzf "$archive" -C "$data_root"; then
 	printf 'app-restore: the restore failed; the previous leaf is %s\n' \
 		"$data_root/.$app.pre-restore.$stamp" >&2
 	exit 1
 fi
-if [ -n "$was_running" ] && ! podman start "$app" >/dev/null; then
-	printf 'app-restore: restored, but %s did not start\n' "$app" >&2
-	exit 1
+if [ -n "$was_running" ]; then
+	if ! podman start "$app" >/dev/null; then
+		printf 'app-restore: restored, but %s did not start\n' "$app" >&2
+		exit 1
+	fi
+	if ! doas /usr/local/libexec/ajo/app-boundary contain "$app"; then
+		if ! podman stop "$app" >/dev/null 2>&1; then
+			printf 'app-restore: containment failed and %s could not be stopped\n' \
+				"$app" >&2
+		else
+			printf 'app-restore: containment failed; %s was stopped\n' "$app" >&2
+		fi
+		exit 1
+	fi
 fi
 printf 'app-restore: %s restored from %s\n' "$app" "$archive"
 printf 'app-restore: the previous leaf was set aside at %s\n' \
@@ -4398,6 +5141,7 @@ render_ingress_site() {
 		"	listen 80;" \
 		"	listen [::]:80;" \
 		"	server_name $applied_hostname;" \
+		"	limit_conn ajo_per_ip 32;" \
 		"	location /.well-known/acme-challenge/ {" \
 		"		alias /var/www/acme/;" \
 		"	}" \
@@ -5942,6 +6686,9 @@ printf '[ajo] access-ready instance_id=%s hostname=%s authorized_key_count=%s\n'
 if ! grow_root_filesystem; then
 	degrade_after_access "$grow_failure_reason"
 fi
+if ! /usr/local/libexec/ajo/app-boundary initialize; then
+	degrade_after_access resource_boundaries_failed
+fi
 if ! publish_receipt ready ''; then
 	degrade_after_access ready_receipt_write_failed
 fi
@@ -6233,6 +6980,7 @@ configure_boot_access() {
 	configure_images_projection
 	configure_port_registry
 	configure_security_check
+	configure_resource_boundaries
 	configure_containment
 	configure_app_backups
 	configure_preview_lifecycle
@@ -6571,11 +7319,37 @@ inspect_guest_directories() {
 	inspect_guest_directory "$mount_dir/var/lib/ajo-state" 0755 0:0
 	inspect_guest_directory "$mount_dir/var/lib/ajo-state/apps" 0755 1000:1000
 	inspect_guest_directory "$mount_dir/var/lib/ajo-state/backup" 0755 0:0
+	inspect_guest_directory "$mount_dir/var/lib/ajo-state/storage" 0755 0:0
 	inspect_guest_directory "$mount_dir/var/lib/ajo-data" 0755 1000:1000
 	inspect_guest_directory "$mount_dir/var/lib/ajo-logs" 0755 1000:1000
 	inspect_guest_directory "$mount_dir/var/lib/ajo-backups" 0700 1000:1000
 	inspect_guest_directory "$mount_dir/home/ajo-ops" 0700 1000:1000
 	inspect_guest_directory "$mount_dir/home/ajo-ops/.ssh" 0700 1000:1000
+}
+
+inspect_resource_boundaries() {
+	resource_config=$mount_dir/etc/ajo-resource-limits.conf
+	[ -f "$resource_config" ] && [ ! -L "$resource_config" ] ||
+		die 'guest resource limit configuration is unavailable'
+	[ "$(stat -c '%u:%g:%a' -- "$resource_config")" = '0:0:644' ] ||
+		die 'guest resource limit configuration is unsafe'
+	for resource_contract in \
+		'AJO_APP_MEMORY_MAX=268435456' \
+		"AJO_APP_CPU_MAX='50000 100000'" \
+		'AJO_APP_PIDS_MAX=128' \
+		'AJO_HOST_FREE_KIB_FLOOR=524288' \
+		'AJO_HOST_FREE_INODE_FLOOR=8192' \
+		'AJO_DEPLOY_WRITE_KIB_HEADROOM=524288' \
+		'AJO_DEPLOY_WRITE_INODE_HEADROOM=16384' \
+		'AJO_BACKUP_WRITE_KIB_HEADROOM=589824' \
+		'AJO_BACKUP_WRITE_INODE_HEADROOM=128'
+	do
+		grep -Fqx "$resource_contract" "$resource_config" ||
+			die "guest resource limit configuration omits: $resource_contract"
+	done
+	grep -Fq 'app-boundary initialize' \
+		"$mount_dir/usr/local/libexec/ajo/first-boot" ||
+		die 'first boot does not initialize the resource boundaries'
 }
 
 inspect_root() {
@@ -6589,6 +7363,7 @@ inspect_root() {
 		usr/sbin/dumpe2fs \
 		usr/sbin/partx \
 		usr/sbin/resize2fs \
+		usr/local/libexec/ajo/app-boundary \
 		usr/bin/podman \
 		usr/sbin/nginx \
 		usr/bin/acme-client
@@ -6605,6 +7380,7 @@ inspect_root() {
 	inspect_ingress
 	inspect_openrc_cgroup_mode
 	inspect_shared_root_mount
+	inspect_resource_boundaries
 	unlocked_accounts=$(awk -F: '
 		$2 !~ /^[!*]+$/ { print $1 }
 	' "$mount_dir/etc/shadow") ||

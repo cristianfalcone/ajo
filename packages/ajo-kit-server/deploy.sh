@@ -162,6 +162,12 @@ fi
 remote 'command -v podman >/dev/null 2>&1' ||
 	die 'the host is reachable but has no podman'
 
+# Refuse before the port registry, upload or image store changes. The helper
+# preserves the host floor plus this deploy's write headroom, then publishes
+# the measured decision for the admin.
+remote 'doas /usr/local/libexec/ajo/app-boundary floor deploy' >/dev/null ||
+	die 'the host storage reserve is too low for a deploy'
+
 # The App's port, claimed before anything else exists to clean up: the first
 # ask claims the lowest free port in the closed range, every later ask
 # returns the same number -- a name keeps its port for life. The launcher
