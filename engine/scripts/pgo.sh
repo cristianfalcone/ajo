@@ -195,8 +195,8 @@ build_runtime() {
 	set -- "$@" -I "$RUN/src" \
 		"$REPO/src/engine.c" "$REPO/src/loop.c" "$REPO/src/pool.c" \
 		"$REPO/src/http.c" "$REPO/src/net.c" "$REPO/src/static.c" \
-		"$REPO/src/app.c" "$REPO/src/fs.c" "$REPO/src/ipc.c" \
-		"$REPO/src/sqlite.c" "$REPO/src/crypto.c" "$REPO/src/sha256.c" \
+		"$REPO/src/app.c" "$REPO/src/fs.c" "$REPO/src/pages.c" "$REPO/src/ipc.c" \
+		"$REPO/src/sqlite.c" "$REPO/src/crypto.c" "$REPO/src/age.c" "$REPO/src/sha256.c" \
 		"$REPO/src/argon2.c" "$REPO/src/verify.c" "$REPO/src/ed25519.c" \
 		"$RUN/gen/prelude.c" "$build/tweetnacl.o" "$build/libqjs.a" \
 		-Wl,--gc-sections "-Wl,-Map,$map" -static-pie \

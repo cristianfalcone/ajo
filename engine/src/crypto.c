@@ -168,7 +168,10 @@ static const JSCFunctionListEntry ajo_crypto_functions[] = {
 	JS_CFUNC_DEF(AJO_CRYPTO_RANDOM_BYTES_EXPORT, 1, ajo_random_bytes), JS_CFUNC_DEF(AJO_CRYPTO_RANDOM_UUID_EXPORT, 0, ajo_random_uuid),
 	JS_CFUNC_DEF(AJO_CRYPTO_SHA256_EXPORT, 1, ajo_sha256), JS_CFUNC_DEF(AJO_CRYPTO_HMAC_SHA256_EXPORT, 2, ajo_hmac_sha256),
 	JS_CFUNC_DEF(AJO_CRYPTO_TIMING_SAFE_EQUAL_EXPORT, 2, ajo_timing_safe_equal), JS_CFUNC_DEF(AJO_CRYPTO_CREATE_HASH_EXPORT, 1, ajo_create_hash),
-	JS_CFUNC_DEF(AJO_CRYPTO_CREATE_HMAC_EXPORT, 2, ajo_create_hmac)
+	JS_CFUNC_DEF(AJO_CRYPTO_CREATE_HMAC_EXPORT, 2, ajo_create_hmac),
+	JS_CFUNC_DEF(AJO_CRYPTO_AGE_ENCRYPT_FILE_EXPORT, 3, ajo_age_encrypt_file),
+	JS_CFUNC_DEF(AJO_CRYPTO_GENERATE_KEY_PAIR_EXPORT, 0, ajo_generate_key_pair),
+	JS_CFUNC_DEF(AJO_CRYPTO_SIGN_EXPORT, 2, ajo_sign_message)
 };
 static const JSClassDef ajo_crypto_context_definition = { "AjoCryptoContext", ajo_crypto_context_finalizer, NULL, NULL, NULL };
 static const JSClassDef ajo_crypto_module_definition = { "AjoCryptoModule", ajo_crypto_module_finalizer, NULL, NULL, NULL };

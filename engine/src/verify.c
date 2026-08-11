@@ -11,6 +11,7 @@
 #define AJO_VERIFY_OKP 3
 #define AJO_RSA_MAX_BYTES 512
 #define AJO_RSA_DER_MAX 1040
+#define AJO_SIGN_MESSAGE_LIMIT (8 * 1024 * 1024)
 
 typedef struct {
 	JSValue value;
@@ -25,6 +26,10 @@ typedef struct {
 } AjoVerifyKey; /* Owns handle when kind is EC/RSA; contains the raw public key for OKP. */
 static int ajo_psa_initialized;
 
+static void ajo_verify_clear(void *pointer, size_t length) {
+	volatile uint8_t *bytes = pointer;
+	while (length) { bytes[--length] = 0; }
+}
 static void ajo_verify_bytes_free(JSContext *ctx, AjoVerifyBytes *bytes) {
 	free(bytes->owned); JS_FreeValue(ctx, bytes->value); bytes->value = JS_UNDEFINED;
 }
@@ -86,12 +91,17 @@ static int ajo_verify_kind(JSContext *ctx, JSValueConst key) {
 	if (!curve) { JS_ThrowTypeError(ctx, "unsupported key curve"); return -1; }
 	return kind;
 }
-static int ajo_verify_shape(JSContext *ctx, JSValueConst key, int kind) {
-	JSPropertyEnum *properties = NULL; uint32_t length = 0, expected = kind == AJO_VERIFY_EC ? 4 : 3;
-	if (JS_GetOwnPropertyNames(ctx, &properties, &length, key, JS_GPN_STRING_MASK | JS_GPN_SYMBOL_MASK) < 0) { return -1; }
+static int ajo_key_shape(JSContext *ctx, JSValueConst key, uint32_t expected,
+	const char *name) {
+	JSPropertyEnum *properties = NULL; uint32_t length = 0;
+	if (JS_GetOwnPropertyNames(ctx, &properties, &length, key,
+		JS_GPN_STRING_MASK | JS_GPN_SYMBOL_MASK) < 0) { return -1; }
 	JS_FreePropertyEnum(ctx, properties, length);
-	if (length != expected) { JS_ThrowTypeError(ctx, "public key has an unsupported shape"); return -1; }
+	if (length != expected) { JS_ThrowTypeError(ctx, "%s has an unsupported shape", name); return -1; }
 	return 0;
+}
+static int ajo_verify_shape(JSContext *ctx, JSValueConst key, int kind) {
+	return ajo_key_shape(ctx, key, kind == AJO_VERIFY_EC ? 4 : 3, "public key");
 }
 static JSValue ajo_psa_error(JSContext *ctx, const char *message, psa_status_t code) {
 	JSValue error = JS_NewError(ctx);
@@ -246,4 +256,87 @@ JSValue ajo_verify_signature(JSContext *ctx, JSValueConst this_value, int argc, 
 		return ajo_psa_verify(ctx, &key, PSA_ALG_ECDSA(PSA_ALG_SHA_256), data, data_length, raw, sizeof(raw));
 	}
 	return ajo_psa_verify(ctx, &key, PSA_ALG_RSA_PKCS1V15_SIGN(PSA_ALG_SHA_256), data, data_length, signature, signature_length);
+}
+
+static int ajo_key_set(JSContext *ctx, JSValueConst object, const char *name,
+	JSValue value) {
+	return JS_DefinePropertyValueStr(ctx, object, name, value, JS_PROP_C_W_E);
+} /* Consumes value. */
+
+static JSValue ajo_ed25519_key(JSContext *ctx, const uint8_t public_key[32],
+	const uint8_t *seed) {
+	JSValue key = JS_NewObject(ctx);
+	if (JS_IsException(key) ||
+		ajo_key_set(ctx, key, "kty", JS_NewString(ctx, "OKP")) < 0 ||
+		ajo_key_set(ctx, key, "crv", JS_NewString(ctx, "Ed25519")) < 0 ||
+		ajo_key_set(ctx, key, "x", JS_NewUint8ArrayCopy(ctx, public_key, 32)) < 0 ||
+		(seed && ajo_key_set(ctx, key, "d", JS_NewUint8ArrayCopy(ctx, seed, 32)) < 0)) {
+		JS_FreeValue(ctx, key); return JS_EXCEPTION;
+	}
+	return key;
+}
+
+/* Borrows argv and returns a pair owning independent public/private JWK values. */
+JSValue ajo_generate_key_pair(JSContext *ctx, JSValueConst this_value, int argc,
+	JSValueConst *argv) {
+	uint8_t public_key[32], seed[32]; JSValue pair, public_value = JS_UNDEFINED;
+	JSValue private_value = JS_UNDEFINED; (void)this_value; (void)argv;
+	if (argc) { return JS_ThrowTypeError(ctx, "generateKeyPair takes no arguments"); }
+	if (ajo_ed25519_keypair(public_key, seed) < 0) {
+		return JS_ThrowInternalError(ctx, "Ed25519 key generation failed");
+	}
+	pair = JS_NewObject(ctx); public_value = ajo_ed25519_key(ctx, public_key, NULL);
+	private_value = ajo_ed25519_key(ctx, public_key, seed);
+	ajo_verify_clear(seed, sizeof(seed)); ajo_verify_clear(public_key, sizeof(public_key));
+	if (JS_IsException(pair) || JS_IsException(public_value) || JS_IsException(private_value)) { goto failed; }
+	if (ajo_key_set(ctx, pair, "publicKey", public_value) < 0) {
+		public_value = JS_UNDEFINED; goto failed;
+	}
+	public_value = JS_UNDEFINED;
+	if (ajo_key_set(ctx, pair, "privateKey", private_value) < 0) {
+		private_value = JS_UNDEFINED; goto failed;
+	}
+	private_value = JS_UNDEFINED; return pair;
+failed:
+	JS_FreeValue(ctx, public_value); JS_FreeValue(ctx, private_value);
+	JS_FreeValue(ctx, pair); return JS_EXCEPTION;
+}
+
+/* Borrows key/message JSValues; decoded private bytes and expanded secrets die here. */
+JSValue ajo_sign_message(JSContext *ctx, JSValueConst this_value, int argc,
+	JSValueConst *argv) {
+	AjoVerifyBytes public_key = {JS_UNDEFINED, NULL, NULL, 0};
+	AjoVerifyBytes seed = {JS_UNDEFINED, NULL, NULL, 0};
+	const uint8_t *message; size_t message_length; uint8_t signature[64];
+	JSValue result = JS_EXCEPTION; int kind, code; (void)this_value;
+	if (argc != 2 || !JS_IsObject(argv[0]) || JS_IsArray(argv[0]) ||
+		JS_IsFunction(ctx, argv[0]) || JS_IsProxy(argv[0]) ||
+		JS_GetTypedArrayType(argv[1]) != JS_TYPED_ARRAY_UINT8) {
+		return JS_ThrowTypeError(ctx, "sign requires a plain private key object and Uint8Array message");
+	}
+	kind = ajo_verify_kind(ctx, argv[0]);
+	if (kind < 0) { return JS_EXCEPTION; }
+	if (kind != AJO_VERIFY_OKP) { return JS_ThrowTypeError(ctx, "sign requires an Ed25519 private key"); }
+	if (ajo_key_shape(ctx, argv[0], 4, "private key") < 0 ||
+		ajo_verify_property(ctx, argv[0], "x", &public_key) < 0 ||
+		ajo_verify_property(ctx, argv[0], "d", &seed) < 0) { goto done; }
+	if (!public_key.data) { public_key.data = JS_GetUint8Array(ctx, &public_key.length, public_key.value); }
+	if (!seed.data) { seed.data = JS_GetUint8Array(ctx, &seed.length, seed.value); }
+	if ((!public_key.data || !seed.data) && JS_HasException(ctx)) { goto done; }
+	if (public_key.length != 32 || seed.length != 32) {
+		JS_ThrowTypeError(ctx, "Ed25519 private key components must be 32 bytes"); goto done;
+	}
+	message = JS_GetUint8Array(ctx, &message_length, argv[1]);
+	if (!message && JS_HasException(ctx)) { goto done; }
+	if (message_length > AJO_SIGN_MESSAGE_LIMIT) {
+		JS_ThrowRangeError(ctx, "sign message exceeds 8388608 bytes"); goto done;
+	}
+	code = ajo_ed25519_sign(seed.data, public_key.data, message, message_length, signature);
+	if (code == -2) { JS_ThrowTypeError(ctx, "private key public component does not match its seed"); goto done; }
+	if (code < 0) { JS_ThrowInternalError(ctx, "Ed25519 signing failed internally"); goto done; }
+	result = JS_NewUint8ArrayCopy(ctx, signature, sizeof(signature));
+done:
+	ajo_verify_clear(signature, sizeof(signature));
+	if (seed.owned) { ajo_verify_clear(seed.owned, seed.length); }
+	ajo_verify_bytes_free(ctx, &seed); ajo_verify_bytes_free(ctx, &public_key); return result;
 }

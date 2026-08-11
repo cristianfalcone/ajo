@@ -12,11 +12,22 @@ fail() { echo "[ajo] [error] $1" >&2; exit 1; }
 ROOT="$TEMP/root"
 OUTSIDE="$TEMP/outside"
 ARTIFACT="$TEMP/artifact"
+BYTE_LIMIT=$(awk '
+	/^#define AJO_FS_BYTE_LIMIT / {
+		if (++matches != 1 || NF != 7 || $4 != "*" || $6 != "*") { exit 1 }
+		gsub(/[^0-9]/, "", $3); gsub(/[^0-9]/, "", $5); gsub(/[^0-9]/, "", $7)
+		print $3 * $5 * $7
+	}
+	END { if (matches != 1) { exit 1 } }
+' "$REPO/src/fs.c") || fail 'cannot read the filesystem byte limit'
+[ -n "$BYTE_LIMIT" ] || fail 'filesystem byte limit was empty'
+[ "$BYTE_LIMIT" -eq 8388608 ] || fail 'filesystem byte limit deviated from the 8 MiB contract'
 mkdir "$ROOT" "$OUTSIDE"
 printf '%s\n' 'alpha beta gamma' > "$ROOT/input.txt"
 printf '\000\377\376\200A\n' > "$ROOT/binary.dat"
+printf '%s' 'previous content that must not remain' > "$ROOT/atomic.bin"
 printf '%s\n' 'outside' > "$OUTSIDE/secret.txt"
-dd if=/dev/zero of="$ROOT/oversized.txt" bs=1024 count=8193 2>/dev/null
+dd if=/dev/zero of="$ROOT/oversized.txt" bs=1024 count=$((BYTE_LIMIT / 1024 + 1)) 2>/dev/null
 ln -s "$OUTSIDE" "$ROOT/link"
 cp "$REPO/tests/fs.js" "$TEMP/fs.js"
 printf '%s\n' \
@@ -36,25 +47,36 @@ if ! "$WORK/bin/ajo-engine-compiler" --input "$TEMP/descriptor.json" --output "$
 fi
 grep -F '"runtime:app"' "$ARTIFACT/manifest.json" > /dev/null || fail 'app capability was not inferred'
 grep -F '"runtime:fs"' "$ARTIFACT/manifest.json" > /dev/null || fail 'fs capability was not inferred'
+grep -F '"runtime:sqlite"' "$ARTIFACT/manifest.json" > /dev/null || fail 'sqlite capability was not inferred'
 TEXT_HASH=$(sha256sum "$ROOT/input.txt" | awk '{ print $1 }')
 BINARY_HASH=$(sha256sum "$ROOT/binary.dat" | awk '{ print $1 }')
 OVERSIZED_HASH=$(sha256sum "$ROOT/oversized.txt" | awk '{ print $1 }')
 [ -n "$TEXT_HASH" ] && [ -n "$BINARY_HASH" ] && [ -n "$OVERSIZED_HASH" ] || fail 'fixture hashes were empty'
-if ! "$WORK/bin/ajo-engine" "$ARTIFACT" "$ROOT" "$OUTSIDE" "$ROOT/oversized.txt" "$TEXT_HASH" "$BINARY_HASH" "$OVERSIZED_HASH" > "$TEMP/stdout" 2> "$TEMP/stderr"; then
+if ! "$WORK/bin/ajo-engine" "$ARTIFACT" "$ROOT" "$OUTSIDE" \
+	"$ROOT/oversized.txt" "$TEXT_HASH" "$BINARY_HASH" "$OVERSIZED_HASH" \
+	"$BYTE_LIMIT" > "$TEMP/stdout" 2> "$TEMP/stderr"; then
 	cat "$TEMP/stderr" >&2
 	fail 'fixture run failed'
 fi
 printf '%s\n' \
 	'read true true' \
+	'bytes true true true true' \
+	'bytes-reject true true true true' \
 	'sha256 true true true' \
 	'hash-confine true true true' \
 	'stat true true true' \
 	'statfs true' \
-	'atomic true' \
+	'atomic true true' \
 	'confine true true true true true true' \
+	'pages-identical true true true' \
+	'pages-single true true true' \
+	'pages-size true true true true' \
 	'watch true true' > "$TEMP/expected"
 [ -s "$TEMP/stdout" ] && [ -s "$TEMP/expected" ] || fail 'fixture output was empty'
 cmp -s "$TEMP/expected" "$TEMP/stdout" || fail 'fixture stdout mismatch'
 [ ! -s "$TEMP/stderr" ] || fail 'fixture wrote stderr'
 [ "$(cat "$ROOT/atomic.txt")" = 'complete replacement' ] || fail 'atomic result was not fully visible'
+[ "$(sha256sum "$ROOT/atomic.bin" | awk '{ print $1 }')" = "$BINARY_HASH" ] || fail 'binary atomic result was partial'
+LEFTOVER=$(find "$ROOT" -maxdepth 1 -name '.ajo-*.tmp' -print -quit) || fail 'cannot inspect atomic temporary files'
+[ -z "$LEFTOVER" ] || fail 'atomic temporary file remained visible'
 echo '[ajo] fs tests passed'

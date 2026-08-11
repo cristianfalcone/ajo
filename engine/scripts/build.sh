@@ -85,7 +85,7 @@ if [ "$PROFILE" = engine ] || [ "$PROFILE" = all ]; then
 	echo "[ajo] building engine"
 	cc -std=c11 -Os -w -ffunction-sections -fdata-sections -fvisibility=hidden -c "$REPO/vendor/tweetnacl/tweetnacl.c" -o "$WORK/build-noparser/tweetnacl.o"
 	cc -std=c11 -Os -DNDEBUG -Wall -Wextra -Werror -flto -ffunction-sections \
-		-fdata-sections -fvisibility=hidden -I "$WORK/src" "$REPO/src/engine.c" "$REPO/src/loop.c" "$REPO/src/pool.c" "$REPO/src/http.c" "$REPO/src/net.c" "$REPO/src/static.c" "$REPO/src/app.c" "$REPO/src/fs.c" "$REPO/src/ipc.c" "$REPO/src/sqlite.c" "$REPO/src/crypto.c" "$REPO/src/sha256.c" "$REPO/src/argon2.c" "$REPO/src/verify.c" "$REPO/src/ed25519.c" "$WORK/gen/prelude.c" \
+		-fdata-sections -fvisibility=hidden -I "$WORK/src" "$REPO/src/engine.c" "$REPO/src/loop.c" "$REPO/src/pool.c" "$REPO/src/http.c" "$REPO/src/net.c" "$REPO/src/static.c" "$REPO/src/app.c" "$REPO/src/fs.c" "$REPO/src/pages.c" "$REPO/src/ipc.c" "$REPO/src/sqlite.c" "$REPO/src/crypto.c" "$REPO/src/age.c" "$REPO/src/sha256.c" "$REPO/src/argon2.c" "$REPO/src/verify.c" "$REPO/src/ed25519.c" "$WORK/gen/prelude.c" \
 		"$WORK/build-noparser/tweetnacl.o" "$WORK/build-noparser/libqjs.a" \
 		-Wl,--gc-sections -Wl,-Map,"$WORK/bin/ajo-engine.map" -static-pie \
 		-lsqlite3 -largon2 -lmbedtls -lmbedx509 -lmbedcrypto -lm -lpthread -o "$WORK/bin/ajo-engine"

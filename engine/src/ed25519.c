@@ -1,24 +1,78 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <psa/crypto.h>
 
 #include "../vendor/tweetnacl/tweetnacl.h"
 #include "ed25519.h"
 
+static const uint8_t *ajo_ed25519_seed;
+static psa_status_t ajo_ed25519_random_status;
+
+static void ajo_ed25519_clear(void *pointer, size_t length) {
+	volatile uint8_t *bytes = pointer;
+	while (length) { bytes[--length] = 0; }
+}
+
 void randombytes(unsigned char *p, unsigned long long n) {
-	(void)p;
-	(void)n;
-	abort();
+	if (ajo_ed25519_seed && n == 32) {
+		memcpy(p, ajo_ed25519_seed, 32); return;
+	}
+	ajo_ed25519_random_status = psa_generate_random(p, (size_t)n);
+	if (ajo_ed25519_random_status != PSA_SUCCESS) { ajo_ed25519_clear(p, (size_t)n); }
+}
+
+static int ajo_ed25519_expand(const uint8_t seed32[32], uint8_t pubkey32[32],
+	uint8_t secret64[64]) {
+	int result;
+	ajo_ed25519_seed = seed32; result = crypto_sign_keypair(pubkey32, secret64);
+	ajo_ed25519_seed = NULL; return result;
+}
+
+int ajo_ed25519_keypair(uint8_t pubkey32[32], uint8_t seed32[32]) {
+	uint8_t secret[64]; psa_status_t status; int result = -1;
+	status = psa_crypto_init();
+	if (status != PSA_SUCCESS) {
+		ajo_ed25519_clear(pubkey32, 32); ajo_ed25519_clear(seed32, 32); return -1;
+	}
+	ajo_ed25519_random_status = PSA_SUCCESS;
+	if (crypto_sign_keypair(pubkey32, secret) == 0 &&
+		ajo_ed25519_random_status == PSA_SUCCESS) {
+		memcpy(seed32, secret, 32); result = 0;
+	}
+	if (result < 0) { ajo_ed25519_clear(pubkey32, 32); ajo_ed25519_clear(seed32, 32); }
+	ajo_ed25519_clear(secret, sizeof(secret)); return result;
+}
+
+int ajo_ed25519_sign(const uint8_t seed32[32], const uint8_t pubkey32[32],
+	const uint8_t *data, size_t data_len, uint8_t sig64[64]) {
+	static const uint8_t empty;
+	uint8_t derived[32], secret[64]; unsigned char *signed_message = NULL;
+	unsigned long long signed_len = 0; int result = -1;
+	if (data_len > SIZE_MAX - 64 || ajo_ed25519_expand(seed32, derived, secret) != 0) { goto done; }
+	if (memcmp(derived, pubkey32, sizeof(derived))) { result = -2; goto done; }
+	signed_message = malloc(data_len + 64); if (!signed_message) { goto done; }
+	if (!data) { data = &empty; }
+	if (crypto_sign(signed_message, &signed_len, data, data_len, secret) == 0 &&
+		signed_len == data_len + 64) {
+		memcpy(sig64, signed_message, 64); result = 0;
+	}
+done:
+	ajo_ed25519_clear(derived, sizeof(derived)); ajo_ed25519_clear(secret, sizeof(secret));
+	if (signed_message) { ajo_ed25519_clear(signed_message, data_len + 64); }
+	free(signed_message); if (result < 0) { ajo_ed25519_clear(sig64, 64); } return result;
 }
 
 int ajo_ed25519_verify(const uint8_t *pubkey32, const uint8_t *data,
 	size_t data_len, const uint8_t *sig64) {
+	static const uint8_t empty;
 	unsigned char *message = NULL, *signed_message = NULL;
 	unsigned long long message_len;
 	size_t signed_len;
 	int result = -1;
 
 	if (data_len > SIZE_MAX - 64) { return -1; }
+	if (!data) { data = &empty; }
 	signed_len = 64 + data_len;
 	signed_message = malloc(signed_len);
 	message = malloc(signed_len);

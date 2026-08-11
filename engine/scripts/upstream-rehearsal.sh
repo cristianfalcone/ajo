@@ -460,8 +460,8 @@ build_world() {
 		-fdata-sections -fvisibility=hidden -I "$build_source" \
 		"$build_repo/src/engine.c" "$build_repo/src/loop.c" "$build_repo/src/pool.c" \
 		"$build_repo/src/http.c" "$build_repo/src/net.c" "$build_repo/src/static.c" \
-		"$build_repo/src/app.c" "$build_repo/src/fs.c" "$build_repo/src/ipc.c" \
-		"$build_repo/src/sqlite.c" "$build_repo/src/crypto.c" \
+		"$build_repo/src/app.c" "$build_repo/src/fs.c" "$build_repo/src/pages.c" "$build_repo/src/ipc.c" \
+		"$build_repo/src/sqlite.c" "$build_repo/src/crypto.c" "$build_repo/src/age.c" \
 		"$build_repo/src/sha256.c" "$build_repo/src/argon2.c" \
 		"$build_repo/src/verify.c" "$build_repo/src/ed25519.c" \
 		"$build_root/gen/prelude.c" "$build_root/build-noparser/tweetnacl.o" \

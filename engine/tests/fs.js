@@ -1,10 +1,16 @@
 import app from 'runtime:app'
-import { readRange, readText, sha256File, stat, statfs, watchDirectory, writeAtomic } from 'runtime:fs'
+import {
+	applyPages, diffPages, readBytes, readRange, readText, sha256File,
+	stat, statfs, watchDirectory, writeAtomic, writeBytesAtomic
+} from 'runtime:fs'
+import open from 'runtime:sqlite'
 
-const [root, outside, oversized, textHash, binaryHash, oversizedHash] = app.argv
+const [root, outside, oversized, textHash, binaryHash, oversizedHash, byteLimitText] = app.argv
+const byteLimit = Number(byteLimitText)
 const input = `${root}/input.txt`
 const binary = `${root}/binary.dat`
 const atomic = `${root}/atomic.txt`
+const atomicBinary = `${root}/atomic.bin`
 const watched = `${root}/watched.txt`
 
 const rejects = (call, fragment) => {
@@ -18,6 +24,22 @@ const rejects = (call, fragment) => {
 
 const text = readText(input)
 console.log('read', text === 'alpha beta gamma\n', readRange(input, 6, 4) === 'beta')
+const expectedBytes = Uint8Array.fromHex('00fffe80410a')
+const binaryBytes = readBytes(binary, 0, expectedBytes.length)
+const window = readBytes(binary, 1, 3)
+writeBytesAtomic(atomicBinary, binaryBytes)
+console.log('bytes',
+	binaryBytes.toHex() === expectedBytes.toHex(),
+	window.toHex() === 'fffe80',
+	readBytes(binary, 4, 8).toHex() === '410a',
+	readBytes(atomicBinary, 0, expectedBytes.length).toHex() === expectedBytes.toHex(),
+)
+console.log('bytes-reject',
+	rejects(() => readBytes(binary, 0, byteLimit + 1), 'length'),
+	rejects(() => writeBytesAtomic(`${root}/oversized.bin`, new Uint8Array(byteLimit + 1)), byteLimitText),
+	rejects(() => readBytes(`${outside}/secret.txt`, 0, 1), 'outside declared roots'),
+	rejects(() => writeBytesAtomic(`${outside}/binary.dat`, expectedBytes), 'outside declared roots'),
+)
 const textReceipt = sha256File(input)
 const binaryReceipt = sha256File(binary)
 const oversizedReceipt = sha256File(oversized)
@@ -40,7 +62,8 @@ const disk = statfs(root)
 console.log('statfs', disk.totalBytes > 0 && disk.freeBytes >= 0 && disk.freeBytes <= disk.totalBytes)
 
 writeAtomic(atomic, 'complete replacement')
-console.log('atomic', readText(atomic) === 'complete replacement')
+console.log('atomic', readText(atomic) === 'complete replacement',
+	readBytes(atomicBinary, 0, expectedBytes.length).toHex() === expectedBytes.toHex())
 
 console.log('confine',
 	rejects(() => readText(`${outside}/secret.txt`), 'outside declared roots'),
@@ -48,7 +71,72 @@ console.log('confine',
 	rejects(() => readText(`${root}/link/secret.txt`), 'within declared roots'),
 	rejects(() => readText(input, { maxBytes: 8 }), 'exceeds maxBytes'),
 	rejects(() => readText(oversized), 'exceeds maxBytes'),
-	rejects(() => readText(input, { maxBytes: 8388609 }), 'maxBytes'),
+	rejects(() => readText(input, { maxBytes: byteLimit + 1 }), 'maxBytes'),
+)
+
+const pageBase = `${root}/page-base.db`
+const database = open(pageBase)
+database.exec('CREATE TABLE payload(value BLOB NOT NULL); INSERT INTO payload VALUES(zeroblob(12000))')
+database.close()
+const pageBytes = readBytes(pageBase, 0, stat(pageBase).size)
+const headerBytes = readBytes(pageBase, 16, 2)
+const encodedPageSize = headerBytes[0] * 256 + headerBytes[1]
+const pageSize = encodedPageSize === 1 ? 65536 : encodedPageSize
+const pageCount = pageBytes.length / pageSize
+
+const pageSame = `${root}/page-same.db`
+const sameDelta = `${root}/page-same.delta`
+const sameApplied = `${root}/page-same-applied.db`
+writeBytesAtomic(pageSame, pageBytes)
+const same = diffPages(pageBase, pageSame, sameDelta)
+applyPages(pageBase, sameDelta, sameApplied)
+const sameAppliedHash = sha256File(sameApplied)
+const sameHash = sha256File(pageSame)
+console.log('pages-identical', pageSize >= 512 && pageSize <= 65536 &&
+	(pageSize & (pageSize - 1)) === 0 && same.pageSize === pageSize,
+	same.changedPages === 0 && same.deltaBytes === 36 && stat(sameDelta).size === 36,
+	sameAppliedHash.length > 0 && sameHash.length > 0 && sameAppliedHash === sameHash)
+
+const pageSingle = `${root}/page-single.db`
+const singleDelta = `${root}/page-single.delta`
+const singleApplied = `${root}/page-single-applied.db`
+const singleBytes = pageBytes.slice()
+singleBytes[pageSize + 10] ^= 1
+writeBytesAtomic(pageSingle, singleBytes)
+const single = diffPages(pageBase, pageSingle, singleDelta)
+applyPages(pageBase, singleDelta, singleApplied)
+const singleAppliedHash = sha256File(singleApplied)
+const singleHash = sha256File(pageSingle)
+console.log('pages-single', single.changedPages === 1,
+	single.deltaBytes === 36 + 8 + pageSize,
+	singleAppliedHash.length > 0 && singleHash.length > 0 && singleAppliedHash === singleHash)
+
+const pageGrowth = `${root}/page-growth.db`
+const growthDelta = `${root}/page-growth.delta`
+const growthApplied = `${root}/page-growth-applied.db`
+const growthBytes = new Uint8Array(pageBytes.length + pageSize)
+growthBytes.set(pageBytes)
+growthBytes[pageBytes.length] = 0x7a
+writeBytesAtomic(pageGrowth, growthBytes)
+const growth = diffPages(pageBase, pageGrowth, growthDelta)
+applyPages(pageBase, growthDelta, growthApplied)
+const growthAppliedHash = sha256File(growthApplied)
+const growthHash = sha256File(pageGrowth)
+
+const pageShrink = `${root}/page-shrink.db`
+const shrinkDelta = `${root}/page-shrink.delta`
+const shrinkApplied = `${root}/page-shrink-applied.db`
+const shrinkBytes = pageBytes.slice(0, pageBytes.length - pageSize)
+writeBytesAtomic(pageShrink, shrinkBytes)
+const shrink = diffPages(pageBase, pageShrink, shrinkDelta)
+applyPages(pageBase, shrinkDelta, shrinkApplied)
+const shrinkAppliedHash = sha256File(shrinkApplied)
+const shrinkHash = sha256File(pageShrink)
+console.log('pages-size',
+	pageCount >= 3 && growth.newPages === pageCount + 1 && growth.changedPages === 1,
+	growthAppliedHash.length > 0 && growthHash.length > 0 && growthAppliedHash === growthHash,
+	shrink.newPages === pageCount - 1 && shrink.changedPages === 0,
+	shrinkAppliedHash.length > 0 && shrinkHash.length > 0 && shrinkAppliedHash === shrinkHash,
 )
 
 await new Promise((resolve, reject) => {

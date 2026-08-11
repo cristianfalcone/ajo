@@ -21,6 +21,11 @@ int ajo_app_configure(JSContext *ctx, const char *root, char **argv, int argc,
 	const AjoRuntimeAuthority *authority, const struct timespec *started);
 const AjoRuntimeAuthority *ajo_app_authority(JSContext *ctx);
 void ajo_app_cleanup(JSContext *ctx);
+int ajo_fs_open_authorized(JSContext *ctx, const char *path, int flags);
+int ajo_fs_open_parent_authorized(JSContext *ctx, const char *path,
+	const char **base);
+int ajo_fs_path_value(JSContext *ctx, JSValueConst value, const char *label,
+	char **output);
 JSValue ajo_static_files(JSContext *ctx, JSValueConst this_value, int argc,
 	JSValueConst *argv);
 
@@ -42,6 +47,9 @@ JSValue ajo_static_files(JSContext *ctx, JSValueConst this_value, int argc,
 #define AJO_CRYPTO_ARGON2_VERIFY_EXPORT "argon2Verify"
 #define AJO_CRYPTO_VALIDATE_PUBLIC_KEY_EXPORT "validatePublicKey"
 #define AJO_CRYPTO_VERIFY_EXPORT "verify"
+#define AJO_CRYPTO_AGE_ENCRYPT_FILE_EXPORT "ageEncryptFile"
+#define AJO_CRYPTO_GENERATE_KEY_PAIR_EXPORT "generateKeyPair"
+#define AJO_CRYPTO_SIGN_EXPORT "sign"
 #define AJO_NET_MODULE "runtime:net"
 #define AJO_NET_REQUEST_EXPORT "request"
 #define AJO_APP_MODULE "runtime:app"
@@ -49,11 +57,15 @@ JSValue ajo_static_files(JSContext *ctx, JSValueConst this_value, int argc,
 #define AJO_FS_MODULE "runtime:fs"
 #define AJO_FS_READ_TEXT_EXPORT "readText"
 #define AJO_FS_READ_RANGE_EXPORT "readRange"
+#define AJO_FS_READ_BYTES_EXPORT "readBytes"
 #define AJO_FS_SHA256_FILE_EXPORT "sha256File"
 #define AJO_FS_STAT_EXPORT "stat"
 #define AJO_FS_STATFS_EXPORT "statfs"
 #define AJO_FS_WATCH_DIRECTORY_EXPORT "watchDirectory"
 #define AJO_FS_WRITE_ATOMIC_EXPORT "writeAtomic"
+#define AJO_FS_WRITE_BYTES_ATOMIC_EXPORT "writeBytesAtomic"
+#define AJO_FS_DIFF_PAGES_EXPORT "diffPages"
+#define AJO_FS_APPLY_PAGES_EXPORT "applyPages"
 #define AJO_IPC_MODULE "runtime:ipc"
 #define AJO_IPC_WRITE_PIPE_EXPORT "writePipe"
 #define AJO_DEFINE_RUNTIME_EXPORTS \
@@ -67,17 +79,19 @@ JSValue ajo_static_files(JSContext *ctx, JSValueConst this_value, int argc,
 		AJO_CRYPTO_TIMING_SAFE_EQUAL_EXPORT, AJO_CRYPTO_CREATE_HASH_EXPORT, \
 		AJO_CRYPTO_CREATE_HMAC_EXPORT, AJO_CRYPTO_ARGON2_HASH_EXPORT, \
 		AJO_CRYPTO_ARGON2_VERIFY_EXPORT, AJO_CRYPTO_VALIDATE_PUBLIC_KEY_EXPORT, \
-		AJO_CRYPTO_VERIFY_EXPORT, NULL \
+		AJO_CRYPTO_VERIFY_EXPORT, AJO_CRYPTO_AGE_ENCRYPT_FILE_EXPORT, \
+		AJO_CRYPTO_GENERATE_KEY_PAIR_EXPORT, AJO_CRYPTO_SIGN_EXPORT, NULL \
 	}; \
 	static const char *const ajo_net_export_names[] = \
 		{ AJO_NET_REQUEST_EXPORT, NULL }; \
 	static const char *const ajo_app_export_names[] = \
 		{ AJO_APP_DEFAULT_EXPORT, NULL }; \
 	static const char *const ajo_fs_export_names[] = { \
-		AJO_FS_READ_TEXT_EXPORT, AJO_FS_READ_RANGE_EXPORT, \
+		AJO_FS_READ_TEXT_EXPORT, AJO_FS_READ_RANGE_EXPORT, AJO_FS_READ_BYTES_EXPORT, \
 		AJO_FS_SHA256_FILE_EXPORT, AJO_FS_STAT_EXPORT, AJO_FS_STATFS_EXPORT, \
 		AJO_FS_WATCH_DIRECTORY_EXPORT, \
-		AJO_FS_WRITE_ATOMIC_EXPORT, NULL \
+		AJO_FS_WRITE_ATOMIC_EXPORT, AJO_FS_WRITE_BYTES_ATOMIC_EXPORT, \
+		AJO_FS_DIFF_PAGES_EXPORT, AJO_FS_APPLY_PAGES_EXPORT, NULL \
 	}; \
 	static const char *const ajo_ipc_export_names[] = \
 		{ AJO_IPC_WRITE_PIPE_EXPORT, NULL };
@@ -100,5 +114,15 @@ JSValue ajo_validate_public_key(JSContext *ctx, JSValueConst this_value, int arg
 	JSValueConst *argv);
 JSValue ajo_verify_signature(JSContext *ctx, JSValueConst this_value, int argc,
 	JSValueConst *argv);
+JSValue ajo_age_encrypt_file(JSContext *ctx, JSValueConst this_value, int argc,
+	JSValueConst *argv);
+JSValue ajo_generate_key_pair(JSContext *ctx, JSValueConst this_value, int argc,
+	JSValueConst *argv);
+JSValue ajo_sign_message(JSContext *ctx, JSValueConst this_value, int argc,
+	JSValueConst *argv);
+JSValue ajo_diff_pages(JSContext *ctx, JSValueConst this_value, int argc,
+	JSValueConst *argv, int magic, JSValueConst *data);
+JSValue ajo_apply_pages(JSContext *ctx, JSValueConst this_value, int argc,
+	JSValueConst *argv, int magic, JSValueConst *data);
 
 #endif
