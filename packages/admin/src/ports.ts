@@ -3,6 +3,8 @@
 // Same rule as every projection parser: no `node:` import — the types ride
 // into the client graph; the read lives in handler.ts.
 
+import type { CertsRecord } from './certs'
+
 /** One claim: an App and the loopback port its name keeps for life. */
 export type PortRow = {
 	app: string
@@ -98,4 +100,27 @@ export const parsePortsState = (text: string): PortsRecord => {
 export const urlOf = (app: string, port: number | undefined, hostname: string | undefined) => {
 	if (!hostname || port === undefined) return undefined
 	return port === 8080 ? `https://${hostname}` : `https://${app}.${hostname}`
+}
+
+export type LinkState = 'ready' | 'arriving' | 'unknown'
+
+/**
+ * Whether the derived URL serves yet. The claim makes the URL derivable the
+ * moment deploy starts, but vhost and certificate land later — a window the
+ * screen used to paper over with a clickable link to nothing (live
+ * 2026-08-10). The certs projection is the host's own word for that last
+ * mile: a name it has issued for serves; a name it has never issued for
+ * does not, and says so as `arriving`. A failed row still links when older
+ * material exists (renewal failing is the alert system's story, not the
+ * link's) — only `no_material` means there is nothing behind the name.
+ * Without a readable projection there is no word either way: `unknown`
+ * keeps the link live rather than inventing an `arriving` that would never
+ * clear on a host that predates the projection.
+ */
+export const linkStateOf = (app: string, port: number, hostname: string, certs: CertsRecord): LinkState => {
+	if (certs.kind !== 'ok') return 'unknown'
+	const name = port === 8080 ? hostname : `${app}.${hostname}`
+	const row = certs.record.certs.find(cert => cert.name === name)
+	if (!row) return 'arriving'
+	return row.detail === 'no_material' ? 'arriving' : 'ready'
 }

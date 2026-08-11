@@ -15,7 +15,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from 'a
 import { TypographyH2, TypographyInlineCode, TypographyMuted } from 'ajo-ui-playa/typography'
 import type { PageArgs } from 'ajo-kit'
 import { bytesApprox, duration } from '../../../host'
-import { urlOf } from '../../../ports'
+import { linkStateOf, urlOf } from '../../../ports'
 import { matchLines, type LogLine, type LogView } from '../../../logs'
 import type { UsageRow } from '../../../usage'
 import type { Detail } from './handler'
@@ -392,7 +392,15 @@ const Overview = ({ data }: { data: Detail }) => {
 						<TableRow>
 							<TableCell class={cell}>url</TableCell>
 							<TableCell class={cell}>
-								{url ? <a href={url} class="underline-offset-4 hover:underline">{url}</a> : DASH}
+								{(() => {
+									if (url === undefined || port === undefined || data.site === undefined) return DASH
+									// Same rule as the Apps table: the link goes live when the
+									// certs projection says the name serves; until then the
+									// URL is words, not a door.
+									return linkStateOf(data.name, port, data.site, data.certs) === 'arriving'
+										? <span>{url} <span class="italic text-muted-foreground">— arriving, not serving yet</span></span>
+										: <a href={url} class="underline-offset-4 hover:underline">{url}</a>
+								})()}
 							</TableCell>
 						</TableRow>
 					</TableBody>

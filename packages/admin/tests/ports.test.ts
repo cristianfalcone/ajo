@@ -5,7 +5,8 @@
 
 import { describe, expect, test } from 'vitest'
 import { publicName } from '../src/host'
-import { parsePortsState, urlOf, PORTS_SCHEMA } from '../src/ports'
+import { linkStateOf, parsePortsState, urlOf, PORTS_SCHEMA } from '../src/ports'
+import type { CertsRecord } from '../src/certs'
 
 const projection = (rows: string[], over: Partial<Record<'schema' | 'generated' | 'result' | 'reason', string>> = {}) => [
 	`schema\t${over.schema ?? PORTS_SCHEMA}`,
@@ -179,5 +180,53 @@ describe('the public-name rule the URLs ride', () => {
 		expect(publicName('-canary.ajo.dev')).toBeUndefined()
 		expect(publicName('canary-.ajo.dev')).toBeUndefined()
 		expect(publicName(undefined)).toBeUndefined()
+	})
+})
+
+describe('the link goes live only when the name serves', () => {
+	// The certs projection is the host's own word for the last mile: vhost
+	// rendered, certificate issued. Until it speaks for a name, the URL is
+	// words, not a door — the deploy window used to hand out links to
+	// nothing (live 2026-08-10).
+	const certsOf = (rows: { name: string; status: 'ok' | 'failed'; detail: string }[]): CertsRecord => ({
+		kind: 'ok',
+		record: { generated: 1754500000, result: 'ready', reason: '', certs: rows },
+	})
+
+	test('an issued name links', () => {
+		const certs = certsOf([{ name: 'blog.canary.ajo.dev', status: 'ok', detail: 'current' }])
+		expect(linkStateOf('blog', 8081, 'canary.ajo.dev', certs)).toBe('ready')
+	})
+
+	test('a name the host has never issued for is arriving', () => {
+		expect(linkStateOf('blog', 8081, 'canary.ajo.dev', certsOf([]))).toBe('arriving')
+	})
+
+	test('a failed renewal with older material still links — that story belongs to alerts', () => {
+		const certs = certsOf([{ name: 'blog.canary.ajo.dev', status: 'failed', detail: 'acme_status_500' }])
+		expect(linkStateOf('blog', 8081, 'canary.ajo.dev', certs)).toBe('ready')
+	})
+
+	test('no material means nothing behind the name: arriving', () => {
+		const certs = certsOf([{ name: 'blog.canary.ajo.dev', status: 'failed', detail: 'no_material' }])
+		expect(linkStateOf('blog', 8081, 'canary.ajo.dev', certs)).toBe('arriving')
+	})
+
+	test('the App on the host port is judged by the host name itself', () => {
+		const certs = certsOf([{ name: 'canary.ajo.dev', status: 'ok', detail: 'current' }])
+		expect(linkStateOf('admin', 8080, 'canary.ajo.dev', certs)).toBe('ready')
+		expect(linkStateOf('admin', 8080, 'canary.ajo.dev', certsOf([]))).toBe('arriving')
+	})
+
+	test('an environment is judged by its composed name', () => {
+		const certs = certsOf([{ name: 'staging.blog.canary.ajo.dev', status: 'ok', detail: 'renewed' }])
+		expect(linkStateOf('staging.blog', 8082, 'canary.ajo.dev', certs)).toBe('ready')
+	})
+
+	test('without a readable projection there is no word either way', () => {
+		// A host from before the projection serves names it cannot attest:
+		// unknown keeps the link live instead of an arriving that never clears.
+		expect(linkStateOf('blog', 8081, 'canary.ajo.dev', { kind: 'missing' })).toBe('unknown')
+		expect(linkStateOf('blog', 8081, 'canary.ajo.dev', { kind: 'invalid', schema: 'x' })).toBe('unknown')
 	})
 })

@@ -19,7 +19,7 @@ import * as mailer from '../mailer'
 import * as ops from '../ops'
 import { operate } from './operate'
 import { parseAppsState, type AppsRecord } from '../apps'
-import { parseCertsState } from '../certs'
+import { parseCertsState, type CertsRecord } from '../certs'
 import { parseContainState } from '../contain'
 import { parsePreviewsState } from '../previews'
 import { parseSecurityState } from '../security'
@@ -255,6 +255,12 @@ const ports = (): PortsRecord => {
 	return text === undefined ? { kind: 'missing' } : parsePortsState(text)
 }
 
+/** And for the certs projection: the host's word on which names serve. */
+const certs = (): CertsRecord => {
+	const text = read(CERTS)
+	return text === undefined ? { kind: 'missing' } : parseCertsState(text)
+}
+
 export async function page(req: Request): Promise<Data> {
 	req.track?.('host')
 	const opsText = read(OPS)
@@ -262,6 +268,7 @@ export async function page(req: Request): Promise<Data> {
 		host: state(),
 		apps: apps(),
 		ports: ports(),
+		certs: certs(),
 		ops: opsText === undefined ? { kind: 'missing' } : ops.parseOpsResult(opsText),
 		operable: ops.available(),
 		self: {

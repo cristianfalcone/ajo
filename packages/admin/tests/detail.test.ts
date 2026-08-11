@@ -59,6 +59,7 @@ const data = (over: Partial<Detail> = {}): Detail => ({
 		'',
 	].join('\n')),
 	ports: { kind: 'missing' },
+	certs: { kind: 'missing' },
 	...over,
 })
 
@@ -134,6 +135,38 @@ describe('the overview', () => {
 		expect(screen()).not.toContain('https://')
 		expect(screen({ site: 'canary.ajo.dev' })).not.toContain('https://')
 		expect(screen({ ports: registry(['port\tdemo\t8081']) })).not.toContain('https://')
+	})
+
+	// The deploy window used to hand out links to nothing (live 2026-08-10):
+	// the claim makes the URL derivable at once, but the name serves only
+	// when the certs projection says so. Until then: words, not a door.
+	test('a name the host has not issued for shows its URL without a link', () => {
+		const html = screen({
+			ports: registry(['port\tdemo\t8081']),
+			site: 'canary.ajo.dev',
+			certs: { kind: 'ok', record: { generated: 1754500000, result: 'ready', reason: '', certs: [] } },
+		})
+
+		expect(html).toContain('https://demo.canary.ajo.dev')
+		expect(html).not.toContain('href="https://demo.canary.ajo.dev"')
+		expect(html).toContain('arriving')
+	})
+
+	test('an issued name links again', () => {
+		const html = screen({
+			ports: registry(['port\tdemo\t8081']),
+			site: 'canary.ajo.dev',
+			certs: {
+				kind: 'ok',
+				record: {
+					generated: 1754500000, result: 'ready', reason: '',
+					certs: [{ name: 'demo.canary.ajo.dev', status: 'ok', detail: 'current' }],
+				},
+			},
+		})
+
+		expect(html).toContain('href="https://demo.canary.ajo.dev"')
+		expect(html).not.toContain('arriving')
 	})
 
 	test('a degraded projection carries its reason verbatim', () => {

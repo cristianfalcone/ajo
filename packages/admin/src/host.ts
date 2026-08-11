@@ -6,6 +6,7 @@
 // handler.ts, which the plugin does block.
 
 import type { AppsRecord } from './apps'
+import type { CertsRecord } from './certs'
 import type { Live } from './metrics'
 import type { PortsRecord } from './ports'
 
@@ -28,6 +29,8 @@ export type Data = {
 	operable?: boolean
 	/** The port registry: which loopback port each App's name keeps for life. */
 	ports?: PortsRecord
+	/** The certs projection: whether each name's URL actually serves yet. */
+	certs?: CertsRecord
 	/** The alert watchdog: channel label, last evaluation, active incidents. */
 	alerts?: import('./alerts').AlertsView
 }

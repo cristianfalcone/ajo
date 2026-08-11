@@ -22,7 +22,7 @@ import type { PageArgs } from 'ajo-kit'
 import type { AppsRecord } from '../apps'
 import { bytesApprox, duration, mib, publicName, type Data, type HostState } from '../host'
 import { sparkPath } from '../metrics'
-import { urlOf, type PortsRecord } from '../ports'
+import { linkStateOf, urlOf, type PortsRecord } from '../ports'
 
 const DASH = '—'
 
@@ -114,6 +114,7 @@ const Apps: Stateful<{
 	ops?: Data['ops']
 	operable?: boolean
 	ports?: PortsRecord
+	certs?: Data['certs']
 	site?: string
 }> = function* (args) {
 
@@ -159,7 +160,7 @@ const Apps: Stateful<{
 	}
 
 	for (args of this) {
-		const { self, apps, ops, operable, ports, site } = args
+		const { self, apps, ops, operable, ports, certs, site } = args
 		const busy = operate.loading || Boolean(pending)
 		// A per-render const, so the strip's closures hold a string the type
 		// system trusts and the click sends the App the strip was opened for.
@@ -269,6 +270,7 @@ const Apps: Stateful<{
 					run={run}
 					remove={askRemove}
 					ports={ports}
+					certs={certs}
 					site={site}
 				/>
 			</div>
@@ -276,7 +278,7 @@ const Apps: Stateful<{
 	}
 }
 
-const AppsTable = ({ self, apps, reported, operable, busy, run, remove, ports, site }: {
+const AppsTable = ({ self, apps, reported, operable, busy, run, remove, ports, certs, site }: {
 	self: NonNullable<Data['self']>
 	apps: AppsRecord
 	reported: Extract<AppsRecord, { kind: 'ok' }>['record']['apps']
@@ -285,6 +287,7 @@ const AppsTable = ({ self, apps, reported, operable, busy, run, remove, ports, s
 	run: (verb: string, app: string) => void
 	remove: (app: string) => void
 	ports?: PortsRecord
+	certs?: Data['certs']
 	site?: string
 }) => {
 	// The port registry's claims, keyed by name. The URL is derived from the
@@ -337,10 +340,20 @@ const AppsTable = ({ self, apps, reported, operable, busy, run, remove, ports, s
 										<TypographyMuted class="text-xs">{app.image}</TypographyMuted>
 									</span>
 									{(() => {
-										const url = urlOf(app.name, claims?.get(app.name), site)
-										return url && (
-											<a href={url} class="mt-0.5 block text-xs text-muted-foreground underline-offset-4 hover:underline">{url}</a>
-										)
+										const port = claims?.get(app.name)
+										const url = urlOf(app.name, port, site)
+										if (url === undefined || port === undefined || site === undefined) return undefined
+										// A link the panel vouches for has to serve. Until the
+										// certs projection says the name does, the URL is words,
+										// not a door — the deploy window used to hand out links
+										// to nothing (live 2026-08-10).
+										return linkStateOf(app.name, port, site, certs ?? { kind: 'missing' }) === 'arriving'
+											? (
+												<span class="mt-0.5 block text-xs text-muted-foreground">
+													{url} <span class="italic">— arriving, not serving yet</span>
+												</span>
+											)
+											: <a href={url} class="mt-0.5 block text-xs text-muted-foreground underline-offset-4 hover:underline">{url}</a>
 									})()}
 								</TableCell>
 								<TableCell>
@@ -696,6 +709,7 @@ export default ({ data }: PageArgs<Data>) => !data ? (
 			ops={data?.ops}
 			operable={data?.operable}
 			ports={data?.ports}
+			certs={data?.certs}
 			site={data && data.host.kind === 'ok' ? publicName(data.host.record.hostname) : undefined}
 		/>
 
