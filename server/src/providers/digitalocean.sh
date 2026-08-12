@@ -2147,7 +2147,7 @@ if container_id=$(podman run -d --name "$app" \
 	--log-opt max-size=4mb \
 	--cap-drop=ALL --security-opt=no-new-privileges \
 	--read-only --tmpfs /tmp:size=8m \
-	--cgroups=enabled --cgroup-parent="/ajo/$app" \
+	--cgroups=no-conmon --cgroup-parent="/ajo/$app" \
 	--restart=always \
 	-p "127.0.0.1:$port:8080" \
 	"$image")
@@ -2482,7 +2482,7 @@ handle() {
 					fi
 				fi
 				if [ "$intent_status" -ne 0 ]; then
-				command_detail=$(printf '%s' "$command_output" | tail -n 1 | tr -d '\t' | cut -c 1-160)
+					command_detail=$(printf '%s' "$command_output" | tail -n 1 | tr -d '\t' | cut -c 1-160)
 					publish "$id" "$verb" "$app" failed "intent_exit_${intent_status} ${command_detail}"
 				else
 					publish "$id" "$verb" "$app" ok ''
@@ -4096,8 +4096,8 @@ configure_containment() {
 # contain-apps: re-prove every running App's cgroup under
 # /sys/fs/cgroup/ajo/<name>. Runs as root from /etc/crontabs/root, once a
 # minute, idempotent. app-boundary reads back memory.max, cpu.max, pids.max,
-# topology and process membership without repairing drift. EVERY run publishes its outcome to
-# /var/lib/ajo-state/contain/last.tsv -- cron discards stderr, so a sweep
+# topology and process membership without repairing drift. EVERY run publishes
+# its outcome to /var/lib/ajo-state/contain/last.tsv -- cron discards stderr, so a sweep
 # that only complained there was a silent pass wearing a loud costume: the
 # 2026-08-10 live reboot ran blind for nine minutes and nothing said so.
 # The projection is what the watchdog alerts on, by staleness or by result.
@@ -4202,8 +4202,8 @@ configure_app_backups() {
 	# can carry off the machine, and a restore is a first-class verb with a
 	# checksum gate. The parent freezer is deliberately outside the delegated
 	# management interface, so root freezes the complete App subtree. The tar
-	# itself crosses BACK to the
-	# operator with su: the leaves belong to the operator user namespace,
+	# itself crosses BACK to the operator with su: the leaves belong to the
+	# operator user namespace,
 	# and the archives stay the operator's to carry off the machine.
 	backups_dir=$mount_dir/var/lib/ajo-backups
 	mkdir -p "$backups_dir" ||

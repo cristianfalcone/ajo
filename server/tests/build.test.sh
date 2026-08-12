@@ -1693,8 +1693,9 @@ grep -Fq 'for controller in memory cpu pids' "$boundary_source" ||
 		"$boundary_source" ||
 		fail 'parent limit ownership is not verified as root'
 }
-grep -Eq 'chown[[:space:]]+(-R|--recursive)' "$boundary_source" &&
-	fail 'the cgroup delegation uses a recursive chown' || :
+if grep -Eq 'chown[[:space:]]+(-R|--recursive)' "$boundary_source"; then
+	fail 'the cgroup delegation uses a recursive chown'
+fi
 
 # The caller PID is not an authority supplied as a number: it must be the
 # nearest uid-1000 ancestor of the root helper, and it is checked again before
@@ -1788,8 +1789,11 @@ grep -Fq 'podman rm -f "$app"' "$app_launcher" ||
 if grep -Eq 'migration_pass|pgrep[[:space:]]+-P|tree_children' "$boundary_source"; then
 	fail 'a baked helper still performs post-exec process-tree migration'
 fi
-grep -Fq '"$app_cgroup/cgroup.procs"' "$boundary_source" &&
-	fail 'a baked helper can still move a post-exec tenant into the App parent' || :
+# Literal helper source under test, not an expansion here.
+# shellcheck disable=SC2016
+if grep -Fq '"$app_cgroup/cgroup.procs"' "$boundary_source"; then
+	fail 'a baked helper can still move a post-exec tenant into the App parent'
+fi
 # Literal helper source under test, not expansions here.
 # shellcheck disable=SC2016
 {
@@ -1851,11 +1855,13 @@ direct_start_sites=$(grep -RlE 'podman[[:space:]]+start([[:space:]]|$)' \
 	fail 'cannot locate the baked podman start entry point'
 [ -n "$direct_start_sites" ] && [ "$direct_start_sites" = "$app_resume" ] ||
 	fail 'a baked helper other than app-resume calls podman start'
-grep -Eq 'podman[[:space:]]+restart([[:space:]]|$)' \
+if grep -Eq 'podman[[:space:]]+restart([[:space:]]|$)' \
 	"$ops_agent" "$app_resume" \
 	"$guest_root/etc/local.d/restart-apps.start" \
-	"$guest_root/usr/local/libexec/ajo/app-restore" &&
-	fail 'a baked lifecycle path still calls podman restart directly' || :
+	"$guest_root/usr/local/libexec/ajo/app-restore"
+then
+	fail 'a baked lifecycle path still calls podman restart directly'
+fi
 
 # The minute sweep is strict verification: it delegates to the read-only proof
 # and publishes drift after app-boundary has stopped the App. It never repairs.
@@ -1868,8 +1874,9 @@ grep -Fq 'su -s /bin/ash ajo-ops' "$contain_source" ||
 # shellcheck disable=SC2016
 grep -Fq '"$boundary" verify "$app_name"' "$contain_source" ||
 	fail 'the drift sweep does not strictly re-prove the launch boundary'
-grep -Eq 'prepare|cgroup\.procs[[:space:]]*>' "$contain_source" &&
-	fail 'the strict containment sweep attempts a repair' || :
+if grep -Eq 'prepare|cgroup\.procs[[:space:]]*>' "$contain_source"; then
+	fail 'the strict containment sweep attempts a repair'
+fi
 # Every run publishes its outcome (live 2026-08-10: cron discards stderr,
 # so a sweep that only complained there ran blind for nine minutes). A
 # failed operator listing is a failed SWEEP, published and exit 1 -- never
