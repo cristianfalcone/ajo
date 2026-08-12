@@ -3404,7 +3404,8 @@ AJO_RESTART_APPS
 }
 
 configure_resource_boundaries() {
-	# One root-owned contract for cgroup placement and filesystem headroom.
+	# One root-owned contract for cgroup placement, project quotas and
+	# filesystem headroom.
 	# The operator may invoke the helper through doas, but its verbs and App
 	# names are closed before any value reaches a root-owned path or command.
 	resource_config=$mount_dir/etc/ajo-resource-limits.conf
@@ -3417,6 +3418,16 @@ AJO_APP_MEMORY_MAX=268435456
 AJO_APP_CPU_MAX='50000 100000'
 # 128 processes is ample for one normal App and terminates a fork bomb early.
 AJO_APP_PIDS_MAX=128
+# Project IDs 108080..108099 follow the App's durable claimed port.
+AJO_APP_PROJECT_ID_BASE=100000
+# Each App data leaf may consume at most 512 MiB and 50,000 inodes.
+AJO_APP_QUOTA_KIB=524288
+AJO_APP_QUOTA_INODES=50000
+# The backup tree has one reserved project outside the App range.
+AJO_BACKUP_PROJECT_ID=200000
+# Backups may consume at most 2 GiB and 8,192 inodes in total.
+AJO_BACKUP_QUOTA_KIB=2097152
+AJO_BACKUP_QUOTA_INODES=8192
 # 512 MiB stays unavailable to tenants and backups for host control-plane writes.
 AJO_HOST_FREE_KIB_FLOOR=524288
 # 8,192 free inodes preserve projections, certificates, logs and the admin database.
@@ -3452,11 +3463,12 @@ AJO_RESOURCE_LIMITS
 # app-boundary prepare <app> <launcher-pid>
 # app-boundary verify <app>
 #
-# Root prepares a bounded delegated parent and places only the synchronous
-# one-shot operator launcher inside it. crun then creates the tenant leaf
-# before exec. This helper also publishes a plain mounted-filesystem free-block
-# and free-inode admission check before deploy and backup writes. Every cgroup
-# value written is read back before success.
+# Root assigns the App's durable project quota, prepares a bounded delegated
+# parent and places only the synchronous one-shot operator launcher inside it.
+# crun then creates the tenant leaf before exec. This helper also publishes a
+# mounted-filesystem free-block and free-inode admission check before deploy
+# and backup writes. Every quota and cgroup value written is read back before
+# success.
 # shellcheck disable=SC1091
 set -eu
 LC_ALL=C
@@ -3466,6 +3478,9 @@ cd /
 config=/etc/ajo-resource-limits.conf
 storage_state_dir=/var/lib/ajo-state/storage
 cgroup_base=/sys/fs/cgroup/ajo
+port_state=/var/lib/ajo-state/ports/ports.tsv
+data_root=/var/lib/ajo-data
+backup_root=/var/lib/ajo-backups
 
 [ "$(/bin/busybox id -u)" = 0 ] || {
 	printf '[ajo] [error] app-boundary: root is required\n' >&2
@@ -3482,6 +3497,12 @@ cgroup_base=/sys/fs/cgroup/ajo
 for unsigned_value in \
 	"$AJO_APP_MEMORY_MAX" \
 	"$AJO_APP_PIDS_MAX" \
+	"$AJO_APP_PROJECT_ID_BASE" \
+	"$AJO_APP_QUOTA_KIB" \
+	"$AJO_APP_QUOTA_INODES" \
+	"$AJO_BACKUP_PROJECT_ID" \
+	"$AJO_BACKUP_QUOTA_KIB" \
+	"$AJO_BACKUP_QUOTA_INODES" \
 	"$AJO_HOST_FREE_KIB_FLOOR" \
 	"$AJO_HOST_FREE_INODE_FLOOR" \
 	"$AJO_DEPLOY_WRITE_KIB_HEADROOM" \
@@ -3508,6 +3529,182 @@ valid_app() {
 	case $1 in
 		'' | *[!a-z0-9.-]* | [-.]* | *[-.] | *..* | *.-* | *-.*) return 1 ;;
 	esac
+	case ${1#*.} in *.*) return 1 ;; esac
+}
+
+read_claimed_port() {
+	claimed_app=$1
+	valid_app "$claimed_app" || return 1
+	[ -f "$port_state" ] && [ ! -L "$port_state" ] || return 1
+	[ "$(/bin/busybox stat -c '%u:%g:%a' "$port_state")" = '1000:1000:644' ] ||
+		return 1
+	/bin/busybox awk -F '\t' -v expected="$claimed_app" '
+		function valid_name(name, rest) {
+			if (name == "" || name ~ /[^a-z0-9.-]/ ||
+			    name ~ /^[-.]/ || name ~ /[-.]$/ || name ~ /\.\./ ||
+			    name ~ /\.-/ || name ~ /-\./)
+				return 0
+			rest = name
+			sub(/^[^.]*\./, "", rest)
+			return rest !~ /\./
+		}
+		NR == 1 {
+			if (NF != 2 || $1 != "schema" || $2 != "ajo.ports.state/v1")
+				exit 1
+			next
+		}
+		NR == 2 {
+			if (NF != 2 || $1 != "generated" || $2 !~ /^[1-9][0-9]*$/)
+				exit 1
+			next
+		}
+		NR == 3 {
+			if (NF != 2 || $1 != "result" || $2 != "ready")
+				exit 1
+			next
+		}
+		NR == 4 {
+			if (NF != 2 || $1 != "reason" || $2 != "")
+				exit 1
+			next
+		}
+		{
+			if (NF != 3 || $1 != "port" || !valid_name($2) ||
+			    $3 !~ /^80(8[0-9]|9[0-9])$/ || seen_name[$2]++ || seen_port[$3]++)
+				exit 1
+			if ($2 == expected) {
+				claimed = $3
+				matches++
+			}
+		}
+		END {
+			if (NR < 4 || matches != 1)
+				exit 1
+			print claimed
+		}
+	' "$port_state"
+}
+
+verify_project_limit() {
+	limit_project=$1
+	limit_kib=$2
+	limit_inodes=$3
+	quota_report=$(/usr/sbin/repquota -P -n -O csv /) || return 1
+	printf '%s\n' "$quota_report" | /bin/busybox awk -F ',' \
+		-v expected_project="$limit_project" \
+		-v expected_kib="$limit_kib" \
+		-v expected_inodes="$limit_inodes" '
+		NR == 1 {
+			header = $0 == "Project,BlockStatus,FileStatus,BlockUsed,BlockSoftLimit,BlockHardLimit,BlockGrace,FileUsed,FileSoftLimit,FileHardLimit,FileGrace"
+			next
+		}
+		NF == 11 {
+			project = $1
+			sub(/^#/, "", project)
+			if (project == expected_project) {
+				matches++
+				valid = $5 == 0 && $6 == expected_kib &&
+					$9 == 0 && $10 == expected_inodes
+			}
+		}
+		END { exit header && matches == 1 && valid ? 0 : 1 }
+	'
+}
+
+set_project_limit() {
+	limit_project=$1
+	limit_kib=$2
+	limit_inodes=$3
+	/usr/sbin/setquota -P "$limit_project" 0 "$limit_kib" \
+		0 "$limit_inodes" / || return 1
+	verify_project_limit "$limit_project" "$limit_kib" "$limit_inodes"
+}
+
+verify_project_tree() {
+	project_root=$1
+	expected_project=$2
+	/bin/busybox find "$project_root" -xdev -exec /bin/ash -c '
+		expected=$1
+		shift
+		for project_path do
+			attributes=$(/usr/bin/lsattr -pd "$project_path") || exit 1
+			# The first two fields are the decimal project and attribute set.
+			set -- $attributes
+			[ "$1" = "$expected" ] || exit 1
+		done
+	' ash "$expected_project" {} + || return 1
+	/bin/busybox find "$project_root" -xdev -type d -exec /bin/ash -c '
+		expected=$1
+		shift
+		for project_path do
+			attributes=$(/usr/bin/lsattr -pd "$project_path") || exit 1
+			set -- $attributes
+			[ "$1" = "$expected" ] || exit 1
+			case $2 in *P*) ;; *) exit 1 ;; esac
+		done
+	' ash "$expected_project" {} +
+}
+
+verify_project_root() {
+	project_root=$1
+	expected_project=$2
+	attributes=$(/usr/bin/lsattr -pd "$project_root") || return 1
+	# The first two fields are the decimal project and attribute set.
+	set -- $attributes
+	[ "$1" = "$expected_project" ] || return 1
+	case $2 in *P*) ;; *) return 1 ;; esac
+}
+
+normalize_project_tree() {
+	project_root=$1
+	project_id=$2
+	project_kib=$3
+	project_inodes=$4
+	[ -d "$project_root" ] && [ ! -L "$project_root" ] || return 1
+	set_project_limit "$project_id" "$project_kib" "$project_inodes" || return 1
+	/usr/bin/chattr -R -p "$project_id" "$project_root" || return 1
+	/bin/busybox find "$project_root" -xdev -type d \
+		-exec /usr/bin/chattr +P {} + || return 1
+	verify_project_tree "$project_root" "$project_id" || return 1
+	verify_project_limit "$project_id" "$project_kib" "$project_inodes"
+}
+
+app_project_id() {
+	project_app=$1
+	valid_app "$project_app" || return 1
+	claimed_port=$(read_claimed_port "$project_app") || return 1
+	case $claimed_port in 80[8-9][0-9]) ;; *) return 1 ;; esac
+	project_id=$((AJO_APP_PROJECT_ID_BASE + claimed_port))
+	[ "$project_id" -ne "$AJO_BACKUP_PROJECT_ID" ] || return 1
+	printf '%s\n' "$project_id"
+}
+
+prepare_app_quota() {
+	quota_app=$1
+	valid_app "$quota_app" || return 1
+	[ -d "$data_root" ] && [ ! -L "$data_root" ] || return 1
+	[ "$(/bin/busybox stat -c '%u:%g:%a' "$data_root")" = '1000:1000:755' ] ||
+		return 1
+	quota_project=$(app_project_id "$quota_app") || return 1
+	normalize_project_tree "$data_root/$quota_app" "$quota_project" \
+		"$AJO_APP_QUOTA_KIB" "$AJO_APP_QUOTA_INODES"
+}
+
+verify_app_quota() {
+	quota_app=$1
+	valid_app "$quota_app" || return 1
+	quota_project=$(app_project_id "$quota_app") || return 1
+	verify_project_root "$data_root/$quota_app" "$quota_project" || return 1
+	verify_project_limit "$quota_project" "$AJO_APP_QUOTA_KIB" \
+		"$AJO_APP_QUOTA_INODES"
+}
+
+initialize_backup_quota() {
+	[ -d "$backup_root" ] && [ ! -L "$backup_root" ] || return 1
+	[ "$(/bin/busybox stat -c '%u:%g:%a' "$backup_root")" = '1000:1000:700' ] ||
+		return 1
+	normalize_project_tree "$backup_root" "$AJO_BACKUP_PROJECT_ID" \
+		"$AJO_BACKUP_QUOTA_KIB" "$AJO_BACKUP_QUOTA_INODES"
 }
 
 publish_storage() {
@@ -3550,10 +3747,10 @@ check_floor() {
 			write_inodes=0
 			;;
 		deploy)
-			# The archive and unpack may consume this headroom; the check makes
-			# no claim about later tenant growth without an enforced ceiling.
-			write_kib=$AJO_DEPLOY_WRITE_KIB_HEADROOM
-			write_inodes=$AJO_DEPLOY_WRITE_INODE_HEADROOM
+			# The arriving App must fit its complete quota after the delivery
+			# archive and image layers have consumed their headroom.
+			write_kib=$((AJO_APP_QUOTA_KIB + AJO_DEPLOY_WRITE_KIB_HEADROOM))
+			write_inodes=$((AJO_APP_QUOTA_INODES + AJO_DEPLOY_WRITE_INODE_HEADROOM))
 			;;
 		backup)
 			write_kib=$AJO_BACKUP_WRITE_KIB_HEADROOM
@@ -3948,6 +4145,7 @@ prepare_app() {
 	launcher_pid=$2
 	valid_app "$prepare_app_name" || return 1
 	validate_launcher_pid "$launcher_pid" || return 1
+	prepare_app_quota "$prepare_app_name" || return 1
 	enable_controllers || return 1
 	prepare_parent "$prepare_app_name" || return 1
 	validate_launcher_pid "$launcher_pid" || return 1
@@ -3974,6 +4172,7 @@ verify_app() {
 	case $container_id in '' | *[!0-9a-f]*) return 1 ;; esac
 	case $container_pid in '' | *[!0-9]* | 0) return 1 ;; esac
 	[ "$container_running" = true ] || return 1
+	verify_app_quota "$verify_app_name" || return 1
 	controllers_ready || return 1
 	app_cgroup=$cgroup_base/$verify_app_name
 	[ -d "$app_cgroup" ] && [ ! -L "$app_cgroup" ] || return 1
@@ -4025,11 +4224,15 @@ case $verb in
 			printf '[ajo] [error] app-boundary: cgroup controllers are unavailable\n' >&2
 			exit 1
 		}
+		initialize_backup_quota || {
+			printf '[ajo] [error] app-boundary: backup project quota is unavailable\n' >&2
+			exit 1
+		}
 		check_floor initialize || {
 			printf '[ajo] [error] app-boundary: host storage floor is unavailable\n' >&2
 			exit 1
 		}
-		printf '[ajo] resource-boundaries-ready cgroup=memory,cpu,pids storage_floor=measured\n'
+		printf '[ajo] resource-boundaries-ready cgroup=memory,cpu,pids quota=project storage_floor=measured\n'
 		;;
 	floor)
 		[ "$#" -eq 2 ] || exit 1
@@ -6005,6 +6208,31 @@ EOF
 	) || return 1
 }
 
+verify_root_quota_features() {
+	: > "$grow_stderr_path" || return 1
+	if /usr/sbin/dumpe2fs -h "$root_partition" \
+		> "$grow_stdout_path" 2> "$grow_stderr_path"
+	then
+		:
+	else
+		replay_grow_diagnostics 'dumpe2fs quota features' "$grow_stderr_path"
+		return 1
+	fi
+	/bin/busybox awk -F ':' '
+		$1 == "Filesystem features" {
+			for (field = 2; field <= NF; field++) {
+				count = split($field, features, /[[:space:]]+/)
+				for (feature_index = 1; feature_index <= count; feature_index++) {
+					if (features[feature_index] == "quota") quota++
+					if (features[feature_index] == "project") project++
+				}
+			}
+			rows++
+		}
+		END { exit rows == 1 && quota == 1 && project == 1 ? 0 : 1 }
+	' "$grow_stdout_path"
+}
+
 verify_partition_filesystem_size() {
 	partition_bytes=$(
 		/bin/busybox awk \
@@ -6070,6 +6298,10 @@ grow_root_filesystem() {
 
 	if ! read_filesystem_geometry; then
 		grow_failure_reason=root_filesystem_geometry_invalid
+		return 1
+	fi
+	if ! verify_root_quota_features; then
+		grow_failure_reason=root_filesystem_quota_features_invalid
 		return 1
 	fi
 	filesystem_blocks_before=$filesystem_blocks
@@ -6214,6 +6446,10 @@ grow_root_filesystem() {
 		filesystem_size_bytes=$filesystem_bytes
 	else
 		grow_failure_reason=root_filesystem_exceeds_partition
+		return 1
+	fi
+	if ! verify_root_quota_features; then
+		grow_failure_reason=resized_root_filesystem_quota_features_invalid
 		return 1
 	fi
 
@@ -7469,7 +7705,7 @@ configure_root() {
 
 	configure_boot_access
 
-	printf 'LABEL=root\t/\t\text4\trelatime\t0 1\n' \
+	printf 'LABEL=root\t/\t\text4\trelatime,prjquota\t0 1\n' \
 		> "$mount_dir/etc/fstab"
 
 	kernel_file=
@@ -7498,7 +7734,7 @@ LABEL virt
 	MENU LABEL Linux virt
 	LINUX $kernel_file
 	INITRD $initrd_file
-	APPEND root=LABEL=root console=ttyS0,115200 modules=ext4,virtio_pci,virtio_blk quiet
+	APPEND root=LABEL=root rootflags=prjquota console=ttyS0,115200 modules=ext4,virtio_pci,virtio_blk quiet
 EOF
 	mkdir -p "$mount_dir/proc" "$mount_dir/dev"
 	set_guest_directory_mode "$mount_dir/proc" 0755
@@ -7755,6 +7991,12 @@ inspect_resource_boundaries() {
 		'AJO_APP_MEMORY_MAX=268435456' \
 		"AJO_APP_CPU_MAX='50000 100000'" \
 		'AJO_APP_PIDS_MAX=128' \
+		'AJO_APP_PROJECT_ID_BASE=100000' \
+		'AJO_APP_QUOTA_KIB=524288' \
+		'AJO_APP_QUOTA_INODES=50000' \
+		'AJO_BACKUP_PROJECT_ID=200000' \
+		'AJO_BACKUP_QUOTA_KIB=2097152' \
+		'AJO_BACKUP_QUOTA_INODES=8192' \
 		'AJO_HOST_FREE_KIB_FLOOR=524288' \
 		'AJO_HOST_FREE_INODE_FLOOR=8192' \
 		'AJO_DEPLOY_WRITE_KIB_HEADROOM=524288' \
@@ -7770,6 +8012,44 @@ inspect_resource_boundaries() {
 		die 'first boot does not initialize the resource boundaries'
 }
 
+inspect_root_quota() {
+	quota_header=$work_dir/root-quota.header
+	quota_errors=$work_dir/root-quota.errors
+	if dumpe2fs -h "$root_dev" > "$quota_header" 2> "$quota_errors"; then
+		:
+	else
+		replay_log error "$quota_errors"
+		die 'cannot inspect the sealed root quota features'
+	fi
+	rm -f -- "$quota_errors"
+	awk -F ':' '
+		$1 == "Filesystem features" {
+			for (field = 2; field <= NF; field++) {
+				count = split($field, features, /[[:space:]]+/)
+				for (feature_index = 1; feature_index <= count; feature_index++) {
+					if (features[feature_index] == "quota") quota++
+					if (features[feature_index] == "project") project++
+				}
+			}
+			feature_rows++
+		}
+		$1 == "Project quota inode" {
+			value = $2
+			gsub(/[[:space:]]/, "", value)
+			if (value ~ /^[1-9][0-9]*$/) project_inode++
+			inode_rows++
+		}
+		END {
+			exit feature_rows == 1 && quota == 1 && project == 1 &&
+				inode_rows == 1 && project_inode == 1 ? 0 : 1
+		}
+	' "$quota_header" || die 'sealed root project quota metadata is invalid'
+	rm -f -- "$quota_header"
+	grep -Fqx 'LABEL=root	/	ext4	relatime,prjquota	0 1' \
+		"$mount_dir/etc/fstab" ||
+		die 'sealed root does not mount with project quota accounting'
+}
+
 inspect_root() {
 	inspect_guest_directories
 	write_package_inventory
@@ -7781,6 +8061,10 @@ inspect_root() {
 		usr/sbin/dumpe2fs \
 		usr/sbin/partx \
 		usr/sbin/resize2fs \
+		usr/sbin/setquota \
+		usr/sbin/repquota \
+		usr/bin/chattr \
+		usr/bin/lsattr \
 		usr/local/libexec/ajo/app-boundary \
 		usr/bin/podman \
 		usr/sbin/nginx \
@@ -7799,6 +8083,7 @@ inspect_root() {
 	inspect_openrc_cgroup_mode
 	inspect_shared_root_mount
 	inspect_resource_boundaries
+	inspect_root_quota
 	unlocked_accounts=$(awk -F: '
 		$2 !~ /^[!*]+$/ { print $1 }
 	' "$mount_dir/etc/shadow") ||
@@ -8011,12 +8296,12 @@ run_snapshot() {
 	E2FSPROGS_FAKE_TIME=$source_date_epoch \
 		MKE2FS_CONFIG="$mke2fs_config_path" \
 		mkfs.ext4 -q -F -L root -U "$root_uuid" -m 1 \
-		-O ^64bit \
-		-E nodiscard,lazy_itable_init=0,lazy_journal_init=0 \
+		-O quota,project,^64bit \
+		-E nodiscard,lazy_itable_init=0,lazy_journal_init=0,quotatype=prjquota \
 		"$root_dev" ||
 		die 'cannot create the ext4 root filesystem'
 	root_mount_record=pending
-	if mount "$root_dev" "$mount_dir"; then
+	if mount -o prjquota "$root_dev" "$mount_dir"; then
 		root_mount_record=unidentified
 	else
 		die 'cannot mount the image root filesystem'

@@ -454,7 +454,7 @@ assert_access_result() {
 		die "$result_label did not report access-ready"
 	fi
 	if ! grep -Fq -- \
-		'[ajo] resource-boundaries-ready cgroup=memory,cpu,pids storage_floor=measured' \
+		'[ajo] resource-boundaries-ready cgroup=memory,cpu,pids quota=project storage_floor=measured' \
 		"$result_log"
 	then
 		die "$result_label did not report cgroup and storage-floor readiness"
@@ -656,8 +656,8 @@ assert_owner_can_log_in() {
 }
 
 # A mounted guest proves the free-block and free-inode admission decision with
-# the same helper deploy and backup call. This is a filesystem headroom check,
-# not a per-tenant storage ceiling.
+# the same helper deploy and backup call. The deploy requirement includes the
+# whole tenant quota before its delivery headroom.
 assert_storage_floor() {
 	storage_label=$1
 	storage_projection=$(guest_run 'doas /usr/local/libexec/ajo/app-boundary floor deploy >/dev/null && doas cat /var/lib/ajo-state/storage/last.tsv')
@@ -665,14 +665,85 @@ assert_storage_floor() {
 		$1 == "schema" && $2 == "ajo.storage.state/v1" { schema++ }
 		$1 == "context" && $2 == "deploy" { context++ }
 		$1 == "result" && $2 == "ready" { ready++ }
-		$1 == "required_free_kib" && $2 == "1048576" { required_blocks++ }
-		$1 == "required_free_inodes" && $2 == "24576" { required_inodes++ }
+		$1 == "required_free_kib" && $2 == "1572864" { required_blocks++ }
+		$1 == "required_free_inodes" && $2 == "74576" { required_inodes++ }
 		$1 == "host_floor_kib" && $2 == "524288" { blocks++ }
 		$1 == "host_floor_inodes" && $2 == "8192" { inodes++ }
 		END { exit schema == 1 && context == 1 && ready == 1 &&
 			required_blocks == 1 && required_inodes == 1 &&
 			blocks == 1 && inodes == 1 ? 0 : 1 }
 	' || die "$storage_label did not enforce and publish the host storage floor"
+}
+
+assert_project_quota() {
+	quota_label=$1
+	# Remote shell body: expansions belong to the guest.
+	# shellcheck disable=SC2016
+	quota_state=$(guest_run '
+		set -eu
+		root_source=
+		root_options=
+		root_rows=0
+		while read -r source mountpoint filesystem options remainder; do
+			if [ "$mountpoint" = / ]; then
+				root_source=$source
+				root_options=$options
+				root_rows=$((root_rows + 1))
+			fi
+		done < /proc/mounts
+		[ "$root_rows" -eq 1 ] && [ -n "$root_source" ] && [ -n "$root_options" ]
+		doas /usr/sbin/dumpe2fs -h "$root_source"
+		printf "root_options\t%s\n" "$root_options"
+		backup_attributes=$(doas /usr/bin/lsattr -pd /var/lib/ajo-backups)
+		printf "backup_attributes\t%s\n" "$backup_attributes"
+		doas /usr/sbin/repquota -P -n -O csv /
+	')
+	printf '%s\n' "$quota_state" | awk -F ':' '
+		$1 == "Filesystem features" {
+			for (field = 2; field <= NF; field++) {
+				count = split($field, values, /[[:space:]]+/)
+				for (feature = 1; feature <= count; feature++) {
+					if (values[feature] == "quota") quota++
+					if (values[feature] == "project") project++
+				}
+			}
+			rows++
+		}
+		END { exit rows == 1 && quota == 1 && project == 1 ? 0 : 1 }
+	' || die "$quota_label root filesystem lacks project quota features"
+	printf '%s\n' "$quota_state" | awk -F '\t' '
+		$1 == "root_options" {
+			count = split($2, options, ",")
+			for (option = 1; option <= count; option++)
+				if (options[option] == "prjquota") mounted++
+			rows++
+		}
+		END { exit rows == 1 && mounted == 1 ? 0 : 1 }
+	' || die "$quota_label root filesystem is not mounted with project quotas"
+	printf '%s\n' "$quota_state" | awk -F '\t' '
+		$1 == "backup_attributes" {
+			value = $2
+			sub(/^[[:space:]]+/, "", value)
+			count = split(value, attributes, /[[:space:]]+/)
+			if (attributes[1] == "200000" && attributes[2] ~ /P/)
+				valid++
+			rows++
+		}
+		END { exit rows == 1 && valid == 1 ? 0 : 1 }
+	' || die "$quota_label backup tree lacks its project identity or inheritance"
+	printf '%s\n' "$quota_state" | awk -F ',' '
+		$1 == "Project" && $6 == "BlockHardLimit" &&
+			$10 == "FileHardLimit" { header++ }
+		NF == 11 {
+			project = $1
+			sub(/^#/, "", project)
+			if (project == "200000" && $5 == 0 && $6 == "2097152" &&
+			    $9 == 0 && $10 == "8192")
+				valid++
+			if (project == "200000") rows++
+		}
+		END { exit header == 1 && rows == 1 && valid == 1 ? 0 : 1 }
+	' || die "$quota_label backup project quota is not applied and readable"
 }
 
 # And the other half of B4: root stays shut, and the only method the server will
@@ -894,6 +965,7 @@ assert_ingress_contract() {
 
 	assert_owner_can_log_in "$ingress_label"
 	assert_storage_floor "$ingress_label"
+	assert_project_quota "$ingress_label"
 	assert_ssh_offers_keys_only "$ingress_label"
 	assert_ops_agent_answers "$ingress_label"
 	assert_renewal_is_scheduled "$ingress_label"

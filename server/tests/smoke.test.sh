@@ -101,7 +101,7 @@ unsealed_log=$test_root/unsealed.serial.log
 early_seal_log=$test_root/early-seal.serial.log
 printf '%s\r\n' \
 	' * Establish Ajo host identity and Owner access ...[ajo] access-ready instance_id=123456789 hostname=ajo-server authorized_key_count=1' \
-	'[ajo] resource-boundaries-ready cgroup=memory,cpu,pids storage_floor=measured' \
+	'[ajo] resource-boundaries-ready cgroup=memory,cpu,pids quota=project storage_floor=measured' \
 	'[ajo] metadata-sealed uid=1000 address=169.254.169.254' \
 	'[ajo] host-ready growth_occurred=yes filesystem_size_bytes=2147483648' \
 	'[ajo] result=ready machine_id=0123456789abcdef0123456789abcdef host_key_fingerprint=SHA256:fixture instance_id=123456789 hostname=ajo-server authorized_key_count=1' \
@@ -512,6 +512,7 @@ guest_answer() {
 		*'nginx -t'*) printf '%s' "$guest_nginx_test" ;;
 		*run-parts*) printf '%s' "$guest_periodic" ;;
 		*'app-boundary floor deploy'*) printf '%s' "$guest_storage_projection" ;;
+		*'/usr/sbin/dumpe2fs'*) printf '%s' "$guest_quota_state" ;;
 		*VmRSS*) printf '%s' "$guest_processes" ;;
 		*'df -Pk'*) printf '%s' "$guest_filesystem" ;;
 	esac
@@ -624,10 +625,16 @@ context	deploy
 result	ready
 free_kib	1048576
 free_inodes	100000
-required_free_kib	1048576
-required_free_inodes	24576
+required_free_kib	1572864
+required_free_inodes	74576
 host_floor_kib	524288
 host_floor_inodes	8192'
+	guest_quota_state='Filesystem features:      has_journal extent quota project
+Project quota inode:    12
+root_options	rw,relatime,prjquota
+backup_attributes	200000 -------P------e--- /var/lib/ajo-backups
+Project,BlockStatus,FileStatus,BlockUsed,BlockSoftLimit,BlockHardLimit,BlockGrace,FileUsed,FileSoftLimit,FileHardLimit,FileGrace
+#200000,--,--,0,0,2097152,0,1,0,8192,0'
 	minted_line=AJOSMOKEFIXTURE
 	guest_processes=$healthy_processes
 	guest_filesystem='Filesystem 1024-blocks Used Available Capacity Mounted on
@@ -800,21 +807,64 @@ expect_reject \
 	'fixture boot'
 arrange_healthy_guest
 guest_storage_projection=$(printf '%s\n' "$guest_storage_projection" |
-	sed 's/^required_free_kib	1048576$/required_free_kib	524288/')
+	sed 's/^required_free_kib	1572864$/required_free_kib	1048576/')
 expect_reject \
-	'assert_storage_floor rejects deploy admission that omits write headroom' \
+	'assert_storage_floor rejects deploy admission that omits tenant block quota' \
 	"$ready_log" \
 	'[ajo] [error] fixture boot did not enforce and publish the host storage floor' \
 	assert_storage_floor \
 	'fixture boot'
 arrange_healthy_guest
 guest_storage_projection=$(printf '%s\n' "$guest_storage_projection" |
-	sed 's/^required_free_inodes	24576$/required_free_inodes	8192/')
+	sed 's/^required_free_inodes	74576$/required_free_inodes	24576/')
 expect_reject \
-	'assert_storage_floor rejects deploy admission that omits inode headroom' \
+	'assert_storage_floor rejects deploy admission that omits tenant inode quota' \
 	"$ready_log" \
 	'[ajo] [error] fixture boot did not enforce and publish the host storage floor' \
 	assert_storage_floor \
+	'fixture boot'
+
+arrange_healthy_guest
+expect_accept \
+	'assert_project_quota accepts enforced and readable backup project quota' \
+	"$ready_log" \
+	assert_project_quota \
+	'fixture boot'
+arrange_healthy_guest
+guest_quota_state=$(printf '%s\n' "$guest_quota_state" |
+	sed 's/ quota project$/ quota/')
+expect_reject \
+	'assert_project_quota rejects a root without the project feature' \
+	"$ready_log" \
+	'[ajo] [error] fixture boot root filesystem lacks project quota features' \
+	assert_project_quota \
+	'fixture boot'
+arrange_healthy_guest
+guest_quota_state=$(printf '%s\n' "$guest_quota_state" |
+	sed 's/^root_options	rw,relatime,prjquota$/root_options	rw,relatime/')
+expect_reject \
+	'assert_project_quota rejects a root mount without project quotas' \
+	"$ready_log" \
+	'[ajo] [error] fixture boot root filesystem is not mounted with project quotas' \
+	assert_project_quota \
+	'fixture boot'
+arrange_healthy_guest
+guest_quota_state=$(printf '%s\n' "$guest_quota_state" |
+	sed 's/^backup_attributes	200000 /backup_attributes	0 /')
+expect_reject \
+	'assert_project_quota rejects the wrong backup project identity' \
+	"$ready_log" \
+	'[ajo] [error] fixture boot backup tree lacks its project identity or inheritance' \
+	assert_project_quota \
+	'fixture boot'
+arrange_healthy_guest
+guest_quota_state=$(printf '%s\n' "$guest_quota_state" |
+	sed 's/,2097152,0,1,0,8192,0$/,1048576,0,1,0,8192,0/')
+expect_reject \
+	'assert_project_quota rejects the wrong backup block limit' \
+	"$ready_log" \
+	'[ajo] [error] fixture boot backup project quota is not applied and readable' \
+	assert_project_quota \
 	'fixture boot'
 
 arrange_healthy_guest

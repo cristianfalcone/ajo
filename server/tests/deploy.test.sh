@@ -280,6 +280,46 @@ copy_at=$(grep -n '^scp ' "$calls" | head -1 | cut -d: -f1)
 	fail 'deploy did not prove the storage floor before changing or copying state'
 ok 'deploy proves the published storage floor before the port claim and upload'
 
+# The floor helper is the deploy's admission authority. Its deploy branch adds
+# the complete tenant ceiling before delivery headroom, for blocks and inodes;
+# reading the constants from the image avoids a second copy of either limit.
+app_quota_kib=$(awk -F= '$1 == "AJO_APP_QUOTA_KIB" { print $2; count++ }
+	END { if (count != 1) exit 1 }' "$image_subject") ||
+	fail 'cannot read the App block quota from the image'
+app_quota_inodes=$(awk -F= '$1 == "AJO_APP_QUOTA_INODES" { print $2; count++ }
+	END { if (count != 1) exit 1 }' "$image_subject") ||
+	fail 'cannot read the App inode quota from the image'
+deploy_headroom_kib=$(awk -F= '$1 == "AJO_DEPLOY_WRITE_KIB_HEADROOM" { print $2; count++ }
+	END { if (count != 1) exit 1 }' "$image_subject") ||
+	fail 'cannot read deploy block headroom from the image'
+deploy_headroom_inodes=$(awk -F= '$1 == "AJO_DEPLOY_WRITE_INODE_HEADROOM" { print $2; count++ }
+	END { if (count != 1) exit 1 }' "$image_subject") ||
+	fail 'cannot read deploy inode headroom from the image'
+for deploy_storage_value in \
+	"$app_quota_kib" "$app_quota_inodes" \
+	"$deploy_headroom_kib" "$deploy_headroom_inodes"
+do
+	case $deploy_storage_value in
+		'' | *[!0-9]* | 0) fail 'the deploy storage contract contains an invalid value' ;;
+	esac
+done
+# Literal helper source under test, not expansions here.
+# shellcheck disable=SC2016
+{
+	grep -Fq 'write_kib=$((AJO_APP_QUOTA_KIB + AJO_DEPLOY_WRITE_KIB_HEADROOM))' \
+		"$image_subject" ||
+		fail 'deploy admission does not add the tenant block quota to delivery headroom'
+	grep -Fq 'write_inodes=$((AJO_APP_QUOTA_INODES + AJO_DEPLOY_WRITE_INODE_HEADROOM))' \
+		"$image_subject" ||
+		fail 'deploy admission does not add the tenant inode quota to delivery headroom'
+}
+required_deploy_kib=$((app_quota_kib + deploy_headroom_kib))
+required_deploy_inodes=$((app_quota_inodes + deploy_headroom_inodes))
+[ "$required_deploy_kib" -gt "$app_quota_kib" ] &&
+	[ "$required_deploy_inodes" -gt "$app_quota_inodes" ] ||
+	fail 'deploy admission does not preserve positive delivery headroom'
+ok 'deploy admits floor plus the complete tenant quota and delivery headroom'
+
 # The recommended fix for the uid problem everywhere on the internet, and a
 # privilege escalation here: uid 1000 on this host is ajo-ops, which holds
 # passwordless doas to root.

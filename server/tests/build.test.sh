@@ -256,7 +256,8 @@ for root_assertion in \
 	inspect_metadata_route \
 	inspect_ingress \
 	inspect_openrc_cgroup_mode \
-	inspect_shared_root_mount
+	inspect_shared_root_mount \
+	inspect_root_quota
 do
 	printf '%s\n' "$inspect_root_body" |
 		grep -Fq "$root_assertion" ||
@@ -1622,6 +1623,12 @@ for resource_contract in \
 	'AJO_APP_MEMORY_MAX=268435456' \
 	"AJO_APP_CPU_MAX='50000 100000'" \
 	'AJO_APP_PIDS_MAX=128' \
+	'AJO_APP_PROJECT_ID_BASE=100000' \
+	'AJO_APP_QUOTA_KIB=524288' \
+	'AJO_APP_QUOTA_INODES=50000' \
+	'AJO_BACKUP_PROJECT_ID=200000' \
+	'AJO_BACKUP_QUOTA_KIB=2097152' \
+	'AJO_BACKUP_QUOTA_INODES=8192' \
 	'AJO_HOST_FREE_KIB_FLOOR=524288' \
 	'AJO_HOST_FREE_INODE_FLOOR=8192' \
 	'AJO_DEPLOY_WRITE_KIB_HEADROOM=524288' \
@@ -1641,11 +1648,18 @@ done
 		fail 'low free blocks are not refused by name'
 	grep -Fq 'free_inodes_below_reserve' "$boundary_source" ||
 		fail 'low free inodes are not refused by name'
-	grep -Fq 'write_kib=$AJO_DEPLOY_WRITE_KIB_HEADROOM' "$boundary_source" ||
-		fail 'deploy admission does not preserve its filesystem headroom'
-	grep -Fq 'write_inodes=$AJO_DEPLOY_WRITE_INODE_HEADROOM' \
+	if grep -Fq 'write_kib=$AJO_DEPLOY_WRITE_KIB_HEADROOM' "$boundary_source" ||
+		grep -Fq 'write_inodes=$AJO_DEPLOY_WRITE_INODE_HEADROOM' \
+			"$boundary_source"
+	then
+		fail 'deploy admission omits the tenant quota'
+	fi
+	grep -Fq 'write_kib=$((AJO_APP_QUOTA_KIB + AJO_DEPLOY_WRITE_KIB_HEADROOM))' \
 		"$boundary_source" ||
-		fail 'deploy admission does not preserve its inode headroom'
+		fail 'deploy admission does not reserve tenant quota plus delivery headroom'
+	grep -Fq 'write_inodes=$((AJO_APP_QUOTA_INODES + AJO_DEPLOY_WRITE_INODE_HEADROOM))' \
+		"$boundary_source" ||
+		fail 'deploy admission does not reserve tenant inodes plus delivery headroom'
 	grep -Fq 'check_floor initialize' "$boundary_source" ||
 		fail 'first boot can report resource boundaries without measuring filesystem headroom'
 	if ! grep -Fq 'mv -f -- "$storage_temp"' "$boundary_source" ||
@@ -1654,6 +1668,56 @@ done
 		fail 'the storage decision is not rename-published'
 	fi
 }
+
+# Project identity comes only from the exact, root-owned port registry; both
+# quota assignment paths read every value back before returning success.
+# Literal helper source under test, not expansions here.
+# shellcheck disable=SC2016
+{
+	grep -Fq 'ajo.ports.state/v1' "$boundary_source" ||
+		fail 'the quota helper does not validate the port registry schema'
+	grep -Fq 'seen_name[$2]++ || seen_port[$3]++' "$boundary_source" ||
+		fail 'the quota helper accepts colliding registry identities'
+	grep -Fq 'project_id=$((AJO_APP_PROJECT_ID_BASE + claimed_port))' \
+		"$boundary_source" ||
+		fail 'an App project ID is not derived from its durable claimed port'
+	grep -Fq '/usr/sbin/setquota -P "$limit_project" 0 "$limit_kib"' \
+		"$boundary_source" ||
+		fail 'the root helper does not assign project quota limits'
+	grep -Fq '/usr/bin/chattr -R -p "$project_id" "$project_root"' \
+		"$boundary_source" ||
+		fail 'the root helper does not normalize existing App data inodes'
+	grep -Fq -- '-exec /usr/bin/chattr +P {} +' "$boundary_source" ||
+		fail 'the root helper does not set project inheritance on every directory'
+	grep -Fq 'verify_project_tree "$project_root" "$project_id"' \
+		"$boundary_source" ||
+		fail 'project assignment has no complete inode readback'
+	grep -Fq 'case $2 in *P*) ;; *) exit 1 ;; esac' "$boundary_source" ||
+		fail 'project inheritance is not read back on every directory'
+	grep -Fq 'verify_project_limit "$limit_project" "$limit_kib" "$limit_inodes"' \
+		"$boundary_source" ||
+		fail 'a written project limit is not read back'
+	grep -Fq 'initialize_backup_quota' "$boundary_source" ||
+		fail 'first boot does not apply the backup project quota'
+}
+[ "$(grep -Fc '/usr/sbin/setquota -P' "$boundary_source")" -eq 1 ] ||
+	fail 'project limits have an assignment path outside the read-back helper'
+[ "$(grep -Fc '/usr/bin/chattr -R -p' "$boundary_source")" -eq 1 ] ||
+	fail 'project IDs have an assignment path outside the read-back normalizer'
+
+quota_initialize_order=$(awk '
+	index($0, "initialize_backup_quota ||") { quota = NR }
+	index($0, "check_floor initialize ||") { floor = NR }
+	END {
+		if (quota && floor) print quota "|" floor
+		else exit 1
+	}
+' "$boundary_source") || fail 'cannot inspect first-boot quota ordering'
+IFS='|' read -r backup_quota_line initial_floor_line <<EOF
+$quota_initialize_order
+EOF
+[ "$backup_quota_line" -lt "$initial_floor_line" ] ||
+	fail 'first boot measures its floor before applying the backup quota'
 
 # /ajo is an inner cgroup ancestor that crun must traverse as uid 1000. Its
 # mode is explicit because the root helper runs under umask 077.
@@ -2169,6 +2233,18 @@ printf '%s\n' "$disk_layout" | grep -Fq 'name=root,type=L' ||
 	fail 'sealed image no longer names the root partition, which rescue tooling keys on'
 grep -Fq 'mkfs.ext4' "$image_subject" ||
 	fail 'sealed image no longer uses ext4, which a rescue environment can mount unaided'
+grep -Fq -- '-O quota,project,^64bit' "$image_subject" ||
+	fail 'sealed ext4 root is not born with quota and project features'
+grep -Fq 'quotatype=prjquota' "$image_subject" ||
+	fail 'sealed ext4 root does not allocate its internal project quota inode'
+grep -Fq 'relatime,prjquota' "$image_subject" ||
+	fail 'sealed ext4 root does not mount with project quota accounting'
+grep -Fq 'rootflags=prjquota' "$image_subject" ||
+	fail 'the initial root mount can start before project quotas are active'
+grep -Fq 'Project quota inode' "$image_subject" ||
+	fail 'sealed root inspection does not require the internal project quota inode'
+[ "$(grep -Fc 'if ! verify_root_quota_features; then' "$image_subject")" -eq 2 ] ||
+	fail 'root growth does not verify quota features before and after resize'
 
 # The refusal half of floor row B6, baked because it names no hostname. The half
 # that accepts belongs to first boot, which learns the name from the metadata
