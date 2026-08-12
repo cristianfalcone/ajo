@@ -151,7 +151,7 @@ describe('projection health', () => {
 
 describe('spool planning', () => {
 	it('builds fixed-width create-only unit names beneath opaque source and generation IDs', () => {
-		const source = planSource('/ajo/spool', 'a'.repeat(64))
+		const source = planSource('/ajo/bkp/spool', 'a'.repeat(64))
 		const generation = planGeneration(source, 'b'.repeat(32))
 
 		expect(sequenceName(42)).toBe('00000000000000000042')

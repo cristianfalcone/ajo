@@ -8,7 +8,7 @@
 		"optional": ["AJO_BKP_CADENCE_SECONDS", "AJO_BKP_GENERATION_SECONDS"]
 	},
 	"data": {"required": true},
-	"fs": {"roots": ["/ajo/data", "/ajo/spool", "/ajo/state"]},
+	"fs": {"roots": ["/ajo/data", "/ajo/bkp", "/ajo/state/bkp"]},
 	"ipc": {"pipes": []},
 	"capabilities": []
 }

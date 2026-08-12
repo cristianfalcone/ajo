@@ -1989,25 +1989,47 @@ configure_app_launcher() {
 		die 'cannot own the guest app env directory'
 	set_guest_directory_mode "$app_env_dir" 0700
 
+	backup_coordinator_dir=$mount_dir/var/lib/ajo-bkp
+	if [ -e "$backup_coordinator_dir" ] || [ -L "$backup_coordinator_dir" ]; then
+		die 'guest backup coordinator directory path is already in use'
+	fi
+	mkdir -m 0700 "$backup_coordinator_dir" ||
+		die 'cannot create the guest backup coordinator directory'
+	chown 1000:1000 "$backup_coordinator_dir" ||
+		die 'cannot own the guest backup coordinator directory'
+	set_guest_directory_mode "$backup_coordinator_dir" 0700
+
+	backup_coordinator_state_dir=$mount_dir/var/lib/ajo-state/bkp
+	if [ -e "$backup_coordinator_state_dir" ] ||
+		[ -L "$backup_coordinator_state_dir" ]; then
+		die 'guest backup coordinator state directory path is already in use'
+	fi
+	mkdir -m 0755 "$backup_coordinator_state_dir" ||
+		die 'cannot create the guest backup coordinator state directory'
+	chown 1000:1000 "$backup_coordinator_state_dir" ||
+		die 'cannot own the guest backup coordinator state directory'
+	set_guest_directory_mode "$backup_coordinator_state_dir" 0755
+
 	launcher_path=$mount_dir/usr/local/libexec/ajo/app-launch
 	[ ! -L "$launcher_path" ] ||
 		die 'guest app launcher path is a symlink'
 	cat > "$launcher_path" <<'AJO_APP_LAUNCH'
 #!/bin/sh
-# app-launch <app> <image-ref> [--ops]
+# app-launch <app> <image-ref> [--ops | --bkp]
 #
 # Runs as the operator (rootless podman state is theirs). Every flag here is
 # a decision with a test somewhere: loopback publish (a bare -p is the open
 # internet), the read-only state mount, the App's own data leaf, the pinned
 # k8s-file log with its size cap, the hardening set, and 8080 -- the exact
-# port the baked vhost proxies to. --ops adds the typed-channel capability
-# mounts and is the caller's assertion, never a default.
+# port the baked vhost proxies to. --ops adds the typed-channel capability;
+# --bkp replaces the tenant mounts with the backup coordinator's three
+# windows. Both are caller assertions, never defaults.
 set -eu
 LC_ALL=C
 export LC_ALL
 
-app=${1:?usage: app-launch <app> <image-ref> [--ops]}
-image=${2:?usage: app-launch <app> <image-ref> [--ops]}
+app=${1:?usage: app-launch <app> <image-ref> [--ops | --bkp]}
+image=${2:?usage: app-launch <app> <image-ref> [--ops | --bkp]}
 
 case $app in
 	'' | *[!a-z0-9.-]* | [-.]* | *[-.] | *..* | *.-* | *-.*)
@@ -2022,18 +2044,38 @@ case $image in
 		;;
 esac
 
-ops_mount=
-if [ "$#" -ge 3 ]; then
-	[ "$3" = '--ops' ] || {
-		printf 'app-launch: the only third argument is --ops\n' >&2
-		exit 1
-	}
-	[ "$#" -eq 3 ] || {
-		printf 'app-launch: takes at most three arguments\n' >&2
-		exit 1
-	}
-	ops_mount="--mount type=bind,src=/var/lib/ajo-ops/requests,dst=/ajo/ops/requests --mount type=bind,src=/var/lib/ajo-logs,dst=/ajo/logs,ro=true "
+if [ "$#" -gt 3 ]; then
+	case ${3-}:${4-}:$# in
+		--ops:--bkp:4 | --bkp:--ops:4)
+			printf 'app-launch: --ops and --bkp are mutually exclusive\n' >&2
+			exit 1
+			;;
+	esac
+	printf 'app-launch: takes one optional capability flag\n' >&2
+	exit 1
 fi
+
+ops_mount=
+bkp_mount=
+state_mount='--mount type=bind,src=/var/lib/ajo-state,dst=/ajo/state,ro=true '
+data_mount="--mount type=bind,src=/var/lib/ajo-data/$app,dst=/ajo/data "
+case ${3-} in
+	'') ;;
+	--ops)
+		ops_mount="--mount type=bind,src=/var/lib/ajo-ops/requests,dst=/ajo/ops/requests --mount type=bind,src=/var/lib/ajo-logs,dst=/ajo/logs,ro=true "
+		;;
+	--bkp)
+		# The whole data tree, writable: a SQLite reader materializes the WAL
+		# index sidecars, and a cleanly closed database has none to read.
+		bkp_mount='--mount type=bind,src=/var/lib/ajo-data,dst=/ajo/data --mount type=bind,src=/var/lib/ajo-bkp,dst=/ajo/bkp --mount type=bind,src=/var/lib/ajo-state/bkp,dst=/ajo/state/bkp '
+		state_mount=
+		data_mount=
+		;;
+	*)
+		printf 'app-launch: the only capability flags are --ops and --bkp\n' >&2
+		exit 1
+		;;
+esac
 
 # An App's secrets arrive as an env file the HOST owns: /var/lib/ajo-env/
 # <app>.env, mode 0600, written by the operator's hand over SSH — never
@@ -2089,9 +2131,7 @@ esac
 # no success for deploy's health gate or vhost activation to consume.
 # shellcheck disable=SC2086
 if container_id=$(podman run -d --name "$app" \
-	$env_flag$platform_env$ops_mount--mount type=bind,src=/var/lib/ajo-state,dst=/ajo/state,ro=true \
-	--mount "type=bind,src=/var/lib/ajo-data/$app,dst=/ajo/data" \
-	--log-driver k8s-file \
+	$env_flag$platform_env$ops_mount$bkp_mount$state_mount$data_mount--log-driver k8s-file \
 	--log-opt "path=/var/lib/ajo-logs/$app/ctr.log" \
 	--log-opt max-size=4mb \
 	--cap-drop=ALL --security-opt=no-new-privileges \
@@ -7319,8 +7359,10 @@ inspect_guest_directories() {
 	inspect_guest_directory "$mount_dir/var/lib/ajo-state" 0755 0:0
 	inspect_guest_directory "$mount_dir/var/lib/ajo-state/apps" 0755 1000:1000
 	inspect_guest_directory "$mount_dir/var/lib/ajo-state/backup" 0755 0:0
+	inspect_guest_directory "$mount_dir/var/lib/ajo-state/bkp" 0755 1000:1000
 	inspect_guest_directory "$mount_dir/var/lib/ajo-state/storage" 0755 0:0
 	inspect_guest_directory "$mount_dir/var/lib/ajo-data" 0755 1000:1000
+	inspect_guest_directory "$mount_dir/var/lib/ajo-bkp" 0700 1000:1000
 	inspect_guest_directory "$mount_dir/var/lib/ajo-logs" 0755 1000:1000
 	inspect_guest_directory "$mount_dir/var/lib/ajo-backups" 0700 1000:1000
 	inspect_guest_directory "$mount_dir/home/ajo-ops" 0700 1000:1000

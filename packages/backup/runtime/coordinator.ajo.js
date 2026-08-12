@@ -44,10 +44,10 @@ import {
 } from './logic.js'
 
 const DATA_ROOT = '/ajo/data'
-const SPOOL_ROOT = '/ajo/spool'
-const STATE_ROOT = '/ajo/state'
-const PRIVATE_ROOT = `${STATE_ROOT}/backup`
-const PROJECTION_PATH = `${STATE_ROOT}/backup-state.tsv`
+const PRIVATE_ROOT = '/ajo/bkp'
+const SPOOL_ROOT = `${PRIVATE_ROOT}/spool`
+const STATE_ROOT = '/ajo/state/bkp'
+const PROJECTION_PATH = `${STATE_ROOT}/last.tsv`
 const PUBLIC_KEY_PATH = `${PRIVATE_ROOT}/writer-public.ed25519`
 const PRIVATE_SEED_PATH = `${PRIVATE_ROOT}/writer-seed.ed25519`
 const WATCH_DEBOUNCE_MS = 250
@@ -159,9 +159,9 @@ const loadWriter = () => {
 
 const initialize = () => {
 	requireDirectory(DATA_ROOT, 'AJO_DATA')
-	requireDirectory(SPOOL_ROOT, 'backup spool root')
+	requireDirectory(PRIVATE_ROOT, 'backup private root')
 	requireDirectory(STATE_ROOT, 'backup state root')
-	ensureDirectory(PRIVATE_ROOT)
+	ensureDirectory(SPOOL_ROOT)
 	probeDirectory(SPOOL_ROOT)
 	probeDirectory(PRIVATE_ROOT)
 }

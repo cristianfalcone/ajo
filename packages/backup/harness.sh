@@ -13,6 +13,7 @@ TMP_ID=
 COORDINATOR_PID=
 COORDINATOR_SUPERVISOR_PID=
 WRITER_PID=
+WAL_KEEPER_PID=
 FAILURES=0
 RUN_NUMBER=0
 CADENCE_SECONDS=1
@@ -60,6 +61,8 @@ cleanup() {
 	stop_process "$WRITER_PID"
 	stop_process "$COORDINATOR_PID"
 	stop_process "$COORDINATOR_SUPERVISOR_PID"
+	exec 7>&-
+	stop_process "$WAL_KEEPER_PID"
 	if [ "${AJO_HARNESS_KEEP:-}" = 1 ]; then
 		printf '[ajo] harness tree preserved: %s\n' "$TMP" >&2
 		exit "$cleanup_status"
@@ -101,12 +104,12 @@ ready_log() {
 }
 
 initial_projection() {
-	[ -f "$WORLD/ajo/state/backup-state.tsv" ] &&
-		[ "$(grep -c '^source' "$WORLD/ajo/state/backup-state.tsv")" -eq 3 ]
+	[ -f "$WORLD/ajo/state/bkp/last.tsv" ] &&
+		[ "$(grep -c '^source' "$WORLD/ajo/state/bkp/last.tsv")" -eq 4 ]
 }
 
 degraded_projection() {
-	grep -Fx "reason${TAB}recovery_integrity_failure" "$WORLD/ajo/state/backup-state.tsv" >/dev/null 2>&1
+	grep -Fx "reason${TAB}recovery_integrity_failure" "$WORLD/ajo/state/bkp/last.tsv" >/dev/null 2>&1
 }
 
 expected_generations() {
@@ -124,22 +127,41 @@ more_units_for() {
 failed_source_published() {
 	awk -F '\t' '$1 == "source" && $2 == "alpha" && $3 == "main.sqlite" &&
 		$8 == "failed" && $9 == "discovery_failed" { found++ }
-		END { exit found != 1 }' "$WORLD/ajo/state/backup-state.tsv"
+		END { exit found != 1 }' "$WORLD/ajo/state/bkp/last.tsv"
 }
 
 recovery_failed_source_published() {
 	awk -F '\t' '$1 == "source" && $2 == "alpha" && $3 == "main.sqlite" &&
 		$8 == "failed" && $9 == "recovery_failure" { found++ }
-		END { exit found != 1 }' "$WORLD/ajo/state/backup-state.tsv"
+		END { exit found != 1 }' "$WORLD/ajo/state/bkp/last.tsv"
+}
+
+closed_wal_source_protected() {
+	awk -F '\t' '$1 == "source" && $2 == "closed" && $3 == "clean.sqlite" &&
+		$4 != "-" && $5 ~ /^[0-9]+$/ && $6 ~ /^[0-9]+$/ &&
+		$7 ~ /^[1-9][0-9]*$/ && $8 == "pending" && $9 == "" { found++ }
+		END { exit found != 1 }' "$WORLD/ajo/state/bkp/last.tsv"
+}
+
+wal_sidecars_present() {
+	[ -f "$WORLD/ajo/data/alpha/main.sqlite-wal" ] &&
+		[ -f "$WORLD/ajo/data/alpha/main.sqlite-shm" ] &&
+		[ -f "$WORLD/ajo/data/beta.preview/state.sqlite-wal" ] &&
+		[ -f "$WORLD/ajo/data/beta.preview/state.sqlite-shm" ]
+}
+
+closed_wal_sidecars_present() {
+	[ -f "$WORLD/ajo/data/closed/clean.sqlite-wal" ] &&
+		[ -f "$WORLD/ajo/data/closed/clean.sqlite-shm" ]
 }
 
 ready_projection() {
-	grep -Fx "result${TAB}ready" "$WORLD/ajo/state/backup-state.tsv" >/dev/null 2>&1
+	grep -Fx "result${TAB}ready" "$WORLD/ajo/state/bkp/last.tsv" >/dev/null 2>&1
 }
 
 source_absent() {
 	awk -F '\t' -v app="$1" '$1 == "source" && $2 == app { found++ } END { exit found != 0 }' \
-		"$WORLD/ajo/state/backup-state.tsv"
+		"$WORLD/ajo/state/bkp/last.tsv"
 }
 
 beta_observer_closed() {
@@ -157,7 +179,8 @@ beta_observer_closed() {
 
 scheduled_units_present() {
 	[ "$(descriptors_for alpha | wc -l | tr -d ' ')" -ge 3 ] &&
-		[ "$(descriptors_for beta.preview | wc -l | tr -d ' ')" -ge 2 ]
+		[ "$(descriptors_for beta.preview | wc -l | tr -d ' ')" -ge 2 ] &&
+		[ "$(descriptors_for closed | wc -l | tr -d ' ')" -ge 1 ]
 }
 
 capture_log_count() {
@@ -165,15 +188,15 @@ capture_log_count() {
 }
 
 unit_count() {
-	find "$WORLD/ajo/spool" -type f -name '*.unit.tsv' -print | wc -l | tr -d ' '
+	find "$WORLD/ajo/bkp/spool" -type f -name '*.unit.tsv' -print | wc -l | tr -d ' '
 }
 
 generation_count() {
-	find "$WORLD/ajo/spool" -mindepth 2 -maxdepth 2 -type d -print | wc -l | tr -d ' '
+	find "$WORLD/ajo/bkp/spool" -mindepth 2 -maxdepth 2 -type d -print | wc -l | tr -d ' '
 }
 
 no_empty_generations() {
-	[ "$(find "$WORLD/ajo/spool" -mindepth 2 -maxdepth 2 -type d -empty -print | wc -l | tr -d ' ')" -eq 0 ]
+	[ "$(find "$WORLD/ajo/bkp/spool" -mindepth 2 -maxdepth 2 -type d -empty -print | wc -l | tr -d ' ')" -eq 0 ]
 }
 
 empty_generation_reclaimed() {
@@ -187,7 +210,7 @@ generation_count_for() {
 
 descriptors_for() {
 	descriptor_app=$1
-	find "$WORLD/ajo/spool" -type f -name '*.unit.tsv' -print | sort |
+	find "$WORLD/ajo/bkp/spool" -type f -name '*.unit.tsv' -print | sort |
 	while IFS= read -r descriptor_path; do
 		if grep -Fx "app${TAB}$descriptor_app" "$descriptor_path" >/dev/null 2>&1; then
 			printf '%s\n' "$descriptor_path"
@@ -269,14 +292,14 @@ descriptor_value() {
 }
 
 spool_pairs_complete() {
-	find "$WORLD/ajo/spool" -type f -name '*.unit.tsv' -print > "$TMP/pair-descriptors"
+	find "$WORLD/ajo/bkp/spool" -type f -name '*.unit.tsv' -print > "$TMP/pair-descriptors"
 	while IFS= read -r pair_descriptor; do
 		pair_kind=$(descriptor_value "$pair_descriptor" kind) || return 1
 		pair_name=${pair_descriptor##*/}
 		pair_sequence=${pair_name%.unit.tsv}
 		[ -f "${pair_descriptor%/*}/$pair_sequence.$pair_kind.age" ] || return 1
 	done < "$TMP/pair-descriptors"
-	find "$WORLD/ajo/spool" -type f \( -name '*.base.age' -o -name '*.delta.age' \) -print > "$TMP/pair-payloads"
+	find "$WORLD/ajo/bkp/spool" -type f \( -name '*.base.age' -o -name '*.delta.age' \) -print > "$TMP/pair-payloads"
 	while IFS= read -r pair_payload; do
 		pair_name=${pair_payload##*/}
 		pair_sequence=${pair_name%%.*}
@@ -287,8 +310,8 @@ spool_pairs_complete() {
 restore_generation() {
 	restore_dir=$1
 	restore_parent=
-	restore_public_key=$(descriptor_value "$WORLD/ajo/state/backup-state.tsv" writer_public_key_ed25519) || return 1
-	restore_writer_key_id=$(descriptor_value "$WORLD/ajo/state/backup-state.tsv" writer_key_id) || return 1
+	restore_public_key=$(descriptor_value "$WORLD/ajo/state/bkp/last.tsv" writer_public_key_ed25519) || return 1
+	restore_writer_key_id=$(descriptor_value "$WORLD/ajo/state/bkp/last.tsv" writer_key_id) || return 1
 	restore_expected_sequence=0
 	restore_app=
 	restore_file=
@@ -367,23 +390,26 @@ TMP=$(mktemp -d /tmp/ajo-backup-harness.XXXXXX)
 TMP_ID=$(stat -c '%d:%i' "$TMP")
 WORLD=$TMP/world
 IDENTITY=$TMP/age-identity.txt
-mkdir -p "$WORLD/bin" "$WORLD/dev" "$WORLD/proc" "$WORLD/ajo/data/alpha" "$WORLD/ajo/data/beta.preview" \
-	"$WORLD/ajo/spool" "$WORLD/ajo/state" "$WORLD/ajo/restore"
+mkdir -p "$WORLD/bin" "$WORLD/dev" "$WORLD/proc" "$WORLD/ajo/data/alpha" \
+	"$WORLD/ajo/data/beta.preview" "$WORLD/ajo/data/closed" "$WORLD/ajo/bkp" \
+	"$WORLD/ajo/state/bkp" "$WORLD/ajo/restore"
 touch "$WORLD/dev/random" "$WORLD/dev/urandom"
 cp "$ENGINE" "$WORLD/bin/ajo-engine"
 age-keygen -o "$IDENTITY" > "$TMP/keygen.out" 2> "$TMP/keygen.err"
 RECIPIENT=$(age-keygen -y "$IDENTITY")
 
-if "$COMPILER" --input "$PACKAGE/runtime/coordinator.descriptor.json" \
+if grep -Fq '"fs": {"roots": ["/ajo/data", "/ajo/bkp", "/ajo/state/bkp"]}' \
+	"$PACKAGE/runtime/coordinator.descriptor.json" &&
+	"$COMPILER" --input "$PACKAGE/runtime/coordinator.descriptor.json" \
 	--output "$WORLD/coordinator" > "$TMP/compiler-coordinator.out" 2> "$TMP/compiler-coordinator.err" &&
 	"$COMPILER" --input "$PACKAGE/runtime/restore-proof.descriptor.json" \
 	--output "$WORLD/restore-proof" > "$TMP/compiler-restore.out" 2> "$TMP/compiler-restore.err" &&
 	[ -f "$WORLD/coordinator/manifest.json" ] && [ -f "$WORLD/restore-proof/manifest.json" ]; then
-	pass '00 coordinator and restore proof artifacts seal'
+	pass '00 coordinator roots and both artifacts seal'
 else
 	sed -n '1,200p' "$TMP/compiler-coordinator.err" >&2
 	sed -n '1,200p' "$TMP/compiler-restore.err" >&2
-	fatal '00 coordinator and restore proof artifacts seal'
+	fatal '00 coordinator roots and both artifacts seal'
 fi
 
 sqlite3 "$WORLD/ajo/data/alpha/main.sqlite" \
@@ -392,16 +418,62 @@ sqlite3 "$WORLD/ajo/data/alpha/main.sqlite" \
 sqlite3 "$WORLD/ajo/data/beta.preview/state.sqlite" \
 	"PRAGMA journal_mode=WAL; CREATE TABLE events(id INTEGER PRIMARY KEY, value TEXT NOT NULL); INSERT INTO events(value) VALUES ('beta-0');" \
 	> "$TMP/beta-create.out" 2> "$TMP/beta-create.err"
+CLOSED_JOURNAL=$(sqlite3 "$WORLD/ajo/data/closed/clean.sqlite" \
+	"PRAGMA journal_mode=WAL; CREATE TABLE events(id INTEGER PRIMARY KEY, value TEXT NOT NULL); INSERT INTO events(value) VALUES ('closed-0');" \
+	2> "$TMP/closed-create.err") || fatal '01 closed WAL fixture is created'
 
-if start_coordinator && wait_for 'initial two-source projection' initial_projection &&
-	grep -Fx 'ajo.bkp.state/v1' "$WORLD/ajo/state/backup-state.tsv" >/dev/null 2>&1 &&
-	grep -Fx "scope${TAB}sqlite-only" "$WORLD/ajo/state/backup-state.tsv" >/dev/null 2>&1 &&
-	grep -Fx "result${TAB}ready" "$WORLD/ajo/state/backup-state.tsv" >/dev/null 2>&1; then
-	pass '01 coordinator boots, discovers both Apps, and publishes sqlite-only health'
+if [ "$CLOSED_JOURNAL" != wal ] || [ -e "$WORLD/ajo/data/closed/clean.sqlite-wal" ] ||
+	[ -e "$WORLD/ajo/data/closed/clean.sqlite-shm" ]; then
+	fatal '01 closed WAL fixture has no sidecars before the coordinator starts'
+fi
+
+mkfifo "$TMP/wal-keeper.fifo"
+sqlite3 "$WORLD/ajo/data/alpha/main.sqlite" < "$TMP/wal-keeper.fifo" \
+	> "$TMP/wal-keeper.out" 2> "$TMP/wal-keeper.err" &
+WAL_KEEPER_PID=$!
+exec 7> "$TMP/wal-keeper.fifo"
+printf "PRAGMA wal_autocheckpoint=0; ATTACH DATABASE '%s' AS beta; PRAGMA beta.wal_autocheckpoint=0; BEGIN IMMEDIATE; INSERT INTO events(value) VALUES ('alpha-keeper'); INSERT INTO beta.events(value) VALUES ('beta-keeper'); COMMIT;\n" \
+	"$WORLD/ajo/data/beta.preview/state.sqlite" >&7
+wait_for 'healthy WAL sidecars' wal_sidecars_present ||
+	fatal '01 healthy WAL fixtures retain readable sidecars'
+
+if start_coordinator && wait_for 'initial three-source projection' initial_projection &&
+	wait_for 'healthy three-source projection' ready_projection &&
+	grep -Fx 'ajo.bkp.state/v1' "$WORLD/ajo/state/bkp/last.tsv" >/dev/null 2>&1 &&
+	grep -Fx "scope${TAB}sqlite-only" "$WORLD/ajo/state/bkp/last.tsv" >/dev/null 2>&1; then
+	pass '01 coordinator boots, discovers all three Apps, and publishes sqlite-only health'
 else
 	sed -n '1,240p' "$CURRENT_LOG" >&2
-	fail_assert '01 coordinator boots, discovers both Apps, and publishes sqlite-only health'
+	fail_assert '01 coordinator boots, discovers all three Apps, and publishes sqlite-only health'
 fi
+
+CLOSED_LAST=
+CLOSED_CHAIN_HASH=
+CLOSED_RESTORED_HASH=
+RESTORED=
+if wait_for 'protected closed WAL source' closed_wal_source_protected &&
+	wait_for 'closed WAL source unit' more_units_for closed 0 &&
+	wait_for 'materialized closed WAL sidecars' closed_wal_sidecars_present; then
+	CLOSED_LAST=$(descriptors_for closed | tail -n 1)
+	CLOSED_GENERATION=${CLOSED_LAST%/*}
+	if CLOSED_CHAIN_HASH=$(descriptor_value "$CLOSED_LAST" result_image_sha256) &&
+		restore_generation "$CLOSED_GENERATION" && [ -f "$RESTORED" ]; then
+		CLOSED_RESTORED_HASH=$(sha256sum "$RESTORED" | awk '{ print $1 }')
+	fi
+fi
+if [ -n "$CLOSED_RESTORED_HASH" ] && [ "$CLOSED_RESTORED_HASH" = "$CLOSED_CHAIN_HASH" ] &&
+	[ "$(sqlite3 -readonly "$RESTORED" 'PRAGMA integrity_check;')" = ok ] &&
+	[ "$(sqlite3 -readonly "$RESTORED" "SELECT count(*) FROM events WHERE value = 'closed-0';")" -eq 1 ]; then
+	pass '01a a cleanly closed WAL source is captured, projected healthy, and restored after its sidecars materialize'
+else
+	sed -n '1,240p' "$CURRENT_LOG" >&2
+	if [ -f "$TMP/verify-descriptor.err" ]; then sed -n '1,160p' "$TMP/verify-descriptor.err" >&2; fi
+	if [ -f "$TMP/age.err" ]; then sed -n '1,160p' "$TMP/age.err" >&2; fi
+	fail_assert '01a a cleanly closed WAL source is captured, projected healthy, and restored after its sidecars materialize'
+fi
+find "$WORLD/ajo/restore" -mindepth 1 -maxdepth 1 -type f -delete ||
+	fatal '01a closed WAL restore scratch is reclaimed'
+RESTORED=
 
 (
 	sqlite3 "$WORLD/ajo/data/alpha/main.sqlite" "INSERT INTO events(value) VALUES ('alpha-1');"
@@ -416,12 +488,14 @@ if wait_for 'scheduled WAL captures' scheduled_units_present; then :; fi
 CAPTURED=$(unit_count)
 ALPHA_UNITS=$(descriptors_for alpha | wc -l | tr -d ' ')
 BETA_UNITS=$(descriptors_for beta.preview | wc -l | tr -d ' ')
-if [ "$CAPTURED" -ge 5 ] && [ "$ALPHA_UNITS" -ge 3 ] && [ "$BETA_UNITS" -ge 2 ] &&
+CLOSED_UNITS=$(descriptors_for closed | wc -l | tr -d ' ')
+if [ "$CAPTURED" -ge 6 ] && [ "$ALPHA_UNITS" -ge 3 ] && [ "$BETA_UNITS" -ge 2 ] &&
+	[ "$CLOSED_UNITS" -ge 1 ] &&
 	grep -F '[ajo] backup_capture' "$CURRENT_LOG" >/dev/null 2>&1; then
-	pass '02 scheduled WAL commits converge into signed base and delta units for both sources'
+	pass '02 scheduled WAL commits converge while the closed WAL source remains protected'
 else
 	sed -n '1,240p' "$CURRENT_LOG" >&2
-	fail_assert "02 scheduled WAL commits converge into signed base and delta units for both sources (total $CAPTURED, alpha $ALPHA_UNITS, beta $BETA_UNITS)"
+	fail_assert "02 scheduled WAL commits converge while the closed WAL source remains protected (total $CAPTURED, alpha $ALPHA_UNITS, beta $BETA_UNITS, closed $CLOSED_UNITS)"
 fi
 
 IDLE_BEFORE=$(unit_count)
@@ -436,10 +510,12 @@ else
 fi
 ALPHA_GENERATIONS=$(generation_count_for alpha)
 BETA_GENERATIONS=$(generation_count_for beta.preview)
-if [ "$ALPHA_GENERATIONS" -eq 1 ] && [ "$BETA_GENERATIONS" -eq 1 ]; then
+CLOSED_GENERATIONS=$(generation_count_for closed)
+if [ "$ALPHA_GENERATIONS" -eq 1 ] && [ "$BETA_GENERATIONS" -eq 1 ] &&
+	[ "$CLOSED_GENERATIONS" -eq 1 ]; then
 	pass "03b each healthy source keeps exactly one generation before the ${GENERATION_SECONDS}-second boundary"
 else
-	fail_assert "03b each healthy source keeps exactly one generation before the ${GENERATION_SECONDS}-second boundary (alpha $ALPHA_GENERATIONS, beta $BETA_GENERATIONS)"
+	fail_assert "03b each healthy source keeps exactly one generation before the ${GENERATION_SECONDS}-second boundary (alpha $ALPHA_GENERATIONS, beta $BETA_GENERATIONS, closed $CLOSED_GENERATIONS)"
 fi
 
 CROWD_INDEX=0
@@ -466,7 +542,7 @@ crash_coordinator
 RESTART_UNITS=$(unit_count)
 if start_coordinator && sleep 2 && [ "$(unit_count)" -eq "$RESTART_UNITS" ] &&
 	! grep -F 'recovery_integrity_failure' "$CURRENT_LOG" >/dev/null 2>&1 &&
-	grep -Fx "result${TAB}ready" "$WORLD/ajo/state/backup-state.tsv" >/dev/null 2>&1; then
+	grep -Fx "result${TAB}ready" "$WORLD/ajo/state/bkp/last.tsv" >/dev/null 2>&1; then
 	pass '04 clean restart sweeps crash residue and revalidates the intact chain without recapture'
 else
 	sed -n '1,240p' "$CURRENT_LOG" >&2
@@ -534,7 +610,7 @@ else
 	fail_assert "05 spool-only reconstruction and sqlite3 reference are byte-identical after identical proof canonicalization (chain ${CHAIN_HASH:-missing}, raw restored ${RAW_RESTORED_HASH:-missing}, canonical expected ${EXPECTED_HASH:-missing}, canonical restored ${RESTORED_HASH:-missing})"
 fi
 
-WRITER_PUBLIC_KEY=$(descriptor_value "$WORLD/ajo/state/backup-state.tsv" writer_public_key_ed25519)
+WRITER_PUBLIC_KEY=$(descriptor_value "$WORLD/ajo/state/bkp/last.tsv" writer_public_key_ed25519)
 cp "$ALPHA_LAST" "$TMP/tampered.unit.tsv"
 sed -i "s/^app${TAB}alpha$/app${TAB}alphb/" "$TMP/tampered.unit.tsv"
 if ! node "$PACKAGE/tests/verify-descriptor.mjs" "$TMP/tampered.unit.tsv" "$WRITER_PUBLIC_KEY" \
@@ -619,7 +695,7 @@ if grep -Fx "app${TAB}beta.previem" "$BETA_LAST" >/dev/null 2>&1; then :; else f
 if start_coordinator && wait_for 'degraded recovery projection' degraded_projection &&
 	wait_for 'one fresh generation per broken source' expected_generations "$EXPECTED_GENERATIONS" &&
 	[ "$(grep -c "backup_recovery${TAB}recovery_integrity_failure" "$CURRENT_LOG")" -ge 2 ] &&
-	grep -Fx "result${TAB}degraded" "$WORLD/ajo/state/backup-state.tsv" >/dev/null 2>&1; then
+	grep -Fx "result${TAB}degraded" "$WORLD/ajo/state/bkp/last.tsv" >/dev/null 2>&1; then
 	TAMPER_UNITS=$(unit_count)
 	sqlite3 "$WORLD/ajo/data/alpha/main.sqlite" "INSERT INTO events(value) VALUES ('alpha-after-tamper');"
 	if wait_for 'continued protection after tamper' more_units "$TAMPER_UNITS" &&
@@ -672,4 +748,4 @@ if [ "$FAILURES" -ne 0 ]; then
 	printf '[ajo] [error] backup harness failed: %s assertion(s)\n' "$FAILURES" >&2
 	exit 1
 fi
-printf '[ajo] backup harness passed: 15 assertions\n'
+printf '[ajo] backup harness passed: 16 assertions\n'

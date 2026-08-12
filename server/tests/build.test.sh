@@ -480,6 +480,15 @@ assert_mode() {
 		fail "fixture mode is invalid: $mode_path"
 }
 
+assert_owner() {
+	owner_path=$1
+	expected_owner=$2
+	observed_owner=$(stat -c '%u:%g' -- "$owner_path") ||
+		fail "cannot inspect fixture ownership: $owner_path"
+	[ "$observed_owner" = "$expected_owner" ] ||
+		fail "fixture ownership is invalid: $owner_path"
+}
+
 assert_mode "$guest_root" 755
 assert_mode "$guest_root/etc" 755
 assert_mode "$guest_root/etc/apk" 755
@@ -495,8 +504,12 @@ assert_mode "$guest_root/usr/local/libexec/ajo" 755
 assert_mode "$guest_root/var/lib/ajo" 700
 assert_mode "$guest_root/var/lib/ajo-state" 755
 assert_mode "$guest_root/var/lib/ajo-state/apps" 755
+assert_mode "$guest_root/var/lib/ajo-state/bkp" 755
 assert_mode "$guest_root/var/lib/ajo-data" 755
+assert_mode "$guest_root/var/lib/ajo-bkp" 700
 assert_mode "$guest_root/var/lib/ajo-logs" 755
+assert_owner "$guest_root/var/lib/ajo-state/bkp" 1000:1000
+assert_owner "$guest_root/var/lib/ajo-bkp" 1000:1000
 assert_mode "$guest_root/usr/local/libexec/ajo/apps-projection" 755
 assert_mode "$guest_root/etc/crontabs/ajo-ops" 600
 assert_mode "$guest_root/root" 700
@@ -809,6 +822,14 @@ printf '%s\n' "$guest_directory_body" |
 	grep -Fq \
 		'inspect_guest_directory "$mount_dir/var/lib/ajo-state" 0755 0:0' ||
 	fail 'sealed image inspection omits the public host-state directory'
+for backup_coordinator_directory_contract in \
+	"inspect_guest_directory \"\$mount_dir/var/lib/ajo-state/bkp\" 0755 1000:1000" \
+	"inspect_guest_directory \"\$mount_dir/var/lib/ajo-bkp\" 0700 1000:1000"
+do
+	printf '%s\n' "$guest_directory_body" |
+		grep -Fq "$backup_coordinator_directory_contract" ||
+		fail "sealed image inspection omits: $backup_coordinator_directory_contract"
+done
 first_boot_order=$(
 	awk '
 		index($0, "[ajo] access-ready") { access_ready = NR }
@@ -1118,6 +1139,69 @@ app_launcher=$guest_root/usr/local/libexec/ajo/app-launch
 grep -Fq 'podman run' "$ops_agent" &&
 	fail 'the ops agent runs containers beside the one launcher' || :
 
+bkp_mount_body=$(awk '
+	$0 == "\t--bkp)" { capture = 1 }
+	capture { print }
+	capture && $0 == "\t\t;;" { found = 1; exit }
+	END { exit found ? 0 : 1 }
+' "$app_launcher") || fail 'cannot inspect the backup coordinator launcher capability'
+# The exact assignment pins three mounts and nothing else. The state and data
+# defaults are cleared in the same arm, so mount ordering cannot leak the
+# shared state tree or the per-App writable data leaf back into this workload.
+bkp_mount_contract=$(printf '%s\n' "$bkp_mount_body" |
+	sed -n 's/^[[:space:]]*bkp_mount=//p') ||
+	fail 'cannot read the backup coordinator mount contract'
+expected_bkp_mount="'--mount type=bind,src=/var/lib/ajo-data,dst=/ajo/data --mount type=bind,src=/var/lib/ajo-bkp,dst=/ajo/bkp --mount type=bind,src=/var/lib/ajo-state/bkp,dst=/ajo/state/bkp '"
+[ -n "$bkp_mount_contract" ] && [ -n "$expected_bkp_mount" ] &&
+	[ "$bkp_mount_contract" = "$expected_bkp_mount" ] ||
+	fail 'the backup coordinator capability does not grant exactly its three mounts'
+for cleared_mount in state_mount data_mount; do
+	printf '%s\n' "$bkp_mount_body" |
+		grep -Eq "^[[:space:]]*$cleared_mount=$" ||
+		fail "the backup coordinator capability retains the default $cleared_mount"
+done
+
+set +e
+"$app_launcher" demo localhost/demo:v1 --ops --bkp \
+	> "$stdout_file" 2> "$stderr_file"
+bkp_combined_status=$?
+set -e
+[ "$bkp_combined_status" -eq 1 ] ||
+	fail 'the launcher accepts --bkp together with --ops'
+grep -Fqx 'app-launch: --ops and --bkp are mutually exclusive' "$stderr_file" ||
+	fail 'the launcher names the mutually exclusive backup capability'
+
+set +e
+"$app_launcher" demo localhost/demo:v1 --bkp=write-data \
+	> "$stdout_file" 2> "$stderr_file"
+bkp_malformed_status=$?
+set -e
+[ "$bkp_malformed_status" -eq 1 ] ||
+	fail 'the launcher accepts a malformed --bkp capability'
+grep -Fqx 'app-launch: the only capability flags are --ops and --bkp' "$stderr_file" ||
+	fail 'the launcher rejects a malformed backup capability for the wrong reason'
+
+backup_coordinator_source=$script_dir/../packages/backup/runtime/coordinator.ajo.js
+[ -f "$backup_coordinator_source" ] ||
+	fail 'the sealed backup coordinator source is missing'
+grep -Fq "const PRIVATE_ROOT = '/ajo/bkp'" "$backup_coordinator_source" ||
+	fail 'the writer keypair is not rooted in the private backup mount'
+# Literal source text under test, not an expansion here.
+# shellcheck disable=SC2016
+grep -Fq 'const PRIVATE_SEED_PATH = `${PRIVATE_ROOT}/writer-seed.ed25519`' \
+	"$backup_coordinator_source" ||
+	fail 'the writer private seed is not confined to the private backup root'
+if grep -Fq '/var/lib/ajo-state/bkp/writer-seed.ed25519' "$image_subject" ||
+	grep -Fq '/var/lib/ajo-state/backup/writer-seed.ed25519' "$image_subject"
+then
+	fail 'a baked helper publishes the writer private seed under shared state'
+fi
+grep -Fq "const STATE_ROOT = '/ajo/state/bkp'" "$backup_coordinator_source" ||
+	fail 'the coordinator projection does not use the bkp state topic'
+grep -Fq 'backup_state_dir=/var/lib/ajo-state/backup' \
+	"$guest_root/usr/local/libexec/ajo/backup-apps" ||
+	fail 'the interim backup sweep no longer owns its separate backup topic'
+
 # An App's secrets: the host-owned env file the launcher hands to podman.
 # Never in an image, never through the typed channel or a projection; the
 # 2026-08-10 live drill proved an auth-bearing engine App had NO channel at
@@ -1132,7 +1216,7 @@ assert_mode "$guest_root/var/lib/ajo-env" 700
 		fail 'the launcher does not hand the env file to podman'
 	grep -Fq "admin) platform_env='--env TRUST_PROXY=true ' ;;" "$app_launcher" ||
 		fail 'the sealed admin launch does not trust its loopback proxy'
-	grep -Fq '$env_flag$platform_env$ops_mount--mount' "$app_launcher" ||
+	grep -Fq '$env_flag$platform_env$ops_mount$bkp_mount$state_mount$data_mount--log-driver' "$app_launcher" ||
 		fail 'the host-owned admin environment does not override the optional env file'
 	grep -Fq 'must be mode 0600' "$app_launcher" ||
 		fail 'a world-readable env file would still launch'
