@@ -1,4 +1,5 @@
 #define _GNU_SOURCE 1
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -44,8 +45,9 @@ static int fail(const char *operation, sqlite3 *database, int code) {
 static int authorize(void *opaque, int action, const char *first,
 	const char *second, const char *database, const char *trigger) {
 	(void)opaque; (void)database; (void)trigger;
-	if (action == SQLITE_ATTACH) { return SQLITE_DENY; }
-	if (action == SQLITE_PRAGMA && first && (!strcasecmp(first, "temp_store_directory") ||
+	if (action == SQLITE_ATTACH && (!first || *first)) { return SQLITE_DENY; }
+	if (action == SQLITE_PRAGMA && first && ((second && !strcasecmp(first, "temp_store")) ||
+		!strcasecmp(first, "temp_store_directory") ||
 		!strcasecmp(first, "data_store_directory"))) { return SQLITE_DENY; }
 	if (action == SQLITE_FUNCTION && second && !strcasecmp(second, "load_extension")) {
 		return SQLITE_DENY;
@@ -80,8 +82,13 @@ static int confined_parent(const char *path, const char **base) {
 	return directory;
 }
 
+static int memory_row(void *opaque, int count, char **values, char **names) {
+	(void)names; if (count != 1 || !values[0] || strcmp(values[0], "2")) { return 1; }
+	*(int *)opaque = 1; return 0;
+}
+
 static int confined_open(const char *path, int flags, sqlite3 **database) {
-	const char *base; int directory = -1, code;
+	const char *base; int directory = -1, code, memory = 0;
 	if (strcmp(path, ":memory:")) {
 		directory = confined_parent(path, &base);
 		if (directory < 0) {
@@ -94,9 +101,34 @@ static int confined_open(const char *path, int flags, sqlite3 **database) {
 	code = sqlite3_open_v2(path, database, flags | SQLITE_OPEN_NOFOLLOW, NULL);
 	if (directory >= 0) { close(directory); }
 	if (code != SQLITE_OK) { fail("open", *database, code); return -1; }
+	code = sqlite3_exec(*database, "PRAGMA temp_store=MEMORY; PRAGMA temp_store",
+		memory_row, &memory, NULL);
+	if (code == SQLITE_OK && !memory) { code = SQLITE_ERROR; }
+	if (code != SQLITE_OK) { fail("confine temp storage", *database, code); return -1; }
 	code = sqlite3_set_authorizer(*database, authorize, NULL);
 	if (code != SQLITE_OK) { fail("install authorizer", *database, code); return -1; }
 	return 0;
+}
+
+/* No descriptor may point at a SQLite temp spill file: with temp_store forced
+   to memory, an etilqs_* target means confinement failed. */
+static int no_disk_temp(void) {
+	DIR *directory = opendir("/proc/self/fd"); struct dirent *entry;
+	char link[64], target[PATH_MAX]; ssize_t length; int clean = 1;
+	if (!directory) { return -1; }
+	while ((entry = readdir(directory))) {
+		if (entry->d_name[0] == '.') { continue; }
+		if (snprintf(link, sizeof(link), "/proc/self/fd/%s", entry->d_name) < 0) { continue; }
+		length = readlink(link, target, sizeof(target) - 1);
+		if (length < 0) { continue; }
+		target[length] = 0;
+		if (strstr(target, "etilqs")) { clean = 0; }
+	}
+	closedir(directory);
+	if (!clean) {
+		fprintf(stderr, "[ajo] [error] SQLite confinement probe found a disk temp file\n");
+	}
+	return clean ? 0 : -1;
 }
 
 static int execute(sqlite3 *database, const char *sql, const char *operation) {
@@ -176,7 +208,7 @@ static int denied(sqlite3 *database, char *sql, const char *path,
 	const char *operation) {
 	char *message = NULL; int code = sqlite3_exec(database, sql, NULL, NULL, &message);
 	sqlite3_free(sql); sqlite3_free(message);
-	if (code != SQLITE_AUTH || access(path, F_OK) == 0) {
+	if (code != SQLITE_AUTH || (path && access(path, F_OK) == 0)) {
 		fprintf(stderr, "[ajo] [error] SQLite confinement probe %s was not denied (%d)\n",
 			operation, code);
 		return -1;
@@ -268,6 +300,38 @@ int main(void) {
 		goto failed;
 	}
 	puts("memory PASS");
+	if (scalar_integer(database, "PRAGMA temp_store", &value) < 0 || value != 2 ||
+		denied(database, sqlite3_mprintf("PRAGMA temp_store=FILE"), NULL,
+			"temp_store change") < 0 ||
+		scalar_integer(database, "PRAGMA temp_store", &value) < 0 || value != 2) {
+		goto failed;
+	}
+	puts("temp-store PASS");
+	if (execute(database,
+		"CREATE TEMP TABLE spill AS WITH RECURSIVE n(i) AS "
+		"(SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 20000) "
+		"SELECT i AS id, randomblob(200) AS value FROM n; "
+		"CREATE INDEX temp.spill_value ON spill(value)", "temp spill") < 0 ||
+		scalar_integer(database,
+			"SELECT count(*) FROM (SELECT DISTINCT value FROM spill)", &value) < 0 ||
+		value != 20000 || no_disk_temp() < 0 ||
+		execute(database, "DROP TABLE temp.spill", "temp spill cleanup") < 0) {
+		goto failed;
+	}
+	puts("temp-spill-memory PASS");
+	if (execute(database, "VACUUM", "plain VACUUM") < 0 || no_disk_temp() < 0) {
+		goto failed;
+	}
+	puts("vacuum PASS");
+	if (execute(database,
+		"ATTACH DATABASE '' AS scratch; CREATE TABLE scratch.item(value INTEGER); "
+		"INSERT INTO scratch.item VALUES(1)", "empty attach") < 0 ||
+		scalar_integer(database, "SELECT value FROM scratch.item", &value) < 0 ||
+		value != 1 || no_disk_temp() < 0 ||
+		execute(database, "DETACH scratch", "empty detach") < 0) {
+		goto failed;
+	}
+	puts("attach-empty PASS");
 	sql = sqlite3_mprintf("ATTACH DATABASE %Q AS attached", attach_path);
 	if (!sql || denied(database, sql, attach_path, "ATTACH") < 0) { goto failed; }
 	puts("attach-denied PASS");

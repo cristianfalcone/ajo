@@ -93,3 +93,7 @@ console.log('23', !verify(rfcKey, new Uint8Array(), nonCanonicalScalar))
 const lowOrderCommitment = rfcSignature.slice()
 lowOrderCommitment.fill(0, 0, 32)
 console.log('24', !verify(rfcKey, new Uint8Array(), lowOrderCommitment))
+// y = 2 is canonical and not low-order, but off the curve; the runtime verify
+// path (TweetNaCl unpack) rejects it even though import cannot decode points.
+const offCurveEd = { kty: 'OKP', crv: 'Ed25519', x: Uint8Array.fromHex(`02${'00'.repeat(31)}`) }
+console.log('25', !verify(offCurveEd, data, rfcSignature))

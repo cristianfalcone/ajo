@@ -46,6 +46,10 @@ printf '%s\n' \
 	'backup-coordinator PASS' \
 	'backup PASS' \
 	'memory PASS' \
+	'temp-store PASS' \
+	'temp-spill-memory PASS' \
+	'vacuum PASS' \
+	'attach-empty PASS' \
 	'attach-denied PASS' \
 	'vacuum-into-denied PASS' > "$TEMP/probe.expected"
 sed -n '2,$p' "$TEMP/probe.out" > "$TEMP/probe.cases"
@@ -86,8 +90,9 @@ printf '%s\n' \
 	'10 true true' \
 	'11 true true' \
 	'12 true true true true' \
-	'13 true' \
-	'14 true' > "$EXPECTED"
+	'13 true true' \
+	'14 true' \
+	'15 true true true' > "$EXPECTED"
 [ -s "$OUT" ] && [ -s "$EXPECTED" ] || fail 'fixture output was empty'
 cmp -s "$EXPECTED" "$OUT" || fail 'fixture stdout mismatch'
 [ ! -s "$ERR" ] || fail 'fixture wrote stderr'

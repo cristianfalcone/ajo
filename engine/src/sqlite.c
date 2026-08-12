@@ -54,8 +54,11 @@ static int ajo_sqlite_path_validate(JSContext *ctx, JSValueConst value,
 static int ajo_sqlite_authorize(void *opaque, int action, const char *first,
 	const char *second, const char *database, const char *trigger) {
 	(void)opaque; (void)database; (void)trigger;
-	if (action == SQLITE_ATTACH) { return SQLITE_DENY; }
-	if (action == SQLITE_PRAGMA && first && (!strcasecmp(first, "temp_store_directory") ||
+	/* An empty filename is SQLite's own transient database (plain VACUUM,
+	   ATTACH ''), kept in memory by temp_store; caller paths stay denied. */
+	if (action == SQLITE_ATTACH && (!first || *first)) { return SQLITE_DENY; }
+	if (action == SQLITE_PRAGMA && first && ((second && !strcasecmp(first, "temp_store")) ||
+		!strcasecmp(first, "temp_store_directory") ||
 		!strcasecmp(first, "data_store_directory"))) { return SQLITE_DENY; }
 	if (action == SQLITE_FUNCTION && second && !strcasecmp(second, "load_extension")) {
 		return SQLITE_DENY;
@@ -363,6 +366,20 @@ static int ajo_sqlite_wal(void *opaque, int count, char **values, char **names) 
 static int ajo_sqlite_delete(void *opaque, int count, char **values, char **names) {
 	(void)names; if (count != 1 || !values[0] || strcmp(values[0], "delete")) { return 1; } *(int *)opaque = 1; return 0;
 }
+static int ajo_sqlite_memory(void *opaque, int count, char **values, char **names) {
+	(void)names; if (count != 1 || !values[0] || strcmp(values[0], "2")) { return 1; } *(int *)opaque = 1; return 0;
+}
+/* Temporary tables, transient indices and VACUUM scratch space must live in
+   memory: the ambient temp directory sits outside the declared roots. The
+   pragma runs first; the authorizer installed here then makes it final. */
+static int ajo_sqlite_confine_temp(sqlite3 *handle) {
+	int memory = 0;
+	int code = sqlite3_exec(handle, "PRAGMA temp_store=MEMORY; PRAGMA temp_store",
+		ajo_sqlite_memory, &memory, NULL);
+	if (code == SQLITE_OK && !memory) { code = SQLITE_ERROR; }
+	if (code == SQLITE_OK) { code = sqlite3_set_authorizer(handle, ajo_sqlite_authorize, NULL); }
+	return code;
+}
 static JSValue ajo_sqlite_remove_partial(JSContext *ctx, AjoSqlitePath *path,
 	JSValue error) {
 	JSValue cause; int saved;
@@ -404,7 +421,7 @@ static JSValue ajo_sqlite_backup(JSContext *ctx, JSValueConst this_value, int ar
 	if (code != SQLITE_OK) {
 		goto failed;
 	}
-	code = sqlite3_set_authorizer(destination, ajo_sqlite_authorize, NULL);
+	code = ajo_sqlite_confine_temp(destination);
 	if (code != SQLITE_OK) { goto failed; }
 	backup = sqlite3_backup_init(destination, "main", source->handle, "main");
 	if (!backup) { code = sqlite3_errcode(destination); goto failed; }
@@ -452,7 +469,7 @@ static JSValue ajo_sqlite_open(JSContext *ctx, JSValueConst this_value, int argc
 	flags = (readonly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE |
 		(create ? SQLITE_OPEN_CREATE : 0)) | SQLITE_OPEN_NOFOLLOW;
 	code = sqlite3_open_v2(path.path, &handle, flags, NULL);
-	if (code == SQLITE_OK) { code = sqlite3_set_authorizer(handle, ajo_sqlite_authorize, NULL); }
+	if (code == SQLITE_OK) { code = ajo_sqlite_confine_temp(handle); }
 	if (code != SQLITE_OK) {
 		error = ajo_sqlite_error(ctx, handle, code); if (handle) { sqlite3_close(handle); }
 		ajo_sqlite_path_free(&path); return error;

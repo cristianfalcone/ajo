@@ -143,8 +143,19 @@ if (app.argv[0] === 'verify') {
 		vacuumRejected = error instanceof Error && error.code === 23 &&
 			error.message.toLowerCase().includes('authoriz')
 	}
+	let vacuumAllowed = false
+	try { backupSource.exec('VACUUM'); vacuumAllowed = true } catch {}
+	const tempStore = backupSource.prepare('PRAGMA temp_store').get().temp_store === 2
+	let tempStoreDenied = false
+	try { backupSource.exec('PRAGMA temp_store=FILE') } catch (error) {
+		tempStoreDenied = error instanceof Error && error.code === 23 &&
+			error.message.toLowerCase().includes('authoriz')
+	}
+	backupSource.exec('CREATE TEMP TABLE scratch(value INTEGER); INSERT INTO scratch VALUES(41)')
+	const tempUsable = backupSource.prepare('SELECT value FROM scratch').get().value === 41
 	backupSource.close()
 	console.log('12', outsideOpenRejected, symlinkOpenRejected, attachRejected, outsideBackupRejected)
-	console.log('13', vacuumRejected)
+	console.log('13', vacuumRejected, vacuumAllowed)
 	console.log('14', policyAllowed)
+	console.log('15', tempStore, tempStoreDenied, tempUsable)
 }
