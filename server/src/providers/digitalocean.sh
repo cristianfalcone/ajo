@@ -1969,7 +1969,7 @@ AJO_APP_VHOST
 }
 
 configure_app_launcher() {
-	# The ONE way an App container starts on this host. The run flags used to
+	# The ONE way an App container is created on this host. The run flags used to
 	# live in deploy.sh; the moment a second caller existed (the ops agent's
 	# activate verb) they moved here, into the image, next to the vhost that
 	# already names the port -- the image is the authority, and a launcher
@@ -2125,10 +2125,21 @@ case $port in
 		;;
 esac
 
-# podman must create the process before root can learn its PID. The container
-# ID stays private until root has written AND read all three cgroup limits and
-# proved the process moved. A failure removes the unbounded process and returns
-# no success for deploy's health gate or vhost activation to consume.
+# Root places this one-shot launcher inside the bounded App parent before
+# podman can execute tenant code. The explicit OCI parent independently makes
+# a missing seed fail closed when crun tries to place the blocked init process.
+if ! doas /usr/local/libexec/ajo/app-boundary prepare "$app" "$$"; then
+	printf 'app-launch: cannot prepare the launch boundary for %s\n' "$app" >&2
+	exit 1
+fi
+if ! /bin/busybox awk -F: -v expected="/ajo/$app/.launcher" '
+	$1 == "0" && $2 == "" && $3 == expected { found++ }
+	END { exit found == 1 ? 0 : 1 }
+' /proc/self/cgroup; then
+	printf 'app-launch: launcher membership did not land for %s\n' "$app" >&2
+	exit 1
+fi
+
 # shellcheck disable=SC2086
 if container_id=$(podman run -d --name "$app" \
 	$env_flag$platform_env$ops_mount$bkp_mount$state_mount$data_mount--log-driver k8s-file \
@@ -2136,6 +2147,7 @@ if container_id=$(podman run -d --name "$app" \
 	--log-opt max-size=4mb \
 	--cap-drop=ALL --security-opt=no-new-privileges \
 	--read-only --tmpfs /tmp:size=8m \
+	--cgroups=enabled --cgroup-parent="/ajo/$app" \
 	--restart=always \
 	-p "127.0.0.1:$port:8080" \
 	"$image")
@@ -2145,19 +2157,19 @@ else
 	printf 'app-launch: podman could not create %s\n' "$app" >&2
 	exit 1
 fi
-if ! doas /usr/local/libexec/ajo/app-boundary contain "$app"; then
+if ! doas /usr/local/libexec/ajo/app-boundary verify "$app"; then
 	if podman container exists "$app" 2>/dev/null &&
 		! podman rm -f "$app" >/dev/null 2>&1
 	then
-		printf 'app-launch: containment failed and %s could not be removed\n' \
+		printf 'app-launch: verification failed and %s could not be removed\n' \
 			"$app" >&2
 		exit 1
 	fi
 	if podman container exists "$app" 2>/dev/null; then
-		printf 'app-launch: containment failed and %s still exists\n' "$app" >&2
+		printf 'app-launch: verification failed and %s still exists\n' "$app" >&2
 		exit 1
 	fi
-	printf 'app-launch: containment did not land for %s; removed\n' "$app" >&2
+	printf 'app-launch: launch boundary did not verify for %s; removed\n' "$app" >&2
 	exit 1
 fi
 printf '%s\n' "$container_id"
@@ -2167,6 +2179,59 @@ AJO_APP_LAUNCH
 	set_guest_file_mode "$launcher_path" 0755
 	"$BUSYBOX" ash -n "$launcher_path" ||
 		die 'guest app launcher executable has invalid ash syntax'
+
+	resume_path=$mount_dir/usr/local/libexec/ajo/app-resume
+	[ ! -L "$resume_path" ] ||
+		die 'guest App resume path is a symlink'
+	cat > "$resume_path" <<'AJO_APP_RESUME'
+#!/bin/sh
+# app-resume <app>: start an existing container from a root-seeded one-shot
+# launcher. Creation-time cgroup settings stay in the stored OCI config; the
+# fresh runtime init still needs its caller inside the delegated App subtree.
+set -eu
+LC_ALL=C
+export LC_ALL
+cd /
+
+app=${1:?usage: app-resume <app>}
+[ "$#" -eq 1 ] || {
+	printf '[ajo] [error] app-resume: takes exactly one App name\n' >&2
+	exit 1
+}
+case $app in
+	'' | *[!a-z0-9.-]* | [-.]* | *[-.] | *..* | *.-* | *-.*)
+		printf '[ajo] [error] app-resume: refusing an invalid App name\n' >&2
+		exit 1
+		;;
+esac
+
+if ! doas /usr/local/libexec/ajo/app-boundary prepare "$app" "$$"; then
+	printf '[ajo] [error] app-resume: cannot prepare %s\n' "$app" >&2
+	exit 1
+fi
+if ! /bin/busybox awk -F: -v expected="/ajo/$app/.launcher" '
+	$1 == "0" && $2 == "" && $3 == expected { found++ }
+	END { exit found == 1 ? 0 : 1 }
+' /proc/self/cgroup; then
+	printf '[ajo] [error] app-resume: launcher membership did not land for %s\n' \
+		"$app" >&2
+	exit 1
+fi
+if ! podman start "$app" >/dev/null; then
+	printf '[ajo] [error] app-resume: podman could not start %s\n' "$app" >&2
+	exit 1
+fi
+if ! doas /usr/local/libexec/ajo/app-boundary verify "$app"; then
+	printf '[ajo] [error] app-resume: launch boundary did not verify for %s\n' \
+		"$app" >&2
+	exit 1
+fi
+AJO_APP_RESUME
+	chown 0:0 "$resume_path" ||
+		die 'cannot own the guest App resume executable'
+	set_guest_file_mode "$resume_path" 0755
+	"$BUSYBOX" ash -n "$resume_path" ||
+		die 'guest App resume executable has invalid ash syntax'
 }
 
 configure_ops_agent() {
@@ -2354,20 +2419,12 @@ handle() {
 			publish "$id" "$verb" "$app" failed "exit_${command_status} was_${previous##*:} ${command_detail}"
 		fi
 	else
-		# remove maps to bare `podman rm`, deliberately never forced: a
-		# running container refuses removal, so the only path to remove is
-		# stop first. That makes remove-while-serving impossible by
-		# construction (including the admin removing itself: it cannot click
-		# after its own stop), and the failed row that comes back names the
-		# real condition instead of forcing a state change the caller never
-		# asked for.
-		podman_verb=$verb
-		[ "$verb" != remove ] || podman_verb='rm'
 		# The restart policy is the durable record of the operator's intent
 		# (podman's own stopped-by-user bit dies with the boot state): a
 		# typed start raises it before starting, a typed stop lowers it
 		# after stopping, and the boot hook relaunches exactly the `always`
-		# set. A crash, or a kill no verb ever recorded, comes back.
+		# set. Start and restart use a one-shot prepared launcher; restart is
+		# deliberately stop followed by resume, never podman's bare restart.
 		start_intent_status=0
 		if [ "$verb" = start ]; then
 			if command_output=$(timeout 60 podman update --restart=always \
@@ -2382,44 +2439,54 @@ handle() {
 			command_detail=$(printf '%s' "$command_output" | tail -n 1 | tr -d '\t' | cut -c 1-160)
 			publish "$id" "$verb" "$app" failed "intent_exit_${start_intent_status} ${command_detail}"
 		else
-			if command_output=$(timeout 60 podman "$podman_verb" "$app" 2>&1); then
-				containment_status=0
-				case $verb in
-					start | restart)
-						if command_output=$(timeout 120 doas \
-							/usr/local/libexec/ajo/app-boundary contain "$app" 2>&1)
-						then
-							:
-						else
-							containment_status=$?
-						fi
-						;;
-				esac
-				if [ "$containment_status" -ne 0 ]; then
-					command_detail=$(printf '%s' "$command_output" | tail -n 1 | tr -d '\t' | cut -c 1-160)
-					publish "$id" "$verb" "$app" failed "contain_exit_${containment_status} ${command_detail}"
-				else
-					intent_status=0
-					if [ "$verb" = stop ]; then
-						if command_output=$(timeout 60 podman update \
-							--restart=no "$app" 2>&1)
-						then
-							:
-						else
-							intent_status=$?
-						fi
-					fi
-					if [ "$intent_status" -ne 0 ]; then
-						command_detail=$(printf '%s' "$command_output" | tail -n 1 | tr -d '\t' | cut -c 1-160)
-						publish "$id" "$verb" "$app" failed "intent_exit_${intent_status} ${command_detail}"
+			lifecycle_status=0
+			case $verb in
+				start)
+					command_output=$(timeout 120 \
+						/usr/local/libexec/ajo/app-resume "$app" 2>&1) ||
+						lifecycle_status=$?
+					;;
+				restart)
+					if command_output=$(timeout 60 podman stop "$app" 2>&1) &&
+						command_output=$(timeout 120 \
+							/usr/local/libexec/ajo/app-resume "$app" 2>&1)
+					then
+						:
 					else
-						publish "$id" "$verb" "$app" ok ''
+						lifecycle_status=$?
+					fi
+					;;
+				stop)
+					command_output=$(timeout 60 podman stop "$app" 2>&1) ||
+						lifecycle_status=$?
+					;;
+				remove)
+					# Bare rm, never forced: a running container refuses it,
+					# preserving the explicit stop-first contract.
+					command_output=$(timeout 60 podman rm "$app" 2>&1) ||
+						lifecycle_status=$?
+					;;
+			esac
+			if [ "$lifecycle_status" -ne 0 ]; then
+				command_detail=$(printf '%s' "$command_output" | tail -n 1 | tr -d '\t' | cut -c 1-160)
+				publish "$id" "$verb" "$app" failed "exit_${lifecycle_status} ${command_detail}"
+			else
+				intent_status=0
+				if [ "$verb" = stop ]; then
+					if command_output=$(timeout 60 podman update \
+						--restart=no "$app" 2>&1)
+					then
+						:
+					else
+						intent_status=$?
 					fi
 				fi
-			else
-				command_status=$?
+				if [ "$intent_status" -ne 0 ]; then
 				command_detail=$(printf '%s' "$command_output" | tail -n 1 | tr -d '\t' | cut -c 1-160)
-				publish "$id" "$verb" "$app" failed "exit_${command_status} ${command_detail}"
+					publish "$id" "$verb" "$app" failed "intent_exit_${intent_status} ${command_detail}"
+				else
+					publish "$id" "$verb" "$app" ok ''
+				fi
 			fi
 		fi
 	fi
@@ -3320,14 +3387,11 @@ for restart_app in $restart_apps; do
 	case $restart_app in
 		'' | *[!a-z0-9.-]* | [-.]* | *[-.] | *..* | *.-* | *-.*) exit 1 ;;
 	esac
-	su -s /bin/ash ajo-ops -c "podman start '$restart_app'" >/dev/null || exit 1
-	if ! /usr/local/libexec/ajo/app-boundary contain "$restart_app"; then
-		if ! su -s /bin/ash ajo-ops -c "podman stop '$restart_app'" \
-			>/dev/null 2>&1
-		then
-			printf '[ajo] [error] restart-apps: cannot stop uncontained %s\n' \
-				"$restart_app" >&2
-		fi
+	if ! su -s /bin/ash ajo-ops -c \
+		"exec /usr/local/libexec/ajo/app-resume '$restart_app'" >/dev/null
+	then
+		printf '[ajo] [error] restart-apps: cannot resume %s inside its boundary\n' \
+			"$restart_app" >&2
 		exit 1
 	fi
 done
@@ -3385,13 +3449,14 @@ AJO_RESOURCE_LIMITS
 #!/bin/sh
 # app-boundary initialize
 # app-boundary floor deploy|backup
-# app-boundary contain <app>
+# app-boundary prepare <app> <launcher-pid>
+# app-boundary verify <app>
 #
-# Root owns cgroup v2 placement because rootless podman has no delegation on
-# this host. It also publishes a plain mounted-filesystem free-block and
-# free-inode admission check before deploy and backup writes. Every cgroup
-# value written is read back before success. The root-owned runtime config
-# deliberately does not exist in the source tree.
+# Root prepares a bounded delegated parent and places only the synchronous
+# one-shot operator launcher inside it. crun then creates the tenant leaf
+# before exec. This helper also publishes a plain mounted-filesystem free-block
+# and free-inode admission check before deploy and backup writes. Every cgroup
+# value written is read back before success.
 # shellcheck disable=SC1091
 set -eu
 LC_ALL=C
@@ -3521,6 +3586,28 @@ check_floor() {
 	publish_storage ready '' "$floor_context"
 }
 
+controllers_ready() {
+	[ -d /sys/fs/cgroup ] && [ ! -L /sys/fs/cgroup ] || return 1
+	[ -d "$cgroup_base" ] && [ ! -L "$cgroup_base" ] || return 1
+	[ "$(/bin/busybox stat -c '%u:%g:%a' "$cgroup_base")" = '0:0:755' ] ||
+		return 1
+	for controller in memory cpu pids; do
+		/bin/busybox grep -qw "$controller" /sys/fs/cgroup/cgroup.controllers ||
+			return 1
+		/bin/busybox grep -qw "$controller" \
+			/sys/fs/cgroup/cgroup.subtree_control || return 1
+		/bin/busybox grep -qw "$controller" \
+			"$cgroup_base/cgroup.subtree_control" || return 1
+	done
+}
+
+parent_process_free() {
+	process_parent=$1
+	parent_processes=$(/bin/busybox cat "$process_parent/cgroup.procs") ||
+		return 1
+	[ -z "$parent_processes" ]
+}
+
 enable_controllers() {
 	[ -d /sys/fs/cgroup ] && [ ! -L /sys/fs/cgroup ] || return 1
 	for controller in memory cpu pids; do
@@ -3530,108 +3617,397 @@ enable_controllers() {
 	printf '%s\n' '+memory +cpu +pids' \
 		> /sys/fs/cgroup/cgroup.subtree_control || return 1
 	for controller in memory cpu pids; do
-		/bin/busybox grep -qw "$controller" /sys/fs/cgroup/cgroup.subtree_control ||
-			return 1
+		/bin/busybox grep -qw "$controller" \
+			/sys/fs/cgroup/cgroup.subtree_control || return 1
 	done
 	/bin/busybox mkdir -p "$cgroup_base" || return 1
 	[ -d "$cgroup_base" ] && [ ! -L "$cgroup_base" ] || return 1
+	/bin/busybox chown 0:0 "$cgroup_base" || return 1
+	/bin/busybox chmod 0755 "$cgroup_base" || return 1
+	[ "$(/bin/busybox stat -c '%u:%g:%a' "$cgroup_base")" = '0:0:755' ] ||
+		return 1
+	parent_process_free "$cgroup_base" || return 1
 	printf '%s\n' '+memory +cpu +pids' > "$cgroup_base/cgroup.subtree_control" ||
 		return 1
-	for controller in memory cpu pids; do
-		/bin/busybox grep -qw "$controller" "$cgroup_base/cgroup.subtree_control" ||
-			return 1
+	controllers_ready
+}
+
+limit_can_tighten() {
+	limit_kind=$1
+	current_limit=$2
+	expected_limit=$3
+	case $limit_kind in
+		count)
+			case $current_limit in
+				max) return 0 ;;
+				'' | *[!0-9]*) return 1 ;;
+			esac
+			[ "$current_limit" -ge "$expected_limit" ]
+			;;
+		cpu)
+			printf '%s\n%s\n' "$current_limit" "$expected_limit" |
+				/bin/busybox awk '
+					NR == 1 && NF == 2 &&
+						($1 == "max" || $1 ~ /^[1-9][0-9]*$/) &&
+						$2 ~ /^[1-9][0-9]*$/ {
+						current_quota = $1
+						current_period = $2
+						current_valid = 1
+					}
+					NR == 2 && NF == 2 && $1 ~ /^[1-9][0-9]*$/ &&
+						$2 ~ /^[1-9][0-9]*$/ {
+						expected_quota = $1
+						expected_period = $2
+						expected_valid = 1
+					}
+					END {
+						if (!current_valid || !expected_valid)
+							exit 1
+						if (current_quota == "max")
+							exit 0
+						exit current_quota * expected_period >=
+							expected_quota * current_period ? 0 : 1
+					}
+				'
+			;;
+		*) return 1 ;;
+	esac
+}
+
+write_limit() {
+	limit_path=$1
+	expected_limit=$2
+	limit_kind=$3
+	[ -f "$limit_path" ] && [ ! -L "$limit_path" ] || return 1
+	[ "$(/bin/busybox stat -c '%u:%g' "$limit_path")" = '0:0' ] || return 1
+	current_limit=$(/bin/busybox cat "$limit_path") || return 1
+	limit_can_tighten "$limit_kind" "$current_limit" "$expected_limit" ||
+		return 1
+	printf '%s\n' "$expected_limit" > "$limit_path" || return 1
+	[ "$(/bin/busybox cat "$limit_path")" = "$expected_limit" ]
+}
+
+verify_parent_limits() {
+	limit_parent=$1
+	for limit_file in memory.max cpu.max pids.max; do
+		[ -f "$limit_parent/$limit_file" ] &&
+			[ ! -L "$limit_parent/$limit_file" ] || return 1
+		[ "$(/bin/busybox stat -c '%u:%g' \
+			"$limit_parent/$limit_file")" = '0:0' ] || return 1
+	done
+	[ "$(/bin/busybox cat "$limit_parent/memory.max")" = \
+		"$AJO_APP_MEMORY_MAX" ] || return 1
+	[ "$(/bin/busybox cat "$limit_parent/cpu.max")" = \
+		"$AJO_APP_CPU_MAX" ] || return 1
+	[ "$(/bin/busybox cat "$limit_parent/pids.max")" = \
+		"$AJO_APP_PIDS_MAX" ]
+}
+
+valid_libpod_name() {
+	libpod_id=${1#libpod-}
+	[ "$libpod_id" != "$1" ] && [ "${#libpod_id}" -eq 64 ] || return 1
+	case $libpod_id in '' | *[!0-9a-f]*) return 1 ;; esac
+}
+
+verify_known_topology() {
+	topology_parent=$1
+	topology_dirs=$(/bin/busybox find "$topology_parent" -mindepth 1 \
+		-maxdepth 1 \( -type d -o -type l \) -print) || return 1
+	# Intentional splitting: cgroupfs child names are constrained below and
+	# cannot contain whitespace.
+	for topology_path in $topology_dirs; do
+		[ -d "$topology_path" ] && [ ! -L "$topology_path" ] || return 1
+		topology_name=${topology_path##*/}
+		case $topology_name in
+			.launcher) ;;
+			libpod-*) valid_libpod_name "$topology_name" || return 1 ;;
+			*) return 1 ;;
+		esac
 	done
 }
 
-read_container_pid() {
-	pid_app=$1
-	container_pid=$(/bin/busybox su -s /bin/ash ajo-ops -c \
-		"podman inspect --format '{{.State.Pid}}' '$pid_app'" 2>/dev/null) ||
-		return 1
-	case $container_pid in '' | *[!0-9]* | 0) return 1 ;; esac
-	[ -d "/proc/$container_pid" ] || return 1
-	printf '%s\n' "$container_pid"
+verify_exact_topology() {
+	topology_parent=$1
+	expected_id=$2
+	launcher_found=
+	payload_found=
+	topology_dirs=$(/bin/busybox find "$topology_parent" -mindepth 1 \
+		-maxdepth 1 \( -type d -o -type l \) -print) || return 1
+	# Intentional splitting: the only accepted names are literals or a full
+	# lowercase container ID.
+	for topology_path in $topology_dirs; do
+		[ -d "$topology_path" ] && [ ! -L "$topology_path" ] || return 1
+		topology_name=${topology_path##*/}
+		case $topology_name in
+			.launcher) launcher_found=yes ;;
+			libpod-"$expected_id") payload_found=yes ;;
+			*) return 1 ;;
+		esac
+	done
+	[ -n "$launcher_found" ] && [ -n "$payload_found" ]
+}
+
+read_delegate_names() {
+	delegate_source=/sys/kernel/cgroup/delegate
+	[ -f "$delegate_source" ] && [ ! -L "$delegate_source" ] || return 1
+	/bin/busybox awk '
+		{
+			for (field = 1; field <= NF; field++) {
+				name = $field
+				if (name !~ /^[a-z0-9][a-z0-9._-]*$/ || seen[name]++)
+					exit 1
+				names = names (count ? " " : "") name
+				count++
+			}
+		}
+		END {
+			if (count)
+				print names
+			else
+				exit 1
+		}
+	' "$delegate_source"
+}
+
+verify_delegation() {
+	delegation_parent=$1
+	[ "$(/bin/busybox stat -c '%u:%g' "$delegation_parent")" = \
+		'1000:1000' ] || return 1
+	delegate_names=$(read_delegate_names) || return 1
+	required_procs=
+	required_threads=
+	required_subtree=
+	delegated_set=' '
+	for delegate_name in $delegate_names; do
+		case $delegate_name in
+			memory.max | cpu.max | pids.max) return 1 ;;
+			cgroup.procs) required_procs=yes ;;
+			cgroup.threads) required_threads=yes ;;
+			cgroup.subtree_control) required_subtree=yes ;;
+		esac
+		delegate_path=$delegation_parent/$delegate_name
+		[ -f "$delegate_path" ] && [ ! -L "$delegate_path" ] || return 1
+		[ "$(/bin/busybox stat -c '%u:%g' "$delegate_path")" = \
+			'1000:1000' ] || return 1
+		delegated_set=$delegated_set$delegate_name' '
+	done
+	[ -n "$required_procs" ] && [ -n "$required_threads" ] &&
+		[ -n "$required_subtree" ] || return 1
+	parent_files=$(/bin/busybox find "$delegation_parent" -mindepth 1 \
+		-maxdepth 1 -type f -print) || return 1
+	# Intentional splitting: cgroup control filenames cannot contain whitespace.
+	for parent_file in $parent_files; do
+		[ "$(/bin/busybox stat -c '%u:%g' "$parent_file")" = \
+			'1000:1000' ] || continue
+		parent_name=${parent_file##*/}
+		case $delegated_set in
+			*" $parent_name "*) ;;
+			*) return 1 ;;
+		esac
+	done
+}
+
+delegate_parent() {
+	delegation_parent=$1
+	delegate_names=$(read_delegate_names) || return 1
+	required_procs=
+	required_threads=
+	required_subtree=
+	for delegate_name in $delegate_names; do
+		case $delegate_name in
+			memory.max | cpu.max | pids.max) return 1 ;;
+			cgroup.procs) required_procs=yes ;;
+			cgroup.threads) required_threads=yes ;;
+			cgroup.subtree_control) required_subtree=yes ;;
+		esac
+		delegate_path=$delegation_parent/$delegate_name
+		[ -f "$delegate_path" ] && [ ! -L "$delegate_path" ] || return 1
+		/bin/busybox chown 1000:1000 "$delegate_path" || return 1
+	done
+	[ -n "$required_procs" ] && [ -n "$required_threads" ] &&
+		[ -n "$required_subtree" ] || return 1
+	/bin/busybox chown 1000:1000 "$delegation_parent" || return 1
+	verify_delegation "$delegation_parent"
+}
+
+read_process_identity() {
+	identity_pid=$1
+	case $identity_pid in '' | *[!0-9]* | 0) return 1 ;; esac
+	[ -f "/proc/$identity_pid/status" ] || return 1
+	/bin/busybox awk '
+		/^Pid:/ {
+			if (NF != 2 || $2 !~ /^[1-9][0-9]*$/) exit 1
+			pid = $2
+			pid_count++
+		}
+		/^PPid:/ {
+			if (NF != 2 || $2 !~ /^[0-9]+$/) exit 1
+			ppid = $2
+			ppid_count++
+		}
+		/^Uid:/ {
+			if (NF != 5 || $2 !~ /^[0-9]+$/ || $3 !~ /^[0-9]+$/ ||
+				$4 !~ /^[0-9]+$/ || $5 !~ /^[0-9]+$/) exit 1
+			ruid = $2
+			euid = $3
+			suid = $4
+			fsuid = $5
+			uid_count++
+		}
+		END {
+			if (pid_count == 1 && ppid_count == 1 && uid_count == 1)
+				print pid, ppid, ruid, euid, suid, fsuid
+			else
+				exit 1
+		}
+	' "/proc/$identity_pid/status"
+}
+
+validate_launcher_pid() {
+	requested_launcher=$1
+	case $requested_launcher in '' | *[!0-9]* | 0) return 1 ;; esac
+	walk_pid=$$
+	ancestry_depth=0
+	while [ "$ancestry_depth" -lt 64 ]; do
+		process_identity=$(read_process_identity "$walk_pid") || return 1
+		# Intentional splitting: the parser emits exactly six decimal fields.
+		set -- $process_identity
+		[ "$#" -eq 6 ] && [ "$1" = "$walk_pid" ] || return 1
+		parent_pid=$2
+		process_ruid=$3
+		process_euid=$4
+		process_suid=$5
+		process_fsuid=$6
+		if [ "$process_euid" -eq 1000 ]; then
+			[ "$walk_pid" = "$requested_launcher" ] &&
+				[ "$process_ruid" -eq 1000 ] &&
+				[ "$process_suid" -eq 1000 ] &&
+				[ "$process_fsuid" -eq 1000 ]
+			return
+		fi
+		[ "$process_euid" -eq 0 ] || return 1
+		case $parent_pid in '' | *[!0-9]* | 0) return 1 ;; esac
+		walk_pid=$parent_pid
+		ancestry_depth=$((ancestry_depth + 1))
+	done
+	return 1
 }
 
 verify_membership() {
 	membership_pid=$1
 	membership_path=$2
-	[ -d "/proc/$membership_pid" ] || return 0
+	[ -d "/proc/$membership_pid" ] || return 1
 	/bin/busybox awk -F: -v expected="$membership_path" '
 		$1 == "0" && $2 == "" && $3 == expected { found++ }
 		END { exit found == 1 ? 0 : 1 }
 	' "/proc/$membership_pid/cgroup"
 }
 
-contain_app() {
-	contain_app_name=$1
-	valid_app "$contain_app_name" || return 1
-	enable_controllers || return 1
-	app_pid=$(read_container_pid "$contain_app_name") || return 1
-	app_cgroup=$cgroup_base/$contain_app_name
-	/bin/busybox mkdir -p "$app_cgroup" || return 1
-	[ -d "$app_cgroup" ] && [ ! -L "$app_cgroup" ] || return 1
-	printf '%s\n' "$AJO_APP_MEMORY_MAX" > "$app_cgroup/memory.max" || return 1
-	printf '%s\n' "$AJO_APP_CPU_MAX" > "$app_cgroup/cpu.max" || return 1
-	printf '%s\n' "$AJO_APP_PIDS_MAX" > "$app_cgroup/pids.max" || return 1
-	[ "$(/bin/busybox cat "$app_cgroup/memory.max")" = "$AJO_APP_MEMORY_MAX" ] ||
+prepare_parent() {
+	prepare_app_name=$1
+	app_cgroup=$cgroup_base/$prepare_app_name
+	if [ -e "$app_cgroup" ] || [ -L "$app_cgroup" ]; then
+		[ -d "$app_cgroup" ] && [ ! -L "$app_cgroup" ] || return 1
+		case $(/bin/busybox stat -c '%u:%g' "$app_cgroup") in
+			0:0 | 1000:1000) ;;
+			*) return 1 ;;
+		esac
+	else
+		/bin/busybox mkdir "$app_cgroup" || return 1
+	fi
+	[ -f "$app_cgroup/cgroup.type" ] && [ ! -L "$app_cgroup/cgroup.type" ] ||
 		return 1
-	[ "$(/bin/busybox cat "$app_cgroup/cpu.max")" = "$AJO_APP_CPU_MAX" ] ||
+	verify_known_topology "$app_cgroup" || return 1
+	parent_process_free "$app_cgroup" || return 1
+	write_limit "$app_cgroup/memory.max" "$AJO_APP_MEMORY_MAX" count ||
 		return 1
-	[ "$(/bin/busybox cat "$app_cgroup/pids.max")" = "$AJO_APP_PIDS_MAX" ] ||
+	write_limit "$app_cgroup/cpu.max" "$AJO_APP_CPU_MAX" cpu || return 1
+	write_limit "$app_cgroup/pids.max" "$AJO_APP_PIDS_MAX" count || return 1
+	launcher_cgroup=$app_cgroup/.launcher
+	if [ -e "$launcher_cgroup" ] || [ -L "$launcher_cgroup" ]; then
+		[ -d "$launcher_cgroup" ] && [ ! -L "$launcher_cgroup" ] || return 1
+		[ "$(/bin/busybox stat -c '%u:%g' "$launcher_cgroup")" = '0:0' ] ||
+			return 1
+	else
+		/bin/busybox mkdir "$launcher_cgroup" || return 1
+	fi
+	printf '%s\n' '+memory +cpu +pids' > "$app_cgroup/cgroup.subtree_control" ||
 		return 1
-
-	# Parent first: every fork after that point inherits the bounded cgroup.
-	# A child can fork between discovery and its own move, so convergence means
-	# one complete pass observed every live descendant already inside. Eight
-	# bounded passes either prove that state or fail the launch closed.
-	migration_pass=0
-	while [ "$migration_pass" -lt 8 ]; do
-		migration_pass=$((migration_pass + 1))
-		moved_process=
-		set -- "$app_pid"
-		while [ "$#" -gt 0 ]; do
-			tree_pid=$1
-			shift
-			case $tree_pid in '' | *[!0-9]* | 0) return 1 ;; esac
-			[ -d "/proc/$tree_pid" ] || continue
-			if tree_children=$(/bin/busybox pgrep -P "$tree_pid" 2>/dev/null); then
-				:
-			else
-				pgrep_status=$?
-				[ "$pgrep_status" -eq 1 ] || return 1
-				tree_children=
-			fi
-			if ! verify_membership "$tree_pid" "/ajo/$contain_app_name"; then
-				printf '%s\n' "$tree_pid" > "$app_cgroup/cgroup.procs" ||
-					return 1
-				verify_membership "$tree_pid" "/ajo/$contain_app_name" ||
-					return 1
-				moved_process=yes
-			fi
-			# Intentional splitting: pgrep emits decimal PIDs, one per line.
-			# shellcheck disable=SC2086
-			set -- "$@" $tree_children
-		done
-		verified_pid=$(read_container_pid "$contain_app_name") || return 1
-		[ "$verified_pid" = "$app_pid" ] || return 1
-		verify_membership "$verified_pid" "/ajo/$contain_app_name" || return 1
-		[ -n "$moved_process" ] || return 0
+	for controller in memory cpu pids; do
+		/bin/busybox grep -qw "$controller" \
+			"$app_cgroup/cgroup.subtree_control" || return 1
 	done
-	return 1
+	parent_process_free "$app_cgroup" || return 1
+	delegate_parent "$app_cgroup" || return 1
+	verify_parent_limits "$app_cgroup" || return 1
+	parent_process_free "$app_cgroup"
 }
 
-stop_uncontained() {
+prepare_app() {
+	prepare_app_name=$1
+	launcher_pid=$2
+	valid_app "$prepare_app_name" || return 1
+	validate_launcher_pid "$launcher_pid" || return 1
+	enable_controllers || return 1
+	prepare_parent "$prepare_app_name" || return 1
+	validate_launcher_pid "$launcher_pid" || return 1
+	launcher_cgroup=$cgroup_base/$prepare_app_name/.launcher
+	printf '%s\n' "$launcher_pid" > "$launcher_cgroup/cgroup.procs" || return 1
+	verify_membership "$launcher_pid" "/ajo/$prepare_app_name/.launcher" ||
+		return 1
+	parent_process_free "$cgroup_base/$prepare_app_name"
+}
+
+verify_app() {
+	verify_app_name=$1
+	valid_app "$verify_app_name" || return 1
+	container_record=$(/bin/busybox su -s /bin/ash ajo-ops -c \
+		"podman inspect --format '{{.Id}} {{.State.Pid}} {{.State.Running}}' '$verify_app_name'" \
+		2>/dev/null) || return 1
+	# Intentional splitting: podman emits one full ID, one PID and one boolean.
+	set -- $container_record
+	[ "$#" -eq 3 ] || return 1
+	container_id=$1
+	container_pid=$2
+	container_running=$3
+	[ "${#container_id}" -eq 64 ] || return 1
+	case $container_id in '' | *[!0-9a-f]*) return 1 ;; esac
+	case $container_pid in '' | *[!0-9]* | 0) return 1 ;; esac
+	[ "$container_running" = true ] || return 1
+	controllers_ready || return 1
+	app_cgroup=$cgroup_base/$verify_app_name
+	[ -d "$app_cgroup" ] && [ ! -L "$app_cgroup" ] || return 1
+	verify_parent_limits "$app_cgroup" || return 1
+	parent_process_free "$app_cgroup" || return 1
+	for controller in memory cpu pids; do
+		/bin/busybox grep -qw "$controller" \
+			"$app_cgroup/cgroup.subtree_control" || return 1
+	done
+	verify_delegation "$app_cgroup" || return 1
+	verify_exact_topology "$app_cgroup" "$container_id" || return 1
+	verify_membership "$container_pid" \
+		"/ajo/$verify_app_name/libpod-$container_id"
+}
+
+stop_app() {
 	stop_app_name=$1
 	valid_app "$stop_app_name" || return 1
+	container_running=$(/bin/busybox su -s /bin/ash ajo-ops -c \
+		"podman inspect --format '{{.State.Running}}' '$stop_app_name'" \
+		2>/dev/null) || return 1
+	case $container_running in
+		false) return 0 ;;
+		true) ;;
+		*) return 1 ;;
+	esac
 	if /bin/busybox su -s /bin/ash ajo-ops -c \
 		"podman stop --time 5 '$stop_app_name'" >/dev/null 2>&1
 	then
 		:
 	elif /bin/busybox su -s /bin/ash ajo-ops -c \
-		"podman rm -f '$stop_app_name'" >/dev/null 2>&1
+		"podman kill --signal KILL '$stop_app_name'" >/dev/null 2>&1
 	then
-		return 0
+		:
 	else
 		return 1
 	fi
@@ -3641,7 +4017,7 @@ stop_uncontained() {
 	[ "$container_running" = false ]
 }
 
-verb=${1:?usage: app-boundary initialize | floor deploy|backup | contain <app>}
+verb=${1:?usage: app-boundary initialize | floor deploy|backup | prepare <app> <launcher-pid> | verify <app>}
 case $verb in
 	initialize)
 		[ "$#" -eq 1 ] || exit 1
@@ -3660,17 +4036,29 @@ case $verb in
 		case $2 in deploy | backup) ;; *) exit 1 ;; esac
 		check_floor "$2" || exit 1
 		;;
-	contain)
-		if [ "$#" -ne 2 ] || ! valid_app "$2"; then
-			printf '[ajo] [error] app-boundary: invalid App containment request\n' >&2
+	prepare)
+		if [ "$#" -ne 3 ] || ! valid_app "$2"; then
+			printf '[ajo] [error] app-boundary: invalid App preparation request\n' >&2
 			exit 1
 		fi
-		if ! contain_app "$2"; then
-			if ! stop_uncontained "$2"; then
-				printf '[ajo] [error] app-boundary: cannot stop uncontained %s\n' \
+		if ! prepare_app "$2" "$3"; then
+			printf '[ajo] [error] app-boundary: preparation did not land for %s\n' \
+				"$2" >&2
+			exit 1
+		fi
+		;;
+	verify)
+		if [ "$#" -ne 2 ] || ! valid_app "$2"; then
+			printf '[ajo] [error] app-boundary: invalid App verification request\n' >&2
+			exit 1
+		fi
+		if ! verify_app "$2"; then
+			if ! stop_app "$2"; then
+				printf '[ajo] [error] app-boundary: cannot stop drifted %s\n' \
 					"$2" >&2
 			fi
-			printf '[ajo] [error] app-boundary: containment did not land for %s\n' "$2" >&2
+			printf '[ajo] [error] app-boundary: verification failed for %s\n' \
+				"$2" >&2
 			exit 1
 		fi
 		;;
@@ -3688,10 +4076,9 @@ AJO_APP_BOUNDARY
 }
 
 configure_containment() {
-	# app-launch owns the synchronous precondition; this root sweep is drift
-	# reconciliation. It asks the same closed helper to prove all three limits
-	# and membership again, then publishes exactly how many running Apps it
-	# found bounded. No second implementation can drift from launch semantics.
+	# app-launch owns the synchronous precondition; this root sweep only proves
+	# that it still holds. Drift stops the App and is published as failure. A
+	# post-exec migration cannot recreate a launch-time guarantee.
 	contain_state_dir=$mount_dir/var/lib/ajo-state/contain
 	if [ -e "$contain_state_dir" ] || [ -L "$contain_state_dir" ]; then
 		die 'guest containment state directory path is already in use'
@@ -3708,8 +4095,8 @@ configure_containment() {
 #!/bin/sh
 # contain-apps: re-prove every running App's cgroup under
 # /sys/fs/cgroup/ajo/<name>. Runs as root from /etc/crontabs/root, once a
-# minute, idempotent. app-boundary writes and reads back memory.max, cpu.max,
-# pids.max and process membership. EVERY run publishes its outcome to
+# minute, idempotent. app-boundary reads back memory.max, cpu.max, pids.max,
+# topology and process membership without repairing drift. EVERY run publishes its outcome to
 # /var/lib/ajo-state/contain/last.tsv -- cron discards stderr, so a sweep
 # that only complained there was a silent pass wearing a loud costume: the
 # 2026-08-10 live reboot ran blind for nine minutes and nothing said so.
@@ -3771,8 +4158,8 @@ for app_name in $app_names; do
 			continue
 			;;
 	esac
-	if ! "$boundary" contain "$app_name"; then
-		printf '[ajo] [error] contain-apps: the boundary did not land for %s\n' \
+	if ! "$boundary" verify "$app_name"; then
+		printf '[ajo] [error] contain-apps: the boundary drifted for %s\n' \
 			"$app_name" >&2
 		sweep_failed=yes
 		failure_reason=boundary_did_not_land
@@ -3813,10 +4200,9 @@ AJO_CONTAIN_APPS
 configure_app_backups() {
 	# L3's App half: every data leaf becomes a verified archive the operator
 	# can carry off the machine, and a restore is a first-class verb with a
-	# checksum gate. The sweep is root's hand for the same measured reason
-	# containment is -- rootless podman gets no cgroup delegation on this
-	# host, so `podman pause` is not the operator's to use; the freezer file
-	# on the containment cgroup is. The tar itself crosses BACK to the
+	# checksum gate. The parent freezer is deliberately outside the delegated
+	# management interface, so root freezes the complete App subtree. The tar
+	# itself crosses BACK to the
 	# operator with su: the leaves belong to the operator user namespace,
 	# and the archives stay the operator's to carry off the machine.
 	backups_dir=$mount_dir/var/lib/ajo-backups
@@ -3849,13 +4235,12 @@ configure_app_backups() {
 # containment sweep's lesson: cron discards stderr, and a backup that only
 # complained there never happened as far as the operator can tell.
 #
-# Why root: rootless podman gets no cgroup delegation on this host (the
-# containment measurement), so `podman pause` is not the operator's to
-# use. Root already owns each running container's cgroup under
-# /sys/fs/cgroup/ajo; its freezer file is the same authority containment
-# rides, and a frozen App around its tar makes the archive exactly what a
-# power loss would leave: sqlite recovers its journal on open -- the same
-# contract, taken deliberately. The tar crosses BACK to the operator with
+# Why root: the App parent's cgroup.freeze file is root-owned and outside the
+# delegated management interface. Freezing that parent covers the launcher
+# and payload leaves together, and a frozen App around its tar makes the
+# archive exactly what a power loss would leave: sqlite recovers its journal
+# on open -- the same contract, taken deliberately. The tar crosses BACK to
+# the operator with
 # su: the leaves belong to the operator user namespace, and the archives
 # stay the operator's to carry off the machine. Env files
 # (/var/lib/ajo-env) live outside the leaves and are never archived:
@@ -4330,17 +4715,8 @@ if ! podman unshare tar -xzf "$archive" -C "$data_root"; then
 	exit 1
 fi
 if [ -n "$was_running" ]; then
-	if ! podman start "$app" >/dev/null; then
+	if ! /usr/local/libexec/ajo/app-resume "$app" >/dev/null; then
 		printf 'app-restore: restored, but %s did not start\n' "$app" >&2
-		exit 1
-	fi
-	if ! doas /usr/local/libexec/ajo/app-boundary contain "$app"; then
-		if ! podman stop "$app" >/dev/null 2>&1; then
-			printf 'app-restore: containment failed and %s could not be stopped\n' \
-				"$app" >&2
-		else
-			printf 'app-restore: containment failed; %s was stopped\n' "$app" >&2
-		fi
 		exit 1
 	fi
 fi

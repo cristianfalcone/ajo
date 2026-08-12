@@ -369,6 +369,7 @@ chown() {
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/port-claim" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/app-vhost" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/app-launch" | \
+				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/app-resume" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/app-boundary" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/ops-agent" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/contain-apps" | \
@@ -1091,10 +1092,12 @@ grep -Fq '/usr/local/libexec/ajo/apps-projection || true' "$ops_agent" ||
 # Literal source text under test, not expansions here.
 # shellcheck disable=SC2016
 {
-	grep -Fq "[ \"\$verb\" != remove ] || podman_verb='rm'" "$ops_agent" ||
-		fail 'the ops agent does not map remove to podman rm'
-	grep -Fq 'timeout 60 podman "$podman_verb" "$app"' "$ops_agent" ||
-		fail 'the ops agent execution line is not the pinned bounded form'
+	grep -Fq 'timeout 60 podman rm "$app"' "$ops_agent" ||
+		fail 'the ops agent does not map remove to bare podman rm'
+	grep -Fq 'timeout 60 podman stop "$app"' "$ops_agent" ||
+		fail 'the ops agent does not stop before a typed restart'
+	[ "$(grep -Fc '/usr/local/libexec/ajo/app-resume "$app"' "$ops_agent")" -eq 2 ] ||
+		fail 'typed start and restart do not both cross the seeded resume entry point'
 }
 # Never a forced verb: force-removing a running container is a stop the
 # caller never asked for, and the stop-first requirement is what keeps the
@@ -1605,14 +1608,15 @@ grep -Fq -- '--restart=always' \
 	"$guest_root/usr/local/libexec/ajo/app-launch" ||
 	fail 'the launcher does not mark Apps for relaunch after a reboot'
 
-# Resource boundaries: rootless podman drops cgroup limits on this host, so
-# app-boundary is the one root authority. app-launch creates the process,
-# proves all three cgroup values and membership, and only then emits the
-# container ID. The same helper publishes plain filesystem headroom decisions.
+# Resource boundaries: root seeds the one-shot operator launcher into a
+# delegated, bounded parent before OCI create. crun's explicit parent then
+# places tenant PID 1 in the exact libpod leaf before entrypoint exec.
 resource_config=$guest_root/etc/ajo-resource-limits.conf
 boundary_source=$guest_root/usr/local/libexec/ajo/app-boundary
+app_resume=$guest_root/usr/local/libexec/ajo/app-resume
 assert_mode "$resource_config" 644
 assert_mode "$boundary_source" 755
+assert_mode "$app_resume" 755
 assert_mode "$guest_root/var/lib/ajo-state/storage" 755
 for resource_contract in \
 	'AJO_APP_MEMORY_MAX=268435456' \
@@ -1631,10 +1635,6 @@ done
 # Literal helper source under test, not expansions here.
 # shellcheck disable=SC2016
 {
-	grep -Fq 'while [ "$migration_pass" -lt 8 ]' "$boundary_source" ||
-		fail 'process-tree migration has no bounded convergence proof'
-	grep -Fq "podman stop --time 5 '\$stop_app_name'" "$boundary_source" ||
-		fail 'the root boundary does not stop a process tree it could not contain'
 	grep -Fq 'schema\tajo.storage.state/v1' "$boundary_source" ||
 		fail 'storage floor decisions are not published'
 	grep -Fq 'free_space_below_reserve' "$boundary_source" ||
@@ -1654,63 +1654,211 @@ done
 		fail 'the storage decision is not rename-published'
 	fi
 }
+
+# /ajo is an inner cgroup ancestor that crun must traverse as uid 1000. Its
+# mode is explicit because the root helper runs under umask 077.
 # Literal helper source under test, not expansions here.
 # shellcheck disable=SC2016
-for cgroup_contract in \
-	'"$app_cgroup/memory.max"' \
-	'"$app_cgroup/cpu.max"' \
-	'"$app_cgroup/pids.max"' \
-	'"$app_cgroup/cgroup.procs"' \
-	'"/proc/$membership_pid/cgroup"'
-do
-	grep -Fq "$cgroup_contract" "$boundary_source" ||
-		fail "the synchronous cgroup boundary omits: $cgroup_contract"
-done
+{
+	grep -Fq '/bin/busybox chmod 0755 "$cgroup_base"' "$boundary_source" ||
+		fail 'the /ajo cgroup ancestor inherits a non-traversable root umask'
+	grep -Fq "stat -c '%u:%g:%a' \"\$cgroup_base\")\" = '0:0:755'" \
+		"$boundary_source" ||
+		fail 'the /ajo cgroup ancestor mode and ownership are not read back'
+}
 grep -Fq 'for controller in memory cpu pids' "$boundary_source" ||
 	fail 'the cgroup boundary does not require all three controllers'
+
+# Delegation follows the kernel's own list exactly. The App directory grants
+# child creation, but controller limits remain root-owned and cannot be raised
+# by the operator.
+# Literal helper source under test, not expansions here.
+# shellcheck disable=SC2016
+{
+	grep -Fq 'delegate_source=/sys/kernel/cgroup/delegate' "$boundary_source" ||
+		fail 'the helper does not obtain the kernel delegation interface'
+	grep -Fq '/bin/busybox chown 1000:1000 "$delegate_path"' \
+		"$boundary_source" ||
+		fail 'the kernel delegatable files are not granted to the operator'
+	grep -Fq '/bin/busybox chown 1000:1000 "$delegation_parent"' \
+		"$boundary_source" ||
+		fail 'the operator cannot create the runtime payload leaf'
+	grep -Fq 'memory.max | cpu.max | pids.max) return 1 ;;' "$boundary_source" ||
+		fail 'a parent limit file can enter the delegated set'
+	grep -Fq 'case $delegated_set in' "$boundary_source" ||
+		fail 'delegation verification does not reject extra operator-owned files'
+	grep -Fq '*" $parent_name "*) ;;' "$boundary_source" ||
+		fail 'delegation verification is not exact against the kernel list'
+	grep -Fq '"$limit_parent/$limit_file")" = '\''0:0'\''' \
+		"$boundary_source" ||
+		fail 'parent limit ownership is not verified as root'
+}
+grep -Eq 'chown[[:space:]]+(-R|--recursive)' "$boundary_source" &&
+	fail 'the cgroup delegation uses a recursive chown' || :
+
+# The caller PID is not an authority supplied as a number: it must be the
+# nearest uid-1000 ancestor of the root helper, and it is checked again before
+# root performs the move.
+# Literal helper source under test, not expansions here.
+# shellcheck disable=SC2016
+{
+	grep -Fq 'walk_pid=$$' "$boundary_source" ||
+		fail 'launcher validation does not walk from the helper process'
+	grep -Fq '[ "$walk_pid" = "$requested_launcher" ]' "$boundary_source" ||
+		fail 'an arbitrary uid-1000 ancestor can be selected as launcher'
+	grep -Fq '[ "$process_euid" -eq 1000 ]' "$boundary_source" ||
+		fail 'launcher validation does not require operator ownership'
+	[ "$(grep -Fc 'validate_launcher_pid "$launcher_pid"' "$boundary_source")" -eq 2 ] ||
+		fail 'the synchronous launcher identity is not rechecked before seeding'
+	grep -Fq 'printf '\''%s\n'\'' "$launcher_pid" > "$launcher_cgroup/cgroup.procs"' \
+		"$boundary_source" ||
+		fail 'root does not seed the validated launcher into its leaf'
+}
+
+# The bounded App node is process-free, exposes all three controllers to its
+# children and accepts only the launcher plus full-ID libpod topology.
+# Literal helper source under test, not expansions here.
+# shellcheck disable=SC2016
+for boundary_contract in \
+	'parent_process_free "$app_cgroup"' \
+	'"$app_cgroup/cgroup.subtree_control"' \
+	'verify_known_topology "$app_cgroup"' \
+	'verify_exact_topology "$app_cgroup" "$container_id"' \
+	'"/ajo/$verify_app_name/libpod-$container_id"'
+do
+	grep -Fq "$boundary_contract" "$boundary_source" ||
+		fail "the launch boundary omits: $boundary_contract"
+done
 # Literal helper source under test, not expansions here.
 # shellcheck disable=SC2016
 for limit_readback in \
-	'cat "$app_cgroup/memory.max")" = "$AJO_APP_MEMORY_MAX"' \
-	'cat "$app_cgroup/cpu.max")" = "$AJO_APP_CPU_MAX"' \
-	'cat "$app_cgroup/pids.max")" = "$AJO_APP_PIDS_MAX"'
+	'cat "$limit_parent/memory.max")" =' \
+	'cat "$limit_parent/cpu.max")" =' \
+	'cat "$limit_parent/pids.max")" ='
 do
 	grep -Fq "$limit_readback" "$boundary_source" ||
-		fail "the synchronous cgroup boundary omits readback: $limit_readback"
+		fail "the launch boundary omits limit readback: $limit_readback"
 done
+# Literal helper source under test, not expansions here.
+# shellcheck disable=SC2016
+grep -Fq 'limit_can_tighten "$limit_kind" "$current_limit" "$expected_limit"' \
+	"$boundary_source" ||
+	fail 'prepare can weaken an existing tighter limit to make launch succeed'
+
 launch_boundary_order=$(awk '
+	index($0, "app-boundary prepare") { prepare = NR }
 	index($0, "container_id=$(podman run") { run = NR }
-	index($0, "app-boundary contain") { contain = NR }
+	index($0, "app-boundary verify") { verify = NR }
 	index($0, "printf '\''%s\\n'\'' \"$container_id\"") { success = NR }
 	END {
-		if (run && contain && success)
-			print run "|" contain "|" success
+		if (prepare && run && verify && success)
+			print prepare "|" run "|" verify "|" success
 		else
 			exit 1
 	}
 ' "$app_launcher") || fail 'cannot inspect the synchronous launch boundary ordering'
-IFS='|' read -r run_line contain_line launch_success_line <<EOF
+IFS='|' read -r prepare_line run_line verify_line launch_success_line <<EOF
 $launch_boundary_order
 EOF
-[ "$run_line" -lt "$contain_line" ] &&
-	[ "$contain_line" -lt "$launch_success_line" ] ||
-	fail 'app-launch can report success before containment is proven'
+[ "$prepare_line" -lt "$run_line" ] && [ "$run_line" -lt "$verify_line" ] &&
+	[ "$verify_line" -lt "$launch_success_line" ] ||
+	fail 'app-launch does not order prepare, OCI create, verify and ID publication'
+
+# Seeding and the explicit OCI destination are independent controls. The
+# launcher also proves its own membership before it is allowed to invoke
+# podman.
+# Literal launcher source under test, not expansions here.
+# shellcheck disable=SC2016
+{
+	grep -Fq -- '--cgroups=no-conmon --cgroup-parent="/ajo/$app"' \
+		"$app_launcher" ||
+		fail 'podman run omits a launch-precondition control'
+	grep -Fq 'expected="/ajo/$app/.launcher"' "$app_launcher" ||
+		fail 'app-launch does not verify its seeded membership'
+	grep -Fq '/proc/self/cgroup' "$app_launcher" ||
+		fail 'app-launch does not read back its own cgroup membership'
+}
 # Literal launcher source under test, not an expansion here.
 # shellcheck disable=SC2016
 grep -Fq 'podman rm -f "$app"' "$app_launcher" ||
-	fail 'a containment failure leaves the unbounded container running'
+	fail 'a failed post-create verification leaves its container behind'
+
+# Migration cannot retroactively establish the launch guarantee. The helper
+# contains no process-tree walk and verify only stops or kills on drift.
+if grep -Eq 'migration_pass|pgrep[[:space:]]+-P|tree_children' "$boundary_source"; then
+	fail 'a baked helper still performs post-exec process-tree migration'
+fi
+grep -Fq '"$app_cgroup/cgroup.procs"' "$boundary_source" &&
+	fail 'a baked helper can still move a post-exec tenant into the App parent' || :
 # Literal helper source under test, not expansions here.
 # shellcheck disable=SC2016
 {
-	grep -Fq 'app-boundary contain "$app"' "$ops_agent" ||
-		fail 'typed start/restart bypasses synchronous containment'
-	grep -Fq 'app-boundary contain "$restart_app"' \
-		"$guest_root/etc/local.d/restart-apps.start" ||
-		fail 'boot relaunch bypasses synchronous containment'
+	grep -Fq "podman stop --time 5 '\$stop_app_name'" "$boundary_source" ||
+		fail 'verification drift does not stop the App'
+	grep -Fq "podman kill --signal KILL '\$stop_app_name'" "$boundary_source" ||
+		fail 'verification drift has no kill fallback'
 }
 
-# The minute sweep remains as drift reconciliation and delegates to the exact
-# synchronous helper rather than carrying a second copy of the limits.
+# app-resume is the only baked entry point that may call podman start. It is a
+# one-shot prepared launcher, and every caller that can recreate OCI runtime
+# state routes through it. Typed restart is stop followed by resume.
+resume_boundary_order=$(awk '
+	index($0, "app-boundary prepare") { prepare = NR }
+	index($0, "podman start") { start = NR }
+	index($0, "app-boundary verify") { verify = NR }
+	END {
+		if (prepare && start && verify)
+			print prepare "|" start "|" verify
+		else
+			exit 1
+	}
+' "$app_resume") || fail 'cannot inspect the seeded resume ordering'
+IFS='|' read -r resume_prepare_line resume_start_line resume_verify_line <<EOF
+$resume_boundary_order
+EOF
+[ "$resume_prepare_line" -lt "$resume_start_line" ] &&
+	[ "$resume_start_line" -lt "$resume_verify_line" ] ||
+	fail 'app-resume does not prepare before start and verify after it'
+# Literal helper source under test, not expansions here.
+# shellcheck disable=SC2016
+{
+	grep -Fq 'expected="/ajo/$app/.launcher"' "$app_resume" ||
+		fail 'app-resume does not verify its seeded membership'
+	[ "$(grep -Fc '/usr/local/libexec/ajo/app-resume "$app"' "$ops_agent")" -eq 2 ] ||
+		fail 'typed start and restart bypass app-resume'
+	grep -Fq "exec /usr/local/libexec/ajo/app-resume '\$restart_app'" \
+		"$guest_root/etc/local.d/restart-apps.start" ||
+		fail 'boot relaunch bypasses app-resume'
+	grep -Fq '/usr/local/libexec/ajo/app-resume "$app"' \
+		"$guest_root/usr/local/libexec/ajo/app-restore" ||
+		fail 'restore bypasses app-resume'
+}
+for direct_restart_caller in \
+	"$ops_agent" \
+	"$guest_root/etc/local.d/restart-apps.start" \
+	"$guest_root/usr/local/libexec/ajo/app-restore"
+do
+	if grep -Eq 'podman[[:space:]]+(start|restart)([[:space:]]|$)' \
+		"$direct_restart_caller"
+	then
+		fail "a restart caller bypasses app-resume: $direct_restart_caller"
+	fi
+done
+[ "$(grep -Ec 'podman[[:space:]]+start([[:space:]]|$)' "$app_resume")" -eq 1 ] ||
+	fail 'app-resume is not the single direct podman start site'
+direct_start_sites=$(grep -RlE 'podman[[:space:]]+start([[:space:]]|$)' \
+	"$guest_root/usr/local/libexec/ajo" "$guest_root/etc/local.d") ||
+	fail 'cannot locate the baked podman start entry point'
+[ -n "$direct_start_sites" ] && [ "$direct_start_sites" = "$app_resume" ] ||
+	fail 'a baked helper other than app-resume calls podman start'
+grep -Eq 'podman[[:space:]]+restart([[:space:]]|$)' \
+	"$ops_agent" "$app_resume" \
+	"$guest_root/etc/local.d/restart-apps.start" \
+	"$guest_root/usr/local/libexec/ajo/app-restore" &&
+	fail 'a baked lifecycle path still calls podman restart directly' || :
+
+# The minute sweep is strict verification: it delegates to the read-only proof
+# and publishes drift after app-boundary has stopped the App. It never repairs.
 assert_mode "$guest_root/usr/local/libexec/ajo/contain-apps" 755
 assert_mode "$guest_root/var/lib/ajo-state/contain" 755
 contain_source=$guest_root/usr/local/libexec/ajo/contain-apps
@@ -1718,8 +1866,10 @@ grep -Fq 'su -s /bin/ash ajo-ops' "$contain_source" ||
 	fail 'the sweep does not ask podman through the operator'
 # Literal sweep source under test, not expansions here.
 # shellcheck disable=SC2016
-grep -Fq '"$boundary" contain "$app_name"' "$contain_source" ||
-	fail 'the drift sweep does not re-prove the synchronous boundary'
+grep -Fq '"$boundary" verify "$app_name"' "$contain_source" ||
+	fail 'the drift sweep does not strictly re-prove the launch boundary'
+grep -Eq 'prepare|cgroup\.procs[[:space:]]*>' "$contain_source" &&
+	fail 'the strict containment sweep attempts a repair' || :
 # Every run publishes its outcome (live 2026-08-10: cron discards stderr,
 # so a sweep that only complained there ran blind for nine minutes). A
 # failed operator listing is a failed SWEEP, published and exit 1 -- never
@@ -1854,8 +2004,8 @@ grep -Fq 'member outside the App leaf' "$restore_source" ||
 grep -Fq 'pre-restore' "$restore_source" ||
 	fail 'the restore would destroy the current leaf instead of setting it aside'
 # shellcheck disable=SC2016
-grep -Fq 'app-boundary contain "$app"' "$restore_source" ||
-	fail 'restore can restart an App without synchronous containment'
+grep -Fq '/usr/local/libexec/ajo/app-resume "$app"' "$restore_source" ||
+	fail 'restore can restart an App without a seeded launcher'
 awk '/eval/ { found = 1 } END { exit found ? 0 : 1 }' "$backup_source" &&
 	fail 'the backup sweep contains an eval' || :
 awk '/eval/ { found = 1 } END { exit found ? 0 : 1 }' "$restore_source" &&
