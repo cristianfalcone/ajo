@@ -549,6 +549,365 @@ new_cas_work() {
 		"$cas_sha" "$cas_size" > "$cas_work/state/blobs.tsv"
 }
 
+run_lock_validation() {
+	validation_name=$1
+	validation_lock=$2
+	(
+		# shellcheck source=/dev/null
+		. "$inputs_library"
+		# shellcheck source=/dev/null
+		. "$repo_root/src/inputs.conf"
+		# shellcheck source=/dev/null
+		. "$repo_root/src/providers/digitalocean.conf"
+		work_dir=$test_root/lock-validation-$validation_name
+		lock_file=$validation_lock
+		input_target=digitalocean
+		: "$lock_file"
+		mkdir -p "$work_dir/state" "$work_dir/staging"
+		validate_config
+		prepare_expected_roots
+		validate_lock
+	)
+}
+
+expect_acceptance 'locked toolchain equality' \
+	run_lock_validation accepted "$repo_root/src/inputs.lock"
+[ ! -s "$stdout_file" ] ||
+	fail 'locked toolchain equality: unexpected stdout'
+log 'locked toolchain equality passed'
+
+toolchain_version_mutant=$test_root/toolchain-version-mutant.lock
+awk -F '\t' 'BEGIN { OFS = "\t" }
+	$1 == "toolchain" { $3 = "3.0.5-r0" }
+	{ print }
+' "$repo_root/src/inputs.lock" > "$toolchain_version_mutant"
+expect_rejection 'resolved and toolchain apk-tools differ' \
+	'inputs lock is invalid' \
+	run_lock_validation divergent "$toolchain_version_mutant"
+
+fake_apk_chroot() {
+	fake_root=$1
+	shift
+	printf '%s\n' "$*" >> "$fake_apk_calls"
+	[ "$1" = /sbin/apk ] || return 90
+	shift
+	if [ "$#" -eq 1 ] && [ "$1" = --version ]; then
+		printf 'apk-tools %s, compiled for x86_64.\n' \
+			"$(cat "$fake_root/apk-version")"
+		return 0
+	fi
+	fake_operation=
+	fake_output=
+	while [ "$#" -gt 0 ]; do
+		case $1 in
+			fetch|verify) fake_operation=$1 ;;
+			add)
+				[ "$#" -gt 1 ] || return 91
+				fake_operation=add:$2
+				;;
+			--output)
+				[ "$#" -gt 1 ] || return 91
+				fake_output=$2
+				shift
+				;;
+		esac
+		shift
+	done
+	case $fake_operation in
+		fetch)
+			[ -n "$fake_output" ] || return 91
+			cp "$fake_toolchain_package" \
+				"$fake_root$fake_output/$fake_toolchain_file" || return 92
+			printf '%s/v%s/main/%s/%s\n' \
+				"$ALPINE_MIRROR" "$ALPINE_BRANCH" \
+				"$ALPINE_ARCH" "$fake_toolchain_file"
+			return 0
+			;;
+		verify)
+			case $fake_apk_calls in
+				*/lock-toolchain-accepted/*) return 0 ;;
+				*/lock-toolchain-unsigned/*) return 1 ;;
+			esac
+			return 96
+			;;
+		add:--initdb)
+			return 0
+			;;
+		add:--upgrade)
+			cp "$fake_upgrade_binary" "$fake_root/sbin/apk" || return 93
+			chmod 0755 "$fake_root/sbin/apk" || return 94
+			printf '%s\n' "$fake_upgrade_version" \
+				> "$fake_root/apk-version"
+			return 0
+			;;
+	esac
+	return 95
+}
+
+repository_toolchain_work=$test_root/repository-toolchain
+repository_index_source=$repository_toolchain_work/index
+mkdir -p \
+	"$repository_toolchain_work/staging/repositories/main" \
+	"$repository_index_source"
+cat > "$repository_index_source/APKINDEX" <<'EOF'
+C:fixture
+P:apk-tools
+V:3.0.7-r0
+A:x86_64
+
+C:other
+P:busybox
+V:1.0-r0
+A:x86_64
+EOF
+tar -czf \
+	"$repository_toolchain_work/staging/repositories/main/APKINDEX.tar.gz" \
+	-C "$repository_index_source" APKINDEX
+
+run_repository_toolchain_version() {
+	(
+		# shellcheck source=/dev/null
+		. "$inputs_library"
+		work_dir=$repository_toolchain_work
+		ALPINE_ARCH=x86_64
+		read_repository_apk_version
+	)
+}
+
+expect_acceptance 'verified repository toolchain version' \
+	run_repository_toolchain_version
+grep -Fqx '3.0.7-r0' "$stdout_file" ||
+	fail 'verified repository toolchain version: selected version is wrong'
+log 'verified repository toolchain version passed'
+
+matching_toolchain_work=$test_root/matching-toolchain
+matching_toolchain_root=$matching_toolchain_work/bootstrap
+mkdir -p "$matching_toolchain_work/state" \
+	"$matching_toolchain_root/sbin"
+printf 'signed bootstrap apk\n' > "$matching_toolchain_root/sbin/apk"
+chmod 0755 "$matching_toolchain_root/sbin/apk"
+printf '3.0.6-r0\n' > "$matching_toolchain_root/apk-version"
+matching_toolchain_sha=$(sha256sum "$matching_toolchain_root/sbin/apk")
+matching_toolchain_sha=${matching_toolchain_sha%% *}
+printf 'apk-tools\t3.0.6-r0\tx86_64\t%s\n' \
+	"$matching_toolchain_sha" \
+	> "$matching_toolchain_work/state/toolchain.tsv"
+: > "$matching_toolchain_work/state/packages.tsv"
+matching_apk_calls=$matching_toolchain_work/apk-calls
+: > "$matching_apk_calls"
+
+run_matching_toolchain() {
+	(
+		# shellcheck source=/dev/null
+		. "$inputs_library"
+		work_dir=$matching_toolchain_work
+		ALPINE_ARCH=x86_64
+		fake_apk_calls=$matching_apk_calls
+		# Called through the sourced inputs library.
+		# shellcheck disable=SC2329
+		chroot() {
+			fake_apk_chroot "$@"
+		}
+		reproduce_locked_toolchain "$matching_toolchain_root"
+		validate_toolchain "$matching_toolchain_root"
+	)
+}
+
+expect_acceptance 'matching bootstrap toolchain materializes' \
+	run_matching_toolchain
+[ ! -s "$stdout_file" ] ||
+	fail 'matching bootstrap toolchain materializes: unexpected stdout'
+if grep -Fq ' add --upgrade ' "$matching_apk_calls"; then
+	fail 'matching bootstrap toolchain materializes: upgrade was not conditional'
+fi
+log 'matching bootstrap toolchain materializes unchanged'
+
+upgraded_toolchain_work=$test_root/upgraded-toolchain
+upgraded_toolchain_root=$upgraded_toolchain_work/bootstrap
+upgraded_toolchain_binary=$upgraded_toolchain_work/upgraded-apk
+upgraded_toolchain_file=apk-tools-3.0.7-r0.apk
+mkdir -p \
+	"$upgraded_toolchain_work/state" \
+	"$upgraded_toolchain_root/sbin" \
+	"$upgraded_toolchain_root/var/lib/ajo-inputs/main/x86_64"
+printf 'signed bootstrap apk\n' > "$upgraded_toolchain_root/sbin/apk"
+chmod 0755 "$upgraded_toolchain_root/sbin/apk"
+printf '3.0.6-r0\n' > "$upgraded_toolchain_root/apk-version"
+printf 'repository upgraded apk\n' > "$upgraded_toolchain_binary"
+chmod 0755 "$upgraded_toolchain_binary"
+upgraded_toolchain_sha=$(sha256sum "$upgraded_toolchain_binary")
+upgraded_toolchain_sha=${upgraded_toolchain_sha%% *}
+printf 'locked package\n' \
+	> "$upgraded_toolchain_root/var/lib/ajo-inputs/main/x86_64/$upgraded_toolchain_file"
+printf 'main\tapk-tools\t3.0.7-r0\tx86_64\t%s\thttps://example.invalid/%s\t%s\t15\n' \
+	"$upgraded_toolchain_file" "$upgraded_toolchain_file" \
+	"$upgraded_toolchain_sha" \
+	> "$upgraded_toolchain_work/state/packages.tsv"
+printf 'apk-tools\t3.0.7-r0\tx86_64\t%s\n' \
+	"$upgraded_toolchain_sha" \
+	> "$upgraded_toolchain_work/state/toolchain.tsv"
+upgraded_apk_calls=$upgraded_toolchain_work/apk-calls
+: > "$upgraded_apk_calls"
+
+run_upgraded_materialization() {
+	(
+		# shellcheck source=/dev/null
+		. "$inputs_library"
+		work_dir=$upgraded_toolchain_work
+		ALPINE_ARCH=x86_64
+		fake_apk_calls=$upgraded_apk_calls
+		fake_upgrade_binary=$upgraded_toolchain_binary
+		fake_upgrade_version=3.0.7-r0
+		# Called through the sourced inputs library.
+		# shellcheck disable=SC2329
+		chroot() {
+			fake_apk_chroot "$@"
+		}
+		reproduce_locked_toolchain "$upgraded_toolchain_root"
+		validate_toolchain "$upgraded_toolchain_root"
+	)
+}
+
+expect_acceptance 'locked upgraded toolchain materializes' \
+	run_upgraded_materialization
+[ ! -s "$stdout_file" ] ||
+	fail 'locked upgraded toolchain materializes: unexpected stdout'
+cmp -s "$upgraded_toolchain_root/sbin/apk" "$upgraded_toolchain_binary" ||
+	fail 'locked upgraded toolchain materializes: upgraded binary was not installed'
+# apk-tools carries a split-out runtime, so the reproduction resolves the name
+# against the staged mirror instead of naming one file. The mirror holds exactly
+# the locked packages, so it pins the version, and the network stays masked.
+grep -Fqx \
+	'/sbin/apk --keys-dir /var/lib/ajo-inputs/keys --no-cache --no-logfile --no-network --repositories-file /var/lib/ajo-inputs/repositories-chroot add --upgrade apk-tools' \
+	"$upgraded_apk_calls" ||
+	fail 'locked upgraded toolchain materializes: install did not resolve offline from the locked mirror'
+log 'locked upgraded toolchain materializes reproducibly'
+
+printf 'apk-tools\t3.0.7-r0\tx86_64\t%s\n' \
+	'0000000000000000000000000000000000000000000000000000000000000000' \
+	> "$upgraded_toolchain_work/state/toolchain.tsv"
+expect_rejection 'materialized toolchain digest mismatch' \
+	'APK binary does not match the lock' \
+	run_upgraded_materialization
+
+prepare_lock_toolchain_fixture() {
+	fixture_name=$1
+	lock_toolchain_work=$test_root/lock-toolchain-$fixture_name
+	lock_toolchain_root=$lock_toolchain_work/bootstrap
+	lock_toolchain_binary=$lock_toolchain_work/upgraded-apk
+	lock_toolchain_package=$lock_toolchain_work/apk-tools-3.0.7-r0.apk
+	lock_toolchain_calls=$lock_toolchain_work/apk-calls
+	mkdir -p \
+		"$lock_toolchain_work/staging/release" \
+		"$lock_toolchain_work/staging/keys" \
+		"$lock_toolchain_work/staging/repositories/main" \
+		"$lock_toolchain_work/staging/repositories/community" \
+		"$lock_toolchain_root/sbin"
+	printf 'signed bootstrap apk\n' > "$lock_toolchain_root/sbin/apk"
+	chmod 0755 "$lock_toolchain_root/sbin/apk"
+	printf '3.0.6-r0\n' > "$lock_toolchain_root/apk-version"
+	printf 'repository upgraded apk\n' > "$lock_toolchain_binary"
+	chmod 0755 "$lock_toolchain_binary"
+	printf 'signed repository package\n' > "$lock_toolchain_package"
+	for fixture_file in \
+		alpine-minirootfs-3.24.1-x86_64.tar.gz.asc \
+		alpine-minirootfs-3.24.1-x86_64.tar.gz.sha256 \
+		alpine-minirootfs-3.24.1-x86_64.tar.gz.sha512
+	do
+		printf 'fixture\n' > "$lock_toolchain_work/staging/release/$fixture_file"
+	done
+	printf 'fixture\n' > "$lock_toolchain_work/staging/keys/ncopa.asc"
+	printf 'fixture\n' \
+		> "$lock_toolchain_work/staging/keys/alpine-test.rsa.pub"
+	printf 'fixture\n' \
+		> "$lock_toolchain_work/staging/repositories/main/APKINDEX.tar.gz"
+	printf 'fixture\n' \
+		> "$lock_toolchain_work/staging/repositories/community/APKINDEX.tar.gz"
+	printf 'apk-tools\t3.0.7-r0\n' > "$lock_toolchain_work/roots.tsv"
+	lock_toolchain_package_sha=$(sha256sum "$lock_toolchain_package")
+	lock_toolchain_package_sha=${lock_toolchain_package_sha%% *}
+	lock_toolchain_package_size=$(stat -c '%s' "$lock_toolchain_package")
+	printf 'main\tapk-tools\t3.0.7-r0\tx86_64\tapk-tools-3.0.7-r0.apk\thttps://mirror.invalid/v3.24/main/x86_64/apk-tools-3.0.7-r0.apk\t%s\t%s\n' \
+		"$lock_toolchain_package_sha" "$lock_toolchain_package_size" \
+		> "$lock_toolchain_work/packages.tsv"
+	: > "$lock_toolchain_work/apk-lock.log"
+	: > "$lock_toolchain_calls"
+}
+
+run_lock_toolchain_upgrade() {
+	fixture_name=$1
+	(
+		prepare_lock_toolchain_fixture "$fixture_name"
+		# shellcheck source=/dev/null
+		. "$inputs_library"
+		work_dir=$lock_toolchain_work
+		bootstrap_root=$lock_toolchain_root
+		input_target=digitalocean
+		ALPINE_RELEASE=3.24.1
+		ALPINE_BRANCH=3.24
+		ALPINE_ARCH=x86_64
+		ALPINE_MIRROR=https://mirror.invalid
+		ALPINE_BASE_SHA256=0000000000000000000000000000000000000000000000000000000000000000
+		ALPINE_BASE_SIZE=1
+		ALPINE_RELEASE_KEY_FINGERPRINT=0000000000000000000000000000000000000000
+		ALPINE_RELEASE_KEY_URL=https://keys.invalid/release
+		ALPINE_RELEASE_KEY_SHA256=1111111111111111111111111111111111111111111111111111111111111111
+		ALPINE_APK_KEY_ID=12345678
+		ALPINE_APK_KEY_FILE=alpine-test.rsa.pub
+		ALPINE_APK_KEY_URL=https://keys.invalid/apk
+		ALPINE_APK_KEY_SHA256=2222222222222222222222222222222222222222222222222222222222222222
+		combined_cache=/var/lib/ajo-lock/cache-combined
+		remote_repositories=/var/lib/ajo-lock/repositories
+		: "$input_target" "$combined_cache" "$remote_repositories"
+		fake_apk_calls=$lock_toolchain_calls
+		fake_toolchain_package=$lock_toolchain_package
+		fake_toolchain_file=apk-tools-3.0.7-r0.apk
+		fake_upgrade_binary=$lock_toolchain_binary
+		fake_upgrade_version=3.0.7-r0
+		# These overrides isolate the signed toolchain transition from
+		# repository transport while exercising its exact command contract.
+		# shellcheck disable=SC2329
+		read_repository_apk_version() {
+			printf '3.0.7-r0\n'
+		}
+		# shellcheck disable=SC2329
+		initialize_solver_root() {
+			mkdir -p "$bootstrap_root$1"
+		}
+		# shellcheck disable=SC2329
+		parse_package_info() {
+			printf 'apk-tools\t3.0.7-r0\tx86_64\n'
+		}
+		# shellcheck disable=SC2329
+		chroot() {
+			fake_apk_chroot "$@"
+		}
+		upgrade_bootstrap_toolchain
+		write_candidate_lock
+		tab=$(printf '\t')
+		lock_toolchain_sha=$(sha256sum "$lock_toolchain_binary")
+		lock_toolchain_sha=${lock_toolchain_sha%% *}
+		grep -Fqx \
+			"toolchain${tab}apk-tools${tab}3.0.7-r0${tab}x86_64${tab}${lock_toolchain_sha}${tab}sha256" \
+			"$lock_toolchain_work/inputs.lock" ||
+			fail 'upgraded lock toolchain: row does not record the upgraded binary'
+	)
+}
+
+expect_acceptance 'upgraded lock toolchain row' \
+	run_lock_toolchain_upgrade accepted
+[ ! -s "$stdout_file" ] ||
+	fail 'upgraded lock toolchain row: unexpected stdout'
+log 'upgraded lock toolchain row records upgraded version and digest'
+
+expect_rejection 'unsigned apk-tools upgrade' \
+	'repository apk-tools package signature is invalid' \
+	run_lock_toolchain_upgrade unsigned
+unsigned_toolchain_calls=$test_root/lock-toolchain-unsigned/apk-calls
+if grep -Fq ' add --upgrade ' "$unsigned_toolchain_calls"; then
+	fail 'unsigned apk-tools upgrade: unverified package reached installation'
+fi
+
 place_object() {
 	object_destination=$1
 	rm -f -- "$object_destination" ||

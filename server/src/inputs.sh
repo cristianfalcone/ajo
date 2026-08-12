@@ -943,6 +943,13 @@ prepare_locked_repositories() {
 		"file://$inputs_root/community" \
 		> "$inputs_root/repositories"
 	chmod 0444 "$inputs_root/repositories"
+	# The same mirror named from inside the bootstrap, for the calls that
+	# chroot into it rather than running through its loader.
+	printf '%s\n' \
+		'file:///var/lib/ajo-inputs/main' \
+		'file:///var/lib/ajo-inputs/community' \
+		> "$inputs_root/repositories-chroot"
+	chmod 0444 "$inputs_root/repositories-chroot"
 }
 
 verify_apk_signatures() {
@@ -970,6 +977,102 @@ verify_apk_signatures() {
 	done < "$work_dir/state/packages.tsv"
 }
 
+read_apk_version() {
+	apk_root=$1
+	apk_version_output=$2
+	if ! chroot "$apk_root" /sbin/apk --version \
+		>"$apk_version_output" 2>&1
+	then
+		return 1
+	fi
+	awk '
+		NR == 1 {
+			if ($1 != "apk-tools" || $2 !~ /,$/)
+				invalid = 1
+			version = $2
+			sub(/,$/, "", version)
+			if (version !~ /^[[:graph:]]+$/)
+				invalid = 1
+			next
+		}
+		{ invalid = 1 }
+		END {
+			if (invalid || NR != 1)
+				exit 1
+			print version
+		}
+	' "$apk_version_output"
+}
+
+install_apk_toolchain() {
+	apk_root=$1
+	apk_keys_dir=$2
+	apk_packages=$3
+	apk_install_log=$4
+	# Members are validated by the caller; splitting them is intentional.
+	# shellcheck disable=SC2086
+	chroot "$apk_root" /sbin/apk \
+		--keys-dir "$apk_keys_dir" \
+		--no-cache \
+		--no-logfile \
+		--no-network \
+		add --upgrade $apk_packages \
+		>"$apk_install_log" 2>&1
+}
+
+install_locked_toolchain() {
+	apk_root=$1
+	apk_install_log=$2
+	chroot "$apk_root" /sbin/apk \
+		--keys-dir /var/lib/ajo-inputs/keys \
+		--no-cache \
+		--no-logfile \
+		--no-network \
+		--repositories-file /var/lib/ajo-inputs/repositories-chroot \
+		add --upgrade apk-tools \
+		>"$apk_install_log" 2>&1
+}
+
+reproduce_locked_toolchain() {
+	materialized_bootstrap=$1
+	tab=$(printf '\t')
+	IFS="$tab" read -r toolchain_name toolchain_version toolchain_arch \
+		toolchain_sha < "$work_dir/state/toolchain.tsv"
+	: "$toolchain_sha"
+	[ "$toolchain_name" = apk-tools ] &&
+		[ "$toolchain_arch" = "$ALPINE_ARCH" ] ||
+		die 'locked APK toolchain is invalid'
+	bootstrap_version=$(
+		read_apk_version "$materialized_bootstrap" \
+			"$work_dir/bootstrap-apk-version.txt"
+	) || die 'cannot inspect bootstrap apk-tools'
+	if [ "$bootstrap_version" = "$toolchain_version" ]; then
+		return 0
+	fi
+
+	# The locked packages are already staged and signature-verified as a local
+	# mirror, and it holds exactly one version of each name: resolving
+	# apk-tools against it can only reproduce the locked toolchain and its
+	# split-out runtime, with no network reachable.
+	awk -F '\t' '$2 == "apk-tools" { matches++ } END { exit matches == 1 ? 0 : 1 }' \
+		"$work_dir/state/packages.tsv" ||
+		die 'locked APK toolchain package is unavailable'
+	if ! install_locked_toolchain \
+		"$materialized_bootstrap" \
+		"$work_dir/apk-toolchain-install.log"
+	then
+		die_with_log \
+			'cannot reproduce locked APK toolchain' \
+			"$work_dir/apk-toolchain-install.log"
+	fi
+	bootstrap_version=$(
+		read_apk_version "$materialized_bootstrap" \
+			"$work_dir/bootstrap-apk-version.txt"
+	) || die 'cannot inspect reproduced apk-tools'
+	[ "$bootstrap_version" = "$toolchain_version" ] ||
+		die 'reproduced APK toolchain version does not match the lock'
+}
+
 validate_toolchain() {
 	materialized_root=$1
 	tab=$(printf '\t')
@@ -980,9 +1083,10 @@ validate_toolchain() {
 		die 'locked APK toolchain is invalid'
 	[ "$(sha256_file "$materialized_root/sbin/apk")" = "$toolchain_sha" ] ||
 		die 'APK binary does not match the lock'
-	actual_apk_version=$(chroot "$materialized_root" /sbin/apk --version |
-		awk 'NR == 1 { sub(/,$/, "", $2); print $2 }') ||
-		die 'cannot inspect APK version'
+	actual_apk_version=$(
+		read_apk_version "$materialized_root" \
+			"$work_dir/materialized-apk-version.txt"
+	) || die 'cannot inspect APK version'
 	[ "$actual_apk_version" = "$toolchain_version" ] ||
 		die 'APK version does not match the lock'
 	case $actual_apk_version in
@@ -1101,7 +1205,6 @@ materialize_locked_root() {
 		die 'root privileges are required to materialize Alpine inputs'
 	materialized_bootstrap=$work_dir/materialized-bootstrap
 	extract_verified_base "$materialized_bootstrap"
-	validate_toolchain "$materialized_bootstrap"
 	if [ "$#" -eq 0 ]; then
 		materialized_target=$materialized_bootstrap/var/lib/ajo-target
 		mkdir "$materialized_target"
@@ -1115,6 +1218,8 @@ materialize_locked_root() {
 		"$materialized_bootstrap" \
 		"$materialized_target"
 	verify_apk_signatures "$materialized_bootstrap"
+	reproduce_locked_toolchain "$materialized_bootstrap"
+	validate_toolchain "$materialized_bootstrap"
 	bootstrap_loader=$materialized_bootstrap/lib/ld-musl-x86_64.so.1
 	[ -x "$bootstrap_loader" ] ||
 		die 'signed minirootfs does not contain the musl loader'
@@ -1286,6 +1391,186 @@ stage_repository_index() {
 		die "$repository_name APK index signature is invalid"
 }
 
+prepare_lock_repositories() {
+	lock_stage=/var/lib/ajo-lock
+	combined_cache=$lock_stage/cache-combined
+	remote_repositories=$lock_stage/repositories
+	mkdir -p "$bootstrap_root$combined_cache"
+
+	for repository_name in main community; do
+		repository_cache=$bootstrap_root$lock_stage/cache-$repository_name
+		for index_candidate in "$repository_cache"/APKINDEX.*.tar.gz; do
+			[ -f "$index_candidate" ] || continue
+			index_name=${index_candidate##*/}
+			[ ! -e "$bootstrap_root$combined_cache/$index_name" ] ||
+				die 'repository index cache identity collided'
+			cp "$index_candidate" \
+				"$bootstrap_root$combined_cache/$index_name" ||
+				die 'cannot combine repository indexes'
+		done
+	done
+	printf '%s\n' \
+		"$ALPINE_MIRROR/v$ALPINE_BRANCH/main" \
+		"$ALPINE_MIRROR/v$ALPINE_BRANCH/community" \
+		> "$bootstrap_root$remote_repositories"
+}
+
+read_repository_apk_version() {
+	repository_index=$work_dir/staging/repositories/main/APKINDEX.tar.gz
+	repository_contents=$work_dir/main.APKINDEX
+	tar -xOzf "$repository_index" APKINDEX \
+		>"$repository_contents" 2>"$work_dir/repository-tar.log" ||
+		die 'cannot inspect verified main APK index'
+	awk -v arch="$ALPINE_ARCH" '
+		BEGIN {
+			RS = ""
+			FS = "\n"
+		}
+		{
+			name = version = package_arch = ""
+			names = versions = arches = 0
+			for (line = 1; line <= NF; line++) {
+				if ($line ~ /^P:/) {
+					names++
+					name = substr($line, 3)
+				} else if ($line ~ /^V:/) {
+					versions++
+					version = substr($line, 3)
+				} else if ($line ~ /^A:/) {
+					arches++
+					package_arch = substr($line, 3)
+				}
+			}
+			if (name != "apk-tools")
+				next
+			matches++
+			if (names != 1 || versions != 1 || arches != 1 ||
+			    version !~ /^[[:graph:]]+$/ || package_arch != arch)
+				invalid = 1
+			matched_version = version
+		}
+		END {
+			if (invalid || matches != 1)
+				exit 1
+			print matched_version
+		}
+	' "$repository_contents" ||
+		die 'verified main APK index has invalid apk-tools metadata'
+}
+
+upgrade_bootstrap_toolchain() {
+	tab=$(printf '\t')
+	bootstrap_version=$(
+		read_apk_version "$bootstrap_root" \
+			"$work_dir/bootstrap-apk-version.txt"
+	) || die 'cannot inspect bootstrap apk-tools'
+	case $bootstrap_version in
+		3.*) ;;
+		*) die 'signed bootstrap does not use apk-tools v3' ;;
+	esac
+	repository_apk_version=$(read_repository_apk_version)
+	if [ "$bootstrap_version" = "$repository_apk_version" ]; then
+		return 0
+	fi
+
+	lock_stage=/var/lib/ajo-lock
+	toolchain_solver=$lock_stage/solver-toolchain
+	toolchain_output=$lock_stage/toolchain
+	mkdir -p "$bootstrap_root$toolchain_output"
+	initialize_solver_root "$toolchain_solver"
+	if ! chroot "$bootstrap_root" /sbin/apk \
+		--arch "$ALPINE_ARCH" \
+		--cache-dir "$combined_cache" \
+		--keys-dir /var/lib/ajo-lock/keys \
+		--no-logfile \
+		--network \
+		--repositories-file "$remote_repositories" \
+		--root "$toolchain_solver" \
+		fetch --from repositories --recursive \
+		--output "$toolchain_output" --url \
+		apk-tools \
+		>"$work_dir/toolchain-url.txt" \
+		2>>"$work_dir/apk-lock.log"
+	then
+		die_with_log \
+			'cannot fetch repository apk-tools' \
+			"$work_dir/apk-lock.log"
+	fi
+	# apk-tools carries its own runtime split out (libapk), so the upgrade is a
+	# small closure, not one file. Every downloaded member is signature-checked
+	# and its metadata read before any of them is installed offline.
+	main_prefix=$ALPINE_MIRROR/v$ALPINE_BRANCH/main/$ALPINE_ARCH/
+	community_prefix=$ALPINE_MIRROR/v$ALPINE_BRANCH/community/$ALPINE_ARCH/
+	[ -s "$work_dir/toolchain-url.txt" ] ||
+		die 'APK resolver produced an empty apk-tools closure'
+	awk -v main="$main_prefix" -v community="$community_prefix" '
+		{
+			if (index($0, main) == 1)
+				filename = substr($0, length(main) + 1)
+			else if (index($0, community) == 1)
+				filename = substr($0, length(community) + 1)
+			else {
+				invalid = 1
+				next
+			}
+			if (filename !~ /^[A-Za-z0-9][A-Za-z0-9._+@~-]*[.]apk$/ ||
+			    index(filename, "..") || seen[filename]++)
+				invalid = 1
+			else
+				print filename
+		}
+		END { exit invalid || !NR }
+	' "$work_dir/toolchain-url.txt" > "$work_dir/toolchain-files.txt" ||
+		die 'APK resolver returned an invalid apk-tools closure URL'
+
+	toolchain_arguments=
+	toolchain_matches=0
+	while IFS= read -r toolchain_file; do
+		toolchain_package=$bootstrap_root$toolchain_output/$toolchain_file
+		[ -f "$toolchain_package" ] && [ ! -L "$toolchain_package" ] ||
+			die 'APK resolver did not download an apk-tools closure member'
+		chroot "$bootstrap_root" /sbin/apk \
+			--keys-dir /var/lib/ajo-lock/keys \
+			--no-logfile verify \
+			"$toolchain_output/$toolchain_file" \
+			>>"$work_dir/apk-lock.log" 2>&1 ||
+			die 'repository apk-tools package signature is invalid'
+		toolchain_metadata=$(parse_package_info "$toolchain_package")
+		case $toolchain_metadata in
+			"apk-tools${tab}"*)
+				[ "$toolchain_metadata" = \
+					"apk-tools${tab}${repository_apk_version}${tab}${ALPINE_ARCH}" ] ||
+					die 'verified repository apk-tools metadata is invalid'
+				toolchain_matches=$((toolchain_matches + 1))
+				;;
+		esac
+		toolchain_arguments="$toolchain_arguments $toolchain_output/$toolchain_file"
+	done < "$work_dir/toolchain-files.txt"
+	[ "$toolchain_matches" -eq 1 ] ||
+		die 'apk-tools is not exactly once in its own closure'
+	# Member paths are derived from the verified index and validated above.
+	# shellcheck disable=SC2086
+	if ! install_apk_toolchain \
+		"$bootstrap_root" \
+		/var/lib/ajo-lock/keys \
+		"$toolchain_arguments" \
+		"$work_dir/apk-toolchain-install.log"
+	then
+		die_with_log \
+			'cannot upgrade bootstrap apk-tools' \
+			"$work_dir/apk-toolchain-install.log"
+	fi
+	bootstrap_version=$(
+		read_apk_version "$bootstrap_root" \
+			"$work_dir/bootstrap-apk-version.txt"
+	) || die 'cannot inspect upgraded bootstrap apk-tools'
+	[ "$bootstrap_version" = "$repository_apk_version" ] ||
+		die 'upgraded bootstrap apk-tools differs from the verified repository'
+	[ -x "$bootstrap_root/sbin/apk" ] &&
+		[ ! -L "$bootstrap_root/sbin/apk" ] ||
+		die 'upgraded bootstrap does not contain apk'
+}
+
 parse_package_info() {
 	package_path=$1
 	package_info=$work_dir/package.PKGINFO
@@ -1319,31 +1604,11 @@ parse_package_info() {
 
 stage_packages() {
 	lock_stage=/var/lib/ajo-lock
-	combined_cache=$lock_stage/cache-combined
 	fetch_solver=$lock_stage/solver-fetch
-	remote_repositories=$lock_stage/repositories
 	package_output=$lock_stage/packages
 	mkdir -p \
-		"$bootstrap_root$combined_cache" \
 		"$bootstrap_root$package_output" \
 		"$work_dir/staging/packages"
-
-	for repository_name in main community; do
-		repository_cache=$bootstrap_root$lock_stage/cache-$repository_name
-		for index_candidate in "$repository_cache"/APKINDEX.*.tar.gz; do
-			[ -f "$index_candidate" ] || continue
-			index_name=${index_candidate##*/}
-			[ ! -e "$bootstrap_root$combined_cache/$index_name" ] ||
-				die 'repository index cache identity collided'
-			cp "$index_candidate" \
-				"$bootstrap_root$combined_cache/$index_name" ||
-				die 'cannot combine repository indexes'
-		done
-	done
-	printf '%s\n' \
-		"$ALPINE_MIRROR/v$ALPINE_BRANCH/main" \
-		"$ALPINE_MIRROR/v$ALPINE_BRANCH/community" \
-		> "$bootstrap_root$remote_repositories"
 	initialize_solver_root "$fetch_solver"
 
 	root_arguments=
@@ -1504,18 +1769,19 @@ write_candidate_lock() {
 	release_key_size=$(file_size "$key_stage/ncopa.asc")
 	apk_key_size=$(file_size "$key_stage/$ALPINE_APK_KEY_FILE")
 
-	bootstrap_version=$(chroot "$bootstrap_root" /sbin/apk --version |
-		awk 'NR == 1 { sub(/,$/, "", $2); print $2 }') ||
-		die 'cannot inspect bootstrap apk-tools'
+	bootstrap_version=$(
+		read_apk_version "$bootstrap_root" \
+			"$work_dir/bootstrap-apk-version.txt"
+	) || die 'cannot inspect bootstrap apk-tools'
 	case $bootstrap_version in
 		3.*) ;;
-		*) die 'signed bootstrap does not use apk-tools v3' ;;
+		*) die 'bootstrap does not use apk-tools v3' ;;
 	esac
 	bootstrap_sha=$(sha256_file "$bootstrap_root/sbin/apk")
 	locked_apk_version=$(awk -F '\t' '$2 == "apk-tools" { print $3 }' \
 		"$work_dir/packages.tsv")
 	[ "$locked_apk_version" = "$bootstrap_version" ] ||
-		die 'repository apk-tools differs from the signed bootstrap'
+		die 'resolved apk-tools package differs from the APK toolchain'
 
 	{
 		printf 'format\tajo.inputs.lock/v1\n'
@@ -1658,6 +1924,8 @@ lock_inputs() {
 	mkdir -p "$work_dir/staging/repositories"
 	stage_repository_index main
 	stage_repository_index community
+	prepare_lock_repositories
+	upgrade_bootstrap_toolchain
 	stage_packages
 	derive_locked_roots
 	write_candidate_lock
