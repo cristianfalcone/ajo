@@ -14,6 +14,8 @@ COORDINATOR_PID=
 COORDINATOR_SUPERVISOR_PID=
 WRITER_PID=
 WAL_KEEPER_PID=
+FAKE_DRIVE_PID=
+DRIVE_ORIGIN=
 FAILURES=0
 RUN_NUMBER=0
 CADENCE_SECONDS=1
@@ -61,6 +63,7 @@ cleanup() {
 	stop_process "$WRITER_PID"
 	stop_process "$COORDINATOR_PID"
 	stop_process "$COORDINATOR_SUPERVISOR_PID"
+	stop_process "$FAKE_DRIVE_PID"
 	exec 7>&-
 	stop_process "$WAL_KEEPER_PID"
 	if [ "${AJO_HARNESS_KEEP:-}" = 1 ]; then
@@ -253,6 +256,9 @@ start_coordinator() {
 		export AJO_BKP_RECIPIENT=$RECIPIENT
 		export AJO_BKP_CADENCE_SECONDS=$CADENCE_SECONDS
 		export AJO_BKP_GENERATION_SECONDS=$GENERATION_SECONDS
+		if [ -n "$DRIVE_ORIGIN" ]; then
+			export AJO_BKP_TEST_DRIVE_ORIGIN=$DRIVE_ORIGIN
+		fi
 		# Positional expansion belongs to the inner mount namespace shell.
 		# A fresh procfs in an own pid namespace, never a bind of the host
 		# /proc: masked host submounts make that bind fail with EINVAL on
@@ -382,7 +388,7 @@ for required in "$ENGINE" "$COMPILER" "$PACKAGE/runtime/coordinator.descriptor.j
 done
 [ -x "$ENGINE" ] || fatal '00 staged engine is executable'
 [ -x "$COMPILER" ] || fatal '00 staged compiler is executable'
-for command in age age-keygen chroot find grep mount node readlink sha256sum sqlite3 stat unshare; do
+for command in age age-keygen chroot cmp find grep mount node php readlink sha256sum sqlite3 stat unshare wget; do
 	command -v "$command" >/dev/null 2>&1 || fatal "00 $command is available"
 done
 
@@ -440,7 +446,8 @@ wait_for 'healthy WAL sidecars' wal_sidecars_present ||
 if start_coordinator && wait_for 'initial three-source projection' initial_projection &&
 	wait_for 'healthy three-source projection' ready_projection &&
 	grep -Fx 'ajo.bkp.state/v1' "$WORLD/ajo/state/bkp/last.tsv" >/dev/null 2>&1 &&
-	grep -Fx "scope${TAB}sqlite-only" "$WORLD/ajo/state/bkp/last.tsv" >/dev/null 2>&1; then
+	grep -Fx "scope${TAB}sqlite-only" "$WORLD/ajo/state/bkp/last.tsv" >/dev/null 2>&1 &&
+	grep -Fx "off_host${TAB}disconnected" "$WORLD/ajo/state/bkp/last.tsv" >/dev/null 2>&1; then
 	pass '01 coordinator boots, discovers all three Apps, and publishes sqlite-only health'
 else
 	sed -n '1,240p' "$CURRENT_LOG" >&2
@@ -744,8 +751,129 @@ else
 fi
 
 stop_coordinator
+
+# --- Off-host: the coordinator drains its spool into a fake Drive ---------
+
+wait_longer() {
+	wait_longer_label=$1
+	shift
+	wait_longer_count=0
+	while [ "$wait_longer_count" -lt 800 ]; do
+		if "$@"; then return 0; fi
+		wait_longer_count=$((wait_longer_count + 1))
+		sleep 0.05
+	done
+	printf '[ajo] [error] timed out: %s\n' "$wait_longer_label" >&2
+	return 1
+}
+
+fake_drive_ready() {
+	wget -q -O /dev/null "http://127.0.0.1:$FAKE_PORT/drive/v3/about" 2>/dev/null
+}
+
+off_host_word() {
+	grep -Fx "off_host${TAB}$1" "$WORLD/ajo/state/bkp/last.tsv" >/dev/null 2>&1
+}
+
+off_host_ready() { off_host_word ready; }
+off_host_degraded() { off_host_word degraded; }
+off_host_reauth() { off_host_word reauth_required; }
+
+spool_drained_off_host() {
+	off_host_ready &&
+		awk -F '\t' '$1 == "source" && $2 != "app" {
+			rows++
+			if ($7 != 0 || $10 !~ /^[1-9][0-9]*$/ || $11 !~ /^[1-9][0-9]*$/) bad++
+		}
+		END { exit rows < 2 || bad > 0 }' "$WORLD/ajo/state/bkp/last.tsv"
+}
+
+remote_mirror_identical() {
+	find "$WORLD/ajo/bkp/remote" -type f -name '*.tsv' -print > "$TMP/remote-ledgers"
+	[ -s "$TMP/remote-ledgers" ] || return 1
+	while IFS= read -r mirror_ledger; do
+		grep -Fx "verified${TAB}1" "$mirror_ledger" >/dev/null 2>&1 || return 1
+		mirror_source=$(descriptor_value "$mirror_ledger" source) || return 1
+		mirror_generation=$(descriptor_value "$mirror_ledger" generation) || return 1
+		mirror_sequence=$(descriptor_value "$mirror_ledger" sequence) || return 1
+		mirror_payload_id=$(descriptor_value "$mirror_ledger" payload_file_id) || return 1
+		mirror_descriptor_id=$(descriptor_value "$mirror_ledger" descriptor_file_id) || return 1
+		mirror_name=$(awk -v sequence="$mirror_sequence" 'BEGIN { printf "%020d", sequence }')
+		mirror_root=$WORLD/ajo/bkp/spool/$mirror_source/$mirror_generation
+		mirror_descriptor=$mirror_root/$mirror_name.unit.tsv
+		[ -f "$mirror_descriptor" ] || return 1
+		mirror_kind=$(descriptor_value "$mirror_descriptor" kind) || return 1
+		cmp -s "$mirror_root/$mirror_name.$mirror_kind.age" "$FAKE_ROOT/blob/$mirror_payload_id" || return 1
+		cmp -s "$mirror_descriptor" "$FAKE_ROOT/blob/$mirror_descriptor_id" || return 1
+	done < "$TMP/remote-ledgers"
+}
+
+rm -rf "$OVERCAP_GENERATION"
+# A payload larger than one 256 KiB chunk, so resumable chunking and the
+# ranged readback loop run against real bytes, not only the scripted tests.
+sqlite3 "$WORLD/ajo/data/alpha/main.sqlite" \
+	"INSERT INTO events(value) VALUES (hex(randomblob(220000)));"
+FAKE_ROOT=$TMP/fake-drive
+FAKE_PORT=${AJO_BKP_FAKE_PORT:-18473}
+mkdir -p "$FAKE_ROOT"
+FAKE_DRIVE_ROOT=$FAKE_ROOT FAKE_DRIVE_TOKEN_SECONDS=2 \
+	php -S "127.0.0.1:$FAKE_PORT" "$PACKAGE/tests/fake-drive.php" \
+	> "$TMP/fake-drive.log" 2>&1 &
+FAKE_DRIVE_PID=$!
+wait_for 'fake drive responds' fake_drive_ready || fatal '09 fake drive server starts'
+printf 'ajo.bkp.drive/v1\nclient_id\tclient-test-only\nclient_secret\tsecret-test-only\nrefresh_token\trefresh-test-only\npermission_id\tfake-permission-test-only\nroot_id\troot0folder0id0test0only\n' \
+	> "$WORLD/ajo/bkp/drive.tsv"
+chmod 0600 "$WORLD/ajo/bkp/drive.tsv"
+DRIVE_ORIGIN=http://127.0.0.1:$FAKE_PORT
+
+# The mirror comparison joins the wait: a generation rotating in the same
+# instant binds a fresh unverified ledger, so one late sample must not
+# condemn a converging drain.
+drained_and_mirrored() {
+	spool_drained_off_host && remote_mirror_identical
+}
+
+if start_coordinator && wait_longer 'spool drained off-host' drained_and_mirrored; then
+	pass '09 every sealed unit uploads, verifies by full readback, and the remote mirror is byte-identical'
+else
+	sed -n '1,240p' "$CURRENT_LOG" >&2
+	sed -n '1,60p' "$TMP/fake-drive.log" >&2
+	printf '[ajo] projection at failure:\n' >&2
+	cat "$WORLD/ajo/state/bkp/last.tsv" >&2
+	fail_assert '09 every sealed unit uploads, verifies by full readback, and the remote mirror is byte-identical'
+fi
+
+CORRUPT_NEXT=$(awk -v counter="$(cat "$FAKE_ROOT/counter")" 'BEGIN { printf "fake0id%013d", counter + 1 }')
+touch "$FAKE_ROOT/corrupt/$CORRUPT_NEXT"
+sqlite3 "$WORLD/ajo/data/alpha/main.sqlite" "INSERT INTO events(value) VALUES ('alpha-off-host-corrupt');"
+if wait_longer 'corrupted readback degrades off-host health' off_host_degraded &&
+	grep -F "backup_upload${TAB}alpha" "$CURRENT_LOG" >/dev/null 2>&1; then
+	rm -f "$FAKE_ROOT/corrupt/$CORRUPT_NEXT"
+	if wait_longer 'off-host health repairs after the corruption clears' spool_drained_off_host; then
+		pass '09b a tampered readback degrades loudly and a clean retry repairs protection'
+	else
+		sed -n '1,240p' "$CURRENT_LOG" >&2
+		printf '[ajo] projection at repair failure:\n' >&2
+		cat "$WORLD/ajo/state/bkp/last.tsv" >&2
+		fail_assert '09b off-host health did not repair after the corruption cleared'
+	fi
+else
+	sed -n '1,240p' "$CURRENT_LOG" >&2
+	fail_assert '09b a tampered readback did not degrade off-host health'
+fi
+
+touch "$FAKE_ROOT/revoked"
+sqlite3 "$WORLD/ajo/data/alpha/main.sqlite" "INSERT INTO events(value) VALUES ('alpha-off-host-revoked');"
+if wait_longer 'revoked grant surfaces the reauthorization boundary' off_host_reauth; then
+	pass '09c a revoked grant publishes reauth_required and stops uploading without dying'
+else
+	sed -n '1,240p' "$CURRENT_LOG" >&2
+	fail_assert '09c a revoked grant did not surface reauth_required'
+fi
+
+stop_coordinator
 if [ "$FAILURES" -ne 0 ]; then
 	printf '[ajo] [error] backup harness failed: %s assertion(s)\n' "$FAILURES" >&2
 	exit 1
 fi
-printf '[ajo] backup harness passed: 16 assertions\n'
+printf '[ajo] backup harness passed: 19 assertions\n'

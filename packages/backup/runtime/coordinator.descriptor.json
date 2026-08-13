@@ -1,14 +1,14 @@
 {
 	"schema": 1,
 	"entry": "coordinator.ajo.js",
-	"modules": ["coordinator.ajo.js", "descriptor.js", "logic.js"],
+	"modules": ["coordinator.ajo.js", "descriptor.js", "drive.js", "logic.js", "remote.js", "uploader.js"],
 	"migrations": [],
 	"env": {
 		"required": ["AJO_BKP_RECIPIENT"],
-		"optional": ["AJO_BKP_CADENCE_SECONDS", "AJO_BKP_GENERATION_SECONDS"]
+		"optional": ["AJO_BKP_CADENCE_SECONDS", "AJO_BKP_GENERATION_SECONDS", "AJO_BKP_TEST_DRIVE_ORIGIN"]
 	},
 	"data": {"required": true},
 	"fs": {"roots": ["/ajo/data", "/ajo/bkp", "/ajo/state/bkp"]},
 	"ipc": {"pipes": []},
-	"capabilities": []
+	"capabilities": ["runtime:net"]
 }

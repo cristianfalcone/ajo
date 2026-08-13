@@ -1,6 +1,7 @@
 import app from 'runtime:app'
 import {
 	ageEncryptFile,
+	createHash,
 	generateKeyPair,
 	randomUUID,
 	sha256,
@@ -22,6 +23,9 @@ import {
 } from 'runtime:fs'
 import open, { backup } from 'runtime:sqlite'
 import { base64Encode, encodeDescriptor, verifyDescriptor } from './descriptor.js'
+import { protectedThrough } from './drive.js'
+import { createRemote, ReauthorizationRequired } from './remote.js'
+import { encodeRemote, offHostState, parseConnection, parseRemote } from './uploader.js'
 import {
 	decodeFileName,
 	encodeFileName,
@@ -50,6 +54,8 @@ const STATE_ROOT = '/ajo/state/bkp'
 const PROJECTION_PATH = `${STATE_ROOT}/last.tsv`
 const PUBLIC_KEY_PATH = `${PRIVATE_ROOT}/writer-public.ed25519`
 const PRIVATE_SEED_PATH = `${PRIVATE_ROOT}/writer-seed.ed25519`
+const CONNECTION_PATH = `${PRIVATE_ROOT}/drive.tsv`
+const REMOTE_ROOT = `${PRIVATE_ROOT}/remote`
 const WATCH_DEBOUNCE_MS = 250
 const textEncoder = new TextEncoder()
 const textDecoder = new TextDecoder()
@@ -77,6 +83,7 @@ const configure = () => {
 		recipientId: hex(sha256(textEncoder.encode(recipient))),
 		cadenceSeconds: parseSeconds('AJO_BKP_CADENCE_SECONDS', '15', 3600),
 		generationSeconds: parseSeconds('AJO_BKP_GENERATION_SECONDS', '86400', 86400),
+		testOrigin: app.env('AJO_BKP_TEST_DRIVE_ORIGIN'),
 	}
 }
 
@@ -195,6 +202,10 @@ const sourceState = (appName, file) => ({
 	forceGeneration: false,
 	reusableGenerations: [],
 	planned: undefined,
+	remoteVerified: 0,
+	protectedMs: 0,
+	remoteFailure: '',
+	remoteUnits: new Map(),
 })
 
 const descriptorPattern = /^(\d{20})\.unit\.tsv$/
@@ -634,6 +645,20 @@ const capture = (state, currentGlance, currentDataVersion, context) => {
 			removeRegular(paths.delta)
 			if (priorHead !== paths.candidate) removeRegular(priorHead)
 		}
+		if (context.remote && context.remote.scanned.has(state.id)) {
+			const units = state.remoteUnits.get(generation.generation) ?? []
+			units[next] = { capturedMs: clock.sample.lowerBoundMs, verified: false }
+			state.remoteUnits.set(generation.generation, units)
+			context.remote.queue.push({
+				state,
+				sourceId: state.id,
+				generation: generation.generation,
+				generationRoot: generation.root,
+				sequence: next,
+				kind,
+				capturedMs: clock.sample.lowerBoundMs,
+			})
+		}
 		return { emitted: true, clockHealthy: clock.healthy }
 	} catch (error) {
 		if (live) {
@@ -641,6 +666,285 @@ const capture = (state, currentGlance, currentDataVersion, context) => {
 		}
 		if (!published) cleanupAttempt([paths.proof, paths.delta, paths.candidate, paths.payload])
 		throw error
+	}
+}
+
+const remoteRequest = async ({ url, method, headers, body, maxBody }) => {
+	const response = await fetch(url, { method, headers, body, maxBody, redirect: 'manual' })
+	return {
+		status: response.status,
+		header: name => response.headers.get(name) ?? undefined,
+		body: async () => new Uint8Array(await response.arrayBuffer()),
+	}
+}
+
+const remoteDigest = () => {
+	const hasher = createHash('sha256')
+	return {
+		update: bytes => hasher.update(bytes),
+		hex: () => hex(hasher.digest()),
+	}
+}
+
+const loadConnection = () => {
+	const found = details(CONNECTION_PATH)
+	if (!found) return undefined
+	if (found.type !== 'file' || found.size <= 0 || found.size > 16384) {
+		fail('drive connection record is not a bounded regular file')
+	}
+	return parseConnection(textDecoder.decode(readBytes(CONNECTION_PATH, 0, found.size)))
+}
+
+const createRemoteContext = config => {
+	const connection = loadConnection()
+	if (!connection) return undefined
+	return {
+		connection,
+		driver: createRemote({
+			request: remoteRequest,
+			now: () => performance.now(),
+			sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),
+			random: () => Math.random(),
+			testOrigin: config.testOrigin,
+		}),
+		access: undefined,
+		accessExpiresMs: 0,
+		reauth: false,
+		busy: false,
+		scanned: new Set(),
+		queue: [],
+	}
+}
+
+const remoteToken = async context => {
+	const remote = context.remote
+	if (remote.access && Date.now() < remote.accessExpiresMs - 30000) return remote.access
+	const result = await remote.driver.refresh({
+		clientId: remote.connection.clientId,
+		clientSecret: remote.connection.clientSecret,
+		refreshToken: remote.connection.refreshToken,
+	})
+	remote.access = result.accessToken
+	remote.accessExpiresMs = Date.now() + result.expiresInSeconds * 1000
+	return remote.access
+}
+
+const descriptorFields = path => {
+	const found = stat(path)
+	if (found.type !== 'file' || found.size <= 0 || found.size > 16384) {
+		fail('unit descriptor is not a bounded regular file')
+	}
+	const text = textDecoder.decode(readBytes(path, 0, found.size))
+	const fields = new Map()
+	for (const line of text.split('\n')) {
+		const separator = line.indexOf('\t')
+		if (separator > 0) fields.set(line.slice(0, separator), line.slice(separator + 1))
+	}
+	return fields
+}
+
+const ledgerPath = (sourceId, generation, sequence) =>
+	`${REMOTE_ROOT}/${sourceId}/${generation}/${sequenceName(sequence)}.tsv`
+
+const readLedger = path => {
+	const found = details(path)
+	if (!found) return undefined
+	if (found.type !== 'file' || found.size <= 0 || found.size > 16384) {
+		fail(`remote ledger is not a bounded regular file: ${path}`)
+	}
+	return parseRemote(textDecoder.decode(readBytes(path, 0, found.size)))
+}
+
+const protectedForSource = state => {
+	let best = 0
+	for (const units of state.remoteUnits.values()) {
+		best = Math.max(best, protectedThrough(units.map(unit => ({
+			payloadVerified: unit.verified,
+			descriptorVerified: unit.verified,
+			capturedAtMs: unit.capturedMs,
+		})), 0))
+	}
+	return best
+}
+
+/**
+ * Rebuild one source's remote picture from the spool and its ledgers, and
+ * enqueue every sealed unit that is not verified off-host yet. Runs once
+ * per source; later captures enqueue themselves.
+ */
+const remoteScan = (context, state, sourceId) => {
+	state.remoteUnits = new Map()
+	state.remoteVerified = 0
+	const sourceRoot = `${SPOOL_ROOT}/${sourceId}`
+	if (!details(sourceRoot)) return
+	let pending = 0
+	for (const generation of listDirectory(sourceRoot).sort()) {
+		if (!isGeneration(generation)) continue
+		const generationRoot = `${sourceRoot}/${generation}`
+		const units = []
+		for (let sequence = 0; ; sequence++) {
+			const name = `${sequenceName(sequence)}.unit.tsv`
+			const descriptorPath = `${generationRoot}/${name}`
+			if (!details(descriptorPath)) break
+			const fields = descriptorFields(descriptorPath)
+			const capturedMs = Number(fields.get('source_time_lower_bound_ms'))
+			const kind = fields.get('kind')
+			if (!Number.isSafeInteger(capturedMs) || (kind !== 'base' && kind !== 'delta')) {
+				fail('unit descriptor timing or kind is invalid')
+			}
+			const ledger = readLedger(ledgerPath(sourceId, generation, sequence))
+			const verified = ledger?.verified === true
+			units.push({ capturedMs: ledger?.capturedMs ?? capturedMs, verified })
+			if (verified) {
+				state.remoteVerified += 1
+			} else {
+				pending += 1
+				context.remote.queue.push({
+					state,
+					sourceId,
+					generation,
+					generationRoot,
+					sequence,
+					kind,
+					capturedMs,
+				})
+			}
+		}
+		if (units.length) state.remoteUnits.set(generation, units)
+	}
+	state.pending = pending
+	state.protectedMs = protectedForSource(state)
+}
+
+const uploadUnit = async (context, entry) => {
+	const remote = context.remote
+	const paths = planUnit(entry.generationRoot, entry.sequence, entry.kind)
+	const payload = details(paths.payload)
+	const descriptor = details(paths.descriptor)
+	// Tamper recovery truncates chains between pumps: a queued unit whose
+	// spool pair vanished is finished work, not a failure.
+	if (!payload || !descriptor) return false
+	const fields = descriptorFields(paths.descriptor)
+	const ciphertextHash = fields.get('ciphertext_sha256')
+	const ciphertextBytes = Number(fields.get('ciphertext_bytes'))
+	if (!isHash(ciphertextHash) || !Number.isSafeInteger(ciphertextBytes) ||
+		ciphertextBytes !== payload.size) {
+		fail('queued unit descriptor does not match its payload')
+	}
+	const token = () => remoteToken(context)
+	const path = ledgerPath(entry.sourceId, entry.generation, entry.sequence)
+	let ledger = readLedger(path)
+	if (ledger?.verified) return true
+	if (!ledger) {
+		const payloadId = (await remote.driver.generateId(await token())).fileId
+		const descriptorId = (await remote.driver.generateId(await token())).fileId
+		ensureDirectory(REMOTE_ROOT)
+		ensureDirectory(`${REMOTE_ROOT}/${entry.sourceId}`)
+		ensureDirectory(`${REMOTE_ROOT}/${entry.sourceId}/${entry.generation}`)
+		ledger = {
+			source: entry.sourceId,
+			generation: entry.generation,
+			sequence: entry.sequence,
+			capturedMs: entry.capturedMs,
+			payloadFileId: payloadId,
+			descriptorFileId: descriptorId,
+			verified: false,
+		}
+		writeAtomic(path, encodeRemote(ledger))
+	}
+	const parent = remote.connection.rootId
+	const prefix = `${entry.sourceId}-${entry.generation}-${sequenceName(entry.sequence)}`
+	const properties = {
+		ajo_schema: 'ajo.bkp/v1',
+		ajo_source: entry.sourceId,
+		ajo_generation: entry.generation,
+		ajo_sequence: String(entry.sequence),
+	}
+	await remote.driver.upload({
+		token,
+		fileId: ledger.payloadFileId,
+		name: `${prefix}.age`,
+		parent,
+		totalBytes: payload.size,
+		appProperties: { ...properties, ajo_kind: 'payload' },
+		read: (offset, length) => readBytes(paths.payload, offset, length),
+		saveOffset: () => {},
+	})
+	const payloadVersion = (await remote.driver.verify({
+		token,
+		expected: { id: ledger.payloadFileId, size: payload.size, sha256: ciphertextHash, parent },
+		digest: remoteDigest,
+	})).version
+	const descriptorHash = sha256File(paths.descriptor)
+	await remote.driver.upload({
+		token,
+		fileId: ledger.descriptorFileId,
+		name: `${prefix}.unit.tsv`,
+		parent,
+		totalBytes: descriptor.size,
+		appProperties: { ...properties, ajo_kind: 'descriptor' },
+		read: (offset, length) => readBytes(paths.descriptor, offset, length),
+		saveOffset: () => {},
+	})
+	const descriptorVersion = (await remote.driver.verify({
+		token,
+		expected: { id: ledger.descriptorFileId, size: descriptor.size, sha256: descriptorHash, parent },
+		digest: remoteDigest,
+	})).version
+	writeAtomic(path, encodeRemote({ ...ledger, payloadVersion, descriptorVersion, verified: true }))
+	const units = entry.state.remoteUnits.get(entry.generation)
+	if (units && units[entry.sequence]) units[entry.sequence].verified = true
+	entry.state.remoteVerified += 1
+	entry.state.pending = Math.max(0, entry.state.pending - 1)
+	entry.state.protectedMs = protectedForSource(entry.state)
+	entry.state.remoteFailure = ''
+	return true
+}
+
+const pumpRemote = async context => {
+	const remote = context.remote
+	if (!remote || remote.reauth || remote.busy) return
+	remote.busy = true
+	try {
+		for (const [sourceId, state] of context.sources) {
+			if (!state.present || state.recoveryBlocked || state.discoveryFailure) continue
+			if (remote.scanned.has(sourceId)) continue
+			try {
+				remoteScan(context, state, sourceId)
+				remote.scanned.add(sourceId)
+			} catch (error) {
+				state.remoteFailure = 'off_host_failed'
+				console.error(`[ajo] [error] backup_upload\t${state.app}\t${state.encodedFile}\t${message(error)}`)
+			}
+		}
+		while (remote.queue.length) {
+			const entry = remote.queue[0]
+			try {
+				const uploaded = await uploadUnit(context, entry)
+				remote.queue.shift()
+				if (uploaded) {
+					console.log(`[ajo] backup_upload\t${entry.state.app}\t${entry.state.encodedFile}\t${sequenceName(entry.sequence)}`)
+					publish(context)
+				}
+			} catch (error) {
+				if (error instanceof ReauthorizationRequired) {
+					remote.reauth = true
+					console.error(`[ajo] [error] backup_upload\treauth_required\t${message(error)}`)
+					break
+				}
+				entry.state.remoteFailure = 'off_host_failed'
+				console.error(`[ajo] [error] backup_upload\t${entry.state.app}\t${entry.state.encodedFile}\t${message(error)}`)
+				// The failed head rotates to the back so one broken unit
+				// cannot starve the other sources; the cadence retries it.
+				remote.queue.push(remote.queue.shift())
+				break
+			}
+		}
+	} catch (error) {
+		console.error(`[ajo] [error] backup_upload\tpump\t${message(error)}`)
+	} finally {
+		remote.busy = false
+		publish(context)
 	}
 }
 
@@ -710,16 +1014,23 @@ const publish = context => {
 		watcherFailure: context.watcherFailure,
 		states,
 	})
+	const offHost = offHostState({
+		connected: context.remote !== undefined,
+		reauthRequired: context.remote?.reauth === true,
+		anyFailed: false,
+		anyDegraded: states.some(state => state.remoteFailure !== ''),
+	})
 	const lines = [
 		'ajo.bkp.state/v1',
 		`generated\t${Math.floor(Date.now() / 1000)}`,
 		`result\t${reason ? 'degraded' : 'ready'}`,
 		`reason\t${reason}`,
 		'scope\tsqlite-only',
+		`off_host\t${offHost}`,
 		`writer_key_id\t${context.writer.keyId}`,
 		`writer_public_key_ed25519\t${base64Encode(context.writer.publicBytes)}`,
 		`age_recipient_fingerprint\t${context.config.recipientId}`,
-		'source\tapp\tfile\tgeneration\tlast_sequence\tlast_capture_epoch\tpending_units\tstatus\treason',
+		'source\tapp\tfile\tgeneration\tlast_sequence\tlast_capture_epoch\tpending_units\tstatus\treason\tverified_units\tprotected_through_epoch',
 	]
 	states.sort((left, right) => left.app.localeCompare(right.app) || left.encodedFile.localeCompare(right.encodedFile))
 	for (const state of states) {
@@ -731,6 +1042,8 @@ const publish = context => {
 			state.lastCaptureMs ? Math.floor(state.lastCaptureMs / 1000) : '-',
 			state.pending, status, state.recoveryBlocked ? 'recovery_failure' :
 				state.recoveryReason || state.discoveryFailure || state.failure,
+			state.remoteVerified,
+			state.protectedMs ? Math.floor(state.protectedMs / 1000) : '-',
 		].join('\t'))
 	}
 	lines.push('')
@@ -808,6 +1121,7 @@ const cycle = (context, wake) => {
 		publish(context)
 	}
 	publish(context)
+	pumpRemote(context)
 }
 
 const run = async () => {
@@ -828,7 +1142,9 @@ const run = async () => {
 		watcherFailure: false,
 		watchers: new Map(),
 		clock: undefined,
+		remote: undefined,
 	}
+	context.remote = createRemoteContext(config)
 	let timer
 	let debounce
 	let stopped = false
