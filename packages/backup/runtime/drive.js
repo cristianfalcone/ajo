@@ -336,7 +336,7 @@ export const verifyMetadata = (expected, body, previousVersion) => {
 	if (previousVersion !== undefined && version !== previousVersion) {
 		fail(`remote version drifted after verification: ${previousVersion} became ${version}`)
 	}
-	return { version }
+	return { version, sha256: payload.sha256Checksum.toLowerCase() }
 }
 
 /**

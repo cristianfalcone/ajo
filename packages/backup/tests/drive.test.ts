@@ -300,8 +300,8 @@ describe('protocol C: metadata and readback', () => {
 	}
 
 	it('accepts the exact stored identity and pins the version', () => {
-		expect(verifyMetadata(expected, JSON.stringify(metadata), undefined)).toEqual({ version: '3' })
-		expect(verifyMetadata(expected, JSON.stringify(metadata), '3')).toEqual({ version: '3' })
+		expect(verifyMetadata(expected, JSON.stringify(metadata), undefined)).toEqual({ version: '3', sha256: expected.sha256 })
+		expect(verifyMetadata(expected, JSON.stringify(metadata), '3')).toEqual({ version: '3', sha256: expected.sha256 })
 	})
 
 	it.each([
@@ -326,7 +326,7 @@ describe('protocol C: metadata and readback', () => {
 
 	it('accepts uppercase server digests by normalizing case', () => {
 		const upper = { ...metadata, sha256Checksum: expected.sha256.toUpperCase() }
-		expect(verifyMetadata(expected, JSON.stringify(upper), undefined)).toEqual({ version: '3' })
+		expect(verifyMetadata(expected, JSON.stringify(upper), undefined)).toEqual({ version: '3', sha256: expected.sha256 })
 	})
 
 	it('validates ranged readback exactly', () => {
