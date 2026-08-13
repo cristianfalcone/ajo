@@ -1004,22 +1004,6 @@ read_apk_version() {
 	' "$apk_version_output"
 }
 
-install_apk_toolchain() {
-	apk_root=$1
-	apk_keys_dir=$2
-	apk_packages=$3
-	apk_install_log=$4
-	# Members are validated by the caller; splitting them is intentional.
-	# shellcheck disable=SC2086
-	chroot "$apk_root" /sbin/apk \
-		--keys-dir "$apk_keys_dir" \
-		--no-cache \
-		--no-logfile \
-		--no-network \
-		add --upgrade $apk_packages \
-		>"$apk_install_log" 2>&1
-}
-
 install_locked_toolchain() {
 	apk_root=$1
 	apk_install_log=$2
@@ -1475,8 +1459,7 @@ upgrade_bootstrap_toolchain() {
 
 	lock_stage=/var/lib/ajo-lock
 	toolchain_solver=$lock_stage/solver-toolchain
-	toolchain_output=$lock_stage/toolchain
-	mkdir -p "$bootstrap_root$toolchain_output"
+	mkdir -p "$bootstrap_root$combined_cache"
 	initialize_solver_root "$toolchain_solver"
 	if ! chroot "$bootstrap_root" /sbin/apk \
 		--arch "$ALPINE_ARCH" \
@@ -1487,7 +1470,7 @@ upgrade_bootstrap_toolchain() {
 		--repositories-file "$remote_repositories" \
 		--root "$toolchain_solver" \
 		fetch --from repositories --recursive \
-		--output "$toolchain_output" --url \
+		--output "$combined_cache" --url \
 		apk-tools \
 		>"$work_dir/toolchain-url.txt" \
 		2>>"$work_dir/apk-lock.log"
@@ -1496,9 +1479,9 @@ upgrade_bootstrap_toolchain() {
 			'cannot fetch repository apk-tools' \
 			"$work_dir/apk-lock.log"
 	fi
-	# apk-tools carries its own runtime split out (libapk), so the upgrade is a
-	# small closure, not one file. Every downloaded member is signature-checked
-	# and its metadata read before any of them is installed offline.
+	# apk-tools carries its own runtime split out, so every member is fetched
+	# into the cache, signature-checked, and inspected before the offline
+	# repository resolve can install anything.
 	main_prefix=$ALPINE_MIRROR/v$ALPINE_BRANCH/main/$ALPINE_ARCH/
 	community_prefix=$ALPINE_MIRROR/v$ALPINE_BRANCH/community/$ALPINE_ARCH/
 	[ -s "$work_dir/toolchain-url.txt" ] ||
@@ -1523,16 +1506,17 @@ upgrade_bootstrap_toolchain() {
 	' "$work_dir/toolchain-url.txt" > "$work_dir/toolchain-files.txt" ||
 		die 'APK resolver returned an invalid apk-tools closure URL'
 
-	toolchain_arguments=
 	toolchain_matches=0
+	toolchain_count=0
 	while IFS= read -r toolchain_file; do
-		toolchain_package=$bootstrap_root$toolchain_output/$toolchain_file
+		toolchain_count=$((toolchain_count + 1))
+		toolchain_package=$bootstrap_root$combined_cache/$toolchain_file
 		[ -f "$toolchain_package" ] && [ ! -L "$toolchain_package" ] ||
 			die 'APK resolver did not download an apk-tools closure member'
 		chroot "$bootstrap_root" /sbin/apk \
 			--keys-dir /var/lib/ajo-lock/keys \
 			--no-logfile verify \
-			"$toolchain_output/$toolchain_file" \
+			"$combined_cache/$toolchain_file" \
 			>>"$work_dir/apk-lock.log" 2>&1 ||
 			die 'repository apk-tools package signature is invalid'
 		toolchain_metadata=$(parse_package_info "$toolchain_package")
@@ -1544,17 +1528,34 @@ upgrade_bootstrap_toolchain() {
 				toolchain_matches=$((toolchain_matches + 1))
 				;;
 		esac
-		toolchain_arguments="$toolchain_arguments $toolchain_output/$toolchain_file"
 	done < "$work_dir/toolchain-files.txt"
 	[ "$toolchain_matches" -eq 1 ] ||
 		die 'apk-tools is not exactly once in its own closure'
-	# Member paths are derived from the verified index and validated above.
-	# shellcheck disable=SC2086
-	if ! install_apk_toolchain \
-		"$bootstrap_root" \
-		/var/lib/ajo-lock/keys \
-		"$toolchain_arguments" \
-		"$work_dir/apk-toolchain-install.log"
+
+	cached_toolchain_count=0
+	for toolchain_package in "$bootstrap_root$combined_cache"/*.apk; do
+		[ -e "$toolchain_package" ] || continue
+		[ -f "$toolchain_package" ] && [ ! -L "$toolchain_package" ] ||
+			die 'APK resolver created an unsafe apk-tools cache member'
+		cached_toolchain_count=$((cached_toolchain_count + 1))
+	done
+	[ "$cached_toolchain_count" -eq "$toolchain_count" ] ||
+		die 'APK resolver cache differs from the apk-tools closure'
+
+	# Resolving the name preserves repository identity, which a package path
+	# does not: apk refuses a non-repository package outright. Masking the
+	# network here would leave apk with no repository at all and it would
+	# report success having done nothing, so the repositories stay reachable
+	# and the members it installs are the ones verified above.
+	if ! chroot "$bootstrap_root" /sbin/apk \
+		--arch "$ALPINE_ARCH" \
+		--cache-dir "$combined_cache" \
+		--keys-dir /var/lib/ajo-lock/keys \
+		--no-logfile \
+		--network \
+		--repositories-file "$remote_repositories" \
+		add --upgrade apk-tools \
+		>"$work_dir/apk-toolchain-install.log" 2>&1
 	then
 		die_with_log \
 			'cannot upgrade bootstrap apk-tools' \

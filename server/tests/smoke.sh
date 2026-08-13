@@ -694,7 +694,7 @@ assert_project_quota() {
 		[ "$root_rows" -eq 1 ] && [ -n "$root_source" ] && [ -n "$root_options" ]
 		doas /usr/sbin/dumpe2fs -h "$root_source"
 		printf "root_options\t%s\n" "$root_options"
-		backup_attributes=$(doas /usr/bin/lsattr -pd /var/lib/ajo-backups)
+		backup_attributes=$(doas /bin/lsattr -pd /var/lib/ajo-backups)
 		printf "backup_attributes\t%s\n" "$backup_attributes"
 		doas /usr/sbin/repquota -P -n -O csv /
 	')

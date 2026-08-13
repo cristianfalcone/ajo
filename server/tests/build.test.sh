@@ -24,8 +24,8 @@ image_subject=$script_dir/../src/providers/digitalocean.sh
 [ -f "$subject" ] || fail 'build.sh is missing'
 [ -f "$image_subject" ] || fail 'src/providers/digitalocean.sh is missing'
 for required_command in \
-	awk cat chmod chown cp find git grep ln mkdir mktemp mv pwd readlink rm \
-	sed sh stat wc
+	awk cat chmod chown chroot cp cpio find git grep gzip ln mkdir mktemp mv pwd \
+	readlink rm sed sh sort stat wc
 do
 	command -v "$required_command" >/dev/null 2>&1 ||
 		fail "required command not found: $required_command"
@@ -257,15 +257,23 @@ for root_assertion in \
 	inspect_ingress \
 	inspect_openrc_cgroup_mode \
 	inspect_shared_root_mount \
-	inspect_root_quota
+	inspect_root_quota \
+	inspect_initramfs_quota
 do
 	printf '%s\n' "$inspect_root_body" |
 		grep -Fq "$root_assertion" ||
 		fail "sealed root inspection omits $root_assertion"
 done
+configure_root_body=$(function_body configure_root) ||
+	fail 'cannot inspect the sealed root configurator'
+printf '%s\n' "$configure_root_body" |
+	grep -Fq 'configure_root_initramfs' ||
+	fail 'sealed root configuration does not regenerate a quota-aware initramfs'
 
 guest_root=$test_root/guest
 mkdir -p \
+	"$test_root/work" \
+	"$guest_root/boot" \
 	"$guest_root/etc/apk/keys" \
 	"$guest_root/etc/conf.d" \
 	"$guest_root/etc/crontabs" \
@@ -342,12 +350,16 @@ done
 
 real_chown=$(command -v chown) ||
 	fail 'cannot locate the real chown command'
+real_chroot=$(command -v chroot) ||
+	fail 'cannot locate the real chroot command'
 real_stat=$(command -v stat) ||
 	fail 'cannot locate the real stat command'
 chown() {
 	if [ "$#" -eq 2 ] && [ "$1" = '0:0' ]; then
 		case $2 in
 			"$AJO_TEST_GUEST_ROOT/etc/nginx/nginx.conf.ajo" | \
+			"$AJO_TEST_GUEST_ROOT/etc/mkinitfs/features.d/ajo-root.modules" | \
+			"$AJO_TEST_GUEST_ROOT/etc/mkinitfs/.mkinitfs.conf.ajo" | \
 				"$AJO_TEST_GUEST_ROOT/etc/ajo-resource-limits.conf" | \
 			"$AJO_TEST_GUEST_ROOT/etc/subuid" | \
 				"$AJO_TEST_GUEST_ROOT/etc/subgid" | \
@@ -388,6 +400,17 @@ chown() {
 	"$real_chown" "$@"
 }
 
+chroot() {
+	if [ "$AJO_TEST_MKINITFS" = true ]; then
+		[ "$#" -eq 3 ] &&
+			[ "$1" = "$AJO_TEST_GUEST_ROOT" ] &&
+			[ "$2" = /sbin/mkinitfs ] || return 1
+		printf '%s\n' "$3" > "$test_root/mkinitfs.kernel"
+		return 0
+	fi
+	"$real_chroot" "$@"
+}
+
 stat() {
 	if [ "$#" -eq 4 ] &&
 		[ "$1" = '-c' ] &&
@@ -395,6 +418,8 @@ stat() {
 		[ "$3" = '--' ]; then
 		case $4 in
 			"$AJO_TEST_GUEST_ROOT/etc/nginx/nginx.conf" | \
+			"$AJO_TEST_GUEST_ROOT/etc/mkinitfs/features.d/ajo-root.modules" | \
+			"$AJO_TEST_GUEST_ROOT/etc/mkinitfs/mkinitfs.conf" | \
 			"$AJO_TEST_GUEST_ROOT/etc/subuid" | \
 				"$AJO_TEST_GUEST_ROOT/etc/subgid" | \
 				"$AJO_TEST_GUEST_ROOT/etc/local.d/mount-rshared.start" | \
@@ -421,6 +446,7 @@ stat() {
 
 AJO_TEST_GUEST_ROOT=$guest_root
 AJO_TEST_FILE_OWNER=0:0
+AJO_TEST_MKINITFS=false
 
 run_image_function() {
 	image_function=$1
@@ -433,6 +459,8 @@ run_image_function() {
 		mount_dir=$guest_root
 		# shellcheck disable=SC2034
 		work_dir=$test_root/work
+		# shellcheck disable=SC2034
+		source_date_epoch=1234567890
 		"$image_function" "$@"
 	)
 }
@@ -1684,25 +1712,36 @@ done
 	grep -Fq '/usr/sbin/setquota -P "$limit_project" 0 "$limit_kib"' \
 		"$boundary_source" ||
 		fail 'the root helper does not assign project quota limits'
-	grep -Fq '/usr/bin/chattr -R -p "$project_id" "$project_root"' \
+	grep -Fq '/bin/chattr -R -p "$project_id" "$project_root"' \
 		"$boundary_source" ||
 		fail 'the root helper does not normalize existing App data inodes'
-	grep -Fq -- '-exec /usr/bin/chattr +P {} +' "$boundary_source" ||
+	grep -Fq -- '-exec /bin/chattr +P {} +' "$boundary_source" ||
 		fail 'the root helper does not set project inheritance on every directory'
 	grep -Fq 'verify_project_tree "$project_root" "$project_id"' \
 		"$boundary_source" ||
 		fail 'project assignment has no complete inode readback'
 	grep -Fq 'case $2 in *P*) ;; *) exit 1 ;; esac' "$boundary_source" ||
 		fail 'project inheritance is not read back on every directory'
-	grep -Fq 'verify_project_limit "$limit_project" "$limit_kib" "$limit_inodes"' \
+	grep -Fq 'verify_project_limit "$project_id" "$project_kib" "$project_inodes"' \
 		"$boundary_source" ||
 		fail 'a written project limit is not read back'
+	# The limit is written only after the tree carries the project: a project
+	# that owns no inode is absent from the quota report, so the readback
+	# would be asserting something that cannot exist yet.
+	awk '
+		/^normalize_project_tree\(\)/ { inside = 1 }
+		inside && /verify_project_tree "\$project_root"/ { claimed = NR }
+		inside && /set_project_limit "\$project_id"/ { written = NR }
+		inside && /^}/ { exit }
+		END { exit claimed && written && claimed < written ? 0 : 1 }
+	' "$boundary_source" ||
+		fail 'the project limit is written before the tree carries the project'
 	grep -Fq 'initialize_backup_quota' "$boundary_source" ||
 		fail 'first boot does not apply the backup project quota'
 }
 [ "$(grep -Fc '/usr/sbin/setquota -P' "$boundary_source")" -eq 1 ] ||
 	fail 'project limits have an assignment path outside the read-back helper'
-[ "$(grep -Fc '/usr/bin/chattr -R -p' "$boundary_source")" -eq 1 ] ||
+[ "$(grep -Fc '/bin/chattr -R -p' "$boundary_source")" -eq 1 ] ||
 	fail 'project IDs have an assignment path outside the read-back normalizer'
 
 quota_initialize_order=$(awk '
@@ -2239,12 +2278,102 @@ grep -Fq 'quotatype=prjquota' "$image_subject" ||
 	fail 'sealed ext4 root does not allocate its internal project quota inode'
 grep -Fq 'relatime,prjquota' "$image_subject" ||
 	fail 'sealed ext4 root does not mount with project quota accounting'
-grep -Fq 'rootflags=prjquota' "$image_subject" ||
-	fail 'the initial root mount can start before project quotas are active'
+grep -Fq 'rootflags=ro,prjquota' "$image_subject" ||
+	fail 'the initial root mount is not read-only with project quotas active'
+grep -Fq \
+	'modules=quota_tree,quota_v2,ext4,virtio_pci,virtio_blk' \
+	"$image_subject" ||
+	fail 'the boot entry does not load project quota formats before ext4'
+grep -Fq "guest_quota_module_path \"\$guest_initramfs_kernel_release\" quota_tree" \
+	"$image_subject" ||
+	fail 'mkinitfs does not receive the kernel package quota tree module'
+grep -Fq "guest_quota_module_path \"\$guest_initramfs_kernel_release\" quota_v2" \
+	"$image_subject" ||
+	fail 'mkinitfs does not receive the kernel package quota v2 module'
+grep -Fq "/sbin/mkinitfs \"\$guest_initramfs_kernel_release\"" \
+	"$image_subject" ||
+	fail 'the quota-aware initramfs is not regenerated inside the guest root'
 grep -Fq 'Project quota inode' "$image_subject" ||
 	fail 'sealed root inspection does not require the internal project quota inode'
 [ "$(grep -Fc 'if ! verify_root_quota_features; then' "$image_subject")" -eq 2 ] ||
 	fail 'root growth does not verify quota features before and after resize'
+
+initramfs_kernel=6.18.44-test-virt
+initramfs_modules=$guest_root/lib/modules/$initramfs_kernel/kernel/fs/quota
+initramfs_fixture=$test_root/initramfs-fixture
+initramfs_fixture_modules=$initramfs_fixture/lib/modules/$initramfs_kernel/kernel/fs/quota
+mkdir -p \
+	"$guest_root/etc/mkinitfs/features.d" \
+	"$initramfs_modules" \
+	"$initramfs_fixture_modules"
+: > "$initramfs_modules/quota_tree.ko.gz"
+: > "$initramfs_modules/quota_v2.ko.gz"
+: > "$initramfs_fixture_modules/quota_tree.ko.gz"
+: > "$initramfs_fixture_modules/quota_v2.ko.gz"
+printf '%s\n' \
+	'features="ata base cdrom ext4 keymap kms mmc nvme raid scsi usb virtio"' \
+	> "$guest_root/etc/mkinitfs/mkinitfs.conf"
+AJO_TEST_MKINITFS=true
+if ! run_image_function configure_root_initramfs \
+	> "$stdout_file" 2> "$stderr_file"
+then
+	reason=$(cat "$stderr_file")
+	fail "sealed image could not configure the quota-aware initramfs: $reason"
+fi
+AJO_TEST_MKINITFS=false
+grep -Fqx "$initramfs_kernel" "$test_root/mkinitfs.kernel" ||
+	fail 'mkinitfs did not receive the installed kernel release'
+awk '
+	NR == 1 {
+		valid = $0 == "kernel/fs/quota/quota_tree.ko.gz"
+	}
+	NR == 2 {
+		valid = valid && $0 == "kernel/fs/quota/quota_v2.ko.gz"
+	}
+	END { exit NR == 2 && valid ? 0 : 1 }
+' "$guest_root/etc/mkinitfs/features.d/ajo-root.modules" ||
+	fail 'mkinitfs quota feature does not name both kernel package modules'
+grep -Fqx \
+	'features="ata base cdrom ext4 keymap kms mmc nvme raid scsi usb virtio ajo-root"' \
+	"$guest_root/etc/mkinitfs/mkinitfs.conf" ||
+	fail 'mkinitfs quota feature is not enabled'
+assert_mode "$guest_root/etc/mkinitfs/features.d/ajo-root.modules" 644
+assert_mode "$guest_root/etc/mkinitfs/mkinitfs.conf" 644
+write_initramfs_fixture() {
+	(
+		CDPATH='' cd -- "$initramfs_fixture"
+		find . -print | sort > "$test_root/initramfs.paths"
+		cpio -o -H newc < "$test_root/initramfs.paths" \
+			> "$test_root/initramfs.cpio" 2> /dev/null
+	) || fail 'cannot create initramfs quota fixture'
+	gzip -9 -c "$test_root/initramfs.cpio" \
+		> "$guest_root/boot/initramfs-virt" ||
+		fail 'cannot compress initramfs quota fixture'
+}
+write_initramfs_fixture
+run_image_function inspect_initramfs_quota \
+	> "$stdout_file" 2> "$stderr_file" ||
+	fail 'sealed initramfs quota inspection rejected the valid fixture'
+rm -f "$test_root/work/initramfs.cpio" \
+	"$test_root/work/initramfs.list" "$test_root/work/initramfs.errors"
+for missing_quota_module in quota_tree quota_v2; do
+	rm -f "$initramfs_fixture_modules/$missing_quota_module.ko.gz"
+	write_initramfs_fixture
+	set +e
+	run_image_function inspect_initramfs_quota \
+		> "$stdout_file" 2> "$stderr_file"
+	inspect_status=$?
+	set -e
+	[ "$inspect_status" -eq 1 ] ||
+		fail "sealed root inspection accepted an initramfs without $missing_quota_module"
+	grep -Fq \
+		"sealed initramfs does not contain required project quota module: /lib/modules/$initramfs_kernel/kernel/fs/quota/$missing_quota_module.ko.gz" \
+		"$stderr_file" ||
+		fail "sealed root inspection emitted the wrong missing-$missing_quota_module error"
+	rm -f "$test_root/work/initramfs.cpio" \
+		"$test_root/work/initramfs.list" "$test_root/work/initramfs.errors"
+	: > "$initramfs_fixture_modules/$missing_quota_module.ko.gz"
+done
 
 # The refusal half of floor row B6, baked because it names no hostname. The half
 # that accepts belongs to first boot, which learns the name from the metadata

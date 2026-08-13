@@ -500,7 +500,7 @@ identify_builder_environment() {
 	builder_toolchain=$(
 		for tool_name in \
 			awk blockdev bzip2 cat chattr chmod chown chroot cmp cp cut dd du \
-			e2fsck env find git gpg grep id ln lsattr mkdir mkfs.ext4 \
+			dumpe2fs e2fsck env find git gpg grep id ln lsattr mkdir mkfs.ext4 \
 			mktemp mknod mount mv partx qemu-img qemu-nbd readlink rm \
 			sed sfdisk sha256sum sha512sum sleep sort stat sync tar \
 			timeout umount uname unshare wc
@@ -562,7 +562,7 @@ validate_preflight() {
 
 	for command_name in \
 		awk blockdev bzip2 cat chattr chmod chown chroot cmp cp cut dd du \
-		e2fsck env find git gpg grep id ln mkdir mkfs.ext4 mktemp mknod \
+		dumpe2fs e2fsck env find git gpg grep id ln mkdir mkfs.ext4 mktemp mknod \
 		lsattr mount mv partx qemu-img qemu-nbd readlink rm sed \
 		sfdisk sha256sum sha512sum sleep sort stat sync tar timeout \
 		umount uname unshare wc
@@ -3589,7 +3589,10 @@ verify_project_limit() {
 	limit_project=$1
 	limit_kib=$2
 	limit_inodes=$3
-	quota_report=$(/usr/sbin/repquota -P -n -O csv /) || return 1
+	quota_report=$(/usr/sbin/repquota -P -n -O csv /) || {
+		printf '[ajo] [error] app-boundary: repquota refused the project report\n' >&2
+		return 1
+	}
 	printf '%s\n' "$quota_report" | /bin/busybox awk -F ',' \
 		-v expected_project="$limit_project" \
 		-v expected_kib="$limit_kib" \
@@ -3616,8 +3619,11 @@ set_project_limit() {
 	limit_kib=$2
 	limit_inodes=$3
 	/usr/sbin/setquota -P "$limit_project" 0 "$limit_kib" \
-		0 "$limit_inodes" / || return 1
-	verify_project_limit "$limit_project" "$limit_kib" "$limit_inodes"
+		0 "$limit_inodes" / || {
+		printf '[ajo] [error] app-boundary: setquota refused project %s\n' \
+			"$limit_project" >&2
+		return 1
+	}
 }
 
 verify_project_tree() {
@@ -3627,7 +3633,7 @@ verify_project_tree() {
 		expected=$1
 		shift
 		for project_path do
-			attributes=$(/usr/bin/lsattr -pd "$project_path") || exit 1
+			attributes=$(/bin/lsattr -pd "$project_path") || exit 1
 			# The first two fields are the decimal project and attribute set.
 			set -- $attributes
 			[ "$1" = "$expected" ] || exit 1
@@ -3637,7 +3643,7 @@ verify_project_tree() {
 		expected=$1
 		shift
 		for project_path do
-			attributes=$(/usr/bin/lsattr -pd "$project_path") || exit 1
+			attributes=$(/bin/lsattr -pd "$project_path") || exit 1
 			set -- $attributes
 			[ "$1" = "$expected" ] || exit 1
 			case $2 in *P*) ;; *) exit 1 ;; esac
@@ -3648,7 +3654,7 @@ verify_project_tree() {
 verify_project_root() {
 	project_root=$1
 	expected_project=$2
-	attributes=$(/usr/bin/lsattr -pd "$project_root") || return 1
+	attributes=$(/bin/lsattr -pd "$project_root") || return 1
 	# The first two fields are the decimal project and attribute set.
 	set -- $attributes
 	[ "$1" = "$expected_project" ] || return 1
@@ -3660,13 +3666,42 @@ normalize_project_tree() {
 	project_id=$2
 	project_kib=$3
 	project_inodes=$4
-	[ -d "$project_root" ] && [ ! -L "$project_root" ] || return 1
-	set_project_limit "$project_id" "$project_kib" "$project_inodes" || return 1
-	/usr/bin/chattr -R -p "$project_id" "$project_root" || return 1
+	# Each step names itself on failure: a bare refusal here reaches the
+	# operator as a degraded boot with nothing to act on.
+	[ -d "$project_root" ] && [ ! -L "$project_root" ] || {
+		printf '[ajo] [error] app-boundary: %s is not a project root\n' \
+			"$project_root" >&2
+		return 1
+	}
+	# The tree is claimed before the limit is written: a project that owns no
+	# inode yet does not appear in the quota report, so verifying a limit
+	# before the assignment would be verifying something that cannot exist.
+	/bin/chattr -R -p "$project_id" "$project_root" || {
+		printf '[ajo] [error] app-boundary: cannot assign project %s to %s\n' \
+			"$project_id" "$project_root" >&2
+		return 1
+	}
 	/bin/busybox find "$project_root" -xdev -type d \
-		-exec /usr/bin/chattr +P {} + || return 1
-	verify_project_tree "$project_root" "$project_id" || return 1
-	verify_project_limit "$project_id" "$project_kib" "$project_inodes"
+		-exec /bin/chattr +P {} + || {
+		printf '[ajo] [error] app-boundary: cannot inherit project %s under %s\n' \
+			"$project_id" "$project_root" >&2
+		return 1
+	}
+	verify_project_tree "$project_root" "$project_id" || {
+		printf '[ajo] [error] app-boundary: project %s did not land under %s\n' \
+			"$project_id" "$project_root" >&2
+		return 1
+	}
+	set_project_limit "$project_id" "$project_kib" "$project_inodes" || {
+		printf '[ajo] [error] app-boundary: cannot set project %s limits\n' \
+			"$project_id" >&2
+		return 1
+	}
+	verify_project_limit "$project_id" "$project_kib" "$project_inodes" || {
+		printf '[ajo] [error] app-boundary: project %s limits did not read back\n' \
+			"$project_id" >&2
+		return 1
+	}
 }
 
 app_project_id() {
@@ -7692,6 +7727,149 @@ configure_boot_access() {
 	inspect_shared_root_mount
 }
 
+guest_kernel_release() {
+	guest_kernel_release_value=
+	for guest_kernel_modules in "$mount_dir"/lib/modules/*; do
+		[ -d "$guest_kernel_modules" ] && [ ! -L "$guest_kernel_modules" ] ||
+			continue
+		[ -z "$guest_kernel_release_value" ] ||
+			die 'multiple guest kernel module trees are unsupported'
+		guest_kernel_release_value=${guest_kernel_modules##*/}
+	done
+	case $guest_kernel_release_value in
+		''|[!A-Za-z0-9]*|*[!A-Za-z0-9._+-]*)
+			die 'guest kernel module release is invalid'
+			;;
+	esac
+	printf '%s\n' "$guest_kernel_release_value"
+}
+
+guest_quota_module_path() {
+	guest_quota_kernel_release=$1
+	guest_quota_module_name=$2
+	case $guest_quota_module_name in
+		quota_tree|quota_v2) ;;
+		*) die "unsupported guest quota module: $guest_quota_module_name" ;;
+	esac
+	guest_quota_module_dir=$mount_dir/lib/modules/$guest_quota_kernel_release/kernel/fs/quota
+	if [ ! -d "$guest_quota_module_dir" ] || [ -L "$guest_quota_module_dir" ]; then
+		die 'guest kernel package quota module directory is unavailable'
+	fi
+	guest_quota_module=
+	for guest_quota_candidate in \
+		"$guest_quota_module_dir/$guest_quota_module_name.ko"*
+	do
+		[ -f "$guest_quota_candidate" ] && [ ! -L "$guest_quota_candidate" ] ||
+			continue
+		case ${guest_quota_candidate##*/} in
+			"$guest_quota_module_name.ko" | \
+				"$guest_quota_module_name.ko.gz" | \
+				"$guest_quota_module_name.ko.xz" | \
+				"$guest_quota_module_name.ko.zst") ;;
+			*) continue ;;
+		esac
+		[ -z "$guest_quota_module" ] ||
+			die "guest kernel package provides multiple $guest_quota_module_name modules"
+		guest_quota_module=$guest_quota_candidate
+	done
+	[ -n "$guest_quota_module" ] ||
+		die "guest kernel package omits required project quota module: $guest_quota_module_name"
+	printf '%s\n' "$guest_quota_module"
+}
+
+configure_root_initramfs() {
+	guest_initramfs_kernel_release=$(guest_kernel_release) || exit 1
+	guest_quota_tree_module=$(
+		guest_quota_module_path "$guest_initramfs_kernel_release" quota_tree
+	) || exit 1
+	guest_quota_v2_module=$(
+		guest_quota_module_path "$guest_initramfs_kernel_release" quota_v2
+	) || exit 1
+	guest_kernel_module_prefix=$mount_dir/lib/modules/$guest_initramfs_kernel_release/
+	guest_quota_tree_feature=${guest_quota_tree_module#"$guest_kernel_module_prefix"}
+	guest_quota_v2_feature=${guest_quota_v2_module#"$guest_kernel_module_prefix"}
+	[ "$guest_quota_tree_feature" != "$guest_quota_tree_module" ] &&
+		[ "$guest_quota_v2_feature" != "$guest_quota_v2_module" ] ||
+		die 'guest quota module path is outside its kernel module tree'
+
+	mkinitfs_dir=$mount_dir/etc/mkinitfs
+	if [ ! -d "$mkinitfs_dir" ] || [ -L "$mkinitfs_dir" ]; then
+		die 'guest mkinitfs configuration directory is unavailable'
+	fi
+	mkinitfs_features_dir=$mkinitfs_dir/features.d
+	if [ ! -d "$mkinitfs_features_dir" ] || [ -L "$mkinitfs_features_dir" ]; then
+		die 'guest mkinitfs feature directory is unavailable'
+	fi
+	mkinitfs_quota_feature=$mkinitfs_features_dir/ajo-root.modules
+	if [ -e "$mkinitfs_quota_feature" ] || [ -L "$mkinitfs_quota_feature" ]; then
+		die 'guest mkinitfs quota feature path is already in use'
+	fi
+	printf '%s\n' \
+		"$guest_quota_tree_feature" \
+		"$guest_quota_v2_feature" > "$mkinitfs_quota_feature" ||
+		die 'cannot write guest mkinitfs quota feature'
+	chown 0:0 "$mkinitfs_quota_feature" ||
+		die 'cannot own guest mkinitfs quota feature'
+	set_guest_file_mode "$mkinitfs_quota_feature" 0644
+	mkinitfs_quota_feature_state=$(
+		stat -c '%u:%g:%a' -- "$mkinitfs_quota_feature"
+	) || die 'cannot inspect guest mkinitfs quota feature'
+	[ "$mkinitfs_quota_feature_state" = '0:0:644' ] ||
+		die 'guest mkinitfs quota feature ownership or mode is invalid'
+	awk -v quota_tree="$guest_quota_tree_feature" \
+		-v quota_v2="$guest_quota_v2_feature" '
+		NR == 1 { valid = $0 == quota_tree }
+		NR == 2 { valid = valid && $0 == quota_v2 }
+		END { exit NR == 2 && valid ? 0 : 1 }
+	' "$mkinitfs_quota_feature" ||
+		die 'guest mkinitfs quota feature is invalid'
+
+	mkinitfs_config=$mkinitfs_dir/mkinitfs.conf
+	mkinitfs_config_staging=$mkinitfs_dir/.mkinitfs.conf.ajo
+	if [ ! -f "$mkinitfs_config" ] || [ -L "$mkinitfs_config" ]; then
+		die 'guest mkinitfs configuration is unavailable'
+	fi
+	if [ -e "$mkinitfs_config_staging" ] || [ -L "$mkinitfs_config_staging" ]; then
+		die 'guest mkinitfs configuration staging path is already in use'
+	fi
+	grep -Fqx \
+		'features="ata base cdrom ext4 keymap kms mmc nvme raid scsi usb virtio"' \
+		"$mkinitfs_config" ||
+		die 'guest mkinitfs feature configuration is unexpected'
+	printf '%s\n' \
+		'features="ata base cdrom ext4 keymap kms mmc nvme raid scsi usb virtio ajo-root"' \
+		> "$mkinitfs_config_staging" ||
+		die 'cannot stage guest mkinitfs configuration'
+	chown 0:0 "$mkinitfs_config_staging" ||
+		die 'cannot own guest mkinitfs configuration'
+	set_guest_file_mode "$mkinitfs_config_staging" 0644
+	mv "$mkinitfs_config_staging" "$mkinitfs_config" ||
+		die 'cannot publish guest mkinitfs configuration'
+	mkinitfs_config_state=$(stat -c '%u:%g:%a' -- "$mkinitfs_config") ||
+		die 'cannot inspect guest mkinitfs configuration'
+	[ "$mkinitfs_config_state" = '0:0:644' ] ||
+		die 'guest mkinitfs configuration ownership or mode is invalid'
+	grep -Fqx \
+		'features="ata base cdrom ext4 keymap kms mmc nvme raid scsi usb virtio ajo-root"' \
+		"$mkinitfs_config" ||
+		die 'guest mkinitfs quota feature is not enabled'
+
+	mkinitfs_log=$work_dir/mkinitfs.log
+	if [ -e "$mkinitfs_log" ] || [ -L "$mkinitfs_log" ]; then
+		die 'guest mkinitfs log path is already in use'
+	fi
+	if SOURCE_DATE_EPOCH=$source_date_epoch \
+		chroot "$mount_dir" /sbin/mkinitfs "$guest_initramfs_kernel_release" \
+			> "$mkinitfs_log" 2>&1
+	then
+		replay_log log "$mkinitfs_log"
+	else
+		replay_log error "$mkinitfs_log"
+		die 'cannot regenerate guest initramfs with project quota support'
+	fi
+	rm -f -- "$mkinitfs_log"
+}
+
 configure_root() {
 	awk -F: '
 		$1 == "root" { count++ }
@@ -7704,6 +7882,7 @@ configure_root() {
 		die 'guest root account did not become locked'
 
 	configure_boot_access
+	configure_root_initramfs
 
 	printf 'LABEL=root\t/\t\text4\trelatime,prjquota\t0 1\n' \
 		> "$mount_dir/etc/fstab"
@@ -7724,6 +7903,9 @@ configure_root() {
 	done
 	[ -n "$kernel_file" ] && [ -n "$initrd_file" ] ||
 		die 'kernel or initramfs is unavailable'
+	# rootflags replaces the initramfs default mount options wholesale, so ro
+	# must be restated: without it the root mounts read-write and the boot
+	# fsck silently skips the only filesystem it exists to check.
 	cat > "$mount_dir/boot/extlinux.conf" <<EOF
 SERIAL 0 115200
 TIMEOUT 10
@@ -7734,7 +7916,7 @@ LABEL virt
 	MENU LABEL Linux virt
 	LINUX $kernel_file
 	INITRD $initrd_file
-	APPEND root=LABEL=root rootflags=prjquota console=ttyS0,115200 modules=ext4,virtio_pci,virtio_blk quiet
+	APPEND root=LABEL=root rootflags=ro,prjquota console=ttyS0,115200 modules=quota_tree,quota_v2,ext4,virtio_pci,virtio_blk quiet
 EOF
 	mkdir -p "$mount_dir/proc" "$mount_dir/dev"
 	set_guest_directory_mode "$mount_dir/proc" 0755
@@ -8045,9 +8227,81 @@ inspect_root_quota() {
 		}
 	' "$quota_header" || die 'sealed root project quota metadata is invalid'
 	rm -f -- "$quota_header"
-	grep -Fqx 'LABEL=root	/	ext4	relatime,prjquota	0 1' \
-		"$mount_dir/etc/fstab" ||
+	# The entry is written aligned, so the contract is its fields, not its
+	# column spacing.
+	awk '
+		$1 == "LABEL=root" && $2 == "/" && $3 == "ext4" &&
+		$4 == "relatime,prjquota" && $5 == "0" && $6 == "1" { entries++ }
+		END { exit entries == 1 ? 0 : 1 }
+	' "$mount_dir/etc/fstab" ||
 		die 'sealed root does not mount with project quota accounting'
+}
+
+inspect_initramfs_quota() {
+	initramfs_kernel_release=$(guest_kernel_release) || exit 1
+	initramfs_quota_tree_module=$(
+		guest_quota_module_path "$initramfs_kernel_release" quota_tree
+	) || exit 1
+	initramfs_quota_v2_module=$(
+		guest_quota_module_path "$initramfs_kernel_release" quota_v2
+	) || exit 1
+	initramfs_path=
+	for initramfs_candidate in "$mount_dir"/boot/initramfs-*; do
+		[ -f "$initramfs_candidate" ] && [ ! -L "$initramfs_candidate" ] ||
+			continue
+		[ -z "$initramfs_path" ] ||
+			die 'multiple sealed initramfs files are unsupported'
+		initramfs_path=$initramfs_candidate
+	done
+	[ -n "$initramfs_path" ] ||
+		die 'sealed initramfs is unavailable for quota inspection'
+
+	initramfs_archive=$work_dir/initramfs.cpio
+	initramfs_listing=$work_dir/initramfs.list
+	initramfs_errors=$work_dir/initramfs.errors
+	for initramfs_work_path in \
+		"$initramfs_archive" "$initramfs_listing" "$initramfs_errors"
+	do
+		if [ -e "$initramfs_work_path" ] || [ -L "$initramfs_work_path" ]; then
+			die 'sealed initramfs inspection path is already in use'
+		fi
+	done
+	if "$BUSYBOX" gzip -dc "$initramfs_path" > "$initramfs_archive"; then
+		:
+	else
+		die 'sealed initramfs is not a valid gzip archive'
+	fi
+	if "$BUSYBOX" cpio -t < "$initramfs_archive" \
+		> "$initramfs_listing" 2> "$initramfs_errors"
+	then
+		:
+	else
+		replay_log error "$initramfs_errors"
+		die 'cannot inspect sealed initramfs contents'
+	fi
+	rm -f -- "$initramfs_archive" "$initramfs_errors"
+	for initramfs_required_module in \
+		"$initramfs_quota_tree_module" "$initramfs_quota_v2_module"
+	do
+		initramfs_required_entry=${initramfs_required_module#"$mount_dir/"}
+		[ "$initramfs_required_entry" != "$initramfs_required_module" ] ||
+			die 'required quota module is outside the sealed root'
+		# The sealed root keeps modules under /lib while the initramfs it
+		# produces is merged-usr, so the entry is accepted under either name.
+		initramfs_module_count=$(awk -v required="$initramfs_required_entry" '
+			$0 == required || $0 == "usr/" required { count++ }
+			END { print count + 0 }
+		' "$initramfs_listing") ||
+			die 'cannot inspect sealed initramfs quota module inventory'
+		if [ "$initramfs_module_count" -ne 1 ]; then
+			# A refusal names what it did see, so the deviation is readable
+			# without rebuilding to look.
+			awk '/quota/ { print "sealed initramfs holds: " $0 }' \
+				"$initramfs_listing" | prefix_stream '[ajo] [error] ' >&2
+			die "sealed initramfs does not contain required project quota module: /$initramfs_required_entry"
+		fi
+	done
+	rm -f -- "$initramfs_listing"
 }
 
 inspect_root() {
@@ -8063,8 +8317,8 @@ inspect_root() {
 		usr/sbin/resize2fs \
 		usr/sbin/setquota \
 		usr/sbin/repquota \
-		usr/bin/chattr \
-		usr/bin/lsattr \
+		bin/chattr \
+		bin/lsattr \
 		usr/local/libexec/ajo/app-boundary \
 		usr/bin/podman \
 		usr/sbin/nginx \
@@ -8084,6 +8338,7 @@ inspect_root() {
 	inspect_shared_root_mount
 	inspect_resource_boundaries
 	inspect_root_quota
+	inspect_initramfs_quota
 	unlocked_accounts=$(awk -F: '
 		$2 !~ /^[!*]+$/ { print $1 }
 	' "$mount_dir/etc/shadow") ||
