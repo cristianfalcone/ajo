@@ -52,7 +52,7 @@ function file_payload(string $root, array $meta): array {
 	return [
 		'id' => $meta['id'],
 		'name' => $meta['name'],
-		'mimeType' => 'application/octet-stream',
+		'mimeType' => $meta['mimeType'] ?? 'application/octet-stream',
 		'size' => (string)strlen($bytes),
 		'sha256Checksum' => hash('sha256', $bytes),
 		'md5Checksum' => md5($bytes),
@@ -70,17 +70,49 @@ $path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
 $query = [];
 parse_str((string)parse_url($_SERVER['REQUEST_URI'], PHP_URL_QUERY), $query);
 
+if ($method === 'POST' && $path === '/device/code') {
+	reply(200, [
+		'device_code' => 'fake-device-code-test-only',
+		'user_code' => 'FAKE-CODE',
+		'verification_url' => 'https://www.google.com/device',
+		'expires_in' => 300,
+		'interval' => 1,
+	]);
+}
+
 if ($method === 'POST' && $path === '/token') {
 	$form = [];
 	parse_str((string)file_get_contents('php://input'), $form);
 	$seconds = (int)(getenv('FAKE_DRIVE_TOKEN_SECONDS') ?: 3600);
-	if (($form['grant_type'] ?? '') === 'refresh_token') {
+	$grant = $form['grant_type'] ?? '';
+	if ($grant === 'refresh_token') {
 		if (is_file("$root/revoked")) {
 			reply(400, ['error' => 'invalid_grant']);
 		}
 		reply(200, [
 			'access_token' => 'fake-access-test-only',
 			'token_type' => 'Bearer',
+			'expires_in' => $seconds,
+		]);
+	}
+	if ($grant === 'urn:ietf:params:oauth:grant-type:device_code') {
+		if (($form['device_code'] ?? '') !== 'fake-device-code-test-only') {
+			reply(400, ['error' => 'invalid_grant']);
+		}
+		// The owner "consents" on the second poll, so the pending branch of
+		// the ceremony runs at least once.
+		$polls_path = "$root/device-polls";
+		$polls = is_file($polls_path) ? (int)file_get_contents($polls_path) : 0;
+		$polls += 1;
+		file_put_contents($polls_path, (string)$polls);
+		if ($polls < 2) {
+			reply(428, ['error' => 'authorization_pending']);
+		}
+		reply(200, [
+			'access_token' => 'fake-access-test-only',
+			'refresh_token' => 'fake-refresh-test-only',
+			'token_type' => 'Bearer',
+			'scope' => 'https://www.googleapis.com/auth/drive.file',
 			'expires_in' => $seconds,
 		]);
 	}
@@ -100,6 +132,34 @@ if ($method === 'GET' && $path === '/drive/v3/files/generateIds') {
 	$counter += 1;
 	file_put_contents($counter_path, (string)$counter);
 	reply(200, ['ids' => [sprintf('fake0id%013d', $counter)]]);
+}
+
+if ($method === 'POST' && $path === '/drive/v3/files') {
+	$body = json_decode((string)file_get_contents('php://input'), true);
+	if (!is_array($body) || !isset($body['id'], $body['name'], $body['mimeType'])) {
+		reply(400);
+	}
+	$id = $body['id'];
+	$meta_file = meta_path($root, $id);
+	if (is_file($meta_file)) {
+		reply(409);
+	}
+	file_put_contents($meta_file, json_encode([
+		'id' => $id,
+		'name' => $body['name'],
+		'mimeType' => $body['mimeType'],
+		'parents' => $body['parents'] ?? [],
+		'appProperties' => $body['appProperties'] ?? [],
+		'total' => 0,
+		'version' => 1,
+		'complete' => true,
+	]));
+	reply(200, [
+		'id' => $id,
+		'mimeType' => $body['mimeType'],
+		'appProperties' => $body['appProperties'] ?? [],
+		'isAppAuthorized' => true,
+	]);
 }
 
 if ($method === 'POST' && $path === '/upload/drive/v3/files') {

@@ -719,11 +719,8 @@ const createRemoteContext = config => {
 const remoteToken = async context => {
 	const remote = context.remote
 	if (remote.access && Date.now() < remote.accessExpiresMs - 30000) return remote.access
-	const result = await remote.driver.refresh({
-		clientId: remote.connection.clientId,
-		clientSecret: remote.connection.clientSecret,
-		refreshToken: remote.connection.refreshToken,
-	})
+	const { clientId, clientSecret, refreshToken } = remote.connection
+	const result = await remote.driver.refresh({ clientId, clientSecret, refreshToken })
 	remote.access = result.accessToken
 	remote.accessExpiresMs = Date.now() + result.expiresInSeconds * 1000
 	return remote.access

@@ -200,6 +200,73 @@ export const createRemote = ({ request, now, sleep, random, testOrigin }) => {
 		})
 
 	/**
+	 * Protocol A step 6: create the exclusive metadata-only root folder with
+	 * a pre-generated ID. A conflict means the folder already exists and the
+	 * caller validates it instead.
+	 * @param {{token: string, fileId: string, name: string, appProperties: Record<string, string>}} options
+	 */
+	const createFolder = ({ token, fileId, name, appProperties }) => {
+		if (!isFileId(fileId)) fail('folder identity is invalid')
+		return attempt('root folder creation',
+			() => request({
+				url: `${drive}/drive/v3/files?fields=id,mimeType,appProperties,isAppAuthorized`,
+				method: 'POST',
+				headers: {
+					authorization: `Bearer ${token}`,
+					'content-type': 'application/json; charset=UTF-8',
+				},
+				body: JSON.stringify({
+					id: fileId,
+					name,
+					mimeType: 'application/vnd.google-apps.folder',
+					appProperties,
+				}),
+				maxBody: MAXIMUM_RESPONSE_BYTES,
+			}),
+			async response => {
+				if (retryable(response.status)) return undefined
+				if (response.status === 409) return { existing: true }
+				if (response.status !== 200) fail(`root folder creation failed with status ${response.status}`)
+				let payload
+				try { payload = JSON.parse(await text(response)) } catch { fail('root folder creation returned invalid JSON') }
+				if (payload?.id !== fileId ||
+					payload.mimeType !== 'application/vnd.google-apps.folder' ||
+					payload.isAppAuthorized !== true) {
+					fail('created root folder identity does not match')
+				}
+				return { existing: false }
+			})
+	}
+
+	/**
+	 * Protocol D step 3: validate the sealed root directly by ID. A missing
+	 * or unauthorized root is recovery_blocked, never an empty backup.
+	 * @param {{token: string, fileId: string}} options
+	 */
+	const validateFolder = ({ token, fileId }) => {
+		if (!isFileId(fileId)) fail('folder identity is invalid')
+		return attempt('root folder validation',
+			() => request({
+				url: `${drive}/drive/v3/files/${fileId}?fields=id,mimeType,trashed,isAppAuthorized,appProperties`,
+				method: 'GET',
+				headers: { authorization: `Bearer ${token}` },
+				maxBody: MAXIMUM_RESPONSE_BYTES,
+			}),
+			async response => {
+				if (retryable(response.status)) return undefined
+				if (response.status !== 200) fail(`sealed root folder is not reachable: status ${response.status}`)
+				let payload
+				try { payload = JSON.parse(await text(response)) } catch { fail('root folder validation returned invalid JSON') }
+				if (payload?.id !== fileId ||
+					payload.mimeType !== 'application/vnd.google-apps.folder' ||
+					payload.trashed !== false || payload.isAppAuthorized !== true) {
+					fail('sealed root folder identity does not match')
+				}
+				return true
+			})
+	}
+
+	/**
 	 * Protocol B. read(offset, length) supplies exact ciphertext bytes; the
 	 * saved session hooks persist confirmed progress before it is trusted.
 	 * @param {{token: () => Promise<string>, fileId: string, name: string, parent: string, totalBytes: number, appProperties: Record<string, string>, read: (offset: number, length: number) => Uint8Array, session?: {uri: string, save: (uri: string) => void, clear: () => void}, saveOffset: (offset: number) => void}} options
@@ -402,5 +469,14 @@ export const createRemote = ({ request, now, sleep, random, testOrigin }) => {
 		return { version: metadata.version }
 	}
 
-	return { authorize, refresh, fingerprint, generateId, upload, verify: verifyObject }
+	return {
+		authorize,
+		refresh,
+		fingerprint,
+		generateId,
+		createFolder,
+		validateFolder,
+		upload,
+		verify: verifyObject,
+	}
 }

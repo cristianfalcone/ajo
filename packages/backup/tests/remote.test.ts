@@ -266,6 +266,69 @@ describe('upload', () => {
 	})
 })
 
+describe('root folder', () => {
+	const fileId = 'root0folder0id0test0only'
+	const folder = {
+		id: fileId,
+		mimeType: 'application/vnd.google-apps.folder',
+		trashed: false,
+		isAppAuthorized: true,
+		appProperties: { ajo_schema: 'ajo.bkp/v1', ajo_kind: 'root' },
+	}
+
+	it('creates a metadata-only root and reports a conflict as existing', async () => {
+		const { remote } = harness([
+			{
+				status: 200,
+				match: call => {
+					expect(call.method).toBe('POST')
+					expect(call.url).toContain('/drive/v3/files?fields=')
+					expect(String(call.body)).toContain('application/vnd.google-apps.folder')
+				},
+				body: JSON.stringify(folder),
+			},
+			{ status: 409 },
+		])
+		expect(await remote.createFolder({
+			token: 'access-test-only',
+			fileId,
+			name: 'ajo-backups',
+			appProperties: folder.appProperties,
+		})).toEqual({ existing: false })
+		expect(await remote.createFolder({
+			token: 'access-test-only',
+			fileId,
+			name: 'ajo-backups',
+			appProperties: folder.appProperties,
+		})).toEqual({ existing: true })
+	})
+
+	it('rejects a created folder whose identity does not match', async () => {
+		const { remote } = harness([
+			{ status: 200, body: JSON.stringify({ ...folder, isAppAuthorized: false }) },
+		])
+		await expect(remote.createFolder({
+			token: 'access-test-only',
+			fileId,
+			name: 'ajo-backups',
+			appProperties: {},
+		})).rejects.toThrow('identity does not match')
+	})
+
+	it('validates the sealed root by exact identity', async () => {
+		const { remote } = harness([
+			{ status: 200, body: JSON.stringify(folder) },
+			{ status: 200, body: JSON.stringify({ ...folder, trashed: true }) },
+			{ status: 404 },
+		])
+		expect(await remote.validateFolder({ token: 'access-test-only', fileId })).toBe(true)
+		await expect(remote.validateFolder({ token: 'access-test-only', fileId }))
+			.rejects.toThrow('identity does not match')
+		await expect(remote.validateFolder({ token: 'access-test-only', fileId }))
+			.rejects.toThrow('not reachable')
+	})
+})
+
 describe('verify', () => {
 	const parent = 'root0folder0id0test0only'
 	const fileId = 'unit0file0id0test0only'

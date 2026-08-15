@@ -383,6 +383,7 @@ chown() {
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/app-vhost" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/app-launch" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/app-resume" | \
+				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/backup-connect" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/app-boundary" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/ops-agent" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/contain-apps" | \
@@ -1212,6 +1213,50 @@ set -e
 	fail 'the launcher accepts a malformed --bkp capability'
 grep -Fqx 'app-launch: the only capability flags are --ops and --bkp' "$stderr_file" ||
 	fail 'the launcher rejects a malformed backup capability for the wrong reason'
+
+# The connect ceremony is the one deliberate podman run beside the launcher:
+# a one-shot, foreground, owner-invoked entry with a narrower posture than
+# any workload -- these contracts pin that posture.
+backup_connect=$guest_root/usr/local/libexec/ajo/backup-connect
+[ -f "$backup_connect" ] && [ -x "$backup_connect" ] ||
+	fail 'sealed image backup connect ceremony is missing or not executable'
+grep -Fq -- '--mount type=bind,src=/var/lib/ajo-bkp,dst=/ajo/bkp' "$backup_connect" ||
+	fail 'the connect ceremony does not mount the private backup root'
+grep -Fq 'src=/var/lib/ajo-data' "$backup_connect" &&
+	fail 'the connect ceremony mounts tenant data' || :
+grep -Fq 'src=/var/lib/ajo-state' "$backup_connect" &&
+	fail 'the connect ceremony mounts shared state' || :
+grep -Fq -- '--entrypoint /bin/ajo-engine' "$backup_connect" &&
+	grep -Fq '"$image" /connect' "$backup_connect" ||
+	fail 'the connect ceremony does not run the sealed connect entry'
+for connect_hardening in '--read-only' '--cap-drop=ALL' 'no-new-privileges'; do
+	grep -Fq -- "$connect_hardening" "$backup_connect" ||
+		fail "the connect ceremony drops $connect_hardening from its posture"
+done
+set +e
+"$backup_connect" localhost/bkp:v1 > "$stdout_file" 2> "$stderr_file"
+connect_no_env_status=$?
+set -e
+[ "$connect_no_env_status" -eq 1 ] ||
+	fail 'the connect ceremony runs without the operator identity env file'
+grep -q 'AJO_BKP_CLIENT_ID' "$stderr_file" ||
+	fail 'the connect ceremony does not name the missing client identity'
+set +e
+"$backup_connect" 'bad image' > "$stdout_file" 2> "$stderr_file"
+connect_bad_image_status=$?
+set -e
+[ "$connect_bad_image_status" -eq 1 ] ||
+	fail 'the connect ceremony accepts an invalid image reference'
+grep -Fqx 'backup-connect: refusing an invalid image reference' "$stderr_file" ||
+	fail 'the connect ceremony rejects an invalid image for the wrong reason'
+
+backup_connect_source=$script_dir/../packages/backup/runtime/connect.ajo.js
+[ -f "$backup_connect_source" ] ||
+	fail 'the sealed backup connect source is missing'
+grep -Fq 'sealed.permissionId !== permissionId' "$backup_connect_source" ||
+	fail 'a reconnection does not pin the sealed Google account fingerprint'
+grep -Fq 'driver.verify({' "$backup_connect_source" ||
+	fail 'the connect ceremony does not prove the target with a verified probe'
 
 backup_coordinator_source=$script_dir/../packages/backup/runtime/coordinator.ajo.js
 [ -f "$backup_coordinator_source" ] ||

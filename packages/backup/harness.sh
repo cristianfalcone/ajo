@@ -406,16 +406,22 @@ RECIPIENT=$(age-keygen -y "$IDENTITY")
 
 if grep -Fq '"fs": {"roots": ["/ajo/data", "/ajo/bkp", "/ajo/state/bkp"]}' \
 	"$PACKAGE/runtime/coordinator.descriptor.json" &&
+	grep -Fq '"fs": {"roots": ["/ajo/bkp"]}' \
+	"$PACKAGE/runtime/connect.descriptor.json" &&
 	"$COMPILER" --input "$PACKAGE/runtime/coordinator.descriptor.json" \
 	--output "$WORLD/coordinator" > "$TMP/compiler-coordinator.out" 2> "$TMP/compiler-coordinator.err" &&
 	"$COMPILER" --input "$PACKAGE/runtime/restore-proof.descriptor.json" \
 	--output "$WORLD/restore-proof" > "$TMP/compiler-restore.out" 2> "$TMP/compiler-restore.err" &&
-	[ -f "$WORLD/coordinator/manifest.json" ] && [ -f "$WORLD/restore-proof/manifest.json" ]; then
-	pass '00 coordinator roots and both artifacts seal'
+	"$COMPILER" --input "$PACKAGE/runtime/connect.descriptor.json" \
+	--output "$WORLD/connect" > "$TMP/compiler-connect.out" 2> "$TMP/compiler-connect.err" &&
+	[ -f "$WORLD/coordinator/manifest.json" ] && [ -f "$WORLD/restore-proof/manifest.json" ] &&
+	[ -f "$WORLD/connect/manifest.json" ]; then
+	pass '00 coordinator roots and all three artifacts seal'
 else
 	sed -n '1,200p' "$TMP/compiler-coordinator.err" >&2
 	sed -n '1,200p' "$TMP/compiler-restore.err" >&2
-	fatal '00 coordinator roots and both artifacts seal'
+	sed -n '1,200p' "$TMP/compiler-connect.err" >&2
+	fatal '00 coordinator roots and all three artifacts seal'
 fi
 
 sqlite3 "$WORLD/ajo/data/alpha/main.sqlite" \
@@ -821,10 +827,43 @@ FAKE_DRIVE_ROOT=$FAKE_ROOT FAKE_DRIVE_TOKEN_SECONDS=2 \
 	> "$TMP/fake-drive.log" 2>&1 &
 FAKE_DRIVE_PID=$!
 wait_for 'fake drive responds' fake_drive_ready || fatal '09 fake drive server starts'
-printf 'ajo.bkp.drive/v1\nclient_id\tclient-test-only\nclient_secret\tsecret-test-only\nrefresh_token\trefresh-test-only\npermission_id\tfake-permission-test-only\nroot_id\troot0folder0id0test0only\n' \
-	> "$WORLD/ajo/bkp/drive.tsv"
-chmod 0600 "$WORLD/ajo/bkp/drive.tsv"
 DRIVE_ORIGIN=http://127.0.0.1:$FAKE_PORT
+
+# The connection record is sealed by the real ceremony: device flow against
+# the fake, account fingerprint, root folder creation, and one probe object
+# surviving the exact upload-then-full-readback path.
+run_connect() {
+	(
+		trap - 0 1 2 15
+		export AJO_BKP_CLIENT_ID=client-test-only
+		export AJO_BKP_CLIENT_SECRET=secret-test-only
+		export AJO_BKP_TEST_DRIVE_ORIGIN=$DRIVE_ORIGIN
+		# shellcheck disable=SC2016
+		exec unshare -Urpf -m sh -c \
+			'mount -o bind /dev/random "$1/dev/random" && mount -o bind /dev/urandom "$1/dev/urandom" && mount -t proc proc "$1/proc" && exec chroot "$1" /bin/ajo-engine /connect' \
+			ajo-backup-connect "$WORLD"
+	) > "$TMP/connect.log" 2>&1
+}
+
+if run_connect &&
+	grep -F '[ajo] backup target connected' "$TMP/connect.log" >/dev/null 2>&1 &&
+	grep -F 'enter code FAKE-CODE' "$TMP/connect.log" >/dev/null 2>&1 &&
+	[ "$(cat "$FAKE_ROOT/device-polls")" -ge 2 ] &&
+	grep -Fx "permission_id${TAB}fake-permission-test-only" "$WORLD/ajo/bkp/drive.tsv" >/dev/null 2>&1 &&
+	grep -Fx "refresh_token${TAB}fake-refresh-test-only" "$WORLD/ajo/bkp/drive.tsv" >/dev/null 2>&1; then
+	CONNECT_ROOT_ID=$(descriptor_value "$WORLD/ajo/bkp/drive.tsv" root_id)
+	if [ -f "$FAKE_ROOT/meta/$CONNECT_ROOT_ID.json" ] &&
+		grep -F 'google-apps.folder' "$FAKE_ROOT/meta/$CONNECT_ROOT_ID.json" >/dev/null 2>&1; then
+		pass '09a the connect ceremony walks the device flow, seals the record, and proves the target with a probe'
+	else
+		sed -n '1,120p' "$TMP/connect.log" >&2
+		fail_assert '09a the connect ceremony did not create the sealed root folder'
+	fi
+else
+	sed -n '1,120p' "$TMP/connect.log" >&2
+	sed -n '1,40p' "$TMP/fake-drive.log" >&2
+	fail_assert '09a the connect ceremony walks the device flow, seals the record, and proves the target with a probe'
+fi
 
 # The mirror comparison joins the wait: a generation rotating in the same
 # instant binds a fresh unverified ledger, so one late sample must not
@@ -876,4 +915,4 @@ if [ "$FAILURES" -ne 0 ]; then
 	printf '[ajo] [error] backup harness failed: %s assertion(s)\n' "$FAILURES" >&2
 	exit 1
 fi
-printf '[ajo] backup harness passed: 19 assertions\n'
+printf '[ajo] backup harness passed: 20 assertions\n'
