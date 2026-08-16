@@ -380,15 +380,17 @@ export const createRemote = ({ request, now, sleep, random, testOrigin }) => {
 			saveOffset(0)
 			return true
 		}
+		// Content-Length belongs to the engine, which derives it from the
+		// exact body it sends; a caller-supplied copy is a reserved header.
 		const probe = () => attempt('session status probe',
 			async () => request({
 				url: sessionUri,
 				method: 'PUT',
 				headers: {
 					authorization: `Bearer ${await token()}`,
-					'content-length': '0',
 					'content-range': `bytes */${totalBytes}`,
 				},
+				body: new Uint8Array(0),
 				maxBody: MAXIMUM_RESPONSE_BYTES,
 			}),
 			response => {
@@ -440,7 +442,6 @@ export const createRemote = ({ request, now, sleep, random, testOrigin }) => {
 					method: 'PUT',
 					headers: {
 						authorization: `Bearer ${await token()}`,
-						'content-length': String(length),
 						'content-range': `bytes ${start}-${start + length - 1}/${totalBytes}`,
 					},
 					body: bytes,
@@ -497,13 +498,13 @@ export const createRemote = ({ request, now, sleep, random, testOrigin }) => {
 			const start = read
 			const end = Math.min(start + CHUNK_BYTES, expected.size) - 1
 			const outcome = await attempt('verification readback',
+				// The engine always negotiates identity encoding itself.
 				async () => request({
 					url: `${drive}/drive/v3/files/${expected.id}?alt=media`,
 					method: 'GET',
 					headers: {
 						authorization: `Bearer ${await token()}`,
 						range: `bytes=${start}-${end}`,
-						'accept-encoding': 'identity',
 					},
 					maxBody: MAXIMUM_RESPONSE_BYTES,
 				}),

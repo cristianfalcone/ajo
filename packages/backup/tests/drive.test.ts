@@ -42,20 +42,22 @@ const granted = {
 }
 
 describe('origins', () => {
-	it('defaults to Google and accepts only loopback overrides', () => {
+	it('defaults to Google and accepts only the two harness addresses', () => {
 		expect(driveOrigin(undefined)).toBe('https://www.googleapis.com')
 		expect(accountOrigin(undefined)).toBe('https://oauth2.googleapis.com')
 		expect(driveOrigin('http://127.0.0.1:8931')).toBe('http://127.0.0.1:8931')
+		expect(driveOrigin('http://192.0.3.1:8931')).toBe('http://192.0.3.1:8931')
 	})
 
 	it.each([
 		'https://127.0.0.1:8931',
 		'http://localhost:8931',
 		'http://127.0.0.1:8931/path',
+		'http://192.0.3.2:8931',
 		'http://evil.example',
 		'',
 	])('rejects override %s', override => {
-		expect(() => driveOrigin(override)).toThrow('must be http://127.0.0.1:<port>')
+		expect(() => driveOrigin(override)).toThrow('a Drive origin override must be')
 	})
 })
 

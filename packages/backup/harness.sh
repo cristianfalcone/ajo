@@ -257,12 +257,8 @@ start_coordinator() {
 		export AJO_BKP_RECIPIENT=$RECIPIENT
 		export AJO_BKP_CADENCE_SECONDS=$CADENCE_SECONDS
 		export AJO_BKP_GENERATION_SECONDS=$GENERATION_SECONDS
-		if [ -n "$DRIVE_ORIGIN" ]; then
-			# The export is deliberately local to this launch subshell.
-			# shellcheck disable=SC2030
-			export AJO_BKP_TEST_DRIVE_ORIGIN=$DRIVE_ORIGIN
-		fi
 		if [ -n "$RETAIN_GENERATIONS" ]; then
+			# The export is deliberately local to this launch subshell.
 			# shellcheck disable=SC2030
 			export AJO_BKP_RETAIN_GENERATIONS=$RETAIN_GENERATIONS
 		fi
@@ -270,6 +266,18 @@ start_coordinator() {
 		# A fresh procfs in an own pid namespace, never a bind of the host
 		# /proc: masked host submounts make that bind fail with EINVAL on
 		# some kernels, and the engine only needs its own /proc/self.
+		if [ -n "$DRIVE_ORIGIN" ]; then
+			# The engine's egress boundary refuses every reserved range, so
+			# the fake cannot live on loopback for the engine's eyes. A
+			# private network namespace assigns 192.0.3.1 locally and runs
+			# its own fake inside; the address never leaves the namespace.
+			# shellcheck disable=SC2030
+			export AJO_BKP_TEST_DRIVE_ORIGIN=http://192.0.3.1:$FAKE_PORT
+			# shellcheck disable=SC2016
+			exec unshare -Urnpf -m sh -c \
+				'export PATH=/usr/sbin:/sbin:$PATH; ip link set lo up && ip addr add 192.0.3.1/32 dev lo && FAKE_DRIVE_ROOT="$2" FAKE_DRIVE_TOKEN_SECONDS=2 php -S "192.0.3.1:$3" "$4/tests/fake-drive.php" > "$2/namespace-fake.log" 2>&1 & tries=0; until wget -q -O /dev/null "http://192.0.3.1:$3/drive/v3/about" 2>/dev/null; do tries=$((tries + 1)); [ "$tries" -lt 100 ] || exit 1; sleep 0.05; done; mount -o bind /dev/random "$1/dev/random" && mount -o bind /dev/urandom "$1/dev/urandom" && mount -t proc proc "$1/proc" && exec chroot "$1" /bin/ajo-engine /coordinator' \
+				ajo-backup-harness "$WORLD" "$FAKE_ROOT" "$FAKE_PORT" "$PACKAGE"
+		fi
 		# shellcheck disable=SC2016
 		exec unshare -Urpf -m sh -c \
 			'mount -o bind /dev/random "$1/dev/random" && mount -o bind /dev/urandom "$1/dev/urandom" && mount -t proc proc "$1/proc" && exec chroot "$1" /bin/ajo-engine /coordinator' \
@@ -405,6 +413,8 @@ done
 for command in age age-keygen chroot cmp find grep mount node php readlink sha256sum sqlite3 stat unshare wget; do
 	command -v "$command" >/dev/null 2>&1 || fatal "00 $command is available"
 done
+PATH="/usr/sbin:/sbin:$PATH" command -v ip >/dev/null 2>&1 ||
+	fatal '00 ip is available for the fake namespace'
 
 TMP=$(mktemp -d /tmp/ajo-backup-harness.XXXXXX)
 TMP_ID=$(stat -c '%d:%i' "$TMP")
@@ -851,17 +861,19 @@ run_connect() {
 		trap - 0 1 2 15
 		export AJO_BKP_CLIENT_ID=client-test-only
 		export AJO_BKP_CLIENT_SECRET=secret-test-only
-		# Each ceremony subshell carries its own copy of the fake origin.
+		# The ceremony engine obeys the same egress boundary as the
+		# coordinator, so it gets the same private namespace and in-namespace
+		# fake at 192.0.3.1.
 		# shellcheck disable=SC2031
-		export AJO_BKP_TEST_DRIVE_ORIGIN=$DRIVE_ORIGIN
+		export AJO_BKP_TEST_DRIVE_ORIGIN=http://192.0.3.1:$FAKE_PORT
 		if [ -n "${CONNECT_PIN_ACCOUNT:-}" ]; then
 			export AJO_BKP_PIN_ACCOUNT=$CONNECT_PIN_ACCOUNT
 			export AJO_BKP_PIN_ROOT=$CONNECT_PIN_ROOT
 		fi
 		# shellcheck disable=SC2016
-		exec unshare -Urpf -m sh -c \
-			'mount -o bind /dev/random "$1/dev/random" && mount -o bind /dev/urandom "$1/dev/urandom" && mount -t proc proc "$1/proc" && exec chroot "$1" /bin/ajo-engine /connect' \
-			ajo-backup-connect "$WORLD"
+		exec unshare -Urnpf -m sh -c \
+			'export PATH=/usr/sbin:/sbin:$PATH; ip link set lo up && ip addr add 192.0.3.1/32 dev lo && FAKE_DRIVE_ROOT="$2" FAKE_DRIVE_TOKEN_SECONDS=2 php -S "192.0.3.1:$3" "$4/tests/fake-drive.php" > "$2/namespace-fake.log" 2>&1 & tries=0; until wget -q -O /dev/null "http://192.0.3.1:$3/drive/v3/about" 2>/dev/null; do tries=$((tries + 1)); [ "$tries" -lt 100 ] || exit 1; sleep 0.05; done; mount -o bind /dev/random "$1/dev/random" && mount -o bind /dev/urandom "$1/dev/urandom" && mount -t proc proc "$1/proc" && exec chroot "$1" /bin/ajo-engine /connect' \
+			ajo-backup-connect "$WORLD" "$FAKE_ROOT" "$FAKE_PORT" "$PACKAGE"
 	) > "$TMP/connect.log" 2>&1
 }
 

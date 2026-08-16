@@ -49,15 +49,19 @@ export const isSessionUri = (uri, origin) => {
 }
 
 /**
- * The production adapter talks only to Google. A test origin is accepted
- * exclusively on plain loopback, so the escape valve cannot point a
- * production coordinator at a remote impostor.
+ * The production adapter talks only to Google. A test origin is accepted at
+ * exactly two addresses: plain loopback (scripted transports), and
+ * 192.0.3.1 -- the one address the harness assigns inside its private
+ * network namespace, public-shaped only because the engine's egress
+ * boundary refuses every reserved range. The valve still cannot aim the
+ * coordinator at an arbitrary host.
  * @param {unknown} override
  */
 export const driveOrigin = override => {
 	if (override === undefined) return 'https://www.googleapis.com'
-	if (typeof override !== 'string' || !/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(override)) {
-		fail('a Drive origin override must be http://127.0.0.1:<port>')
+	if (typeof override !== 'string' ||
+		!/^http:\/\/(127\.0\.0\.1|192\.0\.3\.1):[1-9][0-9]{0,4}$/.test(override)) {
+		fail('a Drive origin override must be http://127.0.0.1:<port> or http://192.0.3.1:<port>')
 	}
 	return override
 }
