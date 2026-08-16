@@ -384,6 +384,7 @@ chown() {
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/app-launch" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/app-resume" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/backup-connect" | \
+				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/backup-kit" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/app-boundary" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/ops-agent" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/contain-apps" | \
@@ -1253,6 +1254,32 @@ set -e
 grep -Fqx 'backup-connect: refusing an invalid image reference' "$stderr_file" ||
 	fail 'the connect ceremony rejects an invalid image for the wrong reason'
 
+# The kit is the offline recovery identity. Its one hard contract: no host
+# credential ever enters it -- a kit is stored outside every boundary the
+# host enforces, and the refresh token dies with the host by design.
+backup_kit=$guest_root/usr/local/libexec/ajo/backup-kit
+[ -f "$backup_kit" ] && [ -x "$backup_kit" ] ||
+	fail 'sealed image backup kit generator is missing or not executable'
+grep -Fq 'refresh_token' "$backup_kit" &&
+	fail 'the recovery kit carries a host credential' || :
+grep -Fq 'ajo.bkp.kit/v1' "$backup_kit" ||
+	fail 'the recovery kit does not declare its schema'
+for kit_field in client_id client_secret permission_id root_id \
+	writer_public_key_ed25519 age_recipient; do
+	grep -Fq "$kit_field" "$backup_kit" ||
+		fail "the recovery kit omits $kit_field"
+done
+set +e
+"$backup_kit" > "$stdout_file" 2> "$stderr_file"
+kit_no_record_status=$?
+set -e
+[ "$kit_no_record_status" -eq 1 ] ||
+	fail 'the kit generator runs without a sealed connection'
+grep -Fq 'run backup-connect first' "$stderr_file" ||
+	fail 'the kit generator does not name the missing sealed connection'
+[ ! -s "$stdout_file" ] ||
+	fail 'a refused kit generation wrote to stdout'
+
 backup_connect_source=$script_dir/../packages/backup/runtime/connect.ajo.js
 [ -f "$backup_connect_source" ] ||
 	fail 'the sealed backup connect source is missing'
@@ -1260,6 +1287,10 @@ grep -Fq 'sealed.permissionId !== permissionId' "$backup_connect_source" ||
 	fail 'a reconnection does not pin the sealed Google account fingerprint'
 grep -Fq 'driver.verify({' "$backup_connect_source" ||
 	fail 'the connect ceremony does not prove the target with a verified probe'
+grep -Fq 'AJO_BKP_PIN_ACCOUNT' "$backup_connect_source" ||
+	fail 'a fresh host cannot recover with the kit pins'
+grep -Fq 'recovery pins are for a fresh host' "$backup_connect_source" ||
+	fail 'recovery pins do not refuse to shadow an existing sealed record'
 
 backup_coordinator_source=$script_dir/../packages/backup/runtime/coordinator.ajo.js
 [ -f "$backup_coordinator_source" ] ||

@@ -120,7 +120,13 @@ if ($method === 'POST' && $path === '/token') {
 }
 
 if ($method === 'GET' && $path === '/drive/v3/about') {
-	reply(200, ['user' => ['me' => true, 'permissionId' => 'fake-permission-test-only']]);
+	// The permission knob impersonates a consent completed by a different
+	// Google account, so pinned reconnection must refuse it.
+	$permission = 'fake-permission-test-only';
+	if (is_file("$root/permission")) {
+		$permission = trim((string)file_get_contents("$root/permission"));
+	}
+	reply(200, ['user' => ['me' => true, 'permissionId' => $permission]]);
 }
 
 if ($method === 'GET' && $path === '/drive/v3/files/generateIds') {

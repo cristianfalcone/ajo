@@ -323,8 +323,15 @@ spool_pairs_complete() {
 restore_generation() {
 	restore_dir=$1
 	restore_parent=
-	restore_public_key=$(descriptor_value "$WORLD/ajo/state/bkp/last.tsv" writer_public_key_ed25519) || return 1
-	restore_writer_key_id=$(descriptor_value "$WORLD/ajo/state/bkp/last.tsv" writer_key_id) || return 1
+	# A lost-host drill restores chains signed by the PREVIOUS writer, whose
+	# public key survives only in the recovery kit; the overrides carry it.
+	if [ -n "${RESTORE_PUBLIC_KEY:-}" ] && [ -n "${RESTORE_WRITER_KEY_ID:-}" ]; then
+		restore_public_key=$RESTORE_PUBLIC_KEY
+		restore_writer_key_id=$RESTORE_WRITER_KEY_ID
+	else
+		restore_public_key=$(descriptor_value "$WORLD/ajo/state/bkp/last.tsv" writer_public_key_ed25519) || return 1
+		restore_writer_key_id=$(descriptor_value "$WORLD/ajo/state/bkp/last.tsv" writer_key_id) || return 1
+	fi
 	restore_expected_sequence=0
 	restore_app=
 	restore_file=
@@ -847,6 +854,10 @@ run_connect() {
 		# Each ceremony subshell carries its own copy of the fake origin.
 		# shellcheck disable=SC2031
 		export AJO_BKP_TEST_DRIVE_ORIGIN=$DRIVE_ORIGIN
+		if [ -n "${CONNECT_PIN_ACCOUNT:-}" ]; then
+			export AJO_BKP_PIN_ACCOUNT=$CONNECT_PIN_ACCOUNT
+			export AJO_BKP_PIN_ROOT=$CONNECT_PIN_ROOT
+		fi
 		# shellcheck disable=SC2016
 		exec unshare -Urpf -m sh -c \
 			'mount -o bind /dev/random "$1/dev/random" && mount -o bind /dev/urandom "$1/dev/urandom" && mount -t proc proc "$1/proc" && exec chroot "$1" /bin/ajo-engine /connect' \
@@ -1044,8 +1055,71 @@ else
 fi
 stop_coordinator
 
+# --- Lost host: the kit pins recover access; the pre-loss point survives --
+
+KIT_ROOT_ID=$(descriptor_value "$WORLD/ajo/bkp/drive.tsv" root_id) ||
+	fatal '12 the sealed connection names no root folder'
+KIT_WRITER_KEY=$(descriptor_value "$WORLD/ajo/state/bkp/last.tsv" writer_public_key_ed25519) ||
+	fatal '12 the projection names no writer public key for the kit'
+KIT_WRITER_KEY_ID=$(descriptor_value "$WORLD/ajo/state/bkp/last.tsv" writer_key_id) ||
+	fatal '12 the projection names no writer key id for the kit'
+PRE_LOSS_DESCRIPTOR=$(descriptors_for closed | tail -n 1)
+[ -n "$PRE_LOSS_DESCRIPTOR" ] || fatal '12 no pre-loss closed chain exists'
+PRE_LOSS_GEN=${PRE_LOSS_DESCRIPTOR%/*}
+PRE_LOSS_GEN_NAME=${PRE_LOSS_GEN##*/}
+PRE_LOSS_HASH=$(descriptor_value "$PRE_LOSS_DESCRIPTOR" result_image_sha256) ||
+	fatal '12 the pre-loss chain names no result hash'
+
+printf 'imposter-permission-test-only' > "$FAKE_ROOT/permission"
+CONNECT_PIN_ACCOUNT=fake-permission-test-only
+CONNECT_PIN_ROOT=$KIT_ROOT_ID
+rm -f "$WORLD/ajo/bkp/drive.tsv"
+if ! run_connect &&
+	grep -F 'different Google account' "$TMP/connect.log" >/dev/null 2>&1 &&
+	[ ! -e "$WORLD/ajo/bkp/drive.tsv" ]; then
+	pass '12 a pinned recovery refuses a consent completed by another account before sealing anything'
+else
+	sed -n '1,80p' "$TMP/connect.log" >&2
+	fail_assert '12 a pinned recovery refuses a consent completed by another account before sealing anything'
+fi
+rm -f "$FAKE_ROOT/permission"
+
+# Total local loss: spool, ledgers, writer keys, and the sealed record all
+# vanish with the host. Only the kit pins and the remote catalog survive.
+find "$WORLD/ajo/bkp" -mindepth 1 -delete
+RETAIN_GENERATIONS=
+if run_connect &&
+	grep -F '[ajo] backup target connected' "$TMP/connect.log" >/dev/null 2>&1 &&
+	grep -Fx "root_id${TAB}$KIT_ROOT_ID" "$WORLD/ajo/bkp/drive.tsv" >/dev/null 2>&1 &&
+	start_coordinator && wait_longer 'fresh baselines drain after recovery' spool_drained_off_host; then
+	RESTORE_KIT_DIR=$TMP/kit-restore
+	find "$WORLD/ajo/restore" -mindepth 1 -maxdepth 1 -type f -delete
+	RESTORED=
+	if node "$PACKAGE/tests/restore-remote.mjs" "$DRIVE_ORIGIN" "$KIT_ROOT_ID" \
+		"$CLOSED_SRC" "$PRE_LOSS_GEN_NAME" "$RESTORE_KIT_DIR" fake-access-test-only \
+		> "$TMP/kit-restore.out" 2> "$TMP/kit-restore.err" &&
+		RESTORE_PUBLIC_KEY=$KIT_WRITER_KEY RESTORE_WRITER_KEY_ID=$KIT_WRITER_KEY_ID \
+			restore_generation "$RESTORE_KIT_DIR" && [ -f "$RESTORED" ] &&
+		KIT_RESTORED_HASH=$(sha256sum "$RESTORED" | awk '{ print $1 }') &&
+		[ -n "$KIT_RESTORED_HASH" ] && [ "$KIT_RESTORED_HASH" = "$PRE_LOSS_HASH" ]; then
+		pass '12b after total local loss the kit pins recover the target and the pre-loss point restores'
+	else
+		sed -n '1,80p' "$TMP/kit-restore.err" >&2
+		sed -n '1,80p' "$TMP/verify-descriptor.err" >&2
+		sed -n '1,80p' "$TMP/age.err" >&2
+		fail_assert '12b after total local loss the kit pins recover the target and the pre-loss point restores'
+	fi
+else
+	sed -n '1,80p' "$TMP/connect.log" >&2
+	sed -n '1,240p' "$CURRENT_LOG" >&2
+	fail_assert '12b after total local loss the kit pins recover the target and the pre-loss point restores'
+fi
+CONNECT_PIN_ACCOUNT=
+CONNECT_PIN_ROOT=
+stop_coordinator
+
 if [ "$FAILURES" -ne 0 ]; then
 	printf '[ajo] [error] backup harness failed: %s assertion(s)\n' "$FAILURES" >&2
 	exit 1
 fi
-printf '[ajo] backup harness passed: 23 assertions\n'
+printf '[ajo] backup harness passed: 25 assertions\n'

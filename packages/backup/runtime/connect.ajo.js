@@ -39,7 +39,21 @@ const connect = async () => {
 	if (app.argv.length) fail('the backup connect ceremony does not accept arguments')
 	const [clientId, clientSecret] =
 		['AJO_BKP_CLIENT_ID', 'AJO_BKP_CLIENT_SECRET'].map(requireToken)
-	const sealed = existing()
+	let sealed = existing()
+	// A fresh host recovering from total loss has no sealed record; the
+	// recovery kit's pins take its place, so the account and the root are
+	// still required to match what the lost host was bound to.
+	const pinnedAccount = app.env('AJO_BKP_PIN_ACCOUNT')
+	const pinnedRoot = app.env('AJO_BKP_PIN_ROOT')
+	if ((pinnedAccount === undefined) !== (pinnedRoot === undefined)) {
+		fail('recovery pins require both AJO_BKP_PIN_ACCOUNT and AJO_BKP_PIN_ROOT')
+	}
+	if (pinnedAccount !== undefined) {
+		if (sealed) fail('recovery pins are for a fresh host; a sealed record already exists')
+		const account = requireToken('AJO_BKP_PIN_ACCOUNT')
+		const root = requireToken('AJO_BKP_PIN_ROOT')
+		sealed = { clientId, clientSecret, refreshToken: '', permissionId: account, rootId: root }
+	}
 	const driver = createRemote({
 		request: async ({ url, method, headers, body, maxBody }) => {
 			const response = await fetch(url, { method, headers, body, maxBody, redirect: 'manual' })

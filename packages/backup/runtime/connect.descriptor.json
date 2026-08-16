@@ -5,7 +5,7 @@
 	"migrations": [],
 	"env": {
 		"required": ["AJO_BKP_CLIENT_ID", "AJO_BKP_CLIENT_SECRET"],
-		"optional": ["AJO_BKP_TEST_DRIVE_ORIGIN"]
+		"optional": ["AJO_BKP_PIN_ACCOUNT", "AJO_BKP_PIN_ROOT", "AJO_BKP_TEST_DRIVE_ORIGIN"]
 	},
 	"data": {"required": false},
 	"fs": {"roots": ["/ajo/bkp"]},
