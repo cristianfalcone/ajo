@@ -234,6 +234,36 @@ if ($method === 'PUT' && preg_match('#^/upload/session/([0-9a-f]{16})$#', (strin
 	reply(308, [], ['Range' => "bytes=0-$end"]);
 }
 
+if ($method === 'GET' && $path === '/drive/v3/files') {
+	// files.list scoped to one parent, paginated in small pages so a client
+	// that drops a nextPageToken misses objects and fails its closure.
+	$q = (string)($query['q'] ?? '');
+	if (!preg_match("/^'([A-Za-z0-9_-]{10,128})' in parents and trashed = false$/", $q, $parts)) {
+		reply(400);
+	}
+	$parent = $parts[1];
+	$ids = [];
+	foreach (glob("$root/meta/*.json") as $meta_file) {
+		$meta = json_decode((string)file_get_contents($meta_file), true);
+		if (in_array($parent, $meta['parents'] ?? [], true) && ($meta['complete'] ?? false)) {
+			$ids[] = $meta['id'];
+		}
+	}
+	sort($ids);
+	$page_size = 2;
+	$offset = (int)($query['pageToken'] ?? 0);
+	$slice = array_slice($ids, $offset, $page_size);
+	$files = [];
+	foreach ($slice as $id) {
+		$files[] = file_payload($root, load_meta($root, $id));
+	}
+	$payload = ['incompleteSearch' => false, 'files' => $files];
+	if ($offset + $page_size < count($ids)) {
+		$payload['nextPageToken'] = (string)($offset + $page_size);
+	}
+	reply(200, $payload);
+}
+
 if ($method === 'GET' && preg_match('#^/drive/v3/files/([A-Za-z0-9_-]+)$#', (string)$path, $found)) {
 	$id = $found[1];
 	$meta = load_meta($root, $id);

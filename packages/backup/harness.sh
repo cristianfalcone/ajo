@@ -915,8 +915,62 @@ else
 fi
 
 stop_coordinator
+
+# --- Off-host restore: a point reconstructed purely from the catalog ------
+
+RESTORE_SRC=
+RESTORE_GEN=
+for restore_candidate in $(find "$WORLD/ajo/bkp/remote" -mindepth 2 -maxdepth 2 -type d -print | sort); do
+	restore_ledgers=$(find "$restore_candidate" -maxdepth 1 -type f -name '*.tsv' -print | wc -l | tr -d ' ')
+	[ "$restore_ledgers" -ge 2 ] || continue
+	restore_unverified=0
+	find "$restore_candidate" -maxdepth 1 -type f -name '*.tsv' -print > "$TMP/restore-ledgers"
+	while IFS= read -r restore_ledger; do
+		grep -Fx "verified${TAB}1" "$restore_ledger" >/dev/null 2>&1 ||
+			restore_unverified=$((restore_unverified + 1))
+	done < "$TMP/restore-ledgers"
+	[ "$restore_unverified" -eq 0 ] || continue
+	restore_src_dir=${restore_candidate%/*}
+	restore_gen_name=${restore_candidate##*/}
+	restore_src_name=${restore_src_dir##*/}
+	restore_spool_count=$(find "$WORLD/ajo/bkp/spool/$restore_src_name/$restore_gen_name" \
+		-maxdepth 1 -type f -name '*.unit.tsv' -print 2>/dev/null | wc -l | tr -d ' ')
+	[ "$restore_spool_count" -eq "$restore_ledgers" ] || continue
+	RESTORE_SRC=$restore_src_name
+	RESTORE_GEN=$restore_gen_name
+	break
+done
+[ -n "$RESTORE_SRC" ] || fatal '10 no fully verified multi-unit generation exists to restore'
+
+RESTORE_REMOTE_DIR=$TMP/remote-restore
+RESTORE_ROOT_ID=$(descriptor_value "$WORLD/ajo/bkp/drive.tsv" root_id) ||
+	fatal '10 the sealed connection names no root folder'
+find "$WORLD/ajo/restore" -mindepth 1 -maxdepth 1 -type f -delete
+RESTORED=
+if node "$PACKAGE/tests/restore-remote.mjs" "$DRIVE_ORIGIN" "$RESTORE_ROOT_ID" \
+	"$RESTORE_SRC" "$RESTORE_GEN" "$RESTORE_REMOTE_DIR" fake-access-test-only \
+	> "$TMP/restore-remote.out" 2> "$TMP/restore-remote.err" &&
+	grep -q '^restored_units	[2-9]' "$TMP/restore-remote.out" &&
+	restore_generation "$RESTORE_REMOTE_DIR" && [ -f "$RESTORED" ]; then
+	REMOTE_LAST=$(find "$RESTORE_REMOTE_DIR" -maxdepth 1 -type f -name '*.unit.tsv' -print | sort | tail -n 1)
+	REMOTE_CHAIN=$(descriptor_value "$REMOTE_LAST" result_image_sha256)
+	REMOTE_RESTORED=$(sha256sum "$RESTORED" | awk '{ print $1 }')
+	if [ -n "$REMOTE_CHAIN" ] && [ -n "$REMOTE_RESTORED" ] &&
+		[ "$REMOTE_RESTORED" = "$REMOTE_CHAIN" ] &&
+		[ "$(sqlite3 -readonly "$RESTORED" 'PRAGMA integrity_check;')" = ok ]; then
+		pass '10 a point restored entirely from the remote catalog matches its sealed chain'
+	else
+		fail_assert "10 the remotely restored image does not match its chain (chain ${REMOTE_CHAIN:-missing}, restored ${REMOTE_RESTORED:-missing})"
+	fi
+else
+	sed -n '1,80p' "$TMP/restore-remote.err" >&2
+	sed -n '1,80p' "$TMP/verify-descriptor.err" >&2
+	sed -n '1,80p' "$TMP/age.err" >&2
+	fail_assert '10 a point restored entirely from the remote catalog matches its sealed chain'
+fi
+
 if [ "$FAILURES" -ne 0 ]; then
 	printf '[ajo] [error] backup harness failed: %s assertion(s)\n' "$FAILURES" >&2
 	exit 1
 fi
-printf '[ajo] backup harness passed: 20 assertions\n'
+printf '[ajo] backup harness passed: 21 assertions\n'
