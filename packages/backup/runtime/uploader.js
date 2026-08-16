@@ -123,6 +123,39 @@ export const parseRemote = text => {
 }
 
 /**
+ * Which generations of one source retention may retire. Coverage outranks
+ * space: nothing is removable unless a strictly newer, fully verified
+ * generation survives it, and the newest `retain` complete generations plus
+ * the current capture generation are always kept.
+ * @param {{generations: Array<{id: string, lastMs: number, complete: boolean, current: boolean}>, retain: number}} options
+ */
+export const retire = ({ generations, retain }) => {
+	if (!Number.isSafeInteger(retain) || retain < 1 || retain > 365) {
+		fail('retention count must be an integer from 1 through 365')
+	}
+	const seen = new Set()
+	for (const generation of generations) {
+		if (typeof generation.id !== 'string' || !generation.id ||
+			!Number.isSafeInteger(generation.lastMs) || generation.lastMs < 0 ||
+			typeof generation.complete !== 'boolean' || typeof generation.current !== 'boolean') {
+			fail('retention input generation is invalid')
+		}
+		if (seen.has(generation.id)) fail('retention input repeats a generation')
+		seen.add(generation.id)
+	}
+	const complete = generations.filter(generation => generation.complete)
+		.sort((left, right) => right.lastMs - left.lastMs)
+	const kept = complete.slice(0, retain)
+	if (!kept.length) return { remove: [] }
+	const boundary = kept[kept.length - 1].lastMs
+	return {
+		remove: generations
+			.filter(generation => !generation.current && generation.lastMs < boundary)
+			.map(generation => generation.id),
+	}
+}
+
+/**
  * The single off-host health word the projection publishes. Reauthorization
  * outranks failures because only the owner ceremony can clear it; failures
  * outrank degradation because they stop retrying.

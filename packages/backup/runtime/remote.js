@@ -267,6 +267,70 @@ export const createRemote = ({ request, now, sleep, random, testOrigin }) => {
 	}
 
 	/**
+	 * Protocol D step 4: enumerate the complete catalog under one parent.
+	 * Every continuation token is consumed and an incomplete search is
+	 * failure, so the result is either the whole catalog or an error.
+	 * @param {{token: string, parent: string}} options
+	 */
+	const list = async ({ token, parent }) => {
+		if (!isFileId(parent)) fail('listing parent is invalid')
+		const catalog = []
+		let pageToken
+		for (let page = 0; page < 1000; page++) {
+			const query = new URLSearchParams({
+				q: `'${parent}' in parents and trashed = false`,
+			})
+			if (pageToken !== undefined) query.set('pageToken', pageToken)
+			const listing = await attempt('catalog listing',
+				() => request({
+					url: `${drive}/drive/v3/files?${query}`,
+					method: 'GET',
+					headers: { authorization: `Bearer ${token}` },
+					maxBody: MAXIMUM_RESPONSE_BYTES,
+				}),
+				async response => {
+					if (retryable(response.status)) return undefined
+					if (response.status !== 200) fail(`catalog listing failed with status ${response.status}`)
+					let payload
+					try { payload = JSON.parse(await text(response)) } catch { fail('catalog listing returned invalid JSON') }
+					if (payload?.incompleteSearch !== false || !Array.isArray(payload.files)) {
+						fail('catalog listing is not a complete search')
+					}
+					return payload
+				})
+			for (const file of listing.files) {
+				if (!isFileId(file?.id)) fail('catalog listing carries an invalid file ID')
+				catalog.push(file)
+			}
+			pageToken = listing.nextPageToken
+			if (pageToken === undefined) return catalog
+			if (typeof pageToken !== 'string' || !pageToken) fail('catalog listing returned an invalid page token')
+		}
+		fail('catalog listing exceeded its page budget')
+	}
+
+	/**
+	 * Retire one immutable object. 404 counts as already gone so an
+	 * interrupted retirement pass is idempotent.
+	 * @param {{token: string, fileId: string}} options
+	 */
+	const remove = ({ token, fileId }) => {
+		if (!isFileId(fileId)) fail('removal identity is invalid')
+		return attempt('object removal',
+			() => request({
+				url: `${drive}/drive/v3/files/${fileId}`,
+				method: 'DELETE',
+				headers: { authorization: `Bearer ${token}` },
+				maxBody: MAXIMUM_RESPONSE_BYTES,
+			}),
+			response => {
+				if (retryable(response.status)) return undefined
+				if (response.status === 204 || response.status === 404) return true
+				fail(`object removal failed with status ${response.status}`)
+			})
+	}
+
+	/**
 	 * Protocol B. read(offset, length) supplies exact ciphertext bytes; the
 	 * saved session hooks persist confirmed progress before it is trusted.
 	 * @param {{token: () => Promise<string>, fileId: string, name: string, parent: string, totalBytes: number, appProperties: Record<string, string>, read: (offset: number, length: number) => Uint8Array, session?: {uri: string, save: (uri: string) => void, clear: () => void}, saveOffset: (offset: number) => void}} options
@@ -476,6 +540,8 @@ export const createRemote = ({ request, now, sleep, random, testOrigin }) => {
 		generateId,
 		createFolder,
 		validateFolder,
+		list,
+		remove,
 		upload,
 		verify: verifyObject,
 	}

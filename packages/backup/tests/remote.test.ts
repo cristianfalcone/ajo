@@ -329,6 +329,59 @@ describe('root folder', () => {
 	})
 })
 
+describe('catalog listing and removal', () => {
+	const parent = 'root0folder0id0test0only'
+
+	it('consumes every page and returns the whole catalog', async () => {
+		const { remote, calls } = harness([
+			{
+				status: 200,
+				match: call => { expect(call.url.includes('pageToken')).toBe(false) },
+				body: JSON.stringify({
+					incompleteSearch: false,
+					files: [{ id: 'file0id0page0one0test' }],
+					nextPageToken: '2',
+				}),
+			},
+			{
+				status: 200,
+				match: call => { expect(call.url).toContain('pageToken=2') },
+				body: JSON.stringify({
+					incompleteSearch: false,
+					files: [{ id: 'file0id0page0two0test' }],
+				}),
+			},
+		])
+		const catalog = await remote.list({ token: 'access-test-only', parent })
+		expect(catalog.map(file => file.id)).toEqual(['file0id0page0one0test', 'file0id0page0two0test'])
+		expect(calls.length).toBe(2)
+	})
+
+	it('fails closed on an incomplete search or an invalid token', async () => {
+		const { remote } = harness([
+			{ status: 200, body: JSON.stringify({ incompleteSearch: true, files: [] }) },
+			{ status: 200, body: JSON.stringify({ incompleteSearch: false, files: [], nextPageToken: '' }) },
+		])
+		await expect(remote.list({ token: 'access-test-only', parent }))
+			.rejects.toThrow('complete search')
+		await expect(remote.list({ token: 'access-test-only', parent }))
+			.rejects.toThrow('invalid page token')
+	})
+
+	it('treats removal of a gone object as done and refuses other failures', async () => {
+		const fileId = 'doomed0object0id0test'
+		const { remote } = harness([
+			{ status: 204 },
+			{ status: 404 },
+			{ status: 403 },
+		])
+		expect(await remote.remove({ token: 'access-test-only', fileId })).toBe(true)
+		expect(await remote.remove({ token: 'access-test-only', fileId })).toBe(true)
+		await expect(remote.remove({ token: 'access-test-only', fileId }))
+			.rejects.toThrow('status 403')
+	})
+})
+
 describe('verify', () => {
 	const parent = 'root0folder0id0test0only'
 	const fileId = 'unit0file0id0test0only'

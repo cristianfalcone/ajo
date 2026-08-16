@@ -6,6 +6,7 @@ import {
 	parseConnection,
 	parseRemote,
 	REMOTE_SCHEMA,
+	retire,
 } from '../runtime/uploader.js'
 
 const connection = [
@@ -73,6 +74,51 @@ describe('remote ledger', () => {
 		expect(() => encodeRemote({ ...bound, sequence: -1 })).toThrow('numbering')
 		const schema = encodeRemote(bound).replace(REMOTE_SCHEMA, 'ajo.bkp.remote/v9')
 		expect(() => parseRemote(schema)).toThrow('schema')
+	})
+})
+
+describe('retention', () => {
+	const generation = (id: string, lastMs: number, complete: boolean, current = false) =>
+		({ id, lastMs, complete, current })
+
+	it('retires only generations older than the retained complete set', () => {
+		const generations = [
+			generation('g1', 100, true),
+			generation('g2', 200, true),
+			generation('g3', 300, true),
+			generation('g4', 400, false, true),
+		]
+		expect(retire({ generations, retain: 1 })).toEqual({ remove: ['g1', 'g2'] })
+		expect(retire({ generations, retain: 2 })).toEqual({ remove: ['g1'] })
+		expect(retire({ generations, retain: 3 })).toEqual({ remove: [] })
+	})
+
+	it('removes nothing without a complete newer generation to cover the history', () => {
+		expect(retire({
+			generations: [generation('g1', 100, false), generation('g2', 200, false, true)],
+			retain: 1,
+		})).toEqual({ remove: [] })
+	})
+
+	it('never retires the current generation and covers stale incomplete chains', () => {
+		const generations = [
+			generation('broken', 50, false),
+			generation('g2', 200, true),
+			generation('current', 100, false, true),
+		]
+		expect(retire({ generations, retain: 1 })).toEqual({ remove: ['broken'] })
+	})
+
+	it('validates its inputs', () => {
+		expect(() => retire({ generations: [], retain: 0 })).toThrow('1 through 365')
+		expect(() => retire({
+			generations: [generation('g1', 100, true), generation('g1', 200, true)],
+			retain: 1,
+		})).toThrow('repeats')
+		expect(() => retire({
+			generations: [generation('', 100, true)],
+			retain: 1,
+		})).toThrow('invalid')
 	})
 })
 

@@ -16,6 +16,7 @@ WRITER_PID=
 WAL_KEEPER_PID=
 FAKE_DRIVE_PID=
 DRIVE_ORIGIN=
+RETAIN_GENERATIONS=
 FAILURES=0
 RUN_NUMBER=0
 CADENCE_SECONDS=1
@@ -260,6 +261,10 @@ start_coordinator() {
 			# The export is deliberately local to this launch subshell.
 			# shellcheck disable=SC2030
 			export AJO_BKP_TEST_DRIVE_ORIGIN=$DRIVE_ORIGIN
+		fi
+		if [ -n "$RETAIN_GENERATIONS" ]; then
+			# shellcheck disable=SC2030
+			export AJO_BKP_RETAIN_GENERATIONS=$RETAIN_GENERATIONS
 		fi
 		# Positional expansion belongs to the inner mount namespace shell.
 		# A fresh procfs in an own pid namespace, never a bind of the host
@@ -969,8 +974,78 @@ else
 	fail_assert '10 a point restored entirely from the remote catalog matches its sealed chain'
 fi
 
+# --- Retention: refuse blind, absorb one failure, retire covered history --
+
+populated_generations() {
+	find "$WORLD/ajo/bkp/spool/$1" -mindepth 2 -maxdepth 2 -type f -name '*.unit.tsv' -print 2>/dev/null |
+		sed 's#/[^/]*$##' | sort -u | wc -l | tr -d ' '
+}
+
+gc_refused() {
+	grep -F 'backup_gc' "$CURRENT_LOG" | grep -Fq 'closure failed'
+}
+
+gc_completed() {
+	grep -q "^\[ajo\] backup_gc${TAB}" "$CURRENT_LOG" &&
+		[ "$(populated_generations "$ALPHA_SRC")" -le 2 ] &&
+		[ "$(populated_generations "$CLOSED_SRC")" -le 2 ]
+}
+
+ALPHA_SRC=$(descriptors_for alpha | head -n 1 | sed 's#.*/spool/##; s#/.*##')
+CLOSED_SRC=$(descriptors_for closed | head -n 1 | sed 's#.*/spool/##; s#/.*##')
+[ -n "$ALPHA_SRC" ] && [ -n "$CLOSED_SRC" ] ||
+	fatal '11 cannot identify the retention subjects'
+
+# Seed deterministic history: two-second generations and three spaced
+# commits give alpha several complete, fully uploaded chains to retire,
+# independent of how many ambient rotations earlier phases produced.
+rm -f "$FAKE_ROOT/revoked"
+GENERATION_SECONDS=2
+start_coordinator || fatal '11 retention history seeding coordinator failed to start'
+SEED_INDEX=0
+while [ "$SEED_INDEX" -lt 3 ]; do
+	sqlite3 "$WORLD/ajo/data/alpha/main.sqlite" \
+		"INSERT INTO events(value) VALUES ('alpha-retention-$SEED_INDEX');"
+	sleep 2.5
+	SEED_INDEX=$((SEED_INDEX + 1))
+done
+wait_longer 'seeded retention history drains off-host' spool_drained_off_host ||
+	fatal '11 seeded retention history did not drain'
+stop_coordinator
+GENERATION_SECONDS=60
+ALPHA_GENS_BEFORE=$(populated_generations "$ALPHA_SRC")
+CLOSED_GENS_BEFORE=$(populated_generations "$CLOSED_SRC")
+[ "$ALPHA_GENS_BEFORE" -ge 3 ] ||
+	fatal '11 alpha does not carry enough history to retire'
+
+RETAIN_GENERATIONS=1
+touch "$FAKE_ROOT/truncate-listing"
+if start_coordinator && wait_longer 'truncated listing refuses retirement' gc_refused &&
+	[ "$(populated_generations "$ALPHA_SRC")" -eq "$ALPHA_GENS_BEFORE" ] &&
+	[ "$(populated_generations "$CLOSED_SRC")" -eq "$CLOSED_GENS_BEFORE" ] &&
+	! grep -q "^\[ajo\] backup_gc${TAB}" "$CURRENT_LOG"; then
+	pass '11 a silently truncated catalog refuses retirement and deletes nothing'
+else
+	sed -n '1,240p' "$CURRENT_LOG" >&2
+	fail_assert '11 a silently truncated catalog refuses retirement and deletes nothing'
+fi
+stop_coordinator
+
+rm -f "$FAKE_ROOT/truncate-listing"
+touch "$FAKE_ROOT/fail-delete"
+if start_coordinator && wait_longer 'retirement completes through one failed removal' gc_completed &&
+	[ ! -e "$FAKE_ROOT/fail-delete" ] &&
+	[ "$(populated_generations "$ALPHA_SRC")" -lt "$ALPHA_GENS_BEFORE" ] &&
+	wait_longer 'protection stays drained after retirement' spool_drained_off_host; then
+	pass '11b retirement retires only covered history and absorbs an injected removal failure'
+else
+	sed -n '1,240p' "$CURRENT_LOG" >&2
+	fail_assert '11b retirement retires only covered history and absorbs an injected removal failure'
+fi
+stop_coordinator
+
 if [ "$FAILURES" -ne 0 ]; then
 	printf '[ajo] [error] backup harness failed: %s assertion(s)\n' "$FAILURES" >&2
 	exit 1
 fi
-printf '[ajo] backup harness passed: 21 assertions\n'
+printf '[ajo] backup harness passed: 23 assertions\n'

@@ -234,6 +234,25 @@ if ($method === 'PUT' && preg_match('#^/upload/session/([0-9a-f]{16})$#', (strin
 	reply(308, [], ['Range' => "bytes=0-$end"]);
 }
 
+if ($method === 'DELETE' && preg_match('#^/drive/v3/files/([A-Za-z0-9_-]+)$#', (string)$path, $found)) {
+	// The fail-delete knob makes exactly one removal answer 500, so an
+	// interrupted retirement pass must prove it retries idempotently.
+	if (is_file("$root/fail-delete")) {
+		unlink("$root/fail-delete");
+		reply(500);
+	}
+	$id = $found[1];
+	$meta_file = meta_path($root, $id);
+	if (!is_file($meta_file)) {
+		reply(404);
+	}
+	unlink($meta_file);
+	if (is_file("$root/blob/$id")) {
+		unlink("$root/blob/$id");
+	}
+	reply(204);
+}
+
 if ($method === 'GET' && $path === '/drive/v3/files') {
 	// files.list scoped to one parent, paginated in small pages so a client
 	// that drops a nextPageToken misses objects and fails its closure.
@@ -258,7 +277,9 @@ if ($method === 'GET' && $path === '/drive/v3/files') {
 		$files[] = file_payload($root, load_meta($root, $id));
 	}
 	$payload = ['incompleteSearch' => false, 'files' => $files];
-	if ($offset + $page_size < count($ids)) {
+	// The truncate knob silently drops every later page -- the exact server
+	// failure pagination cannot detect, which only a closure check catches.
+	if ($offset + $page_size < count($ids) && !is_file("$root/truncate-listing")) {
 		$payload['nextPageToken'] = (string)($offset + $page_size);
 	}
 	reply(200, $payload);

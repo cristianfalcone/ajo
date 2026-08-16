@@ -25,7 +25,7 @@ import open, { backup } from 'runtime:sqlite'
 import { base64Encode, encodeDescriptor, verifyDescriptor } from './descriptor.js'
 import { protectedThrough } from './drive.js'
 import { createRemote, ReauthorizationRequired } from './remote.js'
-import { encodeRemote, offHostState, parseConnection, parseRemote } from './uploader.js'
+import { encodeRemote, offHostState, parseConnection, parseRemote, retire } from './uploader.js'
 import {
 	decodeFileName,
 	encodeFileName,
@@ -83,6 +83,11 @@ const configure = () => {
 		recipientId: hex(sha256(textEncoder.encode(recipient))),
 		cadenceSeconds: parseSeconds('AJO_BKP_CADENCE_SECONDS', '15', 3600),
 		generationSeconds: parseSeconds('AJO_BKP_GENERATION_SECONDS', '86400', 86400),
+		// Retention is armed only by an explicit count; without it the
+		// coordinator never deletes anything, local or remote.
+		retainGenerations: app.env('AJO_BKP_RETAIN_GENERATIONS') === undefined
+			? undefined
+			: parseSeconds('AJO_BKP_RETAIN_GENERATIONS', '0', 365),
 		testOrigin: app.env('AJO_BKP_TEST_DRIVE_ORIGIN'),
 	}
 }
@@ -713,6 +718,7 @@ const createRemoteContext = config => {
 		busy: false,
 		scanned: new Set(),
 		queue: [],
+		gcAfterMs: 0,
 	}
 }
 
@@ -898,6 +904,79 @@ const uploadUnit = async (context, entry) => {
 	return true
 }
 
+const retireGeneration = async (context, state, sourceId, generation, listed, token) => {
+	const remote = context.remote
+	const ledgerRoot = `${REMOTE_ROOT}/${sourceId}/${generation}`
+	const generationRoot = `${SPOOL_ROOT}/${sourceId}/${generation}`
+	const ledgers = []
+	if (details(ledgerRoot)) {
+		for (const name of listDirectory(ledgerRoot)) {
+			const ledger = readLedger(`${ledgerRoot}/${name}`)
+			if (ledger) ledgers.push(ledger)
+		}
+	}
+	// Closure before the first delete: every object this pass is about to
+	// remove must be visible in the complete catalog. A listing that cannot
+	// see them cannot be trusted to see anything else either.
+	for (const ledger of ledgers) {
+		for (const fileId of [ledger.payloadFileId, ledger.descriptorFileId]) {
+			if (!listed.has(fileId)) {
+				fail(`retirement closure failed: ${fileId} is not in the catalog`)
+			}
+		}
+	}
+	// Remote objects first, ledgers second, spool last: an interruption at
+	// any point leaves remnants the next pass retires again, never a spool
+	// entry whose remote half silently vanished.
+	for (const ledger of ledgers) {
+		await remote.driver.remove({ token, fileId: ledger.payloadFileId })
+		await remote.driver.remove({ token, fileId: ledger.descriptorFileId })
+	}
+	if (details(ledgerRoot)) {
+		for (const name of listDirectory(ledgerRoot)) removeRegular(`${ledgerRoot}/${name}`)
+	}
+	if (details(generationRoot)) {
+		for (const name of listDirectory(generationRoot)) removeRegular(`${generationRoot}/${name}`)
+	}
+	state.remoteUnits.delete(generation)
+	let verified = 0
+	for (const units of state.remoteUnits.values()) {
+		for (const unit of units) if (unit?.verified) verified += 1
+	}
+	state.remoteVerified = verified
+	console.log(`[ajo] backup_gc\t${state.app}\t${state.encodedFile}\t${generation}\t${ledgers.length}`)
+}
+
+const retirePass = async context => {
+	const remote = context.remote
+	const retain = context.config.retainGenerations
+	if (!retain || remote.queue.length || remote.reauth) return
+	const now = Date.now()
+	if (now < remote.gcAfterMs) return
+	remote.gcAfterMs = now + context.config.generationSeconds * 1000
+	const token = await remoteToken(context)
+	const catalog = await remote.driver.list({ token, parent: remote.connection.rootId })
+	const listed = new Set(catalog.map(file => file.id))
+	for (const [sourceId, state] of context.sources) {
+		if (!state.present || state.recoveryBlocked || state.discoveryFailure) continue
+		if (!remote.scanned.has(sourceId)) continue
+		const generations = []
+		for (const [generation, units] of state.remoteUnits) {
+			if (!units.length) continue
+			generations.push({
+				id: generation,
+				lastMs: units[units.length - 1].capturedMs,
+				complete: units.every(unit => unit !== undefined && unit.verified),
+				current: generation === state.generation,
+			})
+		}
+		const { remove } = retire({ generations, retain })
+		for (const generation of remove) {
+			await retireGeneration(context, state, sourceId, generation, listed, token)
+		}
+	}
+}
+
 const pumpRemote = async context => {
 	const remote = context.remote
 	if (!remote || remote.reauth || remote.busy) return
@@ -922,6 +1001,10 @@ const pumpRemote = async context => {
 				if (uploaded) {
 					console.log(`[ajo] backup_upload\t${entry.state.app}\t${entry.state.encodedFile}\t${sequenceName(entry.sequence)}`)
 					publish(context)
+				} else {
+					// A queued unit whose spool pair vanished was truncated or
+					// retired; it is no longer awaiting off-host protection.
+					entry.state.pending = Math.max(0, entry.state.pending - 1)
 				}
 			} catch (error) {
 				if (error instanceof ReauthorizationRequired) {
@@ -936,6 +1019,14 @@ const pumpRemote = async context => {
 				remote.queue.push(remote.queue.shift())
 				break
 			}
+		}
+		try {
+			await retirePass(context)
+		} catch (error) {
+			// A refused or failed retirement never degrades protection: the
+			// spool and the remote objects are intact and the next window
+			// retries from scratch.
+			console.error(`[ajo] [error] backup_gc\t${message(error)}`)
 		}
 	} catch (error) {
 		console.error(`[ajo] [error] backup_upload\tpump\t${message(error)}`)
