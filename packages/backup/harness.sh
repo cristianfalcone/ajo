@@ -257,6 +257,8 @@ start_coordinator() {
 		export AJO_BKP_CADENCE_SECONDS=$CADENCE_SECONDS
 		export AJO_BKP_GENERATION_SECONDS=$GENERATION_SECONDS
 		if [ -n "$DRIVE_ORIGIN" ]; then
+			# The export is deliberately local to this launch subshell.
+			# shellcheck disable=SC2030
 			export AJO_BKP_TEST_DRIVE_ORIGIN=$DRIVE_ORIGIN
 		fi
 		# Positional expansion belongs to the inner mount namespace shell.
@@ -837,6 +839,8 @@ run_connect() {
 		trap - 0 1 2 15
 		export AJO_BKP_CLIENT_ID=client-test-only
 		export AJO_BKP_CLIENT_SECRET=secret-test-only
+		# Each ceremony subshell carries its own copy of the fake origin.
+		# shellcheck disable=SC2031
 		export AJO_BKP_TEST_DRIVE_ORIGIN=$DRIVE_ORIGIN
 		# shellcheck disable=SC2016
 		exec unshare -Urpf -m sh -c \

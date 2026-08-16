@@ -1226,8 +1226,11 @@ grep -Fq 'src=/var/lib/ajo-data' "$backup_connect" &&
 	fail 'the connect ceremony mounts tenant data' || :
 grep -Fq 'src=/var/lib/ajo-state' "$backup_connect" &&
 	fail 'the connect ceremony mounts shared state' || :
-grep -Fq -- '--entrypoint /bin/ajo-engine' "$backup_connect" &&
-	grep -Fq '"$image" /connect' "$backup_connect" ||
+grep -Fq -- '--entrypoint /bin/ajo-engine' "$backup_connect" ||
+	fail 'the connect ceremony does not override the image entrypoint with the engine'
+# Literal script text under test, not an expansion here.
+# shellcheck disable=SC2016
+grep -Fq '"$image" /connect' "$backup_connect" ||
 	fail 'the connect ceremony does not run the sealed connect entry'
 for connect_hardening in '--read-only' '--cap-drop=ALL' 'no-new-privileges'; do
 	grep -Fq -- "$connect_hardening" "$backup_connect" ||
