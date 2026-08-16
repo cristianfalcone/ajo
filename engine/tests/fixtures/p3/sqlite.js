@@ -79,7 +79,8 @@ if (app.argv[0] === 'verify') {
 	memory.close()
 	const file = open(path)
 	file.exec('CREATE TABLE durable(value TEXT); INSERT INTO durable VALUES(\'kept\')')
-	console.log('9', file.prepare('PRAGMA journal_mode').get().journal_mode === 'wal')
+	console.log('9', file.prepare('PRAGMA journal_mode').get().journal_mode === 'wal',
+		file.prepare('PRAGMA synchronous').get().synchronous === 2)
 	file.close()
 	const source = open(app.data + '/stable.db')
 	source.exec('PRAGMA journal_mode=DELETE; CREATE TABLE stable(value TEXT); INSERT INTO stable VALUES(\'same pages\')')

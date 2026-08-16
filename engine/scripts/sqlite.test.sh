@@ -86,7 +86,7 @@ printf '%s\n' \
 	'6 true' \
 	'7 true' \
 	'8 true true' \
-	'9 true' \
+	'9 true true' \
 	'10 true true' \
 	'11 true true' \
 	'12 true true true true' \

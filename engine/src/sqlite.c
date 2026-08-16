@@ -480,7 +480,9 @@ static JSValue ajo_sqlite_open(JSContext *ctx, JSValueConst this_value, int argc
 		code = sqlite3_exec(handle, "PRAGMA journal_mode=WAL", ajo_sqlite_wal, &wal, NULL);
 		if (code == SQLITE_OK && !wal) { code = SQLITE_ERROR; }
 	}
-	if (code == SQLITE_OK) { code = sqlite3_exec(handle, "PRAGMA synchronous=NORMAL", NULL, NULL, NULL); }
+	/* FULL, not NORMAL: in WAL a committed transaction must survive power loss,
+	 * or the backup contract cannot call any write durable. */
+	if (code == SQLITE_OK) { code = sqlite3_exec(handle, "PRAGMA synchronous=FULL", NULL, NULL, NULL); }
 	if (code != SQLITE_OK) {
 		error = ajo_sqlite_error(ctx, handle, code); sqlite3_close(handle);
 		ajo_sqlite_path_free(&path); return error;
