@@ -522,7 +522,7 @@ packages:
       ajo: ^0.1.35
 
   ajo-kit-auth@file:.tarballs/ajo-kit-auth-0.1.2.tgz:
-    resolution: {integrity: sha512-kUDcdeI9sYyH0idbyNYvPm/mBNgNKyRBL+xqGSy+KegpN37ejkA0GtGLgNZXTKBQrH8DW7nsUp7d/0JXWgHebw==, tarball: file:.tarballs/ajo-kit-auth-0.1.2.tgz}
+    resolution: {integrity: sha512-tp18n60ghAzojSUomsWyskjltOFh5Ffj96m+/6tvGiMw1PwWR4hFSwVdCZbdOO4k7gSiMyn+frBT9h+r9qJpmw==, tarball: file:.tarballs/ajo-kit-auth-0.1.2.tgz}
     version: 0.1.2
     engines: {node: '>=22.18.0'}
     peerDependencies:

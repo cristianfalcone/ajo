@@ -8,9 +8,11 @@
 // is tracked too, so the row updates when the apps projection republishes.
 
 import { env, readRange, readText, stat, watchDirectory } from 'ajo-admin-host'
+import * as auth from 'ajo-kit-auth'
 import type { Head, Request } from 'ajo-kit'
 import { Failure } from 'ajo-kit'
 import { emit } from 'ajo-kit/server'
+import { baseOf } from '../../../group'
 import * as ops from '../../../ops'
 import { parseAppsState, type AppsRecord } from '../../../apps'
 import { parseBackupState, type BackupRecord } from '../../../backup'
@@ -115,6 +117,14 @@ const PREVIEWS = env.get('AJO_PREVIEWS_FILE') ?? '/ajo/state/previews/previews.t
 export async function page(req: Request): Promise<Detail> {
 	const name = String(req.params.name ?? '')
 	if (!NAME.test(name)) throw new Failure(404, 'No such App')
+
+	// A scoped user reaches only the Apps their teams claim; an App outside
+	// the claims does not exist for them — the same 404, not a 403 that would
+	// confirm the name.
+	if (!auth.can(req.user?.abilities, 'apps:operate')) {
+		const subjects = req.user ? await auth.team.subjects(req.user.id) : []
+		if (!subjects.includes(`app:${baseOf(name)}`)) throw new Failure(404, 'No such App')
+	}
 
 	req.track?.('host')
 	req.track?.(`app:${name}`)

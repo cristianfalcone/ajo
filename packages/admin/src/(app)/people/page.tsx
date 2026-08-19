@@ -15,9 +15,9 @@ import Chip from 'ajo-ui-playa/chip'
 import { Skeleton } from 'ajo-ui-playa/skeleton'
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from 'ajo-ui-playa/table'
 import { TypographyH2, TypographyInlineCode, TypographyMuted } from 'ajo-ui-playa/typography'
-import type { Pending, Person } from './handler'
+import type { Crew, Pending, Person } from './handler'
 
-type Data = { accounts: Person[]; invitations: Pending[] }
+type Data = { accounts: Person[]; invitations: Pending[]; teams: Crew[] }
 
 const DASH = '—'
 const cell = 'font-mono text-xs'
@@ -27,22 +27,54 @@ const People: Stateful<PageArgs<Data>> = function* (args) {
 
 	const mint = action<{ token?: string }>('invite')
 	const revoke = action('revoke')
+	const found = action<{ id?: number }>('create')
+	const claim = action('claim')
+	const release = action('release')
 
 	let open = false
+	// The invite form's role choice, mirrored here so the team select renders
+	// exactly when the role needs one.
+	let role = 'developer'
 
 	const toggle = () => {
 		open = !open
 		this.next()
 	}
 
+	const pick = (next: string) => {
+		role = next
+		this.next()
+	}
+
 	const submit = async (event: Event) => {
 		event.preventDefault()
 		const form = new FormData(event.currentTarget as HTMLFormElement)
-		const minted = await mint.invoke({ name: form.get('name') ?? '', role: form.get('role') ?? 'developer' })
+		const crew = form.get('team')
+		const minted = await mint.invoke({
+			name: form.get('name') ?? '',
+			role: form.get('role') ?? 'developer',
+			...(role === 'developer' && crew ? { team: Number(crew) } : {}),
+		})
 		if (minted?.token) {
 			open = false
 			this.next()
 		}
+	}
+
+	const gather = async (event: Event) => {
+		event.preventDefault()
+		const form = event.currentTarget as HTMLFormElement
+		const name = new FormData(form).get('team-name')
+		const made = await found.invoke({ name })
+		if (made?.id !== undefined) form.reset()
+	}
+
+	const hold = async (event: Event, team: number) => {
+		event.preventDefault()
+		const form = event.currentTarget as HTMLFormElement
+		const app = new FormData(form).get('app')
+		await claim.invoke({ team, app })
+		form.reset()
 	}
 
 	const copy = () => {
@@ -107,14 +139,35 @@ const People: Stateful<PageArgs<Data>> = function* (args) {
 							<fieldset class="flex items-center gap-4 text-sm" disabled={mint.loading}>
 								<legend class="mb-1.5 text-sm font-medium">Role</legend>
 								<label class="flex items-center gap-2">
-									<input type="radio" name="role" value="developer" checked />
+									<input type="radio" name="role" value="developer" checked={role === 'developer'}
+										set:onchange={() => pick('developer')} />
 									developer
 								</label>
 								<label class="flex items-center gap-2">
-									<input type="radio" name="role" value="owner" />
+									<input type="radio" name="role" value="owner" checked={role === 'owner'}
+										set:onchange={() => pick('owner')} />
 									owner
 								</label>
 							</fieldset>
+							{/* A developer exists only inside a team: the select is the
+							    scope, and without a team to pick the mint explains itself
+							    instead of failing after the fact. */}
+							{role === 'developer' && (
+								<label class="grid min-w-44 gap-1.5 text-sm font-medium" for="invite-team">
+									Team
+									{(args.data?.teams ?? []).length === 0 ? (
+										<TypographyMuted class="text-xs font-normal">
+											create a team below first — a developer is invited into one
+										</TypographyMuted>
+									) : (
+										<select id="invite-team" name="team" class={input} disabled={mint.loading}>
+											{(args.data?.teams ?? []).map(crew => (
+												<option key={`t${crew.id}`} value={String(crew.id)}>{crew.name}</option>
+											))}
+										</select>
+									)}
+								</label>
+							)}
 							<Button type="submit" size="sm" disabled={mint.loading}>
 								{mint.loading ? 'Minting…' : 'Mint token'}
 							</Button>
@@ -196,7 +249,13 @@ const People: Stateful<PageArgs<Data>> = function* (args) {
 									<TableCell>
 										<span class="flex flex-col">
 											<span class="text-sm font-medium">{pending.name || DASH}</span>
-											<TypographyMuted class="text-xs">invited · not accepted</TypographyMuted>
+											<TypographyMuted class="text-xs">
+												invited · not accepted
+												{pending.team !== null && (() => {
+													const crew = (args.data?.teams ?? []).find(candidate => candidate.id === pending.team)
+													return crew ? ` · joins ${crew.name}` : ''
+												})()}
+											</TypographyMuted>
 										</span>
 									</TableCell>
 									<TableCell><Chip variant="outline">{pending.role}</Chip></TableCell>
@@ -222,6 +281,110 @@ const People: Stateful<PageArgs<Data>> = function* (args) {
 							this screen can reveal a token that already left it.
 						</TableCaption>
 					</Table>
+				</CardContent>
+			</Card>
+
+			<Card>
+				<CardHeader>
+					<CardTitle>Teams</CardTitle>
+					<CardDescription>
+						a team holds Apps; its developers operate exactly those Apps — production, staging and
+						previews alike — and see nothing else
+					</CardDescription>
+				</CardHeader>
+				<CardContent class="flex flex-col gap-4">
+					<form set:onsubmit={gather} class="flex flex-wrap items-end gap-3">
+						<label class="grid min-w-56 gap-1.5 text-sm font-medium" for="team-name">
+							New team
+							<input
+								id="team-name"
+								name="team-name"
+								type="text"
+								placeholder="platform"
+								autocomplete="off"
+								disabled={found.loading}
+								class={input}
+							/>
+						</label>
+						<Button type="submit" size="sm" disabled={found.loading}>Create</Button>
+						{found.error && <TypographyMuted class="text-danger">{found.error.message}</TypographyMuted>}
+					</form>
+
+					{(args.data?.teams ?? []).length === 0 ? (
+						<TypographyMuted class="text-xs">
+							No teams yet. A team scopes its developers to the Apps it holds; the owner needs none.
+						</TypographyMuted>
+					) : (
+						<Table>
+							<TableHeader>
+								<TableRow>
+									<TableHead>Team</TableHead>
+									<TableHead>Members</TableHead>
+									<TableHead>Apps</TableHead>
+								</TableRow>
+							</TableHeader>
+							<TableBody>
+								{(args.data?.teams ?? []).map(crew => (
+									<TableRow key={`team${crew.id}`}>
+										<TableCell>
+											<span class="text-sm font-medium">{crew.name}</span>
+											<TypographyMuted class="block text-xs">{crew.created ?? DASH}</TypographyMuted>
+										</TableCell>
+										<TableCell>
+											{crew.members.length === 0
+												? <TypographyMuted class="text-xs">nobody yet — invite a developer into it</TypographyMuted>
+												: (
+													<span class="flex flex-col gap-0.5">
+														{crew.members.map(member => (
+															<span key={`m${crew.id}-${member.user}`} class="text-xs">
+																{member.name || member.email}
+																<TypographyMuted class="text-xs"> · {member.role}</TypographyMuted>
+															</span>
+														))}
+													</span>
+												)}
+										</TableCell>
+										<TableCell>
+											<span class="flex flex-wrap items-center gap-1.5">
+												{crew.claims.map(subject => {
+													const app = subject.startsWith('app:') ? subject.slice(4) : subject
+													return (
+														<Chip key={`c${crew.id}-${subject}`} variant="secondary">
+															{app}
+															<button
+																type="button"
+																class="ml-1 opacity-70 hover:opacity-100"
+																aria-label={`Release ${app} from ${crew.name}`}
+																disabled={release.loading}
+																set:onclick={() => void release.invoke({ team: crew.id, app })}
+															>×</button>
+														</Chip>
+													)
+												})}
+												<form set:onsubmit={(event: Event) => void hold(event, crew.id)} class="inline-flex items-center gap-1.5">
+													<input
+														name="app"
+														type="text"
+														placeholder="app name"
+														autocomplete="off"
+														aria-label={`Claim an App for ${crew.name}`}
+														disabled={claim.loading}
+														class="h-7 w-28 rounded-md border border-input bg-transparent px-2 font-mono text-xs outline-none focus-visible:ring-2"
+													/>
+													<Button type="submit" size="sm" variant="outline" disabled={claim.loading}>Claim</Button>
+												</form>
+											</span>
+										</TableCell>
+									</TableRow>
+								))}
+							</TableBody>
+							<TableCaption>
+								Claims name the App, never one environment: holding an App covers its staging and its
+								previews. Releasing revokes nothing already running — it only takes the door away.
+							</TableCaption>
+						</Table>
+					)}
+					{claim.error && <TypographyMuted class="text-danger">{claim.error.message}</TypographyMuted>}
 				</CardContent>
 			</Card>
 		</main>

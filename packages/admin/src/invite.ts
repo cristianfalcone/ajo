@@ -34,8 +34,12 @@ export type Invitation = {
 	user: number | null
 }
 
-/** Creates a single-use invitation and returns its plaintext token. */
-export async function create(input: { role: string; name?: string; ttl?: number }): Promise<string> {
+/**
+ * Creates a single-use invitation and returns its plaintext token. `team`
+ * names the team the account joins on acceptance; without one the account is
+ * attached globally — that is where the invited role's reach is decided.
+ */
+export async function create(input: { role: string; name?: string; team?: number; ttl?: number }): Promise<string> {
 	const plain = generate()
 
 	await db()
@@ -44,6 +48,7 @@ export async function create(input: { role: string; name?: string; ttl?: number 
 			id: identity(plain),
 			role: input.role,
 			name: input.name ?? '',
+			team: input.team ?? null,
 			expiry: stamp(Date.now() + (input.ttl ?? day)),
 			accepted: null,
 			acceptor: null,
@@ -101,7 +106,7 @@ export async function accept(token: string, input: { name: string; email: string
 	return db().transaction().execute(async trx => {
 		const invite = await trx
 			.selectFrom('invitations')
-			.select(['role', 'accepted', 'acceptor'])
+			.select(['role', 'team', 'accepted', 'acceptor'])
 			.where('id', '=', id)
 			.where('revoked', 'is', null)
 			.where('expiry', '>=', now)
@@ -148,7 +153,15 @@ export async function accept(token: string, input: { name: string; email: string
 			.where('name', '=', invite.role)
 			.executeTakeFirst()
 
-		if (role) {
+		// The attachment point IS the scope: a team invitation joins the team
+		// (the role applies only to the Apps the team claims), a global one
+		// joins members (the role applies everywhere).
+		if (role && invite.team !== null) {
+			await trx
+				.insertInto('teammates')
+				.values({ team: invite.team, user: created.id, role: role.id })
+				.execute()
+		} else if (role) {
 			await trx
 				.insertInto('members')
 				.values({ user: created.id, role: role.id })

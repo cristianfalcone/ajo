@@ -16,6 +16,8 @@ export type Invitations = {
 	id: string
 	role: string
 	name: string
+	/** The team the acceptor joins; null attaches the role globally. */
+	team: number | null
 	expiry: string
 	created: Generated<string | null>
 	accepted: string | null

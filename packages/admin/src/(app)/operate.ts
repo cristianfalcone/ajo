@@ -8,19 +8,26 @@ import * as auth from 'ajo-kit-auth'
 import type { Request } from 'ajo-kit'
 import { Failure } from 'ajo-kit'
 import { maxLength, object, optional, parse, pipe, string, trim } from 'ajo-kit/validate'
+import { baseOf } from '../group'
 import * as ops from '../ops'
 
+// A composed name is two 32-char labels and a dot.
 const Operate = object({
 	verb: pipe(string(), trim(), maxLength(16)),
-	app: pipe(string(), trim(), maxLength(32)),
-	confirm: optional(pipe(string(), trim(), maxLength(32))),
+	app: pipe(string(), trim(), maxLength(65)),
+	confirm: optional(pipe(string(), trim(), maxLength(65))),
 	arg: optional(pipe(string(), trim(), maxLength(32))),
 })
 
 export const operate = async (req: Request) => {
-	auth.authorize(req, 'apps:operate')
+	auth.authorize(req)
 
 	const input = parse(Operate, req.body)
+
+	// The subject is the App, never the environment: a team that holds
+	// app:blog operates blog, staging.blog and every preview of it. Global
+	// grants (the owner's *) pass without touching teams.
+	await auth.admit(req, `app:${baseOf(input.app)}`, 'apps:operate')
 
 	// remove is the first irreversible verb, so it alone demands the typed
 	// name — enforced here, where no client rendering its own button can

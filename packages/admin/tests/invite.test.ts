@@ -151,3 +151,27 @@ test('bootstrap delegates to the one token primitive in the engine bundle', () =
 	expect(module).toContain('sha256Hex(token)')
 	expect(bootstrap).toContain("invite.create({ role: 'owner' })")
 })
+
+// The attachment point is the scope: a team invitation joins the acceptor to
+// the team with the invited role and grants nothing globally; a global one
+// keeps landing in members. The auth guards read authority from where the
+// row lives, so a swapped attachment would silently widen or void a grant.
+test('accepting a team invitation attaches through the team, never globally', async () => {
+	const { team } = await import('ajo-kit-auth')
+	const crew = await team.create('invited-crew')
+	const token = await invite.create({ role: 'developer', team: crew })
+
+	const user = await invite.accept(token, { name: 'Scoped Dev', email: 'scoped@invite.dev' })
+	expect(user).not.toBeNull()
+
+	const membership = await db()
+		.selectFrom('members')
+		.select(['role'])
+		.where('user', '=', user!)
+		.execute()
+	expect(membership).toEqual([])
+
+	const teammates = await team.members(crew)
+	expect(teammates).toHaveLength(1)
+	expect(teammates[0]).toMatchObject({ user: user!, email: 'scoped@invite.dev', role: 'developer' })
+})

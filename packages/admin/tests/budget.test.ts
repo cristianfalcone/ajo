@@ -129,8 +129,12 @@ test('nothing that carries a positioner reaches the SSR graph', () => {
 // 77,308 B. Re-measured 2026-08-09 on the engine staging: `.ajo/server`
 // entry+chunks, migrations excluded; the engine graph bundles what the Node
 // build left external — ajo-kit itself and the host seam. SSR 328,012 B,
-// client JS 82,141 B, CSS 61,682 B unchanged. The ceiling moves by
-// re-measuring, never by rounding up until green. The ceilings are those
+// client JS 82,141 B, CSS 61,682 B unchanged. Re-measured 2026-08-19 with
+// the apps grouping (one row per App, the Environments tab) and the teams
+// screen aboard — teams/claims in ajo-kit-auth, the invite-into-team flow
+// and the scoped visibility: SSR 371,226 B, client JS 91,930 B, CSS
+// 62,025 B. The ceiling moves by re-measuring, never by rounding up until
+// green. The ceilings are those
 // baselines plus margin — not round numbers picked by eye, which is how the
 // old 120,000 ended up 29,000 short of the floating-ui cliff. The cliff is a
 // +131,621 B step (17,585 -> 149,206 measured), so the margin must stay well
@@ -142,9 +146,9 @@ test('nothing that carries a positioner reaches the SSR graph', () => {
 test('the build stays on the near side of the cliff', () => {
 	const { source } = server()
 
-	expect(Buffer.byteLength(source)).toBeLessThanOrEqual(328_012 + 36_000)
-	expect(assets('.js')).toBeLessThanOrEqual(82_141 + 8_000)
-	expect(assets('.css')).toBeLessThanOrEqual(61_682 + 8_000)
+	expect(Buffer.byteLength(source)).toBeLessThanOrEqual(371_226 + 36_000)
+	expect(assets('.js')).toBeLessThanOrEqual(91_930 + 8_000)
+	expect(assets('.css')).toBeLessThanOrEqual(62_025 + 8_000)
 })
 
 // A ceiling alone let zero bytes of CSS pass: the kit's css injection broke
