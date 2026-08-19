@@ -4,7 +4,7 @@ set -f
 LC_ALL=C
 export LC_ALL
 
-ENGINE=/root/ajo/bin/ajo-engine
+ENGINE=${AJO_ENGINE:-/root/ajo/bin/ajo-engine}
 ADMIN_ARTIFACT=/root/ajo/admin-artifact
 BACKUP_ARTIFACT=/root/ajo/admin-backup-artifact
 INSPECT_ARTIFACT=/root/ajo/admin-backup-inspect-artifact

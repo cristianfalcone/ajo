@@ -4,7 +4,7 @@ set -f
 LC_ALL=C
 export LC_ALL
 
-ENGINE=/root/ajo/bin/ajo-engine
+ENGINE=${AJO_ENGINE:-/root/ajo/bin/ajo-engine}
 ADMIN_ARTIFACT=/root/ajo/admin-artifact
 SESSION_ARTIFACT=/root/ajo/admin-session-artifact
 SCRIPT_DIR=$(CDPATH='' cd "$(dirname "$0")" && pwd)

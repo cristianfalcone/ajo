@@ -300,7 +300,8 @@ measure.test.sh
 guest-metrics.test.sh
 smoke.test.sh
 canary.test.sh
-deploy.test.sh'
+deploy.test.sh
+stage.test.sh'
 for contract_test in $contract_tests; do
 	contract_path=$repo_root/tests/$contract_test
 	[ -f "$contract_path" ] && [ ! -L "$contract_path" ] || {
