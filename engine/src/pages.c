@@ -7,15 +7,15 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include "modules.h"
+#include "sha256.h"
 
 #define AJO_PAGES_SQLITE_HEADER 100
-#define AJO_PAGES_HEADER_BYTES (36 + AJO_PAGES_SQLITE_HEADER)
+#define AJO_PAGES_PARENT_HASH 32
+#define AJO_PAGES_HEADER_BYTES (36 + AJO_PAGES_PARENT_HASH)
 #define AJO_PAGES_SQLITE_LIMIT 0xfffffffeULL
 
-/* v2 embeds the parent's verbatim 100-byte SQLite header after the 36-byte
-   prefix so apply can prove the delta is for exactly this database
-   generation, not merely one of the same page size and count. */
-static const uint8_t ajo_pages_magic[8] = {'A', 'J', 'O', 'D', 'L', 'T', '2', 0};
+/* v3 embeds the complete parent's SHA-256 after the 36-byte shape prefix. */
+static const uint8_t ajo_pages_magic[8] = {'A', 'J', 'O', 'D', 'L', 'T', '3', 0};
 static const uint8_t ajo_pages_sqlite[16] = "SQLite format 3";
 
 typedef struct {
@@ -27,7 +27,6 @@ typedef struct {
 	struct stat metadata;
 	uint32_t page_size;
 	uint64_t page_count;
-	uint8_t header[AJO_PAGES_SQLITE_HEADER];
 } AjoPagesDatabase;
 
 static uint32_t ajo_pages_be32(const uint8_t *bytes) {
@@ -92,7 +91,7 @@ static int ajo_pages_pwrite(JSContext *ctx, int fd, const void *buffer,
 
 static int ajo_pages_database(JSContext *ctx, int fd, const char *name,
 	AjoPagesDatabase *database) {
-	uint8_t header[100];
+	uint8_t header[AJO_PAGES_SQLITE_HEADER];
 	if (fstat(fd, &database->metadata) < 0) {
 		JS_ThrowInternalError(ctx, "cannot inspect %s: %s", name, strerror(errno)); return -1;
 	}
@@ -109,7 +108,6 @@ static int ajo_pages_database(JSContext *ctx, int fd, const char *name,
 	if (header[18] != 1 || header[19] != 1) {
 		JS_ThrowTypeError(ctx, "%s must be a rollback-journal SQLite database, not WAL", name); return -1;
 	}
-	memcpy(database->header, header, AJO_PAGES_SQLITE_HEADER);
 	database->page_size = ((uint32_t)header[16] << 8) | header[17];
 	if (database->page_size == 1) { database->page_size = 65536; }
 	if (database->page_size < 512 || database->page_size > 65536 ||
@@ -124,6 +122,20 @@ static int ajo_pages_database(JSContext *ctx, int fd, const char *name,
 		JS_ThrowRangeError(ctx, "%s page count is outside SQLite limits", name); return -1;
 	}
 	return 0;
+}
+
+static int ajo_pages_hash(JSContext *ctx, int fd,
+	const AjoPagesDatabase *database, const char *name,
+	uint8_t digest[AJO_PAGES_PARENT_HASH]) {
+	AjoSha256 sha; uint8_t bytes[16384]; off_t offset = 0;
+	ajo_sha256_init(&sha);
+	while (offset < database->metadata.st_size) {
+		off_t remaining = database->metadata.st_size - offset;
+		size_t length = remaining > (off_t)sizeof(bytes) ? sizeof(bytes) : (size_t)remaining;
+		if (ajo_pages_read(ctx, fd, bytes, length, offset, name) < 0) { return -1; }
+		ajo_sha256_update(&sha, bytes, length); offset += (off_t)length;
+	}
+	ajo_sha256_final(&sha, digest); return 0;
 }
 
 static int ajo_pages_unchanged(JSContext *ctx, int fd,
@@ -197,6 +209,7 @@ JSValue ajo_diff_pages(JSContext *ctx, JSValueConst this_value, int argc,
 	char *old_path = NULL, *new_path = NULL, *delta_path = NULL;
 	AjoPagesDatabase old_database, new_database; AjoPagesOutput output;
 	uint8_t header[AJO_PAGES_HEADER_BYTES] = {0}, page_number[8];
+	uint8_t parent_hash[AJO_PAGES_PARENT_HASH];
 	uint8_t *old_page = NULL, *new_page = NULL; uint64_t page, changed = 0, delta_bytes;
 	int old_fd = -1, new_fd = -1, keep = 0; JSValue result = JS_EXCEPTION;
 	(void)this_value; (void)magic; (void)data;
@@ -213,6 +226,7 @@ JSValue ajo_diff_pages(JSContext *ctx, JSValueConst this_value, int argc,
 	if (old_database.page_size != new_database.page_size) {
 		JS_ThrowTypeError(ctx, "SQLite page size changed between database images"); goto done;
 	}
+	if (ajo_pages_hash(ctx, old_fd, &old_database, "old database", parent_hash) < 0) { goto done; }
 	old_page = malloc(old_database.page_size); new_page = malloc(old_database.page_size);
 	if (!old_page || !new_page) { JS_ThrowOutOfMemory(ctx); goto done; }
 	if (ajo_pages_output_open(ctx, delta_path, &output) < 0) { goto done; }
@@ -220,7 +234,7 @@ JSValue ajo_diff_pages(JSContext *ctx, JSValueConst this_value, int argc,
 	ajo_pages_put32(header + 8, old_database.page_size);
 	ajo_pages_put64(header + 12, old_database.page_count);
 	ajo_pages_put64(header + 20, new_database.page_count);
-	memcpy(header + 36, old_database.header, AJO_PAGES_SQLITE_HEADER);
+	memcpy(header + 36, parent_hash, sizeof(parent_hash));
 	if (ajo_pages_write(ctx, output.fd, header, sizeof(header), "page delta") < 0) { goto done; }
 	for (page = 1; page <= new_database.page_count; page++) {
 		off_t offset = (off_t)((page - 1) * (uint64_t)old_database.page_size);
@@ -264,6 +278,7 @@ JSValue ajo_apply_pages(JSContext *ctx, JSValueConst this_value, int argc,
 	char *old_path = NULL, *delta_path = NULL, *output_path = NULL;
 	AjoPagesDatabase old_database, delta_state; AjoPagesOutput output; struct stat delta_metadata;
 	uint8_t header[AJO_PAGES_HEADER_BYTES], page_number[8], *page = NULL;
+	uint8_t parent_hash[AJO_PAGES_PARENT_HASH];
 	uint64_t old_pages, new_pages, changed, expected, record, previous = 0, growth;
 	uint32_t page_size; int old_fd = -1, delta_fd = -1, keep = 0;
 	(void)this_value; (void)magic; (void)data;
@@ -293,11 +308,9 @@ JSValue ajo_apply_pages(JSContext *ctx, JSValueConst this_value, int argc,
 	if (page_size != old_database.page_size || old_pages != old_database.page_count) {
 		JS_ThrowTypeError(ctx, "page delta parent shape does not match the old database"); goto done;
 	}
-	/* The embedded parent header pins the exact generation (its change
-	   counter is unique per write); a same-shape but different database is
-	   refused rather than silently spliced into a corrupt result. */
-	if (memcmp(header + 36, old_database.header, AJO_PAGES_SQLITE_HEADER)) {
-		JS_ThrowTypeError(ctx, "page delta parent identity does not match the old database"); goto done;
+	if (ajo_pages_hash(ctx, old_fd, &old_database, "old database", parent_hash) < 0) { goto done; }
+	if (memcmp(header + 36, parent_hash, sizeof(parent_hash))) {
+		JS_ThrowTypeError(ctx, "page delta parent hash mismatch"); goto done;
 	}
 	if (!new_pages || new_pages > AJO_PAGES_SQLITE_LIMIT || changed > new_pages) {
 		JS_ThrowRangeError(ctx, "page delta counts are outside SQLite limits"); goto done;

@@ -32,6 +32,16 @@ const rejects = (call, fragment) => {
 	}
 }
 
+const rejectsExactly = (call, message) => {
+	try {
+		call()
+		return false
+	} catch (error) {
+		return error instanceof Error && error.message.length > 0 && message.length > 0 &&
+			error.message === message
+	}
+}
+
 const text = readText(input)
 console.log('read', text === 'alpha beta gamma\n', readRange(input, 6, 4) === 'beta')
 const expectedBytes = Uint8Array.fromHex('00fffe80410a')
@@ -136,7 +146,8 @@ console.log('create-reject',
 
 const pageBase = `${root}/page-base.db`
 const database = open(pageBase)
-database.exec('PRAGMA journal_mode=DELETE; CREATE TABLE payload(value BLOB NOT NULL); INSERT INTO payload VALUES(zeroblob(12000))')
+database.exec('PRAGMA journal_mode=DELETE; CREATE TABLE payload(value BLOB NOT NULL)')
+database.prepare('INSERT INTO payload VALUES(?1)').run([new Uint8Array(12000)])
 database.close()
 const pageBytes = readBytes(pageBase, 0, stat(pageBase).size)
 const headerBytes = readBytes(pageBase, 16, 2)
@@ -152,9 +163,12 @@ const same = diffPages(pageBase, pageSame, sameDelta)
 applyPages(pageBase, sameDelta, sameApplied)
 const sameAppliedHash = sha256File(sameApplied)
 const sameHash = sha256File(pageSame)
+const deltaMagic = readBytes(sameDelta, 0, 8).toHex()
+const expectedDeltaMagic = '414a4f444c543300'
 console.log('pages-identical', pageSize >= 512 && pageSize <= 65536 &&
 	(pageSize & (pageSize - 1)) === 0 && same.pageSize === pageSize,
-	same.changedPages === 0 && same.deltaBytes === 136 && stat(sameDelta).size === 136,
+	deltaMagic.length > 0 && expectedDeltaMagic.length > 0 && deltaMagic === expectedDeltaMagic,
+	same.changedPages === 0 && same.deltaBytes === 68 && stat(sameDelta).size === 68,
 	sameAppliedHash.length > 0 && sameHash.length > 0 && sameAppliedHash === sameHash)
 
 const pageSingle = `${root}/page-single.db`
@@ -168,7 +182,7 @@ applyPages(pageBase, singleDelta, singleApplied)
 const singleAppliedHash = sha256File(singleApplied)
 const singleHash = sha256File(pageSingle)
 console.log('pages-single', single.changedPages === 1,
-	single.deltaBytes === 136 + 8 + pageSize,
+	single.deltaBytes === 68 + 8 + pageSize,
 	singleAppliedHash.length > 0 && singleHash.length > 0 && singleAppliedHash === singleHash)
 
 const pageGrowth = `${root}/page-growth.db`
@@ -204,15 +218,27 @@ const walBase = `${root}/page-wal.db`
 const walDatabase = open(walBase)
 walDatabase.exec('CREATE TABLE t(v INTEGER); INSERT INTO t VALUES(1)')
 walDatabase.close()
-// A delta made from one parent must not apply onto a different same-shape
-// parent: build a sibling with identical page count but different content.
+// Independently created databases with identical DDL and transaction shape
+// can share the first 100 bytes while their later pages differ. The complete
+// parent hash must keep a delta from crossing that collision.
 const otherBase = `${root}/page-other.db`
-const otherBytes = pageBytes.slice()
-otherBytes[24] ^= 0xff // the SQLite file change counter: same shape, different generation
-writeBytesAtomic(otherBase, otherBytes)
+const otherDatabase = open(otherBase)
+otherDatabase.exec('PRAGMA journal_mode=DELETE; CREATE TABLE payload(value BLOB NOT NULL)')
+otherDatabase.prepare('INSERT INTO payload VALUES(?1)').run([new Uint8Array(12000).fill(1)])
+otherDatabase.close()
+const baseHeader = readBytes(pageBase, 0, 100).toHex()
+const otherHeader = readBytes(otherBase, 0, 100).toHex()
+const baseHash = sha256File(pageBase)
+const otherHash = sha256File(otherBase)
+const mismatch = `${root}/mismatch.db`
 console.log('pages-integrity',
 	rejects(() => diffPages(walBase, pageSame, `${root}/wal.delta`), 'not WAL'),
-	rejects(() => applyPages(otherBase, singleDelta, `${root}/mismatch.db`), 'parent identity'),
+	baseHeader.length > 0 && otherHeader.length > 0 && baseHeader === otherHeader &&
+		stat(pageBase).size === stat(otherBase).size,
+	baseHash.length > 0 && otherHash.length > 0 && baseHash !== otherHash,
+	rejectsExactly(() => applyPages(otherBase, singleDelta, mismatch),
+		'page delta parent hash mismatch'),
+	rejects(() => stat(mismatch), 'cannot resolve filesystem path'),
 )
 
 await new Promise((resolve, reject) => {

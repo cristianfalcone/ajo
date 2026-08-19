@@ -99,10 +99,10 @@ printf '%s\n' \
 	'remove-reject true true true true' \
 	'create true' \
 	'create-reject true true true true true true true' \
-	'pages-identical true true true' \
+	'pages-identical true true true true' \
 	'pages-single true true true' \
 	'pages-size true true true true' \
-	'pages-integrity true true' \
+	'pages-integrity true true true true true' \
 	'watch true true' > "$TEMP/expected"
 [ -s "$TEMP/stdout" ] && [ -s "$TEMP/expected" ] || fail 'fixture output was empty'
 cmp -s "$TEMP/expected" "$TEMP/stdout" || fail 'fixture stdout mismatch'
