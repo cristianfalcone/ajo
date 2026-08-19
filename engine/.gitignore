@@ -9,6 +9,7 @@ ai/
 bin/
 obj/
 .tmp/
+dist/
 
 # Untracked reference engine checkouts (kept fresh from upstream; ideas only)
 vendor/bun/
