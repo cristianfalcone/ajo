@@ -14,6 +14,7 @@ const server = serve({ host, port: 18930 }, async request => {
 		headers: { 'x-method': request.method, 'x-value': request.headers['x-value'] },
 		body: await request.body(1024)
 	}
+	if (request.path === '/ctecho') return { body: request.headers['content-type'] ?? 'NONE' }
 	if (request.path === '/delay') {
 		await new Promise(resolve => setTimeout(resolve, 200))
 		return { body: 'late' }
@@ -117,5 +118,13 @@ try {
 } catch (error) {
 	console.log('19', error.code === 'ECONNECT', error.message.includes('not global unicast'))
 }
+
+let forbidden = false
+try {
+	await fetch(`${base}/text`, { method: 'CONNECT' })
+} catch (error) { forbidden = error instanceof TypeError && error.message.includes('Forbidden') }
+const nullBody = await fetch(`${base}/text`, { body: null })
+const ctEcho = await fetch(`${base}/ctecho`, { method: 'POST', body: 'plain' })
+console.log('20', forbidden, nullBody.ok, (await ctEcho.text()) === 'text/plain;charset=UTF-8')
 
 server.close()

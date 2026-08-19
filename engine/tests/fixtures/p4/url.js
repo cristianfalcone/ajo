@@ -82,3 +82,8 @@ console.log('22',
 	[...new TextEncoder().encode('a\uD800b')].join(',') === '97,239,191,189,98',
 	new TextDecoder().decode(new Uint8Array([0x61, 0xED, 0xA0, 0x80, 0x62])) === 'a�b',
 	[...new TextEncoder().encode('😀')].join(',') === '240,159,152,128')
+// WHATWG input preprocessing: trim leading/trailing controls and space, and
+// remove every tab, LF and CR anywhere in the input.
+console.log('23',
+	new URL('  https://x.test/a\tb  ').href === 'https://x.test/ab',
+	new URL('https://x.test/p\n?q\r=1').href === 'https://x.test/p?q=1')

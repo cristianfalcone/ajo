@@ -560,7 +560,12 @@
 		if (question >= 0) { query = input.slice(question + 1); input = input.slice(0, question) }
 		return { path: input, query, fragment }
 	}
-	const parseAbsoluteUrl = input => {
+	/* WHATWG: strip leading/trailing C0 controls and space, then remove every
+	   ASCII tab, LF and CR anywhere. Without it our output differs byte for
+	   byte from every reference on the same input. */
+	const preprocessUrl = input => input.replace(/^[\x00-\x20]+|[\x00-\x20]+$/g, '').replace(/[\t\n\r]/g, '')
+	const parseAbsoluteUrl = rawInput => {
+		const input = preprocessUrl(rawInput)
 		const match = /^([a-z][a-z0-9+.-]*):/i.exec(input)
 		if (!match) throw new TypeError('Invalid URL')
 		const protocol = `${match[1].toLowerCase()}:`
@@ -589,7 +594,8 @@
 	}
 	const copyUrl = data => ({ protocol: data.protocol, hostname: data.hostname, port: data.port,
 		pathname: data.pathname, query: urlQuery(data), fragment: data.fragment })
-	const parseUrlInput = (input, base) => {
+	const parseUrlInput = (rawInput, base) => {
+		const input = preprocessUrl(rawInput)
 		const data = base === token || base === undefined ? null :
 			urls.has(base) ? copyUrl(urls.get(base)) : parseAbsoluteUrl(String(base))
 		if (/^[a-z][a-z0-9+.-]*:/i.test(input)) return parseAbsoluteUrl(input)
@@ -791,16 +797,20 @@
 		if (init.method !== undefined && typeof init.method !== 'string')
 			throw new TypeError('method must be a string')
 		let method = (init.method ?? 'GET').toUpperCase()
+		if (method === 'CONNECT' || method === 'TRACE' || method === 'TRACK')
+			throw new TypeError('Forbidden request method')
 		const headers = new Headers(init.headers === undefined ? [] : init.headers)
-		let body = init.body
+		let body = init.body === null ? undefined : init.body
 		if (body !== undefined && typeof body !== 'string' && !(body instanceof Uint8Array))
 			throw new TypeError('body must be a string or Uint8Array')
 		if (body !== undefined && (method === 'GET' || method === 'HEAD'))
 			throw new TypeError('GET and HEAD cannot have a body')
-		const signal = init.signal
+		const signal = init.signal == null ? undefined : init.signal
 		if (signal !== undefined && !signals.has(signal)) throw new TypeError('signal must be an AbortSignal')
 		const redirect = init.redirect ?? 'follow'
 		if (!['follow', 'error', 'manual'].includes(redirect)) throw new TypeError('Invalid redirect mode')
+		if (typeof body === 'string' && !headers.has('content-type'))
+			headers.set('content-type', 'text/plain;charset=UTF-8')
 		if (!headers.has('user-agent')) headers.set('user-agent', 'ajo')
 		if (!headers.has('accept')) headers.set('accept', '*/*')
 		let hops = 0
@@ -834,7 +844,10 @@
 			if (hops === 5) throw new TypeError('Too many redirects')
 			const next = new URL(location, current)
 			if (raw.status === 303 || ((raw.status === 301 || raw.status === 302) && method === 'POST')) {
-				method = 'GET'; body = undefined; headers.delete('content-length')
+				if (method !== 'HEAD') method = 'GET'
+				body = undefined
+				for (const name of ['content-type', 'content-encoding', 'content-language', 'content-location'])
+					headers.delete(name)
 			}
 			if (next.protocol !== current.protocol || next.hostname !== current.hostname || next.port !== current.port) {
 				headers.delete('authorization'); headers.delete('cookie')
