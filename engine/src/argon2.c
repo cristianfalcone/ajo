@@ -7,6 +7,7 @@
 #include "loop.h"
 #include "pool.h"
 #include "modules.h"
+#include "runtime.internal.h"
 #define AJO_ARGON2_MEMORY 19456
 #define AJO_ARGON2_TIME 2
 #define AJO_ARGON2_PARALLELISM 1
@@ -42,6 +43,7 @@ static int ajo_argon2_password(JSContext *ctx, JSValueConst value, AjoArgon2Job 
 		job->password = malloc(job->password_length);
 		if (!job->password) { JS_FreeCString(ctx, text); JS_ThrowOutOfMemory(ctx); return -1; }
 		memcpy(job->password, source, job->password_length);
+		if (text) { ajo_wtf8_fix_surrogates(job->password, job->password_length); }
 	}
 	JS_FreeCString(ctx, text); return 0;
 }

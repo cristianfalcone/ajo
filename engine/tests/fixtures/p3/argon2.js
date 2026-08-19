@@ -26,3 +26,5 @@ try { await argon2Verify(inflated, 'correct horse') } catch (error) {
 	refused = error instanceof Error && error.message.includes('unexpected parameters')
 }
 console.log('4', refused)
+const surrogate = await argon2Hash('p\uD800w')
+console.log('5', await argon2Verify(surrogate, 'p\uFFFDw'))

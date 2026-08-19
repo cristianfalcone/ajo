@@ -128,3 +128,8 @@ const detachKey = {
 	get x() { detachData.buffer.transfer(); return vectorPublic },
 }
 console.log('19', rejects(() => verify(detachKey, detachData, vectorSignature), 'detached'))
+
+const surrogateHash = '05087813392efc16fe8ff448920c6328e53af865df39419436659d9ffda90f7b'
+const surrogateDigest = sha256('a\uD800b').toHex()
+console.log('20', surrogateDigest.length > 0 && surrogateHash.length > 0 &&
+	surrogateDigest === surrogateHash)

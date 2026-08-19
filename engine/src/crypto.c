@@ -7,10 +7,11 @@
 #include "quickjs.h"
 #include "pool.h"
 #include "modules.h"
+#include "runtime.internal.h"
 #include "sha256.h"
 
 typedef struct { AjoSha256 inner, outer; int hmac, done; } AjoCryptoContext; /* Owned by its JSClass object. */
-typedef struct { const uint8_t *data; size_t length; const char *owned; } AjoCryptoBytes; /* Borrows Uint8Array data; owns string data. */
+typedef struct { const uint8_t *data; size_t length; uint8_t *owned; } AjoCryptoBytes; /* Borrows Uint8Array data; owns normalized string data. */
 typedef struct { AjoPool *pool; } AjoCryptoModule; /* Holder-owned state; borrows the shared pool. */
 static JSClassID ajo_crypto_context_class, ajo_crypto_module_class;
 static void ajo_crypto_clear(void *data, size_t length) {
@@ -34,16 +35,24 @@ static void ajo_hmac_final(AjoCryptoContext *context, uint8_t output[32]) {
 	ajo_sha256_final(&context->inner, inner); ajo_sha256_update(&context->outer, inner, sizeof(inner));
 	ajo_sha256_final(&context->outer, output); ajo_crypto_clear(inner, sizeof(inner));
 }
+/* Borrows value; bytes owns normalized string storage until free, or borrows
+   Uint8Array storage for the same interval. */
 static int ajo_crypto_bytes(JSContext *ctx, JSValueConst value, const char *name, AjoCryptoBytes *bytes) {
+	const char *text;
 	memset(bytes, 0, sizeof(*bytes));
 	if (JS_IsString(value)) {
-		bytes->owned = JS_ToCStringLen(ctx, &bytes->length, value); bytes->data = (const uint8_t *)bytes->owned;
-		return bytes->owned ? 0 : -1;
+		text = JS_ToCStringLen(ctx, &bytes->length, value);
+		if (!text) { return -1; }
+		bytes->owned = malloc(bytes->length ? bytes->length : 1);
+		if (!bytes->owned) { JS_FreeCString(ctx, text); JS_ThrowOutOfMemory(ctx); return -1; }
+		memcpy(bytes->owned, text, bytes->length); JS_FreeCString(ctx, text);
+		ajo_wtf8_fix_surrogates(bytes->owned, bytes->length); bytes->data = bytes->owned;
+		return 0;
 	}
 	if (JS_GetTypedArrayType(value) != JS_TYPED_ARRAY_UINT8) { JS_ThrowTypeError(ctx, "%s must be a Uint8Array or string", name); return -1; }
 	bytes->data = JS_GetUint8Array(ctx, &bytes->length, value); return bytes->data ? 0 : -1;
 }
-static void ajo_crypto_bytes_free(JSContext *ctx, AjoCryptoBytes *bytes) { JS_FreeCString(ctx, bytes->owned); }
+static void ajo_crypto_bytes_free(JSContext *ctx, AjoCryptoBytes *bytes) { (void)ctx; free(bytes->owned); }
 static int ajo_crypto_algorithm(JSContext *ctx, JSValueConst value) {
 	const char *name; size_t length; int valid;
 	if (!JS_IsString(value)) { JS_ThrowTypeError(ctx, "hash algorithm must be sha256"); return -1; }

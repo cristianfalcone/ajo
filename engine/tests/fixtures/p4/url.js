@@ -78,9 +78,16 @@ console.log('21', throws(() => { changed.origin = 'https://no.test' }), throws((
 	throws(() => TextEncoder.prototype.encode.call({})), throws(() => TextDecoder.prototype.decode.call({})))
 // Lone surrogates round-trip as U+FFFD (WHATWG), not WTF-8, in both
 // directions; valid astral pairs are untouched.
+const sameText = (actual, expected) => actual.length > 0 && expected.length > 0 && actual === expected
 console.log('22',
 	[...new TextEncoder().encode('a\uD800b')].join(',') === '97,239,191,189,98',
-	new TextDecoder().decode(new Uint8Array([0x61, 0xED, 0xA0, 0x80, 0x62])) === 'a�b',
+	sameText(new TextDecoder().decode(new Uint8Array([0x61, 0xED, 0xA0, 0x80, 0x62])),
+		'a\uFFFD\uFFFD\uFFFDb'),
+	sameText(new TextDecoder().decode(new Uint8Array([0xED, 0xA0, 0x80, 0xED, 0xA0, 0x80])),
+		'\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD'),
+	sameText(new TextDecoder().decode(new Uint8Array([0xC0, 0x80])), '\uFFFD\uFFFD'),
+	sameText(new TextDecoder().decode(new Uint8Array([0xF0, 0x28])), '\uFFFD('),
+	sameText(new TextDecoder().decode(new Uint8Array([0xE2, 0x82])), '\uFFFD'),
 	[...new TextEncoder().encode('😀')].join(',') === '240,159,152,128')
 // WHATWG input preprocessing: trim leading/trailing controls and space, and
 // remove every tab, LF and CR anywhere in the input.

@@ -13,6 +13,7 @@
 #include "context.h"
 #include "loop.h"
 #include "pool.h"
+#include "runtime.internal.h"
 #include "sha256.h"
 #include "prelude.h"
 #include "modules.h"
@@ -704,10 +705,10 @@ static const JSCFunctionListEntry console_functions[] = {
 	JS_CFUNC_MAGIC_DEF("info", 1, console_write, 0), JS_CFUNC_MAGIC_DEF("debug", 1, console_write, 0),
 	JS_CFUNC_MAGIC_DEF("warn", 1, console_write, 1),
 };
-/* QuickJS round-trips lone surrogates as WTF-8 (ED A0-BF 80-BF) in both
-   directions; WHATWG UTF-8 replaces each with U+FFFD. The two encodings are
-   the same length, so the fix overwrites each surrogate triple in place. */
-static void ajo_wtf8_fix_surrogates(uint8_t *bytes, size_t length)
+/* QuickJS exposes lone surrogates to C as WTF-8 (ED A0-BF 80-BF), while
+   WHATWG string encoding replaces each with U+FFFD. The encodings have the
+   same length, so the fix overwrites each surrogate triple in place. */
+void ajo_wtf8_fix_surrogates(uint8_t *bytes, size_t length)
 {
 	size_t index = 0;
 	while (index + 2 < length) {
@@ -735,19 +736,49 @@ static JSValue ajo_encode_utf8(JSContext *ctx, JSValueConst this_value, int argc
 static JSValue ajo_decode_utf8(JSContext *ctx, JSValueConst this_value, int argc,
 	JSValueConst *argv)
 {
-	const uint8_t *bytes; size_t length; uint8_t *buffer; JSValue result; (void)this_value;
+	const uint8_t *bytes; size_t length, index = 0, output = 0, start = 0;
+	uint8_t *buffer, needed = 0, lower = 0x80, upper = 0xBF; JSValue result;
+	(void)this_value;
 	if (argc != 1 || JS_GetTypedArrayType(argv[0]) != JS_TYPED_ARRAY_UINT8) {
 		return JS_ThrowTypeError(ctx, "decodeUtf8 requires a Uint8Array");
 	}
 	bytes = JS_GetUint8Array(ctx, &length, argv[0]);
 	if (!bytes && length) { return JS_EXCEPTION; }
-	buffer = malloc(length ? length : 1);
+	if (length > SIZE_MAX / 3) { return JS_ThrowOutOfMemory(ctx); }
+	buffer = malloc(length ? length * 3 : 1);
 	if (!buffer) { return JS_ThrowOutOfMemory(ctx); }
-	if (length) { memcpy(buffer, bytes, length); }
-	/* JS_NewStringLen already maps malformed bytes to U+FFFD, but passes a
-	   WTF-8 surrogate through as a lone surrogate; fix those first. */
-	ajo_wtf8_fix_surrogates(buffer, length);
-	result = JS_NewStringLen(ctx, (const char *)buffer, length); free(buffer); return result;
+	/* WHATWG consumes valid sequences with first-continuation boundaries;
+	   an invalid continuation emits one replacement and is reprocessed. */
+	while (index < length) {
+		uint8_t byte = bytes[index];
+		if (!needed) {
+			if (byte <= 0x7F) { buffer[output++] = byte; index++; continue; }
+			start = index;
+			if (byte >= 0xC2 && byte <= 0xDF) { needed = 1; }
+			else if (byte >= 0xE0 && byte <= 0xEF) {
+				needed = 2;
+				if (byte == 0xE0) { lower = 0xA0; }
+				else if (byte == 0xED) { upper = 0x9F; }
+			} else if (byte >= 0xF0 && byte <= 0xF4) {
+				needed = 3;
+				if (byte == 0xF0) { lower = 0x90; }
+				else if (byte == 0xF4) { upper = 0x8F; }
+			} else {
+				memcpy(buffer + output, "\xEF\xBF\xBD", 3); output += 3; index++;
+				continue;
+			}
+			index++; continue;
+		}
+		if (byte < lower || byte > upper) {
+			memcpy(buffer + output, "\xEF\xBF\xBD", 3); output += 3;
+			needed = 0; lower = 0x80; upper = 0xBF; continue;
+		}
+		lower = 0x80; upper = 0xBF; index++;
+		if (--needed) { continue; }
+		memcpy(buffer + output, bytes + start, index - start); output += index - start;
+	}
+	if (needed) { memcpy(buffer + output, "\xEF\xBF\xBD", 3); output += 3; }
+	result = JS_NewStringLen(ctx, (const char *)buffer, output); free(buffer); return result;
 }
 static const JSCFunctionListEntry ajo_native_functions[] = {
 	JS_CFUNC_DEF("encodeUtf8", 1, ajo_encode_utf8),
