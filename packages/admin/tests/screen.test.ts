@@ -486,12 +486,14 @@ describe('the alerts card', () => {
 	})
 
 	// Turns red when "unconfigured" starts rendering as if mail could leave:
-	// the panel must say NO mail leaves, and hand the operator the exact file.
-	test('unconfigured says no mail leaves, and names the file', () => {
+	// the panel must say NO mail leaves, and point the operator at the
+	// Configuration screen where the channel is actually set up.
+	test('unconfigured says no mail leaves, and links Configuration', () => {
 		const html = withAlerts({ channel: 'unconfigured', ran: 1786200000000, incidents: [] })
 
 		expect(html).toContain('No mail leaves this host')
-		expect(html).toContain('/ajo/data/mail.json')
+		expect(html).toContain('href="/config"')
+		expect(html).toContain('Configuration')
 	})
 
 	test('an active incident renders title, detail and since', () => {
