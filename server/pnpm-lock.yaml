@@ -17,14 +17,14 @@ importers:
         specifier: workspace:*
         version: link:../admin-host
       ajo-kit:
-        specifier: 0.1.4
-        version: 0.1.4(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))
+        specifier: 0.1.5
+        version: 0.1.5(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))
       ajo-kit-auth:
         specifier: 0.2.0
-        version: 0.2.0(ajo-kit@0.1.4(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0)))
+        version: 0.2.0(ajo-kit@0.1.5(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0)))
       ajo-kit-mail:
         specifier: 0.1.2
-        version: 0.1.2(ajo-kit@0.1.4(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0)))
+        version: 0.1.2(ajo-kit@0.1.5(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0)))
       ajo-ui-playa:
         specifier: 0.1.1
         version: 0.1.1(ajo@0.1.35)(unocss@66.7.2(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0)))
@@ -528,8 +528,8 @@ packages:
       nodemailer:
         optional: true
 
-  ajo-kit@0.1.4:
-    resolution: {integrity: sha512-uSpbvX0WJUFPK4xgBB6AGAJyKd3ZYrGqOuLbxticgMNiuIoeDDjdaZ6pBCJJDsGSc7ZwojOH+BdquBwEb3ykKw==}
+  ajo-kit@0.1.5:
+    resolution: {integrity: sha512-pEzmkqESWUMTD3U4EB7zA0EcLu3LuuS25Q+8aQAkSHK0t9mgcbZ6l+fVCOK05AwNaTJXaIzqygRZ0uWXNUq0ig==}
     engines: {node: '>=22.18.0'}
     hasBin: true
     peerDependencies:
@@ -1580,16 +1580,16 @@ snapshots:
     dependencies:
       ajo: 0.1.35
 
-  ajo-kit-auth@0.2.0(ajo-kit@0.1.4(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))):
+  ajo-kit-auth@0.2.0(ajo-kit@0.1.5(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))):
     dependencies:
-      ajo-kit: 0.1.4(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))
+      ajo-kit: 0.1.5(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))
       argon2: 0.44.0
 
-  ajo-kit-mail@0.1.2(ajo-kit@0.1.4(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))):
+  ajo-kit-mail@0.1.2(ajo-kit@0.1.5(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))):
     dependencies:
-      ajo-kit: 0.1.4(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))
+      ajo-kit: 0.1.5(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))
 
-  ajo-kit@0.1.4(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0)):
+  ajo-kit@0.1.5(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0)):
     dependencies:
       '@types/better-sqlite3': 7.6.13
       ajo: 0.1.35
