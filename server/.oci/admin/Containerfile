@@ -1,4 +1,7 @@
 FROM localhost/ajo-base:latest
 COPY artifact /app
 COPY backup /backup
+# The platform contract, not a secret: the engine refuses to start without
+# its data root, and the launcher mounts the leaf at exactly this path.
+ENV AJO_DATA=/ajo/data
 CMD ["/app"]

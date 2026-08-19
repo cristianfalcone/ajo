@@ -196,6 +196,29 @@ describe('disk, with hysteresis', () => {
 		const [step] = run([reading({ disk: { free: 5 * GiB, total: 10 * GiB } })])
 		expect(step.opened).toEqual([])
 	})
+
+	// A project-quota leaf reports its quota as the whole filesystem. The
+	// absolute floors are capped to a fraction of that total, so an empty
+	// 512 MiB leaf is healthy, a genuinely low one still opens, and the
+	// close floor stays reachable inside the quota.
+	test('an empty quota-sized leaf is healthy, a low one opens, recovery closes', () => {
+		const MiB = 1024 * 1024
+		const total = 512 * MiB
+		const steps = run([
+			reading({ disk: { free: 511 * MiB, total } }),
+			reading({ disk: { free: 100 * MiB, total } }),
+			reading({ disk: { free: 150 * MiB, total } }),
+			reading({ disk: { free: 400 * MiB, total } }),
+		])
+
+		expect(steps[0].opened).toEqual([])
+		expect(steps[1].opened.map(incident => incident.key)).toEqual(['disk'])
+		// 150 MiB is above the capped open floor (128 MiB) but below the
+		// capped close floor (192 MiB): held, not closed.
+		expect(steps[2].closed).toEqual([])
+		expect(steps[2].state.incidents.map(incident => incident.key)).toEqual(['disk'])
+		expect(steps[3].closed.map(incident => incident.key)).toEqual(['disk'])
+	})
 })
 
 describe('memory, sustained', () => {

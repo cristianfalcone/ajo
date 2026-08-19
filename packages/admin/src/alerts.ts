@@ -354,12 +354,17 @@ export const evaluate = (reading: Reading, previous: AlertState): Evaluation => 
 		}
 	}
 
-	// Disk, with hysteresis around the floor.
+	// Disk, with hysteresis around the floor. The absolute floors were sized
+	// for a host disk; a project-quota leaf reports its quota as the whole
+	// filesystem, so each floor is capped to a fraction of the measured total
+	// or an empty 512 MiB leaf would read as "nearly full" forever.
 	const disk = reading.disk
 	if (disk && disk.total > 0) {
 		const held = previous.incidents.some(incident => incident.key === 'disk')
-		const low = disk.free / disk.total < DISK_OPEN_RATIO || disk.free < DISK_OPEN_BYTES
-		const recovered = disk.free / disk.total > DISK_CLOSE_RATIO && disk.free > DISK_CLOSE_BYTES
+		const openBytes = Math.min(DISK_OPEN_BYTES, disk.total / 4)
+		const closeBytes = Math.min(DISK_CLOSE_BYTES, (disk.total * 3) / 8)
+		const low = disk.free / disk.total < DISK_OPEN_RATIO || disk.free < openBytes
+		const recovered = disk.free / disk.total > DISK_CLOSE_RATIO && disk.free > closeBytes
 		if (low || (held && !recovered)) {
 			open('disk',
 				'the disk is nearly full',
