@@ -81,13 +81,18 @@ static int ajo_set(JSContext *ctx, JSValueConst object, const char *name, JSValu
 	return JS_DefinePropertyValueStr(ctx, object, name, value, JS_PROP_C_W_E); } /* Consumes value. */
 static int ajo_put(JSContext *ctx, JSValueConst object, const char *name, JSValue *value) {
 	int result = ajo_set(ctx, object, name, *value); *value = JS_UNDEFINED; return result; }
+/* watching holds the registered epoll mask (0 = unwatched). Drives with an
+   unchanged mask are the common case in the read loops, so they cost no
+   syscall; a real change is one EPOLL_CTL_MOD, not a del+add pair. */
 static int ajo_watch(AjoHttpConnection *connection, int events) {
-	if (connection->watching) {
-		if (ajo_loop_del_fd(connection->server->loop, connection->fd) < 0) { return -1; } connection->watching = 0;
-	}
-	if (events && ajo_loop_add_fd(connection->server->loop, connection->fd, events,
-		ajo_connection_ready, connection) < 0) return -1;
-	connection->watching = !!events; return 0; }
+	AjoLoop *loop = connection->server->loop;
+	if (events == connection->watching) { return 0; }
+	if (!events) {
+		if (ajo_loop_del_fd(loop, connection->fd) < 0) { return -1; }
+	} else if (!connection->watching) {
+		if (ajo_loop_add_fd(loop, connection->fd, events, ajo_connection_ready, connection) < 0) return -1;
+	} else if (ajo_loop_mod_fd(loop, connection->fd, events) < 0) { return -1; }
+	connection->watching = events; return 0; }
 static void ajo_server_sweep_stop(AjoHttpServer *server) {
 	if (JS_IsUndefined(server->sweep)) { return; }
 	if (ajo_loop_clear_timeout(server->ctx, server->sweep) < 0) ajo_loop_dump_exception(server->ctx);

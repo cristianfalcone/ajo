@@ -312,6 +312,15 @@ int ajo_loop_add_fd(AjoLoop *loop, int fd, int events, AjoFdCallback *callback,
 	loop->watches[loop->watch_count++] = (AjoWatch){fd, callback, opaque};
 	return 0;
 }
+int ajo_loop_mod_fd(AjoLoop *loop, int fd, int events) {
+	struct epoll_event event = { .events = (uint32_t)events, .data.fd = fd };
+	size_t index;
+	if (fd < 0 || !events || (events & (EPOLLET | EPOLLONESHOT))) { errno = EINVAL; return -1; }
+	for (index = 0; index < loop->watch_count; index++)
+		if (loop->watches[index].fd == fd) break;
+	if (index == loop->watch_count) { errno = ENOENT; return -1; }
+	return epoll_ctl(loop->epoll_fd, EPOLL_CTL_MOD, fd, &event);
+}
 int ajo_loop_del_fd(AjoLoop *loop, int fd) {
 	size_t index; int result, pending;
 	for (index = 0; index < loop->watch_count; index++)

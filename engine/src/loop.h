@@ -28,6 +28,8 @@ JSValue ajo_loop_set_interval(JSContext *ctx, JSValueConst callback, int64_t del
 int ajo_loop_clear_timeout(JSContext *ctx, JSValueConst handle);
 /* Monotonic milliseconds since an arbitrary epoch; -1 if the clock fails. */
 int64_t ajo_loop_now(void);
+/* Changes the event mask of an fd already added; callback/opaque keep. */
+int ajo_loop_mod_fd(AjoLoop *loop, int fd, int events);
 void ajo_timers_install(AjoLoop *loop, JSContext *ctx);
 
 #endif
