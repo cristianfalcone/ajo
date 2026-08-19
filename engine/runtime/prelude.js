@@ -843,8 +843,9 @@
 			if (redirect === 'error') throw new TypeError('Redirect is not allowed')
 			if (hops === 5) throw new TypeError('Too many redirects')
 			const next = new URL(location, current)
-			if (raw.status === 303 || ((raw.status === 301 || raw.status === 302) && method === 'POST')) {
-				if (method !== 'HEAD') method = 'GET'
+			if (((raw.status === 301 || raw.status === 302) && method === 'POST') ||
+				(raw.status === 303 && method !== 'GET' && method !== 'HEAD')) {
+				method = 'GET'
 				body = undefined
 				for (const name of ['content-type', 'content-encoding', 'content-language', 'content-location'])
 					headers.delete(name)

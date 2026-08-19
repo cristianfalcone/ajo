@@ -24,6 +24,7 @@ const server = serve({ host, port: 18930 }, async request => {
 	if (request.path === '/b') return { body: 'redirected' }
 	if (request.path === '/post') return { status: 303, headers: { location: '/target' } }
 	if (request.path === '/target') return { body: request.method }
+	if (request.path === '/keep-content-type') return { status: 303, headers: { location: '/ctecho' } }
 	if (request.path === '/private') return { status: 302, headers: { location: 'http://127.0.0.1:18930/text' } }
 	if (request.path === '/big') return { body: 'x'.repeat(64) }
 	return { status: 404, body: 'missing' }
@@ -131,5 +132,25 @@ try {
 	await fetch(`${base}/delay`, { timeoutMs: 40 })
 } catch (error) { expired = error.code === 'ETIMEDOUT' && error.message.includes('timed out') }
 console.log('21', expired)
+
+const preserved = await fetch(`${base}/keep-content-type`, {
+	headers: { 'content-type': 'application/manual' }
+})
+const preservedType = await preserved.text()
+const manualType = 'application/manual'
+console.log('22', preserved.redirected,
+	preservedType.length > 0 && manualType.length > 0 && preservedType === manualType)
+
+const realSetTimeout = globalThis.setTimeout
+globalThis.setTimeout = () => 0
+let protectedDeadline = false
+try {
+	await fetch(`${base}/delay`, { timeoutMs: 40 })
+} catch (error) {
+	protectedDeadline = error.code === 'ETIMEDOUT' && error.message.includes('timed out')
+} finally {
+	globalThis.setTimeout = realSetTimeout
+}
+console.log('23', protectedDeadline)
 
 server.close()
