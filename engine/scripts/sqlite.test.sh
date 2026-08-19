@@ -92,7 +92,12 @@ printf '%s\n' \
 	'12 true true true true' \
 	'13 true true' \
 	'14 true' \
-	'15 true true true' > "$EXPECTED"
+	'15 true true true' \
+	'16 true' \
+	'17 true true' \
+	'18 true true' \
+	'19 true' \
+	'20 true' > "$EXPECTED"
 [ -s "$OUT" ] && [ -s "$EXPECTED" ] || fail 'fixture output was empty'
 cmp -s "$EXPECTED" "$OUT" || fail 'fixture stdout mismatch'
 [ ! -s "$ERR" ] || fail 'fixture wrote stderr'

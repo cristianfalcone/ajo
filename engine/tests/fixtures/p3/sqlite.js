@@ -159,4 +159,37 @@ if (app.argv[0] === 'verify') {
 	console.log('13', vacuumRejected, vacuumAllowed)
 	console.log('14', policyAllowed)
 	console.log('15', tempStore, tempStoreDenied, tempUsable)
+	const edge = open(':memory:')
+	edge.exec('CREATE TABLE edge(id INTEGER PRIMARY KEY, name TEXT UNIQUE)')
+	edge.prepare('INSERT INTO edge VALUES(1, \'one\')').run()
+	const throws = (call, fragment) => {
+		try { call() } catch (error) {
+			return error instanceof Error && error.message.includes(fragment)
+		}
+		return false
+	}
+	const victim = edge.prepare('SELECT ?1 AS value')
+	const trap = []
+	Object.defineProperty(trap, 0, { get() { victim.finalize(); return 1 } })
+	console.log('16', throws(() => victim.run(trap), 'finalized during bind'))
+	const walker = edge.prepare('SELECT id FROM edge')
+	const iterator = walker.iterate()
+	const first = iterator.next()
+	walker.finalize()
+	console.log('17', first.done === false, throws(() => iterator.next(), 'finalized during iteration'))
+	const real = edge.prepare('SELECT typeof(?1) AS kind, ?1 = 1e19 AS same').get([1e19])
+	console.log('18', real.kind === 'real', real.same === 1)
+	let extended = false
+	try { edge.prepare('INSERT INTO edge VALUES(2, \'one\')').run() } catch (error) {
+		extended = error.code === 19 && error.extendedCode === 2067
+	}
+	console.log('19', extended)
+	const gone = edge.prepare('SELECT 1 AS one')
+	gone.finalize()
+	let plain = false
+	try { gone.get() } catch (error) {
+		plain = error.constructor === Error && error.message === 'statement is finalized'
+	}
+	console.log('20', plain)
+	edge.close()
 }

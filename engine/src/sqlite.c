@@ -17,7 +17,7 @@ struct AjoSqliteStatement {
 	sqlite3_stmt *handle; AjoSqliteDatabase *database; AjoSqliteStatement *next;
 	AjoSqliteIterator *iterator; JSValue database_value;
 };
-struct AjoSqliteIterator { AjoSqliteStatement *statement; JSValue statement_value; };
+struct AjoSqliteIterator { AjoSqliteStatement *statement; JSValue statement_value; int done; }; /* done marks a legitimate release; a cleared statement without it was finalized mid-iteration. */
 static JSClassID ajo_sqlite_database_class, ajo_sqlite_statement_class, ajo_sqlite_iterator_class;
 static int ajo_sqlite_set(JSContext *ctx, JSValueConst object, const char *name, JSValue value) {
 	return JS_DefinePropertyValueStr(ctx, object, name, value, JS_PROP_C_W_E); /* Consumes value. */
@@ -27,7 +27,9 @@ static JSValue ajo_sqlite_error(JSContext *ctx, sqlite3 *database, int code) {
 	const char *message = database ? sqlite3_errmsg(database) : sqlite3_errstr(code);
 	if (JS_IsException(error)) { return error; }
 	if (ajo_sqlite_set(ctx, error, "message", JS_NewString(ctx, message)) < 0 ||
-		ajo_sqlite_set(ctx, error, "code", JS_NewInt32(ctx, code)) < 0) {
+		ajo_sqlite_set(ctx, error, "code", JS_NewInt32(ctx, code)) < 0 ||
+		ajo_sqlite_set(ctx, error, "extendedCode", JS_NewInt32(ctx,
+			database ? sqlite3_extended_errcode(database) : code)) < 0) {
 		JS_FreeValue(ctx, error); return JS_EXCEPTION;
 	}
 	return JS_Throw(ctx, error);
@@ -139,7 +141,7 @@ static void ajo_iterator_mark(JSRuntime *runtime, JSValueConst value, JS_MarkFun
 }
 static int ajo_statement_reset(JSContext *ctx, AjoSqliteStatement *statement) {
 	int code;
-	if (statement->iterator) { JS_ThrowInternalError(ctx, "statement has an active iterator"); return -1; }
+	if (statement->iterator) { JS_ThrowPlainError(ctx, "statement has an active iterator"); return -1; }
 	code = sqlite3_reset(statement->handle);
 	if (code != SQLITE_OK) { ajo_sqlite_error(ctx, statement->database->handle, code); sqlite3_clear_bindings(statement->handle); return -1; }
 	code = sqlite3_clear_bindings(statement->handle);
@@ -160,8 +162,9 @@ static int ajo_sqlite_bind_value(JSContext *ctx, AjoSqliteStatement *statement, 
 		code = sqlite3_bind_int64(statement->handle, index, wide);
 	} else if (JS_IsNumber(value)) {
 		if (JS_ToFloat64(ctx, &number, value) < 0) { return -1; }
-		if (isfinite(number) && floor(number) == number) {
-			if (number < -9223372036854775808.0 || number >= 9223372036854775808.0) { JS_ThrowRangeError(ctx, "number exceeds SQLite int64 range"); return -1; }
+		/* Integral doubles beyond int64 stay REAL: the double IS the value. */
+		if (isfinite(number) && floor(number) == number &&
+			number >= -9223372036854775808.0 && number < 9223372036854775808.0) {
 			code = sqlite3_bind_int64(statement->handle, index, (sqlite3_int64)number);
 		} else { code = sqlite3_bind_double(statement->handle, index, number); }
 	} else if (JS_IsString(value)) {
@@ -207,6 +210,8 @@ static int ajo_statement_bind(JSContext *ctx, AjoSqliteStatement *statement, int
 		if (array_length != count) { JS_ThrowTypeError(ctx, "SQLite parameter count mismatch"); return -1; }
 		for (index = 0; index < count; index++) {
 			JSValue value = JS_GetPropertyUint32(ctx, argv[0], (uint32_t)index);
+			/* The property get can run JS that finalizes this statement. */
+			if (!JS_IsException(value) && !statement->handle) { JS_FreeValue(ctx, value); JS_ThrowPlainError(ctx, "statement was finalized during bind"); return -1; }
 			if (JS_IsException(value) || ajo_sqlite_bind_value(ctx, statement, index + 1, value) < 0) { JS_FreeValue(ctx, value); return -1; }
 			JS_FreeValue(ctx, value);
 		}
@@ -228,6 +233,8 @@ static int ajo_statement_bind(JSContext *ctx, AjoSqliteStatement *statement, int
 			found = !strcmp(parameter + 1, name); JS_FreeCString(ctx, name); if (found) { value = JS_GetProperty(ctx, argv[0], properties[property].atom); break; }
 		}
 		if (!found) { JS_FreePropertyEnum(ctx, properties, length); JS_ThrowTypeError(ctx, "missing SQLite parameter"); return -1; }
+		/* The property get can run JS that finalizes this statement. */
+		if (!JS_IsException(value) && !statement->handle) { JS_FreeValue(ctx, value); JS_FreePropertyEnum(ctx, properties, length); JS_ThrowPlainError(ctx, "statement was finalized during bind"); return -1; }
 		if (JS_IsException(value) || ajo_sqlite_bind_value(ctx, statement, index, value) < 0) { JS_FreeValue(ctx, value); JS_FreePropertyEnum(ctx, properties, length); return -1; }
 		JS_FreeValue(ctx, value);
 	}
@@ -243,7 +250,7 @@ static JSValue ajo_statement_step(JSContext *ctx, JSValueConst this_value, int a
 	AjoSqliteStatement *statement = JS_GetOpaque2(ctx, this_value, ajo_sqlite_statement_class);
 	JSValue result = JS_UNDEFINED; uint32_t index = 0; int code;
 	if (!statement) { return JS_EXCEPTION; }
-	if (!statement->handle) { return JS_ThrowInternalError(ctx, "statement is finalized"); }
+	if (!statement->handle) { return JS_ThrowPlainError(ctx, "statement is finalized"); }
 	if (ajo_statement_bind(ctx, statement, argc, argv) < 0) { return JS_EXCEPTION; }
 	if (magic == 0) { result = JS_NewArray(ctx); if (JS_IsException(result)) { ajo_statement_clean(ctx, statement); return result; } }
 	for (;;) {
@@ -257,7 +264,8 @@ static JSValue ajo_statement_step(JSContext *ctx, JSValueConst this_value, int a
 				return row;
 			}
 			if (index == UINT32_MAX) { JS_FreeValue(ctx, row); sqlite3_reset(statement->handle); sqlite3_clear_bindings(statement->handle); JS_FreeValue(ctx, result); return JS_ThrowRangeError(ctx, "too many SQLite rows"); }
-			if (JS_SetPropertyUint32(ctx, result, index++, row) < 0) { sqlite3_reset(statement->handle); sqlite3_clear_bindings(statement->handle); JS_FreeValue(ctx, result); return JS_EXCEPTION; }
+			/* Define, never Set: an Array.prototype index accessor must not run JS mid-collection. */
+			if (JS_DefinePropertyValueUint32(ctx, result, index++, row, JS_PROP_C_W_E) < 0) { sqlite3_reset(statement->handle); sqlite3_clear_bindings(statement->handle); JS_FreeValue(ctx, result); return JS_EXCEPTION; }
 			continue;
 		}
 		if (code != SQLITE_DONE) {
@@ -269,7 +277,7 @@ static JSValue ajo_statement_step(JSContext *ctx, JSValueConst this_value, int a
 	if (ajo_statement_clean(ctx, statement) < 0) { JS_FreeValue(ctx, result); return JS_EXCEPTION; }
 	if (magic == 2) {
 		result = JS_NewObject(ctx);
-		if (JS_IsException(result) || ajo_sqlite_set(ctx, result, "changes", JS_NewInt32(ctx, sqlite3_changes(statement->database->handle))) < 0 ||
+		if (JS_IsException(result) || ajo_sqlite_set(ctx, result, "changes", ajo_sqlite_integer(ctx, sqlite3_changes64(statement->database->handle))) < 0 ||
 			ajo_sqlite_set(ctx, result, "lastInsertRowid", ajo_sqlite_integer(ctx, sqlite3_last_insert_rowid(statement->database->handle))) < 0) {
 			JS_FreeValue(ctx, result); return JS_EXCEPTION;
 		}
@@ -288,7 +296,7 @@ static int ajo_iterator_release(JSContext *ctx, AjoSqliteIterator *iterator) {
 	AjoSqliteStatement *statement = iterator->statement; JSValue owner; int code, clear;
 	if (!statement) { return 0; }
 	code = sqlite3_reset(statement->handle); clear = sqlite3_clear_bindings(statement->handle);
-	statement->iterator = NULL; iterator->statement = NULL; owner = iterator->statement_value; iterator->statement_value = JS_UNDEFINED;
+	statement->iterator = NULL; iterator->statement = NULL; iterator->done = 1; owner = iterator->statement_value; iterator->statement_value = JS_UNDEFINED;
 	if (code != SQLITE_OK) { ajo_sqlite_error(ctx, statement->database->handle, code); JS_FreeValue(ctx, owner); return -1; }
 	if (clear != SQLITE_OK) { ajo_sqlite_error(ctx, statement->database->handle, clear); JS_FreeValue(ctx, owner); return -1; }
 	JS_FreeValue(ctx, owner); return 0;
@@ -296,12 +304,16 @@ static int ajo_iterator_release(JSContext *ctx, AjoSqliteIterator *iterator) {
 static JSValue ajo_iterator_next(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv) {
 	AjoSqliteIterator *iterator = JS_GetOpaque2(ctx, this_value, ajo_sqlite_iterator_class); int code; JSValue row;
 	(void)argc; (void)argv; if (!iterator) { return JS_EXCEPTION; }
-	if (!iterator->statement) { return ajo_iterator_result(ctx, JS_UNDEFINED, 1); }
+	if (!iterator->statement) {
+		/* Without a legitimate release, silence would report truncation as completion. */
+		if (!iterator->done) { return JS_ThrowPlainError(ctx, "statement was finalized during iteration"); }
+		return ajo_iterator_result(ctx, JS_UNDEFINED, 1);
+	}
 	code = sqlite3_step(iterator->statement->handle);
 	if (code == SQLITE_ROW) { row = ajo_sqlite_row(ctx, iterator->statement); if (JS_IsException(row)) { ajo_iterator_release(ctx, iterator); return row; } return ajo_iterator_result(ctx, row, 0); }
 	if (code != SQLITE_DONE) {
 		row = ajo_sqlite_error(ctx, iterator->statement->database->handle, code); sqlite3_reset(iterator->statement->handle);
-		sqlite3_clear_bindings(iterator->statement->handle); iterator->statement->iterator = NULL; iterator->statement = NULL;
+		sqlite3_clear_bindings(iterator->statement->handle); iterator->statement->iterator = NULL; iterator->statement = NULL; iterator->done = 1;
 		JS_FreeValue(ctx, iterator->statement_value); iterator->statement_value = JS_UNDEFINED; return row;
 	}
 	if (ajo_iterator_release(ctx, iterator) < 0) { return JS_EXCEPTION; }
@@ -319,7 +331,7 @@ static JSValue ajo_iterator_self(JSContext *ctx, JSValueConst this_value, int ar
 static JSValue ajo_statement_iterate(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv) {
 	AjoSqliteStatement *statement = JS_GetOpaque2(ctx, this_value, ajo_sqlite_statement_class); AjoSqliteIterator *iterator; JSValue object;
 	if (!statement) { return JS_EXCEPTION; }
-	if (!statement->handle) { return JS_ThrowInternalError(ctx, "statement is finalized"); }
+	if (!statement->handle) { return JS_ThrowPlainError(ctx, "statement is finalized"); }
 	if (ajo_statement_bind(ctx, statement, argc, argv) < 0) { return JS_EXCEPTION; }
 	iterator = calloc(1, sizeof(*iterator)); if (!iterator) { ajo_statement_clean(ctx, statement); return JS_ThrowOutOfMemory(ctx); } iterator->statement_value = JS_UNDEFINED;
 	object = JS_NewObjectClass(ctx, ajo_sqlite_iterator_class);
@@ -348,10 +360,10 @@ static JSValue ajo_database_close(JSContext *ctx, JSValueConst this_value, int a
 	return code == SQLITE_OK ? JS_UNDEFINED : ajo_sqlite_error(ctx, database->handle, code);
 }
 static JSValue ajo_database_exec(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv) {
-	AjoSqliteDatabase *database = JS_GetOpaque2(ctx, this_value, ajo_sqlite_database_class); const char *sql; size_t length; int code; if (!database) { return JS_EXCEPTION; } if (!database->handle) { return JS_ThrowInternalError(ctx, "database is closed"); } if (argc != 1 || !JS_IsString(argv[0])) { return JS_ThrowTypeError(ctx, "exec requires a SQL string"); } sql = JS_ToCStringLen(ctx, &length, argv[0]); if (!sql) { return JS_EXCEPTION; } if (memchr(sql, '\0', length)) { JS_FreeCString(ctx, sql); return JS_ThrowTypeError(ctx, "SQL must not contain NUL"); } code = sqlite3_exec(database->handle, sql, NULL, NULL, NULL); JS_FreeCString(ctx, sql); return code == SQLITE_OK ? JS_UNDEFINED : ajo_sqlite_error(ctx, database->handle, code);
+	AjoSqliteDatabase *database = JS_GetOpaque2(ctx, this_value, ajo_sqlite_database_class); const char *sql; size_t length; int code; if (!database) { return JS_EXCEPTION; } if (!database->handle) { return JS_ThrowPlainError(ctx, "database is closed"); } if (argc != 1 || !JS_IsString(argv[0])) { return JS_ThrowTypeError(ctx, "exec requires a SQL string"); } sql = JS_ToCStringLen(ctx, &length, argv[0]); if (!sql) { return JS_EXCEPTION; } if (memchr(sql, '\0', length)) { JS_FreeCString(ctx, sql); return JS_ThrowTypeError(ctx, "SQL must not contain NUL"); } code = sqlite3_exec(database->handle, sql, NULL, NULL, NULL); JS_FreeCString(ctx, sql); return code == SQLITE_OK ? JS_UNDEFINED : ajo_sqlite_error(ctx, database->handle, code);
 }
 static JSValue ajo_database_prepare(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv) {
-	AjoSqliteDatabase *database = JS_GetOpaque2(ctx, this_value, ajo_sqlite_database_class); AjoSqliteStatement *statement; sqlite3_stmt *handle = NULL, *extra; JSValue object, error; const char *sql, *tail, *next; size_t length; int code; if (!database) { return JS_EXCEPTION; } if (!database->handle) { return JS_ThrowInternalError(ctx, "database is closed"); } if (argc != 1 || !JS_IsString(argv[0])) { return JS_ThrowTypeError(ctx, "prepare requires a SQL string"); } sql = JS_ToCStringLen(ctx, &length, argv[0]); if (!sql) { return JS_EXCEPTION; } if (memchr(sql, '\0', length)) { JS_FreeCString(ctx, sql); return JS_ThrowTypeError(ctx, "SQL must not contain NUL"); }
+	AjoSqliteDatabase *database = JS_GetOpaque2(ctx, this_value, ajo_sqlite_database_class); AjoSqliteStatement *statement; sqlite3_stmt *handle = NULL, *extra; JSValue object, error; const char *sql, *tail, *next; size_t length; int code; if (!database) { return JS_EXCEPTION; } if (!database->handle) { return JS_ThrowPlainError(ctx, "database is closed"); } if (argc != 1 || !JS_IsString(argv[0])) { return JS_ThrowTypeError(ctx, "prepare requires a SQL string"); } sql = JS_ToCStringLen(ctx, &length, argv[0]); if (!sql) { return JS_EXCEPTION; } if (memchr(sql, '\0', length)) { JS_FreeCString(ctx, sql); return JS_ThrowTypeError(ctx, "SQL must not contain NUL"); }
 	code = sqlite3_prepare_v2(database->handle, sql, -1, &handle, &tail); if (code != SQLITE_OK) { error = ajo_sqlite_error(ctx, database->handle, code); JS_FreeCString(ctx, sql); return error; }
 	while (*tail) { extra = NULL; code = sqlite3_prepare_v2(database->handle, tail, -1, &extra, &next); if (code != SQLITE_OK) { error = ajo_sqlite_error(ctx, database->handle, code); sqlite3_finalize(handle); JS_FreeCString(ctx, sql); return error; } if (extra) { sqlite3_finalize(extra); sqlite3_finalize(handle); JS_FreeCString(ctx, sql); return JS_ThrowTypeError(ctx, "prepare requires one statement"); } if (next == tail) { break; } tail = next; }
 	JS_FreeCString(ctx, sql); if (!handle) { return JS_ThrowTypeError(ctx, "prepare requires one statement"); } statement = calloc(1, sizeof(*statement)); if (!statement) { sqlite3_finalize(handle); return JS_ThrowOutOfMemory(ctx); } statement->database_value = JS_UNDEFINED; object = JS_NewObjectClass(ctx, ajo_sqlite_statement_class); if (JS_IsException(object) || ajo_sqlite_set(ctx, object, "reader", JS_NewBool(ctx, sqlite3_column_count(handle) > 0)) < 0 || JS_SetOpaque(object, statement) < 0) { JS_FreeValue(ctx, object); sqlite3_finalize(handle); free(statement); return JS_EXCEPTION; }
@@ -397,7 +409,7 @@ static JSValue ajo_sqlite_backup(JSContext *ctx, JSValueConst this_value, int ar
 		if (!JS_HasException(ctx)) { JS_ThrowTypeError(ctx, "backup requires an open database and destination path"); }
 		return JS_EXCEPTION;
 	}
-	if (!source->handle) { return JS_ThrowInternalError(ctx, "database is closed"); }
+	if (!source->handle) { return JS_ThrowPlainError(ctx, "database is closed"); }
 	if (ajo_sqlite_path_validate(ctx, argv[1], "backup destination", 0, &path) < 0) {
 		ajo_sqlite_path_free(&path); return JS_EXCEPTION;
 	}
