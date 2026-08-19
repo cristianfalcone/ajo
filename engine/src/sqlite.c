@@ -292,9 +292,14 @@ static JSValue ajo_iterator_result(JSContext *ctx, JSValue value, int done) {
 	}
 	return result;
 }
+/* Borrows iterator; detaches its statement and consumes its owned
+   statement_value on every release path. */
 static int ajo_iterator_release(JSContext *ctx, AjoSqliteIterator *iterator) {
 	AjoSqliteStatement *statement = iterator->statement; JSValue owner; int code, clear;
-	if (!statement) { return 0; }
+	if (!statement) {
+		iterator->done = 1; owner = iterator->statement_value;
+		iterator->statement_value = JS_UNDEFINED; JS_FreeValue(ctx, owner); return 0;
+	}
 	code = sqlite3_reset(statement->handle); clear = sqlite3_clear_bindings(statement->handle);
 	statement->iterator = NULL; iterator->statement = NULL; iterator->done = 1; owner = iterator->statement_value; iterator->statement_value = JS_UNDEFINED;
 	if (code != SQLITE_OK) { ajo_sqlite_error(ctx, statement->database->handle, code); JS_FreeValue(ctx, owner); return -1; }

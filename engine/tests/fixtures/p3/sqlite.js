@@ -168,6 +168,13 @@ if (app.argv[0] === 'verify') {
 		}
 		return false
 	}
+	const throwsExactly = (call, message) => {
+		try { call() } catch (error) {
+			return error instanceof Error && error.message.length > 0 && message.length > 0 &&
+				error.message === message
+		}
+		return false
+	}
 	const victim = edge.prepare('SELECT ?1 AS value')
 	const trap = []
 	Object.defineProperty(trap, 0, { get() { victim.finalize(); return 1 } })
@@ -176,7 +183,8 @@ if (app.argv[0] === 'verify') {
 	const iterator = walker.iterate()
 	const first = iterator.next()
 	walker.finalize()
-	console.log('17', first.done === false, throws(() => iterator.next(), 'finalized during iteration'))
+	console.log('17', first.done === false,
+		throwsExactly(() => iterator.next(), 'statement was finalized during iteration'))
 	const real = edge.prepare('SELECT typeof(?1) AS kind, ?1 = 1e19 AS same').get([1e19])
 	console.log('18', real.kind === 'real', real.same === 1)
 	let extended = false
@@ -191,5 +199,14 @@ if (app.argv[0] === 'verify') {
 		plain = error.constructor === Error && error.message === 'statement is finalized'
 	}
 	console.log('20', plain)
+	const returnedStatement = edge.prepare('SELECT id FROM edge')
+	const returnedIterator = returnedStatement.iterate()
+	const returnedFirst = returnedIterator.next()
+	returnedStatement.finalize()
+	const returned = returnedIterator.return()
+	const returnedNext = returnedIterator.next()
+	console.log('21', returnedFirst.done === false,
+		returned.done === true && returned.value === undefined,
+		returnedNext.done === true && returnedNext.value === undefined)
 	edge.close()
 }
