@@ -2,6 +2,9 @@
 set -eu
 LC_ALL=C
 unset AJO_DATA
+# The schema2 fixture declares NODE_ENV required; the engine now enforces
+# required env at startup, so every schema2 run needs it in the environment.
+NODE_ENV=production; export NODE_ENV
 REPO=/work/ajo-js
 WORK=/root/ajo
 for TOOL in ajo-engine-compiler ajo-engine; do
@@ -131,6 +134,27 @@ if ! "$WORK/bin/ajo-engine" "$SCHEMA2" > "$TEMP/stdout" 2> "$TEMP/stderr"; then
 fi
 printf '%s\n' 'schema2 42 true' > "$TEMP/expected"
 [ -s "$TEMP/stdout" ] && cmp -s "$TEMP/expected" "$TEMP/stdout" || fail 'descriptor stdout mismatch'
+# A declared-required env var absent at startup fails closed, by name, instead
+# of reporting ready and failing later at request time.
+if env -u NODE_ENV "$WORK/bin/ajo-engine" "$SCHEMA2" > "$TEMP/stdout" 2> "$TEMP/stderr"; then
+	fail 'missing required env was accepted'
+fi
+grep -F "requires environment variable 'NODE_ENV'" "$TEMP/stderr" > /dev/null || {
+	cat "$TEMP/stderr" >&2; fail 'missing required env reported the wrong error'
+}
+# A FIFO planted where a chunk should be must fail fast, never hang startup.
+FIFO="$TEMP/fifo"; cp -R "$BASE" "$FIFO"
+FIFO_CHUNK=$(sed -n '/"file": / { s/.*"file": "\([^"]*\)".*/\1/; p; q; }' "$FIFO/manifest.json")
+rm "$FIFO/$FIFO_CHUNK"; mkfifo "$FIFO/$FIFO_CHUNK"
+if timeout 10 "$WORK/bin/ajo-engine" "$FIFO" > "$TEMP/stdout" 2> "$TEMP/stderr"; then
+	fail 'FIFO chunk was accepted'
+else
+	STATUS=$?
+fi
+[ "$STATUS" -eq 1 ] || fail "FIFO chunk did not fail fast (status $STATUS)"
+grep -F 'missing or has wrong size' "$TEMP/stderr" > /dev/null || {
+	cat "$TEMP/stderr" >&2; fail 'FIFO chunk reported the wrong error'
+}
 ASSET_TAMPER="$TEMP/asset-tamper"; cp -R "$SCHEMA2" "$ASSET_TAMPER"
 printf 'X' | dd of="$ASSET_TAMPER/client/index.html" bs=1 count=1 conv=notrunc 2>/dev/null
 expect_fail 'tampered client asset' "$ASSET_TAMPER" 'client/index.html'

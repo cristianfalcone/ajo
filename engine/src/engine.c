@@ -1,10 +1,13 @@
 #define _GNU_SOURCE 1
+#include <errno.h>
+#include <fcntl.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
 #include "quickjs.h"
 #include "artifact.h"
 #include "context.h"
@@ -94,18 +97,31 @@ static int artifact_fail(const char *format, ...)
 }
 static uint8_t *read_file(const char *path, size_t limit, size_t *length)
 {
-	FILE *file = fopen(path, "rb");
-	uint8_t *bytes = NULL;
-	long size;
-	if (!file || fseek(file, 0, SEEK_END) || (size = ftell(file)) < 0 ||
-		(limit && (unsigned long)size > limit) || fseek(file, 0, SEEK_SET)) goto done;
-	bytes = malloc((size_t)size + 1);
-	if (!bytes || fread(bytes, 1, (size_t)size, file) != (size_t)size)
-		{ free(bytes); bytes = NULL; goto done; }
-	bytes[size] = 0; *length = (size_t)size;
-done:
-	if (file && fclose(file)) { free(bytes); bytes = NULL; }
+	/* O_NONBLOCK so a FIFO planted in the artifact dir returns instead of
+	   hanging startup; the fstat then refuses anything but a regular file. */
+	int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+	uint8_t *bytes = NULL; struct stat info; size_t done = 0, size;
+	if (fd < 0) return NULL;
+	if (fstat(fd, &info) < 0 || !S_ISREG(info.st_mode) || info.st_size < 0 ||
+		(limit && (uint64_t)info.st_size > limit)) { close(fd); return NULL; }
+	size = (size_t)info.st_size;
+	bytes = malloc(size + 1);
+	if (!bytes) { close(fd); return NULL; }
+	while (done < size) {
+		ssize_t got = read(fd, bytes + done, size - done);
+		if (got < 0 && errno == EINTR) continue;
+		if (got <= 0) { free(bytes); close(fd); return NULL; }
+		done += (size_t)got;
+	}
+	bytes[size] = 0; *length = size; close(fd);
 	return bytes;
+}
+static void artifact_hash_hex(const uint8_t *bytes, size_t length, char out[65])
+{
+	static const char hex[] = "0123456789abcdef"; uint8_t digest[32]; AjoSha256 sha; size_t index;
+	ajo_sha256_init(&sha); ajo_sha256_update(&sha, bytes, length); ajo_sha256_final(&sha, digest);
+	for (index = 0; index < 32; index++) { out[index * 2] = hex[digest[index] >> 4]; out[index * 2 + 1] = hex[digest[index] & 15]; }
+	out[64] = 0;
 }
 static char *artifact_path(const AjoArtifact *artifact, const char *file)
 {
@@ -325,10 +341,14 @@ static int artifact_verify_file(const AjoArtifact *artifact, const char *file,
 	const char *label, const char hash[65], uint64_t size, int check_size)
 {
 	static const char hex[] = "0123456789abcdef"; char actual[65]; uint8_t bytes[8192], digest[32];
-	char *path = artifact_path(artifact, file); FILE *stream = path ? fopen(path, "rb") : NULL;
-	struct stat info; AjoSha256 sha; size_t count, index; int failed = !stream;
-	if (!failed && (fstat(fileno(stream), &info) < 0 || !S_ISREG(info.st_mode) || info.st_size < 0 ||
+	char *path = artifact_path(artifact, file);
+	/* O_NONBLOCK so a FIFO cannot hang this open; fstat then rejects it. */
+	int fd = path ? open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC) : -1;
+	FILE *stream = NULL; struct stat info; AjoSha256 sha; size_t count, index; int failed = fd < 0;
+	if (!failed && (fstat(fd, &info) < 0 || !S_ISREG(info.st_mode) || info.st_size < 0 ||
 		(check_size && (uint64_t)info.st_size != size))) { failed = 1; }
+	if (!failed) { stream = fdopen(fd, "rb"); if (stream) { fd = -1; } else { failed = 1; } }
+	if (fd >= 0) { close(fd); }
 	if (failed) { artifact_fail("artifact %s '%s' is missing or has wrong size", label, file); goto done; }
 	ajo_sha256_init(&sha); while ((count = fread(bytes, 1, sizeof(bytes), stream)) > 0) ajo_sha256_update(&sha, bytes, count);
 	if (ferror(stream)) { artifact_fail("cannot read artifact %s '%s'", label, file); failed = 1; goto done; }
@@ -337,6 +357,21 @@ static int artifact_verify_file(const AjoArtifact *artifact, const char *file,
 done:
 	if (stream && fclose(stream)) { artifact_fail("cannot close artifact %s '%s'", label, file); failed = 1; }
 	free(path); return failed ? -1 : 0;
+}
+/* Reads a chunk and verifies its bytes against the manifest hash before the
+   caller executes them. The startup pass hashed the same files, but a chunk
+   is re-read from disk here at (dynamic) load time; hashing on every read
+   closes the window between verification and use. */
+static uint8_t *artifact_read_verified(const AjoArtifact *artifact,
+	const AjoArtifactChunk *chunk, size_t *length)
+{
+	char *path = artifact_path(artifact, chunk->file); uint8_t *bytes; char actual[65];
+	if (!path) return NULL;
+	bytes = read_file(path, 0, length); free(path);
+	if (!bytes) return NULL;
+	artifact_hash_hex(bytes, *length, actual);
+	if (strcmp(actual, chunk->hash)) { free(bytes); return NULL; }
+	return bytes;
 }
 static AjoArtifactChunk *artifact_chunk(AjoArtifact *artifact, const char *name)
 {
@@ -560,6 +595,12 @@ static int artifact_load(JSContext *ctx, const char *dir, AjoArtifact *artifact)
 	if (artifact_shape(ctx, value, env_fields, 2) != 1 || artifact_names(ctx, value, "required", &names, &name_count) ||
 		artifact_names(ctx, value, "optional", &other_names, &other_count)) { artifact_fail("artifact env is invalid"); goto done; }
 	for (index = 0; index < name_count; index++) for (prior = 0; prior < other_count; prior++) if (!strcmp(names[index], other_names[prior])) { artifact_fail("artifact env name '%s' is both required and optional", names[index]); goto done; }
+	/* Enforce required env at startup: a runtime that reports ready then fails
+	   a request because a declared variable is absent violates fail-closed. */
+	for (index = 0; index < name_count; index++) {
+		const char *present = getenv(names[index]);
+		if (!present || !*present) { artifact_fail("artifact requires environment variable '%s'", names[index]); goto done; }
+	}
 	artifact_strings_free(names, name_count); names = NULL; name_count = 0; artifact_strings_free(other_names, other_count); other_names = NULL; other_count = 0;
 	JS_FreeValue(ctx, value); value = JS_GetPropertyStr(ctx, root, "data");
 	if (artifact_shape(ctx, value, data_fields, 1) != 1) { artifact_fail("artifact data is invalid"); goto done; }
@@ -605,7 +646,6 @@ static JSModuleDef *load_module(JSContext *ctx, const char *name, void *opaque)
 	AjoArtifact *artifact = opaque;
 	AjoArtifactChunk *chunk;
 	size_t index;
-	char *path;
 	size_t length;
 	uint8_t *bytes;
 	JSValue value;
@@ -626,18 +666,15 @@ static JSModuleDef *load_module(JSContext *ctx, const char *name, void *opaque)
 	}
 	chunk = artifact_chunk(artifact, name);
 	if (!chunk) { JS_ThrowReferenceError(ctx, "artifact has no chunk for module '%s'", name); return NULL; }
-	path = artifact_path(artifact, chunk->file);
-	if (!path) { JS_ThrowReferenceError(ctx, "cannot resolve artifact module '%s'", name); return NULL; }
-	bytes = read_file(path, 0, &length);
-	if (!bytes) { JS_ThrowReferenceError(ctx, "cannot read artifact module '%s'", path);
-		free(path); return NULL; }
+	bytes = artifact_read_verified(artifact, chunk, &length);
+	if (!bytes) { JS_ThrowReferenceError(ctx, "artifact module '%s' is missing or fails verification", name); return NULL; }
 	value = JS_ReadObject(ctx, bytes, length, JS_READ_OBJ_BYTECODE);
 	free(bytes);
-	if (JS_IsException(value)) { free(path); return NULL; }
+	if (JS_IsException(value)) { return NULL; }
 	if (!JS_IsModule(value)) { JS_FreeValue(ctx, value);
-		JS_ThrowTypeError(ctx, "artifact module '%s' is not a module", path); free(path); return NULL; }
+		JS_ThrowTypeError(ctx, "artifact module '%s' is not a module", name); return NULL; }
 	module = JS_VALUE_GET_PTR(value);
-	JS_FreeValue(ctx, value); free(path);
+	JS_FreeValue(ctx, value);
 	return module;
 }
 static JSValue console_write(JSContext *ctx, JSValueConst this_value, int argc,
@@ -706,7 +743,6 @@ int main(int argc, char **argv)
 	AjoRuntimeAuthority authority;
 	struct timespec started;
 	AjoArtifactChunk *entry_chunk;
-	char *path = NULL;
 	uint8_t *bytes = NULL;
 	size_t length;
 	int jobs, loop_status, status = 1;
@@ -745,13 +781,12 @@ int main(int argc, char **argv)
 	if (jobs < 0) goto exception;
 	if (ajo_run_prelude(runtime, ctx) < 0) { goto done; }
 	entry_chunk = artifact_chunk(&artifact, artifact.entry);
-	path = artifact_path(&artifact, entry_chunk->file);
-	bytes = path ? read_file(path, 0, &length) : NULL;
-	if (!bytes) { artifact_fail("artifact entry chunk '%s' is missing", artifact.entry); goto done; }
+	bytes = artifact_read_verified(&artifact, entry_chunk, &length);
+	if (!bytes) { artifact_fail("artifact entry chunk '%s' is missing or fails verification", artifact.entry); goto done; }
 	entry = JS_ReadObject(ctx, bytes, length, JS_READ_OBJ_BYTECODE);
 	free(bytes); bytes = NULL;
 	if (JS_IsException(entry)) goto exception;
-	if (!JS_IsModule(entry)) { JS_ThrowTypeError(ctx, "entry '%s' is not a module", path); goto exception; }
+	if (!JS_IsModule(entry)) { JS_ThrowTypeError(ctx, "entry '%s' is not a module", artifact.entry); goto exception; }
 	if (JS_ResolveModule(ctx, entry) < 0) goto exception;
 	result = JS_EvalFunction(ctx, entry);
 	entry = JS_UNDEFINED; /* JS_EvalFunction consumes entry. */
@@ -774,7 +809,7 @@ loop_error:
 exception:
 	dump_exception(ctx);
 done:
-	free(bytes); free(path);
+	free(bytes);
 	if (ctx) ajo_app_cleanup(ctx);
 	ajo_pool_shared_free();
 	ajo_loop_free(loop);
