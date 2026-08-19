@@ -1,6 +1,7 @@
 #ifndef AJO_LOOP_H
 #define AJO_LOOP_H
 
+#include <stdint.h>
 #include "quickjs.h"
 
 typedef struct AjoLoop AjoLoop;
@@ -19,6 +20,10 @@ void ajo_loop_off_shutdown(AjoLoop *loop, AjoShutdownCallback *callback,
 	void *opaque);
 void ajo_loop_dump_exception(JSContext *ctx);
 void ajo_loop_wakeup(AjoLoop *loop);
+/* Borrows callback and returns an owned timer handle or JS_EXCEPTION. */
+JSValue ajo_loop_set_timeout(JSContext *ctx, JSValueConst callback, int64_t delay);
+/* Borrows handle; returns -1 with an exception if it is not a timer id. */
+int ajo_loop_clear_timeout(JSContext *ctx, JSValueConst handle);
 void ajo_timers_install(AjoLoop *loop, JSContext *ctx);
 
 #endif

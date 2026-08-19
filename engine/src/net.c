@@ -153,16 +153,8 @@ static int ajo_net_number(JSContext *ctx, JSValueConst options, const char *name
 		JS_ThrowTypeError(ctx, "%s must be a non-negative integer", name); return -1; }
 	JS_FreeValue(ctx, value); *output = number; return 0; }
 static void ajo_net_timer_stop(AjoNetRequest *request, JSValue *slot) {
-	JSValue global, clear, result;
 	if (JS_IsUndefined(*slot)) { return; }
-	global = JS_GetGlobalObject(request->ctx);
-	clear = JS_IsException(global) ? JS_EXCEPTION :
-		JS_GetPropertyStr(request->ctx, global, "clearTimeout");
-	if (!JS_IsException(clear)) {
-		result = JS_Call(request->ctx, clear, global, 1, (JSValueConst *)slot);
-		if (JS_IsException(result)) { ajo_loop_dump_exception(request->ctx); }
-		else { JS_FreeValue(request->ctx, result); } }
-	JS_FreeValue(request->ctx, clear); JS_FreeValue(request->ctx, global);
+	if (ajo_loop_clear_timeout(request->ctx, *slot) < 0) { ajo_loop_dump_exception(request->ctx); }
 	JS_FreeValue(request->ctx, *slot); *slot = JS_UNDEFINED; }
 static void ajo_net_timer_clear(AjoNetRequest *request) { ajo_net_timer_stop(request, &request->timer); }
 static void ajo_net_close(AjoNetRequest *request) {
@@ -491,19 +483,12 @@ static JSValue ajo_net_timeout(JSContext *ctx, JSValueConst this_value,
 	close(request->fd); request->fd = -1; ajo_net_connect_next(request);
 	return JS_UNDEFINED; }
 static int ajo_net_timer_start(AjoNetRequest *request) {
-	JSValue global = JS_GetGlobalObject(request->ctx), set, callback, delay, result;
-	if (JS_IsException(global)) { return -1; }
-	set = JS_GetPropertyStr(request->ctx, global, "setTimeout");
+	JSValue callback, result;
 	callback = JS_NewCFunctionData2(request->ctx, ajo_net_timeout, "netTimeout",
 		0, 0, 1, (JSValueConst *)&request->handle);
-	delay = JS_NewInt32(request->ctx, request->connect_timeout);
-	if (JS_IsException(set) || JS_IsException(callback) || JS_IsException(delay)) {
-		JS_FreeValue(request->ctx, set); JS_FreeValue(request->ctx, callback);
-		JS_FreeValue(request->ctx, delay); JS_FreeValue(request->ctx, global); return -1; }
-	{ JSValueConst arguments[2] = { callback, delay };
-		result = JS_Call(request->ctx, set, global, 2, arguments); }
-	JS_FreeValue(request->ctx, set); JS_FreeValue(request->ctx, callback);
-	JS_FreeValue(request->ctx, delay); JS_FreeValue(request->ctx, global);
+	if (JS_IsException(callback)) { return -1; }
+	result = ajo_loop_set_timeout(request->ctx, callback, request->connect_timeout);
+	JS_FreeValue(request->ctx, callback);
 	if (JS_IsException(result)) { return -1; }
 	request->timer = result; return 0; }
 /* The overall deadline covers the whole request -- DNS, connect, TLS, write
@@ -518,19 +503,12 @@ static JSValue ajo_net_expire(JSContext *ctx, JSValueConst this_value,
 	ajo_net_fail(request, "ETIMEDOUT", "request timed out");
 	return JS_UNDEFINED; }
 static int ajo_net_deadline_start(AjoNetRequest *request) {
-	JSValue global = JS_GetGlobalObject(request->ctx), set, callback, delay, result;
-	if (JS_IsException(global)) { return -1; }
-	set = JS_GetPropertyStr(request->ctx, global, "setTimeout");
+	JSValue callback, result;
 	callback = JS_NewCFunctionData2(request->ctx, ajo_net_expire, "netDeadline",
 		0, 0, 1, (JSValueConst *)&request->handle);
-	delay = JS_NewInt32(request->ctx, request->overall_timeout);
-	if (JS_IsException(set) || JS_IsException(callback) || JS_IsException(delay)) {
-		JS_FreeValue(request->ctx, set); JS_FreeValue(request->ctx, callback);
-		JS_FreeValue(request->ctx, delay); JS_FreeValue(request->ctx, global); return -1; }
-	{ JSValueConst arguments[2] = { callback, delay };
-		result = JS_Call(request->ctx, set, global, 2, arguments); }
-	JS_FreeValue(request->ctx, set); JS_FreeValue(request->ctx, callback);
-	JS_FreeValue(request->ctx, delay); JS_FreeValue(request->ctx, global);
+	if (JS_IsException(callback)) { return -1; }
+	result = ajo_loop_set_timeout(request->ctx, callback, request->overall_timeout);
+	JS_FreeValue(request->ctx, callback);
 	if (JS_IsException(result)) { return -1; }
 	request->deadline = result; return 0; }
 static void ajo_net_connect_next(AjoNetRequest *request) {

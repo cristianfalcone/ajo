@@ -196,6 +196,18 @@ static JSValue ajo_timer_clear(JSContext *ctx, JSValueConst this_value,
 		}
 	return JS_UNDEFINED;
 }
+JSValue ajo_loop_set_timeout(JSContext *ctx, JSValueConst callback, int64_t delay) {
+	JSValue value = JS_NewInt64(ctx, delay), result;
+	JSValueConst arguments[2] = {callback, value};
+	if (JS_IsException(value)) { return value; }
+	result = ajo_timer_schedule(ctx, JS_UNDEFINED, 2, arguments, 0);
+	JS_FreeValue(ctx, value); return result;
+}
+int ajo_loop_clear_timeout(JSContext *ctx, JSValueConst handle) {
+	JSValue result = ajo_timer_clear(ctx, JS_UNDEFINED, 1, &handle);
+	if (JS_IsException(result)) { return -1; }
+	JS_FreeValue(ctx, result); return 0;
+}
 static JSValue ajo_performance_now(JSContext *ctx, JSValueConst this_value,
 	int argc, JSValueConst *argv) {
 	AjoLoop *loop = JS_GetContextOpaque(ctx); int64_t now = ajo_now();
