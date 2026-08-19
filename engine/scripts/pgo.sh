@@ -9,11 +9,11 @@ REPO=/work/ajo-js
 WORK=/root/ajo
 PGO_ROOT=$WORK/pgo
 BIN=$WORK/bin
-DEMO_DESCRIPTOR=/work/ajo-kit/packages/demo/.ajo/compiler.json
-ADMIN_DESCRIPTOR=/work/ajo-server/packages/admin/.ajo/compiler.json
-ADMIN_TESTS=/work/ajo-server/packages/admin/tests/engine
+DEMO_DESCRIPTOR=${AJO_DEMO_DESCRIPTOR:-/work/ajo-kit/packages/demo/.ajo/compiler.json}
+ADMIN_DESCRIPTOR=${AJO_ADMIN_DESCRIPTOR:-/work/ajo-server/packages/admin/.ajo/compiler.json}
+ADMIN_TESTS=${AJO_ADMIN_TESTS:-/work/ajo-server/packages/admin/tests/engine}
 ADMIN_FIXTURES=$ADMIN_TESTS/fixtures
-BACKUP_DESCRIPTOR=/work/ajo-server/packages/admin/runtime/backup.descriptor.json
+BACKUP_DESCRIPTOR=${AJO_BACKUP_DESCRIPTOR:-/work/ajo-server/packages/admin/runtime/backup.descriptor.json}
 BACKUP_INSPECT_DESCRIPTOR=$ADMIN_TESTS/backup-inspect.descriptor.json
 . "$REPO/scripts/p6-world.sh"
 CC=clang

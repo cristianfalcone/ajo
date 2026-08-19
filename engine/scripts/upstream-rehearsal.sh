@@ -7,8 +7,8 @@ LC_ALL=C
 export LC_ALL
 
 REPO=/work/ajo-js
-DEMO_DESCRIPTOR=/work/ajo-kit/packages/demo/.ajo/compiler.json
-ADMIN_DESCRIPTOR=/work/ajo-server/packages/admin/.ajo/compiler.json
+DEMO_DESCRIPTOR=${AJO_DEMO_DESCRIPTOR:-/work/ajo-kit/packages/demo/.ajo/compiler.json}
+ADMIN_DESCRIPTOR=${AJO_ADMIN_DESCRIPTOR:-/work/ajo-server/packages/admin/.ajo/compiler.json}
 OUTPUT=
 PORT=18087
 TEMP=
