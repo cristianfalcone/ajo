@@ -34,7 +34,7 @@ import {
 	type Data,
 	type HostRecord,
 } from '../host'
-import { baseOf } from '../group'
+import * as scope from '../scope'
 import { cpuBusy, parseCpuStat, ring, type CpuSample, type Ring } from '../metrics'
 import { parsePortsState, type PortsRecord } from '../ports'
 import { databaseFile, dirname } from '../path'
@@ -266,44 +266,24 @@ const certs = (): CertsRecord => {
 	return text === undefined ? { kind: 'missing' } : parseCertsState(text)
 }
 
-/**
- * The Apps a scoped user may see. Global apps:operate (the owner's *) sees
- * everything; everyone else sees exactly the Apps their teams claim — an App
- * outside the claims does not exist for them, environments included.
- */
-export async function held(req: Request): Promise<Set<string> | undefined> {
-	if (auth.can(req.user?.abilities, 'apps:operate')) return undefined
-	if (!req.user) return new Set()
-	const subjects = await auth.team.subjects(req.user.id)
-	return new Set(subjects.filter(subject => subject.startsWith('app:')).map(subject => subject.slice(4)))
-}
-
-const scope = (record: AppsRecord, visible: Set<string> | undefined): AppsRecord => {
-	if (!visible || record.kind !== 'ok') return record
-	return {
-		...record,
-		record: { ...record.record, apps: record.record.apps.filter(row => visible.has(baseOf(row.name))) },
-	}
-}
-
-const claims = (record: PortsRecord, visible: Set<string> | undefined): PortsRecord => {
-	if (!visible || record.kind !== 'ok') return record
-	return {
-		...record,
-		record: { ...record.record, ports: record.record.ports.filter(row => visible.has(baseOf(row.app))) },
-	}
+// The read boundary: the alerts view splits here too — a scoped viewer gets
+// the incidents about their Apps and nothing of the mail channel, which is
+// the operator's to configure and to watch.
+const watchdog = (view: alerts.AlertsView, visible: Set<string> | undefined): Data['alerts'] => {
+	if (!visible) return view
+	return { ran: view.ran, incidents: scope.incidents(view.incidents, visible) }
 }
 
 export async function page(req: Request): Promise<Data> {
 	req.track?.('host')
 	const opsText = read(OPS)
-	const visible = await held(req)
+	const visible = await scope.held(req)
 	return {
 		host: state(),
-		apps: scope(apps(), visible),
-		ports: claims(ports(), visible),
-		certs: certs(),
-		ops: opsText === undefined ? { kind: 'missing' } : ops.parseOpsResult(opsText),
+		apps: scope.apps(apps(), visible),
+		ports: scope.ports(ports(), visible),
+		certs: scope.certs(certs(), visible),
+		ops: scope.ops(opsText === undefined ? { kind: 'missing' } : ops.parseOpsResult(opsText), visible),
 		operable: ops.available(),
 		self: {
 			name: hostname(),
@@ -314,7 +294,7 @@ export async function page(req: Request): Promise<Data> {
 		load: of('/proc/loadavg', parseLoadavg),
 		uptime: of('/proc/uptime', parseUptime),
 		cpus: of('/proc/cpuinfo', parseCpuCount),
-		alerts: live.alerts.view,
+		alerts: watchdog(live.alerts.view, visible),
 		live: {
 			step: TICK_MS / 1000,
 			span: SPAN,

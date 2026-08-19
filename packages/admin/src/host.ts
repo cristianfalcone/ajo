@@ -31,9 +31,16 @@ export type Data = {
 	ports?: PortsRecord
 	/** The certs projection: whether each name's URL actually serves yet. */
 	certs?: CertsRecord
-	/** The alert watchdog: channel label, last evaluation, active incidents. */
-	alerts?: import('./alerts').AlertsView
+	/** The alert watchdog: last evaluation and active incidents. The channel
+	 * label and last-send outcome are the operator's — a scoped viewer gets
+	 * only the incidents about their own Apps, and no channel at all. */
+	alerts?: Watchdog
 }
+
+/** The wire shape of the alerts card: the evaluator's full view for the
+ * operator, incidents alone for a scoped viewer. */
+export type Watchdog = Pick<import('./alerts').AlertsView, 'ran' | 'incidents'> &
+	Partial<Pick<import('./alerts').AlertsView, 'channel' | 'sent'>>
 
 /** The nine fields of an `ajo.hostimage.state/v1` projection, in written order. */
 export type HostState = {

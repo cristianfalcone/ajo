@@ -8,12 +8,12 @@
 // is tracked too, so the row updates when the apps projection republishes.
 
 import { env, readRange, readText, stat, watchDirectory } from 'ajo-admin-host'
-import * as auth from 'ajo-kit-auth'
 import type { Head, Request } from 'ajo-kit'
 import { Failure } from 'ajo-kit'
 import { emit } from 'ajo-kit/server'
 import { baseOf } from '../../../group'
 import * as ops from '../../../ops'
+import * as scope from '../../../scope'
 import { parseAppsState, type AppsRecord } from '../../../apps'
 import { parseBackupState, type BackupRecord } from '../../../backup'
 import { parseCertsState, type CertsRecord } from '../../../certs'
@@ -121,10 +121,8 @@ export async function page(req: Request): Promise<Detail> {
 	// A scoped user reaches only the Apps their teams claim; an App outside
 	// the claims does not exist for them — the same 404, not a 403 that would
 	// confirm the name.
-	if (!auth.can(req.user?.abilities, 'apps:operate')) {
-		const subjects = req.user ? await auth.team.subjects(req.user.id) : []
-		if (!subjects.includes(`app:${baseOf(name)}`)) throw new Failure(404, 'No such App')
-	}
+	const visible = await scope.held(req)
+	if (visible && !visible.has(baseOf(name))) throw new Failure(404, 'No such App')
 
 	req.track?.('host')
 	req.track?.(`app:${name}`)
@@ -143,16 +141,16 @@ export async function page(req: Request): Promise<Detail> {
 
 	return {
 		name,
-		apps: appsText === undefined ? { kind: 'missing' } : parseAppsState(appsText),
-		ops: opsText === undefined ? { kind: 'missing' } : ops.parseOpsResult(opsText),
+		apps: scope.apps(appsText === undefined ? { kind: 'missing' } : parseAppsState(appsText), visible),
+		ops: scope.ops(opsText === undefined ? { kind: 'missing' } : ops.parseOpsResult(opsText), visible),
 		operable: ops.available(),
 		log: tail(join(LOGS, name, 'ctr.log')),
-		usage: usageText === undefined ? { kind: 'missing' } : parseUsageState(usageText),
-		images: imagesText === undefined ? { kind: 'missing' } : parseImagesState(imagesText),
-		ports: portsText === undefined ? { kind: 'missing' } : parsePortsState(portsText),
-		certs: certsText === undefined ? { kind: 'missing' } : parseCertsState(certsText),
-		backups: backupsText === undefined ? { kind: 'missing' } : parseBackupState(backupsText),
-		previews: previewsText === undefined ? { kind: 'missing' } : parsePreviewsState(previewsText),
+		usage: scope.usage(usageText === undefined ? { kind: 'missing' } : parseUsageState(usageText), visible),
+		images: scope.images(imagesText === undefined ? { kind: 'missing' } : parseImagesState(imagesText), visible),
+		ports: scope.ports(portsText === undefined ? { kind: 'missing' } : parsePortsState(portsText), visible),
+		certs: scope.certs(certsText === undefined ? { kind: 'missing' } : parseCertsState(certsText), visible),
+		backups: scope.backups(backupsText === undefined ? { kind: 'missing' } : parseBackupState(backupsText), visible),
+		previews: scope.previews(previewsText === undefined ? { kind: 'missing' } : parsePreviewsState(previewsText), visible),
 		site: host?.kind === 'ok' ? publicName(host.record.hostname) : undefined,
 	}
 }

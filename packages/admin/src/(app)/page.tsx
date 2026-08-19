@@ -447,15 +447,19 @@ const Alerts = ({ view }: { view?: Data['alerts'] }) => {
 				</CardDescription>
 			</CardHeader>
 			<CardContent class="flex flex-col gap-3">
-				<div class="flex flex-wrap items-center gap-2">
-					<TypographySmall>Channel</TypographySmall>
-					<Chip variant={view.channel === 'unconfigured' ? 'outline' : 'secondary'}>{view.channel}</Chip>
-					{view.sent && (
-						<Chip variant={view.sent.ok ? 'success' : 'danger'}>
-							{view.sent.ok ? 'last mail sent' : `last mail failed: ${view.sent.code ?? 'unknown'}`}
-						</Chip>
-					)}
-				</div>
+				{/* The channel is the operator's: a scoped viewer's payload
+				    carries none, and their card holds only their incidents. */}
+				{view.channel !== undefined && (
+					<div class="flex flex-wrap items-center gap-2">
+						<TypographySmall>Channel</TypographySmall>
+						<Chip variant={view.channel === 'unconfigured' ? 'outline' : 'secondary'}>{view.channel}</Chip>
+						{view.sent && (
+							<Chip variant={view.sent.ok ? 'success' : 'danger'}>
+								{view.sent.ok ? 'last mail sent' : `last mail failed: ${view.sent.code ?? 'unknown'}`}
+							</Chip>
+						)}
+					</div>
+				)}
 				{view.channel === 'unconfigured' && (
 					<TypographyMuted class="text-xs">
 						No mail leaves this host. Set up the channel in{' '}

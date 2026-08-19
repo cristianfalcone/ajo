@@ -38,9 +38,88 @@ writeFileSync(ports, [
 	'',
 ].join('\n'))
 
+const certs = join(dir, 'certs.tsv')
+writeFileSync(certs, [
+	'schema\tajo.certs.state/v1',
+	'generated\t1786200000',
+	'result\tready',
+	'reason\t',
+	'cert\tcanary.ajo.dev\tok\tcurrent',
+	'cert\tdemo\tok\tcurrent',
+	'cert\tstaging.demo\tok\trenewed',
+	'cert\tblog\tfailed\tacme_status_403',
+	'',
+].join('\n'))
+
+// One result file, rewritten per test: the projection only ever holds the
+// last operation.
+const opsResult = join(dir, 'ops-last.tsv')
+const operation = (app: string) => writeFileSync(opsResult, [
+	'schema\tajo.ops.result/v1',
+	'generated\t1786200000',
+	'id\tdeadbeefdeadbeef',
+	'verb\trestart',
+	`app\t${app}`,
+	'status\tok',
+	'detail\t',
+	'',
+].join('\n'))
+operation('blog')
+
+const previews = join(dir, 'previews.tsv')
+writeFileSync(previews, [
+	'schema\tajo.previews.state/v1',
+	'generated\t1786200000',
+	'result\tready',
+	'reason\t',
+	'preview\tabc123.demo\t1786200000\t1786800000',
+	'preview\tfee456.blog\t1786200000\t1786800000',
+	'',
+].join('\n'))
+
+const backups = join(dir, 'backup-last.tsv')
+writeFileSync(backups, [
+	'schema\tajo.backup.state/v1',
+	'generated\t1786200000',
+	'result\tok',
+	'reason\t',
+	`backup\tdemo\t1786200000\t2048\t${'a'.repeat(64)}\tok`,
+	`backup\tblog\t1786200000\t4096\t${'b'.repeat(64)}\tok`,
+	'',
+].join('\n'))
+
+const usage = join(dir, 'data.tsv')
+writeFileSync(usage, [
+	'schema\tajo.data.state/v1',
+	'generated\t1786200000',
+	'result\tready',
+	'reason\t',
+	'data\tdemo\t.\t1024\t3\t1786200000\tcomplete',
+	'data\tblog\t.\t2048\t5\t1786200000\tcomplete',
+	'',
+].join('\n'))
+
+const images = join(dir, 'images.tsv')
+writeFileSync(images, [
+	'schema\tajo.images.state/v1',
+	'generated\t1786200000',
+	'result\tready',
+	'reason\t',
+	'image\tlocalhost/demo\tv1\taaa111\t2026-08-19\t5 MB',
+	'image\tlocalhost/blog\tv1\tbbb222\t2026-08-19\t5 MB',
+	'dangling\tccc333\t2026-08-18\t5 MB',
+	'',
+].join('\n'))
+
 process.env.AJO_OPS_FIFO = wire
 process.env.AJO_APPS_FILE = apps
 process.env.AJO_PORTS_FILE = ports
+process.env.AJO_CERTS_FILE = certs
+process.env.AJO_OPS_RESULT = opsResult
+process.env.AJO_PREVIEWS_FILE = previews
+process.env.AJO_BACKUP_FILE = backups
+process.env.AJO_DATA_FILE = usage
+process.env.AJO_IMAGES_FILE = images
 process.env.DATABASE_PATH = ':memory:'
 process.env.AJO_TICK_MS = '3600000'
 
@@ -49,6 +128,7 @@ database.connect(':memory:')
 const { db } = await import('../src/data')
 await import('../src/wares')
 const { team } = await import('ajo-kit-auth')
+const scope = await import('../src/scope')
 const host = await import('../src/(app)/handler')
 const detail = await import('../src/(app)/apps/[name]/handler')
 
@@ -132,4 +212,104 @@ test('an App outside the claims is a 404 for a developer, and exists for the own
 
 	const seen = await detail.page({ ...owner(), params: { name: 'blog' } } as never)
 	expect(seen.name).toBe('blog')
+})
+
+test('the certs projection travels partitioned: a name serves only with its App', async () => {
+	const everything = await host.page(owner())
+	expect(everything.certs?.kind).toBe('ok')
+	if (everything.certs?.kind === 'ok') {
+		expect(everything.certs.record.certs.map(row => row.name))
+			.toEqual(['canary.ajo.dev', 'demo', 'staging.demo', 'blog'])
+	}
+
+	const mine = await host.page(scoped())
+	expect(mine.certs?.kind).toBe('ok')
+	if (mine.certs?.kind === 'ok') {
+		// The environment's cert rides with its App; the host's own certificate
+		// and the foreign App's failure are the operator's alone.
+		expect(mine.certs.record.certs.map(row => row.name)).toEqual(['demo', 'staging.demo'])
+	}
+})
+
+test('a foreign operation result is absent for a developer, their own is present', async () => {
+	operation('blog')
+	const foreign = await host.page(scoped())
+	expect(foreign.ops).toEqual({ kind: 'missing' })
+
+	operation('staging.demo')
+	const own = await host.page(scoped())
+	expect(own.ops?.kind).toBe('ok')
+	if (own.ops?.kind === 'ok') expect(own.ops.record.app).toBe('staging.demo')
+
+	operation('blog')
+	const audited = await host.page(owner())
+	expect(audited.ops?.kind).toBe('ok')
+	if (audited.ops?.kind === 'ok') expect(audited.ops.record.app).toBe('blog')
+})
+
+test('the alerts card splits: incidents by claim, the mail channel operator-only', async () => {
+	const everything = await host.page(owner())
+	expect(everything.alerts?.channel).toBeDefined()
+
+	const mine = await host.page(scoped())
+	expect(mine.alerts).toBeDefined()
+	expect(mine.alerts?.channel).toBeUndefined()
+	expect(mine.alerts?.sent).toBeUndefined()
+
+	const visible = new Set(['demo'])
+	const kept = scope.incidents([
+		{ key: 'app:staging.demo', title: 'App down', detail: '', since: 1 },
+		{ key: 'cert:demo', title: 'Renewal failing', detail: '', since: 1 },
+		{ key: 'preview:abc123.demo', title: 'Preview expiring', detail: '', since: 1 },
+		{ key: 'app:blog', title: 'App down', detail: '', since: 1 },
+		{ key: 'cert:blog', title: 'Renewal failing', detail: '', since: 1 },
+		{ key: 'projection:apps', title: 'Projection stale', detail: '', since: 1 },
+		{ key: 'disk', title: 'Disk low', detail: '', since: 1 },
+		{ key: 'memory', title: 'Memory low', detail: '', since: 1 },
+		{ key: 'security', title: 'CVEs pending', detail: '', since: 1 },
+		{ key: 'backup', title: 'Backup overdue', detail: '', since: 1 },
+	], visible)
+	expect(kept.map(incident => incident.key))
+		.toEqual(['app:staging.demo', 'cert:demo', 'preview:abc123.demo'])
+
+	// The owner's undefined visibility passes the list untouched.
+	expect(scope.incidents([{ key: 'disk', title: 'Disk low', detail: '', since: 1 }], undefined))
+		.toEqual([{ key: 'disk', title: 'Disk low', detail: '', since: 1 }])
+})
+
+test('the App detail payload is partitioned end to end for a developer', async () => {
+	operation('blog')
+	const mine = await detail.page({ ...scoped(), params: { name: 'demo' } } as never)
+
+	expect(mine.apps.kind).toBe('ok')
+	if (mine.apps.kind === 'ok') {
+		expect(mine.apps.record.apps.map(row => row.name)).toEqual(['demo', 'staging.demo'])
+	}
+	expect(mine.ops).toEqual({ kind: 'missing' })
+	expect(mine.usage.kind).toBe('ok')
+	if (mine.usage.kind === 'ok') {
+		expect(mine.usage.record.rows.map(row => row.app)).toEqual(['demo'])
+	}
+	expect(mine.images.kind).toBe('ok')
+	if (mine.images.kind === 'ok') {
+		expect(mine.images.record.images.map(row => row.repository)).toEqual(['localhost/demo'])
+		// Dangling images carry no name: nobody's, so not a developer's.
+		expect(mine.images.record.dangling).toEqual([])
+	}
+	expect(mine.previews.kind).toBe('ok')
+	if (mine.previews.kind === 'ok') {
+		expect(mine.previews.record.previews.map(row => row.name)).toEqual(['abc123.demo'])
+	}
+	expect(mine.backups.kind).toBe('ok')
+	if (mine.backups.kind === 'ok') {
+		expect(mine.backups.record.backups.map(row => row.app)).toEqual(['demo'])
+	}
+
+	const everything = await detail.page({ ...owner(), params: { name: 'demo' } } as never)
+	expect(everything.images.kind).toBe('ok')
+	if (everything.images.kind === 'ok') {
+		expect(everything.images.record.images.map(row => row.repository))
+			.toEqual(['localhost/demo', 'localhost/blog'])
+		expect(everything.images.record.dangling.map(row => row.id)).toEqual(['ccc333'])
+	}
 })
