@@ -782,6 +782,9 @@
 		get bodyUsed() { return responseState(this).used }
 		async arrayBuffer() {
 			const bytes = takeBody(this)
+			// The body view is single-take and never escapes, so a view that
+			// covers its whole buffer can hand the buffer over without a copy.
+			if (bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength) return bytes.buffer
 			return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
 		}
 		async text() {

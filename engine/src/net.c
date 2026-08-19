@@ -216,14 +216,26 @@ static int ajo_net_body_add(AjoNetRequest *request, const uint8_t *data,
 	if (ajo_net_buffer_add(&request->body, data, length) < 0) {
 		ajo_net_fail(request, "EPROTO", "cannot buffer response body"); return -1; }
 	return 0; }
+static void *ajo_net_adopt(JSRuntime *rt, void *opaque, void *ptr, size_t size) {
+	(void)rt; (void)opaque;
+	if (!size) { free(ptr); return NULL; }
+	return realloc(ptr, size); }
 static JSValue ajo_net_response(AjoNetRequest *request) {
-	JSContext *ctx = request->ctx; JSValue object = JS_NewObject(ctx);
-	if (JS_IsException(object) ||
+	JSContext *ctx = request->ctx; JSValue object = JS_NewObject(ctx), body;
+	/* The accumulated body transfers to the Uint8Array instead of being
+	   copied -- an 8 MiB response peaks at one body, not two. On success the
+	   array owns the buffer (freed through ajo_net_adopt; the size stays
+	   bounded by max_body); on failure ownership stays with the request. */
+	body = request->body.data ? JS_NewUint8Array(ctx, request->body.data,
+			request->body.length, ajo_net_adopt, NULL, false) :
+		JS_NewUint8ArrayCopy(ctx, request->body.data, request->body.length);
+	if (!JS_IsException(body) && request->body.data) { request->body = (AjoNetBuffer){0}; }
+	if (JS_IsException(object) || JS_IsException(body)) {
+		JS_FreeValue(ctx, object); JS_FreeValue(ctx, body); return JS_EXCEPTION; }
+	if (ajo_net_set(ctx, object, "body", body) < 0 ||
 		ajo_net_set(ctx, object, "status", JS_NewInt32(ctx, request->status)) < 0 ||
 		ajo_net_set(ctx, object, "reason", JS_NewString(ctx, request->reason)) < 0 ||
-		ajo_net_set(ctx, object, "headers", JS_DupValue(ctx, request->headers)) < 0 ||
-		ajo_net_set(ctx, object, "body", JS_NewUint8ArrayCopy(ctx,
-			request->body.data, request->body.length)) < 0) {
+		ajo_net_set(ctx, object, "headers", JS_DupValue(ctx, request->headers)) < 0) {
 		JS_FreeValue(ctx, object); return JS_EXCEPTION; }
 	return object; }
 static void ajo_net_succeed(AjoNetRequest *request) {
@@ -437,6 +449,9 @@ static void ajo_net_drive(AjoNetRequest *request) {
 		if (ajo_net_want(request, code) == 0) { return; }
 		ajo_net_fail(request, "ECONNECT", "request write failed"); return; }
 	if (request->state == AJO_NET_WRITE) {
+		/* The request bytes are on the wire; a large upload body must not sit
+		   in memory for the whole response wait. */
+		free(request->write.data); request->write = (AjoNetBuffer){0}; request->write_offset = 0;
 		request->state = AJO_NET_HEAD; request->input_length = 0; }
 	for (;;) {
 		if (request->state == AJO_NET_BODY && ajo_net_body_drive(request) < 0) { return; }
