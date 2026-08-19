@@ -4,14 +4,6 @@ settings:
   autoInstallPeers: false
   excludeLinksFromLockfile: false
 
-overrides:
-  ajo-kit: file:.tarballs/ajo-kit-0.1.4.tgz
-  ajo-kit-auth: file:.tarballs/ajo-kit-auth-0.1.2.tgz
-  ajo-kit-mail: file:.tarballs/ajo-kit-mail-0.1.1.tgz
-  ajo-cloves: file:.tarballs/ajo-cloves-0.1.1.tgz
-  ajo-ui: file:.tarballs/ajo-ui-0.1.1.tgz
-  ajo-ui-playa: file:.tarballs/ajo-ui-playa-0.1.1.tgz
-
 importers:
 
   .: {}
@@ -25,17 +17,17 @@ importers:
         specifier: workspace:*
         version: link:../admin-host
       ajo-kit:
-        specifier: file:../../.tarballs/ajo-kit-0.1.4.tgz
-        version: file:.tarballs/ajo-kit-0.1.4.tgz(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))
+        specifier: 0.1.4
+        version: 0.1.4(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))
       ajo-kit-auth:
-        specifier: file:../../.tarballs/ajo-kit-auth-0.1.2.tgz
-        version: file:.tarballs/ajo-kit-auth-0.1.2.tgz(ajo-kit@file:.tarballs/ajo-kit-0.1.4.tgz(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0)))
+        specifier: 0.2.0
+        version: 0.2.0(ajo-kit@0.1.4(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0)))
       ajo-kit-mail:
-        specifier: file:../../.tarballs/ajo-kit-mail-0.1.1.tgz
-        version: file:.tarballs/ajo-kit-mail-0.1.1.tgz(ajo-kit@file:.tarballs/ajo-kit-0.1.4.tgz(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0)))
+        specifier: 0.1.2
+        version: 0.1.2(ajo-kit@0.1.4(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0)))
       ajo-ui-playa:
-        specifier: file:../../.tarballs/ajo-ui-playa-0.1.1.tgz
-        version: file:.tarballs/ajo-ui-playa-0.1.1.tgz(ajo@0.1.35)(unocss@66.7.2(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0)))
+        specifier: 0.1.1
+        version: 0.1.1(ajo@0.1.35)(unocss@66.7.2(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0)))
       better-sqlite3:
         specifier: 12.11.1
         version: 12.11.1
@@ -514,23 +506,20 @@ packages:
     engines: {node: '>=0.4.0'}
     hasBin: true
 
-  ajo-cloves@file:.tarballs/ajo-cloves-0.1.1.tgz:
-    resolution: {integrity: sha512-/5JkzOCZXVfXtSspkVnPErv9+AqIRl/bZ+kd9wkpAgYGc6IB6SsTGmWpp1cn5v6Qt8jmbmzAmOptNFTXztplDQ==, tarball: file:.tarballs/ajo-cloves-0.1.1.tgz}
-    version: 0.1.1
+  ajo-cloves@0.1.1:
+    resolution: {integrity: sha512-/5JkzOCZXVfXtSspkVnPErv9+AqIRl/bZ+kd9wkpAgYGc6IB6SsTGmWpp1cn5v6Qt8jmbmzAmOptNFTXztplDQ==}
     engines: {node: '>=22.18.0'}
     peerDependencies:
       ajo: ^0.1.35
 
-  ajo-kit-auth@file:.tarballs/ajo-kit-auth-0.1.2.tgz:
-    resolution: {integrity: sha512-tp18n60ghAzojSUomsWyskjltOFh5Ffj96m+/6tvGiMw1PwWR4hFSwVdCZbdOO4k7gSiMyn+frBT9h+r9qJpmw==, tarball: file:.tarballs/ajo-kit-auth-0.1.2.tgz}
-    version: 0.1.2
+  ajo-kit-auth@0.2.0:
+    resolution: {integrity: sha512-+Zf1vG/XW7uIxxKgmPE+UIlOmPH/xEIbMqSjrGV++RfzViwl0mEQa6aMfJ3hEirzJsMNOuG2DC6kSCf3uc9G3w==}
     engines: {node: '>=22.18.0'}
     peerDependencies:
       ajo-kit: ^0.1.4
 
-  ajo-kit-mail@file:.tarballs/ajo-kit-mail-0.1.1.tgz:
-    resolution: {integrity: sha512-zaP3KmYhqvA6xdCW8p/eAF4GJCsz/lkzJChmSTuUdn5AevOb3y7a14hAI5M1Ecx37wK4Z152vehgc0iF7phUyA==, tarball: file:.tarballs/ajo-kit-mail-0.1.1.tgz}
-    version: 0.1.1
+  ajo-kit-mail@0.1.2:
+    resolution: {integrity: sha512-0jg8pefyoNyJqGxGaU9/UXB3/hmjXvWvrT0zMFbxR87WqQtLEduyFCy1qKYCg7V3kX3ipoBvYPVL4gAI+gubJQ==}
     engines: {node: '>=22.18.0'}
     peerDependencies:
       ajo-kit: ^0.1.4
@@ -539,26 +528,23 @@ packages:
       nodemailer:
         optional: true
 
-  ajo-kit@file:.tarballs/ajo-kit-0.1.4.tgz:
-    resolution: {integrity: sha512-uSpbvX0WJUFPK4xgBB6AGAJyKd3ZYrGqOuLbxticgMNiuIoeDDjdaZ6pBCJJDsGSc7ZwojOH+BdquBwEb3ykKw==, tarball: file:.tarballs/ajo-kit-0.1.4.tgz}
-    version: 0.1.4
+  ajo-kit@0.1.4:
+    resolution: {integrity: sha512-uSpbvX0WJUFPK4xgBB6AGAJyKd3ZYrGqOuLbxticgMNiuIoeDDjdaZ6pBCJJDsGSc7ZwojOH+BdquBwEb3ykKw==}
     engines: {node: '>=22.18.0'}
     hasBin: true
     peerDependencies:
       ajo: ^0.1.35
       vite: ^8.0.16
 
-  ajo-ui-playa@file:.tarballs/ajo-ui-playa-0.1.1.tgz:
-    resolution: {integrity: sha512-6bA8D2O6KClwDvMzB2NCfeDtBlZ45t3FO6PpbhGbLw6lsHFy67tCVvQtmRzD+draApQhGNCuG+0HQx4jDCfXOQ==, tarball: file:.tarballs/ajo-ui-playa-0.1.1.tgz}
-    version: 0.1.1
+  ajo-ui-playa@0.1.1:
+    resolution: {integrity: sha512-6bA8D2O6KClwDvMzB2NCfeDtBlZ45t3FO6PpbhGbLw6lsHFy67tCVvQtmRzD+draApQhGNCuG+0HQx4jDCfXOQ==}
     engines: {node: '>=22.18.0'}
     peerDependencies:
       ajo: ^0.1.35
       unocss: 66.7.2
 
-  ajo-ui@file:.tarballs/ajo-ui-0.1.1.tgz:
-    resolution: {integrity: sha512-BNUlJjPyflwpe6i7XSQBWl6HqL2ftr3OajEDPTHCo5H3Cg3YNiE7SIwNYAH3R4hwvc7A8rfkHarYchFtte/Euw==, tarball: file:.tarballs/ajo-ui-0.1.1.tgz}
-    version: 0.1.1
+  ajo-ui@0.1.1:
+    resolution: {integrity: sha512-BNUlJjPyflwpe6i7XSQBWl6HqL2ftr3OajEDPTHCo5H3Cg3YNiE7SIwNYAH3R4hwvc7A8rfkHarYchFtte/Euw==}
     engines: {node: '>=22.18.0'}
     peerDependencies:
       ajo: ^0.1.35
@@ -1590,20 +1576,20 @@ snapshots:
 
   acorn@8.18.0: {}
 
-  ajo-cloves@file:.tarballs/ajo-cloves-0.1.1.tgz(ajo@0.1.35):
+  ajo-cloves@0.1.1(ajo@0.1.35):
     dependencies:
       ajo: 0.1.35
 
-  ajo-kit-auth@file:.tarballs/ajo-kit-auth-0.1.2.tgz(ajo-kit@file:.tarballs/ajo-kit-0.1.4.tgz(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))):
+  ajo-kit-auth@0.2.0(ajo-kit@0.1.4(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))):
     dependencies:
-      ajo-kit: file:.tarballs/ajo-kit-0.1.4.tgz(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))
+      ajo-kit: 0.1.4(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))
       argon2: 0.44.0
 
-  ajo-kit-mail@file:.tarballs/ajo-kit-mail-0.1.1.tgz(ajo-kit@file:.tarballs/ajo-kit-0.1.4.tgz(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))):
+  ajo-kit-mail@0.1.2(ajo-kit@0.1.4(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))):
     dependencies:
-      ajo-kit: file:.tarballs/ajo-kit-0.1.4.tgz(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))
+      ajo-kit: 0.1.4(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))
 
-  ajo-kit@file:.tarballs/ajo-kit-0.1.4.tgz(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0)):
+  ajo-kit@0.1.4(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0)):
     dependencies:
       '@types/better-sqlite3': 7.6.13
       ajo: 0.1.35
@@ -1619,20 +1605,20 @@ snapshots:
     transitivePeerDependencies:
       - typescript
 
-  ajo-ui-playa@file:.tarballs/ajo-ui-playa-0.1.1.tgz(ajo@0.1.35)(unocss@66.7.2(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))):
+  ajo-ui-playa@0.1.1(ajo@0.1.35)(unocss@66.7.2(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))):
     dependencies:
       '@iconify-json/lucide': 1.2.113
       ajo: 0.1.35
-      ajo-ui: file:.tarballs/ajo-ui-0.1.1.tgz(ajo@0.1.35)
+      ajo-ui: 0.1.1(ajo@0.1.35)
       clsx: 2.1.1
       unocss: 66.7.2(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))
 
-  ajo-ui@file:.tarballs/ajo-ui-0.1.1.tgz(ajo@0.1.35):
+  ajo-ui@0.1.1(ajo@0.1.35):
     dependencies:
       '@floating-ui/dom': 1.8.0
       '@tanstack/virtual-core': 3.17.4
       ajo: 0.1.35
-      ajo-cloves: file:.tarballs/ajo-cloves-0.1.1.tgz(ajo@0.1.35)
+      ajo-cloves: 0.1.1(ajo@0.1.35)
 
   ajo@0.1.35: {}
 
