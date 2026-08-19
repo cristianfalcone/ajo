@@ -63,7 +63,8 @@ printf '%s\n' \
 	'17 true true' \
 	'18 true true' \
 	'19 true true' \
-	'20 true true true' > "$TEMP/main.expected"
+	'20 true true true' \
+	'21 true' > "$TEMP/main.expected"
 check "$TEMP/main.out" "$TEMP/main.expected" "$TEMP/main.err" 'fetch fixture'
 
 TLS="$TEMP/tls"

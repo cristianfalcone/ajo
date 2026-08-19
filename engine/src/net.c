@@ -20,6 +20,7 @@
 #include "modules.h"
 #define AJO_NET_BODY_DEFAULT (8 * 1024 * 1024)
 #define AJO_NET_CONNECT_DEFAULT 10000
+#define AJO_NET_DEADLINE_DEFAULT 300000
 #define AJO_NET_HEAD_CAP (32 * 1024)
 typedef enum { AJO_NET_DNS, AJO_NET_CONNECT, AJO_NET_TLS, AJO_NET_WRITE,
 	AJO_NET_HEAD, AJO_NET_BODY } AjoNetState;
@@ -33,13 +34,13 @@ struct AjoNetRequest {
 	AjoLoop *loop; JSContext *ctx; AjoPool *pool; AjoNetState state;
 	AjoNetBody body_kind; AjoNetChunk chunk_state;
 	int fd, watching, tls, tls_ready, dead, dns_pending, dns_code, status;
-	int connect_timeout, destination_blocked, destination_attempted;
+	int connect_timeout, overall_timeout, destination_blocked, destination_attempted;
 	size_t max_body, expected, chunk_left, write_offset;
 	char *host, service[6], *method, *reason;
 	struct addrinfo *addresses, *address;
 	uint8_t input[AJO_NET_HEAD_CAP + 1]; size_t input_length;
 	AjoNetBuffer write, body;
-	JSValue handle, resolve, reject, timer, headers;
+	JSValue handle, resolve, reject, timer, deadline, headers;
 	mbedtls_ssl_context ssl; mbedtls_ssl_config config;
 }; /* Owns native fields and every JSValue. */
 static JSClassID ajo_net_handle_class, ajo_net_module_class;
@@ -151,21 +152,22 @@ static int ajo_net_number(JSContext *ctx, JSValueConst options, const char *name
 		JS_FreeValue(ctx, value);
 		JS_ThrowTypeError(ctx, "%s must be a non-negative integer", name); return -1; }
 	JS_FreeValue(ctx, value); *output = number; return 0; }
-static void ajo_net_timer_clear(AjoNetRequest *request) {
+static void ajo_net_timer_stop(AjoNetRequest *request, JSValue *slot) {
 	JSValue global, clear, result;
-	if (JS_IsUndefined(request->timer)) { return; }
+	if (JS_IsUndefined(*slot)) { return; }
 	global = JS_GetGlobalObject(request->ctx);
 	clear = JS_IsException(global) ? JS_EXCEPTION :
 		JS_GetPropertyStr(request->ctx, global, "clearTimeout");
 	if (!JS_IsException(clear)) {
-		result = JS_Call(request->ctx, clear, global, 1,
-			(JSValueConst *)&request->timer);
+		result = JS_Call(request->ctx, clear, global, 1, (JSValueConst *)slot);
 		if (JS_IsException(result)) { ajo_loop_dump_exception(request->ctx); }
 		else { JS_FreeValue(request->ctx, result); } }
 	JS_FreeValue(request->ctx, clear); JS_FreeValue(request->ctx, global);
-	JS_FreeValue(request->ctx, request->timer); request->timer = JS_UNDEFINED; }
+	JS_FreeValue(request->ctx, *slot); *slot = JS_UNDEFINED; }
+static void ajo_net_timer_clear(AjoNetRequest *request) { ajo_net_timer_stop(request, &request->timer); }
 static void ajo_net_close(AjoNetRequest *request) {
 	ajo_net_timer_clear(request);
+	ajo_net_timer_stop(request, &request->deadline);
 	if (request->watching) {
 		ajo_loop_del_fd(request->loop, request->fd); request->watching = 0; }
 	if (request->fd >= 0) { close(request->fd); request->fd = -1; }
@@ -504,6 +506,33 @@ static int ajo_net_timer_start(AjoNetRequest *request) {
 	JS_FreeValue(request->ctx, delay); JS_FreeValue(request->ctx, global);
 	if (JS_IsException(result)) { return -1; }
 	request->timer = result; return 0; }
+/* The overall deadline covers the whole request -- DNS, connect, TLS, write
+   and read -- so a server that connects then stalls (slow drip, endless 1xx,
+   deadlocked write) cannot hang the fetch forever pinning an fd and heap. */
+static JSValue ajo_net_expire(JSContext *ctx, JSValueConst this_value,
+	int argc, JSValueConst *argv, int magic, JSValueConst *data) {
+	AjoNetRequest *request = JS_GetOpaque(data[0], ajo_net_handle_class);
+	(void)ctx; (void)this_value; (void)argc; (void)argv; (void)magic;
+	if (!request) { return JS_UNDEFINED; }
+	JS_FreeValue(request->ctx, request->deadline); request->deadline = JS_UNDEFINED;
+	ajo_net_fail(request, "ETIMEDOUT", "request timed out");
+	return JS_UNDEFINED; }
+static int ajo_net_deadline_start(AjoNetRequest *request) {
+	JSValue global = JS_GetGlobalObject(request->ctx), set, callback, delay, result;
+	if (JS_IsException(global)) { return -1; }
+	set = JS_GetPropertyStr(request->ctx, global, "setTimeout");
+	callback = JS_NewCFunctionData2(request->ctx, ajo_net_expire, "netDeadline",
+		0, 0, 1, (JSValueConst *)&request->handle);
+	delay = JS_NewInt32(request->ctx, request->overall_timeout);
+	if (JS_IsException(set) || JS_IsException(callback) || JS_IsException(delay)) {
+		JS_FreeValue(request->ctx, set); JS_FreeValue(request->ctx, callback);
+		JS_FreeValue(request->ctx, delay); JS_FreeValue(request->ctx, global); return -1; }
+	{ JSValueConst arguments[2] = { callback, delay };
+		result = JS_Call(request->ctx, set, global, 2, arguments); }
+	JS_FreeValue(request->ctx, set); JS_FreeValue(request->ctx, callback);
+	JS_FreeValue(request->ctx, delay); JS_FreeValue(request->ctx, global);
+	if (JS_IsException(result)) { return -1; }
+	request->deadline = result; return 0; }
 static void ajo_net_connect_next(AjoNetRequest *request) {
 	for (request->address = request->address ? request->address->ai_next : request->addresses;
 		request->address; request->address = request->address->ai_next) {
@@ -587,7 +616,7 @@ static int ajo_net_options(JSContext *ctx, JSValueConst options,
 	AjoNetRequest *request) {
 	JSValue host = JS_UNDEFINED, port = JS_UNDEFINED, tls = JS_UNDEFINED;
 	JSValue method = JS_UNDEFINED, path = JS_UNDEFINED, headers = JS_UNDEFINED;
-	JSValue body = JS_UNDEFINED; double port_number, maximum, timeout;
+	JSValue body = JS_UNDEFINED; double port_number, maximum, timeout, deadline_ms;
 	const char *body_text = NULL; const uint8_t *body_bytes = NULL;
 	size_t body_length = 0; int body_present, default_port, failed = -1; char line[64]; int length;
 	if (!JS_IsObject(options) || JS_IsArray(options) || JS_IsFunction(ctx, options)) {
@@ -657,8 +686,11 @@ static int ajo_net_options(JSContext *ctx, JSValueConst options,
 		JS_ThrowOutOfMemory(ctx); goto done; }
 	if (ajo_net_number(ctx, options, "maxBody", AJO_NET_BODY_DEFAULT,
 		9007199254740991.0, &maximum) < 0 || ajo_net_number(ctx, options,
-		"connectTimeoutMs", AJO_NET_CONNECT_DEFAULT, INT32_MAX, &timeout) < 0) { goto done; }
+		"connectTimeoutMs", AJO_NET_CONNECT_DEFAULT, INT32_MAX, &timeout) < 0 ||
+		ajo_net_number(ctx, options, "timeoutMs", AJO_NET_DEADLINE_DEFAULT,
+		INT32_MAX, &deadline_ms) < 0) { goto done; }
 	request->max_body = (size_t)maximum; request->connect_timeout = (int)timeout;
+	request->overall_timeout = (int)deadline_ms;
 	snprintf(request->service, sizeof(request->service), "%d", (int)port_number);
 	failed = 0;
 done:
@@ -683,7 +715,7 @@ static JSValue ajo_net_request(JSContext *ctx, JSValueConst this_value, int argc
 	if (!request) { return JS_ThrowOutOfMemory(ctx); }
 	request->ctx = ctx; request->loop = JS_GetContextOpaque(ctx); request->pool = module->pool;
 	request->fd = -1; request->handle = request->resolve = request->reject =
-		request->timer = request->headers = JS_UNDEFINED;
+		request->timer = request->deadline = request->headers = JS_UNDEFINED;
 	if (!request->loop || ajo_net_options(ctx, argv[0], request) < 0) { goto failed; }
 	promise = JS_NewPromiseCapability(ctx, functions);
 	request->handle = JS_NewObjectClass(ctx, ajo_net_handle_class);
@@ -697,6 +729,7 @@ static JSValue ajo_net_request(JSContext *ctx, JSValueConst this_value, int argc
 	if (JS_IsException(abort) || ajo_net_put(ctx, object, "promise", &promise) < 0 ||
 		ajo_net_put(ctx, object, "abort", &abort) < 0) { goto failed; }
 	request->dns_pending = 1; request->state = AJO_NET_DNS;
+	if (ajo_net_deadline_start(request) < 0) { JS_ThrowInternalError(ctx, "cannot arm request deadline"); goto failed; }
 	if (ajo_pool_submit(request->pool, ajo_net_resolve, ajo_net_resolved, request) < 0) {
 		request->dns_pending = 0; JS_ThrowInternalError(ctx, "cannot submit DNS lookup"); goto failed;
 	}
@@ -719,7 +752,7 @@ static void ajo_net_handle_finalizer(JSRuntime *runtime, JSValueConst value) {
 	AjoNetRequest *request = JS_GetOpaque(value, ajo_net_handle_class);
 	if (!request) { return; }
 	JS_SetOpaque(value, NULL); request->handle = JS_UNDEFINED;
-	JS_FreeValueRT(runtime, request->resolve); JS_FreeValueRT(runtime, request->reject); JS_FreeValueRT(runtime, request->timer); JS_FreeValueRT(runtime, request->headers);
+	JS_FreeValueRT(runtime, request->resolve); JS_FreeValueRT(runtime, request->reject); JS_FreeValueRT(runtime, request->timer); JS_FreeValueRT(runtime, request->deadline); JS_FreeValueRT(runtime, request->headers);
 	if (request->dns_pending) { request->dead = 1; return; }
 	/* A watching request only reaches its finalizer at runtime teardown,
 	   after ajo_loop_free — do not touch the loop; closing the fd suffices. */

@@ -126,5 +126,10 @@ try {
 const nullBody = await fetch(`${base}/text`, { body: null })
 const ctEcho = await fetch(`${base}/ctecho`, { method: 'POST', body: 'plain' })
 console.log('20', forbidden, nullBody.ok, (await ctEcho.text()) === 'text/plain;charset=UTF-8')
+let expired = false
+try {
+	await fetch(`${base}/delay`, { timeoutMs: 40 })
+} catch (error) { expired = error.code === 'ETIMEDOUT' && error.message.includes('timed out') }
+console.log('21', expired)
 
 server.close()

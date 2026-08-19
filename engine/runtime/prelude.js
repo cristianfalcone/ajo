@@ -823,7 +823,7 @@
 				port: Number(current.port || (current.protocol === 'https:' ? 443 : 80)),
 				tls: current.protocol === 'https:', method, path: current.pathname + current.search,
 				headers: headerState(headers).map(pair => pair.slice()), body,
-				maxBody: init.maxBody, connectTimeoutMs: init.connectTimeoutMs })
+				maxBody: init.maxBody, connectTimeoutMs: init.connectTimeoutMs, timeoutMs: init.timeoutMs })
 			const cancel = () => transport.abort()
 			if (signal) signal.addEventListener('abort', cancel, { once: true })
 			let raw
