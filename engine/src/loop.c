@@ -35,6 +35,7 @@ struct AjoLoop {
 	int64_t active_id; int active_cancelled;
 	AjoTimer *timers; size_t timer_count, timer_capacity;
 	AjoWatch *watches; size_t watch_count, watch_capacity;
+	struct epoll_event *ready; int ready_count, ready_index;
 	AjoRejection *rejections; size_t rejection_count, rejection_capacity;
 	int rejection_overflow;
 	AjoShutdown shutdown[AJO_SHUTDOWN_CAP]; size_t shutdown_count; sigset_t old_mask;
@@ -196,13 +197,20 @@ static JSValue ajo_timer_clear(JSContext *ctx, JSValueConst this_value,
 		}
 	return JS_UNDEFINED;
 }
-JSValue ajo_loop_set_timeout(JSContext *ctx, JSValueConst callback, int64_t delay) {
+static JSValue ajo_loop_arm(JSContext *ctx, JSValueConst callback, int64_t delay, int repeat) {
 	JSValue value = JS_NewInt64(ctx, delay), result;
 	JSValueConst arguments[2] = {callback, value};
 	if (JS_IsException(value)) { return value; }
-	result = ajo_timer_schedule(ctx, JS_UNDEFINED, 2, arguments, 0);
+	result = ajo_timer_schedule(ctx, JS_UNDEFINED, 2, arguments, repeat);
 	JS_FreeValue(ctx, value); return result;
 }
+JSValue ajo_loop_set_timeout(JSContext *ctx, JSValueConst callback, int64_t delay) {
+	return ajo_loop_arm(ctx, callback, delay, 0);
+}
+JSValue ajo_loop_set_interval(JSContext *ctx, JSValueConst callback, int64_t delay) {
+	return ajo_loop_arm(ctx, callback, delay, 1);
+}
+int64_t ajo_loop_now(void) { return ajo_now(); }
 int ajo_loop_clear_timeout(JSContext *ctx, JSValueConst handle) {
 	JSValue result = ajo_timer_clear(ctx, JS_UNDEFINED, 1, &handle);
 	if (JS_IsException(result)) { return -1; }
@@ -305,12 +313,17 @@ int ajo_loop_add_fd(AjoLoop *loop, int fd, int events, AjoFdCallback *callback,
 	return 0;
 }
 int ajo_loop_del_fd(AjoLoop *loop, int fd) {
-	size_t index; int result;
+	size_t index; int result, pending;
 	for (index = 0; index < loop->watch_count; index++)
 		if (loop->watches[index].fd == fd) break;
 	if (index == loop->watch_count) { errno = ENOENT; return -1; }
 	result = epoll_ctl(loop->epoll_fd, EPOLL_CTL_DEL, fd, NULL);
 	loop->watches[index] = loop->watches[--loop->watch_count];
+	/* A callback in the current epoll batch may close this fd and a fresh
+	   accept may reuse its number; undelivered events for it would then fire
+	   on the wrong owner. Invalidate them in place. */
+	for (pending = loop->ready_index + 1; pending < loop->ready_count; pending++)
+		if (loop->ready[pending].data.fd == fd) loop->ready[pending].data.fd = -1;
 	return result;
 }
 int ajo_loop_on_shutdown(AjoLoop *loop, AjoShutdownCallback *callback, void *opaque) {
@@ -362,8 +375,11 @@ int ajo_loop_run(AjoLoop *loop, JSContext *ctx) {
 		if (loop->draining) { wait = loop->shutdown_deadline - now; if (wait < timeout || timeout < 0) timeout = wait > INT_MAX ? INT_MAX : (int)wait; }
 		count = epoll_wait(loop->epoll_fd, ready, 32, timeout);
 		if (count < 0) { if (errno == EINTR) continue; return -1; }
+		loop->ready = ready; loop->ready_count = count;
 		for (index = 0; index < count; index++) {
 			size_t watch;
+			loop->ready_index = index;
+			if (ready[index].data.fd < 0) continue;
 			for (watch = 0; watch < loop->watch_count; watch++)
 				if (loop->watches[watch].fd == ready[index].data.fd) break;
 			if (watch < loop->watch_count) {
@@ -373,6 +389,7 @@ int ajo_loop_run(AjoLoop *loop, JSContext *ctx) {
 				ajo_drain_jobs(loop);
 			}
 		}
+		loop->ready = NULL; loop->ready_count = 0; loop->ready_index = 0;
 		if (loop->fatal_error) return -1;
 		now = ajo_now(); if (now < 0) return -1;
 		while (loop->timer_count && loop->timers[0].deadline <= now) {

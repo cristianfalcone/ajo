@@ -1,6 +1,7 @@
 #define _GNU_SOURCE 1
 #include <arpa/inet.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <math.h>
 #include <netdb.h>
 #include <netinet/in.h>
@@ -23,6 +24,9 @@
 #define AJO_HTTP_SSE_CAP (256 * 1024)
 #define AJO_HTTP_FILE_PASS (256 * 1024)
 #define AJO_HTTP_FILE_CHUNK 16384
+#define AJO_HTTP_IDLE_MS 60000
+#define AJO_HTTP_REQUEST_MS 300000
+#define AJO_HTTP_SWEEP_MAX_MS 10000
 typedef enum { AJO_READ_HEAD, AJO_READ_BODY, AJO_HANDLER, AJO_WRITE, AJO_STREAM } AjoHttpState;
 typedef enum { AJO_BODY_NONE, AJO_BODY_LENGTH, AJO_BODY_CHUNKED } AjoBodyKind;
 typedef enum { AJO_CHUNK_SIZE, AJO_CHUNK_DATA, AJO_CHUNK_CRLF, AJO_CHUNK_TRAILER } AjoChunkState;
@@ -30,9 +34,13 @@ typedef struct AjoHttpServer AjoHttpServer;
 typedef struct AjoHttpConnection AjoHttpConnection;
 typedef struct { char *name, *value; } AjoHeader;
 typedef struct { uint8_t *data; size_t length, capacity; } AjoBuffer;
-struct AjoHttpServer { AjoLoop *loop; JSContext *ctx; int fd, closing; JSValue handler, ref; AjoHttpConnection *connections; }; /* Owns handler/ref. */
+struct AjoHttpServer {
+	AjoLoop *loop; JSContext *ctx; int fd, closing, reserve_fd;
+	int64_t idle_ms, request_ms, warned_at; JSValue handler, ref, sweep;
+	AjoHttpConnection *connections; }; /* Owns handler/ref/sweep and nonnegative reserve_fd. */
 struct AjoHttpConnection {
 	AjoHttpServer *server; AjoHttpConnection *next; int fd, watching;
+	int64_t active_at, request_at;
 	AjoHttpState state; AjoBodyKind body_kind; AjoChunkState chunk_state;
 	int close_after, head_method, response_ready, body_called, body_done, streaming, writer_closed;
 	char remote[NI_MAXHOST], head[AJO_HTTP_HEAD_CAP + 1]; size_t head_length, body_expected, body_seen, chunk_left, body_limit;
@@ -80,9 +88,15 @@ static int ajo_watch(AjoHttpConnection *connection, int events) {
 	if (events && ajo_loop_add_fd(connection->server->loop, connection->fd, events,
 		ajo_connection_ready, connection) < 0) return -1;
 	connection->watching = !!events; return 0; }
+static void ajo_server_sweep_stop(AjoHttpServer *server) {
+	if (JS_IsUndefined(server->sweep)) { return; }
+	if (ajo_loop_clear_timeout(server->ctx, server->sweep) < 0) ajo_loop_dump_exception(server->ctx);
+	JS_FreeValue(server->ctx, server->sweep); server->sweep = JS_UNDEFINED; }
 static void ajo_server_free(AjoHttpServer *server) {
 	ajo_loop_off_shutdown(server->loop, ajo_server_stop, server);
 	if (server->fd >= 0) { ajo_loop_del_fd(server->loop, server->fd); close(server->fd); }
+	if (server->reserve_fd >= 0) { close(server->reserve_fd); }
+	ajo_server_sweep_stop(server);
 	JS_SetOpaque(server->ref, NULL); JS_FreeValue(server->ctx, server->ref); JS_FreeValue(server->ctx, server->handler); free(server); }
 static void ajo_request_free(AjoHttpConnection *connection) {
 	JSContext *ctx = connection->server->ctx; int index;
@@ -141,7 +155,8 @@ static void ajo_connection_close(AjoHttpConnection *connection) {
 static const char *ajo_reason(int status) {
 	switch (status) {
 	case 200: return "OK"; case 204: return "No Content"; case 206: return "Partial Content"; case 304: return "Not Modified";
-	case 400: return "Bad Request"; case 413: return "Payload Too Large"; case 431: return "Request Header Fields Too Large";
+	case 400: return "Bad Request"; case 408: return "Request Timeout";
+	case 413: return "Payload Too Large"; case 431: return "Request Header Fields Too Large";
 	case 416: return "Range Not Satisfiable"; case 500: return "Internal Server Error"; default: return "Response";
 	} }
 static int ajo_hard_error(AjoHttpConnection *connection, int status) {
@@ -497,6 +512,7 @@ malformed:
 	free(headers); return ajo_hard_error(connection, 400); }
 static void ajo_next_request(AjoHttpConnection *connection) {
 	ajo_connection_file_close(connection); free(connection->write); connection->write = NULL; ajo_request_free(connection);
+	connection->request_at = ajo_loop_now();
 	connection->state = AJO_READ_HEAD; connection->body_kind = AJO_BODY_NONE; connection->close_after = connection->head_method = 0;
 	connection->response_ready = connection->body_called = connection->body_done = connection->streaming = connection->writer_closed = 0;
 	connection->body_expected = connection->body_seen = connection->chunk_left = connection->body_limit = connection->write_length = connection->write_offset = 0; }
@@ -507,7 +523,8 @@ static int ajo_connection_drive(AjoHttpConnection *connection) {
 		connection->state == AJO_STREAM ? EPOLLIN | EPOLLRDHUP | (connection->write_offset < connection->write_length ? EPOLLOUT : 0) :
 		(connection->state == AJO_READ_HEAD || connection->state == AJO_READ_BODY) ? EPOLLIN | EPOLLRDHUP : 0); }
 static void ajo_connection_ready(AjoLoop *loop, int fd, int events, void *opaque) {
-	AjoHttpConnection *connection = opaque; ssize_t count; (void)loop; (void)fd;
+	AjoHttpConnection *connection = opaque; ssize_t count; int64_t now = ajo_loop_now(); (void)loop; (void)fd;
+	if (now >= 0) connection->active_at = now;
 	if (connection->state == AJO_STREAM) {
 		char discard[256];
 		if (events & (EPOLLRDHUP | EPOLLHUP | EPOLLERR)) { ajo_connection_close(connection); return; }
@@ -535,25 +552,80 @@ static void ajo_connection_ready(AjoLoop *loop, int fd, int events, void *opaque
 		if (connection->state != AJO_READ_HEAD && connection->state != AJO_READ_BODY) return;
 		if (connection->head_length == AJO_HTTP_HEAD_CAP) { if (ajo_hard_error(connection, connection->state == AJO_READ_HEAD ? 431 : 400) < 0) ajo_connection_close(connection); else if (ajo_connection_drive(connection) < 0) ajo_connection_close(connection); return; }
 		count = recv(connection->fd, connection->head + connection->head_length, AJO_HTTP_HEAD_CAP - connection->head_length, 0);
-		if (count > 0) { connection->head_length += (size_t)count; continue; }
+		if (count > 0) {
+			/* The first byte after an idle stretch opens a fresh request budget. */
+			if (connection->state == AJO_READ_HEAD && !connection->head_length && now >= 0) connection->request_at = now;
+			connection->head_length += (size_t)count; continue; }
 		if (count < 0 && errno == EINTR) { continue; } if (count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return;
 		if (!count && connection->state == AJO_READ_HEAD && !connection->head_length) { ajo_connection_close(connection); return; }
 		if (connection->state == AJO_READ_BODY && connection->body_called) ajo_body_reject(connection, 400);
 		else if (ajo_hard_error(connection, 400) < 0) { ajo_connection_close(connection); return; }
 		if (ajo_connection_drive(connection) < 0) { ajo_connection_close(connection); } return;
 	} }
+/* One periodic sweep enforces both connection budgets: a peer idle between
+   requests is closed at idle_ms, a trickled header is refused with 408 at
+   idle_ms, and a request that cannot finish -- body, handler or write -- is
+   cut at request_ms. SSE streams are exempt: long-lived by design, bounded
+   by their own write cap. */
+static JSValue ajo_server_sweep(JSContext *ctx, JSValueConst this_value,
+	int argc, JSValueConst *argv, int magic, JSValueConst *data) {
+	AjoHttpServer *server = JS_GetOpaque(data[0], ajo_http_ref_class);
+	AjoHttpConnection *connection, *next; int64_t now;
+	(void)ctx; (void)this_value; (void)argc; (void)argv; (void)magic;
+	if (!server) return JS_UNDEFINED;
+	now = ajo_loop_now(); if (now < 0) return JS_UNDEFINED;
+	for (connection = server->connections; connection; connection = next) {
+		next = connection->next;
+		if (connection->state == AJO_STREAM) continue;
+		if (connection->state == AJO_READ_HEAD && !connection->head_length) {
+			if (now - connection->active_at >= server->idle_ms) ajo_connection_close(connection);
+		} else if (connection->state == AJO_READ_HEAD) {
+			if (now - connection->request_at >= server->idle_ms &&
+				(ajo_hard_error(connection, 408) < 0 || ajo_connection_drive(connection) < 0))
+				ajo_connection_close(connection);
+		} else if (now - connection->request_at >= server->request_ms) {
+			if (connection->state == AJO_READ_BODY && connection->body_called) {
+				ajo_body_reject(connection, 408);
+				if (ajo_connection_drive(connection) < 0) ajo_connection_close(connection);
+			} else if (connection->state == AJO_READ_BODY) {
+				if (ajo_hard_error(connection, 408) < 0 || ajo_connection_drive(connection) < 0)
+					ajo_connection_close(connection);
+			} else ajo_connection_close(connection);
+		}
+	}
+	return JS_UNDEFINED; }
 static void ajo_accept_ready(AjoLoop *loop, int fd, int events, void *opaque) {
 	AjoHttpServer *server = opaque; (void)loop; (void)events;
 	for (;;) {
 		struct sockaddr_storage address; socklen_t length = sizeof(address); AjoHttpConnection *connection;
 		int client = accept4(fd, (struct sockaddr *)&address, &length, SOCK_NONBLOCK | SOCK_CLOEXEC);
 		int nodelay = 1;
-		if (client < 0) { if (errno == EINTR) { continue; } if (errno != EAGAIN && errno != EWOULDBLOCK) fprintf(stderr, "[ajo] [error] accept failed: %s\n", strerror(errno)); return; }
+		if (client < 0) {
+			if (errno == EINTR) { continue; }
+			if ((errno == EMFILE || errno == ENFILE) && server->reserve_fd >= 0) {
+				/* Out of descriptors: give the reserve back, drain one pending
+				   connection so the backlog does not hold dead clients, and
+				   re-take the reserve. Never spin; warn at most once per five
+				   seconds so a sustained burst cannot flood the log. */
+				int64_t now = ajo_loop_now();
+				close(server->reserve_fd); server->reserve_fd = -1;
+				client = accept4(fd, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
+				if (client >= 0) { close(client); }
+				server->reserve_fd = open("/dev/null", O_RDONLY | O_CLOEXEC);
+				if (now >= 0 && (!server->warned_at || now - server->warned_at >= 5000)) {
+					fprintf(stderr, "[ajo] [warning] file descriptors exhausted; refusing connections\n");
+					server->warned_at = now;
+				}
+				if (client >= 0) { continue; } return;
+			}
+			if (errno != EAGAIN && errno != EWOULDBLOCK) { fprintf(stderr, "[ajo] [error] accept failed: %s\n", strerror(errno)); }
+			return; }
 		/* Nagle would batch small writes; SSE frames must leave immediately. */
 		setsockopt(client, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
 		connection = calloc(1, sizeof(*connection));
 		if (!connection) { close(client); continue; }
 		connection->server = server; connection->fd = client; connection->file_fd = -1; connection->state = AJO_READ_HEAD;
+		connection->active_at = connection->request_at = ajo_loop_now();
 		connection->request = connection->pending = connection->settled[0] = connection->settled[1] = JS_UNDEFINED;
 		connection->body_promise = connection->body_resolve = connection->body_reject = JS_UNDEFINED;
 		connection->stream_open = connection->stream_writer = connection->stream_resolve = JS_UNDEFINED;
@@ -567,6 +639,9 @@ static void ajo_server_stop(void *opaque) {
 	AjoHttpServer *server = opaque;
 	AjoHttpConnection *connection, *next;
 	if (server->closing) { return; } server->closing = 1;
+	/* From here the shutdown drain owns termination; a live sweep timer would
+	   only keep the loop awake for connections the drain already bounds. */
+	ajo_server_sweep_stop(server);
 	if (server->fd >= 0) { ajo_loop_del_fd(server->loop, server->fd); close(server->fd); server->fd = -1; }
 	if (!server->connections) { ajo_server_free(server); return; }
 	for (connection = server->connections; connection; connection = next) { next = connection->next; if (connection->state == AJO_READ_HEAD) ajo_connection_close(connection); } }
@@ -575,13 +650,24 @@ static JSValue ajo_server_close(JSContext *ctx, JSValueConst this_value, int arg
 	AjoHttpServer *server = JS_GetOpaque(data[0], ajo_http_ref_class);
 	(void)ctx; (void)this_value; (void)argc; (void)argv; (void)magic;
 	if (server) { ajo_server_stop(server); } return JS_UNDEFINED; }
+static int ajo_http_env_ms(JSContext *ctx, const char *name, int64_t fallback, int64_t *output) {
+	const char *value = getenv(name); char *end; long long milliseconds;
+	if (!value) { *output = fallback; return 0; }
+	errno = 0; milliseconds = strtoll(value, &end, 10);
+	if (errno || *end || milliseconds < 1 || milliseconds > INT32_MAX) {
+		JS_ThrowRangeError(ctx, "%s must be an integer millisecond count from 1 to 2147483647", name); return -1;
+	}
+	*output = milliseconds; return 0; }
 static JSValue ajo_serve(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv) {
 	AjoLoop *loop = JS_GetContextOpaque(ctx); JSValue port_value = JS_UNDEFINED, host_value = JS_UNDEFINED;
-	JSValue object = JS_UNDEFINED, close_function = JS_UNDEFINED; const char *host = NULL; char service[6];
+	JSValue object = JS_UNDEFINED, close_function = JS_UNDEFINED, sweep_callback = JS_UNDEFINED; const char *host = NULL; char service[6];
 	struct addrinfo hints = {0}, *addresses = NULL, *address; AjoHttpServer *server = NULL; double port_number; int32_t port; int listener = -1, option = 1, saved;
+	int64_t idle_ms, request_ms, sweep_ms;
 	(void)this_value;
 	if (!loop) return JS_ThrowInternalError(ctx, "event loop is not installed");
 	if (argc != 2 || !JS_IsObject(argv[0]) || !JS_IsFunction(ctx, argv[1])) return JS_ThrowTypeError(ctx, "serve requires options and a handler");
+	if (ajo_http_env_ms(ctx, "AJO_HTTP_IDLE_MS", AJO_HTTP_IDLE_MS, &idle_ms) < 0 ||
+		ajo_http_env_ms(ctx, "AJO_HTTP_REQUEST_MS", AJO_HTTP_REQUEST_MS, &request_ms) < 0) return JS_EXCEPTION;
 	port_value = JS_GetPropertyStr(ctx, argv[0], "port"); host_value = JS_GetPropertyStr(ctx, argv[0], "host");
 	if (JS_IsException(port_value) || JS_IsException(host_value)) goto failed;
 	if (!JS_IsNumber(port_value) || JS_ToFloat64(ctx, &port_number, port_value) < 0 || !isfinite(port_number) ||
@@ -599,19 +685,32 @@ static JSValue ajo_serve(JSContext *ctx, JSValueConst this_value, int argc, JSVa
 	}
 	if (listener < 0) { saved = errno; JS_ThrowInternalError(ctx, "cannot listen: %s", strerror(saved)); goto failed; }
 	server = calloc(1, sizeof(*server)); if (!server) { JS_ThrowOutOfMemory(ctx); goto failed; }
+	server->sweep = JS_UNDEFINED; server->idle_ms = idle_ms; server->request_ms = request_ms;
+	server->reserve_fd = open("/dev/null", O_RDONLY | O_CLOEXEC);
 	server->loop = loop; server->ctx = ctx; server->fd = listener; listener = -1; server->handler = JS_DupValue(ctx, argv[1]);
 	server->ref = JS_NewObjectClass(ctx, ajo_http_ref_class); object = JS_NewObject(ctx);
 	if (JS_IsException(server->ref) || JS_SetOpaque(server->ref, server) < 0 || JS_IsException(object)) goto failed;
 	close_function = JS_NewCFunctionData2(ctx, ajo_server_close, "close", 0, 0, 1, (JSValueConst *)&server->ref);
 	if (JS_IsException(close_function) || ajo_put(ctx, object, "close", &close_function) < 0) goto failed;
+	sweep_callback = JS_NewCFunctionData2(ctx, ajo_server_sweep, "httpSweep", 0, 0, 1, (JSValueConst *)&server->ref);
+	if (JS_IsException(sweep_callback)) goto failed;
+	sweep_ms = (idle_ms < request_ms ? idle_ms : request_ms) / 4;
+	if (sweep_ms < 25) { sweep_ms = 25; }
+	if (sweep_ms > AJO_HTTP_SWEEP_MAX_MS) { sweep_ms = AJO_HTTP_SWEEP_MAX_MS; }
+	server->sweep = ajo_loop_set_interval(ctx, sweep_callback, sweep_ms);
+	JS_FreeValue(ctx, sweep_callback); sweep_callback = JS_UNDEFINED;
+	if (JS_IsException(server->sweep)) { server->sweep = JS_UNDEFINED; goto failed; }
 	if (ajo_loop_on_shutdown(loop, ajo_server_stop, server) < 0 ||
 		ajo_loop_add_fd(loop, server->fd, EPOLLIN, ajo_accept_ready, server) < 0) { JS_ThrowInternalError(ctx, "cannot register server lifecycle"); goto failed; }
 	JS_FreeCString(ctx, JS_IsUndefined(host_value) ? NULL : host); freeaddrinfo(addresses);
 	JS_FreeValue(ctx, port_value); JS_FreeValue(ctx, host_value); return object;
 failed:
 	JS_FreeCString(ctx, JS_IsUndefined(host_value) ? NULL : host); if (addresses) { freeaddrinfo(addresses); } if (listener >= 0) { close(listener); }
-	JS_FreeValue(ctx, close_function); JS_FreeValue(ctx, object); JS_FreeValue(ctx, port_value); JS_FreeValue(ctx, host_value);
-	if (server) { ajo_loop_off_shutdown(loop, ajo_server_stop, server); if (server->fd >= 0) { ajo_loop_del_fd(loop, server->fd); close(server->fd); } if (!JS_IsException(server->ref)) { JS_SetOpaque(server->ref, NULL); } JS_FreeValue(ctx, server->ref); JS_FreeValue(ctx, server->handler); free(server); }
+	JS_FreeValue(ctx, close_function); JS_FreeValue(ctx, sweep_callback); JS_FreeValue(ctx, object); JS_FreeValue(ctx, port_value); JS_FreeValue(ctx, host_value);
+	if (server) { ajo_loop_off_shutdown(loop, ajo_server_stop, server); if (server->fd >= 0) { ajo_loop_del_fd(loop, server->fd); close(server->fd); }
+		if (server->reserve_fd >= 0) { close(server->reserve_fd); }
+		ajo_server_sweep_stop(server);
+		if (!JS_IsException(server->ref)) { JS_SetOpaque(server->ref, NULL); } JS_FreeValue(ctx, server->ref); JS_FreeValue(ctx, server->handler); free(server); }
 	return JS_EXCEPTION; }
 static int ajo_http_exports(JSContext *ctx, JSModuleDef *module) {
 	return JS_SetModuleExport(ctx, module, AJO_HTTP_SERVE_EXPORT, JS_NewCFunction(ctx, ajo_serve, AJO_HTTP_SERVE_EXPORT, 2)) < 0 ||

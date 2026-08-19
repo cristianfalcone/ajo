@@ -207,4 +207,87 @@ for _ in $(seq 1 50); do if ! kill -0 "$PID" 2>/dev/null; then EXITED=1; break; 
 equal "$EXITED" 1 'server exit timeout'
 if ! wait "$PID"; then fail 'server exited nonzero'; fi
 PID=
+
+# Connection budgets: a second instance with short sweep windows. The idle
+# window (400 ms) and request cap (1200 ms) are far from every nc/curl
+# deadline (5 s) so the assertions read a state, not a race. The first
+# artifact was mutated by the symlink-swap test, so these boots (verified
+# fail-closed at load) need a fresh one.
+SWEEP_ARTIFACT="$TEMP/artifact-sweep"
+"$WORK/bin/ajo-engine-compiler" --input "$TEMP/descriptor.json" --output "$SWEEP_ARTIFACT" || fail 'sweep fixture compile failed'
+AJO_HTTP_IDLE_MS=400 AJO_HTTP_REQUEST_MS=1200 \
+	"$WORK/bin/ajo-engine" "$SWEEP_ARTIFACT" "$TEMP/outside/static" > "$OUT" 2> "$ERR" & PID=$!
+READY=0
+for _ in $(seq 1 50); do
+	if grep -qx 'listening' "$OUT" 2>/dev/null; then READY=1; break; fi
+	kill -0 "$PID" 2>/dev/null || fail 'timeout server exited before listening'
+	sleep 0.1
+done
+equal "$READY" 1 'timeout server listening timeout'
+{ printf 'GET /echo HTTP/1.1\r\nHost: a\r\n'; sleep 2; } | nc -w 5 127.0.0.1 8123 > "$TEMP/raw" || fail 'slowloris connection failed'
+head -1 "$TEMP/raw" | grep -q '^HTTP/1.1 408 ' || fail 'trickled header was not refused with 408'
+grep -q 'Request Timeout' "$TEMP/raw" || fail '408 body did not name the timeout'
+IDLE_BASE_FDS=$(fd_count); present "$IDLE_BASE_FDS" 'idle baseline fd count missing'
+{ printf 'GET /echo HTTP/1.1\r\nHost: a\r\nConnection: keep-alive\r\n\r\n'; sleep 3; } | nc -w 5 127.0.0.1 8123 > "$TEMP/raw" &
+IDLE_NC=$!
+sleep 0.2
+IDLE_ACTIVE_FDS=$(fd_count); present "$IDLE_ACTIVE_FDS" 'idle active fd count missing'
+[ "$IDLE_ACTIVE_FDS" -gt "$IDLE_BASE_FDS" ] || fail 'idle keep-alive connection did not open a server fd'
+IDLE_CLOSED=0
+for _ in $(seq 1 20); do
+	if [ "$(fd_count)" = "$IDLE_BASE_FDS" ]; then IDLE_CLOSED=1; break; fi
+	sleep 0.1
+done
+equal "$IDLE_CLOSED" 1 'idle keep-alive connection survived past the idle window'
+if wait "$IDLE_NC" 2>/dev/null; then :; fi
+head -1 "$TEMP/raw" | grep -q '^HTTP/1.1 200 ' || fail 'idle keep-alive request was not answered'
+STALL_START=$(date +%s)
+if request -sS -o "$TEMP/body" -w '%{http_code}' "$URL/stall" > "$TEMP/code" 2> "$TEMP/stall-error"; then
+	fail 'stalled handler connection was not cut'
+fi
+STALL_ELAPSED=$(( $(date +%s) - STALL_START ))
+grep -q 'Empty reply from server' "$TEMP/stall-error" || fail 'stalled handler did not close with an empty reply'
+[ "$STALL_ELAPSED" -le 3 ] || fail "stalled handler survived past the request cap (${STALL_ELAPSED}s)"
+CODE=$(request -sS -o "$TEMP/body" -w '%{http_code}' "$URL/echo"); BODY=$(cat "$TEMP/body")
+equal "$CODE" 200 'request after sweep closures status'; equal "$BODY" 'GET /echo' 'request after sweep closures body'
+kill "$PID" 2>/dev/null || fail 'timeout server kill failed'
+if wait "$PID" 2>/dev/null; then :; fi
+PID=
+
+# Descriptor exhaustion: a third instance under a tight fd limit. Hog
+# connections exhaust the table; the reserve descriptor drains the backlog
+# (excess client sees an immediate close, not a hang), the warning is
+# rate-gated to one per burst, and the server recovers when hogs leave.
+sh -c "ulimit -n 48; exec \"$WORK/bin/ajo-engine\" \"$SWEEP_ARTIFACT\" \"$TEMP/outside/static\"" > "$OUT" 2> "$ERR" & PID=$!
+READY=0
+for _ in $(seq 1 50); do
+	if grep -qx 'listening' "$OUT" 2>/dev/null; then READY=1; break; fi
+	kill -0 "$PID" 2>/dev/null || fail 'emfile server exited before listening'
+	sleep 0.1
+done
+equal "$READY" 1 'emfile server listening timeout'
+HOGS=
+INDEX=0
+while [ "$INDEX" -lt 40 ]; do
+	{ printf 'GET /echo HTTP/1.1\r\nHost: a\r\n'; sleep 6; } | nc -w 8 127.0.0.1 8123 > /dev/null 2>&1 &
+	HOGS="$HOGS $!"
+	INDEX=$((INDEX + 1))
+done
+sleep 1
+EXCESS_START=$(date +%s)
+if printf 'GET /echo HTTP/1.1\r\nHost: a\r\n\r\n' | nc -w 5 127.0.0.1 8123 > "$TEMP/excess" 2>/dev/null; then :; fi
+EXCESS_ELAPSED=$(( $(date +%s) - EXCESS_START ))
+[ "$EXCESS_ELAPSED" -le 2 ] || fail "connection beyond the fd limit hung (${EXCESS_ELAPSED}s) instead of closing"
+equal "$(grep -c 'file descriptors exhausted' "$ERR")" 1 'fd exhaustion warning was not rate-gated to one'
+for HOG in $HOGS; do kill "$HOG" 2>/dev/null || true; done
+for HOG in $HOGS; do if wait "$HOG" 2>/dev/null; then :; fi; done
+RECOVERED=0
+for _ in $(seq 1 50); do
+	if CODE=$(request -sS -o "$TEMP/body" -w '%{http_code}' "$URL/echo" 2>/dev/null) && [ "$CODE" = 200 ]; then RECOVERED=1; break; fi
+	sleep 0.1
+done
+equal "$RECOVERED" 1 'server did not recover after descriptor exhaustion'
+kill "$PID" 2>/dev/null || fail 'emfile server kill failed'
+if wait "$PID" 2>/dev/null; then :; fi
+PID=
 echo '[ajo] http PASS'

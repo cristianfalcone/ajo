@@ -56,6 +56,7 @@ const server = serve({ port: 8123, host: '127.0.0.1' }, async request => {
 		const response = staticFiles({ ...request, path: request.path.slice(7) })
 		return response ?? { status: 404, body: 'Not Found' }
 	}
+	if (request.path === '/stall') return new Promise(() => {})
 	if (request.path === '/out-of-range') return { status: 700, body: 'nope' }
 	if (request.path === '/boom') throw new Error('fixture boom')
 	if (request.path === '/__quit') {

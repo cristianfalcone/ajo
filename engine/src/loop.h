@@ -22,8 +22,12 @@ void ajo_loop_dump_exception(JSContext *ctx);
 void ajo_loop_wakeup(AjoLoop *loop);
 /* Borrows callback and returns an owned timer handle or JS_EXCEPTION. */
 JSValue ajo_loop_set_timeout(JSContext *ctx, JSValueConst callback, int64_t delay);
+/* Borrows callback and returns an owned repeating-timer handle or JS_EXCEPTION. */
+JSValue ajo_loop_set_interval(JSContext *ctx, JSValueConst callback, int64_t delay);
 /* Borrows handle; returns -1 with an exception if it is not a timer id. */
 int ajo_loop_clear_timeout(JSContext *ctx, JSValueConst handle);
+/* Monotonic milliseconds since an arbitrary epoch; -1 if the clock fails. */
+int64_t ajo_loop_now(void);
 void ajo_timers_install(AjoLoop *loop, JSContext *ctx);
 
 #endif
