@@ -543,8 +543,12 @@ static void ajo_connection_ready(AjoLoop *loop, int fd, int events, void *opaque
 		if (ajo_connection_drive(connection) < 0) { ajo_connection_close(connection); } return;
 	}
 	if (connection->state == AJO_WRITE) {
+		/* When a sendfile body follows, MSG_MORE holds the header so it rides
+		   the same segment as the first file bytes; the sendfile that always
+		   follows uncorks it, so nothing can linger. */
+		int flags = MSG_NOSIGNAL | (connection->file_fd >= 0 && connection->file_remaining ? MSG_MORE : 0);
 		while (connection->write_offset < connection->write_length) { count = send(connection->fd, connection->write + connection->write_offset,
-			connection->write_length - connection->write_offset, MSG_NOSIGNAL); if (count > 0) connection->write_offset += (size_t)count;
+			connection->write_length - connection->write_offset, flags); if (count > 0) connection->write_offset += (size_t)count;
 			else if (count < 0 && errno == EINTR) continue; else if (count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return; else { ajo_connection_close(connection); return; } }
 		if (connection->file_fd >= 0) { int result = ajo_connection_file_write(connection);
 			if (result < 0) { ajo_connection_close(connection); return; } if (!result) { return; } ajo_connection_file_close(connection); }
