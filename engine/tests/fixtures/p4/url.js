@@ -76,3 +76,9 @@ console.log('20', changed.href === 'http://last.test/p?x=1', changed.searchParam
 	throws(() => URL.prototype.toString.call({})), throws(() => URLSearchParams.prototype.get.call({}, 'x')))
 console.log('21', throws(() => { changed.origin = 'https://no.test' }), throws(() => { changed.searchParams = params }),
 	throws(() => TextEncoder.prototype.encode.call({})), throws(() => TextDecoder.prototype.decode.call({})))
+// Lone surrogates round-trip as U+FFFD (WHATWG), not WTF-8, in both
+// directions; valid astral pairs are untouched.
+console.log('22',
+	[...new TextEncoder().encode('a\uD800b')].join(',') === '97,239,191,189,98',
+	new TextDecoder().decode(new Uint8Array([0x61, 0xED, 0xA0, 0x80, 0x62])) === 'a�b',
+	[...new TextEncoder().encode('😀')].join(',') === '240,159,152,128')

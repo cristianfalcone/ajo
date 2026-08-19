@@ -704,28 +704,50 @@ static const JSCFunctionListEntry console_functions[] = {
 	JS_CFUNC_MAGIC_DEF("info", 1, console_write, 0), JS_CFUNC_MAGIC_DEF("debug", 1, console_write, 0),
 	JS_CFUNC_MAGIC_DEF("warn", 1, console_write, 1),
 };
+/* QuickJS round-trips lone surrogates as WTF-8 (ED A0-BF 80-BF) in both
+   directions; WHATWG UTF-8 replaces each with U+FFFD. The two encodings are
+   the same length, so the fix overwrites each surrogate triple in place. */
+static void ajo_wtf8_fix_surrogates(uint8_t *bytes, size_t length)
+{
+	size_t index = 0;
+	while (index + 2 < length) {
+		if (bytes[index] == 0xED && bytes[index + 1] >= 0xA0 && bytes[index + 1] <= 0xBF &&
+			bytes[index + 2] >= 0x80 && bytes[index + 2] <= 0xBF) {
+			bytes[index] = 0xEF; bytes[index + 1] = 0xBF; bytes[index + 2] = 0xBD; index += 3;
+		} else { index++; }
+	}
+}
 static JSValue ajo_encode_utf8(JSContext *ctx, JSValueConst this_value, int argc,
 	JSValueConst *argv)
 {
-	const char *text; size_t length; JSValue result; (void)this_value;
+	const char *text; size_t length; uint8_t *buffer; JSValue result; (void)this_value;
 	if (argc != 1 || !JS_IsString(argv[0])) {
 		return JS_ThrowTypeError(ctx, "encodeUtf8 requires a string");
 	}
 	text = JS_ToCStringLen(ctx, &length, argv[0]);
 	if (!text) { return JS_EXCEPTION; }
-	result = JS_NewUint8ArrayCopy(ctx, (const uint8_t *)text, length);
-	JS_FreeCString(ctx, text); return result;
+	buffer = malloc(length ? length : 1);
+	if (!buffer) { JS_FreeCString(ctx, text); return JS_ThrowOutOfMemory(ctx); }
+	memcpy(buffer, text, length); JS_FreeCString(ctx, text);
+	ajo_wtf8_fix_surrogates(buffer, length);
+	result = JS_NewUint8ArrayCopy(ctx, buffer, length); free(buffer); return result;
 }
 static JSValue ajo_decode_utf8(JSContext *ctx, JSValueConst this_value, int argc,
 	JSValueConst *argv)
 {
-	const uint8_t *bytes; size_t length; (void)this_value;
+	const uint8_t *bytes; size_t length; uint8_t *buffer; JSValue result; (void)this_value;
 	if (argc != 1 || JS_GetTypedArrayType(argv[0]) != JS_TYPED_ARRAY_UINT8) {
 		return JS_ThrowTypeError(ctx, "decodeUtf8 requires a Uint8Array");
 	}
 	bytes = JS_GetUint8Array(ctx, &length, argv[0]);
 	if (!bytes && length) { return JS_EXCEPTION; }
-	return JS_NewStringLen(ctx, (const char *)(bytes ? bytes : (const uint8_t *)""), length);
+	buffer = malloc(length ? length : 1);
+	if (!buffer) { return JS_ThrowOutOfMemory(ctx); }
+	if (length) { memcpy(buffer, bytes, length); }
+	/* JS_NewStringLen already maps malformed bytes to U+FFFD, but passes a
+	   WTF-8 surrogate through as a lone surrogate; fix those first. */
+	ajo_wtf8_fix_surrogates(buffer, length);
+	result = JS_NewStringLen(ctx, (const char *)buffer, length); free(buffer); return result;
 }
 static const JSCFunctionListEntry ajo_native_functions[] = {
 	JS_CFUNC_DEF("encodeUtf8", 1, ajo_encode_utf8),
