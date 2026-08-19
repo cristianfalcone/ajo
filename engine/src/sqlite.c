@@ -455,7 +455,22 @@ static JSValue ajo_sqlite_backup(JSContext *ctx, JSValueConst this_value, int ar
 	if (code != SQLITE_OK) {
 		goto failed;
 	}
-	destination = NULL; ajo_sqlite_path_free(&path); return JS_UNDEFINED;
+	destination = NULL;
+	/* A backup the caller was told succeeded must survive power loss: sync
+	   the completed file and the directory entry that names it. */
+	{
+		int synced = openat(path.directory, path.base, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+		saved = 0;
+		if (synced < 0) { saved = errno; }
+		else { if (fsync(synced) < 0) { saved = errno; } close(synced); }
+		if (!saved && fsync(path.directory) < 0) { saved = errno; }
+		if (saved) {
+			error = JS_ThrowInternalError(ctx, "cannot sync backup destination %s: %s", path.path, strerror(saved));
+			error = ajo_sqlite_remove_partial(ctx, &path, error);
+			ajo_sqlite_path_free(&path); return error;
+		}
+	}
+	ajo_sqlite_path_free(&path); return JS_UNDEFINED;
 failed:
 	if (backup) { finish = sqlite3_backup_finish(backup); if (code == SQLITE_OK) { code = finish; } }
 	error = ajo_sqlite_error(ctx, destination, code);

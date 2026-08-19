@@ -136,7 +136,7 @@ console.log('create-reject',
 
 const pageBase = `${root}/page-base.db`
 const database = open(pageBase)
-database.exec('CREATE TABLE payload(value BLOB NOT NULL); INSERT INTO payload VALUES(zeroblob(12000))')
+database.exec('PRAGMA journal_mode=DELETE; CREATE TABLE payload(value BLOB NOT NULL); INSERT INTO payload VALUES(zeroblob(12000))')
 database.close()
 const pageBytes = readBytes(pageBase, 0, stat(pageBase).size)
 const headerBytes = readBytes(pageBase, 16, 2)
@@ -154,7 +154,7 @@ const sameAppliedHash = sha256File(sameApplied)
 const sameHash = sha256File(pageSame)
 console.log('pages-identical', pageSize >= 512 && pageSize <= 65536 &&
 	(pageSize & (pageSize - 1)) === 0 && same.pageSize === pageSize,
-	same.changedPages === 0 && same.deltaBytes === 36 && stat(sameDelta).size === 36,
+	same.changedPages === 0 && same.deltaBytes === 136 && stat(sameDelta).size === 136,
 	sameAppliedHash.length > 0 && sameHash.length > 0 && sameAppliedHash === sameHash)
 
 const pageSingle = `${root}/page-single.db`
@@ -168,7 +168,7 @@ applyPages(pageBase, singleDelta, singleApplied)
 const singleAppliedHash = sha256File(singleApplied)
 const singleHash = sha256File(pageSingle)
 console.log('pages-single', single.changedPages === 1,
-	single.deltaBytes === 36 + 8 + pageSize,
+	single.deltaBytes === 136 + 8 + pageSize,
 	singleAppliedHash.length > 0 && singleHash.length > 0 && singleAppliedHash === singleHash)
 
 const pageGrowth = `${root}/page-growth.db`
@@ -197,6 +197,22 @@ console.log('pages-size',
 	growthAppliedHash.length > 0 && growthHash.length > 0 && growthAppliedHash === growthHash,
 	shrink.newPages === pageCount - 1 && shrink.changedPages === 0,
 	shrinkAppliedHash.length > 0 && shrinkHash.length > 0 && shrinkAppliedHash === shrinkHash,
+)
+
+// A WAL-mode image is refused: its main file may not hold the latest pages.
+const walBase = `${root}/page-wal.db`
+const walDatabase = open(walBase)
+walDatabase.exec('CREATE TABLE t(v INTEGER); INSERT INTO t VALUES(1)')
+walDatabase.close()
+// A delta made from one parent must not apply onto a different same-shape
+// parent: build a sibling with identical page count but different content.
+const otherBase = `${root}/page-other.db`
+const otherBytes = pageBytes.slice()
+otherBytes[24] ^= 0xff // the SQLite file change counter: same shape, different generation
+writeBytesAtomic(otherBase, otherBytes)
+console.log('pages-integrity',
+	rejects(() => diffPages(walBase, pageSame, `${root}/wal.delta`), 'not WAL'),
+	rejects(() => applyPages(otherBase, singleDelta, `${root}/mismatch.db`), 'parent identity'),
 )
 
 await new Promise((resolve, reject) => {
