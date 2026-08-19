@@ -9,3 +9,8 @@ ai/
 bin/
 obj/
 .tmp/
+
+# Untracked reference engine checkouts (kept fresh from upstream; ideas only)
+vendor/bun/
+vendor/node/
+vendor/deno/
