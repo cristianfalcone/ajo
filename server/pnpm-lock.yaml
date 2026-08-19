@@ -529,11 +529,11 @@ packages:
       ajo-kit: ^0.1.4
 
   ajo-kit-mail@file:.tarballs/ajo-kit-mail-0.1.1.tgz:
-    resolution: {integrity: sha512-I2qvbBsiSY99Cyw8p7wrk0Rd/1hxJdOjqNca1OT+6y299+4zt2m4sxV3UMgaZpO8ZAqA9JpbIiXdb62Dj0Mlrg==, tarball: file:.tarballs/ajo-kit-mail-0.1.1.tgz}
+    resolution: {integrity: sha512-zaP3KmYhqvA6xdCW8p/eAF4GJCsz/lkzJChmSTuUdn5AevOb3y7a14hAI5M1Ecx37wK4Z152vehgc0iF7phUyA==, tarball: file:.tarballs/ajo-kit-mail-0.1.1.tgz}
     version: 0.1.1
     engines: {node: '>=22.18.0'}
     peerDependencies:
-      ajo-kit: ^0.1.3
+      ajo-kit: ^0.1.4
       nodemailer: ^7.0.0
     peerDependenciesMeta:
       nodemailer:
