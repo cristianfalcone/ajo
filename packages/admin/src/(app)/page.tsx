@@ -20,6 +20,7 @@ import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, Tabl
 import { TypographyH2, TypographyH3, TypographyInlineCode, TypographyMuted, TypographySmall } from 'ajo-ui-playa/typography'
 import type { PageArgs } from 'ajo-kit'
 import type { AppsRecord } from '../apps'
+import { groupApps } from '../group'
 import { bytesApprox, duration, mib, publicName, type Data, type HostState } from '../host'
 import { sparkPath } from '../metrics'
 import { linkStateOf, urlOf, type PortsRecord } from '../ports'
@@ -329,78 +330,98 @@ const AppsTable = ({ self, apps, reported, operable, busy, run, remove, ports, c
 							</TableCell>
 							{operable && <TableCell class="text-right"><TypographyMuted class="text-xs">{DASH}</TypographyMuted></TableCell>}
 						</TableRow>
-						{reported.map(app => (
-							<TableRow key={app.name}>
-								<TableCell class={cell}>
-									<span class="flex items-center gap-2">
-										{/* The name is the door to the detail screen (Overview,
-										    the App's own log). It exists whenever the row does —
-										    reading about an App needs no capability. */}
-										<a href={`/apps/${app.name}`} class="underline-offset-4 hover:underline">{app.name}</a>
-										<TypographyMuted class="text-xs">{app.image}</TypographyMuted>
-									</span>
-									{(() => {
-										const port = claims?.get(app.name)
-										const url = urlOf(app.name, port, site)
-										if (url === undefined || port === undefined || site === undefined) return undefined
-										// A link the panel vouches for has to serve. Until the
-										// certs projection says the name does, the URL is words,
-										// not a door — the deploy window used to hand out links
-										// to nothing (live 2026-08-10).
-										return linkStateOf(app.name, port, site, certs ?? { kind: 'missing' }) === 'arriving'
-											? (
-												<span class="mt-0.5 block text-xs text-muted-foreground">
-													{url} <span class="italic">— arriving, not serving yet</span>
-												</span>
-											)
-											: <a href={url} class="mt-0.5 block text-xs text-muted-foreground underline-offset-4 hover:underline">{url}</a>
-									})()}
-								</TableCell>
-								<TableCell>
-									<Chip variant={app.state === 'running' ? 'success' : 'outline'}>{app.state}</Chip>
-								</TableCell>
-								<TableCell class={cell}>{app.status}</TableCell>
-								{/* v2 of the projection measures RSS and cumulative CPU over
-								    the container's own process subtree; a stopped App is an
-								    em dash, never a zero. CPU is a total burned since start,
-								    deliberately not a rate — one sample cannot honestly rate. */}
-								<TableCell class={`${cell} text-right`}>
-									{app.rss === undefined ? DASH : bytesApprox(app.rss * 1024)}
-									{app.cpu !== undefined && (
-										<TypographyMuted class="text-xs">{duration(app.cpu / 100)} cpu</TypographyMuted>
-									)}
-								</TableCell>
-								{operable && (
-									<TableCell class="text-right">
-										<span class="inline-flex gap-1.5">
-											{app.state === 'running' ? (
-												<>
-													<Button type="button" size="sm" variant="outline" disabled={busy}
-														set:onclick={() => run('restart', app.name)}>Restart</Button>
-													<Button type="button" size="sm" variant="outline" disabled={busy}
-														set:onclick={() => run('stop', app.name)}>Stop</Button>
-												</>
-											) : (
-												<>
-													<Button type="button" size="sm" variant="outline" disabled={busy}
-														set:onclick={() => run('start', app.name)}>Start</Button>
-													{/* Only a stopped App offers Remove: the agent's bare
-													    `podman rm` refuses a running container, so the
-													    button mirrors what the host will actually do —
-													    and the admin can never remove itself, because it
-													    cannot click after its own stop. danger-ghost plus
-													    the edge shortcut = the outline look in danger; a
-													    text-danger utility over the outline variant would
-													    lose to its text-foreground (same-property order). */}
-													<Button type="button" size="sm" variant="danger-ghost" class="edge" disabled={busy}
-														set:onclick={() => remove(app.name)}>Remove</Button>
-												</>
+						{/* One row per App: the flat projection folds by the composed-name
+						    convention, production speaks for the group, and the rest of the
+						    environments live in the App page's Environments tab — a host
+						    running previews stops looking like a host running ten apps. */}
+						{groupApps(reported).map(group => {
+							const production = group.production
+							const image = (production ?? group.environments[0].row).image
+							return (
+								<TableRow key={group.app}>
+									<TableCell class={cell}>
+										<span class="flex items-center gap-2">
+											{/* The name is the door to the detail screen (Overview,
+											    Environments, the App's own log). It exists whenever
+											    the row does — reading needs no capability. */}
+											<a href={`/apps/${group.app}`} class="underline-offset-4 hover:underline">{group.app}</a>
+											<TypographyMuted class="text-xs">{image}</TypographyMuted>
+											{group.environments.length > 1 && (
+												<Chip variant="secondary">{group.environments.length} environments</Chip>
 											)}
 										</span>
+										{(() => {
+											const port = claims?.get(group.app)
+											const url = urlOf(group.app, port, site)
+											if (url === undefined || port === undefined || site === undefined) return undefined
+											// A link the panel vouches for has to serve. Until the
+											// certs projection says the name does, the URL is words,
+											// not a door — the deploy window used to hand out links
+											// to nothing (live 2026-08-10).
+											return linkStateOf(group.app, port, site, certs ?? { kind: 'missing' }) === 'arriving'
+												? (
+													<span class="mt-0.5 block text-xs text-muted-foreground">
+														{url} <span class="italic">— arriving, not serving yet</span>
+													</span>
+												)
+												: <a href={url} class="mt-0.5 block text-xs text-muted-foreground underline-offset-4 hover:underline">{url}</a>
+										})()}
 									</TableCell>
-								)}
-							</TableRow>
-						))}
+									<TableCell>
+										{production
+											? <Chip variant={production.state === 'running' ? 'success' : 'outline'}>{production.state}</Chip>
+											// Staging or previews without a production deploy: the
+											// group renders, says exactly what is missing, and its
+											// environments stay reachable through the App page.
+											: <Chip variant="outline">no production</Chip>}
+									</TableCell>
+									<TableCell class={cell}>{production ? production.status : DASH}</TableCell>
+									{/* v2 of the projection measures RSS and cumulative CPU over
+									    the container's own process subtree; a stopped App is an
+									    em dash, never a zero. CPU is a total burned since start,
+									    deliberately not a rate — one sample cannot honestly rate.
+									    The cell is production's own; the other environments carry
+									    theirs on the App page. */}
+									<TableCell class={`${cell} text-right`}>
+										{production?.rss === undefined ? DASH : bytesApprox(production.rss * 1024)}
+										{production?.cpu !== undefined && (
+											<TypographyMuted class="text-xs">{duration(production.cpu / 100)} cpu</TypographyMuted>
+										)}
+									</TableCell>
+									{operable && (
+										<TableCell class="text-right">
+											{production ? (
+												<span class="inline-flex gap-1.5">
+													{production.state === 'running' ? (
+														<>
+															<Button type="button" size="sm" variant="outline" disabled={busy}
+																set:onclick={() => run('restart', group.app)}>Restart</Button>
+															<Button type="button" size="sm" variant="outline" disabled={busy}
+																set:onclick={() => run('stop', group.app)}>Stop</Button>
+														</>
+													) : (
+														<>
+															<Button type="button" size="sm" variant="outline" disabled={busy}
+																set:onclick={() => run('start', group.app)}>Start</Button>
+															{/* Only a stopped App offers Remove: the agent's bare
+															    `podman rm` refuses a running container, so the
+															    button mirrors what the host will actually do —
+															    and the admin can never remove itself, because it
+															    cannot click after its own stop. danger-ghost plus
+															    the edge shortcut = the outline look in danger; a
+															    text-danger utility over the outline variant would
+															    lose to its text-foreground (same-property order). */}
+															<Button type="button" size="sm" variant="danger-ghost" class="edge" disabled={busy}
+																set:onclick={() => remove(group.app)}>Remove</Button>
+														</>
+													)}
+												</span>
+											) : <TypographyMuted class="text-xs">{DASH}</TypographyMuted>}
+										</TableCell>
+									)}
+								</TableRow>
+							)
+						})}
 					</TableBody>
 					<TableCaption>{inventoryCaption(apps)}</TableCaption>
 				</Table>

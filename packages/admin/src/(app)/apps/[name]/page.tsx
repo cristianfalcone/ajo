@@ -14,6 +14,7 @@ import { Skeleton } from 'ajo-ui-playa/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from 'ajo-ui-playa/table'
 import { TypographyH2, TypographyInlineCode, TypographyMuted } from 'ajo-ui-playa/typography'
 import type { PageArgs } from 'ajo-kit'
+import { baseOf, groupApps, type Track } from '../../../group'
 import { bytesApprox, duration } from '../../../host'
 import { linkStateOf, urlOf } from '../../../ports'
 import { matchLines, type LogLine, type LogView } from '../../../logs'
@@ -336,6 +337,122 @@ const DeployPanel = ({ data, busy, run }: {
 	)
 }
 
+// Every deployment under this App's name, from the same projections the rest
+// of the screen reads: production is the bare name, staging keeps its port
+// for life, previews carry the appointment the sweep gave them. The per-row
+// verbs are the host agent's own — since the Host screen shows one row per
+// App, this table is where an environment gets operated.
+const TRACK_CHIP: Record<Track, 'success' | 'secondary' | 'outline'> = {
+	production: 'success',
+	staging: 'secondary',
+	preview: 'outline',
+}
+
+const EnvironmentsPanel = ({ data, busy, run, remove }: {
+	data: Detail
+	busy: boolean
+	run: (verb: string, app: string) => void
+	remove: (app: string) => void
+}) => {
+	const rows = data.apps.kind === 'ok' ? data.apps.record.apps : []
+	const group = groupApps(rows).find(candidate => candidate.app === data.name)
+	const environments = group?.environments ?? []
+	const claims = data.ports.kind === 'ok' ? new Map(data.ports.record.ports.map(claim => [claim.app, claim.port])) : undefined
+	const expiries = data.previews.kind === 'ok' ? new Map(data.previews.record.previews.map(preview => [preview.name, preview.expires])) : undefined
+
+	return (
+		<Card>
+			<CardHeader>
+				<CardTitle>Environments</CardTitle>
+				<CardDescription>
+					every deployment under this App's name — production is the bare name, staging keeps its port
+					for life, previews expire on their own; each has its own data directory, log and URL
+				</CardDescription>
+			</CardHeader>
+			<CardContent>
+				{environments.length === 0 ? (
+					<TypographyMuted>
+						No deployment of this name is in the host inventory right now.
+					</TypographyMuted>
+				) : (
+					<Table>
+						<TableHeader>
+							<TableRow>
+								<TableHead>Environment</TableHead>
+								<TableHead>State</TableHead>
+								<TableHead>Up</TableHead>
+								<TableHead class="text-right">RSS</TableHead>
+								<TableHead>Expires</TableHead>
+								{data.operable && <TableHead class="text-right">Actions</TableHead>}
+							</TableRow>
+						</TableHeader>
+						<TableBody>
+							{environments.map(environment => {
+								const port = claims?.get(environment.name)
+								const url = urlOf(environment.name, port, data.site)
+								const expires = expiries?.get(environment.name)
+								return (
+									<TableRow key={environment.name}>
+										<TableCell class={cell}>
+											<span class="flex items-center gap-2">
+												{environment.name === data.name
+													? environment.name
+													: <a href={`/apps/${environment.name}`} class="underline-offset-4 hover:underline">{environment.name}</a>}
+												<Chip variant={TRACK_CHIP[environment.track]}>{environment.track}</Chip>
+											</span>
+											{url !== undefined && port !== undefined && data.site !== undefined && (
+												linkStateOf(environment.name, port, data.site, data.certs) === 'arriving'
+													? (
+														<span class="mt-0.5 block text-xs text-muted-foreground">
+															{url} <span class="italic">— arriving, not serving yet</span>
+														</span>
+													)
+													: <a href={url} class="mt-0.5 block text-xs text-muted-foreground underline-offset-4 hover:underline">{url}</a>
+											)}
+										</TableCell>
+										<TableCell>
+											<Chip variant={environment.row.state === 'running' ? 'success' : 'outline'}>{environment.row.state}</Chip>
+										</TableCell>
+										<TableCell class={cell}>{environment.row.status}</TableCell>
+										<TableCell class={`${cell} text-right`}>
+											{environment.row.rss === undefined ? DASH : bytesApprox(environment.row.rss * 1024)}
+										</TableCell>
+										{/* Only a preview has an appointment: the sweep retires it at
+										    this epoch. Production and staging render the dash — they
+										    have no expiry, and a blank would read as unknown. */}
+										<TableCell class={cell}>{expires === undefined ? DASH : stamp(expires)}</TableCell>
+										{data.operable && (
+											<TableCell class="text-right">
+												<span class="inline-flex gap-1.5">
+													{environment.row.state === 'running' ? (
+														<>
+															<Button type="button" size="sm" variant="outline" disabled={busy}
+																set:onclick={() => run('restart', environment.name)}>Restart</Button>
+															<Button type="button" size="sm" variant="outline" disabled={busy}
+																set:onclick={() => run('stop', environment.name)}>Stop</Button>
+														</>
+													) : (
+														<>
+															<Button type="button" size="sm" variant="outline" disabled={busy}
+																set:onclick={() => run('start', environment.name)}>Start</Button>
+															<Button type="button" size="sm" variant="danger-ghost" class="edge" disabled={busy}
+																set:onclick={() => remove(environment.name)}>Remove</Button>
+														</>
+													)}
+												</span>
+											</TableCell>
+										)}
+									</TableRow>
+								)
+							})}
+						</TableBody>
+					</Table>
+				)}
+			</CardContent>
+		</Card>
+	)
+}
+
 const Overview = ({ data }: { data: Detail }) => {
 	const row = rowOf(data)
 	// The claim is the registry's, the name is the boot record's, and the URL
@@ -443,8 +560,13 @@ const Screen: Stateful<{ data: Detail }> = function* (args) {
 	let query = ''
 	let pending: string | undefined
 	let done: { verb: string; status: string; detail: string } | undefined
+	// remove is the one verb behind a typed confirmation, same contract as the
+	// Host screen: `confirming` names the environment whose strip is open,
+	// `typed` is what the operator entered, and the server enforces the match.
+	let confirming: string | undefined
+	let typed = ''
 
-	const show = (next: 'overview' | 'logs' | 'data' | 'deploy') => {
+	const show = (next: 'overview' | 'environments' | 'logs' | 'data' | 'deploy') => {
 		tab = next
 		this.next()
 	}
@@ -465,6 +587,31 @@ const Screen: Stateful<{ data: Detail }> = function* (args) {
 		}
 	}
 
+	const removeRun = async (app: string, confirm: string) => {
+		done = undefined
+		this.next()
+		const sent = await operate.invoke({ verb: 'remove', app, confirm })
+		if (sent?.id) {
+			pending = sent.id
+			confirming = undefined
+			typed = ''
+			this.next()
+		}
+	}
+
+	const askRemove = (app: string) => {
+		confirming = app
+		typed = ''
+		done = undefined
+		this.next()
+	}
+
+	const cancelRemove = () => {
+		confirming = undefined
+		typed = ''
+		this.next()
+	}
+
 	const dismiss = () => {
 		done = undefined
 		this.next()
@@ -476,6 +623,12 @@ const Screen: Stateful<{ data: Detail }> = function* (args) {
 		const note = inventoryNote(data)
 		const busy = operate.loading || Boolean(pending)
 		const log = !follow && frozen ? frozen : data.log
+		// A per-render const, so the strip's closures hold a string the type
+		// system trusts and the click removes the environment it was opened for.
+		const removing = confirming
+		// The Environments tab exists on the App page, not on an environment's
+		// own page: the group lives under the bare name.
+		const grouped = baseOf(data.name) === data.name
 
 		if (pending && data.ops.kind === 'ok' && data.ops.record.id === pending) {
 			done = { verb: data.ops.record.verb, status: data.ops.record.status, detail: data.ops.record.detail }
@@ -523,11 +676,42 @@ const Screen: Stateful<{ data: Detail }> = function* (args) {
 						</AlertDescription>
 					</Alert>
 				)}
+				{removing && (
+					<Alert variant="danger">
+						<span data-slot="alert-icon" class="i-lucide-trash-2" />
+						<AlertTitle>Remove {removing}</AlertTitle>
+						<AlertDescription>
+							<span>
+								The container is deleted from this host. Its data directory stays, and a later
+								deploy under the same name finds it again. Type the environment name to confirm.
+							</span>
+							<span class="mt-2 flex flex-wrap items-center gap-2">
+								<input
+									type="text"
+									class="h-8 w-44 rounded-md border border-input bg-transparent px-2 font-mono text-sm outline-none focus-visible:ring-2"
+									placeholder={removing}
+									aria-label="Type the environment name to confirm removal"
+									set:oninput={(event: Event) => {
+										typed = (event.currentTarget as HTMLInputElement).value
+										this.next()
+									}}
+								/>
+								<Button type="button" size="sm" variant="danger" disabled={busy || typed !== removing}
+									set:onclick={() => removeRun(removing, typed)}>Remove</Button>
+								<Button type="button" size="sm" variant="outline" set:onclick={cancelRemove}>Cancel</Button>
+							</span>
+						</AlertDescription>
+					</Alert>
+				)}
 
 				<div class="flex flex-wrap items-center justify-between gap-2">
 					<span class="inline-flex gap-1.5">
 						<Button type="button" size="sm" variant={tab === 'overview' ? 'secondary' : 'ghost'}
 							set:onclick={() => show('overview')}>Overview</Button>
+						{grouped && (
+							<Button type="button" size="sm" variant={tab === 'environments' ? 'secondary' : 'ghost'}
+								set:onclick={() => show('environments')}>Environments</Button>
+						)}
 						<Button type="button" size="sm" variant={tab === 'logs' ? 'secondary' : 'ghost'}
 							set:onclick={() => show('logs')}>Logs</Button>
 						<Button type="button" size="sm" variant={tab === 'data' ? 'secondary' : 'ghost'}
@@ -575,11 +759,13 @@ const Screen: Stateful<{ data: Detail }> = function* (args) {
 
 				{tab === 'overview'
 					? <Overview data={data} />
-					: tab === 'logs'
-						? <LogPanel log={log} paused={!follow} query={query} />
-						: tab === 'data'
-							? <DataPanel data={data} />
-							: <DeployPanel data={data} busy={busy} run={run} />}
+					: tab === 'environments' && grouped
+						? <EnvironmentsPanel data={data} busy={busy} run={run} remove={askRemove} />
+						: tab === 'logs'
+							? <LogPanel log={log} paused={!follow} query={query} />
+							: tab === 'data'
+								? <DataPanel data={data} />
+								: <DeployPanel data={data} busy={busy} run={run} />}
 			</div>
 		)
 	}
@@ -603,7 +789,11 @@ export default ({ data }: PageArgs<Detail>) => !data ? (
 			<div>
 				<TypographyH2 class="border-b-0">{data.name}</TypographyH2>
 				<TypographyMuted>
-					one App on this host · reads <TypographyInlineCode>/ajo/state/apps/apps.tsv</TypographyInlineCode>,{' '}
+					{baseOf(data.name) === data.name
+						? 'one App on this host'
+						: <>an environment of{' '}
+							<a href={`/apps/${baseOf(data.name)}`} class="underline-offset-4 hover:underline">{baseOf(data.name)}</a></>}
+					{' '}· reads <TypographyInlineCode>/ajo/state/apps/apps.tsv</TypographyInlineCode>,{' '}
 					<TypographyInlineCode>{`/ajo/logs/${data.name}/ctr.log`}</TypographyInlineCode>,{' '}
 					<TypographyInlineCode>/ajo/state/data/data.tsv</TypographyInlineCode> and{' '}
 					<TypographyInlineCode>/ajo/state/ports/ports.tsv</TypographyInlineCode>

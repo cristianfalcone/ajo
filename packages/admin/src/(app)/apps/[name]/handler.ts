@@ -20,6 +20,7 @@ import { parseImagesState, type ImagesRecord } from '../../../images'
 import { parseUsageState, type UsageRecord } from '../../../usage'
 import { parseHostState, publicName } from '../../../host'
 import { parsePortsState, type PortsRecord } from '../../../ports'
+import { parsePreviewsState, type PreviewsRecord } from '../../../previews'
 import { operate } from '../../operate'
 import { join } from '../../../path'
 
@@ -97,6 +98,8 @@ export type Detail = {
 	ports: PortsRecord
 	/** The certs projection: whether this name's URL actually serves yet. */
 	certs: CertsRecord
+	/** The previews projection: which of this App's previews expire when. */
+	previews: PreviewsRecord
 	/** The backup projection: this leaf's last verified archive, if any. */
 	backups: BackupRecord
 	/** The host's public name, when the boot record carries one. The App's URL
@@ -107,6 +110,7 @@ export type Detail = {
 const OPS = env.get('AJO_OPS_RESULT') ?? '/ajo/state/ops/last.tsv'
 const CERTS = env.get('AJO_CERTS_FILE') ?? '/ajo/state/certs/certs.tsv'
 const BACKUPS = env.get('AJO_BACKUP_FILE') ?? '/ajo/state/backup/last.tsv'
+const PREVIEWS = env.get('AJO_PREVIEWS_FILE') ?? '/ajo/state/previews/previews.tsv'
 
 export async function page(req: Request): Promise<Detail> {
 	const name = String(req.params.name ?? '')
@@ -123,6 +127,7 @@ export async function page(req: Request): Promise<Detail> {
 	const portsText = read(PORTS)
 	const certsText = read(CERTS)
 	const backupsText = read(BACKUPS)
+	const previewsText = read(PREVIEWS)
 	const hostText = read(STATE)
 	const host = hostText === undefined ? undefined : parseHostState(hostText)
 
@@ -137,6 +142,7 @@ export async function page(req: Request): Promise<Detail> {
 		ports: portsText === undefined ? { kind: 'missing' } : parsePortsState(portsText),
 		certs: certsText === undefined ? { kind: 'missing' } : parseCertsState(certsText),
 		backups: backupsText === undefined ? { kind: 'missing' } : parseBackupState(backupsText),
+		previews: previewsText === undefined ? { kind: 'missing' } : parsePreviewsState(previewsText),
 		site: host?.kind === 'ok' ? publicName(host.record.hostname) : undefined,
 	}
 }

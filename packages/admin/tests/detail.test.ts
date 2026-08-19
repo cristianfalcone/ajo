@@ -62,6 +62,7 @@ const data = (over: Partial<Detail> = {}): Detail => ({
 	ports: { kind: 'missing' },
 	certs: { kind: 'missing' },
 	backups: { kind: 'missing' },
+	previews: { kind: 'missing' },
 	...over,
 })
 
@@ -278,5 +279,28 @@ describe('what the screen refuses to say', () => {
 			expect(html).not.toMatch(/\d+(\.\d+)?%/)
 			expect(html).not.toContain('healthy')
 		}
+	})
+})
+
+// The Environments tab lives on the App page: the group folds under the bare
+// name, so an environment's own page points back instead of growing a tab.
+describe('environments on the App page', () => {
+	const STAGING = 'app\tstaging.demo\tlocalhost/demo:v2\trunning\t2026-08-19 09:00:00 +0000 UTC\tUp 5 minutes\t40960\t100'
+
+	test('the Environments pill exists for an App', () => {
+		expect(screen()).toContain('>Environments<')
+	})
+
+	test('an environment page has no Environments pill and points at its App', () => {
+		const html = render(Page({
+			params: { name: 'staging.demo' },
+			loading: false,
+			data: data({ name: 'staging.demo', apps: apps([DEMO, STAGING]) }),
+		}))
+
+		expect(html).not.toContain('>Environments<')
+		expect(html).toContain('an environment of')
+		expect(html).toContain('"/apps/demo"')
+		expect(html).toContain('>staging.demo<')
 	})
 })

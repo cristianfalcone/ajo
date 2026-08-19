@@ -559,3 +559,38 @@ describe('what is not running', () => {
 		}
 	})
 })
+
+// The host tab shows one row per App: the flat projection folds by the
+// composed-name convention, production speaks for the group, and the other
+// environments live behind the App page's Environments tab.
+describe('apps group by their composed names', () => {
+	const GROUPED = screen(parse(record('ready', '')), parseApps(projection([
+		'app\tblog\tlocalhost/blog:v1\trunning\t2026-08-19 08:00:00 +0000 UTC\tUp 1 hour\t51200\t900',
+		'app\tstaging.blog\tlocalhost/blog:v2\trunning\t2026-08-19 09:00:00 +0000 UTC\tUp 5 minutes\t40960\t100',
+		'app\tdf7c7a.blog\tlocalhost/blog:v3\texited\t2026-08-18 10:00:00 +0000 UTC\tExited (0) 1 day ago\t-\t-',
+	])))
+
+	test('three environments render as one App row wearing the count', () => {
+		expect([...GROUPED.matchAll(/>blog</g)].length).toBe(1)
+		expect(GROUPED).toContain('3 environments')
+		expect(GROUPED).not.toContain('staging.blog')
+		expect(GROUPED).not.toContain('df7c7a.blog')
+	})
+
+	test('production speaks for the group, the others do not leak their cells', () => {
+		expect(GROUPED).toContain('Up 1 hour')
+		expect(GROUPED).not.toContain('Up 5 minutes')
+		expect(GROUPED).toContain('50.0 MiB')
+	})
+
+	test('a group without production says so instead of borrowing a state', () => {
+		const html = screen(parse(record('ready', '')), parseApps(projection([
+			'app\tstaging.shop\tlocalhost/shop:v1\trunning\t2026-08-19 08:00:00 +0000 UTC\tUp 1 hour\t1024\t10',
+		])))
+
+		expect(html).toContain('>shop<')
+		expect(html).toContain('no production')
+		expect(html).not.toContain('staging.shop')
+		expect(html).not.toContain('Up 1 hour')
+	})
+})
