@@ -437,10 +437,10 @@ const Alerts = ({ view }: { view?: Data['alerts'] }) => {
 				</div>
 				{view.channel === 'unconfigured' && (
 					<TypographyMuted class="text-xs">
-						No mail leaves this host. Create{' '}
-						<TypographyInlineCode>/ajo/data/mail.json</TypographyInlineCode> with{' '}
-						<TypographyInlineCode>{'{"provider":"resend","key":"…","from":"alerts@…","to":"you@…"}'}</TypographyInlineCode>
-						{' '}— read fresh on every send, no restart needed.
+						No mail leaves this host. Set up the channel in{' '}
+						<a href="/config" class="underline-offset-4 hover:underline">Configuration</a>
+						{' '}— provider key, sender and recipient, with a probe mail to verify it —
+						and incidents will reach your inbox from then on.
 					</TypographyMuted>
 				)}
 				{view.incidents.length === 0 ? (
