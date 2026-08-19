@@ -64,6 +64,18 @@ test('the client refuses what it can prove before touching the wire', () => {
 	expect(() => ops.request('start', 'Demo!')).toThrow('invalid app name')
 	expect(() => ops.request('start', '-demo')).toThrow('invalid app name')
 	expect(() => ops.request('start', 'demo-')).toThrow('invalid app name')
+	expect(() => ops.request('start', 'a.b.c')).toThrow('invalid app name')
+	expect(() => ops.request('start', '.demo')).toThrow('invalid app name')
+	expect(() => ops.request('start', 'staging.-demo')).toThrow('invalid app name')
+})
+
+// Environments are Apps with one dot -- `staging.demo`, `df7c7a.demo` --
+// and the panel's verbs must reach them: the host agent accepts them, so a
+// client that refuses the dot silently breaks every environment button.
+test('an environment name rides the wire like any app', () => {
+	writeFileSync(wire, '')
+	const id = ops.request('restart', 'staging.demo')
+	expect(readFileSync(wire, 'utf8')).toBe(`ajo.ops.request/v1\t${id}\trestart\tstaging.demo\n`)
 })
 
 // The argument exists for exactly one verb. A tag outside the minted shape

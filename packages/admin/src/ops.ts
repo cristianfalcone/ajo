@@ -39,7 +39,10 @@ export const available = () => {
 	catch { return false }
 }
 
-const NAME = /^[a-z0-9-]{1,32}$/
+// An App or one environment of it: `<app>` or `<env>.<app>`, at most one
+// dot, each segment lowercase alphanumerics with interior hyphens — the
+// grammar the host agent and the detail route hold names to.
+const NAME = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?)?$/
 // The minted version shape, the same pattern the agent holds it to: v plus
 // a no-leading-zero number.
 const TAG = /^v[1-9][0-9]*$/
@@ -56,7 +59,7 @@ const TAG = /^v[1-9][0-9]*$/
  */
 export function request(verb: string, app: string, arg?: string): string {
 	if (!(VERBS as readonly string[]).includes(verb)) throw new Error(`unknown verb: ${verb}`)
-	if (!NAME.test(app) || app.startsWith('-') || app.endsWith('-')) throw new Error(`invalid app name`)
+	if (!NAME.test(app)) throw new Error(`invalid app name`)
 	if (verb === 'activate') {
 		if (arg === undefined || !TAG.test(arg)) throw new Error('invalid version tag')
 	} else if (arg !== undefined) {
