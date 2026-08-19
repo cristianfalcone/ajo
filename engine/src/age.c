@@ -194,6 +194,13 @@ static int ajo_age_ephemeral(JSContext *ctx,
 	if (status == PSA_SUCCESS) { status = psa_raw_key_agreement(PSA_ALG_ECDH,
 		handle, recipient, AJO_AGE_RECIPIENT_BYTES, shared, AJO_AGE_KEY_BYTES,
 		&shared_length); }
+	/* X25519 does not reject low-order recipients; an all-zero shared secret
+	   means the recipient contributed no entropy. Refuse rather than encrypt. */
+	if (status == PSA_SUCCESS) {
+		uint8_t combined = 0; size_t index;
+		for (index = 0; index < AJO_AGE_KEY_BYTES; index++) { combined |= shared[index]; }
+		if (!combined) { status = PSA_ERROR_INVALID_ARGUMENT; }
+	}
 	if (!mbedtls_svc_key_id_is_null(handle) && psa_destroy_key(handle) != PSA_SUCCESS &&
 		status == PSA_SUCCESS) { status = PSA_ERROR_GENERIC_ERROR; }
 	if (status == PSA_SUCCESS && (share_length != AJO_AGE_RECIPIENT_BYTES ||

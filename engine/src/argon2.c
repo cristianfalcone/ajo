@@ -12,6 +12,10 @@
 #define AJO_ARGON2_PARALLELISM 1
 #define AJO_ARGON2_SALT 16
 #define AJO_ARGON2_HASH 32
+/* Every hash this engine produces carries these parameters; pinning the
+   prefix on verify refuses a tampered PHC whose inflated m would let one
+   login allocate gigabytes on the worker pool. */
+#define AJO_ARGON2_PHC_PREFIX "$argon2id$v=19$m=19456,t=2,p=1$"
 typedef struct {
 	uint8_t *password; size_t password_length; uint8_t salt[AJO_ARGON2_SALT];
 	char *phc; JSValue resolve, reject; int verify, match, error;
@@ -112,6 +116,9 @@ static JSValue ajo_argon2_start(JSContext *ctx, int argc, JSValueConst *argv,
 		job->phc = malloc(phc_length + 1);
 		if (job->phc) { memcpy(job->phc, phc, phc_length + 1); }
 		JS_FreeCString(ctx, phc);
+		if (job->phc && strncmp(job->phc, AJO_ARGON2_PHC_PREFIX, strlen(AJO_ARGON2_PHC_PREFIX))) {
+			ajo_argon2_job_free(ctx, job); return JS_ThrowTypeError(ctx, "argon2Verify hash has unexpected parameters");
+		}
 	} else {
 		encoded_length = argon2_encodedlen(AJO_ARGON2_TIME, AJO_ARGON2_MEMORY,
 			AJO_ARGON2_PARALLELISM, AJO_ARGON2_SALT, AJO_ARGON2_HASH, Argon2_id);

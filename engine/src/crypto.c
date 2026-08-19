@@ -108,7 +108,10 @@ static JSValue ajo_timing_safe_equal(JSContext *ctx, JSValueConst this_value, in
 	}
 	first = JS_GetUint8Array(ctx, &first_length, argv[0]); second = JS_GetUint8Array(ctx, &second_length, argv[1]);
 	if (!first || !second) { return JS_EXCEPTION; }
-	length = first_length < second_length ? first_length : second_length; difference = first_length ^ second_length;
+	/* Comparing unequal lengths is a caller bug and leaks the length through
+	   the early mismatch; the contract is equal-length inputs. */
+	if (first_length != second_length) { return JS_ThrowRangeError(ctx, "timingSafeEqual requires equal-length inputs"); }
+	length = first_length; difference = 0;
 	for (index = 0; index < length; index++) { difference |= first[index] ^ second[index]; }
 	return JS_NewBool(ctx, difference == 0);
 }

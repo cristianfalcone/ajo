@@ -18,3 +18,11 @@ console.log('2', await argon2Verify(hashes[0], 'correct horse'), (await argon2Ve
 const bytes = new Uint8Array([0, 1, 2, 255])
 const encoded = await argon2Hash(bytes)
 console.log('3', encoded.startsWith(prefix), await argon2Verify(encoded, bytes))
+// A PHC whose inflated m would let one verify allocate gigabytes is refused
+// before the worker ever runs; only the engine's own parameters are accepted.
+const inflated = '$argon2id$v=19$m=4194304,t=2,p=1$' + hashes[0].slice(prefix.length)
+let refused = false
+try { await argon2Verify(inflated, 'correct horse') } catch (error) {
+	refused = error instanceof Error && error.message.includes('unexpected parameters')
+}
+console.log('4', refused)

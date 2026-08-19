@@ -25,7 +25,8 @@ fi
 printf '%s\n' \
 	'1 true true true' \
 	'2 true true' \
-	'3 true true' > "$EXPECTED"
+	'3 true true' \
+	'4 true' > "$EXPECTED"
 [ -s "$OUT" ] && [ -s "$EXPECTED" ] || fail 'fixture output was empty'
 cmp -s "$EXPECTED" "$OUT" || fail 'fixture stdout mismatch'
 [ ! -s "$ERR" ] || fail 'fixture wrote stderr'

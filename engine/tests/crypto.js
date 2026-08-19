@@ -22,7 +22,8 @@ const variant = uuid[19]
 console.log('5', uuid.length === 36 && uuid[8] === '-' && uuid[13] === '-' && uuid[18] === '-' && uuid[23] === '-', uuid[14] === '4', variant >= '8' && variant <= 'b')
 
 const bytes = Uint8Array.fromHex('010203')
-console.log('6', timingSafeEqual(bytes, Uint8Array.fromHex('010203')), !timingSafeEqual(bytes, Uint8Array.fromHex('010204')), !timingSafeEqual(bytes, new Uint8Array(2)))
+const mismatch = () => { try { timingSafeEqual(bytes, new Uint8Array(2)); return false } catch (error) { return error instanceof RangeError && error.message.includes('equal-length') } }
+console.log('6', timingSafeEqual(bytes, Uint8Array.fromHex('010203')), !timingSafeEqual(bytes, Uint8Array.fromHex('010204')), mismatch())
 console.log('7', createHash('sha256').update('a').update(Uint8Array.fromHex('6263')).digest().toHex() === abcHash)
 console.log('8', createHmac('sha256', key).update('Hi ').update('There').digest().toHex() === hmac)
 
@@ -101,3 +102,29 @@ console.log('16',
 	rejects(() => sign({ ...vectorPrivate, x: new Uint8Array(32) }, message), 'does not match'),
 	rejects(() => sign(pair.publicKey, message), 'unsupported shape'),
 )
+
+const oddModulus = new Uint8Array(256)
+oddModulus[0] = 0x80
+oddModulus[255] = 1
+const evenModulus = new Uint8Array(oddModulus)
+evenModulus[255] = 0
+const rsa = (e, n = oddModulus) => ({ kty: 'RSA', n, e })
+const rsaData = new Uint8Array(8)
+const rsaSignature = new Uint8Array(256)
+console.log('17',
+	rejects(() => verify(rsa(Uint8Array.of(2)), rsaData, rsaSignature), 'exponent must be odd'),
+	rejects(() => verify(rsa(Uint8Array.of(1)), rsaData, rsaSignature), 'exponent is too small'),
+	rejects(() => verify(rsa(Uint8Array.of(1, 0, 1), evenModulus), rsaData, rsaSignature), 'modulus must be odd'),
+)
+console.log('18',
+	rejects(() => verify({ kty: 'OKP', crv: 'Ed25519', x: vectorPublic }, new Uint8Array(8 * 1024 * 1024 + 1), vectorSignature), 'exceeds 8388608'))
+
+// A getter that detaches the data buffer mid-import must not leave the
+// verifier reading freed memory: the pointer is read after import, so a
+// detached buffer surfaces as a clean catchable error, never a crash.
+const detachData = new Uint8Array(32)
+const detachKey = {
+	kty: 'OKP', crv: 'Ed25519',
+	get x() { detachData.buffer.transfer(); return vectorPublic },
+}
+console.log('19', rejects(() => verify(detachKey, detachData, vectorSignature), 'detached'))

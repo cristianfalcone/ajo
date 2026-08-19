@@ -196,6 +196,13 @@ static int ajo_verify_key_import(JSContext *ctx, JSValueConst value, AjoVerifyKe
 	} else {
 		if (first.length < 256 || (first.length == 256 && !(first.data[0] & 0x80))) { JS_ThrowTypeError(ctx, "RSA modulus too small"); goto done; }
 		if (first.length > AJO_RSA_MAX_BYTES || !second.length || second.length > AJO_RSA_MAX_BYTES || first.data[0] == 0 || second.data[0] == 0) { JS_ThrowTypeError(ctx, "RSA public key is malformed"); goto done; }
+		/* Validate the key at our own boundary, never trusting the linked
+		   library: an even modulus is not an RSA modulus, and the exponent
+		   must be an odd integer of at least 3 (e=1 is the identity). */
+		if (!(first.data[first.length - 1] & 1)) { JS_ThrowTypeError(ctx, "RSA modulus must be odd"); goto done; }
+		if (second.length > 4) { JS_ThrowTypeError(ctx, "RSA exponent is too large"); goto done; }
+		if (!(second.data[second.length - 1] & 1)) { JS_ThrowTypeError(ctx, "RSA exponent must be odd"); goto done; }
+		{ uint32_t exponent = 0; size_t byte; for (byte = 0; byte < second.length; byte++) { exponent = (exponent << 8) | second.data[byte]; } if (exponent < 3) { JS_ThrowTypeError(ctx, "RSA exponent is too small"); goto done; } }
 		length = ajo_rsa_der(data, first.data, first.length, second.data, second.length);
 		if (!length) { JS_ThrowTypeError(ctx, "RSA public key is too large"); goto done; }
 		type = PSA_KEY_TYPE_RSA_PUBLIC_KEY; bits = 0; algorithm = PSA_ALG_RSA_PKCS1V15_SIGN(PSA_ALG_SHA_256);
@@ -242,13 +249,17 @@ JSValue ajo_verify_signature(JSContext *ctx, JSValueConst this_value, int argc, 
 	if (JS_GetTypedArrayType(argv[1]) != JS_TYPED_ARRAY_UINT8 || JS_GetTypedArrayType(argv[2]) != JS_TYPED_ARRAY_UINT8) {
 		return JS_ThrowTypeError(ctx, "data and signature must be Uint8Arrays");
 	}
-	data = JS_GetUint8Array(ctx, &data_length, argv[1]); signature = JS_GetUint8Array(ctx, &signature_length, argv[2]);
-	if (JS_HasException(ctx)) { return JS_EXCEPTION; }
-	if ((!data && data_length) || (!signature && signature_length)) {
-		return JS_ThrowInternalError(ctx, "typed array storage is unavailable");
-	}
+	/* Import first: reading argv[0]'s properties can run JS getters that
+	   detach argv[1]/argv[2]. Extract their storage afterward so a pointer
+	   captured here cannot dangle past a mid-import ArrayBuffer.transfer(). */
 	if (ajo_verify_key_import(ctx, argv[0], &key) < 0) { return JS_EXCEPTION; }
+	data = JS_GetUint8Array(ctx, &data_length, argv[1]); signature = JS_GetUint8Array(ctx, &signature_length, argv[2]);
+	if (JS_HasException(ctx) || (!data && data_length) || (!signature && signature_length)) {
+		int failed = JS_HasException(ctx); ajo_verify_key_destroy(ctx, &key);
+		return failed ? JS_EXCEPTION : JS_ThrowInternalError(ctx, "typed array storage is unavailable");
+	}
 	if (key.kind == AJO_VERIFY_OKP) {
+		if (data_length > AJO_SIGN_MESSAGE_LIMIT) { ajo_verify_key_destroy(ctx, &key); return JS_ThrowRangeError(ctx, "verify message exceeds 8388608 bytes"); }
 		if (signature_length != 64) { verified = 0; }
 		else { verified = ajo_ed25519_verify(key.ed25519, data, data_length, signature); }
 		if (ajo_verify_key_destroy(ctx, &key) < 0) { return JS_EXCEPTION; }
