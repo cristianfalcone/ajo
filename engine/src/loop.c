@@ -243,6 +243,9 @@ AjoLoop *ajo_loop_new(JSRuntime *runtime) {
 	if (!loop) return NULL;
 	loop->runtime = runtime; loop->epoll_fd = loop->wake_fd = loop->signal_fd = -1; loop->shutdown_ms = 10000;
 	loop->next_id = 1; loop->epoch = ajo_now();
+	/* A peer that resets mid-write must surface as EPIPE, not kill the
+	   process: send() passes MSG_NOSIGNAL, but sendfile() has no flag. */
+	signal(SIGPIPE, SIG_IGN);
 	value = getenv("AJO_SHUTDOWN_MS");
 	if (value) { errno = 0; milliseconds = strtol(value, &end, 10); if (errno || *end || milliseconds < 0 || milliseconds > INT_MAX) { errno = EINVAL; ajo_loop_free(loop); return NULL; } loop->shutdown_ms = (int)milliseconds; }
 	sigemptyset(&signals); sigaddset(&signals, SIGTERM); sigaddset(&signals, SIGINT);

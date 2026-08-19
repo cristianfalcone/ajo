@@ -101,7 +101,7 @@ static JSValue ajo_static_request(JSContext *ctx, JSValueConst this_value, int a
 	JSValueConst *argv, int magic, JSValueConst *data) {
 	JSValue method = JS_UNDEFINED, path_value = JS_UNDEFINED, headers = JS_UNDEFINED, condition = JS_UNDEFINED;
 	JSValue response = JS_NULL, output_headers = JS_UNDEFINED, body = JS_UNDEFINED; const char *root = NULL, *path = NULL, *text = NULL;
-	char *decoded = NULL, *relative, *candidate = NULL, *resolved = NULL, *opened = NULL; struct stat status; struct tm time; int fd = -1, code = 200, range = 0;
+	char *decoded = NULL, *relative, *candidate = NULL, *resolved = NULL, *opened = NULL; struct stat status; struct tm time; int fd = -1, code = 200, range = 0, conditioned = 0;
 	size_t root_length, start = 0, end = 0, length = 0; char modified[64], etag[80], content_range[96];
 	(void)this_value; (void)magic;
 	if (argc != 1 || !JS_IsObject(argv[0])) return JS_ThrowTypeError(ctx, "static handler requires a request");
@@ -123,17 +123,26 @@ static JSValue ajo_static_request(JSContext *ctx, JSValueConst this_value, int a
 	if (!gmtime_r(&status.st_mtime, &time) || !strftime(modified, sizeof(modified), "%a, %d %b %Y %H:%M:%S GMT", &time)) goto done;
 	if (snprintf(etag, sizeof(etag), "\"%jx-%jx\"", (uintmax_t)status.st_mtime, (uintmax_t)status.st_size) < 0) goto done;
 	condition = ajo_header(ctx, headers, "if-none-match"); if (JS_IsException(condition)) goto exception;
-	if (JS_IsString(condition)) { text = JS_ToCString(ctx, condition); if (!text) goto exception; if (ajo_etag_match(text, etag)) code = 304; JS_FreeCString(ctx, text); text = NULL; }
+	if (JS_IsString(condition)) { conditioned = 1; text = JS_ToCString(ctx, condition); if (!text) goto exception; if (ajo_etag_match(text, etag)) code = 304; JS_FreeCString(ctx, text); text = NULL; }
 	JS_FreeValue(ctx, condition); condition = JS_UNDEFINED;
-	if (code == 200) {
+	/* A present If-None-Match owns the decision: If-Modified-Since is ignored. */
+	if (code == 200 && !conditioned) {
 		condition = ajo_header(ctx, headers, "if-modified-since"); if (JS_IsException(condition)) goto exception;
 		if (JS_IsString(condition)) { char *tail; text = JS_ToCString(ctx, condition); if (!text) goto exception; memset(&time, 0, sizeof(time)); tail = strptime(text, "%a, %d %b %Y %H:%M:%S GMT", &time); if (tail && !*tail && timegm(&time) == status.st_mtime) code = 304; JS_FreeCString(ctx, text); text = NULL; }
 		JS_FreeValue(ctx, condition); condition = JS_UNDEFINED;
 	}
 	if (code == 200) {
-		condition = ajo_header(ctx, headers, "range"); if (JS_IsException(condition)) goto exception;
-		if (JS_IsString(condition)) { text = JS_ToCString(ctx, condition); if (!text) goto exception; range = ajo_range(text, (size_t)status.st_size, &start, &end); JS_FreeCString(ctx, text); text = NULL; }
-		JS_FreeValue(ctx, condition); condition = JS_UNDEFINED; if (range == 1) code = 206; else if (range == 2) code = 416;
+		/* If-Range with a stale validator forces the full 200: splicing a range
+		   of the current file into a stale cached copy corrupts the resource. */
+		int honor = 1;
+		condition = ajo_header(ctx, headers, "if-range"); if (JS_IsException(condition)) goto exception;
+		if (JS_IsString(condition)) { text = JS_ToCString(ctx, condition); if (!text) goto exception; honor = !strcmp(text, etag) || !strcmp(text, modified); JS_FreeCString(ctx, text); text = NULL; }
+		JS_FreeValue(ctx, condition); condition = JS_UNDEFINED;
+		if (honor) {
+			condition = ajo_header(ctx, headers, "range"); if (JS_IsException(condition)) goto exception;
+			if (JS_IsString(condition)) { text = JS_ToCString(ctx, condition); if (!text) goto exception; range = ajo_range(text, (size_t)status.st_size, &start, &end); JS_FreeCString(ctx, text); text = NULL; }
+			JS_FreeValue(ctx, condition); condition = JS_UNDEFINED; if (range == 1) code = 206; else if (range == 2) code = 416;
+		}
 	}
 	if (code == 200) { start = 0; end = status.st_size ? (size_t)status.st_size - 1 : 0; }
 	if (code == 200 || code == 206) {

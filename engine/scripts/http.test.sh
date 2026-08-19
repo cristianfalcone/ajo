@@ -98,6 +98,13 @@ equal "$CODE" 204 '204 status'; equal "$(wc -c < "$TEMP/body" | tr -d ' ')" 0 '2
 if grep -qi '^content-length:' "$TEMP/head"; then fail '204 emitted Content-Length'; fi
 CODE=$(request -sS -o "$TEMP/body" -w '%{http_code}' "$URL/boom")
 BODY=$(cat "$TEMP/body"); equal "$CODE" 500 'throw status'; equal "$BODY" 'Internal Server Error' 'throw body'
+CODE=$(request -sS -o "$TEMP/body" -w '%{http_code}' "$URL/out-of-range")
+BODY=$(cat "$TEMP/body"); equal "$CODE" 500 'out-of-range handler status'; equal "$BODY" 'Internal Server Error' 'out-of-range handler body'
+command -v nc > /dev/null || fail 'nc missing (required for raw request tests)'
+printf 'GET /echo HTTP/1.1\r\n\r\n' | nc -w 5 127.0.0.1 8123 > "$TEMP/raw" || fail 'raw no-Host request failed'
+head -1 "$TEMP/raw" | grep -q '^HTTP/1.1 400 ' || fail 'request without Host was not refused'
+printf 'GET /echo HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n' | nc -w 5 127.0.0.1 8123 > "$TEMP/raw" || fail 'raw dual-Host request failed'
+head -1 "$TEMP/raw" | grep -q '^HTTP/1.1 400 ' || fail 'request with two Host headers was not refused'
 request -sS -N -D "$TEMP/head" -o "$TEMP/body" "$URL/events" || fail 'SSE request failed'
 printf 'data: 1\n\ndata: 2\n\ndata: 3\n\n' > "$TEMP/expected"
 equal "$(wc -c < "$TEMP/body" | tr -d ' ')" 27 'SSE body length'; cmp -s "$TEMP/body" "$TEMP/expected" || fail 'SSE event body'
@@ -121,6 +128,12 @@ CODE=$(request -sS -D "$TEMP/head" -H 'Range: bytes=0-4' -o "$TEMP/body" -w '%{h
 equal "$CODE" 206 'range status'; equal "$BODY" hello 'range body'; equal "$(grep -ic '^content-range: bytes 0-4/20' "$TEMP/head")" 1 'range Content-Range'
 : > "$TEMP/body"; CODE=$(request -sS -D "$TEMP/head" -H 'Range: bytes=999-' -o "$TEMP/body" -w '%{http_code}' "$URL/static/hello.txt")
 equal "$CODE" 416 'unsatisfiable range status'; equal "$(wc -c < "$TEMP/body" | tr -d ' ')" 0 '416 body'; equal "$(grep -ic '^content-range: bytes \*/20' "$TEMP/head")" 1 '416 Content-Range'
+CODE=$(request -sS -H 'If-Range: "stale"' -H 'Range: bytes=0-4' -o "$TEMP/body" -w '%{http_code}' "$URL/static/hello.txt"); BODY=$(cat "$TEMP/body")
+equal "$CODE" 200 'stale If-Range status'; equal "$BODY" 'hello static world!' 'stale If-Range body'
+CODE=$(request -sS -H "If-Range: $ETAG" -H 'Range: bytes=0-4' -o "$TEMP/body" -w '%{http_code}' "$URL/static/hello.txt"); BODY=$(cat "$TEMP/body")
+equal "$CODE" 206 'current If-Range status'; equal "$BODY" hello 'current If-Range body'
+CODE=$(request -sS -H 'If-None-Match: "miss"' -H "If-Modified-Since: $MODIFIED" -o "$TEMP/body" -w '%{http_code}' "$URL/static/hello.txt"); BODY=$(cat "$TEMP/body")
+equal "$CODE" 200 'If-None-Match precedence status'; equal "$BODY" 'hello static world!' 'If-None-Match precedence body'
 BASE_HWM=$(vm_hwm); present "$BASE_HWM" 'static stream baseline VmHWM missing'
 CODE=$(request -sS -D "$TEMP/big-head" -o "$TEMP/big-body" -w '%{http_code}' "$URL/static/$BIG_NAME")
 equal "$CODE" 200 'large static status'

@@ -3,6 +3,8 @@
 #include <errno.h>
 #include <math.h>
 #include <netdb.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -333,8 +335,8 @@ static int ajo_response(AjoHttpConnection *connection, JSValueConst response) { 
 	stream = !JS_IsUndefined(sse); if (stream && !JS_IsUndefined(body)) { JS_ThrowTypeError(ctx, "response body and sse are mutually exclusive"); goto failed; }
 	if (stream && !JS_IsFunction(ctx, sse)) { JS_ThrowTypeError(ctx, "response sse must be a function"); goto failed; }
 	if (!JS_IsUndefined(status_value) && (!JS_IsNumber(status_value) || JS_ToFloat64(ctx, &status_number, status_value) < 0 ||
-		!isfinite(status_number) || status_number < 100 || status_number > 999 || floor(status_number) != status_number || JS_ToInt32(ctx, &status, status_value) < 0))
-		{ JS_ThrowRangeError(ctx, "response status must be an integer from 100 to 999"); goto failed; }
+		!isfinite(status_number) || status_number < 200 || status_number > 599 || floor(status_number) != status_number || JS_ToInt32(ctx, &status, status_value) < 0))
+		{ JS_ThrowRangeError(ctx, "response status must be an integer from 200 to 599"); goto failed; }
 	if (JS_IsUndefined(body)) body_length = 0;
 	else if (file_body) { if (file_body->fd < 0) { JS_ThrowInternalError(ctx, "response file body is no longer available"); goto failed; } body_length = file_body->remaining; }
 	else if (JS_IsString(body)) { body_text = JS_ToCStringLen(ctx, &body_length, body); if (!body_text) { goto failed; } body_bytes = (const uint8_t *)body_text; }
@@ -449,7 +451,7 @@ failed:
 static int ajo_parse_head(AjoHttpConnection *connection) {
 	JSContext *ctx = connection->server->ctx; AjoHeader *headers = NULL; size_t count = 0, marker, body_at;
 	char *request_end, *cursor, *next, *method, *target, *version, *space, *query; JSValue header_object = JS_UNDEFINED, body_function = JS_UNDEFINED, target_value = JS_UNDEFINED;
-	int content_length = 0, transfer = 0;
+	int content_length = 0, transfer = 0, host = 0;
 	for (marker = 0; marker + 3 < connection->head_length; marker++) if (!memcmp(connection->head + marker, "\r\n\r\n", 4)) break;
 	if (marker + 3 >= connection->head_length) { if (connection->head_length == AJO_HTTP_HEAD_CAP) return ajo_hard_error(connection, 431); return 0; }
 	body_at = marker + 4; connection->head[connection->head_length] = 0; request_end = strstr(connection->head, "\r\n");
@@ -467,8 +469,11 @@ static int ajo_parse_head(AjoHttpConnection *connection) {
 		{ AjoHeader *grown = realloc(headers, (count + 1) * sizeof(*headers)); if (!grown) { goto memory; } headers = grown; headers[count++] = (AjoHeader){cursor, colon}; }
 		if (!strcmp(cursor, "content-length")) { if (content_length++ || ajo_decimal(colon, &connection->body_expected) < 0) goto malformed; }
 		else if (!strcmp(cursor, "transfer-encoding")) { if (transfer++ || strcasecmp(colon, "chunked")) goto malformed; }
+		else if (!strcmp(cursor, "host")) host++;
 		else if (!strcmp(cursor, "connection") && ajo_has_token(colon, "close")) connection->close_after = 1;
 	}
+	/* HTTP/1.1 requires exactly one Host; zero or duplicates are a smuggling vector. */
+	if (host != 1) goto malformed;
 	if (content_length && transfer) goto malformed;
 	connection->body_kind = transfer ? AJO_BODY_CHUNKED : content_length ? AJO_BODY_LENGTH : AJO_BODY_NONE;
 	connection->chunk_state = AJO_CHUNK_SIZE; connection->body_done = connection->body_kind == AJO_BODY_NONE ||
@@ -542,7 +547,10 @@ static void ajo_accept_ready(AjoLoop *loop, int fd, int events, void *opaque) {
 	for (;;) {
 		struct sockaddr_storage address; socklen_t length = sizeof(address); AjoHttpConnection *connection;
 		int client = accept4(fd, (struct sockaddr *)&address, &length, SOCK_NONBLOCK | SOCK_CLOEXEC);
+		int nodelay = 1;
 		if (client < 0) { if (errno == EINTR) { continue; } if (errno != EAGAIN && errno != EWOULDBLOCK) fprintf(stderr, "[ajo] [error] accept failed: %s\n", strerror(errno)); return; }
+		/* Nagle would batch small writes; SSE frames must leave immediately. */
+		setsockopt(client, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
 		connection = calloc(1, sizeof(*connection));
 		if (!connection) { close(client); continue; }
 		connection->server = server; connection->fd = client; connection->file_fd = -1; connection->state = AJO_READ_HEAD;
