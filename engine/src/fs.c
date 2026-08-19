@@ -26,7 +26,7 @@
 #define AJO_FS_HASH_CHUNK (64 * 1024)
 #define AJO_FS_WATCH_LIMIT 64
 #define AJO_FS_WATCH_MASK (IN_CREATE | IN_MODIFY | IN_CLOSE_WRITE | IN_MOVED_TO | \
-	IN_DELETE | IN_ATTRIB | IN_MOVE_SELF | IN_DELETE_SELF)
+	IN_DELETE | IN_ATTRIB | IN_MOVE_SELF | IN_DELETE_SELF | IN_EXCL_UNLINK)
 #ifdef SYS_openat2
 /* Linux openat2 ABI; kept local so the runtime does not add linux-headers. */
 #define AJO_RESOLVE_NO_MAGICLINKS 0x02
@@ -53,6 +53,11 @@ static int ajo_fs_set(JSContext *ctx, JSValueConst object, const char *name,
 	JSValue value) {
 	return JS_DefinePropertyValueStr(ctx, object, name, value, JS_PROP_C_W_E);
 } /* Consumes value. */
+
+/* fsync can return EINTR; a durability barrier must complete, not skip. */
+static int ajo_fs_fsync(int descriptor) {
+	int result; do { result = fsync(descriptor); } while (result < 0 && errno == EINTR); return result;
+}
 
 static int ajo_fs_path_normalized(const char *path) {
 	const char *segment, *end; size_t length;
@@ -109,7 +114,13 @@ static int ajo_fs_open(AjoFsRoot *root, const char *relative, int flags) {
 		.flags = (uint64_t)(flags | O_CLOEXEC),
 		.resolve = AJO_RESOLVE_BENEATH | AJO_RESOLVE_NO_MAGICLINKS,
 	};
-	int fd = (int)syscall(SYS_openat2, root->fd, relative, &how, sizeof(how));
+	int fd, attempt;
+	/* openat2 returns EAGAIN when a path component is renamed under the walk;
+	   the rename is transient, so a bounded retry avoids a spurious failure. */
+	for (attempt = 0; attempt < 5; attempt++) {
+		fd = (int)syscall(SYS_openat2, root->fd, relative, &how, sizeof(how));
+		if (fd >= 0 || errno != EAGAIN) { break; }
+	}
 	if (fd >= 0 || (errno != ENOSYS && errno != EINVAL)) { return fd; }
 #endif
 	{
@@ -522,7 +533,7 @@ static JSValue ajo_fs_make_directory(JSContext *ctx, JSValueConst this_value,
 		else { JS_ThrowInternalError(ctx, "cannot create directory: %s", strerror(saved)); }
 		goto failed;
 	}
-	if (fsync(directory) < 0) {
+	if (ajo_fs_fsync(directory) < 0) {
 		saved = errno; JS_ThrowInternalError(ctx, "cannot sync makeDirectory parent directory: %s", strerror(saved)); goto failed;
 	}
 	close(directory); free(path); return JS_UNDEFINED;
@@ -546,7 +557,7 @@ static JSValue ajo_fs_remove_file(JSContext *ctx, JSValueConst this_value,
 	if (unlinkat(directory, base, 0) < 0) {
 		saved = errno; JS_ThrowInternalError(ctx, "cannot remove file: %s", strerror(saved)); goto failed;
 	}
-	if (fsync(directory) < 0) {
+	if (ajo_fs_fsync(directory) < 0) {
 		saved = errno; JS_ThrowInternalError(ctx, "cannot sync removeFile parent directory: %s", strerror(saved)); goto failed;
 	}
 	close(directory); free(path); return JS_UNDEFINED;
@@ -611,7 +622,17 @@ static void ajo_fs_ready(AjoLoop *loop, int fd, int events, void *opaque) {
 		break;
 	}
 	if (!fired || !watcher->active) {
-		if ((ignored || (events & (EPOLLERR | EPOLLHUP))) && watcher->active) { ajo_fs_watcher_stop(watcher, 1); }
+		if ((ignored || (events & (EPOLLERR | EPOLLHUP))) && watcher->active) {
+			/* The watch is dying (the directory was removed or moved). Signal
+			   the callback once before stopping so the app is not left serving
+			   stale state with no notification. */
+			JSContext *dying_ctx = watcher->module->ctx;
+			JSValue dying_callback = JS_DupValue(dying_ctx, watcher->callback), result;
+			ajo_fs_watcher_stop(watcher, 1);
+			result = JS_Call(dying_ctx, dying_callback, JS_UNDEFINED, 0, NULL);
+			if (JS_IsException(result)) { ajo_loop_dump_exception(dying_ctx); } else { JS_FreeValue(dying_ctx, result); }
+			JS_FreeValue(dying_ctx, dying_callback);
+		}
 		return;
 	}
 	ctx = watcher->module->ctx; callback = JS_DupValue(ctx, watcher->callback);
@@ -699,7 +720,7 @@ static int ajo_fs_atomic(JSContext *ctx, AjoFsModule *module, const char *path,
 	if (ajo_fs_write_full(fd, bytes, length) < 0) {
 		saved = errno; JS_ThrowInternalError(ctx, "cannot write atomic temporary file: %s", strerror(saved)); goto failed_temp;
 	}
-	if (fsync(fd) < 0) {
+	if (ajo_fs_fsync(fd) < 0) {
 		saved = errno; close(fd); fd = -1;
 		JS_ThrowInternalError(ctx, "cannot sync atomic temporary file: %s", strerror(saved)); goto failed_temp;
 	}
@@ -710,7 +731,7 @@ static int ajo_fs_atomic(JSContext *ctx, AjoFsModule *module, const char *path,
 	fd = -1;
 	if (renameat(directory, temp, directory, base + 1) < 0) { saved = errno; JS_ThrowInternalError(ctx, "cannot publish atomic file: %s", strerror(saved)); goto failed_temp; }
 	published = 1;
-	if (fsync(directory) < 0) { saved = errno; JS_ThrowInternalError(ctx, "cannot sync atomic parent directory: %s", strerror(saved)); goto failed_temp; }
+	if (ajo_fs_fsync(directory) < 0) { saved = errno; JS_ThrowInternalError(ctx, "cannot sync atomic parent directory: %s", strerror(saved)); goto failed_temp; }
 	close(directory); return 0;
 failed_temp:
 	if (fd >= 0) { close(fd); }
@@ -750,7 +771,7 @@ static JSValue ajo_fs_write_bytes_atomic(JSContext *ctx, JSValueConst this_value
 static JSValue ajo_fs_write_bytes_create(JSContext *ctx, JSValueConst this_value,
 	int argc, JSValueConst *argv, int magic, JSValueConst *data) {
 	AjoFsModule *module = JS_GetOpaque(data[0], ajo_fs_module_class); char *path = NULL;
-	const char *base; const uint8_t *bytes; size_t length; JSValue cause;
+	const char *base; const uint8_t *bytes; size_t length;
 	int directory = -1, fd = -1, saved;
 	(void)this_value; (void)magic;
 	if (!module || argc != 2 || JS_GetTypedArrayType(argv[1]) != JS_TYPED_ARRAY_UINT8) {
@@ -774,7 +795,7 @@ static JSValue ajo_fs_write_bytes_create(JSContext *ctx, JSValueConst this_value
 	if (ajo_fs_write_full(fd, bytes, length) < 0) {
 		saved = errno; JS_ThrowInternalError(ctx, "cannot write created file: %s", strerror(saved)); goto failed_created;
 	}
-	if (fsync(fd) < 0) {
+	if (ajo_fs_fsync(fd) < 0) {
 		saved = errno; JS_ThrowInternalError(ctx, "cannot sync created file: %s", strerror(saved)); goto failed_created;
 	}
 	if (close(fd) < 0) {
@@ -782,20 +803,18 @@ static JSValue ajo_fs_write_bytes_create(JSContext *ctx, JSValueConst this_value
 		JS_ThrowInternalError(ctx, "cannot close created file: %s", strerror(saved)); goto failed_created;
 	}
 	fd = -1;
-	if (fsync(directory) < 0) {
+	if (ajo_fs_fsync(directory) < 0) {
 		saved = errno; JS_ThrowInternalError(ctx, "cannot sync writeBytesCreate parent directory: %s", strerror(saved)); goto failed_created;
 	}
 	close(directory); free(path); return JS_UNDEFINED;
 failed_created:
 	if (fd >= 0) { close(fd); fd = -1; }
+	/* The root cause (write/sync/close failure) is already the pending
+	   exception; a cleanup failure is secondary and must not replace it. */
 	if (unlinkat(directory, base, 0) < 0) {
-		saved = errno;
-		if (JS_HasException(ctx)) { cause = JS_GetException(ctx); JS_FreeValue(ctx, cause); }
-		JS_ThrowInternalError(ctx, "cannot remove partial created file: %s", strerror(saved));
-	} else if (fsync(directory) < 0) {
-		saved = errno;
-		if (JS_HasException(ctx)) { cause = JS_GetException(ctx); JS_FreeValue(ctx, cause); }
-		JS_ThrowInternalError(ctx, "cannot sync removal of partial created file: %s", strerror(saved));
+		if (!JS_HasException(ctx)) { JS_ThrowInternalError(ctx, "cannot remove partial created file: %s", strerror(errno)); }
+	} else if (ajo_fs_fsync(directory) < 0) {
+		if (!JS_HasException(ctx)) { JS_ThrowInternalError(ctx, "cannot sync removal of partial created file: %s", strerror(errno)); }
 	}
 failed:
 	if (fd >= 0) { close(fd); } if (directory >= 0) { close(directory); }
