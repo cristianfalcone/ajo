@@ -93,6 +93,17 @@ test('minting returns the token exactly once, and an unknown role cannot be invi
 	expect(minted.token).toMatch(/^ajoinv_/)
 	expect((await invite.get(minted.token))?.role).toBe('developer')
 
+	// The card promises 24 hours; the package default is a week — the action
+	// must pass the window it advertises.
+	const row = await db()
+		.selectFrom('invites')
+		.select('expiry')
+		.where('id', '=', session.hash(minted.token))
+		.executeTakeFirstOrThrow()
+	const hours = (Date.parse(row.expiry) - Date.now()) / (60 * 60 * 1000)
+	expect(hours).toBeGreaterThan(23)
+	expect(hours).toBeLessThanOrEqual(24)
+
 	const refused = await failure(people.actions.invite(request({ name: '', role: 'root' }), respond, context))
 	expect(refused.status).toBe(400)
 	expect(refused.message).toBe('Unknown role')

@@ -80,7 +80,9 @@ export const bootstrap: Bootstrap<DB> = async ({ db: database }) => {
 
 	if (pending) return
 
-	const plain = await auth.invite.create({ role: 'owner' })
+	// 24 hours, the module's original window: the link prints exactly once at
+	// boot, and a token that outlives the operator's session is pure exposure.
+	const plain = await auth.invite.create({ role: 'owner', ttl: 24 * 60 * 60 * 1000 })
 	console.log(`ajo_admin_bootstrap_invite\t/claim/${plain}`)
 }
 

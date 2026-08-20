@@ -146,7 +146,8 @@ export const actions = {
 			throw new Failure(400, 'Unknown team')
 		}
 
-		const token = await invite.create({ role: role.name, name: input.name, team: input.team })
+		// 24 hours, as the card promises — the package default is a week.
+		const token = await invite.create({ role: role.name, name: input.name, team: input.team, ttl: 24 * 60 * 60 * 1000 })
 		context.emit('people')
 
 		return { token }
