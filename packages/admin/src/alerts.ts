@@ -70,6 +70,44 @@ export type AlertState = {
 
 export const initial: AlertState = { incidents: [], states: {}, starving: 0 }
 
+/**
+ * Revives a persisted evaluator state, fail-closed to `initial` on any
+ * deviation. The state persists across deploys because incidents are
+ * transitions with memory: a container replaced by a deploy must resume the
+ * incidents it already announced, or every standing condition would mail its
+ * opening again on every restart.
+ */
+export function revive(text: string | undefined): AlertState {
+	if (text === undefined) return initial
+
+	try {
+		const parsed = JSON.parse(text) as AlertState
+
+		if (typeof parsed !== 'object' || parsed === null) return initial
+		if (!Array.isArray(parsed.incidents)) return initial
+		if (typeof parsed.states !== 'object' || parsed.states === null || Array.isArray(parsed.states)) return initial
+		if (typeof parsed.starving !== 'number' || !Number.isFinite(parsed.starving)) return initial
+
+		const incidents = parsed.incidents.every(incident =>
+			incident !== null && typeof incident === 'object' &&
+			typeof incident.key === 'string' && incident.key !== '' &&
+			typeof incident.title === 'string' &&
+			typeof incident.detail === 'string' &&
+			typeof incident.since === 'number' && Number.isFinite(incident.since))
+		const states = Object.values(parsed.states).every(value => typeof value === 'string')
+
+		if (!incidents || !states) return initial
+
+		return {
+			incidents: parsed.incidents.map(({ key, title, detail, since }) => ({ key, title, detail, since })),
+			states: { ...parsed.states },
+			starving: parsed.starving,
+		}
+	} catch {
+		return initial
+	}
+}
+
 export type Evaluation = {
 	state: AlertState
 	opened: Incident[]

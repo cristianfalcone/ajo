@@ -5,7 +5,7 @@
 // the same outage twice) and silence (an outage that never opens).
 
 import { describe, expect, test } from 'vitest'
-import { closing, evaluate, initial, opening, parseBackupReceipt, type AlertState, type Reading } from '../src/alerts'
+import { closing, evaluate, initial, opening, parseBackupReceipt, revive, type AlertState, type Reading } from '../src/alerts'
 import { parseAppsState, type AppsRecord } from '../src/apps'
 import { parseCertsState } from '../src/certs'
 import { parseBackupState } from '../src/backup'
@@ -584,5 +584,65 @@ describe('the letters', () => {
 
 		expect(letter.subject).toBe('[ajo] canary.ajo.dev: resolved: App demo is down')
 		expect(letter.text).toContain('2 min')
+	})
+})
+
+// The watchdog's memory crosses deploys through the data leaf: a replaced
+// container revives the incidents it already announced, so a standing
+// condition mails its opening exactly once — not once per redeploy. The
+// canary proved the failure mode: the daily CVE incident re-mailed on every
+// admin deploy because the fresh process started from the empty state.
+describe('state revival', () => {
+	const FINDING = 'finding\tpodman\t5.8.3-r0\t5.8.6-r0\tCVE-2026-19730'
+	const security = (rows: string[]) => {
+		const parsed = parseSecurityState([
+			'schema\tajo.security.state/v1',
+			`generated\t${Math.floor(NOW / 1000)}`,
+			'result\tready',
+			'reason\t',
+			...rows,
+			'',
+		].join('\n'))
+		expect(parsed.kind).toBe('ok')
+		return parsed
+	}
+
+	test('a revived standing incident does not re-open on the next evaluation', () => {
+		const before = run([reading({ security: security([FINDING]) })])
+		expect(before[0].opened.map(incident => incident.key)).toEqual(['security'])
+
+		const revived = revive(JSON.stringify(before[0].state))
+		expect(revived.incidents.map(incident => incident.key)).toEqual(['security'])
+
+		// The new process evaluates the same standing condition: no transition,
+		// no mail, and the incident keeps its original opening time.
+		const after = run([reading({ security: security([FINDING]) })], revived)
+		expect(after[0].opened).toEqual([])
+		expect(after[0].closed).toEqual([])
+		expect(after[0].state.incidents.find(incident => incident.key === 'security')?.since)
+			.toBe(before[0].state.incidents[0].since)
+
+		// And recovery still closes it exactly once.
+		const healed = run([reading({ security: security([]) })], revived)
+		expect(healed[0].closed.map(incident => incident.key)).toEqual(['security'])
+	})
+
+	test('revival fails closed to the empty state on any deviation', () => {
+		expect(revive(undefined)).toEqual(initial)
+		expect(revive('not json')).toEqual(initial)
+		expect(revive('[]')).toEqual(initial)
+		expect(revive('{"incidents":{},"states":{},"starving":0}')).toEqual(initial)
+		expect(revive('{"incidents":[],"states":[],"starving":0}')).toEqual(initial)
+		expect(revive('{"incidents":[],"states":{},"starving":"much"}')).toEqual(initial)
+		expect(revive('{"incidents":[{"key":"","title":"","detail":"","since":1}],"states":{},"starving":0}')).toEqual(initial)
+		expect(revive('{"incidents":[{"key":"disk","title":"Disk","detail":"","since":"soon"}],"states":{},"starving":0}')).toEqual(initial)
+		expect(revive('{"incidents":[],"states":{"demo":7},"starving":0}')).toEqual(initial)
+
+		const kept = revive('{"incidents":[{"key":"disk","title":"Disk low","detail":"d","since":5,"extra":true}],"states":{"demo":"running"},"starving":2}')
+		expect(kept).toEqual({
+			incidents: [{ key: 'disk', title: 'Disk low', detail: 'd', since: 5 }],
+			states: { demo: 'running' },
+			starving: 2,
+		})
 	})
 })

@@ -10,7 +10,7 @@
 // ticks every five seconds to feed the rings. It pushes only when the payload
 // hash changed. Live, with zero client code.
 
-import { env, hostname, onShutdown, readText, rssBytes, stat, statfs, uptimeSeconds, watchDirectory } from 'ajo-admin-host'
+import { env, hostname, onShutdown, readText, rssBytes, stat, statfs, uptimeSeconds, watchDirectory, writeAtomic } from 'ajo-admin-host'
 import * as auth from 'ajo-kit-auth'
 import type { Head, Request, Response } from 'ajo-kit'
 import { emit } from 'ajo-kit/server'
@@ -56,6 +56,10 @@ const DB = databaseFile(env.get('DATABASE_PATH') ?? './database.sqlite')
 const DATA_DIR = dirname(DB)
 // The sealed backup artifact writes this after every verified export.
 const BACKUP_RECEIPT = env.get('AJO_BACKUP_RECEIPT') ?? `${DATA_DIR}/backup-receipt.tsv`
+// The watchdog's memory, persisted beside the database: a deploy replaces
+// the container, and incidents already announced must not mail their opening
+// again just because the process is new.
+const ALERTS_STATE = env.get('AJO_ALERTS_FILE') ?? `${DATA_DIR}/alerts.json`
 
 // Each source is wrapped on its own. A source that fails yields undefined, which
 // the screen renders as an em dash; it never throws the request, and it never
@@ -102,9 +106,24 @@ const shared = globalThis as { __ajoAdminLive?: LiveState }
 const live = shared.__ajoAdminLive ??= (() => {
 	const channel = { emit }
 	const rings = { cpu: ring(SPAN), mem: ring(SPAN), load: ring(SPAN) }
+	const revived = alerts.revive(read(ALERTS_STATE))
 	const watchdog: LiveState['alerts'] = {
-		state: alerts.initial,
-		view: { channel: 'unconfigured', ran: 0, incidents: [] },
+		state: revived,
+		view: { channel: 'unconfigured', ran: 0, incidents: revived.incidents },
+	}
+	// Written only when the serialized state moves — normally once per
+	// transition, never per tick. A failed write must not take the sampler
+	// down; it only risks one duplicate opening mail on the next deploy.
+	let held = JSON.stringify(revived)
+	const persist = (state: alerts.AlertState) => {
+		const next = JSON.stringify(state)
+		if (next === held) return
+		try {
+			writeAtomic(ALERTS_STATE, next)
+			held = next
+		} catch {
+			// Data leaf absent (dev without the mount): the state stays live-only.
+		}
 	}
 
 	let settle: ReturnType<typeof setTimeout> | undefined
@@ -198,6 +217,7 @@ const live = shared.__ajoAdminLive ??= (() => {
 			}
 			const result = alerts.evaluate(reading, watchdog.state)
 			watchdog.state = result.state
+			persist(result.state)
 			watchdog.view = { ...watchdog.view, channel: mailer.channel(), ran: now, incidents: result.state.incidents }
 			if (result.opened.length || result.closed.length) {
 				const hostText = read(STATE)
