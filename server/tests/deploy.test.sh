@@ -20,6 +20,7 @@ subject=$test_dir/../packages/ajo-kit-server/deploy.sh
 # Read, never executed: the vhost the App has to be reachable through lives in
 # the image builder, and no other suite sees both halves of that coupling.
 image_subject=$test_dir/../src/providers/digitalocean.sh
+admin_containerfile=$test_dir/../.oci/admin/Containerfile
 
 fail() {
 	printf '[ajo] [error] deploy test: %s\n' "$*" >&2
@@ -30,6 +31,8 @@ fail() {
 	fail 'packages/ajo-kit-server/deploy.sh is missing or unsafe'
 [ -f "$image_subject" ] && [ ! -L "$image_subject" ] ||
 	fail 'src/providers/digitalocean.sh is missing or unsafe'
+[ -f "$admin_containerfile" ] && [ ! -L "$admin_containerfile" ] ||
+	fail '.oci/admin/Containerfile is missing or unsafe'
 for required_command in awk grep mktemp printf rm sh; do
 	command -v "$required_command" >/dev/null 2>&1 ||
 		fail "required command not found: $required_command"
@@ -362,6 +365,12 @@ ok 'deploy prepares the log leaf so the admin mapped uid can read what conmon wr
 grep -Fqx 'USER 1000:1000' "$test_dir/../.oci/base/Containerfile" ||
 	fail 'the base image does not pin USER 1000:1000, so the log grant misses its gid'
 ok 'the base image runs tenants as 1000:1000 so the log grant lands'
+
+admin_production_envs=$(awk '$0 == "ENV NODE_ENV=production" { count++ } END { print count + 0 }' \
+	"$admin_containerfile") || fail 'cannot inspect the admin OCI Containerfile'
+[ "$admin_production_envs" -eq 1 ] ||
+	fail "the admin OCI Containerfile must contain exactly one literal ENV NODE_ENV=production, found $admin_production_envs"
+ok 'the admin OCI image explicitly selects the engine production mode'
 
 # The typed-ops capability is a mount, not a flag the host-side agent could be
 # talked into. A plain deploy must not carry it -- an App that never asked has
