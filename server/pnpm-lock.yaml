@@ -20,8 +20,8 @@ importers:
         specifier: 0.1.5
         version: 0.1.5(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))
       ajo-kit-auth:
-        specifier: 0.3.0
-        version: 0.3.0(ajo-kit@0.1.5(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0)))
+        specifier: 0.4.0
+        version: 0.4.0(ajo-kit@0.1.5(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0)))
       ajo-kit-mail:
         specifier: 0.1.2
         version: 0.1.2(ajo-kit@0.1.5(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0)))
@@ -512,8 +512,8 @@ packages:
     peerDependencies:
       ajo: ^0.1.35
 
-  ajo-kit-auth@0.3.0:
-    resolution: {integrity: sha512-7cVIYIcYsGE6Rp+MF037b8s9E3y/W1xtnoFCXdqYWbaLVpVkEIdakAM0lwNLLjd69xAxBzSY9LgJ5mHSXN5QNg==}
+  ajo-kit-auth@0.4.0:
+    resolution: {integrity: sha512-uur9GScMaGJX8n5w1ECgy+3xCo+Wv6xbr2mM2ya6IOio3U+6N2SpmZLkGCtiEl9KD9qGfK5VILnnIqLZN2bcBw==}
     engines: {node: '>=22.18.0'}
     peerDependencies:
       ajo-kit: ^0.1.5
@@ -1580,7 +1580,7 @@ snapshots:
     dependencies:
       ajo: 0.1.35
 
-  ajo-kit-auth@0.3.0(ajo-kit@0.1.5(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))):
+  ajo-kit-auth@0.4.0(ajo-kit@0.1.5(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))):
     dependencies:
       ajo-kit: 0.1.5(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))
       argon2: 0.44.0
