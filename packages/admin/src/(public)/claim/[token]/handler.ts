@@ -6,15 +6,14 @@
 //
 // A ceremony that dies between the two does not strand the account: the
 // invitation stays presentable while its account has no credential (the
-// re-entry window invite.ts owns), and the window closes for good with the
-// first credential.
+// re-entry window the auth package owns), and the window closes for good
+// with the first credential.
 
 import * as auth from 'ajo-kit-auth'
 import type { Head, Request, Response } from 'ajo-kit'
 import { Failure, ip } from 'ajo-kit'
 import { email, maxLength, object, optional, parse, pipe, string, trim } from 'ajo-kit/validate'
 import { db } from '../../../data'
-import * as invite from '../../../invite'
 
 const Claim = object({
 	name: optional(pipe(string(), trim(), maxLength(128)), ''),
@@ -26,7 +25,7 @@ export async function head(): Promise<Head> {
 }
 
 export async function page(req: Request) {
-	const found = await invite.get(req.params.token)
+	const found = await auth.invite.get(req.params.token)
 
 	return { invite: found && { role: found.role, name: found.name } }
 }
@@ -40,7 +39,7 @@ export const actions = {
 		auth.limit.hit(key)
 
 		const input = parse(Claim, req.body)
-		const user = await invite.accept(req.params.token, input)
+		const user = await auth.invite.accept(req.params.token, input)
 
 		if (user === null) throw new Failure(400, 'Invalid or expired invitation')
 
@@ -58,7 +57,7 @@ export const actions = {
 	},
 
 	verify: async (req: Request, res: Response) => {
-		const found = await invite.get(req.params.token)
+		const found = await auth.invite.get(req.params.token)
 
 		// user is set exactly when the invitation was accepted and its account
 		// still has no credential — the only state verify makes sense in.

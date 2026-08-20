@@ -7,7 +7,6 @@ import type { Bootstrap, Middleware } from 'ajo-kit'
 import { env, readText } from 'ajo-admin-host'
 import { attach, db, type DB } from './data'
 import { parseHostState, publicName } from './host'
-import * as invite from './invite'
 
 auth.configure(() => db())
 
@@ -72,7 +71,7 @@ export const bootstrap: Bootstrap<DB> = async ({ db: database }) => {
 	if (Number(accounts?.total ?? 0) !== 0) return
 
 	const pending = await database
-		.selectFrom('invitations')
+		.selectFrom('invites')
 		.select('id')
 		.where('accepted', 'is', null)
 		.where('revoked', 'is', null)
@@ -81,7 +80,7 @@ export const bootstrap: Bootstrap<DB> = async ({ db: database }) => {
 
 	if (pending) return
 
-	const plain = await invite.create({ role: 'owner' })
+	const plain = await auth.invite.create({ role: 'owner' })
 	console.log(`ajo_admin_bootstrap_invite\t/claim/${plain}`)
 }
 

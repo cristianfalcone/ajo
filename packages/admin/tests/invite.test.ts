@@ -1,44 +1,23 @@
-// The invitation lifecycle against a real database, including the root
-// bootstrap that now uses the same bundled invitation primitive.
+// The admin's consumption of the auth package's invitations: the bootstrap
+// mints through it, the project migration moves pending rows into it without
+// breaking outstanding claim links, and a team invitation attaches through
+// the team. The invitation mechanics themselves are the package's own suite.
 
 import { createHash, randomBytes } from 'node:crypto'
-import { readFileSync } from 'node:fs'
-import { fileURLToPath } from 'node:url'
 import { beforeAll, expect, test, vi } from 'vitest'
 import { migrate } from './database'
-
-const app = fileURLToPath(new URL('../', import.meta.url))
 
 process.env.DATABASE_PATH = ':memory:'
 
 const database = await import('ajo-kit/database')
 database.connect(':memory:')
 const { db } = await import('../src/data')
-const invite = await import('../src/invite')
+const { invite, team } = await import('ajo-kit-auth')
 const wares = await import('../src/wares')
 
 beforeAll(async () => {
 	await migrate(db())
 })
-
-// A registered credential is what closes the re-entry window; this is the
-// minimal legal row.
-const credential = (user: number) => db()
-	.insertInto('credentials')
-	.values({
-		id: `credential-${user}`,
-		user,
-		handle: 'handle',
-		key: 'key',
-		alg: -7,
-		counter: 0,
-		transports: null,
-		verified: null,
-		eligible: 0,
-		backed: 0,
-		last: null,
-	})
-	.execute()
 
 test('bootstrap mints one live Owner invitation and is idempotent', async () => {
 	const output = vi.spyOn(console, 'log').mockImplementation(() => undefined)
@@ -48,7 +27,7 @@ test('bootstrap mints one live Owner invitation and is idempotent', async () => 
 	await wares.bootstrap({ db: db(), config })
 
 	const pending = await db()
-		.selectFrom('invitations')
+		.selectFrom('invites')
 		.select(['role', 'accepted', 'revoked'])
 		.where('role', '=', 'owner')
 		.execute()
@@ -59,80 +38,26 @@ test('bootstrap mints one live Owner invitation and is idempotent', async () => 
 	output.mockRestore()
 })
 
-test('a minted invitation resolves and a foreign token does not', async () => {
-	const plain = await invite.create({ role: 'owner', name: 'The Owner' })
+// The move must not break an outstanding claim link: the token protocol and
+// stored hashes are identical on both sides, so a row copied by 0003_invites
+// keeps redeeming through the package.
+test('the migration carries a pending legacy invitation across, link intact', async () => {
+	const { Kysely, SqliteDialect } = await import('kysely')
+	const { default: Database } = await import('better-sqlite3')
+	const fresh = new Kysely<any>({ dialect: new SqliteDialect({ database: new Database(':memory:') }) })
 
-	expect(plain).toMatch(/^ajoinv_[A-Za-z0-9_-]{43}$/)
-	expect(await invite.get(plain)).toEqual({ role: 'owner', name: 'The Owner', user: null })
-	expect(await invite.get('not-a-token')).toBeNull()
-})
+	// The exact boot replay of a pre-move database: plugin migrations first
+	// (name order), then the project's, stopping short of the move itself.
+	await migrate(fresh, { until: '0002_teams' })
 
-test('accepting creates the account with its role and normalized email', async () => {
-	const plain = await invite.create({ role: 'owner' })
-	const user = await invite.accept(plain, { name: ' Cris ', email: ' Owner@Example.DEV ' })
-
-	expect(user).toBeTypeOf('number')
-
-	const account = await db()
-		.selectFrom('users')
-		.select(['name', 'email', 'password'])
-		.where('id', '=', user!)
-		.executeTakeFirstOrThrow()
-
-	expect(account).toEqual({ name: 'Cris', email: 'owner@example.dev', password: null })
-
-	const role = await db()
-		.selectFrom('members')
-		.innerJoin('roles', 'roles.id', 'members.role')
-		.select('roles.name')
-		.where('members.user', '=', user!)
-		.executeTakeFirstOrThrow()
-
-	expect(role.name).toBe('owner')
-})
-
-test('the re-entry window: accepted stays presentable until a credential lands', async () => {
-	const plain = await invite.create({ role: 'owner' })
-	const user = await invite.accept(plain, { name: 'A', email: 'reentry@example.dev' })
-
-	// The ceremony died; the same token names the same account again, and the
-	// second submission's fields do not overwrite the first's.
-	expect(await invite.get(plain)).toEqual({ role: 'owner', name: '', user })
-	expect(await invite.accept(plain, { name: 'B', email: 'other@example.dev' })).toBe(user)
-
-	const account = await db()
-		.selectFrom('users')
-		.select('email')
-		.where('id', '=', user!)
-		.executeTakeFirstOrThrow()
-	expect(account.email).toBe('reentry@example.dev')
-
-	// The first credential closes the window for good.
-	await credential(user!)
-	expect(await invite.get(plain)).toBeNull()
-	expect(await invite.accept(plain, { name: 'C', email: 'third@example.dev' })).toBeNull()
-})
-
-test('expiry and revocation both kill a token', async () => {
-	const expired = await invite.create({ role: 'owner', ttl: -1000 })
-	expect(await invite.get(expired)).toBeNull()
-	expect(await invite.accept(expired, { name: '', email: 'late@example.dev' })).toBeNull()
-
-	const revoked = await invite.create({ role: 'owner' })
-	await invite.revoke(invite.identity(revoked))
-	expect(await invite.get(revoked)).toBeNull()
-})
-
-test('a token minted the bootstrap way redeems through this module', async () => {
-	// A wire-compatible token created outside the module still redeems.
 	const plain = 'ajoinv_' + randomBytes(32).toString('base64url')
-
-	await db()
+	await fresh
 		.insertInto('invitations')
 		.values({
 			id: createHash('sha256').update(plain).digest('hex'),
 			role: 'owner',
-			name: '',
+			name: 'Carried Over',
+			team: null,
 			expiry: new Date(Date.now() + 60_000).toISOString(),
 			accepted: null,
 			acceptor: null,
@@ -140,16 +65,33 @@ test('a token minted the bootstrap way redeems through this module', async () =>
 		})
 		.execute()
 
-	expect(await invite.get(plain)).toEqual({ role: 'owner', name: '', user: null })
-})
+	const { up: moved } = await import('../db/migrations/0003_invites')
+	await moved(fresh)
 
-test('bootstrap delegates to the one token primitive in the engine bundle', () => {
-	const module = readFileSync(`${app}src/invite.ts`, 'utf8')
-	const bootstrap = readFileSync(`${app}src/wares.ts`, 'utf8')
+	const carried = await fresh
+		.selectFrom('invites')
+		.select(['id', 'role', 'name', 'email', 'inviter', 'accepted', 'revoked'])
+		.executeTakeFirstOrThrow()
+	expect(carried).toEqual({
+		id: createHash('sha256').update(plain).digest('hex'),
+		role: 'owner',
+		name: 'Carried Over',
+		email: null,
+		inviter: null,
+		accepted: null,
+		revoked: null,
+	})
 
-	expect(module).toContain("'ajoinv_' + randomBase64Url(32)")
-	expect(module).toContain('sha256Hex(token)')
-	expect(bootstrap).toContain("invite.create({ role: 'owner' })")
+	// The legacy table is gone — the copy is a move, not a fork.
+	const tables = await fresh
+		.selectFrom('sqlite_master')
+		.select('name')
+		.where('type', '=', 'table')
+		.where('name', '=', 'invitations')
+		.execute()
+	expect(tables).toEqual([])
+
+	await fresh.destroy()
 })
 
 // The attachment point is the scope: a team invitation joins the acceptor to
@@ -157,7 +99,6 @@ test('bootstrap delegates to the one token primitive in the engine bundle', () =
 // keeps landing in members. The auth guards read authority from where the
 // row lives, so a swapped attachment would silently widen or void a grant.
 test('accepting a team invitation attaches through the team, never globally', async () => {
-	const { team } = await import('ajo-kit-auth')
 	const crew = await team.create('invited-crew')
 	const token = await invite.create({ role: 'developer', team: crew })
 

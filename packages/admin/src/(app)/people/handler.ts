@@ -4,12 +4,11 @@
 // returns it and the row never held it; what the table lists is the hash,
 // which is an identity, not a credential.
 
-import { team } from 'ajo-kit-auth'
+import { invite, team } from 'ajo-kit-auth'
 import type { ActionContext, Head, Request, Response } from 'ajo-kit'
 import { Failure } from 'ajo-kit'
 import { maxLength, minLength, number, object, optional, parse, pipe, string, transform, trim } from 'ajo-kit/validate'
 import { db } from '../../data'
-import * as invite from '../../invite'
 
 // A team id from the wire must be a positive integer before it ever meets
 // the database — a float or a negative is a malformed request, not a lookup.
@@ -55,7 +54,6 @@ export type Pending = {
 	role: string
 	name: string
 	team: number | null
-	created: string | null
 	expiry: string
 }
 
@@ -74,7 +72,6 @@ export async function head(): Promise<Head> {
 export async function page(req: Request) {
 	req.track?.('people')
 
-	const now = new Date().toISOString()
 	const [users, memberships, scoped, credentials, invitations, teams] = await Promise.all([
 		db().selectFrom('users').select(['id', 'name', 'email', 'created']).orderBy('created').execute(),
 		db()
@@ -92,14 +89,7 @@ export async function page(req: Request) {
 			.select(({ fn }) => ['user', fn.count<number>('id').as('total')])
 			.groupBy('user')
 			.execute(),
-		db()
-			.selectFrom('invitations')
-			.select(['id', 'role', 'name', 'team', 'created', 'expiry'])
-			.where('accepted', 'is', null)
-			.where('revoked', 'is', null)
-			.where('expiry', '>=', now)
-			.orderBy('created')
-			.execute(),
+		invite.list(),
 		team.list(),
 	])
 
@@ -127,7 +117,7 @@ export async function page(req: Request) {
 			passkeys: passkeys.get(user.id) ?? 0,
 			created: user.created,
 		})),
-		invitations: invitations satisfies Pending[],
+		invitations: invitations.map(({ id, role, name, team, expiry }): Pending => ({ id, role, name, team, expiry })),
 		teams: crews,
 	}
 }

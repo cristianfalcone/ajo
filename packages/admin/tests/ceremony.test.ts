@@ -18,7 +18,7 @@ const { db } = await import('../src/data')
 // Configures the auth store and the relying party — the same module the
 // server composes in front of every route.
 await import('../src/wares')
-const invite = await import('../src/invite')
+const { invite } = await import('ajo-kit-auth')
 const claim = await import('../src/(public)/claim/[token]/handler')
 const login = await import('../src/(public)/login/handler')
 

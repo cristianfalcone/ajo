@@ -15,8 +15,8 @@ const database = await import('ajo-kit/database')
 database.connect(':memory:')
 const { db } = await import('../src/data')
 await import('../src/wares')
-const { team } = await import('ajo-kit-auth')
-const invite = await import('../src/invite')
+
+const { invite, session, team } = await import('ajo-kit-auth')
 const people = await import('../src/(app)/people/handler')
 const { default: wares } = await import('../src/(app)/people/wares')
 const { default: Screen } = await import('../src/(app)/people/page')
@@ -74,7 +74,7 @@ test('the gate: people:manage passes, an empty ability set is refused by the kit
 test('the loader projects accounts with role and passkey count, and only live invitations', async () => {
 	const live = await invite.create({ role: 'developer', name: 'For Lucía' })
 	const spent = await invite.create({ role: 'developer' })
-	await invite.revoke(invite.identity(spent))
+	await invite.revoke(session.hash(spent))
 	await invite.create({ role: 'developer', ttl: -1000 })
 
 	const data = await people.page(request())
@@ -82,8 +82,8 @@ test('the loader projects accounts with role and passkey count, and only live in
 	const owner = data.accounts.find(person => person.email === 'owner@people.dev')
 	expect(owner).toMatchObject({ name: 'The Owner', role: 'owner', passkeys: 1 })
 
-	expect(data.invitations.map(pending => pending.id)).toContain(invite.identity(live))
-	expect(data.invitations.map(pending => pending.id)).not.toContain(invite.identity(spent))
+	expect(data.invitations.map(pending => pending.id)).toContain(session.hash(live))
+	expect(data.invitations.map(pending => pending.id)).not.toContain(session.hash(spent))
 	expect(data.invitations.every(pending => pending.expiry >= new Date().toISOString())).toBe(true)
 })
 
@@ -117,7 +117,7 @@ test('a developer invitation demands a real team; an owner one carries none', as
 test('revoking a pending invitation kills its token', async () => {
 	const minted = await people.actions.invite(request({ name: '', role: 'developer', team: crew }), respond, context) as { token: string }
 
-	await people.actions.revoke(request({ id: invite.identity(minted.token) }), respond, context)
+	await people.actions.revoke(request({ id: session.hash(minted.token) }), respond, context)
 
 	expect(await invite.get(minted.token)).toBeNull()
 })

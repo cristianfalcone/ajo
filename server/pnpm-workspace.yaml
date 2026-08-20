@@ -5,9 +5,11 @@ allowBuilds:
   argon2: true
   better-sqlite3: true
   esbuild: true
+overrides:
+  ajo-kit-auth: file:.tarballs/ajo-kit-auth-0.3.0.tgz
 minimumReleaseAgeExclude:
   - ajo-kit@0.1.1 || 0.1.2 || 0.1.3 || 0.1.4 || 0.1.5
-  - ajo-kit-auth@0.1.1 || 0.1.2 || 0.2.0
+  - ajo-kit-auth@0.1.1 || 0.1.2 || 0.2.0 || 0.3.0
   - ajo-kit-mail@0.1.1 || 0.1.2
   - ajo-cloves@0.1.1
   - ajo-ui-playa@0.1.1
