@@ -264,6 +264,9 @@ do
 		grep -Fq "$root_assertion" ||
 		fail "sealed root inspection omits $root_assertion"
 done
+printf '%s\n' "$inspect_root_body" |
+	grep -Fq 'usr/local/libexec/ajo/security-update' ||
+	fail 'sealed root inspection omits the security update helper'
 configure_root_body=$(function_body configure_root) ||
 	fail 'cannot inspect the sealed root configurator'
 printf '%s\n' "$configure_root_body" |
@@ -375,6 +378,7 @@ chown() {
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/renew-cert" | \
 				"$AJO_TEST_GUEST_ROOT/etc/periodic/daily/ajo-renew-cert" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/security-check" | \
+				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/security-update" | \
 				"$AJO_TEST_GUEST_ROOT/etc/periodic/daily/ajo-security-check" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/apps-projection" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/data-projection" | \
@@ -435,6 +439,7 @@ stat() {
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/renew-cert" | \
 				"$AJO_TEST_GUEST_ROOT/etc/periodic/daily/ajo-renew-cert" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/security-check" | \
+				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/security-update" | \
 				"$AJO_TEST_GUEST_ROOT/etc/periodic/daily/ajo-security-check")
 				file_mode=$("$real_stat" -c '%a' -- "$4") ||
 					return 1
@@ -1098,14 +1103,16 @@ grep -Fq 'ajo.ops.request/v1' "$ops_agent" ||
 	fail 'the ops agent does not pin its request schema'
 grep -Fq 'ajo.ops.result/v1' "$ops_agent" ||
 	fail 'the ops agent does not publish the versioned result schema'
-grep -Eq '^[[:space:]]*start \| stop \| restart \| remove \| activate\) ;;$' "$ops_agent" ||
-	fail 'the ops agent verb set is not the closed five'
+grep -Eq '^[[:space:]]*start \| stop \| restart \| remove \| activate \| update\) ;;$' "$ops_agent" ||
+	fail 'the ops agent verb set is not the closed six'
 grep -Fq 'refused verb_unknown' "$ops_agent" ||
 	fail 'the ops agent does not refuse unknown verbs by name'
 grep -Fq 'refused app_invalid' "$ops_agent" ||
 	fail 'the ops agent does not refuse malformed app names by name'
 grep -Fq 'refused container_unknown' "$ops_agent" ||
 	fail 'the ops agent does not refuse absent containers by name'
+grep -Fq 'refused host_only' "$ops_agent" ||
+	fail 'the ops agent does not confine host updates to the host literal'
 grep -Fq "*[!a-z0-9.-]* | [-.]* | *[-.] | *..* | *.-* | *-.*" "$ops_agent" ||
 	fail 'the ops agent does not hold app names to the deploy pattern'
 # Literal source text under test, not expansions here.
@@ -1162,7 +1169,148 @@ grep -Fq 'refused image_unknown' "$ops_agent" ||
 		fail 'the ops agent activate does not pin the image to the app own repository'
 	grep -Fq "*'/var/lib/ajo-ops/requests'*) ops_flag=--ops ;;" "$ops_agent" ||
 		fail 'the ops agent activate does not copy the capability from the mounts'
+	grep -Fq 'command_output=$(timeout 300 doas' "$ops_agent" ||
+		fail 'the ops agent does not bound the root security update'
+	grep -Fq '/usr/local/libexec/ajo/security-update)' "$ops_agent" ||
+		fail 'the ops agent does not execute the closed security update helper'
+	grep -Fq 'failed outcome_missing' "$ops_agent" ||
+		fail 'the ops agent does not reject an absent update outcome'
 }
+
+# Exercise the real request handler without starting its endless FIFO loop.
+# PATH fakes keep the root crossing deterministic: fake timeout proves the
+# bound, fake doas proves the absolute helper, and fake security-update owns
+# the final stdout token and exit status independently.
+ops_handle_library=$test_root/ops-handle.sh
+awk '
+	$0 == "handle() {" { capture = 1 }
+	capture { print }
+	capture && $0 == "}" { found = 1; exit }
+	END { exit found ? 0 : 1 }
+' "$ops_agent" > "$ops_handle_library" ||
+	fail 'cannot extract the ops agent request handler'
+ops_fake_bin=$test_root/ops-bin
+ops_fake_calls=$test_root/ops-calls
+ops_published=$test_root/ops-published
+mkdir -p "$ops_fake_bin"
+cat > "$ops_fake_bin/timeout" <<'AJO_FAKE_TIMEOUT'
+#!/bin/sh
+[ "$#" -ge 2 ] || exit 98
+printf 'timeout %s\n' "$*" >> "$AJO_FAKE_OPS_CALLS"
+[ "$1" = 300 ] || exit 98
+shift
+exec "$@"
+AJO_FAKE_TIMEOUT
+cat > "$ops_fake_bin/doas" <<'AJO_FAKE_DOAS'
+#!/bin/sh
+printf 'doas %s\n' "$*" >> "$AJO_FAKE_OPS_CALLS"
+[ "$#" -eq 1 ] &&
+	[ "$1" = /usr/local/libexec/ajo/security-update ] || exit 97
+exec security-update
+AJO_FAKE_DOAS
+cat > "$ops_fake_bin/security-update" <<'AJO_FAKE_SECURITY_UPDATE'
+#!/bin/sh
+printf 'security-update\n' >> "$AJO_FAKE_OPS_CALLS"
+if [ "${AJO_FAKE_UPDATE_OUTPUT+x}" = x ]; then
+	printf '%s\n' "$AJO_FAKE_UPDATE_OUTPUT"
+fi
+exit "${AJO_FAKE_UPDATE_STATUS:-0}"
+AJO_FAKE_SECURITY_UPDATE
+chmod 0755 \
+	"$ops_fake_bin/timeout" \
+	"$ops_fake_bin/doas" \
+	"$ops_fake_bin/security-update"
+
+run_ops_update() {
+	request_line=$1
+	: > "$ops_fake_calls"
+	: > "$ops_published"
+	set +e
+	(
+		PATH=$ops_fake_bin:$PATH
+		export PATH
+		AJO_FAKE_OPS_CALLS=$ops_fake_calls
+		export AJO_FAKE_OPS_CALLS AJO_FAKE_UPDATE_OUTPUT AJO_FAKE_UPDATE_STATUS
+		# shellcheck source=/dev/null
+		. "$ops_handle_library"
+		# Used by the sourced request handler.
+		# shellcheck disable=SC2034
+		tab=$(printf '\t')
+		# Called by the sourced request handler.
+		# shellcheck disable=SC2329
+		publish() {
+			printf 'id\t%s\nverb\t%s\napp\t%s\nstatus\t%s\ndetail\t%s\n' \
+				"$1" "$2" "$3" "$4" "$5" > "$ops_published"
+		}
+		handle "$request_line"
+	) > "$test_root/ops-out" 2> "$test_root/ops-err"
+	ops_handle_status=$?
+	set -e
+	[ "$ops_handle_status" -eq 0 ] ||
+		fail "ops update handler exited $ops_handle_status"
+}
+
+AJO_FAKE_UPDATE_OUTPUT=unused
+AJO_FAKE_UPDATE_STATUS=0
+request_line=$(printf 'ajo.ops.request/v1\tupdate-app-grammar\tupdate\tHost')
+run_ops_update "$request_line"
+grep -Fqx "$(printf 'status\trefused')" "$ops_published" ||
+	fail 'the update verb did not publish refused for a malformed App'
+grep -Fqx "$(printf 'detail\tapp_invalid')" "$ops_published" ||
+	fail 'the update verb bypassed the common App grammar'
+[ ! -s "$ops_fake_calls" ] ||
+	fail 'the update verb crossed to root before enforcing the App grammar'
+
+request_line=$(printf 'ajo.ops.request/v1\tupdate-host-only\tupdate\tadmin')
+run_ops_update "$request_line"
+grep -Fqx "$(printf 'status\trefused')" "$ops_published" ||
+	fail 'the update verb did not publish refused for an App'
+grep -Fqx "$(printf 'detail\thost_only')" "$ops_published" ||
+	fail 'the update verb refused an App with the wrong message'
+[ ! -s "$ops_fake_calls" ] ||
+	fail 'the update verb crossed to root before enforcing host_only'
+
+request_line=$(printf 'ajo.ops.request/v1\tupdate-arity\tupdate\thost\textra')
+run_ops_update "$request_line"
+grep -Fqx "$(printf 'status\trefused')" "$ops_published" ||
+	fail 'the update verb did not publish refused for an argument'
+grep -Fqx "$(printf 'detail\textra_fields')" "$ops_published" ||
+	fail 'the update verb refused its argument with the wrong message'
+[ ! -s "$ops_fake_calls" ] ||
+	fail 'the update verb crossed to root before enforcing its arity'
+
+AJO_FAKE_UPDATE_OUTPUT='[ajo] security-update: applied two packages
+applied_2_reboot_recommended'
+AJO_FAKE_UPDATE_STATUS=0
+request_line=$(printf 'ajo.ops.request/v1\tupdate-ok\tupdate\thost')
+run_ops_update "$request_line"
+grep -Fqx "$(printf 'status\tok')" "$ops_published" ||
+	fail 'a successful security update did not publish ok'
+grep -Fqx "$(printf 'detail\tapplied_2_reboot_recommended')" "$ops_published" ||
+	fail 'a successful security update did not publish its last stdout token'
+grep -Fqx 'timeout 300 doas /usr/local/libexec/ajo/security-update' \
+	"$ops_fake_calls" ||
+	fail 'the update verb did not cross the bounded root helper exactly'
+grep -Fqx 'security-update' "$ops_fake_calls" ||
+	fail 'the fake root crossing did not reach security-update'
+
+AJO_FAKE_UPDATE_OUTPUT=failed_podman
+AJO_FAKE_UPDATE_STATUS=7
+request_line=$(printf 'ajo.ops.request/v1\tupdate-failed\tupdate\thost')
+run_ops_update "$request_line"
+grep -Fqx "$(printf 'status\tfailed')" "$ops_published" ||
+	fail 'a failed security update did not publish failed'
+grep -Fqx "$(printf 'detail\tfailed_podman')" "$ops_published" ||
+	fail 'a failed security update did not publish its last stdout token'
+
+AJO_FAKE_UPDATE_OUTPUT=
+AJO_FAKE_UPDATE_STATUS=0
+request_line=$(printf 'ajo.ops.request/v1\tupdate-empty\tupdate\thost')
+run_ops_update "$request_line"
+grep -Fqx "$(printf 'status\tfailed')" "$ops_published" ||
+	fail 'an empty security update outcome did not publish failed'
+grep -Fqx "$(printf 'detail\toutcome_missing')" "$ops_published" ||
+	fail 'an empty security update outcome was not refused by name'
 
 # The one launcher itself: exists, executable, and the ONLY run line in the
 # image -- the agent and deploy.sh both exec it, so a second podman run
@@ -1675,6 +1823,61 @@ grep -Fq 'fail_closed source_unparseable' "$security_source" ||
 grep -Fq '/usr/local/libexec/ajo/security-check' \
 	"$guest_root/etc/periodic/daily/ajo-security-check" ||
 	fail 'the daily hook does not call the security check'
+
+# The Owner-triggered live updater is a closed root helper: it consumes only
+# a ready projection, validates every command-line field, deduplicates in row
+# order, and asks apk for at least the named fixed version. It never performs
+# a host-wide upgrade or reboots the host itself.
+security_update_source=$guest_root/usr/local/libexec/ajo/security-update
+[ -f "$security_update_source" ] &&
+	[ ! -L "$security_update_source" ] &&
+	[ -x "$security_update_source" ] ||
+	fail 'sealed image security update helper is missing or unsafe'
+assert_mode "$security_update_source" 755
+grep -Fq "expected_schema=\$(printf 'schema\\tajo.security.state/v1')" \
+	"$security_update_source" ||
+	fail 'the security update does not pin the projection schema'
+grep -Fq 'security projection is missing:' "$security_update_source" ||
+	fail 'the security update does not fail closed on a missing projection'
+grep -Fq 'security projection is unreadable:' "$security_update_source" ||
+	fail 'the security update does not fail closed on an unreadable projection'
+# Literal helper source under test, not expansions here.
+# shellcheck disable=SC2016
+{
+	grep -Fq '[ "$projection_result" = ready ]' "$security_update_source" ||
+		fail 'the security update accepts a degraded projection'
+	grep -Fq "'' | -* | *[!a-z0-9._+-]*) return 1 ;;" \
+		"$security_update_source" ||
+		fail 'the security update does not hold package names to their grammar'
+	grep -Fq "'' | [!A-Za-z0-9]* | *[!A-Za-z0-9._-]*) return 1 ;;" \
+		"$security_update_source" ||
+		fail 'the security update does not hold fixed versions to their grammar'
+	grep -Fq 'case " $seen_packages " in' "$security_update_source" ||
+		fail 'the security update does not deduplicate packages in finding order'
+	grep -Fq 'apk add --no-progress "$package>=$fixed"' "$security_update_source" ||
+		fail 'the security update does not request at least the projected fix'
+	grep -Fq "printf 'failed_%s\\n' \"\$outcome_package\"" \
+		"$security_update_source" ||
+		fail 'the security update does not publish the failed package outcome'
+	grep -Fq 'rc-service nginx restart' "$security_update_source" ||
+		fail 'the security update does not restart an upgraded nginx'
+	grep -Fq '/usr/local/libexec/ajo/security-check' "$security_update_source" ||
+		fail 'the security update does not refresh the security projection'
+}
+if grep -Eq '(^|[[:space:]/])apk[[:space:]]+upgrade([[:space:]]|$)' \
+	"$security_update_source"
+then
+	fail 'the security update contains a blind apk upgrade'
+fi
+for reboot_package in musl busybox openrc linux-virt apk-tools; do
+	grep -Fq "$reboot_package" "$security_update_source" ||
+		fail "the security update omits reboot advice for $reboot_package"
+done
+grep -Fq 'applied_%s_reboot_recommended' "$security_update_source" ||
+	fail 'the security update does not publish reboot advice in its outcome'
+grep -Fq 'security re-check failed; the daily run will retry' \
+	"$security_update_source" ||
+	fail 'the security update does not downgrade a re-check failure to warning'
 
 # Surviving a reboot (cgroups experiment, 2026-08-08): podman's boot-scoped
 # state must live on a filesystem that dies with the boot, or a rebooted

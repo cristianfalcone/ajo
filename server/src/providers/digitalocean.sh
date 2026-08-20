@@ -2432,15 +2432,16 @@ configure_ops_agent() {
 # The typed operations agent. One FIFO in, one projection out, a closed verb
 # set in between. One request is one TSV line:
 #
-#     ajo.ops.request/v1 <tab> id <tab> verb <tab> app
+#     ajo.ops.request/v1 <tab> id <tab> verb <tab> app [<tab> argument]
 #
 # Everything that is not exactly that -- wrong schema, malformed id, a verb
-# outside the set, an app that is not a container here -- publishes `refused`
-# with its reason and executes nothing. No argument this shell received is
-# passed to podman without matching a strict pattern first, and the result is
-# published by rename so no reader ever sees half of one. Start and restart
-# cross through the same closed root boundary app-launch uses; podman state
-# itself remains the operator's.
+# outside the set, or an app that is neither a container here nor the `host`
+# target reserved for update -- publishes `refused` with its reason and
+# executes nothing. No argument this shell received is passed to podman
+# without matching a strict pattern first, and the result is published by
+# rename so no reader ever sees half of one. Start and restart cross through
+# the same closed root boundary app-launch uses; podman state itself remains
+# the operator's.
 set -u
 LC_ALL=C
 export LC_ALL
@@ -2509,7 +2510,7 @@ handle() {
 		return 0
 	}
 	case $verb in
-		start | stop | restart | remove | activate) ;;
+		start | stop | restart | remove | activate | update) ;;
 		*)
 			publish "$id" - - refused verb_unknown
 			return 0
@@ -2545,6 +2546,31 @@ handle() {
 			publish "$id" "$verb" "$app" refused extra_fields
 			return 0
 		}
+	fi
+	if [ "$verb" = update ]; then
+		[ "$app" = host ] || {
+			publish "$id" "$verb" "$app" refused host_only
+			return 0
+		}
+		# Package fetches ride the network. Bound the whole root operation to
+		# five minutes so a stalled repository cannot hold the agent forever.
+		update_status=0
+		command_output=$(timeout 300 doas \
+			/usr/local/libexec/ajo/security-update) || update_status=$?
+		command_detail=$(printf '%s\n' "$command_output" | tail -n 1)
+		case $command_detail in
+			'' | *[!a-z0-9_.-]*)
+				publish "$id" "$verb" "$app" failed outcome_missing
+				;;
+			*)
+				if [ "$update_status" -eq 0 ]; then
+					publish "$id" "$verb" "$app" ok "$command_detail"
+				else
+					publish "$id" "$verb" "$app" failed "$command_detail"
+				fi
+				;;
+		esac
+		return 0
 	fi
 	podman container exists "$app" 2>/dev/null || {
 		publish "$id" "$verb" "$app" refused container_unknown
@@ -3412,6 +3438,223 @@ AJO_SECURITY_CHECK
 	set_guest_file_mode "$security_path" 0755
 	"$BUSYBOX" ash -n "$security_path" ||
 		die 'guest security check executable has invalid ash syntax'
+
+	security_update_path=$mount_dir/usr/local/libexec/ajo/security-update
+	[ ! -L "$security_update_path" ] ||
+		die 'guest security update path is a symlink'
+	cat > "$security_update_path" <<'AJO_SECURITY_UPDATE'
+#!/bin/sh
+# Apply only the fixed package versions named by the ready security
+# projection. This is the live interim between sealed image releases: the
+# next image still reconciles the durable package set from its reviewed lock.
+set -u
+
+LC_ALL=C
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export LC_ALL PATH
+
+state_path=/var/lib/ajo-state/security/security.tsv
+tab=$(printf '\t')
+packages_path=
+
+log() {
+	printf '[ajo] %s\n' "$*"
+}
+
+error() {
+	printf '[ajo] [error] %s\n' "$*" >&2
+}
+
+warning() {
+	printf '[ajo] [warning] %s\n' "$*" >&2
+}
+
+fail() {
+	error "security-update: $1"
+	exit 1
+}
+
+# Invoked by the EXIT trap.
+# shellcheck disable=SC2329
+cleanup() {
+	[ -z "$packages_path" ] || /bin/busybox rm -f -- "$packages_path"
+}
+trap cleanup EXIT
+
+valid_package() {
+	case $1 in
+		'' | -* | *[!a-z0-9._+-]*) return 1 ;;
+		*) return 0 ;;
+	esac
+}
+
+valid_version() {
+	version_value=$1
+	case $version_value in
+		'' | [!A-Za-z0-9]* | *[!A-Za-z0-9._-]*) return 1 ;;
+	esac
+	version_base=${version_value%-r*}
+	version_revision=${version_value##*-r}
+	[ "$version_base" != "$version_value" ] || return 1
+	case $version_base in
+		'' | [!A-Za-z0-9]* | *[!A-Za-z0-9._-]* | *[._-]) return 1 ;;
+	esac
+	case $version_revision in
+		'' | *[!0-9]*) return 1 ;;
+		*) return 0 ;;
+	esac
+}
+
+[ -e "$state_path" ] ||
+	fail "security projection is missing: $state_path"
+[ -f "$state_path" ] ||
+	fail "security projection is not a regular file: $state_path"
+[ -r "$state_path" ] ||
+	fail "security projection is unreadable: $state_path"
+exec 3< "$state_path" ||
+	fail "security projection is unreadable: $state_path"
+IFS= read -r projection_schema <&3 ||
+	fail 'security projection has no schema row'
+expected_schema=$(printf 'schema\tajo.security.state/v1')
+[ "$projection_schema" = "$expected_schema" ] ||
+	fail "security projection schema is invalid: '$projection_schema'"
+
+packages_path=$(/bin/busybox mktemp /tmp/ajo-security-update.XXXXXX) ||
+	fail 'cannot stage the package set'
+seen_packages=
+package_count=0
+line_number=1
+while IFS= read -r projection_row <&3 || [ -n "$projection_row" ]; do
+	line_number=$((line_number + 1))
+	case $line_number in
+		2)
+			generated_prefix=generated$tab
+			case $projection_row in
+				"$generated_prefix"*) generated=${projection_row#"$generated_prefix"} ;;
+				*) fail 'security projection row 2 is not generated' ;;
+			esac
+			case $generated in
+				'' | *[!0-9]*) fail 'security projection generated value is invalid' ;;
+			esac
+			;;
+		3)
+			result_prefix=result$tab
+			case $projection_row in
+				"$result_prefix"*) projection_result=${projection_row#"$result_prefix"} ;;
+				*) fail 'security projection row 3 is not result' ;;
+			esac
+			case $projection_result in
+				*"$tab"*) fail 'security projection result row has extra fields' ;;
+			esac
+			[ "$projection_result" = ready ] ||
+				fail "security projection result is '$projection_result', expected ready"
+			;;
+		4)
+			reason_prefix=reason$tab
+			case $projection_row in
+				"$reason_prefix"*) projection_reason=${projection_row#"$reason_prefix"} ;;
+				*) fail 'security projection row 4 is not reason' ;;
+			esac
+			case $projection_reason in
+				*"$tab"*) fail 'security projection reason row has extra fields' ;;
+			esac
+			;;
+		*)
+			row_ifs=$IFS
+			IFS=$tab
+			set -f
+			# shellcheck disable=SC2086
+			set -- $projection_row
+			set +f
+			IFS=$row_ifs
+			[ "$#" -eq 5 ] && [ "$1" = finding ] ||
+				fail "security projection finding row $line_number is malformed"
+			package=$2
+			installed=$3
+			fixed=$4
+			cve=$5
+			: "$installed" "$cve"
+			valid_package "$package" ||
+				fail "security projection finding row $line_number has invalid package '$package'"
+			valid_version "$fixed" ||
+				fail "security projection finding row $line_number has invalid fixed version '$fixed'"
+			case " $seen_packages " in
+				*" $package "*) continue ;;
+			esac
+			seen_packages="$seen_packages $package"
+			/bin/busybox printf '%s\t%s\n' "$package" "$fixed" >> "$packages_path" ||
+				fail 'cannot stage the package set'
+			package_count=$((package_count + 1))
+			;;
+	esac
+done
+exec 3<&-
+[ "$line_number" -ge 4 ] ||
+	fail "security projection is truncated after row $line_number"
+
+if [ "$package_count" -eq 0 ]; then
+	printf 'no_findings\n'
+	exit 0
+fi
+
+nginx_updated=false
+reboot_recommended=false
+applied_count=0
+while IFS="$tab" read -r package fixed; do
+	log "security-update: applying $package >= $fixed"
+	if apk add --no-progress "$package>=$fixed"; then
+		applied_count=$((applied_count + 1))
+	else
+		apk_status=$?
+		error "security-update: apk failed for $package >= $fixed with exit $apk_status"
+		# Package names may contain '+', but result detail tokens may not.
+		outcome_package=$(printf '%s' "$package" | /bin/busybox tr '+' '-')
+		printf 'failed_%s\n' "$outcome_package"
+		exit "$apk_status"
+	fi
+	case $package in
+		nginx) nginx_updated=true ;;
+	esac
+	case $package in
+		musl | busybox | openrc | linux-virt | apk-tools)
+			reboot_recommended=true
+			;;
+	esac
+done < "$packages_path"
+
+restart_failed=false
+if [ "$nginx_updated" = true ]; then
+	if rc-service nginx restart; then
+		log 'security-update: restarted nginx'
+	else
+		restart_status=$?
+		error "security-update: nginx restart failed with exit $restart_status"
+		restart_failed=true
+	fi
+fi
+
+if /usr/local/libexec/ajo/security-check; then
+	:
+else
+	warning 'security-update: security re-check failed; the daily run will retry'
+fi
+
+if [ "$restart_failed" = true ]; then
+	printf 'failed_nginx_restart\n'
+	exit 1
+fi
+if [ "$reboot_recommended" = true ]; then
+	printf 'applied_%s_reboot_recommended\n' "$applied_count"
+else
+	printf 'applied_%s\n' "$applied_count"
+fi
+exit 0
+AJO_SECURITY_UPDATE
+	chown 0:0 "$security_update_path" ||
+		die 'cannot own the guest security update executable'
+	set_guest_file_mode "$security_update_path" 0755
+	"$BUSYBOX" ash -n "$security_update_path" ||
+		die 'guest security update executable has invalid ash syntax'
 
 	security_periodic_path=$mount_dir/etc/periodic/daily/ajo-security-check
 	[ ! -L "$security_periodic_path" ] ||
@@ -8485,6 +8728,7 @@ inspect_root() {
 		usr/local/libexec/ajo/app-boundary \
 		usr/local/libexec/ajo/backup-connect \
 		usr/local/libexec/ajo/backup-kit \
+		usr/local/libexec/ajo/security-update \
 		usr/bin/podman \
 		usr/sbin/nginx \
 		usr/bin/acme-client
