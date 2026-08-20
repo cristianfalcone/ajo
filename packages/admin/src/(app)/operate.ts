@@ -24,10 +24,18 @@ export const operate = async (req: Request) => {
 
 	const input = parse(Operate, req.body)
 
-	// The subject is the App, never the environment: a team that holds
-	// app:blog operates blog, staging.blog and every preview of it. Global
-	// grants (the owner's *) pass without touching teams.
-	await auth.admit(req, `app:${baseOf(input.app)}`, 'apps:operate')
+	// update is host-scoped: applying security fixes is the operator's act,
+	// so the check is the GLOBAL authorize, never the subject-scoped admit —
+	// a team claiming an App named `host` must not reach the host itself.
+	if (input.verb === 'update') {
+		if (input.app !== 'host') throw new Failure(400, 'update targets the host')
+		auth.authorize(req, 'apps:operate')
+	} else {
+		// The subject is the App, never the environment: a team that holds
+		// app:blog operates blog, staging.blog and every preview of it. Global
+		// grants (the owner's *) pass without touching teams.
+		await auth.admit(req, `app:${baseOf(input.app)}`, 'apps:operate')
+	}
 
 	// remove is the first irreversible verb, so it alone demands the typed
 	// name — enforced here, where no client rendering its own button can

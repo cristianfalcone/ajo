@@ -435,10 +435,33 @@ const AppsTable = ({ self, apps, reported, operable, busy, run, remove, ports, c
 // — so this card is where a broken channel becomes visible: the last send's
 // outcome wears its classified code, and an unconfigured channel says so
 // instead of pretending mail could leave.
-const Alerts = ({ view }: { view?: Data['alerts'] }) => {
-	if (!view) return null
+const Alerts: Stateful<{ view?: Data['alerts']; operable?: boolean }> = function* (args) {
 
-	return (
+	const operate = action<{ id?: string }>('operate')
+	let applying = false
+
+	// The one host-scoped verb: upgrade exactly the packages the security
+	// projection names, on the Owner's click. The button exists only where
+	// the operator's channel travels — a scoped viewer's card never has it.
+	const apply = async () => {
+		applying = true
+		this.next()
+		try {
+			await operate.invoke({ verb: 'update', app: 'host' })
+		} finally {
+			applying = false
+			this.next()
+		}
+	}
+
+	for (args of this) {
+		const { view, operable } = args
+		if (!view) {
+			yield null
+			continue
+		}
+
+		yield (
 		<Card>
 			<CardHeader>
 				<CardTitle>Alerts</CardTitle>
@@ -457,6 +480,11 @@ const Alerts = ({ view }: { view?: Data['alerts'] }) => {
 							<Chip variant={view.sent.ok ? 'success' : 'danger'}>
 								{view.sent.ok ? 'last mail sent' : `last mail failed: ${view.sent.code ?? 'unknown'}`}
 							</Chip>
+						)}
+						{operable && view.incidents.some(incident => incident.key === 'security') && (
+							<Button type="button" size="sm" disabled={applying} set:onclick={apply}>
+								{applying ? 'Applying…' : 'Apply security fixes'}
+							</Button>
 						)}
 					</div>
 				)}
@@ -494,7 +522,8 @@ const Alerts = ({ view }: { view?: Data['alerts'] }) => {
 				)}
 			</CardContent>
 		</Card>
-	)
+		)
+	}
 }
 
 const Metric = ({ label, value, sub, note, children }: {
@@ -738,7 +767,7 @@ export default ({ data }: PageArgs<Data>) => !data ? (
 			site={data && data.host.kind === 'ok' ? publicName(data.host.record.hostname) : undefined}
 		/>
 
-		<Alerts view={data?.alerts} />
+		<Alerts view={data?.alerts} operable={data?.operable} />
 
 		<TypographyH3>Not running</TypographyH3>
 		<Table>

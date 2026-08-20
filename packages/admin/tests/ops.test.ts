@@ -174,3 +174,57 @@ test('the operate action carries the activate tag through, and 400s a bad one', 
 	const sent = await attempt({ verb: 'activate', app: 'demo', arg: 'v100' }) as { id: string }
 	expect(readFileSync(wire, 'utf8')).toContain(`\t${sent.id}\tactivate\tdemo\tv100\n`)
 })
+
+// The one host-scoped verb: update targets the literal `host` and answers to
+// the GLOBAL grant alone — a team claiming an App that happens to be named
+// `host` holds the App, never the machine. The wire line and both refusal
+// walls are pinned here; the agent enforces the same equality on its side.
+test('update targets the host under the global grant, and only the host', async () => {
+	const sent = await handler.actions.operate({
+		user: { id: 1, abilities: ['*'] },
+		body: { verb: 'update', app: 'host' },
+	} as never) as { id: string }
+
+	expect(sent.id).toMatch(/^[0-9a-f]{16}$/)
+	expect(readFileSync(wire, 'utf8')).toContain(`\t${sent.id}\tupdate\thost\n`)
+
+	try {
+		await handler.actions.operate({ user: { id: 1, abilities: ['*'] }, body: { verb: 'update', app: 'demo' } } as never)
+		throw new Error('expected a refusal')
+	} catch (error) {
+		expect((error as { status?: number }).status).toBe(400)
+		expect((error as { message?: string }).message).toBe('update targets the host')
+	}
+
+	expect(() => ops.request('update', 'host', 'v1')).toThrow('update takes no argument')
+	expect(() => ops.request('update', 'demo')).toThrow('update targets the host')
+})
+
+test('a team claim on an App named host never reaches the host verb', async () => {
+	const { team } = await import('ajo-kit-auth')
+	const created = await db()
+		.insertInto('users')
+		.values({ email: 'hostclaim@scope.dev', name: 'Claimer', password: null, verified: null })
+		.returning('id')
+		.executeTakeFirstOrThrow()
+	const role = await db().selectFrom('roles').select('id').where('name', '=', 'developer').executeTakeFirstOrThrow()
+	const crew = await team.create('host-claimers')
+	await team.join(crew, created.id, role.id)
+	await team.claim(crew, 'app:host')
+
+	// The claim grants the App named host: start passes through admit...
+	const app = await handler.actions.operate({
+		user: { id: created.id, abilities: [] },
+		body: { verb: 'start', app: 'host' },
+	} as never) as { id: string }
+	expect(app.id).toMatch(/^[0-9a-f]{16}$/)
+
+	// ...but update answers only to the global grant.
+	try {
+		await handler.actions.operate({ user: { id: created.id, abilities: [] }, body: { verb: 'update', app: 'host' } } as never)
+		throw new Error('expected a refusal')
+	} catch (error) {
+		expect((error as { status?: number }).status).toBe(403)
+		expect((error as { message?: string }).message).toBe('Missing ability: apps:operate')
+	}
+})

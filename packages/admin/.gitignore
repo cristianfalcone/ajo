@@ -1,2 +1,5 @@
 node_modules
 dist
+.ajo
+database.sqlite*
+alerts.json

@@ -15,7 +15,7 @@ import { env, stat, writePipe } from 'ajo-admin-host'
 
 const FIFO = env.get('AJO_OPS_FIFO') ?? '/ajo/ops/requests'
 
-export const VERBS = ['start', 'stop', 'restart', 'remove', 'activate'] as const
+export const VERBS = ['start', 'stop', 'restart', 'remove', 'activate', 'update'] as const
 export type Verb = typeof VERBS[number]
 
 export type OpsRecord =
@@ -60,6 +60,9 @@ const TAG = /^v[1-9][0-9]*$/
 export function request(verb: string, app: string, arg?: string): string {
 	if (!(VERBS as readonly string[]).includes(verb)) throw new Error(`unknown verb: ${verb}`)
 	if (!NAME.test(app)) throw new Error(`invalid app name`)
+	// update is the one host-scoped verb: its target is the literal `host`,
+	// never an App — the agent enforces the same equality on its side.
+	if (verb === 'update' && app !== 'host') throw new Error('update targets the host')
 	if (verb === 'activate') {
 		if (arg === undefined || !TAG.test(arg)) throw new Error('invalid version tag')
 	} else if (arg !== undefined) {
