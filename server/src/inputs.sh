@@ -1,6 +1,8 @@
 #!/bin/sh
 # Resolve, verify or materialize reviewed Alpine inputs.
 set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
 case $0 in
 	*/*) script_dir=${0%/*} ;;
 	*) script_dir=. ;;
@@ -8,6 +10,14 @@ esac
 script_dir=$(CDPATH='' cd -- "$script_dir" && pwd -P) ||
 	{ printf '[ajo] [error] cannot resolve inputs command directory\n' >&2; exit 1; }
 inputs_modules=$script_dir/inputs
+for module in common cache format root lock; do
+	source_module=$inputs_modules/$module.sh
+	if [ ! -f "$source_module" ] || [ -L "$source_module" ] ||
+		[ "$(readlink -f "$source_module")" != "$source_module" ]; then
+		printf '[ajo] [error] invalid source module: %s\n' "$source_module" >&2
+		exit 1
+	fi
+done
 # shellcheck source=inputs/common.sh
 . "$inputs_modules/common.sh"
 config_file=$script_dir/inputs.conf

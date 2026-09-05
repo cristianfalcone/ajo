@@ -41,6 +41,9 @@ validates canonical paths and computes an ordered path/digest inventory. The
 builder binds its aggregate digest into the build identity and manifest, copies
 only declared files and verifies the copy against the declared Git commit.
 Guest programs are installed from that private snapshot, not a live checkout.
+Transient file identities are checked during inventory and before/after copying
+to reject replacement; they are excluded from the deterministic build digest.
+Entrypoints reject symlinked bootstrap modules before sourcing any of them.
 
 ### Build-tool modules
 
@@ -68,6 +71,8 @@ Start with [first-boot.sh](../src/guest/first-boot.sh) for host identity, metada
 and storage growth; [app-boundary.sh](../src/guest/app-boundary.sh) for containment;
 and [ops-agent.sh](../src/guest/ops-agent.sh) for typed operations. Launch, TLS,
 security, backup and projection programs are adjacent files.
+The boot hostname and public-state codecs live in [boot-record.sh](../src/guest/boot-record.sh),
+which the boot program and its contract tests both source directly.
 
 The apps/data/images publishers share [projection.sh](../src/guest/projection.sh).
 Its publish function takes a destination and complete record, preserves the old

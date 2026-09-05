@@ -1,12 +1,21 @@
 #!/bin/sh
 # Private namespace dispatcher; build.sh is the public entry point.
 set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
 script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
 repo_root=$(CDPATH='' cd -- "$script_dir/.." && pwd -P)
+for source_module in "$script_dir/providers/digitalocean.sh" "$script_dir/source.sh"; do
+	if [ ! -f "$source_module" ] || [ -L "$source_module" ] ||
+		[ "$(readlink -f "$source_module")" != "$source_module" ]; then
+		printf '[ajo] [error] invalid source module: %s\n' "$source_module" >&2
+		exit 1
+	fi
+done
 # shellcheck source=providers/digitalocean.sh
-. "$repo_root/src/providers/digitalocean.sh"
+. "$script_dir/providers/digitalocean.sh"
 # shellcheck source=source.sh
-. "$repo_root/src/source.sh"
+. "$script_dir/source.sh"
 
 [ "$#" -eq 2 ] || die 'invalid private DigitalOcean image invocation'
 mode=$1

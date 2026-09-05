@@ -11,7 +11,15 @@ publish_temp=
 publish_parent=
 snapshot_index=0
 
-release_modules=$(CDPATH='' cd -- "$(dirname -- "$0")/release" && pwd -P)
+release_modules=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)/release
+for module in files trust envelope; do
+	source_module=$release_modules/$module.sh
+	if [ ! -f "$source_module" ] || [ -L "$source_module" ] ||
+		[ "$(readlink -f "$source_module")" != "$source_module" ]; then
+		printf '[ajo] [error] invalid source module: %s\n' "$source_module" >&2
+		exit 1
+	fi
+done
 # shellcheck source=release/files.sh
 . "$release_modules/files.sh"
 # shellcheck source=release/trust.sh

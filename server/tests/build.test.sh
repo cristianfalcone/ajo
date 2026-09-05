@@ -361,6 +361,7 @@ chown() {
 				"$AJO_TEST_GUEST_ROOT/etc/periodic/daily/ajo-security-check" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/apps-projection" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/projection.sh" | \
+				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/boot-record.sh" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/data-projection" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/images-projection" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/port-claim" | \
@@ -591,23 +592,8 @@ if ! grep -Fq '"filesystem_size_bytes	$filesystem_size_bytes"' \
 	"$guest_root/usr/local/libexec/ajo/first-boot"; then
 	fail 'sealed image first-boot receipt omits the filesystem size'
 fi
-state_writer_body=$(function_body write_state_content "$guest_subject") ||
-	fail 'cannot inspect sealed image host-state writer'
-state_validator_body=$(function_body validate_state "$guest_subject") ||
-	fail 'cannot inspect sealed image host-state validator'
-# These are source tokens that must never enter the public projection writer.
-# shellcheck disable=SC2016
-case $state_writer_body in
-	*'$machine_id'*|*'$instance_id'*)
-		fail 'sealed image host-state writer exposes private identity'
-		;;
-esac
-state_contract_library=$test_root/state-contract.sh
-{
-	printf '%s\n' "$state_writer_body"
-	printf '%s\n' "$state_validator_body"
-} > "$state_contract_library" ||
-	fail 'cannot create sealed image host-state contract fixture'
+state_contract_library=$guest_root/usr/local/libexec/ajo/boot-record.sh
+[ -s "$state_contract_library" ] || fail 'installed boot record module is missing'
 state_fixture=$test_root/host.tsv
 (
 	# shellcheck source=/dev/null
@@ -1544,13 +1530,10 @@ run_image_function inspect_operator_account \
 # The hostname validator reads privileged untrusted input and was widened from a
 # single label to an FQDN, so that one name can be what DNS knows, what nginx
 # serves and what the certificate is for. Widening that deserves its own table.
-hostname_lib=$test_root/hostname-lib.sh
-function_body read_valid_hostname "$guest_subject" > "$hostname_lib" ||
-	fail 'cannot inspect the hostname validator'
 hostname_fixture=$test_root/hostname-fixture
 (
 	# shellcheck source=/dev/null
-	. "$hostname_lib"
+	. "$state_contract_library"
 	long_label=$(awk 'BEGIN { while (i++ < 63) printf "a" }')
 	over_label=$(awk 'BEGIN { while (i++ < 64) printf "a" }')
 	over_name=$(awk 'BEGIN { while (i++ < 90) printf "ab." ; printf "c" }')
@@ -2944,4 +2927,22 @@ grep -Fq 'required OpenRC service is missing: /etc/init.d/networking' \
 
 grep -Fq "printf 'host_contract_ready\\ttrue\\n'" "$image_subject" ||
 	fail 'sealed image changed the host contract readiness declaration'
+# Conditional callers disable errexit; a failed copy must still stop installation.
+set +e
+(
+	# shellcheck disable=SC2329
+	cp() {
+		if [ "$1" = "$repo_root/src/guest/apps-projection.sh" ]; then
+			printf '#!/bin/sh\nexit 0\n' > "$2"
+			return 1
+		fi
+		command cp "$@"
+	}
+	if run_image_function configure_apps_projection; then exit 0; else exit "$?"; fi
+) > "$stdout_file" 2> "$stderr_file"
+copy_status=$?
+set -e
+[ "$copy_status" -eq 1 ] || fail 'conditional guest installation accepted a failed copy'
+grep -Fq 'cannot install guest source: apps-projection.sh' "$stderr_file" ||
+	fail 'guest copy failure was not propagated explicitly'
 log 'sealed image boot wiring tests passed'

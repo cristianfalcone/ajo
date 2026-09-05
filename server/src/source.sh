@@ -1,5 +1,16 @@
 #!/bin/sh
 # Private source inventory used by the image builder and its contract tests.
+source_identity() (
+	[ -f "$1" ] && [ ! -L "$1" ] || return 1
+	[ "$(readlink -f "$1")" = "$1" ] || return 1
+	stat -c '%d:%i:%u:%g:%a:%f' "$1"
+)
+
+# Filesystem identities detect replacement but must not affect material identity.
+source_content() {
+	printf '%s\n' "$1" | cut -f 1,2
+}
+
 source_inventory() (
 	set -eu
 	inventory_root=$1
@@ -15,10 +26,10 @@ source_inventory() (
 	printf '%s\n' "$inventory_paths" | grep -Fxq 'src/providers/digitalocean.sources' || return 1
 	while IFS= read -r inventory_name; do
 		inventory_path=$inventory_root/$inventory_name
-		[ -f "$inventory_path" ] && [ ! -L "$inventory_path" ] || return 1
-		[ "$(readlink -f "$inventory_path")" = "$inventory_path" ] || return 1
+		inventory_identity=$(source_identity "$inventory_path") || return 1
 		inventory_hash=$(sha256sum "$inventory_path") || return 1
-		printf '%s\t%s\n' "${inventory_hash%% *}" "$inventory_name"
+		[ "$(source_identity "$inventory_path")" = "$inventory_identity" ] || return 1
+		printf '%s\t%s\t%s\n' "${inventory_hash%% *}" "$inventory_name" "$inventory_identity"
 	done <<EOF
 $inventory_paths
 EOF

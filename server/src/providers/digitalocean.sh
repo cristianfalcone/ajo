@@ -658,8 +658,9 @@ validate_preflight() {
 		*) die 'SOURCE_DATE_EPOCH is invalid' ;;
 	esac
 
-	source_inputs=$(source_inventory "$repo_root") ||
+	source_records=$(source_inventory "$repo_root") ||
 		die 'source inventory is invalid or a declared file is unavailable'
+	source_inputs=$(source_content "$source_records")
 	source_inputs_sha256=$(printf '%s\n' "$source_inputs" | sha256sum)
 	source_inputs_sha256=${source_inputs_sha256%% *}
 	[ -x "$repo_root/src/inputs.sh" ] ||
@@ -715,23 +716,30 @@ write_builder_mke2fs_config() {
 
 copy_source_snapshot() {
 	source_snapshot=$work_dir/source
-	mkdir -m 0700 "$source_snapshot"
-	while IFS="$(printf '\t')" read -r source_hash source_name; do
+	mkdir -m 0700 "$source_snapshot" || die 'cannot create private source snapshot'
+	while IFS="$(printf '\t')" read -r source_hash source_name source_file_identity; do
+		[ "$(source_identity "$repo_root/$source_name")" = "$source_file_identity" ] ||
+			die "source input identity changed before snapshotting: $source_name"
 		[ "$(sha256_file "$repo_root/$source_name")" = "$source_hash" ] ||
 			die "source input changed before snapshotting: $source_name"
-		mkdir -p "$source_snapshot/${source_name%/*}"
+		mkdir -p "$source_snapshot/${source_name%/*}" || die 'cannot create source snapshot directory'
 		cp "$repo_root/$source_name" "$source_snapshot/$source_name" ||
 			die "cannot snapshot source file: $source_name"
+		[ "$(source_identity "$repo_root/$source_name")" = "$source_file_identity" ] ||
+			die "source input identity changed while snapshotting: $source_name"
 		[ "$(sha256_file "$source_snapshot/$source_name")" = \
 			"$source_hash" ] &&
 			[ "$(sha256_file "$repo_root/$source_name")" = \
 			"$source_hash" ] ||
 			die "source file changed while snapshotting: $source_name"
-		case $source_name in *.sh) chmod 0755 "$source_snapshot/$source_name" ;; esac
+		case $source_name in
+			*.sh) chmod 0755 "$source_snapshot/$source_name" || die 'cannot set source snapshot mode' ;;
+		esac
 	done <<EOF
-$source_inputs
+$source_records
 EOF
-	[ "$(source_inventory "$source_snapshot")" = "$source_inputs" ] ||
+	snapshot_records=$(source_inventory "$source_snapshot") || die 'source snapshot inventory is invalid'
+	[ "$(source_content "$snapshot_records")" = "$source_inputs" ] ||
 		die 'source snapshot inventory changed'
 	[ "$(sha256_file "$source_snapshot/src/inputs.lock")" = "$lock_sha256" ] ||
 		die 'snapshotted inputs.lock changed'
@@ -1142,7 +1150,8 @@ configure_rootless_runtime() {
 	shared_root_hook=$shared_root_dir/mount-rshared.start
 	[ ! -L "$shared_root_hook" ] ||
 		die 'guest shared-root boot hook path is a symlink'
-	cp "$repo_root/src/guest/shared-root.sh" "$shared_root_hook"
+	cp "$repo_root/src/guest/shared-root.sh" "$shared_root_hook" || \
+		die 'cannot install guest source: shared-root.sh'
 	chown 0:0 "$shared_root_hook" ||
 		die 'cannot own guest shared-root boot hook'
 	set_guest_file_mode "$shared_root_hook" 0755
@@ -1227,7 +1236,8 @@ configure_apps_projection() {
 	apps_projection_path=$mount_dir/usr/local/libexec/ajo/apps-projection
 	[ ! -L "$apps_projection_path" ] ||
 		die 'guest apps projection path is a symlink'
-	cp "$repo_root/src/guest/apps-projection.sh" "$apps_projection_path"
+	cp "$repo_root/src/guest/apps-projection.sh" "$apps_projection_path" || \
+		die 'cannot install guest source: apps-projection.sh'
 	chown 0:0 "$apps_projection_path" ||
 		die 'cannot own the guest apps projection executable'
 	set_guest_file_mode "$apps_projection_path" 0755
@@ -1283,7 +1293,8 @@ configure_data_projection() {
 	data_projection_path=$mount_dir/usr/local/libexec/ajo/data-projection
 	[ ! -L "$data_projection_path" ] ||
 		die 'guest data projection path is a symlink'
-	cp "$repo_root/src/guest/data-projection.sh" "$data_projection_path"
+	cp "$repo_root/src/guest/data-projection.sh" "$data_projection_path" || \
+		die 'cannot install guest source: data-projection.sh'
 	chown 0:0 "$data_projection_path" ||
 		die 'cannot own the guest data projection executable'
 	set_guest_file_mode "$data_projection_path" 0755
@@ -1306,7 +1317,8 @@ configure_images_projection() {
 	images_projection_path=$mount_dir/usr/local/libexec/ajo/images-projection
 	[ ! -L "$images_projection_path" ] ||
 		die 'guest images projection path is a symlink'
-	cp "$repo_root/src/guest/images-projection.sh" "$images_projection_path"
+	cp "$repo_root/src/guest/images-projection.sh" "$images_projection_path" || \
+		die 'cannot install guest source: images-projection.sh'
 	chown 0:0 "$images_projection_path" ||
 		die 'cannot own the guest images projection executable'
 	set_guest_file_mode "$images_projection_path" 0755
@@ -1329,7 +1341,8 @@ configure_port_registry() {
 	port_claim_path=$mount_dir/usr/local/libexec/ajo/port-claim
 	[ ! -L "$port_claim_path" ] ||
 		die 'guest port claim helper path is a symlink'
-	cp "$repo_root/src/guest/port-claim.sh" "$port_claim_path"
+	cp "$repo_root/src/guest/port-claim.sh" "$port_claim_path" || \
+		die 'cannot install guest source: port-claim.sh'
 	chown 0:0 "$port_claim_path" ||
 		die 'cannot own the guest port claim helper'
 	set_guest_file_mode "$port_claim_path" 0755
@@ -1342,7 +1355,8 @@ configure_app_vhost() {
 	app_vhost_path=$mount_dir/usr/local/libexec/ajo/app-vhost
 	[ ! -L "$app_vhost_path" ] ||
 		die 'guest app vhost helper path is a symlink'
-	cp "$repo_root/src/guest/app-vhost.sh" "$app_vhost_path"
+	cp "$repo_root/src/guest/app-vhost.sh" "$app_vhost_path" || \
+		die 'cannot install guest source: app-vhost.sh'
 	chown 0:0 "$app_vhost_path" ||
 		die 'cannot own the guest app vhost helper'
 	set_guest_file_mode "$app_vhost_path" 0755
@@ -1387,7 +1401,8 @@ configure_app_launcher() {
 	launcher_path=$mount_dir/usr/local/libexec/ajo/app-launch
 	[ ! -L "$launcher_path" ] ||
 		die 'guest app launcher path is a symlink'
-	cp "$repo_root/src/guest/app-launch.sh" "$launcher_path"
+	cp "$repo_root/src/guest/app-launch.sh" "$launcher_path" || \
+		die 'cannot install guest source: app-launch.sh'
 	chown 0:0 "$launcher_path" ||
 		die 'cannot own the guest app launcher executable'
 	set_guest_file_mode "$launcher_path" 0755
@@ -1397,7 +1412,8 @@ configure_app_launcher() {
 	resume_path=$mount_dir/usr/local/libexec/ajo/app-resume
 	[ ! -L "$resume_path" ] ||
 		die 'guest App resume path is a symlink'
-	cp "$repo_root/src/guest/app-resume.sh" "$resume_path"
+	cp "$repo_root/src/guest/app-resume.sh" "$resume_path" || \
+		die 'cannot install guest source: app-resume.sh'
 	chown 0:0 "$resume_path" ||
 		die 'cannot own the guest App resume executable'
 	set_guest_file_mode "$resume_path" 0755
@@ -1409,7 +1425,8 @@ configure_backup_connect() {
 	connect_path=$mount_dir/usr/local/libexec/ajo/backup-connect
 	[ ! -L "$connect_path" ] ||
 		die 'guest backup connect path is a symlink'
-	cp "$repo_root/src/guest/backup-connect.sh" "$connect_path"
+	cp "$repo_root/src/guest/backup-connect.sh" "$connect_path" || \
+		die 'cannot install guest source: backup-connect.sh'
 	chown 0:0 "$connect_path" ||
 		die 'cannot own the guest backup connect executable'
 	set_guest_file_mode "$connect_path" 0755
@@ -1419,7 +1436,8 @@ configure_backup_connect() {
 	kit_path=$mount_dir/usr/local/libexec/ajo/backup-kit
 	[ ! -L "$kit_path" ] ||
 		die 'guest backup kit path is a symlink'
-	cp "$repo_root/src/guest/backup-kit.sh" "$kit_path"
+	cp "$repo_root/src/guest/backup-kit.sh" "$kit_path" || \
+		die 'cannot install guest source: backup-kit.sh'
 	chown 0:0 "$kit_path" ||
 		die 'cannot own the guest backup kit executable'
 	set_guest_file_mode "$kit_path" 0755
@@ -1452,7 +1470,8 @@ configure_ops_agent() {
 	ops_agent_path=$mount_dir/usr/local/libexec/ajo/ops-agent
 	[ ! -L "$ops_agent_path" ] ||
 		die 'guest ops agent path is a symlink'
-	cp "$repo_root/src/guest/ops-agent.sh" "$ops_agent_path"
+	cp "$repo_root/src/guest/ops-agent.sh" "$ops_agent_path" || \
+		die 'cannot install guest source: ops-agent.sh'
 	chown 0:0 "$ops_agent_path" ||
 		die 'cannot own the guest ops agent executable'
 	set_guest_file_mode "$ops_agent_path" 0755
@@ -1462,7 +1481,8 @@ configure_ops_agent() {
 	ops_service_path=$mount_dir/etc/init.d/ajo-ops-agent
 	[ ! -L "$ops_service_path" ] ||
 		die 'guest ops agent OpenRC service path is a symlink'
-	cp "$repo_root/src/guest/ops-agent-service.sh" "$ops_service_path"
+	cp "$repo_root/src/guest/ops-agent-service.sh" "$ops_service_path" || \
+		die 'cannot install guest source: ops-agent-service.sh'
 	set_guest_file_mode "$ops_service_path" 0755
 	"$BUSYBOX" ash -n "$ops_service_path" ||
 		die 'guest ops agent OpenRC service has invalid ash syntax'
@@ -1635,7 +1655,8 @@ configure_tls_renewal() {
 
 	renew_path=$mount_dir/usr/local/libexec/ajo/renew-cert
 	[ ! -L "$renew_path" ] || die 'guest renewal path is a symlink'
-	cp "$repo_root/src/guest/renew-cert.sh" "$renew_path"
+	cp "$repo_root/src/guest/renew-cert.sh" "$renew_path" || \
+		die 'cannot install guest source: renew-cert.sh'
 	chown 0:0 "$renew_path" || die 'cannot own the guest renewal executable'
 	set_guest_file_mode "$renew_path" 0755
 	"$BUSYBOX" ash -n "$renew_path" ||
@@ -1676,7 +1697,8 @@ configure_security_check() {
 
 	security_path=$mount_dir/usr/local/libexec/ajo/security-check
 	[ ! -L "$security_path" ] || die 'guest security check path is a symlink'
-	cp "$repo_root/src/guest/security-check.sh" "$security_path"
+	cp "$repo_root/src/guest/security-check.sh" "$security_path" || \
+		die 'cannot install guest source: security-check.sh'
 	chown 0:0 "$security_path" ||
 		die 'cannot own the guest security check executable'
 	set_guest_file_mode "$security_path" 0755
@@ -1686,7 +1708,8 @@ configure_security_check() {
 	security_update_path=$mount_dir/usr/local/libexec/ajo/security-update
 	[ ! -L "$security_update_path" ] ||
 		die 'guest security update path is a symlink'
-	cp "$repo_root/src/guest/security-update.sh" "$security_update_path"
+	cp "$repo_root/src/guest/security-update.sh" "$security_update_path" || \
+		die 'cannot install guest source: security-update.sh'
 	chown 0:0 "$security_update_path" ||
 		die 'cannot own the guest security update executable'
 	set_guest_file_mode "$security_update_path" 0755
@@ -1785,7 +1808,8 @@ configure_podman_runroot() {
 	podman_run_hook=$mount_dir/etc/local.d/podman-run.start
 	[ ! -L "$podman_run_hook" ] ||
 		die 'guest podman runroot hook path is a symlink'
-	cp "$repo_root/src/guest/podman-run.sh" "$podman_run_hook"
+	cp "$repo_root/src/guest/podman-run.sh" "$podman_run_hook" || \
+		die 'cannot install guest source: podman-run.sh'
 	chown 0:0 "$podman_run_hook" ||
 		die 'cannot own the guest podman runroot hook'
 	set_guest_file_mode "$podman_run_hook" 0755
@@ -1805,7 +1829,8 @@ configure_podman_runroot() {
 	app_restart_hook=$mount_dir/etc/local.d/restart-apps.start
 	[ ! -L "$app_restart_hook" ] ||
 		die 'guest App restart hook path is a symlink'
-	cp "$repo_root/src/guest/restart-apps.sh" "$app_restart_hook"
+	cp "$repo_root/src/guest/restart-apps.sh" "$app_restart_hook" || \
+		die 'cannot install guest source: restart-apps.sh'
 	chown 0:0 "$app_restart_hook" ||
 		die 'cannot own the guest App restart hook'
 	set_guest_file_mode "$app_restart_hook" 0755
@@ -1821,7 +1846,8 @@ configure_resource_boundaries() {
 	resource_config=$mount_dir/etc/ajo-resource-limits.conf
 	[ ! -L "$resource_config" ] ||
 		die 'guest resource limit configuration path is a symlink'
-	cp "$repo_root/src/guest/resource-limits.conf" "$resource_config"
+	cp "$repo_root/src/guest/resource-limits.conf" "$resource_config" || \
+		die 'cannot install guest source: resource-limits.conf'
 	chown 0:0 "$resource_config" ||
 		die 'cannot own the guest resource limit configuration'
 	set_guest_file_mode "$resource_config" 0644
@@ -1837,7 +1863,8 @@ configure_resource_boundaries() {
 	boundary_path=$mount_dir/usr/local/libexec/ajo/app-boundary
 	[ ! -L "$boundary_path" ] ||
 		die 'guest App resource boundary path is a symlink'
-	cp "$repo_root/src/guest/app-boundary.sh" "$boundary_path"
+	cp "$repo_root/src/guest/app-boundary.sh" "$boundary_path" || \
+		die 'cannot install guest source: app-boundary.sh'
 	chown 0:0 "$boundary_path" ||
 		die 'cannot own the guest App resource boundary executable'
 	set_guest_file_mode "$boundary_path" 0755
@@ -1861,7 +1888,8 @@ configure_containment() {
 
 	contain_path=$mount_dir/usr/local/libexec/ajo/contain-apps
 	[ ! -L "$contain_path" ] || die 'guest containment sweep path is a symlink'
-	cp "$repo_root/src/guest/contain-apps.sh" "$contain_path"
+	cp "$repo_root/src/guest/contain-apps.sh" "$contain_path" || \
+		die 'cannot install guest source: contain-apps.sh'
 	chown 0:0 "$contain_path" ||
 		die 'cannot own the guest containment sweep executable'
 	set_guest_file_mode "$contain_path" 0755
@@ -1909,7 +1937,8 @@ configure_app_backups() {
 
 	backup_sweep_path=$mount_dir/usr/local/libexec/ajo/backup-apps
 	[ ! -L "$backup_sweep_path" ] || die 'guest backup sweep path is a symlink'
-	cp "$repo_root/src/guest/backup-apps.sh" "$backup_sweep_path"
+	cp "$repo_root/src/guest/backup-apps.sh" "$backup_sweep_path" || \
+		die 'cannot install guest source: backup-apps.sh'
 	chown 0:0 "$backup_sweep_path" ||
 		die 'cannot own the guest backup sweep executable'
 	set_guest_file_mode "$backup_sweep_path" 0755
@@ -1918,7 +1947,8 @@ configure_app_backups() {
 
 	app_restore_path=$mount_dir/usr/local/libexec/ajo/app-restore
 	[ ! -L "$app_restore_path" ] || die 'guest app restore path is a symlink'
-	cp "$repo_root/src/guest/app-restore.sh" "$app_restore_path"
+	cp "$repo_root/src/guest/app-restore.sh" "$app_restore_path" || \
+		die 'cannot install guest source: app-restore.sh'
 	chown 0:0 "$app_restore_path" ||
 		die 'cannot own the guest app restore executable'
 	set_guest_file_mode "$app_restore_path" 0755
@@ -1965,7 +1995,8 @@ configure_preview_lifecycle() {
 	port_release_path=$mount_dir/usr/local/libexec/ajo/port-release
 	[ ! -L "$port_release_path" ] ||
 		die 'guest port release helper path is a symlink'
-	cp "$repo_root/src/guest/port-release.sh" "$port_release_path"
+	cp "$repo_root/src/guest/port-release.sh" "$port_release_path" || \
+		die 'cannot install guest source: port-release.sh'
 	chown 0:0 "$port_release_path" ||
 		die 'cannot own the guest port release helper'
 	set_guest_file_mode "$port_release_path" 0755
@@ -1975,7 +2006,8 @@ configure_preview_lifecycle() {
 	preview_sweep_path=$mount_dir/usr/local/libexec/ajo/preview-sweep
 	[ ! -L "$preview_sweep_path" ] ||
 		die 'guest preview sweep path is a symlink'
-	cp "$repo_root/src/guest/preview-sweep.sh" "$preview_sweep_path"
+	cp "$repo_root/src/guest/preview-sweep.sh" "$preview_sweep_path" || \
+		die 'cannot install guest source: preview-sweep.sh'
 	chown 0:0 "$preview_sweep_path" ||
 		die 'cannot own the guest preview sweep executable'
 	set_guest_file_mode "$preview_sweep_path" 0755
@@ -2140,9 +2172,17 @@ configure_first_boot_identity() {
 	set_guest_directory_mode "$state_dir" 0755
 
 	first_boot_path=$first_boot_dir/first-boot
+	boot_record_path=$first_boot_dir/boot-record.sh
+	[ ! -L "$boot_record_path" ] || die 'guest boot record module is a symlink'
+	cp "$repo_root/src/guest/boot-record.sh" "$boot_record_path" ||
+		die 'cannot install guest source: boot-record.sh'
+	chown 0:0 "$boot_record_path" || die 'cannot own guest boot record module'
+	set_guest_file_mode "$boot_record_path" 0644
+	"$BUSYBOX" ash -n "$boot_record_path" || die 'guest boot record module has invalid ash syntax'
 	[ ! -L "$first_boot_path" ] ||
 		die 'guest first-boot executable path is a symlink'
-	cp "$repo_root/src/guest/first-boot.sh" "$first_boot_path"
+	cp "$repo_root/src/guest/first-boot.sh" "$first_boot_path" || \
+		die 'cannot install guest source: first-boot.sh'
 	set_guest_file_mode "$first_boot_path" 0755
 	"$BUSYBOX" ash -n "$first_boot_path" ||
 		die 'guest first-boot executable has invalid ash syntax'
@@ -2150,7 +2190,8 @@ configure_first_boot_identity() {
 	first_boot_service=$mount_dir/etc/init.d/ajo-first-boot
 	[ ! -L "$first_boot_service" ] ||
 		die 'guest first-boot OpenRC service path is a symlink'
-	cp "$repo_root/src/guest/first-boot-service.sh" "$first_boot_service"
+	cp "$repo_root/src/guest/first-boot-service.sh" "$first_boot_service" || \
+		die 'cannot install guest source: first-boot-service.sh'
 	set_guest_file_mode "$first_boot_service" 0755
 	"$BUSYBOX" ash -n "$first_boot_service" ||
 		die 'guest first-boot OpenRC service has invalid ash syntax'
