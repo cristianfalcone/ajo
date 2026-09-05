@@ -81,8 +81,6 @@ test('a degraded projection carries a reason and no rows', () => {
 })
 
 test('an environment row (one dot) parses; deeper names are refused', () => {
-	// The dotless rule predated D27 and invalidated the whole projection the
-	// moment an environment appeared in it (live 2026-08-10).
 	const dotted = parseUsageState(state(['data\tstaging.demo\t.\t1024\t1\t1785756040\tcomplete']))
 	expect(dotted.kind).toBe('ok')
 	if (dotted.kind === 'ok') expect(dotted.record.rows[0].app).toBe('staging.demo')

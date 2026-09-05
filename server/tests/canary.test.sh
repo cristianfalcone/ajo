@@ -36,7 +36,7 @@ for canary_script in cleanup.sh verify.sh; do
 		fail "canary/$canary_script is missing or unsafe"
 done
 
-for required_command in awk grep mktemp printf rm sh sort; do
+for required_command in awk grep jq mktemp printf rm sh sort; do
 	command -v "$required_command" >/dev/null 2>&1 ||
 		fail "required command not found: $required_command"
 done
@@ -90,7 +90,14 @@ done
 
 case $verb in
 	get)
-		[ -f "$world/$kind.$target" ] || exit 1
+		if [ "${AJO_FAKE_QUERY_FAIL:-0}" = 1 ]; then
+			printf 'Error: GET https://api.digitalocean.com/v2/%s/%s: 401 Unauthorized\n' "$kind" "$target" >&2
+			exit 1
+		fi
+		[ -f "$world/$kind.$target" ] || {
+			printf 'Error: GET https://api.digitalocean.com/v2/%s/%s: 404 Not Found\n' "$kind" "$target" >&2
+			exit 1
+		}
 		case $kind in
 			image) printf '{ "id": %s, "status": "available" }\n' "$target" ;;
 			*) printf '%s\n' "$target" ;;
@@ -121,6 +128,10 @@ esac
 FAKE
 chmod 0755 "$fake_bin/doctl"
 
+# Poll-count contracts do not need real wall-clock delays.
+printf '#!/bin/sh\nexit 0\n' > "$fake_bin/sleep"
+chmod 0755 "$fake_bin/sleep"
+
 # The Cloudflare half, same shape: the world is files, every invocation is
 # logged, nothing leaves the machine. It also copies the state file at the moment
 # a record is created, because that is the only place the ordering is observable
@@ -131,11 +142,17 @@ cat > "$fake_bin/curl" <<'FAKE'
 method=GET
 url=
 body=
+response_status=200
+write_status=
+trap '[ -z "$write_status" ] || printf "%s\n" "$response_status"' EXIT
 while [ "$#" -gt 0 ]; do
 	case $1 in
 		-X) shift; method=${1:-GET} ;;
 		-H) shift ;;
 		--data) shift; body=${1:-} ;;
+		-w) shift; write_status=yes ;;
+		--connect-timeout | --max-time) shift ;;
+		-sS) ;;
 		-s) ;;
 		*) url=$1 ;;
 	esac
@@ -144,6 +161,12 @@ done
 printf 'curl %s %s\n' "$method" "$url" >> "$AJO_FAKE_CALLS"
 
 world=$AJO_FAKE_WORLD
+
+if [ "${AJO_FAKE_DNS_QUERY_FAIL:-0}" = 1 ] && [ "$method" = GET ]; then
+	response_status=403
+	printf '{"result":null,"success":false}\n'
+	exit 0
+fi
 
 case $url in
 	*'zones?name='*)
@@ -184,7 +207,13 @@ case $method in
 		printf '{"result":{"id":"%s"},"success":true}\n' "$new"
 		;;
 	DELETE)
+		if [ "${AJO_FAKE_DNS_DELETE_FAIL:-0}" = 1 ]; then
+			response_status=403
+			printf '{"result":null,"success":false}\n'
+			exit 0
+		fi
 		[ -f "$world/dnsrecord.$record" ] || {
+			response_status=404
 			printf '{"result":null,"success":false}\n'
 			exit 0
 		}
@@ -193,6 +222,7 @@ case $method in
 		;;
 	GET)
 		[ -f "$world/dnsrecord.$record" ] || {
+			response_status=404
 			printf '{"result":null,"success":false}\n'
 			exit 0
 		}
@@ -212,7 +242,8 @@ reset_world() {
 	rm -rf -- "$world" "$calls"
 	mkdir -p "$world"
 	: > "$calls"
-	unset AJO_FAKE_DELETE_LIES AJO_FAKE_WATCH AJO_FAKE_LOSE_STATE 2>/dev/null || true
+	unset AJO_FAKE_DELETE_LIES AJO_FAKE_WATCH AJO_FAKE_LOSE_STATE
+	unset AJO_FAKE_QUERY_FAIL AJO_FAKE_DNS_QUERY_FAIL AJO_FAKE_DNS_DELETE_FAIL
 }
 
 exists() { printf '%s' "$2" > "$world/$1.$2"; }
@@ -317,6 +348,36 @@ run_cleanup /dev/null
 ok 'cleanup refuses a state file that is not a regular file'
 
 # --- verify.sh --------------------------------------------------------------
+
+reset_world
+exists droplet 111
+printf 'droplet\t111\n' > "$test_root/state.tsv"
+export AJO_FAKE_QUERY_FAIL=1
+run_cleanup "$test_root/state.tsv"
+[ "$cleanup_status" -ne 0 ] || fail 'cleanup treated an authentication failure as confirmed absence'
+[ -e "$world/droplet.111" ] || fail 'cleanup mutated a resource after a failed query'
+grep -Fq 'cannot query' "$test_root/err" || fail 'cleanup did not explain its query failure'
+ok 'query errors are not absence and do not authorize deletion'
+
+reset_world
+exists droplet 111
+exists dnsrecord ff00ee11dd22cc33bb44aa5500000001
+printf 'dns\tff00ee11dd22cc33bb44aa5500000001\ndroplet\t111\n' > "$test_root/state.tsv"
+export AJO_FAKE_DNS_QUERY_FAIL=1
+run_cleanup "$test_root/state.tsv"
+[ "$cleanup_status" -ne 0 ] || fail 'cleanup treated failed DNS lookup as absence'
+[ -e "$world/droplet.111" ] || fail 'cleanup released the host after an unverified DNS lookup'
+ok 'failed DNS verification prevents host deletion'
+
+reset_world
+exists droplet 111
+exists dnsrecord ff00ee11dd22cc33bb44aa5500000001
+printf 'dns\tff00ee11dd22cc33bb44aa5500000001\ndroplet\t111\n' > "$test_root/state.tsv"
+export AJO_FAKE_DNS_DELETE_FAIL=1
+run_cleanup "$test_root/state.tsv"
+[ "$cleanup_status" -ne 0 ] || fail 'cleanup ignored failed DNS deletion'
+[ -e "$world/droplet.111" ] || fail 'cleanup released the host while its DNS survived'
+ok 'failed DNS deletion preserves the referenced host'
 
 reset_world
 named droplet 123456789 ajo-server
@@ -439,12 +500,7 @@ ok 'dns.sh refuses a malformed address'
 # caller-chosen zone is a delete in somebody else's domain.
 grep -Eq '^\s*(zone|AJO_DNS_ZONE)=\$[1-9]' "$dns_subject" &&
 	fail 'dns.sh takes the zone from an argument'
-grep -Fq 'proxied":false' "$dns_subject" ||
-	fail 'dns.sh does not create the record unproxied, which http-01 needs'
-ok 'dns.sh hard-codes its zone and creates records unproxied'
-
-grep -Fq 'AJO_DNS_ZONE' "$canary_dir/cleanup.sh" ||
-	fail 'cleanup.sh does not own DNS records, so something else has to'
+ok 'dns.sh keeps zone selection out of positional arguments'
 printf '%s\n' "$(cat "$canary_dir/cleanup.sh")" |
 	awk '/^for kind in/ { print; exit }' | grep -Fq 'dns droplet' ||
 	fail 'cleanup.sh does not delete the DNS record before the Droplet holding its address'
@@ -516,8 +572,10 @@ ok 'dns.sh writes to the state file before the record exists, not after'
 created_id=$(awk -F'\t' '$1 == "dns" { print $2 }' "$dns_state")
 [ -f "$world/dnsrecord.$created_id" ] ||
 	fail 'the id dns.sh recorded is not the record it created'
-grep -Fq '"content":"203.0.113.9"' "$world/dnsrecord.$created_id" ||
-	fail 'the created record does not carry the address it was given'
+jq -e '.type == "A" and .name == "canary.ajo.dev" and
+	.content == "203.0.113.9" and .ttl == 60 and .proxied == false' \
+	"$world/dnsrecord.$created_id" >/dev/null ||
+	fail 'created DNS payload has the wrong address, type, TTL or proxy mode'
 run_cleanup "$dns_state"
 [ "$cleanup_status" -eq 0 ] ||
 	fail "cleanup failed on a state file dns.sh wrote: $(cat "$test_root/err")"

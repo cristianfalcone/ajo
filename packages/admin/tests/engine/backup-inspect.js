@@ -1,6 +1,5 @@
-// Test-only black-box inspector for backup.sh. The builder intentionally has
-// no sqlite3 CLI, so this separately sealed helper checks SQLite through the
-// same runtime binding without adding a production command to the artifact.
+// Inspect source and copy through the engine SQLite binding without adding
+// test commands to the production backup artifact.
 
 import app from 'runtime:app'
 import open from 'runtime:sqlite'

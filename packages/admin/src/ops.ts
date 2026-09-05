@@ -1,14 +1,5 @@
-// The admin's side of the typed operations channel. Requests go out as one
-// TSV line into the FIFO the deploy may or may not have mounted — the mount
-// IS the capability, so `available()` is an existence test, not a config
-// flag. Results come back as a projection the handler already watches; this
-// module only knows how to parse one.
-//
-// The client validates with the same closed set and patterns the host agent
-// enforces. Not because the agent needs the help — it refuses everything
-// malformed on its own — but because a request this side can prove invalid
-// should fail here, now, with a message, instead of as a refused row a
-// moment later.
+// Submit validated FIFO requests and parse the separately published host result.
+// The mounted FIFO grants access; server authorization controls its use.
 
 import { randomBase64Url, sha256Hex } from 'ajo-kit/platform'
 import { env, stat, writePipe } from 'ajo-admin-host'

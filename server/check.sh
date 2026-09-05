@@ -281,7 +281,7 @@ if [ -n "$script_files" ]; then
 		run_check "ash -n failed: $script_file" \
 			ash -n "$repo_root/$script_file" || exit 1
 		run_check "ShellCheck failed: $script_file" \
-			shellcheck --shell=dash "$repo_root/$script_file" || exit 1
+			shellcheck --shell=dash --external-sources --source-path=SCRIPTDIR "$repo_root/$script_file" || exit 1
 	done <<EOF
 $script_files
 EOF
@@ -293,8 +293,11 @@ fi
 contract_tests='
 check.sh
 test.test.sh
+docs.test.sh
+native-world.test.sh
 inputs.test.sh
 build.test.sh
+security.test.sh
 release.test.sh
 measure.test.sh
 guest-metrics.test.sh

@@ -1,12 +1,4 @@
-// Pure sampling arithmetic for the live metrics. Like host.ts, no `node:`
-// import may ever appear in this file: page.tsx imports sparkPath and the Live
-// type, so this module rides into the client graph. The sampler loop that
-// actually reads /proc lives in handler.ts, which the kit guard plugin blocks.
-//
-// The design follows what every serious monitor does and nothing more: read
-// cumulative kernel counters, derive rates from the delta between two samples,
-// keep a small fixed ring in memory, and let absence stay absence — a missed
-// sample is a `null` slot and renders as a gap, never as a zero.
+// Bounded metric history and SVG sparkline formatting.
 
 /** What the loader ships to the screen: three rings and their cadence. */
 export type Live = {

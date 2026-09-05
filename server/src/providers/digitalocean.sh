@@ -1700,11 +1700,7 @@ AJO_IMAGES_PROJECTION
 }
 
 configure_port_registry() {
-	# One loopback port per App, claimed on first deploy and stable for the
-	# App's life (D24 family: the name is the identity; the port follows it).
-	# The registry is a projection like everything else the host publishes —
-	# readable by every tenant, written only through the claim helper, which
-	# runs as ajo-ops because deploy is the operator's hand.
+	# Each App name keeps the loopback port assigned on its first deployment.
 	ports_state_dir=$mount_dir/var/lib/ajo-state/ports
 	if [ -e "$ports_state_dir" ] || [ -L "$ports_state_dir" ]; then
 		die 'guest port registry directory path is already in use'
@@ -1736,10 +1732,7 @@ port_base=8080
 port_top=8099
 
 app=${1:?usage: port-claim <app>}
-# Since environments (D24 family): a name is `<app>` or `<env>.<app>` — one
-# dot at most, every dot-separated segment a valid label. This is the gate
-# where names are BORN (everything downstream requires an existing claim),
-# so the depth cap lives here once.
+# App names have one optional environment label; the port registry enforces the grammar.
 case $app in
 	'' | *[!a-z0-9.-]* | [-.]* | *[-.] | *..* | *.-* | *-.*)
 		printf 'port-claim: invalid app name\n' >&2
@@ -1819,11 +1812,7 @@ AJO_PORT_CLAIM
 }
 
 configure_app_vhost() {
-	# The server block an App's name earns (D24: <app>.<host>, derived, never
-	# chosen). Root renders it from a FIXED template — no App ever supplies
-	# nginx text, the invariant the consolidated design names out loud — and
-	# nginx -t judges the candidate before anything is activated; a candidate
-	# that fails validation is removed, never reloaded.
+	# Derive each App vhost from the App name and the host's validated hostname.
 	app_vhost_path=$mount_dir/usr/local/libexec/ajo/app-vhost
 	[ ! -L "$app_vhost_path" ] ||
 		die 'guest app vhost helper path is a symlink'
@@ -2397,13 +2386,7 @@ AJO_BACKUP_KIT
 }
 
 configure_ops_agent() {
-	# The write half of the admin channel (D20): a typed agent, never the
-	# podman socket and never a shell. Requests arrive on a FIFO that only a
-	# deploy can hand to a container -- the bind mount is the capability --
-	# and results leave as a projection under ajo-state, riding the exact
-	# channel the admin already watches. The agent runs as ajo-ops under
-	# supervise-daemon: rootless podman state belongs to the operator. Starts
-	# cross to the closed root helper only to prove synchronous containment.
+	# Install the typed operations agent; containers receive its FIFO explicitly.
 	ops_dir=$mount_dir/var/lib/ajo-ops
 	if [ -e "$ops_dir" ] || [ -L "$ops_dir" ]; then
 		die 'guest ops directory path is already in use'
@@ -2904,28 +2887,7 @@ configure_tls_renewal() {
 	[ ! -L "$renew_path" ] || die 'guest renewal path is a symlink'
 	cat > "$renew_path" <<'AJO_RENEW_CERT'
 #!/bin/sh
-# Renew every certificate this host serves under its own name (D26): the
-# host's certificate for the admin, and ONE PER App -- independence is the
-# point, so one client's handshake never enumerates another client's names
-# and one dead challenge never holds the rest hostage. Touch nginx only when
-# there is something new.
-#
-#   renew-cert
-#
-# It takes no arguments, deliberately. There is one configuration naming one
-# authority, and the scheduled hook and a human at the keyboard therefore do the
-# same thing. An earlier version took -s for staging and defaulted to production,
-# which meant the nightly timer used a path nobody had ever run.
-#
-# acme-client exits 0 when the certificate changed, 2 when it is still current,
-# and 1 when it failed. Those three are the whole design: reload on 0, do nothing
-# on 2, and fail loudly on 1 without reloading -- a reload after a failed renewal
-# is how a working certificate gets replaced by nothing.
-#
-# When the set of names changed since the configuration was written, the
-# domain block is re-rendered and the issue is FORCED: a new App's name must
-# reach the certificate now, not at the next expiry. The authority block is
-# never rewritten here -- one authority, one home, preserved verbatim.
+# Renew the host's certificates and publish per-name outcomes.
 set -u
 
 renew_config=/etc/acme-client.conf
@@ -3444,40 +3406,35 @@ AJO_SECURITY_CHECK
 		die 'guest security update path is a symlink'
 	cat > "$security_update_path" <<'AJO_SECURITY_UPDATE'
 #!/bin/sh
-# Apply only the fixed package versions named by the ready security
-# projection. This is the live interim between sealed image releases: the
-# next image still reconciles the durable package set from its reviewed lock.
+# Apply the fixes named by a ready security projection to the installed
+# subpackages of each affected origin. APK resolves one transaction; the
+# installed database and a fresh security check must confirm its result.
 set -u
-
 LC_ALL=C
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export LC_ALL PATH
 
 state_path=/var/lib/ajo-state/security/security.tsv
+installed_db=/lib/apk/db/installed
 tab=$(printf '\t')
-packages_path=
+work=
+changed=false
 
-log() {
-	printf '[ajo] %s\n' "$*"
-}
-
-error() {
-	printf '[ajo] [error] %s\n' "$*" >&2
-}
-
-warning() {
-	printf '[ajo] [warning] %s\n' "$*" >&2
-}
-
+log() { printf '[ajo] %s\n' "$*"; }
+error() { printf '[ajo] [error] %s\n' "$*" >&2; }
 fail() {
 	error "security-update: $1"
+	if [ "$changed" = true ] && [ "${reboot_recommended:-false}" = true ]; then
+		printf '%s_reboot_recommended\n' "${2:-failed_validation}"
+	else
+		printf '%s\n' "${2:-failed_validation}"
+	fi
 	exit 1
 }
-
 # Invoked by the EXIT trap.
 # shellcheck disable=SC2329
 cleanup() {
-	[ -z "$packages_path" ] || /bin/busybox rm -f -- "$packages_path"
+	[ -z "$work" ] || /bin/busybox rm -rf -- "$work"
 }
 trap cleanup EXIT
 
@@ -3487,7 +3444,6 @@ valid_package() {
 		*) return 0 ;;
 	esac
 }
-
 valid_version() {
 	version_value=$1
 	case $version_value in
@@ -3504,151 +3460,176 @@ valid_version() {
 		*) return 0 ;;
 	esac
 }
+compare() {
+	comparison=$(apk version -t "$1" "$2") ||
+		fail 'cannot compare package versions'
+	case $comparison in '<' | '=' | '>') ;; *) fail 'invalid version comparison' ;; esac
+}
+read_installed() {
+	/bin/busybox awk '
+		function emit() {
+			if (pkg == "" || ver == "") { bad = 1; return }
+			print pkg "\t" ver "\t" (org == "" ? pkg : org)
+			pkg = ""; ver = ""; org = ""
+		}
+		/^P:/ { pkg = substr($0, 3) }
+		/^V:/ { ver = substr($0, 3) }
+		/^o:/ { org = substr($0, 3) }
+		/^$/ { if (pkg != "" || ver != "") emit() }
+		END {
+			if (pkg != "" || ver != "") emit()
+			exit bad ? 1 : 0
+		}
+	' "$installed_db" > "$1" || fail 'cannot read the installed database'
+	[ -s "$1" ] || fail 'the installed database yielded nothing'
+}
 
-[ -e "$state_path" ] ||
-	fail "security projection is missing: $state_path"
-[ -f "$state_path" ] ||
+[ -e "$state_path" ] || fail "security projection is missing: $state_path"
+[ -f "$state_path" ] && [ ! -L "$state_path" ] ||
 	fail "security projection is not a regular file: $state_path"
-[ -r "$state_path" ] ||
-	fail "security projection is unreadable: $state_path"
-exec 3< "$state_path" ||
-	fail "security projection is unreadable: $state_path"
-IFS= read -r projection_schema <&3 ||
-	fail 'security projection has no schema row'
+[ -r "$state_path" ] || fail "security projection is unreadable: $state_path"
+exec 3< "$state_path" || fail "security projection is unreadable: $state_path"
+IFS= read -r projection_schema <&3 || fail 'security projection has no schema row'
 expected_schema=$(printf 'schema\tajo.security.state/v1')
-[ "$projection_schema" = "$expected_schema" ] ||
-	fail "security projection schema is invalid: '$projection_schema'"
-
-packages_path=$(/bin/busybox mktemp /tmp/ajo-security-update.XXXXXX) ||
-	fail 'cannot stage the package set'
-seen_packages=
-package_count=0
+[ "$projection_schema" = "$expected_schema" ] || fail 'security projection schema is invalid'
+work=$(/bin/busybox mktemp -d /tmp/ajo-security-update.XXXXXX) ||
+	fail 'cannot create a workspace'
+: > "$work/findings"
 line_number=1
 while IFS= read -r projection_row <&3 || [ -n "$projection_row" ]; do
 	line_number=$((line_number + 1))
 	case $line_number in
 		2)
-			generated_prefix=generated$tab
 			case $projection_row in
-				"$generated_prefix"*) generated=${projection_row#"$generated_prefix"} ;;
+				generated"$tab"*) generated=${projection_row#*"$tab"} ;;
 				*) fail 'security projection row 2 is not generated' ;;
 			esac
-			case $generated in
-				'' | *[!0-9]*) fail 'security projection generated value is invalid' ;;
-			esac
+			case $generated in '' | *[!0-9]*) fail 'security projection generated value is invalid' ;; esac
+			[ "$generated" -gt 0 ] || fail 'security projection generated value is invalid'
 			;;
 		3)
-			result_prefix=result$tab
 			case $projection_row in
-				"$result_prefix"*) projection_result=${projection_row#"$result_prefix"} ;;
+				result"$tab"*) projection_result=${projection_row#*"$tab"} ;;
 				*) fail 'security projection row 3 is not result' ;;
 			esac
-			case $projection_result in
-				*"$tab"*) fail 'security projection result row has extra fields' ;;
-			esac
-			[ "$projection_result" = ready ] ||
-				fail "security projection result is '$projection_result', expected ready"
+			[ "$projection_result" = ready ] || fail 'security projection result is not ready'
 			;;
 		4)
-			reason_prefix=reason$tab
-			case $projection_row in
-				"$reason_prefix"*) projection_reason=${projection_row#"$reason_prefix"} ;;
-				*) fail 'security projection row 4 is not reason' ;;
-			esac
-			case $projection_reason in
-				*"$tab"*) fail 'security projection reason row has extra fields' ;;
-			esac
+			[ "$projection_row" = "reason$tab" ] || fail 'security projection reason row is invalid'
 			;;
 		*)
-			row_ifs=$IFS
-			IFS=$tab
-			set -f
-			# shellcheck disable=SC2086
-			set -- $projection_row
-			set +f
-			IFS=$row_ifs
-			[ "$#" -eq 5 ] && [ "$1" = finding ] ||
+			# Preserve empty TSV fields instead of collapsing IFS whitespace.
+			/bin/busybox printf '%s\n' "$projection_row" |
+				/bin/busybox awk -F '\t' 'NF != 5 || $1 != "finding" || $2 == "" || $3 == "" || $4 == "" || $5 == "" { exit 1 }' ||
 				fail "security projection finding row $line_number is malformed"
-			package=$2
-			installed=$3
-			fixed=$4
-			cve=$5
-			: "$installed" "$cve"
-			valid_package "$package" ||
-				fail "security projection finding row $line_number has invalid package '$package'"
-			valid_version "$fixed" ||
-				fail "security projection finding row $line_number has invalid fixed version '$fixed'"
-			case " $seen_packages " in
-				*" $package "*) continue ;;
-			esac
-			seen_packages="$seen_packages $package"
-			/bin/busybox printf '%s\t%s\n' "$package" "$fixed" >> "$packages_path" ||
-				fail 'cannot stage the package set'
-			package_count=$((package_count + 1))
+			IFS="$tab" read -r kind origin installed fixed advisory <<EOF
+$projection_row
+EOF
+			valid_package "$origin" || fail 'security projection has an invalid package'
+			valid_version "$fixed" || fail 'security projection has an invalid fixed version'
+			/bin/busybox printf '%s\t%s\n' "$origin" "$fixed" >> "$work/findings" ||
+				fail 'cannot stage the fix set'
 			;;
 	esac
 done
 exec 3<&-
-[ "$line_number" -ge 4 ] ||
-	fail "security projection is truncated after row $line_number"
-
-if [ "$package_count" -eq 0 ]; then
+[ "$line_number" -ge 4 ] || fail 'security projection is truncated'
+if [ ! -s "$work/findings" ]; then
 	printf 'no_findings\n'
 	exit 0
 fi
 
+read_installed "$work/before"
+# Every source in the projection must still have an installed subpackage.
+while IFS="$tab" read -r origin fixed; do
+	/bin/busybox awk -F '\t' -v origin="$origin" '
+		$3 == origin { found = 1 }
+		END { exit found ? 0 : 1 }
+	' "$work/before" || fail "no installed subpackage for $origin" failed_origin_missing
+done < "$work/findings"
+
+set --
+: > "$work/targets"
+applied_count=0
 nginx_updated=false
 reboot_recommended=false
-applied_count=0
-while IFS="$tab" read -r package fixed; do
-	log "security-update: applying $package >= $fixed"
-	if apk add --no-progress "$package>=$fixed"; then
+while IFS="$tab" read -r package installed origin; do
+	fixed=
+	while IFS="$tab" read -r finding candidate; do
+		[ "$finding" = "$origin" ] || continue
+		if [ -z "$fixed" ]; then fixed=$candidate
+		else
+			compare "$candidate" "$fixed"
+			[ "$comparison" != '>' ] || fixed=$candidate
+		fi
+	done < "$work/findings"
+	[ -n "$fixed" ] || continue
+	valid_package "$package" && valid_version "$installed" ||
+		fail 'invalid installed package metadata'
+	compare "$installed" "$fixed"
+	if [ "$comparison" = '<' ]; then
 		applied_count=$((applied_count + 1))
 	else
-		apk_status=$?
-		error "security-update: apk failed for $package >= $fixed with exit $apk_status"
-		# Package names may contain '+', but result detail tokens may not.
-		outcome_package=$(printf '%s' "$package" | /bin/busybox tr '+' '-')
-		printf 'failed_%s\n' "$outcome_package"
-		exit "$apk_status"
+		# Never downgrade a sibling that already carries a newer fix.
+		fixed=$installed
 	fi
-	case $package in
-		nginx) nginx_updated=true ;;
+	set -- "$@" "$package>=$fixed"
+	/bin/busybox printf '%s\t%s\t%s\n' "$package" "$fixed" "$origin" >> "$work/targets" ||
+		fail 'cannot stage the package set'
+	case $origin in nginx) nginx_updated=true ;; esac
+	case $origin in
+		musl | busybox | openrc | linux-virt | apk-tools | openssl | openssh)
+			reboot_recommended=true ;;
 	esac
-	case $package in
-		musl | busybox | openrc | linux-virt | apk-tools)
-			reboot_recommended=true
-			;;
-	esac
-done < "$packages_path"
+done < "$work/before"
 
-restart_failed=false
-if [ "$nginx_updated" = true ]; then
-	if rc-service nginx restart; then
-		log 'security-update: restarted nginx'
-	else
-		restart_status=$?
-		error "security-update: nginx restart failed with exit $restart_status"
-		restart_failed=true
+if [ "$applied_count" -gt 0 ]; then
+	# The sealed image intentionally has no mutable default repositories.
+	# The update is confined to its Alpine branch and the baked signing keys.
+	release=$(/bin/busybox cat /etc/alpine-release) || fail 'cannot read Alpine release'
+	printf '%s\n' "$release" | /bin/busybox grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' ||
+		fail 'invalid Alpine release'
+	branch=v${release%.*}
+	printf '%s\n' \
+		"https://dl-cdn.alpinelinux.org/alpine/$branch/main" \
+		"https://dl-cdn.alpinelinux.org/alpine/$branch/community" > "$work/repositories" ||
+		fail 'cannot stage repositories'
+	log "security-update: applying fixes to $applied_count installed packages"
+	# Named constraints replace their old world pins in the same transaction.
+	# Include all installed siblings together; never install an origin metapackage.
+	if ! apk --repositories-file "$work/repositories" --no-cache --timeout 30 \
+		add --no-progress "$@"; then
+		fail 'apk could not apply the selected fixes; see /var/log/apk.log' failed_packages
 	fi
+	changed=true
 fi
 
-if /usr/local/libexec/ajo/security-check; then
-	:
-else
-	warning 'security-update: security re-check failed; the daily run will retry'
-fi
+read_installed "$work/after"
+while IFS="$tab" read -r package fixed origin; do
+	actual=$(/bin/busybox awk -F '\t' -v package="$package" -v origin="$origin" '
+		$1 == package && $3 == origin { print $2; found++ }
+		END { exit found == 1 ? 0 : 1 }
+	' "$work/after") || fail "installed package missing after update: $package" failed_readback
+	compare "$actual" "$fixed"
+	[ "$comparison" != '<' ] || fail "fix not installed for $package" failed_readback
+done < "$work/targets"
 
-if [ "$restart_failed" = true ]; then
-	printf 'failed_nginx_restart\n'
-	exit 1
+if [ "$applied_count" -gt 0 ] && [ "$nginx_updated" = true ]; then
+	rc-service nginx restart || fail 'nginx restart failed' failed_nginx_restart
 fi
-if [ "$reboot_recommended" = true ]; then
-	printf 'applied_%s_reboot_recommended\n' "$applied_count"
-else
-	printf 'applied_%s\n' "$applied_count"
+/usr/local/libexec/ajo/security-check ||
+	fail 'security re-check failed; completion is unverified' failed_recheck
+/bin/busybox awk -F '\t' '
+	NR == 1 && $0 != "schema\tajo.security.state/v1" { bad = 1 }
+	NR == 3 && $0 != "result\tready" { bad = 1 }
+	$1 == "finding" { bad = 1 }
+	END { exit !bad && NR >= 4 ? 0 : 1 }
+' "$state_path" || fail 'security findings remain after update' failed_recheck
+
+if [ "$applied_count" -eq 0 ]; then printf 'no_findings\n'
+elif [ "$reboot_recommended" = true ]; then printf 'applied_%s_reboot_recommended\n' "$applied_count"
+else printf 'applied_%s\n' "$applied_count"
 fi
-exit 0
 AJO_SECURITY_UPDATE
 	chown 0:0 "$security_update_path" ||
 		die 'cannot own the guest security update executable'
@@ -5390,12 +5371,8 @@ AJO_APP_RESTORE
 }
 
 configure_preview_lifecycle() {
-	# Previews expire: seven days after their last successful deploy, visits
-	# not extending the clock (archive/design/01 rule 30, ratified by the
-	# Owner 2026-08-08), and the retirement is TOTAL -- container, images,
-	# vhost, guard, certificate material, port claim, data and logs. The
-	# claim release exists ONLY here: production and staging keep their
-	# ports for life; a preview's claim lives exactly as long as its name.
+	# Previews expire seven days after deployment. Retirement removes their
+	# containers, data, routing, certificate state and port claims.
 	previews_state_dir=$mount_dir/var/lib/ajo-state/previews
 	if [ -e "$previews_state_dir" ] || [ -L "$previews_state_dir" ]; then
 		die 'guest previews projection directory path is already in use'
@@ -5772,19 +5749,8 @@ receipt_path=/var/lib/ajo/first-boot.receipt
 state_path=/var/lib/ajo-state/host.tsv
 dmi_path=/sys/class/dmi/id/sys_vendor
 dmi_serial_path=/sys/class/dmi/id/product_serial
-# Which certificate authority this image trusts to serve it. ONE authority,
-# rendered into ONE configuration, used by the ONE scheduled renewal. No flag, no
-# default to diverge from -- that divergence was a real defect: the daily hook
-# ran with no argument, no argument meant production, and the production path had
-# never executed anywhere, not live and not in a test.
-#
-# Production since 2026-08-03 (Owner decision): staging certificates cannot be
-# looked at -- .dev sits in the HSTS preload, so a browser refuses the panel by
-# name and every live session went through a tunnel instead. A real certificate
-# is the same price and exercises the path the product will actually run.
-# Flipping is still a rebuild, which is the right weight: which CA vouches for a
-# host is part of what the image is, and a running host should not be able to
-# change it. Rate limits fit the canary cadence (5 duplicate certs a week).
+# The certificate authority is fixed by the HostImage and shared by all
+# renewal paths. Changing it requires rebuilding the image.
 AJO_ACME_AUTHORITY=letsencrypt
 AJO_ACME_DIRECTORY=https://acme-v02.api.letsencrypt.org/directory
 IMDS_BASE_URL=http://169.254.169.254/metadata/v1

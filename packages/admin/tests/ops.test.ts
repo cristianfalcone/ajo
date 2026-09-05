@@ -1,9 +1,5 @@
-// The admin's side of the typed operations channel: the client refuses what
-// it can prove invalid before any filesystem is touched, writes exactly one
-// well-formed line when it cannot, and parses results as fail-closed as
-// every other projection parser. The FIFO itself is POSIX; on Windows the
-// wire tests write through a regular file, which exercises everything except
-// ENXIO — and ENXIO's mapping is asserted at the action layer by code.
+// Exercise request validation and result parsing. POSIX covers FIFO transport;
+// Windows wire tests use a regular file.
 
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'

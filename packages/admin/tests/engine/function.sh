@@ -4,10 +4,13 @@ set -f
 LC_ALL=C
 export LC_ALL
 
-ENGINE=${AJO_ENGINE:-/root/ajo/bin/ajo-engine}
-ADMIN_ARTIFACT=/root/ajo/admin-artifact
-SESSION_ARTIFACT=/root/ajo/admin-session-artifact
-SCRIPT_DIR=$(CDPATH='' cd "$(dirname "$0")" && pwd)
+SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+# shellcheck source=world.sh
+. "$SCRIPT_DIR/world.sh"
+PACKAGE_DIR=$(CDPATH='' cd -- "$SCRIPT_DIR/../.." && pwd -P)
+ENGINE=${AJO_ENGINE:-ajo-engine}
+ADMIN_ARTIFACT=${AJO_ADMIN_ARTIFACT:-$PACKAGE_DIR/dist/ajo}
+SESSION_ARTIFACT=${AJO_SESSION_ARTIFACT:-$PACKAGE_DIR/dist/auth-session}
 FIXTURES=$SCRIPT_DIR/fixtures
 PORT_NUMBER=18080
 BASE=http://127.0.0.1:$PORT_NUMBER
@@ -16,7 +19,6 @@ TMP=
 SERVER_PID=
 FAKE_PID=
 SSE_PID=
-WORLD_CREATED=0
 FAILURES=0
 
 stop_process() {
@@ -42,16 +44,7 @@ cleanup() {
 	stop_process "$SSE_PID"
 	stop_process "$SERVER_PID"
 	stop_process "$FAKE_PID"
-	if [ "$WORLD_CREATED" -eq 1 ]; then
-		rm -f /ajo/ops/requests
-		rm -f /ajo/data/admin.sqlite /ajo/data/admin.sqlite-wal /ajo/data/admin.sqlite-shm
-		rm -f /ajo/data/mail.json /ajo/data/backup-receipt.tsv
-		rm -f /ajo/state/host.tsv
-		rm -rf /ajo/state/apps /ajo/state/ops /ajo/state/data /ajo/state/images
-		rm -rf /ajo/state/ports /ajo/state/certs /ajo/state/security /ajo/state/previews
-		rm -rf /ajo/logs/seeded-app /ajo/logs/stopped-app
-		rmdir /ajo/data /ajo/logs /ajo/ops /ajo/state /ajo 2>/dev/null || :
-	fi
+	release_world || cleanup_status=1
 	if [ -n "$TMP" ] && [ -d "$TMP" ]; then rm -rf "$TMP"; fi
 	exit "$cleanup_status"
 }
@@ -131,57 +124,17 @@ rss_kib() {
 	awk '$1 == "VmRSS:" { print $2; found = 1; exit } END { if (!found) exit 1 }' "/proc/$SERVER_PID/status"
 }
 
-report_contract() {
-	printf '%s\n' \
-		'REPORT harness files:' \
-		'  packages/admin/tests/engine/function.sh' \
-		'  packages/admin/tests/engine/auth-session.js' \
-		'  packages/admin/tests/engine/fixtures/host.tsv' \
-		'  packages/admin/tests/engine/fixtures/apps.initial.tsv.in' \
-		'  packages/admin/tests/engine/fixtures/apps.updated.tsv.in' \
-		'  packages/admin/tests/engine/fixtures/images.tsv.in' \
-		'  packages/admin/tests/engine/fixtures/ports.tsv.in' \
-		'  packages/admin/tests/engine/fixtures/certs.tsv.in' \
-		'  packages/admin/tests/engine/fixtures/security.tsv.in' \
-		'  packages/admin/tests/engine/fixtures/previews.tsv.in' \
-		'  packages/admin/tests/engine/fixtures/data.tsv.in' \
-		'  packages/admin/tests/engine/fixtures/ops-result.tsv.in' \
-		'  packages/admin/tests/engine/fixtures/backup-receipt.tsv.in' \
-		'  packages/admin/tests/engine/fixtures/seeded-app.log' \
-		'  packages/admin/tests/engine/fixtures/stopped-app.log' \
-		'REPORT auth approach:' \
-		'  Direct session insertion through the separately sealed auth-session.js ajo artifact.' \
-		'  Evidence: claim is a two-action WebAuthn ceremony; its SSR says there is no password,' \
-		'  and verify requires the navigator.credentials.create attestation that wget/curl cannot produce.' \
-		'  The helper uses runtime:sqlite plus runtime:crypto SHA-256 and the migrated Owner role/session schema;' \
-		'  it does not depend on the sqlite3 CLI, which is not in the ajo-builder package set.' \
-		'REPORT exact assertion list:' \
-		'  01 nine valid projection fixtures, two per-App logs, FIFO, and fake reader are present' \
-		'  02 engine boot/listen and exactly one bootstrap Owner claim URL' \
-		'  03 pre-flow engine VmRSS is numeric' \
-		'  04 anonymous private route redirects to /login' \
-		'  05 /login SSR and WebAuthn-only /claim SSR render' \
-		'  06 dynamic public responses carry the exact security-header policy' \
-		'  07 both generated JS and CSS assets return their MIME types and security headers' \
-		'  08 the sealed helper creates an authenticated Owner session' \
-		'  09 dashboard SSR contains seeded host, App, image/status, port-derived URL, and alert projections' \
-		'  10 dashboard JSON contains real /proc memory/load/uptime/cpu data and the initial ops-result projection' \
-		'  11 per-App SSR renders its seeded overview and JSON contains the seeded 64-KiB-window log tail, data, image, and port' \
-		'  12 restart action returns a 16-hex request id' \
-		'  13 FIFO capture equals exactly ajo.ops.request/v1 TAB id TAB restart TAB seeded-app' \
-		'  14 fake agent publishes the matching plausible ops result projection' \
-		'  15 mail channel action succeeds without returning its key' \
-		'  16 mail.json is fully published, mode 0600, with no atomic temp file left' \
-		'  17 authenticated SSE opens with stream and security headers' \
-		'  18 atomic apps projection rename produces an SSE payload containing SSE-WATCH-UPDATE' \
-		'  19 post-flow engine VmRSS is numeric and before/after values are reported' \
-		'REPORT admin/port bugs found and fixed:' \
-		'  None. No admin source file is modified by this harness.' \
-		'REPORT exact orchestrator command (PowerShell, one foreground WSL lifetime):' \
-		"  wsl.exe -d ajo-builder -- sh -lc 'set -eu; rm -rf /root/ajo/admin-artifact /root/ajo/admin-session-artifact; /root/ajo/bin/ajo-engine-compiler --input /work/ajo-server/packages/admin/.ajo/compiler.json --output /root/ajo/admin-artifact; /root/ajo/bin/ajo-engine-compiler /work/ajo-server/packages/admin/tests/engine/auth-session.js /root/ajo/admin-session-artifact; exec sh /work/ajo-server/packages/admin/tests/engine/function.sh'"
-}
-
-report_contract
+case ${1:-} in
+	--help)
+		printf '%s\n' 'Run on a disposable Alpine builder with compiled admin and auth-session artifacts.' \
+			'Set AJO_ENGINE, AJO_ADMIN_ARTIFACT and AJO_SESSION_ARTIFACT to their paths.'
+		exit 0 ;;
+	'') ;;
+	*) printf '[ajo] [error] unknown argument: %s\n' "$1" >&2; exit 2 ;;
+esac
+# The test-only session helper does not exercise browser passkey ceremonies.
+printf '[ajo] testing admin routes, typed operations, mail and SSE on ajo-engine\n'
+ENGINE=$(command -v "$ENGINE") || fatal 'engine executable is available'
 
 [ -x "$ENGINE" ] || fatal 'engine executable exists' "$ENGINE is missing or not executable"
 [ -f "$ADMIN_ARTIFACT/manifest.json" ] || fatal 'sealed admin artifact exists' "$ADMIN_ARTIFACT/manifest.json is missing"
@@ -195,21 +148,7 @@ if curl --max-time 0.2 -sS -o /dev/null "$BASE/login" 2>/dev/null; then
 	fatal 'harness port is unused before boot' "$BASE already answers"
 fi
 
-for world_path in /ajo /ajo/data /ajo/logs /ajo/ops /ajo/state; do
-	if [ -L "$world_path" ]; then fatal 'the /ajo world contains no symlinked roots' "$world_path is a symlink"; fi
-	if [ -e "$world_path" ] && [ ! -d "$world_path" ]; then
-		fatal 'the /ajo world roots are directories' "$world_path is not a directory"
-	fi
-done
-
-WORLD_CREATED=1
-rm -f /ajo/ops/requests
-rm -f /ajo/data/admin.sqlite /ajo/data/admin.sqlite-wal /ajo/data/admin.sqlite-shm
-rm -f /ajo/data/mail.json /ajo/data/backup-receipt.tsv
-rm -f /ajo/state/host.tsv
-rm -rf /ajo/state/apps /ajo/state/ops /ajo/state/data /ajo/state/images
-rm -rf /ajo/state/ports /ajo/state/certs /ajo/state/security /ajo/state/previews
-rm -rf /ajo/logs/seeded-app /ajo/logs/stopped-app
+claim_world /ajo || fatal 'fresh test world is required'
 mkdir -p /ajo/data /ajo/ops
 mkdir -p /ajo/logs/seeded-app /ajo/logs/stopped-app
 mkdir -p /ajo/state/apps /ajo/state/ops /ajo/state/data /ajo/state/images

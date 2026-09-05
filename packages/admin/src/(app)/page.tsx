@@ -1,13 +1,4 @@
-// The Host screen. Every value shown here was produced by handler.ts on this
-// host, and every absence is an em dash or the literal word the host wrote.
-// The live updates ride the kit's own SSE channel — the handler tracks a
-// topic, the host's writes and a five-second sampler emit on it, and this
-// same markup re-renders with fresh data.
-//
-// Since phase 4 the screen also carries the panel's first real controls: the
-// typed operations column, which exists exactly when the deploy mounted the
-// request FIFO. The capability renders; an absent capability does not render
-// disabled buttons.
+// Render host state and correlate operator requests with host results.
 
 import type { Stateful } from 'ajo'
 import { action } from 'ajo-kit/client'
@@ -17,7 +8,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from 'ajo-u
 import Chip from 'ajo-ui-playa/chip'
 import { Skeleton } from 'ajo-ui-playa/skeleton'
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from 'ajo-ui-playa/table'
-import { TypographyH2, TypographyH3, TypographyInlineCode, TypographyMuted, TypographySmall } from 'ajo-ui-playa/typography'
+import { TypographyH2, TypographyInlineCode, TypographyMuted, TypographySmall } from 'ajo-ui-playa/typography'
 import type { PageArgs } from 'ajo-kit'
 import type { AppsRecord } from '../apps'
 import { groupApps } from '../group'
@@ -430,32 +421,52 @@ const AppsTable = ({ self, apps, reported, operable, busy, run, remove, ports, c
 	)
 }
 
-// The watchdog card: what the evaluator sees and what the channel did with
-// it. Mail leaves on transitions only — the Owner declined a daily heartbeat
-// — so this card is where a broken channel becomes visible: the last send's
-// outcome wears its classified code, and an unconfigured channel says so
-// instead of pretending mail could leave.
-const Alerts: Stateful<{ view?: Data['alerts']; operable?: boolean }> = function* (args) {
+// Show current incidents, mail delivery state and correlated update results.
+const Alerts: Stateful<{ view?: Data['alerts']; operable?: boolean; ops?: Data['ops'] }> = function* (args) {
 
 	const operate = action<{ id?: string }>('operate')
-	let applying = false
+	let pending: string | undefined
+	let outcome: { status: string; detail: string } | undefined
+	let failure: string | undefined
+	let delayed = false
+	let timer: ReturnType<typeof setTimeout> | undefined
+	this.signal.addEventListener('abort', () => clearTimeout(timer), { once: true })
 
 	// The one host-scoped verb: upgrade exactly the packages the security
 	// projection names, on the Owner's click. The button exists only where
 	// the operator's channel travels — a scoped viewer's card never has it.
 	const apply = async () => {
-		applying = true
+		if (operate.loading || pending && !delayed) return
+		clearTimeout(timer)
+		pending = undefined
+		outcome = undefined
+		failure = undefined
+		delayed = false
 		this.next()
-		try {
-			await operate.invoke({ verb: 'update', app: 'host' })
-		} finally {
-			applying = false
-			this.next()
+		const sent = await operate.invoke({ verb: 'update', app: 'host' })
+		if (this.signal.aborted) return
+		if (sent?.id) {
+			pending = sent.id
+			// The host bounds execution to five minutes; allow its next push
+			// before reporting that completion could not be confirmed.
+			timer = setTimeout(() => this.next(() => { delayed = true }), 310_000)
+		} else if (!operate.error) {
+			failure = 'The host did not return a request id.'
 		}
+		this.next()
 	}
 
 	for (args of this) {
-		const { view, operable } = args
+		const { view, operable, ops } = args
+		if (pending && ops?.kind === 'ok' && ops.record.id === pending &&
+			ops.record.verb === 'update' && ops.record.app === 'host') {
+			outcome = ops.record
+			pending = undefined
+			delayed = false
+			clearTimeout(timer)
+		}
+		const applying = operate.loading || Boolean(pending) && !delayed
+		const error = operate.error?.message ?? failure
 		if (!view) {
 			yield null
 			continue
@@ -486,6 +497,22 @@ const Alerts: Stateful<{ view?: Data['alerts']; operable?: boolean }> = function
 								{applying ? 'Applying…' : 'Apply security fixes'}
 							</Button>
 						)}
+					</div>
+				)}
+				{operable && (error || pending || outcome) && (
+					<div role="status" aria-live="polite" class="text-sm">
+						{error ?? (outcome
+							? outcome.status !== 'ok'
+								? 'Security update ' + outcome.status + ': ' + outcome.detail +
+									(outcome.detail.endsWith('_reboot_recommended') ? '. Restart the host to finish applying installed fixes.' : '')
+								: outcome.detail === 'no_findings'
+									? 'No security fixes are currently needed.'
+									: outcome.detail.endsWith('_reboot_recommended')
+										? 'Security fixes applied. Restart the host to finish.'
+										: 'Security fixes applied.'
+							: delayed
+								? 'No result received from the host. Check its status before retrying.'
+								: 'Applying security fixes; waiting for the host result…')}
 					</div>
 				)}
 				{view.channel === 'unconfigured' && (
@@ -698,29 +725,8 @@ const Record = ({ host }: { host: Data['host'] }) => (
 	</Card>
 )
 
-// What stands where a Deploy button would go: the same information, told the
-// true way. It is also the roadmap, and later the navigation — each row flips
-// from a chip to an anchor as its capability lands, and the section shrinks as
-// the product grows.
-const ABSENT: [string, string][] = [
-	['Deploy', 'Deploy happens over SSH today (kit deploy). This page cannot start or stop anything.'],
-	['App registry', 'No App has a name, an owner, or a desired state.'],
-	['Domains', DASH],
-	['App data backups', 'The account database already exports through a sealed ajo artifact and verifies off-host. App data has no backup yet; that debt (L3) has a written trigger.'],
-	['Metrics history', 'The sparklines above hold 30 minutes in process memory and die with it. Nothing persists a series.'],
-]
-
-// No reload control anywhere: every number arrives by push, and the shell's
-// freshness chip is what reports the stream's health. A refresh button would
-// admit distrust of the stream instead of showing it.
-//
-// The one navigation frame that arrives empty renders as a skeleton of this
-// screen's real shape — never as em dashes, which would claim the host
-// reported absence when nothing has been asked yet. `!data` alone, not
-// `loading && !data`: hydration and navigation both pass frames where
-// loading already reads false while no payload has landed (the "No boot
-// record" flash, seen live 2026-08-06), and an absent payload is never a
-// report the host made.
+// Missing payloads render a skeleton. A reported missing/invalid projection
+// is a different state and must not be used as a loading placeholder.
 export default ({ data }: PageArgs<Data>) => !data ? (
 	<main class="mx-auto flex max-w-6xl flex-col gap-6 px-6 py-8" aria-busy="true">
 		<div class="flex flex-col gap-2">
@@ -767,27 +773,7 @@ export default ({ data }: PageArgs<Data>) => !data ? (
 			site={data && data.host.kind === 'ok' ? publicName(data.host.record.hostname) : undefined}
 		/>
 
-		<Alerts view={data?.alerts} operable={data?.operable} />
-
-		<TypographyH3>Not running</TypographyH3>
-		<Table>
-			<TableHeader>
-				<TableRow>
-					<TableHead>Capability</TableHead>
-					<TableHead>State</TableHead>
-					<TableHead>Note</TableHead>
-				</TableRow>
-			</TableHeader>
-			<TableBody>
-				{ABSENT.map(([capability, note]) => (
-					<TableRow>
-						<TableCell>{capability}</TableCell>
-						<TableCell><Chip variant="outline">absent</Chip></TableCell>
-						<TableCell class="text-xs">{note}</TableCell>
-					</TableRow>
-				))}
-			</TableBody>
-		</Table>
+		<Alerts view={data?.alerts} operable={data?.operable} ops={data?.ops} />
 
 		<footer>
 			{/* Muted prose, not a Small label: the small recipe carries

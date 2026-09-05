@@ -17,8 +17,6 @@ packages/*/dist
 # Local AI tooling
 .claude
 .agents
-CLAUDE.md
-AGENTS.md
 ai
 
 .ajo/

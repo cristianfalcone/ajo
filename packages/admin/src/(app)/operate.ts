@@ -1,8 +1,4 @@
-// The one typed write, shared by every screen that renders a control: one
-// validated line into the FIFO the deploy mounted. The client refuses what it
-// can prove invalid; the host agent refuses everything else. The result
-// arrives as a projection push, not as this response — the id correlates the
-// two, wherever the button lived.
+// Authorize and submit one typed operation; the host publishes its result separately.
 
 import * as auth from 'ajo-kit-auth'
 import type { Request } from 'ajo-kit'

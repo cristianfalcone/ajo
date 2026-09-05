@@ -1,14 +1,5 @@
-// Pure parser for the data-usage projection (`ajo.data.state/v1`): du over
-// each App's data leaf, published by the host every five minutes. Same rule
-// as host.ts and apps.ts: no `node:` import may ever appear here — page.tsx
-// imports the types, so this module rides into the client graph.
-//
-// The writer's honesty rules are the reader's too: a value it could not
-// measure is `-`, which parses to undefined and renders as an em dash —
-// never a zero — and `coverage partial` means something went uncounted (an
-// unreadable subtree, a name TSV cannot carry, or a breakdown past the
-// entry cap). The totals row (`path .`) is measured independently, so it
-// stays true even when the breakdown is short.
+// Parse bounded data-usage measurements. Missing values stay undefined;
+// partial coverage does not invalidate the independently measured total.
 
 /** One measured path: the App's whole leaf (`path` = '.') or one top-level entry. */
 export type UsageRow = {
@@ -39,10 +30,7 @@ const HEADER = ['schema', 'generated', 'result', 'reason']
 const RESULTS = ['ready', 'degraded']
 const positive = /^[1-9][0-9]*$/
 const counted = /^(0|[1-9][0-9]*)$/
-// One dot at most, the same depth port-claim enforces: 'staging.demo' is an
-// environment, 'a.b.demo' is nothing. The dotless original predated D27 and
-// rejected the whole projection the moment an environment appeared in it
-// (live 2026-08-10).
+// Names have at most one environment label.
 const APP = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)?$/
 const PATH = /^(\.|[A-Za-z0-9._-]+)$/
 

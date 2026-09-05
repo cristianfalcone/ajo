@@ -1,0 +1,124 @@
+# Development
+
+Use Node for App tooling and a disposable Alpine builder for Linux work.
+Do not run privileged image or boot tests on a workstation that holds other work.
+
+## JavaScript workspace
+
+Use the Node minimum declared in the package manifests and the exact pnpm
+version in [package.json](../package.json).
+
+~~~sh
+pnpm install --frozen-lockfile
+pnpm dev
+pnpm typecheck
+pnpm test
+pnpm build
+~~~
+
+Tests belong to their package. Run one suite with, for example:
+
+~~~sh
+pnpm --filter admin exec vitest run tests/security-action.test.ts
+pnpm --filter backup test
+~~~
+
+The admin consumes published ajo-kit packages. Do not replace them with sibling
+workspace sources: the repository also verifies its behavior as a package consumer.
+
+### Engine artifacts
+
+kit build prepares .ajo/client, .ajo/server and .ajo/compiler.json. It compiles
+bytecode only when given a compiler:
+
+~~~sh
+pnpm --filter admin exec kit build --compiler /absolute/path/to/ajo-engine-compiler
+~~~
+
+Use an engine/compiler pair with the same embedded pin. [stage-engine.sh](../stage-engine.sh)
+validates the release checksums and pin before staging the pair. It takes an
+engine release directory; it does not build a sibling repository.
+
+Container contexts live under [.oci](../.oci). Staged binaries, certificates,
+App bytecode and backup artifacts are generated inputs and are ignored by Git.
+See [Operations](operations.md) before assembling or deploying those contexts.
+
+## Alpine builder
+
+Provision the tools required by the build's preflight on a dedicated disposable
+Alpine host. Image work requires root, namespaces, qemu-img/qemu-nbd, partition
+and ext4 tools, GNU tar, Git, GPG and BusyBox. Boot tests additionally need KVM,
+qemu-system-x86_64, PHP and an SSH client. The shell gate needs ash, ShellCheck,
+APK v3, OpenSSL and jq.
+
+Check source for the exact requirements: preflight reports missing tools and
+never installs them. Load the NBD module before image builds:
+
+~~~sh
+doas modprobe nbd max_part=16
+~~~
+
+Machine-specific VM creation, SSH pins and sync scripts may exist under an
+ignored local ai directory. They are conveniences, not required source inputs.
+A clone can use any prepared disposable Alpine builder satisfying preflight.
+
+### Input cache
+
+[inputs.conf](../src/inputs.conf) selects the base release, mirror and trust
+roots. [The profile](../src/providers/digitalocean.conf) selects direct packages.
+Only inputs.sh writes the package lock.
+
+~~~sh
+doas mkdir -p /var/cache/ajo-inputs
+doas ./src/inputs.sh lock digitalocean --cache /var/cache/ajo-inputs
+doas unshare -n ./src/inputs.sh verify --cache /var/cache/ajo-inputs
+~~~
+
+lock uses the network and changes inputs.lock; use it only for an intentional
+dependency refresh. verify checks the existing cache offline. Both validate
+signatures and the resulting package/toolchain inventory.
+
+## Verification
+
+| Change | Required checks |
+| --- | --- |
+| Documentation | Relative-link check and git diff --check |
+| Admin or package JavaScript | Relevant package tests, typecheck, admin build when its graph changes |
+| Host scripts or deployment | ./tests/test.sh check in the Alpine builder |
+| Image assembly, first boot or security isolation | Clean-source image build and the full QEMU smoke test |
+| Engine backup behavior | Package harness with the pinned engine/compiler and its declared prerequisites |
+
+The shell gate checks secrets, ash syntax, ShellCheck, executable contracts and
+documentation links. Its fixtures use local fake providers or isolated signed
+APK repositories; it neither boots images nor accesses cloud accounts.
+
+~~~sh
+./tests/test.sh check
+doas ./src/build.sh digitalocean
+./tests/smoke.sh <release-directory>
+~~~
+
+The image build requires committed source. A temporary verified snapshot may
+be used for pre-commit testing, but its provenance is that snapshot, not a
+published project commit.
+
+The smoke harness covers independent host identities, reboot persistence,
+filesystem growth, ingress and failure paths. It is intentionally separate
+from the shell gate. A QEMU result is not live-provider evidence.
+
+## Change discipline
+
+Keep a change cohesive. Test behavior and security contracts rather than prose
+or incidental source layout. For a regression, establish a failure first and
+make sure its test fails for the intended reason.
+
+Preserve unrelated changes. Review the whole diff before committing; stage
+only the intended paths. On Windows, explicitly preserve executable mode for
+new shell files. Use LF, BusyBox ash-compatible syntax and quoted expansions.
+
+Comments explain a purpose, invariant or non-obvious constraint. Put deployment
+chronology in a dated local receipt and product architecture in its guide.
+Remove obsolete claims instead of appending another correction below them.
+
+After VM work, remove only verified task-owned files, preserve other snapshots
+and credentials, and report physical-host and guest free space separately.

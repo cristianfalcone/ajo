@@ -1,11 +1,4 @@
-// Pure parser for the images projection (`ajo.images.state/v1`): what podman
-// images knows, verbatim. Same rule as every projection parser: no `node:`
-// import — the types ride into the client graph; the read lives in handler.ts.
-//
-// Two row kinds. `image` rows carry a name; `dangling` rows deliberately do
-// not: podman moves the tag on a replaced load and the predecessor becomes
-// <none>:<none> — nothing can say which App it belonged to, and a parser
-// that guessed would be fabricating provenance.
+// Parse the host's named App-image inventory.
 
 /** One named image on the host. */
 export type ImageRow = {

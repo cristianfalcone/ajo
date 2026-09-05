@@ -1,41 +1,13 @@
 #!/bin/sh
-# Deploy v1. Put one App on one host, prove it answers -- and replace one
-# that already runs, with a way back: every arriving version is retagged
-# localhost/<app>:v<epoch> so versions accumulate WITH NAMES, the running
-# version's image id is recorded before anything stops, and a new version
-# that never answers is removed and the recorded one started again. Success
-# prunes to the newest few tags; the disk is 10 GB and it is the budget.
-#
-#   sh deploy.sh <oci-archive> <ssh-key> <user@host> <app-name>
-#
-# <user@host> goes to ssh untouched, so anything ~/.ssh/config knows how to reach
-# is a valid target -- a non-default port, a jump host, an alias. There is no
-# --port flag on purpose: reimplementing ssh's own configuration inside a deploy
-# script is how the two end up disagreeing.
-#
-# There is no control plane, no registry and no App registry. This is the whole
-# deploy story, and it is deliberately a script the Owner runs by hand rather
-# than a service: a reconciler that nobody has needed yet is a reconciler nobody
-# has debugged.
-#
-# The image is sideloaded with `podman load`, so the host trusts no remote
-# repository. It publishes on loopback only -- a bare `-p` binds every interface,
-# which on a real Droplet is the open internet with no ingress in front of it.
-# nginx reaches it over loopback; anyone else needs an SSH tunnel.
+# Deploy an OCI archive with HTTP readiness, named versions and rollback.
+# Usage: deploy.sh <archive> <ssh-key> <user@host> <app> [--ops | --env <label>].
+# SSH configuration owns ports/jump hosts; the host launcher owns containment.
 set -u
 
-# The port of the HOST's own name: the two vhosts baked into the image -- the
-# plain-HTTP one rendered at first boot and the TLS one the renew-cert wrapper
-# writes -- proxy to exactly this port, so whichever App claims it (the admin,
-# in practice, as the first deploy) is the one the host's name serves. Every
-# App's actual port comes from the host's port registry (port-claim), one
-# authority for deploy, the launcher and the agent alike. The image is the
-# authority on this number; tests/deploy.test.sh fails if the two ever stop
-# agreeing.
+# Reserved port for the host name. All App ports are assigned by port-claim.
 APP_PORT=8080
 
-# How many named versions stay behind after a successful deploy. The disk is
-# 10 GB and a version is ~170 MB: the number IS the budget, not a preference.
+# Retain the newest named versions after a successful deployment.
 RETAIN=3
 
 archive=${1:?usage: deploy.sh <oci-archive> <ssh-key> <user@host> <app-name>}
@@ -53,16 +25,8 @@ case $app in
 		die "app name must be lowercase letters, digits and dashes: $app"
 		;;
 esac
-# After the four positionals, two flags. Refusing free arguments is still
-# the point -- accepting and ignoring one leaves a caller believing it took
-# effect -- so exactly two are admitted. `--ops` bind-mounts the host's
-# typed operations FIFO into the App: the mount IS the capability, and no
-# flag here can widen what the agent accepts. `--env <label>` deploys an
-# ENVIRONMENT of the App: the unit becomes `<label>.<app>`, and every claim,
-# hostname, leaf and tag derives from that one name -- the developer never
-# computes a hostname, and this composition is where that promise is kept.
-# The two never combine: the typed channel is the admin's
-# capability, and the admin has no environments.
+# --ops grants the admin's FIFO capability. --env creates a composed App name.
+# They cannot be combined.
 ops=
 environment=
 shift 4
@@ -105,18 +69,8 @@ remote() {
 	ssh -i "$key" -o BatchMode=yes -o ConnectTimeout=15 "$target" "$1"
 }
 
-# One launcher for both directions of travel: the new version on the way up,
-# the recorded one on the way back. Same flags to the letter -- a restore
-# that ran with different hardening would not be a restore. Defined this
-# early because the cleanup trap may need it while dying.
-#
-# The flags themselves live on the HOST, in the image's app-launch: the
-# moment the ops agent's activate verb became a second launcher of App
-# containers, the run line moved into the image next to the vhost that
-# names the port -- two tools each holding half a copy of the hardening
-# would drift into two security postures for the same App. What this
-# script keeps is the health gate and the way back; what the App runs
-# WITH is the image's word. tests/deploy.test.sh holds the two together.
+# Use the host's launcher for both deployment and rollback so containment,
+# mounts and environment policy are identical.
 launch() {
 	remote "/usr/local/libexec/ajo/app-launch '$app' '$1'${ops:+ --ops}" >/dev/null
 }
@@ -135,13 +89,8 @@ answers() {
 
 log "target $target"
 
-# Reachability and capability are different failures and must read differently.
-# Conflating them sends whoever is on the other end to debug podman on a host
-# they never reached.
-#
-# Host key checking is deliberately left alone: a deploy tool that accepts
-# whatever key answers is a MITM waiting for an opportunity. Trusting the host is
-# the caller's job, once, before deploying to it.
+# Check connectivity and identity before mutating the host. SSH keeps its
+# configured host-key policy; this tool never accepts a new key.
 if ! ssh_error=$(ssh -i "$key" -o BatchMode=yes -o ConnectTimeout=15 \
 	"$target" true 2>&1)
 then
@@ -168,11 +117,7 @@ remote 'command -v podman >/dev/null 2>&1' ||
 remote 'doas /usr/local/libexec/ajo/app-boundary floor deploy' >/dev/null ||
 	die 'the host storage reserve is too low for a deploy'
 
-# The App's port, claimed before anything else exists to clean up: the first
-# ask claims the lowest free port in the closed range, every later ask
-# returns the same number -- a name keeps its port for life. The launcher
-# reads the same registry, so this value is for health checks and the vhost,
-# never something to pass around.
+# Claim the stable port before upload; it is used for readiness and routing.
 port=$(remote "/usr/local/libexec/ajo/port-claim '$app'") ||
 	die "cannot claim a port for $app"
 # The host port belongs to the host's own name. An environment claiming it
@@ -187,12 +132,8 @@ case $port in
 esac
 log "claimed port: 127.0.0.1:$port"
 
-# Replace is legal since v1, and it is not pretended safe -- it is made
-# safe: v0's refusal ("remove it deliberately first") retired the day
-# versions gained names to go back to. What the running App uses is
-# recorded BEFORE anything stops, and the id as well as the name: a load
-# can steal a moving tag out from under its image, so the way back is the
-# id, which nothing can take.
+# Record the immutable image id before stopping an existing App. Loading a
+# new image may move a tag, so rollback must not rely on that tag.
 previous_name=
 previous_id=
 if remote "podman container exists '$app'" 2>/dev/null; then
@@ -248,17 +189,16 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 log 'loading, no registry involved'
-loaded=$(remote "podman load --input '/tmp/$app.oci' 2>&1 | tail -1") ||
+loaded=$(remote "podman load --input '/tmp/$app.oci' 2>&1") ||
 	die 'cannot load the OCI archive'
+loaded=$(printf '%s\n' "$loaded" | tail -n 1) || die 'cannot read the load result'
 log "  $loaded"
 image=${loaded##*: }
-[ -n "$image" ] || die 'cannot determine the loaded image reference'
+case $image in
+	'' | -* | *[!A-Za-z0-9._/:@-]*) die 'cannot determine the loaded image reference' ;;
+esac
 
-# The arriving version gets its own name, now and forever: v<epoch> under
-# the App's repository. The build tag it arrived wearing is a moving name
-# (the next load would steal it), so it is retired immediately -- with two
-# names on the image, rmi only unties the moving one. Versions accumulating
-# under real names is what makes the way back possible at all.
+# Give the arrival a stable version tag, then remove its mutable build tag.
 version=v$(date -u +%s)
 case $version in
 	v[1-9][0-9]*) ;;
@@ -268,17 +208,8 @@ remote "podman tag '$image' 'localhost/$app:$version' && podman rmi '$image'" >/
 	die 'cannot version the loaded image'
 log "this deploy is localhost/$app:$version"
 
-# The App's own directory, made to belong to the uid the App actually writes
-# as. That uid is not 1000: rootless podman maps container uid 1000 into the
-# operator's subuid range, so a chown to 1000 on the host produces a directory
-# the App cannot open. `podman unshare` enters the same user namespace the
-# containers use, where 1000 means the App -- so the number is never spelled
-# here and stays correct if the range ever changes.
-#
-# Group stays the operator's, mode 0750: ajo-ops can walk in to carry a backup
-# out without doas, and cannot write or delete the live database. What
-# --userns=keep-id would do instead -- map the App onto uid 1000, which is
-# ajo-ops, which holds passwordless doas to root -- is the opposite of the point.
+# Set ownership inside Podman's user namespace: container uid 1000 is a
+# subordinate host uid. Keep the operator's group and mode 0750 for backup reads.
 log 'preparing the data directory'
 remote "mkdir -p -m 0750 '/var/lib/ajo-data/$app' && podman unshare chown 1000 '/var/lib/ajo-data/$app'" >/dev/null ||
 	die 'cannot prepare the App data directory'
@@ -333,11 +264,7 @@ if answers 30; then
 		remote "podman rmi 'localhost/$app:$prune_tag'" >/dev/null 2>&1 ||
 			warn "could not prune localhost/$app:$prune_tag"
 	done
-	# A deploy is the one event that changes what runs here, so it also
-	# refreshes the host projections: the admin screen reflects this deploy
-	# now instead of at the next cron minute. Best-effort by design -- the
-	# cron rewrite is the reliability net, so a failed refresh warns and
-	# never fails a deploy that already answered.
+	# Refresh projections after readiness. Cron provides a later retry.
 	remote '/usr/local/libexec/ajo/apps-projection' 2>/dev/null ||
 		warn 'could not refresh the apps projection; the next cron minute will'
 	remote '/usr/local/libexec/ajo/images-projection' 2>/dev/null ||
@@ -347,10 +274,7 @@ fi
 
 remote "podman logs '$app' 2>&1 | tail -10" || true
 
-# The way back. The new version held the name and answered nothing; it is
-# removed, and the image id recorded before anything stopped is started
-# under the exact same flags. The deploy still FAILS -- a rollback that
-# reported success would teach the caller their version shipped.
+# Restore the recorded image after failed readiness; deployment still fails.
 if [ -n "$previous_id" ]; then
 	err "the new version never answered -- starting the previous one back"
 	remote "podman rm -f '$app'" >/dev/null 2>&1

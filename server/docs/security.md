@@ -1,0 +1,76 @@
+# Security model
+
+ajo-server is a single-host deployment system operated by a trusted owner.
+Rootless containers and resource limits reduce exposure; they are not a
+guarantee for arbitrary hostile multi-tenant workloads.
+
+## Trust and privileges
+
+| Actor or artifact | Authority |
+| --- | --- |
+| Host owner / ajo-ops | Root-equivalent administration through passwordless doas |
+| Ordinary App | Its own data, declared engine capabilities and mounted projections |
+| Admin | Platform projections, its accounts database and the optional typed operations FIFO |
+| Backup coordinator | All App databases plus a private spool/signing directory |
+| HostImage inputs | Reviewed release/APK trust roots, exact versions and hashes |
+
+The admin is rootless but platform-privileged. A compromised admin is not
+equivalent to a compromised ordinary tenant. The coordinator stays separate
+because its database and signing-key access should not accompany the HTTP UI.
+
+Containers share the operator's rootless mapping. Bind mounts and file
+ownership are therefore part of the isolation contract; do not assume different
+container names imply different host identities.
+
+## Build and boot invariants
+
+The build authenticates inputs, disables network access during assembly,
+snapshots the source it consumes and rejects an unsafe root. No reusable SSH
+host key, machine identity, owner key or unlocked root password belongs in an
+image.
+
+Boot reads only the allowed metadata leaves. Host access remains closed after
+a required failure. Host identity persists across reboots; cloning an already
+booted disk can duplicate identities and is not a safe provisioning shortcut.
+
+The source snapshot and [build tests](../tests/build.test.sh) are part of the
+trust contract. A refactor that adds an input must authenticate and snapshot it.
+
+## App isolation
+
+The launcher establishes cgroup limits before App entrypoint execution.
+The containment sweep verifies that state; it is not the mechanism that first
+places a new process inside its limits. Storage quotas and reserve checks
+protect distinct resources and must not be treated as interchangeable.
+
+Apps listen behind loopback ingress. The host manages names and TLS, and rejects
+unknown hostnames. Never replace the launcher with an ad-hoc podman command
+that omits its containment, mounts or environment policy.
+
+## Operations and secrets
+
+Operations use a closed protocol, bounded execution and correlated result IDs.
+Global host operations require global authorization; a team owning an App
+named host must not gain authority over the host.
+
+Keep App secrets in host-owned environment files. Keep backup keys and OAuth
+material under the private backup mount. Shared projections must contain
+status, not credentials, private keys, device-flow codes or bootstrap invites.
+
+Package signatures and HTTPS verification remain enabled during security
+updates. A failed or unverified update must not be reported as success.
+
+## Verification and reporting limits
+
+[Development](development.md) maps changes to their verification requirements.
+The security update suite exercises real APK signatures and transactions in
+isolated fixture roots. Image boot tests use QEMU. Backup transport fixtures do
+not prove behavior of a real Google account after host loss or prolonged use.
+
+Do not publish secrets or exploit details in a public issue. The repository
+does not currently advertise a dedicated security-reporting address or a
+production support commitment.
+
+The [release limits](../README.md#release-limits) distinguish implemented
+mechanisms from product evidence that remains open. Local tests do not close
+those operational requirements.

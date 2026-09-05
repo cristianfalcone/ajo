@@ -5,9 +5,9 @@ LC_ALL=C
 export LC_ALL
 umask 077
 
-ENGINE=${AJO_BKP_ENGINE:-/work/ajo-server/ai/canary/bin/ajo-engine}
-COMPILER=${AJO_BKP_COMPILER:-/work/ajo-server/ai/canary/bin/ajo-engine-compiler}
-PACKAGE=${AJO_BKP_PACKAGE:-/work/ajo-server/packages/backup}
+PACKAGE=${AJO_BKP_PACKAGE:-$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)}
+ENGINE=${AJO_BKP_ENGINE:-ajo-engine}
+COMPILER=${AJO_BKP_COMPILER:-ajo-engine-compiler}
 TMP=
 TMP_ID=
 COORDINATOR_PID=
@@ -74,11 +74,7 @@ cleanup() {
 	case "$TMP" in
 		/tmp/ajo-backup-harness.*)
 			if [ -d "$TMP" ] && [ "$(stat -c '%d:%i' "$TMP" 2>/dev/null)" = "$TMP_ID" ]; then
-				if [ "${AJO_BKP_KEEP_TEMP:-0}" = 1 ]; then
-					printf '[ajo] backup harness kept temp tree: %s\n' "$TMP" >&2
-				else
-					rm -rf "$TMP"
-				fi
+				rm -rf "$TMP"
 			fi
 			;;
 	esac
@@ -273,10 +269,8 @@ start_coordinator() {
 			# its own fake inside; the address never leaves the namespace.
 			# shellcheck disable=SC2030
 			export AJO_BKP_TEST_DRIVE_ORIGIN=http://192.0.3.1:$FAKE_PORT
-			# shellcheck disable=SC2016
-			exec unshare -Urnpf -m sh -c \
-				'export PATH=/usr/sbin:/sbin:$PATH; ip link set lo up && ip addr add 192.0.3.1/32 dev lo && FAKE_DRIVE_ROOT="$2" FAKE_DRIVE_TOKEN_SECONDS=2 php -S "192.0.3.1:$3" "$4/tests/fake-drive.php" > "$2/namespace-fake.log" 2>&1 & tries=0; until wget -q -O /dev/null "http://192.0.3.1:$3/drive/v3/about" 2>/dev/null; do tries=$((tries + 1)); [ "$tries" -lt 100 ] || exit 1; sleep 0.05; done; mount -o bind /dev/random "$1/dev/random" && mount -o bind /dev/urandom "$1/dev/urandom" && mount -t proc proc "$1/proc" && exec chroot "$1" /bin/ajo-engine /coordinator' \
-				ajo-backup-harness "$WORLD" "$FAKE_ROOT" "$FAKE_PORT" "$PACKAGE"
+			exec unshare -Urnpf -m sh "$PACKAGE/tests/namespace.sh" \
+				"$WORLD" "$FAKE_ROOT" "$FAKE_PORT" /coordinator
 		fi
 		# shellcheck disable=SC2016
 		exec unshare -Urpf -m sh -c \
@@ -404,8 +398,11 @@ restore_generation() {
 	RESTORED=$restore_parent
 }
 
+ENGINE=$(command -v "$ENGINE") || fatal '00 engine executable is available'
+COMPILER=$(command -v "$COMPILER") || fatal '00 compiler executable is available'
 for required in "$ENGINE" "$COMPILER" "$PACKAGE/runtime/coordinator.descriptor.json" \
-	"$PACKAGE/runtime/restore-proof.descriptor.json" "$PACKAGE/tests/verify-descriptor.mjs"; do
+	"$PACKAGE/runtime/restore-proof.descriptor.json" "$PACKAGE/tests/verify-descriptor.mjs" \
+	"$PACKAGE/tests/namespace.sh"; do
 	[ -f "$required" ] || fatal '00 required harness input exists' "$required is missing"
 done
 [ -x "$ENGINE" ] || fatal '00 staged engine is executable'
@@ -415,6 +412,8 @@ for command in age age-keygen chroot cmp find grep mount node php readlink sha25
 done
 PATH="/usr/sbin:/sbin:$PATH" command -v ip >/dev/null 2>&1 ||
 	fatal '00 ip is available for the fake namespace'
+AJO_BKP_PARENT_NET=$(readlink /proc/self/ns/net) || fatal '00 parent network namespace is readable'
+export AJO_BKP_PARENT_NET
 
 TMP=$(mktemp -d /tmp/ajo-backup-harness.XXXXXX)
 TMP_ID=$(stat -c '%d:%i' "$TMP")
@@ -870,10 +869,8 @@ run_connect() {
 			export AJO_BKP_PIN_ACCOUNT=$CONNECT_PIN_ACCOUNT
 			export AJO_BKP_PIN_ROOT=$CONNECT_PIN_ROOT
 		fi
-		# shellcheck disable=SC2016
-		exec unshare -Urnpf -m sh -c \
-			'export PATH=/usr/sbin:/sbin:$PATH; ip link set lo up && ip addr add 192.0.3.1/32 dev lo && FAKE_DRIVE_ROOT="$2" FAKE_DRIVE_TOKEN_SECONDS=2 php -S "192.0.3.1:$3" "$4/tests/fake-drive.php" > "$2/namespace-fake.log" 2>&1 & tries=0; until wget -q -O /dev/null "http://192.0.3.1:$3/drive/v3/about" 2>/dev/null; do tries=$((tries + 1)); [ "$tries" -lt 100 ] || exit 1; sleep 0.05; done; mount -o bind /dev/random "$1/dev/random" && mount -o bind /dev/urandom "$1/dev/urandom" && mount -t proc proc "$1/proc" && exec chroot "$1" /bin/ajo-engine /connect' \
-			ajo-backup-connect "$WORLD" "$FAKE_ROOT" "$FAKE_PORT" "$PACKAGE"
+		exec unshare -Urnpf -m sh "$PACKAGE/tests/namespace.sh" \
+			"$WORLD" "$FAKE_ROOT" "$FAKE_PORT" /connect
 	) > "$TMP/connect.log" 2>&1
 }
 

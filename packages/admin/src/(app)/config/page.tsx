@@ -1,8 +1,4 @@
-// Three cards, in decreasing order of what the panel can promise: its own
-// settings (with provenance), the mounts it can test, and the host-image
-// facts it refuses to quote because nothing projects them yet. The design's
-// editable/image/immutable tags become env/default/present/absent — words
-// this process can actually stand behind.
+// Show configuration provenance, mounted capabilities and mail settings.
 
 import type { Stateful } from 'ajo'
 import { action } from 'ajo-kit/client'
@@ -25,7 +21,7 @@ const field = 'h-8 w-full max-w-sm rounded-md border border-input bg-transparent
 // Facts of the host image, deliberately without values: quoting them from
 // this container would be inventing them.
 const IMAGE: [string, string][] = [
-	['TLS authority', 'Let’s Encrypt production, baked into the host image since 2026-08-03'],
+	['TLS authority', 'Let’s Encrypt production, managed by the host image'],
 	['public ports', 'the host’s nginx owns 80 and 443; this panel only ever sees loopback'],
 	['host image version', 'not written into any projection yet'],
 ]

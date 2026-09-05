@@ -115,9 +115,7 @@ const DataPanel = ({ data }: { data: Detail }) => {
 		</Alert>
 	)
 
-	// A parser rejection is not always a schema mismatch: when the schema
-	// line matched and a later row did not, blaming the schema shows two
-	// identical strings side by side (live 2026-08-10). Say which case it is.
+	// A valid schema with a malformed row is not a schema-version mismatch.
 	if (data.usage.kind === 'invalid') return (
 		<Alert variant="danger">
 			<span data-slot="alert-icon" class="i-lucide-triangle-alert" />

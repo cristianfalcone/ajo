@@ -1825,8 +1825,8 @@ grep -Fq '/usr/local/libexec/ajo/security-check' \
 	fail 'the daily hook does not call the security check'
 
 # The Owner-triggered live updater is a closed root helper: it consumes only
-# a ready projection, validates every command-line field, deduplicates in row
-# order, and asks apk for at least the named fixed version. It never performs
+# a ready projection, validates every command-line field, resolves installed
+# subpackages, and asks apk for at least the highest fix. It never performs
 # a host-wide upgrade or reboots the host itself.
 security_update_source=$guest_root/usr/local/libexec/ajo/security-update
 [ -f "$security_update_source" ] &&
@@ -1852,13 +1852,10 @@ grep -Fq 'security projection is unreadable:' "$security_update_source" ||
 	grep -Fq "'' | [!A-Za-z0-9]* | *[!A-Za-z0-9._-]*) return 1 ;;" \
 		"$security_update_source" ||
 		fail 'the security update does not hold fixed versions to their grammar'
-	grep -Fq 'case " $seen_packages " in' "$security_update_source" ||
-		fail 'the security update does not deduplicate packages in finding order'
-	grep -Fq 'apk add --no-progress "$package>=$fixed"' "$security_update_source" ||
+	grep -Fq 'set -- "$@" "$package>=$fixed"' "$security_update_source" ||
 		fail 'the security update does not request at least the projected fix'
-	grep -Fq "printf 'failed_%s\\n' \"\$outcome_package\"" \
-		"$security_update_source" ||
-		fail 'the security update does not publish the failed package outcome'
+	grep -Fq 'failed_packages' "$security_update_source" ||
+		fail 'the security update does not publish a failed transaction outcome'
 	grep -Fq 'rc-service nginx restart' "$security_update_source" ||
 		fail 'the security update does not restart an upgraded nginx'
 	grep -Fq '/usr/local/libexec/ajo/security-check' "$security_update_source" ||
@@ -1875,9 +1872,9 @@ for reboot_package in musl busybox openrc linux-virt apk-tools; do
 done
 grep -Fq 'applied_%s_reboot_recommended' "$security_update_source" ||
 	fail 'the security update does not publish reboot advice in its outcome'
-grep -Fq 'security re-check failed; the daily run will retry' \
+grep -Fq 'failed_recheck' \
 	"$security_update_source" ||
-	fail 'the security update does not downgrade a re-check failure to warning'
+	fail 'the security update can report success without a verified security refresh'
 
 # Surviving a reboot (cgroups experiment, 2026-08-08): podman's boot-scoped
 # state must live on a filesystem that dies with the boot, or a rebooted

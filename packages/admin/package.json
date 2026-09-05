@@ -62,6 +62,7 @@
     "@types/better-sqlite3": "7.6.13",
     "@types/node": "25.9.3",
     "ajo-kit-server": "workspace:*",
+    "happy-dom": "20.10.6",
     "typescript": "6.0.3",
     "unocss": "66.7.2",
     "vite": "8.0.16",

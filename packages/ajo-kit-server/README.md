@@ -1,29 +1,59 @@
 # ajo-kit-server
 
-Extends an ajo-kit App to work on an `ajo-server` host.
+The private ajo-kit deployment plugin. Add it as an App devDependency to make
+the kit deploy command available:
 
-Add it as a devDependency and the `kit` CLI gains:
+~~~sh
+kit deploy ajo-ops@panel.example.com --key /path/to/ssh-key
+~~~
 
-```sh
-kit deploy <user@host> --key <ssh-identity>
-```
+The plugin builds the App's Containerfile with Podman, saves an OCI archive and
+passes it to [deploy.sh](deploy.sh). It requires Podman, SSH and a POSIX shell;
+Windows users run deployment from a Linux environment.
 
-`deploy` builds the App's `Containerfile` with podman, saves it as an OCI
-archive, and ships it with [`deploy.sh`](./deploy.sh) — which publishes on
-loopback only, refuses to replace a running App, never accepts an unknown host
-key on your behalf, and reports success only once the App answers over HTTP.
+## Target selection
 
-Where it lands is decided by your git branch — you never name an environment
-or compute a hostname:
+| Git branch | Deployment |
+| --- | --- |
+| main, master, production | Production App |
+| staging | staging.<app> |
+| Any other named branch | Preview label derived from the branch-name hash |
 
-- `main`, `master` or `production` deploy **production**: `blog.<host>`
-- `staging` deploys **staging**: `staging.blog.<host>`
-- any other branch deploys a **preview** named by the short hash of the
-  branch name — `df7c7a.blog.<host>` — so a preview keeps its URL while the
-  branch advances. The derivation is printed before anything builds.
+A detached HEAD is rejected. The derivation is printed before building.
+The host port registry supplies each App's loopback port; the first App
+normally serves the host's own name.
 
-It needs podman, ssh and a POSIX shell; on Windows, run it from WSL. The host
-is an `ajo-server` HostImage: nginx proxies the fixed loopback port the script
-publishes, so there is no port to choose.
+## Replacement and recovery
 
-Not published yet; consumed via `workspace:*` inside this repository.
+Every arrival gets a named version. Before replacing a running App, deployment
+records its image id. If the new version does not answer HTTP, it attempts to
+restore that image and still reports deployment failure. Successful deployment
+retains the newest three named versions.
+
+SSH host identity must already be trusted. The script does not accept a new
+host key. Loading an OCI archive avoids requiring a remote image registry.
+
+## Direct helper
+
+~~~sh
+sh deploy.sh <archive.oci> <ssh-key> <user@host> <app-name> [--ops | --env <label>]
+~~~
+
+--ops grants the typed host-operations capability and is intended for the admin.
+It cannot be combined with an environment. The generic kit deploy command
+does not expose --ops; use the helper for the internal admin deployment.
+
+[src/commands.ts](src/commands.ts) owns CLI planning and branch selection.
+[deploy.sh](deploy.sh) owns transfer, readiness, replacement and rollback.
+[The host launcher](../../src/providers/digitalocean.sh) owns runtime hardening;
+the client must not duplicate those flags.
+
+From the repository root:
+
+~~~sh
+pnpm --filter ajo-kit-server typecheck
+pnpm --filter ajo-kit-server test
+~~~
+
+POSIX integration contracts also run through the
+[repository gate](../../docs/development.md).

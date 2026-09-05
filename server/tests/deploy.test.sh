@@ -102,7 +102,7 @@ case $remote in
 	*'podman images'*)
 		printf 'v100\nv99\nv98\nv97\n'; exit 0 ;;
 	*'podman load'*)
-		printf 'Loaded image: localhost/admin:0\n'; exit 0 ;;
+		sh -c "$remote"; exit $? ;;
 	*app-launch*)
 		[ "${AJO_FAKE_RUN_FAILS:-0}" = 1 ] && exit 1
 		exit 0 ;;
@@ -113,6 +113,19 @@ case $remote in
 esac
 FAKE
 chmod 0755 "$fake_bin/ssh"
+
+# Execute the actual remote pipeline against a fake producer, so its exit
+# status is not inferred from the command text.
+cat > "$fake_bin/podman" <<'FAKE'
+#!/bin/sh
+[ "$1" = load ] || exit 1
+if [ "${AJO_FAKE_LOAD_FAILS:-0}" = 1 ]; then
+	printf 'Error: invalid archive\n' >&2
+	exit 1
+fi
+printf 'Loaded image: localhost/admin:0\n'
+FAKE
+chmod 0755 "$fake_bin/podman"
 # The body of a script being written out, not an expansion here.
 # shellcheck disable=SC2016
 printf '#!/bin/sh\nprintf "scp %%s\\n" "$*" >> "$AJO_FAKE_CALLS"\nexit 0\n' > "$fake_bin/scp"
@@ -628,5 +641,13 @@ grep -Fq 'port comes from the host registry' "$test_root/err" ||
 grep -Fq 'app-launch' "$calls" &&
 	fail 'deploy started an App for a call it had already rejected'
 ok 'deploy refuses a port argument instead of silently ignoring it'
+
+export AJO_FAKE_LOAD_FAILS=1
+run_deploy "$archive" "$key" ajo-ops@host admin
+unset AJO_FAKE_LOAD_FAILS
+[ "$deploy_status" -ne 0 ] || fail 'deploy reported success after podman load failed'
+grep -Fq 'cannot load the OCI archive' "$test_root/err" || fail 'load failure was hidden by its output formatter'
+if grep -Fq 'app-launch' "$calls"; then fail 'deploy launched after a failed image load'; fi
+ok 'failed image load stops deployment before tagging or launching'
 
 printf '[ajo] deploy contract passed: %s cases\n' "$passed"

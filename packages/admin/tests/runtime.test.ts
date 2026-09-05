@@ -59,14 +59,13 @@ const cases: [string, () => void][] = [
 		}
 		expect(metadata.exports['.']).toMatchObject({ ajo: './src/ajo.js', default: './src/node.js' })
 	}],
-	['the admin-host default face is marked as a dev-time shim', () => {
-		expect(read(`${root}packages/admin-host/src/node.js`)).toContain(
-			'Dev-time shim: the engine face is the only production path.',
-		)
+	['the admin-host engine face imports no Node builtins', () => {
+		expect(read(`${root}packages/admin-host/src/ajo.js`)).not.toMatch(/['"]node:/)
 	}],
 	['the admin runbook names the sealed backup and no Node production command', () => {
 		const guide = read(`${app}README.md`)
-		expect(guide).toContain('sealed ajo artifact')
+		expect(guide).toContain('runtime/backup.descriptor.json')
+		expect(guide).toContain('/bin/ajo-engine')
 		expect(guide).not.toMatch(/node\s+(?:server|backup)\.mjs/)
 	}],
 ]

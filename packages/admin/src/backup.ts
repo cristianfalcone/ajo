@@ -1,10 +1,4 @@
-// Pure parser for the App-data backup projection (`ajo.backup.state/v1`):
-// the operator sweep's outcome, republished after every run. Each row is one
-// leaf's verified archive — taken epoch, size, checksum — or the word for
-// its failure. What the admin watches is the sweep RUNNING and SUCCEEDING:
-// a backup that stopped happening must never read as covered data. Same
-// rule as every projection parser: no `node:` import; the read lives in
-// handler.ts.
+// Parse the host's local App-backup projection.
 
 /** One leaf's outcome: a verified archive, or the fact that there is none. */
 export type BackupRow = {

@@ -5,11 +5,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 
-// The host-side half is deploy.sh, shipped with this package. It owns the
-// careful parts of the contract -- loopback-only publish, refusing to replace
-// a running App, never accepting an unknown host key, success only when the
-// App answers -- and tests/deploy.test.sh holds it to them. This module only
-// builds the OCI archive and hands it over.
+// Build the OCI archive and delegate transfer, readiness and rollback to deploy.sh.
 
 export const script = fileURLToPath(new URL('../deploy.sh', import.meta.url))
 
@@ -96,10 +92,7 @@ export async function deploy(target: string, opts: DeployOptions, run: (step: St
 	const name = opts.name || appName()
 	if (!/^[a-z][a-z0-9-]*$/.test(name)) throw new Error(`App name must be lowercase alphanumeric with dashes: ${name}`)
 
-	// The branch decides where this lands, and the derivation is said OUT
-	// LOUD before anything builds: a deploy that silently went to production
-	// because someone forgot which branch they were on is the accident this
-	// line exists to prevent.
+	// Show the branch-derived environment before building or deploying.
 	const branch = currentBranch()
 	const environment = environmentOf(branch)
 	const unit = environment ? `${environment}.${name}` : name

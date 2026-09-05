@@ -1,8 +1,4 @@
-// Browser-side WebAuthn glue: the server speaks base64url strings, the
-// credentials API speaks ArrayBuffers. Pure conversion in both directions —
-// every decision about what is acceptable stays on the server, which validates
-// its own ceremony. Imported only by client components; nothing here may touch
-// a server module.
+// Convert browser WebAuthn credentials to and from the server's wire format.
 
 const decode = (value: string): Uint8Array =>
 	Uint8Array.from(atob(value.replace(/-/g, '+').replace(/_/g, '/')), character => character.charCodeAt(0))

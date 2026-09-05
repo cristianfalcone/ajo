@@ -1,14 +1,4 @@
-// Every filesystem and process read on this screen. The kit guard plugin blocks
-// this module from the client graph, so reading /proc and the state mount here
-// is safe by construction.
-//
-// This handler tracks the `host` topic. Two things drive the emits: the host's
-// own writes — the state directories are watched server-side, so the moment
-// first boot or the apps projection publishes a file, an atomic rename on the
-// other side of the bind mount, the kit re-runs this loader and pushes over the
-// EventSource every page load already opens — and the metrics sampler, which
-// ticks every five seconds to feed the rings. It pushes only when the payload
-// hash changed. Live, with zero client code.
+// Read projections, sample host metrics and publish authenticated live payloads.
 
 import { env, hostname, onShutdown, readText, rssBytes, stat, statfs, uptimeSeconds, watchDirectory, writeAtomic } from 'ajo-admin-host'
 import * as auth from 'ajo-kit-auth'
@@ -350,11 +340,7 @@ export async function layout(req: Request): Promise<Shell> {
 	// seconds while the stream was perfectly healthy with nothing to say.
 	req.track?.('host')
 
-	// The group wares already refused anonymous requests; this names who got
-	// through. The role is worn openly in the topbar — Owner and Developer
-	// see different trees, and a person should know which one they are on.
-	// The session ware already merged roles and abilities into req.user, so
-	// nothing here touches the database.
+	// Return the resolved account identity and grants to the authenticated shell.
 	const user = req.user as (typeof req.user & { roles?: string[]; abilities?: string[] }) | undefined
 
 	return {

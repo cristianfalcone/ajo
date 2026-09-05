@@ -111,38 +111,9 @@ test('nothing that carries a positioner reaches the SSR graph', () => {
 	expect(source).not.toContain('cloves')
 })
 
-// The old "bringing the server up never opens the database" test imported the
-// Node dist bundle and ran create() under Node. The single-production-runtime
-// rule removes both halves: sealed engine modules import runtime:* (which Node
-// cannot resolve), and the engine launcher legitimately opens the database at
-// boot — to migrate — before create(). Its surviving intent (create() connects
-// the db lazily) is covered by the kit's engine launcher tests.
 
-// Re-measured 2026-07-30, with the shell and the People screen aboard: SSR
-// tree 194,684 B (174,310 when auth landed, 86,733 before it), client JS
-// 53,240 B, CSS 57,512 B. Re-measured 2026-08-03 with the App detail route
-// and the data-usage tab aboard: SSR 237,236 B, client JS 67,712 B. Re-
-// measured 2026-08-07 with the port registry and the derived URLs aboard:
-// SSR 255,691 B, client JS 75,947 B, CSS 61,682 B. Re-measured 2026-08-08
-// with the alert watchdog (ajo-kit-mail inlined, like ajo-kit-auth) and
-// the certs and security projections aboard: SSR 293,290 B, client JS
-// 77,308 B. Re-measured 2026-08-09 on the engine staging: `.ajo/server`
-// entry+chunks, migrations excluded; the engine graph bundles what the Node
-// build left external — ajo-kit itself and the host seam. SSR 328,012 B,
-// client JS 82,141 B, CSS 61,682 B unchanged. Re-measured 2026-08-19 with
-// the apps grouping (one row per App, the Environments tab) and the teams
-// screen aboard — teams/claims in ajo-kit-auth, the invite-into-team flow
-// and the scoped visibility: SSR 371,226 B, client JS 91,930 B, CSS
-// 62,025 B. The ceiling moves by re-measuring, never by rounding up until
-// green. The ceilings are those
-// baselines plus margin — not round numbers picked by eye, which is how the
-// old 120,000 ended up 29,000 short of the floating-ui cliff. The cliff is a
-// +131,621 B step (17,585 -> 149,206 measured), so the margin must stay well
-// under it: at +36,000 over the SSR baseline, a positioner entering the
-// graph still overshoots the ceiling by ~95,000 even if the categorical
-// guard above were somehow dodged. CSS gets headroom over its measure for
-// the same reason the others do; its floor below is the guard that actually
-// bit once.
+// Budget the staged runtime graph without migrations. Adjust ceilings only
+// after measuring the output; retain enough sensitivity to catch unwanted dependencies.
 test('the build stays on the near side of the cliff', () => {
 	const { source } = server()
 

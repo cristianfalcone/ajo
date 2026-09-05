@@ -1,9 +1,4 @@
-// Pure parser for the security projection (`ajo.security.state/v1`): the
-// daily comparison of everything installed against the Alpine Security
-// Database, reduced to one row per (origin, fixed version, advisory) whose
-// fix the host does not carry yet. Fail-closed like every projection
-// parser; a degraded file carries its reason and no rows — a checker that
-// failed AND reported findings would be claiming and failing at once.
+// Parse the host's security findings without performing package or network I/O.
 
 /** One known vulnerability with a fix the host does not have. */
 export type Finding = {

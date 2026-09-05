@@ -1,6 +1,4 @@
-// Root middleware: every request resolves its session, and unsafe cookie-auth
-// writes pass CSRF. Both configure() calls are pure assignment — nothing here
-// opens the database or the network.
+// Configure session/CSRF middleware, the relying party and account bootstrap.
 
 import * as auth from 'ajo-kit-auth'
 import type { Bootstrap, Middleware } from 'ajo-kit'
@@ -10,20 +8,10 @@ import { parseHostState, publicName } from './host'
 
 auth.configure(() => db())
 
-// Explicit, never derived from a request header: the ceremony compares the
-// origin the browser really saw against this list. The default travels the
-// one road every other use of the name travels — the host's own projection,
-// the same source that names the vhost and the certificate's subject. A
-// host with a real name serves its passkeys on that name; without one (dev,
-// QEMU's dotless fixture hostname, a missing mount) the tunnel's localhost
-// stands, and its credentials stay disposable by design (an rpId is for
-// life). Env overrides both, deliberately: a drill may need to disagree
-// with the projection. Exported so the Configuration screen reports the
-// values actually configured, not a copy that could drift.
+// Use explicit configuration or the validated host name for the relying party.
+// Request headers never choose the trusted origin. Development falls back to localhost.
 export const partyOf = (state: string | undefined, env: { rpId?: string; origins?: string }) => {
-	// The public-name rule lives beside the parser now — the panel's URLs
-	// ride the same predicate, so an rpId the browser would refuse and a URL
-	// the panel would vouch for can never disagree about what a name is.
+	// URL derivation and relying-party selection share the public-name predicate.
 	const projected = (() => {
 		if (state === undefined) return undefined
 		const parsed = parseHostState(state)
@@ -80,8 +68,7 @@ export const bootstrap: Bootstrap<DB> = async ({ db: database }) => {
 
 	if (pending) return
 
-	// 24 hours, the module's original window: the link prints exactly once at
-	// boot, and a token that outlives the operator's session is pure exposure.
+	// Bootstrap invitations expire after 24 hours and are logged once.
 	const plain = await auth.invite.create({ role: 'owner', ttl: 24 * 60 * 60 * 1000 })
 	console.log(`ajo_admin_bootstrap_invite\t/claim/${plain}`)
 }

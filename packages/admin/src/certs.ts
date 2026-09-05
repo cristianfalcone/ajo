@@ -1,8 +1,4 @@
-// Pure parser for the certs projection (`ajo.certs.state/v1`): renew-cert's
-// per-name outcomes, republished after every run. The admin has no openssl
-// and no business reading pem files — what it watches is renewal FAILING,
-// which precedes any expiry by the whole renewal window. Same rule as every
-// projection parser: no `node:` import; the read lives in handler.ts.
+// Parse per-name certificate renewal outcomes from the host projection.
 
 /** One attempt: a name, whether its renewal path is healthy, and the word for why. */
 export type CertRow = {

@@ -1,9 +1,4 @@
-// The shell: what the topbar says, who the layout loader names, and how a
-// session ends. The layout renders over every authenticated screen, so its
-// contracts are small and hard: the person and their role are worn openly,
-// the freshness chip exists (its live/stale flip is client behavior, driven
-// by pushes a server render cannot see), and sign-out destroys the session
-// row — not just the cookie.
+// Verify navigation, identity rendering and session teardown.
 
 import { render } from 'ajo/html'
 import { beforeAll, expect, test } from 'vitest'

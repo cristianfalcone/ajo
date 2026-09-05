@@ -1,9 +1,4 @@
-// Grouping of the flat apps projection into Apps with environments. An
-// environment is an App whose name carries one dot: `staging.<app>` is the
-// staging environment of `<app>`, any other `<label>.<app>` is a preview —
-// the same composed-name convention the host enforces at port claim. Same
-// rule as every sibling module: no `node:` import, this file rides into the
-// client graph.
+// Group the flat host inventory by App and environment without hiding unknown names.
 
 import type { AppRow } from './apps'
 

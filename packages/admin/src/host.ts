@@ -1,9 +1,4 @@
-// Pure parsers and formatters for the Apps screen.
-//
-// No `node:` import may ever appear in this file: page.tsx imports its types and
-// the kit guard plugin does not shield it, so a filesystem import here would be
-// pulled into the client graph. Every filesystem and process read lives in
-// handler.ts, which the plugin does block.
+// Client-safe host payload types, parsers and formatters. Keep host I/O in handlers.
 
 import type { AppsRecord } from './apps'
 import type { CertsRecord } from './certs'

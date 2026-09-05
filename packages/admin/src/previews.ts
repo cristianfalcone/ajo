@@ -1,8 +1,4 @@
-// Pure parser for the previews projection (`ajo.previews.state/v1`): what
-// the daily sweep left alive, one row per preview with the epoch its last
-// deploy landed and the epoch it expires. The retirement itself is the
-// host's; what the admin owes is the 24-hour warning, and this file is
-// where it learns who is about to go.
+// Parse preview expiry and retirement state.
 
 /** One living preview: its name, its last deploy, and its appointment. */
 export type PreviewRow = {

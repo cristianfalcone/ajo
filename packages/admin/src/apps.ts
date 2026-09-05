@@ -1,6 +1,4 @@
-// Pure parser for the apps projection. Same rule as host.ts: no `node:` import
-// may ever appear in this file — page.tsx imports its types, so this module
-// rides into the client graph. The read lives in handler.ts.
+// Parse the apps projection without host I/O; this module is client-safe.
 
 /** One row of what podman reported: an App the operator runs. */
 export type AppRow = {

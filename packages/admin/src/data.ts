@@ -1,7 +1,4 @@
-// The database accessor. Production launchers connect and migrate the shared
-// handle before bootstrap attaches it here; route modules never open a path of
-// their own. Development and focused unit tests may still use the kit's lazy
-// default handle when no launcher ran.
+// Share the Kysely handle attached by bootstrap; tests may use the kit default.
 
 import { db as base, type Kysely } from 'ajo-kit/database'
 import type { Auth } from 'ajo-kit-auth'

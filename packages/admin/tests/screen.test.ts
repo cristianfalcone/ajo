@@ -1,7 +1,4 @@
-// The screen renders three data states and must tell the truth in all of them.
-// Each assertion names the regression it exists to catch; most of them guard
-// against the page becoming reassuring, which is the failure mode this design
-// was written to prevent.
+// Render missing, invalid and ready projections without inventing host state.
 
 import { render } from 'ajo/html'
 import { describe, expect, test } from 'vitest'
@@ -537,12 +534,11 @@ describe('the alerts card', () => {
 	})
 })
 
-describe('what is not running', () => {
-	test('every absent capability is listed with its condition', () => {
+describe('capability claims', () => {
+	test('does not publish a static feature roadmap as observed host state', () => {
 		for (const [state, html] of ALL) {
-			expect(html, state).toContain('Not running')
-			expect([...html.matchAll(/>absent</g)].length, state).toBe(5)
-			expect(html, state).toContain('kit deploy')
+			expect(html, state).not.toContain('Not running')
+			expect(html, state).not.toContain('App data has no backup yet')
 		}
 	})
 

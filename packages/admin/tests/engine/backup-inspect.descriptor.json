@@ -5,7 +5,7 @@
 	"migrations": [],
 	"env": {"required": [], "optional": []},
 	"data": {"required": false},
-	"fs": {"roots": []},
+	"fs": {"roots": ["/ajo/data"]},
 	"ipc": {"pipes": []},
 	"capabilities": []
 }

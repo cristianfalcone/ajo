@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build Alpine Linux images for the supported provider profiles.
+# Build the sealed DigitalOcean HostImage from authenticated source and inputs.
 set -eu
 
 LC_ALL=C
@@ -67,7 +67,6 @@ parse_args() {
 			usage 0
 			;;
 		digitalocean)
-			provider=digitalocean
 			;;
 		*)
 			error 'unknown provider: expected digitalocean'
@@ -201,12 +200,4 @@ build_digitalocean() {
 resolve_script_dir
 parse_args "$@"
 
-# One provider, so parse_args has already rejected everything else and this is
-# the whole dispatch. It stays a case rather than a bare call because the next
-# profile lands here, and by then it will be written against the sealed builder
-# rather than against what used to be under src/providers/.
-case $provider in
-	digitalocean)
-		build_digitalocean
-		;;
-esac
+build_digitalocean

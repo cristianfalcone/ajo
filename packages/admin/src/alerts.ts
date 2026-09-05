@@ -1,13 +1,5 @@
-// The alert rules, pure: readings in, incidents and transitions out. No
-// `node:` import may ever appear here — the Host screen imports these types,
-// so this module rides into the client graph. Every read (projections,
-// statfs, /proc) lives in handler.ts; every send lives in mailer.ts.
-//
-// The design is transitions, not conditions: a mail leaves when something
-// BECOMES wrong, one more when it stops being wrong, and silence in between.
-// There is deliberately no heartbeat — the Owner declined a daily "all good"
-// — so the panel carries the channel's health instead, where the freshness
-// chip already taught the eye to look.
+// Evaluate incident transitions from host readings. I/O and mail delivery
+// belong to the handler and mailer; repeated active conditions do not resend.
 
 import type { AppsRecord } from './apps'
 import type { BackupRecord } from './backup'
@@ -296,12 +288,7 @@ export const evaluate = (reading: Reading, previous: AlertState): Evaluation => 
 		}
 	}
 
-	// The containment sweep: the one guardian of the per-App memory ceiling.
-	// It publishes every minute; five minutes of silence means it stopped,
-	// and a failed run means tenants are running UNCONTAINED — the live
-	// 2026-08-10 reboot ran exactly that way for nine minutes and only a
-	// manual probe noticed. Missing stays silence: a host may predate the
-	// projection.
+	// Launch establishes resource limits; the periodic sweep verifies them.
 	const contain = reading.contain
 	if (contain && contain.kind === 'invalid') {
 		open('projection:contain',
@@ -311,18 +298,15 @@ export const evaluate = (reading: Reading, previous: AlertState): Evaluation => 
 		if (reading.now / 1000 - contain.record.generated > STALE_SECONDS) {
 			open('projection:contain',
 				'the containment sweep stopped running',
-				'The containment projection has not been republished for over five minutes. The sweep runs once a minute from root’s crontab; while it is silent, newly started tenants run without their memory ceiling.')
+				'The containment projection has not been republished for over five minutes. Current containment checks are unavailable; inspect the host containment service.')
 		} else if (contain.record.result === 'failed') {
 			open('projection:contain',
 				'the containment sweep is failing',
-				`The last run published "${contain.record.reason}" with ${contain.record.contained} contained. Tenants it could not reach are running without their memory ceiling.`)
+				`The last run published "${contain.record.reason}" with ${contain.record.contained} contained. Inspect the failed containment checks before treating the host as healthy.`)
 		}
 	}
 
-	// The App-data backup sweep (L3): daily, and every run publishes. A day
-	// of silence means data is aging with no copy being made; a failed run
-	// names the leaves it could not archive. Missing stays silence: a host
-	// may predate the projection.
+	// Report stale or failed local backup receipts; missing projections are unknown.
 	const appBackups = reading.appBackups
 	if (appBackups && appBackups.kind === 'invalid') {
 		open('projection:backup',

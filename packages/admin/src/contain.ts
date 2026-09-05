@@ -1,9 +1,4 @@
-// Pure parser for the containment projection (`ajo.contain.state/v1`): the
-// root sweep's outcome, republished every minute. The ceiling itself is the
-// kernel's business; what the admin watches is the sweep RUNNING and
-// SUCCEEDING — a guardian that stopped or failed must never read as
-// contained tenants. Same rule as every projection parser: no `node:`
-// import; the read lives in handler.ts.
+// Parse the periodic verification of launch-time resource containment.
 
 /** The `ajo.contain.state/v1` projection, parsed whole. */
 export type ContainState = {

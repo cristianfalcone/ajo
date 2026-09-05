@@ -1,7 +1,4 @@
-// Pure parser for the port registry projection (`ajo.ports.state/v1`): one
-// loopback port per App, claimed at first deploy, stable for the App's life.
-// Same rule as every projection parser: no `node:` import — the types ride
-// into the client graph; the read lives in handler.ts.
+// Parse port claims and derive App URLs from host and certificate state.
 
 import type { CertsRecord } from './certs'
 

@@ -1,16 +1,4 @@
-// The k8s-file log envelope, parsed fail-closed like every other projection.
-// conmon writes one line per chunk:
-//
-//     2026-08-03T10:31:15.353529991+00:00 stdout F the App's own text
-//
-// F is a full line, P a partial chunk of a line too long for one write. The
-// envelope is conmon's; the text is the App's and is never interpreted here.
-//
-// The reader tails a window of the file, so the first line in view may be the
-// torn middle of an older write — it is dropped and the tear is reported as
-// `clipped`, which the screen turns into words. Retention is the file itself:
-// podman truncates the ONE file in place when it reaches its cap, so what
-// rotated away is gone, not hidden.
+// Read bounded log windows and decode conmon records.
 
 export type LogLine = {
 	time: string

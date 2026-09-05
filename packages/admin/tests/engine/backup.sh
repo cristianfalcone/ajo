@@ -4,15 +4,18 @@ set -f
 LC_ALL=C
 export LC_ALL
 
-ENGINE=${AJO_ENGINE:-/root/ajo/bin/ajo-engine}
-ADMIN_ARTIFACT=/root/ajo/admin-artifact
-BACKUP_ARTIFACT=/root/ajo/admin-backup-artifact
-INSPECT_ARTIFACT=/root/ajo/admin-backup-inspect-artifact
+SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+# shellcheck source=world.sh
+. "$SCRIPT_DIR/world.sh"
+PACKAGE_DIR=$(CDPATH='' cd -- "$SCRIPT_DIR/../.." && pwd -P)
+ENGINE=${AJO_ENGINE:-ajo-engine}
+ADMIN_ARTIFACT=${AJO_ADMIN_ARTIFACT:-$PACKAGE_DIR/dist/ajo}
+BACKUP_ARTIFACT=${AJO_BACKUP_ARTIFACT:-$PACKAGE_DIR/dist/backup}
+INSPECT_ARTIFACT=${AJO_INSPECT_ARTIFACT:-$PACKAGE_DIR/dist/backup-inspect}
 PORT_NUMBER=18081
 BASE=http://127.0.0.1:$PORT_NUMBER
 TMP=
 SERVER_PID=
-WORLD_CREATED=0
 FAILURES=0
 
 # Invoked from cleanup, which the trap below invokes -- indirect twice over.
@@ -38,15 +41,7 @@ cleanup() {
 	trap - 0 1 2 15
 	set +e
 	stop_process "$SERVER_PID"
-	if [ "$WORLD_CREATED" -eq 1 ]; then
-		rm -f /ajo/data/admin.sqlite /ajo/data/admin.sqlite-wal /ajo/data/admin.sqlite-shm
-		rm -f /ajo/data/backup-one.sqlite /ajo/data/backup-two.sqlite
-		rm -f /ajo/data/existing.sqlite /ajo/data/backup-receipt.tsv
-		rm -rf /ajo/data/missing
-		rm -rf /ajo/state/apps /ajo/state/ops /ajo/state/data /ajo/state/images
-		rm -rf /ajo/state/ports /ajo/state/certs /ajo/state/security /ajo/state/previews
-		rmdir /ajo/data /ajo/logs /ajo/ops /ajo/state /ajo 2>/dev/null || :
-	fi
+	release_world || cleanup_status=1
 	if [ -n "$TMP" ] && [ -d "$TMP" ]; then rm -rf "$TMP"; fi
 	exit "$cleanup_status"
 }
@@ -70,28 +65,16 @@ fatal() {
 }
 
 
-report_contract() {
-	printf '%s\n' \
-		'REPORT harness files:' \
-		'  packages/admin/runtime/backup.ajo.js' \
-		'  packages/admin/runtime/backup.descriptor.json' \
-		'  packages/admin/tests/engine/backup.sh' \
-		'  packages/admin/tests/engine/backup-inspect.js' \
-		'  packages/admin/tests/engine/backup-inspect.descriptor.json' \
-		'REPORT exact assertion list:' \
-		'  01 main sealed artifact boots and migrates a live WAL admin database' \
-		'  02 export prints the v1 receipt with bytes, raw-file SHA-256, integrity, and rows' \
-		'  03 backup is DELETE mode and every user-table row count equals the live source' \
-		'  04 local receipt has the exact v1 fields, matching bytes/hash, mode 0600, and no temp residue' \
-		'  05 verify succeeds without DATABASE_PATH and prints command verify plus matching rows' \
-		'  06 a second unchanged-source export is byte-identical to the first' \
-		'  07 an existing destination is refused intact, with no receipt or temp residue' \
-		'  08 an uncreatable destination path fails with no destination, receipt, or partial residue' \
-		'REPORT exact orchestrator command (PowerShell, one foreground WSL lifetime):' \
-		"  wsl.exe -d ajo-builder -- sh -lc 'set -eu; rm -rf /root/ajo/admin-artifact /root/ajo/admin-backup-artifact /root/ajo/admin-backup-inspect-artifact; /root/ajo/bin/ajo-engine-compiler --input /work/ajo-server/packages/admin/.ajo/compiler.json --output /root/ajo/admin-artifact; /root/ajo/bin/ajo-engine-compiler --input /work/ajo-server/packages/admin/runtime/backup.descriptor.json --output /root/ajo/admin-backup-artifact; /root/ajo/bin/ajo-engine-compiler --input /work/ajo-server/packages/admin/tests/engine/backup-inspect.descriptor.json --output /root/ajo/admin-backup-inspect-artifact; exec sh /work/ajo-server/packages/admin/tests/engine/backup.sh'"
-}
-
-report_contract
+case ${1:-} in
+	--help)
+		printf '%s\n' 'Run on a disposable Alpine builder with compiled admin, backup and inspector artifacts.' \
+			'Set AJO_ENGINE, AJO_ADMIN_ARTIFACT, AJO_BACKUP_ARTIFACT and AJO_INSPECT_ARTIFACT.'
+		exit 0 ;;
+	'') ;;
+	*) printf '[ajo] [error] unknown argument: %s\n' "$1" >&2; exit 2 ;;
+esac
+printf '[ajo] testing sealed account backup, verification and failure cleanup\n'
+ENGINE=$(command -v "$ENGINE") || fatal 'engine executable is available'
 
 [ -x "$ENGINE" ] || fatal 'engine executable exists' "$ENGINE is missing or not executable"
 [ -f "$ADMIN_ARTIFACT/manifest.json" ] || fatal 'sealed admin artifact exists' "$ADMIN_ARTIFACT/manifest.json is missing"
@@ -102,20 +85,7 @@ command -v sha256sum >/dev/null 2>&1 || fatal 'sha256sum is available'
 TMP=$(mktemp -d /tmp/ajo-admin-engine-backup.XXXXXX)
 umask 077
 
-for world_path in /ajo /ajo/data /ajo/logs /ajo/ops /ajo/state; do
-	if [ -L "$world_path" ]; then fatal 'the /ajo world contains no symlinked roots' "$world_path is a symlink"; fi
-	if [ -e "$world_path" ] && [ ! -d "$world_path" ]; then
-		fatal 'the /ajo world roots are directories' "$world_path is not a directory"
-	fi
-done
-
-WORLD_CREATED=1
-rm -f /ajo/data/admin.sqlite /ajo/data/admin.sqlite-wal /ajo/data/admin.sqlite-shm
-rm -f /ajo/data/backup-one.sqlite /ajo/data/backup-two.sqlite
-rm -f /ajo/data/existing.sqlite /ajo/data/backup-receipt.tsv
-rm -rf /ajo/data/missing
-rm -rf /ajo/state/apps /ajo/state/ops /ajo/state/data /ajo/state/images
-rm -rf /ajo/state/ports /ajo/state/certs /ajo/state/security /ajo/state/previews
+claim_world /ajo || fatal 'fresh test world is required'
 mkdir -p /ajo/data /ajo/logs /ajo/ops
 mkdir -p /ajo/state/apps /ajo/state/ops /ajo/state/data /ajo/state/images
 mkdir -p /ajo/state/ports /ajo/state/certs /ajo/state/security /ajo/state/previews
