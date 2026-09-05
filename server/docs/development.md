@@ -125,6 +125,8 @@ new shell files. Use LF, BusyBox ash-compatible syntax and quoted expansions.
 Comments explain a purpose, invariant or non-obvious constraint. Put deployment
 chronology in a dated local receipt and product architecture in its guide.
 Remove obsolete claims instead of appending another correction below them.
+Keep product status and future acceptance criteria in [Roadmap](roadmap.md),
+including the scope of completed evidence and the conditions for deferred work.
 
 After VM work, remove only verified task-owned files, preserve other snapshots
 and credentials, and report physical-host and guest free space separately.

@@ -61,9 +61,12 @@ and [device authorization documentation](https://developers.google.com/identity/
 when configuring the OAuth client. Do not store client credentials or refresh
 tokens in this repository.
 
-Live validation of fresh-host access with the same OAuth client, long-duration
-refresh and recovery under the supported host budget remains release work.
-A local fake Drive cannot close those requirements.
+Recorded Drive access/recovery and seven-day refresh probes, plus canonical-VM
+memory and writer-durability experiments, are complete for their tested scope.
+The [roadmap](../../docs/roadmap.md#recorded-backup-evidence) preserves those results
+and separates them from [remaining backup work](../../docs/roadmap.md#backup-completion):
+supported coordinator packaging, the full deployed-system recovery drill and
+operator recovery controls. A local fake Drive cannot close live end-to-end acceptance.
 
 ## Tests
 

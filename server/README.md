@@ -12,6 +12,7 @@ service or automated host replacement.
 | Task | Guide |
 | --- | --- |
 | Understand the system and find its implementation | [Architecture](docs/architecture.md) |
+| See implemented, planned and deferred work | [Roadmap](docs/roadmap.md) |
 | Set up a builder, change code and run checks | [Development](docs/development.md) |
 | Build a host, deploy Apps and operate it | [Operations](docs/operations.md) |
 | Understand privileges and security limits | [Security](docs/security.md) |
@@ -73,7 +74,7 @@ input cache. [Development](docs/development.md) describes those prerequisites.
 ## Release limits
 
 A successful test run is evidence for that test's scope, not a production
-readiness claim. Remaining release work includes durable signing and distribution,
-observed unattended certificate renewal, complete host-loss backup recovery
-evidence, and automated host replacement. Existing deployments and local
-artifacts are not a public release channel.
+readiness claim. The [roadmap](docs/roadmap.md#planned-work) owns remaining release
+and product work, with [completed backup evidence](docs/roadmap.md#recorded-backup-evidence)
+separated from full-system acceptance. Existing deployments and local artifacts
+are not a public release channel.

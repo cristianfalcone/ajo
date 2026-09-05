@@ -71,6 +71,6 @@ Do not publish secrets or exploit details in a public issue. The repository
 does not currently advertise a dedicated security-reporting address or a
 production support commitment.
 
-The [release limits](../README.md#release-limits) distinguish implemented
+The [roadmap](roadmap.md#planned-work) distinguishes implemented
 mechanisms from product evidence that remains open. Local tests do not close
 those operational requirements.

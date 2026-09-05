@@ -134,8 +134,8 @@ admin also lets capture continue when the admin is redeployed.
 | Backup coordinator | SQLite snapshots/deltas, encryption and remote upload | Remote readback of immutable units |
 
 A local archive is not off-host protection. Remote readback is not proof of a
-successful restore. The backup package documents the remaining live recovery
-and long-duration validation work.
+successful restore. The [roadmap](roadmap.md#backup-completion) records the
+remaining end-to-end recovery and operational acceptance work.
 
 See [Security](security.md) for the privilege model and
 [Operations](operations.md) for actual operator commands.
