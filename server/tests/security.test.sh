@@ -50,12 +50,8 @@ export AJO_TEST_REPOSITORY="$work/repo/Packages.adb"
 real_apk=$(command -v apk)
 export AJO_TEST_APK="$real_apk"
 
-awk '
-	/<<.AJO_SECURITY_UPDATE./ { capture = 1; next }
-	capture && /^AJO_SECURITY_UPDATE$/ { exit }
-	capture { print }
-' "$here/../src/providers/digitalocean.sh" > "$work/original"
-[ -s "$work/original" ] || fail 'cannot extract the security updater'
+cp "$here/../src/guest/security-update.sh" "$work/original"
+[ -s "$work/original" ] || fail 'security updater is empty'
 # The mirror substitutions isolate the network while preserving APK signature
 # verification and the production command arguments, including world changes.
 # shellcheck disable=SC2016

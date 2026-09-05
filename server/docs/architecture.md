@@ -9,8 +9,10 @@ artifacts run under ajo-engine in rootless containers.
 | Location | Owns |
 | --- | --- |
 | [src/build.sh](../src/build.sh) | Build entry, source provenance and environment |
+| [src/image.sh](../src/image.sh) | Private namespace dispatcher |
 | [src/inputs.sh](../src/inputs.sh) | Signed inputs, package lock, cache verification and root materialization |
-| [src/providers/digitalocean.sh](../src/providers/digitalocean.sh) | Image assembly, installed guest tools and root inspection |
+| [src/providers/digitalocean.sh](../src/providers/digitalocean.sh) | Image assembly, guest installation and root inspection |
+| [src/guest](../src/guest) | Installed host programs and configuration |
 | [src/release.sh](../src/release.sh) | Release signing and trust-chain verification |
 | [src/measure.sh](../src/measure.sh) | Read-only host measurements |
 | [packages/admin](../packages/admin/README.md) | Administration App |
@@ -33,26 +35,44 @@ The build verifies its cache, takes a private source snapshot, assembles the
 root in isolated mount/network namespaces, inspects it and publishes a release
 directory. Its identity includes source, input and builder identities.
 
-The provider remains self-contained because the snapshot explicitly authenticates
-its source inputs. Splitting installed guest programs into external files must
-also extend source authentication, snapshotting and contract tests. A file move
-alone would weaken that guarantee.
+The explicit [source inventory](../src/providers/digitalocean.sources) includes
+itself, the dispatcher, builder, input modules and guest files. [source.sh](../src/source.sh)
+validates canonical paths and computes an ordered path/digest inventory. The
+builder binds its aggregate digest into the build identity and manifest, copies
+only declared files and verifies the copy against the declared Git commit.
+Guest programs are installed from that private snapshot, not a live checkout.
 
-### Finding guest tools in the provider
+### Build-tool modules
 
-Search by function or installed executable rather than reading the file in order:
+The command scripts own argument handling and workflow. Their private modules
+share the command's validated context; sourcing them does not start an operation.
 
-| Concern | Search anchors |
+| Module | Responsibility |
 | --- | --- |
-| Build isolation and source capture | identify_builder_environment, copy_source_snapshot |
-| Rootless runtime | configure_rootless_runtime |
-| App launch and resource limits | app-launch, app-resume, app-boundary |
-| State and operations | apps-projection, ops-agent |
-| Network names and TLS | port-claim, app-vhost, renew-cert |
-| Security updates | security-check, security-update |
-| Local backup and recovery | backup-apps, app-restore |
-| Backup coordinator setup | backup-connect, backup-kit |
-| Boot and final verification | ajo-first-boot, inspect_root |
+| [inputs/common.sh](../src/inputs/common.sh) | Input context, configuration checks, diagnostics and lifecycle |
+| [inputs/format.sh](../src/inputs/format.sh) | Canonical lock parsing and serialization |
+| [inputs/cache.sh](../src/inputs/cache.sh) | Verified blobs, signatures and base extraction |
+| [inputs/root.sh](../src/inputs/root.sh) | Offline package materialization and installed-state verification |
+| [inputs/lock.sh](../src/inputs/lock.sh) | Networked resolution and lock publication |
+| [release/files.sh](../src/release/files.sh) | Stable snapshots, path policy and create-only publication |
+| [release/trust.sh](../src/release/trust.sh) | Trust grammar, generations, key transitions and history |
+| [release/envelope.sh](../src/release/envelope.sh) | Release envelopes, artifact binding and signature operations |
+
+### Guest programs
+
+Files in src/guest use the installed command name plus .sh. OpenRC services
+use the -service.sh suffix; resource-limits.conf owns the resource policy.
+The provider owns installation paths, modes, ownership and scheduling.
+
+Start with [first-boot.sh](../src/guest/first-boot.sh) for host identity, metadata
+and storage growth; [app-boundary.sh](../src/guest/app-boundary.sh) for containment;
+and [ops-agent.sh](../src/guest/ops-agent.sh) for typed operations. Launch, TLS,
+security, backup and projection programs are adjacent files.
+
+The apps/data/images publishers share [projection.sh](../src/guest/projection.sh).
+Its publish function takes a destination and complete record, preserves the old
+record on failure and removes only its own temporary. Callers retain their
+single-writer locks and collection-specific schemas.
 
 ## Boot and deployment
 

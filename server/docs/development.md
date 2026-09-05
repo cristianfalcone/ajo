@@ -92,6 +92,12 @@ The shell gate checks secrets, ash syntax, ShellCheck, executable contracts and
 documentation links. Its fixtures use local fake providers or isolated signed
 APK repositories; it neither boots images nor accesses cloud accounts.
 
+Guest programs are real shell files and are linted individually. Source snapshot
+tests reject altered, missing and symlinked inputs. Input tests invoke the real
+lock validator, and release tests exercise the public signing/trust commands.
+Keep new image inputs in src/providers/digitalocean.sources; undeclared files do
+not travel into the private build snapshot.
+
 ~~~sh
 ./tests/test.sh check
 doas ./src/build.sh digitalocean

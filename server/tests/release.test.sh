@@ -61,6 +61,26 @@ trap 'exit 143' TERM
 stdout_file=$test_root/stdout
 stderr_file=$test_root/stderr
 
+for mode in release-create release-sign release-verify; do
+	for option in --unknown --trust; do
+		set +e
+		"$subject" "$mode" "$option" > "$stdout_file" 2> "$stderr_file"
+		status=$?
+		set -e
+		[ "$status" -eq 2 ] || fail "$mode accepted an unknown or incomplete option"
+	done
+done
+for pair in 'release-create --identity' 'release-sign --lock' 'release-verify --output'; do
+	set +e
+	# The three literal pairs above contain exactly a command and an option.
+	# shellcheck disable=SC2086
+	"$subject" $pair unused > "$stdout_file" 2> "$stderr_file"
+	status=$?
+	set -e
+	[ "$status" -eq 2 ] || fail 'release options crossed command modes'
+done
+log 'closed release option sets passed'
+
 expect_failure() {
 	failure_name=$1
 	failure_pattern=$2

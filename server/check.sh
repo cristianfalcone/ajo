@@ -294,6 +294,8 @@ contract_tests='
 check.sh
 test.test.sh
 docs.test.sh
+source.test.sh
+projection.test.sh
 native-world.test.sh
 inputs.test.sh
 build.test.sh

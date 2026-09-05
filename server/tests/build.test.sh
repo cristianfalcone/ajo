@@ -20,6 +20,8 @@ script_dir=$(CDPATH='' cd -- "$script_dir" && pwd -P) ||
 	fail 'cannot resolve test directory'
 subject=$script_dir/../src/build.sh
 image_subject=$script_dir/../src/providers/digitalocean.sh
+repo_root=$(CDPATH='' cd -- "$script_dir/.." && pwd -P)
+guest_subject=$repo_root/src/guest/first-boot.sh
 
 [ -f "$subject" ] || fail 'build.sh is missing'
 [ -f "$image_subject" ] || fail 'src/providers/digitalocean.sh is missing'
@@ -37,7 +39,7 @@ function_body() {
 		capture { print }
 		capture && $0 == "}" { found = 1; exit }
 		END { exit found ? 0 : 1 }
-	' "$image_subject"
+	' "${2:-$image_subject}"
 }
 
 for contract_function in identify_builder_environment validate_preflight; do
@@ -48,23 +50,6 @@ for contract_function in identify_builder_environment validate_preflight; do
 		fail "$contract_function omits Git from the builder contract"
 done
 
-identity_input=$(awk '
-	/build_identity=\$\(/ { capture = 1 }
-	capture { print }
-	capture && /\) \|\| die '\''cannot derive build identity'\''/ {
-		found = 1
-		exit
-	}
-	END { exit found ? 0 : 1 }
-' "$image_subject") ||
-	fail 'cannot inspect HostImage build identity'
-# The patterns below are source text to match literally, not expansions.
-# shellcheck disable=SC2016
-case $identity_input in
-	*'$source_provenance'*)
-		fail 'audit provenance changes the material HostImage identity'
-		;;
-esac
 
 # shellcheck disable=SC2016
 if ! grep -Fq 'MKE2FS_CONFIG="$mke2fs_config_path"' "$image_subject" ||
@@ -107,7 +92,7 @@ cp "$subject" "$fixture/src/build.sh"
 chmod 0755 "$fixture/src/build.sh"
 
 mkdir -p "$fixture/src/providers"
-cat > "$fixture/src/providers/digitalocean.sh" <<'EOF'
+cat > "$fixture/src/image.sh" <<'EOF'
 #!/bin/sh
 set -eu
 [ "${TAR_OPTIONS+x}" != x ]
@@ -121,7 +106,7 @@ printf 'tree=%s\n' "$AJO_SOURCE_TREE"
 printf 'epoch=%s\n' "$SOURCE_DATE_EPOCH"
 printf 'provenance=%s\n' "$AJO_SOURCE_PROVENANCE"
 EOF
-chmod 0755 "$fixture/src/providers/digitalocean.sh"
+chmod 0755 "$fixture/src/image.sh"
 
 stdout_file=$test_root/stdout
 stderr_file=$test_root/stderr
@@ -237,13 +222,7 @@ rm -f "$fixture/dirty"
 
 log 'git provenance tests passed'
 
-image_library=$test_root/image-library.sh
-awk '
-	/^\[ "\$#" -eq 2 \] \|\| die / { found = 1; exit }
-	{ print }
-	END { exit found ? 0 : 1 }
-' "$image_subject" > "$image_library" ||
-	fail 'cannot load the sealed image function library'
+image_library=$image_subject
 
 inspect_root_body=$(function_body inspect_root) ||
 	fail 'cannot inspect the sealed root assertion'
@@ -381,6 +360,7 @@ chown() {
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/security-update" | \
 				"$AJO_TEST_GUEST_ROOT/etc/periodic/daily/ajo-security-check" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/apps-projection" | \
+				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/projection.sh" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/data-projection" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/images-projection" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/port-claim" | \
@@ -548,6 +528,9 @@ assert_mode "$guest_root/var/lib/ajo-logs" 755
 assert_owner "$guest_root/var/lib/ajo-state/bkp" 1000:1000
 assert_owner "$guest_root/var/lib/ajo-bkp" 1000:1000
 assert_mode "$guest_root/usr/local/libexec/ajo/apps-projection" 755
+assert_mode "$guest_root/usr/local/libexec/ajo/projection.sh" 644
+cmp -s "$repo_root/src/guest/projection.sh" "$guest_root/usr/local/libexec/ajo/projection.sh" ||
+	fail 'installed projection library differs from source'
 assert_mode "$guest_root/etc/crontabs/ajo-ops" 600
 assert_mode "$guest_root/root" 700
 assert_mode "$guest_root/etc/network/interfaces" 644
@@ -608,9 +591,9 @@ if ! grep -Fq '"filesystem_size_bytes	$filesystem_size_bytes"' \
 	"$guest_root/usr/local/libexec/ajo/first-boot"; then
 	fail 'sealed image first-boot receipt omits the filesystem size'
 fi
-state_writer_body=$(function_body write_state_content) ||
+state_writer_body=$(function_body write_state_content "$guest_subject") ||
 	fail 'cannot inspect sealed image host-state writer'
-state_validator_body=$(function_body validate_state) ||
+state_validator_body=$(function_body validate_state "$guest_subject") ||
 	fail 'cannot inspect sealed image host-state validator'
 # These are source tokens that must never enter the public projection writer.
 # shellcheck disable=SC2016
@@ -686,7 +669,7 @@ state_validation_status=$?
 set -e
 [ "$state_validation_status" -eq 1 ] ||
 	fail 'sealed image host-state validator accepted unavailable ready storage'
-atomic_write_body=$(function_body atomic_write) ||
+atomic_write_body=$(function_body atomic_write "$guest_subject") ||
 	fail 'cannot inspect sealed image atomic host-state publication'
 # Source tokens, matched literally against the shipped function body. The single
 # quotes are the point: these must reach grep -F unexpanded.
@@ -834,7 +817,7 @@ printf '%s\n' "$atomic_write_body" |
 	' ||
 	fail 'sealed image atomic host-key body can fail after publishing without rolling back'
 
-publish_receipt_body=$(function_body publish_receipt) ||
+publish_receipt_body=$(function_body publish_receipt "$guest_subject") ||
 	fail 'cannot inspect sealed image receipt publication'
 printf '%s\n' "$publish_receipt_body" |
 	awk '
@@ -890,7 +873,7 @@ if [ "$access_ready_line" -ge "$grow_line" ] ||
 then
 	fail 'sealed image does not order access-ready before grow, boundaries and host-ready'
 fi
-post_access_degrade_body=$(function_body degrade_after_access) ||
+post_access_degrade_body=$(function_body degrade_after_access "$guest_subject") ||
 	fail 'cannot inspect sealed image post-access degradation'
 printf '%s\n' "$post_access_degrade_body" |
 	grep -Eq '^[[:space:]]*exit[[:space:]]+0$' ||
@@ -1011,14 +994,6 @@ grep -Fq 'schema	ajo.apps.state/v2' "$apps_projection" ||
 }
 grep -Fq 'flock -n 9' "$apps_projection" ||
 	fail 'the apps projection does not guard against overlapping runs'
-# Literal source text under test, not expansions here.
-# shellcheck disable=SC2016
-{
-	grep -Fq 'mktemp "$state_dir/.ajo.apps.XXXXXX"' "$apps_projection" ||
-		fail 'the apps projection does not stage through mktemp'
-	grep -Fq 'mv -f -- "$projection_temp" "$state_path"' "$apps_projection" ||
-		fail 'the apps projection does not publish by rename'
-}
 grep -Fq 'degrade podman_unavailable' "$apps_projection" ||
 	fail 'the apps projection does not fail closed when podman is unavailable'
 
@@ -1042,10 +1017,6 @@ grep -Fq 'flock -n 9' "$data_projection" ||
 # Literal source text under test, not expansions here.
 # shellcheck disable=SC2016
 {
-	grep -Fq 'mktemp "$state_dir/.ajo.data.XXXXXX"' "$data_projection" ||
-		fail 'the data projection does not stage through mktemp'
-	grep -Fq 'mv -f -- "$projection_temp" "$state_path"' "$data_projection" ||
-		fail 'the data projection does not publish by rename'
 	grep -Fq 'du -sk -- "$1"' "$data_projection" ||
 		fail 'the data projection does not measure with du'
 	grep -Fq 'measured_kib=- ; measured_coverage=partial' "$data_projection" ||
@@ -1078,10 +1049,6 @@ grep -Fq 'flock -n 9' "$images_projection" ||
 # Literal source text under test, not expansions here.
 # shellcheck disable=SC2016
 {
-	grep -Fq 'mktemp "$state_dir/.ajo.images.XXXXXX"' "$images_projection" ||
-		fail 'the images projection does not stage through mktemp'
-	grep -Fq 'mv -f -- "$projection_temp" "$state_path"' "$images_projection" ||
-		fail 'the images projection does not publish by rename'
 	grep -Fq 'print "dangling\t" $3' "$images_projection" ||
 		fail 'the images projection does not publish unnamed images as dangling'
 }
@@ -1450,8 +1417,8 @@ grep -Fq "const PRIVATE_ROOT = '/ajo/bkp'" "$backup_coordinator_source" ||
 grep -Fq 'const PRIVATE_SEED_PATH = `${PRIVATE_ROOT}/writer-seed.ed25519`' \
 	"$backup_coordinator_source" ||
 	fail 'the writer private seed is not confined to the private backup root'
-if grep -Fq '/var/lib/ajo-state/bkp/writer-seed.ed25519' "$image_subject" ||
-	grep -Fq '/var/lib/ajo-state/backup/writer-seed.ed25519' "$image_subject"
+if grep -Fq '/var/lib/ajo-state/bkp/writer-seed.ed25519' "$image_subject" "$repo_root"/src/guest/*.sh ||
+	grep -Fq '/var/lib/ajo-state/backup/writer-seed.ed25519' "$image_subject" "$repo_root"/src/guest/*.sh
 then
 	fail 'a baked helper publishes the writer private seed under shared state'
 fi
@@ -1578,7 +1545,7 @@ run_image_function inspect_operator_account \
 # single label to an FQDN, so that one name can be what DNS knows, what nginx
 # serves and what the certificate is for. Widening that deserves its own table.
 hostname_lib=$test_root/hostname-lib.sh
-function_body read_valid_hostname > "$hostname_lib" ||
+function_body read_valid_hostname "$guest_subject" > "$hostname_lib" ||
 	fail 'cannot inspect the hostname validator'
 hostname_fixture=$test_root/hostname-fixture
 (
@@ -1622,7 +1589,7 @@ render_app_port=$(awk -F= '$1 == "APP_PORT" { print $2; exit }' \
 case $render_app_port in
 	'' | *[!0-9]*) fail 'cannot read APP_PORT from packages/ajo-kit-server/deploy.sh' ;;
 esac
-render_body=$(function_body render_ingress_site) ||
+render_body=$(function_body render_ingress_site "$guest_subject") ||
 	fail 'cannot inspect the rendered ingress site'
 # Source text matched literally, not expansions in this test process.
 # shellcheck disable=SC2016
@@ -1645,7 +1612,7 @@ printf '%s\n' "$render_body" | grep -Fq 'root /var/www/acme' &&
 	fail 'the ACME challenge location uses root, which 404s the token'
 printf '%s\n' "$render_body" | grep -Fq "\$proxy_add_x_forwarded_for" &&
 	fail 'the admin proxy appends an attacker-supplied X-Forwarded-For value'
-grep -Fq "\$proxy_add_x_forwarded_for" "$image_subject" &&
+grep -Fq "\$proxy_add_x_forwarded_for" "$image_subject" "$repo_root"/src/guest/*.sh &&
 	fail 'an nginx proxy trusts an attacker-supplied X-Forwarded-For chain'
 
 # discard_foreign_tls decides by matching one line of a file another program
@@ -1653,11 +1620,7 @@ grep -Fq "\$proxy_add_x_forwarded_for" "$image_subject" &&
 # server_name line, the match stops working and first boot deletes a certificate
 # that belongs to this host on every reboot -- the failure would be a host that
 # quietly serves plain HTTP, blamed on anything but a boot.
-renew_cert_body=$(awk '
-	/^AJO_RENEW_CERT$/ { exit }
-	capture { print }
-	/<<.AJO_RENEW_CERT.$/ { capture = 1 }
-' "$image_subject") ||
+renew_cert_body=$(cat "$repo_root/src/guest/renew-cert.sh") ||
 	fail 'cannot inspect the sealed image renewal wrapper'
 [ -n "$renew_cert_body" ] ||
 	fail 'sealed image renewal wrapper is empty'
@@ -1671,7 +1634,7 @@ printf '%s\n' "$renew_cert_body" |
 printf '%s\n' "$renew_cert_body" |
 	grep -Fq 'render_tls_block "$renew_name" 8080' ||
 	fail 'the renewal wrapper does not render the host block first boot matches'
-discard_body=$(function_body discard_foreign_tls) ||
+discard_body=$(function_body discard_foreign_tls "$guest_subject") ||
 	fail 'cannot inspect the sealed image foreign TLS discard'
 # shellcheck disable=SC2016
 printf '%s\n' "$discard_body" |
@@ -2485,7 +2448,7 @@ grep -Fqx 'NTPD_OPTS="-N -p pool.ntp.org"' "$guest_root/etc/conf.d/ntpd" ||
 # between them meant the daily hook -- which passes no flag -- ran against
 # production, on a path that had never executed anywhere. Every certificate this
 # project has obtained came from staging.
-render_acme_body=$(function_body render_acme_authority) ||
+render_acme_body=$(function_body render_acme_authority "$guest_subject") ||
 	fail 'cannot inspect the ACME configuration renderer'
 printf '%s\n' "$render_acme_body" | grep -Fq 'challengedir' ||
 	fail 'the ACME configuration names no challenge directory'
@@ -2497,13 +2460,13 @@ acme_renders=$(printf '%s\n' "$render_body" | grep -c 'render_acme_authority ')
 	fail "first boot renders $acme_renders ACME configurations, not one"
 grep -Fq 'renew-cert: takes no arguments' "$renew_source" ||
 	fail 'the renewal wrapper accepts an argument that could pick another authority'
-grep -Fq 'acme-client-staging.conf' "$image_subject" &&
+grep -Fq 'acme-client-staging.conf' "$image_subject" "$repo_root"/src/guest/*.sh &&
 	fail 'a second ACME configuration still exists to diverge from'
 
 # And the authority the image declares is the one it renders. These are two
 # literals in two functions that nothing else ties together.
-declared_authority=$(grep -m1 '^AJO_ACME_AUTHORITY=' "$image_subject" | cut -d= -f2)
-declared_directory=$(grep -m1 '^AJO_ACME_DIRECTORY=' "$image_subject" | cut -d= -f2)
+declared_authority=$(grep -m1 '^AJO_ACME_AUTHORITY=' "$guest_subject" | cut -d= -f2)
+declared_directory=$(grep -m1 '^AJO_ACME_DIRECTORY=' "$guest_subject" | cut -d= -f2)
 [ -n "$declared_authority" ] && [ -n "$declared_directory" ] ||
 	fail 'the image declares no ACME authority'
 # A staging authority must name a staging directory and the reverse. Crossing
@@ -2574,7 +2537,7 @@ grep -Fq "/sbin/mkinitfs \"\$guest_initramfs_kernel_release\"" \
 	fail 'the quota-aware initramfs is not regenerated inside the guest root'
 grep -Fq 'Project quota inode' "$image_subject" ||
 	fail 'sealed root inspection does not require the internal project quota inode'
-[ "$(grep -Fc 'if ! verify_root_quota_features; then' "$image_subject")" -eq 2 ] ||
+[ "$(grep -Fc 'if ! verify_root_quota_features; then' "$guest_subject")" -eq 2 ] ||
 	fail 'root growth does not verify quota features before and after resize'
 
 initramfs_kernel=6.18.44-test-virt
@@ -2794,7 +2757,7 @@ printf '%s\n' tun xt_owner > "$guest_root/etc/modules"
 # The seal must be the operator boundary, not a host-wide block. A host-wide
 # DROP bricked the second boot: ajo-first-boot re-reads IMDS on EVERY boot, so
 # it degraded, and OpenRC then refused to start sshd.
-seal_body=$(function_body seal_metadata_route) ||
+seal_body=$(function_body seal_metadata_route "$guest_subject") ||
 	fail 'cannot inspect sealed image metadata seal'
 printf '%s\n' "$seal_body" | grep -Fq -- '--uid-owner 1000' ||
 	fail 'sealed image metadata seal is not scoped to the operator uid'

@@ -20,6 +20,7 @@ subject=$test_dir/../packages/ajo-kit-server/deploy.sh
 # Read, never executed: the vhost the App has to be reachable through lives in
 # the image builder, and no other suite sees both halves of that coupling.
 image_subject=$test_dir/../src/providers/digitalocean.sh
+guest_dir=$test_dir/../src/guest
 admin_containerfile=$test_dir/../.oci/admin/Containerfile
 
 fail() {
@@ -168,10 +169,8 @@ ok 'deploy refreshes the apps projection after the App answers'
 # run line, and deploy.sh execs it. The flag contracts below therefore read
 # the launcher's source out of the image builder; what the calls log proves
 # is that deploy actually goes through it.
-launcher_source=$test_root/app-launch
-awk '/^AJO_APP_LAUNCH$/{f=0} f{print} /<<.AJO_APP_LAUNCH.$/{f=1}' \
-	"$image_subject" > "$launcher_source"
-[ -s "$launcher_source" ] || fail 'cannot extract app-launch from the image builder'
+launcher_source=$guest_dir/app-launch.sh
+[ -s "$launcher_source" ] || fail 'app-launch source is missing'
 grep -Eq "app-launch 'admin' 'localhost/admin:v[1-9][0-9]*'" "$calls" ||
 	fail 'deploy did not launch through the image app launcher'
 grep -Fq 'podman run' "$calls" &&
@@ -206,16 +205,19 @@ ok 'the launcher publishes the claimed port on loopback, never on every interfac
 #
 # Counted with -o and not -c: -c counts matching lines, so two directives sharing
 # one line would let a divergent port hide behind an agreeing one.
-grep -Fq "proxy_pass http://127.0.0.1:$deploy_port;" "$image_subject" ||
+vhost_grep() {
+	grep -h "$@" "$guest_dir/first-boot.sh" "$guest_dir/app-vhost.sh" "$guest_dir/renew-cert.sh"
+}
+vhost_grep -Fq "proxy_pass http://127.0.0.1:$deploy_port;" ||
 	fail "the image vhost does not proxy to the port deploy publishes: $deploy_port"
-image_proxies=$(grep -o -F 'proxy_pass http://127.0.0.1:' "$image_subject" | wc -l)
-agreeing_proxies=$(grep -o -F "proxy_pass http://127.0.0.1:$deploy_port;" "$image_subject" | wc -l)
+image_proxies=$(vhost_grep -o -F 'proxy_pass http://127.0.0.1:' | wc -l)
+agreeing_proxies=$(vhost_grep -o -F "proxy_pass http://127.0.0.1:$deploy_port;" | wc -l)
 # The app templates legitimately proxy a VARIABLE port (each App's claimed
 # one): the HTTP block app-vhost renders, and its TLS mirror in renew-cert.
 # Every literal-port proxy must still be the base port, and exactly those
 # two variable proxies may exist.
 # shellcheck disable=SC2016
-variable_proxies=$(grep -o -E 'proxy_pass http://127\.0\.0\.1:\$(port|block_port);' "$image_subject" | wc -l)
+variable_proxies=$(vhost_grep -o -E 'proxy_pass http://127\.0\.0\.1:\$(port|block_port);' | wc -l)
 [ "$variable_proxies" -eq 2 ] ||
 	fail "expected exactly two variable-port proxies (the app templates), found $variable_proxies"
 [ "$((agreeing_proxies + variable_proxies))" -eq "$image_proxies" ] ||
@@ -227,7 +229,7 @@ ok 'deploy publishes the exact port the image vhost proxies to'
 # silence as a dead stream. Found live 2026-08-06, the first session that
 # looked at the panel through nginx instead of the tunnel; verified fixed by
 # hot-patch on the same host before teardown.
-buffering_off=$(grep -o -F 'proxy_buffering off;' "$image_subject" | wc -l)
+buffering_off=$(vhost_grep -o -F 'proxy_buffering off;' | wc -l)
 [ "$buffering_off" -eq "$image_proxies" ] ||
 	fail "only $buffering_off of $image_proxies proxying vhosts switch buffering off"
 ok 'every vhost lets the SSE stream flush per event'
@@ -300,16 +302,16 @@ ok 'deploy proves the published storage floor before the port claim and upload'
 # the complete tenant ceiling before delivery headroom, for blocks and inodes;
 # reading the constants from the image avoids a second copy of either limit.
 app_quota_kib=$(awk -F= '$1 == "AJO_APP_QUOTA_KIB" { print $2; count++ }
-	END { if (count != 1) exit 1 }' "$image_subject") ||
+	END { if (count != 1) exit 1 }' "$guest_dir/resource-limits.conf") ||
 	fail 'cannot read the App block quota from the image'
 app_quota_inodes=$(awk -F= '$1 == "AJO_APP_QUOTA_INODES" { print $2; count++ }
-	END { if (count != 1) exit 1 }' "$image_subject") ||
+	END { if (count != 1) exit 1 }' "$guest_dir/resource-limits.conf") ||
 	fail 'cannot read the App inode quota from the image'
 deploy_headroom_kib=$(awk -F= '$1 == "AJO_DEPLOY_WRITE_KIB_HEADROOM" { print $2; count++ }
-	END { if (count != 1) exit 1 }' "$image_subject") ||
+	END { if (count != 1) exit 1 }' "$guest_dir/resource-limits.conf") ||
 	fail 'cannot read deploy block headroom from the image'
 deploy_headroom_inodes=$(awk -F= '$1 == "AJO_DEPLOY_WRITE_INODE_HEADROOM" { print $2; count++ }
-	END { if (count != 1) exit 1 }' "$image_subject") ||
+	END { if (count != 1) exit 1 }' "$guest_dir/resource-limits.conf") ||
 	fail 'cannot read deploy inode headroom from the image'
 for deploy_storage_value in \
 	"$app_quota_kib" "$app_quota_inodes" \
@@ -323,10 +325,10 @@ done
 # shellcheck disable=SC2016
 {
 	grep -Fq 'write_kib=$((AJO_APP_QUOTA_KIB + AJO_DEPLOY_WRITE_KIB_HEADROOM))' \
-		"$image_subject" ||
+		"$guest_dir/app-boundary.sh" ||
 		fail 'deploy admission does not add the tenant block quota to delivery headroom'
 	grep -Fq 'write_inodes=$((AJO_APP_QUOTA_INODES + AJO_DEPLOY_WRITE_INODE_HEADROOM))' \
-		"$image_subject" ||
+		"$guest_dir/app-boundary.sh" ||
 		fail 'deploy admission does not add the tenant inode quota to delivery headroom'
 }
 required_deploy_kib=$((app_quota_kib + deploy_headroom_kib))

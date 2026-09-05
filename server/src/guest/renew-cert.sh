@@ -1,0 +1,317 @@
+#!/bin/sh
+# BusyBox awk/sh and generated configuration own the literal dollar expressions.
+# shellcheck disable=SC2016
+# Renew the host's certificates and publish per-name outcomes.
+set -u
+
+renew_config=/etc/acme-client.conf
+[ "$#" -eq 0 ] || {
+	printf '[ajo] [error] renew-cert: takes no arguments\n' >&2
+	exit 2
+}
+
+renew_name=$(/bin/busybox cat /etc/hostname 2>/dev/null) || renew_name=
+case $renew_name in
+	'' | *[!a-z0-9.-]* | [-.]* | *[-.])
+		printf '[ajo] [error] renew-cert: refusing an invalid host name\n' >&2
+		exit 1
+		;;
+esac
+[ -f "$renew_config" ] || {
+	printf '[ajo] [error] renew-cert: no configuration at %s\n' "$renew_config" >&2
+	exit 1
+}
+
+renew_cert=/etc/ssl/ajo/$renew_name.pem
+renew_key=/etc/ssl/ajo/$renew_name.key
+renew_site=/etc/nginx/http.d/20-tls.conf
+
+# Every App this host serves, read from the vhosts root itself rendered
+# (fixed templates, never App-supplied text). A name that is not strictly
+# one App label under the host is refused loudly instead of skipped: the
+# vhost tree carrying a foreign name is corruption worth stopping on, not
+# working around.
+app_entries=
+app_names=
+for app_site in /etc/nginx/http.d/30-app-*.conf; do
+	[ -f "$app_site" ] || continue
+	site_name=$(/bin/busybox awk \
+		'$1 == "server_name" { gsub(";", "", $2); print $2; exit }' \
+		"$app_site") || site_name=
+	site_label=${site_name%".$renew_name"}
+	if [ "$site_label" = "$site_name" ]; then
+		printf '[ajo] [error] renew-cert: %s names a host it does not belong to\n' \
+			"$app_site" >&2
+		exit 1
+	fi
+	case $site_label in
+		'' | *[!a-z0-9.-]* | [-.]* | *[-.] | *..* | *.-* | *-.*)
+			printf '[ajo] [error] renew-cert: %s carries an invalid app label\n' \
+				"$app_site" >&2
+			exit 1
+			;;
+	esac
+	site_port=$(/bin/busybox awk \
+		'$1 == "proxy_pass" { gsub(";", "", $2); sub(/.*:/, "", $2); print $2; exit }' \
+		"$app_site") || site_port=
+	case $site_port in
+		80[8-9][0-9]) ;;
+		*)
+			printf '[ajo] [error] renew-cert: %s proxies a port outside the claimed range\n' \
+				"$app_site" >&2
+			exit 1
+			;;
+	esac
+	app_names="$app_names $site_name"
+	app_entries="$app_entries$site_name $site_port
+"
+done
+
+# One certificate per name this host serves: the host's own (the admin) and
+# one per App -- truly independent, because Apps can belong to different
+# clients: no App's handshake enumerates another's names, and no App's
+# failed challenge can stall anyone else's renewal. Environments will ride
+# their App's certificate when they exist. The desired configuration is one
+# domain block per name around the authority block this wrapper must never
+# rewrite -- one authority, one home, preserved verbatim.
+authority_block=$(/bin/busybox awk \
+	'/^authority /, /^}/' "$renew_config") || authority_block=
+authority_name=$(printf '%s\n' "$authority_block" |
+	/bin/busybox awk 'NR == 1 { print $2 }') || authority_name=
+case $authority_name in
+	'' | *[!a-z0-9-]*)
+		printf '[ajo] [error] renew-cert: the configuration carries no authority to preserve\n' >&2
+		exit 1
+		;;
+esac
+
+renew_config_temp=$renew_config.ajo
+{
+	printf '%s\n' "$authority_block"
+	for domain_name in $renew_name$app_names; do
+		printf '\n'
+		printf 'domain %s {\n' "$domain_name"
+		printf '	domain key "/etc/ssl/ajo/%s.key"\n' "$domain_name"
+		printf '	domain full chain certificate "/etc/ssl/ajo/%s.pem"\n' "$domain_name"
+		printf '	challengedir "/var/www/acme"\n'
+		printf '	sign with %s\n' "$authority_name"
+		printf '}\n'
+	done
+} > "$renew_config_temp" || {
+	/bin/busybox rm -f -- "$renew_config_temp"
+	printf '[ajo] [error] renew-cert: cannot render the configuration\n' >&2
+	exit 1
+}
+old_config=$(/bin/busybox cat "$renew_config")
+new_config=$(/bin/busybox cat "$renew_config_temp")
+if [ "$old_config" != "$new_config" ]; then
+	if ! /bin/busybox chmod 0600 "$renew_config_temp" ||
+		! /bin/busybox chown 0:0 "$renew_config_temp" ||
+		! /bin/busybox mv -f "$renew_config_temp" "$renew_config"
+	then
+		/bin/busybox rm -f -- "$renew_config_temp"
+		printf '[ajo] [error] renew-cert: cannot install the configuration\n' >&2
+		exit 1
+	fi
+else
+	/bin/busybox rm -f -- "$renew_config_temp"
+fi
+
+# One name's block out of one configuration text, for the force decision.
+domain_block() {
+	printf '%s\n' "$2" | /bin/busybox awk -v d="$1" \
+		'$1 == "domain" && $2 == d { f = 1 } f { print } f && /^}/ { exit }'
+}
+
+# Per-name renewal, failures isolated: one App's dead challenge must not
+# stall the host or its neighbours. A name whose block changed shape while
+# a certificate already exists is forced -- the change must land now, not
+# at the next expiry; a fresh name needs no forcing, absence does that.
+#
+# Every attempt also becomes a row of the certs projection: the admin has no
+# openssl and no business reading pem files -- what it alerts on is renewal
+# FAILING, which precedes any expiry by the whole renewal window.
+certs_rows=
+record_cert() {
+	certs_rows="${certs_rows}cert	$1	$2	$3
+"
+}
+renew_failed=
+renew_reload=
+for domain_name in $renew_name$app_names; do
+	name_force=
+	if [ "$old_config" != "$new_config" ] &&
+		[ -s "/etc/ssl/ajo/$domain_name.pem" ] &&
+		[ "$(domain_block "$domain_name" "$old_config")" != \
+			"$(domain_block "$domain_name" "$new_config")" ]
+	then
+		name_force=-F
+	fi
+	# shellcheck disable=SC2086
+	/usr/bin/acme-client $name_force -f "$renew_config" "$domain_name"
+	name_status=$?
+	case $name_status in
+		2)
+			# Current. The overwhelmingly common outcome, and it must be
+			# silent enough that a daily log stays readable.
+			record_cert "$domain_name" ok current
+			;;
+		0)
+			if [ -s "/etc/ssl/ajo/$domain_name.pem" ] &&
+				[ -s "/etc/ssl/ajo/$domain_name.key" ]
+			then
+				renew_reload=yes
+				if [ "$domain_name" = "$renew_name" ]; then
+					printf '[ajo] cert-renewed host=%s\n' "$domain_name"
+				else
+					printf '[ajo] cert-renewed app=%s\n' "$domain_name"
+				fi
+				record_cert "$domain_name" ok renewed
+			else
+				printf '[ajo] [error] renew-cert: acme-client reported success with no material\n' >&2
+				renew_failed=yes
+				record_cert "$domain_name" failed no_material
+			fi
+			;;
+		*)
+			printf '[ajo] [error] renew-cert: acme-client failed (%s) for %s\n' \
+				"$name_status" "$domain_name" >&2
+			renew_failed=yes
+			record_cert "$domain_name" failed "acme_status_$name_status"
+			;;
+	esac
+done
+
+# Publish what this run knew, name by name, the moment the attempts are
+# done: a site-install failure below must not cost the projection its
+# truth. mktemp + mv is the same create-then-rename every projection uses.
+# A publish failure is a warning, not a failure of the renewal itself --
+# the file then ages, and aging is exactly what the admin alerts on.
+certs_state_dir=/var/lib/ajo-state/certs
+if [ -d "$certs_state_dir" ]; then
+	certs_temp=$(/bin/busybox mktemp "$certs_state_dir/.certs.XXXXXX") || certs_temp=
+	if [ -n "$certs_temp" ] && {
+		/bin/busybox printf 'schema\tajo.certs.state/v1\ngenerated\t%s\nresult\tready\nreason\t\n%s' \
+			"$(/bin/busybox date +%s)" "$certs_rows" > "$certs_temp" &&
+		/bin/busybox chmod 0644 "$certs_temp" &&
+		/bin/busybox mv -f "$certs_temp" "$certs_state_dir/certs.tsv"
+	}; then
+		:
+	else
+		[ -z "$certs_temp" ] || /bin/busybox rm -f -- "$certs_temp"
+		printf '[ajo] [warning] renew-cert: could not publish the certs projection\n' >&2
+	fi
+fi
+
+# The TLS site serves every name whose material actually exists -- a block
+# referencing files that are not there stops nginx from starting, which
+# would take the plain-HTTP refusal down with it. A name whose issuance
+# failed simply stays off :443 until a later run succeeds; nothing existing
+# is removed, because a failed renewal never takes anything down.
+renew_temp=$renew_site.ajo
+: > "$renew_temp" || {
+	printf '[ajo] [error] renew-cert: cannot write the TLS site\n' >&2
+	exit 1
+}
+render_tls_block() {
+	block_name=$1
+	block_port=$2
+	# The panel answers one operator, so a tight per-address ceiling costs
+	# nothing there. A tenant App answers the public, where an office or a
+	# carrier NAT puts many real users behind one address: the same tight
+	# ceiling would read as an outage. Both stop a single address from
+	# holding the shared ingress.
+	block_connections=256
+	[ "$block_port" = 8080 ] && block_connections=32
+	/bin/busybox printf '%s\n' \
+		"server {" \
+		"	listen 443 ssl;" \
+		"	listen [::]:443 ssl;" \
+		"	server_name $block_name;" \
+		"	limit_conn ajo_per_ip $block_connections;" \
+		"	include /etc/nginx/ajo-guards/$block_name.conf*;" \
+		"	ssl_certificate /etc/ssl/ajo/$block_name.pem;" \
+		"	ssl_certificate_key /etc/ssl/ajo/$block_name.key;" \
+		"	ssl_protocols TLSv1.2 TLSv1.3;" \
+		"	ssl_prefer_server_ciphers off;" \
+		"	ssl_session_timeout 1d;" \
+		"	location / {" \
+		"		proxy_pass http://127.0.0.1:$block_port;" \
+		"		proxy_http_version 1.1;" \
+		"		proxy_buffering off;" \
+		"		proxy_set_header Host \$host;" \
+		"		proxy_set_header X-Forwarded-For \$remote_addr;" \
+		"		proxy_set_header X-Forwarded-Proto \$scheme;" \
+		"		proxy_connect_timeout 5s;" \
+		"		proxy_read_timeout 30s;" \
+		"		proxy_intercept_errors on;" \
+		"		error_page 502 504 = @absent;" \
+		"	}" \
+		"	location @absent {" \
+		"		return 503;" \
+		"	}" \
+		"}" >> "$renew_temp"
+}
+if [ -s "$renew_cert" ] && [ -s "$renew_key" ]; then
+	render_tls_block "$renew_name" 8080
+fi
+while IFS=' ' read -r site_name site_port; do
+	[ -n "$site_name" ] || continue
+	if [ -s "/etc/ssl/ajo/$site_name.pem" ] &&
+		[ -s "/etc/ssl/ajo/$site_name.key" ]
+	then
+		render_tls_block "$site_name" "$site_port"
+	fi
+done <<AJO_TLS_APPS
+$app_entries
+AJO_TLS_APPS
+if [ ! -s "$renew_temp" ]; then
+	# No name has material yet: nothing to install, and nothing existing is
+	# touched.
+	/bin/busybox rm -f -- "$renew_temp"
+elif [ -f "$renew_site" ] && /bin/busybox cmp -s "$renew_temp" "$renew_site" &&
+	[ -z "$renew_reload" ]
+then
+	/bin/busybox rm -f -- "$renew_temp"
+else
+	renew_previous=$renew_site.previous
+	if [ -f "$renew_site" ]; then
+		/bin/busybox cp "$renew_site" "$renew_previous" || renew_previous=
+	else
+		renew_previous=
+	fi
+	/bin/busybox chmod 0644 "$renew_temp"
+	/bin/busybox chown 0:0 "$renew_temp"
+	/bin/busybox mv -f "$renew_temp" "$renew_site" || {
+		printf '[ajo] [error] renew-cert: cannot install the TLS site\n' >&2
+		exit 1
+	}
+	# Validate before reloading, and undo before failing. A bad block that
+	# reaches a reload does not degrade TLS -- it stops nginx, and plain HTTP
+	# goes with it. Undo means the PREVIOUS site when there was one:
+	# last-known-good keeps serving.
+	if ! /usr/sbin/nginx -t >/dev/null 2>&1; then
+		printf '[ajo] [error] renew-cert: the TLS site does not validate, removing it\n' >&2
+		if [ -n "$renew_previous" ]; then
+			/bin/busybox mv -f "$renew_previous" "$renew_site"
+		else
+			/bin/busybox rm -f -- "$renew_site"
+		fi
+		/usr/sbin/nginx -t >/dev/null 2>&1 ||
+			printf '[ajo] [error] renew-cert: nginx is invalid even without it\n' >&2
+		exit 1
+	fi
+	[ -z "$renew_previous" ] || /bin/busybox rm -f -- "$renew_previous"
+	if ! /usr/sbin/nginx -s reload >/dev/null 2>&1; then
+		printf '[ajo] [error] renew-cert: reload failed\n' >&2
+		exit 1
+	fi
+	renew_reload='done'
+fi
+
+if [ -n "$renew_failed" ]; then
+	[ "$renew_reload" = 'done' ] ||
+		printf '[ajo] [error] renew-cert: nginx was NOT reloaded\n' >&2
+	exit 1
+fi
+exit 0
