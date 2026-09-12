@@ -733,7 +733,22 @@
 			return values.length ? values.join(', ') : null
 		}
 		has(name) { return this.get(name) !== null }
-		set(name, value) { this.delete(name); this.append(name, value) }
+		set(name, value) {
+			const pairs = headerState(this)
+			name = headerName(name)
+			value = headerValue(value)
+			let first = -1
+			for (let index = 0; index < pairs.length; index++) {
+				if (pairs[index][0] !== name) continue
+				if (first < 0) {
+					first = index
+					pairs[index][1] = value
+				} else {
+					pairs.splice(index--, 1)
+				}
+			}
+			if (first < 0) pairs.push([name, value])
+		}
 		append(name, value) { headerState(this).push([headerName(name), headerValue(value)]) }
 		delete(name) {
 			name = headerName(name)

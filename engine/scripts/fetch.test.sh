@@ -42,7 +42,10 @@ wait_port() {
 }
 MAIN="$TEMP/main"
 "$WORK/bin/ajo-engine-compiler" "$REPO/tests/fixtures/p3/fetch.js" "$MAIN" || fail 'fetch fixture compile failed'
-timeout 30 "$WORK/bin/ajo-engine" "$MAIN" > "$TEMP/main.out" 2> "$TEMP/main.err" || fail 'fetch fixture run failed'
+timeout 30 "$WORK/bin/ajo-engine" "$MAIN" > "$TEMP/main.out" 2> "$TEMP/main.err" || {
+	cat "$TEMP/main.err" >&2
+	fail 'fetch fixture run failed'
+}
 printf '%s\n' \
 	'1 true true true true' \
 	'2 true' \
@@ -66,7 +69,9 @@ printf '%s\n' \
 	'20 true true true' \
 	'21 true' \
 	'22 true true' \
-	'23 true' > "$TEMP/main.expected"
+	'23 true' \
+	'24 true true' \
+	'25 true true true true' > "$TEMP/main.expected"
 check "$TEMP/main.out" "$TEMP/main.expected" "$TEMP/main.err" 'fetch fixture'
 
 TLS="$TEMP/tls"

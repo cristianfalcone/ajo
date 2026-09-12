@@ -153,4 +153,20 @@ try {
 }
 console.log('23', protectedDeadline)
 
+const replacement = new Headers({ x: 'old' })
+let invalidReplacement = false
+try { replacement.set('x', 'bad\r\nvalue') } catch (error) {
+	invalidReplacement = error instanceof TypeError && error.message === 'Invalid header value'
+}
+console.log('24', invalidReplacement, replacement.get('x') === 'old')
+
+let nameConversions = 0
+const statefulName = { toString() { return ++nameConversions === 1 ? 'x' : 'y' } }
+const duplicateReplacement = new Headers([['first', 'keep'], ['x', 'one'], ['x', 'two'], ['last', 'keep']])
+duplicateReplacement.set(statefulName, 'new')
+console.log('25', nameConversions === 1, duplicateReplacement.get('x') === 'new',
+	duplicateReplacement.get('y') === null,
+	duplicateReplacement.get('first') === 'keep' && duplicateReplacement.get('last') === 'keep' &&
+		[...duplicateReplacement].filter(([name]) => name === 'x').length === 1)
+
 server.close()
