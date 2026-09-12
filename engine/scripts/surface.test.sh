@@ -4,7 +4,7 @@
 # AJO_ENGINE_PIN in src/artifact.h and re-record the pair below. Without the
 # bump, a compiler and an engine built from different surfaces diverge only
 # at module-link time in production.
-# Usage: wsl.exe -d ajo-builder -- sh /work/ajo-js/scripts/surface.test.sh
+# Usage: sh scripts/surface.test.sh (inside the prepared builder)
 set -eu
 LC_ALL=C
 REPO=/work/ajo-js

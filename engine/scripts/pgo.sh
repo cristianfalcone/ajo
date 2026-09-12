@@ -84,7 +84,7 @@ for tool in "$AR" "$RANLIB" "$PROFDATA"; do
 	command -v "$tool" >/dev/null 2>&1 ||
 		fatal "$tool is missing; install the matching LLVM tools with: apk add llvm"
 done
-# CMake resolves bare -DCMAKE_AR names relative to the working directory Ã¢â‚¬â€
+# CMake resolves bare -DCMAKE_AR names relative to the working directory;
 # pass absolute tool paths so the caller's cwd cannot poison the build.
 CC=$(command -v "$CC")
 AR=$(command -v "$AR")
@@ -92,7 +92,7 @@ RANLIB=$(command -v "$RANLIB")
 PROFDATA=$(command -v "$PROFDATA")
 
 # llvm-profdata prints its version on the second line ("LLVM version N"),
-# clang on the first Ã¢â‚¬â€ match the first version-bearing line of either.
+# clang on the first; match the first version-bearing line of either.
 CLANG_MAJOR=$($CC --version | sed -n 's/.*version \([0-9][0-9]*\).*/\1/p' | head -1)
 PROFDATA_MAJOR=$($PROFDATA --version | sed -n 's/.*version \([0-9][0-9]*\).*/\1/p' | head -1)
 [ -n "$CLANG_MAJOR" ] || fatal 'cannot read the clang major version'
@@ -118,11 +118,19 @@ for patch_file in "$REPO"/patches/*.patch; do
 done
 
 SOURCE_ROWS=$RUN/source-inputs.tsv
+SOURCE_PATHS=$RUN/source-inputs.paths
+SOURCE_PATHS_UNSORTED=$RUN/source-inputs.unsorted
 (
 	cd "$REPO"
-	find vendor/quickjs patches host runtime tools vendor/tweetnacl -type f \
-		-exec sha256sum {} \; | sort -k2
-) > "$SOURCE_ROWS"
+	find vendor/quickjs patches src runtime vendor/tweetnacl -type f -print
+) > "$SOURCE_PATHS_UNSORTED" || fatal 'cannot enumerate source inputs'
+[ -s "$SOURCE_PATHS_UNSORTED" ] || fatal 'source input inventory is empty'
+sort "$SOURCE_PATHS_UNSORTED" > "$SOURCE_PATHS" || fatal 'cannot sort source inputs'
+: > "$SOURCE_ROWS"
+while IFS= read -r source_path; do
+	(cd "$REPO" && sha256sum "$source_path") >> "$SOURCE_ROWS" ||
+		fatal "cannot hash source input: $source_path"
+done < "$SOURCE_PATHS"
 SOURCE_HASH=$(sha256sum "$SOURCE_ROWS" | awk '{ print $1 }')
 [ -n "$SOURCE_HASH" ] || fatal 'source input hash is empty'
 

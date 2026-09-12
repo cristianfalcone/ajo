@@ -10,6 +10,7 @@
 #include "context.h"
 #include "sha256.h"
 #include "test262-artifact.h"
+#include "validate.h"
 
 typedef struct {
 	uint32_t kind;
@@ -97,21 +98,6 @@ static int ajo_hex(const char *text, size_t length)
 	return 1;
 }
 
-static int ajo_safe_relative(const char *path)
-{
-	const char *segment = path, *end;
-	size_t length;
-	if (!*path || *path == '/' || strchr(path, '\\')) return 0;
-	for (;;) {
-		end = strchr(segment, '/');
-		length = end ? (size_t)(end - segment) : strlen(segment);
-		if (!length || (length == 1 && segment[0] == '.') ||
-			(length == 2 && segment[0] == '.' && segment[1] == '.')) return 0;
-		if (!end) return 1;
-		segment = end + 1;
-	}
-}
-
 static void ajo_artifact_free(AjoTest262Artifact *artifact)
 {
 	size_t index;
@@ -133,7 +119,7 @@ static int ajo_artifact_load(const char *path, AjoTest262Artifact *artifact)
 	const char *name = strrchr(path, '/');
 	char hash[65];
 	const uint8_t *magic;
-	uint32_t version;
+	uint32_t version, unit_count;
 	size_t index, other;
 	int result = -1;
 	name = name ? name + 1 : path;
@@ -162,43 +148,47 @@ static int ajo_artifact_load(const char *path, AjoTest262Artifact *artifact)
 	artifact->mode = ajo_reader_u32(&reader);
 	artifact->phase = ajo_reader_u32(&reader);
 	artifact->asynchronous = ajo_reader_u32(&reader);
-	artifact->unit_count = ajo_reader_u32(&reader);
+	unit_count = ajo_reader_u32(&reader);
 	artifact->path = ajo_reader_string(&reader);
 	artifact->type = ajo_reader_string(&reader);
 	artifact->pin = ajo_reader_string(&reader);
-	if (version != AJO_TEST262_ARTIFACT_VERSION ||
+	if (reader.failed || version != AJO_TEST262_ARTIFACT_VERSION ||
 		(artifact->mode != AJO_TEST262_MODE_STRICT &&
 		 artifact->mode != AJO_TEST262_MODE_MODULE) ||
 		(artifact->phase != AJO_TEST262_PHASE_POSITIVE &&
 		 artifact->phase != AJO_TEST262_PHASE_RUNTIME) ||
-		artifact->asynchronous > 1 || !artifact->unit_count ||
-		artifact->unit_count > AJO_TEST262_ITEM_LIMIT || !artifact->path ||
-		!artifact->type || !artifact->pin || !ajo_safe_relative(artifact->path) ||
+		artifact->asynchronous > 1 || !unit_count ||
+		unit_count > AJO_TEST262_ITEM_LIMIT || !artifact->path ||
+		!artifact->type || !artifact->pin || !ajo_validate_relative_path(artifact->path) ||
 		strlen(artifact->pin) != 40 || !ajo_hex(artifact->pin, 40) ||
 		(artifact->phase == AJO_TEST262_PHASE_POSITIVE ?
 		 strcmp(artifact->type, "-") : !strcmp(artifact->type, "-")))
-		reader.failed = 1;
-	artifact->units = calloc(artifact->unit_count, sizeof(*artifact->units));
-	if (!artifact->units) reader.failed = 1;
+		goto malformed;
+	artifact->units = calloc(unit_count, sizeof(*artifact->units));
+	if (!artifact->units) {
+		fprintf(stderr, "[ajo] [error] cannot allocate test262 units\n");
+		goto done;
+	}
+	artifact->unit_count = unit_count;
 	for (index = 0; index < artifact->unit_count && !reader.failed; index++) {
 		AjoTest262Unit *unit = &artifact->units[index];
 		unit->kind = ajo_reader_u32(&reader);
 		unit->name = ajo_reader_string(&reader);
 		unit->length = ajo_reader_u32(&reader);
 		unit->bytes = ajo_reader_bytes(&reader, unit->length);
-		if ((unit->kind != AJO_TEST262_UNIT_HARNESS &&
+		if (reader.failed || (unit->kind != AJO_TEST262_UNIT_HARNESS &&
 			unit->kind != AJO_TEST262_UNIT_SCRIPT &&
 			unit->kind != AJO_TEST262_UNIT_MODULE) || !unit->name ||
-			!ajo_safe_relative(unit->name) || !unit->length) reader.failed = 1;
+			!ajo_validate_relative_path(unit->name) || !unit->length) goto malformed;
 		for (other = 0; other < index; other++)
 			if (!strcmp(artifact->units[other].name, unit->name)) reader.failed = 1;
 	}
 	if (reader.next != reader.end) reader.failed = 1;
-	if (reader.failed) {
-		fprintf(stderr, "[ajo] [error] malformed test262 artifact %s\n", path);
-		goto done;
-	}
+	if (reader.failed) goto malformed;
 	result = 0;
+	goto done;
+malformed:
+	fprintf(stderr, "[ajo] [error] malformed test262 artifact %s\n", path);
 done:
 	if (file && fclose(file) && !result) result = -1;
 	if (result) ajo_artifact_free(artifact);

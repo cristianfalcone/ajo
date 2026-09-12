@@ -1,6 +1,6 @@
 #!/bin/sh
 # Gate 1: engine unit/local tests (NG tests.conf) on the release build.
-# Usage: wsl.exe -d ajo-builder -- sh /work/ajo-js/scripts/gate1.sh
+# Usage: sh scripts/gate1.sh (inside the prepared builder)
 # Requires scripts/build.sh release (or all) to have run.
 set -eu
 LC_ALL=C

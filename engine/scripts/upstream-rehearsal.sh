@@ -183,11 +183,11 @@ manifest_schema() {
 	' "$1"
 }
 
-if ! git -C "$REPO" diff --quiet -- vendor/quickjs patches host runtime tools \
+if ! git -C "$REPO" diff --quiet -- vendor/quickjs vendor/tweetnacl patches src runtime \
 	2> "$TEMP/input-diff.log"; then
 	fatal 'tracked rehearsal inputs have unstaged changes'
 fi
-if ! git -C "$REPO" diff --cached --quiet -- vendor/quickjs patches host runtime tools \
+if ! git -C "$REPO" diff --cached --quiet -- vendor/quickjs vendor/tweetnacl patches src runtime \
 	2> "$TEMP/input-cached-diff.log"; then
 	fatal 'tracked rehearsal inputs have staged changes'
 fi
@@ -195,7 +195,7 @@ git -C "$REPO" status --porcelain=v1 --untracked-files=no > "$TEMP/input-status"
 	fatal 'cannot freeze git status'
 [ ! -s "$TEMP/input-status" ] || fatal 'tracked worktree is not clean'
 git -C "$REPO" status --porcelain=v1 --untracked-files=all -- \
-	vendor/quickjs patches host runtime tools > "$TEMP/input-scope-status" ||
+	vendor/quickjs vendor/tweetnacl patches src runtime > "$TEMP/input-scope-status" ||
 	fatal 'cannot freeze scoped git status'
 [ ! -s "$TEMP/input-scope-status" ] || fatal 'rehearsal inputs contain untracked files'
 
@@ -237,6 +237,22 @@ receipt input vendor-tree-sha256 "$VENDOR_HASH_BEFORE" sha256
 receipt input patch-stack-sha256 "$PATCH_HASH_BEFORE" sha256
 receipt input engine-pin "$OLD_PIN" text
 receipt input test262-pin "$TEST262_PIN" git-commit
+DEMO_SOURCE_DESCRIPTOR=$DEMO_DESCRIPTOR
+DEMO_STAGING=$TEMP/demo-staging
+DEMO_DATA=$TEMP/demo-data
+cp -R "$(dirname "$DEMO_SOURCE_DESCRIPTOR")" "$DEMO_STAGING" ||
+	fatal 'cannot stage the demo descriptor graph'
+DEMO_DESCRIPTOR=$DEMO_STAGING/$(basename "$DEMO_SOURCE_DESCRIPTOR")
+mkdir "$DEMO_DATA"
+[ "$(grep -Fc '"roots": []' "$DEMO_DESCRIPTOR")" -eq 1 ] ||
+	fatal 'demo descriptor does not have one replaceable empty fs root list'
+sed "s|\"roots\": \[\]|\"roots\": [\"$DEMO_DATA\"]|" \
+	"$DEMO_DESCRIPTOR" > "$TEMP/demo-descriptor.json" ||
+	fatal 'cannot grant the rehearsal demo data root'
+mv "$TEMP/demo-descriptor.json" "$DEMO_DESCRIPTOR" ||
+	fatal 'cannot publish the rehearsal demo descriptor'
+receipt input demo-source-descriptor-sha256 \
+	"$(file_hash "$DEMO_SOURCE_DESCRIPTOR")" sha256
 receipt input demo-descriptor-sha256 "$(file_hash "$DEMO_DESCRIPTOR")" sha256
 receipt input admin-descriptor-sha256 "$(file_hash "$ADMIN_DESCRIPTOR")" sha256
 cc --version > "$TEMP/cc-version" 2>&1 || fatal 'cannot identify cc'
@@ -264,8 +280,7 @@ stage_repo() {
 	mkdir -p "$stage_target/vendor"
 	cp -r "$REPO/vendor/quickjs" "$stage_target/vendor/quickjs"
 	cp -r "$REPO/vendor/tweetnacl" "$stage_target/vendor/tweetnacl"
-	cp -r "$REPO/host" "$stage_target/host"
-	cp -r "$REPO/src" "$stage_target/tools"
+	cp -r "$REPO/src" "$stage_target/src"
 	cp -r "$REPO/runtime" "$stage_target/runtime"
 }
 
@@ -479,6 +494,8 @@ BASE_BUILD="$TEMP/old/build"
 CANDIDATE_BUILD="$TEMP/new/build"
 build_world baseline "$BASE_REPO" "$BASE_BUILD"
 build_world candidate "$CANDIDATE_REPO" "$CANDIDATE_BUILD"
+ln -s "$CANDIDATE_REPO/vendor/quickjs" "$CANDIDATE_BUILD/src" ||
+	fatal 'cannot expose the candidate source layout to regression compilers'
 
 report_binary() {
 	binary_name=$1
@@ -686,10 +703,8 @@ for sealed_app in demo admin; do
 done
 
 if [ "$LISTEN_ALLOWED" -eq 1 ]; then
-	DEMO_DATA="$TEMP/demo-data"
 	DEMO_PIDFILE="$TEMP/demo.pid"
 	DEMO_BASE="http://127.0.0.1:$PORT"
-	mkdir "$DEMO_DATA"
 	if curl --max-time 0.2 -sS -o /dev/null "$DEMO_BASE/login" 2>/dev/null; then
 		fatal "demo rehearsal port $PORT is already in use"
 	fi
@@ -741,7 +756,7 @@ else
 	receipt reseal demo-login skipped-environment-denied status
 fi
 
-REGRESSION_SUITES='smoke1.sh smoke2.sh manifest.test.sh http.test.sh lifecycle.test.sh
+REGRESSION_SUITES='smoke1.sh smoke2.sh pool.test.sh manifest.test.sh http.test.sh lifecycle.test.sh
 fs.test.sh ipc.test.sh sqlite.test.sh crypto.test.sh argon2.test.sh verify.test.sh
 abort.test.sh url.test.sh fetch.test.sh intl.test.sh rejection.test.sh'
 REGRESSION_DIR="$TEMP/regression"
@@ -759,6 +774,14 @@ for regression_suite in $REGRESSION_SUITES; do
 	grep -Fqx "WORK=$CANDIDATE_BUILD" "$regression_copy" ||
 		fatal "$regression_suite has no replaceable builder root"
 done
+sed -e "s|^REPO=/work/ajo-js$|REPO=$CANDIDATE_REPO|" \
+	-e "s|^RECORDED_PIN='$OLD_PIN'$|RECORDED_PIN='$NEW_PIN'|" \
+	"$REPO/scripts/surface.test.sh" > "$REGRESSION_DIR/surface.test.sh" ||
+	fatal 'cannot stage the candidate surface guard'
+grep -Fqx "REPO=$CANDIDATE_REPO" "$REGRESSION_DIR/surface.test.sh" ||
+	fatal 'candidate surface guard has the wrong source root'
+grep -Fqx "RECORDED_PIN='$NEW_PIN'" "$REGRESSION_DIR/surface.test.sh" ||
+	fatal 'candidate surface guard has the wrong engine pin'
 if [ "$LISTEN_ALLOWED" -eq 1 ]; then
 	cp "$REPO/scripts/regress.sh" "$REGRESSION_DIR/regress.sh"
 	if sh "$REGRESSION_DIR/regress.sh" >> "$REGRESSION_LOG" 2>&1; then :
@@ -766,9 +789,14 @@ if [ "$LISTEN_ALLOWED" -eq 1 ]; then
 		tail -120 "$REGRESSION_LOG" >&2
 		fatal 'full regression failed'
 	fi
-	REGRESSION_RUN=16
-	receipt gate regression-mode full-16 status
+	REGRESSION_RUN=17
+	receipt gate regression-mode full-17 status
 else
+	if sh "$REGRESSION_DIR/surface.test.sh" >> "$REGRESSION_LOG" 2>&1; then :
+	else
+		tail -120 "$REGRESSION_LOG" >&2
+		fatal 'candidate surface guard failed'
+	fi
 	for regression_suite in $REGRESSION_SUITES; do
 		case "$regression_suite" in
 		http.test.sh|lifecycle.test.sh|fetch.test.sh)
@@ -786,9 +814,9 @@ else
 		fi
 		REGRESSION_RUN=$((REGRESSION_RUN + 1))
 	done
-	[ "$REGRESSION_RUN" -eq 13 ] && [ "$REGRESSION_SKIPPED" -eq 3 ] ||
-		fatal 'non-listening regression did not execute the expected 13 suites'
-	receipt gate regression-mode non-listening-13 status
+	[ "$REGRESSION_RUN" -eq 14 ] && [ "$REGRESSION_SKIPPED" -eq 3 ] ||
+		fatal 'non-listening regression did not execute the expected 14 suites'
+	receipt gate regression-mode non-listening-14 status
 fi
 receipt gate regression pass status
 receipt gate regression-ran "$REGRESSION_RUN" count
@@ -801,12 +829,12 @@ PATCH_HASH_AFTER=$(tree_hash "$REPO/patches" "$TEMP/patches-after") ||
 	fatal 'cannot rehash the real patch stack'
 [ "$VENDOR_HASH_AFTER" = "$VENDOR_HASH_BEFORE" ] || fatal 'real vendor tree changed during rehearsal'
 [ "$PATCH_HASH_AFTER" = "$PATCH_HASH_BEFORE" ] || fatal 'real patch stack changed during rehearsal'
-if ! git -C "$REPO" diff --quiet -- vendor/quickjs patches host runtime tools \
+if ! git -C "$REPO" diff --quiet -- vendor/quickjs vendor/tweetnacl patches src runtime \
 	2> "$TEMP/final-diff.log"; then
 	fatal 'tracked rehearsal inputs changed during rehearsal'
 fi
 git -C "$REPO" status --porcelain=v1 --untracked-files=all -- \
-	vendor/quickjs patches host runtime tools > "$TEMP/final-scope-status" ||
+	vendor/quickjs vendor/tweetnacl patches src runtime > "$TEMP/final-scope-status" ||
 	fatal 'cannot recheck scoped git status'
 [ ! -s "$TEMP/final-scope-status" ] || fatal 'rehearsal inputs gained untracked files'
 git -C "$REPO" status --porcelain=v1 --untracked-files=no > "$TEMP/final-status" ||

@@ -2,7 +2,7 @@
 # Gate 2: full test262 against the pinned checkout and OUR canonical known-fails
 # snapshot. Upstream's test262_errors.txt has environment-dependent message
 # text, so the gate uses scripts/test262.errors.txt; new or changed errors fail.
-# Usage: wsl.exe -d ajo-builder -- sh /work/ajo-js/scripts/gate2.sh
+# Usage: sh scripts/gate2.sh (inside the prepared builder)
 # Requires scripts/build.sh release and /root/test262 at the VENDOR pin.
 set -eu
 LC_ALL=C

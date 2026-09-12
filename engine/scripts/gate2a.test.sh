@@ -76,6 +76,12 @@ crash_status=$?
 set -e
 [ "$crash_status" -gt 128 ] || fatal "crash fixture returned $crash_status"
 first_artifact=$(sed -n '2s/.*	//p' "$TEMP/stage/stage.tsv")
+cc -std=c11 -O2 -Wall -Wextra -Werror -I "$WORK/src" -I "$REPO/src" \
+	"$REPO/src/test262-run.c" "$REPO/src/sha256.c" "$REPO/tests/test262/calloc-fail.c" \
+	"$WORK/build-noparser/libqjs.a" "$WORK/build-noparser/libqjs-libc.a" \
+	-Wl,--wrap=calloc -lm -lpthread -o "$TEMP/allocation-fail-runner"
+python3 "$REPO/tests/test262/artifact.py" "$RUNNER" \
+	"$TEMP/stage/artifacts/$first_artifact" "$TEMP/allocation-fail-runner"
 "$RUNNER" "$TEMP/stage/artifacts/$first_artifact" > "$TEMP/after-crash.out" 2>&1 ||
 	fatal 'runner did not remain isolated after a crashing child'
 

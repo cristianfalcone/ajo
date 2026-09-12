@@ -3,7 +3,7 @@
 # ajo-engine (stripped), ajo-engine-compiler, the engine pin, and checksums.
 # Both binaries must embed the tree's current pin, so a stale build or a
 # split compiler/engine pair refuses to package.
-# Usage: wsl.exe -d ajo-builder -- sh /work/ajo-js/scripts/release.sh
+# Usage: sh scripts/release.sh (inside the prepared builder)
 # Requires scripts/build.sh all (or compiler + engine) to have run.
 set -eu
 LC_ALL=C
@@ -11,6 +11,8 @@ REPO=/work/ajo-js
 WORK=/root/ajo
 OUTPUT=${AJO_RELEASE_OUTPUT:-$REPO/dist}
 fail() { echo "[ajo] [error] $1" >&2; exit 1; }
+
+sh "$REPO/scripts/surface.test.sh"
 
 PIN=$(sed -n 's/^#define AJO_ENGINE_PIN "\([^"]*\)".*$/\1/p' "$REPO/src/artifact.h")
 [ -n "$PIN" ] || fail 'AJO_ENGINE_PIN not found in src/artifact.h'
