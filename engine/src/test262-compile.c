@@ -12,6 +12,7 @@
 #include "quickjs-libc.h"
 #include "sha256.h"
 #include "test262-artifact.h"
+#include "validate.h"
 
 /* Reuse NG's frontmatter tokenization and option semantics verbatim. */
 #pragma GCC diagnostic push
@@ -155,27 +156,12 @@ static char *ajo_strings_join(const AjoStrings *strings)
 	return joined;
 }
 
-static int ajo_safe_relative(const char *path)
-{
-	const char *segment = path, *end;
-	size_t length;
-	if (!*path || *path == '/' || strchr(path, '\\')) return 0;
-	for (;;) {
-		end = strchr(segment, '/');
-		length = end ? (size_t)(end - segment) : strlen(segment);
-		if (!length || (length == 1 && segment[0] == '.') ||
-			(length == 2 && segment[0] == '.' && segment[1] == '.')) return 0;
-		if (!end) return 1;
-		segment = end + 1;
-	}
-}
-
 static char *ajo_file_path(const char *root, const char *name)
 {
 	char *joined, *resolved;
 	size_t root_length = strlen(root), length;
 	struct stat info;
-	if (!ajo_safe_relative(name)) return NULL;
+	if (!ajo_validate_relative_path(name)) return NULL;
 	length = root_length + strlen(name) + 2;
 	joined = malloc(length);
 	if (!joined) return NULL;
@@ -497,7 +483,7 @@ static int ajo_validate_row(const AjoRow *row, const AjoMetadata *metadata,
 	char *includes = ajo_strings_join(&metadata->includes);
 	int valid = 0;
 	if (!features || !includes) goto done;
-	if (!ajo_safe_relative(row->path) || strncmp(row->path, "test/", 5))
+	if (!ajo_validate_relative_path(row->path) || strncmp(row->path, "test/", 5))
 		ajo_fail("manifest path is invalid: %s", row->path);
 	else if (strcmp(row->pin, pin))
 		ajo_fail("manifest source pin differs at %s", row->path);

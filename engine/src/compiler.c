@@ -12,6 +12,7 @@
 #include "artifact.h"
 #include "sha256.h"
 #include "modules.h"
+#include "validate.h"
 AJO_DEFINE_RUNTIME_EXPORTS
 #define AJO_DESCRIPTOR_LIMIT (1024 * 1024)
 typedef struct { char **items; size_t count; } Strings;
@@ -55,49 +56,10 @@ static char *property_string(JSContext *ctx, JSValueConst object, const char *na
 	JSValue value = JS_GetPropertyStr(ctx, object, name); char *text = JS_IsException(value) ? NULL : copy_text(ctx, value);
 	JS_FreeValue(ctx, value); return text;
 }
-static int shape(JSContext *ctx, JSValueConst value, const char *const *fields, size_t count)
-{
-	JSPropertyEnum *properties = NULL; JSAtom atom; uint32_t length = 0; size_t field, index; int found, result = 0;
-	if (!JS_IsObject(value) || JS_IsArray(value) || JS_IsProxy(value)) return 0;
-	if (JS_GetOwnPropertyNames(ctx, &properties, &length, value, JS_GPN_STRING_MASK) < 0) return -1;
-	if (length != count) goto done;
-	for (field = 0; field < count; field++) {
-		atom = JS_NewAtom(ctx, fields[field]); if (atom == JS_ATOM_NULL) { result = -1; goto done; }
-		found = 0; for (index = 0; index < length; index++) found |= properties[index].atom == atom;
-		JS_FreeAtom(ctx, atom); if (!found) goto done;
-	}
-	result = 1;
-done:
-	JS_FreePropertyEnum(ctx, properties, length); return result;
-}
-static int safe_relative(const char *path)
-{
-	const char *segment = path, *end; size_t length;
-	if (!*path || *path == '/' || strchr(path, '\\')) return 0;
-	for (;;) {
-		end = strchr(segment, '/'); length = end ? (size_t)(end - segment) : strlen(segment);
-		if (!length || (length == 1 && segment[0] == '.') ||
-			(length == 2 && segment[0] == '.' && segment[1] == '.')) return 0;
-		if (!end) { return 1; }
-		segment = end + 1;
-	}
-}
-static int absolute_path(const char *path)
-{
-	const char *segment, *end; size_t length;
-	if (path[0] != '/' || strchr(path, '\\')) return 0;
-	if (!path[1]) return 1;
-	for (segment = path + 1;; segment = end + 1) {
-		end = strchr(segment, '/'); length = end ? (size_t)(end - segment) : strlen(segment);
-		if (!length || (length == 1 && segment[0] == '.') ||
-			(length == 2 && segment[0] == '.' && segment[1] == '.')) return 0;
-		if (!end) return 1;
-	}
-}
 static char *resolve_path(const char *root, const char *name, int directory, int no_link)
 {
 	struct stat info; size_t root_length = strlen(root), length; char *joined, *resolved;
-	if (!safe_relative(name)) return NULL;
+	if (!ajo_validate_relative_path(name)) return NULL;
 	length = root_length + strlen(name) + 2; joined = malloc(length); if (!joined) return NULL;
 	snprintf(joined, length, "%s/%s", root, name);
 	if ((no_link ? lstat(joined, &info) : stat(joined, &info)) < 0 || (no_link && S_ISLNK(info.st_mode))) {
@@ -109,14 +71,6 @@ static char *resolve_path(const char *root, const char *name, int directory, int
 		free(resolved); return NULL;
 	}
 	return resolved;
-}
-static int env_name(const char *name)
-{
-	const unsigned char *byte = (const unsigned char *)name;
-	if (!(byte[0] == '_' || (byte[0] >= 'A' && byte[0] <= 'Z') || (byte[0] >= 'a' && byte[0] <= 'z'))) return 0;
-	for (byte++; *byte; byte++) if (!(*byte == '_' || (*byte >= 'A' && *byte <= 'Z') ||
-		(*byte >= 'a' && *byte <= 'z') || (*byte >= '0' && *byte <= '9'))) return 0;
-	return 1;
 }
 static int runtime_known(const char *name)
 {
@@ -183,7 +137,7 @@ static int string_array(JSContext *ctx, JSValueConst object, const char *field,
 	for (index = 0; index < *count; index++) {
 		item = JS_GetPropertyUint32(ctx, value, (uint32_t)index); (*output)[index] = copy_text(ctx, item);
 		JS_FreeValue(ctx, item); item = JS_UNDEFINED;
-		if (!(*output)[index] || (environment && !env_name((*output)[index])) ||
+		if (!(*output)[index] || (environment && !ajo_validate_environment_name((*output)[index])) ||
 			(capability && !runtime_known((*output)[index]))) goto failed;
 	}
 	if (*count > 1) qsort(*output, *count, sizeof(**output), compare_string);
@@ -206,7 +160,7 @@ static int path_array(JSContext *ctx, JSValueConst object, const char *field,
 	for (index = 0; index < *count; index++) {
 		item = JS_GetPropertyUint32(ctx, value, (uint32_t)index);
 		(*output)[index] = copy_text(ctx, item); JS_FreeValue(ctx, item); item = JS_UNDEFINED;
-		if (!(*output)[index] || !absolute_path((*output)[index])) goto failed;
+		if (!(*output)[index] || !ajo_validate_absolute_path((*output)[index])) goto failed;
 	}
 	if (*count > 1) qsort(*output, *count, sizeof(**output), compare_string);
 	for (index = 1; index < *count; index++) if (!strcmp((*output)[index - 1], (*output)[index])) goto failed;
@@ -235,21 +189,21 @@ static int parse_descriptor(JSContext *ctx, const char *input, Build *build)
 	bytes = js_load_file(ctx, &length, path); if (!bytes) { fail("cannot read descriptor %s", input); goto done; }
 	root = JS_ParseJSON(ctx, (char *)bytes, length, path); js_free(ctx, bytes); bytes = NULL;
 	if (JS_IsException(root)) { fail("invalid descriptor %s", path); goto done; }
-	valid = shape(ctx, root, fields, 10); if (!valid) valid = shape(ctx, root, fields_no_client, 9);
+	valid = ajo_validate_shape(ctx, root, fields, 10); if (!valid) valid = ajo_validate_shape(ctx, root, fields_no_client, 9);
 	if (valid <= 0) { fail("descriptor has invalid fields: %s", path); goto done; }
 	value = JS_GetPropertyStr(ctx, root, "schema");
 	if (!JS_IsNumber(value) || JS_ToFloat64(ctx, &schema, value) < 0 || schema != 1) { fail("descriptor schema must be 1: %s", path); goto done; }
 	JS_FreeValue(ctx, value); value = JS_UNDEFINED;
 	slash = strrchr(path, '/'); if (!slash) { fail("cannot resolve descriptor directory: %s", path); goto done; }
 	*slash = 0; build->root = strdup(*path ? path : "/"); *slash = '/'; build->closed = 1;
-	build->entry = property_string(ctx, root, "entry"); if (!build->root || !build->entry || !safe_relative(build->entry)) { fail("descriptor entry is invalid: %s", path); goto done; }
+	build->entry = property_string(ctx, root, "entry"); if (!build->root || !build->entry || !ajo_validate_relative_path(build->entry)) { fail("descriptor entry is invalid: %s", path); goto done; }
 	value = JS_GetPropertyStr(ctx, root, "modules");
 	if (!JS_IsArray(value) || JS_GetLength(ctx, value, &count) < 0 || count < 1 || count > AJO_ARTIFACT_ITEM_LIMIT) { fail("descriptor modules are invalid: %s", path); goto done; }
 	build->modules = calloc((size_t)count, sizeof(*build->modules)); if (!build->modules) goto done; build->module_count = (size_t)count;
 	for (index = 0; index < build->module_count; index++) {
 		item = JS_GetPropertyUint32(ctx, value, (uint32_t)index); build->modules[index].name = copy_text(ctx, item);
 		JS_FreeValue(ctx, item); item = JS_UNDEFINED;
-		if (!build->modules[index].name || !safe_relative(build->modules[index].name) ||
+		if (!build->modules[index].name || !ajo_validate_relative_path(build->modules[index].name) ||
 			!strncmp(build->modules[index].name, "runtime:", 8) ||
 			!(build->modules[index].file = resolve_path(build->root, build->modules[index].name, 0, 0))) {
 			fail("descriptor module is invalid: %s", build->modules[index].name ? build->modules[index].name : path); goto done;
@@ -266,22 +220,22 @@ static int parse_descriptor(JSContext *ctx, const char *input, Build *build)
 		free(client_path); client_path = NULL;
 	}
 	JS_FreeValue(ctx, value); value = JS_UNDEFINED;
-	value = JS_GetPropertyStr(ctx, root, "env"); if (shape(ctx, value, env_fields, 2) != 1 ||
+	value = JS_GetPropertyStr(ctx, root, "env"); if (ajo_validate_shape(ctx, value, env_fields, 2) != 1 ||
 		string_array(ctx, value, "required", &build->required, &build->required_count, 1, 0) ||
 		string_array(ctx, value, "optional", &build->optional, &build->optional_count, 1, 0)) { fail("descriptor env is invalid: %s", path); goto done; }
 	for (index = 0; index < build->required_count; index++) for (other = 0; other < build->optional_count; other++)
 		if (!strcmp(build->required[index], build->optional[other])) { fail("descriptor env name is both required and optional: %s", build->required[index]); goto done; }
 	JS_FreeValue(ctx, value); value = JS_GetPropertyStr(ctx, root, "data");
-	if (shape(ctx, value, data_fields, 1) != 1) { fail("descriptor data is invalid: %s", path); goto done; }
+	if (ajo_validate_shape(ctx, value, data_fields, 1) != 1) { fail("descriptor data is invalid: %s", path); goto done; }
 	JS_FreeValue(ctx, value); value = JS_GetPropertyStr(ctx, root, "data"); item = JS_GetPropertyStr(ctx, value, "required");
 	if (!JS_IsBool(item)) { fail("descriptor data.required must be boolean: %s", path); goto done; } build->data_required = JS_ToBool(ctx, item);
 	JS_FreeValue(ctx, item); item = JS_UNDEFINED; JS_FreeValue(ctx, value); value = JS_UNDEFINED;
 	value = JS_GetPropertyStr(ctx, root, "fs");
-	if (shape(ctx, value, fs_fields, 1) != 1 || path_array(ctx, value, "roots", &build->fs_roots, &build->fs_root_count)) {
+	if (ajo_validate_shape(ctx, value, fs_fields, 1) != 1 || path_array(ctx, value, "roots", &build->fs_roots, &build->fs_root_count)) {
 		fail("descriptor fs roots are invalid: %s", path); goto done;
 	}
 	JS_FreeValue(ctx, value); value = JS_GetPropertyStr(ctx, root, "ipc");
-	if (shape(ctx, value, ipc_fields, 1) != 1 || path_array(ctx, value, "pipes", &build->ipc_pipes, &build->ipc_pipe_count)) {
+	if (ajo_validate_shape(ctx, value, ipc_fields, 1) != 1 || path_array(ctx, value, "pipes", &build->ipc_pipes, &build->ipc_pipe_count)) {
 		fail("descriptor ipc pipes are invalid: %s", path); goto done;
 	}
 	JS_FreeValue(ctx, value); value = JS_UNDEFINED;
@@ -291,7 +245,7 @@ static int parse_descriptor(JSContext *ctx, const char *input, Build *build)
 	build->migrations = count ? calloc((size_t)count, sizeof(*build->migrations)) : NULL; if (count && !build->migrations) goto done; build->migration_count = (size_t)count;
 	for (index = 0; index < build->migration_count; index++) {
 		item = JS_GetPropertyUint32(ctx, value, (uint32_t)index);
-		if (shape(ctx, item, migration_fields, 2) != 1 || !(build->migrations[index].name = property_string(ctx, item, "name")) ||
+		if (ajo_validate_shape(ctx, item, migration_fields, 2) != 1 || !(build->migrations[index].name = property_string(ctx, item, "name")) ||
 			!(build->migrations[index].module = property_string(ctx, item, "module")) || !find_module(build, build->migrations[index].module)) {
 			fail("descriptor migration is invalid: %s", build->migrations[index].name ? build->migrations[index].name : path); goto done;
 		}
@@ -627,7 +581,7 @@ static int copy_client(Build *build, const char *source, const char *target, con
 			snprintf(to, strlen(target) + strlen(entry->d_name) + 2, "%s/%s", target, entry->d_name);
 			snprintf(child, strlen(relative) + strlen(entry->d_name) + 2, "%s%s%s", relative, *relative ? "/" : "", entry->d_name); }
 		if (!result) {
-			if (!safe_relative(child) || lstat(from, &info) < 0 || S_ISLNK(info.st_mode)) result = fail("client asset is invalid: %s", entry->d_name);
+			if (!ajo_validate_relative_path(child) || lstat(from, &info) < 0 || S_ISLNK(info.st_mode)) result = fail("client asset is invalid: %s", entry->d_name);
 			else if (S_ISDIR(info.st_mode)) { if (mkdir(to, 0700)) result = fail("cannot create client directory %s", child); else result = copy_client(build, from, to, child); }
 			else if (S_ISREG(info.st_mode)) result = copy_asset(build, from, to, child); else result = fail("client asset is not a regular file: %s", child);
 		}
@@ -787,12 +741,9 @@ int main(int argc, char **argv)
 	Scan scan = {0};
 	Module *entry_module;
 	uint8_t *source = NULL; size_t length, index; char *temp = NULL, *manifest = NULL, *scan_path = NULL, *client_source = NULL, *client_target = NULL, *real = NULL; const char *output; int status = 1, created = 0, argument = 1, strip_source = 1, descriptor = 0;
-	/* Stripping is the production default (P6.2 A/B: -50% artifact bytes,
-	 * -1 MiB private RSS, stacks keep names+lines); --keep-source seals a
-	 * debug artifact with embedded source. */
-	if (argument < argc && !strcmp(argv[argument], "--strip-source")) {
-		strip_source = 1; argument++;
-	} else if (argument < argc && !strcmp(argv[argument], "--keep-source")) {
+	/* Production seals strip source by default while preserving stack names
+	 * and locations; --keep-source embeds source for debugging. */
+	if (argument < argc && !strcmp(argv[argument], "--keep-source")) {
 		strip_source = 0; argument++;
 	}
 	if (argc - argument == 2 && strcmp(argv[argument], "--input"))

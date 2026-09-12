@@ -20,7 +20,7 @@ for FIXTURE in reject reject-handled reject-pool; do
 	"$WORK/bin/ajo-engine-compiler" "$REPO/tests/fixtures/p4/$FIXTURE.js" "$TEMP/$FIXTURE" || fail "$FIXTURE compile failed"
 done
 STACK_FIXTURE="$REPO/tests/fixtures/p6/strip"
-"$WORK/bin/ajo-engine-compiler" --strip-source --input "$STACK_FIXTURE/descriptor.json" \
+"$WORK/bin/ajo-engine-compiler" --input "$STACK_FIXTURE/descriptor.json" \
 	--output "$TEMP/stripped-stack" || fail 'stripped stack fixture compile failed'
 if timeout 10 "$WORK/bin/ajo-engine" "$TEMP/stripped-stack" > "$TEMP/stack.out" 2> "$TEMP/stack.err"; then
 	fail 'stripped stack fixture exited zero'

@@ -64,14 +64,14 @@ STRIP_FIXTURE="$REPO/tests/fixtures/p6/strip"
 SOURCE_ARTIFACT="$TEMP/source-artifact"
 STRIPPED_ARTIFACT="$TEMP/stripped-artifact"
 STRIPPED_AGAIN="$TEMP/stripped-again"
-# Stripping is the default since the P6.2 A/B; --keep-source is the debug seal.
+# Production sealing strips source by default; --keep-source is the debug seal.
 if ! "$WORK/bin/ajo-engine-compiler" --keep-source --input "$STRIP_FIXTURE/descriptor.json" --output "$SOURCE_ARTIFACT"; then
 	fail 'source-preserving fixture build failed'
 fi
-if ! "$WORK/bin/ajo-engine-compiler" --strip-source --input "$STRIP_FIXTURE/descriptor.json" --output "$STRIPPED_ARTIFACT"; then
+if ! "$WORK/bin/ajo-engine-compiler" --input "$STRIP_FIXTURE/descriptor.json" --output "$STRIPPED_ARTIFACT"; then
 	fail 'stripped fixture build failed'
 fi
-if ! "$WORK/bin/ajo-engine-compiler" --strip-source --input "$STRIP_FIXTURE/descriptor.json" --output "$STRIPPED_AGAIN"; then
+if ! "$WORK/bin/ajo-engine-compiler" --input "$STRIP_FIXTURE/descriptor.json" --output "$STRIPPED_AGAIN"; then
 	fail 'stripped fixture reseal failed'
 fi
 SOURCE_BYTES=$(chunk_bytes "$SOURCE_ARTIFACT") || fail 'cannot count source-bearing chunks'
