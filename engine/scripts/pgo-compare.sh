@@ -272,7 +272,7 @@ time_series() {
 	milliseconds=$(awk -F '\t' 'NR > 1 { total += $5 } END { printf "%.3f", total * 1000 }' "$trace")
 	case "$milliseconds" in ''|*[!0-9.]*) fatal 'timing total is invalid' ;; esac
 	printf '%s\n' "$milliseconds" >> "$TEMP/timing/$app-$variant.samples"
-	append timing "$app" "$variant" "$run" sequential-login-series "$milliseconds" ms WSL2-indicative-curl-wall-sum
+	append timing "$app" "$variant" "$run" sequential-login-series "$milliseconds" ms host-indicative-curl-wall-sum
 	append timing "$app" "$variant" "$run" completed-requests "$REQUESTS" count exact
 }
 
@@ -311,8 +311,8 @@ time_app() {
 	plain_median=$(sort -n "$TEMP/timing/$app-plain.samples" | sed -n '2p')
 	pgo_median=$(sort -n "$TEMP/timing/$app-pgo.samples" | sed -n '2p')
 	[ -n "$plain_median" ] && [ -n "$pgo_median" ] || fatal "$app timing median is empty"
-	append timing "$app" plain median sequential-login-series "$plain_median" ms WSL2-indicative-curl-wall-sum
-	append timing "$app" pgo median sequential-login-series "$pgo_median" ms WSL2-indicative-curl-wall-sum
+	append timing "$app" plain median sequential-login-series "$plain_median" ms host-indicative-curl-wall-sum
+	append timing "$app" pgo median sequential-login-series "$pgo_median" ms host-indicative-curl-wall-sum
 }
 
 printf '[ajo] timing: demo (%s sequential /login requests, median of 3)\n' "$REQUESTS"
@@ -327,4 +327,4 @@ COMPLETE=1
 printf '[ajo] plain Clang stripped: %s bytes\n' "$(stat -c %s "$PLAIN")"
 printf '[ajo] PGO stripped: %s bytes\n' "$(stat -c %s "$PGO")"
 printf '[ajo] PGO comparison: %s/report.tsv\n' "$OUTPUT"
-printf '[ajo] timing label: WSL2-indicative; repeat the landing decision in canonical QEMU or the measurement guest\n'
+printf '[ajo] timing label: host-indicative; repeat the landing decision in the canonical Alpine 3.24.1 target environment\n'

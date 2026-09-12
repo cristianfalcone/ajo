@@ -5,34 +5,36 @@ this file records unfinished work and the conditions for reopening decisions.
 Historical experiments and deployments are evidence, not a claim about a host
 that is running today. No release date or external mutation is implied.
 
-## Current priority: repository consolidation
+## Completed: repository consolidation (2026-09-12)
 
-The documentation and code audit includes **overengineering and accumulated
-LLM-agent iteration residue**, not just wording or formatting.
+The first documentation and source tranche removed accumulated LLM-agent
+iteration residue without changing the published runtime or artifact surface.
+Public architecture, development, security, artifact and roadmap documents now
+have distinct owners. The ten recorded code findings were closed with bounded
+changes: malformed test262 handling, stale build/rehearsal paths, automatic
+surface checks, default source stripping, shared validation, HTTP byte ownership,
+atomic header replacement, the unused loop wakeup, explicit pool discard
+ownership and watcher teardown.
 
-1. Preserve historical evidence and inventory the actual source, tests and docs.
-2. Make architecture, development, security and artifact contracts usable from
-   a clone; remove contradictory current-state narratives and duplicate owners.
-3. Review compiler/loader, reactor/bindings, prelude and tooling for speculative
-   abstractions, pass-through layers, obsolete compatibility paths, duplicate
-   validation/ownership logic, dead scaffolding and source-layout-coupled tests.
-4. Triage concrete findings, then implement small separately verified slices.
-   Keep necessary authority and lifetime machinery; do not split by line count.
-5. Close each finding as fixed, rejected with evidence, or deferred with an
-   explicit trigger. Keep coverage gaps visible.
+Fresh Alpine 3.24.1 builds, all three conformance gates, the 17-suite regression,
+sanitizer probes, mutation checks, a synthetic upstream rehearsal, release
+packaging, target measurements and the ajo-kit/ajo-server consumer harnesses
+passed. The engine pin, artifact schema and runtime exports did not change.
 
-Acceptance: fewer unnecessary concepts and clearer responsibility, with the
-same published interfaces and security guarantees; fresh applicable gates,
-full diff review and no lost backlog. This audit is **in progress**, not an
-assertion that the whole source tree has been cleaned or certified.
+This closes the recorded tranche, not the possibility of future defects or a
+claim that every historical experiment was re-run. Newly observed work belongs
+below with an explicit trigger and acceptance criterion.
 
-The first source review prioritizes correctness before refactoring: HTTP
-response ownership across JS getters, malformed test262-artifact cleanup and
-atomic Headers replacement. Next are stale paths/source fingerprints in PGO
-and rehearsal tools, automatic surface-guard coverage and tests of default
-source stripping. Shared artifact predicates, an unused reactor wakeup channel,
-pool discard ownership and watcher notification are bounded cleanup candidates.
-Native reproductions and applicable gates remain required before closure.
+## Current priority: portable, attestable builder
+
+The developer host is now an Alpine Linux desktop, while the canonical target
+remains Alpine 3.24.1 / musl. The next tooling slice should replace the
+builder-visible `/mnt/d` compatibility convention with a provisioned,
+location-independent environment and record exact inputs. It must preserve a
+disposable `/root/ajo` workspace, pinned test262, read-only source support,
+network isolation and byte-for-byte gate behavior. This is portability and
+provenance work, not a runtime redesign or permission to adopt the host package
+set as canonical.
 
 ## Implemented foundation
 
@@ -53,7 +55,8 @@ closeouts. A completed investigation may have correctly resulted in no code.
 
 | Work | State / trigger | Acceptance |
 |---|---|---|
-| Portable builder and gates | Planned as tooling consolidation; current paths are fixed | A documented clean clone builds and runs gates in a dedicated target environment without private recipes or destructive shared paths |
+| Portable builder and gates | Current; fixed builder-visible paths remain | A documented clean clone builds and runs gates in a dedicated Alpine 3.24.1 environment without private recipes or destructive shared paths |
+| Leak-clean runtime shutdown | Planned from the consolidation sanitizer pass | Reproduce the self-hosted fetch/server retention on the fixed point, identify the owning cycle, and make an identical fixture ASan/LSan-clean without hiding leaks or weakening shutdown |
 | Builder/release provenance | Planned; current pin and checksums are not source-revision attestation | Review a concrete provenance contract and stale/split-pair rejection before claiming reproducible or authenticated releases |
 | SQLite statement reuse in the kit driver | Measured candidate; needs its own cross-repo slice | App-workload benefit, bounded ownership, exclusive handles, iterator/finalize correctness and unchanged transaction behavior |
 | Ed25519 verification latency | Measured candidate; prioritize when authentication traffic makes loop stalls material | Compare a faster verifier or native-pool execution; retain strict vectors, key ownership and bounded work; prove target benefit |

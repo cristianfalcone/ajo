@@ -7,33 +7,37 @@ agent notes and research are supplemental and are not needed to navigate a clone
 ## Builder contract
 
 Build and runtime tests target Linux x86_64, Alpine 3.24.1 / musl.
-Windows is an editing host. A different libc or Alpine version can provide
-diagnostic results, but not the canonical binary or performance baseline.
+The developer host may be Linux or Windows. A different libc or Alpine release
+can provide diagnostic results, but not the canonical binary or performance
+baseline.
 
-The current scripts are tied to this builder layout; they are **not yet
-location-independent**:
+The current scripts use a fixed builder-visible layout; they are **not yet
+location-independent**, and the host paths need not have the same names:
 
 | Path | Meaning |
 |---|---|
-| `/work/ajo-js` | This repository's source, readable from the builder |
+| `/work/ajo-js` | This checkout, bind-mounted into the builder |
 | `/root/ajo` | Dedicated disposable build/output workspace |
 | `/root/test262` | Clean test262 checkout at the pin in `scripts/test262.should-pass.tsv` |
 
 Use a dedicated disposable builder, not a shared workspace. `build.sh`
-replaces `/root/ajo/src`; never put unrelated files there. The path is a
-historical layout convention, not a requirement to store source on a slow
-Windows mount: a dedicated VM can supply source at that location on native storage.
-Portable paths and reproducible provisioning are tracked in the roadmap.
+replaces `/root/ajo/src`; never put unrelated files there. The `/mnt/d` name
+is a compatibility convention from the original builder, not a Windows-storage
+requirement: on Linux, bind the native checkout there inside a disposable
+container or VM. `regress.sh` supports a read-only source mount. Packaging
+defaults to the checkout's `dist/`; set `AJO_RELEASE_OUTPUT` when the source
+mount is read-only. Portable paths and reproducible provisioning remain tracked
+in the roadmap.
 
 Required packages include `build-base`, `cmake`, `ninja-build`, `git`,
 `patch`, `sqlite-dev`, `sqlite-static`, `argon2-dev`, `argon2-static`,
 `mbedtls-dev` and `mbedtls-static`. Tests additionally use tools such as
 `curl`, `openssl`, `python3`, `sqlite`, `age`, `coreutils`, `nc`, `ip` and
 `unshare`; inspect the suite's prerequisite checks. Fetch tests require
-permission to create user/network namespaces (`unshare -Urn`). Never bypass
-that isolation by setting `AJO_FETCH_NETNS=1` yourself: the suite would configure
-its test address in the caller's network namespace. PGO needs matching Clang/LLVM tools and is
-optional experimental tooling, not the production build.
+permission to create user/network namespaces (`unshare -Urn`). Set
+`AJO_FETCH_NETNS=1` only when an outer sandbox has already created an isolated
+network namespace; otherwise let the suite create its own. PGO needs matching
+Clang/LLVM tools and is optional experimental tooling, not the production build.
 
 Alpine version alone does not lock package revisions. Record the installed
 packages, compiler versions, source commit and artifact hashes with a run.
@@ -101,7 +105,7 @@ applicable. Never call a focused probe or a skipped check a complete gate.
 - Rebuild affected targets before tests. Runtime, compiler, artifact or profile
   changes require the applicable full gates and consumer/target checks.
 - Review the full diff and changed files before each local commit. Stage only
-  the slice; preserve unrelated changes and executable bits on Windows.
+  the slice; preserve unrelated changes and executable bits across filesystems.
 - Docs-only slices use link/consistency checks and `git diff --check`; no
   runtime or performance result is implied.
 - Publish, push, deploy, update dependencies or change cloud resources only
