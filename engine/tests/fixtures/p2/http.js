@@ -2,7 +2,7 @@ import app from 'runtime:app'
 import { files, serve } from 'runtime:http'
 
 const staticFiles = files(`${app.root}/client`)
-files('/work/ajo-js/tests/fixtures/p2/static')
+files(app.argv[1])
 const refused = ['/', '/etc', app.argv[0]].map(root => {
 	try { files(root) } catch (error) {
 		return error instanceof ReferenceError &&
@@ -40,6 +40,30 @@ const server = serve({ port: 8123, host: '127.0.0.1' }, async request => {
 		body: 'cookies'
 	}
 	if (request.path === '/nobody204') return { status: 204, body: 'ignored' }
+	if (request.path === '/detached-body' || request.path === '/detached-empty') {
+		const body = new Uint8Array(request.path === '/detached-empty' ? 0 : 8192).fill(65)
+		return { body, headers: { get 'x-detach'() {
+			body.buffer.transfer(0)
+			return 'detached'
+		} } }
+	}
+	if (request.path === '/byte-view') return { body: new Uint8Array([48, 49, 50, 51, 52, 53]).subarray(2, 5) }
+	if (request.path === '/empty-bytes') return { body: new Uint8Array(0) }
+	if (request.path === '/resized-body') {
+		const body = new Uint8Array(new ArrayBuffer(8, { maxByteLength: 16 })).fill(65)
+		return { body, headers: { get 'x-resize'() {
+			body.buffer.resize(2)
+			return 'resized'
+		} } }
+	}
+	if (request.path === '/grown-body') {
+		const body = new Uint8Array(new ArrayBuffer(2, { maxByteLength: 8 })).fill(65)
+		return { body, headers: { get 'x-grow'() {
+			body.buffer.resize(4)
+			body.set([65, 66, 67, 68])
+			return 'grown'
+		} } }
+	}
 	if (request.path === '/head-me') return { body: 'hello head' }
 	if (request.path === '/events') return { sse(writer) {
 		let event = 0

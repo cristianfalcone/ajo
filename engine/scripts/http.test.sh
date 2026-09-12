@@ -9,8 +9,6 @@ done
 TEMP=$(mktemp -d /tmp/ajo-http.XXXXXX)
 PID=
 SLOW_PID=
-BIG=
-BIG_CREATED=0
 cleanup() {
 	if [ -n "$SLOW_PID" ] && kill -0 "$SLOW_PID" 2>/dev/null; then
 		if kill "$SLOW_PID" 2>/dev/null; then if wait "$SLOW_PID" 2>/dev/null; then :; fi; fi
@@ -18,7 +16,6 @@ cleanup() {
 	if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then
 		if kill "$PID" 2>/dev/null; then if wait "$PID" 2>/dev/null; then :; fi; fi
 	fi
-	if [ "$BIG_CREATED" = 1 ]; then rm -f "$BIG"; fi
 	rm -rf "$TEMP"
 }
 trap cleanup EXIT HUP INT TERM
@@ -32,11 +29,11 @@ fd_count() {
 	printf '%s\n' "$#"
 }
 vm_hwm() { awk '/^VmHWM:/{print $2}' "/proc/$PID/status"; }
-BIG_ROOT="$REPO/tests/fixtures/p2/static"
+BIG_ROOT="$TEMP/source-static"
+cp -R "$REPO/tests/fixtures/p2/static" "$BIG_ROOT"
 BIG_NAME="stream-$$.bin"
 BIG="$BIG_ROOT/$BIG_NAME"
 [ ! -e "$BIG" ] || fail 'generated static fixture already exists'
-BIG_CREATED=1
 awk 'BEGIN { for (i = 0; i < 196608; i++) printf "%08x0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRS\n", i }' > "$BIG"
 BIG_SIZE=$(wc -c < "$BIG" | tr -d ' ')
 equal "$BIG_SIZE" 12582912 'generated static fixture size'
@@ -60,7 +57,7 @@ printf '%s\n' \
 	'  "capabilities": []' \
 	'}' > "$TEMP/descriptor.json"
 "$WORK/bin/ajo-engine-compiler" --input "$TEMP/descriptor.json" --output "$ARTIFACT" || fail 'fixture compile failed'
-"$WORK/bin/ajo-engine" "$ARTIFACT" "$TEMP/outside/static" > "$OUT" 2> "$ERR" & PID=$!
+"$WORK/bin/ajo-engine" "$ARTIFACT" "$TEMP/outside/static" "$BIG_ROOT" > "$OUT" 2> "$ERR" & PID=$!
 READY=0
 for _ in $(seq 1 50); do
 	if grep -qx 'listening' "$OUT" 2>/dev/null; then READY=1; break; fi
@@ -100,6 +97,24 @@ CODE=$(request -sS -o "$TEMP/body" -w '%{http_code}' "$URL/boom")
 BODY=$(cat "$TEMP/body"); equal "$CODE" 500 'throw status'; equal "$BODY" 'Internal Server Error' 'throw body'
 CODE=$(request -sS -o "$TEMP/body" -w '%{http_code}' "$URL/out-of-range")
 BODY=$(cat "$TEMP/body"); equal "$CODE" 500 'out-of-range handler status'; equal "$BODY" 'Internal Server Error' 'out-of-range handler body'
+CODE=$(request -sS -o "$TEMP/body" -w '%{http_code}' "$URL/detached-body") || { cat "$ERR" >&2; fail 'detached response body crashed the server'; }
+BODY=$(cat "$TEMP/body"); equal "$CODE" 500 'detached response body status'; equal "$BODY" 'Internal Server Error' 'detached response body is masked'
+grep -F 'ArrayBuffer is detached' "$ERR" > /dev/null || fail 'detached response diagnostic missing'
+CODE=$(request -sS -o "$TEMP/body" -w '%{http_code}' "$URL/echo") || fail 'server did not survive detached response'
+BODY=$(cat "$TEMP/body"); equal "$CODE" 200 'status after detached response'; equal "$BODY" 'GET /echo' 'body after detached response'
+CODE=$(request -sS -o "$TEMP/body" -w '%{http_code}' "$URL/detached-empty") || fail 'detached empty response crashed the server'
+BODY=$(cat "$TEMP/body"); equal "$CODE" 500 'detached empty response status'; equal "$BODY" 'Internal Server Error' 'detached empty response is masked'
+CODE=$(request -sS -o "$TEMP/body" -w '%{http_code}' "$URL/byte-view")
+BODY=$(cat "$TEMP/body"); equal "$CODE" 200 'byte view status'; equal "$BODY" 234 'byte view offset and length'
+CODE=$(request -sS -D "$TEMP/head" -o "$TEMP/body" -w '%{http_code}' "$URL/empty-bytes")
+equal "$CODE" 200 'empty byte body status'; equal "$(wc -c < "$TEMP/body" | tr -d ' ')" 0 'empty byte body length'
+grep -iq '^content-length: 0' "$TEMP/head" || fail 'empty byte body Content-Length'
+CODE=$(request -sS -D "$TEMP/head" -o "$TEMP/body" -w '%{http_code}' "$URL/resized-body")
+BODY=$(cat "$TEMP/body"); equal "$CODE" 200 'resized byte body status'; equal "$BODY" AA 'resized byte body content'
+grep -iq '^content-length: 2' "$TEMP/head" || fail 'resized byte body Content-Length'
+CODE=$(request -sS -D "$TEMP/head" -o "$TEMP/body" -w '%{http_code}' "$URL/grown-body")
+BODY=$(cat "$TEMP/body"); equal "$CODE" 200 'grown byte body status'; equal "$BODY" ABCD 'grown byte body content'
+grep -iq '^content-length: 4' "$TEMP/head" || fail 'grown byte body Content-Length'
 command -v nc > /dev/null || fail 'nc missing (required for raw request tests)'
 printf 'GET /echo HTTP/1.1\r\n\r\n' | nc -w 5 127.0.0.1 8123 > "$TEMP/raw" || fail 'raw no-Host request failed'
 head -1 "$TEMP/raw" | grep -q '^HTTP/1.1 400 ' || fail 'request without Host was not refused'
@@ -216,7 +231,7 @@ PID=
 SWEEP_ARTIFACT="$TEMP/artifact-sweep"
 "$WORK/bin/ajo-engine-compiler" --input "$TEMP/descriptor.json" --output "$SWEEP_ARTIFACT" || fail 'sweep fixture compile failed'
 AJO_HTTP_IDLE_MS=400 AJO_HTTP_REQUEST_MS=1200 \
-	"$WORK/bin/ajo-engine" "$SWEEP_ARTIFACT" "$TEMP/outside/static" > "$OUT" 2> "$ERR" & PID=$!
+	"$WORK/bin/ajo-engine" "$SWEEP_ARTIFACT" "$TEMP/outside/static" "$BIG_ROOT" > "$OUT" 2> "$ERR" & PID=$!
 READY=0
 for _ in $(seq 1 50); do
 	if grep -qx 'listening' "$OUT" 2>/dev/null; then READY=1; break; fi
@@ -258,7 +273,7 @@ PID=
 # connections exhaust the table; the reserve descriptor drains the backlog
 # (excess client sees an immediate close, not a hang), the warning is
 # rate-gated to one per burst, and the server recovers when hogs leave.
-sh -c "ulimit -n 48; exec \"$WORK/bin/ajo-engine\" \"$SWEEP_ARTIFACT\" \"$TEMP/outside/static\"" > "$OUT" 2> "$ERR" & PID=$!
+sh -c "ulimit -n 48; exec \"$WORK/bin/ajo-engine\" \"$SWEEP_ARTIFACT\" \"$TEMP/outside/static\" \"$BIG_ROOT\"" > "$OUT" 2> "$ERR" & PID=$!
 READY=0
 for _ in $(seq 1 50); do
 	if grep -qx 'listening' "$OUT" 2>/dev/null; then READY=1; break; fi
@@ -268,12 +283,24 @@ done
 equal "$READY" 1 'emfile server listening timeout'
 HOGS=
 INDEX=0
-while [ "$INDEX" -lt 40 ]; do
+EXHAUSTED=0
+while [ "$INDEX" -lt 80 ]; do
 	{ printf 'GET /echo HTTP/1.1\r\nHost: a\r\n'; sleep 6; } | nc -w 8 127.0.0.1 8123 > /dev/null 2>&1 &
 	HOGS="$HOGS $!"
 	INDEX=$((INDEX + 1))
+	sleep 0.05
+	if grep -q 'file descriptors exhausted' "$ERR"; then
+		EXHAUSTED=1
+		break
+	fi
 done
-sleep 1
+if [ "$EXHAUSTED" = 0 ]; then
+	for _ in $(seq 1 20); do
+		if grep -q 'file descriptors exhausted' "$ERR"; then EXHAUSTED=1; break; fi
+		sleep 0.1
+	done
+fi
+equal "$EXHAUSTED" 1 'server descriptor limit was not reached'
 EXCESS_START=$(date +%s)
 if printf 'GET /echo HTTP/1.1\r\nHost: a\r\n\r\n' | nc -w 5 127.0.0.1 8123 > "$TEMP/excess" 2>/dev/null; then :; fi
 EXCESS_ELAPSED=$(( $(date +%s) - EXCESS_START ))

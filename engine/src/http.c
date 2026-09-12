@@ -360,8 +360,7 @@ static int ajo_response(AjoHttpConnection *connection, JSValueConst response) { 
 	if (JS_IsUndefined(body)) body_length = 0;
 	else if (file_body) { if (file_body->fd < 0) { JS_ThrowInternalError(ctx, "response file body is no longer available"); goto failed; } body_length = file_body->remaining; }
 	else if (JS_IsString(body)) { body_text = JS_ToCStringLen(ctx, &body_length, body); if (!body_text) { goto failed; } body_bytes = (const uint8_t *)body_text; }
-	else if (JS_GetTypedArrayType(body) == JS_TYPED_ARRAY_UINT8) { body_bytes = JS_GetUint8Array(ctx, &body_length, body); if (!body_bytes && body_length) goto failed; }
-	else { JS_ThrowTypeError(ctx, "response body must be a string or Uint8Array"); goto failed; }
+	else if (JS_GetTypedArrayType(body) != JS_TYPED_ARRAY_UINT8) { JS_ThrowTypeError(ctx, "response body must be a string or Uint8Array"); goto failed; }
 	size = snprintf(line, sizeof(line), "HTTP/1.1 %d %s\r\n", status, ajo_reason(status));
 	if (size < 0 || (size_t)size >= sizeof(line) || ajo_buffer_add(&output, line, (size_t)size) < 0) goto memory;
 	if (stream) connection->close_after = 1;
@@ -379,6 +378,12 @@ static int ajo_response(AjoHttpConnection *connection, JSValueConst response) { 
 				!reserved, is_connection) < 0) { JS_FreeValue(ctx, value); JS_FreeCString(ctx, name); goto failed; }
 			JS_FreeValue(ctx, value); JS_FreeCString(ctx, name);
 		}
+	}
+	/* Header getters can detach or resize a byte body. Borrow its storage only
+	   after the last JavaScript call and copy it before JavaScript can run again. */
+	if (JS_GetTypedArrayType(body) == JS_TYPED_ARRAY_UINT8) {
+		body_bytes = JS_GetUint8Array(ctx, &body_length, body);
+		if (JS_HasException(ctx)) goto failed;
 	}
 	if (connection->close_after && ajo_buffer_text(&output, "Connection: close\r\n") < 0) goto memory;
 	if (stream && ajo_buffer_text(&output, "Content-Type: text/event-stream\r\nCache-Control: no-store\r\nX-Accel-Buffering: no\r\n") < 0) goto memory;
