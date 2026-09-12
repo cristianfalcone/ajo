@@ -560,20 +560,33 @@ static void ajo_net_ready(AjoLoop *loop, int fd, int events, void *opaque) {
 		close(request->fd); request->fd = -1; ajo_net_connect_next(request); return;
 	}
 	ajo_net_drive(request); }
-static void *ajo_net_resolve(void *opaque) {
+static void ajo_net_resolve(void *opaque) {
 	AjoNetRequest *request = opaque; struct addrinfo hints = {0};
 	hints.ai_family = AF_UNSPEC; hints.ai_socktype = SOCK_STREAM;
 	hints.ai_flags = AI_NUMERICSERV;
 	request->dns_code = getaddrinfo(request->host, request->service, &hints,
 		&request->addresses);
-	return request; }
-static void ajo_net_resolved(JSContext *ctx, void *opaque, void *result) {
-	AjoNetRequest *request = opaque; (void)ctx; (void)result;
+}
+static void ajo_net_resolved(JSContext *ctx, void *opaque) {
+	AjoNetRequest *request = opaque; (void)ctx;
 	request->dns_pending = 0;
 	if (request->dead) { ajo_net_native_free(request); return; }
 	if (request->dns_code || !request->addresses) {
 		ajo_net_fail(request, "EDNS", "host resolution failed"); return; }
 	ajo_net_connect_next(request); }
+static void ajo_net_discard(JSContext *ctx, void *opaque) {
+	AjoNetRequest *request = opaque; (void)ctx;
+	request->dns_pending = 0;
+	if (!request->dead) {
+		ajo_net_close(request);
+		if (!JS_IsUndefined(request->handle)) { JS_SetOpaque(request->handle, NULL); }
+		JS_FreeValue(request->ctx, request->resolve);
+		JS_FreeValue(request->ctx, request->reject);
+		JS_FreeValue(request->ctx, request->headers);
+		JS_FreeValue(request->ctx, request->handle);
+	}
+	ajo_net_native_free(request);
+}
 static int ajo_net_headers(JSContext *ctx, JSValueConst value,
 	AjoNetBuffer *output) {
 	int64_t count, index;
@@ -723,7 +736,8 @@ static JSValue ajo_net_request(JSContext *ctx, JSValueConst this_value, int argc
 		ajo_net_put(ctx, object, "abort", &abort) < 0) { goto failed; }
 	request->dns_pending = 1; request->state = AJO_NET_DNS;
 	if (ajo_net_deadline_start(request) < 0) { JS_ThrowInternalError(ctx, "cannot arm request deadline"); goto failed; }
-	if (ajo_pool_submit(request->pool, ajo_net_resolve, ajo_net_resolved, request) < 0) {
+	if (ajo_pool_submit(request->pool, ajo_net_resolve, ajo_net_resolved,
+		ajo_net_discard, request) < 0) {
 		request->dns_pending = 0; JS_ThrowInternalError(ctx, "cannot submit DNS lookup"); goto failed;
 	}
 	return object;

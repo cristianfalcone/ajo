@@ -573,11 +573,11 @@ static void ajo_fs_watcher_unlink(AjoFsWatcher *watcher) {
 	watcher->next = NULL;
 }
 
-static void ajo_fs_watcher_stop(AjoFsWatcher *watcher, int remove_loop) {
+static void ajo_fs_watcher_stop(AjoFsWatcher *watcher) {
 	AjoFsModule *module; uint32_t index;
 	if (!watcher || !watcher->active) { return; }
 	module = watcher->module; index = watcher->index; watcher->active = 0;
-	if (remove_loop && module && module->loop) { ajo_loop_del_fd(module->loop, watcher->fd); }
+	if (module && module->loop) { ajo_loop_del_fd(module->loop, watcher->fd); }
 	close(watcher->fd); watcher->fd = -1; ajo_fs_watcher_unlink(watcher);
 	if (module && module->watcher_count) { module->watcher_count--; }
 	JS_SetOpaque(watcher->handle, NULL); JS_FreeValue(module->ctx, watcher->callback); free(watcher);
@@ -598,14 +598,14 @@ static JSValue ajo_fs_dispose(JSContext *ctx, JSValueConst this_value, int argc,
 	JSValueConst *argv, int magic, JSValueConst *data) {
 	AjoFsWatcher *watcher = JS_GetOpaque(data[0], ajo_fs_watcher_class);
 	(void)ctx; (void)this_value; (void)argc; (void)argv; (void)magic;
-	if (watcher) { ajo_fs_watcher_stop(watcher, 1); }
+	if (watcher) { ajo_fs_watcher_stop(watcher); }
 	return JS_UNDEFINED;
 }
 
 static void ajo_fs_ready(AjoLoop *loop, int fd, int events, void *opaque) {
 	AjoFsWatcher *watcher = opaque; JSContext *ctx; JSValue callback;
 	union { char bytes[4096]; struct inotify_event alignment; } buffer;
-	ssize_t count; int fired = 0, ignored = 0;
+	ssize_t count; int fired = 0, ignored = 0, stopping;
 	(void)loop;
 	for (;;) {
 		do { count = read(fd, buffer.bytes, sizeof(buffer.bytes)); } while (count < 0 && errno == EINTR);
@@ -621,22 +621,11 @@ static void ajo_fs_ready(AjoLoop *loop, int fd, int events, void *opaque) {
 		if (count < 0 && errno != EAGAIN) { ignored = 1; }
 		break;
 	}
-	if (!fired || !watcher->active) {
-		if ((ignored || (events & (EPOLLERR | EPOLLHUP))) && watcher->active) {
-			/* The watch is dying (the directory was removed or moved). Signal
-			   the callback once before stopping so the app is not left serving
-			   stale state with no notification. */
-			JSContext *dying_ctx = watcher->module->ctx;
-			JSValue dying_callback = JS_DupValue(dying_ctx, watcher->callback), result;
-			ajo_fs_watcher_stop(watcher, 1);
-			result = JS_Call(dying_ctx, dying_callback, JS_UNDEFINED, 0, NULL);
-			if (JS_IsException(result)) { ajo_loop_dump_exception(dying_ctx); } else { JS_FreeValue(dying_ctx, result); }
-			JS_FreeValue(dying_ctx, dying_callback);
-		}
-		return;
-	}
+	stopping = ignored || (events & (EPOLLERR | EPOLLHUP));
+	if ((!fired && !stopping) || !watcher->active) { return; }
 	ctx = watcher->module->ctx; callback = JS_DupValue(ctx, watcher->callback);
-	if (ignored || (events & (EPOLLERR | EPOLLHUP))) { ajo_fs_watcher_stop(watcher, 1); }
+	/* A dying watch notifies once before disappearing so stale state is visible. */
+	if (stopping) { ajo_fs_watcher_stop(watcher); }
 	{
 		JSValue result = JS_Call(ctx, callback, JS_UNDEFINED, 0, NULL);
 		if (JS_IsException(result)) { ajo_loop_dump_exception(ctx); }
@@ -823,7 +812,7 @@ failed:
 
 static void ajo_fs_shutdown(void *opaque) {
 	AjoFsModule *module = opaque; module->shutdown_registered = 0;
-	while (module->watchers) { ajo_fs_watcher_stop(module->watchers, 1); }
+	while (module->watchers) { ajo_fs_watcher_stop(module->watchers); }
 }
 
 static void ajo_fs_watcher_finalizer(JSRuntime *runtime, JSValueConst value) {

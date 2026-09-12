@@ -59,7 +59,7 @@ static int ajo_argon2_random(JSContext *ctx, uint8_t *salt) {
 	}
 	return 0;
 }
-static void *ajo_argon2_run(void *opaque) {
+static void ajo_argon2_run(void *opaque) {
 	AjoArgon2Job *job = opaque;
 	if (job->verify) {
 		job->error = argon2_verify(job->phc, job->password, job->password_length, Argon2_id);
@@ -71,7 +71,7 @@ static void *ajo_argon2_run(void *opaque) {
 			AJO_ARGON2_SALT, AJO_ARGON2_HASH, job->phc, argon2_encodedlen(AJO_ARGON2_TIME,
 			AJO_ARGON2_MEMORY, AJO_ARGON2_PARALLELISM, AJO_ARGON2_SALT, AJO_ARGON2_HASH, Argon2_id));
 	}
-	ajo_argon2_clear(job->password, job->password_length); return job;
+	ajo_argon2_clear(job->password, job->password_length);
 }
 static JSValue ajo_argon2_error(JSContext *ctx, int code, const char *message) {
 	JSValue error = JS_NewError(ctx);
@@ -91,11 +91,14 @@ static void ajo_argon2_finish(JSContext *ctx, AjoArgon2Job *job, JSValue value, 
 	else { JS_FreeValue(ctx, called); }
 	ajo_argon2_job_free(ctx, job);
 }
-static void ajo_argon2_settle(JSContext *ctx, void *arg, void *result) {
-	AjoArgon2Job *job = arg; JSValue value; int rejected = job->error != 0; (void)result;
+static void ajo_argon2_settle(JSContext *ctx, void *arg) {
+	AjoArgon2Job *job = arg; JSValue value; int rejected = job->error != 0;
 	value = rejected ? ajo_argon2_error(ctx, job->error, argon2_error_message(job->error)) :
 		(job->verify ? JS_NewBool(ctx, job->match) : JS_NewString(ctx, job->phc));
 	ajo_argon2_finish(ctx, job, value, rejected);
+}
+static void ajo_argon2_discard(JSContext *ctx, void *arg) {
+	ajo_argon2_job_free(ctx, arg);
 }
 static JSValue ajo_argon2_start(JSContext *ctx, int argc, JSValueConst *argv,
 	int verify, JSValueConst holder) {
@@ -137,7 +140,8 @@ static JSValue ajo_argon2_start(JSContext *ctx, int argc, JSValueConst *argv,
 		ajo_argon2_job_free(ctx, job); return promise;
 	}
 	job->resolve = functions[0]; job->reject = functions[1];
-	if (ajo_pool_submit(pool, ajo_argon2_run, ajo_argon2_settle, job) < 0) {
+	if (ajo_pool_submit(pool, ajo_argon2_run, ajo_argon2_settle,
+		ajo_argon2_discard, job) < 0) {
 		code = errno ? errno : ENOMEM; error = ajo_argon2_error(ctx, code, strerror(code));
 		ajo_argon2_finish(ctx, job, error, 1);
 	}

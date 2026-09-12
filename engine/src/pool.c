@@ -9,11 +9,12 @@
 #define AJO_POOL_MAX_THREADS 4
 typedef struct AjoPoolJob AjoPoolJob;
 struct AjoPoolJob {
-	void *(*run)(void *arg);
-	void (*done)(JSContext *ctx, void *arg, void *result);
-	void *arg, *result;
+	AjoPoolRun *run;
+	AjoPoolDone *done;
+	AjoPoolDiscard *discard;
+	void *arg;
 	AjoPoolJob *next;
-}; /* Owns the node; done or pool teardown consumes arg and result. */
+}; /* Owns the node and arg until done or discard consumes the payload. */
 struct AjoPool {
 	AjoLoop *loop;
 	JSContext *ctx;
@@ -61,7 +62,7 @@ static void *ajo_pool_worker(void *opaque) {
 		}
 		job = ajo_pool_pop(&pool->pending_head, &pool->pending_tail);
 		pthread_mutex_unlock(&pool->mutex);
-		job->result = job->run(job->arg);
+		job->run(job->arg);
 		pthread_mutex_lock(&pool->mutex);
 		ajo_pool_push(&pool->completed_head, &pool->completed_tail, job);
 		do {
@@ -89,7 +90,7 @@ static void ajo_pool_drain(AjoLoop *loop, int fd, int events, void *opaque) {
 		if (!job) {
 			break;
 		}
-		job->done(pool->ctx, job->arg, job->result);
+		job->done(pool->ctx, job->arg);
 		free(job);
 		pool->outstanding--;
 	}
@@ -143,13 +144,18 @@ void ajo_pool_shared_free(void) {
 	ajo_pool_free(ajo_shared_pool);
 	ajo_shared_pool = NULL;
 }
-int ajo_pool_submit(AjoPool *pool, void *(*run)(void *arg),
-	void (*done)(JSContext *ctx, void *arg, void *result), void *arg) {
-	AjoPoolJob *job = malloc(sizeof(*job));
+int ajo_pool_submit(AjoPool *pool, AjoPoolRun *run, AjoPoolDone *done,
+	AjoPoolDiscard *discard, void *arg) {
+	AjoPoolJob *job;
+	if (!pool || !run || !done || !discard || !arg) {
+		errno = EINVAL;
+		return -1;
+	}
+	job = malloc(sizeof(*job));
 	if (!job) {
 		return -1;
 	}
-	*job = (AjoPoolJob){ .run = run, .done = done, .arg = arg };
+	*job = (AjoPoolJob){ .run = run, .done = done, .discard = discard, .arg = arg };
 	if (!pool->outstanding && ajo_loop_add_fd(pool->loop, pool->completion_fd,
 		EPOLLIN, ajo_pool_drain, pool) < 0) {
 		free(job);
@@ -162,11 +168,9 @@ int ajo_pool_submit(AjoPool *pool, void *(*run)(void *arg),
 	pthread_mutex_unlock(&pool->mutex);
 	return 0;
 }
-static void ajo_pool_discard(AjoPoolJob *job) {
-	if (job->result != job->arg) {
-		free(job->result);
-	}
-	free(job->arg); free(job);
+static void ajo_pool_discard(AjoPool *pool, AjoPoolJob *job) {
+	job->discard(pool->ctx, job->arg);
+	free(job);
 }
 void ajo_pool_free(AjoPool *pool) {
 	AjoPoolJob *job; size_t index;
@@ -180,15 +184,15 @@ void ajo_pool_free(AjoPool *pool) {
 	for (index = 0; index < pool->thread_count; index++) {
 		pthread_join(pool->threads[index], NULL);
 	}
-	/* Teardown runs after ajo_loop_run but before ajo_loop_free. */
+	/* Discard callbacks run on the owning thread while loop and context live. */
 	if (pool->outstanding) {
 		ajo_loop_del_fd(pool->loop, pool->completion_fd);
 	}
 	while ((job = ajo_pool_pop(&pool->pending_head, &pool->pending_tail))) {
-		ajo_pool_discard(job);
+		ajo_pool_discard(pool, job);
 	}
 	while ((job = ajo_pool_pop(&pool->completed_head, &pool->completed_tail))) {
-		ajo_pool_discard(job);
+		ajo_pool_discard(pool, job);
 	}
 	if (pool->completion_fd >= 0) {
 		close(pool->completion_fd);

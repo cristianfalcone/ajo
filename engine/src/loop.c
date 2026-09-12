@@ -7,7 +7,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/epoll.h>
-#include <sys/eventfd.h>
 #include <sys/signalfd.h>
 #include <time.h>
 #include <unistd.h>
@@ -29,7 +28,7 @@ typedef struct {
 } AjoRejection; /* Owns promise and reason; key is the promise object's stable pointer. */
 struct AjoLoop {
 	JSRuntime *runtime;
-	int epoll_fd, wake_fd, signal_fd, fatal_error, draining, forced, shutdown_ms, mask_set;
+	int epoll_fd, signal_fd, fatal_error, draining, forced, shutdown_ms, mask_set;
 	int64_t next_id, epoch;
 	int64_t shutdown_deadline;
 	int64_t active_id; int active_cancelled;
@@ -231,12 +230,6 @@ static const JSCFunctionListEntry ajo_timer_functions[] = {
 	JS_CFUNC_DEF("clearInterval", 1, ajo_timer_clear),
 	JS_OBJECT_DEF("performance", ajo_performance_functions, 1, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE),
 };
-static void ajo_wakeup_ready(AjoLoop *loop, int fd, int events, void *opaque) {
-	uint64_t value; ssize_t count;
-	(void)events; (void)opaque;
-	do count = read(fd, &value, sizeof(value)); while (count < 0 && errno == EINTR);
-	if (count < 0 && errno != EAGAIN) loop->fatal_error = errno;
-}
 static void ajo_signal_ready(AjoLoop *loop, int fd, int events, void *opaque) {
 	struct signalfd_siginfo signal; ssize_t count; (void)events; (void)opaque;
 	for (;;) {
@@ -261,7 +254,7 @@ static void ajo_signal_ready(AjoLoop *loop, int fd, int events, void *opaque) {
 AjoLoop *ajo_loop_new(JSRuntime *runtime) {
 	AjoLoop *loop = calloc(1, sizeof(*loop)); sigset_t signals; const char *value; char *end; long milliseconds;
 	if (!loop) return NULL;
-	loop->runtime = runtime; loop->epoll_fd = loop->wake_fd = loop->signal_fd = -1; loop->shutdown_ms = 10000;
+	loop->runtime = runtime; loop->epoll_fd = loop->signal_fd = -1; loop->shutdown_ms = 10000;
 	loop->next_id = 1; loop->epoch = ajo_now();
 	/* A peer that resets mid-write must surface as EPIPE, not kill the
 	   process: send() passes MSG_NOSIGNAL, but sendfile() has no flag. */
@@ -272,9 +265,8 @@ AjoLoop *ajo_loop_new(JSRuntime *runtime) {
 	if (sigprocmask(SIG_BLOCK, &signals, &loop->old_mask) < 0) { ajo_loop_free(loop); return NULL; }
 	loop->mask_set = 1;
 	loop->epoll_fd = epoll_create1(EPOLL_CLOEXEC);
-	loop->wake_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
 	loop->signal_fd = signalfd(-1, &signals, SFD_NONBLOCK | SFD_CLOEXEC);
-	if (loop->epoch < 0 || loop->epoll_fd < 0 || loop->wake_fd < 0 || loop->signal_fd < 0 ||
+	if (loop->epoch < 0 || loop->epoll_fd < 0 || loop->signal_fd < 0 ||
 		ajo_loop_add_fd(loop, loop->signal_fd, EPOLLIN, ajo_signal_ready, loop) < 0) { ajo_loop_free(loop); return NULL; }
 	JS_SetHostPromiseRejectionTracker(runtime, ajo_rejection_tracker, loop);
 	return loop;
@@ -290,7 +282,6 @@ void ajo_loop_free(AjoLoop *loop) {
 	}
 	free(loop->timers); free(loop->watches); free(loop->rejections);
 	if (loop->signal_fd >= 0) close(loop->signal_fd);
-	if (loop->wake_fd >= 0) close(loop->wake_fd);
 	if (loop->epoll_fd >= 0) close(loop->epoll_fd);
 	if (loop->mask_set) sigprocmask(SIG_SETMASK, &loop->old_mask, NULL);
 	free(loop);
@@ -343,26 +334,18 @@ void ajo_loop_off_shutdown(AjoLoop *loop, AjoShutdownCallback *callback, void *o
 	size_t index; for (index = 0; index < loop->shutdown_count; index++) if (loop->shutdown[index].callback == callback && loop->shutdown[index].opaque == opaque) { memmove(&loop->shutdown[index], &loop->shutdown[index + 1], (--loop->shutdown_count - index) * sizeof(*loop->shutdown)); return; }
 }
 static int ajo_loop_has_work(AjoLoop *loop) {
-	size_t index; for (index = 0; index < loop->watch_count; index++) if (loop->watches[index].fd != loop->wake_fd && loop->watches[index].fd != loop->signal_fd) { return 1; }
+	size_t index; for (index = 0; index < loop->watch_count; index++) if (loop->watches[index].fd != loop->signal_fd) { return 1; }
 	return 0;
-}
-void ajo_loop_wakeup(AjoLoop *loop) {
-	uint64_t value = 1; int saved = errno; ssize_t count;
-	do count = write(loop->wake_fd, &value, sizeof(value));
-	while (count < 0 && errno == EINTR);
-	errno = saved;
 }
 void ajo_timers_install(AjoLoop *loop, JSContext *ctx) {
 	JSValue global;
-	if (JS_GetContextOpaque(ctx) ||
-		ajo_loop_add_fd(loop, loop->wake_fd, EPOLLIN, ajo_wakeup_ready, loop) < 0) {
+	if (JS_GetContextOpaque(ctx)) {
 		JS_ThrowInternalError(ctx, "cannot install event loop"); return;
 	}
 	JS_SetContextOpaque(ctx, loop); global = JS_GetGlobalObject(ctx);
 	if (JS_IsException(global) || JS_SetPropertyFunctionList(ctx, global,
 		ajo_timer_functions, 5) < 0) {
-		JS_FreeValue(ctx, global); JS_SetContextOpaque(ctx, NULL);
-		ajo_loop_del_fd(loop, loop->wake_fd); return;
+		JS_FreeValue(ctx, global); JS_SetContextOpaque(ctx, NULL); return;
 	}
 	JS_FreeValue(ctx, global);
 }
