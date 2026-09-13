@@ -1,6 +1,7 @@
 node_modules
 dist
 .claude
+.agents
 CLAUDE.md
 AGENTS.md
 ai
