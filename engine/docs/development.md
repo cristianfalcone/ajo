@@ -6,75 +6,147 @@ agent notes and research are supplemental and are not needed to navigate a clone
 
 ## Builder contract
 
-Build and runtime tests target Linux x86_64, Alpine 3.24.1 / musl.
-The developer host may be Linux or Windows. A different libc or Alpine release
-can provide diagnostic results, but not the canonical binary or performance
-baseline.
+Build and runtime tests target Alpine 3.24.1 / musl on Linux x86_64.
+The provided builder runs on a Linux x86_64 host with `bwrap`, `python3`,
+`git`, `curl`, `tar`, `sha256sum` and standard shell utilities. The kernel must
+permit the user and network namespaces used by `bwrap`. The host's Alpine
+release and package set do not become build inputs.
 
-The current scripts use a fixed builder-visible layout; they are **not yet
-location-independent**, and the host paths need not have the same names:
+Builder acceptance passed on 2026-09-13 from a relocated clean clone: online
+fetch, offline provisioning and cache reuse, full build, regression, conformance
+and packaging. Direct probes confirmed read-only mounts, a cleared host
+environment and isolated networking with usable loopback.
 
-| Path | Meaning |
+[`scripts/builder.lock`](../scripts/builder.lock) pins the Alpine 3.24.1
+minirootfs and all 94 APK inputs by filename/version, SHA-256, byte size and
+exact Alpine download URL. test262 comes from its Git commit recorded in
+`scripts/test262.should-pass.tsv`. Package revisions were previously unpinned;
+this lock includes SQLite 3.53.4, whereas the historical builder used 3.53.2.
+Prior binary hashes and performance measurements do not describe this input set.
+
+The builder has three operations:
+
+- `fetch STATE`: download and verify the locked files and check out pinned
+  test262 into a **new** state directory. This is the online step.
+- `prepare STATE`: verify those inputs and install a fresh rootfs using local
+  APKs, with networking disabled. Record the installed packages, compiler
+  version and rootfs fingerprint.
+- `run STATE COMMAND ...`: recheck inputs, test262 and the rootfs fingerprint,
+  then run the command in a new network namespace. The rootfs and source are
+  read-only; the dedicated build workspace remains writable.
+
+`STATE` must be an absolute directory dedicated to this builder, preferably
+outside the checkout. The internal mount layout is independent of host paths:
+
+| Builder path | Host content |
 |---|---|
-| `/work/ajo-js` | This checkout, bind-mounted into the builder |
-| `/root/ajo` | Dedicated disposable build/output workspace |
-| `/root/test262` | Clean test262 checkout at the pin in `scripts/test262.should-pass.tsv` |
+| `/source` | The checkout containing `builder.sh`, mounted read-only; commands start here |
+| `/root/ajo` | `STATE/work`, persistent disposable build outputs and logs |
+| `/root/test262` | `STATE/test262`, mounted read-only |
+| `/tmp`, `/run` | Temporary files private to each invocation |
 
-Use a dedicated disposable builder, not a shared workspace. `build.sh`
-replaces `/root/ajo/src`; never put unrelated files there. The `/mnt/d` name
-is a compatibility convention from the original builder, not a Windows-storage
-requirement: on Linux, bind the native checkout there inside a disposable
-container or VM. `regress.sh` supports a read-only source mount. Packaging
-defaults to the checkout's `dist/`; set `AJO_RELEASE_OUTPUT` when the source
-mount is read-only. Portable paths and reproducible provisioning remain tracked
-in the roadmap.
+Source scripts discover their checkout from their own location. `/mnt/d` is
+not required. `build.sh` replaces `/root/ajo/src`; never put unrelated files in
+`STATE/work`. The whole checkout is visible at `/source`, including ignored
+files; read-only mounting does not hide them. The wrapper provides isolated
+loopback networking for the HTTP/fetch suites and sets `AJO_FETCH_NETNS=1`
+only after creating the outer network namespace.
 
-Required packages include `build-base`, `cmake`, `ninja-build`, `git`,
-`patch`, `sqlite-dev`, `sqlite-static`, `argon2-dev`, `argon2-static`,
-`mbedtls-dev` and `mbedtls-static`. Tests additionally use tools such as
-`curl`, `openssl`, `python3`, `sqlite`, `age`, `coreutils`, `nc`, `ip` and
-`unshare`; inspect the suite's prerequisite checks. Fetch tests require
-permission to create user/network namespaces (`unshare -Urn`). Set
-`AJO_FETCH_NETNS=1` only when an outer sandbox has already created an isolated
-network namespace; otherwise let the suite create its own. PGO needs matching
-Clang/LLVM tools and is optional experimental tooling, not the production build.
-
-Alpine version alone does not lock package revisions. Record the installed
-packages, compiler versions, source commit and artifact hashes with a run.
-This repository does not yet provide a sealed builder-input lock.
+Commands acquire an exclusive `STATE/active` directory so concurrent runs cannot
+overwrite the workspace. Normal exit releases it; a forced kill can leave the
+marker behind. After confirming that no builder command or child still uses
+that state, remove only its empty marker with `rmdir "$BUILDER/active"`. The
+builder does not guess ownership from a PID or take over automatically.
 
 ## Build, verify and package
 
-Run inside the prepared builder:
+From a clean clone containing these builder scripts, choose a new state path:
 
 ```sh
-cd /work/ajo-js
-sh scripts/build.sh all
-sh scripts/surface.test.sh
-sh scripts/regress.sh
-sh scripts/gate1.sh
-sh scripts/gate2.sh
-sh scripts/gate2a.sh
+git clone https://github.com/cristianfalcone/ajo-js.git
+cd ajo-js
+BUILDER="$(dirname "$PWD")/ajo-builder"
+sh scripts/builder.sh fetch "$BUILDER"
+sh scripts/builder.sh prepare "$BUILDER"
+sh scripts/builder.sh run "$BUILDER" sh -ec '
+  python3 tests/builder.py
+  sh scripts/build.sh all
+  sh scripts/regress.sh
+  sh scripts/gate1.sh
+  sh scripts/gate2.sh
+  sh scripts/gate2a.sh
+  sh scripts/release.sh
+'
 ```
 
-`build.sh` profiles are `release`, `static`, `compiler`, `engine`, `test262`
-and `all` (default). `engine` builds its precompiler but not the standalone
-app compiler. Use `all` for a fresh matching pair and all gate tools.
-Outputs and logs remain under `/root/ajo`; the shipped runtime is
-`bin/ajo-engine-stripped`, not upstream `qjs`.
+`regress.sh` includes the surface check. `build.sh` profiles are `release`,
+`static`, `compiler`, `engine`, `test262` and `all` (default). `engine` builds
+its precompiler but not the standalone app compiler. Use `all` for a fresh
+matching pair and all gate tools. The shipped runtime is
+`STATE/work/bin/ajo-engine-stripped`.
 
-After verification, `sh scripts/release.sh` packages the runtime/compiler
-pair, `PIN` and `SHA256SUMS` into `dist/ajo-engine-<pin>.tar.gz`.
-`AJO_RELEASE_OUTPUT` changes the destination; use an absolute path.
-Packaging is local, not publication. Matching embedded pins and checksums
-do not prove matching source revisions or publisher authenticity: retain
-the build receipt and transfer the reviewed bundle through a trusted channel.
-ajo-server owns OCI packaging and verifies/stages that bundle.
+Inside Flatpak, invoke the same command on the host, using absolute paths
+visible there. For example, after setting `BUILDER` as above:
+
+```sh
+flatpak-spawn --host sh "$PWD/scripts/builder.sh" fetch "$BUILDER"
+flatpak-spawn --host sh "$PWD/scripts/builder.sh" prepare "$BUILDER"
+flatpak-spawn --host sh "$PWD/scripts/builder.sh" run "$BUILDER" sh scripts/build.sh all
+```
+
+Apply that prefix to each subsequent builder invocation. This enters the same
+disposable sandbox; build commands still execute against its Alpine inputs.
+
+The wrapper sets `AJO_RELEASE_OUTPUT=/root/ajo/dist`. After successful gates,
+`release.sh` packages the runtime/compiler pair, `PIN` and `SHA256SUMS` into
+`STATE/work/dist/ajo-engine-<pin>.tar.gz`. A different destination must be
+writable inside the sandbox; use `env AJO_RELEASE_OUTPUT=/root/ajo/other`
+before the command. Direct `release.sh` use outside the
+wrapper retains its checkout `dist/` default.
+
+Each run writes a receipt under `STATE/work/run.*`: the lock, installed package
+inventory, compiler version, source commit/status and scoped source fingerprint,
+test262 pin, command arguments and exit status. The source fingerprint covers
+`src`, `runtime`, `scripts`, `tests`, `patches`, `vendor/quickjs` and
+`vendor/tweetnacl`, including names, modes, link targets and file contents.
+Keep the logs and artifact hashes alongside that receipt. These records describe local inputs and results;
+they do not authenticate a publisher or prove reproducible binaries. Packaging
+is local. ajo-server owns OCI packaging and consumer staging.
+
+## Reuse inputs offline
+
+Keep `STATE/inputs`, `STATE/test262` and `STATE/identity` together. They can be
+copied to another new state directory to prepare a fresh builder without
+network access:
+
+```sh
+OFFLINE="$(dirname "$BUILDER")/ajo-builder-offline"
+mkdir "$OFFLINE"
+cp "$BUILDER/identity" "$OFFLINE/identity"
+cp -R "$BUILDER/inputs" "$BUILDER/test262" "$OFFLINE/"
+sh scripts/builder.sh prepare "$OFFLINE"
+```
+
+Do not copy `rootfs`, `work`, `prepared` or `rootfs.sha256` when preparing a
+fresh state. A partial or failed preparation requires a fresh state; the command
+refuses to reuse its rootfs. A changed lock requires matching inputs and a new
+identity. If a pinned file disappears from its mirror, `fetch` fails; it never
+substitutes a newer package. Retain verified inputs for later offline builds.
+Refreshing the lock is a reviewed dependency change, followed by fresh
+provisioning and the applicable gates; it is not part of an ordinary build.
+
+The default wrapper supports the standard build, regression, conformance and
+packaging commands above. PGO, corpus measurements, consumer harnesses and the
+upstream rehearsal need additional prepared inputs and mounts. Their `AJO_*`
+path overrides remain available, but sibling repositories are not mounted by
+this wrapper. PGO also needs matching Clang/LLVM tools absent from this lock.
+Use a separately prepared dedicated environment for those optional workflows.
 
 ## What each check proves
 
 | Check | Scope |
 |---|---|
+| `tests/builder.py` | Input rejection, state ownership, tree identity and receipt behavior with isolated fixtures; real sandbox acceptance is separate |
 | `surface.test.sh` | The recorded pin matches the runtime-module/export registry |
 | `regress.sh` | All registered app-facing host suites, including manifest tampering, HTTP, bindings and lifecycle |
 | `gate1.sh` | Patched upstream release runner against `tests.conf` |
@@ -83,10 +155,11 @@ ajo-server owns OCI packaging and verifies/stages that bundle.
 | Target measurements | Rebuilt baseline/candidate size, RSS, latency and density on the intended workload |
 | Consumer acceptance | Fresh ajo-kit demo and ajo-server admin/backup artifacts through their own harnesses |
 
-Gate 2A validates its test262 checkout's pin and cleanliness. Gate 2 currently
-checks presence, not Git identity; verify the pin yourself before running it.
-Full-parser results do not establish parserless conformance. The exact
-admission and exclusion ledgers are versioned under `scripts/`.
+Gates 2 and 2A share the manifest-pin and clean-checkout validation in
+`scripts/test262.sh`. Gate 2A also runs its identity rejection tests before the
+compiler/runner self-tests. Full-parser results do not establish parserless
+conformance. The exact admission and exclusion ledgers are versioned under
+`scripts/`.
 
 These commands do **not** automatically run ASan/UBSan, all CMake tests,
 consumer acceptance or performance gates. Record those separately when

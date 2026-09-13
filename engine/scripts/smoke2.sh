@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 LC_ALL=C
-REPO=/work/ajo-js
+REPO=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
 WORK=/root/ajo
 for TOOL in ajo-engine-compiler ajo-engine; do
 	[ -x "$WORK/bin/$TOOL" ] || {

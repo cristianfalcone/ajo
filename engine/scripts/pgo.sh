@@ -5,15 +5,15 @@ set -eu
 LC_ALL=C
 export LC_ALL
 
-REPO=/work/ajo-js
+REPO=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
 WORK=/root/ajo
 PGO_ROOT=$WORK/pgo
 BIN=$WORK/bin
-DEMO_DESCRIPTOR=${AJO_DEMO_DESCRIPTOR:-/work/ajo-kit/packages/demo/.ajo/compiler.json}
-ADMIN_DESCRIPTOR=${AJO_ADMIN_DESCRIPTOR:-/work/ajo-server/packages/admin/.ajo/compiler.json}
-ADMIN_TESTS=${AJO_ADMIN_TESTS:-/work/ajo-server/packages/admin/tests/engine}
+DEMO_DESCRIPTOR=${AJO_DEMO_DESCRIPTOR:-$REPO/../ajo-kit/packages/demo/.ajo/compiler.json}
+ADMIN_DESCRIPTOR=${AJO_ADMIN_DESCRIPTOR:-$REPO/../ajo-server/packages/admin/.ajo/compiler.json}
+ADMIN_TESTS=${AJO_ADMIN_TESTS:-$REPO/../ajo-server/packages/admin/tests/engine}
 ADMIN_FIXTURES=$ADMIN_TESTS/fixtures
-BACKUP_DESCRIPTOR=${AJO_BACKUP_DESCRIPTOR:-/work/ajo-server/packages/admin/runtime/backup.descriptor.json}
+BACKUP_DESCRIPTOR=${AJO_BACKUP_DESCRIPTOR:-$REPO/../ajo-server/packages/admin/runtime/backup.descriptor.json}
 BACKUP_INSPECT_DESCRIPTOR=$ADMIN_TESTS/backup-inspect.descriptor.json
 . "$REPO/scripts/p6-world.sh"
 CC=clang

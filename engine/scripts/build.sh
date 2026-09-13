@@ -5,7 +5,7 @@
 # then builds the requested profile(s). Outputs stay in /root/ajo.
 set -eu
 LC_ALL=C
-REPO=/work/ajo-js
+REPO=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
 WORK=/root/ajo
 PROFILE="${1:-all}"
 case "$PROFILE" in

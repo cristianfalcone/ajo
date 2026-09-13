@@ -5,7 +5,7 @@ unset AJO_DATA
 # The schema2 fixture declares NODE_ENV required; the engine now enforces
 # required env at startup, so every schema2 run needs it in the environment.
 NODE_ENV=production; export NODE_ENV
-REPO=/work/ajo-js
+REPO=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
 WORK=/root/ajo
 for TOOL in ajo-engine-compiler ajo-engine; do
 	[ -x "$WORK/bin/$TOOL" ] || { echo "[ajo] [error] bin/$TOOL missing" >&2; exit 1; }

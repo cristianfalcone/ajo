@@ -4,7 +4,7 @@ set -eu
 LC_ALL=C
 export LC_ALL
 
-REPO=/work/ajo-js
+REPO=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
 WORK=/root/ajo
 COMPILER=$WORK/bin/ajo-engine-test262-compile
 RUNNER=$WORK/bin/ajo-engine-test262-run

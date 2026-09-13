@@ -5,14 +5,14 @@ set -eu
 LC_ALL=C
 export LC_ALL
 
-REPO=/work/ajo-js
+REPO=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
 WORK=/root/ajo
 COMPILER=$WORK/bin/ajo-engine-compiler
 RUNTIME=$WORK/bin/ajo-engine-stripped
 MAP=$WORK/bin/ajo-engine.map
-DEMO_DESCRIPTOR=${AJO_DEMO_DESCRIPTOR:-/work/ajo-kit/packages/demo/.ajo/compiler.json}
-ADMIN_DESCRIPTOR=${AJO_ADMIN_DESCRIPTOR:-/work/ajo-server/packages/admin/.ajo/compiler.json}
-ADMIN_FIXTURES=${AJO_ADMIN_FIXTURES:-/work/ajo-server/packages/admin/tests/engine/fixtures}
+DEMO_DESCRIPTOR=${AJO_DEMO_DESCRIPTOR:-$REPO/../ajo-kit/packages/demo/.ajo/compiler.json}
+ADMIN_DESCRIPTOR=${AJO_ADMIN_DESCRIPTOR:-$REPO/../ajo-server/packages/admin/.ajo/compiler.json}
+ADMIN_FIXTURES=${AJO_ADMIN_FIXTURES:-$REPO/../ajo-server/packages/admin/tests/engine/fixtures}
 . "$REPO/scripts/p6-world.sh"
 OUTPUT=
 WORLD_CREATED=0

@@ -5,7 +5,7 @@ set -eu
 LC_ALL=C
 export LC_ALL
 
-REPO=/work/ajo-js
+REPO=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
 WORK=/root/ajo
 TEST262=/root/test262
 MANIFEST=$REPO/scripts/test262.should-pass.tsv
@@ -39,19 +39,9 @@ trap 'exit 143' 15
 [ -x "$RUNNER" ] || fatal 'runner is missing; run scripts/build.sh test262'
 [ -f "$MANIFEST" ] || fatal 'SHOULD-pass manifest is missing'
 [ -f "$EXCLUSIONS" ] || fatal 'exact exclusion ledger is missing'
-[ -d "$TEST262/test" ] || fatal 'pinned test262 checkout is missing'
+PIN=$(sh "$REPO/scripts/test262.sh" "$TEST262" "$MANIFEST")
 
-PIN=$(awk -F '\t' 'NR == 2 { print $8; exit }' "$MANIFEST")
-[ -n "$PIN" ] || fatal 'manifest source pin is missing'
-ACTUAL_PIN=$(git -C "$TEST262" rev-parse HEAD 2>/dev/null) ||
-	fatal 'test262 checkout has no readable Git identity'
-[ -n "$ACTUAL_PIN" ] || fatal 'test262 checkout Git identity is empty'
-[ "$ACTUAL_PIN" = "$PIN" ] ||
-	fatal "test262 pin mismatch: expected $PIN, got $ACTUAL_PIN"
-DIRTY=$(git -C "$TEST262" status --porcelain --untracked-files=all 2>/dev/null) ||
-	fatal 'cannot inspect test262 checkout state'
-[ -z "$DIRTY" ] || fatal 'test262 checkout is dirty'
-
+sh "$REPO/scripts/test262.test.sh"
 sh "$REPO/scripts/gate2a.test.sh"
 
 {

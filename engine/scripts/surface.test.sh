@@ -7,7 +7,7 @@
 # Usage: sh scripts/surface.test.sh (inside the prepared builder)
 set -eu
 LC_ALL=C
-REPO=/work/ajo-js
+REPO=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
 fail() { echo "[ajo] [error] $1" >&2; exit 1; }
 
 RECORDED_PIN='quickjs-ng-0.16.1-bc27'

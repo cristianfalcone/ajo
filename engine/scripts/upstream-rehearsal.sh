@@ -6,9 +6,9 @@ set -eu
 LC_ALL=C
 export LC_ALL
 
-REPO=/work/ajo-js
-DEMO_DESCRIPTOR=${AJO_DEMO_DESCRIPTOR:-/work/ajo-kit/packages/demo/.ajo/compiler.json}
-ADMIN_DESCRIPTOR=${AJO_ADMIN_DESCRIPTOR:-/work/ajo-server/packages/admin/.ajo/compiler.json}
+REPO=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
+DEMO_DESCRIPTOR=${AJO_DEMO_DESCRIPTOR:-$REPO/../ajo-kit/packages/demo/.ajo/compiler.json}
+ADMIN_DESCRIPTOR=${AJO_ADMIN_DESCRIPTOR:-$REPO/../ajo-server/packages/admin/.ajo/compiler.json}
 OUTPUT=
 PORT=18087
 TEMP=
@@ -759,9 +759,10 @@ fi
 REGRESSION_SUITES='smoke1.sh smoke2.sh pool.test.sh manifest.test.sh http.test.sh lifecycle.test.sh
 fs.test.sh ipc.test.sh sqlite.test.sh crypto.test.sh argon2.test.sh verify.test.sh
 abort.test.sh url.test.sh fetch.test.sh intl.test.sh rejection.test.sh'
-REGRESSION_DIR="$TEMP/regression"
+REGRESSION_DIR="$CANDIDATE_REPO/scripts"
 REGRESSION_LOG="$OUTPUT_TEMP/logs/regression.log"
 mkdir "$REGRESSION_DIR"
+cp -r "$REPO/tests" "$CANDIDATE_REPO/tests" || fatal 'cannot stage regression fixtures'
 : > "$REGRESSION_LOG"
 REGRESSION_RUN=0
 REGRESSION_SKIPPED=0
@@ -774,12 +775,9 @@ for regression_suite in $REGRESSION_SUITES; do
 	grep -Fqx "WORK=$CANDIDATE_BUILD" "$regression_copy" ||
 		fatal "$regression_suite has no replaceable builder root"
 done
-sed -e "s|^REPO=/work/ajo-js$|REPO=$CANDIDATE_REPO|" \
-	-e "s|^RECORDED_PIN='$OLD_PIN'$|RECORDED_PIN='$NEW_PIN'|" \
+sed "s|^RECORDED_PIN='$OLD_PIN'$|RECORDED_PIN='$NEW_PIN'|" \
 	"$REPO/scripts/surface.test.sh" > "$REGRESSION_DIR/surface.test.sh" ||
 	fatal 'cannot stage the candidate surface guard'
-grep -Fqx "REPO=$CANDIDATE_REPO" "$REGRESSION_DIR/surface.test.sh" ||
-	fatal 'candidate surface guard has the wrong source root'
 grep -Fqx "RECORDED_PIN='$NEW_PIN'" "$REGRESSION_DIR/surface.test.sh" ||
 	fatal 'candidate surface guard has the wrong engine pin'
 if [ "$LISTEN_ALLOWED" -eq 1 ]; then

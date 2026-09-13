@@ -7,7 +7,7 @@
 # Requires scripts/build.sh all (or compiler + engine) to have run.
 set -eu
 LC_ALL=C
-REPO=/work/ajo-js
+REPO=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
 WORK=/root/ajo
 OUTPUT=${AJO_RELEASE_OUTPUT:-$REPO/dist}
 fail() { echo "[ajo] [error] $1" >&2; exit 1; }

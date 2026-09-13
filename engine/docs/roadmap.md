@@ -25,16 +25,20 @@ This closes the recorded tranche, not the possibility of future defects or a
 claim that every historical experiment was re-run. Newly observed work belongs
 below with an explicit trigger and acceptance criterion.
 
-## Current priority: portable, attestable builder
+## Completed: portable builder (2026-09-13)
 
-The developer host is now an Alpine Linux desktop, while the canonical target
-remains Alpine 3.24.1 / musl. The next tooling slice should replace the
-builder-visible `/mnt/d` compatibility convention with a provisioned,
-location-independent environment and record exact inputs. It must preserve a
-disposable `/root/ajo` workspace, pinned test262, read-only source support,
-network isolation and byte-for-byte gate behavior. This is portability and
-provenance work, not a runtime redesign or permission to adopt the host package
-set as canonical.
+[`builder.sh`](../scripts/builder.sh) provisions the locked Alpine 3.24.1
+rootfs and 94 APK inputs, validates pinned test262 and runs commands with
+read-only source/rootfs mounts and an isolated network. Source paths no longer
+require `/mnt/d`; `/root/ajo` remains the dedicated internal output workspace.
+[Development](development.md) owns the clean-clone commands and offline reuse.
+
+Online fetch, fresh offline provisioning and cache reuse, the full build,
+regression, all conformance gates and packaging passed from a relocated clean
+clone. Direct probes verified the mount and network boundaries. The lock fixes
+formerly unpinned package revisions, including SQLite 3.53.4 rather than the
+historical 3.53.2. Earlier binary and performance measurements remain historical;
+this acceptance does not authenticate releases or claim reproducible binaries.
 
 ## Implemented foundation
 
@@ -55,9 +59,8 @@ closeouts. A completed investigation may have correctly resulted in no code.
 
 | Work | State / trigger | Acceptance |
 |---|---|---|
-| Portable builder and gates | Current; fixed builder-visible paths remain | A documented clean clone builds and runs gates in a dedicated Alpine 3.24.1 environment without private recipes or destructive shared paths |
 | Leak-clean runtime shutdown | Planned from the consolidation sanitizer pass | Reproduce the self-hosted fetch/server retention on the fixed point, identify the owning cycle, and make an identical fixture ASan/LSan-clean without hiding leaks or weakening shutdown |
-| Builder/release provenance | Planned; current pin and checksums are not source-revision attestation | Review a concrete provenance contract and stale/split-pair rejection before claiming reproducible or authenticated releases |
+| Builder/release provenance | Planned; local input receipts do not authenticate a release | Review a concrete provenance contract and stale/split-pair rejection before claiming reproducible or authenticated releases |
 | SQLite statement reuse in the kit driver | Measured candidate; needs its own cross-repo slice | App-workload benefit, bounded ownership, exclusive handles, iterator/finalize correctness and unchanged transaction behavior |
 | Ed25519 verification latency | Measured candidate; prioritize when authentication traffic makes loop stalls material | Compare a faster verifier or native-pool execution; retain strict vectors, key ownership and bounded work; prove target benefit |
 | Shared inotify instance per process | Conditional on the deployed UID/watch-density model | Confirm instance pressure, then preserve dispatch, teardown and watch-loss behavior with fewer descriptors |

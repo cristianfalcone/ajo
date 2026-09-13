@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 LC_ALL=C
-REPO=/work/ajo-js
+REPO=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
 WORK=/root/ajo
 [ -f "$WORK/build-noparser/libqjs.a" ] || {
 	echo '[ajo] [error] parserless library missing; run scripts/build.sh all' >&2
