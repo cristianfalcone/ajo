@@ -121,6 +121,13 @@ admin-host resolves to runtime:app, runtime:fs and runtime:ipc in engine builds,
 and to a Node adapter for development/tests. Its separate package supports
 conditional exports; it is bundled into the admin, not deployed separately.
 
+The admin upload receiver owns SQLite reservations and immutable chunks under
+its existing data root. A request authenticates an App-scoped bearer, reserves
+the complete size, writes bounded chunks, then verifies the ordered SHA-256
+before marking the upload ready. Recovery and deletion retain ownership
+metadata until files are reconciled. This receiver does not submit a host
+operation or import an OCI image; that deployment boundary remains separate.
+
 Backup is a separate workload. It needs access to all App databases and a
 private signing/spool directory. Keeping those capabilities outside the HTTP
 admin also lets capture continue when the admin is redeployed.

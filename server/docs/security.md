@@ -42,9 +42,24 @@ permission does not grant lifecycle, configuration, people or restore powers.
 Certificate rows and incidents are mapped from their full domain through the
 validated host suffix; the host's own certificate has no App owner.
 
-The credential contract is integrated through published packages. The
-[roadmap](roadmap.md#deployment-for-external-developers) records the remaining
-HTTP deployment work. Token management adds no bearer HTTP API.
+The credential contract is integrated through published packages. The bearer
+upload receiver requires a canonical App scope even for an Owner. Each upload
+is bound to its originating account and token, and PUT refreshes authentication
+and current permission after awaiting its bounded body. A separate token for
+the same account cannot inspect, append to or cancel that upload.
+
+The receiver reserves the declared size, bounds per-account/global retention
+and concurrent readers, and keeps a free-space reserve. Exclusive private
+chunks are synchronized before their offsets commit. Recovery reconciles
+metadata with stored files; deletion does not release its reservation until
+file cleanup succeeds. Account/token deletion cannot cascade away file ownership
+metadata. Unknown spool entries fail closed and are preserved. Expiry is checked
+on requests; cleanup is not a scheduled deadline. See the
+[upload contract](../packages/admin/README.md#upload-receiver) for exact limits.
+
+A SHA-256 verified ready upload is stored data, not a validated OCI archive or a
+running deployment. The [roadmap](roadmap.md#deployment-for-external-developers)
+records host consumption, deployment and independent consumer work that remains.
 
 ## Build and boot invariants
 

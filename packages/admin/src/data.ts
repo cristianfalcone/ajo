@@ -3,7 +3,21 @@
 import { db as base, type Kysely } from 'ajo-kit/database'
 import type { Auth } from 'ajo-kit-auth'
 
-export type DB = Auth
+/** Durable upload reservations survive credential deletion until files are gone. */
+export type Upload = {
+	id: string
+	user: number
+	token: string
+	target: string
+	size: number
+	sha256: string
+	offset: number
+	state: 'receiving' | 'ready' | 'deleting'
+	created: number
+	expiry: number
+}
+
+export type DB = Auth & { uploads: Upload }
 
 let attached: Kysely<DB> | undefined
 

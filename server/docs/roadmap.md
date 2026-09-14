@@ -59,19 +59,26 @@ The temporary packaged development host also needs a follow-up on stylesheet
 injection: its served client omitted CSS, while the production App build emitted
 a stylesheet and passed the bundle contract.
 
+The upload stage is implemented locally: the [receiver](../packages/admin/README.md#upload-receiver)
+reserves bounded spool storage, receives immutable chunks and verifies the full
+SHA-256. Every request checks the exact App subject and current deployment
+authority; a PUT refreshes them after awaiting its body. Ready receipts indicate
+stored bytes only. Authentication/SQLite/recovery tests run through the actual
+kit routes, and a disposable Alpine VM verifies the staged engine primitives,
+512 KiB HTTP bounds and 128 MiB ordered hashing. This primitive probe does not
+establish deployed admin, OCI import or persistent-disk performance acceptance.
+
 The remaining sequence is:
 
-1. Add a bounded upload endpoint with digest verification and spool storage. Check the exact App
-   subject and current `apps:deploy` authority on each request; receipt of an
-   upload must never report a completed deployment.
-2. Add a typed host deploy operation that consumes the spool and preserves
+1. Add a typed host deploy operation that consumes the spool and preserves
    versioning, containment, readiness and rollback. The HTTP admin does not
    receive a Podman socket or arbitrary command execution. Verify a fresh image
-   and the complete host operation in QEMU.
-3. Add the proposed kit deploy --token flow and verify it from another
+   and the complete host operation in QEMU. Include the actual admin/proxy upload
+   path, ingress storage limits and incomplete-body deadlines in that acceptance.
+2. Add the proposed kit deploy --token flow and verify it from another
    developer's environment. The [current CLI](../packages/ajo-kit-server/src/commands.ts)
    still requires --key; --token is not available.
-4. Treat apps:restore separately, with its own authorization and data-recovery
+3. Treat apps:restore separately, with its own authorization and data-recovery
    drill. Deployment permission must not imply permission to restore data or
    perform unrelated lifecycle operations.
 

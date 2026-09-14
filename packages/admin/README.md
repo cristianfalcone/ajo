@@ -24,6 +24,7 @@ See [Security](../../docs/security.md).
 | [src/(app)/handler.ts](src/(app)/handler.ts) | Host sampling, projections and live payloads |
 | [src/(app)/operate.ts](src/(app)/operate.ts) | Validated and authorized host operation requests |
 | [src/ops.ts](src/ops.ts) | FIFO submission and result parsing |
+| [src/uploads.ts](src/uploads.ts) | Scoped binary upload reservations, chunks and recovery |
 | [src/alerts.ts](src/alerts.ts) | Incident evaluation and transition state |
 | [src/mailer.ts](src/mailer.ts) | Private mail configuration and sending |
 | [src/host.ts](src/host.ts) | Host payload types, parsers and formatters |
@@ -52,8 +53,53 @@ requests that also carry a cookie. Existing lifecycle actions still require
 The admin pins published `ajo-kit` 0.2.0, `ajo-kit-auth` 0.5.0 and
 `ajo-kit-mail` 0.2.0. Their registry integrities match the inspected release
 artifacts, and the workspace installs them with strict peer checks. Apply
-package and project migrations before starting the updated admin. Token-based uploads and
-`kit deploy --token` remain planned in the [roadmap](../../docs/roadmap.md#deployment-for-external-developers).
+package and project migrations before starting the updated admin.
+
+## Upload receiver
+
+The bearer API stores a bounded artifact for a later deployment stage. It
+requires an exact `app:<base>` credential and current `apps:deploy` permission.
+Browser sessions and global tokens are refused, including Owner credentials.
+A target is the base name or one environment label followed by that base.
+Every upload belongs to both the account and the credential that created it.
+
+| Request | Contract |
+| --- | --- |
+| `POST /api/uploads` | JSON `{target, size, sha256}` reserves space; returns 201 with an opaque `id`, `offset: 0`, expiry and limits. SHA-256 is lowercase hex. |
+| `GET /api/uploads/:id` | Returns the originating credential's receipt and current offset. |
+| `PUT /api/uploads/:id` | `application/octet-stream`, no content encoding, and decimal `Upload-Offset`; sends exactly the next 512 KiB chunk, or the shorter final chunk. |
+| `POST /api/uploads/:id` | Verifies the complete stored SHA-256 and returns `state: "ready"`; incomplete bytes fail. |
+| `DELETE /api/uploads/:id` | Removes receiving or ready files and releases the reservation; returns 204. |
+
+The last committed chunk can be retried byte-for-byte without rewriting it.
+Other overlaps, gaps and concurrent operations on the same upload return 409.
+Foreign or missing IDs return 404. PUT authorizes before reading its bounded
+body and refreshes authentication, permission and expiry before writing.
+Responses use `Cache-Control: no-store`; they expose no storage path or token.
+
+An artifact is at most 128 MiB, with one retained upload per account and four
+globally. Receiving, ready and unfinished deletion all retain the reservation.
+The fixed lifetime is 15 minutes; activity does not extend it. Creation accounts
+for all unreceived reservations and leaves a 64 MiB free-space reserve. Writes
+check the reserve again. Quota exhaustion returns 429, insufficient space 507,
+and unavailable or contaminated storage 503.
+
+Migration `0005_uploads` owns metadata. The single admin process stores exclusive
+0600 chunks in a newly created 0700 `uploads` directory under `AJO_DATA`
+(default `/ajo/data`). It synchronizes each file before committing its offset.
+Before admitting the first request after startup, it reconciles files against
+metadata, removes orphan or uncommitted chunks and rehashes ready uploads.
+Cleanup marks a row as deleting before removing files; failure keeps it charged.
+Do not edit this private directory. Unrecognized entries are preserved and
+block the receiver. Expiry cleanup runs on receiver requests, including the
+first request after restart; it has no background deletion deadline. An awaiting
+body keeps its upload busy until the transport resolves or rejects the read.
+These receiver limits do not measure ingress buffering or establish a complete
+request deadline; verify both with the deployed proxy before external rollout.
+
+A ready receipt confirms stored bytes only. OCI validation, host import and
+`kit deploy --token` remain in the
+[roadmap](../../docs/roadmap.md#deployment-for-external-developers).
 
 ## Develop and build
 
