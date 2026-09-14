@@ -1,6 +1,6 @@
 # Roadmap
 
-Reconciled on 2026-09-05. This is the canonical record of product work,
+Reconciled on 2026-09-14. This is the canonical record of product work,
 release gaps and deferred directions. [Architecture](architecture.md) describes
 what exists; [Operations](operations.md) describes supported commands.
 
@@ -34,7 +34,7 @@ operational gaps are narrower than their original design phases.
 
 | Work | Status | Completion evidence |
 | --- | --- | --- |
-| Deployment for external developers and CI | Planned | Revocable, scoped deployment tokens work end to end without the operator's SSH key; failed uploads/deployments cannot escape scope or report success. See the sequence below. |
+| Deployment for external developers and CI | Partial | Revocable, scoped deployment tokens work end to end without the operator's SSH key; failed uploads/deployments cannot escape scope or report success. See the sequence below. |
 | Operational backup and recovery | Partial | A packaged coordinator is deployed with real Apps; a complete host-loss drill verifies data, identities and recovery from the off-host kit. Measure the protection window and restore time. |
 | Release for other operators | Partial | Durable signing identity and recovery procedure, distributed verified artifacts, and an independent consumer reproducing the supported install/deploy path. Test keys are not release identities. |
 | Host provisioning | Planned | A supported, repeatable path to import an image and provision a host; automate the currently manual provider/DNS steps only within an explicit scope. |
@@ -45,13 +45,25 @@ operational gaps are narrower than their original design phases.
 
 ### Deployment for external developers
 
-The recorded sequence is:
+The credential stage is implemented: `/tokens` manages the caller's own App-scoped
+credentials, `apps:deploy` is distinct from lifecycle powers, and scope checks
+use current account/team grants. A token covers one App base and all of its
+environments, expires after 90 days, and can be revoked by its owner. The
+creation response is the only plaintext disclosure.
 
-1. Add a distinct apps:deploy ability, a bounded upload endpoint with digest
-   verification and spool storage, and token management in the admin. The
-   proposal includes a 90-day TTL, revocation and last-use information. Tokens
-   attenuate account permissions; team scope must be checked at use time, so
-   removing membership immediately removes that scope.
+The admin pins published core 0.2.0, auth 0.5.0 and mail 0.2.0 with verified
+registry integrities. Package-consumer verification covers admin typechecking,
+tests and its rebuilt App graph; browser checks cover credential management.
+This does not establish a deployed token endpoint or engine/host acceptance.
+The temporary packaged development host also needs a follow-up on stylesheet
+injection: its served client omitted CSS, while the production App build emitted
+a stylesheet and passed the bundle contract.
+
+The remaining sequence is:
+
+1. Add a bounded upload endpoint with digest verification and spool storage. Check the exact App
+   subject and current `apps:deploy` authority on each request; receipt of an
+   upload must never report a completed deployment.
 2. Add a typed host deploy operation that consumes the spool and preserves
    versioning, containment, readiness and rollback. The HTTP admin does not
    receive a Podman socket or arbitrary command execution. Verify a fresh image

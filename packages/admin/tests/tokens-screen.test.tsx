@@ -1,0 +1,122 @@
+// @vitest-environment happy-dom
+
+import { render } from 'ajo'
+import { render as html } from 'ajo/html'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import Screen from '../src/(app)/tokens/page'
+import type { Data } from '../src/(app)/tokens/handler'
+
+const id = 'a'.repeat(64)
+const data: Data = {
+	apps: ['blog'],
+	tokens: [{
+		id, name: 'CI deployment', subject: 'app:blog',
+		created: '2026-09-01T00:00:00.000Z', expiry: '2026-11-30T00:00:00.000Z', last: null,
+	}],
+}
+
+const mount = (payload = data) => render(<Screen params={{}} loading={false} data={payload} />, document.body)
+
+const element = <T extends Element>(selector: string): T => {
+	const found = document.querySelector<T>(selector)
+	if (!found) throw new Error(`Missing element: ${selector}`)
+	return found
+}
+
+const button = (label: string) => {
+	const found = [...document.querySelectorAll('button')].find(button => button.textContent?.trim() === label)
+	if (!found) throw new Error(`Missing button: ${label}`)
+	return found
+}
+
+beforeEach(() => {
+	if (!globalThis.MutationObserver) globalThis.MutationObserver = window.MutationObserver
+	document.body.textContent = ''
+})
+
+afterEach(() => {
+	render(null, document.body)
+	vi.unstubAllGlobals()
+	document.body.textContent = ''
+})
+
+test('the payload renders metadata and App suggestions without a plaintext credential', () => {
+	const output = html(<Screen params={{}} loading={false} data={data} />)
+
+	expect(output).toContain('CI deployment')
+	expect(output).toContain('app:blog')
+	expect(output).toContain('2026-11-30T00:00:00.000Z')
+	expect(output).toContain('Never')
+	expect(output).toContain('value="blog"')
+	expect(output).toContain('production, staging and previews')
+	expect(output).toContain('90 days')
+	expect(output).not.toContain('Token shown once')
+	expect(output).not.toContain('ajo_')
+})
+
+test('absence of route data renders loading rather than an empty inventory', () => {
+	const output = html(<Screen params={{}} loading={false} />)
+
+	expect(output).toContain('aria-busy="true"')
+	expect(output).not.toContain('No tokens yet.')
+})
+
+test('a create response is shown once and hiding it survives another loader payload', async () => {
+	const secret = 'ajo_test_only_plaintext'
+	const fetch = vi.fn(async () => new Response(JSON.stringify({ token: secret }), {
+		headers: { 'Content-Type': 'application/json' },
+	}))
+	vi.stubGlobal('fetch', fetch)
+	mount()
+
+	element<HTMLInputElement>('#token-name').value = 'New CI'
+	element<HTMLInputElement>('#token-app').value = 'another-app'
+	element<HTMLFormElement>('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+
+	await vi.waitFor(() => expect(document.body.textContent).toContain(secret))
+	expect(fetch).toHaveBeenCalledOnce()
+	const [url, init] = fetch.mock.calls[0] as unknown as [string, RequestInit]
+	expect(url).toBe('?/create')
+	expect(JSON.parse(String(init.body))).toEqual({ name: 'New CI', app: 'another-app' })
+	expect(init.credentials).toBe('include')
+	expect(button('Create token').disabled).toBe(true)
+
+	button('Hide token').click()
+	expect(document.body.textContent).not.toContain(secret)
+	mount({ ...data, tokens: [...data.tokens, { ...data.tokens[0], id: 'b'.repeat(64), name: 'New CI', subject: 'app:another-app' }] })
+	expect(document.body.textContent).toContain('New CI')
+	expect(document.body.textContent).not.toContain(secret)
+	expect(button('Create token').disabled).toBe(false)
+
+	render(null, document.body)
+	mount()
+	expect(document.body.textContent).not.toContain(secret)
+})
+
+test('revoke sends the full stored id even when there are no deployable App suggestions', async () => {
+	const fetch = vi.fn(async () => new Response('{}', { headers: { 'Content-Type': 'application/json' } }))
+	vi.stubGlobal('fetch', fetch)
+	mount({ ...data, apps: [] })
+
+	element<HTMLButtonElement>('[aria-label="Revoke CI deployment"]').click()
+
+	await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce())
+	const [url, init] = fetch.mock.calls[0] as unknown as [string, RequestInit]
+	expect(url).toBe('?/revoke')
+	expect(JSON.parse(String(init.body))).toEqual({ id })
+})
+
+test('an action refusal stays visible and does not fabricate a credential', async () => {
+	vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: { status: 403, message: 'No deployment access' } }), {
+		status: 403, headers: { 'Content-Type': 'application/json' },
+	})))
+	mount()
+
+	element<HTMLInputElement>('#token-name').value = 'CI'
+	element<HTMLInputElement>('#token-app').value = 'blog'
+	element<HTMLFormElement>('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+
+	await vi.waitFor(() => expect(element<HTMLElement>('[role="alert"]').textContent).toBe('No deployment access'))
+	expect(document.body.textContent).not.toContain('Token shown once')
+	expect(button('Create token').disabled).toBe(false)
+})

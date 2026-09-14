@@ -22,19 +22,45 @@ import type { PreviewsRecord } from './previews'
 import type { UsageRecord } from './usage'
 import { baseOf } from './group'
 
-/**
- * The Apps a scoped user may see. Global apps:operate (the owner's *) sees
- * everything; everyone else sees exactly the Apps their teams claim — an App
- * outside the claims does not exist for them, environments included.
- */
+/** The Apps visible through current account grants and bearer restrictions. */
 export async function held(req: Request): Promise<Set<string> | undefined> {
-	if (auth.can(req.user?.abilities, 'apps:operate')) return undefined
 	if (!req.user) return new Set()
-	const subjects = await auth.team.subjects(req.user.id)
-	return new Set(subjects.filter(subject => subject.startsWith('app:')).map(subject => subject.slice(4)))
+	if (!req.token) {
+		if (auth.can(req.user.abilities, 'apps:operate')) return undefined
+		const subjects = await auth.team.subjects(req.user.id)
+		return new Set(subjects.filter(subject => subject.startsWith('app:')).map(subject => subject.slice(4)))
+	}
+
+	// A token must carry the same permission its account currently holds.
+	const required = ['apps:operate', 'apps:deploy'].filter(ability => auth.can(req.token!.abilities, ability))
+	if (!required.length) return new Set()
+	const global = required.some(ability => auth.can(req.user!.abilities, ability))
+	if (req.token.subject === null && global) return undefined
+
+	const subjects = req.token.subject === null
+		? await auth.team.subjects(req.user.id)
+		: [req.token.subject]
+	const visible = new Set<string>()
+	for (const subject of subjects) {
+		// Stored scopes are exact base subjects; never normalize an environment
+		// in a credential into authority over its parent App.
+		const match = typeof subject === 'string' && /^app:([a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?)$/.exec(subject)
+		if (!match) continue
+		const scoped = global ? [] : await auth.account.scoped(req.user.id, subject)
+		if (global || required.some(ability => auth.can(scoped, ability))) visible.add(match[1])
+	}
+	return visible
 }
 
 const admits = (visible: Set<string>, name: string) => visible.has(baseOf(name))
+
+// Certificate projections contain full domains. Only the trusted host suffix
+// can map one back to an App; the host certificate itself has no App owner.
+const certificate = (visible: Set<string>, name: string, host?: string) => {
+	if (!host || !name.endsWith(`.${host}`)) return false
+	const app = name.slice(0, -host.length - 1)
+	return /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?)?$/.test(app) && admits(visible, app)
+}
 
 /** The inventory, reduced to the viewer's Apps. */
 export const apps = (record: AppsRecord, visible: Set<string> | undefined): AppsRecord => {
@@ -56,11 +82,11 @@ export const ports = (record: PortsRecord, visible: Set<string> | undefined): Po
 
 /** The certs projection: a name's cert row travels only with its App. The
  * host's own certificate is the operator's business and matches no claim. */
-export const certs = (record: CertsRecord, visible: Set<string> | undefined): CertsRecord => {
+export const certs = (record: CertsRecord, visible: Set<string> | undefined, host?: string): CertsRecord => {
 	if (!visible || record.kind !== 'ok') return record
 	return {
 		...record,
-		record: { ...record.record, certs: record.record.certs.filter(row => admits(visible, row.name)) },
+		record: { ...record.record, certs: record.record.certs.filter(row => certificate(visible, row.name, host)) },
 	}
 }
 
@@ -120,13 +146,13 @@ export const images = (record: ImagesRecord, visible: Set<string> | undefined): 
 // The watchdog's incident keys are structured: `app:`, `cert:` and `preview:`
 // name the thing that broke, everything else (projection health, disk,
 // memory, security, backup) is the host operator's alone.
-const NAMED = /^(?:app|cert|preview):(.+)$/
+const NAMED = /^(app|cert|preview):(.+)$/
 
 /** The incidents a scoped viewer may see: their Apps breaking, nothing else. */
-export const incidents = (list: Incident[], visible: Set<string> | undefined): Incident[] => {
+export const incidents = (list: Incident[], visible: Set<string> | undefined, host?: string): Incident[] => {
 	if (!visible) return list
 	return list.filter(incident => {
 		const named = NAMED.exec(incident.key)
-		return named !== null && admits(visible, named[1])
+		return named !== null && (named[1] === 'cert' ? certificate(visible, named[2], host) : admits(visible, named[2]))
 	})
 }

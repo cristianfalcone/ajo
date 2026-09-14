@@ -22,6 +22,30 @@ Containers share the operator's rootless mapping. Bind mounts and file
 ownership are therefore part of the isolation contract; do not assume different
 container names imply different host identities.
 
+## Admin credentials and App visibility
+
+Deployment tokens name one exact `app:<base>` subject. The requested target's
+environment maps to its App base; a stored token scope is never broadened by
+normalizing it. Authorization requires the same permission in the token and in
+the account's current global or team grants. Changes to membership, claims or
+role permissions take effect on subsequent requests.
+
+The admin's token management is browser-session-only. It fixes the owner to the
+current account and the new credential to `apps:deploy`; a bearer cannot create,
+list or revoke credentials through that screen. Revocation uses the complete
+stored token ID and checks its owner. Identity alone is not an authorization or
+resource filter.
+
+Bearer App reads intersect their current permission with their exact subject.
+The global Host payload and host operations require global authority. A deploy
+permission does not grant lifecycle, configuration, people or restore powers.
+Certificate rows and incidents are mapped from their full domain through the
+validated host suffix; the host's own certificate has no App owner.
+
+The credential contract is integrated through published packages. The
+[roadmap](roadmap.md#deployment-for-external-developers) records the remaining
+HTTP deployment work. Token management adds no bearer HTTP API.
+
 ## Build and boot invariants
 
 The build authenticates inputs, disables network access during assembly,

@@ -17,14 +17,14 @@ importers:
         specifier: workspace:*
         version: link:../admin-host
       ajo-kit:
-        specifier: 0.1.5
-        version: 0.1.5(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))
+        specifier: 0.2.0
+        version: 0.2.0(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))
       ajo-kit-auth:
-        specifier: 0.4.0
-        version: 0.4.0(ajo-kit@0.1.5(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0)))
+        specifier: 0.5.0
+        version: 0.5.0(ajo-kit@0.2.0(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0)))
       ajo-kit-mail:
-        specifier: 0.1.2
-        version: 0.1.2(ajo-kit@0.1.5(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0)))
+        specifier: 0.2.0
+        version: 0.2.0(ajo-kit@0.2.0(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0)))
       ajo-ui-playa:
         specifier: 0.1.1
         version: 0.1.1(ajo@0.1.35)(unocss@66.7.2(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0)))
@@ -521,24 +521,24 @@ packages:
     peerDependencies:
       ajo: ^0.1.35
 
-  ajo-kit-auth@0.4.0:
-    resolution: {integrity: sha512-uur9GScMaGJX8n5w1ECgy+3xCo+Wv6xbr2mM2ya6IOio3U+6N2SpmZLkGCtiEl9KD9qGfK5VILnnIqLZN2bcBw==}
+  ajo-kit-auth@0.5.0:
+    resolution: {integrity: sha512-TwvJAbygl1VkZKJJDBn/UO0M0AivhuGoAa/BF7BFwOgUgYi6dmLEcTPouxc1JK4ZincmHj7mfDWhts7FD9yxrg==}
     engines: {node: '>=22.18.0'}
     peerDependencies:
-      ajo-kit: ^0.1.5
+      ajo-kit: ^0.2.0
 
-  ajo-kit-mail@0.1.2:
-    resolution: {integrity: sha512-0jg8pefyoNyJqGxGaU9/UXB3/hmjXvWvrT0zMFbxR87WqQtLEduyFCy1qKYCg7V3kX3ipoBvYPVL4gAI+gubJQ==}
+  ajo-kit-mail@0.2.0:
+    resolution: {integrity: sha512-tZTjA3nMX5vbAfXuvLTJ5JS5kYJRHr/2TvUVQ7nf0wFY0NvywUE5kgV2Re1ip1BRyvOdGcnEPkT0ofLPEBK3HQ==}
     engines: {node: '>=22.18.0'}
     peerDependencies:
-      ajo-kit: ^0.1.4
+      ajo-kit: ^0.2.0
       nodemailer: ^7.0.0
     peerDependenciesMeta:
       nodemailer:
         optional: true
 
-  ajo-kit@0.1.5:
-    resolution: {integrity: sha512-pEzmkqESWUMTD3U4EB7zA0EcLu3LuuS25Q+8aQAkSHK0t9mgcbZ6l+fVCOK05AwNaTJXaIzqygRZ0uWXNUq0ig==}
+  ajo-kit@0.2.0:
+    resolution: {integrity: sha512-2JO/69DZTlxdEWlg6+JAZHlU63gNrZ+UJpcgQglPz0SyscnkBmzmf2mWHVQwPA68BWDUdi+ft/EHHODBtGDmQQ==}
     engines: {node: '>=22.18.0'}
     hasBin: true
     peerDependencies:
@@ -1623,16 +1623,16 @@ snapshots:
     dependencies:
       ajo: 0.1.35
 
-  ajo-kit-auth@0.4.0(ajo-kit@0.1.5(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))):
+  ajo-kit-auth@0.5.0(ajo-kit@0.2.0(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))):
     dependencies:
-      ajo-kit: 0.1.5(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))
+      ajo-kit: 0.2.0(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))
       argon2: 0.44.0
 
-  ajo-kit-mail@0.1.2(ajo-kit@0.1.5(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))):
+  ajo-kit-mail@0.2.0(ajo-kit@0.2.0(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))):
     dependencies:
-      ajo-kit: 0.1.5(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))
+      ajo-kit: 0.2.0(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))
 
-  ajo-kit@0.1.5(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0)):
+  ajo-kit@0.2.0(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0)):
     dependencies:
       '@types/better-sqlite3': 7.6.13
       ajo: 0.1.35

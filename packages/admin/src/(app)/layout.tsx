@@ -16,6 +16,7 @@ import type { Shell } from './handler'
 // never renders as a disabled item — it simply is not in the list.
 const SECTIONS: { href: string; label: string; icon: string; needs?: string }[] = [
 	{ href: '/', label: 'Host', icon: 'i-lucide-server size-4' },
+	{ href: '/tokens', label: 'Tokens', icon: 'i-lucide-key-round size-4' },
 	{ href: '/people', label: 'People', icon: 'i-lucide-users size-4', needs: 'people:manage' },
 	{ href: '/config', label: 'Configuration', icon: 'i-lucide-settings size-4', needs: 'config:manage' },
 ]
@@ -44,7 +45,7 @@ const Shell: Stateful<LayoutArgs<Shell>> = function* (args) {
 				    same mx-auto max-w-6xl px-6 every <main> uses — one string,
 				    so header and content edges cannot drift apart. */}
 				<div class="mx-auto flex min-h-14 max-w-6xl flex-wrap items-center gap-x-3 gap-y-1 px-6 py-1.5 sm:flex-nowrap sm:py-0">
-				<nav class="flex items-center gap-1" aria-label="Sections">
+				<nav class="flex flex-wrap items-center gap-1" aria-label="Sections">
 						{SECTIONS
 							.filter(section => !section.needs || can(data?.user?.abilities ?? [], section.needs))
 							.map(section => {

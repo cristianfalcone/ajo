@@ -279,20 +279,24 @@ const certs = (): CertsRecord => {
 // The read boundary: the alerts view splits here too — a scoped viewer gets
 // the incidents about their Apps and nothing of the mail channel, which is
 // the operator's to configure and to watch.
-const watchdog = (view: alerts.AlertsView, visible: Set<string> | undefined): Data['alerts'] => {
+const watchdog = (view: alerts.AlertsView, visible: Set<string> | undefined, site?: string): Data['alerts'] => {
 	if (!visible) return view
-	return { ran: view.ran, incidents: scope.incidents(view.incidents, visible) }
+	return { ran: view.ran, incidents: scope.incidents(view.incidents, visible, site) }
 }
 
 export async function page(req: Request): Promise<Data> {
+	// Host identity and metrics require global authority, including for Bearer callers.
+	if (req.token) auth.authorize(req, 'apps:operate')
 	req.track?.('host')
 	const opsText = read(OPS)
 	const visible = await scope.held(req)
+	const host = state()
+	const site = host.kind === 'ok' ? publicName(host.record.hostname) : undefined
 	return {
-		host: state(),
+		host,
 		apps: scope.apps(apps(), visible),
 		ports: scope.ports(ports(), visible),
-		certs: scope.certs(certs(), visible),
+		certs: scope.certs(certs(), visible, site),
 		ops: scope.ops(opsText === undefined ? { kind: 'missing' } : ops.parseOpsResult(opsText), visible),
 		operable: ops.available(),
 		self: {
@@ -304,7 +308,7 @@ export async function page(req: Request): Promise<Data> {
 		load: of('/proc/loadavg', parseLoadavg),
 		uptime: of('/proc/uptime', parseUptime),
 		cpus: of('/proc/cpuinfo', parseCpuCount),
-		alerts: watchdog(live.alerts.view, visible),
+		alerts: watchdog(live.alerts.view, visible, site),
 		live: {
 			step: TICK_MS / 1000,
 			span: SPAN,
@@ -315,7 +319,8 @@ export async function page(req: Request): Promise<Data> {
 	}
 }
 
-export async function head(): Promise<Head> {
+export async function head(req: Request): Promise<Head> {
+	if (req.token) auth.authorize(req, 'apps:operate')
 	const host = state()
 	return { title: host.kind === 'ok' ? `Host · ${host.record.hostname}` : 'Host' }
 }

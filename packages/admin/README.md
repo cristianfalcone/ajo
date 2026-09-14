@@ -35,6 +35,26 @@ Route components render server payloads. Host reads belong in handlers and
 sampling modules. Live changes use ajo-kit's topic/SSE mechanism; browser
 components must not maintain a second host inventory.
 
+## Deployment tokens
+
+The `/tokens` screen lets a signed-in account create and revoke its own
+credentials. Creation selects one App base name, including production, staging
+and previews, and fixes the permission to `apps:deploy` with a 90-day lifetime.
+A global operator may name an App before its first deployment; a team member
+must currently hold deployment permission for that exact App.
+
+The credential appears only in the creation response. Lists contain metadata,
+expiry and last use; revocation remains available after App access is lost.
+Management requires a browser session and refuses bearer credentials, including
+requests that also carry a cookie. Existing lifecycle actions still require
+`apps:operate`.
+
+The admin pins published `ajo-kit` 0.2.0, `ajo-kit-auth` 0.5.0 and
+`ajo-kit-mail` 0.2.0. Their registry integrities match the inspected release
+artifacts, and the workspace installs them with strict peer checks. Apply
+package and project migrations before starting the updated admin. Token-based uploads and
+`kit deploy --token` remain planned in the [roadmap](../../docs/roadmap.md#deployment-for-external-developers).
+
 ## Develop and build
 
 From the repository root:

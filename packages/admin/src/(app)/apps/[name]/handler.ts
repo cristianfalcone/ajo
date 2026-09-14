@@ -138,6 +138,7 @@ export async function page(req: Request): Promise<Detail> {
 	const previewsText = read(PREVIEWS)
 	const hostText = read(STATE)
 	const host = hostText === undefined ? undefined : parseHostState(hostText)
+	const site = host?.kind === 'ok' ? publicName(host.record.hostname) : undefined
 
 	return {
 		name,
@@ -148,10 +149,10 @@ export async function page(req: Request): Promise<Detail> {
 		usage: scope.usage(usageText === undefined ? { kind: 'missing' } : parseUsageState(usageText), visible),
 		images: scope.images(imagesText === undefined ? { kind: 'missing' } : parseImagesState(imagesText), visible),
 		ports: scope.ports(portsText === undefined ? { kind: 'missing' } : parsePortsState(portsText), visible),
-		certs: scope.certs(certsText === undefined ? { kind: 'missing' } : parseCertsState(certsText), visible),
+		certs: scope.certs(certsText === undefined ? { kind: 'missing' } : parseCertsState(certsText), visible, site),
 		backups: scope.backups(backupsText === undefined ? { kind: 'missing' } : parseBackupState(backupsText), visible),
 		previews: scope.previews(previewsText === undefined ? { kind: 'missing' } : parsePreviewsState(previewsText), visible),
-		site: host?.kind === 'ok' ? publicName(host.record.hostname) : undefined,
+		site: !req.token || req.token.subject === null ? site : undefined,
 	}
 }
 

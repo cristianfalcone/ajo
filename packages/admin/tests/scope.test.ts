@@ -45,9 +45,9 @@ writeFileSync(certs, [
 	'result\tready',
 	'reason\t',
 	'cert\tcanary.ajo.dev\tok\tcurrent',
-	'cert\tdemo\tok\tcurrent',
-	'cert\tstaging.demo\tok\trenewed',
-	'cert\tblog\tfailed\tacme_status_403',
+	'cert\tdemo.canary.ajo.dev\tok\tcurrent',
+	'cert\tstaging.demo.canary.ajo.dev\tok\trenewed',
+	'cert\tblog.canary.ajo.dev\tfailed\tacme_status_403',
 	'',
 ].join('\n'))
 
@@ -111,6 +111,13 @@ writeFileSync(images, [
 	'',
 ].join('\n'))
 
+const state = join(dir, 'host.tsv')
+writeFileSync(state, [
+	'schema\tajo.hostimage.state/v1', 'result\tready', 'host_key_type\ted25519',
+	'host_key_fingerprint\tSHA256:scope-test', 'dmi_vendor\tTest', 'hostname\tcanary.ajo.dev',
+	'authorized_key_count\t1', 'growth_occurred\tno', 'filesystem_size_bytes\t1048576', 'reason\t', '',
+].join('\n'))
+process.env.AJO_STATE_FILE = state
 process.env.AJO_OPS_FIFO = wire
 process.env.AJO_APPS_FILE = apps
 process.env.AJO_PORTS_FILE = ports
@@ -219,7 +226,7 @@ test('the certs projection travels partitioned: a name serves only with its App'
 	expect(everything.certs?.kind).toBe('ok')
 	if (everything.certs?.kind === 'ok') {
 		expect(everything.certs.record.certs.map(row => row.name))
-			.toEqual(['canary.ajo.dev', 'demo', 'staging.demo', 'blog'])
+			.toEqual(['canary.ajo.dev', 'demo.canary.ajo.dev', 'staging.demo.canary.ajo.dev', 'blog.canary.ajo.dev'])
 	}
 
 	const mine = await host.page(scoped())
@@ -227,7 +234,7 @@ test('the certs projection travels partitioned: a name serves only with its App'
 	if (mine.certs?.kind === 'ok') {
 		// The environment's cert rides with its App; the host's own certificate
 		// and the foreign App's failure are the operator's alone.
-		expect(mine.certs.record.certs.map(row => row.name)).toEqual(['demo', 'staging.demo'])
+		expect(mine.certs.record.certs.map(row => row.name)).toEqual(['demo.canary.ajo.dev', 'staging.demo.canary.ajo.dev'])
 	}
 })
 
@@ -259,18 +266,18 @@ test('the alerts card splits: incidents by claim, the mail channel operator-only
 	const visible = new Set(['demo'])
 	const kept = scope.incidents([
 		{ key: 'app:staging.demo', title: 'App down', detail: '', since: 1 },
-		{ key: 'cert:demo', title: 'Renewal failing', detail: '', since: 1 },
+		{ key: 'cert:demo.canary.ajo.dev', title: 'Renewal failing', detail: '', since: 1 },
 		{ key: 'preview:abc123.demo', title: 'Preview expiring', detail: '', since: 1 },
 		{ key: 'app:blog', title: 'App down', detail: '', since: 1 },
-		{ key: 'cert:blog', title: 'Renewal failing', detail: '', since: 1 },
+		{ key: 'cert:blog.canary.ajo.dev', title: 'Renewal failing', detail: '', since: 1 },
 		{ key: 'projection:apps', title: 'Projection stale', detail: '', since: 1 },
 		{ key: 'disk', title: 'Disk low', detail: '', since: 1 },
 		{ key: 'memory', title: 'Memory low', detail: '', since: 1 },
 		{ key: 'security', title: 'CVEs pending', detail: '', since: 1 },
 		{ key: 'backup', title: 'Backup overdue', detail: '', since: 1 },
-	], visible)
+	], visible, 'canary.ajo.dev')
 	expect(kept.map(incident => incident.key))
-		.toEqual(['app:staging.demo', 'cert:demo', 'preview:abc123.demo'])
+		.toEqual(['app:staging.demo', 'cert:demo.canary.ajo.dev', 'preview:abc123.demo'])
 
 	// The owner's undefined visibility passes the list untouched.
 	expect(scope.incidents([{ key: 'disk', title: 'Disk low', detail: '', since: 1 }], undefined))

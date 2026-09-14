@@ -125,3 +125,17 @@ test('sign-out destroys the session row, not merely the cookie', async () => {
 	expect(rows).toEqual([])
 	expect(cleared['set-cookie']).toBeTruthy()
 })
+
+test('token management remains reachable without current App grants', () => {
+	const html = render(
+		<Shell params={{}} loading={false}
+			data={{ user: { name: 'Dev', abilities: [] }, path: '/tokens', beat: 1, step: 5 }}>
+			TOKENS
+		</Shell>,
+	)
+
+	expect(html).toMatch(/href="\/tokens"[^>]*aria-current="page"/)
+	expect(html).toContain('>Tokens')
+	expect(html).not.toContain('href="/people"')
+	expect(html).not.toContain('href="/config"')
+})

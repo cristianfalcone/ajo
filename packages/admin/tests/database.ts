@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import * as invitations from '../db/migrations/0001_invitations'
 import * as teams from '../db/migrations/0002_teams'
 import * as invites from '../db/migrations/0003_invites'
+import * as deploy from '../db/migrations/0004_deploy'
 
 const app = fileURLToPath(new URL('../', import.meta.url))
 
@@ -17,6 +18,8 @@ export async function migrate(db: unknown, options: { until?: string } = {}): Pr
 		'node_modules/ajo-kit-auth/dist/migrations/0002_passkeys.js',
 		'node_modules/ajo-kit-auth/dist/migrations/0003_teams.js',
 		'node_modules/ajo-kit-auth/dist/migrations/0004_invites.js',
+		'node_modules/ajo-kit-auth/dist/migrations/0005_integrity.js',
+		'node_modules/ajo-kit-auth/dist/migrations/0006_subjects.js',
 	]) {
 		const migration = await import(/* @vite-ignore */ pathToFileURL(`${app}${path}`).href) as {
 			up: (db: unknown) => Promise<void>
@@ -29,6 +32,7 @@ export async function migrate(db: unknown, options: { until?: string } = {}): Pr
 		['0001_invitations', invitations],
 		['0002_teams', teams],
 		['0003_invites', invites],
+		['0004_deploy', deploy],
 	] as const
 	for (const [name, migration] of project) {
 		await migration.up(db as never)
