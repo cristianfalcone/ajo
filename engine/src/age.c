@@ -8,6 +8,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <psa/crypto.h>
+#include "wipe.h"
 #include "artifact.h"
 #include "modules.h"
 
@@ -28,10 +29,6 @@ static int ajo_age_tested;
 static void ajo_age_stream_nonce(uint8_t nonce[AJO_AGE_AEAD_NONCE_BYTES],
 	uint64_t counter, int final);
 
-static void ajo_age_clear(void *pointer, size_t length) {
-	volatile uint8_t *bytes = pointer;
-	while (length) { bytes[--length] = 0; }
-}
 
 static int ajo_age_error(JSContext *ctx, const char *operation,
 	psa_status_t status) {
@@ -115,7 +112,7 @@ static int ajo_age_recipient(const char *encoded,
 	}
 	if (checksum != 1 || output != AJO_AGE_RECIPIENT_BYTES || bits >= 5 ||
 		(accumulator << (8 - bits)) != 0) {
-		ajo_age_clear(recipient, AJO_AGE_RECIPIENT_BYTES); return -1;
+		ajo_wipe(recipient, AJO_AGE_RECIPIENT_BYTES); return -1;
 	}
 	return 0;
 }
@@ -245,7 +242,7 @@ static int ajo_age_x25519_test(void) {
 	result = status == PSA_SUCCESS && length == sizeof(shared) &&
 		!memcmp(shared, expected, sizeof(shared)) ? 0 : -1;
 done:
-	ajo_age_clear(private_key, sizeof(private_key)); ajo_age_clear(shared, sizeof(shared));
+	ajo_wipe(private_key, sizeof(private_key)); ajo_wipe(shared, sizeof(shared));
 	return result;
 }
 
@@ -261,7 +258,7 @@ static int ajo_age_hkdf_test(JSContext *ctx) {
 		ajo_age_hkdf(ctx, secret, sizeof(secret), salt, sizeof(salt), info,
 			sizeof(info), output, sizeof(output)) == 0 &&
 		!memcmp(output, expected, sizeof(output))) { result = 0; }
-	ajo_age_clear(secret, sizeof(secret)); ajo_age_clear(output, sizeof(output)); return result;
+	ajo_wipe(secret, sizeof(secret)); ajo_wipe(output, sizeof(output)); return result;
 }
 
 static int ajo_age_chacha_test(JSContext *ctx) {
@@ -282,7 +279,7 @@ static int ajo_age_chacha_test(JSContext *ctx) {
 		ajo_age_aead(ctx, key, nonce, additional, sizeof(additional), message,
 			sizeof(message) - 1, output, sizeof(output), &length) == 0 &&
 		length == sizeof(expected) && !memcmp(output, expected, sizeof(output))) { result = 0; }
-	ajo_age_clear(key, sizeof(key)); ajo_age_clear(output, sizeof(output)); return result;
+	ajo_wipe(key, sizeof(key)); ajo_wipe(output, sizeof(output)); return result;
 }
 
 static int ajo_age_stream_nonce_test(void) {
@@ -363,9 +360,9 @@ static int ajo_age_payload(JSContext *ctx, int input, int output,
 	} while (remaining);
 	result = 0;
 done:
-	if (plain) { ajo_age_clear(plain, AJO_AGE_CHUNK_BYTES); }
-	if (sealed) { ajo_age_clear(sealed, AJO_AGE_CHUNK_BYTES + AJO_AGE_TAG_BYTES); }
-	free(plain); free(sealed); ajo_age_clear(nonce, sizeof(nonce)); return result;
+	if (plain) { ajo_wipe(plain, AJO_AGE_CHUNK_BYTES); }
+	if (sealed) { ajo_wipe(sealed, AJO_AGE_CHUNK_BYTES + AJO_AGE_TAG_BYTES); }
+	free(plain); free(sealed); ajo_wipe(nonce, sizeof(nonce)); return result;
 }
 
 static int ajo_age_encrypt(JSContext *ctx,
@@ -418,11 +415,11 @@ static int ajo_age_encrypt(JSContext *ctx,
 		ajo_age_payload(ctx, input, output, payload_key, length) < 0) { goto done; }
 	result = 0;
 done:
-	ajo_age_clear(file_key, sizeof(file_key)); ajo_age_clear(shared, sizeof(shared));
-	ajo_age_clear(salt, sizeof(salt)); ajo_age_clear(wrap_key, sizeof(wrap_key));
-	ajo_age_clear(wrapped, sizeof(wrapped)); ajo_age_clear(header_key, sizeof(header_key));
-	ajo_age_clear(mac, sizeof(mac)); ajo_age_clear(payload_nonce, sizeof(payload_nonce));
-	ajo_age_clear(payload_key, sizeof(payload_key)); ajo_age_clear(zero_nonce, sizeof(zero_nonce));
+	ajo_wipe(file_key, sizeof(file_key)); ajo_wipe(shared, sizeof(shared));
+	ajo_wipe(salt, sizeof(salt)); ajo_wipe(wrap_key, sizeof(wrap_key));
+	ajo_wipe(wrapped, sizeof(wrapped)); ajo_wipe(header_key, sizeof(header_key));
+	ajo_wipe(mac, sizeof(mac)); ajo_wipe(payload_nonce, sizeof(payload_nonce));
+	ajo_wipe(payload_key, sizeof(payload_key)); ajo_wipe(zero_nonce, sizeof(zero_nonce));
 	return result;
 }
 
@@ -502,6 +499,6 @@ done:
 		errno = saved;
 	}
 	if (directory >= 0) { close(directory); }
-	ajo_age_clear(recipient, sizeof(recipient)); free(recipient_text); free(input_path); free(output_path);
+	ajo_wipe(recipient, sizeof(recipient)); free(recipient_text); free(input_path); free(output_path);
 	return result < 0 ? JS_EXCEPTION : JS_UNDEFINED;
 }

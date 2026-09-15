@@ -17,6 +17,7 @@
 #include "loop.h"
 #include "modules.h"
 #include "sha256.h"
+#include "validate.h"
 
 #define AJO_FS_READ_DEFAULT (1024 * 1024)
 /* Binary and text calls share the established 8 MiB per-call allocation bound. */
@@ -59,18 +60,6 @@ static int ajo_fs_fsync(int descriptor) {
 	int result; do { result = fsync(descriptor); } while (result < 0 && errno == EINTR); return result;
 }
 
-static int ajo_fs_path_normalized(const char *path) {
-	const char *segment, *end; size_t length;
-	if (path[0] != '/' || strchr(path, '\\')) { return 0; }
-	if (!path[1]) { return 1; }
-	for (segment = path + 1;; segment = end + 1) {
-		end = strchr(segment, '/'); length = end ? (size_t)(end - segment) : strlen(segment);
-		if (!length || (length == 1 && segment[0] == '.') ||
-			(length == 2 && segment[0] == '.' && segment[1] == '.')) { return 0; }
-		if (!end) { return 1; }
-	}
-}
-
 int ajo_fs_path_value(JSContext *ctx, JSValueConst value, const char *label,
 	char **output) {
 	const char *text; size_t length;
@@ -94,7 +83,7 @@ int ajo_fs_within(const char *root, size_t root_length, const char *path) {
 static AjoFsRoot *ajo_fs_root(JSContext *ctx, AjoFsModule *module,
 	const char *path, const char **relative) {
 	AjoFsRoot *best = NULL; size_t index;
-	if (!ajo_fs_path_normalized(path)) {
+	if (!ajo_validate_absolute_path(path)) {
 		JS_ThrowTypeError(ctx, "filesystem path must be absolute and normalized without '.' or '..'"); return NULL;
 	}
 	for (index = 0; index < module->root_count; index++) {
@@ -192,7 +181,7 @@ static const char *ajo_fs_authority_root(const AjoRuntimeAuthority *authority,
 }
 
 int ajo_fs_require_static_authority(JSContext *ctx, const char *path) {
-	if (!ajo_fs_path_normalized(path)) {
+	if (!ajo_validate_absolute_path(path)) {
 		JS_ThrowTypeError(ctx,
 			"filesystem path must be absolute and normalized without '.' or '..'"); return -1;
 	}
@@ -208,7 +197,7 @@ static int ajo_fs_open_authority(JSContext *ctx, const char *path, int flags,
 	int include_artifact) {
 	const AjoRuntimeAuthority *authority = ajo_app_authority(ctx); AjoFsRoot root = {0};
 	const char *best, *relative; size_t best_length; int fd, saved;
-	if (!ajo_fs_path_normalized(path)) {
+	if (!ajo_validate_absolute_path(path)) {
 		JS_ThrowTypeError(ctx, "filesystem path must be absolute and normalized without '.' or '..'"); return -1;
 	}
 	best = ajo_fs_authority_root(authority, path, include_artifact, &best_length);
@@ -258,7 +247,7 @@ int ajo_fs_open_static_authorized(JSContext *ctx, const char *path, int flags) {
 int ajo_fs_open_parent_authorized(JSContext *ctx, const char *path,
 	const char **base) {
 	char *parent; size_t length; int fd;
-	if (!ajo_fs_path_normalized(path)) {
+	if (!ajo_validate_absolute_path(path)) {
 		JS_ThrowTypeError(ctx, "filesystem path must be absolute and normalized without '.' or '..'"); return -1;
 	}
 	*base = strrchr(path, '/');

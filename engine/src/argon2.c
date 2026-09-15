@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/random.h>
+#include "wipe.h"
 #include "loop.h"
 #include "pool.h"
 #include "modules.h"
@@ -22,12 +23,8 @@ typedef struct {
 	char *phc; JSValue resolve, reject; int verify, match, error;
 } AjoArgon2Job; /* Owns password, PHC storage, and both resolving functions. */
 
-static void ajo_argon2_clear(void *data, size_t length) {
-	volatile uint8_t *bytes = data;
-	while (length) { bytes[--length] = 0; }
-}
 static void ajo_argon2_job_free(JSContext *ctx, AjoArgon2Job *job) {
-	ajo_argon2_clear(job->password, job->password_length); free(job->password); free(job->phc);
+	ajo_wipe(job->password, job->password_length); free(job->password); free(job->phc);
 	JS_FreeValue(ctx, job->resolve); JS_FreeValue(ctx, job->reject); free(job);
 }
 static int ajo_argon2_password(JSContext *ctx, JSValueConst value, AjoArgon2Job *job) {
@@ -71,7 +68,7 @@ static void ajo_argon2_run(void *opaque) {
 			AJO_ARGON2_SALT, AJO_ARGON2_HASH, job->phc, argon2_encodedlen(AJO_ARGON2_TIME,
 			AJO_ARGON2_MEMORY, AJO_ARGON2_PARALLELISM, AJO_ARGON2_SALT, AJO_ARGON2_HASH, Argon2_id));
 	}
-	ajo_argon2_clear(job->password, job->password_length);
+	ajo_wipe(job->password, job->password_length);
 }
 static JSValue ajo_argon2_error(JSContext *ctx, int code, const char *message) {
 	JSValue error = JS_NewError(ctx);

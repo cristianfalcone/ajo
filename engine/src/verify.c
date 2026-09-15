@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <psa/crypto.h>
+#include "wipe.h"
 #include "quickjs.h"
 #include "ed25519.h"
 #include "modules.h"
@@ -26,10 +27,6 @@ typedef struct {
 } AjoVerifyKey; /* Owns handle when kind is EC/RSA; contains the raw public key for OKP. */
 static int ajo_psa_initialized;
 
-static void ajo_verify_clear(void *pointer, size_t length) {
-	volatile uint8_t *bytes = pointer;
-	while (length) { bytes[--length] = 0; }
-}
 static void ajo_verify_bytes_free(JSContext *ctx, AjoVerifyBytes *bytes) {
 	free(bytes->owned); JS_FreeValue(ctx, bytes->value); bytes->value = JS_UNDEFINED;
 }
@@ -304,7 +301,7 @@ JSValue ajo_generate_key_pair(JSContext *ctx, JSValueConst this_value, int argc,
 	}
 	pair = JS_NewObject(ctx); public_value = ajo_ed25519_key(ctx, public_key, NULL);
 	private_value = ajo_ed25519_key(ctx, public_key, seed);
-	ajo_verify_clear(seed, sizeof(seed)); ajo_verify_clear(public_key, sizeof(public_key));
+	ajo_wipe(seed, sizeof(seed)); ajo_wipe(public_key, sizeof(public_key));
 	if (JS_IsException(pair) || JS_IsException(public_value) || JS_IsException(private_value)) { goto failed; }
 	if (ajo_key_set(ctx, pair, "publicKey", public_value) < 0) {
 		public_value = JS_UNDEFINED; goto failed;
@@ -353,7 +350,7 @@ JSValue ajo_sign_message(JSContext *ctx, JSValueConst this_value, int argc,
 	if (code < 0) { JS_ThrowInternalError(ctx, "Ed25519 signing failed internally"); goto done; }
 	result = JS_NewUint8ArrayCopy(ctx, signature, sizeof(signature));
 done:
-	ajo_verify_clear(signature, sizeof(signature));
-	if (seed.owned) { ajo_verify_clear(seed.owned, seed.length); }
+	ajo_wipe(signature, sizeof(signature));
+	if (seed.owned) { ajo_wipe(seed.owned, seed.length); }
 	ajo_verify_bytes_free(ctx, &seed); ajo_verify_bytes_free(ctx, &public_key); return result;
 }
