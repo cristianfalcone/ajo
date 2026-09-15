@@ -40,7 +40,7 @@ operational gaps are narrower than their original design phases.
 | Release for other operators | Partial | Durable signing identity and recovery procedure, distributed verified artifacts, and an independent consumer reproducing the supported install/deploy path. Test keys are not release identities. |
 | Host provisioning | Planned | A supported, repeatable path to import an image and provision a host; automate the currently manual provider/DNS steps only within an explicit scope. |
 | Safe host replacement | Planned | Restore a candidate host, validate it, switch traffic safely and exercise rollback without losing or duplicating writes. Requires complete recovery evidence first. App image rollback does not roll back data or migrations. |
-| Per-App secret management | Implemented; final lifecycle acceptance in progress | Owner session-only administration, CSRF, immutable host requests, correlated results and SSE passed source, browser, native engine and host canonical gates. The combined HostImage passed its build and eight-boot smoke. Its complete real-Podman replacement and recovery exercise remains open; public deployment is pending. |
+| Per-App secret management | Implemented; final local lifecycle accepted | Owner session-only administration, CSRF, immutable host requests, correlated results and SSE passed source, browser, native engine and host canonical gates. The combined HostImage passed its build, eight-boot smoke and real-Podman replacement, rollback, interrupted recovery and reboot exercise. Public deployment is pending. |
 | Custom App domains | Implemented; final local image journey accepted | Root registry, TXT admission, origin checks, ingress/TLS, retirement, Owner session-only configuration and exact App/domain certificate mapping passed local acceptance. The final combined image passed native App routing, reboot and retirement with locally issued certificates. Public DNS/provider/ACME acceptance remains pending. |
 | Unattended operation and degraded recovery | Partial | Observe a successful automatic TLS renewal on an authorized long-lived host; exercise recovery with a degraded host and console-only/no-network conditions. Initial issuance and local failure tests do not close these cases. |
 
@@ -100,11 +100,13 @@ for the supported sequence.
 ### App secrets
 
 The [Secrets screen](../packages/admin/README.md#per-app-secret-replacement) and
-its host protocol are implemented and passed source, browser, native engine and
-canonical checks. The final image's complete replacement and interrupted-recovery
-exercise is still open; a failed fixture run is not successful acceptance.
-Provider deployment follows that result. [Operations](operations.md#replace-app-secrets)
-describes the complete-set replacement and correlated-result workflow.
+its host protocol passed source, browser, native engine and canonical checks.
+On 2026-09-15, the final image passed real-Podman replacement, legacy rollback,
+applied-configuration and APP_URL checks, interrupted recovery, retry and reboot.
+The interruption exercise covers one supervisor cut during replacement; it is not
+an exhaustive fault matrix. Public deployment remains pending.
+[Operations](operations.md#replace-app-secrets) describes the complete-set
+replacement and correlated-result workflow.
 
 ### Backup completion
 
