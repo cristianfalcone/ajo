@@ -180,6 +180,14 @@ case $command_name in
 			*) bad 'unknown importer mode' ;;
 		esac
 		;;
+	app-resume)
+		closed_lock
+		persisted replacing
+		[ "$1" = demo ] && [ -f "$world/container" ] && [ -f "$world/stopped" ] ||
+			bad 'legacy resume did not receive the stopped restored App'
+		[ ! -e "$world/resume-fails" ] || exit 1
+		rm -f "$world/stopped"
+		;;
 	app-launch)
 		closed_lock
 		persisted replacing
@@ -281,13 +289,12 @@ case $command_name in
 				;;
 			'rename demo.ajo-legacy-'*)
 				[ "$3" = demo ] && [ -f "$world/held-container" ] || bad 'invalid legacy restore rename'
-				mv "$world/held-container" "$world/container"; : > "$world/old-restored"
+				mv "$world/held-container" "$world/container"; : > "$world/old-restored"; : > "$world/stopped"
 				;;
 			'stop demo.ajo-legacy-'*)
 				[ -f "$world/held-container" ] || bad 'stopped missing legacy hold'
 				if [ -e "$world/legacy-stop-fails-once" ]; then rm "$world/legacy-stop-fails-once"; exit 125; fi
 				;;
-			'start demo') [ -f "$world/container" ] || bad 'started missing restored legacy container' ;;
 			'unshare rm')
 				[ ! -e "$world/import-alive" ] || bad 'workspace removed before drain'
 				[ "$3" = -rf ] && [ "$4" = -- ] && [ "$5" = "$work" ] ||
@@ -327,7 +334,7 @@ new_case() {
 	for command_name in id date sleep timeout doas sync wget podman; do
 		ln -s "$test_root/mock" "$world/bin/$command_name"
 	done
-	for command_name in app-env app-domain app-boundary app-import port-claim app-launch app-vhost apps-projection images-projection; do
+	for command_name in app-env app-domain app-boundary app-import port-claim app-launch app-resume app-vhost apps-projection images-projection; do
 		ln -s "$test_root/mock" "$world/lib/$command_name"
 	done
 	# All fixed state and executable roots are relocated in this private copy.
@@ -855,5 +862,21 @@ state_is failed legacy_restored
 [ -f "$world/container" ] && [ ! -e "$world/held-container" ] || fail 'legacy rollback did not restore opaque container'
 [ "$(cat "$world/environment")" = candidate ] || fail 'legacy rollback erased desired host configuration'
 jq -e '.legacy == true and .held == "" and .cleaned == true' "$journal" >/dev/null || fail 'legacy rollback journal not recoverable'
+[ "$(grep -c '^app-resume demo$' "$world/calls")" = 1 ] || fail 'legacy rollback bypassed the prepared resume seam'
+! grep -Eq '^podman start([[:space:]]|$)' "$world/calls" || fail 'legacy rollback called podman start directly'
+
+new_case legacy_bootstrap_resume_retry
+existing; : > "$world/legacy"; : > "$world/not-ready"; : > "$world/resume-fails"
+invoke config "$ID" demo
+failure 'failed prepared legacy resume reported success'
+jq -e '.phase == "replacing" and .state == "running" and .detail == "rollback_legacy_start_failed" and .held != ""' "$journal" >/dev/null || fail 'failed prepared resume lost recoverable state'
+[ -f "$world/container" ] && [ -f "$world/stopped" ] || fail 'failed prepared resume lost stopped restored App'
+rm "$world/not-ready" "$world/resume-fails"
+invoke recover
+success 'prepared legacy resume was not retryable'
+state_is interrupted legacy_restored
+[ ! -e "$world/stopped" ] && [ ! -e "$world/held-container" ] || fail 'retry left legacy container stopped or held'
+[ "$(grep -c '^app-resume demo$' "$world/calls")" = 2 ] || fail 'legacy recovery did not retry the prepared resume seam'
+! grep -Eq '^podman start([[:space:]]|$)' "$world/calls" || fail 'legacy recovery called podman start directly'
 
 printf '[ajo] app-deploy host contract tests passed\n'

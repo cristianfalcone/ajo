@@ -158,7 +158,7 @@ port_for_app() {
 	case $port in 80[8-9][0-9]) return 0 ;; *) return 1 ;; esac
 }
 rollback_legacy() {
-	app_exists=0; held_exists=0
+	app_exists=0; held_exists=0; resume_legacy=
 	podman container exists "$app" 9>&- || app_exists=$?
 	podman container exists "$held" 9>&- || held_exists=$?
 	case $app_exists:$held_exists in
@@ -167,6 +167,13 @@ rollback_legacy() {
 			desired=$("$lib/app-env" revision "$app") || return 1
 			hex "$desired" 32 || { detail=rollback_legacy_missing; return 1; }
 			[ "$observed" != "$desired" ] || { detail=rollback_legacy_missing; return 1; }
+			running=$(podman inspect --format '{{.State.Running}}' "$app" 9>&-) ||
+				{ detail=rollback_state_unreadable; return 1; }
+			case $running in
+				true) ;;
+				false) resume_legacy=yes ;;
+				*) detail=rollback_state_unreadable; return 1 ;;
+			esac
 			;;
 		0:0) timeout 60 podman rm -f "$app" 9>&- || { detail=rollback_remove_failed; return 1; } ;;
 		1:0) ;;
@@ -174,7 +181,13 @@ rollback_legacy() {
 	esac
 	if [ "$held_exists" -eq 0 ]; then
 		podman rename "$held" "$app" 9>&- || { detail=rollback_legacy_rename_failed; return 1; }
-		podman start "$app" 9>&- >/dev/null || { detail=rollback_legacy_start_failed; return 1; }
+		resume_legacy=yes
+	fi
+	if [ -n "$resume_legacy" ] &&
+		! timeout 120 "$lib/app-resume" "$app" 9>&- >/dev/null
+	then
+		detail=rollback_legacy_start_failed
+		return 1
 	fi
 	if ! port_for_app || ! answers 15; then detail=rollback_failed; return 1; fi
 	held=

@@ -2414,14 +2414,15 @@ done
 app_deploy=$guest_root/usr/local/libexec/ajo/app-deploy
 [ "$(grep -Ec 'podman[[:space:]]+start([[:space:]]|$)' "$app_resume")" -eq 1 ] ||
 	fail 'app-resume does not own exactly one direct podman start site'
-[ "$(grep -Ec 'podman[[:space:]]+start([[:space:]]|$)' "$app_deploy")" -eq 1 ] ||
-	fail 'app-deploy does not own exactly one legacy rollback start site'
+# Literal helper source under test, not an expansion here.
+# shellcheck disable=SC2016
+grep -Fq 'timeout 120 "$lib/app-resume" "$app" 9>&- >/dev/null' "$app_deploy" ||
+	fail 'legacy rollback bypasses the prepared resume seam'
 direct_start_sites=$(grep -RlE 'podman[[:space:]]+start([[:space:]]|$)' \
 	"$guest_root/usr/local/libexec/ajo" "$guest_root/etc/local.d" | sort) ||
-	fail 'cannot locate the baked podman start entry points'
-expected_start_sites=$(printf '%s\n%s\n' "$app_deploy" "$app_resume" | sort)
-[ -n "$direct_start_sites" ] && [ "$direct_start_sites" = "$expected_start_sites" ] ||
-	fail 'a baked helper outside resume and verified legacy rollback calls podman start'
+	fail 'cannot locate the baked podman start entry point'
+[ "$direct_start_sites" = "$app_resume" ] ||
+	fail 'a baked helper outside app-resume calls podman start'
 if grep -R -Eq 'podman[[:space:]]+restart([[:space:]]|$)' \
 	"$guest_root/usr/local/libexec/ajo" "$guest_root/etc/local.d"
 then
