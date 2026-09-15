@@ -10,10 +10,15 @@
 set -u
 LC_ALL=C
 export LC_ALL
+# shellcheck source=domain.sh
+. /usr/local/libexec/ajo/domain
 
 # Deploy and retirement must never race over the same data leaf or port claim.
 exec 9> /var/lib/ajo-ops/deploy/lock || exit 1
 /bin/busybox flock 9 || exit 1
+# Keep retirement and its full TLS rebuild together under the ingress lock.
+domain_lock || exit 1
+/usr/local/libexec/ajo/app-domain reconcile 9>&- || exit 1
 for journal in /var/lib/ajo-ops/deploy/journals/*.json; do
 	[ -e "$journal" ] || continue
 	# A crashed replacement must be reconciled by the operator agent before
@@ -37,7 +42,7 @@ case $now in
 esac
 
 operator() {
-	/bin/busybox su -s /bin/ash ajo-ops -c "$1" 9>&-
+	/bin/busybox su -s /bin/ash ajo-ops -c "$1" 8>&- 9>&-
 }
 
 rows=

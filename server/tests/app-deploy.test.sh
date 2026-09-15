@@ -100,9 +100,49 @@ case $command_name in
 		[ -f "$world/container" ] || exit 1
 		if [ "$(cat "$world/container")" = "$NEW" ] &&
 			[ -e "$world/not-ready" ]; then exit 1; fi
+		if jq -e '.mode == "config"' "$journal" >/dev/null && [ ! -e "$world/old-restored" ] &&
+			[ "$(cat "$world/environment")" = candidate ] && [ -e "$world/not-ready" ]; then exit 1; fi
 		[ ! -e "$world/old-not-ready" ] || exit 1
 		: > "$world/answered"
 		;;
+	app-env)
+		[ "$(readlink /proc/self/fd/9 2>/dev/null || true)" = "$base/lock" ] || bad 'private helper lost supervisor lock'
+		case $1 in
+			sweep) : ;;
+			prepare)
+				[ "$#" = 4 ] && [ "$2" = "$ID" ] && [ "$3" = demo ] || bad 'snapshot identity changed'
+				[ ! -e "$world/env-invalid" ] || exit 1
+				cp "$world/environment" "$world/before-environment"
+				;;
+			check) [ "$(cat "$world/environment")" = before ] ;;
+			deadline) printf '%s\n' "$((NOW + 120))" ;;
+			legacy) if [ -e "$world/legacy" ]; then printf 'true\n'; else printf 'false\n'; fi ;;
+			revision) printf 'cccccccccccccccccccccccccccccccc\n' ;;
+			install)
+				persisted replacing
+				printf 'candidate\n' > "$world/environment"
+				[ ! -e "$world/env-install-fails" ] || exit 1
+				;;
+			restore)
+				persisted replacing
+				[ ! -e "$world/env-restore-fails" ] || exit 1
+				cp "$world/before-environment" "$world/environment"
+				;;
+			verify) [ "$(cat "$world/environment")" = candidate ] && [ ! -e "$world/env-verify-fails" ] ;;
+			applied) [ "$(cat "$world/environment")" = candidate ] && [ -f "$world/container" ] && [ ! -e "$world/env-applied-fails" ] ;;
+			restored) [ "$(cat "$world/environment")" = before ] && [ ! -e "$world/env-restored-fails" ] ;;
+			project) : ;;
+			publish)
+				if [ -e "$world/fail-config-receipt" ] && jq -e '.phase == "terminal"' "$journal" >/dev/null; then exit 1; fi
+				;;
+			discard)
+				jq -e '.phase == "terminal"' "$journal" >/dev/null || bad 'private snapshot discarded before terminal'
+				rm -f "$world/before-environment"
+				;;
+			*) bad 'unknown environment file operation' ;;
+		esac
+		;;
+	app-domain) closed_lock; [ "$*" = reconcile ] || bad 'unexpected domain helper verb' ;;
 	app-boundary)
 		closed_lock
 		case $1 in
@@ -152,7 +192,14 @@ case $command_name in
 				[ ! -e "$world/launch-fails" ] || exit 1
 				;;
 			"$OLD" | "sha256:$OLD")
-				[ ! -e "$world/rollback-fails" ] || exit 1
+				if [ -e "$world/before-environment" ]; then
+					if jq -e '.mode == "config"' "$journal" >/dev/null && [ "$(cat "$world/environment")" = candidate ]; then
+						[ ! -e "$world/launch-fails" ] || exit 1
+					else
+						[ "$(cat "$world/environment")" = before ] || bad 'previous image launched with candidate environment'
+						[ ! -e "$world/rollback-fails" ] || exit 1
+					fi
+				fi
 				printf '%s\n' "$OLD" > "$world/container"
 				if [ -f "$world/rollback-name" ]; then cat "$world/rollback-name" > "$world/container-name"; fi
 				;;
@@ -173,7 +220,11 @@ case $command_name in
 				if [ -e "$world/exists-error" ]; then
 					rm -f "$world/exists-error"; exit 125
 				fi
-				[ -f "$world/container" ]
+				case $3 in
+					demo) [ -f "$world/container" ] ;;
+					demo.ajo-legacy-$ID) [ -f "$world/held-container" ] ;;
+					*) bad 'foreign container existence query' ;;
+				esac
 				;;
 			'inspect --format')
 				case $3 in
@@ -182,6 +233,8 @@ case $command_name in
 						cat "$world/container"
 						;;
 					'{{.Image}}') cat "$world/container" ;;
+					'{{.State.Running}}') if [ -e "$world/stopped" ]; then printf 'false\n'; else printf 'true\n'; fi ;;
+					*config-revision*) : ;;
 					*Mounts*) cat "$world/mounts" ;;
 					*) bad 'unexpected inspect' ;;
 				esac
@@ -213,13 +266,28 @@ case $command_name in
 					[ "$3" = "localhost/demo:v$NOW" ] || bad 'SSH tag changed'
 				;;
 			'rm -f')
-				persisted replacing
-				[ "$3" = demo ] || bad 'foreign container removed'
-				rm -f "$world/container"
+				case $3 in
+					demo) persisted replacing; rm -f "$world/container" ;;
+					demo.ajo-legacy-$ID) persisted terminal; rm -f "$world/held-container" ;;
+					*) bad 'foreign container removed' ;;
+				esac
 				if [ -e "$world/rm-fails-once" ]; then
 					rm -f "$world/rm-fails-once"; exit 125
 				fi
 				;;
+			'rename demo')
+				[ "$3" = "demo.ajo-legacy-$ID" ] && [ -f "$world/container" ] || bad 'invalid legacy hold rename'
+				mv "$world/container" "$world/held-container"
+				;;
+			'rename demo.ajo-legacy-'*)
+				[ "$3" = demo ] && [ -f "$world/held-container" ] || bad 'invalid legacy restore rename'
+				mv "$world/held-container" "$world/container"; : > "$world/old-restored"
+				;;
+			'stop demo.ajo-legacy-'*)
+				[ -f "$world/held-container" ] || bad 'stopped missing legacy hold'
+				if [ -e "$world/legacy-stop-fails-once" ]; then rm "$world/legacy-stop-fails-once"; exit 125; fi
+				;;
+			'start demo') [ -f "$world/container" ] || bad 'started missing restored legacy container' ;;
 			'unshare rm')
 				[ ! -e "$world/import-alive" ] || bad 'workspace removed before drain'
 				[ "$3" = -rf ] && [ "$4" = -- ] && [ "$5" = "$work" ] ||
@@ -259,7 +327,7 @@ new_case() {
 	for command_name in id date sleep timeout doas sync wget podman; do
 		ln -s "$test_root/mock" "$world/bin/$command_name"
 	done
-	for command_name in app-boundary app-import port-claim app-launch app-vhost apps-projection images-projection; do
+	for command_name in app-env app-domain app-boundary app-import port-claim app-launch app-vhost apps-projection images-projection; do
 		ln -s "$test_root/mock" "$world/lib/$command_name"
 	done
 	# All fixed state and executable roots are relocated in this private copy.
@@ -273,6 +341,7 @@ new_case() {
 		"$NOW" > "$world/var/lib/ajo-state/ports/ports.tsv"
 	: > "$world/calls"
 	: > "$world/mounts"
+	printf 'before\n' > "$world/environment"
 	AJO_TEST_WORLD=$world
 	export AJO_TEST_WORLD
 	journal=$world/var/lib/ajo-ops/deploy/journals/$ID.json
@@ -650,4 +719,141 @@ for age in 3599 3600; do
 		index=$((index + 1))
 	done
 done
+
+new_case config_success
+existing
+invoke config "$ID" demo
+success 'configuration replacement failed'
+state_is succeeded ready
+[ "$(cat "$world/container")" = "$OLD" ] || fail 'configuration changed immutable image'
+[ "$(cat "$world/environment")" = candidate ] || fail 'candidate environment missing'
+[ "$(cat "$world/launched-ops")" = '' ] || fail 'config acquired an operations capability'
+! grep -Eq '^(app-import |port-claim |app-vhost |podman (load|tag|rmi|images|unshare))' "$world/calls" || fail 'config used archive/deploy preparation'
+[ ! -e "$world/before-environment" ] || fail 'confirmed operation retained secret copy'
+invoke config "$ID" demo
+success 'config replay failed after payload deletion'
+[ "$(grep -c '^app-env prepare ' "$world/calls")" = 1 ] || fail 'config replay consumed payload again'
+[ "$(grep -c '^app-launch ' "$world/calls")" = 1 ] || fail 'config replay launched again'
+
+for target in admin host ops bkp backup preview.demo staging.demo; do
+	new_case "config-protected-$target"
+	invoke config "$ID" "$target"
+	failure 'protected configuration target accepted'
+	no_replace
+done
+for fault in stopped env-invalid; do
+	new_case "config-$fault"
+	existing; : > "$world/$fault"
+	invoke config "$ID" demo
+	failure 'invalid configuration target replaced'
+	no_replace
+	[ "$(cat "$world/environment")" = before ] || fail 'refused config changed environment'
+done
+for protected_mount in /var/lib/ajo-ops/requests /var/lib/ajo-bkp /var/lib/ajo-data; do
+	new_case "config-mount-$(printf '%s' "$protected_mount" | tr / -)"
+	existing
+	printf '%s\n' "$world$protected_mount" > "$world/mounts"
+	invoke config "$ID" demo
+	failure 'privileged App configuration accepted'
+	no_replace
+done
+new_case config_host_port
+existing
+sed 's/port\tdemo\t8081/port\tdemo\t8080/' "$world/var/lib/ajo-state/ports/ports.tsv" > "$world/ports"
+mv "$world/ports" "$world/var/lib/ajo-state/ports/ports.tsv"
+invoke config "$ID" demo
+failure 'port8080 configuration accepted'
+no_replace
+
+for fault in env-install-fails launch-fails not-ready env-verify-fails; do
+	new_case "config-$fault"
+	existing; : > "$world/$fault"
+	invoke config "$ID" demo
+	failure 'failed configuration reported success'
+	state_is failed previous_restored
+	[ "$(cat "$world/environment")" = before ] || fail 'failed config did not restore env before image'
+	[ "$(cat "$world/container")" = "$OLD" ] || fail 'failed config did not restore immutable image'
+done
+
+for fault in env-restore-fails rollback-fails old-not-ready env-restored-fails; do
+	new_case "config-recovery-$fault"
+	existing; : > "$world/not-ready"; : > "$world/$fault"
+	invoke config "$ID" demo
+	failure 'unconfirmed rollback reported success'
+	jq -e '.phase == "replacing" and .state == "running" and .environment == true' "$journal" >/dev/null || fail 'unconfirmed rollback became terminal'
+	[ -f "$world/before-environment" ] || fail 'unconfirmed rollback lost undo'
+	cp "$world/calls" "$world/before-recover-calls"
+	invoke recover
+	failure 'recovery ignored persistent rollback failure'
+	jq -e '.phase == "replacing" and .state == "running"' "$journal" >/dev/null || fail 'failed recovery cleared journal'
+	if [ "$fault" = env-restore-fails ]; then
+		[ "$(grep -c '^app-launch ' "$world/calls")" = 1 ] || fail 'previous image launched before env was restored'
+	fi
+	rm "$world/$fault"
+	invoke recover
+	success 'repaired rollback was not recoverable'
+	state_is interrupted previous_restored
+	[ "$(cat "$world/environment")" = before ] && [ "$(cat "$world/container")" = "$OLD" ] || fail 'recovery pair mismatch'
+done
+
+new_case config_unpublished_terminal
+existing; : > "$world/fail-config-receipt"
+invoke config "$ID" demo
+failure 'unpublished config terminal reported confirmed'
+state_is succeeded ready
+[ -f "$world/before-environment" ] || fail 'unpublished terminal lost cleanup ownership'
+[ "$(cat "$world/environment")" = candidate ] || fail 'unpublished terminal guessed rollback'
+rm "$world/fail-config-receipt"
+invoke config "$ID" demo
+success 'terminal config could not be republished'
+[ "$(grep -c '^app-launch ' "$world/calls")" = 1 ] || fail 'receipt repair relaunched candidate'
+[ ! -e "$world/before-environment" ] || fail 'confirmed receipt left private snapshot'
+
+new_case legacy_applied_commit_recovery
+existing; : > "$world/legacy"; : > "$world/env-applied-fails"
+invoke config "$ID" demo
+failure 'failed applied snapshot commit reported success'
+jq -e '.phase == "ready" and .state == "running" and .held != ""' "$journal" >/dev/null || fail 'failed applied commit lost ready recovery state'
+[ -f "$world/held-container" ] || fail 'failed applied commit discarded legacy rollback container'
+rm "$world/env-applied-fails"
+invoke recover
+success 'ready applied snapshot commit did not recover'
+state_is succeeded ready
+[ ! -e "$world/held-container" ] || fail 'recovered applied commit retained legacy container'
+
+new_case legacy_bootstrap_success
+existing; : > "$world/legacy"
+invoke config "$ID" demo
+success 'legacy bootstrap failed'
+state_is succeeded ready
+[ ! -e "$world/held-container" ] || fail 'verified bootstrap retained the old container'
+jq -e '.schema == "ajo.deploy.journal/v3" and .legacy == true and .held == "" and .cleaned == true' "$journal" >/dev/null || fail 'legacy success journal not cleaned'
+
+new_case legacy_bootstrap_hold_failure
+existing; : > "$world/legacy"; : > "$world/legacy-stop-fails-once"
+invoke config "$ID" demo
+failure 'failed legacy hold reported success'
+state_is failed legacy_restored
+[ -f "$world/container" ] && [ ! -e "$world/held-container" ] || fail 'hold failure did not restore opaque container'
+
+new_case legacy_bootstrap_unpublished
+existing; : > "$world/legacy"; : > "$world/fail-config-receipt"
+invoke config "$ID" demo
+failure 'unpublished legacy success reported confirmed'
+jq -e '.state == "succeeded" and .phase == "terminal" and .held != "" and .cleaned == false' "$journal" >/dev/null || fail 'legacy hold lost before terminal publication'
+[ -f "$world/held-container" ] || fail 'unpublished terminal discarded legacy hold early'
+rm "$world/fail-config-receipt"
+invoke config "$ID" demo
+success 'legacy terminal could not finish publication and cleanup'
+[ ! -e "$world/held-container" ] || fail 'published terminal retained legacy hold'
+
+new_case legacy_bootstrap_rollback
+existing; : > "$world/legacy"; : > "$world/not-ready"
+invoke config "$ID" demo
+failure 'unready legacy bootstrap reported success'
+state_is failed legacy_restored
+[ -f "$world/container" ] && [ ! -e "$world/held-container" ] || fail 'legacy rollback did not restore opaque container'
+[ "$(cat "$world/environment")" = candidate ] || fail 'legacy rollback erased desired host configuration'
+jq -e '.legacy == true and .held == "" and .cleaned == true' "$journal" >/dev/null || fail 'legacy rollback journal not recoverable'
+
 printf '[ajo] app-deploy host contract tests passed\n'

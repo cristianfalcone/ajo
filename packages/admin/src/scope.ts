@@ -15,6 +15,7 @@ import type { Incident } from './alerts'
 import type { AppsRecord } from './apps'
 import type { BackupRecord } from './backup'
 import type { CertsRecord } from './certs'
+import type { DomainsRecord } from './domains'
 import type { ImagesRecord } from './images'
 import type { OpsRecord } from './ops'
 import type { PortsRecord } from './ports'
@@ -54,10 +55,12 @@ export async function held(req: Request): Promise<Set<string> | undefined> {
 
 const admits = (visible: Set<string>, name: string) => visible.has(baseOf(name))
 
-// Certificate projections contain full domains. Only the trusted host suffix
-// can map one back to an App; the host certificate itself has no App owner.
-const certificate = (visible: Set<string>, name: string, host?: string) => {
-	if (!host || !name.endsWith(`.${host}`)) return false
+// Generated names use the trusted host suffix. Custom names require an exact
+// active registry association; an unverified registration grants no cert visibility.
+const certificate = (visible: Set<string>, name: string, host?: string, domains?: DomainsRecord) => {
+	if (!host || name === host) return false
+	if (!name.endsWith(`.${host}`)) return domains?.kind === 'ok' &&
+		domains.record.domains.some(row => row.active && row.name === name && visible.has(row.app))
 	const app = name.slice(0, -host.length - 1)
 	return /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?)?$/.test(app) && admits(visible, app)
 }
@@ -82,11 +85,11 @@ export const ports = (record: PortsRecord, visible: Set<string> | undefined): Po
 
 /** The certs projection: a name's cert row travels only with its App. The
  * host's own certificate is the operator's business and matches no claim. */
-export const certs = (record: CertsRecord, visible: Set<string> | undefined, host?: string): CertsRecord => {
+export const certs = (record: CertsRecord, visible: Set<string> | undefined, host?: string, domains?: DomainsRecord): CertsRecord => {
 	if (!visible || record.kind !== 'ok') return record
 	return {
 		...record,
-		record: { ...record.record, certs: record.record.certs.filter(row => certificate(visible, row.name, host)) },
+		record: { ...record.record, certs: record.record.certs.filter(row => certificate(visible, row.name, host, domains)) },
 	}
 }
 
@@ -149,10 +152,10 @@ export const images = (record: ImagesRecord, visible: Set<string> | undefined): 
 const NAMED = /^(app|cert|preview):(.+)$/
 
 /** The incidents a scoped viewer may see: their Apps breaking, nothing else. */
-export const incidents = (list: Incident[], visible: Set<string> | undefined, host?: string): Incident[] => {
+export const incidents = (list: Incident[], visible: Set<string> | undefined, host?: string, domains?: DomainsRecord): Incident[] => {
 	if (!visible) return list
 	return list.filter(incident => {
 		const named = NAMED.exec(incident.key)
-		return named !== null && (named[1] === 'cert' ? certificate(visible, named[2], host) : admits(visible, named[2]))
+		return named !== null && (named[1] === 'cert' ? certificate(visible, named[2], host, domains) : admits(visible, named[2]))
 	})
 }

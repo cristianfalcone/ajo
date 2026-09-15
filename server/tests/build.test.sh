@@ -344,9 +344,20 @@ chown() {
 	# or changing chown cannot pass merely because the fixture already has UID1000.
 	if [ "$#" -eq 2 ]; then
 		case $2 in
+			"$AJO_TEST_GUEST_ROOT/var/lib/ajo-ops/domains")
+				case $1 in 0:0 | 1000:1000) ;; *) return 1 ;; esac
+				printf '%s\t%s\n' "$1" "$2" >> "$deployment_ownership" || return 1
+				return 0
+				;;
 			"$AJO_TEST_GUEST_ROOT/etc/nginx/ajo-admin-uploads.conf" | \
 			"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/app-deploy" | \
-			"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/app-import")
+			"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/app-env" | \
+			"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/app-import" | \
+			"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/app-domain" | \
+			"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/domain" | \
+			"$AJO_TEST_GUEST_ROOT/var/lib/ajo-domains" | \
+			"$AJO_TEST_GUEST_ROOT/var/lib/ajo-ops/domains/results" | \
+			"$AJO_TEST_GUEST_ROOT/var/lib/ajo-state/domains")
 				[ "$1" = '0:0' ] || return 1
 				printf '%s\t%s\n' "$1" "$2" >> "$deployment_ownership" || return 1
 				return 0
@@ -354,6 +365,12 @@ chown() {
 			"$AJO_TEST_GUEST_ROOT/var/lib/ajo-ops/deploy" | \
 			"$AJO_TEST_GUEST_ROOT/var/lib/ajo-ops/deploy/journals" | \
 			"$AJO_TEST_GUEST_ROOT/var/lib/ajo-ops/deploy/results" | \
+			"$AJO_TEST_GUEST_ROOT/var/lib/ajo-ops/deploy/env" | \
+			"$AJO_TEST_GUEST_ROOT/var/lib/ajo-ops/config" | \
+			"$AJO_TEST_GUEST_ROOT/var/lib/ajo-ops/config/private" | \
+			"$AJO_TEST_GUEST_ROOT/var/lib/ajo-ops/config/requests" | \
+			"$AJO_TEST_GUEST_ROOT/var/lib/ajo-ops/config/views" | \
+			"$AJO_TEST_GUEST_ROOT/var/lib/ajo-ops/config/results" | \
 			"$AJO_TEST_GUEST_ROOT/var/lib/ajo-deploy")
 				[ "$1" = '1000:1000' ] || return 1
 				printf '%s\t%s\n' "$1" "$2" >> "$deployment_ownership" || return 1
@@ -1086,7 +1103,7 @@ assert_requested_owner() {
 	[ "$(grep -Fxc "$requested_row" "$deployment_ownership")" = 1 ] ||
 		fail "deployment ownership request is missing or repeated: $requested_path"
 }
-for deployment_helper in app-deploy app-import; do
+for deployment_helper in app-deploy app-import app-domain domain app-env; do
 	installed_helper=$guest_root/usr/local/libexec/ajo/$deployment_helper
 	[ -f "$installed_helper" ] && [ ! -L "$installed_helper" ] ||
 		fail "deployment helper is not a regular file: $deployment_helper"
@@ -1099,6 +1116,12 @@ for deployment_directory in \
 	var/lib/ajo-ops/deploy \
 	var/lib/ajo-ops/deploy/journals \
 	var/lib/ajo-ops/deploy/results \
+	var/lib/ajo-ops/deploy/env \
+	var/lib/ajo-ops/config \
+	var/lib/ajo-ops/config/private \
+	var/lib/ajo-ops/config/requests \
+	var/lib/ajo-ops/config/views \
+	var/lib/ajo-ops/config/results \
 	var/lib/ajo-deploy
 do
 	installed_directory=$guest_root/$deployment_directory
@@ -1107,8 +1130,17 @@ do
 	assert_requested_owner "$installed_directory" 1000:1000
 	assert_owner "$installed_directory" 1000:1000
 	case $deployment_directory in
-		var/lib/ajo-ops/deploy/results) assert_mode "$installed_directory" 755 ;;
+		var/lib/ajo-ops/deploy/results | var/lib/ajo-ops/config/views | var/lib/ajo-ops/config/results) assert_mode "$installed_directory" 755 ;;
 		*) assert_mode "$installed_directory" 700 ;;
+	esac
+done
+
+for domain_directory in var/lib/ajo-domains var/lib/ajo-ops/domains var/lib/ajo-ops/domains/results var/lib/ajo-state/domains; do
+	assert_requested_owner "$guest_root/$domain_directory" 0:0
+	case $domain_directory in
+		var/lib/ajo-ops/domains) assert_requested_owner "$guest_root/$domain_directory" 1000:1000; assert_mode "$guest_root/$domain_directory" 700 ;;
+		var/lib/ajo-domains) assert_mode "$guest_root/$domain_directory" 700 ;;
+		*) assert_mode "$guest_root/$domain_directory" 755 ;;
 	esac
 done
 assert_mode "$guest_root/var/lib/ajo-state/ops" 755
@@ -1182,6 +1214,11 @@ grep -Fq 'refused image_unknown' "$ops_agent" ||
 		fail 'the ops agent activate does not pin the image to the app own repository'
 	grep -Fq "*'/var/lib/ajo-ops/requests'*) ops_flag=--ops ;;" "$ops_agent" ||
 		fail 'the ops agent activate does not copy the capability from the mounts'
+	grep -Fq '$ops_flag --unverified' "$ops_agent" ||
+		fail 'activate can claim an unverified configuration revision'
+	grep -Fq 'if [ "$verified" = true ]; then revision=' \
+		"$guest_root/usr/local/libexec/ajo/app-launch" ||
+		fail 'the launcher does not suppress revisions for unverified activation'
 	grep -Fq 'command_output=$(timeout 300 doas' "$ops_agent" ||
 		fail 'the ops agent does not bound the root security update'
 	grep -Fq '/usr/local/libexec/ajo/security-update)' "$ops_agent" ||
@@ -1244,6 +1281,10 @@ AJO_FAKE_TIMEOUT
 cat > "$ops_fake_bin/doas" <<'AJO_FAKE_DOAS'
 #!/bin/sh
 printf 'doas %s\n' "$*" >> "$AJO_FAKE_OPS_CALLS"
+if [ "$1" = /usr/local/libexec/ajo/app-domain ]; then
+	[ ! -e /proc/self/fd/9 ] || exit 97
+	case $#:$2 in 2:recover | 2:project | 6:request) exit 0 ;; *) exit 97 ;; esac
+fi
 [ "$#" -eq 1 ] &&
 	[ "$1" = /usr/local/libexec/ajo/security-update ] || exit 97
 exec security-update
@@ -1311,7 +1352,7 @@ grep -Fqx "$(printf 'status\trefused')" "$ops_published" ||
 	fail 'the update verb did not publish refused for a malformed App'
 grep -Fqx "$(printf 'detail\tapp_invalid')" "$ops_published" ||
 	fail 'the update verb bypassed the common App grammar'
-assert_ops_calls 'app-deploy recover startup'
+assert_ops_calls 'app-deploy recover startup' 'doas /usr/local/libexec/ajo/app-domain recover'
 
 request_line=$(printf 'ajo.ops.request/v1\tupdate-host-only\tupdate\tadmin')
 run_ops_update "$request_line"
@@ -1319,7 +1360,7 @@ grep -Fqx "$(printf 'status\trefused')" "$ops_published" ||
 	fail 'the update verb did not publish refused for an App'
 grep -Fqx "$(printf 'detail\thost_only')" "$ops_published" ||
 	fail 'the update verb refused an App with the wrong message'
-assert_ops_calls 'app-deploy recover startup' 'app-deploy recover handler'
+assert_ops_calls 'app-deploy recover startup' 'doas /usr/local/libexec/ajo/app-domain recover' 'app-deploy recover handler'
 
 request_line=$(printf 'ajo.ops.request/v1\tupdate-arity\tupdate\thost\textra')
 run_ops_update "$request_line"
@@ -1327,7 +1368,7 @@ grep -Fqx "$(printf 'status\trefused')" "$ops_published" ||
 	fail 'the update verb did not publish refused for an argument'
 grep -Fqx "$(printf 'detail\textra_fields')" "$ops_published" ||
 	fail 'the update verb refused its argument with the wrong message'
-assert_ops_calls 'app-deploy recover startup'
+assert_ops_calls 'app-deploy recover startup' 'doas /usr/local/libexec/ajo/app-domain recover'
 
 AJO_FAKE_UPDATE_OUTPUT='[ajo] security-update: applied two packages
 applied_2_reboot_recommended'
@@ -1345,6 +1386,7 @@ grep -Fqx 'security-update' "$ops_fake_calls" ||
 	fail 'the fake root crossing did not reach security-update'
 assert_ops_calls \
 	'app-deploy recover startup' \
+	'doas /usr/local/libexec/ajo/app-domain recover' \
 	'app-deploy recover handler' \
 	'timeout 300 doas /usr/local/libexec/ajo/security-update' \
 	'doas /usr/local/libexec/ajo/security-update' \
@@ -1357,7 +1399,7 @@ assert_ops_calls 'app-deploy recover startup'
 	fail 'failed startup recovery published an update result'
 AJO_FAKE_RECOVERY_FAIL=handler
 run_ops_update "$request_line" 1
-assert_ops_calls 'app-deploy recover startup' 'app-deploy recover handler'
+assert_ops_calls 'app-deploy recover startup' 'doas /usr/local/libexec/ajo/app-domain recover' 'app-deploy recover handler'
 [ ! -s "$ops_published" ] ||
 	fail 'failed locked recovery published an update result'
 AJO_FAKE_RECOVERY_FAIL=none
@@ -1380,6 +1422,19 @@ grep -Fqx "$(printf 'status\tfailed')" "$ops_published" ||
 grep -Fqx "$(printf 'detail\toutcome_missing')" "$ops_published" ||
 	fail 'an empty security update outcome was not refused by name'
 
+# Domain requests cross the root boundary before the legacy deployment lock.
+request_line=$(printf 'ajo.domain.request/v1\tdomain-add\tadd\tdemo\tproduct.test')
+run_ops_update "$request_line"
+assert_ops_calls 'app-deploy recover startup' 'doas /usr/local/libexec/ajo/app-domain recover' \
+	'doas /usr/local/libexec/ajo/app-domain request domain-add add demo product.test'
+for request_line in \
+	"$(printf 'ajo.domain.request/v1\tdomain-add\tadd\tdemo')" \
+	"$(printf 'ajo.domain.request/v1\tdomain-add\tadd\t\tdemo\tproduct.test')" \
+	"$(printf 'ajo.domain.request/v1\tdomain-add\tadd\tdemo\tproduct.test\textra')"; do
+	run_ops_update "$request_line"
+	assert_ops_calls 'app-deploy recover startup' 'doas /usr/local/libexec/ajo/app-domain recover'
+done
+
 # The one launcher itself: exists, executable, and the ONLY run line in the
 # image -- the agent and deploy.sh both exec it, so a second podman run
 # anywhere here would be a second security posture.
@@ -1389,25 +1444,17 @@ app_launcher=$guest_root/usr/local/libexec/ajo/app-launch
 grep -Fq 'podman run' "$ops_agent" &&
 	fail 'the ops agent runs containers beside the one launcher' || :
 
-bkp_mount_body=$(awk '
-	$0 == "\t--bkp)" { capture = 1 }
+expected_bkp_mount="bkp_mount='--mount type=bind,src=/var/lib/ajo-data,dst=/ajo/data --mount type=bind,src=/var/lib/ajo-bkp,dst=/ajo/bkp --mount type=bind,src=/var/lib/ajo-state/bkp,dst=/ajo/state/bkp '"
+[ "$(grep -Fc "$expected_bkp_mount" "$app_launcher")" -eq 1 ] ||
+	fail 'the backup coordinator capability does not grant exactly its three mounts'
+bkp_branch=$(awk '
+	$0 == "elif [ \"$bkp\" = true ]; then" { capture = 1 }
 	capture { print }
-	capture && $0 == "\t\t;;" { found = 1; exit }
+	capture && $0 == "fi" { found = 1; exit }
 	END { exit found ? 0 : 1 }
 ' "$app_launcher") || fail 'cannot inspect the backup coordinator launcher capability'
-# The exact assignment pins three mounts and nothing else. The state and data
-# defaults are cleared in the same arm, so mount ordering cannot leak the
-# shared state tree or the per-App writable data leaf back into this workload.
-bkp_mount_contract=$(printf '%s\n' "$bkp_mount_body" |
-	sed -n 's/^[[:space:]]*bkp_mount=//p') ||
-	fail 'cannot read the backup coordinator mount contract'
-expected_bkp_mount="'--mount type=bind,src=/var/lib/ajo-data,dst=/ajo/data --mount type=bind,src=/var/lib/ajo-bkp,dst=/ajo/bkp --mount type=bind,src=/var/lib/ajo-state/bkp,dst=/ajo/state/bkp '"
-[ -n "$bkp_mount_contract" ] && [ -n "$expected_bkp_mount" ] &&
-	[ "$bkp_mount_contract" = "$expected_bkp_mount" ] ||
-	fail 'the backup coordinator capability does not grant exactly its three mounts'
 for cleared_mount in state_mount data_mount; do
-	printf '%s\n' "$bkp_mount_body" |
-		grep -Eq "^[[:space:]]*$cleared_mount=$" ||
+	printf '%s\n' "$bkp_branch" | grep -Eq "^[[:space:]]*$cleared_mount=$" ||
 		fail "the backup coordinator capability retains the default $cleared_mount"
 done
 
@@ -1418,7 +1465,7 @@ bkp_combined_status=$?
 set -e
 [ "$bkp_combined_status" -eq 1 ] ||
 	fail 'the launcher accepts --bkp together with --ops'
-grep -Fqx 'app-launch: --ops and --bkp are mutually exclusive' "$stderr_file" ||
+grep -Fqx 'app-launch: capability flags are mutually exclusive' "$stderr_file" ||
 	fail 'the launcher names the mutually exclusive backup capability'
 
 set +e
@@ -1428,8 +1475,32 @@ bkp_malformed_status=$?
 set -e
 [ "$bkp_malformed_status" -eq 1 ] ||
 	fail 'the launcher accepts a malformed --bkp capability'
-grep -Fqx 'app-launch: the only capability flags are --ops and --bkp' "$stderr_file" ||
+grep -Fqx 'app-launch: invalid optional flag' "$stderr_file" ||
 	fail 'the launcher rejects a malformed backup capability for the wrong reason'
+
+set +e
+"$app_launcher" demo.ajo-legacy-prod localhost/demo:v1 --invalid-control \
+	> "$stdout_file" 2> "$stderr_file"
+legacy_valid_status=$?
+set -e
+[ "$legacy_valid_status" -eq 1 ] || fail 'valid legacy-like app control unexpectedly launched'
+grep -Fqx 'app-launch: invalid optional flag' "$stderr_file" ||
+	fail 'a non-hold legacy-like app name was rejected'
+
+set +e
+"$app_launcher" demo.ajo-legacy-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa localhost/demo:v1 --invalid-control \
+	> "$stdout_file" 2> "$stderr_file"
+legacy_hold_status=$?
+set -e
+[ "$legacy_hold_status" -eq 1 ] || fail 'reserved legacy hold name unexpectedly launched'
+grep -Fqx 'app-launch: refusing an invalid app name' "$stderr_file" ||
+	fail 'the exact legacy hold namespace was not reserved'
+for validator in "$app_launcher" "$guest_root/usr/local/libexec/ajo/app-env" "$guest_root/usr/local/libexec/ajo/app-deploy" "$ops_agent"; do
+# Static source expressions must remain literal.
+# shellcheck disable=SC2016
+	grep -Fq '[ "${#hold_suffix}" -eq 32 ]' "$validator" || fail 'legacy hold validation does not require exact id length'
+	grep -Fq '*[!0-9a-f]*' "$validator" || fail 'legacy hold validation does not require lowercase hex id'
+done
 
 # The connect ceremony is the one deliberate podman run beside the launcher:
 # a one-shot, foreground, owner-invoked entry with a narrower posture than
@@ -1543,7 +1614,7 @@ assert_mode "$guest_root/var/lib/ajo-env" 700
 		fail 'the launcher does not hand the env file to podman'
 	grep -Fq "admin) platform_env='--env TRUST_PROXY=true ' ;;" "$app_launcher" ||
 		fail 'the sealed admin launch does not trust its loopback proxy'
-	grep -Fq '$env_flag$platform_env$ops_mount$bkp_mount$state_mount$data_mount--log-driver' "$app_launcher" ||
+	grep -Fq '$env_flag$revision_flag$platform_env$ops_mount$bkp_mount$state_mount$data_mount--log-driver' "$app_launcher" ||
 		fail 'the host-owned admin environment does not override the optional env file'
 	grep -Fq 'must be mode 0600' "$app_launcher" ||
 		fail 'a world-readable env file would still launch'
@@ -1714,9 +1785,11 @@ grep -Fq "\$proxy_add_x_forwarded_for" "$image_subject" "$repo_root"/src/guest/*
 # Exercise the real renderers with only privileged paths/commands relocated.
 # nginx parsing is a separate native gate; these cases verify generated scope.
 http_renderer=$test_root/http-renderer.sh
+printf '%s\n' 'domain_lock() { :; }' 'domain_recover() { :; }' 'domain_load() { :; }' > "$test_root/domain-render.stub"
 function_body render_ingress_site "$guest_subject" > "$test_root/http-renderer.source" ||
 	fail 'cannot extract the HTTP ingress renderer'
 sed -e "s|/etc/nginx|$guest_root/etc/nginx|g" \
+	-e "s|/usr/local/libexec/ajo/domain|$test_root/domain-render.stub|g" \
 	-e "s|/run/nginx|$test_root/render-run|g" \
 	-e "s|/tmp/ajo-nginx-check|$test_root/render-check|g" \
 	-e 's|/bin/busybox chown|render_chown|g' \
@@ -1776,31 +1849,16 @@ grep -Fq 'limit_conn ajo_per_ip 32;' "$test_root/tls-admin.conf" ||
 	fail 'admin TLS lost its connection ceiling'
 rm "$guest_root/etc/nginx/http.d/10-host.conf"
 
-# discard_foreign_tls decides by matching one line of a file another program
-# wrote, so the two have to be pinned together. If renew-cert ever reindents its
-# server_name line, the match stops working and first boot deletes a certificate
-# that belongs to this host on every reboot -- the failure would be a host that
-# quietly serves plain HTTP, blamed on anything but a boot.
+# Foreign-name cleanup parses the same fixed server_name directive renewal
+# writes. Exact registered aliases are covered by the executable domain fixture.
 renew_cert_body=$(cat "$repo_root/src/guest/renew-cert.sh") ||
 	fail 'cannot inspect the sealed image renewal wrapper'
-[ -n "$renew_cert_body" ] ||
-	fail 'sealed image renewal wrapper is empty'
-# shellcheck disable=SC2016
-printf '%s\n' "$renew_cert_body" |
-	grep -Fq '"	server_name $block_name;"' ||
-	fail 'the renewal wrapper no longer writes the server_name line first boot matches'
-# And the host's own block must actually be rendered with the host name, or
-# the runtime file never carries the line discard_foreign_tls matches.
-# shellcheck disable=SC2016
-printf '%s\n' "$renew_cert_body" |
-	grep -Fq 'render_tls_block "$renew_name" 8080' ||
-	fail 'the renewal wrapper does not render the host block first boot matches'
+[ -n "$renew_cert_body" ] || fail 'sealed image renewal wrapper is empty'
 discard_body=$(function_body discard_foreign_tls "$guest_subject") ||
 	fail 'cannot inspect the sealed image foreign TLS discard'
-# shellcheck disable=SC2016
-printf '%s\n' "$discard_body" |
-	grep -Fq 'grep -Fxq "	server_name $applied_hostname;"' ||
-	fail 'first boot no longer matches the server_name line the renewal wrapper writes'
+# shellcheck disable=SC2016 # Assert the literal generated program.
+printf '%s\n' "$discard_body" | grep -Fq 'domain_allowed=$(domain_names)' ||
+	fail 'first boot does not preserve verified custom names'
 # The certificate and the key, not only the block. Leaving the key behind is
 # still duplication, and a later renewal would pick it back up. The whitelist
 # keeps every name strictly under this host: tenant material
@@ -2335,7 +2393,7 @@ EOF
 		fail 'app-resume does not verify its seeded membership'
 	[ "$(grep -Fc '/usr/local/libexec/ajo/app-resume "$app"' "$ops_agent")" -eq 2 ] ||
 		fail 'typed start and restart bypass app-resume'
-	grep -Fq "exec /usr/local/libexec/ajo/app-resume '\$restart_app'" \
+	grep -Fq '/usr/local/libexec/ajo/app-resume "$restart_app" 9>&-' \
 		"$guest_root/etc/local.d/restart-apps.start" ||
 		fail 'boot relaunch bypasses app-resume'
 	grep -Fq '/usr/local/libexec/ajo/app-resume "$app"' \
@@ -2353,17 +2411,19 @@ do
 		fail "a restart caller bypasses app-resume: $direct_restart_caller"
 	fi
 done
+app_deploy=$guest_root/usr/local/libexec/ajo/app-deploy
 [ "$(grep -Ec 'podman[[:space:]]+start([[:space:]]|$)' "$app_resume")" -eq 1 ] ||
-	fail 'app-resume is not the single direct podman start site'
+	fail 'app-resume does not own exactly one direct podman start site'
+[ "$(grep -Ec 'podman[[:space:]]+start([[:space:]]|$)' "$app_deploy")" -eq 1 ] ||
+	fail 'app-deploy does not own exactly one legacy rollback start site'
 direct_start_sites=$(grep -RlE 'podman[[:space:]]+start([[:space:]]|$)' \
-	"$guest_root/usr/local/libexec/ajo" "$guest_root/etc/local.d") ||
-	fail 'cannot locate the baked podman start entry point'
-[ -n "$direct_start_sites" ] && [ "$direct_start_sites" = "$app_resume" ] ||
-	fail 'a baked helper other than app-resume calls podman start'
-if grep -Eq 'podman[[:space:]]+restart([[:space:]]|$)' \
-	"$ops_agent" "$app_resume" \
-	"$guest_root/etc/local.d/restart-apps.start" \
-	"$guest_root/usr/local/libexec/ajo/app-restore"
+	"$guest_root/usr/local/libexec/ajo" "$guest_root/etc/local.d" | sort) ||
+	fail 'cannot locate the baked podman start entry points'
+expected_start_sites=$(printf '%s\n%s\n' "$app_deploy" "$app_resume" | sort)
+[ -n "$direct_start_sites" ] && [ "$direct_start_sites" = "$expected_start_sites" ] ||
+	fail 'a baked helper outside resume and verified legacy rollback calls podman start'
+if grep -R -Eq 'podman[[:space:]]+restart([[:space:]]|$)' \
+	"$guest_root/usr/local/libexec/ajo" "$guest_root/etc/local.d"
 then
 	fail 'a baked lifecycle path still calls podman restart directly'
 fi

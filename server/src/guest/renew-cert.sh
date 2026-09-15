@@ -10,6 +10,23 @@ renew_config=/etc/acme-client.conf
 	exit 2
 }
 
+umask 077
+# shellcheck source=domain.sh
+. /usr/local/libexec/ajo/domain
+domain_lock || exit 1
+[ ! -e "$domain_transaction" ] ||
+	[ "$(/bin/busybox readlink /proc/self/fd/9 2>/dev/null || true)" = /var/lib/ajo-ops/deploy/lock ] || exit 1
+domain_load && domain_current || exit 1
+
+# A caller may request a private, nonce-bound receipt of this exact run. Daily
+# renewal needs no receipt. This is independent of wall-clock resolution.
+renew_attempt=${AJO_DOMAIN_ATTEMPT-}
+unset AJO_DOMAIN_ATTEMPT
+if [ -n "$renew_attempt" ]; then
+	case $renew_attempt in *[!a-f0-9]*) exit 2 ;; esac
+	[ "${#renew_attempt}" -eq 64 ] || exit 2
+fi
+
 renew_name=$(/bin/busybox cat /etc/hostname 2>/dev/null) || renew_name=
 case $renew_name in
 	'' | *[!a-z0-9.-]* | [-.]* | *[-.])
@@ -66,6 +83,19 @@ for app_site in /etc/nginx/http.d/30-app-*.conf; do
 	app_entries="$app_entries$site_name $site_port
 "
 done
+
+# Custom names are admitted by the host registry, never by relaxing the
+# generated-vhost suffix check above. Ports are durable across replacements;
+# a transiently absent container cannot withdraw an already admitted route.
+domain_aliases=$(domain_rows) || exit 1
+while IFS="$(printf '\t')" read -r domain_app_value site_name site_port; do
+	[ -n "$domain_app_value" ] || continue
+	app_names="$app_names $site_name"
+	app_entries="$app_entries$site_name $site_port
+"
+done <<AJO_CUSTOM_DOMAINS
+$domain_aliases
+AJO_CUSTOM_DOMAINS
 
 # One certificate per name this host serves: the host's own (the admin) and
 # one per App -- truly independent, because Apps can belong to different
@@ -203,6 +233,17 @@ if [ -d "$certs_state_dir" ]; then
 	fi
 fi
 
+if [ -n "$renew_attempt" ]; then
+	renew_receipt=$(/bin/busybox mktemp "$domain_root/.renewal.XXXXXX") || exit 1
+	if ! printf 'attempt\t%s\n%s' "$renew_attempt" "$certs_rows" > "$renew_receipt" ||
+		! /bin/busybox chmod 0600 "$renew_receipt" ||
+		! /bin/busybox mv -f "$renew_receipt" "$domain_root/renewal.tsv"; then
+		/bin/busybox rm -f -- "$renew_receipt"
+		printf '[ajo] [error] renew-cert: cannot publish the attempt result\n' >&2
+		exit 1
+	fi
+fi
+
 # The TLS site serves every name whose material actually exists -- a block
 # referencing files that are not there stops nginx from starting, which
 # would take the plain-HTTP refusal down with it. A name whose issuance
@@ -270,9 +311,8 @@ while IFS=' ' read -r site_name site_port; do
 done <<AJO_TLS_APPS
 $app_entries
 AJO_TLS_APPS
-if [ ! -s "$renew_temp" ]; then
-	# No name has material yet: nothing to install, and nothing existing is
-	# touched.
+if [ ! -s "$renew_temp" ] && [ ! -e "$renew_site" ]; then
+	# Failed initial issuance has no site to withdraw and must not reload nginx.
 	/bin/busybox rm -f -- "$renew_temp"
 elif [ -f "$renew_site" ] && /bin/busybox cmp -s "$renew_temp" "$renew_site" &&
 	[ -z "$renew_reload" ]
@@ -295,24 +335,26 @@ else
 	# reaches a reload does not degrade TLS -- it stops nginx, and plain HTTP
 	# goes with it. Undo means the PREVIOUS site when there was one:
 	# last-known-good keeps serving.
-	if ! /usr/sbin/nginx -t >/dev/null 2>&1; then
+	if ! /usr/sbin/nginx -t 8>&- 9>&- >/dev/null 2>&1; then
 		printf '[ajo] [error] renew-cert: the TLS site does not validate, removing it\n' >&2
 		if [ -n "$renew_previous" ]; then
 			/bin/busybox mv -f "$renew_previous" "$renew_site"
 		else
 			/bin/busybox rm -f -- "$renew_site"
 		fi
-		/usr/sbin/nginx -t >/dev/null 2>&1 ||
+		/usr/sbin/nginx -t 8>&- 9>&- >/dev/null 2>&1 ||
 			printf '[ajo] [error] renew-cert: nginx is invalid even without it\n' >&2
 		exit 1
 	fi
 	[ -z "$renew_previous" ] || /bin/busybox rm -f -- "$renew_previous"
-	if ! /usr/sbin/nginx -s reload >/dev/null 2>&1; then
+	if ! /usr/sbin/nginx -s reload 8>&- 9>&- >/dev/null 2>&1; then
 		printf '[ajo] [error] renew-cert: reload failed\n' >&2
 		exit 1
 	fi
 	renew_reload='done'
 fi
+
+domain_project || printf '[ajo] [warning] renew-cert: could not publish domains\n' >&2
 
 if [ -n "$renew_failed" ]; then
 	[ "$renew_reload" = 'done' ] ||

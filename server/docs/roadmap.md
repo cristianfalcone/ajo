@@ -1,6 +1,6 @@
 # Roadmap
 
-Reconciled on 2026-09-14. This is the canonical record of product work,
+Reconciled on 2026-09-15. This is the canonical record of product work,
 release gaps and deferred directions. [Architecture](architecture.md) describes
 what exists; [Operations](operations.md) describes supported commands.
 
@@ -40,8 +40,8 @@ operational gaps are narrower than their original design phases.
 | Release for other operators | Partial | Durable signing identity and recovery procedure, distributed verified artifacts, and an independent consumer reproducing the supported install/deploy path. Test keys are not release identities. |
 | Host provisioning | Planned | A supported, repeatable path to import an image and provision a host; automate the currently manual provider/DNS steps only within an explicit scope. |
 | Safe host replacement | Planned | Restore a candidate host, validate it, switch traffic safely and exercise rollback without losing or duplicating writes. Requires complete recovery evidence first. App image rollback does not roll back data or migrations. |
-| Per-App secret management | Planned | Scoped administration and rotation of App secrets, with storage/encryption policy defined and no secret values in shared projections or logs. Operator-owned environment files and mail configuration already exist. |
-| Custom App domains | Planned | Manage names outside the host's generated App subdomains, including ownership checks, routing, TLS and removal. Generated environment URLs already exist. |
+| Per-App secret management | Local UI, browser, native engine and host canonical gates accepted | Owner session-only administration, CSRF, immutable host requests, correlated results and SSE are accepted with synthetic local fixtures. Real Podman replacement, interrupted cuts/recovery, HostImage, provider and cloud acceptance remain pending. |
+| Custom App domains | Local UI, native engine, host canonical and synthetic image journey accepted | Root registry, TXT admission, origin checks, ingress/TLS, undo/retirement, Owner session-only configuration and active exact App/domain certificate mapping are accepted locally. Real Podman cuts/recovery and the public DNS/ACME/provider path remain separate gates. |
 | Unattended operation and degraded recovery | Partial | Observe a successful automatic TLS renewal on an authorized long-lived host; exercise recovery with a degraded host and console-only/no-network conditions. Initial issuance and local failure tests do not close these cases. |
 
 ### Deployment for external developers
@@ -78,6 +78,25 @@ Remaining checkpoints:
 - Recheck stylesheet injection in the packaged development host: a prior served
   client omitted CSS although the production graph emitted it. This is separate
   from the production App's successful browser/CSS acceptance.
+
+### Custom App domains
+
+The [Domains screen](../packages/admin/README.md#production-domains) requires a
+browser session with global `config:manage`, rejects Bearer credentials even
+beside a cookie, and leaves APP_URL preparation explicit. The host owns state;
+the admin observes correlated private receipts and public active-domain rows.
+
+Local acceptance on 2026-09-15 includes dedicated Alpine protocol/fault tests,
+real BusyBox TXT resolution against a local DNS fixture, the canonical image
+build and eight-boot smoke. A separate three-boot image journey used a native
+App to verify HTTPS routing, reboot persistence, retirement and rejection of
+unknown hosts/SNI. Its ACME issuer and certificates were local stand-ins; the
+separate DNS gate does not make that journey a real public DNS/ACME test.
+
+The updated admin artifact, browser flow and host canonical suite are accepted
+locally. Remaining gates cover real Podman cuts/recovery, a new combined HostImage
+and the authorized provider/public-DNS/real-ACME path. No local gate establishes
+unattended renewal or production deployment.
 
 ### Backup completion
 
@@ -144,3 +163,8 @@ provider experiment are different evidence.
 An implementation task must select a bounded item and acceptance criteria.
 Publication, cloud changes, data-destructive recovery drills and long-running
 live verification need explicit authorization; listing them here does not grant it.
+
+
+## E1 App secrets UI candidate
+
+Source, Node, browser, native engine and host canonical gates accept the Owner session UI and its closed protocol with synthetic local fixtures. Real Podman replacement and interrupted cuts/recovery, HostImage, provider, deployment and cloud acceptance remain pending; this is not a production acceptance.

@@ -1,3 +1,5 @@
+import { DOMAINS, DOMAIN_RESULTS, domains } from '../domain-ops'
+import type { DomainsRecord } from '../domains'
 // Read projections, sample host metrics and publish authenticated live payloads.
 
 import { env, hostname, onShutdown, readText, rssBytes, stat, statfs, uptimeSeconds, watchDirectory, writeAtomic } from 'ajo-admin-host'
@@ -125,7 +127,7 @@ const live = shared.__ajoAdminLive ??= (() => {
 		}, DEBOUNCE_MS)
 		settle.unref?.()
 	}
-	for (const dir of new Set([dirname(STATE), dirname(APPS), dirname(OPS), dirname(DATA), dirname(IMAGES), dirname(PORTS), dirname(CERTS), dirname(CONTAIN), dirname(SECURITY), dirname(PREVIEWS)])) {
+	for (const dir of new Set([dirname(STATE), dirname(APPS), dirname(OPS), dirname(DATA), dirname(IMAGES), dirname(PORTS), dirname(CERTS), dirname(CONTAIN), dirname(SECURITY), dirname(PREVIEWS), dirname(DOMAINS), DOMAIN_RESULTS])) {
 		try {
 			watchDirectory(dir, poke)
 		} catch {
@@ -279,9 +281,9 @@ const certs = (): CertsRecord => {
 // The read boundary: the alerts view splits here too — a scoped viewer gets
 // the incidents about their Apps and nothing of the mail channel, which is
 // the operator's to configure and to watch.
-const watchdog = (view: alerts.AlertsView, visible: Set<string> | undefined, site?: string): Data['alerts'] => {
+const watchdog = (view: alerts.AlertsView, visible: Set<string> | undefined, site?: string, registered?: DomainsRecord): Data['alerts'] => {
 	if (!visible) return view
-	return { ran: view.ran, incidents: scope.incidents(view.incidents, visible, site) }
+	return { ran: view.ran, incidents: scope.incidents(view.incidents, visible, site, registered) }
 }
 
 export async function page(req: Request): Promise<Data> {
@@ -292,11 +294,12 @@ export async function page(req: Request): Promise<Data> {
 	const visible = await scope.held(req)
 	const host = state()
 	const site = host.kind === 'ok' ? publicName(host.record.hostname) : undefined
+	const registered = domains()
 	return {
 		host,
 		apps: scope.apps(apps(), visible),
 		ports: scope.ports(ports(), visible),
-		certs: scope.certs(certs(), visible, site),
+		certs: scope.certs(certs(), visible, site, registered),
 		ops: scope.ops(opsText === undefined ? { kind: 'missing' } : ops.parseOpsResult(opsText), visible),
 		operable: ops.available(),
 		self: {
@@ -308,7 +311,7 @@ export async function page(req: Request): Promise<Data> {
 		load: of('/proc/loadavg', parseLoadavg),
 		uptime: of('/proc/uptime', parseUptime),
 		cpus: of('/proc/cpuinfo', parseCpuCount),
-		alerts: watchdog(live.alerts.view, visible, site),
+		alerts: watchdog(live.alerts.view, visible, site, registered),
 		live: {
 			step: TICK_MS / 1000,
 			span: SPAN,

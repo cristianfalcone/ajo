@@ -18,6 +18,7 @@ const SECTIONS: { href: string; label: string; icon: string; needs?: string }[] 
 	{ href: '/', label: 'Host', icon: 'i-lucide-server size-4' },
 	{ href: '/tokens', label: 'Tokens', icon: 'i-lucide-key-round size-4' },
 	{ href: '/people', label: 'People', icon: 'i-lucide-users size-4', needs: 'people:manage' },
+	{ href: '/domains', label: 'Domains', icon: 'i-lucide-globe size-4', needs: 'config:manage' },
 	{ href: '/config', label: 'Configuration', icon: 'i-lucide-settings size-4', needs: 'config:manage' },
 ]
 

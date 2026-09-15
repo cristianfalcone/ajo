@@ -1,0 +1,169 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { Request, Response } from 'ajo-kit'
+import { afterAll, beforeAll, beforeEach, expect, test, vi } from 'vitest'
+import { migrate } from './database'
+
+const fixture = vi.hoisted(() => ({ wire: '' }))
+vi.mock('ajo-admin-host', async importOriginal => {
+	const host = await importOriginal<typeof import('ajo-admin-host')>()
+	return { ...host, readText: vi.fn(host.readText), writePipe: vi.fn(host.writePipe), stat: vi.fn((path: string) => {
+		const value = host.stat(path)
+		return path === fixture.wire ? { ...value, type: 'fifo' as const } : value
+	}) }
+})
+const dir = mkdtempSync(join(tmpdir(), 'admin-domains-'))
+fixture.wire = join(dir, 'requests')
+mkdirSync(join(dir, 'domains'))
+writeFileSync(fixture.wire, '')
+writeFileSync(join(dir, 'host.tsv'), ['schema\tajo.hostimage.state/v1', 'result\tready', 'host_key_type\ted25519', 'host_key_fingerprint\tSHA256:test', 'dmi_vendor\tTest', 'hostname\tcanary.example.test', 'authorized_key_count\t1', 'growth_occurred\tno', 'filesystem_size_bytes\t1048576', 'reason\t'].join('\n'))
+writeFileSync(join(dir, 'apps.tsv'), ['schema\tajo.apps.state/v2', 'generated\t1800000000', 'result\tready', 'reason\t', ...['blog', 'staging.blog', 'abc.blog', 'admin', 'shop'].map(name => `app\t${name}\tlocalhost/${name}:v1\trunning\t2026-09-15\tUp\t51200\t900`)].join('\n'))
+writeFileSync(join(dir, 'domains.tsv'), ['schema\tajo.domains.state/v1', 'generated\t1800000000', 'result\tready', 'reason\t', 'domain\tblog\tblog.test\tfalse\ttxt_required'].join('\n'))
+writeFileSync(join(dir, 'certs.tsv'), ['schema\tajo.certs.state/v1', 'generated\t1800000000', 'result\tready', 'reason\t', ...['blog.test', 'shop.test', 'canary.example.test'].map(name => `cert\t${name}\tok\tcurrent`)].join('\n'))
+process.env.DATABASE_PATH = ':memory:'
+process.env.APP_URL = 'http://localhost:8080'
+process.env.AJO_TICK_MS = '3600000'
+process.env.AJO_OPS_FIFO = fixture.wire
+process.env.AJO_DOMAINS_FILE = join(dir, 'domains.tsv')
+process.env.AJO_STATE_FILE = join(dir, 'host.tsv')
+process.env.AJO_APPS_FILE = join(dir, 'apps.tsv')
+process.env.AJO_CERTS_FILE = join(dir, 'certs.tsv')
+const database = await import('ajo-kit/database')
+database.connect(':memory:')
+const { db } = await import('../src/data')
+await import('../src/wares')
+const operations = await import('../src/domain-ops')
+const auth = await import('ajo-kit-auth')
+const handler = await import('../src/(app)/domains/handler')
+const { default: wares } = await import('../src/(app)/domains/wares')
+const host = await import('ajo-admin-host')
+const res = () => ({ setHeader: vi.fn() }) as unknown as Response
+const base = (): Request => ({ path: '/domains', originalUrl: '/domains', method: 'POST', headers: {}, body: {}, query: {}, params: {}, track: vi.fn() }) as unknown as Request
+const identity = async (req: Request) => { await auth.wares.session()(req, res(), vi.fn()); return req }
+const browser = async (user: number, body: unknown = {}, authorization?: string) => {
+	const plain = await auth.session.create(user)
+	const response = res()
+	auth.cookie.write(response, plain)
+	const cookie = String(vi.mocked(response.setHeader).mock.calls[0]![1]).split(';')[0]!
+	return identity({ ...base(), body, headers: { cookie, ...(authorization && { authorization }) } })
+}
+const bearer = async (plain: string) => identity({ ...base(), path: '/api/probe', headers: { authorization: `Bearer ${plain}` } })
+let owner: number
+let developer: number
+beforeAll(async () => {
+	await migrate(db())
+	owner = (await db().insertInto('users').values({ email: 'owner@domains.test', name: 'Owner', password: null }).returning('id').executeTakeFirstOrThrow()).id
+	developer = (await db().insertInto('users').values({ email: 'dev@domains.test', name: 'Dev', password: null }).returning('id').executeTakeFirstOrThrow()).id
+	const role = await db().selectFrom('roles').select('id').where('name', '=', 'owner').executeTakeFirstOrThrow()
+	await db().insertInto('members').values({ user: owner, role: role.id }).execute()
+})
+beforeEach(() => { writeFileSync(fixture.wire, ''); vi.clearAllMocks() })
+afterAll(() => rmSync(dir, { recursive: true, force: true }))
+
+test('owner loader tracks host and joins only exact registered certificate names', async () => {
+	const req = await browser(owner)
+	const data = await handler.page(req)
+	expect(data.apps).toEqual(['blog', 'shop'])
+	expect(data.certs.map(row => row.name)).toEqual(['blog.test'])
+	expect(data.operable).toBe(true)
+	expect(req.track).toHaveBeenCalledWith('host')
+	expect(JSON.stringify(data)).not.toContain('challenge')
+	expect(JSON.stringify(data)).not.toContain('APP_URL')
+})
+
+test('every domain entry point refuses anonymous, team, bearer and mixed identities before host I/O', async () => {
+	const broad = await auth.token.create(owner, 'Broad', ['*'])
+	const scoped = await auth.token.create(owner, 'Scoped', ['apps:deploy'], { subject: 'app:blog' })
+	const mixed = await bearer(broad); mixed.session = (await browser(owner)).session
+	const noSession = await browser(owner); delete noSession.session
+	const callers = [base(), await browser(developer), noSession, await bearer(broad), await bearer(scoped), mixed,
+		await browser(owner, {}, `Bearer ${broad}`), await browser(owner, {}, 'Bearer invalid'), await browser(owner, {}, 'Bearer'), await browser(owner, {}, '  bearer invalid')]
+	for (const req of callers) {
+		vi.clearAllMocks()
+		await expect(handler.page(req)).rejects.toHaveProperty('status')
+		await expect(handler.head(req)).rejects.toHaveProperty('status')
+		await expect(handler.actions.request({ ...req, body: { operation: 'add', app: 'blog', domain: 'blog.test' } })).rejects.toHaveProperty('status')
+		expect(() => wares[0]!(req, res(), vi.fn())).toThrow()
+		expect(host.readText).not.toHaveBeenCalled()
+		expect(host.stat).not.toHaveBeenCalled()
+		expect(host.writePipe).not.toHaveBeenCalled()
+	}
+})
+
+test('cookie mutation requires real CSRF proof before the domain action', async () => {
+	const req = await browser(owner, { operation: 'add', app: 'blog', domain: 'blog.test' })
+	for (const headers of [req.headers, { ...req.headers, origin: 'https://foreign.test' }]) {
+		expect(() => auth.wares.csrf({ ...req, headers }, res(), vi.fn())).toThrow()
+	}
+	expect(host.writePipe).not.toHaveBeenCalled()
+	req.headers.origin = 'http://localhost:8080'
+	const next = vi.fn()
+	auth.wares.csrf(req, res(), next)
+	expect(next).toHaveBeenCalledOnce()
+	await handler.actions.request(req)
+	expect(host.writePipe).toHaveBeenCalledOnce()
+})
+
+test('submission writes one bounded tuple and redirects without claiming completion or exposing TXT', async () => {
+	const result = await handler.actions.request(await browser(owner, { operation: 'add', app: 'blog', domain: 'blog.test', challenge: 'ignored' }))
+	const query = new URL(result.redirect, 'http://localhost:8080').searchParams
+	const id = query.get('id')!
+	expect(id).toMatch(/^[a-f0-9]{32}$/)
+	expect(readFileSync(fixture.wire, 'utf8')).toBe(`ajo.domain.request/v1\t${id}\tadd\tblog\tblog.test\n`)
+	expect([...query.keys()].sort()).toEqual(['app', 'domain', 'id', 'operation'])
+	expect(result).not.toHaveProperty('topics')
+	const req = await browser(owner); req.query = Object.fromEntries(query)
+	const waiting = await handler.page(req)
+	expect(waiting.receipt).toEqual({ kind: 'missing' })
+	const now = Math.floor(Date.now() / 1000)
+	const receipt = { schema: 'ajo.domain.result/v1', id, operation: 'add', app: 'blog', domain: 'blog.test', state: 'pending', detail: 'txt_required', challenge: 'b'.repeat(64), generated: now, expires: now + 3600 }
+	writeFileSync(join(dir, 'domains', `${id}.json`), JSON.stringify(receipt))
+	expect((await handler.page(req)).receipt).toEqual({ kind: 'ok', record: receipt })
+	for (const key of ['app', 'domain', 'operation']) {
+		const value = key === 'app' ? 'shop' : key === 'domain' ? 'other.test' : 'check'
+		expect((await handler.page({ ...req, query: { ...req.query, [key]: value } })).receipt).toEqual({ kind: 'invalid' })
+	}
+})
+
+
+test.each([
+	[Object.assign(new Error('cannot resolve filesystem path within declared roots: No such file or directory'), { name: 'InternalError' }), { kind: 'missing' }],
+	[new ReferenceError('filesystem path is outside declared roots'), { kind: 'invalid' }],
+	[Object.assign(new Error('filesystem read failed: I/O error'), { name: 'InternalError' }), { kind: 'invalid' }],
+] as const)('classifies native receipt stat failure without hiding policy or I/O errors', (failure, expected) => {
+	vi.mocked(host.stat).mockImplementationOnce(() => { throw failure })
+	expect(operations.domainReceipt({
+		id: 'a'.repeat(32),
+		operation: 'add',
+		app: 'blog',
+		domain: 'blog.test',
+	}, Math.floor(Date.now() / 1000))).toEqual(expected)
+})
+
+test('receipt paths and result sizes are bounded without listing private results', async () => {
+	const req = await browser(owner)
+	for (const id of ['../outside', 'a/b', ['abc', 'def'], 'a'.repeat(65)]) {
+		vi.clearAllMocks()
+		await expect(handler.page({ ...req, query: { id, app: 'blog', domain: 'blog.test', operation: 'add' } })).rejects.toMatchObject({ status: 400 })
+		expect(host.readText).not.toHaveBeenCalled()
+	}
+	writeFileSync(join(dir, 'domains', 'oversized.json'), 'x'.repeat(2049))
+	const invalid = await handler.page({ ...req, query: { id: 'oversized', app: 'blog', domain: 'blog.test', operation: 'add' } })
+	expect(invalid.receipt).toEqual({ kind: 'invalid' })
+})
+
+test('actions reject reserved namespaces, environments, injection, and unconfirmed retirement', async () => {
+	for (const body of [
+		{ operation: 'add', app: 'blog', domain: 'canary.example.test' },
+		{ operation: 'add', app: 'blog', domain: 'another.canary.example.test' },
+		{ operation: 'add', app: 'staging.blog', domain: 'blog.test' },
+		{ operation: 'add', app: 'admin', domain: 'blog.test' },
+		{ operation: 'add', app: 'blog', domain: 'blog.test\nother' },
+		{ operation: ['add'], app: 'blog', domain: 'blog.test' },
+		{ operation: 'remove', app: 'blog', domain: 'blog.test', confirm: 'other.test' },
+	]) await expect(handler.actions.request(await browser(owner, body))).rejects.toMatchObject({ status: 400 })
+	expect(host.writePipe).not.toHaveBeenCalled()
+	await handler.actions.request(await browser(owner, { operation: 'remove', app: 'blog', domain: 'blog.test', confirm: 'blog.test' }))
+	expect(readFileSync(fixture.wire, 'utf8')).toMatch(/\tremove\tblog\tblog.test\n$/)
+})

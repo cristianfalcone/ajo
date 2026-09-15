@@ -46,7 +46,12 @@ printf '[ajo] non-file destinations are rejected without mutation\n'
 mkdir "$world/bin" "$world/data" "$world/state"
 cat > "$world/bin/podman" <<'PODMAN'
 #!/bin/sh
-exit "${AJO_PROJECTION_FAIL:-0}"
+set -eu
+[ "${AJO_PROJECTION_FAIL:-0}" -eq 0 ] || exit "$AJO_PROJECTION_FAIL"
+if [ "${AJO_PROJECTION_HOLDS:-0}" -eq 1 ] && [ "${1-}" = ps ]; then
+	printf 'demo\tlocalhost/demo:v2\trunning\tcreated\tUp\n'
+	printf 'demo.ajo-legacy-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\tlocalhost/demo:v1\texited\tcreated\tExited\n'
+fi
 PODMAN
 chmod 0755 "$world/bin/podman"
 # Collection is immediate in this fixture; do not retain a timeout watchdog/lock.
@@ -63,8 +68,14 @@ for family in apps data images; do
 		-e "s|/var/lib/ajo-data|$world/data|g" \
 		-e "s|. /usr/local/libexec/ajo/projection.sh|. \"$here/../src/guest/projection.sh\"|" \
 		"$here/../src/guest/$family-projection.sh" > "$world/$family.sh"
+	if [ "$family" = apps ]; then AJO_PROJECTION_HOLDS=1; export AJO_PROJECTION_HOLDS; fi
 	PATH="$world/bin:$PATH" sh "$world/$family.sh" || fail "$family producer failed"
 	projection=$world/state/$family/$family.tsv
+	if [ "$family" = apps ]; then
+		grep -Fq "app$(printf '\t')demo$(printf '\t')" "$projection" || fail 'ordinary App disappeared with hold filtering'
+		! grep -Fq '.ajo-legacy-' "$projection" || fail 'private legacy hold entered shared projection'
+		unset AJO_PROJECTION_HOLDS
+	fi
 	grep -Fqx "result$(printf '\t')ready" "$projection" || fail "$family did not publish ready"
 	[ "$(stat -c '%a' "$projection")" = 644 ] || fail "$family published wrong permissions"
 	if [ "$family" = data ]; then rmdir "$world/data"; fi

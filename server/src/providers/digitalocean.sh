@@ -1427,7 +1427,7 @@ configure_ops_agent() {
 
 	# Receipt leaves are readable through an explicit admin mount; their parent
 	# remains private. Journals and the import workspace never enter that mount.
-	for deploy_directory in deploy deploy/journals deploy/results; do
+	for deploy_directory in deploy deploy/journals deploy/results deploy/env; do
 		deploy_path=$ops_dir/$deploy_directory
 		mkdir -m 0700 "$deploy_path" || die 'cannot create private deployment state'
 		chown 1000:1000 "$deploy_path" || die 'cannot own private deployment state'
@@ -1440,7 +1440,7 @@ configure_ops_agent() {
 	mkdir -m 0700 "$deploy_workspace" || die 'cannot create deployment workspace'
 	chown 1000:1000 "$deploy_workspace" || die 'cannot own deployment workspace'
 	set_guest_directory_mode "$deploy_workspace" 0700
-	for deploy_program in app-deploy app-import; do
+	for deploy_program in app-deploy app-import app-domain domain app-env; do
 		deploy_program_path=$mount_dir/usr/local/libexec/ajo/$deploy_program
 		[ ! -L "$deploy_program_path" ] || die 'guest deployment helper is a symlink'
 		cp "$repo_root/src/guest/$deploy_program.sh" "$deploy_program_path" ||
@@ -1449,6 +1449,30 @@ configure_ops_agent() {
 		set_guest_file_mode "$deploy_program_path" 0755
 		"$BUSYBOX" ash -n "$deploy_program_path" || die 'invalid deployment helper syntax'
 	done
+
+	# Configuration values, request bodies and undo files stay outside App data
+	# and admin backup. Only the request leaf is writable through --ops.
+	for config_directory in config config/private config/requests config/views config/results; do
+		config_path=$ops_dir/$config_directory
+		mkdir -m 0700 "$config_path" || die 'cannot create private App configuration'
+		chown 1000:1000 "$config_path" || die 'cannot own private App configuration'
+		set_guest_directory_mode "$config_path" 0700
+	done
+	set_guest_directory_mode "$ops_dir/config/views" 0755
+	set_guest_directory_mode "$ops_dir/config/results" 0755
+
+	# Domain ownership never enters an App mount. Only correlated results cross
+	# the existing operations capability; their parent remains operator-private.
+	for domain_directory in /var/lib/ajo-domains /var/lib/ajo-ops/domains /var/lib/ajo-ops/domains/results /var/lib/ajo-state/domains; do
+		domain_path=$mount_dir$domain_directory
+		[ ! -e "$domain_path" ] && [ ! -L "$domain_path" ] || die 'guest domain state path is already in use'
+		mkdir -m 0700 "$domain_path" || die 'cannot create guest domain state'
+		chown 0:0 "$domain_path" || die 'cannot own guest domain state'
+		set_guest_directory_mode "$domain_path" 0700
+	done
+	chown 1000:1000 "$mount_dir/var/lib/ajo-ops/domains" || die 'cannot own private domain results parent'
+	set_guest_directory_mode "$mount_dir/var/lib/ajo-ops/domains/results" 0755
+	set_guest_directory_mode "$mount_dir/var/lib/ajo-state/domains" 0755
 
 	ops_state_dir=$mount_dir/var/lib/ajo-state/ops
 	if [ -e "$ops_state_dir" ] || [ -L "$ops_state_dir" ]; then
@@ -2885,6 +2909,10 @@ inspect_guest_directories() {
 	inspect_guest_directory "$mount_dir/usr/local/libexec" 0755 0:0
 	inspect_guest_directory "$mount_dir/usr/local/libexec/ajo" 0755 0:0
 	inspect_guest_directory "$mount_dir/var/lib/ajo" 0700 0:0
+	inspect_guest_directory "$mount_dir/var/lib/ajo-domains" 0700 0:0
+	inspect_guest_directory "$mount_dir/var/lib/ajo-ops/domains" 0700 1000:1000
+	inspect_guest_directory "$mount_dir/var/lib/ajo-ops/domains/results" 0755 0:0
+	inspect_guest_directory "$mount_dir/var/lib/ajo-state/domains" 0755 0:0
 	inspect_guest_directory "$mount_dir/var/lib/ajo-state" 0755 0:0
 	inspect_guest_directory "$mount_dir/var/lib/ajo-state/apps" 0755 1000:1000
 	inspect_guest_directory "$mount_dir/var/lib/ajo-state/backup" 0755 0:0

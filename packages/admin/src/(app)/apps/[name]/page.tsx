@@ -762,6 +762,7 @@ export default ({ data }: PageArgs<Detail>) => !data ? (
 					: null
 			})()}
 		</header>
+		{data.manageSecrets && <a href={`/apps/${data.name}/secrets`} class="self-start underline underline-offset-4">Manage secrets</a>}
 		<Screen data={data} />
 	</main>
 )

@@ -114,6 +114,47 @@ limits, maintain system configuration or apply security fixes. Rootless does
 not make the admin unprivileged: its platform mounts and operations capability
 are broader than a normal tenant's.
 
+## Custom domain ownership
+
+[app-domain.sh](../src/guest/app-domain.sh) owns one exact production domain per
+App. Its private root registry is `/var/lib/ajo-domains/state.json`; a one-hour
+TXT challenge under `_ajo.<domain>` establishes ownership before routing or
+issuance. The exact rendered first TXT string must contain `ajo-domain=<challenge>`;
+additional strings are allowed, but splitting the challenge across strings is not.
+The DNS owner comparison ignores case; the token comparison is exact. Host/generated names, previews and platform workloads are reserved.
+Activation requires the same HTTPS `APP_URL` in the operator environment file
+and the current container. Inspection emits only that setting.
+
+Domain writes hold the deployment lock before the ingress lock. A fixed undo
+record retains the registry, App HTTP block, shared TLS/ACME configuration and
+the domain's certificate/key until validation, reload and durable commit finish.
+Boot and subsequent mutations reconcile interrupted work. Verified ownership
+survives App replacement; renewal uses the persistent port registry, so a
+briefly absent container cannot withdraw TLS. Public active state additionally
+requires the current origin and installed routing/material to match.
+
+The separate `ajo.domain.request/v1` FIFO schema accepts add, check and remove.
+Per-ID results and pending TXT challenges cross only the read-only `--ops`
+mount at `/ajo/ops/domains`. The shared `ajo.domains.state/v1` projection maps
+App to domain and active/detail without challenges. Removing a verified domain
+requires the container to have stopped using that origin first. No operation
+edits environment values, creates DNS records or adds an automatic www alias.
+The admin's [Domains screen](../packages/admin/README.md#production-domains)
+requires a browser session and global `config:manage`, with CSRF protection and
+explicit rejection of Bearer credentials even beside a cookie. It submits an
+exact operation/App/domain tuple, then reads only its correlated private receipt
+on authorized host/SSE updates; it does not store a second registry in SQLite.
+App-scoped certificate rows and incidents admit a custom name only through an
+active exact App/domain association. The UI shows the required origin and
+observed match status without reading environment values; a domain link requires
+both active host state and its exact successful certificate row.
+
+The earlier HostImage and local three-boot native-App routing/reboot/retirement
+journey passed with a local ACME stand-in. Real BusyBox TXT behavior has separate
+local-DNS evidence. The updated native admin and host canonical suite also pass.
+Real Podman cuts/recovery, the new combined HostImage and public DNS/ACME/provider
+acceptance remain pending; these local gates do not establish live deployment.
+
 ## App runtime and code ownership
 
 The admin uses Ajo TSX, ajo-kit loaders/actions, SQLite and Kysely. Route
@@ -165,3 +206,8 @@ remaining end-to-end recovery and operational acceptance work.
 
 See [Security](security.md) for the privilege model and
 [Operations](operations.md) for actual operator commands.
+
+
+## Admin App secrets UI
+
+The admin submits one exclusive 0600 canonical request under `/ajo/ops/config/requests` and sends only schema, attempt ID, and target through the operations FIFO. Read-only views and selected receipts contain names and status, never values or digests. Route SSE tracks `app-config:<target>`.

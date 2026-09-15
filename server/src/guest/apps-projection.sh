@@ -35,6 +35,14 @@ reason	$1"
 apps=$(timeout 45 podman ps --all --sort names --no-trunc \
 	--format '{{.Names}}	{{.Image}}	{{.State}}	{{.CreatedAt}}	{{.Status}}' \
 	2>/dev/null) || degrade podman_unavailable
+apps=$(printf '%s\n' "$apps" | awk -F '\t' '
+	{
+		marker = index($1, ".ajo-legacy-")
+		id = marker ? substr($1, marker + 12) : ""
+		if (marker > 1 && length(id) == 32 && id !~ /[^0-9a-f]/) next
+		print
+	}
+') || degrade apps_filter_failed
 
 printf '%s\n' "$apps" | awk -F '\t' '
 	NF == 0 { next }

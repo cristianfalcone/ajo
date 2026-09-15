@@ -39,8 +39,18 @@ resource filter.
 Bearer App reads intersect their current permission with their exact subject.
 The global Host payload and host operations require global authority. A deploy
 permission does not grant lifecycle, configuration, people or restore powers.
-Certificate rows and incidents are mapped from their full domain through the
-validated host suffix; the host's own certificate has no App owner.
+Generated certificate rows and incidents map through the validated host suffix;
+the host's own certificate has no App owner. A custom certificate or incident
+requires an active registry row whose domain and visible App match exactly.
+Pending registrations, prefixes and guessed suffixes grant no certificate access.
+
+Domain configuration requires a browser session with global `config:manage`
+and CSRF protection. It rejects Bearer credentials even alongside a valid cookie;
+`apps:deploy` grants no domain configuration authority. Authorized loaders read
+only the selected, tuple-bound private receipt; TXT challenges never enter shared
+projections or App-scoped payloads. The host retains registry/TLS authority and
+checks the operator env-file and running container origin. The admin neither
+reads nor changes environment values.
 
 The credential contract is integrated through published packages. The bearer
 upload receiver requires a canonical App scope even for an Owner. Each upload
@@ -142,3 +152,8 @@ production support commitment.
 The [roadmap](roadmap.md#planned-work) distinguishes implemented
 mechanisms from product evidence that remains open. Local tests do not close
 those operational requirements.
+
+
+## App secret non-disclosure
+
+App configuration requires Owner `config:manage`, a browser session, and CSRF. Any Bearer identity or Bearer header is rejected. Secret values are absent from loader data, receipts, URLs, logs, the admin database, and projections; password fields are cleared before awaiting dispatch.

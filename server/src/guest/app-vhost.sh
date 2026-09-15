@@ -7,6 +7,12 @@
 set -eu
 LC_ALL=C
 export LC_ALL
+# shellcheck source=domain.sh
+. /usr/local/libexec/ajo/domain
+umask 077
+domain_lock || exit 1
+[ ! -e "$domain_transaction" ] ||
+	[ "$(/bin/busybox readlink /proc/self/fd/9 2>/dev/null || true)" = /var/lib/ajo-ops/deploy/lock ] || exit 1
 
 app=${1:?usage: app-vhost <app> <port>}
 port=${2:?usage: app-vhost <app> <port>}
@@ -33,6 +39,19 @@ case $host_name in
 		;;
 esac
 app_name=$app.$host_name
+vhost_path=/etc/nginx/http.d/30-app-$app.conf
+case $# in
+	2) ;;
+	3)
+		domain_app "$app" && domain_name "$3" && domain_load && domain_current || exit 1
+		printf '%s' "$domain_state" | jq -e --arg app "$app" --arg name "$3" \
+			'.entries[] | select(.app == $app and .name == $name and .verified)' >/dev/null || exit 1
+		domain_target "$app" && [ "$domain_port" = "$port" ] && domain_origin "$app" "$3" || exit 1
+		app_name=$3
+		vhost_path=/etc/nginx/http.d/40-domain-$app.conf
+		;;
+	*) exit 2 ;;
+esac
 
 # A preview (a dotted name that is not staging) is PRIVATE BY DEFAULT: its
 # server blocks carry a guard nginx enforces before the App ever sees a
@@ -79,7 +98,6 @@ if [ -n "$preview" ]; then
 	/bin/busybox mv -f -- "$guard_temp" "$guard_path"
 fi
 
-vhost_path=/etc/nginx/http.d/30-app-$app.conf
 vhost_temp=$vhost_path.ajo
 
 printf '%s\n' \
@@ -117,14 +135,17 @@ chmod 0644 "$vhost_temp"
 # nginx only includes *.conf, so the candidate is invisible until the move —
 # and the move is what -t judges: on failure the block is withdrawn whole.
 mv -f -- "$vhost_temp" "$vhost_path"
-if ! nginx -t >/dev/null 2>&1; then
+if ! nginx -t 8>&- 9>&- >/dev/null 2>&1; then
 	rm -f -- "$vhost_path"
 	printf 'app-vhost: the rendered block does not validate, removed\n' >&2
 	exit 1
 fi
-nginx -s reload
+nginx -s reload 8>&- 9>&-
 printf 'app-vhost: %s -> 127.0.0.1:%s\n' "$app_name" "$port"
 # The link crosses stdout exactly once, on its way to the person deploying:
 # nothing on the host keeps it outside the 0600 guard file.
 [ -z "$preview" ] ||
 	printf 'preview-link: https://%s/?preview=%s\n' "$app_name" "$secret"
+
+# Publish an origin change immediately after a deployment replaces its App.
+domain_load && domain_project || true

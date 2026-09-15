@@ -1,0 +1,476 @@
+#!/bin/sh
+# Real private-file helper with a local Podman/uid boundary. The VM smoke owns
+# real rootless UID mapping and the App's exact runtime environment values.
+set -eu
+export LC_ALL=C
+case $0 in */*) test_parent=${0%/*} ;; *) test_parent=. ;; esac
+test_dir=$(CDPATH='' cd -- "$test_parent" && pwd -P)
+subject=$test_dir/../src/guest/app-env.sh
+fail() { printf '[ajo] [error] app-env test: %s\n' "$*" >&2; exit 1; }
+umask 077
+test_root=$(mktemp -d /tmp/ajo-env-test.XXXXXX)
+job=
+cleanup() {
+	status=$?
+	trap - EXIT HUP INT TERM
+	if [ -n "$job" ]; then
+		/bin/busybox kill -KILL "-$job" 2>/dev/null || true
+		wait "$job" 2>/dev/null || true
+	fi
+	case $test_root in /tmp/ajo-env-test.*) rm -rf -- "$test_root" ;; *) status=1 ;; esac
+	exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+real_path=$PATH
+AJO_REAL_STAT=$(command -v stat)
+AJO_REAL_JQ=$(command -v jq)
+export AJO_REAL_STAT AJO_REAL_JQ
+ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+NOW=1789387200
+export ID NOW
+cat > "$test_root/mock" <<'MOCK'
+#!/bin/sh
+set -eu
+world=$AJO_ENV_WORLD
+verb=${0##*/}
+# A sentinel can never travel through a subprocess argument or diagnostic.
+case "$*" in *fixture-value-*) exit 97 ;; esac
+case $verb in
+	id) printf '1000\n' ;;
+	date) printf '%s\n' "$NOW" ;;
+	stat)
+		case $2 in
+			%u:%g:%a:%h) printf '1000:1000:%s\n' "$("$AJO_REAL_STAT" -c %a:%h "$3")" ;;
+			%u:%g:%a) printf '1000:1000:%s\n' "$("$AJO_REAL_STAT" -c %a "$3")" ;;
+			*) exec "$AJO_REAL_STAT" "$@" ;;
+		esac
+		;;
+	jq) exec "$AJO_REAL_JQ" "$@" ;;
+	sync)
+		[ "$1" = -f ] || exit 97
+		if [ "$2" = "$world/var/lib/ajo-env" ] && [ -e "$world/fail-env-sync" ]; then exit 1; fi
+		;;
+	podman)
+		[ "$(readlink /proc/self/fd/9 2>/dev/null || true)" != "$world/var/lib/ajo-ops/deploy/lock" ] || exit 97
+		case $1 in
+			unshare) shift; exec "$@" ;;
+			container)
+				[ "$2" = exists ] || exit 97
+				[ -f "$world/container" ]
+				;;
+			inspect) [ ! -f "$world/label" ] || cat "$world/label" ;;
+			*) exit 97 ;;
+		esac
+		;;
+	*) exit 97 ;;
+esac
+MOCK
+chmod 0755 "$test_root/mock"
+new_case() {
+	world=$test_root/$1
+	mkdir -p "$world/bin" "$world/var/lib/ajo-ops/deploy/journals" "$world/var/lib/ajo-ops/deploy/env" \
+		"$world/var/lib/ajo-env" "$world/var/lib/ajo-ops/config/private" \
+		"$world/var/lib/ajo-ops/config/requests" "$world/var/lib/ajo-ops/config/views" "$world/var/lib/ajo-ops/config/results"
+	for command in id date stat sync jq podman; do ln -s "$test_root/mock" "$world/bin/$command"; done
+	sed "s|/var/lib/ajo-|$world/var/lib/ajo-|g" "$subject" > "$world/helper"
+	chmod 0755 "$world/helper"
+	AJO_ENV_WORLD=$world
+	export AJO_ENV_WORLD
+	env=$world/var/lib/ajo-env/demo.env
+	metadata=$world/var/lib/ajo-ops/config/private/demo.json
+	view=$world/var/lib/ajo-ops/config/views/demo.json
+	request=$world/var/lib/ajo-ops/config/requests/$ID.json
+	work=$world/var/lib/ajo-ops/deploy/env/$ID
+	printf '# exact prior bytes\nAPP_URL=https://demo.example\nKEEP=before=literal\nREMOVE=obsolete\n' > "$env"
+	cp "$env" "$world/original.env"
+	exec 9> "$world/var/lib/ajo-ops/deploy/lock"
+	flock 9
+}
+invoke() {
+	status=0
+	PATH=$world/bin:$real_path sh "$world/helper" "$@" > "$world/out" 2> "$world/err" || status=$?
+	if grep -q 'fixture-value-' "$world/out" "$world/err"; then fail 'private value escaped diagnostics'; fi
+}
+success() { [ "$status" -eq 0 ] || fail "$1"; }
+failure() { [ "$status" -ne 0 ] || fail "$1"; }
+request() {
+	jq -n --arg id "$ID" --argjson deadline "$((NOW + 120))" --slurpfile before "$metadata" --slurpfile changes "$world/changes.json" \
+		'{schema:"ajo.env.request/v1",id:$id,target:"demo",actor:"fixture-owner",revision:$before[0].revision,
+		deadline:$deadline,set:$changes[0].set,remove:$changes[0].remove}' > "$world/request-source.json"
+	jq -a -c . "$world/request-source.json" > "$request"
+}
+changes() {
+	jq -n '{set:[{name:"API_KEY",value:("fixture-value-" + "single line \t $ = # quotes \" café 😀  ")},
+		{name:"APP_SECRET",value:("fixture-value-" + ("x" * 32))}],remove:["REMOVE"]}' > "$world/changes.json"
+}
+rewrite() {
+	jq -a -c "$1" "$request" > "$world/rewritten.json"
+	mv "$world/rewritten.json" "$request"
+}
+
+new_case literal
+invoke project demo
+success 'initial private view failed'
+jq -e '.applied == false and (.names | index("APP_URL")) != null' "$view" >/dev/null || fail 'unmanaged env was marked applied'
+changes; request
+invoke prepare "$ID" demo config
+success 'literal request rejected'
+cmp -s "$env" "$world/original.env" || fail 'prepare modified environment'
+invoke install "$ID" demo
+success 'candidate install failed'
+jq -jr '.set[] | .name + "=" + .value + "\n"' "$world/changes.json" > "$world/expected-set.env"
+# Compare actual lines through JSON, so diagnostics never show a differing value.
+jq -Rs 'split("\n") | map(select(length > 0))' "$env" > "$world/actual.json"
+jq -e --slurpfile lines "$world/actual.json" 'all(.set[]; (.name + "=" + .value) as $line | ($lines[0] | index($line)) != null)' "$world/changes.json" >/dev/null || fail 'literal values changed'
+grep -Fxq 'APP_URL=https://demo.example' "$env" || fail 'APP_URL changed'
+! grep -q '^REMOVE=' "$env" || fail 'remove was ignored'
+invoke revision demo
+success 'installed revision unreadable'
+cp "$world/out" "$world/label"
+invoke verify "$ID" demo
+success 'candidate revision did not match'
+invoke applied "$ID" demo
+success 'verified candidate could not commit applied snapshot'
+invoke project demo
+success 'applied private view failed'
+jq -e '.applied == true and (keys == ["applied","generated","names","present","revision","schema","target"])' "$view" >/dev/null || fail 'view exposes values or hashes'
+! grep -q 'fixture-value-' "$view" || fail 'view disclosed value'
+invoke restore "$ID" demo
+success 'restore failed'
+cmp -s "$env" "$world/original.env" || fail 'restore did not preserve exact previous bytes'
+invoke restored "$ID" demo
+failure 'candidate label accepted as restored configuration'
+invoke revision demo; cp "$world/out" "$world/label"
+invoke restored "$ID" demo
+success 'restored file and label mismatch'
+invoke restore "$ID" demo
+success 'second recovery consumed its before snapshot'
+cmp -s "$env" "$world/original.env" || fail 'repeat recovery changed before bytes'
+
+# Validate the whole request before changing even one environment entry.
+for change in \
+	'.revision = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"' \
+	'.deadline = 1789387199' \
+	'.deadline = 1789387321' \
+	'.set += [.set[0]]' \
+	'.remove += ["API_KEY"]' \
+	'.set[0].value = ""' \
+	'.set[0].value = "one\ntwo"' \
+	'.set[0].value = "one\rtwo"' \
+	'.set[0].value = "one\u0000two"' \
+	'.set[0].name = "APP_URL"' \
+	'.remove = ["APP_URL"]' \
+	'.set[0].name = "NODE_ENV"' \
+	'.set[0].name = "HOST"' \
+	'.set[0].name = "PORT"' \
+	'.set[0].name = "TRUST_PROXY"' \
+	'.set[0].name = "DATABASE_PATH"' \
+	'.set[0].name = "AJO_PRIVATE"' \
+	'.set[0].name = "lowercase"' \
+	'.set[0].name = "APP_URL=changed\nINJECT"' \
+	'.set[0].unexpected = true' \
+	'.unexpected = true' \
+	'.set[1].value = "short"' \
+	'.set[1].value = (" " * 64)' \
+	'.set = [range(0;65) | {name:("KEY" + tostring),value:"x"}]' \
+	'.set[0].value = ("x" * 65536)'
+do
+	new_case "reject-$(printf '%s' "$change" | cksum | cut -d ' ' -f 1)"
+	invoke project demo; success 'fixture revision unavailable'
+	changes; request; rewrite "$change"
+	invoke prepare "$ID" demo config
+	failure 'invalid request accepted'
+	cmp -s "$env" "$world/original.env" || fail 'invalid request changed env'
+	invoke discard "$ID" demo
+	success 'refused payload cleanup failed'
+	[ ! -e "$request" ] && [ ! -e "$work" ] || fail 'refused private bytes retained'
+done
+
+# Every consumer is bound to the one canonical JSON document admitted above.
+for shape in protected-url stale-revision short-app-secret; do
+	new_case "multiple-$shape"
+	invoke project demo; success 'multiple-document setup failed'; changes; request
+	cp "$request" "$world/valid.json"
+	case $shape in
+		protected-url) jq -a -c '.deadline = "" | .set = [{name:"APP_URL",value:"https://other.invalid"}] | .remove = []' "$world/valid.json" > "$world/first.json" ;;
+		stale-revision) jq -a -c '.deadline = "" | .revision = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" | .set = [{name:"KEEP",value:"stale-request"}] | .remove = []' "$world/valid.json" > "$world/first.json" ;;
+		short-app-secret) jq -a -c '.deadline = "" | .set = [{name:"APP_SECRET",value:"short"}] | .remove = []' "$world/valid.json" > "$world/first.json" ;;
+	esac
+	cat "$world/first.json" "$world/valid.json" > "$request"
+	invoke prepare "$ID" demo config
+	failure 'multiple JSON documents were accepted'
+	cmp -s "$env" "$world/original.env" || fail 'rejected stream changed effective env'
+done
+
+for shape in symlink hardlink public fifo invalid-utf8 duplicate-json noncanonical extra-payload; do
+	new_case "$shape"
+	invoke project demo; changes; request
+	case $shape in
+		symlink) mv "$request" "$world/link-target"; ln -s "$world/link-target" "$request" ;;
+		hardlink) ln "$request" "$world/link-target" ;;
+		public) chmod 0644 "$request" ;;
+		fifo) rm "$request"; mkfifo "$request" ;;
+		invalid-utf8) printf '\377' >> "$request" ;;
+		duplicate-json) sed 's/"actor":"fixture-owner"/"actor":"fixture-owner","actor":"fixture-owner"/' "$request" > "$world/duplicate"; mv "$world/duplicate" "$request" ;;
+		noncanonical) printf ' ' >> "$request" ;;
+		extra-payload) for extra in 1 2 3 4; do cp "$request" "${request%/*}/$extra.json"; done ;;
+	esac
+	invoke prepare "$ID" demo config
+	failure 'unsafe request file accepted'
+	cmp -s "$env" "$world/original.env" || fail 'unsafe file changed env'
+done
+
+for shape in bare duplicate invalid-utf8 cr public hardlink symlink too-large; do
+	new_case "env-$shape"
+	case $shape in
+		bare) printf 'AMBIENT\n' >> "$env" ;;
+		duplicate) printf 'KEEP=duplicate\n' >> "$env" ;;
+		invalid-utf8) printf 'BAD=\377\n' >> "$env" ;;
+		cr) printf 'BAD=one\rtwo\n' >> "$env" ;;
+		public) chmod 0644 "$env" ;;
+		hardlink) ln "$env" "$world/env-link" ;;
+		symlink) mv "$env" "$world/env-link"; ln -s "$world/env-link" "$env" ;;
+		too-large) head -c 65537 /dev/zero > "$env" ;;
+	esac
+	invoke prepare "$ID" demo deploy
+	failure 'unsafe current env accepted'
+done
+
+new_case absent
+rm "$env"
+invoke prepare "$ID" demo deploy
+success 'absent deployment configuration rejected'
+invoke install "$ID" demo
+success 'absent candidate install failed'
+[ ! -e "$env" ] || fail 'absence became an empty file'
+invoke restore "$ID" demo
+success 'absent snapshot restore failed'
+[ ! -e "$env" ] || fail 'absence was not restored'
+invoke discard "$ID" demo
+invoke project demo; changes; request
+invoke prepare "$ID" demo config; success 'new configuration against absent env failed'
+invoke install "$ID" demo; success 'new configuration install failed'
+[ -f "$env" ] || fail 'candidate file absent'
+invoke restore "$ID" demo; success 'new configuration rollback failed'
+[ ! -e "$env" ] || fail 'new configuration rollback did not restore absence'
+
+new_case managed_without_snapshot
+: > "$world/container"
+invoke project demo; success 'managed ambiguity setup projection failed'
+invoke revision demo; success 'managed ambiguity revision unavailable'; cp "$world/out" "$world/label"
+cp "$world/label" "$world/managed-label"
+printf 'SSH_EDIT=desired\n' >> "$env"
+cp "$env" "$world/desired.env"
+invoke prepare "$ID" demo deploy
+failure 'labeled App without applied snapshot was accepted as legacy'
+cmp -s "$env" "$world/desired.env" || fail 'managed ambiguity rejection erased desired SSH edit'
+cmp -s "$world/label" "$world/managed-label" || fail 'managed ambiguity rejection changed applied label'
+
+new_case legacy_bootstrap
+: > "$world/container"
+invoke prepare "$ID" demo deploy; success 'unlabeled legacy App could not prepare bootstrap'
+invoke legacy "$ID" demo; success 'legacy snapshot flag unavailable'
+[ "$(cat "$world/out")" = true ] || fail 'unlabeled existing App was not marked legacy'
+invoke install "$ID" demo; success 'legacy candidate install failed'
+invoke revision demo; success 'legacy candidate revision unavailable'; cp "$world/out" "$world/label"
+invoke verify "$ID" demo; success 'legacy candidate verification failed'
+invoke applied "$ID" demo; success 'verified legacy bootstrap did not seed applied state'
+[ -f "$world/var/lib/ajo-ops/config/private/demo.applied.env" ] &&
+	[ -f "$world/var/lib/ajo-ops/config/private/demo.applied.json" ] || fail 'legacy applied pair missing'
+invoke project demo; success 'legacy projection failed after bootstrap'
+jq -e '.applied == true' "$view" >/dev/null || fail 'verified bootstrap remained unapplied'
+
+new_case restore_barrier
+invoke project demo; changes; request
+invoke prepare "$ID" demo config; success 'prepare failed'
+invoke install "$ID" demo; success 'install failed'
+: > "$world/fail-env-sync"
+invoke restore "$ID" demo
+failure 'failed restore directory barrier was accepted'
+[ -f "$work/before.env" ] || fail 'failed barrier consumed undo'
+rm "$world/fail-env-sync"
+invoke restore "$ID" demo
+success 'restore could not recover after failed barrier'
+cmp -s "$env" "$world/original.env" || fail 'recovery failed to restore before bytes'
+
+new_case external_edit
+invoke project demo; changes; request
+invoke prepare "$ID" demo config; success 'prepare failed'
+printf 'EXTERNAL=changed\n' > "$env"
+cp "$env" "$world/external.env"
+invoke install "$ID" demo
+failure 'changed authoritative env silently overwritten'
+cmp -s "$env" "$world/external.env" || fail 'failed install overwrote external edit'
+invoke project demo
+success 'external change view unavailable'
+jq -e '.applied == false and .names == ["EXTERNAL"]' "$view" >/dev/null || fail 'external edit appears applied'
+
+# A deployment keeps desired SSH edits separate from the one configuration
+# proven to belong to the running container, so rollback restores the real pair.
+new_case prior_applied_pair
+invoke project demo; invoke revision demo; cp "$world/out" "$world/label"; : > "$world/container"
+invoke prepare "$ID" demo deploy
+success 'matching applied pair rejected'
+invoke verify "$ID" demo; success 'matching deployment verification failed'
+invoke applied "$ID" demo; success 'verified deployment did not retain its applied snapshot'
+invoke discard "$ID" demo; success 'matching snapshot cleanup failed'
+printf 'SSH_EDIT=desired\n' >> "$env"
+cp "$env" "$world/desired.env"
+invoke prepare "$ID" demo deploy
+success 'desired SSH edit could not use the applied rollback pair'
+cmp -s "$work/before.env" "$world/original.env" || fail 'rollback snapshot used desired bytes'
+cmp -s "$work/candidate.env" "$world/desired.env" || fail 'deployment candidate lost desired SSH bytes'
+invoke check "$ID" demo; success 'desired deploy candidate failed the supervisor precheck'
+printf 'LATE_EDIT=must-not-be-overwritten\n' >> "$env"
+invoke install "$ID" demo; failure 'late SSH edit after deploy precheck was overwritten'
+cp "$world/desired.env" "$env"
+invoke check "$ID" demo; success 'restored desired deploy candidate failed precheck'
+desired_identity=$(stat -c %d:%i:%Y:%Z "$env")
+invoke install "$ID" demo; success 'desired candidate install failed'
+[ "$(stat -c %d:%i:%Y:%Z "$env")" = "$desired_identity" ] || fail 'deploy install rewrote an unchanged desired candidate'
+cmp -s "$env" "$world/desired.env" || fail 'deploy install changed desired candidate bytes'
+invoke restore "$ID" demo; success 'applied rollback restore failed'
+cmp -s "$env" "$world/original.env" || fail 'rollback did not restore applied bytes'
+invoke restored "$ID" demo; success 'restored applied label was rejected'
+new_case activate_unverified
+invoke project demo; invoke revision demo; cp "$world/out" "$world/label"; : > "$world/container"
+invoke prepare "$ID" demo deploy; success 'activate setup prepare failed'
+invoke verify "$ID" demo; success 'activate setup verify failed'
+invoke applied "$ID" demo; success 'activate setup applied commit failed'
+invoke discard "$ID" demo; success 'activate setup cleanup failed'
+printf 'SSH_EDIT=pending-before-activate\n' >> "$env"
+invoke project demo; success 'pending activation projection failed'
+rm "$world/label"
+invoke project demo; success 'unverified activation projection failed'
+jq -e '.applied == false' "$view" >/dev/null || fail 'unverified activation promoted pending configuration'
+invoke prepare "$ID" demo deploy; success 'post-activate deployment could not bootstrap safely'
+invoke legacy "$ID" demo; success 'post-activate bootstrap flag unavailable'
+[ "$(cat "$world/out")" = true ] || fail 'unverified activation became rollback authority'
+invoke discard "$ID" demo; success 'post-activate bootstrap cleanup failed'
+
+new_case orphan
+invoke project demo; changes; request
+# The sweep never reads values. A journal reserves its source even after expiry.
+touch -t 202001010000 "$request"
+printf '{}\n' > "$world/var/lib/ajo-ops/deploy/journals/$ID.json"
+invoke sweep; success 'journal-owned request sweep failed'
+[ -f "$request" ] || fail 'sweep deleted a journal-owned payload'
+rm "$world/var/lib/ajo-ops/deploy/journals/$ID.json"
+invoke sweep; success 'orphan request sweep failed'
+[ ! -e "$request" ] || fail 'expired unadmitted payload survived'
+for opening in 1 2; do
+	new_case "fifo-open-$opening"
+	invoke project demo; success 'initial revision projection'
+	changes; request
+	AJO_FIFO_OPEN=$opening
+	export AJO_FIFO_OPEN
+	# First-open race: stat reports the regular leaf, then the publisher swaps
+	# it before the copy process can perform its first open. This also targets
+	# a proposed descriptor open, which must have its own effective timeout.
+	rm "$world/bin/stat"
+	cat > "$world/bin/stat" <<'STAT'
+#!/bin/sh
+set -eu
+world=$AJO_ENV_WORLD
+source=$world/var/lib/ajo-ops/config/requests/$ID.json
+case $2 in
+	%u:%g:%a:%h) printf '1000:1000:%s\n' "$(/bin/busybox stat -c %a:%h "$3")" ;;
+	%u:%g:%a) printf '1000:1000:%s\n' "$(/bin/busybox stat -c %a "$3")" ;;
+	*) /bin/busybox stat "$@" ;;
+esac
+if [ "$AJO_FIFO_OPEN" = 1 ] && [ "$2" = '%d:%i:%u:%g:%a:%h:%s:%Y:%Z' ] &&
+	[ "$3" = "$source" ] && [ ! -e "$world/raced" ]; then
+	mv "$source" "$world/request-before-race"
+	mkfifo -m 0600 "$source"
+	printf '%s\n' "$PPID" > "$world/copier-pid"
+	: > "$world/raced"
+fi
+STAT
+	# Second-open race: swap only after the first complete bounded read. A
+	# descriptor-bound implementation must continue reading the same inode and
+	# reject the changed pathname after copying, without opening this FIFO.
+	cat > "$world/bin/head" <<'HEAD'
+#!/bin/sh
+set -eu
+world=$AJO_ENV_WORLD
+source=$world/var/lib/ajo-ops/config/requests/$ID.json
+relevant=false
+if [ "$#" = 3 ] && [ "$1 $2" = '-c 65537' ]; then
+	if [ "$3" = "$source" ]; then relevant=true;
+	elif [ "$(readlink "$3" 2>/dev/null || true)" = "$source" ]; then relevant=true; fi
+fi
+/bin/busybox head "$@" &
+reader=$!
+if [ "$relevant" = true ]; then printf '%s\n' "$reader" >> "$world/reader-pids"; fi
+wait "$reader"
+if [ "$relevant" = true ] && [ "$AJO_FIFO_OPEN" = 2 ] && [ ! -e "$world/raced" ]; then
+	mv "$source" "$world/request-before-race"
+	mkfifo -m 0600 "$source"
+	: > "$world/raced"
+fi
+HEAD
+	chmod 0755 "$world/bin/stat" "$world/bin/head"
+	cat > "$world/holder" <<'HOLDER'
+#!/bin/sh
+set -eu
+world=$AJO_ENV_WORLD
+exec 9> "$world/var/lib/ajo-ops/deploy/lock"
+flock 9
+status=0
+sh "$world/helper" prepare "$ID" demo config > "$world/copy-out" 2> "$world/copy-err" || status=$?
+printf '%s\n' "$status" > "$world/copy-status"
+exit "$status"
+HOLDER
+	chmod 0755 "$world/holder"
+	# The test parent must not retain the descriptor being measured.
+	exec 9>&-
+	PATH=$world/bin:$real_path /bin/busybox setsid sh "$world/holder" &
+	job=$!
+	attempt=0
+	while [ ! -e "$world/raced" ] && [ ! -e "$world/copy-status" ] && [ "$attempt" -lt 100 ]; do
+		/bin/busybox sleep 0.1
+		attempt=$((attempt + 1))
+	done
+	if [ ! -e "$world/raced" ]; then
+		printf 'SETUP_FAILED: opening %s did not reach the coordinated swap\n' "$opening" >&2
+		exit 2
+	fi
+	attempt=0
+	while [ ! -e "$world/copy-status" ] && [ "$attempt" -lt 100 ]; do
+		/bin/busybox sleep 0.1
+		attempt=$((attempt + 1))
+	done
+	if [ ! -e "$world/copy-status" ]; then
+		if (exec 9> "$world/var/lib/ajo-ops/deploy/lock"; flock -n 9); then
+			printf 'SETUP_FAILED: stalled copy did not retain FD9\n' >&2
+			exit 2
+		fi
+		fail "FIFO opening $opening blocked with FD9 retained"
+	else
+		[ "$(cat "$world/copy-status")" != 0 ] || fail 'changed source accepted'
+	fi
+	wait "$job" 2>/dev/null || true
+	# Process-group cleanup is a watchdog only. Correct behavior must leave no
+	# reader behind before this cleanup is attempted.
+	if [ -f "$world/reader-pids" ]; then
+		while IFS= read -r reader; do
+			attempt=0
+			while kill -0 "$reader" 2>/dev/null && [ "$attempt" -lt 20 ]; do
+				/bin/busybox sleep 0.1; attempt=$((attempt + 1))
+			done
+			if kill -0 "$reader" 2>/dev/null; then
+				fail "FIFO opening $opening left a reader alive"
+			fi
+		done < "$world/reader-pids"
+	fi
+	/bin/busybox kill -KILL "-$job" 2>/dev/null || true
+	job=
+	cmp -s "$env" "$world/original.env" || fail 'FIFO race changed effective env'
+	if ! (exec 9> "$world/var/lib/ajo-ops/deploy/lock"; flock -n 9; PATH=$world/bin:$real_path sh "$world/helper" project demo >/dev/null 2>&1); then
+		fail 'FD9 or the next private operation remained blocked after completion'
+	fi
+done
+printf '[ajo] private App configuration contracts passed\n'

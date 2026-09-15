@@ -11,6 +11,7 @@ HostImage.
 - Passkey sign-in, invitations and scoped access.
 - Mail configuration and persistent alert transitions.
 - Correlated feedback for typed host operations, including security updates.
+- Owner-managed production domains with DNS ownership checks and explicit origins.
 
 The admin is rootless, but it has platform privileges when granted the
 operations FIFO and host projections. It never receives a Podman socket.
@@ -24,6 +25,7 @@ See [Security](../../docs/security.md).
 | [src/(app)/handler.ts](src/(app)/handler.ts) | Host sampling, projections and live payloads |
 | [src/(app)/operate.ts](src/(app)/operate.ts) | Validated and authorized host operation requests |
 | [src/ops.ts](src/ops.ts) | FIFO submission and result parsing |
+| [src/domains.ts](src/domains.ts), [src/domain-ops.ts](src/domain-ops.ts) | Closed domain contracts and private host adapter |
 | [src/uploads.ts](src/uploads.ts) | Scoped binary upload reservations, chunks and recovery |
 | [src/alerts.ts](src/alerts.ts) | Incident evaluation and transition state |
 | [src/mailer.ts](src/mailer.ts) | Private mail configuration and sending |
@@ -50,10 +52,44 @@ Management requires a browser session and refuses bearer credentials, including
 requests that also carry a cookie. Existing lifecycle actions still require
 `apps:operate`.
 
-The admin pins published `ajo-kit` 0.3.0, `ajo-kit-auth` 0.6.0 and
+The admin pins published `ajo-kit` 0.3.1, `ajo-kit-auth` 0.6.0 and
 `ajo-kit-mail` 0.3.0. Their registry integrities match the inspected release
 artifacts, and the workspace installs them with strict peer checks. Apply
 package and project migrations before starting the updated admin.
+
+## Production domains
+
+`/domains` requires a browser session with the global `config:manage` grant
+(the Owner role). Bearer credentials are refused even alongside a session
+cookie, and unsafe requests use the existing CSRF middleware. Deployment tokens
+cannot configure domains.
+
+Register one exact lowercase domain per production App. The host namespace,
+staging and previews are reserved; `www` is not added automatically. The host
+issues a one-hour TXT challenge at `_ajo.<domain>`, containing the complete
+`ajo-domain=<proof>` value in one string. **Get TXT** returns the current challenge
+or asks the host to renew an expired one. Point the domain to this host and
+explicitly prepare the App env-file and running container with
+`APP_URL=https://<domain>` before **Check and activate**. The admin never reads
+or changes environment values. It shows the required origin and the host's
+observed match status; routing and an exact successful certificate projection
+must both confirm activation before the screen links the domain.
+
+Removal requires typing the exact domain. First move the running App to its
+replacement origin; the host refuses retirement while it still uses this one.
+The host owns registration, TLS, recovery and retirement. The admin writes no
+domain state to SQLite and performs no provider DNS automation.
+
+FIFO submission returns a local route URL containing only its random ID and
+exact operation/App/domain tuple. The authorized loader reads that private
+receipt on host/SSE updates, including after reload. No result is inferred from
+submission, no operation is retried automatically, and missing or invalid
+receipts leave completion unconfirmed. Receipts expire after 24 hours. The
+read-only mounts are `/ajo/state/domains/domains.tsv` and `/ajo/ops/domains`;
+the latter is required alongside the operations FIFO. `AJO_DOMAINS_FILE` is the
+development override for the public projection. The challenge never enters the
+public projection. App-scoped certificate views admit a custom name only through
+an active exact domain/App association.
 
 ## Upload receiver
 
@@ -201,3 +237,8 @@ the database copy; App-data and off-host backups have separate owners.
 Use [Operations](../../docs/operations.md) for commands and
 [the backup package](../backup/README.md) for the coordinator. Test restoration
 in a separate data directory rather than overwriting live data.
+
+
+## App secrets
+
+Owners with a current browser session and the `config:manage` grant can open an App’s Secrets screen. It lists environment names and a host-verified revision, while values remain only in ephemeral password controls and the host-owned environment file. `APP_URL` stays under the Domains workflow. Bearer credentials, including a Bearer header beside a valid cookie, are refused. Local browser, native engine and host canonical gates accept this flow with synthetic fixtures; real Podman replacement and interrupted cuts/recovery, the combined HostImage, provider and cloud acceptance remain separate.

@@ -70,6 +70,20 @@ handle() {
 	app=${4-}
 	arg=${5-}
 
+	if [ "$schema" = 'ajo.domain.request/v1' ]; then
+		[ "$#" -eq 5 ] || return 0
+		[ "$request" = "$(printf '%s\t%s\t%s\t%s\t%s' "$1" "$2" "$3" "$4" "$5")" ] || return 0
+		doas /usr/local/libexec/ajo/app-domain request "$2" "$3" "$4" "$5" >/dev/null 2>&1 || true
+		return 0
+	fi
+
+	if [ "$schema" = 'ajo.env.request/v1' ]; then
+		[ "$#" -eq 3 ] || return 0
+		[ "$request" = "$(printf '%s\t%s\t%s' "$1" "$2" "$3")" ] || return 0
+		/usr/local/libexec/ajo/app-deploy config "$2" "$3" >/dev/null 2>&1 || true
+		return 0
+	fi
+
 	if [ "$schema" = 'ajo.deploy.request/v1' ]; then
 		[ "$#" -eq 6 ] || return 0
 		# Reconstructing the line rejects empty or repeated TSV separators.
@@ -99,6 +113,12 @@ handle() {
 			return 0
 			;;
 	esac
+	hold_name() {
+		case $1 in *.ajo-legacy-*) hold_suffix=${1##*.ajo-legacy-} ;; *) return 1 ;; esac
+		[ "${#hold_suffix}" -eq 32 ] || return 1
+		case $hold_suffix in *[!0-9a-f]*) return 1 ;; esac
+	}
+	hold_name "$app" && { publish "$id" "$verb" - refused app_invalid; return 0; }
 	case $app in
 		'' | *[!a-z0-9.-]* | [-.]* | *[-.] | *..* | *.-* | *-.*)
 			publish "$id" "$verb" - refused app_invalid
@@ -186,7 +206,7 @@ handle() {
 		# path to activate is stop first -- the same discipline as remove.
 		if command_output=$(timeout 60 podman rm "$app" 2>&1) &&
 			command_output=$(timeout 120 /usr/local/libexec/ajo/app-launch \
-				"$app" "localhost/$app:$arg" $ops_flag 2>&1)
+				"$app" "localhost/$app:$arg" $ops_flag --unverified 2>&1)
 		then
 			publish "$id" "$verb" "$app" ok "$arg"
 		else
@@ -270,11 +290,13 @@ handle() {
 	# next cron minute. Best-effort: the cron rewrite is the reliability net.
 	/usr/local/libexec/ajo/apps-projection || true
 	/usr/local/libexec/ajo/images-projection || true
+	doas /usr/local/libexec/ajo/app-domain project >/dev/null 2>&1 || true
 	return 0
 }
 
 # Reconcile durable work before accepting another typed operation after boot.
 /usr/local/libexec/ajo/app-deploy recover || exit 1
+doas /usr/local/libexec/ajo/app-domain recover || exit 1
 
 # The inner loop holds the FIFO open across a burst of lines; EOF -- every
 # writer gone -- falls through to the outer loop, which reopens and blocks.

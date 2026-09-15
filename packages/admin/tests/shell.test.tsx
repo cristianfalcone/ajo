@@ -81,6 +81,7 @@ test('the topbar wears the person, the role, the section, and the stream health'
 	expect(html).not.toContain('ajo-server</span>')
 	expect(html).toContain('aria-current="page"')
 	expect(html).toContain('>Host')
+	expect(html).toContain('href="/domains"')
 	expect(html).toContain('Cris')
 	// The role stays in the payload for whoever needs it, but the topbar wears
 	// only the person: the sections already tell an owner from a developer.
@@ -138,4 +139,5 @@ test('token management remains reachable without current App grants', () => {
 	expect(html).toContain('>Tokens')
 	expect(html).not.toContain('href="/people"')
 	expect(html).not.toContain('href="/config"')
+	expect(html).not.toContain('href="/domains"')
 })

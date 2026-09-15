@@ -98,6 +98,13 @@ describe('the loading frame', () => {
 	})
 })
 
+describe('the Secrets affordance', () => {
+	test('renders only when the server authorized this browser session', () => {
+		expect(screen({ manageSecrets: true })).toContain('href="/apps/demo/secrets"')
+		expect(screen({ manageSecrets: false })).not.toContain('/apps/demo/secrets')
+	})
+})
+
 describe('the overview', () => {
 	test('a reported row renders its literals, uninterpreted', () => {
 		const html = screen()

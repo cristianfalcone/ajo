@@ -1,7 +1,7 @@
 #!/bin/sh
 # BusyBox awk/sh and generated configuration own the literal dollar expressions.
 # shellcheck disable=SC2016
-# app-launch <app> <image-ref> [--ops | --bkp]
+# app-launch <app> <image-ref> [--ops | --bkp] [--unverified]
 #
 # Runs as the operator (rootless podman state is theirs). Every flag here is
 # a decision with a test somewhere: loopback publish (a bare -p is the open
@@ -14,9 +14,19 @@ set -eu
 LC_ALL=C
 export LC_ALL
 
-app=${1:?usage: app-launch <app> <image-ref> [--ops | --bkp]}
-image=${2:?usage: app-launch <app> <image-ref> [--ops | --bkp]}
+hold_name() {
+	case $1 in
+		*.ajo-legacy-*) hold_suffix=${1##*.ajo-legacy-} ;;
+		*) return 1 ;;
+	esac
+	[ "${#hold_suffix}" -eq 32 ] || return 1
+	case $hold_suffix in *[!0-9a-f]*) return 1 ;; esac
+}
 
+app=${1:?usage: app-launch <app> <image-ref> [--ops | --bkp] [--unverified]}
+image=${2:?usage: app-launch <app> <image-ref> [--ops | --bkp] [--unverified]}
+
+hold_name "$app" && { printf 'app-launch: refusing an invalid app name\n' >&2; exit 1; }
 case $app in
 	'' | *[!a-z0-9.-]* | [-.]* | *[-.] | *..* | *.-* | *-.*)
 		printf 'app-launch: refusing an invalid app name\n' >&2
@@ -30,14 +40,34 @@ case $image in
 		;;
 esac
 
-if [ "$#" -gt 3 ]; then
-	case ${3-}:${4-}:$# in
-		--ops:--bkp:4 | --bkp:--ops:4)
-			printf 'app-launch: --ops and --bkp are mutually exclusive\n' >&2
-			exit 1
+if [ "$#" -gt 4 ]; then
+	printf 'app-launch: takes one optional capability and verification flag\n' >&2
+	exit 1
+fi
+
+ops=false
+bkp=false
+verified=true
+for launch_flag in "${3-}" "${4-}"; do
+	case $launch_flag in
+		'') ;;
+		--unverified)
+			[ "$verified" = true ] || { printf 'app-launch: duplicate verification flag\n' >&2; exit 1; }
+			verified=false
 			;;
+		--ops)
+			[ "$ops" = false ] || { printf 'app-launch: duplicate capability flag\n' >&2; exit 1; }
+			ops=true
+			;;
+		--bkp)
+			[ "$bkp" = false ] || { printf 'app-launch: duplicate capability flag\n' >&2; exit 1; }
+			bkp=true
+			;;
+		*) printf 'app-launch: invalid optional flag\n' >&2; exit 1 ;;
 	esac
-	printf 'app-launch: takes one optional capability flag\n' >&2
+done
+if [ "$ops" = true ] && [ "$bkp" = true ]; then
+	printf 'app-launch: capability flags are mutually exclusive\n' >&2
 	exit 1
 fi
 
@@ -45,26 +75,22 @@ ops_mount=
 bkp_mount=
 state_mount='--mount type=bind,src=/var/lib/ajo-state,dst=/ajo/state,ro=true '
 data_mount="--mount type=bind,src=/var/lib/ajo-data/$app,dst=/ajo/data "
-case ${3-} in
-	'') ;;
-	--ops)
-		ops_mount="--mount type=bind,src=/var/lib/ajo-ops/requests,dst=/ajo/ops/requests --mount type=bind,src=/var/lib/ajo-ops/deploy/results,dst=/ajo/ops/deploy,ro=true --mount type=bind,src=/var/lib/ajo-logs,dst=/ajo/logs,ro=true "
-		;;
-	--bkp)
-		# The whole data tree, writable: a SQLite reader materializes the WAL
-		# index sidecars, and a cleanly closed database has none to read.
-		bkp_mount='--mount type=bind,src=/var/lib/ajo-data,dst=/ajo/data --mount type=bind,src=/var/lib/ajo-bkp,dst=/ajo/bkp --mount type=bind,src=/var/lib/ajo-state/bkp,dst=/ajo/state/bkp '
-		state_mount=
-		data_mount=
-		;;
-	*)
-		printf 'app-launch: the only capability flags are --ops and --bkp\n' >&2
-		exit 1
-		;;
-esac
+if [ "$ops" = true ]; then
+	# Only this leaf is writable by the mapped App uid. Private host state
+	# and rollback copies are never part of an operations mount.
+	podman unshare chown 1000:1000 /var/lib/ajo-ops/config/requests
+	podman unshare chmod 0700 /var/lib/ajo-ops/config/requests
+	ops_mount="--mount type=bind,src=/var/lib/ajo-ops/requests,dst=/ajo/ops/requests --mount type=bind,src=/var/lib/ajo-ops/deploy/results,dst=/ajo/ops/deploy,ro=true --mount type=bind,src=/var/lib/ajo-ops/domains/results,dst=/ajo/ops/domains,ro=true --mount type=bind,src=/var/lib/ajo-ops/config/requests,dst=/ajo/ops/config/requests --mount type=bind,src=/var/lib/ajo-ops/config/views,dst=/ajo/ops/config/views,ro=true --mount type=bind,src=/var/lib/ajo-ops/config/results,dst=/ajo/ops/config/results,ro=true --mount type=bind,src=/var/lib/ajo-logs,dst=/ajo/logs,ro=true "
+elif [ "$bkp" = true ]; then
+	# The whole data tree, writable: a SQLite reader materializes the WAL
+	# index sidecars, and a cleanly closed database has none to read.
+	bkp_mount='--mount type=bind,src=/var/lib/ajo-data,dst=/ajo/data --mount type=bind,src=/var/lib/ajo-bkp,dst=/ajo/bkp --mount type=bind,src=/var/lib/ajo-state/bkp,dst=/ajo/state/bkp '
+	state_mount=
+	data_mount=
+fi
 
 # An App's secrets arrive as an env file the HOST owns: /var/lib/ajo-env/
-# <app>.env, mode 0600, written by the operator's hand over SSH — never
+# <app>.env, mode 0600, written through a private host transaction or SSH — never
 # baked into an image, never crossing the typed channel or a projection.
 # Absent is the normal case (most Apps need none); present but wrong-shaped
 # is refusal, never a launch running without the secrets it was given.
@@ -75,14 +101,23 @@ if [ -e "$env_file" ] || [ -L "$env_file" ]; then
 		printf 'app-launch: the env file for %s is not a regular file\n' "$app" >&2
 		exit 1
 	fi
-	case $(/bin/busybox stat -c %a "$env_file") in
-		600) ;;
+	case $(/bin/busybox stat -c %u:%g:%a:%h "$env_file") in
+		1000:1000:600:1) ;;
 		*)
 			printf 'app-launch: the env file for %s must be mode 0600\n' "$app" >&2
 			exit 1
 			;;
 	esac
 	env_flag="--env-file $env_file "
+fi
+
+revision=
+revision_flag=
+if [ "$verified" = true ]; then revision=$(/usr/local/libexec/ajo/app-env revision "$app") || exit 1; fi
+if [ -n "$revision" ]; then
+	case $revision in *[!0-9a-f]*) exit 1 ;; esac
+	[ "${#revision}" -eq 32 ] || exit 1
+	revision_flag="--label io.ajo.config-revision=$revision "
 fi
 
 # TRUST_PROXY belongs to the sealed admin deployment, not to an editable App
@@ -128,7 +163,7 @@ fi
 
 # shellcheck disable=SC2086
 if container_id=$(podman run -d --name "$app" \
-	$env_flag$platform_env$ops_mount$bkp_mount$state_mount$data_mount--log-driver k8s-file \
+	$env_flag$revision_flag$platform_env$ops_mount$bkp_mount$state_mount$data_mount--log-driver k8s-file \
 	--log-opt "path=/var/lib/ajo-logs/$app/ctr.log" \
 	--log-opt max-size=4mb \
 	--cap-drop=ALL --security-opt=no-new-privileges \

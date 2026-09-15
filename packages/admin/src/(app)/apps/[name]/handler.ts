@@ -1,3 +1,4 @@
+import { domains } from '../../../domain-ops'
 // The App detail screen's reads: the App's row from the same apps projection
 // the Host screen parses, and the App's own log — the k8s-file conmon writes
 // on the host, arriving through the --ops bundle's read-only mount. The kit
@@ -8,6 +9,7 @@
 // is tracked too, so the row updates when the apps projection republishes.
 
 import { env, readRange, readText, stat, watchDirectory } from 'ajo-admin-host'
+import * as auth from 'ajo-kit-auth'
 import type { Head, Request } from 'ajo-kit'
 import { Failure } from 'ajo-kit'
 import { emit } from 'ajo-kit/server'
@@ -15,6 +17,7 @@ import { baseOf } from '../../../group'
 import * as ops from '../../../ops'
 import * as scope from '../../../scope'
 import { parseAppsState, type AppsRecord } from '../../../apps'
+import { domainApp } from '../../../domains'
 import { parseBackupState, type BackupRecord } from '../../../backup'
 import { parseCertsState, type CertsRecord } from '../../../certs'
 import { parseLogWindow, type LogView } from '../../../logs'
@@ -107,6 +110,7 @@ export type Detail = {
 	/** The host's public name, when the boot record carries one. The App's URL
 	 * is derived from it, never stored anywhere per App. */
 	site?: string
+	manageSecrets?: boolean
 }
 
 const OPS = env.get('AJO_OPS_RESULT') ?? '/ajo/state/ops/last.tsv'
@@ -149,10 +153,13 @@ export async function page(req: Request): Promise<Detail> {
 		usage: scope.usage(usageText === undefined ? { kind: 'missing' } : parseUsageState(usageText), visible),
 		images: scope.images(imagesText === undefined ? { kind: 'missing' } : parseImagesState(imagesText), visible),
 		ports: scope.ports(portsText === undefined ? { kind: 'missing' } : parsePortsState(portsText), visible),
-		certs: scope.certs(certsText === undefined ? { kind: 'missing' } : parseCertsState(certsText), visible, site),
+		certs: scope.certs(certsText === undefined ? { kind: 'missing' } : parseCertsState(certsText), visible, site, domains()),
 		backups: scope.backups(backupsText === undefined ? { kind: 'missing' } : parseBackupState(backupsText), visible),
 		previews: scope.previews(previewsText === undefined ? { kind: 'missing' } : parsePreviewsState(previewsText), visible),
 		site: !req.token || req.token.subject === null ? site : undefined,
+		manageSecrets: (() => {
+			try { auth.authorize(req, 'config:manage'); return domainApp(name) && Boolean(req.session) && !req.token && !/^\s*Bearer(?:\s|$)/i.test(req.headers.authorization ?? '') } catch { return false }
+		})(),
 	}
 }
 

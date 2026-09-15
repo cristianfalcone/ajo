@@ -308,6 +308,10 @@ canary.test.sh
 deploy.test.sh
 app-boundary.test.sh
 app-deploy.test.sh
+app-env.test.sh
+restart-apps.test.sh
+domains.test.sh
+domain-ingress.test.sh
 stage.test.sh'
 for contract_test in $contract_tests; do
 	contract_path=$repo_root/tests/$contract_test

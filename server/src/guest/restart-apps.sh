@@ -1,17 +1,30 @@
 #!/bin/sh
+# The operator holds the same deployment lock from recovery through resume.
 set -eu
 cd /
-restart_apps=$(su -s /bin/ash ajo-ops -c \
-	"podman ps -a --filter restart-policy=always --format '{{.Names}}'")
+exec su -s /bin/ash ajo-ops <<'RESUME'
+set -eu
+umask 077
+exec 9> /var/lib/ajo-ops/deploy/lock
+flock 9
+/usr/local/libexec/ajo/app-deploy recover
+restart_apps=$(podman ps -a --filter restart-policy=always --format '{{.Names}}' 9>&-)
 for restart_app in $restart_apps; do
 	case $restart_app in
 		'' | *[!a-z0-9.-]* | [-.]* | *[-.] | *..* | *.-* | *-.*) exit 1 ;;
 	esac
-	if ! su -s /bin/ash ajo-ops -c \
-		"exec /usr/local/libexec/ajo/app-resume '$restart_app'" >/dev/null
-	then
-		printf '[ajo] [error] restart-apps: cannot resume %s inside its boundary\n' \
-			"$restart_app" >&2
+	if ! /usr/local/libexec/ajo/app-resume "$restart_app" 9>&- >/dev/null; then
+		printf '[ajo] [error] restart-apps: cannot resume %s inside its boundary\n' "$restart_app" >&2
 		exit 1
 	fi
+	case $restart_app in
+		*.* | admin | host | ops | backup | bkp) ;;
+		*)
+			if ! /usr/local/libexec/ajo/app-env project "$restart_app"; then
+				printf '[ajo] [error] restart-apps: cannot project private configuration for %s\n' "$restart_app" >&2
+				exit 1
+			fi
+			;;
+	esac
 done
+RESUME

@@ -318,34 +318,45 @@ render_acme_authority() {
 	/bin/busybox sync "$acme_target"
 }
 
-# Discard certificates and TLS configuration for foreign hostnames.
-# Preserve this host's material and tenant names strictly beneath it.
-# This does not make booted-disk cloning safe: other host identities and the
-# ACME account key can still be duplicated.
+# Preserve generated names and exact verified aliases from this host's private
+# registry. A cloned registry never authorizes names under a new host identity.
 discard_foreign_tls() {
+	domain_allowed=$(domain_names) || return 1
+	for domain_site in /etc/nginx/http.d/40-domain-*.conf; do
+		[ -e "$domain_site" ] || { [ ! -L "$domain_site" ] || return 1; continue; }
+		[ -f "$domain_site" ] && [ ! -L "$domain_site" ] || return 1
+		domain_site_app=${domain_site##*/40-domain-}; domain_site_app=${domain_site_app%.conf}
+		domain_app "$domain_site_app" || return 1
+		domain_site_name=$(/bin/busybox awk '$1 == "server_name" { sub(/;$/, "", $2); print $2 }' "$domain_site") || return 1
+		if ! domain_current || ! printf '%s' "$domain_state" | jq -e --arg app "$domain_site_app" --arg name "$domain_site_name" \
+			'.entries[] | select(.app == $app and .name == $name and .verified)' >/dev/null; then
+			/bin/busybox rm -f -- "$domain_site" || return 1
+		fi
+	done
 	tls_site=/etc/nginx/http.d/20-tls.conf
 	if [ -e "$tls_site" ] || [ -L "$tls_site" ]; then
-		if [ -L "$tls_site" ] || [ ! -f "$tls_site" ]; then
-			return 1
-		fi
-		if ! /bin/busybox grep -Fxq "	server_name $applied_hostname;" \
-			"$tls_site"
-		then
-			/bin/busybox rm -f -- "$tls_site" || return 1
-			printf '[ajo] discarded a TLS site issued to another host\n'
-		fi
+		[ -f "$tls_site" ] && [ ! -L "$tls_site" ] || return 1
+		tls_names=$(/bin/busybox awk '$1 == "server_name" { sub(/;$/, "", $2); print $2 }' "$tls_site") || return 1
+		for tls_name in $tls_names; do
+			case $tls_name in "$applied_hostname" | *".$applied_hostname") continue ;; esac
+			if ! printf '%s\n' "$domain_allowed" | /bin/busybox grep -Fxq "$tls_name"; then
+				/bin/busybox rm -f -- "$tls_site" || return 1
+				printf '[ajo] discarded a TLS site issued to another host\n'
+				break
+			fi
+		done
 	fi
-
-	# The certificate and key too, not only the block that served them. A private
-	# key belonging to another host is duplication whether or not nginx offers
-	# it, and leaving it would also let a later renew-cert pick it back up.
 	for tls_material in /etc/ssl/ajo/*; do
-		if [ ! -e "$tls_material" ] && [ ! -L "$tls_material" ]; then
-			continue
-		fi
+		if [ ! -e "$tls_material" ] && [ ! -L "$tls_material" ]; then continue; fi
 		case ${tls_material##*/} in
 			"$applied_hostname.pem" | "$applied_hostname.key" | \
 			*".$applied_hostname.pem" | *".$applied_hostname.key") continue ;;
+		esac
+		tls_leaf=${tls_material##*/}
+		case $tls_leaf in
+			*.pem | *.key)
+				if printf '%s\n' "$domain_allowed" | /bin/busybox grep -Fxq "${tls_leaf%.*}"; then continue; fi
+				;;
 		esac
 		/bin/busybox rm -rf -- "$tls_material" || return 1
 		printf '[ajo] discarded TLS material for another host\n'
@@ -353,6 +364,9 @@ discard_foreign_tls() {
 }
 
 render_ingress_site() {
+	# shellcheck source=domain.sh
+	. /usr/local/libexec/ajo/domain
+	domain_lock && domain_recover boot && domain_load || return 1
 	# Render the metadata-selected hostname and its public ACME challenge path.
 	# An absent App returns 503; unknown hosts remain rejected by the default vhost.
 	case $applied_hostname in
@@ -434,6 +448,7 @@ render_ingress_site() {
 	render_acme_authority "$AJO_ACME_AUTHORITY" "$AJO_ACME_DIRECTORY" \
 		/etc/acme-client.conf || return 1
 
+	exec 8>&-
 	printf '[ajo] ingress-ready host=%s\n' "$applied_hostname"
 }
 

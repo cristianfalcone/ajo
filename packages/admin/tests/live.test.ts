@@ -14,6 +14,12 @@ vi.mock('ajo-kit/server', () => ({ emit: vi.fn() }))
 const root = mkdtempSync(join(tmpdir(), 'ajo-admin-live-'))
 const appsDir = join(root, 'apps')
 mkdirSync(appsDir)
+const domainsDir = join(root, 'domains')
+const resultsDir = join(root, 'ops', 'domains')
+mkdirSync(domainsDir)
+mkdirSync(resultsDir, { recursive: true })
+process.env.AJO_DOMAINS_FILE = join(domainsDir, 'domains.tsv')
+process.env.AJO_OPS_FIFO = join(root, 'ops', 'requests')
 process.env.AJO_STATE_FILE = join(root, 'host.tsv')
 process.env.AJO_APPS_FILE = join(appsDir, 'apps.tsv')
 // Park the sampler tick beyond the suite's lifetime. Without this, a tick
@@ -49,4 +55,15 @@ describe('the live channel', () => {
 		renameSync(join(root, '.ajo.host.test'), join(root, 'host.tsv'))
 		await expect.poll(emitted, { timeout: 3000 }).toBeGreaterThan(before)
 	})
+})
+
+
+test('durable domain projection and private receipt publication trigger host revalidation', async () => {
+	for (const [directory, name] of [[domainsDir, 'domains.tsv'], [resultsDir, 'a.json']]) {
+		const before = emitted()
+		writeFileSync(join(directory, '.publish'), 'fixture')
+		renameSync(join(directory, '.publish'), join(directory, name))
+		await expect.poll(emitted, { timeout: 3000 }).toBeGreaterThan(before)
+		expect(emit).toHaveBeenCalledWith('host')
+	}
 })

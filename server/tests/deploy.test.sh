@@ -495,11 +495,14 @@ ok 'the admin OCI image explicitly selects the engine production mode'
 # Operations mounts remain a capability restricted to the launcher --ops branch.
 launcher_ops_mounts=$(grep -c 'src=/var/lib/ajo-ops/requests' "$launcher_source")
 [ "$launcher_ops_mounts" -eq 1 ] || fail 'the launcher does not confine the ops FIFO to one assignment'
-launcher_ops=$(sed -n '/^[[:space:]]*--ops)/,/^[[:space:]]*;;/p' "$launcher_source")
+# Static source expressions must remain literal.
+# shellcheck disable=SC2016
+launcher_ops=$(sed -n '/^if \[ "\$ops" = true \]; then$/,/^elif \[ "\$bkp" = true \]; then$/p' "$launcher_source")
 for mount in \
 	'src=/var/lib/ajo-ops/requests,dst=/ajo/ops/requests ' \
 	'src=/var/lib/ajo-logs,dst=/ajo/logs,ro=true ' \
-	'src=/var/lib/ajo-ops/deploy/results,dst=/ajo/ops/deploy,ro=true '
+	'src=/var/lib/ajo-ops/deploy/results,dst=/ajo/ops/deploy,ro=true ' \
+	'src=/var/lib/ajo-ops/domains/results,dst=/ajo/ops/domains,ro=true '
 do
 	printf '%s\n' "$launcher_ops" | grep -Fq "$mount" || fail "the launcher --ops branch lost capability mount: $mount"
 	[ "$(grep -Fc "${mount%%,*}," "$launcher_source")" -eq 1 ] || fail 'a capability mount escaped its --ops assignment'

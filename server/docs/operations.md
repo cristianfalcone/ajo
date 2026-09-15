@@ -102,7 +102,19 @@ The git branch selects production, staging or a preview. Both transports pass
 one archive to the host's deployment supervisor. The supervisor journals its
 identity and previous image before replacement, assigns a named version and
 checks HTTP readiness. A failed replacement attempts to restore the previous
-image. Container rollback preserves the current App data and migrations.
+image and the last environment revision proven to run with it. After a confirmed
+rollback, correct or reapply the desired environment edit and submit a new
+deployment. Container rollback preserves the current App data and migrations.
+
+The first replacement of an older App without a configuration revision retains
+its unchanged container until the recreated App is ready. If that bootstrap
+fails, the original container is restored and the edited host environment is
+shown as pending rather than applied. Correct the pending file and retry the
+normal deployment; do not edit deployment journals or retained containers.
+
+Activating an older image is a lifecycle action, not a readiness-checked
+deployment. It deliberately leaves configuration status unverified; use the
+normal deployment path to establish a new applied revision.
 
 The admin also implements a separate, App-scoped upload and deployment API.
 A verified upload is submitted through `POST /api/uploads/:id/deploy`; its ID
@@ -122,6 +134,43 @@ and preview retirement share the deployment lock.
 Avoid editing container flags independently. app-launch and app-resume own
 containment, mounts, environment and lifecycle. The port registry owns routing
 ports; the admin normally claims the host-name port first.
+
+## Custom production domains (host integration)
+
+The host helper supports one exact name per production App. The administration
+screen, its Owner-only configuration actions and the host canonical suite pass
+local acceptance. Real Podman cuts/recovery and the combined HostImage remain
+pending.
+Over the trusted operator SSH session, an explicit request is:
+
+~~~sh
+doas /usr/local/libexec/ajo/app-domain request <unique-id> add <app> <domain>
+~~~
+
+Read its private result at `/var/lib/ajo-ops/domains/results/<unique-id>.json`.
+For a pending registration, publish a TXT record named `_ajo.<domain>` with
+value `ajo-domain=<challenge>`, using the challenge from that result. Keep the
+complete value in the first TXT string; extra strings are permitted, but a split
+challenge is unsupported. The token is case-sensitive. It expires
+in one hour; a new add request refreshes an expired pending challenge. Point the
+exact domain's A/AAAA records at the host; no DNS provider changes are automated.
+
+Configure the App's mode-0600 operator-owned environment file with
+`APP_URL=https://<domain>` and replace the container through its normal deployment
+path. Restarting an existing container does not reread an environment file. If
+readiness fails and rollback succeeds, the previous `APP_URL` is restored; correct
+or reapply the desired origin before retrying the normal deployment.
+Then submit a new request ID with `check` instead of `add`. Only a confirmed
+result and active projection establish activation. Missing DNS, a mismatched
+origin, failed issuance or an unconfirmed reload do not establish success.
+
+To remove the binding, first deploy the App with its replacement origin, then
+submit `remove` with a fresh request ID. Removal retains App data, images and
+environment values. Do not delete an unresolved undo record manually: `recover`
+and first boot reconcile its exact previous files before further mutation.
+These host helpers have dedicated source, native engine and host canonical
+acceptance. Real Podman cuts/recovery and the new combined HostImage remain
+pending; their presence is not live-provider evidence.
 
 ## Diagnose an operation
 

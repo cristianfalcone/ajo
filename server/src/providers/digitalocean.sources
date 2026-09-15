@@ -1,6 +1,8 @@
 src/guest/admin-uploads.conf
 src/guest/app-boundary.sh
 src/guest/app-deploy.sh
+src/guest/app-domain.sh
+src/guest/app-env.sh
 src/guest/app-import.sh
 src/guest/app-launch.sh
 src/guest/app-restore.sh
@@ -13,6 +15,7 @@ src/guest/backup-kit.sh
 src/guest/boot-record.sh
 src/guest/contain-apps.sh
 src/guest/data-projection.sh
+src/guest/domain.sh
 src/guest/first-boot-service.sh
 src/guest/first-boot.sh
 src/guest/images-projection.sh
