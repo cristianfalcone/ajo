@@ -84,6 +84,7 @@ try {
   assert.equal(await page.title(), 'Data that stays in sync · Ajo Docs')
   await page.goBack()
   await page.waitForURL('**/docs')
+  await page.waitForFunction(() => document.title === 'Documentation · Ajo')
   await page.getByRole('searchbox').fill('a-term-that-does-not-exist')
   await page.getByRole('button', { name: 'Show all guides' }).click()
   assert.equal(await page.locator('.guide-card').count(), guides.length)
