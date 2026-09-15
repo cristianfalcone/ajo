@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>https://ajo.dev/</loc></url>
+  <url><loc>https://ajo.dev/docs</loc></url>
+  <url><loc>https://ajo.dev/technology/ajo</loc></url>
+  <url><loc>https://ajo.dev/technology/kit</loc></url>
+  <url><loc>https://ajo.dev/technology/engine</loc></url>
+  <url><loc>https://ajo.dev/technology/server</loc></url>
+  <url><loc>https://ajo.dev/docs/getting-started</loc></url>
+  <url><loc>https://ajo.dev/docs/ajo</loc></url>
+  <url><loc>https://ajo.dev/docs/kit</loc></url>
+  <url><loc>https://ajo.dev/docs/data</loc></url>
+  <url><loc>https://ajo.dev/docs/auth</loc></url>
+  <url><loc>https://ajo.dev/docs/mail</loc></url>
+  <url><loc>https://ajo.dev/docs/cloves</loc></url>
+  <url><loc>https://ajo.dev/docs/ui</loc></url>
+  <url><loc>https://ajo.dev/docs/playa</loc></url>
+  <url><loc>https://ajo.dev/docs/engine</loc></url>
+  <url><loc>https://ajo.dev/docs/server</loc></url>
+</urlset>

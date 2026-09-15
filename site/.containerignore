@@ -1,0 +1,11 @@
+*
+!Containerfile
+!runtime/
+runtime/*
+!runtime/ajo-engine
+!runtime/notices/
+!runtime/notices/**
+!dist/
+dist/*
+!dist/ajo/
+!dist/ajo/**

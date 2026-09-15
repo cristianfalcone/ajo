@@ -1,0 +1,8 @@
+node_modules/
+.ajo/
+dist/
+.tmp/
+runtime/
+.env
+.env.*
+!.env.example
