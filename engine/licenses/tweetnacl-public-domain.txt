@@ -1,0 +1,5 @@
+TweetNaCl 20140427 is in the public domain.
+Authors: Daniel J. Bernstein, Bernard van Gastel, Wesley Janssen,
+Tanja Lange, Peter Schwabe, and Sjaak Smetsers.
+https://tweetnacl.cr.yp.to/
+https://tweetnacl.cr.yp.to/software.html

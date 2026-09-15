@@ -43,8 +43,8 @@ if [ "$PROFILE" = compiler ] || [ "$PROFILE" = all ]; then
 	cc -std=c11 -O3 -DNDEBUG -Wall -Wextra -Werror -fvisibility=hidden \
 		-I "$WORK/src" "$REPO/src/compiler.c" "$REPO/src/sha256.c" \
 		"$WORK/build-release/libqjs.a" \
-		"$WORK/build-release/libqjs-libc.a" -lm -lpthread \
-		-o "$WORK/bin/ajo-engine-compiler"
+		"$WORK/build-release/libqjs-libc.a" -lm -lpthread -static-pie \
+		-Wl,-Map,"$WORK/bin/ajo-engine-compiler.map" -o "$WORK/bin/ajo-engine-compiler"
 	echo "[ajo] compiler: $WORK/bin/ajo-engine-compiler ($(stat -c %s "$WORK/bin/ajo-engine-compiler") bytes)"
 fi
 

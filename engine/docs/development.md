@@ -92,7 +92,8 @@ Apply that prefix to each subsequent builder invocation. This enters the same
 disposable sandbox; build commands still execute against its Alpine inputs.
 
 The wrapper sets `AJO_RELEASE_OUTPUT=/root/ajo/dist`. After successful gates,
-`release.sh` packages the runtime/compiler pair, `PIN` and `SHA256SUMS` into
+`release.sh` packages the runtime/compiler pair, `PIN`, ISC/third-party notices
+and `SHA256SUMS` into
 `STATE/work/dist/ajo-engine-<pin>.tar.gz`. A different destination must be
 writable inside the sandbox; use `env AJO_RELEASE_OUTPUT=/root/ajo/other`
 before the command. Direct `release.sh` use outside the
@@ -106,6 +107,54 @@ test262 pin, command arguments and exit status. The source fingerprint covers
 Keep the logs and artifact hashes alongside that receipt. These records describe local inputs and results;
 they do not authenticate a publisher or prove reproducible binaries. Packaging
 is local. ajo-server owns OCI packaging and consumer staging.
+
+## Native npm packages
+
+The paired release is the input to two packages, `ajo-engine` and
+`ajo-engine-compiler`. Both ship Linux x64 static PIE executables. The compiler
+uses the same musl static link model as the runtime; no dynamic musl loader is
+required on a glibc build host. Neither package has lifecycle scripts, a
+JavaScript launcher, a downloader or runtime npm dependencies.
+
+After the native gates finish, use Python 3 and **npm 12** on the development
+host to prepare the exact tarballs (the npm JSON interface is versioned):
+
+```sh
+python3 scripts/npm.py \
+  "$BUILDER/work/dist/ajo-engine-quickjs-ng-0.16.1-bc27.tar.gz" \
+  "$BUILDER/work/run.RECEIPT" \
+  "$PWD/dist/npm-0.1.0"
+```
+
+Replace `run.RECEIPT` with the successful builder receipt printed by the run;
+the output directory must be new. The pack command checks the current scoped
+source fingerprint/commit and builder lock, reads only the expected regular
+release members, checks every hash, and rejects a dynamic loader, a shared
+library dependency or a different CPU architecture. It then uses `npm pack
+--ignore-scripts` and inspects every member, mode and byte in each resulting
+`.tgz`. It does not rebuild, reserve a name or publish anything.
+
+Each package contains one executable, PIN, checksums, metadata, README, the ISC
+license, applicable third-party notices and `PROVENANCE.json`. The recorded
+source status may be dirty during local review; the receipt describes that
+state explicitly. Source/lock/archive hashes are local provenance, not a signed
+publisher identity or proof of reproducible builds. A successful arbitrary
+builder command alone does not establish native gate coverage: retain the full
+build and gate logs with the receipt used for release review.
+
+`tests/npm.py` exercises release rejection and the static-ELF boundary; run it
+inside the builder. Real npm/pnpm install tests and native execution on each
+claimed platform remain release checks. Do not count an OS/CPU override as an
+execution test on that platform. The package's public README owns the verified
+platform matrix. The own-code and linked-component inventory is in
+[THIRD_PARTY.md](../THIRD_PARTY.md); do not infer licenses from aggregate APK
+metadata when changing a dependency or link recipe.
+
+Publication is a separate authorized step: review `packages.json` and publish
+those exact `.tgz` files with npm, then verify both registry integrity values and
+install the pair anonymously. Use matching package versions; `PIN` remains the
+bytecode/runtime contract and does not uniquely identify a compiled binary.
+No change to that contract is implied by adding an npm distribution.
 
 ## Reuse inputs offline
 

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Package the built engine pair into one distributable tarball:
-# ajo-engine (stripped), ajo-engine-compiler, the engine pin, and checksums.
+# ajo-engine (stripped), ajo-engine-compiler, pin, licenses, and checksums.
 # Both binaries must embed the tree's current pin, so a stale build or a
 # split compiler/engine pair refuses to package.
 # Usage: sh scripts/release.sh (inside the prepared builder)
@@ -29,7 +29,9 @@ cp "$WORK/bin/ajo-engine-stripped" "$STAGE/$NAME/ajo-engine"
 cp "$WORK/bin/ajo-engine-compiler" "$STAGE/$NAME/ajo-engine-compiler"
 chmod 755 "$STAGE/$NAME/ajo-engine" "$STAGE/$NAME/ajo-engine-compiler"
 printf '%s\n' "$PIN" > "$STAGE/$NAME/PIN"
-(cd "$STAGE/$NAME" && sha256sum ajo-engine ajo-engine-compiler PIN > SHA256SUMS)
+cp "$REPO/LICENSE" "$REPO/THIRD_PARTY.md" "$STAGE/$NAME/"
+cp -R "$REPO/licenses" "$STAGE/$NAME/licenses"
+(cd "$STAGE/$NAME" && sha256sum ajo-engine ajo-engine-compiler PIN LICENSE THIRD_PARTY.md licenses/* > SHA256SUMS)
 (cd "$STAGE/$NAME" && sha256sum -c SHA256SUMS > /dev/null) || fail 'checksums failed self-verification'
 
 mkdir -p "$OUTPUT"

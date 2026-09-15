@@ -11,11 +11,24 @@ Two deliverables from one tree:
   (HTTP/SSE/static, SQLite, crypto, fetch). A static musl binary shipped as a
   digest-pinned OCI base image.
 - `ajo-engine-compiler` — the build-host toolchain: compiles an ajo-kit app
-  into a sealed, precompiled bytecode artifact the runtime loads.
+  into a sealed, precompiled bytecode artifact the runtime loads. A static musl
+  executable usable on the verified Linux x64 platforms.
 
 Node is a development/build/test host, not an alternative production runtime.
 This is not a general-purpose Node replacement. Production executes sealed
 bytecode, not JavaScript or TypeScript source; use ajo-kit to build applications.
+
+## Native packages
+
+The `ajo-engine` and `ajo-engine-compiler` package directories define direct
+native npm distributions of the same release pair. See their
+[runtime](packages/ajo-engine/README.md) and
+[compiler](packages/ajo-engine-compiler/README.md) guides for installation and
+the verified platform matrix. Building and packaging remain explicit developer
+steps; installation never compiles or downloads an additional runtime.
+
+Ajo-authored code uses [ISC](LICENSE). Linked third-party code retains the
+[licenses and notices](THIRD_PARTY.md) included in every release.
 
 ## Start here
 
