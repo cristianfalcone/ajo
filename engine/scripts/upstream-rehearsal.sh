@@ -763,6 +763,7 @@ REGRESSION_DIR="$CANDIDATE_REPO/scripts"
 REGRESSION_LOG="$OUTPUT_TEMP/logs/regression.log"
 mkdir "$REGRESSION_DIR"
 cp -r "$REPO/tests" "$CANDIDATE_REPO/tests" || fatal 'cannot stage regression fixtures'
+cp "$REPO/scripts/fixture.sh" "$REGRESSION_DIR/fixture.sh" || fatal 'cannot stage fixture runner'
 : > "$REGRESSION_LOG"
 REGRESSION_RUN=0
 REGRESSION_SKIPPED=0
