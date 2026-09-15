@@ -40,8 +40,8 @@ operational gaps are narrower than their original design phases.
 | Release for other operators | Partial | Durable signing identity and recovery procedure, distributed verified artifacts, and an independent consumer reproducing the supported install/deploy path. Test keys are not release identities. |
 | Host provisioning | Planned | A supported, repeatable path to import an image and provision a host; automate the currently manual provider/DNS steps only within an explicit scope. |
 | Safe host replacement | Planned | Restore a candidate host, validate it, switch traffic safely and exercise rollback without losing or duplicating writes. Requires complete recovery evidence first. App image rollback does not roll back data or migrations. |
-| Per-App secret management | Implemented; final local lifecycle accepted | Owner session-only administration, CSRF, immutable host requests, correlated results and SSE passed source, browser, native engine and host canonical gates. The combined HostImage passed its build, eight-boot smoke and real-Podman replacement, rollback, interrupted recovery and reboot exercise. Public deployment is pending. |
-| Custom App domains | Implemented; final local image journey accepted | Root registry, TXT admission, origin checks, ingress/TLS, retirement, Owner session-only configuration and exact App/domain certificate mapping passed local acceptance. The final combined image passed native App routing, reboot and retirement with locally issued certificates. Public DNS/provider/ACME acceptance remains pending. |
+| Per-App secret management | Implemented and deployed | Owner administration and its host protocol passed source, browser, native engine and canonical gates, including real-Podman replacement, rollback, interrupted recovery and reboot. The accepted admin artifact is deployed publicly; running image identities, readiness and private environment metadata were verified. |
+| Custom App domains | Implemented; public deployment accepted | Root registry, TXT admission, ingress/TLS, retirement and Owner configuration passed local acceptance. The public ajo.dev App also passed real DNS/TXT admission, ACME issuance, HTTPS routing and rejection of unknown Host/SNI values. |
 | Unattended operation and degraded recovery | Partial | Observe a successful automatic TLS renewal on an authorized long-lived host; exercise recovery with a degraded host and console-only/no-network conditions. Initial issuance and local failure tests do not close these cases. |
 
 ### Deployment for external developers
@@ -92,10 +92,17 @@ BusyBox TXT resolution against a local DNS fixture, the combined image build and
 eight-boot smoke. On that final image, a native App passed HTTPS routing, reboot
 persistence, retirement and rejection of unknown hosts/SNI. Certificates were
 issued by a local stand-in. The final admin artifact and its browser/native flow
-are also accepted locally. The authorized public DNS/provider/ACME deployment
-remains pending. Initial issuance does not establish unattended renewal or
-sustained operation. See [Operations](operations.md#custom-production-domains-host-integration)
-for the supported sequence.
+are also accepted locally.
+
+Public acceptance on 2026-09-15 deployed the admin and ajo.dev on the authorized
+512-MiB host. Real DNS/TXT admission and the correlated domain check succeeded;
+ajo.dev returned HTTPS 200 with a valid public certificate, and unknown Host/SNI
+values were rejected. Initial issuance exposed an HTTP-01 file-permission defect;
+the fix preserves private key permissions and passed a focused regression,
+canonical checks and a rebuilt image's eight-boot smoke before delivery.
+Initial issuance does not establish unattended renewal or sustained operation.
+See [Operations](operations.md#custom-production-domains-host-integration) for
+the supported sequence.
 
 ### App secrets
 
@@ -104,7 +111,10 @@ its host protocol passed source, browser, native engine and canonical checks.
 On 2026-09-15, the final image passed real-Podman replacement, legacy rollback,
 applied-configuration and APP_URL checks, interrupted recovery, retry and reboot.
 The interruption exercise covers one supervisor cut during replacement; it is not
-an exhaustive fault matrix. Public deployment remains pending.
+an exhaustive fault matrix. The accepted admin and website artifacts are now
+running on the public host, with exact image identities, readiness and private
+environment ownership/modes verified. These deployment checks do not replace
+the local transaction tests or the human Owner's first passkey registration.
 [Operations](operations.md#replace-app-secrets) describes the complete-set
 replacement and correlated-result workflow.
 
