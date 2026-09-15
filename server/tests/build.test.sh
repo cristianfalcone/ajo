@@ -3158,4 +3158,94 @@ set -e
 [ "$copy_status" -eq 1 ] || fail 'conditional guest installation accepted a failed copy'
 grep -Fq 'cannot install guest source: apps-projection.sh' "$stderr_file" ||
 	fail 'guest copy failure was not propagated explicitly'
+# Program installation must stop at the failing operation even under an if caller.
+program_trace=$test_root/program-trace
+for program in app-vhost podman-run; do
+	case $program in
+		app-vhost) program_path=$guest_root/usr/local/libexec/ajo/app-vhost ;;
+		podman-run) program_path=$guest_root/etc/local.d/podman-run.start ;;
+	esac
+	for program_fault in none copy owner mode readback syntax; do
+		: > "$program_trace"
+		set +e
+		(
+			# shellcheck disable=SC2329
+			cp() {
+				printf 'copy\n' >> "$program_trace"
+				command cp "$@" || return 1
+				[ "$program_fault" != copy ] || return 1
+				if [ "$program_fault" = syntax ]; then printf 'if\n' > "$2"; fi
+			}
+			# shellcheck disable=SC2329
+			chown() {
+				[ "$#" -eq 2 ] && [ "$1" = 0:0 ] && [ "$2" = "$program_path" ] || return 1
+				printf 'owner\n' >> "$program_trace"
+				[ "$program_fault" != owner ]
+			}
+			# shellcheck disable=SC2329
+			chmod() {
+				printf 'mode\n' >> "$program_trace"
+				[ "$program_fault" != mode ] || return 1
+				command chmod "$@"
+			}
+			# shellcheck disable=SC2329
+			stat() {
+				printf 'readback\n' >> "$program_trace"
+				if [ "$program_fault" = readback ]; then printf '700\n'; else "$real_stat" "$@"; fi
+			}
+			if run_image_function install_guest_program "$program.sh" "$program_path" 'guest test program'; then
+				printf 'complete\n' >> "$program_trace"
+				exit 0
+			else exit "$?"; fi
+		) > "$stdout_file" 2> "$stderr_file"
+		program_status=$?
+		set -e
+		[ ! -s "$stdout_file" ] || fail 'guest program installation wrote stdout'
+		expected_trace='copy'
+		case $program_fault in none|owner|mode|readback|syntax) expected_trace="$expected_trace
+owner" ;; esac
+		case $program_fault in none|mode|readback|syntax) expected_trace="$expected_trace
+mode" ;; esac
+		case $program_fault in none|readback|syntax) expected_trace="$expected_trace
+readback" ;; esac
+		case $program_fault in
+			none)
+				expected_trace="$expected_trace
+complete"
+				[ "$program_status" -eq 0 ] && [ ! -s "$stderr_file" ] || fail 'guest program installation failed'
+				cmp -s "$repo_root/src/guest/$program.sh" "$program_path" || fail 'installed program differs from source'
+				assert_mode "$program_path" 755
+				;;
+			*)
+				[ "$program_status" -eq 1 ] || fail "guest program accepted $program_fault failure"
+				case $program_fault in
+					copy) program_error="cannot install guest source: $program.sh" ;;
+					owner) program_error='cannot own the guest test program' ;;
+					mode) program_error="cannot set guest file mode: ${program_path#"$guest_root"}" ;;
+					readback) program_error="guest file mode is invalid: ${program_path#"$guest_root"}" ;;
+					syntax) program_error='guest test program has invalid ash syntax' ;;
+				esac
+				grep -Fqx "[ajo] [error] $program_error" "$stderr_file" || fail 'guest program emitted the wrong failure'
+				;;
+		esac
+		observed_trace=$(cat "$program_trace")
+		[ -n "$observed_trace" ] && [ "$observed_trace" = "$expected_trace" ] || fail 'guest program continued after failure or changed operation order'
+	done
+done
+
+# The caller rejects both existing and dangling symlinks before any copy.
+program_path=$guest_root/usr/local/libexec/ajo/app-vhost
+program_outside=$test_root/program-outside
+printf 'untouched\n' > "$program_outside"
+for program_target in "$program_outside" "$test_root/program-missing"; do
+	rm -f "$program_path"
+	ln -s "$program_target" "$program_path"
+	set +e
+	run_image_function configure_app_vhost > "$stdout_file" 2> "$stderr_file"
+	program_status=$?
+	set -e
+	[ "$program_status" -eq 1 ] || fail 'guest program accepted a symlink destination'
+	grep -Fqx '[ajo] [error] guest app vhost helper path is a symlink' "$stderr_file" || fail 'guest program emitted the wrong symlink error'
+	[ "$(cat "$program_outside")" = untouched ] && [ ! -e "$test_root/program-missing" ] || fail 'guest program followed its destination symlink'
+done
 log 'sealed image boot wiring tests passed'

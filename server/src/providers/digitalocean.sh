@@ -983,6 +983,19 @@ set_guest_file_mode() {
 		die "guest file mode is invalid: $guest_display_path"
 }
 
+install_guest_program() {
+	install_source=$1
+	install_path=$2
+	install_description=$3
+	cp "$repo_root/src/guest/$install_source" "$install_path" ||
+		die "cannot install guest source: $install_source"
+	chown 0:0 "$install_path" ||
+		die "cannot own the $install_description"
+	set_guest_file_mode "$install_path" 0755
+	"$BUSYBOX" ash -n "$install_path" ||
+		die "$install_description has invalid ash syntax"
+}
+
 set_guest_directory_mode() {
 	guest_directory_path=$1
 	guest_directory_expected_mode=$2
@@ -1236,13 +1249,8 @@ configure_apps_projection() {
 	apps_projection_path=$mount_dir/usr/local/libexec/ajo/apps-projection
 	[ ! -L "$apps_projection_path" ] ||
 		die 'guest apps projection path is a symlink'
-	cp "$repo_root/src/guest/apps-projection.sh" "$apps_projection_path" || \
-		die 'cannot install guest source: apps-projection.sh'
-	chown 0:0 "$apps_projection_path" ||
-		die 'cannot own the guest apps projection executable'
-	set_guest_file_mode "$apps_projection_path" 0755
-	"$BUSYBOX" ash -n "$apps_projection_path" ||
-		die 'guest apps projection executable has invalid ash syntax'
+	install_guest_program apps-projection.sh "$apps_projection_path" \
+		'guest apps projection executable'
 
 	crontabs_dir=$mount_dir/etc/crontabs
 	[ -d "$crontabs_dir" ] && [ ! -L "$crontabs_dir" ] ||
@@ -1293,13 +1301,8 @@ configure_data_projection() {
 	data_projection_path=$mount_dir/usr/local/libexec/ajo/data-projection
 	[ ! -L "$data_projection_path" ] ||
 		die 'guest data projection path is a symlink'
-	cp "$repo_root/src/guest/data-projection.sh" "$data_projection_path" || \
-		die 'cannot install guest source: data-projection.sh'
-	chown 0:0 "$data_projection_path" ||
-		die 'cannot own the guest data projection executable'
-	set_guest_file_mode "$data_projection_path" 0755
-	"$BUSYBOX" ash -n "$data_projection_path" ||
-		die 'guest data projection executable has invalid ash syntax'
+	install_guest_program data-projection.sh "$data_projection_path" \
+		'guest data projection executable'
 }
 
 configure_images_projection() {
@@ -1317,13 +1320,8 @@ configure_images_projection() {
 	images_projection_path=$mount_dir/usr/local/libexec/ajo/images-projection
 	[ ! -L "$images_projection_path" ] ||
 		die 'guest images projection path is a symlink'
-	cp "$repo_root/src/guest/images-projection.sh" "$images_projection_path" || \
-		die 'cannot install guest source: images-projection.sh'
-	chown 0:0 "$images_projection_path" ||
-		die 'cannot own the guest images projection executable'
-	set_guest_file_mode "$images_projection_path" 0755
-	"$BUSYBOX" ash -n "$images_projection_path" ||
-		die 'guest images projection executable has invalid ash syntax'
+	install_guest_program images-projection.sh "$images_projection_path" \
+		'guest images projection executable'
 }
 
 configure_port_registry() {
@@ -1341,13 +1339,8 @@ configure_port_registry() {
 	port_claim_path=$mount_dir/usr/local/libexec/ajo/port-claim
 	[ ! -L "$port_claim_path" ] ||
 		die 'guest port claim helper path is a symlink'
-	cp "$repo_root/src/guest/port-claim.sh" "$port_claim_path" || \
-		die 'cannot install guest source: port-claim.sh'
-	chown 0:0 "$port_claim_path" ||
-		die 'cannot own the guest port claim helper'
-	set_guest_file_mode "$port_claim_path" 0755
-	"$BUSYBOX" ash -n "$port_claim_path" ||
-		die 'guest port claim helper has invalid ash syntax'
+	install_guest_program port-claim.sh "$port_claim_path" \
+		'guest port claim helper'
 }
 
 configure_app_vhost() {
@@ -1355,13 +1348,8 @@ configure_app_vhost() {
 	app_vhost_path=$mount_dir/usr/local/libexec/ajo/app-vhost
 	[ ! -L "$app_vhost_path" ] ||
 		die 'guest app vhost helper path is a symlink'
-	cp "$repo_root/src/guest/app-vhost.sh" "$app_vhost_path" || \
-		die 'cannot install guest source: app-vhost.sh'
-	chown 0:0 "$app_vhost_path" ||
-		die 'cannot own the guest app vhost helper'
-	set_guest_file_mode "$app_vhost_path" 0755
-	"$BUSYBOX" ash -n "$app_vhost_path" ||
-		die 'guest app vhost helper has invalid ash syntax'
+	install_guest_program app-vhost.sh "$app_vhost_path" \
+		'guest app vhost helper'
 }
 
 configure_app_launcher() {
@@ -1401,48 +1389,28 @@ configure_app_launcher() {
 	launcher_path=$mount_dir/usr/local/libexec/ajo/app-launch
 	[ ! -L "$launcher_path" ] ||
 		die 'guest app launcher path is a symlink'
-	cp "$repo_root/src/guest/app-launch.sh" "$launcher_path" || \
-		die 'cannot install guest source: app-launch.sh'
-	chown 0:0 "$launcher_path" ||
-		die 'cannot own the guest app launcher executable'
-	set_guest_file_mode "$launcher_path" 0755
-	"$BUSYBOX" ash -n "$launcher_path" ||
-		die 'guest app launcher executable has invalid ash syntax'
+	install_guest_program app-launch.sh "$launcher_path" \
+		'guest app launcher executable'
 
 	resume_path=$mount_dir/usr/local/libexec/ajo/app-resume
 	[ ! -L "$resume_path" ] ||
 		die 'guest App resume path is a symlink'
-	cp "$repo_root/src/guest/app-resume.sh" "$resume_path" || \
-		die 'cannot install guest source: app-resume.sh'
-	chown 0:0 "$resume_path" ||
-		die 'cannot own the guest App resume executable'
-	set_guest_file_mode "$resume_path" 0755
-	"$BUSYBOX" ash -n "$resume_path" ||
-		die 'guest App resume executable has invalid ash syntax'
+	install_guest_program app-resume.sh "$resume_path" \
+		'guest App resume executable'
 }
 
 configure_backup_connect() {
 	connect_path=$mount_dir/usr/local/libexec/ajo/backup-connect
 	[ ! -L "$connect_path" ] ||
 		die 'guest backup connect path is a symlink'
-	cp "$repo_root/src/guest/backup-connect.sh" "$connect_path" || \
-		die 'cannot install guest source: backup-connect.sh'
-	chown 0:0 "$connect_path" ||
-		die 'cannot own the guest backup connect executable'
-	set_guest_file_mode "$connect_path" 0755
-	"$BUSYBOX" ash -n "$connect_path" ||
-		die 'guest backup connect executable has invalid ash syntax'
+	install_guest_program backup-connect.sh "$connect_path" \
+		'guest backup connect executable'
 
 	kit_path=$mount_dir/usr/local/libexec/ajo/backup-kit
 	[ ! -L "$kit_path" ] ||
 		die 'guest backup kit path is a symlink'
-	cp "$repo_root/src/guest/backup-kit.sh" "$kit_path" || \
-		die 'cannot install guest source: backup-kit.sh'
-	chown 0:0 "$kit_path" ||
-		die 'cannot own the guest backup kit executable'
-	set_guest_file_mode "$kit_path" 0755
-	"$BUSYBOX" ash -n "$kit_path" ||
-		die 'guest backup kit executable has invalid ash syntax'
+	install_guest_program backup-kit.sh "$kit_path" \
+		'guest backup kit executable'
 }
 
 configure_ops_agent() {
@@ -1495,13 +1463,8 @@ configure_ops_agent() {
 	ops_agent_path=$mount_dir/usr/local/libexec/ajo/ops-agent
 	[ ! -L "$ops_agent_path" ] ||
 		die 'guest ops agent path is a symlink'
-	cp "$repo_root/src/guest/ops-agent.sh" "$ops_agent_path" || \
-		die 'cannot install guest source: ops-agent.sh'
-	chown 0:0 "$ops_agent_path" ||
-		die 'cannot own the guest ops agent executable'
-	set_guest_file_mode "$ops_agent_path" 0755
-	"$BUSYBOX" ash -n "$ops_agent_path" ||
-		die 'guest ops agent executable has invalid ash syntax'
+	install_guest_program ops-agent.sh "$ops_agent_path" \
+		'guest ops agent executable'
 
 	ops_service_path=$mount_dir/etc/init.d/ajo-ops-agent
 	[ ! -L "$ops_service_path" ] ||
@@ -1691,12 +1654,8 @@ configure_tls_renewal() {
 
 	renew_path=$mount_dir/usr/local/libexec/ajo/renew-cert
 	[ ! -L "$renew_path" ] || die 'guest renewal path is a symlink'
-	cp "$repo_root/src/guest/renew-cert.sh" "$renew_path" || \
-		die 'cannot install guest source: renew-cert.sh'
-	chown 0:0 "$renew_path" || die 'cannot own the guest renewal executable'
-	set_guest_file_mode "$renew_path" 0755
-	"$BUSYBOX" ash -n "$renew_path" ||
-		die 'guest renewal executable has invalid ash syntax'
+	install_guest_program renew-cert.sh "$renew_path" \
+		'guest renewal executable'
 
 	# alpine-baselayout already ships a root crontab that run-parts
 	# /etc/periodic/daily at 02:00, so scheduling costs an executable and no
@@ -1733,24 +1692,14 @@ configure_security_check() {
 
 	security_path=$mount_dir/usr/local/libexec/ajo/security-check
 	[ ! -L "$security_path" ] || die 'guest security check path is a symlink'
-	cp "$repo_root/src/guest/security-check.sh" "$security_path" || \
-		die 'cannot install guest source: security-check.sh'
-	chown 0:0 "$security_path" ||
-		die 'cannot own the guest security check executable'
-	set_guest_file_mode "$security_path" 0755
-	"$BUSYBOX" ash -n "$security_path" ||
-		die 'guest security check executable has invalid ash syntax'
+	install_guest_program security-check.sh "$security_path" \
+		'guest security check executable'
 
 	security_update_path=$mount_dir/usr/local/libexec/ajo/security-update
 	[ ! -L "$security_update_path" ] ||
 		die 'guest security update path is a symlink'
-	cp "$repo_root/src/guest/security-update.sh" "$security_update_path" || \
-		die 'cannot install guest source: security-update.sh'
-	chown 0:0 "$security_update_path" ||
-		die 'cannot own the guest security update executable'
-	set_guest_file_mode "$security_update_path" 0755
-	"$BUSYBOX" ash -n "$security_update_path" ||
-		die 'guest security update executable has invalid ash syntax'
+	install_guest_program security-update.sh "$security_update_path" \
+		'guest security update executable'
 
 	security_periodic_path=$mount_dir/etc/periodic/daily/ajo-security-check
 	[ ! -L "$security_periodic_path" ] ||
@@ -1852,13 +1801,8 @@ configure_podman_runroot() {
 	podman_run_hook=$mount_dir/etc/local.d/podman-run.start
 	[ ! -L "$podman_run_hook" ] ||
 		die 'guest podman runroot hook path is a symlink'
-	cp "$repo_root/src/guest/podman-run.sh" "$podman_run_hook" || \
-		die 'cannot install guest source: podman-run.sh'
-	chown 0:0 "$podman_run_hook" ||
-		die 'cannot own the guest podman runroot hook'
-	set_guest_file_mode "$podman_run_hook" 0755
-	"$BUSYBOX" ash -n "$podman_run_hook" ||
-		die 'guest podman runroot hook has invalid ash syntax'
+	install_guest_program podman-run.sh "$podman_run_hook" \
+		'guest podman runroot hook'
 
 	# The other half of surviving a reboot: nothing relaunched the Apps (the
 	# other cgroups-experiment finding). The restart POLICY is the durable
@@ -1873,13 +1817,8 @@ configure_podman_runroot() {
 	app_restart_hook=$mount_dir/etc/local.d/restart-apps.start
 	[ ! -L "$app_restart_hook" ] ||
 		die 'guest App restart hook path is a symlink'
-	cp "$repo_root/src/guest/restart-apps.sh" "$app_restart_hook" || \
-		die 'cannot install guest source: restart-apps.sh'
-	chown 0:0 "$app_restart_hook" ||
-		die 'cannot own the guest App restart hook'
-	set_guest_file_mode "$app_restart_hook" 0755
-	"$BUSYBOX" ash -n "$app_restart_hook" ||
-		die 'guest App restart hook has invalid ash syntax'
+	install_guest_program restart-apps.sh "$app_restart_hook" \
+		'guest App restart hook'
 }
 
 configure_resource_boundaries() {
@@ -1907,13 +1846,8 @@ configure_resource_boundaries() {
 	boundary_path=$mount_dir/usr/local/libexec/ajo/app-boundary
 	[ ! -L "$boundary_path" ] ||
 		die 'guest App resource boundary path is a symlink'
-	cp "$repo_root/src/guest/app-boundary.sh" "$boundary_path" || \
-		die 'cannot install guest source: app-boundary.sh'
-	chown 0:0 "$boundary_path" ||
-		die 'cannot own the guest App resource boundary executable'
-	set_guest_file_mode "$boundary_path" 0755
-	"$BUSYBOX" ash -n "$boundary_path" ||
-		die 'guest App resource boundary executable has invalid ash syntax'
+	install_guest_program app-boundary.sh "$boundary_path" \
+		'guest App resource boundary executable'
 }
 
 configure_containment() {
@@ -2039,13 +1973,8 @@ configure_preview_lifecycle() {
 	port_release_path=$mount_dir/usr/local/libexec/ajo/port-release
 	[ ! -L "$port_release_path" ] ||
 		die 'guest port release helper path is a symlink'
-	cp "$repo_root/src/guest/port-release.sh" "$port_release_path" || \
-		die 'cannot install guest source: port-release.sh'
-	chown 0:0 "$port_release_path" ||
-		die 'cannot own the guest port release helper'
-	set_guest_file_mode "$port_release_path" 0755
-	"$BUSYBOX" ash -n "$port_release_path" ||
-		die 'guest port release helper has invalid ash syntax'
+	install_guest_program port-release.sh "$port_release_path" \
+		'guest port release helper'
 
 	preview_sweep_path=$mount_dir/usr/local/libexec/ajo/preview-sweep
 	[ ! -L "$preview_sweep_path" ] ||
