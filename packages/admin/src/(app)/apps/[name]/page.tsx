@@ -14,6 +14,7 @@ import { Skeleton } from 'ajo-ui-playa/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from 'ajo-ui-playa/table'
 import { TypographyH2, TypographyInlineCode, TypographyMuted } from 'ajo-ui-playa/typography'
 import type { PageArgs } from 'ajo-kit'
+import { Feedback, Removal } from '../../../operation'
 import { baseOf, groupApps, type Track } from '../../../group'
 import { bytesApprox, duration } from '../../../host'
 import { linkStateOf, urlOf } from '../../../ports'
@@ -642,64 +643,21 @@ const Screen: Stateful<{ data: Detail }> = function* (args) {
 						<AlertDescription>{note}</AlertDescription>
 					</Alert>
 				)}
-				{operate.error && (
-					<Alert variant="danger">
-						<span data-slot="alert-icon" class="i-lucide-triangle-alert" />
-						<AlertTitle>Not sent</AlertTitle>
-						<AlertDescription>{operate.error.message}</AlertDescription>
-					</Alert>
-				)}
-				{pending && !done && (
-					<Alert variant="info">
-						<span data-slot="alert-icon" class="i-lucide-loader-circle animate-spin" />
-						<AlertTitle>Operation in flight</AlertTitle>
-						<AlertDescription>
-							The host agent has the request; the result will land here with the next push.
-						</AlertDescription>
-					</Alert>
-				)}
-				{done && (
-					<Alert variant={done.status === 'ok' ? 'success' : 'danger'}>
-						<span data-slot="alert-icon" class={done.status === 'ok' ? 'i-lucide-check' : 'i-lucide-triangle-alert'} />
-						<AlertTitle>{done.verb} {data.name} · {done.status}</AlertTitle>
-						<AlertDescription>
-							<span>
-								{done.status === 'ok'
-									? 'The host confirmed it.'
-									: `${done.detail || DASH} — nothing was retried on its own.`}
-							</span>
-							<span class="mt-2 block">
-								<Button type="button" size="sm" variant="outline" set:onclick={dismiss}>Dismiss</Button>
-							</span>
-						</AlertDescription>
-					</Alert>
-				)}
+				<Feedback
+					error={operate.error} pending={pending} done={done} app={data.name}
+					waiting="The host agent has the request; the result will land here with the next push."
+					confirmed="The host confirmed it."
+					dismiss={dismiss}
+				/>
 				{removing && (
-					<Alert variant="danger">
-						<span data-slot="alert-icon" class="i-lucide-trash-2" />
-						<AlertTitle>Remove {removing}</AlertTitle>
-						<AlertDescription>
-							<span>
-								The container is deleted from this host. Its data directory stays, and a later
-								deploy under the same name finds it again. Type the environment name to confirm.
-							</span>
-							<span class="mt-2 flex flex-wrap items-center gap-2">
-								<input
-									type="text"
-									class="h-8 w-44 rounded-md border border-input bg-transparent px-2 font-mono text-sm outline-none focus-visible:ring-2"
-									placeholder={removing}
-									aria-label="Type the environment name to confirm removal"
-									set:oninput={(event: Event) => {
-										typed = (event.currentTarget as HTMLInputElement).value
-										this.next()
-									}}
-								/>
-								<Button type="button" size="sm" variant="danger" disabled={busy || typed !== removing}
-									set:onclick={() => removeRun(removing, typed)}>Remove</Button>
-								<Button type="button" size="sm" variant="outline" set:onclick={cancelRemove}>Cancel</Button>
-							</span>
-						</AlertDescription>
-					</Alert>
+					<Removal
+						name={removing} subject="environment" disabled={busy || typed !== removing}
+						input={(event: Event) => {
+							typed = (event.currentTarget as HTMLInputElement).value
+							this.next()
+						}}
+						remove={() => removeRun(removing, typed)} cancel={cancelRemove}
+					/>
 				)}
 
 				<div class="flex flex-wrap items-center justify-between gap-2">
