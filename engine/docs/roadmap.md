@@ -5,40 +5,10 @@ this file records unfinished work and the conditions for reopening decisions.
 Historical experiments and deployments are evidence, not a claim about a host
 that is running today. No release date or external mutation is implied.
 
-## Completed: repository consolidation (2026-09-12)
-
-The first documentation and source tranche removed accumulated LLM-agent
-iteration residue without changing the published runtime or artifact surface.
-Public architecture, development, security, artifact and roadmap documents now
-have distinct owners. The ten recorded code findings were closed with bounded
-changes: malformed test262 handling, stale build/rehearsal paths, automatic
-surface checks, default source stripping, shared validation, HTTP byte ownership,
-atomic header replacement, the unused loop wakeup, explicit pool discard
-ownership and watcher teardown.
-
-Fresh Alpine 3.24.1 builds, all three conformance gates, the 17-suite regression,
-sanitizer probes, mutation checks, a synthetic upstream rehearsal, release
-packaging, target measurements and the ajo-kit/ajo-server consumer harnesses
-passed. The engine pin, artifact schema and runtime exports did not change.
-
-This closes the recorded tranche, not the possibility of future defects or a
-claim that every historical experiment was re-run. Newly observed work belongs
-below with an explicit trigger and acceptance criterion.
-
-## Completed: portable builder (2026-09-13)
-
-[`builder.sh`](../scripts/builder.sh) provisions the locked Alpine 3.24.1
-rootfs and 94 APK inputs, validates pinned test262 and runs commands with
-read-only source/rootfs mounts and an isolated network. Source paths no longer
-require `/mnt/d`; `/root/ajo` remains the dedicated internal output workspace.
-[Development](development.md) owns the clean-clone commands and offline reuse.
-
-Online fetch, fresh offline provisioning and cache reuse, the full build,
-regression, all conformance gates and packaging passed from a relocated clean
-clone. Direct probes verified the mount and network boundaries. The lock fixes
-formerly unpinned package revisions, including SQLite 3.53.4 rather than the
-historical 3.53.2. Earlier binary and performance measurements remain historical;
-this acceptance does not authenticate releases or claim reproducible binaries.
+Repository consolidation and the portable locked Alpine builder were accepted
+on 2026-09-12/13. Their scoped build, regression, conformance and consumer checks
+are complete. The [development guide](development.md) owns current commands and
+verification coverage; future work is listed below.
 
 ## Implemented foundation
 
@@ -60,6 +30,9 @@ closeouts. A completed investigation may have correctly resulted in no code.
 | Work | State / trigger | Acceptance |
 |---|---|---|
 | Leak-clean runtime shutdown | Planned from the consolidation sanitizer pass | Reproduce the self-hosted fetch/server retention on the fixed point, identify the owning cycle, and make an identical fixture ASan/LSan-clean without hiding leaks or weakening shutdown |
+| TweetNaCl undefined behavior | Open; UBSan reports a negative left shift during Ed25519 key generation | Use defined arithmetic and pass existing vectors and instrumented crypto/verify checks without suppressing the finding |
+| Debug fetch shutdown | Open; fetch.test.sh hits the JS_FreeRuntime GC-list assertion under Debug ASan/UBSan | Identify object ownership and close the assertion-enabled fixture cleanly; establish any relationship to LSan retention separately |
+| GCC/ASan O2 pool probe | Tooling investigation; fortified memmove triggers -Werror=stringop-overflow, not yet classified as a runtime memory defect | Classify a minimal reproduction with identical O1/O2 inputs without disabling warnings; O1 acceptance does not close the O2 diagnostic |
 | Builder/release provenance | Planned; local input receipts do not authenticate a release | Review a concrete provenance contract and stale/split-pair rejection before claiming reproducible or authenticated releases |
 | SQLite statement reuse in the kit driver | Measured candidate; needs its own cross-repo slice | App-workload benefit, bounded ownership, exclusive handles, iterator/finalize correctness and unchanged transaction behavior |
 | Ed25519 verification latency | Measured candidate; prioritize when authentication traffic makes loop stalls material | Compare a faster verifier or native-pool execution; retain strict vectors, key ownership and bounded work; prove target benefit |

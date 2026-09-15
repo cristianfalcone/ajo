@@ -12,17 +12,11 @@ The provided builder runs on a Linux x86_64 host with `bwrap`, `python3`,
 permit the user and network namespaces used by `bwrap`. The host's Alpine
 release and package set do not become build inputs.
 
-Builder acceptance passed on 2026-09-13 from a relocated clean clone: online
-fetch, offline provisioning and cache reuse, full build, regression, conformance
-and packaging. Direct probes confirmed read-only mounts, a cleared host
-environment and isolated networking with usable loopback.
-
 [`scripts/builder.lock`](../scripts/builder.lock) pins the Alpine 3.24.1
 minirootfs and all 94 APK inputs by filename/version, SHA-256, byte size and
-exact Alpine download URL. test262 comes from its Git commit recorded in
-`scripts/test262.should-pass.tsv`. Package revisions were previously unpinned;
-this lock includes SQLite 3.53.4, whereas the historical builder used 3.53.2.
-Prior binary hashes and performance measurements do not describe this input set.
+exact Alpine download URL. test262 uses the Git commit recorded in
+`scripts/test262.should-pass.tsv`. Prior measurements apply only to their
+recorded inputs; rebuilding with a different lock requires fresh verification.
 
 The builder has three operations:
 
