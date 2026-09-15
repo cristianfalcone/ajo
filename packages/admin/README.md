@@ -12,6 +12,7 @@ HostImage.
 - Mail configuration and persistent alert transitions.
 - Correlated feedback for typed host operations, including security updates.
 - Owner-managed production domains with DNS ownership checks and explicit origins.
+- Per-App secret replacement with write-only values and correlated host results.
 
 The admin is rootless, but it has platform privileges when granted the
 operations FIFO and host projections. It never receives a Podman socket.
@@ -239,6 +240,23 @@ Use [Operations](../../docs/operations.md) for commands and
 in a separate data directory rather than overwriting live data.
 
 
-## App secrets
+## Per-App secret replacement
 
-Owners with a current browser session and the `config:manage` grant can open an App’s Secrets screen. It lists environment names and a host-verified revision, while values remain only in ephemeral password controls and the host-owned environment file. `APP_URL` stays under the Domains workflow. Bearer credentials, including a Bearer header beside a valid cookie, are refused. Local browser, native engine and host canonical gates accept this flow with synthetic fixtures; real Podman replacement and interrupted cuts/recovery, the combined HostImage, provider and cloud acceptance remain separate.
+Owners with a current browser session and the global `config:manage` grant can
+open an App's Secrets screen. Unsafe submissions use CSRF protection. Bearer
+credentials, including a Bearer header beside a valid cookie, are refused.
+
+Each submission is the complete desired name/value set. Names omitted from the
+submission are removed. Values are write-only in the admin and remain in
+mode-0600 host custody; views, receipts and SSE never return them. `APP_URL`
+stays under the Domains and deployment workflow.
+
+The admin writes one exclusive mode-0600 request and sends only its schema,
+attempt ID and target through the host FIFO. It waits for the result correlated
+to that attempt and reports an absent result as unconfirmed. Public views,
+receipts and SSE refresh contain names, revision and status without values or
+digests; the live topic is `app-config:<target>`.
+
+This is an implemented administration workflow. The
+[roadmap](../../docs/roadmap.md) owns current image, deployment, recovery and
+live-provider acceptance.

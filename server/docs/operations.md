@@ -43,6 +43,17 @@ Use the pinned engine/compiler pair:
 pnpm --filter admin exec kit build --compiler /path/to/ajo-engine-compiler
 ~~~
 
+After compiling the admin and backup artifacts, normalize both output trees before
+copying them into `.oci/admin`. The compiler inherits the caller's umask, and the
+container runs as UID 1000, so every directory must be traversable and every file
+must be readable by that runtime user:
+
+~~~sh
+chmod -R a+rX packages/admin/dist/ajo packages/admin/dist/backup
+test -z "$(find packages/admin/dist/ajo packages/admin/dist/backup -type d ! -perm -0005 -print -quit)"
+test -z "$(find packages/admin/dist/ajo packages/admin/dist/backup -type f ! -perm -0004 -print -quit)"
+~~~
+
 The admin's container context is [.oci/admin](../.oci/admin). It expects the
 compiled App in artifact/ and the independently compiled backup artifact in
 backup/. The base context expects ajo-engine and its CA bundle, staged by
@@ -135,12 +146,31 @@ Avoid editing container flags independently. app-launch and app-resume own
 containment, mounts, environment and lifecycle. The port registry owns routing
 ports; the admin normally claims the host-name port first.
 
+## Replace App secrets
+
+Open the App's Secrets screen as Owner with a current browser session. Enter the
+complete desired name/value set and submit it once; names omitted from that set
+are removed. `APP_URL` is changed through the Domains and normal deployment
+sequence, not through Secrets.
+
+Wait for the result correlated to that submission. A submitted or unconfirmed
+result is not completion and must be inspected before retrying. When the host
+reports a terminal success, confirm the applied revision and the public list of
+names. Values cannot be read back from the admin.
+
+The host records desired and applied revisions around replacement. If an
+operation is interrupted, inspect its correlated receipt and journal plus the
+current desired/applied state. Recovery preserves a known-ready container or
+finishes the new ready container before publishing one applied revision; do not
+edit the journal, receipt or retained container by hand. The
+[roadmap](roadmap.md) owns current acceptance coverage and remaining deployment
+work.
+
 ## Custom production domains (host integration)
 
 The host helper supports one exact name per production App. The administration
-screen, its Owner-only configuration actions and the host canonical suite pass
-local acceptance. Real Podman cuts/recovery and the combined HostImage remain
-pending.
+screen requires an Owner browser session, `config:manage` and CSRF, and refuses
+Bearer credentials. The [roadmap](roadmap.md) owns current acceptance status.
 Over the trusted operator SSH session, an explicit request is:
 
 ~~~sh
@@ -168,9 +198,10 @@ To remove the binding, first deploy the App with its replacement origin, then
 submit `remove` with a fresh request ID. Removal retains App data, images and
 environment values. Do not delete an unresolved undo record manually: `recover`
 and first boot reconcile its exact previous files before further mutation.
-These host helpers have dedicated source, native engine and host canonical
-acceptance. Real Podman cuts/recovery and the new combined HostImage remain
-pending; their presence is not live-provider evidence.
+Only a correlated confirmed result and matching host projection establish the
+operation outcome. Local certificate evidence does not establish public ACME
+issuance. See the [roadmap](roadmap.md) for current image, provider, renewal and
+sustained-operation acceptance.
 
 ## Diagnose an operation
 

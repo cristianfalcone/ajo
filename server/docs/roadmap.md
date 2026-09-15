@@ -40,8 +40,8 @@ operational gaps are narrower than their original design phases.
 | Release for other operators | Partial | Durable signing identity and recovery procedure, distributed verified artifacts, and an independent consumer reproducing the supported install/deploy path. Test keys are not release identities. |
 | Host provisioning | Planned | A supported, repeatable path to import an image and provision a host; automate the currently manual provider/DNS steps only within an explicit scope. |
 | Safe host replacement | Planned | Restore a candidate host, validate it, switch traffic safely and exercise rollback without losing or duplicating writes. Requires complete recovery evidence first. App image rollback does not roll back data or migrations. |
-| Per-App secret management | Local UI, browser, native engine and host canonical gates accepted | Owner session-only administration, CSRF, immutable host requests, correlated results and SSE are accepted with synthetic local fixtures. Real Podman replacement, interrupted cuts/recovery, HostImage, provider and cloud acceptance remain pending. |
-| Custom App domains | Local UI, native engine, host canonical and synthetic image journey accepted | Root registry, TXT admission, origin checks, ingress/TLS, undo/retirement, Owner session-only configuration and active exact App/domain certificate mapping are accepted locally. Real Podman cuts/recovery and the public DNS/ACME/provider path remain separate gates. |
+| Per-App secret management | Implemented; final lifecycle acceptance in progress | Owner session-only administration, CSRF, immutable host requests, correlated results and SSE passed source, browser, native engine and host canonical gates. The combined HostImage passed its build and eight-boot smoke. Its complete real-Podman replacement and recovery exercise remains open; public deployment is pending. |
+| Custom App domains | Implemented; final local image journey accepted | Root registry, TXT admission, origin checks, ingress/TLS, retirement, Owner session-only configuration and exact App/domain certificate mapping passed local acceptance. The final combined image passed native App routing, reboot and retirement with locally issued certificates. Public DNS/provider/ACME acceptance remains pending. |
 | Unattended operation and degraded recovery | Partial | Observe a successful automatic TLS renewal on an authorized long-lived host; exercise recovery with a degraded host and console-only/no-network conditions. Initial issuance and local failure tests do not close these cases. |
 
 ### Deployment for external developers
@@ -72,8 +72,9 @@ npm/build/image/environment/readiness/preview workflow.
 Remaining checkpoints:
 
 - Follow that guide from the first human developer's normal environment.
-- Establish the public engine/compiler and HostImage distribution channel;
-  npm currently supplies the CLI, while an operator supplies matching artifacts.
+- Establish durable HostImage signing and distribution for other operators.
+  Matching `ajo-engine@0.1.0` and `ajo-engine-compiler@0.1.0` tools are already
+  published on npm for Linux x64; their anonymous native consumer is accepted.
 - Keep apps:restore a separate authorization and data-recovery workflow.
 - Recheck stylesheet injection in the packaged development host: a prior served
   client omitted CSS although the production graph emitted it. This is separate
@@ -86,17 +87,24 @@ browser session with global `config:manage`, rejects Bearer credentials even
 beside a cookie, and leaves APP_URL preparation explicit. The host owns state;
 the admin observes correlated private receipts and public active-domain rows.
 
-Local acceptance on 2026-09-15 includes dedicated Alpine protocol/fault tests,
-real BusyBox TXT resolution against a local DNS fixture, the canonical image
-build and eight-boot smoke. A separate three-boot image journey used a native
-App to verify HTTPS routing, reboot persistence, retirement and rejection of
-unknown hosts/SNI. Its ACME issuer and certificates were local stand-ins; the
-separate DNS gate does not make that journey a real public DNS/ACME test.
+Local acceptance on 2026-09-15 includes dedicated Alpine protocol tests, real
+BusyBox TXT resolution against a local DNS fixture, the combined image build and
+eight-boot smoke. On that final image, a native App passed HTTPS routing, reboot
+persistence, retirement and rejection of unknown hosts/SNI. Certificates were
+issued by a local stand-in. The final admin artifact and its browser/native flow
+are also accepted locally. The authorized public DNS/provider/ACME deployment
+remains pending. Initial issuance does not establish unattended renewal or
+sustained operation. See [Operations](operations.md#custom-production-domains-host-integration)
+for the supported sequence.
 
-The updated admin artifact, browser flow and host canonical suite are accepted
-locally. Remaining gates cover real Podman cuts/recovery, a new combined HostImage
-and the authorized provider/public-DNS/real-ACME path. No local gate establishes
-unattended renewal or production deployment.
+### App secrets
+
+The [Secrets screen](../packages/admin/README.md#per-app-secret-replacement) and
+its host protocol are implemented and passed source, browser, native engine and
+canonical checks. The final image's complete replacement and interrupted-recovery
+exercise is still open; a failed fixture run is not successful acceptance.
+Provider deployment follows that result. [Operations](operations.md#replace-app-secrets)
+describes the complete-set replacement and correlated-result workflow.
 
 ### Backup completion
 
@@ -163,8 +171,3 @@ provider experiment are different evidence.
 An implementation task must select a bounded item and acceptance criteria.
 Publication, cloud changes, data-destructive recovery drills and long-running
 live verification need explicit authorization; listing them here does not grant it.
-
-
-## E1 App secrets UI candidate
-
-Source, Node, browser, native engine and host canonical gates accept the Owner session UI and its closed protocol with synthetic local fixtures. Real Podman replacement and interrupted cuts/recovery, HostImage, provider, deployment and cloud acceptance remain pending; this is not a production acceptance.

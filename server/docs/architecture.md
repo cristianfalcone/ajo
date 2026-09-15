@@ -149,11 +149,13 @@ active exact App/domain association. The UI shows the required origin and
 observed match status without reading environment values; a domain link requires
 both active host state and its exact successful certificate row.
 
-The earlier HostImage and local three-boot native-App routing/reboot/retirement
-journey passed with a local ACME stand-in. Real BusyBox TXT behavior has separate
-local-DNS evidence. The updated native admin and host canonical suite also pass.
-Real Podman cuts/recovery, the new combined HostImage and public DNS/ACME/provider
-acceptance remain pending; these local gates do not establish live deployment.
+Domains and App Secrets share the host operations boundary: session-authorized
+admin actions submit immutable requests; host-owned state and correlated receipts
+are the source of truth; public projections contain only names and status. Values
+and TXT challenges stay out of public state. Domains bind one exact App, origin,
+route and certificate. Secrets replace the App environment without exposing
+values. The [roadmap](roadmap.md) owns acceptance status and remaining deployment
+coverage.
 
 ## App runtime and code ownership
 
@@ -208,6 +210,17 @@ See [Security](security.md) for the privilege model and
 [Operations](operations.md) for actual operator commands.
 
 
-## Admin App secrets UI
+## App secret replacement
 
-The admin submits one exclusive 0600 canonical request under `/ajo/ops/config/requests` and sends only schema, attempt ID, and target through the operations FIFO. Read-only views and selected receipts contain names and status, never values or digests. Route SSE tracks `app-config:<target>`.
+The App Secrets route requires an Owner browser session with global
+`config:manage` and CSRF protection. It explicitly refuses Bearer credentials,
+including a Bearer header beside a valid session cookie. `APP_URL` remains part
+of the Domains and deployment workflow.
+
+A submission replaces the complete desired App environment. The admin creates
+one exclusive mode-0600 canonical request under
+`/ajo/ops/config/requests`; names omitted from that request are removed. The
+operations FIFO carries only the schema, attempt ID and target. Host-owned
+journals apply or recover the replacement and publish a correlated terminal
+result. Read-only views and selected receipts contain names, revision and status,
+never values or digests. Route SSE tracks `app-config:<target>`.
