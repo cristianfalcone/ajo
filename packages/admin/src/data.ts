@@ -17,7 +17,24 @@ export type Upload = {
 	expiry: number
 }
 
-export type DB = Auth & { uploads: Upload }
+/** Immutable deployment identity and its last confirmed host outcome. */
+export type Deployment = {
+	id: string
+	user: number
+	token: string
+	target: string
+	size: number
+	sha256: string
+	created: number
+	/** Host dispatch deadline in Unix seconds. */
+	deadline: number
+	state: 'submitted' | 'running' | 'succeeded' | 'failed' | 'refused' | 'interrupted'
+	detail: string
+	version: string
+	finished: number
+}
+
+export type DB = Auth & { uploads: Upload; deployments: Deployment }
 
 let attached: Kysely<DB> | undefined
 

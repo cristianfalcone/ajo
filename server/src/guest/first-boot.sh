@@ -381,6 +381,7 @@ render_ingress_site() {
 		"		proxy_read_timeout 30s;" \
 		"		proxy_intercept_errors on;" \
 		"		error_page 502 504 = @absent;" \
+		"		include /etc/nginx/ajo-admin-uploads.conf;" \
 		"	}" \
 		"	location @absent {" \
 		"		return 503;" \

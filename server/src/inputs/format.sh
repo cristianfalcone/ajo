@@ -164,8 +164,8 @@ validate_lock() {
 			if (NF != 10 || ($2 != "main" && $2 != "community") ||
 			    !is_value($3) || !is_value($4) ||
 			    ($5 != arch && $5 != "noarch") ||
-			    !is_file($6) || $7 !=
-			    mirror "/v" branch "/" $2 "/" arch "/" $6 ||
+			    !is_file($6) ||
+			    $7 != mirror "/v" branch "/" $2 "/" arch "/" $6 ||
 			    !is_sha($8) || !is_size($9) || $10 != "sha256" ||
 			    ++package_identity[$3 SUBSEP $4 SUBSEP $5] != 1 ||
 			    ++package_name[$3] != 1)

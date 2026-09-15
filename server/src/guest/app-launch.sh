@@ -48,7 +48,7 @@ data_mount="--mount type=bind,src=/var/lib/ajo-data/$app,dst=/ajo/data "
 case ${3-} in
 	'') ;;
 	--ops)
-		ops_mount="--mount type=bind,src=/var/lib/ajo-ops/requests,dst=/ajo/ops/requests --mount type=bind,src=/var/lib/ajo-logs,dst=/ajo/logs,ro=true "
+		ops_mount="--mount type=bind,src=/var/lib/ajo-ops/requests,dst=/ajo/ops/requests --mount type=bind,src=/var/lib/ajo-ops/deploy/results,dst=/ajo/ops/deploy,ro=true --mount type=bind,src=/var/lib/ajo-logs,dst=/ajo/logs,ro=true "
 		;;
 	--bkp)
 		# The whole data tree, writable: a SQLite reader materializes the WAL

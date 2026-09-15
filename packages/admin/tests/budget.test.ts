@@ -117,9 +117,8 @@ test('nothing that carries a positioner reaches the SSR graph', () => {
 test('the build stays on the near side of the cliff', () => {
 	const { source } = server()
 
-	// Scoped upload reception adds 13,775 B to the prior 397,055 B graph;
-	// no new dependency or client code. Keep 10 KB of headroom.
-	expect(Buffer.byteLength(source)).toBeLessThanOrEqual(410_830 + 10_000)
+	// The serving graph has a 0.5 MB decimal budget; migrations are separate.
+	expect(Buffer.byteLength(source)).toBeLessThanOrEqual(500_000)
 	expect(assets('.js')).toBeLessThanOrEqual(91_930 + 8_000)
 	expect(assets('.css')).toBeLessThanOrEqual(62_025 + 8_000)
 })

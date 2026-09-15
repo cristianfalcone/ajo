@@ -2,9 +2,11 @@
 # BusyBox awk/sh and generated configuration own the literal dollar expressions.
 # shellcheck disable=SC2016
 # app-boundary initialize
-# app-boundary floor deploy|backup
+# app-boundary floor deploy|backup|import
 # app-boundary prepare <app> <launcher-pid>
 # app-boundary verify <app>
+# app-boundary import <worker-pid>
+# app-boundary import-finish <supervisor-pid>
 #
 # Root assigns the App's durable project quota, prepares a bounded delegated
 # parent and places only the synchronous one-shot operator launcher inside it.
@@ -24,6 +26,9 @@ cgroup_base=/sys/fs/cgroup/ajo
 port_state=/var/lib/ajo-state/ports/ports.tsv
 data_root=/var/lib/ajo-data
 backup_root=/var/lib/ajo-backups
+import_root=/var/lib/ajo-deploy
+import_cgroup=/sys/fs/cgroup/ajo-import
+import_lock=/run/ajo-import.lock
 
 [ "$(/bin/busybox id -u)" = 0 ] || {
 	printf '[ajo] [error] app-boundary: root is required\n' >&2
@@ -46,6 +51,11 @@ for unsigned_value in \
 	"$AJO_BACKUP_PROJECT_ID" \
 	"$AJO_BACKUP_QUOTA_KIB" \
 	"$AJO_BACKUP_QUOTA_INODES" \
+	"$AJO_IMPORT_PROJECT_ID" \
+	"$AJO_IMPORT_QUOTA_KIB" \
+	"$AJO_IMPORT_QUOTA_INODES" \
+	"$AJO_IMPORT_MEMORY_MAX" \
+	"$AJO_IMPORT_PIDS_MAX" \
 	"$AJO_HOST_FREE_KIB_FLOOR" \
 	"$AJO_HOST_FREE_INODE_FLOOR" \
 	"$AJO_DEPLOY_WRITE_KIB_HEADROOM" \
@@ -60,13 +70,19 @@ do
 			;;
 	esac
 done
-printf '%s\n' "$AJO_APP_CPU_MAX" | /bin/busybox awk '
-	NF == 2 && $1 ~ /^[1-9][0-9]*$/ && $2 ~ /^[1-9][0-9]*$/ { valid = 1 }
-	END { exit valid ? 0 : 1 }
-' || {
-	printf '[ajo] [error] app-boundary: invalid CPU limit configuration\n' >&2
+for cpu_value in "$AJO_APP_CPU_MAX" "$AJO_IMPORT_CPU_MAX"; do
+	printf '%s\n' "$cpu_value" | /bin/busybox awk '
+		NF == 2 && $1 ~ /^[1-9][0-9]*$/ && $2 ~ /^[1-9][0-9]*$/ { valid = 1 }
+		END { exit valid ? 0 : 1 }
+	' || {
+		printf '[ajo] [error] app-boundary: invalid CPU limit configuration\n' >&2
+		exit 1
+	}
+done
+[ "$AJO_IMPORT_PROJECT_ID" -ne "$AJO_BACKUP_PROJECT_ID" ] || exit 1
+[ "$AJO_IMPORT_PROJECT_ID" -lt "$((AJO_APP_PROJECT_ID_BASE + 8080))" ] ||
+	[ "$AJO_IMPORT_PROJECT_ID" -gt "$((AJO_APP_PROJECT_ID_BASE + 8099))" ] ||
 	exit 1
-}
 
 valid_app() {
 	case $1 in
@@ -255,6 +271,7 @@ app_project_id() {
 	case $claimed_port in 80[8-9][0-9]) ;; *) return 1 ;; esac
 	project_id=$((AJO_APP_PROJECT_ID_BASE + claimed_port))
 	[ "$project_id" -ne "$AJO_BACKUP_PROJECT_ID" ] || return 1
+	[ "$project_id" -ne "$AJO_IMPORT_PROJECT_ID" ] || return 1
 	printf '%s\n' "$project_id"
 }
 
@@ -284,6 +301,37 @@ initialize_backup_quota() {
 		return 1
 	normalize_project_tree "$backup_root" "$AJO_BACKUP_PROJECT_ID" \
 		"$AJO_BACKUP_QUOTA_KIB" "$AJO_BACKUP_QUOTA_INODES"
+}
+
+verify_import_root() {
+	[ -d "$import_root" ] && [ ! -L "$import_root" ] || return 1
+	[ "$(/bin/busybox stat -c '%u:%g:%a' "$import_root")" = '1000:1000:700' ] ||
+		return 1
+	# Project quota commands below address the root filesystem.
+	[ "$(/bin/busybox stat -c '%d' "$import_root")" = \
+		"$(/bin/busybox stat -c '%d' /)" ] || return 1
+}
+
+verify_import_quota() {
+	verify_import_root || return 1
+	verify_project_root "$import_root" "$AJO_IMPORT_PROJECT_ID" || return 1
+	verify_project_limit "$AJO_IMPORT_PROJECT_ID" "$AJO_IMPORT_QUOTA_KIB" \
+		"$AJO_IMPORT_QUOTA_INODES"
+}
+
+initialize_import_quota() {
+	verify_import_root || return 1
+	if verify_project_root "$import_root" "$AJO_IMPORT_PROJECT_ID"; then
+		verify_import_quota
+		return
+	fi
+	# Only the empty provider-created directory may be assigned. Stale OCI
+	# content must not be recursively repaired by a privileged boot helper.
+	import_entries=$(/bin/busybox find "$import_root" -mindepth 1 \
+		-maxdepth 1 -print -quit) || return 1
+	[ -z "$import_entries" ] || return 1
+	normalize_project_tree "$import_root" "$AJO_IMPORT_PROJECT_ID" \
+		"$AJO_IMPORT_QUOTA_KIB" "$AJO_IMPORT_QUOTA_INODES"
 }
 
 publish_storage() {
@@ -330,6 +378,12 @@ check_floor() {
 			# archive and image layers have consumed their headroom.
 			write_kib=$((AJO_APP_QUOTA_KIB + AJO_DEPLOY_WRITE_KIB_HEADROOM))
 			write_inodes=$((AJO_APP_QUOTA_INODES + AJO_DEPLOY_WRITE_INODE_HEADROOM))
+			;;
+		import)
+			# Both the bounded private store and the promoted image may exist
+			# until shared-store import succeeds.
+			write_kib=$((AJO_APP_QUOTA_KIB + AJO_DEPLOY_WRITE_KIB_HEADROOM + AJO_IMPORT_QUOTA_KIB))
+			write_inodes=$((AJO_APP_QUOTA_INODES + AJO_DEPLOY_WRITE_INODE_HEADROOM + AJO_IMPORT_QUOTA_INODES))
 			;;
 		backup)
 			write_kib=$AJO_BACKUP_WRITE_KIB_HEADROOM
@@ -680,6 +734,96 @@ verify_membership() {
 	' "/proc/$membership_pid/cgroup"
 }
 
+lock_import() {
+	# Never unlink this inode: import and finish serialize their empty check
+	# and mutation even when two operator helpers arrive concurrently.
+	if [ ! -e "$import_lock" ] && [ ! -L "$import_lock" ]; then
+		(umask 077; /bin/busybox touch "$import_lock") || return 1
+	fi
+	[ -f "$import_lock" ] && [ ! -L "$import_lock" ] || return 1
+	[ "$(/bin/busybox stat -c '%u:%g:%a' "$import_lock")" = '0:0:600' ] ||
+		return 1
+	exec 9>"$import_lock" || return 1
+	/bin/busybox flock -n 9
+}
+
+verify_import_leaf() {
+	[ -d "$import_cgroup" ] && [ ! -L "$import_cgroup" ] || return 1
+	[ "$(/bin/busybox stat -c '%u:%g:%a' "$import_cgroup")" = '0:0:755' ] ||
+		return 1
+	for import_control in cgroup.type cgroup.procs cgroup.threads \
+		cgroup.subtree_control cgroup.kill memory.max cpu.max pids.max
+	do
+		[ -f "$import_cgroup/$import_control" ] &&
+			[ ! -L "$import_cgroup/$import_control" ] || return 1
+		[ "$(/bin/busybox stat -c '%u:%g' \
+			"$import_cgroup/$import_control")" = '0:0' ] || return 1
+	done
+	[ "$(/bin/busybox cat "$import_cgroup/cgroup.type")" = domain ] ||
+		return 1
+	[ -z "$(/bin/busybox cat "$import_cgroup/cgroup.subtree_control")" ] ||
+		return 1
+	import_children=$(/bin/busybox find "$import_cgroup" -mindepth 1 \
+		-maxdepth 1 \( -type d -o -type l \) -print) || return 1
+	[ -z "$import_children" ]
+}
+
+prepare_import() {
+	import_pid=$1
+	validate_launcher_pid "$import_pid" || return 1
+	lock_import || return 1
+	verify_import_quota || return 1
+	enable_controllers || return 1
+	if [ ! -e "$import_cgroup" ] && [ ! -L "$import_cgroup" ]; then
+		/bin/busybox mkdir "$import_cgroup" || return 1
+		/bin/busybox chmod 0755 "$import_cgroup" || return 1
+	fi
+	verify_import_leaf || return 1
+	parent_process_free "$import_cgroup" || return 1
+	write_limit "$import_cgroup/memory.max" "$AJO_IMPORT_MEMORY_MAX" count ||
+		return 1
+	write_limit "$import_cgroup/cpu.max" "$AJO_IMPORT_CPU_MAX" cpu || return 1
+	write_limit "$import_cgroup/pids.max" "$AJO_IMPORT_PIDS_MAX" count ||
+		return 1
+	validate_launcher_pid "$import_pid" || return 1
+	parent_process_free "$import_cgroup" || return 1
+	printf '%s\n' "$import_pid" > "$import_cgroup/cgroup.procs" || return 1
+	verify_membership "$import_pid" /ajo-import
+}
+
+verify_outside_import() {
+	outside_pid=$1
+	/bin/busybox awk -F: '
+		$1 == "0" && $2 == "" && NF == 3 && $3 ~ /^\// {
+			found++
+			outside = $3 != "/ajo-import" && $3 !~ /^\/ajo-import\//
+		}
+		END { exit found == 1 && outside ? 0 : 1 }
+	' "/proc/$outside_pid/cgroup"
+}
+
+finish_import() {
+	import_supervisor=$1
+	validate_launcher_pid "$import_supervisor" || return 1
+	# The supervisor must survive group-wide cleanup to observe its result.
+	verify_outside_import "$import_supervisor" || return 1
+	lock_import || return 1
+	if [ ! -e "$import_cgroup" ] && [ ! -L "$import_cgroup" ]; then
+		return 0
+	fi
+	verify_import_leaf || return 1
+	validate_launcher_pid "$import_supervisor" || return 1
+	verify_outside_import "$import_supervisor" || return 1
+	printf '1\n' > "$import_cgroup/cgroup.kill" || return 1
+	import_wait=0
+	while [ "$import_wait" -lt 50 ]; do
+		parent_process_free "$import_cgroup" && return 0
+		/bin/busybox sleep 0.1 || return 1
+		import_wait=$((import_wait + 1))
+	done
+	parent_process_free "$import_cgroup"
+}
+
 prepare_parent() {
 	prepare_app_name=$1
 	app_cgroup=$cgroup_base/$prepare_app_name
@@ -797,7 +941,7 @@ stop_app() {
 	[ "$container_running" = false ]
 }
 
-verb=${1:?usage: app-boundary initialize | floor deploy|backup | prepare <app> <launcher-pid> | verify <app>}
+verb=${1:?usage: app-boundary initialize | floor deploy|backup|import | prepare <app> <launcher-pid> | verify <app> | import <worker-pid> | import-finish <supervisor-pid>}
 case $verb in
 	initialize)
 		[ "$#" -eq 1 ] || exit 1
@@ -809,6 +953,10 @@ case $verb in
 			printf '[ajo] [error] app-boundary: backup project quota is unavailable\n' >&2
 			exit 1
 		}
+		initialize_import_quota || {
+			printf '[ajo] [error] app-boundary: import project quota is unavailable\n' >&2
+			exit 1
+		}
 		check_floor initialize || {
 			printf '[ajo] [error] app-boundary: host storage floor is unavailable\n' >&2
 			exit 1
@@ -817,7 +965,7 @@ case $verb in
 		;;
 	floor)
 		[ "$#" -eq 2 ] || exit 1
-		case $2 in deploy | backup) ;; *) exit 1 ;; esac
+		case $2 in deploy | backup | import) ;; *) exit 1 ;; esac
 		check_floor "$2" || exit 1
 		;;
 	prepare)
@@ -830,6 +978,20 @@ case $verb in
 				"$2" >&2
 			exit 1
 		fi
+		;;
+	import)
+		[ "$#" -eq 2 ] || exit 1
+		prepare_import "$2" || {
+			printf '[ajo] [error] app-boundary: import preparation failed\n' >&2
+			exit 1
+		}
+		;;
+	import-finish)
+		[ "$#" -eq 2 ] || exit 1
+		finish_import "$2" || {
+			printf '[ajo] [error] app-boundary: import cleanup failed\n' >&2
+			exit 1
+		}
 		;;
 	verify)
 		if [ "$#" -ne 2 ] || ! valid_app "$2"; then

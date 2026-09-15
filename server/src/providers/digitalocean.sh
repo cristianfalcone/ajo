@@ -1457,6 +1457,31 @@ configure_ops_agent() {
 		die 'cannot own the guest ops directory'
 	set_guest_directory_mode "$ops_dir" 0700
 
+	# Receipt leaves are readable through an explicit admin mount; their parent
+	# remains private. Journals and the import workspace never enter that mount.
+	for deploy_directory in deploy deploy/journals deploy/results; do
+		deploy_path=$ops_dir/$deploy_directory
+		mkdir -m 0700 "$deploy_path" || die 'cannot create private deployment state'
+		chown 1000:1000 "$deploy_path" || die 'cannot own private deployment state'
+		set_guest_directory_mode "$deploy_path" 0700
+	done
+	set_guest_directory_mode "$ops_dir/deploy/results" 0755
+	deploy_workspace=$mount_dir/var/lib/ajo-deploy
+	[ ! -e "$deploy_workspace" ] && [ ! -L "$deploy_workspace" ] ||
+		die 'guest deployment workspace path is already in use'
+	mkdir -m 0700 "$deploy_workspace" || die 'cannot create deployment workspace'
+	chown 1000:1000 "$deploy_workspace" || die 'cannot own deployment workspace'
+	set_guest_directory_mode "$deploy_workspace" 0700
+	for deploy_program in app-deploy app-import; do
+		deploy_program_path=$mount_dir/usr/local/libexec/ajo/$deploy_program
+		[ ! -L "$deploy_program_path" ] || die 'guest deployment helper is a symlink'
+		cp "$repo_root/src/guest/$deploy_program.sh" "$deploy_program_path" ||
+			die 'cannot install guest deployment helper'
+		chown 0:0 "$deploy_program_path" || die 'cannot own guest deployment helper'
+		set_guest_file_mode "$deploy_program_path" 0755
+		"$BUSYBOX" ash -n "$deploy_program_path" || die 'invalid deployment helper syntax'
+	done
+
 	ops_state_dir=$mount_dir/var/lib/ajo-state/ops
 	if [ -e "$ops_state_dir" ] || [ -L "$ops_state_dir" ]; then
 		die 'guest ops results directory path is already in use'
@@ -1497,6 +1522,17 @@ configure_ingress() {
 	if [ ! -d "$ingress_dir" ] || [ -L "$ingress_dir" ]; then
 		die 'guest nginx site directory is unavailable'
 	fi
+
+	# This location fragment is opt-in; it must not live under http.d/*.conf.
+	uploads_path=$mount_dir/etc/nginx/ajo-admin-uploads.conf
+	if [ -e "$uploads_path" ] || [ -L "$uploads_path" ]; then
+		die 'guest admin upload policy path is already in use'
+	fi
+	cp "$repo_root/src/guest/admin-uploads.conf" "$uploads_path" ||
+		die 'cannot install guest admin upload policy'
+	chown 0:0 "$uploads_path" ||
+		die 'cannot own guest admin upload policy'
+	set_guest_file_mode "$uploads_path" 0644
 
 	# The canonical host has one worker (one vCPU). worker_connections counts
 	# client AND upstream sockets, so 1024 bounds the shared ingress while the
@@ -1731,6 +1767,14 @@ configure_security_check() {
 }
 
 inspect_ingress() {
+	guest_uploads_path=$mount_dir/etc/nginx/ajo-admin-uploads.conf
+	[ -f "$guest_uploads_path" ] && [ ! -L "$guest_uploads_path" ] ||
+		die 'guest admin upload policy is unavailable'
+	[ "$(stat -c '%u:%g:%a' -- "$guest_uploads_path")" = '0:0:644' ] ||
+		die 'guest admin upload policy ownership or mode is invalid'
+	cmp -s "$repo_root/src/guest/admin-uploads.conf" "$guest_uploads_path" ||
+		die 'guest admin upload policy differs from authenticated source'
+
 	guest_nginx_main=$mount_dir/etc/nginx/nginx.conf
 	if [ ! -f "$guest_nginx_main" ] || [ -L "$guest_nginx_main" ]; then
 		die 'guest nginx main configuration is unavailable'
@@ -3073,6 +3117,7 @@ inspect_root() {
 		usr/sbin/sshd \
 		usr/bin/ssh-keygen \
 		usr/bin/wget \
+		usr/bin/jq \
 		sbin/sfdisk \
 		usr/sbin/dumpe2fs \
 		usr/sbin/partx \

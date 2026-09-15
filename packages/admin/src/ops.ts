@@ -3,6 +3,7 @@
 
 import { randomBase64Url, sha256Hex } from 'ajo-kit/platform'
 import { env, stat, writePipe } from 'ajo-admin-host'
+import type { Deployment } from './data'
 
 const FIFO = env.get('AJO_OPS_FIFO') ?? '/ajo/ops/requests'
 
@@ -101,4 +102,16 @@ export function parseOpsResult(text: string): OpsRecord {
 	}
 
 	return { kind: 'ok', record: { generated, id, verb, app, status, detail } }
+}
+
+
+/** Sends one immutable deployment tuple with its stable upload identity. */
+export function deploy(row: Pick<Deployment, 'id' | 'target' | 'size' | 'sha256' | 'deadline'>): void {
+	if (!/^[a-f0-9]{32}$/.test(row.id) || !NAME.test(row.target)
+		|| !Number.isSafeInteger(row.size) || row.size < 1 || row.size > 134217728
+		|| !/^[a-f0-9]{64}$/.test(row.sha256) || !Number.isSafeInteger(row.deadline) || row.deadline < 1) {
+		throw new Error('Invalid deployment request')
+	}
+	if (!available()) throw new Error('The operations capability is not mounted')
+	writePipe(FIFO, `ajo.deploy.request/v1\t${row.id}\t${row.target}\t${row.size}\t${row.sha256}\t${row.deadline}\n`)
 }

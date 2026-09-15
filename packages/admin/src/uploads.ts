@@ -2,9 +2,10 @@ import * as auth from 'ajo-kit-auth'
 import { Failure, type Request, type Response } from 'ajo-kit'
 import { randomBase64Url, sha256Hex } from 'ajo-kit/platform'
 import { env, listDirectory, makeDirectory, readBytes, removeFile, sha256Files, stat, statfs, writeBytesCreate } from 'ajo-admin-host'
-import { db, type Upload } from './data'
+import { db, type Deployment, type Upload } from './data'
 import { baseOf } from './group'
 import { join } from './path'
+import { pending, reconcile } from './receipts'
 
 /** Receiver bounds apply to retained files, including completed uploads. */
 export const limits = { chunk: 512 * 1024, size: 128 * 1024 * 1024, account: 1, total: 4, lifetime: 15 * 60 * 1000, reserve: 64 * 1024 * 1024 } as const
@@ -25,9 +26,10 @@ const busy = new Set<string>()
 let cleaning = false
 let admitting = false
 let recovered = false
+const pinned = async (id: string) => !!await db().selectFrom('deployments').select('id').where('id', '=', id).where('state', 'in', pending).executeTakeFirst()
 
 /** Only the originating App-scoped bearer can reach this receiver. */
-const bearer = (req: Request) => {
+export const bearer = (req: Request) => {
 	auth.authorize(req)
 	if (!req.token || typeof req.token.subject !== 'string' || !SUBJECT.test(req.token.subject)) {
 		throw new Failure(403, 'An App-scoped deployment token is required')
@@ -35,10 +37,17 @@ const bearer = (req: Request) => {
 	return { user: req.user!.id, token: req.token.id }
 }
 
-const authorize = async (req: Request, row: Upload) => {
+/** Rechecks the originating identity and its current authority over the frozen target. */
+export const authorize = async (req: Request, row: Pick<Upload, 'user' | 'token' | 'target'>) => {
 	const identity = bearer(req)
 	if (row.user !== identity.user || row.token !== identity.token) throw missing()
 	await auth.admit(req, `app:${baseOf(row.target)}`, 'apps:deploy')
+}
+
+/** Reloads the credential and current grants before committing deferred work. */
+export const reload = async (req: Request, res: Response, row: Pick<Upload, 'user' | 'token' | 'target'>) => {
+	await auth.wares.session()(req, res, () => {})
+	await authorize(req, row)
 }
 
 const metadata = (row: Upload) => ({ id: row.id, target: row.target, size: row.size, sha256: row.sha256, offset: row.offset, state: row.state, created: row.created, expiry: row.expiry, limits })
@@ -72,6 +81,8 @@ const valid = (row: Upload) => ID.test(row.id) && HASH.test(row.token) && TARGET
 const prepare = async () => {
 	if (cleaning || admitting) throw unavailable()
 	cleaning = true
+	// Keep sources protected even when their active request finishes during cleanup.
+	const protectedIds = new Set(busy)
 	try {
 		try { makeDirectory(directory()) }
 		catch (error) {
@@ -79,15 +90,17 @@ const prepare = async () => {
 		}
 		const rows = await db().selectFrom('uploads').select(columns).limit(limits.total + 1).execute()
 		if (rows.length > limits.total || rows.some(row => !valid(row))) throw unavailable()
+		await reconcile()
+		for (const row of await db().selectFrom('deployments').select('id').where('state', 'in', pending).execute()) protectedIds.add(row.id)
 		const names = leaves()
 		for (const name of names) {
 			const match = FILE.exec(name)!
-			if (busy.has(match[1])) continue
+			if (protectedIds.has(match[1])) continue
 			const row = rows.find(row => row.id === match[1])
 			if (!row || Number(match[2]) >= Math.ceil(row.offset / limits.chunk)) removeFile(join(directory(), name))
 		}
 		for (const row of rows) {
-			if (busy.has(row.id)) continue
+			if (protectedIds.has(row.id)) continue
 			if (row.state === 'deleting' || row.expiry <= Date.now()) {
 				await discard(row)
 				continue
@@ -130,15 +143,18 @@ const active = async (row: Upload) => {
 	if (row.state === 'deleting') throw new Failure(410, 'Upload is being removed')
 }
 
-const access = async <T>(req: Request, work: (row: Upload) => Promise<T>) => {
+const access = async <T>(req: Request, work: (row: Upload) => Promise<T>, write = false) => {
 	bearer(req)
 	await prepare()
 	const row = await owned(req)
+	if (cleaning) throw unavailable()
 	if (busy.has(row.id)) throw conflict()
 	busy.add(row.id)
 	try {
 		const current = await owned(req)
-		await active(current)
+		if (await pinned(current.id)) {
+			if (write) throw new Failure(409, 'Upload is pinned by a pending deployment')
+		} else await active(current)
 		return await work(current)
 	} finally { busy.delete(row.id) }
 }
@@ -156,7 +172,7 @@ export const create = async (req: Request) => {
 	if (size > limits.size) throw new Failure(413, 'Upload exceeds the artifact limit')
 	await auth.admit(req, `app:${baseOf(target)}`, 'apps:deploy')
 	await prepare()
-	if (admitting) throw unavailable()
+	if (cleaning || admitting) throw unavailable()
 	admitting = true
 	try {
 		return await db().transaction().execute(async transaction => {
@@ -194,8 +210,7 @@ export const put = (req: Request, res: Response) => access(req, async row => {
 	const bytes = await req.read(limits.chunk)
 	if (bytes.byteLength !== expected) throw new Failure(400, 'Incorrect chunk length')
 	// Body reads may outlive a revocation, expiry or permission change.
-	await auth.wares.session()(req, res, () => {})
-	await authorize(req, row)
+	await reload(req, res, row)
 	await active(row)
 	const path = file(row.id, offset / limits.chunk)
 	if (retry) {
@@ -214,7 +229,7 @@ export const put = (req: Request, res: Response) => access(req, async row => {
 		throw error
 	}
 	return metadata({ ...row, offset: row.offset + bytes.byteLength })
-})
+}, true)
 
 /** Verifies all stored bytes and records ready; it never imports or runs them. */
 export const complete = (req: Request) => access(req, async row => {
@@ -231,7 +246,14 @@ export const complete = (req: Request) => access(req, async row => {
 	const updated = await db().updateTable('uploads').set({ state: 'ready' }).where('id', '=', row.id).where('offset', '=', row.size).where('state', '=', 'receiving').executeTakeFirstOrThrow()
 	if (updated.numUpdatedRows !== 1n) throw conflict()
 	return metadata({ ...row, state: 'ready' })
-})
+}, true)
 
 /** Removes an owned upload and releases its reservation only after cleanup. */
-export const cancel = (req: Request) => access(req, async row => { await discard(row) })
+export const cancel = (req: Request) => access(req, async row => { await discard(row) }, true)
+
+
+/** Holds the source exclusively through durable intent creation and FIFO dispatch. */
+export const handoff = (req: Request, submit: (row: Upload) => Promise<Deployment>) => access(req, async row => {
+	if (row.state !== 'ready' || row.offset !== row.size) throw new Failure(409, 'Upload must be ready before deployment')
+	return submit(row)
+}, true)

@@ -222,7 +222,11 @@ render_tls_block() {
 	# ceiling would read as an outage. Both stop a single address from
 	# holding the shared ingress.
 	block_connections=256
-	[ "$block_port" = 8080 ] && block_connections=32
+	block_uploads=
+	if [ "$block_port" = 8080 ]; then
+		block_connections=32
+		block_uploads='		include /etc/nginx/ajo-admin-uploads.conf;'
+	fi
 	/bin/busybox printf '%s\n' \
 		"server {" \
 		"	listen 443 ssl;" \
@@ -246,6 +250,7 @@ render_tls_block() {
 		"		proxy_read_timeout 30s;" \
 		"		proxy_intercept_errors on;" \
 		"		error_page 502 504 = @absent;" \
+		"$block_uploads" \
 		"	}" \
 		"	location @absent {" \
 		"		return 503;" \

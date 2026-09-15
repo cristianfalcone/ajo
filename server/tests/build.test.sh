@@ -26,7 +26,7 @@ guest_subject=$repo_root/src/guest/first-boot.sh
 [ -f "$subject" ] || fail 'build.sh is missing'
 [ -f "$image_subject" ] || fail 'src/providers/digitalocean.sh is missing'
 for required_command in \
-	awk cat chmod chown chroot cp cpio find git grep gzip ln mkdir mktemp mv pwd \
+	awk cat chmod chown chroot cp cpio find flock git grep gzip ln mkdir mkfifo mktemp mv pwd \
 	readlink rm sed sh sort stat wc
 do
 	command -v "$required_command" >/dev/null 2>&1 ||
@@ -330,6 +330,9 @@ for prohibited_service in sshd nginx podman; do
 		"$guest_root/etc/runlevels/default/$prohibited_service"
 done
 
+deployment_ownership=$test_root/deployment-ownership.tsv
+: > "$deployment_ownership"
+
 real_chown=$(command -v chown) ||
 	fail 'cannot locate the real chown command'
 real_chroot=$(command -v chroot) ||
@@ -337,6 +340,27 @@ real_chroot=$(command -v chroot) ||
 real_stat=$(command -v stat) ||
 	fail 'cannot locate the real stat command'
 chown() {
+	# Wiring runs without root. Record the new ownership requests so omitting
+	# or changing chown cannot pass merely because the fixture already has UID1000.
+	if [ "$#" -eq 2 ]; then
+		case $2 in
+			"$AJO_TEST_GUEST_ROOT/etc/nginx/ajo-admin-uploads.conf" | \
+			"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/app-deploy" | \
+			"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/app-import")
+				[ "$1" = '0:0' ] || return 1
+				printf '%s\t%s\n' "$1" "$2" >> "$deployment_ownership" || return 1
+				return 0
+				;;
+			"$AJO_TEST_GUEST_ROOT/var/lib/ajo-ops/deploy" | \
+			"$AJO_TEST_GUEST_ROOT/var/lib/ajo-ops/deploy/journals" | \
+			"$AJO_TEST_GUEST_ROOT/var/lib/ajo-ops/deploy/results" | \
+			"$AJO_TEST_GUEST_ROOT/var/lib/ajo-deploy")
+				[ "$1" = '1000:1000' ] || return 1
+				printf '%s\t%s\n' "$1" "$2" >> "$deployment_ownership" || return 1
+				# Same-UID directory ownership remains a real operation below.
+				;;
+		esac
+	fi
 	if [ "$#" -eq 2 ] && [ "$1" = '0:0' ]; then
 		case $2 in
 			"$AJO_TEST_GUEST_ROOT/etc/nginx/nginx.conf.ajo" | \
@@ -404,6 +428,7 @@ stat() {
 		[ "$2" = '%u:%g:%a' ] &&
 		[ "$3" = '--' ]; then
 		case $4 in
+			"$AJO_TEST_GUEST_ROOT/etc/nginx/ajo-admin-uploads.conf" | \
 			"$AJO_TEST_GUEST_ROOT/etc/nginx/nginx.conf" | \
 			"$AJO_TEST_GUEST_ROOT/etc/mkinitfs/features.d/ajo-root.modules" | \
 			"$AJO_TEST_GUEST_ROOT/etc/mkinitfs/mkinitfs.conf" | \
@@ -1051,6 +1076,41 @@ ops_agent=$guest_root/usr/local/libexec/ajo/ops-agent
 [ -f "$ops_agent" ] && [ -x "$ops_agent" ] ||
 	fail 'sealed image ops agent is missing or not executable'
 assert_mode "$guest_root/var/lib/ajo-ops" 700
+
+# Validate the installed deployment boundary, including ownership intent for
+# root-owned helpers, which the unprivileged wiring fixture cannot apply.
+assert_requested_owner() {
+	requested_path=$1
+	requested_owner=$2
+	requested_row=$(printf '%s\t%s' "$requested_owner" "$requested_path")
+	[ "$(grep -Fxc "$requested_row" "$deployment_ownership")" = 1 ] ||
+		fail "deployment ownership request is missing or repeated: $requested_path"
+}
+for deployment_helper in app-deploy app-import; do
+	installed_helper=$guest_root/usr/local/libexec/ajo/$deployment_helper
+	[ -f "$installed_helper" ] && [ ! -L "$installed_helper" ] ||
+		fail "deployment helper is not a regular file: $deployment_helper"
+	assert_requested_owner "$installed_helper" 0:0
+	assert_mode "$installed_helper" 755
+	cmp -s "$repo_root/src/guest/$deployment_helper.sh" "$installed_helper" ||
+		fail "installed deployment helper differs from source: $deployment_helper"
+done
+for deployment_directory in \
+	var/lib/ajo-ops/deploy \
+	var/lib/ajo-ops/deploy/journals \
+	var/lib/ajo-ops/deploy/results \
+	var/lib/ajo-deploy
+do
+	installed_directory=$guest_root/$deployment_directory
+	[ -d "$installed_directory" ] && [ ! -L "$installed_directory" ] ||
+		fail "deployment directory is not a directory: $deployment_directory"
+	assert_requested_owner "$installed_directory" 1000:1000
+	assert_owner "$installed_directory" 1000:1000
+	case $deployment_directory in
+		var/lib/ajo-ops/deploy/results) assert_mode "$installed_directory" 755 ;;
+		*) assert_mode "$installed_directory" 700 ;;
+	esac
+done
 assert_mode "$guest_root/var/lib/ajo-state/ops" 755
 grep -Fq 'ajo.ops.request/v1' "$ops_agent" ||
 	fail 'the ops agent does not pin its request schema'
@@ -1130,25 +1190,52 @@ grep -Fq 'refused image_unknown' "$ops_agent" ||
 		fail 'the ops agent does not reject an absent update outcome'
 }
 
-# Exercise the real request handler without starting its endless FIFO loop.
-# PATH fakes keep the root crossing deterministic: fake timeout proves the
-# bound, fake doas proves the absolute helper, and fake security-update owns
-# the final stdout token and exit status independently.
+# Exercise startup recovery and the real request handler without the endless FIFO
+# loop. Only fixed fixture state and app-deploy paths are relocated; root update
+# still has to cross the exact production helper through the existing PATH fakes.
 ops_handle_library=$test_root/ops-handle.sh
-awk '
-	$0 == "handle() {" { capture = 1 }
-	capture { print }
-	capture && $0 == "}" { found = 1; exit }
-	END { exit found ? 0 : 1 }
-' "$ops_agent" > "$ops_handle_library" ||
-	fail 'cannot extract the ops agent request handler'
 ops_fake_bin=$test_root/ops-bin
 ops_fake_calls=$test_root/ops-calls
 ops_published=$test_root/ops-published
-mkdir -p "$ops_fake_bin"
+ops_expected=$test_root/ops-expected
+ops_private=$test_root/ops-private
+ops_state=$test_root/ops-state
+ops_lock=$ops_private/deploy/lock
+mkdir -m 0700 "$ops_fake_bin" "$ops_private" "$ops_state"
+mkdir -m 0700 "$ops_private/deploy"
+awk -v private="$ops_private" -v state="$ops_state" \
+	-v deploy="$ops_fake_bin/app-deploy" '
+	$0 == "while :; do" { found = 1; exit }
+	{
+		gsub("/var/lib/ajo-ops", private)
+		gsub("/var/lib/ajo-state/ops", state)
+		gsub("/usr/local/libexec/ajo/app-deploy", deploy)
+		print
+	}
+	END { exit found ? 0 : 1 }
+' "$ops_agent" > "$ops_handle_library" ||
+	fail 'cannot extract the ops agent startup and request handler'
+cat > "$ops_fake_bin/app-deploy" <<'AJO_FAKE_APP_DEPLOY'
+#!/bin/sh
+[ "$#" -eq 1 ] && [ "$1" = recover ] || exit 96
+case $AJO_FAKE_OPS_PHASE in
+	startup)
+		[ ! -e /proc/self/fd/9 ] || exit 96
+		;;
+	handler)
+		[ "$(readlink /proc/self/fd/9)" = "$AJO_FAKE_OPS_LOCK" ] || exit 96
+		lock_status=0
+		(exec 8> "$AJO_FAKE_OPS_LOCK"; flock -n 8) || lock_status=$?
+		[ "$lock_status" = 1 ] || exit 96
+		;;
+	*) exit 96 ;;
+esac
+printf 'app-deploy recover %s\n' "$AJO_FAKE_OPS_PHASE" >> "$AJO_FAKE_OPS_CALLS"
+[ "$AJO_FAKE_RECOVERY_FAIL" != "$AJO_FAKE_OPS_PHASE" ] || exit 7
+AJO_FAKE_APP_DEPLOY
 cat > "$ops_fake_bin/timeout" <<'AJO_FAKE_TIMEOUT'
 #!/bin/sh
-[ "$#" -ge 2 ] || exit 98
+[ "$#" -ge 2 ] && [ ! -e /proc/self/fd/9 ] || exit 98
 printf 'timeout %s\n' "$*" >> "$AJO_FAKE_OPS_CALLS"
 [ "$1" = 300 ] || exit 98
 shift
@@ -1170,12 +1257,20 @@ fi
 exit "${AJO_FAKE_UPDATE_STATUS:-0}"
 AJO_FAKE_SECURITY_UPDATE
 chmod 0755 \
+	"$ops_fake_bin/app-deploy" \
 	"$ops_fake_bin/timeout" \
 	"$ops_fake_bin/doas" \
 	"$ops_fake_bin/security-update"
 
+assert_ops_calls() {
+	printf '%s\n' "$@" > "$ops_expected"
+	cmp -s "$ops_expected" "$ops_fake_calls" ||
+		fail 'ops recovery/update call order differs'
+}
+
 run_ops_update() {
 	request_line=$1
+	expected_ops_status=${2:-0}
 	: > "$ops_fake_calls"
 	: > "$ops_published"
 	set +e
@@ -1183,9 +1278,13 @@ run_ops_update() {
 		PATH=$ops_fake_bin:$PATH
 		export PATH
 		AJO_FAKE_OPS_CALLS=$ops_fake_calls
-		export AJO_FAKE_OPS_CALLS AJO_FAKE_UPDATE_OUTPUT AJO_FAKE_UPDATE_STATUS
+		AJO_FAKE_OPS_LOCK=$ops_lock
+		AJO_FAKE_OPS_PHASE=startup
+		export AJO_FAKE_OPS_CALLS AJO_FAKE_OPS_LOCK AJO_FAKE_OPS_PHASE
+		export AJO_FAKE_UPDATE_OUTPUT AJO_FAKE_UPDATE_STATUS AJO_FAKE_RECOVERY_FAIL
 		# shellcheck source=/dev/null
 		. "$ops_handle_library"
+		AJO_FAKE_OPS_PHASE=handler
 		# Used by the sourced request handler.
 		# shellcheck disable=SC2034
 		tab=$(printf '\t')
@@ -1199,10 +1298,11 @@ run_ops_update() {
 	) > "$test_root/ops-out" 2> "$test_root/ops-err"
 	ops_handle_status=$?
 	set -e
-	[ "$ops_handle_status" -eq 0 ] ||
-		fail "ops update handler exited $ops_handle_status"
+	[ "$ops_handle_status" -eq "$expected_ops_status" ] ||
+		fail "ops update handler exited $ops_handle_status; expected $expected_ops_status"
 }
 
+AJO_FAKE_RECOVERY_FAIL=none
 AJO_FAKE_UPDATE_OUTPUT=unused
 AJO_FAKE_UPDATE_STATUS=0
 request_line=$(printf 'ajo.ops.request/v1\tupdate-app-grammar\tupdate\tHost')
@@ -1211,8 +1311,7 @@ grep -Fqx "$(printf 'status\trefused')" "$ops_published" ||
 	fail 'the update verb did not publish refused for a malformed App'
 grep -Fqx "$(printf 'detail\tapp_invalid')" "$ops_published" ||
 	fail 'the update verb bypassed the common App grammar'
-[ ! -s "$ops_fake_calls" ] ||
-	fail 'the update verb crossed to root before enforcing the App grammar'
+assert_ops_calls 'app-deploy recover startup'
 
 request_line=$(printf 'ajo.ops.request/v1\tupdate-host-only\tupdate\tadmin')
 run_ops_update "$request_line"
@@ -1220,8 +1319,7 @@ grep -Fqx "$(printf 'status\trefused')" "$ops_published" ||
 	fail 'the update verb did not publish refused for an App'
 grep -Fqx "$(printf 'detail\thost_only')" "$ops_published" ||
 	fail 'the update verb refused an App with the wrong message'
-[ ! -s "$ops_fake_calls" ] ||
-	fail 'the update verb crossed to root before enforcing host_only'
+assert_ops_calls 'app-deploy recover startup' 'app-deploy recover handler'
 
 request_line=$(printf 'ajo.ops.request/v1\tupdate-arity\tupdate\thost\textra')
 run_ops_update "$request_line"
@@ -1229,8 +1327,7 @@ grep -Fqx "$(printf 'status\trefused')" "$ops_published" ||
 	fail 'the update verb did not publish refused for an argument'
 grep -Fqx "$(printf 'detail\textra_fields')" "$ops_published" ||
 	fail 'the update verb refused its argument with the wrong message'
-[ ! -s "$ops_fake_calls" ] ||
-	fail 'the update verb crossed to root before enforcing its arity'
+assert_ops_calls 'app-deploy recover startup'
 
 AJO_FAKE_UPDATE_OUTPUT='[ajo] security-update: applied two packages
 applied_2_reboot_recommended'
@@ -1246,6 +1343,24 @@ grep -Fqx 'timeout 300 doas /usr/local/libexec/ajo/security-update' \
 	fail 'the update verb did not cross the bounded root helper exactly'
 grep -Fqx 'security-update' "$ops_fake_calls" ||
 	fail 'the fake root crossing did not reach security-update'
+assert_ops_calls \
+	'app-deploy recover startup' \
+	'app-deploy recover handler' \
+	'timeout 300 doas /usr/local/libexec/ajo/security-update' \
+	'doas /usr/local/libexec/ajo/security-update' \
+	'security-update'
+
+AJO_FAKE_RECOVERY_FAIL=startup
+run_ops_update "$request_line" 1
+assert_ops_calls 'app-deploy recover startup'
+[ ! -s "$ops_published" ] ||
+	fail 'failed startup recovery published an update result'
+AJO_FAKE_RECOVERY_FAIL=handler
+run_ops_update "$request_line" 1
+assert_ops_calls 'app-deploy recover startup' 'app-deploy recover handler'
+[ ! -s "$ops_published" ] ||
+	fail 'failed locked recovery published an update result'
+AJO_FAKE_RECOVERY_FAIL=none
 
 AJO_FAKE_UPDATE_OUTPUT=failed_podman
 AJO_FAKE_UPDATE_STATUS=7
@@ -1556,21 +1671,19 @@ hostname_fixture=$test_root/hostname-fixture
 	! read_valid_hostname "$hostname_fixture" >/dev/null 2>&1 || exit 1
 ) || fail 'the hostname validator accepts or rejects the wrong names'
 
-# The vhost first boot renders. It is a heredoc, so it can only be checked as
-# source text -- but these four are the ones whose absence is silent. Without
+# The vhost first boot renders. These routing directives fail silently when
+# absent, so check them alongside the generated-scope cases below. Without
 # proxy_pass a deployed App is unreachable no matter what deploy.sh did; without
 # the 503 mapping a host with no App answers 502, which blames the App for not
 # existing; and without the challenge location the certificate half of L16 has
 # nowhere to put a token.
 #
-# The port is read out of deploy.sh rather than written here. The script in
-# packages/ajo-kit-server is the single source for it and tests/deploy.test.sh
-# holds the two ends together; a third literal in this file would be a third
-# place for them to drift apart.
-render_app_port=$(awk -F= '$1 == "APP_PORT" { print $2; exit }' \
-	"$script_dir/../packages/ajo-kit-server/deploy.sh")
+# The registry owns the host-name port. Keep ingress aligned with its first
+# allocation; the SSH client now delegates port handling to the host.
+render_app_port=$(awk -F= '$1 == "port_base" { print $2; exit }' \
+	"$repo_root/src/guest/port-claim.sh")
 case $render_app_port in
-	'' | *[!0-9]*) fail 'cannot read APP_PORT from packages/ajo-kit-server/deploy.sh' ;;
+	'' | *[!0-9]*) fail 'cannot read the base port from port-claim.sh' ;;
 esac
 render_body=$(function_body render_ingress_site "$guest_subject") ||
 	fail 'cannot inspect the rendered ingress site'
@@ -1597,6 +1710,71 @@ printf '%s\n' "$render_body" | grep -Fq "\$proxy_add_x_forwarded_for" &&
 	fail 'the admin proxy appends an attacker-supplied X-Forwarded-For value'
 grep -Fq "\$proxy_add_x_forwarded_for" "$image_subject" "$repo_root"/src/guest/*.sh &&
 	fail 'an nginx proxy trusts an attacker-supplied X-Forwarded-For chain'
+
+# Exercise the real renderers with only privileged paths/commands relocated.
+# nginx parsing is a separate native gate; these cases verify generated scope.
+http_renderer=$test_root/http-renderer.sh
+function_body render_ingress_site "$guest_subject" > "$test_root/http-renderer.source" ||
+	fail 'cannot extract the HTTP ingress renderer'
+sed -e "s|/etc/nginx|$guest_root/etc/nginx|g" \
+	-e "s|/run/nginx|$test_root/render-run|g" \
+	-e "s|/tmp/ajo-nginx-check|$test_root/render-check|g" \
+	-e 's|/bin/busybox chown|render_chown|g' \
+	-e 's|/usr/sbin/nginx|render_nginx|g' \
+	"$test_root/http-renderer.source" > "$http_renderer"
+tls_renderer=$test_root/tls-renderer.sh
+function_body render_tls_block "$repo_root/src/guest/renew-cert.sh" > "$tls_renderer" ||
+	fail 'cannot extract the TLS ingress renderer'
+(
+	# These narrow stubs are called by the separately extracted HTTP function.
+	# shellcheck disable=SC2329
+	render_chown() {
+		[ "$#" -eq 2 ] || return 1
+		case "$1 $2" in
+			"0:0 $guest_root/etc/nginx/http.d/10-host.conf.ajo" | \
+			"nginx:nginx $test_root/render-run") return 0 ;;
+			*) return 1 ;;
+		esac
+	}
+	# shellcheck disable=SC2329
+	render_nginx() { [ "$#" -eq 1 ] && [ "$1" = -t ]; }
+	# shellcheck disable=SC2329
+	discard_foreign_tls() { :; }
+	# shellcheck disable=SC2329
+	render_acme_authority() { [ "$#" -eq 3 ]; }
+	# shellcheck source=/dev/null
+	. "$http_renderer"
+	applied_hostname=admin.test AJO_ACME_AUTHORITY=fixture \
+		AJO_ACME_DIRECTORY=https://acme.invalid render_ingress_site >/dev/null
+	# shellcheck source=/dev/null
+	. "$tls_renderer"
+	renew_temp=$test_root/tls-admin.conf render_tls_block admin.test 8080
+	renew_temp=$test_root/tls-app.conf render_tls_block demo.admin.test 8081
+) || fail 'real ingress rendering failed in the private fixture'
+
+# The include belongs to location /, not server/http context. An ordinary
+# App must never inherit the admin receiver's request policy.
+for rendered_site in "$guest_root/etc/nginx/http.d/10-host.conf" "$test_root/tls-admin.conf"; do
+	awk '
+		$1 == "location" && $2 == "/" && $3 == "{" { root = 1 }
+		$1 == "include" && $2 ~ /\/ajo-admin-uploads[.]conf;$/ {
+			if (root) included++; else invalid = 1
+		}
+		$1 == "}" { root = 0 }
+		END { exit included == 1 && !invalid ? 0 : 1 }
+	' "$rendered_site" || fail 'admin upload include is absent or outside the parent proxy'
+	grep -Fq 'proxy_buffering off;' "$rendered_site" ||
+		fail 'admin upload policy lost parent SSE buffering behavior'
+done
+! grep -Fq 'ajo-admin-uploads.conf' "$test_root/tls-app.conf" ||
+	fail 'ordinary App TLS inherited the admin upload policy'
+grep -Fq 'proxy_pass http://127.0.0.1:8081;' "$test_root/tls-app.conf" ||
+	fail 'ordinary App TLS lost its claimed port'
+grep -Fq 'limit_conn ajo_per_ip 256;' "$test_root/tls-app.conf" ||
+	fail 'ordinary App TLS lost its connection ceiling'
+grep -Fq 'limit_conn ajo_per_ip 32;' "$test_root/tls-admin.conf" ||
+	fail 'admin TLS lost its connection ceiling'
+rm "$guest_root/etc/nginx/http.d/10-host.conf"
 
 # discard_foreign_tls decides by matching one line of a file another program
 # wrote, so the two have to be pinned together. If renew-cert ever reindents its
@@ -1667,7 +1845,6 @@ for renew_property in \
 	'ssl_certificate /etc/ssl/ajo/$block_name.pem;' \
 	'nginx -s reload' \
 	'limit_conn ajo_per_ip $block_connections;' \
-	'[ "$block_port" = 8080 ] && block_connections=32' \
 	'proxy_set_header X-Forwarded-For \$remote_addr;'
 do
 	grep -Fq -- "$renew_property" "$renew_source" ||
@@ -2598,6 +2775,42 @@ for missing_quota_module in quota_tree quota_v2; do
 	rm -f "$test_root/work/initramfs.cpio" \
 		"$test_root/work/initramfs.list" "$test_root/work/initramfs.errors"
 	: > "$initramfs_fixture_modules/$missing_quota_module.ko.gz"
+done
+
+uploads_policy=$guest_root/etc/nginx/ajo-admin-uploads.conf
+assert_mode "$uploads_policy" 644
+cmp -s "$repo_root/src/guest/admin-uploads.conf" "$uploads_policy" ||
+	fail 'installed admin upload policy differs from source'
+uploads_ownership=$(printf '0:0\t%s' "$uploads_policy")
+[ "$(grep -Fxc "$uploads_ownership" "$deployment_ownership")" -eq 1 ] ||
+	fail 'admin upload policy ownership was not explicitly installed'
+cp "$uploads_policy" "$test_root/uploads-policy.valid"
+for policy_fault in mode content missing symlink; do
+	case $policy_fault in
+		mode) chmod 0666 "$uploads_policy"; expected_error='ownership or mode is invalid' ;;
+		content)
+			sed 's/client_max_body_size 512k;/client_max_body_size 1m;/' \
+				"$test_root/uploads-policy.valid" > "$uploads_policy"
+			expected_error='differs from authenticated source'
+			;;
+		missing) rm "$uploads_policy"; expected_error='is unavailable' ;;
+		symlink)
+			rm "$uploads_policy"
+			ln -s "$test_root/uploads-policy.valid" "$uploads_policy"
+			expected_error='is unavailable'
+			;;
+	esac
+	set +e
+	run_image_function inspect_ingress > "$stdout_file" 2> "$stderr_file"
+	inspect_status=$?
+	set -e
+	[ "$inspect_status" -eq 1 ] ||
+		fail "ingress inspection accepted an admin upload policy with $policy_fault"
+	grep -Fq "guest admin upload policy $expected_error" "$stderr_file" ||
+		fail "wrong admin upload policy $policy_fault error"
+	rm -f "$uploads_policy"
+	cp "$test_root/uploads-policy.valid" "$uploads_policy"
+	chmod 0644 "$uploads_policy"
 done
 
 # The refusal half of floor row B6, baked because it names no hostname. The half

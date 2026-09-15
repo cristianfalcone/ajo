@@ -49,6 +49,8 @@ fixture=$temp_root/fixture
 fake_bin=$temp_root/bin
 proc_root=$fixture/proc
 filesystem_root=$fixture/rootfs
+# The zero-store fixture must not measure images already present in the VM.
+container_store=$fixture/missing-container-store
 apk_db=$fixture/lib/apk/db/installed
 etc_root=$fixture/etc
 mkdir -p -- "$fake_bin" "$filesystem_root" "${apk_db%/*}" \
@@ -161,6 +163,7 @@ run_subject() {
 		PATH="$fake_bin:$PATH" \
 		AJO_GUEST_METRICS_PROC_ROOT="$proc_root" \
 		AJO_GUEST_METRICS_FILESYSTEM_ROOT="$filesystem_root" \
+		AJO_GUEST_METRICS_CONTAINER_STORE="$container_store" \
 		AJO_GUEST_METRICS_APK_DB="$apk_db" \
 		AJO_GUEST_METRICS_ETC_ROOT="$etc_root" \
 		AJO_GUEST_METRICS_SELF_PID=300 \

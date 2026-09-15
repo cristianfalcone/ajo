@@ -1,0 +1,374 @@
+#!/bin/sh
+# One host replacement path for SSH archives and App-scoped verified uploads.
+# Journals are private operator state; only the bounded result is mounted in admin.
+set -eu
+LC_ALL=C
+export LC_ALL
+umask 077
+base=/var/lib/ajo-ops/deploy
+journals=$base/journals
+results=$base/results
+workspace=/var/lib/ajo-deploy/work
+lib=/usr/local/libexec/ajo
+durability_failed=
+
+fail() { printf 'app-deploy: %s\n' "$*" >&2; exit 1; }
+number() { case $1 in '' | *[!0-9]* | 0*) return 1 ;; esac; [ "${#1}" -le 12 ]; }
+hex() { case $1 in '' | *[!0-9a-f]*) return 1 ;; esac; [ "${#1}" -eq "$2" ]; }
+name() {
+	case $1 in '' | *[!a-z0-9.-]* | [-.]* | *[-.] | *..* | *.-* | *-.*) return 1 ;; esac
+	case ${1#*.} in *.*) return 1 ;; esac
+	name_first=${1%%.*}; name_last=${1##*.}
+	[ "${#name_first}" -le 32 ] && [ "${#name_last}" -le 32 ]
+}
+now() { date -u +%s; }
+[ "$(id -u)" = 1000 ] || fail 'requires the operator uid'
+for directory in "$base" "$journals" "$results"; do
+	[ -d "$directory" ] && [ ! -L "$directory" ] || fail 'private state is unavailable'
+done
+# Related lifecycle callers may pass this same open file description. Podman
+# and launchers explicitly close it, so a persistent child cannot retain the lock.
+if [ "$(readlink /proc/self/fd/9 2>/dev/null || true)" != "$base/lock" ]; then
+	exec 9> "$base/lock"
+fi
+flock 9 || fail 'cannot lock deployment state'
+# An orphaned importer cannot outlive its lock and race the next operation.
+doas "$lib/app-boundary" import-finish "$$" 9>&- || fail 'importer recovery is incomplete'
+
+save() {
+	stamp=$(now)
+	new=$(mktemp "$journals/.new.XXXXXX") || { durability_failed=yes; return 1; }
+	if ! jq -n --arg id "$id" --arg mode "$mode" --arg target "$app" \
+		--argjson size "$size" --arg sha256 "$digest" --argjson deadline "$deadline" \
+		--arg version "$version" --arg previous "$previous" --arg ops "$ops" \
+		--arg phase "$phase" --arg state "$state" --arg detail "$detail" \
+		--argjson generated "$stamp" --argjson finished "$finished" \
+		'{schema:"ajo.deploy.journal/v1",id:$id,mode:$mode,target:$target,size:$size,
+		sha256:$sha256,deadline:$deadline,version:$version,previous:$previous,ops:$ops,
+		phase:$phase,state:$state,detail:$detail,generated:$generated,finished:$finished}' > "$new" ||
+		! sync -f "$new" || ! mv -f "$new" "$journals/$id.json" || ! sync -f "$journals"
+	then
+		durability_failed=yes
+		rm -f -- "$new"
+		return 1
+	fi
+}
+
+publish() {
+	[ "$mode" = upload ] || return 0
+	new=$(mktemp "$results/.new.XXXXXX") || return 1
+	if ! printf 'schema\tajo.deploy.result/v1\nid\t%s\ntarget\t%s\nsize\t%s\nsha256\t%s\ndeadline\t%s\ngenerated\t%s\nstate\t%s\ndetail\t%s\nversion\t%s\nfinished\t%s\n' \
+		"$id" "$app" "$size" "$digest" "$deadline" "$(now)" "$state" "$detail" "$version" "$finished" > "$new" ||
+		! chmod 0644 "$new" || ! sync -f "$new" ||
+		! mv -f "$new" "$results/$id.tsv" || ! sync -f "$results"
+	then
+		rm -f -- "$new"
+		return 1
+	fi
+}
+
+read_journal() {
+	journal=$1
+	[ -f "$journal" ] && [ ! -L "$journal" ] && [ "$(stat -c %s "$journal")" -le 8192 ] || return 1
+	jq -e 'type == "object" and .schema == "ajo.deploy.journal/v1"
+		and (.id | type == "string" and test("^[0-9a-f]{32}$"))
+		and (.mode == "upload" or .mode == "ssh")
+		and (.target | type == "string" and test("^[a-z0-9][a-z0-9.-]*$"))
+		and (.size | type == "number" and . >= 1 and floor == .)
+		and (.sha256 | type == "string" and test("^[0-9a-f]{64}$"))
+		and (.deadline | type == "number" and . >= 0 and floor == .)
+		and (.version | type == "string" and test("^$|^v[1-9][0-9]{0,11}$"))
+		and (.previous | type == "string" and test("^$|^(sha256:)?[0-9a-f]{64}$"))
+		and (.ops == "" or .ops == "--ops")
+		and (.phase == "prepared" or .phase == "replacing" or .phase == "ready" or .phase == "terminal")
+		and (.state == "running" or .state == "succeeded" or .state == "failed" or .state == "refused" or .state == "interrupted")
+		and (.detail | type == "string" and test("^[a-z][a-z0-9_]{0,79}$"))
+		and (.generated | type == "number" and . > 0 and floor == .)
+		and (.finished | type == "number" and . >= 0 and floor == .)
+		and (if .state == "running" then .finished == 0 else .finished > 0 end)
+		and (if .mode == "upload" then .ops == "" and .size <= 134217728 and .deadline > 0 else true end)' \
+		"$journal" >/dev/null || return 1
+	id=$(jq -r .id "$journal"); mode=$(jq -r .mode "$journal")
+	app=$(jq -r .target "$journal"); size=$(jq -r .size "$journal")
+	digest=$(jq -r .sha256 "$journal"); deadline=$(jq -r .deadline "$journal")
+	version=$(jq -r .version "$journal"); previous=$(jq -r .previous "$journal")
+	ops=$(jq -r .ops "$journal"); phase=$(jq -r .phase "$journal")
+	state=$(jq -r .state "$journal"); detail=$(jq -r .detail "$journal")
+	finished=$(jq -r .finished "$journal")
+	[ "$journal" = "$journals/$id.json" ] && name "$app"
+}
+
+answers() {
+	attempt=0
+	while [ "$attempt" -lt "$1" ]; do
+		if timeout 6 wget -q -O /dev/null -T 5 "http://127.0.0.1:$port/" 9>&-; then return 0; fi
+		attempt=$((attempt + 1))
+		sleep 2
+	done
+	return 1
+}
+launch() {
+	# The only optional argument is a journaled capability asserted by SSH.
+	# shellcheck disable=SC2086
+	timeout 120 "$lib/app-launch" "$app" "$1" $ops 9>&-
+}
+port_for_app() {
+	port=$(awk -F '\t' -v app="$app" '$1 == "port" && $2 == app { print $3 }' \
+		/var/lib/ajo-state/ports/ports.tsv) || return 1
+	case $port in 80[8-9][0-9]) return 0 ;; *) return 1 ;; esac
+}
+rollback() {
+	exists=0
+	podman container exists "$app" 9>&- || exists=$?
+	case $exists in
+		0)
+			if ! timeout 60 podman rm -f "$app" 9>&-; then
+				detail=rollback_remove_failed
+				return 1
+			fi
+			;;
+		1) ;;
+		*) detail=rollback_state_unreadable; return 1 ;;
+	esac
+	if [ -n "$previous" ]; then
+		if ! port_for_app || ! launch "$previous" || ! answers 15; then
+			detail=rollback_failed
+			return 1
+		fi
+		detail=previous_restored
+	else
+		detail=candidate_removed
+	fi
+}
+terminal() {
+	state=$1; detail=$2; phase=terminal; finished=$(now)
+	save || return 1
+	# A failed receipt publication cannot undo an already durable terminal state.
+	active=
+	publish
+}
+recover() {
+	for journal in "$journals"/*.json; do
+		[ -e "$journal" ] || continue
+		read_journal "$journal" || fail 'invalid deployment journal'
+		if [ "$state" = running ]; then
+			case $phase in
+				prepared) terminal interrupted interrupted_before_replace || return 1 ;;
+				replacing)
+					# A prior writer may have renamed then failed directory sync.
+					# Make the observed checkpoint durable before recovery mutates.
+					sync -f "$journal" && sync -f "$journals" || return 1
+					rollback || true
+					terminal interrupted "$detail" || return 1
+					;;
+				ready) terminal succeeded ready || return 1 ;;
+				*) return 1 ;;
+			esac
+		else
+			publish || return 1
+		fi
+		if [ "$finished" -gt 0 ] && [ "$((finished + 3600))" -le "$(now)" ] && [ "$deadline" -lt "$(now)" ]; then
+			rm -f -- "$journals/$id.json" "$results/$id.tsv" || return 1
+			sync -f "$journals" && sync -f "$results" || return 1
+		fi
+	done
+}
+
+# Save arguments across recovery, whose journal variables are intentionally local
+# to this supervisor process. Recovery never reimports or reexecutes a candidate.
+recover || fail 'cannot reconcile deployment journals'
+[ "${1-}" != recover ] || { [ "$#" -eq 1 ]; exit; }
+mode=${1-}; id=${2-}; app=${3-}
+if ! hex "$id" 32 || ! name "$app"; then fail 'invalid request identity'; fi
+ops=; previous=; version=; phase=prepared; state=running; detail=accepted; finished=0
+case $mode in
+	upload)
+		[ "$#" -eq 6 ] || fail 'invalid upload arity'
+		size=$4; digest=$5; deadline=$6
+		if ! number "$size" || [ "$size" -gt 134217728 ] || ! hex "$digest" 64 || ! number "$deadline"; then
+			fail 'invalid upload tuple'
+		fi
+		;;
+	ssh)
+		[ "$#" -eq 3 ] || { [ "$#" -eq 4 ] && [ "$4" = --ops ]; } || fail 'invalid SSH arity'
+		ops=${4-}; deadline=0
+		archive=/tmp/ajo-ssh-deploy-$id.oci
+		[ -f "$archive" ] && [ ! -L "$archive" ] || fail 'SSH archive is unavailable'
+		size=$(stat -c %s "$archive"); number "$size" || fail 'invalid archive size'
+		digest=$(sha256sum "$archive"); digest=${digest%% *}
+		;;
+	*) fail 'unknown deployment mode' ;;
+esac
+if [ -e "$journals/$id.json" ]; then
+	requested=$(printf '%s\t%s\t%s\t%s\t%s\t%s' "$mode" "$app" "$size" "$digest" "$deadline" "$ops")
+	read_journal "$journals/$id.json" || fail 'cannot read existing request'
+	[ "$requested" = "$(printf '%s\t%s\t%s\t%s\t%s\t%s' "$mode" "$app" "$size" "$digest" "$deadline" "$ops")" ] || fail 'request identity was already bound'
+	publish || fail 'cannot publish existing result'
+	printf 'app-deploy: %s %s %s\n' "$state" "$detail" "$version"
+	[ "$state" = succeeded ]
+	exit
+fi
+count=0
+for journal in "$journals"/*.json; do
+	[ -e "$journal" ] || continue
+	retained_mode=$(jq -er .mode "$journal") || fail 'journal mode is unreadable'
+	[ "$retained_mode" != "$mode" ] || count=$((count + 1))
+done
+# Admin retains at most256 upload intents. SSH has its own smaller allowance so
+# operator deployments cannot consume a bearer request's receipt reservation.
+capacity=256
+[ "$mode" != ssh ] || capacity=32
+[ "$count" -lt "$capacity" ] || fail 'deployment journal capacity exhausted'
+if ! save || ! publish; then fail 'cannot record deployment intent'; fi
+active=yes
+imported=
+replace_started=
+ready=
+# Invoked by EXIT and signal traps.
+# shellcheck disable=SC2329
+cleanup() {
+	status=$?
+	trap - EXIT HUP INT TERM
+	drained=yes
+	if [ -n "$imported" ]; then
+		if ! doas "$lib/app-boundary" import-finish "$$" 9>&-; then status=1; drained=; fi
+	fi
+	if [ -n "$drained" ] && [ -d "$workspace" ] && [ ! -L "$workspace" ]; then
+		timeout -k 5 30 podman unshare rm -rf -- "$workspace" 9>&- || status=1
+	fi
+	if [ "$mode" = ssh ]; then rm -f -- "$archive" || status=1; fi
+	# After an uncertain journal write, preserve the last durable phase and stop
+	# mutations. Recovery can decide from disk; guessing here can destroy the
+	# previous App before a replacing checkpoint or contradict a ready checkpoint.
+	if [ -n "$active" ] && [ -z "$durability_failed" ]; then
+		if [ -z "$drained" ]; then
+			terminal interrupted import_cleanup_failed || status=1
+		elif [ -n "$ready" ]; then
+			terminal succeeded ready || status=1
+		elif [ -n "$replace_started" ]; then
+			rollback || true
+			terminal interrupted "$detail" || status=1
+		else
+			terminal interrupted interrupted_before_replace || status=1
+		fi
+	fi
+	exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+finish() {
+	terminal "$1" "$2" || fail 'cannot record deployment result'
+	active=
+	printf 'app-deploy: %s %s %s\n' "$state" "$detail" "$version"
+	[ "$state" = succeeded ]
+	exit
+}
+refuse() { finish refused "$1"; }
+if [ "$mode" = upload ]; then
+	[ "$deadline" -gt "$(now)" ] || refuse deadline_expired
+	[ "$deadline" -le "$(($(now) + 120))" ] || refuse deadline_invalid
+	case ${app##*.} in admin | host) refuse target_protected ;; esac
+	# Claiming the first available port must never promote a bearer App to host.
+	awk -F '\t' '$1 == "port" && $3 == "8080" { found++ } END { exit found == 1 ? 0 : 1 }' \
+		/var/lib/ajo-state/ports/ports.tsv || refuse host_port_unassigned
+	doas "$lib/app-boundary" floor import 9>&- || refuse storage_reserve
+else
+	doas "$lib/app-boundary" floor deploy 9>&- || refuse storage_reserve
+fi
+exists=0
+podman container exists "$app" 9>&- || exists=$?
+case $exists in 0 | 1) ;; *) refuse container_unreadable ;; esac
+if [ "$exists" -eq 0 ]; then
+	previous=$(podman inspect --format '{{.Image}}' "$app" 9>&-) || refuse container_unreadable
+	hex "${previous#sha256:}" 64 || refuse container_unreadable
+	# Rollback launches the immutable ID. Podman may then report another App's
+	# tag (or the ID itself) as ImageName; inspect this image's own names instead.
+	names=$(podman image inspect --format '{{range .RepoTags}}{{println .}}{{end}}' "$previous" 9>&-) || refuse container_unreadable
+	printf '%s\n' "$names" | awk -v prefix="localhost/$app:" '
+		index($0, prefix) == 1 { owned = 1 } END { exit owned ? 0 : 1 }' || refuse container_foreign
+	if [ "$mode" = upload ]; then
+		mounts=$(podman inspect --format '{{range .Mounts}}{{.Source}}{{"\n"}}{{end}}' "$app" 9>&-) || refuse container_unreadable
+		if printf '%s\n' "$mounts" | grep -Eq '^(/var/lib/ajo-ops(/|$)|/var/lib/ajo-bkp(/|$)|/var/lib/ajo-data$)'; then
+			refuse target_protected
+		fi
+	fi
+fi
+port=$("$lib/port-claim" "$app" 9>&-) || refuse port_unavailable
+case $port in 80[8-9][0-9]) ;; *) refuse port_invalid ;; esac
+if [ "$port" = 8080 ]; then
+	[ "$mode" = ssh ] || refuse target_protected
+	case $app in *.*) refuse environment_host_port ;; esac
+fi
+version=v$(now)
+exists=0
+podman image exists "localhost/$app:$version" 9>&- || exists=$?
+case $exists in 0) refuse version_collision ;; 1) ;; *) refuse image_state_unreadable ;; esac
+if ! save || ! publish; then fail 'cannot record previous image'; fi
+if [ "$mode" = upload ]; then
+	# The importer is a child; its supervisor remains outside the bounded group.
+	if [ -e "$workspace" ] || [ -L "$workspace" ]; then
+		[ -d "$workspace" ] && [ ! -L "$workspace" ] || refuse workspace_invalid
+		timeout -k 5 30 podman unshare rm -rf -- "$workspace" 9>&- || refuse workspace_unavailable
+	fi
+	imported=yes
+	import_status=0
+	timeout -k 5 120 "$lib/app-import" normalize "$id" "$app" "$size" "$digest" "$version" 9>&- || import_status=$?
+	doas "$lib/app-boundary" import-finish "$$" 9>&- || fail 'cannot drain importer processes'
+	imported=
+	[ "$import_status" -eq 0 ] || finish failed import_failed
+	image=$(cat "$workspace/image")
+	hex "${image#sha256:}" 64 || finish failed import_invalid
+	[ -f "$workspace/normalized.oci" ] && [ ! -L "$workspace/normalized.oci" ] || finish failed import_invalid
+	imported=yes
+	import_status=0
+	timeout -k 5 120 "$lib/app-import" load "$id" "$app" "$size" "$digest" "$version" 9>&- || import_status=$?
+	doas "$lib/app-boundary" import-finish "$$" 9>&- || fail 'cannot drain image loader'
+	imported=
+	[ "$import_status" -eq 0 ] || finish failed image_load_failed
+	loaded=$(podman image inspect --format '{{.Id}}' "localhost/$app:$version" 9>&-) || finish failed image_load_failed
+	[ "${loaded#sha256:}" = "${image#sha256:}" ] || finish failed image_mismatch
+else
+	loaded=$(timeout -k 5 120 podman load --input "$archive" 9>&-) || finish failed image_load_failed
+	loaded=$(printf '%s\n' "$loaded" | tail -n 1); image=${loaded##*: }
+	case $image in '' | -* | *[!A-Za-z0-9._/:@-]*) finish failed image_unknown ;; esac
+	podman tag "$image" "localhost/$app:$version" 9>&- || finish failed image_tag_failed
+	podman rmi "$image" 9>&- || finish failed image_tag_failed
+fi
+# The fixed data parent already belongs to the provider; only the App leaf is new.
+# shellcheck disable=SC2174
+mkdir -p -m 0750 "/var/lib/ajo-data/$app" || finish failed data_prepare_failed
+podman unshare chown 1000 "/var/lib/ajo-data/$app" 9>&- || finish failed data_prepare_failed
+mkdir -p "/var/lib/ajo-logs/$app" || finish failed logs_prepare_failed
+podman unshare sh -c "chgrp 1000 '/var/lib/ajo-logs/$app' && chmod 2755 '/var/lib/ajo-logs/$app'" 9>&- || finish failed logs_prepare_failed
+phase=replacing
+if ! save || ! publish; then fail 'cannot record replacement boundary'; fi
+replace_started=yes
+if [ -n "$previous" ]; then
+	if ! timeout 60 podman rm -f "$app" 9>&-; then
+		rollback || true
+		finish failed "$detail"
+	fi
+fi
+if ! launch "localhost/$app:$version" || ! answers 30; then
+	rollback || true
+	finish failed "$detail"
+fi
+phase=ready
+save || fail 'cannot record readiness'
+ready=yes
+if [ "$port" != 8080 ]; then
+	# SSH can see a preview link; typed callers receive only the private TSV.
+	if [ "$mode" = upload ]; then
+		doas "$lib/app-vhost" "$app" "$port" 9>&- >/dev/null || printf 'app-deploy: vhost refresh failed\n' >&2
+	else
+		doas "$lib/app-vhost" "$app" "$port" 9>&- || printf 'app-deploy: vhost refresh failed\n' >&2
+	fi
+fi
+prunable=$(podman images --format '{{.Tag}}' "localhost/$app" 9>&-) || prunable=
+prunable=$(printf '%s\n' "$prunable" | awk '/^v[1-9][0-9]*$/ { print substr($0, 2) }' | sort -rn | awk 'NR > 3 { print "v" $0 }')
+for tag in $prunable; do podman rmi "localhost/$app:$tag" 9>&- || true; done
+"$lib/apps-projection" 9>&- || true
+"$lib/images-projection" 9>&- || true
+finish succeeded ready

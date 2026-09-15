@@ -6,12 +6,12 @@ checksum	sha512	alpine-minirootfs-3.24.1-x86_64.tar.gz.sha512	https://dl-cdn.alp
 signature	alpine-minirootfs-3.24.1-x86_64.tar.gz.asc	https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/x86_64/alpine-minirootfs-3.24.1-x86_64.tar.gz.asc	d42d84779434a6a9769cda29dcdb0307f61a097d98f0cb654097d1007a836dba	833	sha256
 trust	apk	6165ee59	alpine-devel@lists.alpinelinux.org-6165ee59.rsa.pub	https://gitlab.alpinelinux.org/alpine/aports/-/raw/5acbe0f2454ec7c0331387eac888cb33847afdf3/main/alpine-keys/alpine-devel%40lists.alpinelinux.org-6165ee59.rsa.pub	207e4696d3c05f7cb05966aee557307151f1f00217af4143c1bcaf33b8df733f	800	sha256
 trust	release	0482D84022F52DF1C4E7CD43293ACD0907D9495A	ncopa.asc	https://alpinelinux.org/keys/ncopa.asc	75a9a7e0cc35bfa946ce40c26133b3ed29a204fbd98a3b33331b659d927b3027	3092	sha256
-repository	community	https://dl-cdn.alpinelinux.org/alpine/v3.24/community/x86_64	APKINDEX.tar.gz	c4e37883a705380543bdad6c5aba524c943f264fb229f9e3f77db014d6bd21a5	2519326	6165ee59	sha256
-repository	main	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64	APKINDEX.tar.gz	6cb2c811c06022603015444be742032094219061b9b50f496d00d4b4bc527c14	528239	6165ee59	sha256
+repository	community	https://dl-cdn.alpinelinux.org/alpine/v3.24/community/x86_64	APKINDEX.tar.gz	aac0cd8ff777a15e4f98cb34ef0300e3dcc42ce4b59e7877485f6cf6d2cc6bc1	2516689	6165ee59	sha256
+repository	main	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64	APKINDEX.tar.gz	50e7fa21e8be79fbca967dd17b88e44f76bbceeae9067dcfba0c7aaf169a67f1	528434	6165ee59	sha256
 root	acme-client	1.3.7-r0
 root	alpine-baselayout	3.7.2-r1
 root	alpine-release	3.24.1-r0
-root	apk-tools	3.0.7-r0
+root	apk-tools	3.0.8-r0
 root	busybox	1.37.0-r31
 root	busybox-mdev-openrc	1.37.0-r31
 root	busybox-openrc	1.37.0-r31
@@ -19,14 +19,15 @@ root	doas	6.8.2-r8
 root	e2fsprogs-extra	1.47.4-r0
 root	ifupdown-ng	0.13.0-r0
 root	iptables	1.8.13-r0
-root	linux-virt	6.18.44-r0
+root	jq	1.8.2-r0
+root	linux-virt	6.18.51-r0
 root	nginx	1.30.4-r1
 root	openrc	0.63.2-r0
-root	openssh-server	10.3_p1-r0
-root	partx	2.42.1-r0
-root	podman	5.8.6-r0
+root	openssh-server	10.3_p1-r1
+root	partx	2.42.3-r1
+root	podman	5.8.6-r1
 root	quota-tools	4.11-r0
-root	sfdisk	2.42.1-r0
+root	sfdisk	2.42.3-r1
 root	syslinux	6.04_pre1-r19
 root	wget	1.25.0-r3
 package	community	aardvark-dns	1.17.1-r0	x86_64	aardvark-dns-1.17.1-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/community/x86_64/aardvark-dns-1.17.1-r0.apk	ba553fccc1ddc8905fb4286b70eff4143b23b0bd554249584eb38a7442b36869	638922	sha256
@@ -38,8 +39,8 @@ package	community	crun	1.28-r0	x86_64	crun-1.28-r0.apk	https://dl-cdn.alpinelinu
 package	community	gpgme	2.0.1-r1	x86_64	gpgme-2.0.1-r1.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/community/x86_64/gpgme-2.0.1-r1.apk	c66fe6da25bf62aafa7c79c022c36c21cb3908db81c66e614554688c923558b0	181242	sha256
 package	community	netavark	1.17.2-r0	x86_64	netavark-1.17.2-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/community/x86_64/netavark-1.17.2-r0.apk	90992076bf67dd26f9b417c5ff9b688464c6defc642811a2f948d6ab1cde54ad	2193736	sha256
 package	community	passt	2026.05.26-r0	x86_64	passt-2026.05.26-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/community/x86_64/passt-2026.05.26-r0.apk	5e639bca07d012df3b62a6bbcebe69e6bdfcaf846441997e107e9eab34fc4d43	275913	sha256
-package	community	podman	5.8.6-r0	x86_64	podman-5.8.6-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/community/x86_64/podman-5.8.6-r0.apk	80dadd47f8a7cdcdd673d813d83f348fc1670710440bc5e6508b265f997149e8	18938864	sha256
-package	community	podman-openrc	5.8.6-r0	noarch	podman-openrc-5.8.6-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/community/x86_64/podman-openrc-5.8.6-r0.apk	eeb775a8b78f874853d4d9cc4a137a81d77b07bc4c590f914a4be23478b8d716	2469	sha256
+package	community	podman	5.8.6-r1	x86_64	podman-5.8.6-r1.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/community/x86_64/podman-5.8.6-r1.apk	8e67c64f57c45935fa69551940f0a7d74c1062a2f4c13e9f9c87dc8b2946db13	18946700	sha256
+package	community	podman-openrc	5.8.6-r1	noarch	podman-openrc-5.8.6-r1.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/community/x86_64/podman-openrc-5.8.6-r1.apk	a633c0187944918adb152bdd9fa4c5d66dc5fe9fc86a36f15ad4dc8194a57a1d	2472	sha256
 package	community	quota-tools	4.11-r0	x86_64	quota-tools-4.11-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/community/x86_64/quota-tools-4.11-r0.apk	4d1c15d1bec09b874328070df8703effd96354bd61ff05c1935eeeb3e3648fb8	274868	sha256
 package	community	shadow-libs	4.18.0-r1	x86_64	shadow-libs-4.18.0-r1.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/community/x86_64/shadow-libs-4.18.0-r1.apk	f1bb80f24e59a6f6326eb4a09c4b368760eba792d22219796b9f3b6b2cc26503	50155	sha256
 package	community	shadow-subids	4.18.0-r1	x86_64	shadow-subids-4.18.0-r1.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/community/x86_64/shadow-subids-4.18.0-r1.apk	ddd4369f947eb80203822e131334090043a674122c8a4069f6d11c2fb5e2a7a1	41724	sha256
@@ -47,8 +48,8 @@ package	main	alpine-baselayout	3.7.2-r1	noarch	alpine-baselayout-3.7.2-r1.apk	ht
 package	main	alpine-baselayout-data	3.7.2-r1	noarch	alpine-baselayout-data-3.7.2-r1.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/alpine-baselayout-data-3.7.2-r1.apk	2eaa18c8535f6c50bd5846b1a3c27edd9b45a2672d81f13e1f8bf79bd18c41e3	10792	sha256
 package	main	alpine-keys	2.6-r0	x86_64	alpine-keys-2.6-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/alpine-keys-2.6-r0.apk	dd211936d544f4050924ce8aec078d24e7b1b036ae70b30bd07867349587c708	12200	sha256
 package	main	alpine-release	3.24.1-r0	noarch	alpine-release-3.24.1-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/alpine-release-3.24.1-r0.apk	14b514270d0b8fe028b25d15028a134150f29cd48666248d4d083b95c5120d56	2095	sha256
-package	main	apk-tools	3.0.7-r0	x86_64	apk-tools-3.0.7-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/apk-tools-3.0.7-r0.apk	9f608559f746a7b56d6fe4ad9430f6a5d15c4bb21966c6ec6fca8af8c69f20e1	54777	sha256
-package	main	blkid	2.42.1-r0	x86_64	blkid-2.42.1-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/blkid-2.42.1-r0.apk	f0c76ed02addf41bde93e46fff31329b884ce909e737a4329ee5c0b5b6b4fc87	19555	sha256
+package	main	apk-tools	3.0.8-r0	x86_64	apk-tools-3.0.8-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/apk-tools-3.0.8-r0.apk	91cb7303b27da01364550daa767b85cbe88fc5f7e37b9adae0f847ec7e0890d9	55395	sha256
+package	main	blkid	2.42.3-r1	x86_64	blkid-2.42.3-r1.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/blkid-2.42.3-r1.apk	821b98599ca79bc1c5e83d2e24aa9dc8c608505f48d490d3b24c1b652ce5b928	19557	sha256
 package	main	bridge	1.5-r5	noarch	bridge-1.5-r5.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/bridge-1.5-r5.apk	1ff3c2b1c451b35bc3efd2d7db697c3bc36506327e94876265e8d7bed7cd7f74	2866	sha256
 package	main	brotli-libs	1.2.0-r1	x86_64	brotli-libs-1.2.0-r1.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/brotli-libs-1.2.0-r1.apk	f0823de7c6d45859aeb6a7facfc5cfbf2dadb83ad4f27c794cb6ecc74e578cee	429608	sha256
 package	main	busybox	1.37.0-r31	x86_64	busybox-1.37.0-r31.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/busybox-1.37.0-r31.apk	0e626fa97cf937fda7bba4ed4dde8e2f2dbb5083ac34e02180cec0c4eba9351b	504769	sha256
@@ -75,20 +76,21 @@ package	main	gpgsm	2.4.9-r1	x86_64	gpgsm-2.4.9-r1.apk	https://dl-cdn.alpinelinux
 package	main	ifupdown-ng	0.13.0-r0	x86_64	ifupdown-ng-0.13.0-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/ifupdown-ng-0.13.0-r0.apk	21452f75f9e7bb5222ae90cfc00464952ed10fe4c9b99144abeb3537804e434c	67057	sha256
 package	main	iptables	1.8.13-r0	x86_64	iptables-1.8.13-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/iptables-1.8.13-r0.apk	af3aaf9303c829ccee795725965ee6894816a98f9afa62b5dd52b25e6e62e8f0	319701	sha256
 package	main	iptables-openrc	1.8.13-r0	noarch	iptables-openrc-1.8.13-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/iptables-openrc-1.8.13-r0.apk	ad3cedfc9b5e9ac702f693e6cb9b7a596826fc405a350fab3368fdd88794fa6c	4199	sha256
+package	main	jq	1.8.2-r0	x86_64	jq-1.8.2-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/jq-1.8.2-r0.apk	63bc58e20566fcf6215b9d2160a76af18def4f73c354dc8ea6d6004e0d0331ac	155516	sha256
 package	main	json-c	0.18-r1	x86_64	json-c-0.18-r1.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/json-c-0.18-r1.apk	22dc7a8fe3eda0d22635615cca682b2a575ef25e8c2f401445e12be4cbf77302	27819	sha256
 package	main	kmod	34.2-r1	x86_64	kmod-34.2-r1.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/kmod-34.2-r1.apk	8ea87ae02fa3b72acc841959d8e1d4b6f376f593da68b8fd877d07d87bd2cc67	64485	sha256
 package	main	kmod-libs	34.2-r1	x86_64	kmod-libs-34.2-r1.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/kmod-libs-34.2-r1.apk	d6504eb204a47a35e1dd5eaa1018301b2dc0b1809f84d88fab2fdbadfc9c3c73	39566	sha256
 package	main	lddtree	1.27-r0	noarch	lddtree-1.27-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/lddtree-1.27-r0.apk	f7ae234208dc65f1d27e5a2976909fe4039096adfbd7d725b4e0daba7ef31d2d	5443	sha256
-package	main	libapk	3.0.7-r0	x86_64	libapk-3.0.7-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libapk-3.0.7-r0.apk	e2b48e951af7e81005f25d98c64b8d2f11aada4cf422b5b549e0dab0309b7a04	133735	sha256
+package	main	libapk	3.0.8-r0	x86_64	libapk-3.0.8-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libapk-3.0.8-r0.apk	e7f59edfee903d17291eb67b8ce86eae87370b0ffb6902384d2e096c64962cc7	133918	sha256
 package	main	libassuan	3.0.2-r0	x86_64	libassuan-3.0.2-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libassuan-3.0.2-r0.apk	785f314ba8d612ce2f03273ff5455a50383e7b6f2c6bf4b12a28d20ed5662a4a	34073	sha256
-package	main	libblkid	2.42.1-r0	x86_64	libblkid-2.42.1-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libblkid-2.42.1-r0.apk	c5a5da8aa518196b613ad4654535be5fe22003253535a84e226fce055fe91e1a	98256	sha256
+package	main	libblkid	2.42.3-r1	x86_64	libblkid-2.42.3-r1.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libblkid-2.42.3-r1.apk	2512c2bff496ac2b8561a3c814d21d35ce10cda579b3d410f9f96da93a5aaac1	98429	sha256
 package	main	libbsd	0.12.2-r0	x86_64	libbsd-0.12.2-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libbsd-0.12.2-r0.apk	407597c04b41dbfe8a05b35d45a3453e32fae7df84aed3a06ff48dd4df1338b6	30407	sha256
 package	main	libbz2	1.0.8-r6	x86_64	libbz2-1.0.8-r6.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libbz2-1.0.8-r6.apk	2737e2b23ed08d4911ee62cd0163b5f4bf0379cacf4dc35b23a00209584c98fd	35467	sha256
 package	main	libcap2	2.78-r0	x86_64	libcap2-2.78-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libcap2-2.78-r0.apk	42886a7b4bcde26347c712925c8dc7db202b6029ef9b8c7ee81577ab7bdd8fad	21582	sha256
 package	main	libcom_err	1.47.4-r0	x86_64	libcom_err-1.47.4-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libcom_err-1.47.4-r0.apk	4723d0fb8e286dc6adb54dd3cdaedcd8db54260f75ee778a5acb4c16922c0f52	6095	sha256
-package	main	libcrypto3	3.5.7-r0	x86_64	libcrypto3-3.5.7-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libcrypto3-3.5.7-r0.apk	b709346666ff1343ebbc780950e61d9a0217e460c5e0836fe11b7cd3c5656b04	1976810	sha256
+package	main	libcrypto3	3.5.8-r0	x86_64	libcrypto3-3.5.8-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libcrypto3-3.5.8-r0.apk	161223a16f042b8e469e9441291e071464fd91d4f4bbe6f496ee8d0abd4e0701	1978546	sha256
 package	main	libeconf	0.8.3-r0	x86_64	libeconf-0.8.3-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libeconf-0.8.3-r0.apk	2a791c7957961f830cf31b04f35f814a63afcf633badc9052425ff1cf2f64380	26054	sha256
-package	main	libfdisk	2.42.1-r0	x86_64	libfdisk-2.42.1-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libfdisk-2.42.1-r0.apk	b8fb5e44e588e9bd5567f9570f227da65339c7b6e46a835e9eefc7f4dd6f74e7	125499	sha256
+package	main	libfdisk	2.42.3-r1	x86_64	libfdisk-2.42.3-r1.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libfdisk-2.42.3-r1.apk	9775aae10e103c128e6b8424585f5d2dac6d8e8e386cc8365a46358ccd6aa7d0	125583	sha256
 package	main	libffi	3.5.2-r1	x86_64	libffi-3.5.2-r1.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libffi-3.5.2-r1.apk	6da1a19313a40c56cac756fb11e2c4d5267831e1c22fc8323f24c943c94da6e0	18348	sha256
 package	main	libgcc	15.2.0-r5	x86_64	libgcc-15.2.0-r5.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libgcc-15.2.0-r5.apk	393dcd32629f06d7d85409c272d142d0c082772d10b87ef55ee82f47de3be637	80348	sha256
 package	main	libgcrypt	1.12.2-r0	x86_64	libgcrypt-1.12.2-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libgcrypt-1.12.2-r0.apk	e7dd4be813331a5a42d433b2e2a0ce6ebf4e1f0752ce2bdf7e81a38f88a6517d	600796	sha256
@@ -99,19 +101,19 @@ package	main	libksba	1.7.0-r0	x86_64	libksba-1.7.0-r0.apk	https://dl-cdn.alpinel
 package	main	libldap	2.6.14-r0	x86_64	libldap-2.6.14-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libldap-2.6.14-r0.apk	b8a3e09d2886fa7d6188ce4dfb7ab8a1d75bf530705bab74738a838db826438c	164005	sha256
 package	main	libmd	1.2.0-r0	x86_64	libmd-1.2.0-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libmd-1.2.0-r0.apk	f6d68d072fcefc8edd4ffe3afc341ca391f8a9a209130628fb065d98b18a2792	27352	sha256
 package	main	libmnl	1.0.5-r2	x86_64	libmnl-1.0.5-r2.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libmnl-1.0.5-r2.apk	3693162ff7c27998dbbb2da1c4bd9072079cd55af1fa3d6d2ade51d276e20157	9023	sha256
-package	main	libmount	2.42.1-r0	x86_64	libmount-2.42.1-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libmount-2.42.1-r0.apk	fc6fd06c1244b804fc0716d4978c4a9783ad2a461b31e1b49492d4dfcbffb02b	133179	sha256
+package	main	libmount	2.42.3-r1	x86_64	libmount-2.42.3-r1.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libmount-2.42.3-r1.apk	e2ae003260f2c1ec13666c6e108d5e8e3d64974b0667166a02432bd3be263a7a	134799	sha256
 package	main	libncursesw	6.6_p20260516-r0	x86_64	libncursesw-6.6_p20260516-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libncursesw-6.6_p20260516-r0.apk	cf8caa8a88bc4ce9d9e395567fefaf9ef7fbd55c50ae6155b35c1b58f3755023	159438	sha256
 package	main	libnftnl	1.3.1-r0	x86_64	libnftnl-1.3.1-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libnftnl-1.3.1-r0.apk	2f4cf35959fde00fdba0dd35ef12a6739739b504e8319c97e30bd4834f98d924	67237	sha256
 package	main	libsasl	2.1.28-r9	x86_64	libsasl-2.1.28-r9.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libsasl-2.1.28-r9.apk	ae838d4be2c0eba0d8cdc4fe5029fcc2cb187ec5814366b9bb954e41b8dcd1d6	65860	sha256
 package	main	libseccomp	2.6.0-r2	x86_64	libseccomp-2.6.0-r2.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libseccomp-2.6.0-r2.apk	2c7fb3ef531c96e980599bb3ff57b40f34d3ef9e2a51bfb831746c130f621415	50295	sha256
-package	main	libsmartcols	2.42.1-r0	x86_64	libsmartcols-2.42.1-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libsmartcols-2.42.1-r0.apk	3a117674cf383d5c5d5d61aa3f2a91795d7700911acbbff18a7094889ad01a4b	56245	sha256
-package	main	libssl3	3.5.7-r0	x86_64	libssl3-3.5.7-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libssl3-3.5.7-r0.apk	84b1da6cb64ab8018c3dcfb80647c03b14d609de3d49ff90dd8356f63836217e	379270	sha256
+package	main	libsmartcols	2.42.3-r1	x86_64	libsmartcols-2.42.3-r1.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libsmartcols-2.42.3-r1.apk	5e3a457257d9c0e6799ab5d544ca4f172c4e19e02adcde94c72343ed3f6d8b26	56244	sha256
+package	main	libssl3	3.5.8-r0	x86_64	libssl3-3.5.8-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libssl3-3.5.8-r0.apk	aca521e5ae4a321322a9d47ed64a1775f5ab1ffd215d1e9fc0433c58f7bfd037	379265	sha256
 package	main	libtasn1	4.21.0-r0	x86_64	libtasn1-4.21.0-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libtasn1-4.21.0-r0.apk	407f255c5af989f4e22a5e9404c4558f6fda04f14a4209a2ca1e06c3f2ba476e	33219	sha256
 package	main	libunistring	1.4.2-r0	x86_64	libunistring-1.4.2-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libunistring-1.4.2-r0.apk	3aa6030e603e34d96192742f327c0509f409c6769ce2e7b1463685dede38d714	743597	sha256
-package	main	libuuid	2.42.1-r0	x86_64	libuuid-2.42.1-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libuuid-2.42.1-r0.apk	e86120f2d764e9a4e1713a79fd622d815754fbfa19e525170801b174a5a18273	14263	sha256
+package	main	libuuid	2.42.3-r1	x86_64	libuuid-2.42.3-r1.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libuuid-2.42.3-r1.apk	8306e5bb577696c9069fe1dfd9e1dcc39d2d481c6a1b0e707fd03c3e21aa6aa2	14261	sha256
 package	main	libxtables	1.8.13-r0	x86_64	libxtables-1.8.13-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libxtables-1.8.13-r0.apk	4b5c981a77af40f965debe18f06c0c20268956f141a1bfc1c8ff6a406d914465	24615	sha256
 package	main	linux-pam	1.7.1-r2	x86_64	linux-pam-1.7.1-r2.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/linux-pam-1.7.1-r2.apk	73c327468bfd849bf078fb3d59516f1adc54685682dec6386d8d9d75c00e939d	203565	sha256
-package	main	linux-virt	6.18.44-r0	x86_64	linux-virt-6.18.44-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/linux-virt-6.18.44-r0.apk	e89cd40ce3565bf36b8531ed6a0315f9c2ffc6fcc7889785a16405643cfbc329	44300850	sha256
+package	main	linux-virt	6.18.51-r0	x86_64	linux-virt-6.18.51-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/linux-virt-6.18.51-r0.apk	ea7230384a2c17efc1da873e9a0745275610e6a53909251a73ce5900ba3a09bd	44393125	sha256
 package	main	mdev-conf	4.10-r0	noarch	mdev-conf-4.10-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/mdev-conf-4.10-r0.apk	093c7e5e4cbc935f286d0cb2f2e4accfa94798d8bea922fb0a91b5d1eb188304	5416	sha256
 package	main	mkinitfs	3.14.0-r0	x86_64	mkinitfs-3.14.0-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/mkinitfs-3.14.0-r0.apk	66a8e7e29acd824f265542c348bc6422f3d9d0b36af872eca4e0327f2d24e0d5	36940	sha256
 package	main	mtools	4.0.49-r0	x86_64	mtools-4.0.49-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/mtools-4.0.49-r0.apk	1c184791987bd684c807fdb18454a254dfbc0c568d71e6b9c1b3918410ce06a3	94023	sha256
@@ -121,25 +123,26 @@ package	main	nettle	3.10.2-r0	x86_64	nettle-3.10.2-r0.apk	https://dl-cdn.alpinel
 package	main	nginx	1.30.4-r1	x86_64	nginx-1.30.4-r1.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/nginx-1.30.4-r1.apk	d40b072958028daedabd79a33dcfc2ece2442de71343d523a746785101b2dd96	535452	sha256
 package	main	nginx-openrc	1.30.4-r1	noarch	nginx-openrc-1.30.4-r1.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/nginx-openrc-1.30.4-r1.apk	8e9f71f3d41755338635c5863ca42612422b6c42f3d0b99064292586459e63f9	2492	sha256
 package	main	npth	1.8-r0	x86_64	npth-1.8-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/npth-1.8-r0.apk	d92e7427c7e054467162218eee78589d94407bf34faf82aaf8f60dd3bd321521	6488	sha256
+package	main	oniguruma	6.9.10-r0	x86_64	oniguruma-6.9.10-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/oniguruma-6.9.10-r0.apk	5860ef9fd15b8e675278483d1b05d0efd043450b9f1b618647cb1b4f43d53a06	187199	sha256
 package	main	openrc	0.63.2-r0	x86_64	openrc-0.63.2-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/openrc-0.63.2-r0.apk	cda5779b160ddbdf1d1b9cc9514b7b72f0a18453792ff7c0a6eb6e28d5bc2225	217933	sha256
 package	main	openrc-user	0.63.2-r0	x86_64	openrc-user-0.63.2-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/openrc-user-0.63.2-r0.apk	c350ab9e3de14d5eb33e609bca2f1c4c4d45c9cf3d1ee7a152800e76c26e3863	6113	sha256
-package	main	openssh-keygen	10.3_p1-r0	x86_64	openssh-keygen-10.3_p1-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/openssh-keygen-10.3_p1-r0.apk	a0cad2c6cd87c5fb337651fdb6d47b4263b771caa0232921def6e19d66ec25cc	172186	sha256
-package	main	openssh-server	10.3_p1-r0	x86_64	openssh-server-10.3_p1-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/openssh-server-10.3_p1-r0.apk	b0abab29838dcf5369de0230c74f04b6338f5c5dcd8e83a24158c9489fe4cf88	880308	sha256
-package	main	openssh-server-common	10.3_p1-r0	noarch	openssh-server-common-10.3_p1-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/openssh-server-common-10.3_p1-r0.apk	273eea4f41d52753c78d609ea10f1696f662db3eb35aa4d406a8fa60a6a37900	3184	sha256
-package	main	openssh-server-common-openrc	10.3_p1-r0	noarch	openssh-server-common-openrc-10.3_p1-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/openssh-server-common-openrc-10.3_p1-r0.apk	4cc2399ce15b2dd097f5b7591c43a0be4301dfa85eff20a968da7c100e5838db	3615	sha256
+package	main	openssh-keygen	10.3_p1-r1	x86_64	openssh-keygen-10.3_p1-r1.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/openssh-keygen-10.3_p1-r1.apk	a7a197dd781fd25d127fe7815db3d69130f0772655f421b4a88c7e4f7bb2ecf7	172185	sha256
+package	main	openssh-server	10.3_p1-r1	x86_64	openssh-server-10.3_p1-r1.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/openssh-server-10.3_p1-r1.apk	2818d1c4ba1cc279e226632aceea3ada2c7652977fce364f75c0d2ad058ea57f	880349	sha256
+package	main	openssh-server-common	10.3_p1-r1	noarch	openssh-server-common-10.3_p1-r1.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/openssh-server-common-10.3_p1-r1.apk	d91b68c19d02f61587eb3e6b6b5a30c9658f22b655e412adbd25eddd503229bd	3190	sha256
+package	main	openssh-server-common-openrc	10.3_p1-r1	noarch	openssh-server-common-openrc-10.3_p1-r1.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/openssh-server-common-openrc-10.3_p1-r1.apk	1e93db9ca2cc372c249fa3d52f51d19c61e0d93ff90bbc2e9157cb82a6f1ae45	3620	sha256
 package	main	p11-kit	0.26.2-r0	x86_64	p11-kit-0.26.2-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/p11-kit-0.26.2-r0.apk	134d653aeeb4ada32746fbc3e2a7ae4201f584725de9263e4f32503658f3ddd8	399735	sha256
-package	main	partx	2.42.1-r0	x86_64	partx-2.42.1-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/partx-2.42.1-r0.apk	beedb352269c69a4b413a20ee398eab794f5ba78d2b1822c2c314f647a86872d	21739	sha256
-package	main	pcre2	10.47-r1	x86_64	pcre2-10.47-r1.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/pcre2-10.47-r1.apk	e2be27046bc933ff6716e5c6e08e301fc0cc3ddb28db1db5510057846238f276	319843	sha256
+package	main	partx	2.42.3-r1	x86_64	partx-2.42.3-r1.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/partx-2.42.3-r1.apk	e01544908dd28b03bd33c9676e6fd35bf0e1c90e5247669c6509e959753f6f1b	21855	sha256
+package	main	pcre2	10.48-r0	x86_64	pcre2-10.48-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/pcre2-10.48-r0.apk	cffaedb6cf404647619a8b0323958d293d9cd240e8f887c16bdf4b0a039f993a	322467	sha256
 package	main	pinentry	1.3.2-r0	x86_64	pinentry-1.3.2-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/pinentry-1.3.2-r0.apk	a95d99634b1f2398d27105e079c1a068cee60d14839e55678b0ce41f8c6a3a0f	31233	sha256
 package	main	scanelf	1.3.9-r1	x86_64	scanelf-1.3.9-r1.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/scanelf-1.3.9-r1.apk	524e1c0b09bbf85a3474f98904dc30628472fcb0d37aa8f7201407f5c5e72c31	32364	sha256
-package	main	sfdisk	2.42.1-r0	x86_64	sfdisk-2.42.1-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/sfdisk-2.42.1-r0.apk	3f3f17eff45909b881f191fd8cea43690d4f4cc6255eb16767e1bea58f3a7c04	34703	sha256
+package	main	sfdisk	2.42.3-r1	x86_64	sfdisk-2.42.3-r1.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/sfdisk-2.42.3-r1.apk	114578ca36b9bb9597eaee999dfc83e05367fe842d77d63793ee0264b51544ce	34702	sha256
 package	main	skalibs-libs	2.15.0.0-r0	x86_64	skalibs-libs-2.15.0.0-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/skalibs-libs-2.15.0.0-r0.apk	3301f6ccbeaea49cdd966c7e636898a8612fb8fe964a15f24f6d204b3944c3f3	84969	sha256
-package	main	sqlite-libs	3.53.2-r0	x86_64	sqlite-libs-3.53.2-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/sqlite-libs-3.53.2-r0.apk	717a9875d752fdc9fc528a4e52cd828154d51eb365721c8d77d7caa73541ed97	876892	sha256
+package	main	sqlite-libs	3.53.4-r0	x86_64	sqlite-libs-3.53.4-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/sqlite-libs-3.53.4-r0.apk	a8a216e53d22faa3f04d2e3650c1991af66f8d0b42fadff5afcdb9afb60b19e5	877769	sha256
 package	main	ssl_client	1.37.0-r31	x86_64	ssl_client-1.37.0-r31.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/ssl_client-1.37.0-r31.apk	e578a140670e4cf9816117b0c2063632bf3754ecbe8fa593a7fd2b4039372bf0	4686	sha256
 package	main	syslinux	6.04_pre1-r19	x86_64	syslinux-6.04_pre1-r19.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/syslinux-6.04_pre1-r19.apk	8d48ed312febfca789740fab80cc07c7f380ce2cb629a0005ea92b049b81aad1	2100361	sha256
 package	main	utmps-libs	0.1.3.3-r0	x86_64	utmps-libs-0.1.3.3-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/utmps-libs-0.1.3.3-r0.apk	497f0f1cb51f0e6c1acc338fded0dc7722b1d43ea17bdb749f0d556794f8b2d8	5206	sha256
 package	main	wget	1.25.0-r3	x86_64	wget-1.25.0-r3.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/wget-1.25.0-r3.apk	14c535a2c9348a01cd4e1fdd7bb4a78f181939d2d8435efeb364e67c28fcda4e	211593	sha256
-package	main	xz-libs	5.8.3-r0	x86_64	xz-libs-5.8.3-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/xz-libs-5.8.3-r0.apk	95162110d7b67e3e2fd243fa4a43f75170a9c4839c47f86bb5e34340a6dfe930	117800	sha256
+package	main	xz-libs	5.8.4-r0	x86_64	xz-libs-5.8.4-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/xz-libs-5.8.4-r0.apk	ab362dd515ead04c31a6c302163248da7aa4813e283c971e6dd3f789b453a1d9	118503	sha256
 package	main	zlib	1.3.2-r0	x86_64	zlib-1.3.2-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/zlib-1.3.2-r0.apk	b636306cbf8a0c15493b38de608ba11605fd8f11ade631f5ece6f7fdf5a1e09e	56195	sha256
 package	main	zstd-libs	1.5.7-r2	x86_64	zstd-libs-1.5.7-r2.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/zstd-libs-1.5.7-r2.apk	23c6065b0049b2406441564bcf0032515a43f78e80d76fcb85535a3803ef5d4e	376646	sha256
-toolchain	apk-tools	3.0.7-r0	x86_64	54c5ad8c76346877c6ae20bf975216574f2bd38efed1b06a293a8fa3dce93594	sha256
+toolchain	apk-tools	3.0.8-r0	x86_64	80ac076736f35434f0df4a041578ec8f760eb545a71424fd6b6e1403a8a65312	sha256

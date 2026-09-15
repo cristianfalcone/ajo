@@ -1,58 +1,31 @@
 #!/bin/sh
-# Contract suite for deploy v0. Runs against fake ssh and scp, so it touches no
-# host and starts nothing.
-#
-# What it holds the script to is what a deploy can get wrong quietly: publishing
-# an App on every interface, publishing it on a port the host's nginx does not
-# proxy to, replacing a running App by accident, and reporting success because a
-# container started rather than because it answered.
+# SSH transport contracts use fake commands. Guest/ingress source checks below
+# retain the launcher/image invariants; app-deploy.test.sh owns replacement.
 set -eu
-
 export LC_ALL=C
 
-case $0 in
-	*/*) test_parent=${0%/*} ;;
-	*) test_parent=. ;;
-esac
-test_dir=$(CDPATH='' cd -- "$test_parent" && pwd -P) ||
-	{ printf '[ajo] [error] deploy test: cannot resolve test directory\n' >&2; exit 1; }
+case $0 in */*) test_parent=${0%/*} ;; *) test_parent=. ;; esac
+test_dir=$(CDPATH='' cd -- "$test_parent" && pwd -P) || exit 1
 subject=$test_dir/../packages/ajo-kit-server/deploy.sh
-# Read, never executed: the vhost the App has to be reachable through lives in
-# the image builder, and no other suite sees both halves of that coupling.
 image_subject=$test_dir/../src/providers/digitalocean.sh
 guest_dir=$test_dir/../src/guest
+launcher_source=$guest_dir/app-launch.sh
 admin_containerfile=$test_dir/../.oci/admin/Containerfile
-
-fail() {
-	printf '[ajo] [error] deploy test: %s\n' "$*" >&2
-	exit 1
-}
-
-[ -f "$subject" ] && [ ! -L "$subject" ] ||
-	fail 'packages/ajo-kit-server/deploy.sh is missing or unsafe'
-[ -f "$image_subject" ] && [ ! -L "$image_subject" ] ||
-	fail 'src/providers/digitalocean.sh is missing or unsafe'
-[ -f "$admin_containerfile" ] && [ ! -L "$admin_containerfile" ] ||
-	fail '.oci/admin/Containerfile is missing or unsafe'
-for required_command in awk grep mktemp printf rm sh; do
-	command -v "$required_command" >/dev/null 2>&1 ||
-		fail "required command not found: $required_command"
+fail() { printf '[ajo] [error] deploy test: %s\n' "$*" >&2; exit 1; }
+for file in "$subject" "$image_subject" "$launcher_source" "$admin_containerfile"; do
+	[ -f "$file" ] && [ ! -L "$file" ] || fail "source is missing or unsafe: $file"
 done
-
-# Taken from the subject rather than written here. A test that spells the port
-# out itself cannot tell agreement from a third copy of the same number.
-deploy_port=$(awk -F= '$1 == "APP_PORT" { print $2; exit }' "$subject")
-case $deploy_port in
-	'' | *[!0-9]*) fail 'cannot read APP_PORT from packages/ajo-kit-server/deploy.sh' ;;
-esac
+for required_command in awk cmp grep mktemp od printf rm sed sh tr; do
+	command -v "$required_command" >/dev/null 2>&1 || fail "required command not found: $required_command"
+done
+# The launcher owns the container port; compare that value with ingress below.
+# shellcheck disable=SC2016
+deploy_port=$(sed -n 's/.*127\.0\.0\.1:\$port:\([0-9][0-9]*\)".*/\1/p' "$launcher_source")
+case $deploy_port in '' | *[!0-9]*) fail 'cannot read the launcher container port' ;; esac
 
 umask 077
 test_root=$(mktemp -d /tmp/ajo-deploy-test.XXXXXX) || fail 'cannot create test directory'
-case $test_root in
-	/tmp/ajo-deploy-test.*) ;;
-	*) fail 'unexpected test directory' ;;
-esac
-
+case $test_root in /tmp/ajo-deploy-test.*) ;; *) fail 'unexpected test directory' ;; esac
 cleanup_test_root() {
 	cleanup_status=$?
 	trap - EXIT HUP INT TERM
@@ -69,113 +42,259 @@ trap 'exit 143' TERM
 
 fake_bin=$test_root/bin
 calls=$test_root/calls
+options=$test_root/options
 mkdir -p "$fake_bin"
 archive=$test_root/app.oci
 key=$test_root/id
 printf 'oci\n' > "$archive"
 printf 'key\n' > "$key"
-
-# Fake ssh. Records every remote command, and answers the handful the script
-# actually branches on. AJO_FAKE_* switches drive the failure cases.
 cat > "$fake_bin/ssh" <<'FAKE'
 #!/bin/sh
+printf 'ssh %s\n' "$*" >> "$AJO_FAKE_OPTIONS"
 for arg in "$@"; do remote=$arg; done
 printf '%s\n' "$remote" >> "$AJO_FAKE_CALLS"
-if [ "${AJO_FAKE_UNREACHABLE:-0}" = 1 ]; then
-	printf 'Host key verification failed.\n' >&2
-	exit 255
-fi
 case $remote in
-	true) exit 0 ;;
-	*'command -v podman'*)
-		[ "${AJO_FAKE_NO_PODMAN:-0}" = 1 ] && exit 1
+	true)
+		case ${AJO_FAKE_CONNECT:-ok} in
+			hostkey) printf 'Host key verification failed.\n' >&2; exit 255 ;;
+			key) printf 'Permission denied (publickey).\n' >&2; exit 255 ;;
+			network) printf 'Connection timed out.\n' >&2; exit 255 ;;
+		esac
 		exit 0 ;;
-	*"port-claim 'admin'"*)
-		printf '8080\n'; exit 0 ;;
-	*port-claim*)
-		[ "${AJO_FAKE_CLAIM_HOSTPORT:-0}" = 1 ] && { printf '8080\n'; exit 0; }
-		printf '8081\n'; exit 0 ;;
-	*'podman container exists'*)
-		[ "${AJO_FAKE_NAME_TAKEN:-0}" = 1 ] && exit 0
-		exit 1 ;;
-	*'podman inspect'*)
-		printf 'localhost/admin:v100 sha256:aabbccddee\n'; exit 0 ;;
-	*'podman images'*)
-		printf 'v100\nv99\nv98\nv97\n'; exit 0 ;;
-	*'podman load'*)
-		sh -c "$remote"; exit $? ;;
-	*app-launch*)
-		[ "${AJO_FAKE_RUN_FAILS:-0}" = 1 ] && exit 1
-		exit 0 ;;
-	*wget*)
-		[ "${AJO_FAKE_NEVER_ANSWERS:-0}" = 1 ] && exit 1
-		exit 0 ;;
-	*) exit 0 ;;
+	'command -v podman >/dev/null 2>&1') exit "${AJO_FAKE_PODMAN:-0}" ;;
+	'test -x /usr/local/libexec/ajo/app-deploy') exit "${AJO_FAKE_HELPER:-0}" ;;
+	'doas /usr/local/libexec/ajo/app-boundary floor deploy') exit "${AJO_FAKE_FLOOR:-0}" ;;
+	'/usr/local/libexec/ajo/app-deploy ssh '*)
+		printf 'app-deploy: %s\n' "${AJO_FAKE_RESULT:-succeeded ready v100}"
+		exit "${AJO_FAKE_DEPLOY:-0}" ;;
+	"rm -f -- '/tmp/ajo-ssh-deploy-"*) exit "${AJO_FAKE_CLEANUP:-0}" ;;
+	*) printf 'unexpected remote command: %s\n' "$remote" >&2; exit 97 ;;
 esac
 FAKE
-chmod 0755 "$fake_bin/ssh"
-
-# Execute the actual remote pipeline against a fake producer, so its exit
-# status is not inferred from the command text.
-cat > "$fake_bin/podman" <<'FAKE'
+cat > "$fake_bin/scp" <<'FAKE'
 #!/bin/sh
-[ "$1" = load ] || exit 1
-if [ "${AJO_FAKE_LOAD_FAILS:-0}" = 1 ]; then
-	printf 'Error: invalid archive\n' >&2
-	exit 1
-fi
-printf 'Loaded image: localhost/admin:0\n'
+printf 'scp %s\n' "$*" >> "$AJO_FAKE_OPTIONS"
+[ "$1" = -i ] && [ "$3" = -o ] && [ "$4" = BatchMode=yes ] && [ "$5" = -o ] && [ "$6" = ConnectTimeout=15 ] || exit 98
+shift 6
+[ "$#" -eq 2 ] || exit 98
+printf 'scp %s %s\n' "$1" "$2" >> "$AJO_FAKE_CALLS"
+if [ "${AJO_FAKE_SIGNAL:-0}" = 1 ]; then kill -TERM "$PPID"; fi
+exit "${AJO_FAKE_COPY:-0}"
 FAKE
-chmod 0755 "$fake_bin/podman"
-# The body of a script being written out, not an expansion here.
-# shellcheck disable=SC2016
-printf '#!/bin/sh\nprintf "scp %%s\\n" "$*" >> "$AJO_FAKE_CALLS"\nexit 0\n' > "$fake_bin/scp"
-chmod 0755 "$fake_bin/scp"
-# The subject sleeps between health probes; a suite that really slept would
-# spend minutes proving nothing about time.
-printf '#!/bin/sh\nexit 0\n' > "$fake_bin/sleep"
-chmod 0755 "$fake_bin/sleep"
-
+AJO_REAL_OD=$(command -v od)
+export AJO_REAL_OD
+cat > "$fake_bin/od" <<'FAKE'
+#!/bin/sh
+case ${AJO_FAKE_RANDOM:-ok} in
+	failed) exit 1 ;;
+	short) printf ' aa bb cc\n'; exit 0 ;;
+	invalid) printf 'zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\n'; exit 0 ;;
+esac
+exec "$AJO_REAL_OD" "$@"
+FAKE
+chmod 0755 "$fake_bin/ssh" "$fake_bin/scp" "$fake_bin/od"
 PATH=$fake_bin:$PATH
-export PATH AJO_FAKE_CALLS
 AJO_FAKE_CALLS=$calls
-
+AJO_FAKE_OPTIONS=$options
+export PATH AJO_FAKE_CALLS AJO_FAKE_OPTIONS
 passed=0
 ok() { passed=$((passed + 1)); printf 'ok %s - %s\n' "$passed" "$1"; }
-
 run_deploy() {
 	: > "$calls"
+	: > "$options"
 	set +e
 	sh "$subject" "$@" > "$test_root/out" 2> "$test_root/err"
 	deploy_status=$?
 	set -e
 }
+identity() {
+	sed -n 's|^scp .*:/tmp/ajo-ssh-deploy-\([a-f0-9]*\)\.oci$|\1|p' "$calls"
+}
+cleaned() {
+	transfer_id=$(identity)
+	[ "${#transfer_id}" -eq 32 ] || fail 'transfer identity is not 32 hex characters'
+	grep -Fqx "rm -f -- '/tmp/ajo-ssh-deploy-$transfer_id.oci'" "$calls" || fail 'cleanup did not name the exact transfer'
+	[ "$(grep -c '^rm ' "$calls")" -eq 1 ] || fail 'cleanup removed more than the one transfer'
+}
 
 run_deploy "$archive" "$key" ajo-ops@host admin
-[ "$deploy_status" -eq 0 ] || fail 'deploy failed on the happy path'
-ok 'deploy succeeds when the App answers'
+[ "$deploy_status" -eq 0 ] || fail 'transport failed after helper success'
+first_id=$(identity)
+cleaned
+grep -Fqx "/usr/local/libexec/ajo/app-deploy ssh '$first_id' 'admin'" "$calls" || fail 'transport did not invoke the bound host helper'
+[ "$(grep -c '^scp ' "$calls")" -eq 1 ] || fail 'transport did not copy exactly once'
+[ "$(wc -l < "$calls")" -eq 7 ] || fail 'transport issued unexpected remote work'
+grep -Fq 'app-deploy: succeeded ready v100' "$test_root/out" || fail 'transport swallowed the host outcome'
+ok 'one random transfer and one host helper call preserve the host outcome'
 
-# A deploy is the one event that changes what runs on the host, so it must
-# poke the apps projection -- that is what turns the admin screen's next
-# paint from "within a minute" into "now".
-grep -Fq 'apps-projection' "$calls" ||
-	fail 'deploy did not refresh the host apps projection'
-grep -Fq 'images-projection' "$calls" ||
-	fail 'deploy did not refresh the host images projection after the load'
-ok 'deploy refreshes the apps projection after the App answers'
+expected=$test_root/expected
+cat > "$expected" <<EXPECTED
+true
+command -v podman >/dev/null 2>&1
+test -x /usr/local/libexec/ajo/app-deploy
+doas /usr/local/libexec/ajo/app-boundary floor deploy
+scp $archive ajo-ops@host:/tmp/ajo-ssh-deploy-$first_id.oci
+/usr/local/libexec/ajo/app-deploy ssh '$first_id' 'admin'
+rm -f -- '/tmp/ajo-ssh-deploy-$first_id.oci'
+EXPECTED
+cmp "$calls" "$expected" || fail 'identity, host capabilities or floor were not checked before copying'
+ok 'identity, dependency and published floor checks precede every transfer'
+if grep -E 'StrictHostKeyChecking|UserKnownHostsFile|ssh .* -p |scp .* -P ' "$options"; then fail 'transport overrode SSH trust or configured ports'; fi
+[ "$(grep -c -- '-o BatchMode=yes -o ConnectTimeout=15' "$options")" -eq 7 ] || fail 'transport omitted bounded noninteractive SSH options'
+ok 'SSH keeps configured trust and uses bounded noninteractive connections'
 
-# The run flags moved into the image the day the ops agent became a second
-# launcher of App containers: /usr/local/libexec/ajo/app-launch is the ONE
-# run line, and deploy.sh execs it. The flag contracts below therefore read
-# the launcher's source out of the image builder; what the calls log proves
-# is that deploy actually goes through it.
-launcher_source=$guest_dir/app-launch.sh
-[ -s "$launcher_source" ] || fail 'app-launch source is missing'
-grep -Eq "app-launch 'admin' 'localhost/admin:v[1-9][0-9]*'" "$calls" ||
-	fail 'deploy did not launch through the image app launcher'
-grep -Fq 'podman run' "$calls" &&
-	fail 'deploy ran a container beside the one launcher'
-ok 'deploy launches only through the image one true launcher'
+run_deploy "$archive" "$key" ajo-ops@host admin --ops
+[ "$deploy_status" -eq 0 ] || fail 'ops transport failed'
+next_id=$(identity)
+[ "$next_id" != "$first_id" ] || fail 'separate deployments reused the transfer identity'
+grep -Fqx "/usr/local/libexec/ajo/app-deploy ssh '$next_id' 'admin' --ops" "$calls" || fail 'ops capability was not passed exactly once'
+cleaned
+ok 'operator capability is explicit and each deployment gets a distinct identity'
+
+run_deploy "$archive" "$key" ajo-ops@host blog --env staging
+[ "$deploy_status" -eq 0 ] || fail 'environment transport failed'
+next_id=$(identity)
+grep -Fqx "/usr/local/libexec/ajo/app-deploy ssh '$next_id' 'staging.blog'" "$calls" || fail 'environment was not composed once for the helper'
+cleaned
+ok 'environment is one validated composed target at the helper boundary'
+
+AJO_FAKE_COPY=1 export AJO_FAKE_COPY
+run_deploy "$archive" "$key" ajo-ops@host admin
+unset AJO_FAKE_COPY
+[ "$deploy_status" -ne 0 ] || fail 'partial copy reported success'
+cleaned
+if grep -Fq '/usr/local/libexec/ajo/app-deploy ssh ' "$calls"; then fail 'copy failure dispatched host work'; fi
+ok 'a failed partial copy is cleaned without invoking the helper'
+
+AJO_FAKE_SIGNAL=1 export AJO_FAKE_SIGNAL
+run_deploy "$archive" "$key" ajo-ops@host admin
+unset AJO_FAKE_SIGNAL
+[ "$deploy_status" -eq 143 ] || fail 'termination did not preserve its signal exit status'
+cleaned
+if grep -Fq '/usr/local/libexec/ajo/app-deploy ssh ' "$calls"; then fail 'termination dispatched host work'; fi
+ok 'termination after a partial transfer cleans the exact file'
+
+for failure in failed short invalid; do
+	AJO_FAKE_RANDOM=$failure export AJO_FAKE_RANDOM
+	run_deploy "$archive" "$key" ajo-ops@host admin
+	unset AJO_FAKE_RANDOM
+	[ "$deploy_status" -ne 0 ] || fail 'invalid randomness produced a deployment identity'
+	if grep -Eq '^scp |^rm |/app-deploy ssh ' "$calls"; then fail 'invalid randomness reached transfer or mutation'; fi
+done
+ok 'failed, short and invalid random output cannot name a transfer'
+
+for failure in 1 42 255; do
+	AJO_FAKE_DEPLOY=$failure AJO_FAKE_RESULT='failed readiness_failed v100'
+	export AJO_FAKE_DEPLOY AJO_FAKE_RESULT
+	run_deploy "$archive" "$key" ajo-ops@host admin
+	unset AJO_FAKE_DEPLOY AJO_FAKE_RESULT
+	[ "$deploy_status" -eq "$failure" ] || fail "host failure $failure was changed or hidden"
+	cleaned
+done
+ok 'host helper and SSH failures propagate exactly and still clean the transfer'
+
+AJO_FAKE_CLEANUP=1 export AJO_FAKE_CLEANUP
+run_deploy "$archive" "$key" ajo-ops@host admin
+[ "$deploy_status" -eq 0 ] || fail 'cleanup changed a confirmed host result'
+grep -Fq 'could not remove temporary archive' "$test_root/err" || fail 'cleanup failure was silent'
+AJO_FAKE_DEPLOY=42 export AJO_FAKE_DEPLOY
+run_deploy "$archive" "$key" ajo-ops@host admin
+unset AJO_FAKE_DEPLOY AJO_FAKE_CLEANUP
+[ "$deploy_status" -eq 42 ] || fail 'cleanup failure masked the host failure'
+ok 'cleanup errors are visible and do not replace the host exit status'
+
+for failure in hostkey key network; do
+	AJO_FAKE_CONNECT=$failure export AJO_FAKE_CONNECT
+	run_deploy "$archive" "$key" ajo-ops@host admin
+	unset AJO_FAKE_CONNECT
+	[ "$deploy_status" -ne 0 ] || fail 'unreachable host reported success'
+	[ "$(cat "$calls")" = true ] || fail 'unreachable host caused more remote work'
+	grep -Fq 'cannot reach' "$test_root/err" || fail 'SSH failure was misclassified'
+	case $failure in
+		hostkey) grep -Fq 'host key is not trusted' "$test_root/err" || fail 'missing host trust explanation' ;;
+		key) grep -Fq 'the key does not open' "$test_root/err" || fail 'missing rejected identity explanation' ;;
+	esac
+done
+ok 'reachability and identity failures stop before dependency checks or copying'
+
+for failure in podman helper floor; do
+	case $failure in
+		podman) AJO_FAKE_PODMAN=1 export AJO_FAKE_PODMAN ;;
+		helper) AJO_FAKE_HELPER=1 export AJO_FAKE_HELPER ;;
+		floor) AJO_FAKE_FLOOR=1 export AJO_FAKE_FLOOR ;;
+	esac
+	run_deploy "$archive" "$key" ajo-ops@host admin
+	unset AJO_FAKE_PODMAN AJO_FAKE_HELPER AJO_FAKE_FLOOR
+	[ "$deploy_status" -ne 0 ] || fail "host $failure refusal reported success"
+	if grep -Eq '^scp |^rm |/app-deploy ssh ' "$calls"; then fail "host $failure refusal copied or mutated state"; fi
+done
+ok 'missing host prerequisites and storage refusal stop before transfer'
+
+AJO_FAKE_PODMAN=255 export AJO_FAKE_PODMAN
+run_deploy "$archive" "$key" ajo-ops@host admin
+unset AJO_FAKE_PODMAN
+[ "$deploy_status" -ne 0 ] || fail 'lost SSH connection reported success'
+grep -Fq 'SSH connection to' "$test_root/err" || fail 'post-connect transport error was called a missing dependency'
+if grep -Fq 'has no podman' "$test_root/err"; then fail 'connection loss was reported as missing podman'; fi
+if grep -Eq '^scp |^rm ' "$calls"; then fail 'connection loss caused transfer or cleanup'; fi
+ok 'connection loss during capability checks is not mistaken for a missing dependency'
+
+for bad_name in '' Admin admin_app -admin admin- a.b abcdefghijklmnopqrstuvwxyz1234567; do
+	run_deploy "$archive" "$key" ajo-ops@host "$bad_name"
+	[ "$deploy_status" -ne 0 ] && [ ! -s "$calls" ] || fail 'invalid App name reached SSH'
+done
+for bad_target in host @host user@ user@@host user@-host -user@host 'user@host;id' 'user@host:2222' 'user@host path'; do
+	run_deploy "$archive" "$key" "$bad_target" admin
+	[ "$deploy_status" -ne 0 ] && [ ! -s "$calls" ] || fail 'invalid SSH target reached SSH'
+done
+ok 'App and explicit user@host grammar are validated before any network call'
+
+run_deploy "$archive" "$key" ajo-ops@host admin --ops-please
+[ "$deploy_status" -ne 0 ] && [ ! -s "$calls" ] || fail 'unknown flag reached SSH'
+grep -Fq 'unknown argument' "$test_root/err" || fail 'unknown argument was not named'
+run_deploy "$archive" "$key" ajo-ops@host admin 9090
+[ "$deploy_status" -ne 0 ] && [ ! -s "$calls" ] || fail 'caller-selected port reached SSH'
+grep -Fq 'port comes from the host registry' "$test_root/err" || fail 'port refusal lost its explanation'
+run_deploy "$archive" "$key" ajo-ops@host admin --ops --ops
+[ "$deploy_status" -ne 0 ] && [ ! -s "$calls" ] || fail 'duplicate ops flag reached SSH'
+run_deploy "$archive" "$key" ajo-ops@host blog --env staging --env preview
+[ "$deploy_status" -ne 0 ] && [ ! -s "$calls" ] || fail 'duplicate environment reached SSH'
+run_deploy "$archive" "$key" ajo-ops@host blog --env
+[ "$deploy_status" -ne 0 ] && [ ! -s "$calls" ] || fail 'missing environment reached SSH'
+for bad_environment in '' Staging _stage -stage stage- a.b abcdefghijklmnopqrstuvwxyz1234567; do
+	run_deploy "$archive" "$key" ajo-ops@host blog --env "$bad_environment"
+	[ "$deploy_status" -ne 0 ] && [ ! -s "$calls" ] || fail 'invalid environment reached SSH'
+done
+run_deploy "$archive" "$key" ajo-ops@host blog --env staging --ops
+[ "$deploy_status" -ne 0 ] && [ ! -s "$calls" ] || fail 'environment carried the ops capability'
+grep -Fq 'never carries --ops' "$test_root/err" || fail 'ops/environment refusal lost its explanation'
+ok 'only one ops or environment option is accepted and caller ports are refused'
+
+for missing in archive key; do
+	if [ "$missing" = archive ]; then run_deploy "$test_root/missing" "$key" ajo-ops@host admin
+	else run_deploy "$archive" "$test_root/missing" ajo-ops@host admin; fi
+	[ "$deploy_status" -ne 0 ] && [ ! -s "$calls" ] || fail 'missing input reached SSH'
+done
+ln -s "$archive" "$test_root/archive-link"
+ln -s "$key" "$test_root/key-link"
+run_deploy "$test_root/archive-link" "$key" ajo-ops@host admin
+[ "$deploy_status" -ne 0 ] && [ ! -s "$calls" ] || fail 'symlink archive reached SSH'
+run_deploy "$archive" "$test_root/key-link" ajo-ops@host admin
+[ "$deploy_status" -ne 0 ] && [ ! -s "$calls" ] || fail 'symlink key reached SSH'
+run_deploy "$archive" "$key" ajo-ops@host
+[ "$deploy_status" -ne 0 ] && [ ! -s "$calls" ] || fail 'missing argument reached SSH'
+ok 'missing, symlinked and incomplete local inputs cannot reach SSH'
+
+printf 'oci\n' > "$test_root/-local:archive.oci"
+printf 'key\n' > "$test_root/key with spaces"
+(
+	cd "$test_root"
+	run_deploy '-local:archive.oci' "$test_root/key with spaces" ajo-ops@host admin
+	[ "$deploy_status" -eq 0 ] || fail 'safe relative path or spaced key was not preserved'
+	grep -Fq 'scp ./-local:archive.oci ajo-ops@host:/tmp/ajo-ssh-deploy-' "$calls" || fail 'relative archive could be interpreted as an scp option or host'
+	cleaned
+)
+ok 'relative archive and key paths retain local argument boundaries'
 
 # The one that would be invisible in production and catastrophic on a Droplet: a
 # bare -p binds every interface, and the host runs no ingress in front of it.
@@ -196,7 +315,7 @@ grep -Eq -- '-p [0-9]+:[0-9]+' "$launcher_source" &&
 ok 'the launcher publishes the claimed port on loopback, never on every interface'
 
 # Loopback is only half of it: the App also has to be on the port the host will
-# ask for. deploy.sh cannot edit nginx -- the vhost is rendered into the image at
+# ask for. The host deployment helper cannot edit nginx -- the vhost is rendered into the image at
 # first boot by render_ingress_site, and again for the TLS block by the
 # renew-cert wrapper, both as `proxy_pass http://127.0.0.1:8080;`. Let those
 # numbers drift apart and the deploy still reports success, because it probes the
@@ -223,6 +342,26 @@ variable_proxies=$(vhost_grep -o -E 'proxy_pass http://127\.0\.0\.1:\$(port|bloc
 [ "$((agreeing_proxies + variable_proxies))" -eq "$image_proxies" ] ||
 	fail "the image proxies to a port deploy does not publish: $agreeing_proxies of $image_proxies literal vhosts agree on $deploy_port"
 ok 'deploy publishes the exact port the image vhost proxies to'
+
+# The upload child is scoped to the admin and owns an explicit handler; nginx
+# does not inherit proxy_pass into a nested location. Other settings stay on
+# the parent proxy, including response buffering off for SSE.
+upload_policy=$guest_dir/admin-uploads.conf
+[ -f "$upload_policy" ] && [ ! -L "$upload_policy" ] ||
+	fail 'admin upload policy source is unavailable'
+awk -v upstream="http://127.0.0.1:$deploy_port;" '
+	/^[[:space:]]*#/ { next }
+	$1 == "location" && $2 == "/api/uploads" && $3 == "{" { location++; next }
+	$1 == "proxy_pass" && $2 == upstream && NF == 2 { proxy++; next }
+	$1 == "client_max_body_size" && $2 == "512k;" && NF == 2 { size++; next }
+	$1 == "proxy_request_buffering" && $2 == "off;" && NF == 2 { buffering++; next }
+	$1 == "}" && NF == 1 { end++; next }
+	NF { invalid = 1 }
+	END { exit location == 1 && proxy == 1 && size == 1 && buffering == 1 && end == 1 && !invalid ? 0 : 1 }
+' "$upload_policy" || fail 'admin upload location differs from the measured chunk/streaming contract'
+! grep -Eq 'ajo-admin-uploads[.]conf|client_max_body_size|proxy_request_buffering' "$guest_dir/app-vhost.sh" ||
+	fail 'ordinary App HTTP inherited an admin-only request policy'
+ok 'admin upload requests stream in one bounded child location; ordinary App HTTP is unchanged'
 
 # Every proxying vhost must switch buffering off: nginx's default pools SSE
 # beats in its proxy buffer, and the panel's freshness chip reads the pooled
@@ -277,27 +416,6 @@ ok 'the launcher keeps every hardening flag the App is documented to run with'
 }
 ok 'the launcher mounts state read-only and data writable, each by name'
 
-# The uid the App writes as is not the uid a chown would naturally pick:
-# rootless podman maps container 1000 into the operator's subuid range. Doing
-# it inside `podman unshare` is what keeps the number out of the source and
-# correct across a range change; a plain chown here would produce a directory
-# the App cannot open, and the failure would arrive as a runtime EACCES.
-grep -Fq 'podman unshare chown 1000' "$calls" ||
-	fail 'deploy did not give the App data directory to the mapped App uid'
-grep -Eq 'chown (1000:1000|-R )?[^ ]*/var/lib/ajo-data' "$calls" &&
-	fail 'deploy chowned the App data directory outside the user namespace'
-ok 'deploy hands the data directory to the uid the App really writes as'
-
-# The disk decision happens before even the stable port claim changes state,
-# and it is the root helper's published free-block/free-inode measurement.
-floor_at=$(grep -n 'app-boundary floor deploy' "$calls" | head -1 | cut -d: -f1)
-claim_at=$(grep -n "port-claim 'admin'" "$calls" | head -1 | cut -d: -f1)
-copy_at=$(grep -n '^scp ' "$calls" | head -1 | cut -d: -f1)
-[ -n "$floor_at" ] && [ -n "$claim_at" ] && [ -n "$copy_at" ] &&
-	[ "$floor_at" -lt "$claim_at" ] && [ "$floor_at" -lt "$copy_at" ] ||
-	fail 'deploy did not prove the storage floor before changing or copying state'
-ok 'deploy proves the published storage floor before the port claim and upload'
-
 # The floor helper is the deploy's admission authority. Its deploy branch adds
 # the complete tenant ceiling before delivery headroom, for blocks and inodes;
 # reading the constants from the image avoids a second copy of either limit.
@@ -343,8 +461,6 @@ ok 'deploy admits floor plus the complete tenant quota and delivery headroom'
 # passwordless doas to root.
 grep -Fq -- '--userns=keep-id' "$launcher_source" &&
 	fail 'the launcher mapped the App onto the operator account'
-grep -Fq -- '--userns=keep-id' "$calls" &&
-	fail 'deploy mapped the App onto the operator account'
 ok 'nothing maps a tenant onto the operator uid'
 
 # The App's log is a pinned k8s-file with its size cap: the file outlives the
@@ -361,17 +477,6 @@ ok 'nothing maps a tenant onto the operator uid'
 }
 ok 'the launcher pins the App log to a capped file the container cannot outgrow'
 
-# conmon writes that file 0640 and no option widens it (measured, podman 5.8).
-# The directory is therefore setgid with the App gid, set INSIDE the user
-# namespace: outside it, chmod silently drops setgid for a group the caller
-# is not in (also measured), and the failure would arrive later as an admin
-# that mounts logs it cannot open. 2755: nothing but conmon writes here.
-grep -Fq 'podman unshare sh -c' "$calls" ||
-	fail 'deploy did not enter the user namespace to prepare the log directory'
-grep -Fq "chgrp 1000 '/var/lib/ajo-logs/admin' && chmod 2755 '/var/lib/ajo-logs/admin'" "$calls" ||
-	fail 'deploy did not make the log directory setgid inside the user namespace'
-ok 'deploy prepares the log leaf so the admin mapped uid can read what conmon writes'
-
 # The read grant lands on the App's GID -- and a scratch image has no
 # /etc/passwd, so `USER 1000` alone runs the process with gid 0, outside the
 # group the directory grants (measured, podman 5.8: gid 1000 reads conmon's
@@ -387,269 +492,20 @@ admin_production_envs=$(awk '$0 == "ENV NODE_ENV=production" { count++ } END { p
 	fail "the admin OCI Containerfile must contain exactly one literal ENV NODE_ENV=production, found $admin_production_envs"
 ok 'the admin OCI image explicitly selects the engine production mode'
 
-# The typed-ops capability is a mount, not a flag the host-side agent could be
-# talked into. A plain deploy must not carry it -- an App that never asked has
-# no path to the agent at all. The logs tree rides the same bundle: a plain
-# App writes its own log and reads nobody's. In the launcher the bundle
-# exists only inside the --ops branch; in the calls, a plain deploy's
-# launch carries no --ops at all.
-grep -Eq "app-launch 'admin' '[^']*' --ops" "$calls" &&
-	fail 'deploy handed the ops capability to an App that never asked for it'
+# Operations mounts remain a capability restricted to the launcher --ops branch.
 launcher_ops_mounts=$(grep -c 'src=/var/lib/ajo-ops/requests' "$launcher_source")
-[ "$launcher_ops_mounts" -eq 1 ] ||
-	fail 'the launcher does not confine the ops FIFO to one assignment'
-grep -Fq 'ops_mount="--mount type=bind,src=/var/lib/ajo-ops/requests,dst=/ajo/ops/requests --mount type=bind,src=/var/lib/ajo-logs,dst=/ajo/logs,ro=true "' "$launcher_source" ||
-	fail 'the launcher ops bundle is not the FIFO writable plus the logs tree read-only'
-ok 'deploy keeps the ops capability out of a plain deploy'
-
-# And when asked, the capability travels as the one literal into the one
-# launcher; the bundle's exact shape (FIFO writable and file-only, logs tree
-# read-only) was pinned against the launcher source above.
-run_deploy "$archive" "$key" ajo-ops@host admin --ops
-[ "$deploy_status" -eq 0 ] || fail 'deploy with --ops failed'
-grep -Eq "app-launch 'admin' 'localhost/admin:v[1-9][0-9]*' --ops$" "$calls" ||
-	fail 'deploy with --ops did not hand the capability to the launcher'
-ok 'deploy hands the ops capability only when asked, through the launcher'
-
-grep -Fq 'podman load' "$calls" || fail 'deploy did not sideload the image'
-grep -Fq 'podman pull' "$calls" && fail 'deploy pulled from a registry'
-ok 'deploy sideloads and never pulls'
-
-# Every arriving version gets its own permanent name, and the moving build
-# tag is retired in the same breath: versions accumulating under real names
-# is what makes the way back possible at all.
-grep -Eq "podman tag 'localhost/admin:0' 'localhost/admin:v[1-9][0-9]*'" "$calls" ||
-	fail 'deploy did not version the loaded image under its own tag'
-grep -Fq "podman rmi 'localhost/admin:0'" "$calls" ||
-	fail 'deploy left the moving build tag behind'
-grep -Eq "app-launch 'admin' 'localhost/admin:v[1-9][0-9]*'" "$calls" ||
-	fail 'deploy ran something other than the versioned tag'
-ok 'deploy versions on arrival and runs the version, never the moving tag'
-
-# Success settles retention: the newest RETAIN tags stay, the rest are
-# untagged -- read from the subject, so the test cannot agree with a stale
-# copy of the number. The fake host lists v100 v99 v98 v97.
-deploy_retain=$(awk -F= '$1 == "RETAIN" { print $2; exit }' "$subject")
-[ "$deploy_retain" = 3 ] ||
-	fail "RETAIN is $deploy_retain, and this suite's fixture assumes 3"
-grep -Fq "podman rmi 'localhost/admin:v97'" "$calls" ||
-	fail 'deploy did not prune past the retention budget'
-for kept in v100 v99 v98; do
-	grep -Fq "podman rmi 'localhost/admin:$kept'" "$calls" &&
-		fail "deploy pruned $kept, which is inside the retention budget"
+[ "$launcher_ops_mounts" -eq 1 ] || fail 'the launcher does not confine the ops FIFO to one assignment'
+launcher_ops=$(sed -n '/^[[:space:]]*--ops)/,/^[[:space:]]*;;/p' "$launcher_source")
+for mount in \
+	'src=/var/lib/ajo-ops/requests,dst=/ajo/ops/requests ' \
+	'src=/var/lib/ajo-logs,dst=/ajo/logs,ro=true ' \
+	'src=/var/lib/ajo-ops/deploy/results,dst=/ajo/ops/deploy,ro=true '
+do
+	printf '%s\n' "$launcher_ops" | grep -Fq "$mount" || fail "the launcher --ops branch lost capability mount: $mount"
+	[ "$(grep -Fc "${mount%%,*}," "$launcher_source")" -eq 1 ] || fail 'a capability mount escaped its --ops assignment'
 done
-ok 'deploy keeps the newest versions and untags the rest'
-
-# The port comes from the host registry, claimed before anything exists to
-# clean up -- and the App on the HOST's own port gets no vhost of its own:
-# the baked vhosts own that name, and admin.<host> would mint passkeys
-# against a second relying party by accident.
-grep -Fq "port-claim 'admin'" "$calls" ||
-	fail 'deploy did not claim the App port from the registry'
-grep -Fq "127.0.0.1:$deploy_port/" "$calls" ||
-	fail 'deploy did not probe the claimed port'
-grep -Fq 'app-vhost' "$calls" &&
-	fail "deploy rendered a vhost for the App on the host's own port"
-ok 'deploy claims the port and leaves the host name to the baked vhosts'
-
-# A second App: its own port, and its name goes live only after the App
-# answers -- a vhost proxying to a dead port would be the ingress promising
-# what nothing serves.
-run_deploy "$archive" "$key" ajo-ops@host blog
-[ "$deploy_status" -eq 0 ] || fail 'second-App deploy failed'
-grep -Fq "port-claim 'blog'" "$calls" ||
-	fail 'the second App did not claim its port'
-grep -Fq '127.0.0.1:8081/' "$calls" ||
-	fail 'the second App health check did not probe its claimed port'
-grep -Fq "doas /usr/local/libexec/ajo/app-vhost 'blog' 8081" "$calls" ||
-	fail 'the second App name never went live'
-vhost_at=$(grep -n 'app-vhost' "$calls" | head -1 | cut -d: -f1)
-answered_at=$(grep -n '127.0.0.1:8081/' "$calls" | head -1 | cut -d: -f1)
-[ -n "$vhost_at" ] && [ -n "$answered_at" ] && [ "$answered_at" -lt "$vhost_at" ] ||
-	fail 'the vhost went live before the App answered'
-ok 'a second App gets its own port and its name goes live only after it answers'
-
-# A flag that is not one of the two admitted is refused by name, so a typo
-# cannot deploy an App that silently lacks the capability it wanted.
-run_deploy "$archive" "$key" ajo-ops@host admin --ops-please
-[ "$deploy_status" -ne 0 ] || fail 'deploy accepted a flag it does not know'
-grep -Fq 'unknown argument' "$test_root/err" ||
-	fail 'deploy did not refuse the unknown flag by name'
-grep -Fq 'app-launch' "$calls" &&
-	fail 'deploy started an App for an --ops typo it had already rejected'
-ok 'deploy admits exactly two flags and refuses their typos'
-
-# An environment is an App whose name has a dot: --env composes the unit
-# once, and every claim, tag, leaf and hostname derives from that one name.
-# The developer typed `blog --env staging`; they never computed a hostname,
-# and staging.blog.<host> exists the moment the App answers.
-run_deploy "$archive" "$key" ajo-ops@host blog --env staging
-[ "$deploy_status" -eq 0 ] || fail 'the staging deploy failed'
-grep -Fq "port-claim 'staging.blog'" "$calls" ||
-	fail 'the environment did not claim under its composed name'
-grep -Eq "app-launch 'staging.blog' 'localhost/staging.blog:v[1-9][0-9]*'" "$calls" ||
-	fail 'the environment did not launch under its composed name'
-grep -Fq "mkdir -p -m 0750 '/var/lib/ajo-data/staging.blog'" "$calls" ||
-	fail 'the environment did not get its own data leaf'
-grep -Fq "doas /usr/local/libexec/ajo/app-vhost 'staging.blog' 8081" "$calls" ||
-	fail 'the environment name never went live'
-ok 'an environment is one composed name, derived everywhere'
-
-# The typed channel is the admin's capability, and the admin has no
-# environments: the combination is refused before anything is claimed.
-run_deploy "$archive" "$key" ajo-ops@host blog --env staging --ops
-[ "$deploy_status" -ne 0 ] || fail 'an environment accepted the ops capability'
-grep -Fq 'never carries --ops' "$test_root/err" ||
-	fail 'the refusal did not name the rule'
-grep -Fq 'port-claim' "$calls" &&
-	fail 'the refusal came after something was already claimed'
-ok 'an environment never carries the typed-channel capability'
-
-# The label grammar is the same one every name segment obeys.
-run_deploy "$archive" "$key" ajo-ops@host blog --env 'Staging'
-[ "$deploy_status" -ne 0 ] || fail 'a garbage environment label deployed'
-grep -Fq 'environment label must be' "$test_root/err" ||
-	fail 'the label refusal did not name its grammar'
-ok 'an environment label is held to the segment grammar'
-
-# The host port belongs to the host name. An environment claiming it means
-# no production App exists yet: refuse, rather than let a staging quietly
-# become what the host's name serves.
-AJO_FAKE_CLAIM_HOSTPORT=1 export AJO_FAKE_CLAIM_HOSTPORT
-run_deploy "$archive" "$key" ajo-ops@host blog --env staging
-unset AJO_FAKE_CLAIM_HOSTPORT
-[ "$deploy_status" -ne 0 ] || fail 'an environment took the host port'
-grep -Fq 'deploy the App itself before its environments' "$test_root/err" ||
-	fail 'the host-port refusal did not say the way out'
-grep -Fq 'app-launch' "$calls" &&
-	fail 'an environment launched on the host port anyway'
-ok 'an environment can never become what the host name serves'
-
-# A container that started is not a deploy. Answering is.
-AJO_FAKE_NEVER_ANSWERS=1 export AJO_FAKE_NEVER_ANSWERS
-run_deploy "$archive" "$key" ajo-ops@host admin
-unset AJO_FAKE_NEVER_ANSWERS
-[ "$deploy_status" -ne 0 ] ||
-	fail 'deploy reported success for an App that never answered'
-grep -Fq 'never answered' "$test_root/err" ||
-	fail 'deploy did not say the App never answered'
-ok 'deploy fails when the container runs but the App does not answer'
-
-# And it must not leave the name and the port held by something serving nothing.
-grep -Fq 'podman rm -f' "$calls" ||
-	fail 'deploy left a container behind after failing'
-ok 'deploy removes the container it started when the deploy fails'
-
-# Replace is legal since v1 -- and only because there is a way back. What
-# the running App uses is read BEFORE anything stops (the id as well as the
-# name: a load can steal a moving tag, so the way back is the id), and the
-# stop happens only after the new version is loaded and named.
-AJO_FAKE_NAME_TAKEN=1 export AJO_FAKE_NAME_TAKEN
-run_deploy "$archive" "$key" ajo-ops@host admin
-unset AJO_FAKE_NAME_TAKEN
-[ "$deploy_status" -eq 0 ] || fail 'replace deploy failed on its happy path'
-inspect_at=$(grep -n 'podman inspect' "$calls" | head -1 | cut -d: -f1)
-load_at=$(grep -n 'podman load' "$calls" | head -1 | cut -d: -f1)
-stop_at=$(grep -n "podman rm -f 'admin'" "$calls" | head -1 | cut -d: -f1)
-run_at=$(grep -n 'app-launch' "$calls" | head -1 | cut -d: -f1)
-[ -n "$inspect_at" ] && [ -n "$load_at" ] && [ -n "$stop_at" ] && [ -n "$run_at" ] ||
-	fail 'replace deploy is missing one of inspect/load/stop/run'
-[ "$inspect_at" -lt "$stop_at" ] ||
-	fail 'replace deploy stopped the running App before recording what it uses'
-[ "$load_at" -lt "$stop_at" ] ||
-	fail 'replace deploy stopped the running App before the new version had landed'
-[ "$stop_at" -lt "$run_at" ] ||
-	fail 'replace deploy ran the new version while the old one held the port'
-ok 'replace records the way back, lands the new version, and only then stops the old'
-
-# A new version that never answers is removed and the RECORDED IMAGE ID is
-# started again under the same flags -- and the deploy still fails: a
-# rollback that reported success would teach the caller their version
-# shipped.
-AJO_FAKE_NAME_TAKEN=1 AJO_FAKE_NEVER_ANSWERS=1
-export AJO_FAKE_NAME_TAKEN AJO_FAKE_NEVER_ANSWERS
-run_deploy "$archive" "$key" ajo-ops@host admin
-unset AJO_FAKE_NAME_TAKEN AJO_FAKE_NEVER_ANSWERS
-[ "$deploy_status" -ne 0 ] || fail 'a rollback reported success for a version that never answered'
-grep -Fq "'sha256:aabbccddee'" "$calls" ||
-	fail 'the failed replace did not start the previous version back by image id'
-grep -Fq 'previous version' "$test_root/err" ||
-	fail 'the failed replace did not report the way back it took'
-run_count=$(grep -c 'app-launch' "$calls")
-[ "$run_count" -eq 2 ] ||
-	fail "the failed replace ran $run_count containers, not new-then-previous"
-ok 'a replace that never answers rolls back to the recorded id, and still fails'
-
-# The naming boundary: a container someone started by hand is not this
-# tool's to replace.
-AJO_FAKE_NAME_TAKEN=1 export AJO_FAKE_NAME_TAKEN
-sed 's|localhost/admin:v100|docker.io/library/nginx:latest|' "$fake_bin/ssh" > "$fake_bin/ssh.foreign"
-mv "$fake_bin/ssh.foreign" "$fake_bin/ssh"
-chmod 0755 "$fake_bin/ssh"
-run_deploy "$archive" "$key" ajo-ops@host admin
-unset AJO_FAKE_NAME_TAKEN
-sed 's|docker.io/library/nginx:latest|localhost/admin:v100|' "$fake_bin/ssh" > "$fake_bin/ssh.orig"
-mv "$fake_bin/ssh.orig" "$fake_bin/ssh"
-chmod 0755 "$fake_bin/ssh"
-[ "$deploy_status" -ne 0 ] || fail 'deploy replaced a container it did not deploy'
-grep -Fq 'not this tool' "$test_root/err" ||
-	fail 'deploy did not name the foreign-container refusal'
-grep -Fq 'podman rm -f' "$calls" && fail 'deploy stopped a container it refused to replace'
-ok 'deploy refuses to replace what it did not deploy, before anything stops'
-
-AJO_FAKE_NO_PODMAN=1 export AJO_FAKE_NO_PODMAN
-run_deploy "$archive" "$key" ajo-ops@host admin
-unset AJO_FAKE_NO_PODMAN
-[ "$deploy_status" -ne 0 ] || fail 'deploy continued without podman'
-grep -Fq 'reachable but has no podman' "$test_root/err" ||
-	fail 'deploy did not distinguish a reachable host from a missing podman'
-ok 'deploy stops when the host has no podman, and says it was reachable'
-
-# Found by composing the whole thing in QEMU: an untrusted host key made the
-# script report "the host has no podman", which sends whoever reads it to debug
-# podman on a host they never reached.
-AJO_FAKE_UNREACHABLE=1 export AJO_FAKE_UNREACHABLE
-run_deploy "$archive" "$key" ajo-ops@host admin
-unset AJO_FAKE_UNREACHABLE
-[ "$deploy_status" -ne 0 ] || fail 'deploy continued against an unreachable host'
-grep -Fq 'cannot reach' "$test_root/err" ||
-	fail 'deploy blamed something other than reachability'
-grep -Fq 'host key is not trusted' "$test_root/err" ||
-	fail 'deploy did not explain an untrusted host key'
-grep -Fq 'no podman' "$test_root/err" &&
-	fail 'deploy blamed podman for a host it never reached'
-ok 'deploy names an unreachable host as unreachable, not as missing podman'
-
-run_deploy "$test_root/absent.oci" "$key" ajo-ops@host admin
-[ "$deploy_status" -ne 0 ] || fail 'deploy accepted a missing archive'
-ok 'deploy refuses an archive that is not there'
-
-for bad_name in 'Admin' 'admin_app' '-admin' 'admin-'; do
-	run_deploy "$archive" "$key" ajo-ops@host "$bad_name"
-	[ "$deploy_status" -ne 0 ] ||
-		fail "deploy accepted an unsafe app name: $bad_name"
-done
-ok 'deploy refuses an app name that is not a plain lowercase token'
-
-# The grave of the port argument. It was reachable, documented and validated,
-# and still could not work: the image's vhost is the authority and no argument
-# can move it. Accepting a fifth argument and ignoring it would be the same bug
-# wearing a quieter face -- a caller that passes 9090, sees success and believes
-# 9090 is what the host serves.
-run_deploy "$archive" "$key" ajo-ops@host admin 9090
-[ "$deploy_status" -ne 0 ] || fail 'deploy accepted an argument it cannot honour'
-grep -Fq 'port comes from the host registry' "$test_root/err" ||
-	fail 'deploy did not say the port is not the caller to choose'
-grep -Fq 'app-launch' "$calls" &&
-	fail 'deploy started an App for a call it had already rejected'
-ok 'deploy refuses a port argument instead of silently ignoring it'
-
-export AJO_FAKE_LOAD_FAILS=1
-run_deploy "$archive" "$key" ajo-ops@host admin
-unset AJO_FAKE_LOAD_FAILS
-[ "$deploy_status" -ne 0 ] || fail 'deploy reported success after podman load failed'
-grep -Fq 'cannot load the OCI archive' "$test_root/err" || fail 'load failure was hidden by its output formatter'
-if grep -Fq 'app-launch' "$calls"; then fail 'deploy launched after a failed image load'; fi
-ok 'failed image load stops deployment before tagging or launching'
+grep -Fxq 'ops_mount=' "$launcher_source" || fail 'ordinary Apps receive operations mounts by default'
+[ "$(grep -c '^[[:space:]]*ops_mount=' "$launcher_source")" -eq 2 ] || fail 'operations mounts are assigned outside the explicit capability branch'
+ok 'only the ops capability receives a writable FIFO and read-only logs and receipts'
 
 printf '[ajo] deploy contract passed: %s cases\n' "$passed"

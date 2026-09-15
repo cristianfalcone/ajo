@@ -1,7 +1,6 @@
 {
   "name": "ajo-kit-server",
-  "version": "0.0.1",
-  "private": true,
+  "version": "0.1.0",
   "type": "module",
   "description": "Extends an ajo-kit App to work on an ajo-server host: kit deploy.",
   "kit": {
@@ -9,12 +8,14 @@
     "commands": "src/commands.ts"
   },
   "files": [
-    "src",
+    "dist",
     "deploy.sh"
   ],
   "scripts": {
+    "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "prepack": "pnpm run build"
   },
   "devDependencies": {
     "@types/node": "25.9.3",
@@ -23,5 +24,17 @@
   },
   "engines": {
     "node": ">=22.18.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/cristianfalcone/ajo-server.git",
+    "directory": "packages/ajo-kit-server"
+  },
+  "bugs": {
+    "url": "https://github.com/cristianfalcone/ajo-server/issues"
+  },
+  "homepage": "https://github.com/cristianfalcone/ajo-server/tree/master/packages/ajo-kit-server#readme",
+  "publishConfig": {
+    "access": "public"
   }
 }

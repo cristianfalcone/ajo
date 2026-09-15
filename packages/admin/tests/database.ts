@@ -10,6 +10,7 @@ import * as teams from '../db/migrations/0002_teams'
 import * as invites from '../db/migrations/0003_invites'
 import * as deploy from '../db/migrations/0004_deploy'
 import * as uploads from '../db/migrations/0005_uploads'
+import * as deployments from '../db/migrations/0006_deployments'
 
 const app = fileURLToPath(new URL('../', import.meta.url))
 
@@ -35,6 +36,7 @@ export async function migrate(db: unknown, options: { until?: string } = {}): Pr
 		['0003_invites', invites],
 		['0004_deploy', deploy],
 		['0005_uploads', uploads],
+		['0006_deployments', deployments],
 	] as const
 	for (const [name, migration] of project) {
 		await migration.up(db as never)

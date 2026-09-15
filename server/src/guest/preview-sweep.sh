@@ -11,6 +11,16 @@ set -u
 LC_ALL=C
 export LC_ALL
 
+# Deploy and retirement must never race over the same data leaf or port claim.
+exec 9> /var/lib/ajo-ops/deploy/lock || exit 1
+/bin/busybox flock 9 || exit 1
+for journal in /var/lib/ajo-ops/deploy/journals/*.json; do
+	[ -e "$journal" ] || continue
+	# A crashed replacement must be reconciled by the operator agent before
+	# retirement can delete its rollback data. Parse errors also stop the sweep.
+	jq -e '.state != "running"' "$journal" >/dev/null || exit 1
+done
+
 ports_path=/var/lib/ajo-state/ports/ports.tsv
 state_dir=/var/lib/ajo-state/previews
 ttl=604800
@@ -27,7 +37,7 @@ case $now in
 esac
 
 operator() {
-	/bin/busybox su -s /bin/ash ajo-ops -c "$1"
+	/bin/busybox su -s /bin/ash ajo-ops -c "$1" 9>&-
 }
 
 rows=

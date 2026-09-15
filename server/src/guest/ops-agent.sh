@@ -48,6 +48,11 @@ publish() {
 	mv -f -- "$result_temp" "$result_path"
 }
 
+# A lifecycle operation retains the lock in its synchronous handler, while
+# Podman and launchers cannot pass that descriptor to persistent children.
+podman() { command podman "$@" 9>&-; }
+timeout() { command timeout "$@" 9>&-; }
+
 handle() {
 	request=$1
 
@@ -64,6 +69,14 @@ handle() {
 	verb=${3-}
 	app=${4-}
 	arg=${5-}
+
+	if [ "$schema" = 'ajo.deploy.request/v1' ]; then
+		[ "$#" -eq 6 ] || return 0
+		# Reconstructing the line rejects empty or repeated TSV separators.
+		[ "$request" = "$(printf '%s\t%s\t%s\t%s\t%s\t%s' "$1" "$2" "$3" "$4" "$5" "$6")" ] || return 0
+		/usr/local/libexec/ajo/app-deploy upload "$2" "$3" "$4" "$5" "$6" >/dev/null 2>&1 || true
+		return 0
+	fi
 
 	[ "$schema" = 'ajo.ops.request/v1' ] || {
 		publish - - - refused schema_unknown
@@ -117,6 +130,10 @@ handle() {
 			return 0
 		}
 	fi
+	# The subshell at the FIFO reader releases this descriptor on every return.
+	exec 9> /var/lib/ajo-ops/deploy/lock || return 1
+	flock 9 || return 1
+	/usr/local/libexec/ajo/app-deploy recover || return 1
 	if [ "$verb" = update ]; then
 		[ "$app" = host ] || {
 			publish "$id" "$verb" "$app" refused host_only
@@ -142,6 +159,7 @@ handle() {
 		esac
 		return 0
 	fi
+
 	podman container exists "$app" 2>/dev/null || {
 		publish "$id" "$verb" "$app" refused container_unknown
 		return 0
@@ -255,12 +273,15 @@ handle() {
 	return 0
 }
 
+# Reconcile durable work before accepting another typed operation after boot.
+/usr/local/libexec/ajo/app-deploy recover || exit 1
+
 # The inner loop holds the FIFO open across a burst of lines; EOF -- every
 # writer gone -- falls through to the outer loop, which reopens and blocks.
 # Idle is a blocked open: zero polling.
 while :; do
 	while IFS= read -r request_line; do
 		[ -n "$request_line" ] || continue
-		handle "$request_line"
+		(handle "$request_line")
 	done < "$fifo"
 done
