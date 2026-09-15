@@ -1,5 +1,7 @@
 // Parse the apps projection without host I/O; this module is client-safe.
 
+import { projection } from './projection'
+
 /** One row of what podman reported: an App the operator runs. */
 export type AppRow = {
 	name: string
@@ -16,7 +18,7 @@ export type AppRow = {
 	cpu?: number
 }
 
-/** The `ajo.apps.state/v1` projection, parsed whole. */
+/** The `ajo.apps.state/v2` projection, parsed whole. */
 export type AppsState = {
 	generated: number
 	result: string
@@ -37,39 +39,15 @@ export type AppsRecord =
 /** The schema line the projection writes. A different value is a different contract. */
 export const APPS_SCHEMA = 'ajo.apps.state/v2'
 
-// Header field order is the contract, exactly like the host projection: a
-// reordered file means the writer changed and this reader has not been
-// reviewed against it.
-const HEADER = ['schema', 'generated', 'result', 'reason']
 const RESULTS = ['ready', 'degraded']
-const positive = /^[1-9][0-9]*$/
 const NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/
 
-/** Split on the first tab only: keys never contain tabs, values may. */
-const split = (line: string): [string, string] | undefined => {
-	const at = line.indexOf('\t')
-	return at === -1 ? undefined : [line.slice(0, at), line.slice(at + 1)]
-}
-
 export const parseAppsState = (text: string): AppsRecord => {
-	const lines = text.split('\n')
-	if (lines[lines.length - 1] === '') lines.pop()
+	const content = projection(text, APPS_SCHEMA)
+	if (content.kind === 'invalid') return content
+	const { header } = content
+	const reject = (): AppsRecord => ({ kind: 'invalid', schema: APPS_SCHEMA })
 
-	const first = lines[0] === undefined ? undefined : split(lines[0])
-	const schema = first && first[0] === 'schema' ? first[1] : (lines[0] ?? '')
-	const reject = (): AppsRecord => ({ kind: 'invalid', schema })
-
-	if (!first || first[0] !== 'schema' || first[1] !== APPS_SCHEMA) return reject()
-	if (lines.length < HEADER.length) return reject()
-
-	const header: Record<string, string> = {}
-	for (let index = 1; index < HEADER.length; index++) {
-		const pair = split(lines[index])
-		if (!pair || pair[0] !== HEADER[index]) return reject()
-		header[pair[0]] = pair[1]
-	}
-
-	if (!positive.test(header.generated)) return reject()
 	if (!RESULTS.includes(header.result)) return reject()
 	// The cross-invariant the writer holds: ready carries no reason, degraded
 	// carries one, and a degraded projection lists no apps — the writer never
@@ -79,8 +57,8 @@ export const parseAppsState = (text: string): AppsRecord => {
 
 	const counted = /^(0|[1-9][0-9]*)$/
 	const apps: AppRow[] = []
-	for (let index = HEADER.length; index < lines.length; index++) {
-		const fields = lines[index].split('\t')
+	for (const line of content.rows) {
+		const fields = line.split('\t')
 		if (fields.length !== 8 || fields[0] !== 'app') return reject()
 		const [, name, image, state, created, status, rss, cpu] = fields
 		if (!NAME.test(name)) return reject()

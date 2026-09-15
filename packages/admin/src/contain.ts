@@ -1,5 +1,7 @@
 // Parse the periodic verification of launch-time resource containment.
 
+import { projection } from './projection'
+
 /** The `ajo.contain.state/v1` projection, parsed whole. */
 export type ContainState = {
 	generated: number
@@ -17,40 +19,22 @@ export type ContainRecord =
 
 export const CONTAIN_SCHEMA = 'ajo.contain.state/v1'
 
-const HEADER = ['schema', 'generated', 'result', 'reason', 'contained']
 const RESULTS = ['ok', 'failed']
-const positive = /^[1-9][0-9]*$/
 const count = /^(0|[1-9][0-9]*)$/
 const REASON = /^[a-z0-9_]{1,64}$/
 
-const split = (line: string): [string, string] | undefined => {
-	const at = line.indexOf('\t')
-	return at === -1 ? undefined : [line.slice(0, at), line.slice(at + 1)]
-}
-
 export const parseContainState = (text: string): ContainRecord => {
-	const lines = text.split('\n')
-	if (lines[lines.length - 1] === '') lines.pop()
+	const content = projection(text, CONTAIN_SCHEMA)
+	if (content.kind === 'invalid') return content
+	const { header } = content
+	const reject = (): ContainRecord => ({ kind: 'invalid', schema: CONTAIN_SCHEMA })
 
-	const first = lines[0] === undefined ? undefined : split(lines[0])
-	const schema = first && first[0] === 'schema' ? first[1] : (lines[0] ?? '')
-	const reject = (): ContainRecord => ({ kind: 'invalid', schema })
-
-	if (!first || first[0] !== 'schema' || first[1] !== CONTAIN_SCHEMA) return reject()
-	if (lines.length !== HEADER.length) return reject()
-
-	const header: Record<string, string> = {}
-	for (let index = 1; index < HEADER.length; index++) {
-		const pair = split(lines[index])
-		if (!pair || pair[0] !== HEADER[index]) return reject()
-		header[pair[0]] = pair[1]
-	}
-
-	if (!positive.test(header.generated)) return reject()
 	if (!RESULTS.includes(header.result)) return reject()
 	if (header.result === 'ok' && header.reason !== '') return reject()
 	if (header.result === 'failed' && !REASON.test(header.reason)) return reject()
-	if (!count.test(header.contained)) return reject()
+	if (content.rows.length !== 1 || !content.rows[0].startsWith('contained\t')) return reject()
+	const contained = content.rows[0].slice(10)
+	if (!count.test(contained)) return reject()
 
 	return {
 		kind: 'ok',
@@ -58,7 +42,7 @@ export const parseContainState = (text: string): ContainRecord => {
 			generated: Number(header.generated),
 			result: header.result as ContainState['result'],
 			reason: header.reason,
-			contained: Number(header.contained),
+			contained: Number(contained),
 		},
 	}
 }

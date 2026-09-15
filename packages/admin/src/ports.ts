@@ -1,5 +1,7 @@
 // Parse port claims and derive App URLs from host and certificate state.
 
+import { projection } from './projection'
+
 import type { CertsRecord } from './certs'
 
 /** One claim: an App and the loopback port its name keeps for life. */
@@ -23,39 +25,19 @@ export type PortsRecord =
 
 export const PORTS_SCHEMA = 'ajo.ports.state/v1'
 
-const HEADER = ['schema', 'generated', 'result', 'reason']
 const RESULTS = ['ready', 'degraded']
-const positive = /^[1-9][0-9]*$/
 // A name is `<app>` or `<env>.<app>`: one dot at most, every segment a valid
 // label — the same shape port-claim enforces at birth.
 const APP = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)?$/
 // The exact closed range the host claims from; anything else is drift.
 const PORT = /^80[8-9][0-9]$/
 
-const split = (line: string): [string, string] | undefined => {
-	const at = line.indexOf('\t')
-	return at === -1 ? undefined : [line.slice(0, at), line.slice(at + 1)]
-}
-
 export const parsePortsState = (text: string): PortsRecord => {
-	const lines = text.split('\n')
-	if (lines[lines.length - 1] === '') lines.pop()
+	const content = projection(text, PORTS_SCHEMA)
+	if (content.kind === 'invalid') return content
+	const { header } = content
+	const reject = (): PortsRecord => ({ kind: 'invalid', schema: PORTS_SCHEMA })
 
-	const first = lines[0] === undefined ? undefined : split(lines[0])
-	const schema = first && first[0] === 'schema' ? first[1] : (lines[0] ?? '')
-	const reject = (): PortsRecord => ({ kind: 'invalid', schema })
-
-	if (!first || first[0] !== 'schema' || first[1] !== PORTS_SCHEMA) return reject()
-	if (lines.length < HEADER.length) return reject()
-
-	const header: Record<string, string> = {}
-	for (let index = 1; index < HEADER.length; index++) {
-		const pair = split(lines[index])
-		if (!pair || pair[0] !== HEADER[index]) return reject()
-		header[pair[0]] = pair[1]
-	}
-
-	if (!positive.test(header.generated)) return reject()
 	if (!RESULTS.includes(header.result)) return reject()
 	if (header.result === 'ready' && header.reason !== '') return reject()
 	if (header.result === 'degraded' && header.reason === '') return reject()
@@ -63,8 +45,8 @@ export const parsePortsState = (text: string): PortsRecord => {
 	const seen = new Set<string>()
 	const taken = new Set<string>()
 	const ports: PortRow[] = []
-	for (let index = HEADER.length; index < lines.length; index++) {
-		const fields = lines[index].split('\t')
+	for (const line of content.rows) {
+		const fields = line.split('\t')
 		if (fields.length !== 3 || fields[0] !== 'port') return reject()
 		const [, app, port] = fields
 		if (!APP.test(app)) return reject()
