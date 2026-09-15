@@ -19,17 +19,17 @@ importers:
         specifier: workspace:*
         version: link:../admin-host
       ajo-kit:
-        specifier: 0.2.0
-        version: 0.2.0(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))
+        specifier: 0.3.0
+        version: 0.3.0(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))
       ajo-kit-auth:
-        specifier: 0.5.0
-        version: 0.5.0(ajo-kit@0.2.0(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0)))
+        specifier: 0.6.0
+        version: 0.6.0(ajo-kit@0.3.0(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0)))
       ajo-kit-mail:
-        specifier: 0.2.0
-        version: 0.2.0(ajo-kit@0.2.0(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0)))
+        specifier: 0.3.0
+        version: 0.3.0(ajo-kit@0.3.0(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0)))
       ajo-ui-playa:
-        specifier: 0.1.1
-        version: 0.1.1(ajo@0.1.35)(unocss@66.7.2(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0)))
+        specifier: 0.1.2
+        version: 0.1.2(ajo@0.1.35)(unocss@66.7.2(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0)))
       better-sqlite3:
         specifier: 12.11.1
         version: 12.11.1
@@ -517,45 +517,45 @@ packages:
     engines: {node: '>=0.4.0'}
     hasBin: true
 
-  ajo-cloves@0.1.1:
-    resolution: {integrity: sha512-/5JkzOCZXVfXtSspkVnPErv9+AqIRl/bZ+kd9wkpAgYGc6IB6SsTGmWpp1cn5v6Qt8jmbmzAmOptNFTXztplDQ==}
+  ajo-cloves@0.1.2:
+    resolution: {integrity: sha512-1Kh0r7j2RgAJtaRjA2wN8cI/QyUQXG/qHWYriPXjo8UobP2PxBFTls1PqxDTypWKAibtgj8qAU18eXFwRoxbeA==}
     engines: {node: '>=22.18.0'}
     peerDependencies:
       ajo: ^0.1.35
 
-  ajo-kit-auth@0.5.0:
-    resolution: {integrity: sha512-TwvJAbygl1VkZKJJDBn/UO0M0AivhuGoAa/BF7BFwOgUgYi6dmLEcTPouxc1JK4ZincmHj7mfDWhts7FD9yxrg==}
+  ajo-kit-auth@0.6.0:
+    resolution: {integrity: sha512-LnuM4k3t+hDZmct4y5mLF26Nf/aXZ4cFD88sBxjSTsz2Msj8ra3QcsGhN5RTYY9Jyuno2Futyku83AhLGAWCpg==}
     engines: {node: '>=22.18.0'}
     peerDependencies:
-      ajo-kit: ^0.2.0
+      ajo-kit: ^0.3.0
 
-  ajo-kit-mail@0.2.0:
-    resolution: {integrity: sha512-tZTjA3nMX5vbAfXuvLTJ5JS5kYJRHr/2TvUVQ7nf0wFY0NvywUE5kgV2Re1ip1BRyvOdGcnEPkT0ofLPEBK3HQ==}
+  ajo-kit-mail@0.3.0:
+    resolution: {integrity: sha512-yDTAGjBS+JzkWUNmB3podj5ilL51pMXlSTPTftyHP21G0NqHi9gr7o3Y9LW6waCU/muZ6Om/jgjcpE+v3jEoKg==}
     engines: {node: '>=22.18.0'}
     peerDependencies:
-      ajo-kit: ^0.2.0
+      ajo-kit: ^0.3.0
       nodemailer: ^7.0.0
     peerDependenciesMeta:
       nodemailer:
         optional: true
 
-  ajo-kit@0.2.0:
-    resolution: {integrity: sha512-2JO/69DZTlxdEWlg6+JAZHlU63gNrZ+UJpcgQglPz0SyscnkBmzmf2mWHVQwPA68BWDUdi+ft/EHHODBtGDmQQ==}
+  ajo-kit@0.3.0:
+    resolution: {integrity: sha512-lEkqRsiryV21i5LdVotfrZ+t5XAQnVfFSxwP5c5+bP3yJgwUtYiwE8otuLhkDAg7SoFtMjMluSyWlFRLvux0tw==}
     engines: {node: '>=22.18.0'}
     hasBin: true
     peerDependencies:
       ajo: ^0.1.35
       vite: ^8.0.16
 
-  ajo-ui-playa@0.1.1:
-    resolution: {integrity: sha512-6bA8D2O6KClwDvMzB2NCfeDtBlZ45t3FO6PpbhGbLw6lsHFy67tCVvQtmRzD+draApQhGNCuG+0HQx4jDCfXOQ==}
+  ajo-ui-playa@0.1.2:
+    resolution: {integrity: sha512-WILlOQz0p1Em2MBmy8izClE11Ii5c81x/y8ZuWQHhP2Sos2jGjS5sglwXseVCz9Xnw6uVccZ4lgxnCygyc0vng==}
     engines: {node: '>=22.18.0'}
     peerDependencies:
       ajo: ^0.1.35
       unocss: 66.7.2
 
-  ajo-ui@0.1.1:
-    resolution: {integrity: sha512-BNUlJjPyflwpe6i7XSQBWl6HqL2ftr3OajEDPTHCo5H3Cg3YNiE7SIwNYAH3R4hwvc7A8rfkHarYchFtte/Euw==}
+  ajo-ui@0.1.2:
+    resolution: {integrity: sha512-0U8I+ivwm0AE/Dd7xDR54JGvN1cQD7EjdQD9HjnGdVGLqfjmG+6rPe5+Z7jB7J+0BjdKJ+Cwfs2NiKnSVQ/Sag==}
     engines: {node: '>=22.18.0'}
     peerDependencies:
       ajo: ^0.1.35
@@ -1621,20 +1621,20 @@ snapshots:
 
   acorn@8.18.0: {}
 
-  ajo-cloves@0.1.1(ajo@0.1.35):
+  ajo-cloves@0.1.2(ajo@0.1.35):
     dependencies:
       ajo: 0.1.35
 
-  ajo-kit-auth@0.5.0(ajo-kit@0.2.0(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))):
+  ajo-kit-auth@0.6.0(ajo-kit@0.3.0(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))):
     dependencies:
-      ajo-kit: 0.2.0(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))
+      ajo-kit: 0.3.0(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))
       argon2: 0.44.0
 
-  ajo-kit-mail@0.2.0(ajo-kit@0.2.0(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))):
+  ajo-kit-mail@0.3.0(ajo-kit@0.3.0(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))):
     dependencies:
-      ajo-kit: 0.2.0(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))
+      ajo-kit: 0.3.0(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))
 
-  ajo-kit@0.2.0(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0)):
+  ajo-kit@0.3.0(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0)):
     dependencies:
       '@types/better-sqlite3': 7.6.13
       ajo: 0.1.35
@@ -1650,20 +1650,20 @@ snapshots:
     transitivePeerDependencies:
       - typescript
 
-  ajo-ui-playa@0.1.1(ajo@0.1.35)(unocss@66.7.2(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))):
+  ajo-ui-playa@0.1.2(ajo@0.1.35)(unocss@66.7.2(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))):
     dependencies:
       '@iconify-json/lucide': 1.2.113
       ajo: 0.1.35
-      ajo-ui: 0.1.1(ajo@0.1.35)
+      ajo-ui: 0.1.2(ajo@0.1.35)
       clsx: 2.1.1
       unocss: 66.7.2(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))
 
-  ajo-ui@0.1.1(ajo@0.1.35):
+  ajo-ui@0.1.2(ajo@0.1.35):
     dependencies:
       '@floating-ui/dom': 1.8.0
       '@tanstack/virtual-core': 3.17.4
       ajo: 0.1.35
-      ajo-cloves: 0.1.1(ajo@0.1.35)
+      ajo-cloves: 0.1.2(ajo@0.1.35)
 
   ajo@0.1.35: {}
 

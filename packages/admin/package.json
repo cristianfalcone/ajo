@@ -51,10 +51,10 @@
   "dependencies": {
     "ajo": "0.1.35",
     "ajo-admin-host": "workspace:*",
-    "ajo-kit": "0.2.0",
-    "ajo-kit-auth": "0.5.0",
-    "ajo-kit-mail": "0.2.0",
-    "ajo-ui-playa": "0.1.1",
+    "ajo-kit": "0.3.0",
+    "ajo-kit-auth": "0.6.0",
+    "ajo-kit-mail": "0.3.0",
+    "ajo-ui-playa": "0.1.2",
     "better-sqlite3": "12.11.1",
     "kysely": "0.29.4"
   },
