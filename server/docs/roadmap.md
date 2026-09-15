@@ -46,109 +46,38 @@ operational gaps are narrower than their original design phases.
 
 ### Deployment for external developers
 
-The credential stage is implemented: `/tokens` manages the caller's own App-scoped
-credentials, `apps:deploy` is distinct from lifecycle powers, and scope checks
-use current account/team grants. A token covers one App base and all of its
-environments, expires after 90 days, and can be revoked by its owner. The
-creation response is the only plaintext disclosure.
+App-scoped HTTPS deployment and the npm CLI are implemented. The admin manages
+the caller's own 90-day deployment credentials, checks current App grants on
+every operation and separates deploy from lifecycle and restore authority.
+Upload verification, journaled replacement, readiness, rollback and observation
+without resubmission are described in the [admin](../packages/admin/README.md),
+[CLI](../packages/ajo-kit-server/README.md) and [security](security.md) guides.
 
-The admin pins published core 0.2.0, auth 0.5.0 and mail 0.2.0 with verified
-registry integrities. Verification of the preceding credential stage covered admin
-typechecking, tests and its rebuilt App graph; browser checks covered credential management.
-Engine/host and live-consumer acceptance are recorded separately below.
-The temporary packaged development host also needs a follow-up on stylesheet
-injection: its served client omitted CSS, while the production App build emitted
-a stylesheet and passed that stage's bundle contract. The current graph is measured separately below.
+Recorded acceptance on 2026-09-14:
 
-The upload stage is implemented locally: the [receiver](../packages/admin/README.md#upload-receiver)
-reserves bounded spool storage, receives immutable chunks and verifies the full
-SHA-256. Every request checks the exact App subject and current deployment
-authority; a PUT refreshes them after awaiting its body. Ready receipts indicate
-stored bytes only. Authentication/SQLite/recovery tests run through the actual
-kit routes, and a disposable Alpine VM verifies the staged engine primitives,
-512 KiB HTTP bounds and 128 MiB ordered hashing. This primitive probe does not
-establish deployed admin, OCI import or persistent-disk performance acceptance.
+| Evidence | Proven scope | Remaining limit |
+| --- | --- | --- |
+| Package and API suites | Credential scope/revocation, bounded upload, recovery and CLI/admin interoperability. Admin graph: 421,102 bytes against its 500,000-byte budget. | Fixtures do not prove a deployed host or general ingress flood resistance. |
+| Dedicated Alpine builder and HostImage | Full repository check and eight-boot smoke; native OCI normalization/custody/limits; integrated initial deploy, replacement, failed-readiness rollback and recovery with durable receipts. | Controlled local execution; source/artifact-specific evidence. |
+| Temporary DigitalOcean host, 512 MiB | Real Podman builds, OCI exports and HTTPS deployments; interrupted observation resumes without a new deployment; image digests, receipts and journals agree. Token revocation returned 401. | One controlled Linux consumer, not a workstation/platform matrix. Resources were removed. |
+| Simulated external developer, separate Alpine VM | Fresh installed packages, a new TSX App, native compilation, deploy/update and private-preview grant rotation. Browser verified SSR, CSS, API and hydration. | Operator-provided artifacts/grants and local certificates. Both VMs and credentials were removed. |
+| Public npm consumer | Exact ajo-kit@0.2.1 and ajo-kit-server@0.1.0 tarballs, anonymous integrity/download/install, CLI discovery and first-build/replacement/error cases. | Compiler fixture for this package gate; native compilation belongs to the separate VM acceptance. |
 
-The host integration is implemented and functionally verified in a dedicated local VM.
-The admin persists intents and private results, including read-only reconciliation
-after token revocation. Native Podman experiments confirm isolated normalization
-preserves foreign tags and copies the real mapped private source. The actual
-importer also passed custody, normalization and shared loading without executing
-the image; separate VM probes exercised disk, memory and process limits.
-The canonical repository check passes in the dedicated VM. A clean-source
-HostImage builds and passes the full eight-boot smoke. The actual admin passes
-upload, client-disconnect and default body-deadline recovery tests both directly
-and through streaming nginx. Offline OCI packing and the exact engine/compiler
-staging are verified. These are controlled local tests; their resource samples
-do not establish a global ingress storage quota or flood-resistance guarantee.
-The integrated HostImage admin/FIFO/App acceptance also passes: four deployments
-exercise initial installation, replacement, failed-readiness rollback and recovery,
-with terminal replay and all API results matched to durable host journals and
-receipts. The admin container remains unchanged, the final App image matches its
-packed artifact, and the App/admin/importer resource limits are verified in use.
-The rebuilt admin graph is 421,102 bytes against its 500,000-byte (0.5 MB)
-budget; all 525 admin tests pass, including three CLI/API interoperability cases.
+The new App exposed a missing `dist` parent on its first compiler build; core
+0.2.1 fixes it and passed the full kit gates and native acceptance. The public
+CLI's executable files match the accepted private candidate. Its
+[installation guide](../packages/ajo-kit-server/README.md) owns the current
+npm/build/image/environment/readiness/preview workflow.
 
-The [CLI](../packages/ajo-kit-server/README.md) implements `--token <file>` over
-HTTPS and `--resume <id>` for observation without resubmission. It retains App
-selection by branch, protects the credential from the build context, bounds
-transfers and waits, and reports success only from a terminal host receipt.
-Its packed JavaScript plugin loads through published kit in an isolated App;
-nine consumer cases pass with build/transport fixtures. Package tests and three
-interoperability cases through the actual admin routes also pass. These checks
-complement the native host acceptance above.
+Remaining checkpoints:
 
-An isolated Alpine consumer also passed a live test on a temporary DigitalOcean
-host with 512 MiB RAM. The installed private CLI performed real Podman builds,
-OCI exports and HTTPS uploads for initial deployment, replacement, failed-readiness
-rollback and a subsequent healthy deployment. The client was interrupted only
-after a durable intent was observed; resuming that ID recovered its terminal
-result, and repeating observation left the App container and start time unchanged.
-The four actual OCI digests matched API results and host journals; the previous
-image and response were restored after failure. The scoped token was revoked
-and rejected with 401, and the temporary cloud and local resources were removed
-with independent verification. This covers one controlled Linux consumer, not
-an external developer's workstation or a supported platform matrix.
-
-A simulated external developer also passed a fresh frozen installation in a
-separate Alpine VM using published Ajo/kit and the private CLI tarball. A new
-Ajo TSX App compiled with the native compiler, deployed and updated through real
-Podman and HTTPS to a disposable local 512-MiB HostImage. Browser checks verified
-SSR with JavaScript disabled, loader data, CSS, JSON API and a hydrated counter
-for both versions. Repeated observation preserved the deployment. The preview
-guard required its separate access grant, and an update invalidated the old grant.
-The token was revoked and rejected with 401; both VMs, grants and temporary
-consumer resources were removed, with an independent final audit.
-This used local test certificates and an operator-provided preview grant; it does
-not establish a human consumer's environment or public package distribution.
-
-That fresh App exposed a first-build defect in published kit 0.2.0: its compiler
-output parent `dist` must already exist. The simulation used an explicit `mkdir`
-without modifying the installed package. A separate source fix creates the parent;
-its installed-package regression, all kit gates and native compiler acceptance
-pass. That correction is published in `ajo-kit@0.2.1`; the deployment plugin is
-published as `ajo-kit-server@0.1.0`. Both exact inspected tarballs were published
-with explicit authorization on 2026-09-14, then downloaded anonymously from npm
-and matched against their recorded integrity. Compiled files match the accepted
-candidates; the CLI release changes only package metadata and documentation.
-A fresh anonymous npm consumer passed compiled-package inspection, CLI discovery,
-typechecking and first-build/replacement/error cases using a compiler fixture.
-The [installation guide](../packages/ajo-kit-server/README.md) includes the npm
-installation, a standalone Containerfile, environment ownership, readiness and
-private-preview access.
-
-The remaining sequence is:
-
-1. Use the published packages and installation guide with the first human external
-   developer. The fresh-App simulation and npm publication are complete; that
-   developer's environment remains the next onboarding checkpoint.
-2. Treat apps:restore separately, with its own authorization and data-recovery
-   drill. Deployment permission must not imply permission to restore data or
-   perform unrelated lifecycle operations.
-
-Public npm distribution now covers the CLI plugin. A verified engine/compiler
-pair and HostImage are still supplied through the operator's artifact workflow;
-this package release does not establish their public distribution channel.
+- Follow that guide from the first human developer's normal environment.
+- Establish the public engine/compiler and HostImage distribution channel;
+  npm currently supplies the CLI, while an operator supplies matching artifacts.
+- Keep apps:restore a separate authorization and data-recovery workflow.
+- Recheck stylesheet injection in the packaged development host: a prior served
+  client omitted CSS although the production graph emitted it. This is separate
+  from the production App's successful browser/CSS acceptance.
 
 ### Backup completion
 

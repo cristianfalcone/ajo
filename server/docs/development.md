@@ -37,7 +37,7 @@ pnpm --filter admin exec kit build --compiler /absolute/path/to/ajo-engine-compi
 
 Use an engine/compiler pair with the same embedded pin. [stage-engine.sh](../stage-engine.sh)
 validates the release checksums and pin before staging the pair. It takes an
-engine release directory; it does not build a sibling repository.
+engine release tarball (`.tar.gz`); it does not build a sibling repository.
 
 Container contexts live under [.oci](../.oci). Staged binaries, certificates,
 App bytecode and backup artifacts are generated inputs and are ignored by Git.

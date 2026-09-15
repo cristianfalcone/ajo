@@ -145,7 +145,9 @@ or migrations; a failed rollback requires an operator.
 
 The [deployment plugin](../ajo-kit-server/README.md) provides `kit deploy --token`
 and receipt observation with `--resume`. Local integrated deployment, admin bundle
-and packaged CLI contract tests pass; a deployed external consumer remains open.
+and packaged CLI contract tests pass. Native deployment, a simulated external
+consumer and anonymous npm installation passed their recorded acceptance; the
+first human developer's environment remains a separate checkpoint.
 See the [roadmap](../../docs/roadmap.md#deployment-for-external-developers).
 
 ## Develop and build
