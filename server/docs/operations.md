@@ -56,8 +56,9 @@ it does not assemble the admin's internal staging directories.
 ## Configure the admin
 
 The admin OCI declares NODE_ENV=production and AJO_DATA=/ajo/data. Before
-launching it, the operator must provide a root-owned mode-0600 environment file
-at /var/lib/ajo-env/admin.env with the host-specific APP_URL and APP_SECRET.
+launching it, the operator must provide a mode-0600 environment file owned by
+ajo-ops at /var/lib/ajo-env/admin.env with the host-specific APP_URL and APP_SECRET.
+Rootless Podman reads this file as ajo-ops.
 
 APP_URL must be the public HTTPS origin, for example https://panel.example.com.
 Generate and store APP_SECRET securely. Do not put credentials in an OCI image,
@@ -90,13 +91,33 @@ alerts cannot leave the host; it does not disable on-screen incidents.
 Install the [deployment plugin](../packages/ajo-kit-server/README.md) in the App:
 
 ~~~sh
-kit deploy ajo-ops@panel.example.com --key /path/to/ssh-key
+kit deploy https://panel.example.com --token /path/to/deployment-token
 ~~~
 
-The git branch selects production, staging or a preview. Deployment loads the
-OCI archive, assigns a named version and checks HTTP readiness. Replacement
-records the prior image before stopping it; a failed replacement attempts to
-restore that image. This is App rollback, not host replacement.
+Use an App-scoped token from the admin and keep its private file outside the
+build context. An operator can instead use `--key` with an SSH target such as
+`ajo-ops@panel.example.com`; the two credentials are mutually exclusive.
+
+The git branch selects production, staging or a preview. Both transports pass
+one archive to the host's deployment supervisor. The supervisor journals its
+identity and previous image before replacement, assigns a named version and
+checks HTTP readiness. A failed replacement attempts to restore the previous
+image. Container rollback preserves the current App data and migrations.
+
+The admin also implements a separate, App-scoped upload and deployment API.
+A verified upload is submitted through `POST /api/uploads/:id/deploy`; its ID
+identifies every explicit retry and result. Submission requires the originating
+token and its current authority. A 202 response means submitted or running;
+only a terminal receipt confirms the host outcome. See the
+[admin contract](../packages/admin/README.md#upload-receiver) and the
+[remaining acceptance work](roadmap.md#deployment-for-external-developers).
+
+Pending deployments retain their source beyond upload expiry. If the host
+receipt remains unavailable, inspect the private journal and operations service
+before retrying or removing anything. The host reconciles journals when its
+operations agent starts and before the next mutation; interrupted candidates
+are not automatically executed again. SSH, typed deployment, lifecycle actions
+and preview retirement share the deployment lock.
 
 Avoid editing container flags independently. app-launch and app-resume own
 containment, mounts, environment and lifecycle. The port registry owns routing
@@ -104,8 +125,18 @@ ports; the admin normally claims the host-name port first.
 
 ## Diagnose an operation
 
-The HTTP action returns a request id. The host's result projection reports the
-same id with ok, refused or failed and a detail. The admin correlates the two.
+Lifecycle HTTP actions return a request id. The host's shared result projection
+reports that id with ok, refused or failed and a detail. The admin correlates
+the two.
+
+Upload deployments use private per-ID results under
+`/var/lib/ajo-ops/deploy/results` and operator journals under
+`/var/lib/ajo-ops/deploy/journals`. Their states are running, succeeded, failed,
+refused or interrupted. Only operations-capable Apps mount the result directory,
+read-only; ordinary Apps cannot read it. The API exposes bounded status fields,
+without raw host output or private preview links. An absent receipt remains
+unconfirmed; it is not evidence of failure, success or permission to delete the
+source. Journal corruption or uncertain storage durability stops further work.
 
 Useful host state is under /var/lib/ajo-state. Inspect the relevant projection,
 App logs and host service state. Do not infer execution success from an accepted

@@ -38,11 +38,12 @@ build tools and JavaScript tests; it is not installed as an App runtime.
 | --- | --- |
 | [admin](packages/admin/README.md) | Host administration UI and server handlers |
 | [admin-host](packages/admin-host/README.md) | Admin access to engine capabilities and its development adapter |
-| [ajo-kit-server](packages/ajo-kit-server/README.md) | The kit deploy command and SSH deployment script |
+| [ajo-kit-server](packages/ajo-kit-server/README.md) | The kit deploy command, token transport and SSH helper |
 | [backup](packages/backup/README.md) | SQLite capture, encryption, remote verification and restore tooling |
 
-These workspace packages are private. The admin consumes published ajo-kit
-dependencies; sibling source checkouts are not required.
+The `ajo-kit-server` CLI plugin is distributed through npm; the other workspace
+packages are private. The admin consumes published ajo-kit dependencies;
+sibling source checkouts are not required.
 
 ## Development commands
 

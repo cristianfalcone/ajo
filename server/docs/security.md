@@ -57,9 +57,38 @@ metadata. Unknown spool entries fail closed and are preserved. Expiry is checked
 on requests; cleanup is not a scheduled deadline. See the
 [upload contract](../packages/admin/README.md#upload-receiver) for exact limits.
 
-A SHA-256 verified ready upload is stored data, not a validated OCI archive or a
-running deployment. The [roadmap](roadmap.md#deployment-for-external-developers)
-records host consumption, deployment and independent consumer work that remains.
+The CLI reads an App-scoped credential from a bounded private file outside its
+Podman build context. It sends it only in the Authorization header to the chosen
+HTTPS origin, verifies TLS and refuses redirects. An ambiguous reservation is
+not recreated automatically. Once deployment submission is attempted, an
+unconfirmed result preserves its upload and recovery ID; `--resume` observes the
+same receipt without submitting host work. Only a validated terminal receipt
+permits source cleanup or a success report.
+
+A SHA-256 verified ready upload still requires OCI validation and deployment.
+Submission freezes its target, length, digest and deadline in a durable intent
+before writing a closed typed FIFO request. The same originating credential and
+current App grant are required on explicit retries, with authentication reloaded
+immediately before dispatch. Submitted and running intents pin their source;
+maintenance releases that pin only after persisting a valid terminal host result.
+Account or credential deletion does not erase an unresolved intent.
+
+The host copies only fixed, generated chunk paths through the rootless mapping,
+checks their ownership, type, length and complete digest, then loads them in an
+isolated image store. It accepts one linux/amd64 image running as 1000:1000 and
+exports that immutable image with only the requested target/version reference.
+Only that normalized archive enters the shared store. Import never runs the
+image entrypoint. Normalization and shared loading execute inside a root-owned
+cgroup capped at 256 MiB, half a CPU and 128 processes; their private workspace
+has a 512 MiB / 16,384-inode project quota. The external supervisor drains the
+cgroup before cleanup or further work.
+
+App-scoped deployment cannot replace admin, the host-port App or an App holding
+operations/backup mounts. The operator's trusted SSH path retains its platform
+capabilities. Both paths use the same journal, replacement and readiness logic.
+Private deployment results stay outside shared App projections. The
+[roadmap](roadmap.md#deployment-for-external-developers) records local integrated
+deployment acceptance and the remaining deployed consumer verification.
 
 ## Build and boot invariants
 

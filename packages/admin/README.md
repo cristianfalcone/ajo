@@ -57,7 +57,7 @@ package and project migrations before starting the updated admin.
 
 ## Upload receiver
 
-The bearer API stores a bounded artifact for a later deployment stage. It
+The bearer API stores a bounded artifact before a separate deployment request. It
 requires an exact `app:<base>` credential and current `apps:deploy` permission.
 Browser sessions and global tokens are refused, including Owner credentials.
 A target is the base name or one environment label followed by that base.
@@ -72,14 +72,16 @@ Every upload belongs to both the account and the credential that created it.
 | `DELETE /api/uploads/:id` | Removes receiving or ready files and releases the reservation; returns 204. |
 
 The last committed chunk can be retried byte-for-byte without rewriting it.
-Other overlaps, gaps and concurrent operations on the same upload return 409.
+Other overlaps, gaps and an already active operation on the same upload return
+409. Competing maintenance or admission returns a transient 503 and can be retried.
 Foreign or missing IDs return 404. PUT authorizes before reading its bounded
 body and refreshes authentication, permission and expiry before writing.
 Responses use `Cache-Control: no-store`; they expose no storage path or token.
 
 An artifact is at most 128 MiB, with one retained upload per account and four
 globally. Receiving, ready and unfinished deletion all retain the reservation.
-The fixed lifetime is 15 minutes; activity does not extend it. Creation accounts
+The fixed upload lifetime is 15 minutes; activity does not extend it. A pending
+deployment pins its source and reservation until a verified terminal result. Creation accounts
 for all unreceived reservations and leaves a 64 MiB free-space reserve. Writes
 check the reserve again. Quota exhaustion returns 429, insufficient space 507,
 and unavailable or contaminated storage 503.
@@ -89,17 +91,62 @@ Migration `0005_uploads` owns metadata. The single admin process stores exclusiv
 (default `/ajo/data`). It synchronizes each file before committing its offset.
 Before admitting the first request after startup, it reconciles files against
 metadata, removes orphan or uncommitted chunks and rehashes ready uploads.
+Sources protected by active requests or pending deployments are preserved for
+their current custodian; maintenance does not rehash or remove their chunks.
 Cleanup marks a row as deleting before removing files; failure keeps it charged.
 Do not edit this private directory. Unrecognized entries are preserved and
 block the receiver. Expiry cleanup runs on receiver requests, including the
 first request after restart; it has no background deletion deadline. An awaiting
 body keeps its upload busy until the transport resolves or rejects the read.
-These receiver limits do not measure ingress buffering or establish a complete
-request deadline; verify both with the deployed proxy before external rollout.
+The host nginx configuration streams `/api/uploads` request bodies to the admin
+and limits each body to 512 KiB, for both HTTP and TLS. This policy belongs only
+to the admin virtual host. Runtime and proxy timeouts remain separate limits;
+verify their combined behavior with the deployed artifact before external rollout.
 
-A ready receipt confirms stored bytes only. OCI validation, host import and
-`kit deploy --token` remain in the
-[roadmap](../../docs/roadmap.md#deployment-for-external-developers).
+A ready receipt confirms stored bytes only. It does not run an image.
+
+## Deployment requests
+
+`POST /api/uploads/:id/deploy` takes no body. It records an immutable intent before
+sending the typed host request, using the upload ID as its idempotency key.
+`GET /api/uploads/:id/deploy` observes that intent and never submits host work.
+Both require the originating account and token, exact App scope and current
+`apps:deploy`; POST refreshes authentication again immediately before FIFO dispatch.
+The API refuses admin/host targets, and the host also protects port 8080 and Apps
+with operations or backup mounts.
+
+POST returns 202 for `submitted` or `running`, and 200 for `succeeded`, `failed`,
+`refused` or `interrupted`. An explicit retry keeps the original tuple and deadline;
+a terminal retry only returns the recorded result. Submission is not success.
+The host must accept new work within 120 seconds of intent creation. That deadline
+is admission time, not a promise that deployment has completed by then.
+
+A receipt contains id, target, size, sha256, created, deadline, state, detail,
+version and finished. `deadline` is UNIX seconds; `created` and `finished` are
+milliseconds, with finished 0 until terminal. Private TSV host receipts bind all
+immutable fields and are available only through the operations mount. No host
+paths, credentials or preview-link secrets enter the public JSON.
+
+Migration `0006_deployments` stores intents independently of upload/account/token deletion.
+The admin retains terminal results for one hour and admits at most 16 retained
+intents per account and 256 globally. Pending intents are never expired by inference.
+Their source rejects mutation and deletion. Upload maintenance reads and validates
+host receipts to settle pins, including after credential revocation, without
+resubmitting work. Missing results remain unconfirmed; IO/parser failures prevent
+cleanup. A lost or never accepted request may require operator reconciliation.
+
+The host serializes deployments, lifecycle changes and preview retirement. Its
+private importer verifies the copied bytes and normalizes one linux/amd64 image
+with `USER 1000:1000` before shared-store loading. Parsing runs with a 512 MiB / 16,384 inode
+workspace, 256 MiB memory, half a CPU and 128 processes. The host journals phases before
+replacement, keeps the previous immutable image for rollback, checks HTTP readiness
+and retains the newest three version tags. Rollback restores an image, never data
+or migrations; a failed rollback requires an operator.
+
+The [deployment plugin](../ajo-kit-server/README.md) provides `kit deploy --token`
+and receipt observation with `--resume`. Local integrated deployment, admin bundle
+and packaged CLI contract tests pass; a deployed external consumer remains open.
+See the [roadmap](../../docs/roadmap.md#deployment-for-external-developers).
 
 ## Develop and build
 

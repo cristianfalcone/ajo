@@ -86,10 +86,12 @@ metadata leaves. It creates host identity, grows the filesystem, configures
 ingress and publishes its result. Identity persists across reboots; access
 stays closed when a required boot step fails.
 
-An App deployment loads an OCI archive over SSH, gives the version a stable
-tag and launches it through app-launch. The launcher owns mounts, environment,
-ports and resource containment. Replacement records the previous image before
-stopping it and restores that version if the new App does not answer.
+The deployment supervisor imports an archive transferred over SSH or normalized
+from a verified upload, gives the version a stable tag and launches it through
+app-launch. The launcher owns mounts, environment, ports and resource containment.
+Replacement records the previous image before stopping it and attempts to restore
+that version if the new App does not answer. A failed rollback is recorded and
+may require operator intervention.
 
 The admin is normally the first deployment and receives the host-name port.
 Other Apps and environments use the port registry. The same registry drives
@@ -101,10 +103,11 @@ Host tools publish versioned TSV projections under /var/lib/ajo-state.
 Apps consume read-only mounts of those projections; they do not receive a
 Podman socket or arbitrary host command execution.
 
-The admin's optional operations mount carries a FIFO. Requests use a closed
-set of verbs: start, stop, restart, remove, activate and update. The host
-publishes a separate result with the request id. HTTP acceptance only means
-the request was submitted; the UI must correlate the eventual result.
+The admin's optional operations mount carries a FIFO. Lifecycle requests use a
+closed set of verbs: start, stop, restart, remove, activate and update, with a
+shared result carrying the request ID. Typed upload deployment uses the separate
+ajo.deploy.request/v1 schema and private per-ID receipts. HTTP acceptance only
+means the request was submitted; the caller must observe its eventual outcome.
 
 Most host operations run as ajo-ops. Narrow root helpers establish resource
 limits, maintain system configuration or apply security fixes. Rootless does
@@ -121,12 +124,28 @@ admin-host resolves to runtime:app, runtime:fs and runtime:ipc in engine builds,
 and to a Node adapter for development/tests. Its separate package supports
 conditional exports; it is bundled into the admin, not deployed separately.
 
+The admin virtual host streams `/api/uploads` request bodies through nginx with
+a 512 KiB body limit. HTTP and TLS share the same location fragment; ordinary
+App virtual hosts keep their own ingress policy.
+
 The admin upload receiver owns SQLite reservations and immutable chunks under
 its existing data root. A request authenticates an App-scoped bearer, reserves
 the complete size, writes bounded chunks, then verifies the ordered SHA-256
 before marking the upload ready. Recovery and deletion retain ownership
-metadata until files are reconciled. This receiver does not submit a host
-operation or import an OCI image; that deployment boundary remains separate.
+metadata until files are reconciled. Ready means stored bytes. A separate deploy
+endpoint records the immutable intent and sends a typed FIFO request; it never
+receives a Podman socket. Pending intents pin their source until a validated
+private host receipt establishes a terminal result.
+
+The operator-owned app-deploy supervisor shares one replacement path with SSH:
+a private durable journal, global mutation lock, versioning, HTTP readiness and
+immutable-image rollback. app-import copies the mapped admin chunks into a
+project-quota workspace, verifies their digest and normalizes a single OCI image
+in a separate Podman store. Both normalization and shared-store loading cross a
+root-owned import cgroup before parsing; the supervisor drains descendants before
+continuing. Private receipts are mounted only for operations-capable Apps and
+never enter the ordinary shared state projection. This preserves the existing
+trusted-owner model; it does not establish hostile multitenancy.
 
 Backup is a separate workload. It needs access to all App databases and a
 private signing/spool directory. Keeping those capabilities outside the HTTP
