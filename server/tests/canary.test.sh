@@ -88,14 +88,32 @@ for arg in "$@"; do
 	esac
 done
 
+case $kind in
+	droplet) endpoint=droplets ;;
+	image) endpoint=images ;;
+	ssh-key) endpoint=account/keys ;;
+	tag) endpoint=tags ;;
+	*) endpoint=$kind ;;
+esac
+query_url=https://api.digitalocean.com/v2/$endpoint/$target
+
 case $verb in
 	get)
+		if [ -n "${AJO_FAKE_QUERY_ERROR_FILE:-}" ]; then
+			cat "$AJO_FAKE_QUERY_ERROR_FILE" >&2
+			exit 1
+		fi
 		if [ "${AJO_FAKE_QUERY_FAIL:-0}" = 1 ]; then
-			printf 'Error: GET https://api.digitalocean.com/v2/%s/%s: 401 Unauthorized\n' "$kind" "$target" >&2
+			printf 'Error: GET %s: 401 Unauthorized\n' "$query_url" >&2
 			exit 1
 		fi
 		[ -f "$world/$kind.$target" ] || {
-			printf 'Error: GET https://api.digitalocean.com/v2/%s/%s: 404 Not Found\n' "$kind" "$target" >&2
+			case ${AJO_FAKE_ABSENT_FORMAT:-text} in
+				json) printf '{"errors":[{"detail":"GET %s: 404 (request fixture) Not Found"}]}\n' "$query_url" >&2 ;;
+				plain) printf 'GET %s: 404 Not Found\n' "$query_url" >&2 ;;
+				text) printf 'Error: GET %s: 404 Not Found\n' "$query_url" >&2 ;;
+				*) exit 2 ;;
+			esac
 			exit 1
 		}
 		case $kind in
@@ -109,6 +127,7 @@ case $verb in
 			exit 0
 		fi
 		rm -f -- "$world/$kind.$target"
+		[ "${AJO_FAKE_DELETE_REPLY_LOST:-0}" != 1 ] || exit 1
 		;;
 	list | list-user)
 		for entry in "$world/$kind".*; do
@@ -244,6 +263,7 @@ reset_world() {
 	: > "$calls"
 	unset AJO_FAKE_DELETE_LIES AJO_FAKE_WATCH AJO_FAKE_LOSE_STATE
 	unset AJO_FAKE_QUERY_FAIL AJO_FAKE_DNS_QUERY_FAIL AJO_FAKE_DNS_DELETE_FAIL
+	unset AJO_FAKE_QUERY_ERROR_FILE AJO_FAKE_ABSENT_FORMAT AJO_FAKE_DELETE_REPLY_LOST
 }
 
 exists() { printf '%s' "$2" > "$world/$1.$2"; }
@@ -346,6 +366,99 @@ reset_world
 run_cleanup /dev/null
 [ "$cleanup_status" -ne 0 ] || fail 'cleanup accepted a state file it cannot re-read'
 ok 'cleanup refuses a state file that is not a regular file'
+
+# Actual doctl error formats must confirm the exact resource, both after a
+# successful delete and on a repeated cleanup. The four API paths differ.
+for absent_format in json text plain; do
+	reset_world
+	AJO_FAKE_ABSENT_FORMAT=$absent_format
+	export AJO_FAKE_ABSENT_FORMAT
+	printf 'droplet\t111\nimage\t222\nssh-key\t333\ntag\tfixture.canary-1\n' > "$test_root/state.tsv"
+	exists droplet 111
+	exists image 222
+	exists ssh-key 333
+	exists tag fixture.canary-1
+	run_cleanup "$test_root/state.tsv"
+	[ "$cleanup_status" -eq 0 ] ||
+		fail "cleanup could not confirm deletion from doctl $absent_format errors"
+	[ "$(grep -c ' delete ' "$calls")" -eq 4 ] ||
+		fail "cleanup used an unexpected deletion count with $absent_format"
+	for resource in droplet.111 image.222 ssh-key.333 tag.fixture.canary-1; do
+		[ ! -e "$world/$resource" ] || fail "cleanup left $resource behind"
+	done
+	run_cleanup "$test_root/state.tsv"
+	[ "$cleanup_status" -eq 0 ] ||
+		fail "repeated cleanup rejected confirmed absence in $absent_format"
+	[ "$(grep -c ' delete ' "$calls")" -eq 4 ] ||
+		fail 'repeated cleanup attempted another deletion of an absent resource'
+done
+ok 'exact JSON and legacy 404s confirm all four resource types and repeated cleanup'
+
+# Error bodies and unrelated endpoints are not authority for this resource.
+# Keep the resource present: no rejected response may reach DELETE.
+while IFS='|' read -r query_case query_error; do
+	reset_world
+	exists droplet 111
+	printf 'droplet\t111\n' > "$test_root/state.tsv"
+	printf '%s\n' "$query_error" > "$test_root/query-error"
+	AJO_FAKE_QUERY_ERROR_FILE=$test_root/query-error
+	export AJO_FAKE_QUERY_ERROR_FILE
+	run_cleanup "$test_root/state.tsv"
+	[ "$cleanup_status" -ne 0 ] || fail "cleanup accepted unconfirmed query: $query_case"
+	[ -f "$world/droplet.111" ] || fail "cleanup deleted after unconfirmed query: $query_case"
+	if grep -q ' delete ' "$calls"; then fail "cleanup attempted deletion after $query_case"; fi
+	grep -Fq 'cannot query' "$test_root/err" || fail "cleanup hid query failure: $query_case"
+done <<'QUERY_ERRORS'
+json-auth|{"errors":[{"detail":"GET https://api.digitalocean.com/v2/droplets/111: 401 Unauthorized"}]}
+json-forbidden|{"errors":[{"detail":"GET https://api.digitalocean.com/v2/droplets/111: 403 Forbidden"}]}
+json-server-body404|{"errors":[{"detail":"GET https://api.digitalocean.com/v2/droplets/111: 500 Internal Server Error; upstream returned 404"}]}
+json-network|{"errors":[{"detail":"GET https://api.digitalocean.com/v2/droplets/111: dial tcp: timeout; status 404 unavailable"}]}
+json-wrong-id|{"errors":[{"detail":"GET https://api.digitalocean.com/v2/droplets/112: 404 Not Found"}]}
+json-wrong-kind|{"errors":[{"detail":"GET https://api.digitalocean.com/v2/images/111: 404 Not Found"}]}
+json-wrong-origin|{"errors":[{"detail":"GET https://other.example/v2/droplets/111: 404 Not Found"}]}
+json-wrong-method|{"errors":[{"detail":"DELETE https://api.digitalocean.com/v2/droplets/111: 404 Not Found"}]}
+json-status-prefix|{"errors":[{"detail":"GET https://api.digitalocean.com/v2/droplets/111: 4040 Unknown"}]}
+json-empty|{"errors":[]}
+json-object|{"detail":"GET https://api.digitalocean.com/v2/droplets/111: 404 Not Found"}
+json-bare-array|[{"detail":"GET https://api.digitalocean.com/v2/droplets/111: 404 Not Found"}]
+json-errors-not-array|{"errors":{"detail":"GET https://api.digitalocean.com/v2/droplets/111: 404 Not Found"}}
+json-null-detail|{"errors":[{"detail":null}]}
+json-malformed|{"errors":[{"detail":"GET https://api.digitalocean.com/v2/droplets/111: 404 Not Found"}}
+json-multiple-errors|{"errors":[{"detail":"GET https://api.digitalocean.com/v2/droplets/111: 404 Not Found"},{"detail":"GET https://api.digitalocean.com/v2/droplets/111: 500 Internal Server Error"}]}
+json-multiple-values|{"errors":[{"detail":"GET https://api.digitalocean.com/v2/droplets/111: 404 Not Found"}]} {"errors":[]}
+json-body-newline|{"errors":[{"detail":"GET https://api.digitalocean.com/v2/droplets/111: 500 Internal Server Error\nGET https://api.digitalocean.com/v2/droplets/111: 404 Not Found"}]}
+legacy-auth|Error: GET https://api.digitalocean.com/v2/droplets/111: 401 Unauthorized
+legacy-server-body404|Error: GET https://api.digitalocean.com/v2/droplets/111: 500 Internal Server Error; upstream returned 404
+legacy-network|Error: GET https://api.digitalocean.com/v2/droplets/111: dial tcp: timeout; status 404 unavailable
+legacy-wrong-id|Error: GET https://api.digitalocean.com/v2/droplets/112: 404 Not Found
+legacy-wrong-kind|Error: GET https://api.digitalocean.com/v2/images/111: 404 Not Found
+legacy-wrong-origin|Error: GET https://other.example/v2/droplets/111: 404 Not Found
+legacy-wrong-method|Error: DELETE https://api.digitalocean.com/v2/droplets/111: 404 Not Found
+legacy-status-prefix|Error: GET https://api.digitalocean.com/v2/droplets/111: 4040 Unknown
+legacy-body-quote|Error: upstream failure mentioning "GET https://api.digitalocean.com/v2/droplets/111: 404 Not Found"
+QUERY_ERRORS
+ok 'malformed, ambiguous, unrelated and non-404 query errors preserve the resource'
+
+# A DELETE reply can be lost after its mutation. JSON absence then finishes
+# cleanup without repeating DELETE or changing its dependency order.
+reset_world
+exists dnsrecord ff00ee11dd22cc33bb44aa5500000001
+exists droplet 111
+printf 'droplet\t111\ndns\tff00ee11dd22cc33bb44aa5500000001\n' > "$test_root/state.tsv"
+AJO_FAKE_ABSENT_FORMAT=json
+AJO_FAKE_DELETE_REPLY_LOST=1
+export AJO_FAKE_ABSENT_FORMAT AJO_FAKE_DELETE_REPLY_LOST
+run_cleanup "$test_root/state.tsv"
+[ "$cleanup_status" -eq 0 ] || fail 'cleanup could not confirm a lost DELETE reply through JSON'
+[ ! -e "$world/dnsrecord.ff00ee11dd22cc33bb44aa5500000001" ] &&
+	[ ! -e "$world/droplet.111" ] || fail 'cleanup left a recorded resource behind'
+[ "$(grep -c '^compute droplet delete ' "$calls")" -eq 1 ] || fail 'cleanup repeated a completed deletion'
+awk '
+	/^curl DELETE / { dns_deleted = 1 }
+	/^compute droplet delete / { if (!dns_deleted) bad = 1; host_deleted = 1 }
+	END { exit !host_deleted || bad }
+' "$calls" || fail 'cleanup released the host before deleting its DNS'
+ok 'JSON confirmation resolves a lost DELETE reply once, preserving DNS-first order'
 
 # --- verify.sh --------------------------------------------------------------
 

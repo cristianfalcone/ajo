@@ -41,6 +41,12 @@ is_gone() {
 			fi
 			;;
 		droplet | image | ssh-key | tag)
+			case $query_kind in
+				droplet) query_path=droplets/$query_id ;;
+				image) query_path=images/$query_id ;;
+				ssh-key) query_path=account/keys/$query_id ;;
+				tag) query_path=tags/$query_id ;;
+			esac
 			set -- doctl compute "$query_kind" get "$query_id" -o json ;;
 		*) return 2 ;;
 	esac
@@ -51,10 +57,22 @@ is_gone() {
 		fi
 		return 1
 	fi
-	# doctl relays the SDK's method/URL/status error. Match the HTTP status,
-	# not arbitrary "not found" text or an error code mentioned in its body.
-	printf '%s\n' "$query_reply" |
-		grep -Eq '^(Error: )?GET [^[:space:]]+: 404([[:space:]]|$)' && return 0
+	# Only this GET's status establishes absence. doctl wraps the same SDK
+	# detail in JSON for -o json; older versions emitted plain text.
+	query_prefix="GET https://api.digitalocean.com/v2/$query_path: 404"
+	case $query_reply in
+		"$query_prefix" | "$query_prefix "* | "Error: $query_prefix" | "Error: $query_prefix "*) return 0 ;;
+	esac
+	if printf '%s\n' "$query_reply" | jq -e -s --arg prefix "$query_prefix" '
+		select(length == 1) | .[0] |
+		select(type == "object") | .errors |
+		select(type == "array" and length == 1) | .[0] |
+		select(type == "object") | .detail |
+		select(type == "string") |
+		. == $prefix or startswith($prefix + " ")
+	' >/dev/null 2>&1; then
+		return 0
+	fi
 	return 2
 }
 
