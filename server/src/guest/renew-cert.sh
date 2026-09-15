@@ -177,8 +177,11 @@ for domain_name in $renew_name$app_names; do
 	then
 		name_force=-F
 	fi
+	# The HTTP-01 token is public input to nginx. acme-client opens it as 0444,
+	# while its key process independently forces private keys to owner-read-only.
+	# Keep the wrapper private by default and relax only this child invocation.
 	# shellcheck disable=SC2086
-	/usr/bin/acme-client $name_force -f "$renew_config" "$domain_name"
+	(umask 022; /usr/bin/acme-client $name_force -f "$renew_config" "$domain_name")
 	name_status=$?
 	case $name_status in
 		2)

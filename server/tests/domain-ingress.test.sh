@@ -47,6 +47,7 @@ case $cmd in
 	port-release) [ "$*" = preview.demo ] ;;
 	acme-client)
 		for name do :; done
+		printf 'public challenge\n' > "$world/http-01-token"
 		printf 'fixture cert\n' > "$world/etc/ssl/ajo/$name.pem"
 		printf 'fixture key\n' > "$world/etc/ssl/ajo/$name.key" ;;
 	nginx)
@@ -87,6 +88,8 @@ printf 'authority letsencrypt {\n api url "https://acme.invalid/directory"\n acc
 printf 'port\tpreview.demo\t8082\n' > "$world/var/lib/ajo-state/ports/ports.tsv"
 "$world/lib/app-vhost" preview.demo 8082 > /dev/null
 "$world/lib/renew-cert" > /dev/null
+[ "$(stat -c %a "$world/http-01-token")" = 644 ] ||
+	fail 'renewal leaves its HTTP-01 token unreadable by nginx'
 mkfifo "$world/release-sweep" "$world/release-renew"
 wait_file() {
 	for _attempt in $(seq 1 100); do [ ! -f "$1" ] || return 0; sleep 0.05; done
