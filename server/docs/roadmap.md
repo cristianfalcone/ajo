@@ -1,6 +1,6 @@
 # Roadmap
 
-Reconciled on 2026-09-15. This is the canonical record of product work,
+Reconciled on 2026-09-16. This is the canonical record of product work,
 release gaps and deferred directions. [Architecture](architecture.md) describes
 what exists; [Operations](operations.md) describes supported commands.
 
@@ -41,7 +41,7 @@ operational gaps are narrower than their original design phases.
 | Host provisioning | Planned | A supported, repeatable path to import an image and provision a host; automate the currently manual provider/DNS steps only within an explicit scope. |
 | Safe host replacement | Planned | Restore a candidate host, validate it, switch traffic safely and exercise rollback without losing or duplicating writes. Requires complete recovery evidence first. App image rollback does not roll back data or migrations. |
 | Per-App secret management | Implemented and deployed | Owner administration and its host protocol passed source, browser, native engine and canonical gates, including real-Podman replacement, rollback, interrupted recovery and reboot. The accepted admin artifact is deployed publicly; running image identities, readiness and private environment metadata were verified. |
-| Custom App domains | Single-domain public baseline accepted; multiple-address update in local verification | Root registry, TXT admission, ingress/TLS, retirement and Owner configuration passed local acceptance. The public ajo.dev App also passed real DNS/TXT admission, ACME issuance, HTTPS routing and rejection of unknown Host/SNI values. |
+| Custom App domains | Implemented and deployed | App settings retain the generated address alongside custom domains. Public wildcard DNS, valid TLS and HTTP 200 are verified for both ajo.dev and ajo-site.panel.ajo.dev, with each URL preserved. Registry, TXT admission, retirement and Owner configuration retain their prior acceptance. |
 | Unattended operation and degraded recovery | Partial | Observe a successful automatic TLS renewal on an authorized long-lived host; exercise recovery with a degraded host and console-only/no-network conditions. Initial issuance and local failure tests do not close these cases. |
 
 ### Deployment for external developers
@@ -106,7 +106,7 @@ the supported sequence.
 
 ### App settings and multiple addresses
 
-The current source groups Domains and Secrets under App settings and moves
+The deployed admin groups Domains and Secrets under App settings and moves
 personal tokens into Profile. The Apps overview emphasizes addresses, status and
 memory, with host diagnostics behind a details disclosure. Admin typecheck and
 574 tests pass; a separate fixture preview has passed desktop/mobile layout checks.
@@ -138,9 +138,15 @@ cleanup honestly. The coordinated releases `ajo-kit@0.3.2`, `ajo-kit-auth@0.6.1`
 and `ajo-kit-server@0.1.1` are published; anonymous registry downloads match the
 reviewed tarballs. Auth and the deployment plugin require kit `^0.3.2`.
 
-Public acceptance of this update remains pending. The earlier single-domain
-public evidence does not establish multiple-address acceptance; the host still
-needs its compatible artifacts and wildcard DNS record applied and verified.
+Public acceptance on 2026-09-16 deployed the compatible admin and site artifacts
+on the existing 512-MiB host. The DNS-only wildcard for *.panel.ajo.dev resolves
+to that host. Independent requests using public DNS and normal TLS trust return
+HTTP 200 for the panel login and both site addresses, including documentation,
+technology pages and the JavaScript asset. Each site address preserves its URL.
+The host verified exact image identities and unchanged environment and private
+key files. The dedicated VM additionally passed the complete update, rollback,
+reapply and reboot sequence, preserving writes made after the update. These
+checks do not establish unattended certificate renewal or a human consumer gate.
 
 ### App secrets
 
