@@ -22,7 +22,11 @@ Import the image as a DigitalOcean custom image and create a Droplet with:
 - the owner's SSH public key;
 - a region and size suitable for the workload.
 
-Create the corresponding DNS A record. Provider provisioning and DNS are manual;
+Create DNS A records for the host and `*.<host>`, both pointing to its public IP.
+For `panel.example.com`, this means `panel.example.com` and
+`*.panel.example.com`. Every deployed App then gets `<app>.panel.example.com`;
+nginx creates its exact route and the host obtains its certificate automatically.
+Unknown names remain unavailable. Provider provisioning and DNS setup are manual;
 the product has no general provisioning command. Image import interfaces differ:
 decompress the qcow2 when an upload interface does not accept bzip2.
 
@@ -94,7 +98,7 @@ projection. AJO_RP_ID and AJO_ORIGINS are explicit overrides for controlled
 development or recovery. Credentials registered for localhost do not become
 credentials for a public domain.
 
-Mail is configured separately in Configuration. An unconfigured channel means
+Mail is configured separately in Server settings. An unconfigured channel means
 alerts cannot leave the host; it does not disable on-screen incidents.
 
 ## Deploy other Apps
@@ -148,10 +152,10 @@ ports; the admin normally claims the host-name port first.
 
 ## Replace App secrets
 
-Open the App's Secrets screen as Owner with a current browser session. Enter the
+Open the App's **Settings → Secrets** tab as Owner with a current browser session. Enter the
 complete desired name/value set and submit it once; names omitted from that set
-are removed. `APP_URL` is changed through the Domains and normal deployment
-sequence, not through Secrets.
+are removed. `APP_URL` remains the operator-owned canonical address, changed
+through normal deployment, not through Secrets or when adding an alias.
 
 Wait for the result correlated to that submission. A submitted or unconfirmed
 result is not completion and must be inspected before retrying. When the host
@@ -168,40 +172,49 @@ work.
 
 ## Custom production domains (host integration)
 
-The host helper supports one exact name per production App. The administration
-screen requires an Owner browser session, `config:manage` and CSRF, and refuses
-Bearer credentials. The [roadmap](roadmap.md) owns current acceptance status.
-Over the trusted operator SSH session, an explicit request is:
+Every App has a generated address through the host wildcard DNS record. The host
+also supports up to eight exact custom names per production App. Open the App's
+**Settings → Domains** tab with an Owner browser session. Each alias retains its
+URL; no canonical redirect is imposed. The screen requires `config:manage` and
+CSRF and refuses Bearer credentials. The [roadmap](roadmap.md) owns acceptance
+status. Over the trusted operator SSH session, an explicit request is:
 
 ~~~sh
 doas /usr/local/libexec/ajo/app-domain request <unique-id> add <app> <domain>
 ~~~
 
 Read its private result at `/var/lib/ajo-ops/domains/results/<unique-id>.json`.
-For a pending registration, publish a TXT record named `_ajo.<domain>` with
-value `ajo-domain=<challenge>`, using the challenge from that result. Keep the
-complete value in the first TXT string; extra strings are permitted, but a split
-challenge is unsupported. The token is case-sensitive. It expires
-in one hour; a new add request refreshes an expired pending challenge. Point the
-exact domain's A/AAAA records at the host; no DNS provider changes are automated.
+For a pending registration, publish a TXT record named `_ajo.<domain>` with value
+`ajo-domain=<challenge>`, using that result. Keep the complete value in the first
+TXT string; a split challenge is unsupported. The token is case-sensitive and
+expires in one hour; a new add request refreshes an expired pending challenge.
+Point the exact domain's A/AAAA records at the host. The App never receives DNS
+provider credentials, and this operation does not change provider records.
 
-Configure the App's mode-0600 operator-owned environment file with
-`APP_URL=https://<domain>` and replace the container through its normal deployment
-path. Restarting an existing container does not reread an environment file. If
-readiness fails and rollback succeeds, the previous `APP_URL` is restored; correct
-or reapply the desired origin before retrying the normal deployment.
-Then submit a new request ID with `check` instead of `add`. Only a confirmed
-result and active projection establish activation. Missing DNS, a mismatched
-origin, failed issuance or an unconfirmed reload do not establish success.
+Deploy the App with the current kit, auth and deployment-plugin packages so its
+artifact supports the host-managed origin manifest. The host mounts that manifest
+at `/ajo/origin/origins.json`; do not place it in the App image or edit it manually.
+Keep the existing canonical `APP_URL`. If none is configured, launch uses the
+automatic address. Then choose **Verify domain**, or submit a fresh request ID
+with `check` instead of `add`. Only a confirmed result and active projection
+establish activation. `update_required` means the runtime did not acknowledge
+multi-origin support; rebuild and redeploy before retrying. Missing DNS, failed
+issuance or an unconfirmed reload do not establish success.
 
-To remove the binding, first deploy the App with its replacement origin, then
-submit `remove` with a fresh request ID. Removal retains App data, images and
-environment values. Do not delete an unresolved undo record manually: `recover`
-and first boot reconcile its exact previous files before further mutation.
-Only a correlated confirmed result and matching host projection establish the
-operation outcome. Local certificate evidence does not establish public ACME
-issuance. See the [roadmap](roadmap.md) for current image, provider, renewal and
-sustained-operation acceptance.
+Remove a custom address by typing it in the confirmation, or submitting `remove`
+with a fresh request ID. Other addresses, data, images and environment values
+remain. The host refuses removal of the persisted or running canonical `APP_URL`,
+even if the container is stopped or absent. To retire that address, first change
+the operator env-file and deploy the replacement. Restarting a container does not
+reread the file. A failed replacement may restore the previous environment; check
+the correlated result before retrying removal.
+
+Do not delete an unresolved undo record manually: recovery and first boot restore
+its exact previous files before further mutation. Before upgrading an older host,
+finish recovery with its installed helper; the new helper uses the current undo
+schema. The upgrade must preserve existing verified domains and the canonical
+App address. Local certificate evidence does not establish public ACME issuance;
+see the [roadmap](roadmap.md) for image, provider and sustained-operation acceptance.
 
 ## Diagnose an operation
 

@@ -97,6 +97,7 @@ case $command_name in
 		;;
 	wget)
 		closed_lock
+		case " $* " in *' --header=Host: demo.panel.test '*) ;; *) bad 'readiness did not use the generated App Host' ;; esac
 		[ -f "$world/container" ] || exit 1
 		if [ "$(cat "$world/container")" = "$NEW" ] &&
 			[ -e "$world/not-ready" ]; then exit 1; fi
@@ -142,7 +143,14 @@ case $command_name in
 			*) bad 'unknown environment file operation' ;;
 		esac
 		;;
-	app-domain) closed_lock; [ "$*" = reconcile ] || bad 'unexpected domain helper verb' ;;
+	app-domain)
+		closed_lock
+		case $* in
+			reconcile) ;;
+			'verify demo') [ ! -e "$world/origin-contract-missing" ] ;;
+			*) bad 'unexpected domain helper verb' ;;
+		esac
+		;;
 	app-boundary)
 		closed_lock
 		case $1 in
@@ -328,7 +336,7 @@ chmod 0755 "$test_root/mock"
 
 new_case() {
 	world=$test_root/$1
-	mkdir -p "$world/bin" "$world/lib" "$world/tmp" "$world/var/lib/ajo-ops/deploy/journals" \
+	mkdir -p "$world/bin" "$world/lib" "$world/tmp" "$world/etc" "$world/var/lib/ajo-ops/deploy/journals" \
 		"$world/var/lib/ajo-ops/deploy/results" "$world/var/lib/ajo-state/ports" \
 		"$world/var/lib/ajo-deploy"
 	for command_name in id date sleep timeout doas sync wget podman; do
@@ -338,11 +346,12 @@ new_case() {
 		ln -s "$test_root/mock" "$world/lib/$command_name"
 	done
 	# All fixed state and executable roots are relocated in this private copy.
-	sed -e "s|/var/lib/|$world/var/lib/|g" \
+	sed -e "s|/var/lib/|$world/var/lib/|g" -e "s|/etc/hostname|$world/etc/hostname|g" \
 		-e "s|/usr/local/libexec/ajo|$world/lib|g" \
 		-e "s|/tmp/ajo-ssh-deploy-|$world/tmp/ajo-ssh-deploy-|g" \
 		"$subject" > "$world/app-deploy"
 	chmod 0755 "$world/app-deploy"
+	printf 'panel.test\n' > "$world/etc/hostname"
 	printf '8081\n' > "$world/port"
 	printf 'schema\tajo.ports.state/v1\ngenerated\t%s\nresult\tready\nreason\t\nport\tadmin\t8080\nport\tdemo\t8081\n' \
 		"$NOW" > "$world/var/lib/ajo-state/ports/ports.tsv"
@@ -560,14 +569,22 @@ for fault in import-fails load-fails; do
 	[ "$(cat "$world/container")" = "$OLD" ] || fail 'parser failure changed old App'
 done
 
-for fault in launch-fails not-ready rm-fails-once; do
+for fault in launch-fails not-ready rm-fails-once origin-contract-missing; do
 	new_case "$fault"
 	existing; : > "$world/$fault"
+	if [ "$fault" = origin-contract-missing ]; then
+		printf 'demo\tproduct.test\n' > "$world/aliases"
+		cp "$world/aliases" "$world/aliases-before"
+	fi
 	upload
 	failure 'failed replacement reported success'
 	state_is failed previous_restored
 	[ "$(cat "$world/container")" = "$OLD" ] || fail 'old immutable image not restored'
 	grep -q "^app-launch demo $OLD" "$world/calls" || fail 'rollback did not use recorded ID'
+	if [ "$fault" = origin-contract-missing ]; then
+		grep -q '^app-domain verify demo$' "$world/calls" || fail 'candidate bypassed origin contract gate'
+		cmp "$world/aliases-before" "$world/aliases" || fail 'failed candidate changed registered aliases'
+	fi
 done
 
 # Real Podman can name an ID-launched rollback after another tag or the ID.

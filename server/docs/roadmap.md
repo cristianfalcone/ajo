@@ -41,7 +41,7 @@ operational gaps are narrower than their original design phases.
 | Host provisioning | Planned | A supported, repeatable path to import an image and provision a host; automate the currently manual provider/DNS steps only within an explicit scope. |
 | Safe host replacement | Planned | Restore a candidate host, validate it, switch traffic safely and exercise rollback without losing or duplicating writes. Requires complete recovery evidence first. App image rollback does not roll back data or migrations. |
 | Per-App secret management | Implemented and deployed | Owner administration and its host protocol passed source, browser, native engine and canonical gates, including real-Podman replacement, rollback, interrupted recovery and reboot. The accepted admin artifact is deployed publicly; running image identities, readiness and private environment metadata were verified. |
-| Custom App domains | Implemented; public deployment accepted | Root registry, TXT admission, ingress/TLS, retirement and Owner configuration passed local acceptance. The public ajo.dev App also passed real DNS/TXT admission, ACME issuance, HTTPS routing and rejection of unknown Host/SNI values. |
+| Custom App domains | Single-domain public baseline accepted; multiple-address update in local verification | Root registry, TXT admission, ingress/TLS, retirement and Owner configuration passed local acceptance. The public ajo.dev App also passed real DNS/TXT admission, ACME issuance, HTTPS routing and rejection of unknown Host/SNI values. |
 | Unattended operation and degraded recovery | Partial | Observe a successful automatic TLS renewal on an authorized long-lived host; exercise recovery with a degraded host and console-only/no-network conditions. Initial issuance and local failure tests do not close these cases. |
 
 ### Deployment for external developers
@@ -84,7 +84,7 @@ Remaining checkpoints:
 
 The [Domains screen](../packages/admin/README.md#production-domains) requires a
 browser session with global `config:manage`, rejects Bearer credentials even
-beside a cookie, and leaves APP_URL preparation explicit. The host owns state;
+beside a cookie, and binds each operation to its App settings route. The host owns state;
 the admin observes correlated private receipts and public active-domain rows.
 
 Local acceptance on 2026-09-15 includes dedicated Alpine protocol tests, real
@@ -103,6 +103,41 @@ canonical checks and a rebuilt image's eight-boot smoke before delivery.
 Initial issuance does not establish unattended renewal or sustained operation.
 See [Operations](operations.md#custom-production-domains-host-integration) for
 the supported sequence.
+
+### App settings and multiple addresses
+
+The current source groups Domains and Secrets under App settings and moves
+personal tokens into Profile. The Apps overview emphasizes addresses, status and
+memory, with host diagnostics behind a details disclosure. Admin typecheck and
+574 tests pass; a separate fixture preview has passed desktop/mobile layout checks.
+The admin build uses 462,360 bytes of its 500,000-byte serving-JavaScript budget.
+
+The multiple-address update retains the generated address plus up to eight custom
+names, preserving the URL of each. The host supplies a bounded per-App origin
+manifest, and kit/auth use the current admitted address for browser forms while
+preserving canonical `APP_URL`. Dedicated Alpine domain tests cover sibling
+retention, limits, rollback and refusal to remove a stopped App's canonical name.
+The isolated package consumers pass: kit has 1,088 tests, browser journeys have
+54 passes and one skip, and the real site snapshot passes typecheck, five tests
+and its production build. The six-package tarball consumer and release-artifact
+gates also pass.
+
+The candidate passes the complete Alpine host gate, including rejection of a
+runtime without the origin contract and restoration of the exact previous image
+with its aliases intact. A clean-source image with `linux-virt 6.18.52-r0` passes
+the full eight-boot QEMU smoke; the running kernel is `6.18.52-0-virt`. Native
+checks cover three HTTPS addresses, adding an alias without restarting the App,
+authenticated forms, cross-alias rejection and unknown Host rejection. The real
+site also serves pages and assets through its custom and generated addresses in
+the VM. These checks use local DNS and synthetic certificates, not public ACME.
+
+Starting, restarting and activating stored App versions still need the same
+runtime-compatibility gate; that reviewed change is prepared separately and is
+not part of this image. It remains a release blocker. Package versions, minimum
+peer requirements and consumer pins must also be coordinated before publication.
+This source update has not been published or deployed; the earlier single-domain
+public evidence does not establish its live acceptance. The public host also
+needs its wildcard DNS record verified before automatic addresses can be accepted.
 
 ### App secrets
 

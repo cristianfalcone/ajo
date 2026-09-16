@@ -19,6 +19,14 @@ consume `ajo` and `ajo-kit`, with Vite available for kit's CLI. Include
 devDependencies when installing the build environment. No plugin configuration
 is needed: kit discovers it from the App's installed packages.
 
+The plugin's `kit.engine` metadata adds the optional `AJO_ORIGINS_FILE`
+environment variable and the `/ajo/origin` filesystem root to the App's
+compiler descriptor. The host mounts a read-only directory there for every
+App, including Apps without custom domains. This supplies current request
+origins without changing the App's canonical `APP_URL`. Rebuild the App after
+updating the plugin. Running that artifact directly on the engine requires
+providing the same directory mount; ordinary `kit dev` does not.
+
 Use Node 22.18 or newer, Git with a named branch, and a working Podman build
 and save installation.
 

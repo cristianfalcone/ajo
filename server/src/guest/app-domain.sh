@@ -24,9 +24,39 @@ failed() {
 }
 
 case ${1-}:$# in
+	origins:2)
+		# Launcher names include staging and private previews. Each directory
+		# stays below the fixed root and contains only public allowed origins.
+		case $2 in '' | *[!a-z0-9.-]* | [-.]* | *[-.] | *..* | *.-* | *-.*) exit 2 ;; esac
+		[ "${#2}" -le 65 ] || exit 2
+		domain_lock && [ ! -e "$domain_transaction" ] && domain_load && domain_current &&
+			domain_origins_store "$2" || exit 1
+		jq -er '.origins[0]' "$domain_origins_root/$2/origins.json"
+		exit $?
+		;;
+	verify:2 | verify:3)
+		# Launcher identities also include admin, staging and dotted previews.
+		case $2 in '' | *[!a-z0-9.-]* | [-.]* | *[-.] | *..* | *.-* | *-.*) exit 2 ;; esac
+		[ "${#2}" -le 65 ] || exit 2
+		[ "$#" -eq 2 ] || [ "$3" = --wait ] || exit 2
+		# Callers serialize replacement; this read-only check takes only the
+		# ingress lock, preserving the deployment-to-ingress lock order.
+		domain_lock && [ ! -e "$domain_transaction" ] && domain_load && domain_current || exit 1
+		domain_runtime_required "$2" || exit 0
+		# Registry-backed aliases are limited to ordinary App identities.
+		domain_app "$2" || exit 1
+		if [ "$#" -eq 2 ]; then domain_runtime_compatible "$2"; exit $?; fi
+		domain_verify_attempt=0
+		while [ "$domain_verify_attempt" -lt 10 ]; do
+			domain_runtime_compatible "$2" && exit 0
+			domain_verify_attempt=$((domain_verify_attempt + 1))
+			[ "$domain_verify_attempt" -lt 10 ] && /bin/busybox sleep 2
+		done
+		exit 1
+		;;
 	reconcile:1)
 		# Called with the deployment lock held by the waiting parent.
-		domain_lock && domain_recover live && domain_load && domain_project
+		domain_lock && domain_recover live && domain_load && domain_migrate live && domain_project
 		exit $?
 		;;
 	project:1)
@@ -40,7 +70,7 @@ case ${1-}:$# in
 		[ "${#request_id}" -le 64 ] && domain_app "$request_app" && domain_name "$request_name" || exit 2
 		case $request_op in add | check | remove) ;; *) exit 2 ;; esac
 		;;
-	*) printf 'app-domain: request <id> <add|check|remove> <app> <domain>, recover, or project\n' >&2; exit 2 ;;
+	*) printf 'app-domain: request <id> <add|check|remove> <app> <domain>, recover, project, or verify <app>\n' >&2; exit 2 ;;
 esac
 
 # Reconcile deployments before taking their lock: the operator recovery owns
@@ -70,7 +100,7 @@ for domain_deploy_journal in /var/lib/ajo-ops/deploy/journals/*.json; do
 			.phase == "terminal" and (.state == "succeeded" or .state == "failed" or .state == "refused" or .state == "interrupted")' \
 			"$domain_deploy_journal" >/dev/null || exit 1
 done
-domain_lock && domain_recover live && domain_load && domain_current || exit 1
+domain_lock && domain_recover live && domain_load && domain_current && domain_migrate live || exit 1
 [ "$request_op" != recover ] || { domain_project; exit $?; }
 [ -d "$domain_results" ] && [ ! -L "$domain_results" ] &&
 	[ "$(/bin/busybox stat -c %u:%g:%a "$domain_results")" = 0:0:755 ] || exit 1
@@ -105,10 +135,7 @@ done
 [ "$result_count" -lt 128 ] || exit 1
 
 case $request_name in "$domain_hostname" | *".$domain_hostname") refuse reserved_domain ;; esac
-domain_entry=$(printf '%s' "$domain_state" | jq -c --arg app "$request_app" '.entries[] | select(.app == $app)') || exit 1
-if [ -n "$domain_entry" ] && [ "$(printf '%s' "$domain_entry" | jq -r .name)" != "$request_name" ]; then
-	refuse app_has_domain
-fi
+domain_entry=$(printf '%s' "$domain_state" | jq -c --arg app "$request_app" --arg name "$request_name" '.entries[] | select(.app == $app and .name == $name)') || exit 1
 if printf '%s' "$domain_state" | jq -e --arg app "$request_app" --arg name "$request_name" \
 	'.entries[] | select(.name == $name and .app != $app)' >/dev/null; then refuse domain_claimed; fi
 
@@ -123,7 +150,8 @@ case $request_op in
 				domain_receipt pending txt_required; exit $?
 			fi
 		fi
-		[ "$(printf '%s' "$domain_state" | jq '.entries | length')" -lt 19 ] || [ -n "$domain_entry" ] || refuse registry_full
+		[ "$(printf '%s' "$domain_state" | jq '.entries | length')" -lt 152 ] || [ -n "$domain_entry" ] || refuse registry_full
+		[ "$(printf '%s' "$domain_state" | jq --arg app "$request_app" '[.entries[] | select(.app == $app)] | length')" -lt 8 ] || [ -n "$domain_entry" ] || refuse app_domains_full
 		# The challenge is an ownership proof, never an authorization credential.
 		domain_random=$(/bin/busybox od -An -N32 -tx1 /dev/urandom) || exit 1
 		domain_proof=$(printf '%s' "$domain_random" | /bin/busybox tr -d ' \n') || exit 1
@@ -131,13 +159,13 @@ case $request_op in
 		domain_begin || failed snapshot_failed
 		domain_state=$(printf '%s' "$domain_state" | jq -c --arg app "$request_app" --arg name "$request_name" \
 			--arg proof "$domain_proof" --argjson expires "$((request_now + 3600))" \
-			'.entries |= (map(select(.app != $app)) + [{app:$app,name:$name,proof:$proof,expires:$expires,verified:false,active:false,detail:"txt_required"}])') || failed registry_failed
+			'.entries |= (map(select(.app != $app or .name != $name)) + [{app:$app,name:$name,proof:$proof,expires:$expires,verified:false,active:false,detail:"txt_required"}])') || failed registry_failed
 		if ! domain_store || ! domain_commit; then failed registry_failed; fi
 		;;
 	check)
 		[ -n "$domain_entry" ] || refuse domain_missing
 		domain_target "$request_app" || refuse target_unavailable
-		domain_origin "$request_app" "$request_name" || refuse origin_mismatch
+		domain_origin_ready "$request_app" || refuse origin_mismatch
 		if [ "$(printf '%s' "$domain_entry" | jq -r .verified)" != true ]; then
 			[ "$(printf '%s' "$domain_entry" | jq -r .expires)" -gt "$request_now" ] || refuse challenge_expired
 			domain_proof=$(printf '%s' "$domain_entry" | jq -r .proof) || exit 1
@@ -167,10 +195,16 @@ case $request_op in
 			[ "$domain_matches" = 1 ] || refuse txt_missing
 		fi
 		domain_begin || failed snapshot_failed
-		domain_state=$(printf '%s' "$domain_state" | jq -c --arg app "$request_app" \
-			'(.entries[] | select(.app == $app)) |= (.verified = true | .active = false | .detail = "issuing")') || failed registry_failed
+		domain_state=$(printf '%s' "$domain_state" | jq -c --arg app "$request_app" --arg name "$request_name" \
+			'(.entries[] | select(.app == $app and .name == $name)) |= (.verified = true | .active = false | .detail = "issuing")') || failed registry_failed
 		domain_store || failed registry_failed
+		if ! domain_origins_store "$request_app" || ! domain_origin "$request_app" "$request_name"; then
+			failed origin_mismatch
+		fi
 		"$domain_lib/app-vhost" "$request_app" "$domain_port" "$request_name" >/dev/null 2>&1 || failed http_failed
+		# nginx reload is asynchronous; keep the exact marker/Host check while
+		# allowing its new worker a short bounded handoff.
+		domain_probe_retry "$request_name" 5 || failed update_required
 		# Other names can fail independently. A fresh random nonce binds this
 		# exact name's ACME outcome to this run, without a clock/mtime race.
 		domain_random=$(/bin/busybox od -An -N32 -tx1 /dev/urandom) || failed entropy_failed
@@ -181,7 +215,7 @@ case $request_op in
 		# shellcheck disable=SC2016 # AWK fields are not shell expansions.
 		if ! { [ -f "$domain_attempt_file" ] && [ ! -L "$domain_attempt_file" ] &&
 			[ "$(/bin/busybox stat -c %u:%g:%a "$domain_attempt_file")" = 0:0:600 ] &&
-			[ "$(/bin/busybox stat -c %s "$domain_attempt_file")" -le 16384 ] &&
+			[ "$(/bin/busybox stat -c %s "$domain_attempt_file")" -le 65536 ] &&
 			/bin/busybox awk -F '\t' -v attempt="$domain_attempt" -v name="$request_name" '
 				NR == 1 { if (NF != 2 || $1 != "attempt" || $2 != attempt) bad = 1; next }
 				NF != 4 || $1 != "cert" { bad = 1 }
@@ -192,32 +226,37 @@ case $request_op in
 			/bin/busybox grep -Fxq "	server_name $request_name;" /etc/nginx/http.d/20-tls.conf &&
 			/usr/sbin/nginx -t 8>&- 9>&- >/dev/null 2>&1 &&
 			/usr/sbin/nginx -s reload 8>&- 9>&- >/dev/null 2>&1; }; then failed tls_failed; fi
-		domain_state=$(printf '%s' "$domain_state" | jq -c --arg app "$request_app" \
-			'(.entries[] | select(.app == $app)) |= (.active = true | .detail = "active")') || failed registry_failed
+		domain_state=$(printf '%s' "$domain_state" | jq -c --arg app "$request_app" --arg name "$request_name" \
+			'(.entries[] | select(.app == $app and .name == $name)) |= (.active = true | .detail = "active")') || failed registry_failed
 		if ! domain_store || ! domain_commit; then failed registry_failed; fi
 		;;
 	remove)
 		[ -n "$domain_entry" ] || refuse domain_missing
 		if [ "$(printf '%s' "$domain_entry" | jq -r .verified)" = true ]; then
+			domain_configured_origin "$request_app" >/dev/null || refuse origin_unavailable
+			case $domain_wanted in "https://$request_name" | "https://$request_name/") refuse origin_in_use ;; esac
 			domain_exists=0
 			domain_operator "podman container exists '$request_app'" >/dev/null 2>&1 || domain_exists=$?
 			case $domain_exists in
 				0)
 					domain_actual_origin "$request_app" || refuse origin_unavailable
 					case $domain_actual in "APP_URL=https://$request_name" | "APP_URL=https://$request_name/") refuse origin_in_use ;; esac
+					[ "$domain_actual" = "APP_URL=$domain_wanted" ] || refuse origin_unavailable
 					;;
 				1) ;;
 				*) refuse origin_unavailable ;;
 			esac
 		fi
 		domain_begin || failed snapshot_failed
-		domain_state=$(printf '%s' "$domain_state" | jq -c --arg app "$request_app" '.entries |= map(select(.app != $app))') || failed registry_failed
-		if ! domain_store || ! /bin/busybox rm -f -- "/etc/nginx/http.d/40-domain-$request_app.conf"; then failed registry_failed; fi
+		domain_state=$(printf '%s' "$domain_state" | jq -c --arg app "$request_app" --arg name "$request_name" '.entries |= map(select(.app != $app or .name != $name))') || failed registry_failed
+		domain_http_site=$(domain_vhost "$request_name") || failed retirement_failed
+		if ! domain_store || ! /bin/busybox rm -f -- "$domain_http_site"; then failed registry_failed; fi
 		"$domain_lib/renew-cert" >/dev/null 2>&1 || true
 		if /bin/busybox grep -Fq "server_name $request_name;" /etc/nginx/http.d/20-tls.conf 2>/dev/null ||
 			/bin/busybox grep -Fq "domain $request_name {" /etc/acme-client.conf; then failed retirement_failed; fi
 		if ! /usr/sbin/nginx -t 8>&- 9>&- >/dev/null 2>&1 ||
 			! /usr/sbin/nginx -s reload 8>&- 9>&- >/dev/null 2>&1; then failed retirement_failed; fi
+		domain_origins_store "$request_app" || failed retirement_failed
 		if ! /bin/busybox rm -f -- "/etc/ssl/ajo/$request_name.pem" "/etc/ssl/ajo/$request_name.key" ||
 			! domain_commit; then failed retirement_failed; fi
 		;;

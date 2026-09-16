@@ -25,7 +25,6 @@ set -eu
 world=$AJO_DOMAIN_WORLD
 cmd=${0##*/}
 if [ "$cmd" = busybox ]; then cmd=$1; shift; fi
-printf '%s\n' "$cmd" >> "$world/calls"
 closed() {
 	for fd in 8 9; do
 		case $(/bin/busybox readlink "/proc/self/fd/$fd" 2>/dev/null || true) in
@@ -53,6 +52,7 @@ case $cmd in
 		case $destination in
 			"$world/var/lib/ajo-domains/transaction") fault=snapshot ;;
 			"$world/var/lib/ajo-domains/state.json") fault=state ;;
+			"$world/var/lib/ajo-origins/demo/origins.json") fault=origins ;;
 			"$world/var/lib/ajo-domains/transaction/meta.json") fault=commit ;;
 			"$world/var/lib/ajo-domains/finished") fault=finish ;;
 		esac
@@ -94,6 +94,12 @@ case $cmd in
 			'inspect --format')
 				[ -f "$world/apps/$4" ] || exit 1
 				case $3 in
+					*'.Destination "/ajo/origin"'*)
+						[ ! -f "$world/wrong-origin-mount" ] || exit 0
+						printf '%s/var/lib/ajo-origins/%s|false\n' "$world" "$4" ;;
+					*AJO_ORIGINS_FILE*)
+						[ ! -f "$world/legacy-origin" ] || exit 0
+						printf 'AJO_ORIGINS_FILE=/ajo/origin/origins.json\n' ;;
 					*Mounts*) [ ! -f "$world/protected" ] || printf '%s/var/lib/ajo-ops/requests\n' "$world" ;;
 					*'range .Config.Env'*) cat "$world/apps/$4" ;;
 					*) exit 97 ;;
@@ -115,6 +121,12 @@ case $cmd in
 		[ ! -f "$world/nginx-fail" ] || exit 1
 		printf '%s\n' "$*" >> "$world/nginx"
 		;;
+	wget)
+		closed
+		printf '%s\n' "$*" >> "$world/wget"
+		printf '  HTTP/1.1 200 OK\n'
+		[ -f "$world/legacy-runtime" ] || printf '  X-Ajo-Origins: v1\n'
+		;;
 	acme-client)
 		while [ "$#" -gt 1 ]; do shift; done
 		[ ! -f "$world/no-material" ] || exit 2
@@ -127,11 +139,12 @@ case $cmd in
 		exit 0
 		;;
 	nslookup)
-		[ "$1" = '-type=TXT' ] && [ "$2" = '_ajo.product.test' ] || exit 97
+		[ "$1" = '-type=TXT' ] || exit 97
+		name=${2#_ajo.}
 		[ ! -f "$world/dns-fail" ] || exit 1
-		proof=$(jq -r '.entries[] | select(.app == "demo") | .proof' "$world/var/lib/ajo-domains/state.json")
+		proof=$(jq -r --arg name "$name" '.entries[] | select(.app == "demo" and .name == $name) | .proof' "$world/var/lib/ajo-domains/state.json")
 		[ ! -f "$world/txt-wrong" ] || proof=wrong
-		owner=_ajo.product.test
+		owner=_ajo.$name
 		[ ! -f "$world/txt-owner-case" ] || owner=_AJO.Product.Test
 		[ ! -f "$world/txt-foreign" ] || owner=_ajo.other.test
 		prefix=ajo-domain
@@ -154,15 +167,15 @@ export PATH
 mkdir -p "$world/bin" "$world/lib" "$world/apps" "$world/run" "$world/var/lib/ajo-domains" \
 	"$world/var/lib/ajo-ops/deploy/journals" "$world/var/lib/ajo-ops/domains/results" \
 	"$world/var/lib/ajo-state/domains" "$world/var/lib/ajo-state/ports" "$world/var/lib/ajo-state/certs" \
-	"$world/var/lib/ajo-env" "$world/etc/nginx/http.d" "$world/etc/nginx/ajo-guards" "$world/etc/ssl/ajo"
-chmod 0755 "$world/var/lib/ajo-ops/domains/results" "$world/var/lib/ajo-state/domains"
-for command in busybox podman nginx acme-client; do ln -s "$work/mock" "$world/bin/$command"; done
+	"$world/var/lib/ajo-origins" "$world/var/lib/ajo-env" "$world/etc/nginx/http.d" "$world/etc/nginx/ajo-guards" "$world/etc/ssl/ajo"
+chmod 0755 "$world/var/lib/ajo-ops/domains/results" "$world/var/lib/ajo-state/domains" "$world/var/lib/ajo-origins"
+for command in busybox podman nginx acme-client wget; do ln -s "$work/mock" "$world/bin/$command"; done
 ln -s "$work/mock" "$world/lib/app-deploy"
 for program in domain app-domain app-vhost renew-cert; do
 	sed -e "s|/var/lib/|$world/var/lib/|g" -e "s|/etc/|$world/etc/|g" \
 		-e "s|/run/ajo-|$world/run/ajo-|g" -e "s|/usr/local/libexec/ajo|$world/lib|g" \
 		-e "s|/bin/busybox|$world/bin/busybox|g" -e "s|/usr/sbin/nginx|$world/bin/nginx|g" \
-		-e "s|/usr/bin/acme-client|$world/bin/acme-client|g" \
+		-e "s|/usr/bin/acme-client|$world/bin/acme-client|g" -e "s|/usr/bin/wget|$world/bin/wget|g" \
 		"$subject/$program.sh" > "$world/lib/$program"
 	chmod 0755 "$world/lib/$program"
 done
@@ -175,9 +188,13 @@ printf 'APP_URL=https://other.test\n' > "$world/apps/other"
 printf 'APP_URL=https://product.test\nUNRELATED=private_fixture_value\n' > "$world/var/lib/ajo-env/demo.env"
 chmod 0600 "$world/var/lib/ajo-env/demo.env"
 request() { "$world/lib/app-domain" request "$@" > "$world/stdout" 2> "$world/stderr"; }
-result() { jq -er --arg state "$2" --arg detail "$3" '.state == $state and .detail == $detail' "$world/var/lib/ajo-ops/domains/results/$1.json" >/dev/null || fail "wrong receipt $1"; }
+result() { jq -er --arg state "$2" --arg detail "$3" '.state == $state and .detail == $detail' "$world/var/lib/ajo-ops/domains/results/$1.json" >/dev/null || { jq -r '[.state,.detail] | join("/")' "$world/var/lib/ajo-ops/domains/results/$1.json" >&2; cat "$world/stderr" >&2; fail "wrong receipt $1"; }; }
 registry=$world/var/lib/ajo-domains/state.json
 projection=$world/var/lib/ajo-state/domains/domains.tsv
+product_hash=$(printf product.test | sha256sum); product_hash=${product_hash%% *}
+alias_hash=$(printf alias.test | sha256sum); alias_hash=${alias_hash%% *}
+product_file=40-domain-$product_hash.conf
+alias_file=40-domain-$alias_hash.conf
 
 # Domain mutation recognizes only closed supervisor journal versions.
 # Recovery has run before this barrier, but the root reader must still reject a
@@ -200,6 +217,19 @@ mv "$world/v1" "$deploy_journal"
 "$world/lib/app-domain" recover || fail 'terminal v1 compatibility was lost'
 rm "$deploy_journal"
 
+# Runtime verification accepts every closed launcher identity, but performs no
+# network probe unless that identity owns a verified custom alias.
+for app in admin staging.demo preview.demo; do
+	: > "$world/wget"
+	"$world/lib/app-domain" verify "$app" || fail "alias-free launcher $app rejected"
+	[ ! -s "$world/wget" ] || fail "alias-free launcher $app was probed"
+done
+for app in '-bad' 'bad.' 'bad..preview' 'UPPER' 'bad/name' "$(printf 'a%.0s' $(seq 1 66))"; do
+	status=0
+	"$world/lib/app-domain" verify "$app" >/dev/null 2>&1 || status=$?
+	[ "$status" -eq 2 ] || fail "invalid launcher identity admitted by verify"
+done
+
 for name in panel.test demo.panel.test; do
 	request "reserved-${name%%.*}" add demo "$name" && fail 'reserved domain admitted'
 	result "reserved-${name%%.*}" refused reserved_domain
@@ -221,13 +251,27 @@ result add1 pending txt_required
 proof=$(jq -r '.entries[0].proof' "$registry")
 [ "${#proof}" -eq 64 ] || fail 'challenge size changed'
 ! grep -Fq "$proof" "$projection" || fail 'challenge entered public state'
-[ ! -e "$world/etc/nginx/http.d/40-domain-demo.conf" ] || fail 'pending proof enabled ingress'
+[ ! -e "$world/etc/nginx/http.d/$product_file" ] || fail 'pending proof enabled ingress'
 request add1 add demo product.test || fail 'same-ID retry refused'
 request add1 add demo another.test && fail 'same-ID tuple changed'
 request duplicate add other product.test && fail 'domain shared across Apps'
 result duplicate refused domain_claimed
-request second add demo another.test && fail 'App acquired two principals'
-result second refused app_has_domain
+request second add demo another.test || fail 'second App alias refused'
+result second pending txt_required
+[ "$(jq '.entries | length' "$registry")" -eq 2 ] || fail 'second alias replaced first'
+request second-remove remove demo another.test || fail 'pending alias could not retire'
+result second-remove succeeded remove
+[ "$(jq '.entries | length' "$registry")" -eq 1 ] || fail 'pending removal changed sibling'
+"$world/lib/app-domain" origins demo || fail 'could not prepare App origins'
+origins=$world/var/lib/ajo-origins/demo/origins.json
+jq -e '. == {schema:"ajo.origins/v1",origins:["https://demo.panel.test"]}' "$origins" >/dev/null || fail 'generated origin missing before alias activation'
+cp "$origins" "$work/origins-before.json"
+for mode in legacy-origin wrong-origin-mount; do
+	: > "$world/$mode"
+	request "$mode" check demo product.test && fail 'container without mounted origins admitted'
+	result "$mode" refused origin_mismatch
+	rm "$world/$mode"
+done
 
 printf 'APP_URL=https://old.test\n' > "$world/apps/demo"
 request wrong-origin check demo product.test && fail 'stale actual origin admitted'
@@ -257,25 +301,32 @@ result duplicate-origin refused origin_mismatch
 printf 'APP_URL=https://product.test\nUNRELATED=private_fixture_value\n' > "$world/var/lib/ajo-env/demo.env"
 cp "$registry" "$work/pending.json"
 # Inject actual write failures and process death at durable boundaries.
-for fault in sync rename snapshot state; do
+for fault in sync rename snapshot state origins; do
 	case $fault in sync | rename) marker=fault-$fault ;; *) marker=kill-$fault ;; esac
 	: > "$world/$marker"
 	request "fault-$fault" check demo product.test && fail 'injected fault reported success'
 	"$world/lib/app-domain" recover || fail 'write fault could not recover'
 	cmp "$registry" "$work/pending.json" || fail 'fault changed pending ownership'
-	[ ! -e "$world/etc/nginx/http.d/40-domain-demo.conf" ] || fail 'fault left unauthorized ingress'
+	[ ! -e "$world/etc/nginx/http.d/$product_file" ] || fail 'fault left unauthorized ingress'
 	[ ! -e "$world/var/lib/ajo-domains/transaction" ] || fail 'fault recovery retained transaction'
+	cmp "$origins" "$work/origins-before.json" || fail 'fault changed mounted origins'
 	case $fault in
 		sync) result "fault-$fault" failed snapshot_failed ;;
 		rename) result "fault-$fault" failed registry_failed ;;
 		*) result "fault-$fault" interrupted recovered ;;
 	esac
 done
+: > "$world/legacy-runtime"
+request legacy-runtime check demo product.test && fail 'legacy artifact claimed alias support'
+result legacy-runtime failed update_required
+cmp "$origins" "$work/origins-before.json" || fail 'runtime probe failure changed mounted origins'
+[ ! -e "$world/etc/nginx/http.d/$product_file" ] || fail 'runtime probe failure retained custom ingress'
+rm "$world/legacy-runtime"
 : > "$world/no-material"
 request no-material check demo product.test && fail 'missing TLS material reported active'
 result no-material failed tls_failed
 cmp "$registry" "$work/pending.json" || fail 'TLS failure changed ownership state'
-[ ! -e "$world/etc/nginx/http.d/40-domain-demo.conf" ] || fail 'failed activation left custom ingress'
+[ ! -e "$world/etc/nginx/http.d/$product_file" ] || fail 'failed activation left custom ingress'
 rm "$world/no-material"
 : > "$world/nginx-fail-once"
 request bad-http check demo product.test && fail 'failed HTTP activation succeeded'
@@ -302,12 +353,66 @@ grep -Fq 'cert	failing.panel.test	failed	acme_status_1' "$world/var/lib/ajo-stat
 result activate succeeded check
 jq -e '.entries[0].active and .entries[0].verified' "$registry" >/dev/null || fail 'activation not durable'
 grep -Fq 'domain	demo	product.test	true	active' "$projection" || fail 'active projection absent'
-for site in "$world/etc/nginx/http.d/40-domain-demo.conf" "$world/etc/nginx/http.d/20-tls.conf"; do
+
+# A verified alias keeps the compatibility gate even while inactive. The gate
+# probes only the generated route so a missing alias vhost cannot block repair.
+jq '(.entries[] | select(.app == "demo" and .name == "product.test")).active = false' "$registry" > "$world/inactive"
+mv "$world/inactive" "$registry"
+: > "$world/wget"
+"$world/lib/app-domain" verify demo || fail 'current runtime rejected for verified inactive alias'
+grep -Fq -- '--header=Host: demo.panel.test' "$world/wget" || fail 'compatibility gate did not use generated Host'
+: > "$world/legacy-runtime"
+"$world/lib/app-domain" verify demo && fail 'legacy runtime passed verified inactive alias gate'
+rm "$world/legacy-runtime"
+jq '(.entries[] | select(.app == "demo" and .name == "product.test")).active = true' "$registry" > "$world/active"
+mv "$world/active" "$registry"
+
+rm "$world/apps/demo"
+request stopped-canonical remove demo product.test && fail 'stopped App retired its configured canonical alias'
+result stopped-canonical refused origin_in_use
+jq -e '.entries[] | select(.app == "demo" and .name == "product.test" and .active)' "$registry" >/dev/null || fail 'stopped canonical refusal changed registry'
+printf 'APP_URL=https://product.test\n' > "$world/apps/demo"
+jq -e '.origins == ["https://demo.panel.test","https://product.test"]' "$origins" >/dev/null || fail 'generated and custom origins were not retained'
+[ "$(stat -c %a "$origins")" = 444 ] || fail 'App origins are writable'
+"$world/lib/app-vhost" demo 8081 > /dev/null || fail 'generated App route could not refresh'
+for site in "$world/etc/nginx/http.d/$product_file" "$world/etc/nginx/http.d/20-tls.conf"; do
 	grep -Fq 'server_name product.test;' "$site" || fail 'exact domain not routed'
 	grep -Fq 'proxy_pass http://127.0.0.1:8081;' "$site" || fail 'wrong App port'
 	grep -Fq 'limit_conn ajo_per_ip 256;' "$site" || fail 'App connection policy changed'
 	grep -Fq 'proxy_buffering off;' "$site" || fail 'SSE buffering changed'
 	done
+# Upgrade the old App-named HTTP block without changing ownership or origins.
+legacy=$world/etc/nginx/http.d/40-domain-demo.conf
+current=$world/etc/nginx/http.d/$product_file
+mv "$current" "$legacy"
+cp "$registry" "$work/migration-state.json"
+cp "$origins" "$work/migration-origins.json"
+: > "$world/nginx-fail-once"
+"$world/lib/app-domain" recover && fail 'migration ignored a failed nginx validation'
+[ -s "$legacy" ] && [ ! -e "$current" ] || fail 'migration rollback did not restore the old route'
+if ! cmp "$registry" "$work/migration-state.json" || ! cmp "$origins" "$work/migration-origins.json"; then fail 'migration rollback changed App configuration'; fi
+"$world/lib/app-domain" recover || fail 'old domain route could not migrate'
+[ ! -e "$legacy" ] && [ -s "$current" ] || fail 'old domain route was not retired after migration'
+if ! cmp "$registry" "$work/migration-state.json" || ! cmp "$origins" "$work/migration-origins.json"; then fail 'migration changed App configuration'; fi
+# Several names share one App while each keeps its route, proof and certificate.
+rm "$world/txt-owner-case"
+request alias-add add demo alias.test || fail 'second custom name refused'
+request alias-check check demo alias.test || fail 'second custom name could not activate'
+result alias-check succeeded check
+jq -e '[.entries[] | select(.app == "demo" and .active)] | length == 2' "$registry" >/dev/null || fail 'second activation changed its sibling'
+jq -e '.origins == ["https://demo.panel.test","https://product.test","https://alias.test"]' "$origins" >/dev/null || fail 'allowed origins lost a sibling'
+for route in 30-app-demo.conf "$product_file" "$alias_file"; do
+	[ -s "$world/etc/nginx/http.d/$route" ] || fail 'an App address is missing'
+done
+request alias-remove remove demo alias.test || fail 'additional domain could not retire'
+result alias-remove succeeded remove
+[ ! -e "$world/etc/nginx/http.d/$alias_file" ] && [ ! -e "$world/etc/ssl/ajo/alias.test.pem" ] || fail 'removed alias kept ingress'
+[ -s "$world/etc/nginx/http.d/$product_file" ] && [ -s "$world/etc/nginx/http.d/30-app-demo.conf" ] || fail 'alias removal retired a sibling'
+jq -e '.origins == ["https://demo.panel.test","https://product.test"]' "$origins" >/dev/null || fail 'alias removal changed sibling origins'
+for count in 1 2 3 4 5 6 7; do request "limit-$count" add demo "alias$count.test" || fail 'valid bounded alias refused'; done
+request limit-overflow add demo overflow.test && fail 'per-App domain bound was ignored'
+result limit-overflow refused app_domains_full
+for count in 1 2 3 4 5 6 7; do request "limit-remove-$count" remove demo "alias$count.test" || fail 'bounded alias could not retire'; done
 # A published commit must survive death before receipt or cleanup completion.
 cp "$registry" "$work/committed.json"
 for fault in commit finish; do
@@ -360,8 +465,9 @@ printf 'APP_URL=https://next.test\n' > "$world/apps/demo"
 # Simulate process death after durable snapshot and partial files. The next
 # operation restores exact previous bytes before accepting another request.
 cp "$registry" "$work/active.json"
-cp "$world/etc/nginx/http.d/40-domain-demo.conf" "$work/http.conf"
+cp "$world/etc/nginx/http.d/$product_file" "$work/http.conf"
 cp "$world/etc/nginx/http.d/20-tls.conf" "$work/tls.conf"
+cp "$origins" "$work/origins-active.json"
 (
 	# shellcheck source=/dev/null
 	. "$world/lib/domain"
@@ -369,7 +475,9 @@ cp "$world/etc/nginx/http.d/20-tls.conf" "$work/tls.conf"
 	domain_load && domain_lock && domain_begin || exit 1
 	printf '{}\n' > "$registry"
 	printf 'bad candidate\n' > "$world/etc/nginx/http.d/20-tls.conf"
-	rm "$world/etc/nginx/http.d/40-domain-demo.conf"
+	printf '{}\n' > "$world/origins-candidate"
+	mv "$world/origins-candidate" "$origins"
+	rm "$world/etc/nginx/http.d/$product_file"
 ) || fail 'could not arrange interrupted transaction'
 : > "$world/nginx-fail"
 "$world/lib/app-domain" recover && fail 'unconfirmed undo reload succeeded'
@@ -379,8 +487,8 @@ request blocked remove demo product.test && fail 'new mutation bypassed incomple
 rm "$world/nginx-fail"
 "$world/lib/app-domain" recover || fail 'interrupted transaction was not recovered'
 result interrupted interrupted recovered
-if ! cmp "$registry" "$work/active.json" || ! cmp "$world/etc/nginx/http.d/40-domain-demo.conf" "$work/http.conf" ||
-	! cmp "$world/etc/nginx/http.d/20-tls.conf" "$work/tls.conf"; then fail 'undo did not restore exact files'; fi
+if ! cmp "$registry" "$work/active.json" || ! cmp "$world/etc/nginx/http.d/$product_file" "$work/http.conf" ||
+	! cmp "$world/etc/nginx/http.d/20-tls.conf" "$work/tls.conf" || ! cmp "$origins" "$work/origins-active.json"; then fail 'undo did not restore exact files'; fi
 [ ! -e "$world/var/lib/ajo-domains/transaction" ] || fail 'confirmed undo retained transaction'
 # The boot path preserves exact verified domains and rejects a cloned registry.
 awk '/^discard_foreign_tls\(\) \{/ { copy = 1 } copy { print } copy && /^\}/ { exit }' \
@@ -388,6 +496,8 @@ awk '/^discard_foreign_tls\(\) \{/ { copy = 1 } copy { print } copy && /^\}/ { e
 sed -e "s|/var/lib/|$world/var/lib/|g" -e "s|/etc/|$world/etc/|g" \
 	-e "s|/bin/busybox|$world/bin/busybox|g" "$work/discard.source" > "$work/discard.sh"
 printf 'foreign material\n' > "$world/etc/ssl/ajo/foreign.test.key"
+# A reboot of an upgraded host performs the same conversion before cleanup.
+mv "$current" "$legacy"
 (
 	# shellcheck source=/dev/null
 	. "$world/lib/domain"
@@ -396,7 +506,7 @@ printf 'foreign material\n' > "$world/etc/ssl/ajo/foreign.test.key"
 	applied_hostname=panel.test
 	domain_lock && domain_recover boot && domain_load && discard_foreign_tls
 ) || fail 'boot cleanup failed'
-[ -f "$world/etc/nginx/http.d/40-domain-demo.conf" ] && [ -f "$world/etc/ssl/ajo/product.test.key" ] || fail 'boot discarded a registered alias'
+[ -f "$current" ] && [ ! -e "$legacy" ] && [ -f "$world/etc/ssl/ajo/product.test.key" ] || fail 'boot did not preserve and migrate a registered alias'
 [ ! -e "$world/etc/ssl/ajo/foreign.test.key" ] || fail 'boot preserved a foreign key'
 printf 'clone.test\n' > "$world/etc/hostname"
 (
@@ -407,17 +517,19 @@ printf 'clone.test\n' > "$world/etc/hostname"
 	applied_hostname=clone.test
 	domain_lock && domain_load && discard_foreign_tls
 ) || fail 'clone cleanup failed'
-[ ! -e "$world/etc/nginx/http.d/40-domain-demo.conf" ] && [ ! -e "$world/etc/ssl/ajo/product.test.key" ] || fail 'cloned registry authorized a foreign alias'
+[ ! -e "$world/etc/nginx/http.d/$product_file" ] && [ ! -e "$world/etc/ssl/ajo/product.test.key" ] || fail 'cloned registry authorized a foreign alias'
 printf 'panel.test\n' > "$world/etc/hostname"
 printf 'APP_URL=https://product.test\n' > "$world/apps/demo"
 printf 'APP_URL=https://product.test\n' > "$world/var/lib/ajo-env/demo.env"
 request restore check demo product.test || fail 'verified alias could not be restored'
-printf 'APP_URL=https://next.test\n' > "$world/apps/demo"
-printf 'APP_URL=https://next.test\n' > "$world/var/lib/ajo-env/demo.env"
+printf 'APP_URL=https://demo.panel.test\n' > "$world/apps/demo"
+printf 'APP_URL=https://demo.panel.test\n' > "$world/var/lib/ajo-env/demo.env"
 request retire remove demo product.test || fail 'unused principal could not retire'
 result retire succeeded remove
 jq -e '.entries | length == 0' "$registry" >/dev/null || fail 'retired name remains claimed'
-[ ! -e "$world/etc/nginx/http.d/40-domain-demo.conf" ] && [ ! -e "$world/etc/ssl/ajo/product.test.key" ] || fail 'retired ingress/material remains'
+[ ! -e "$world/etc/nginx/http.d/$product_file" ] && [ ! -e "$world/etc/ssl/ajo/product.test.key" ] || fail 'retired ingress/material remains'
 ! grep -Fq 'server_name product.test;' "$world/etc/nginx/http.d/20-tls.conf" || fail 'retired TLS still serves'
 ! grep -Fq private_fixture_value "$projection" "$world/stdout" "$world/stderr" "$world/var/lib/ajo-ops/domains/results/"*.json || fail 'unrelated environment value escaped'
+jq -e '.origins == ["https://demo.panel.test"]' "$origins" >/dev/null || fail 'custom retirement removed the generated origin'
+[ -s "$world/etc/nginx/http.d/30-app-demo.conf" ] || fail 'custom retirement removed the generated route'
 printf '[ajo] domain admission, routing, origin, rollback and retirement passed\n'

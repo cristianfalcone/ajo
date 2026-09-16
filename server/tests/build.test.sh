@@ -356,6 +356,7 @@ chown() {
 			"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/app-domain" | \
 			"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/domain" | \
 			"$AJO_TEST_GUEST_ROOT/var/lib/ajo-domains" | \
+			"$AJO_TEST_GUEST_ROOT/var/lib/ajo-origins" | \
 			"$AJO_TEST_GUEST_ROOT/var/lib/ajo-ops/domains/results" | \
 			"$AJO_TEST_GUEST_ROOT/var/lib/ajo-state/domains")
 				[ "$1" = '0:0' ] || return 1
@@ -1135,7 +1136,7 @@ do
 	esac
 done
 
-for domain_directory in var/lib/ajo-domains var/lib/ajo-ops/domains var/lib/ajo-ops/domains/results var/lib/ajo-state/domains; do
+for domain_directory in var/lib/ajo-domains var/lib/ajo-origins var/lib/ajo-ops/domains var/lib/ajo-ops/domains/results var/lib/ajo-state/domains; do
 	assert_requested_owner "$guest_root/$domain_directory" 0:0
 	case $domain_directory in
 		var/lib/ajo-ops/domains) assert_requested_owner "$guest_root/$domain_directory" 1000:1000; assert_mode "$guest_root/$domain_directory" 700 ;;
@@ -1612,9 +1613,9 @@ assert_mode "$guest_root/var/lib/ajo-env" 700
 		fail 'the launcher does not read the host-owned env file'
 	grep -Fq 'env_flag="--env-file $env_file "' "$app_launcher" ||
 		fail 'the launcher does not hand the env file to podman'
-	grep -Fq "admin) platform_env='--env TRUST_PROXY=true ' ;;" "$app_launcher" ||
+	grep -Fq -- '--env TRUST_PROXY=true ' "$app_launcher" ||
 		fail 'the sealed admin launch does not trust its loopback proxy'
-	grep -Fq '$env_flag$revision_flag$platform_env$ops_mount$bkp_mount$state_mount$data_mount--log-driver' "$app_launcher" ||
+	grep -Fq '$env_flag$revision_flag$platform_env$origin_mount$ops_mount$bkp_mount$state_mount$data_mount--log-driver' "$app_launcher" ||
 		fail 'the host-owned admin environment does not override the optional env file'
 	grep -Fq 'must be mode 0600' "$app_launcher" ||
 		fail 'a world-readable env file would still launch'

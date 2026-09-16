@@ -125,9 +125,22 @@ fi
 # overwrites X-Forwarded-For with its socket peer, so no network client can
 # supply the address ajo-kit trusts. A direct SSH tunnel is the trusted
 # operator boundary.
+origin_mount=
 platform_env=
+if [ "$bkp" = false ]; then
+	origin_default=$(doas /usr/local/libexec/ajo/app-domain origins "$app") || exit 1
+	origin_mount="--mount type=bind,src=/var/lib/ajo-origins/$app,dst=/ajo/origin,ro=true "
+	platform_env='--env AJO_ORIGINS_FILE=/ajo/origin/origins.json '
+	origin_configured=0
+	if [ -n "$env_flag" ]; then
+		origin_configured=$(/bin/busybox awk 'index($0, "APP_URL=") == 1 { count++ } END { if (count > 1) exit 1; print count + 0 }' "$env_file") || exit 1
+	fi
+	if [ "$origin_configured" = 0 ]; then
+		platform_env="${platform_env}--env APP_URL=$origin_default "
+	fi
+fi
 case $app in
-	admin) platform_env='--env TRUST_PROXY=true ' ;;
+	admin) platform_env="${platform_env}--env TRUST_PROXY=true " ;;
 esac
 
 # The App's loopback port comes from the registry, and only from there: one
@@ -163,7 +176,7 @@ fi
 
 # shellcheck disable=SC2086
 if container_id=$(podman run -d --name "$app" \
-	$env_flag$revision_flag$platform_env$ops_mount$bkp_mount$state_mount$data_mount--log-driver k8s-file \
+	$env_flag$revision_flag$platform_env$origin_mount$ops_mount$bkp_mount$state_mount$data_mount--log-driver k8s-file \
 	--log-opt "path=/var/lib/ajo-logs/$app/ctr.log" \
 	--log-opt max-size=4mb \
 	--cap-drop=ALL --security-opt=no-new-privileges \

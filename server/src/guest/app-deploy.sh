@@ -139,9 +139,12 @@ read_journal() {
 }
 
 answers() {
+	answer_host=$(cat /etc/hostname) || return 1
+	case $answer_host in '' | *[!a-z0-9.-]* | [-.]* | *[-.]) return 1 ;; esac
+	[ "$app" = admin ] || answer_host=$app.$answer_host
 	attempt=0
 	while [ "$attempt" -lt "$1" ]; do
-		if timeout 6 wget -q -O /dev/null -T 5 "http://127.0.0.1:$port/" 9>&-; then return 0; fi
+		if timeout 6 wget -q -O /dev/null -T 5 --header="Host: $answer_host" "http://127.0.0.1:$port/" 9>&-; then return 0; fi
 		attempt=$((attempt + 1))
 		sleep 2
 	done
@@ -524,7 +527,9 @@ if [ -n "$previous" ]; then
 fi
 candidate=localhost/$app:$version
 [ "$mode" != config ] || candidate=$previous
-if ! launch "$candidate" || ! answers 30 || ! "$lib/app-env" verify "$id" "$app"; then
+if ! launch "$candidate" || ! answers 30 ||
+	! doas "$lib/app-domain" verify "$app" 9>&- >/dev/null ||
+	! "$lib/app-env" verify "$id" "$app"; then
 	failed_replacement
 fi
 if [ "$mode" = config ]; then

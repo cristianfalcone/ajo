@@ -276,6 +276,7 @@ render_tls_block() {
 		"	listen 443 ssl;" \
 		"	listen [::]:443 ssl;" \
 		"	server_name $block_name;" \
+		"	if (\$ssl_server_name != \$host) { return 421; }" \
 		"	limit_conn ajo_per_ip $block_connections;" \
 		"	include /etc/nginx/ajo-guards/$block_name.conf*;" \
 		"	ssl_certificate /etc/ssl/ajo/$block_name.pem;" \

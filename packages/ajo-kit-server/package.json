@@ -5,7 +5,15 @@
   "description": "Extends an ajo-kit App to work on an ajo-server host: kit deploy.",
   "kit": {
     "serverOnly": true,
-    "commands": "src/commands.ts"
+    "commands": "src/commands.ts",
+    "engine": {
+      "env": {
+        "optional": ["AJO_ORIGINS_FILE"]
+      },
+      "fs": {
+        "roots": ["/ajo/origin"]
+      }
+    }
   },
   "files": [
     "dist",

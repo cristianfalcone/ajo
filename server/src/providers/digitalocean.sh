@@ -1474,6 +1474,11 @@ configure_ops_agent() {
 	set_guest_directory_mode "$mount_dir/var/lib/ajo-ops/domains/results" 0755
 	set_guest_directory_mode "$mount_dir/var/lib/ajo-state/domains" 0755
 
+	origins_dir=$mount_dir/var/lib/ajo-origins
+	[ ! -e "$origins_dir" ] && [ ! -L "$origins_dir" ] || die 'guest origin state path is already in use'
+	if ! mkdir -m 0755 "$origins_dir" || ! chown 0:0 "$origins_dir"; then die 'cannot create guest origin state'; fi
+	set_guest_directory_mode "$origins_dir" 0755
+
 	ops_state_dir=$mount_dir/var/lib/ajo-state/ops
 	if [ -e "$ops_state_dir" ] || [ -L "$ops_state_dir" ]; then
 		die 'guest ops results directory path is already in use'
@@ -2910,6 +2915,7 @@ inspect_guest_directories() {
 	inspect_guest_directory "$mount_dir/usr/local/libexec/ajo" 0755 0:0
 	inspect_guest_directory "$mount_dir/var/lib/ajo" 0700 0:0
 	inspect_guest_directory "$mount_dir/var/lib/ajo-domains" 0700 0:0
+	inspect_guest_directory "$mount_dir/var/lib/ajo-origins" 0755 0:0
 	inspect_guest_directory "$mount_dir/var/lib/ajo-ops/domains" 0700 1000:1000
 	inspect_guest_directory "$mount_dir/var/lib/ajo-ops/domains/results" 0755 0:0
 	inspect_guest_directory "$mount_dir/var/lib/ajo-state/domains" 0755 0:0

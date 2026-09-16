@@ -48,7 +48,7 @@ case $# in
 			'.entries[] | select(.app == $app and .name == $name and .verified)' >/dev/null || exit 1
 		domain_target "$app" && [ "$domain_port" = "$port" ] && domain_origin "$app" "$3" || exit 1
 		app_name=$3
-		vhost_path=/etc/nginx/http.d/40-domain-$app.conf
+		vhost_path=$(domain_vhost "$app_name") || exit 1
 		;;
 	*) exit 2 ;;
 esac

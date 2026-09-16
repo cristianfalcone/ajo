@@ -116,38 +116,58 @@ are broader than a normal tenant's.
 
 ## Custom domain ownership
 
-[app-domain.sh](../src/guest/app-domain.sh) owns one exact production domain per
-App. Its private root registry is `/var/lib/ajo-domains/state.json`; a one-hour
-TXT challenge under `_ajo.<domain>` establishes ownership before routing or
-issuance. The exact rendered first TXT string must contain `ajo-domain=<challenge>`;
-additional strings are allowed, but splitting the challenge across strings is not.
-The DNS owner comparison ignores case; the token comparison is exact. Host/generated names, previews and platform workloads are reserved.
-Activation requires the same HTTPS `APP_URL` in the operator environment file
-and the current container. Inspection emits only that setting.
+[app-domain.sh](../src/guest/app-domain.sh) owns up to eight exact custom domains
+per production App, in addition to its generated `https://<app>.<host>` address.
+The private root registry is `/var/lib/ajo-domains/state.json`; it admits at most
+152 globally unique registrations. A one-hour TXT challenge under `_ajo.<domain>`
+establishes ownership before routing or issuance. The complete first TXT string
+must contain `ajo-domain=<challenge>`; splitting the proof across strings is not
+supported. DNS owner comparison ignores case; proof comparison is exact. The
+entire host/generated namespace, previews and platform workloads are reserved.
+
+Every address retains its URL. The launcher preserves an operator-configured
+`APP_URL`, using the generated address only when no value is configured. It
+mounts the App's root-owned origin directory read-only at `/ajo/origin` and sets
+`AJO_ORIGINS_FILE=/ajo/origin/origins.json`. The bounded `ajo.origins/v1` manifest
+contains the generated address and verified aliases, including the canonical
+`APP_URL`. The deployment plugin declares this runtime capability; ordinary kit
+Apps without that plugin do not acquire a filesystem dependency on it.
+
+The runtime admits the direct Host against this manifest before serving routes
+or assets. Browser writes must match the current address, so admitting two aliases
+does not allow cross-alias CSRF. Forwarded headers do not expand the allowlist.
+The canonical helper remains based on `APP_URL`; cookies and passkey relying-party
+scope are not broadened by adding a domain.
 
 Domain writes hold the deployment lock before the ingress lock. A fixed undo
-record retains the registry, App HTTP block, shared TLS/ACME configuration and
-the domain's certificate/key until validation, reload and durable commit finish.
-Boot and subsequent mutations reconcile interrupted work. Verified ownership
-survives App replacement; renewal uses the persistent port registry, so a
-briefly absent container cannot withdraw TLS. Public active state additionally
-requires the current origin and installed routing/material to match.
+record retains the registry, that domain's HTTP block, origin manifest, shared
+TLS/ACME configuration and certificate/key until validation, reload and durable
+commit finish. Each custom HTTP block is named by the domain digest. Boot and subsequent
+mutations reconcile interrupted work. Verified ownership survives App replacement;
+renewal uses the persistent port registry, so an absent container does not withdraw
+TLS. Public active state also checks the running origin configuration, routing
+and material. Activation probes the exact alias through ingress for the runtime's
+`X-Ajo-Origins: v1` acknowledgement. When any verified alias exists, deployment
+checks that capability once through the generated host before accepting the
+candidate; failure follows the existing deployment rollback. The acknowledgement
+identifies runtime support, not cryptographic attestation or continuous monitoring.
+Changes made outside the supported host flows can leave recorded state stale.
 
 The separate `ajo.domain.request/v1` FIFO schema accepts add, check and remove.
-Per-ID results and pending TXT challenges cross only the read-only `--ops`
-mount at `/ajo/ops/domains`. The shared `ajo.domains.state/v1` projection maps
-App to domain and active/detail without challenges. Removing a verified domain
-requires the container to have stopped using that origin first. No operation
-edits environment values, creates DNS records or adds an automatic www alias.
-The admin's [Domains screen](../packages/admin/README.md#production-domains)
-requires a browser session and global `config:manage`, with CSRF protection and
-explicit rejection of Bearer credentials even beside a cookie. It submits an
-exact operation/App/domain tuple, then reads only its correlated private receipt
-on authorized host/SSE updates; it does not store a second registry in SQLite.
-App-scoped certificate rows and incidents admit a custom name only through an
-active exact App/domain association. The UI shows the required origin and
-observed match status without reading environment values; a domain link requires
-both active host state and its exact successful certificate row.
+Per-ID results and pending TXT challenges cross only the read-only `--ops` mount
+at `/ajo/ops/domains`. The shared `ajo.domains.state/v1` projection maps App to
+domain and active/detail without challenges. Removal retains sibling aliases and
+refuses the persisted or running canonical origin even when the App is stopped.
+No domain operation edits environment values, creates provider DNS records or
+adds an automatic www alias.
+
+The [Domains tab](../packages/admin/README.md#production-domains) is within each
+App's settings beside Secrets. It requires a browser session and global
+`config:manage`, with CSRF protection and explicit rejection of Bearer credentials
+even beside a cookie. Reads, writes and private receipt lookup bind the exact
+route App. App-scoped certificate rows and incidents admit a custom name only
+through an active exact association. A domain link requires both active host
+state and its exact successful certificate row.
 
 Domains and App Secrets share the host operations boundary: session-authorized
 admin actions submit immutable requests; host-owned state and correlated receipts

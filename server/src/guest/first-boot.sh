@@ -321,15 +321,16 @@ render_acme_authority() {
 # Preserve generated names and exact verified aliases from this host's private
 # registry. A cloned registry never authorizes names under a new host identity.
 discard_foreign_tls() {
+	domain_migrate boot || return 1
 	domain_allowed=$(domain_names) || return 1
 	for domain_site in /etc/nginx/http.d/40-domain-*.conf; do
 		[ -e "$domain_site" ] || { [ ! -L "$domain_site" ] || return 1; continue; }
 		[ -f "$domain_site" ] && [ ! -L "$domain_site" ] || return 1
-		domain_site_app=${domain_site##*/40-domain-}; domain_site_app=${domain_site_app%.conf}
-		domain_app "$domain_site_app" || return 1
 		domain_site_name=$(/bin/busybox awk '$1 == "server_name" { sub(/;$/, "", $2); print $2 }' "$domain_site") || return 1
-		if ! domain_current || ! printf '%s' "$domain_state" | jq -e --arg app "$domain_site_app" --arg name "$domain_site_name" \
-			'.entries[] | select(.app == $app and .name == $name and .verified)' >/dev/null; then
+		domain_site_expected=$(domain_vhost "$domain_site_name") || return 1
+		if [ "$domain_site" != "$domain_site_expected" ] ||
+			! domain_current || ! printf '%s' "$domain_state" | jq -e --arg name "$domain_site_name" \
+			'.entries[] | select(.name == $name and .verified)' >/dev/null; then
 			/bin/busybox rm -f -- "$domain_site" || return 1
 		fi
 	done
