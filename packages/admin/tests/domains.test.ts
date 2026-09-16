@@ -23,8 +23,8 @@ test('projection accepts exact unique rows and one optional LF', () => {
 	expect(parseDomainsState(state([]))).toEqual({ kind: 'ok', record: { generated: now, domains: [] } })
 })
 
-test('projection refuses framing, partial rows, extra fields, duplicate ownership and unsafe integers', () => {
-	for (const text of [state() + '\n\n', state().replaceAll('\n', '\r\n'), state().replace('result\tready', 'result\tdegraded'), state().replace('reason\t', 'reason\terror'), state().replace(String(now), '9007199254740992'), state().replace('false', '1'), state() + '\textra', state(['domain\tblog\tblog.example.test\tfalse']), state(['domain\tblog\tblog.example.test\tfalse\ttxt_required', 'domain\tblog\tother.test\tfalse\ttxt_required']), state(['domain\tblog\tblog.example.test\tfalse\ttxt_required', 'domain\tshop\tblog.example.test\tfalse\ttxt_required']), state(Array.from({ length: 20 }, (_, i) => `domain\ta${i}\ta${i}.test\tfalse\ttxt_required`))]) {
+test('projection refuses framing, partial rows, extra fields, duplicate domain ownership and unsafe integers', () => {
+	for (const text of [state() + '\n\n', state().replaceAll('\n', '\r\n'), state().replace('result\tready', 'result\tdegraded'), state().replace('reason\t', 'reason\terror'), state().replace(String(now), '9007199254740992'), state().replace('false', '1'), state() + '\textra', state(['domain\tblog\tblog.example.test\tfalse']), state(['domain\tblog\tblog.example.test\tfalse\ttxt_required', 'domain\tshop\tblog.example.test\tfalse\ttxt_required']), state(Array.from({ length: 153 }, (_, i) => `domain\ta${i}\ta${i}.test\tfalse\ttxt_required`))]) {
 		expect(parseDomainsState(text).kind, text).toBe('invalid')
 	}
 	for (let count = 0; count < 4; count++) expect(parseDomainsState(state().split('\n').slice(0, count).join('\n')).kind).toBe('invalid')
@@ -60,3 +60,5 @@ test('an expired pending receipt remains an honest historical result, never rene
 	expect(parseDomainReceipt(JSON.stringify(receipt), request, now + 86401)).toEqual(invalid)
 	for (const clock of [NaN, Infinity, 0, -1]) expect(parseDomainReceipt(JSON.stringify(receipt), request, clock)).toEqual(invalid)
 })
+
+test('allows multiple globally unique custom domains for one App',()=>{const text=['schema\tajo.domains.state/v1','generated\t'+now,'result\tready','reason\t','domain\tblog\tone.test\ttrue\tactive','domain\tblog\ttwo.test\tfalse\ttxt_required'].join('\n');const parsed=parseDomainsState(text);expect(parsed.kind).toBe('ok');if(parsed.kind==='ok')expect(parsed.record.domains.map(row=>row.name)).toEqual(['one.test','two.test'])})

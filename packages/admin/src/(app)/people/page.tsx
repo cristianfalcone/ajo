@@ -107,7 +107,7 @@ const People: Stateful<PageArgs<Data>> = function* (args) {
 			<header class="flex items-start justify-between gap-4">
 				<div>
 					<TypographyH2 class="border-b-0">People</TypographyH2>
-					<TypographyMuted>Passkeys only — no passwords, no recovery email</TypographyMuted>
+					<TypographyMuted>Manage people and their access to Apps.</TypographyMuted>
 				</div>
 				<Button type="button" size="sm" set:onclick={toggle} disabled={mint.loading}>
 					{open ? 'Cancel' : 'Create invitation'}
@@ -119,7 +119,7 @@ const People: Stateful<PageArgs<Data>> = function* (args) {
 					<CardHeader>
 						<CardTitle>New invitation</CardTitle>
 						<CardDescription>
-							Single use, 24 hours. The token is shown once, right here; the row keeps only its hash.
+							Invite someone to join this server. Each invitation can be used once and expires in 24 hours.
 						</CardDescription>
 					</CardHeader>
 					<CardContent>
@@ -157,7 +157,7 @@ const People: Stateful<PageArgs<Data>> = function* (args) {
 									Team
 									{(args.data?.teams ?? []).length === 0 ? (
 										<TypographyMuted class="text-xs font-normal">
-											create a team below first — a developer is invited into one
+											Create a team first, then invite the developer to it.
 										</TypographyMuted>
 									) : (
 										<select id="invite-team" name="team" class={input} disabled={mint.loading}>
@@ -169,7 +169,7 @@ const People: Stateful<PageArgs<Data>> = function* (args) {
 								</label>
 							)}
 							<Button type="submit" size="sm" disabled={mint.loading}>
-								{mint.loading ? 'Minting…' : 'Mint token'}
+								{mint.loading ? 'Creating…' : 'Create invitation'}
 							</Button>
 						</form>
 						{mint.error && (
@@ -354,7 +354,7 @@ const People: Stateful<PageArgs<Data>> = function* (args) {
 															<button
 																type="button"
 																class="ml-1 opacity-70 hover:opacity-100"
-																aria-label={`Release ${app} from ${crew.name}`}
+																aria-label={`Remove ${app} access from ${crew.name}`}
 																disabled={release.loading}
 																set:onclick={() => void release.invoke({ team: crew.id, app })}
 															>×</button>
@@ -367,11 +367,11 @@ const People: Stateful<PageArgs<Data>> = function* (args) {
 														type="text"
 														placeholder="app name"
 														autocomplete="off"
-														aria-label={`Claim an App for ${crew.name}`}
+														aria-label={`Add an App to ${crew.name}`}
 														disabled={claim.loading}
 														class="h-7 w-28 rounded-md border border-input bg-transparent px-2 font-mono text-xs outline-none focus-visible:ring-2"
 													/>
-													<Button type="submit" size="sm" variant="outline" disabled={claim.loading}>Claim</Button>
+													<Button type="submit" size="sm" variant="outline" disabled={claim.loading}>Add app</Button>
 												</form>
 											</span>
 										</TableCell>

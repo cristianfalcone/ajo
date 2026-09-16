@@ -110,7 +110,7 @@ export type Detail = {
 	/** The host's public name, when the boot record carries one. The App's URL
 	 * is derived from it, never stored anywhere per App. */
 	site?: string
-	manageSecrets?: boolean
+	manageSettings?: boolean
 }
 
 const OPS = env.get('AJO_OPS_RESULT') ?? '/ajo/state/ops/last.tsv'
@@ -157,7 +157,7 @@ export async function page(req: Request): Promise<Detail> {
 		backups: scope.backups(backupsText === undefined ? { kind: 'missing' } : parseBackupState(backupsText), visible),
 		previews: scope.previews(previewsText === undefined ? { kind: 'missing' } : parsePreviewsState(previewsText), visible),
 		site: !req.token || req.token.subject === null ? site : undefined,
-		manageSecrets: (() => {
+		manageSettings: (() => {
 			try { auth.authorize(req, 'config:manage'); return domainApp(name) && Boolean(req.session) && !req.token && !/^\s*Bearer(?:\s|$)/i.test(req.headers.authorization ?? '') } catch { return false }
 		})(),
 	}

@@ -35,18 +35,18 @@ const { db } = await import('../src/data')
 await import('../src/wares')
 const operations = await import('../src/domain-ops')
 const auth = await import('ajo-kit-auth')
-const handler = await import('../src/(app)/domains/handler')
-const { default: wares } = await import('../src/(app)/domains/wares')
+const handler = await import('../src/(app)/apps/[name]/settings/domains/handler')
+const { default: wares } = await import('../src/(app)/apps/[name]/settings/domains/wares')
 const host = await import('ajo-admin-host')
 const res = () => ({ setHeader: vi.fn() }) as unknown as Response
-const base = (): Request => ({ path: '/domains', originalUrl: '/domains', method: 'POST', headers: {}, body: {}, query: {}, params: {}, track: vi.fn() }) as unknown as Request
+const base = (): Request => ({ path: '/apps/blog/settings/domains', originalUrl: '/apps/blog/settings/domains', method: 'POST', headers: {}, body: {}, query: {}, params: { name: 'blog' }, track: vi.fn() }) as unknown as Request
 const identity = async (req: Request) => { await auth.wares.session()(req, res(), vi.fn()); return req }
 const browser = async (user: number, body: unknown = {}, authorization?: string) => {
 	const plain = await auth.session.create(user)
 	const response = res()
 	auth.cookie.write(response, plain)
 	const cookie = String(vi.mocked(response.setHeader).mock.calls[0]![1]).split(';')[0]!
-	return identity({ ...base(), body, headers: { cookie, ...(authorization && { authorization }) } })
+	return identity({ ...base(), body, headers: { host: 'localhost:8080', cookie, ...(authorization && { authorization }) } })
 }
 const bearer = async (plain: string) => identity({ ...base(), path: '/api/probe', headers: { authorization: `Bearer ${plain}` } })
 let owner: number
@@ -64,8 +64,11 @@ afterAll(() => rmSync(dir, { recursive: true, force: true }))
 test('owner loader tracks host and joins only exact registered certificate names', async () => {
 	const req = await browser(owner)
 	const data = await handler.page(req)
-	expect(data.apps).toEqual(['blog', 'shop'])
+	expect(data.target).toBe('blog')
+	expect(data.defaultUrl).toBe('https://blog.canary.example.test')
+	expect(data.defaultServing).toBe(false)
 	expect(data.certs.map(row => row.name)).toEqual(['blog.test'])
+	expect(data.domains.kind === 'ok' && data.domains.record.domains.map(row => row.app)).toEqual(['blog'])
 	expect(data.operable).toBe(true)
 	expect(req.track).toHaveBeenCalledWith('host')
 	expect(JSON.stringify(data)).not.toContain('challenge')
@@ -112,6 +115,7 @@ test('submission writes one bounded tuple and redirects without claiming complet
 	expect(id).toMatch(/^[a-f0-9]{32}$/)
 	expect(readFileSync(fixture.wire, 'utf8')).toBe(`ajo.domain.request/v1\t${id}\tadd\tblog\tblog.test\n`)
 	expect([...query.keys()].sort()).toEqual(['app', 'domain', 'id', 'operation'])
+	expect(result.redirect).toMatch(/^\/apps\/blog\/settings\/domains\?/)
 	expect(result).not.toHaveProperty('topics')
 	const req = await browser(owner); req.query = Object.fromEntries(query)
 	const waiting = await handler.page(req)
@@ -122,7 +126,8 @@ test('submission writes one bounded tuple and redirects without claiming complet
 	expect((await handler.page(req)).receipt).toEqual({ kind: 'ok', record: receipt })
 	for (const key of ['app', 'domain', 'operation']) {
 		const value = key === 'app' ? 'shop' : key === 'domain' ? 'other.test' : 'check'
-		expect((await handler.page({ ...req, query: { ...req.query, [key]: value } })).receipt).toEqual({ kind: 'invalid' })
+		if (key === 'app') await expect(handler.page({ ...req, query: { ...req.query, [key]: value } })).rejects.toMatchObject({ status: 400 })
+		else expect((await handler.page({ ...req, query: { ...req.query, [key]: value } })).receipt).toEqual({ kind: 'invalid' })
 	}
 })
 
@@ -163,7 +168,22 @@ test('actions reject reserved namespaces, environments, injection, and unconfirm
 		{ operation: ['add'], app: 'blog', domain: 'blog.test' },
 		{ operation: 'remove', app: 'blog', domain: 'blog.test', confirm: 'other.test' },
 	]) await expect(handler.actions.request(await browser(owner, body))).rejects.toMatchObject({ status: 400 })
+	await expect(handler.actions.request(await browser(owner, { operation: 'add', app: 'shop', domain: 'shop.test' }))).rejects.toMatchObject({ status: 400 })
 	expect(host.writePipe).not.toHaveBeenCalled()
 	await handler.actions.request(await browser(owner, { operation: 'remove', app: 'blog', domain: 'blog.test', confirm: 'blog.test' }))
 	expect(readFileSync(fixture.wire, 'utf8')).toMatch(/\tremove\tblog\tblog.test\n$/)
+})
+
+
+test('the automatic address keeps its link during a failed renewal with existing material', async () => {
+	const file = join(dir, 'certs.tsv')
+	const original = readFileSync(file, 'utf8')
+	try {
+		for (const detail of ['acme_status_1', 'no_material']) {
+			writeFileSync(file, ['schema\tajo.certs.state/v1', 'generated\t1800000000', 'result\tready', 'reason\t',
+				`cert\tblog.canary.example.test\tfailed\t${detail}`].join('\n'))
+			const data = await handler.page(await browser(owner))
+			expect(data.defaultServing).toBe(detail !== 'no_material')
+		}
+	} finally { writeFileSync(file, original) }
 })

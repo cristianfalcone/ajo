@@ -98,10 +98,10 @@ describe('the loading frame', () => {
 	})
 })
 
-describe('the Secrets affordance', () => {
+describe('App settings navigation', () => {
 	test('renders only when the server authorized this browser session', () => {
-		expect(screen({ manageSecrets: true })).toContain('href="/apps/demo/secrets"')
-		expect(screen({ manageSecrets: false })).not.toContain('/apps/demo/secrets')
+		expect(screen({ manageSettings: true })).toContain('href="/apps/demo/settings/domains"')
+		expect(screen({ manageSettings: false })).not.toContain('/apps/demo/settings/domains')
 	})
 })
 
@@ -119,8 +119,8 @@ describe('the overview', () => {
 	test('an unreported name says so, and offers the log as the post-mortem', () => {
 		const html = screen({ apps: apps([]) })
 
-		expect(html).toContain('Not in the host inventory')
-		expect(html).toContain('post-mortem')
+		expect(html).toContain('not currently deployed')
+		expect(html).toContain('previous logs')
 	})
 
 	// The URL is derived from the registry's claim and the host's public name,
@@ -159,7 +159,7 @@ describe('the overview', () => {
 
 		expect(html).toContain('https://demo.canary.ajo.dev')
 		expect(html).not.toContain('href="https://demo.canary.ajo.dev"')
-		expect(html).toContain('arriving')
+		expect(html).toContain('Setting up HTTPS')
 	})
 
 	test('an issued name links again', () => {
@@ -176,7 +176,21 @@ describe('the overview', () => {
 		})
 
 		expect(html).toContain('href="https://demo.canary.ajo.dev"')
-		expect(html).not.toContain('arriving')
+		expect(html).not.toContain('Setting up HTTPS')
+	})
+
+	test('keeps the existing address after a failed renewal, but not before first issuance', () => {
+		for (const detail of ['acme_status_1', 'no_material']) {
+			const html = screen({ ports: registry(['port\tdemo\t8081']), site: 'canary.ajo.dev',
+				certs: { kind: 'ok', record: { generated: 1754500000, result: 'ready', reason: '', certs: [
+					{ name: 'demo.canary.ajo.dev', status: 'failed', detail },
+				] } } })
+			expect(html.includes('href="https://demo.canary.ajo.dev"')).toBe(detail !== 'no_material')
+			expect(html.includes('Setting up HTTPS')).toBe(detail === 'no_material')
+		}
+		const unknown = screen({ ports: registry(['port\tdemo\t8081']), site: 'canary.ajo.dev' })
+		expect(unknown).toContain('HTTPS status unavailable')
+		expect(unknown).not.toContain('Setting up HTTPS')
 	})
 
 	// The backup projection's word for this leaf: a verified archive with its
@@ -194,10 +208,10 @@ describe('the overview', () => {
 		expect(covered.kind).toBe('ok')
 
 		const html = screen({ backups: covered })
-		expect(html).toContain('last backup')
+		expect(html).toContain('Latest local backup')
 		expect(html).toContain('20 KiB')
 
-		expect(screen()).toContain('last backup')
+		expect(screen()).toContain('Latest local backup')
 	})
 
 	test('a failed backup attempt renders as a failure, not a dash', () => {
@@ -211,7 +225,7 @@ describe('the overview', () => {
 		].join('\n'))
 		expect(failing.kind).toBe('ok')
 
-		expect(screen({ backups: failing })).toContain('failed at')
+		expect(screen({ backups: failing })).toContain('Backup failure')
 	})
 
 	test('a degraded projection carries its reason verbatim', () => {
@@ -245,7 +259,7 @@ describe('the log panel is honest before it is useful', () => {
 		expect(html).toContain('>Overview<')
 		expect(html).toContain('>Logs<')
 		expect(html).toContain('>Data<')
-		expect(html).toContain('>Deploy<')
+		expect(html).toContain('>Versions<')
 		expect(html).not.toContain('167936')
 		expect(html).not.toContain('168 MB')
 	})

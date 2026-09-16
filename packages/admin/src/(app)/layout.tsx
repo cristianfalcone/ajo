@@ -15,11 +15,9 @@ import type { Shell } from './handler'
 // What does not correspond does not exist: a section the role cannot enter
 // never renders as a disabled item — it simply is not in the list.
 const SECTIONS: { href: string; label: string; icon: string; needs?: string }[] = [
-	{ href: '/', label: 'Host', icon: 'i-lucide-server size-4' },
-	{ href: '/tokens', label: 'Tokens', icon: 'i-lucide-key-round size-4' },
+	{ href: '/', label: 'Apps', icon: 'i-lucide-box size-4' },
 	{ href: '/people', label: 'People', icon: 'i-lucide-users size-4', needs: 'people:manage' },
-	{ href: '/domains', label: 'Domains', icon: 'i-lucide-globe size-4', needs: 'config:manage' },
-	{ href: '/config', label: 'Configuration', icon: 'i-lucide-settings size-4', needs: 'config:manage' },
+	{ href: '/config', label: 'Server settings', icon: 'i-lucide-settings size-4', needs: 'config:manage' },
 ]
 
 const Shell: Stateful<LayoutArgs<Shell>> = function* (args) {
@@ -55,7 +53,7 @@ const Shell: Stateful<LayoutArgs<Shell>> = function* (args) {
 								// catches up when the payload lands — the lag the review saw.
 								// SSR has no location and uses the loader's truth.
 								const here = globalThis.location?.pathname ?? data?.path ?? '/'
-								const active = here === section.href
+								const active = here === section.href || section.href === '/' && here.startsWith('/apps/')
 								return (
 									<a
 										key={section.href}
@@ -77,10 +75,10 @@ const Shell: Stateful<LayoutArgs<Shell>> = function* (args) {
 						<div class="mx-1 hidden h-5 w-px bg-border sm:block" aria-hidden="true" />
 						<Theme />
 						{data?.user && (
-							<span class="flex h-9 min-w-0 items-center gap-2 rounded-md px-3 text-sm font-medium text-muted-foreground">
+							<a href="/account/profile" aria-current={(globalThis.location?.pathname ?? data.path).startsWith('/account/') ? 'page' : undefined} class="flex h-9 min-w-0 items-center gap-2 rounded-md px-3 text-sm font-medium text-muted-foreground hover:bg-accent hover:text-accent-foreground">
 								<span class="i-lucide-user size-4 flex-none" aria-hidden="true" />
 								<span class="max-w-28 truncate sm:max-w-none">{data.user.name}</span>
-							</span>
+							</a>
 						)}
 						<form set:onsubmit={signout.submit} class="inline">
 							<Button type="submit" variant="ghost" size="icon" aria-label="Sign out" disabled={signout.loading}>
@@ -129,10 +127,9 @@ const Fresh: Stateful<{ beat?: number; step?: number }> = function* ({ beat, ste
 		const live = age <= (step ?? 5) * 2.5
 
 		yield (
-			<Chip variant={live ? 'success' : 'warning'}>
+			<Chip variant={live ? 'success' : 'warning'} title={`Updated ${age}s ago`}>
 				<span class={`size-1.5 rounded-full bg-current ${live ? 'animate-pulse' : ''}`} aria-hidden="true" />
-				{live ? 'live' : 'stale'}
-				<span class="tabular-nums">{age}s</span>
+				{live ? 'Live' : 'Connection delayed'}
 			</Chip>
 		)
 	}

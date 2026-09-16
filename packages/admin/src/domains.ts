@@ -22,8 +22,10 @@ export type DomainReceipt = DomainRequest & {
 export type ReceiptRecord = { kind: 'missing' | 'invalid' } | { kind: 'ok'; record: DomainReceipt }
 /** Owner-only route data; no environment values are projected. */
 export type DomainsData = {
+	target: string
+	defaultUrl?: string
+	defaultServing: boolean
 	domains: DomainsRecord
-	apps: string[]
 	certs: CertRow[]
 	operable: boolean
 	now: number
@@ -54,14 +56,14 @@ export const parseDomainsState = (text: string): DomainsRecord => {
 	const content = projection(text, DOMAINS_SCHEMA)
 	if (content.kind === 'invalid') return content
 	const reject = (): DomainsRecord => ({ kind: 'invalid', schema: DOMAINS_SCHEMA })
-	if (text.length > 16_384 || !Number.isSafeInteger(Number(content.header.generated)) ||
-		content.header.result !== 'ready' || content.header.reason !== '' || content.rows.length > 19) return reject()
+	if (text.length > 65_536 || !Number.isSafeInteger(Number(content.header.generated)) ||
+		content.header.result !== 'ready' || content.header.reason !== '' || content.rows.length > 152) return reject()
 	const domains: Domain[] = []
 	for (const line of content.rows) {
 		const [kind, app, name, active, detail, extra] = line.split('\t')
 		if (kind !== 'domain' || extra !== undefined || !domainApp(app) || !domainName(name) ||
 			!['true', 'false'].includes(active) || !DETAIL.test(detail ?? '') ||
-			domains.some(row => row.app === app || row.name === name)) return reject()
+			domains.some(row => row.name === name)) return reject()
 		domains.push({ app, name, active: active === 'true', detail })
 	}
 	return { kind: 'ok', record: { generated: Number(content.header.generated), domains } }

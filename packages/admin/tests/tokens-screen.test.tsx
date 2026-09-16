@@ -3,8 +3,8 @@
 import { render } from 'ajo'
 import { render as html } from 'ajo/html'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import Screen from '../src/(app)/tokens/page'
-import type { Data } from '../src/(app)/tokens/handler'
+import Screen from '../src/(app)/account/tokens/page'
+import type { Data } from '../src/(app)/account/tokens/handler'
 
 const id = 'a'.repeat(64)
 const data: Data = {

@@ -54,12 +54,13 @@ test('mounts are tested, not assumed: the absent state mount says absent', async
 	expect(by.get('/ajo/state/apps/apps.tsv')).toBe(false)
 })
 
-test('host-image facts render as not projected, never with invented values', async () => {
+test('editable settings precede closed technical details without placeholder features', async () => {
 	const data = await config.page({} as Request)
 	const html = render(<Screen params={{}} loading={false} data={data} />)
 
-	expect([...html.matchAll(/>not projected</g)].length).toBe(3)
-	expect(html).toContain('TLS authority')
+	expect(html).not.toContain('not projected')
+	expect(html.indexOf('Email notifications')).toBeLessThan(html.indexOf('<details'))
+	expect(html).not.toMatch(/<details[^>]*\sopen(?:[\s=>])/)
 	expect(html).toContain('>env<')
 	expect(html).toContain('>default<')
 	expect(html).toContain('>absent<')
@@ -80,10 +81,12 @@ test('the mail card renders the form, and the probe promises a real mail', async
 	const data = await config.page({} as Request)
 	const html = render(<Screen params={{}} loading={false} data={data} />)
 
-	expect(html).toContain('Alert mail')
+	expect(html).toContain('Email notifications')
 	expect(html).toContain('>Save<')
 	expect(html).toContain('Send a test mail')
-	expect(html).toContain('/ajo/data/mail.json')
+	expect(html).toContain('Sender')
+	expect(html).toContain('Recipient')
+	expect(html).toContain('Leave the API key blank')
 })
 
 test('the channel action refuses bad addresses with the reason, not a stack', async () => {

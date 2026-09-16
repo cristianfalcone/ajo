@@ -80,13 +80,15 @@ test('the topbar wears the person, the role, the section, and the stream health'
 	// The wordmark left the topbar on review: the sections are the identity.
 	expect(html).not.toContain('ajo-server</span>')
 	expect(html).toContain('aria-current="page"')
-	expect(html).toContain('>Host')
-	expect(html).toContain('href="/domains"')
+	expect(html).toContain('>Apps')
+	expect(html).not.toContain('href="/domains"')
+	expect(html).not.toContain('href="/tokens"')
+	expect(html).toContain('href="/account/profile"')
 	expect(html).toContain('Cris')
 	// The role stays in the payload for whoever needs it, but the topbar wears
 	// only the person: the sections already tell an owner from a developer.
 	expect(html).not.toContain('>owner<')
-	expect(html).toContain('>live')
+	expect(html).toContain('>Live')
 	expect(html).toContain('aria-label="Sign out"')
 	expect(html).toContain('aria-label="Theme"')
 	expect(html).toContain('SCREEN-CONTENT')
@@ -130,13 +132,13 @@ test('sign-out destroys the session row, not merely the cookie', async () => {
 test('token management remains reachable without current App grants', () => {
 	const html = render(
 		<Shell params={{}} loading={false}
-			data={{ user: { name: 'Dev', abilities: [] }, path: '/tokens', beat: 1, step: 5 }}>
+			data={{ user: { name: 'Dev', abilities: [] }, path: '/account/tokens', beat: 1, step: 5 }}>
 			TOKENS
 		</Shell>,
 	)
 
-	expect(html).toMatch(/href="\/tokens"[^>]*aria-current="page"/)
-	expect(html).toContain('>Tokens')
+	expect(html).toMatch(/href="\/account\/profile"[^>]*aria-current="page"/)
+	expect(html).toContain('>Dev<')
 	expect(html).not.toContain('href="/people"')
 	expect(html).not.toContain('href="/config"')
 	expect(html).not.toContain('href="/domains"')

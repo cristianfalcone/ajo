@@ -11,7 +11,7 @@ export const DOMAIN_RESULTS = join(dirname(FIFO), 'domains')
 
 /** Read the public projection with its protocol size bound. */
 export const domains = (): DomainsRecord => {
-	try { return parseDomainsState(readText(DOMAINS, { maxBytes: 16_384 })) }
+	try { return parseDomainsState(readText(DOMAINS, { maxBytes: 65_536 })) }
 	catch { return { kind: 'missing' } }
 }
 /** The domain control capability needs both the FIFO and private result mount. */

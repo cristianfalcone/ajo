@@ -55,7 +55,7 @@ database.connect(':memory:')
 const { db } = await import('../src/data')
 await import('../src/wares')
 const auth = await import('ajo-kit-auth')
-const tokens = await import('../src/(app)/tokens/handler')
+const tokens = await import('../src/(app)/account/tokens/handler')
 const scope = await import('../src/scope')
 const host = await import('../src/(app)/handler')
 const detail = await import('../src/(app)/apps/[name]/handler')
@@ -63,7 +63,7 @@ const { default: people } = await import('../src/(app)/people/wares')
 const { default: config } = await import('../src/(app)/config/wares')
 
 const response = () => ({ setHeader: vi.fn() }) as unknown as Response
-const request = (path = '/tokens', headers: Record<string, string> = {}, body: unknown = {}): Request => ({
+const request = (path = '/account/tokens', headers: Record<string, string> = {}, body: unknown = {}): Request => ({
 	path, originalUrl: path, method: 'POST', headers, body, params: {}, socket: {}, track: vi.fn(),
 }) as unknown as Request
 
@@ -79,7 +79,7 @@ const browser = async (user: number, body: unknown = {}, authorization?: string)
 	const res = response()
 	auth.cookie.write(res, plain)
 	const cookie = String(vi.mocked(res.setHeader).mock.calls[0]![1]).split(';')[0]!
-	return authenticate(request('/tokens', { cookie, ...(authorization && { authorization }) }, body))
+	return authenticate(request('/account/tokens', { cookie, ...(authorization && { authorization }) }, body))
 }
 
 const bearer = (plain: string) => authenticate(request('/api/probe', { authorization: `Bearer ${plain}` }))

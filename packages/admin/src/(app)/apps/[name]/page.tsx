@@ -1,6 +1,6 @@
 // The App detail screen: what the host reports about ONE App, and the log
-// conmon wrote for it. Two tabs as a pill group — the playa tabs family is
-// not admitted to the budget, and two buttons flipping generator state need
+// conmon wrote for it. Tabs as a pill group — the playa tabs family is
+// not admitted to the budget, and buttons flipping generator state need
 // no positioner. Every absence renders as the words for that absence; the
 // log is the App's own output, shown verbatim and never interpreted.
 
@@ -38,10 +38,10 @@ const rowOf = (data: Detail) =>
 	data.apps.kind === 'ok' ? data.apps.record.apps.find(app => app.name === data.name) : undefined
 
 const inventoryNote = (data: Detail) => {
-	if (data.apps.kind === 'missing') return 'No apps projection yet: the host has not written its first inventory.'
-	if (data.apps.kind === 'invalid') return `Unrecognized apps projection (${data.apps.schema || DASH}); the inventory is treated as absent.`
-	if (data.apps.record.result === 'degraded') return `The host apps projection is degraded: ${data.apps.record.reason || DASH}.`
-	if (!rowOf(data)) return 'Not in the host inventory: no container of this name is reported. If it was removed, the log below is its post-mortem.'
+	if (data.apps.kind === 'missing') return 'App status is not available yet. This page updates automatically.'
+	if (data.apps.kind === 'invalid') return 'The server returned an App status this panel could not read.'
+	if (data.apps.record.result === 'degraded') return `The server could not update the App list: ${data.apps.record.reason || DASH}.`
+	if (!rowOf(data)) return 'This App is not currently deployed. Its previous logs may still be available.'
 	return undefined
 }
 
@@ -422,7 +422,7 @@ const EnvironmentsPanel = ({ data, busy, run, remove }: {
 										<TableCell class={cell}>{expires === undefined ? DASH : stamp(expires)}</TableCell>
 										{data.operable && (
 											<TableCell class="text-right">
-												<span class="inline-flex gap-1.5">
+												<span class="inline-flex flex-wrap gap-1.5" aria-label="App sections">
 													{environment.row.state === 'running' ? (
 														<>
 															<Button type="button" size="sm" variant="outline" disabled={busy}
@@ -454,94 +454,35 @@ const EnvironmentsPanel = ({ data, busy, run, remove }: {
 
 const Overview = ({ data }: { data: Detail }) => {
 	const row = rowOf(data)
-	// The claim is the registry's, the name is the boot record's, and the URL
-	// is derived from the two — nothing per App stores one. Either half unknown
-	// renders an em dash, never a guessed address.
 	const port = data.ports.kind === 'ok' ? data.ports.record.ports.find(claim => claim.app === data.name)?.port : undefined
 	const url = urlOf(data.name, port, data.site)
-
-	return (
+	const link = port !== undefined && data.site ? linkStateOf(data.name, port, data.site, data.certs) : 'unknown'
+	const backup = data.backups.kind === 'ok' ? data.backups.record.backups.find(entry => entry.app === data.name) : undefined
+	return <div class="flex flex-col gap-6">
 		<Card>
-			<CardHeader>
-				<CardTitle>Reported</CardTitle>
-				<CardDescription>what the host apps projection and the port registry say about this name, rewritten once a minute</CardDescription>
-			</CardHeader>
-			<CardContent>
-				<Table>
-					<TableHeader>
-						<TableRow>
-							<TableHead>Field</TableHead>
-							<TableHead>Value</TableHead>
-						</TableRow>
-					</TableHeader>
-					<TableBody>
-						<TableRow>
-							<TableCell class={cell}>image</TableCell>
-							<TableCell class={`${cell} whitespace-normal break-all`}>{row?.image || DASH}</TableCell>
-						</TableRow>
-						<TableRow>
-							<TableCell class={cell}>state</TableCell>
-							<TableCell>{row ? <Chip variant={row.state === 'running' ? 'success' : 'outline'}>{row.state}</Chip> : DASH}</TableCell>
-						</TableRow>
-						<TableRow>
-							<TableCell class={cell}>status</TableCell>
-							<TableCell class={cell}>{row?.status || DASH}</TableCell>
-						</TableRow>
-						<TableRow>
-							<TableCell class={cell}>created</TableCell>
-							<TableCell class={cell}>{row?.created || DASH}</TableCell>
-						</TableRow>
-						<TableRow>
-							<TableCell class={cell}>memory</TableCell>
-							<TableCell class={cell}>{row?.rss === undefined ? DASH : `${bytesApprox(row.rss * 1024)} resident`}</TableCell>
-						</TableRow>
-						<TableRow>
-							<TableCell class={cell}>cpu time</TableCell>
-							{/* A total burned since start, never a rate: one sample cannot
-							    honestly rate, and the projection is one sample a minute. */}
-							<TableCell class={cell}>{row?.cpu === undefined ? DASH : duration(row.cpu / 100)}</TableCell>
-						</TableRow>
-						<TableRow>
-							<TableCell class={cell}>port</TableCell>
-							<TableCell class={cell}>{port === undefined ? DASH : String(port)}</TableCell>
-						</TableRow>
-						<TableRow>
-							<TableCell class={cell}>url</TableCell>
-							<TableCell class={cell}>
-								{(() => {
-									if (url === undefined || port === undefined || data.site === undefined) return DASH
-									// Same rule as the Apps table: the link goes live when the
-									// certs projection says the name serves; until then the
-									// URL is words, not a door.
-									return linkStateOf(data.name, port, data.site, data.certs) === 'arriving'
-										? <span>{url} <span class="italic text-muted-foreground">— arriving, not serving yet</span></span>
-										: <a href={url} class="underline-offset-4 hover:underline">{url}</a>
-								})()}
-							</TableCell>
-						</TableRow>
-						<TableRow>
-							<TableCell class={cell}>last backup</TableCell>
-							{/* The backup projection's row for this leaf: a verified
-							    archive with its epoch and size, the word for a failed
-							    attempt, or an em dash — a leaf the sweep has not
-							    reached is data in exactly one place, and the dash is
-							    that fact, not a decoration. */}
-							<TableCell class={cell}>
-								{(() => {
-									if (data.backups.kind !== 'ok') return DASH
-									const backup = data.backups.record.backups.find(entry => entry.app === data.name)
-									if (!backup) return DASH
-									return backup.status === 'ok'
-										? `${stamp(backup.taken)} · ${kib(backup.bytes)}`
-										: <span class="text-danger">failed at {stamp(backup.taken)}</span>
-								})()}
-							</TableCell>
-						</TableRow>
-					</TableBody>
-				</Table>
+			<CardHeader><CardTitle>App address</CardTitle><CardDescription>Available on this host, with custom domains in Settings.</CardDescription></CardHeader>
+			<CardContent class="flex flex-wrap items-center justify-between gap-4">
+				<p class="break-all font-mono text-sm">{url ?? 'Address not available yet'}</p>
+				{link === 'ready' ? <a href={url} target="_blank" rel="noopener noreferrer" class="text-sm font-medium underline underline-offset-4">Open app ↗</a>
+					: url && <span class="text-sm text-muted-foreground">{link === 'arriving' ? 'Setting up HTTPS' : 'HTTPS status unavailable'}</span>}
 			</CardContent>
 		</Card>
-	)
+		<div class="grid gap-4 sm:grid-cols-3">
+			<Card size="sm"><CardHeader><CardDescription>Status</CardDescription><CardTitle class="text-base">{row?.state ?? 'Not in inventory'}</CardTitle><TypographyMuted class="text-xs">{row?.status ?? 'No current server report'}</TypographyMuted></CardHeader></Card>
+			<Card size="sm"><CardHeader><CardDescription>Memory</CardDescription><CardTitle class="text-base">{row?.rss === undefined ? DASH : bytesApprox(row.rss * 1024)}</CardTitle></CardHeader></Card>
+			<Card size="sm"><CardHeader><CardDescription>Latest local backup</CardDescription><CardTitle class="text-base">{backup ? backup.status === 'ok' ? stamp(backup.taken) : 'Failed' : 'Not available'}</CardTitle>{backup?.status === 'ok' && <TypographyMuted class="text-xs">{kib(backup.bytes)}</TypographyMuted>}</CardHeader></Card>
+		</div>
+		<details class="rounded-lg border bg-card p-5">
+			<summary class="cursor-pointer text-sm font-medium">Technical details</summary>
+			<dl class="mt-4 grid gap-4 text-sm sm:grid-cols-2">
+				<div><dt class="text-muted-foreground">Image</dt><dd class="mt-1 break-all font-mono text-xs">{row?.image || DASH}</dd></div>
+				<div><dt class="text-muted-foreground">Port</dt><dd class="mt-1 font-mono text-xs">{port === undefined ? DASH : String(port)}</dd></div>
+				<div><dt class="text-muted-foreground">Created</dt><dd class="mt-1 font-mono text-xs">{row?.created || DASH}</dd></div>
+				<div><dt class="text-muted-foreground">CPU time</dt><dd class="mt-1 font-mono text-xs">{row?.cpu === undefined ? DASH : duration(row.cpu / 100)}</dd></div>
+				{backup?.status !== 'ok' && backup && <div><dt class="text-muted-foreground">Backup failure</dt><dd class="mt-1 font-mono text-xs">{stamp(backup.taken)}</dd></div>}
+			</dl>
+		</details>
+	</div>
 }
 
 // Tabs, controls, and the follow switch: all client state in one generator.
@@ -645,8 +586,8 @@ const Screen: Stateful<{ data: Detail }> = function* (args) {
 				)}
 				<Feedback
 					error={operate.error} pending={pending} done={done} app={data.name}
-					waiting="The host agent has the request; the result will land here with the next push."
-					confirmed="The host confirmed it."
+					waiting="Waiting for the server to confirm the change."
+					confirmed="Change completed."
 					dismiss={dismiss}
 				/>
 				{removing && (
@@ -661,19 +602,20 @@ const Screen: Stateful<{ data: Detail }> = function* (args) {
 				)}
 
 				<div class="flex flex-wrap items-center justify-between gap-2">
-					<span class="inline-flex gap-1.5">
-						<Button type="button" size="sm" variant={tab === 'overview' ? 'secondary' : 'ghost'}
+					<span class="inline-flex flex-wrap gap-1.5" aria-label="App sections">
+						<Button type="button" size="sm" variant={tab === 'overview' ? 'secondary' : 'ghost'} aria-pressed={tab === 'overview'}
 							set:onclick={() => show('overview')}>Overview</Button>
 						{grouped && (
-							<Button type="button" size="sm" variant={tab === 'environments' ? 'secondary' : 'ghost'}
+							<Button type="button" size="sm" variant={tab === 'environments' ? 'secondary' : 'ghost'} aria-pressed={tab === 'environments'}
 								set:onclick={() => show('environments')}>Environments</Button>
 						)}
-						<Button type="button" size="sm" variant={tab === 'logs' ? 'secondary' : 'ghost'}
+						<Button type="button" size="sm" variant={tab === 'logs' ? 'secondary' : 'ghost'} aria-pressed={tab === 'logs'}
 							set:onclick={() => show('logs')}>Logs</Button>
-						<Button type="button" size="sm" variant={tab === 'data' ? 'secondary' : 'ghost'}
+						<Button type="button" size="sm" variant={tab === 'data' ? 'secondary' : 'ghost'} aria-pressed={tab === 'data'}
 							set:onclick={() => show('data')}>Data</Button>
-						<Button type="button" size="sm" variant={tab === 'deploy' ? 'secondary' : 'ghost'}
-							set:onclick={() => show('deploy')}>Deploy</Button>
+						<Button type="button" size="sm" variant={tab === 'deploy' ? 'secondary' : 'ghost'} aria-pressed={tab === 'deploy'}
+							set:onclick={() => show('deploy')}>Versions</Button>
+						{data.manageSettings && <a href={`/apps/${data.name}/settings/domains`} class="inline-flex h-8 items-center rounded-md px-3 text-sm font-medium hover:bg-accent hover:text-accent-foreground">Settings</a>}
 					</span>
 					<span class="inline-flex flex-wrap items-center gap-1.5">
 						{tab === 'logs' && data.log.kind === 'ok' && (
@@ -681,7 +623,7 @@ const Screen: Stateful<{ data: Detail }> = function* (args) {
 								<input
 									type="search"
 									class="h-8 w-40 rounded-md border border-input bg-transparent px-2 font-mono text-sm outline-none focus-visible:ring-2"
-									placeholder="search retained"
+									placeholder="Search logs"
 									aria-label="Search the retained log lines"
 									set:oninput={(event: Event) => {
 										query = (event.currentTarget as HTMLInputElement).value
@@ -709,7 +651,7 @@ const Screen: Stateful<{ data: Detail }> = function* (args) {
 
 				{!follow && tab === 'logs' && (
 					<TypographyMuted class="text-xs">
-						Paused: the host keeps writing; this view holds what it showed when you paused. Resume to catch up.
+						Paused. Resume to see new entries.
 					</TypographyMuted>
 				)}
 
@@ -749,10 +691,6 @@ export default ({ data }: PageArgs<Detail>) => !data ? (
 						? 'one App on this host'
 						: <>an environment of{' '}
 							<a href={`/apps/${baseOf(data.name)}`} class="underline-offset-4 hover:underline">{baseOf(data.name)}</a></>}
-					{' '}· reads <TypographyInlineCode>/ajo/state/apps/apps.tsv</TypographyInlineCode>,{' '}
-					<TypographyInlineCode>{`/ajo/logs/${data.name}/ctr.log`}</TypographyInlineCode>,{' '}
-					<TypographyInlineCode>/ajo/state/data/data.tsv</TypographyInlineCode> and{' '}
-					<TypographyInlineCode>/ajo/state/ports/ports.tsv</TypographyInlineCode>
 				</TypographyMuted>
 			</div>
 			{(() => {
@@ -762,7 +700,6 @@ export default ({ data }: PageArgs<Detail>) => !data ? (
 					: null
 			})()}
 		</header>
-		{data.manageSecrets && <a href={`/apps/${data.name}/secrets`} class="self-start underline underline-offset-4">Manage secrets</a>}
 		<Screen data={data} />
 	</main>
 )

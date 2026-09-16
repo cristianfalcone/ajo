@@ -46,16 +46,16 @@ const Tokens: Stateful<PageArgs<Data>> = function* (args) {
 	for (args of this) {
 		if (!args.data) {
 			yield (
-				<main class="mx-auto flex max-w-6xl flex-col gap-6 px-6 py-8" aria-busy="true">
+				<section class="flex flex-col gap-6" aria-busy="true">
 					<Skeleton class="h-8 w-36" />
 					<Skeleton class="h-56" />
-				</main>
+				</section>
 			)
 			continue
 		}
 
 		yield (
-			<main class="mx-auto flex max-w-6xl flex-col gap-6 px-6 py-8">
+			<section class="flex flex-col gap-6">
 				<header>
 					<TypographyH2 class="border-b-0">Tokens</TypographyH2>
 					<TypographyMuted>Manage your own deployment credentials.</TypographyMuted>
@@ -153,7 +153,7 @@ const Tokens: Stateful<PageArgs<Data>> = function* (args) {
 						{revoke.error && <p class="mt-3 text-sm text-danger" role="alert">{revoke.error.message}</p>}
 					</CardContent>
 				</Card>
-			</main>
+			</section>
 		)
 	}
 }

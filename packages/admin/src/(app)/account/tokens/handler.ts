@@ -2,8 +2,9 @@ import * as auth from 'ajo-kit-auth'
 import { Failure, type ActionContext, type Head, type Request, type Response } from 'ajo-kit'
 import { maxLength, minLength, object, parse, pipe, string, trim } from 'ajo-kit/validate'
 import { env, readText } from 'ajo-admin-host'
-import { parseAppsState } from '../../apps'
-import { baseOf } from '../../group'
+import { parseAppsState } from '../../../apps'
+import { baseOf } from '../../../group'
+import { browser } from '../wares'
 
 const APP = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/
 const Create = object({
@@ -11,15 +12,6 @@ const Create = object({
 	app: pipe(string(), trim(), minLength(1), maxLength(32)),
 })
 const Revoke = object({ id: pipe(string(), minLength(64), maxLength(64)) })
-
-/** Token management belongs to the account's browser session, never a bearer. */
-export const browser = (req: Request) => {
-	auth.authorize(req)
-	if (!req.session || req.token || /^Bearer\s/i.test(req.headers.authorization ?? '')) {
-		throw new Failure(403, 'Use your browser session to manage tokens')
-	}
-	return req.user!.id
-}
 
 export type Data = {
 	apps: string[]
