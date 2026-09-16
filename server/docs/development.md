@@ -78,6 +78,12 @@ lock uses the network and changes inputs.lock; use it only for an intentional
 dependency refresh. verify checks the existing cache offline. Both validate
 signatures and the resulting package/toolchain inventory.
 
+Keep a verified copy of the exact signed repository indexes with the package
+cache and lock before removing a builder. Upstream `APKINDEX.tar.gz` files change
+in place; retaining package archives alone cannot reproduce an existing lock.
+An intentional input refresh must show its package changes and pass the same
+signature, offline verification, image and boot gates as a new build.
+
 ## Verification
 
 | Change | Required checks |
