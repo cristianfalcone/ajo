@@ -55,7 +55,7 @@ Management requires a browser session and refuses bearer credentials, including
 requests that also carry a cookie. Existing lifecycle actions still require
 `apps:operate`.
 
-The admin pins published `ajo-kit` 0.3.1, `ajo-kit-auth` 0.6.0 and
+The admin pins published `ajo-kit` 0.3.2, `ajo-kit-auth` 0.6.1 and
 `ajo-kit-mail` 0.3.0. Their registry integrities match the inspected release
 artifacts, and the workspace installs them with strict peer checks. Apply
 package and project migrations before starting the updated admin.

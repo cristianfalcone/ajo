@@ -52,8 +52,8 @@
   "dependencies": {
     "ajo": "0.1.35",
     "ajo-admin-host": "workspace:*",
-    "ajo-kit": "0.3.1",
-    "ajo-kit-auth": "0.6.0",
+    "ajo-kit": "0.3.2",
+    "ajo-kit-auth": "0.6.1",
     "ajo-kit-mail": "0.3.0",
     "ajo-ui-playa": "0.1.2",
     "better-sqlite3": "12.11.1",
@@ -62,7 +62,7 @@
   "devDependencies": {
     "@types/better-sqlite3": "7.6.13",
     "@types/node": "25.9.3",
-    "ajo-kit-server": "workspace:*",
+    "ajo-kit-server": "0.1.1",
     "happy-dom": "20.10.6",
     "typescript": "6.0.3",
     "unocss": "66.7.2",

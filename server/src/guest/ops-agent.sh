@@ -194,8 +194,18 @@ handle() {
 			publish "$id" "$verb" "$app" refused image_unknown
 			return 0
 		}
-		previous=$(podman inspect --format '{{.ImageName}}' "$app" 2>/dev/null) ||
-			previous=unknown
+		previous=$(podman inspect --format '{{.Image}}' "$app" 2>/dev/null) || {
+			publish "$id" "$verb" "$app" refused image_unavailable
+			return 0
+		}
+		previous=${previous#sha256:}
+		case $previous in
+			'' | *[!0-9a-f]*) publish "$id" "$verb" "$app" refused image_unavailable; return 0 ;;
+		esac
+		if [ "${#previous}" -ne 64 ] || ! podman image exists "$previous" 2>/dev/null; then
+			publish "$id" "$verb" "$app" refused image_unavailable
+			return 0
+		fi
 		mounts=$(podman inspect --format '{{range .Mounts}}{{.Source}} {{end}}' "$app" 2>/dev/null) ||
 			mounts=
 		ops_flag=
@@ -204,11 +214,45 @@ handle() {
 		esac
 		# Bare rm, never forced: a running container refuses it, so the only
 		# path to activate is stop first -- the same discipline as remove.
-		if command_output=$(timeout 60 podman rm "$app" 2>&1) &&
-			command_output=$(timeout 120 /usr/local/libexec/ajo/app-launch \
-				"$app" "localhost/$app:$arg" $ops_flag --unverified 2>&1)
-		then
-			publish "$id" "$verb" "$app" ok "$arg"
+		if command_output=$(timeout 60 podman rm "$app" 2>&1); then
+			activation_detail=launch_failed
+			activation_status=0
+			if command_output=$(timeout 120 /usr/local/libexec/ajo/app-launch \
+				"$app" "localhost/$app:$arg" $ops_flag --unverified 2>&1); then
+				activation_detail=update_required
+				command_output=$(timeout 30 doas /usr/local/libexec/ajo/app-domain \
+					verify "$app" --wait 9>&- 2>&1) || activation_status=$?
+			else
+				activation_status=$?
+			fi
+			if [ "$activation_status" -eq 0 ]; then
+				publish "$id" "$verb" "$app" ok "$arg"
+			else
+				# Restore the previous image when candidate readiness fails.
+				rollback_status=0
+				if podman container exists "$app" 2>/dev/null; then
+					timeout 60 podman stop "$app" >/dev/null 2>&1 || rollback_status=$?
+					if [ "$rollback_status" -eq 0 ]; then
+						timeout 60 podman rm "$app" >/dev/null 2>&1 || rollback_status=$?
+					fi
+				fi
+				if [ "$rollback_status" -eq 0 ]; then
+					timeout 120 /usr/local/libexec/ajo/app-launch "$app" "$previous" \
+						$ops_flag --unverified >/dev/null 2>&1 || rollback_status=$?
+				fi
+				if [ "$rollback_status" -eq 0 ] &&
+					! timeout 30 doas /usr/local/libexec/ajo/app-domain \
+						verify "$app" --wait 9>&- >/dev/null 2>&1; then
+					rollback_status=1
+					timeout 60 podman update --restart=no "$app" >/dev/null 2>&1 || true
+					timeout 60 podman stop "$app" >/dev/null 2>&1 || true
+				fi
+				if [ "$rollback_status" -eq 0 ]; then
+					publish "$id" "$verb" "$app" failed "${activation_detail}_rolled_back"
+				else
+					publish "$id" "$verb" "$app" failed "${activation_detail}_rollback_failed"
+				fi
+			fi
 		else
 			command_status=$?
 			command_detail=$(printf '%s' "$command_output" | tail -n 1 | tr -d '\t' | cut -c 1-120)
@@ -263,6 +307,21 @@ handle() {
 						lifecycle_status=$?
 					;;
 			esac
+			if [ "$lifecycle_status" -eq 0 ]; then
+				case $verb in
+					start | restart)
+						if ! timeout 30 doas /usr/local/libexec/ajo/app-domain \
+							verify "$app" --wait 9>&- >/dev/null 2>&1; then
+							lifecycle_status=1
+							command_output=update_required
+							shutdown_status=0
+							timeout 60 podman update --restart=no "$app" >/dev/null 2>&1 || shutdown_status=$?
+							timeout 60 podman stop "$app" >/dev/null 2>&1 || shutdown_status=$?
+							if [ "$shutdown_status" -ne 0 ]; then command_output=update_required_stop_failed; fi
+						fi
+						;;
+				esac
+			fi
 			if [ "$lifecycle_status" -ne 0 ]; then
 				command_detail=$(printf '%s' "$command_output" | tail -n 1 | tr -d '\t' | cut -c 1-160)
 				publish "$id" "$verb" "$app" failed "exit_${lifecycle_status} ${command_detail}"

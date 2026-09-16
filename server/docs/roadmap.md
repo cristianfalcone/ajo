@@ -110,7 +110,7 @@ The current source groups Domains and Secrets under App settings and moves
 personal tokens into Profile. The Apps overview emphasizes addresses, status and
 memory, with host diagnostics behind a details disclosure. Admin typecheck and
 574 tests pass; a separate fixture preview has passed desktop/mobile layout checks.
-The admin build uses 462,360 bytes of its 500,000-byte serving-JavaScript budget.
+The admin build uses 461,754 bytes of its 500,000-byte serving-JavaScript budget.
 
 The multiple-address update retains the generated address plus up to eight custom
 names, preserving the URL of each. The host supplies a bounded per-App origin
@@ -131,13 +131,16 @@ authenticated forms, cross-alias rejection and unknown Host rejection. The real
 site also serves pages and assets through its custom and generated addresses in
 the VM. These checks use local DNS and synthetic certificates, not public ACME.
 
-Starting, restarting and activating stored App versions still need the same
-runtime-compatibility gate; that reviewed change is prepared separately and is
-not part of this image. It remains a release blocker. Package versions, minimum
-peer requirements and consumer pins must also be coordinated before publication.
-This source update has not been published or deployed; the earlier single-domain
-public evidence does not establish its live acceptance. The public host also
-needs its wildcard DNS record verified before automatic addresses can be accepted.
+Starting, restarting and activating stored App versions now enforce the same
+runtime-compatibility contract. The lifecycle regression suite and complete
+Alpine host gate pass, including immutable-image rollback and reporting failed
+cleanup honestly. The coordinated releases `ajo-kit@0.3.2`, `ajo-kit-auth@0.6.1`
+and `ajo-kit-server@0.1.1` are published; anonymous registry downloads match the
+reviewed tarballs. Auth and the deployment plugin require kit `^0.3.2`.
+
+Public acceptance of this update remains pending. The earlier single-domain
+public evidence does not establish multiple-address acceptance; the host still
+needs its compatible artifacts and wildcard DNS record applied and verified.
 
 ### App secrets
 

@@ -4,12 +4,12 @@ The deployment plugin for an ajo-kit App on an ajo-server host.
 
 ## Install in an App
 
-Use `ajo-kit@0.2.1` or newer and install `ajo-kit-server` as a devDependency
+Use `ajo-kit@0.3.2` or newer and install `ajo-kit-server` as a devDependency
 in the App that will run the command:
 
 ~~~sh
-pnpm add ajo-kit@0.2.1
-pnpm add -D ajo-kit-server@0.1.0
+pnpm add ajo-kit@0.3.2
+pnpm add -D ajo-kit-server@0.1.1
 pnpm exec kit deploy --help
 ~~~
 
@@ -24,7 +24,8 @@ environment variable and the `/ajo/origin` filesystem root to the App's
 compiler descriptor. The host mounts a read-only directory there for every
 App, including Apps without custom domains. This supplies current request
 origins without changing the App's canonical `APP_URL`. Rebuild the App after
-updating the plugin. Running that artifact directly on the engine requires
+updating the plugin and use a host release that provides this mount. Running
+that artifact directly on the engine requires
 providing the same directory mount; ordinary `kit dev` does not.
 
 Use Node 22.18 or newer, Git with a named branch, and a working Podman build
@@ -50,7 +51,7 @@ compile the App first. Build the production artifact before deploying:
 pnpm exec kit build --compiler /absolute/path/to/ajo-engine-compiler
 ~~~
 
-`ajo-kit@0.2.1` creates the output parent directory on the first build.
+The build creates the output parent directory on the first run.
 
 Use an engine/compiler pair from the same verified release. The compiler writes
 `dist/ajo`; the App's `Containerfile` must include that artifact and the matching
@@ -92,7 +93,7 @@ successful `GET /` response for readiness.
 
 ## Token deployment
 
-Create an App-scoped deployment credential in the admin's `/tokens` screen and
+Create an App-scoped deployment credential in the admin's `/profile` screen and
 store its one-time value in a private file outside the build context. `--token`
 takes that file's path, not the credential itself. On POSIX systems restrict the
 file to its owner, for example with `chmod 600 /path/to/deployment-token`.

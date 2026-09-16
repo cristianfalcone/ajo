@@ -308,6 +308,7 @@ canary.test.sh
 deploy.test.sh
 app-boundary.test.sh
 app-deploy.test.sh
+ops.test.sh
 app-env.test.sh
 restart-apps.test.sh
 domains.test.sh

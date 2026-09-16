@@ -148,10 +148,13 @@ renewal uses the persistent port registry, so an absent container does not withd
 TLS. Public active state also checks the running origin configuration, routing
 and material. Activation probes the exact alias through ingress for the runtime's
 `X-Ajo-Origins: v1` acknowledgement. When any verified alias exists, deployment
-checks that capability once through the generated host before accepting the
-candidate; failure follows the existing deployment rollback. The acknowledgement
-identifies runtime support, not cryptographic attestation or continuous monitoring.
-Changes made outside the supported host flows can leave recorded state stale.
+checks that capability through the generated host before accepting the candidate;
+failure follows the existing deployment rollback. Start, restart and stored-version
+activation also wait for this check. An incompatible start or restart is stopped;
+failed activation attempts to restore the previous immutable image and checks it
+again. The acknowledgement identifies runtime support, not cryptographic
+attestation or continuous monitoring. Changes made outside the supported host
+flows can leave recorded state stale.
 
 The separate `ajo.domain.request/v1` FIFO schema accepts add, check and remove.
 Per-ID results and pending TXT challenges cross only the read-only `--ops` mount

@@ -1,6 +1,6 @@
 {
   "name": "ajo-kit-server",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "description": "Extends an ajo-kit App to work on an ajo-server host: kit deploy.",
   "kit": {
@@ -8,10 +8,14 @@
     "commands": "src/commands.ts",
     "engine": {
       "env": {
-        "optional": ["AJO_ORIGINS_FILE"]
+        "optional": [
+          "AJO_ORIGINS_FILE"
+        ]
       },
       "fs": {
-        "roots": ["/ajo/origin"]
+        "roots": [
+          "/ajo/origin"
+        ]
       }
     }
   },
@@ -44,5 +48,8 @@
   "homepage": "https://github.com/cristianfalcone/ajo-server/tree/master/packages/ajo-kit-server#readme",
   "publishConfig": {
     "access": "public"
+  },
+  "peerDependencies": {
+    "ajo-kit": "^0.3.2"
   }
 }

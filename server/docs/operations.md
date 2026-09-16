@@ -127,9 +127,12 @@ fails, the original container is restored and the edited host environment is
 shown as pending rather than applied. Correct the pending file and retry the
 normal deployment; do not edit deployment journals or retained containers.
 
-Activating an older image is a lifecycle action, not a readiness-checked
-deployment. It deliberately leaves configuration status unverified; use the
-normal deployment path to establish a new applied revision.
+Starting, restarting or activating a stored version checks runtime compatibility
+when the App has verified custom domains. An incompatible start or restart is
+stopped; failed activation attempts to restore and verify the previous immutable
+image. Inspect the correlated result before retrying. Activation still leaves
+configuration status unverified; use normal deployment to establish a new applied
+revision. Neither operation rolls back App data or database migrations.
 
 The admin also implements a separate, App-scoped upload and deployment API.
 A verified upload is submitted through `POST /api/uploads/:id/deploy`; its ID
