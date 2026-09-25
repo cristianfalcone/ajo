@@ -1,0 +1,241 @@
+@import '@fontsource-variable/fraunces/standard.css';
+@import '@fontsource-variable/fraunces/standard-italic.css';
+@import '@fontsource-variable/dm-sans/index.css';
+@import '@fontsource-variable/jetbrains-mono/index.css';
+
+/* Registered so light-dark() resolves once on :root; the wall keeps the page theme even inside dark-scheme regions. */
+@property --wall-1 { syntax: '<color>'; inherits: true; initial-value: #4d5a7c; }
+@property --wall-2 { syntax: '<color>'; inherits: true; initial-value: #36445f; }
+@property --wall-3 { syntax: '<color>'; inherits: true; initial-value: #27324b; }
+@property --wall-4 { syntax: '<color>'; inherits: true; initial-value: #1a2234; }
+@property --page { syntax: '<color>'; inherits: true; initial-value: #12151c; }
+
+/*
+ * Materials come from one photograph: a softly lit slate-blue wall, a satin
+ * champagne-gold wall rising across it, a navy carpet, a black suit (dark
+ * theme) and an ivory suit (light theme).
+ */
+:root {
+  color-scheme: light dark;
+
+  --font-display: 'Fraunces Variable', 'Iowan Old Style', Georgia, serif;
+  --font-body: 'DM Sans Variable', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono Variable', ui-monospace, 'SF Mono', Menlo, monospace;
+
+  --bg: light-dark(#f5efe6, #12151c);
+  --page: light-dark(#f5efe6, #12151c);
+  --bg-raised: light-dark(#fbf7f1, #181c25);
+  --bg-sunken: light-dark(#ece3d7, #0e1117);
+  --text: light-dark(#1b2335, #ede3d6);
+  --text-2: light-dark(#45506a, #b4bacb);
+  --text-3: light-dark(#5f6680, #8a91a8);
+  --accent: light-dark(#7b5f31, #e0cba4);
+  --link: light-dark(#2f4370, #e6d3b0);
+  --line: light-dark(rgb(27 35 53 / 0.11), rgb(237 227 214 / 0.09));
+  --line-strong: light-dark(rgb(27 35 53 / 0.2), rgb(237 227 214 / 0.16));
+  --focus: light-dark(#3a4c72, #e4d1b1);
+  --shadow: light-dark(rgb(40 46 66 / 0.14), rgb(0 0 0 / 0.5));
+
+  /* Satin gold: specular highlight, champagne body, bronze shadow. */
+  --gold-1: light-dark(#5b4628, #8a7552);
+  --gold-2: light-dark(#8b6d3f, #cdb68d);
+  --gold-3: light-dark(#c3a36a, #f6ecd8);
+  --gold-4: light-dark(#9a7a45, #d9c39c);
+  --gold-5: light-dark(#6c5430, #a88f68);
+  --gold-6: light-dark(#b39159, #ecdcbc);
+  --gilt: linear-gradient(105deg, var(--gold-1) 0%, var(--gold-2) 16%, var(--gold-3) 30%, var(--gold-4) 44%, var(--gold-5) 60%, var(--gold-6) 78%, var(--gold-1) 100%);
+  /* The mark: satin gold on the dark theme, navy ink on the light theme. */
+  --mark-1: light-dark(#34466c, #f7eedc);
+  --mark-2: light-dark(#1f2a44, #dcc69f);
+  --mark-3: light-dark(#141b2c, #a98f66);
+  --mark-4: light-dark(#2c3b5e, #efe1c3);
+
+  /* Button and plate gold stays champagne in both themes. */
+  --gilt-plate: linear-gradient(170deg, #f7eedb 0%, #e6d3ae 22%, #cdb58a 48%, #b59c73 66%, #d8c29b 84%, #efe2c4 100%);
+
+  /* The lit slate wall. */
+  --wall-1: light-dark(#8a92b0, #4d5a7c);
+  --wall-2: light-dark(#56638b, #36445f);
+  --wall-3: light-dark(#46547b, #27324b);
+  --wall-4: light-dark(#37446a, #1a2234);
+  --wall: radial-gradient(130% 110% at 88% -10%, var(--wall-1) 0%, var(--wall-2) 32%, var(--wall-3) 64%, var(--wall-4) 100%);
+  --on-wall: #f3eadf;
+  --on-wall-2: light-dark(#e3e6f0, #c3c9da);
+
+  /* Enamelled slate panels with a bevelled edge. */
+  --panel: linear-gradient(165deg, light-dark(#fdfbf7, #232a3a) 0%, light-dark(#f4eee5, #1b2130) 100%);
+  --panel-edge: inset 0 1px 0 light-dark(rgb(255 255 255 / 0.9), rgb(197 205 228 / 0.14)), inset 0 -1px 0 light-dark(rgb(27 35 53 / 0.08), rgb(0 0 0 / 0.35));
+  --panel-shadow: 0 1px 2px var(--shadow), 0 18px 40px -24px var(--shadow);
+
+  /* Code sits on navy carpet in both themes. */
+  --code-bg: linear-gradient(170deg, #1e2536 0%, #171c29 100%);
+  --code-text: #e4dccf;
+
+  --brush: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='600' height='300'%3E%3Cfilter id='b'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.03 1.1' numOctaves='2' seed='4' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0.4 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23b)'/%3E%3C/svg%3E");
+  --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' seed='9' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.5 0 0 0 0 0.55 0 0 0 0 0.7 0 0 0 0.35 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23g)'/%3E%3C/svg%3E");
+
+  --ease: cubic-bezier(0.22, 0.8, 0.24, 1);
+  --radius: 14px;
+  --gutter: clamp(20px, 5vw, 64px);
+  --measure: 1240px;
+}
+
+:root.light { color-scheme: light; }
+:root.dark { color-scheme: dark; }
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html {
+  background: var(--bg);
+  scroll-behavior: smooth;
+  scroll-padding-top: 96px;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: var(--bg);
+  color: var(--text);
+  font: 400 16px/1.65 var(--font-body);
+  font-optical-sizing: auto;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+h1, h2, h3, h4, p, figure, blockquote, ol, ul, dl, dd, pre { margin: 0; }
+ol, ul { padding: 0; }
+img, svg, video { display: block; max-width: 100%; }
+img { height: auto; }
+a { color: inherit; text-decoration: none; }
+button, input { font: inherit; color: inherit; }
+button { cursor: pointer; background: none; border: 0; padding: 0; }
+
+h1, h2, h3, h4 {
+  font-family: var(--font-display);
+  font-weight: 360;
+  font-variation-settings: 'opsz' 48;
+  line-height: 1.08;
+  letter-spacing: -0.012em;
+  text-wrap: balance;
+}
+
+em, i { font-style: italic; }
+p { text-wrap: pretty; }
+
+::selection { background: color-mix(in oklab, var(--gold-4) 55%, transparent); color: var(--text); }
+
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 3px;
+  border-radius: 6px;
+}
+[tabindex='-1']:focus { outline: none; }
+
+.wrap {
+  width: 100%;
+  max-width: calc(var(--measure) + 2 * var(--gutter));
+  margin-inline: auto;
+  padding-inline: var(--gutter);
+}
+
+.eyebrow {
+  font: 500 0.7rem/1.4 var(--font-body);
+  letter-spacing: 0.26em;
+  text-transform: uppercase;
+  color: var(--text-3);
+}
+
+/* Real gold on text: a metal gradient with a brushed sheen, clipped to glyphs. */
+.gilt {
+  background-image: var(--brush), var(--gilt);
+  background-size: 600px 300px, 220% 100%;
+  background-position: 0 0, 0% 50%;
+  background-blend-mode: soft-light, normal;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+}
+
+.gilt-sheen { animation: sheen 9s var(--ease) infinite alternate; }
+
+@keyframes sheen {
+  from { background-position: 0 0, 0% 50%; }
+  to { background-position: 0 0, 100% 50%; }
+}
+
+.button {
+  --lift: 0px;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.7em;
+  min-height: 46px;
+  padding: 0 1.35em;
+  border-radius: 999px;
+  font: 500 0.92rem/1 var(--font-body);
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  transition: transform 300ms var(--ease), box-shadow 300ms var(--ease), background-position 900ms var(--ease);
+  transform: translateY(var(--lift));
+}
+
+.button-gold {
+  color: #1f2638;
+  background-image: var(--brush), var(--gilt-plate);
+  background-size: 600px 300px, 100% 180%;
+  background-position: 0 0, 50% 0%;
+  background-blend-mode: soft-light, normal;
+  box-shadow:
+    inset 0 1px 0 rgb(255 250 238 / 0.85),
+    inset 0 -1px 0 rgb(90 70 40 / 0.45),
+    0 1px 1px rgb(40 30 15 / 0.25),
+    0 10px 24px -12px rgb(120 90 40 / 0.55);
+}
+
+.button-gold:hover { --lift: -1px; background-position: 0 0, 50% 100%; }
+
+.button-ghost {
+  color: inherit;
+  box-shadow: inset 0 0 0 1px currentColor;
+  opacity: 0.92;
+}
+
+.button-ghost:hover { --lift: -1px; opacity: 1; }
+
+.arrow { display: inline-block; transition: transform 300ms var(--ease); }
+a:hover > .arrow, button:hover > .arrow { transform: translateX(3px); }
+
+.visually-hidden {
+  position: absolute !important;
+  width: 1px; height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.skip-link {
+  position: fixed;
+  top: 12px;
+  left: 12px;
+  z-index: 100;
+  padding: 10px 16px;
+  border-radius: 999px;
+  background: var(--text);
+  color: var(--bg);
+  transform: translateY(-160%);
+  transition: transform 200ms var(--ease);
+}
+.skip-link:focus { transform: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

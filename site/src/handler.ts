@@ -1,7 +1,9 @@
 import type { Request } from 'ajo-kit'
-import { technologies } from './content'
 import { metadata } from './head'
 
 export const layout = (req: Request) => ({ path: req.path })
-export const page = () => ({ technologies })
-export const head = () => metadata('Ajo · Small pieces. Complete applications.', 'A lightweight stack for building, running and shipping web applications. Explore Ajo, Kit, Engine and Server.', '/')
+export const head = (req: Request) => metadata(
+  'Ajo — small pieces, a whole application',
+  'A UI library built on JavaScript generators, and a small platform around it: Ajo Kit for routes and data, Ajo Engine for sealed applications and Ajo Server for your own host.',
+  req.path,
+)

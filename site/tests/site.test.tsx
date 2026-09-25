@@ -1,66 +1,112 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import test from 'node:test'
+import type { Stateless } from 'ajo'
 import { render } from 'ajo/html'
-import { documents, guides, technologies } from '../src/content'
-import { search } from '../src/search'
-import Home from '../src/page'
-import Guide from '../src/docs/[slug]/page'
+import { docs, locate, sections } from '../src/docs/nav'
+import { excerpt, rank } from '../src/docs/search'
+import { highlight, type Language } from '../src/components/highlight'
+import { technologies, packages } from '../src/platform'
 import { metadata } from '../src/head'
+import Home from '../src/page'
+import Technology from '../src/technology/[name]/page'
 
-test('all public guide routes and on-page links have unique destinations', () => {
-  const routes = new Set(['/', '/docs', ...technologies.map(item => `/technology/${item.slug}`), ...guides.map(item => `/docs/${item.slug}`)])
-  assert.equal(routes.size, 17)
-  for (const guide of guides) {
-    assert.equal(new Set(guide.sections.map(section => section.id)).size, guide.sections.length)
-    assert.ok(guide.sections.length >= 3)
-    for (const section of guide.sections) for (const link of section.links ?? []) {
-      if (!link.href.startsWith('/')) continue
-      const [path, fragment] = link.href.split('#')
-      assert.ok(routes.has(path), link.href)
-      if (fragment) assert.ok(guides.find(item => `/docs/${item.slug}` === path)?.sections.some(item => item.id === fragment), link.href)
+const root = new URL('../', import.meta.url)
+const routes = new Set(['/', ...technologies.map(tech => `/technology/${tech.slug}`), ...docs.map(doc => doc.href)])
+
+const page = async (href: string) => (await import(new URL(`src${href}/page.tsx`, root).href)).default as Stateless
+const ids = (html: string) => [...html.matchAll(/\sid="([^"]+)"/g)].map(match => match[1])
+const links = (html: string) => [...html.matchAll(/\shref="(\/[^"]*)"/g)].map(match => match[1])
+
+test('every documentation entry has a page, a unique route and a place in the sitemap', () => {
+  assert.equal(new Set(docs.map(doc => doc.href)).size, docs.length)
+  for (const doc of docs) assert.ok(existsSync(new URL(`src${doc.href}/page.tsx`, root)), doc.href)
+  for (const section of sections) assert.ok(section.pages.length)
+  const sitemap = readFileSync(new URL('public/sitemap.xml', root), 'utf8')
+  const listed = [...sitemap.matchAll(/<loc>https:\/\/ajo\.dev([^<]*)<\/loc>/g)].map(match => match[1])
+  assert.deepEqual(new Set(listed), routes)
+})
+
+test('pagination follows reading order', () => {
+  assert.equal(locate('/docs')?.previous, undefined)
+  assert.equal(locate('/docs/start')?.previous?.href, '/docs')
+  assert.equal(locate('/docs/start/')?.doc.href, '/docs/start')
+  assert.equal(locate('/nowhere'), undefined)
+  assert.equal(locate(docs.at(-1)!.href)?.next, undefined)
+})
+
+test('documentation pages render on the server with unique ids and working internal links', async () => {
+  const rendered = new Map<string, string>()
+  for (const doc of docs) rendered.set(doc.href, render(<>{(await page(doc.href))({})}</>))
+  for (const [href, html] of rendered) {
+    const prose = html.replace(/<pre[\s\S]*?<\/pre>/g, '')
+    const glued = prose.match(/[\w.,;:)]<(code|a|strong|em)[ >]|<\/(code|a|strong|em)>[A-Za-z(]|<code> /)
+    assert.equal(glued, null, `${href} drops a space around an inline tag near “${glued && prose.slice(Math.max(0, glued.index! - 30), glued.index! + 30)}”`)
+    const found = ids(html)
+    assert.equal(new Set(found).size, found.length, `duplicate id on ${href}`)
+    assert.ok(/<h2 id="/.test(html), `${href} has sections`)
+    for (const link of links(html)) {
+      const [path, fragment] = link.split('#')
+      if (path.startsWith('/api/') || path.startsWith('/art/')) continue
+      assert.ok(routes.has(path || href), `${href} links to missing ${link}`)
+      if (fragment) {
+        const target = rendered.get(path || href)
+        if (target) assert.ok(ids(target).includes(fragment), `${href} links to missing #${fragment} on ${path || href}`)
+      }
     }
   }
-  const sitemap = readFileSync(new URL('../public/sitemap.xml', import.meta.url), 'utf8')
-  const locations = [...sitemap.matchAll(/<loc>https:\/\/ajo\.dev([^<]*)<\/loc>/g)].map(match => match[1])
-  assert.deepEqual(new Set(locations), routes)
 })
 
-test('search handles whitespace, case, multiple words and unmatched input', () => {
-  const index = documents()
-  assert.equal(search(index, '   ').length, 11)
-  assert.ok(search(index, ' SQlite ').some(item => item.slug === 'data'))
-  assert.ok(search(index, 'scoped TOKENS').some(item => item.slug === 'auth'))
-  assert.equal(search(index, 'sqlite definitely-not-an-ajo-term').length, 0)
-  assert.equal(search(index, '<script>alert(1)</script>').length, 0)
-})
-
-test('landing and guides render useful content before browser JavaScript', () => {
-  const landing = render(<Home data={{ technologies }} params={{}} loading={false} />)
-  assert.match(landing, /Small pieces\./)
-  assert.match(landing, /\/images\/layers.webp/)
-  assert.match(landing, /aria-label="Platform layers"/)
-  for (const tech of technologies) assert.ok(landing.includes(`/technology/${tech.slug}`))
-  for (const guide of guides) {
-    const html = render(<Guide data={{ guide }} params={{ slug: guide.slug }} loading={false} />)
-    assert.match(html, /<h1/)
-    assert.ok(html.includes(guide.title))
-    assert.ok(html.includes('aria-label="On this page"'))
-    for (const section of guide.sections) assert.ok(html.includes(`id="${section.id}"`))
+test('the landing and chapters render before JavaScript', () => {
+  const landing = render(<Home />)
+  assert.match(landing, /Small pieces,/)
+  assert.match(landing, /lanterns lit/)
+  for (const tech of technologies) assert.ok(landing.includes(`id="${tech.slug}"`), tech.slug)
+  for (const item of packages) assert.ok(landing.includes(item.name), item.name)
+  for (const tech of technologies) {
+    const html = render(<Technology data={{ slug: tech.slug }} params={{ name: tech.slug }} loading={false} />)
+    assert.ok(html.includes(`>${tech.name}</h1>`), tech.slug)
+    for (const [, , href] of tech.features) assert.ok(routes.has(href.split('#')[0]), href)
   }
 })
 
-test('documentation code is escaped as text and keeps real line breaks', () => {
-  const guide = guides.find(item => item.slug === 'getting-started')!
-  const html = render(<Guide data={{ guide }} params={{}} loading={false} />)
-  assert.match(html, /(?:&lt;|&#60;)script/)
-  assert.ok(!html.includes('<script src="/src/client"'))
-  assert.ok(guide.sections[0].code?.text.includes('\ncd hello-ajo\n'))
+test('code is highlighted without losing or reordering a character', () => {
+  const samples: [Language, string][] = [
+    ['tsx', `const A: Stateful<{ n: number }> = function* () {\n  let x = 1 // note\n  for (const { n } of this) yield <b class="k" set:onclick={() => this.next(() => x += n)}>{x} {'<'}</b>\n}`],
+    ['ts', 'export async function page(req: Request) { return { n: 1.5, s: `a${1}b` } }'],
+    ['sh', 'NODE_ENV=production pnpm exec kit build --compiler ./x # seal\ncd app && pnpm dev'],
+    ['json', '{ "type": "module", "n": 3, "ok": true, "list": [null] }'],
+    ['html', '<!DOCTYPE html>\n<div id="root"><!-- ssr:root --></div>'],
+  ]
+  for (const [lang, code] of samples) {
+    const tokens = highlight(code, lang)
+    assert.equal(tokens.map(([, text]) => text).join(''), code, lang)
+  }
+  const tsx = highlight(samples[0][1], 'tsx')
+  assert.ok(tsx.some(([kind, text]) => kind === 'tok-k' && text === 'function'))
+  assert.ok(tsx.some(([kind, text]) => kind === 'tok-c' && text === '// note'))
+  assert.ok(tsx.some(([kind, text]) => kind === 'tok-a' && text === 'set:onclick'))
+  assert.ok(!tsx.some(([kind, text]) => kind === 'tok-g' && text === '<{'), 'generics are not tags')
 })
 
-test('page metadata uses one canonical URL and a specific description', () => {
-  const head = metadata('Routes · Ajo Docs', 'Build your first route.', '/docs/kit')
-  assert.equal(head.title, 'Routes · Ajo Docs')
-  assert.deepEqual(head.link, [{ rel: 'canonical', href: 'https://ajo.dev/docs/kit' }])
-  assert.ok(head.meta?.some(item => 'name' in item && item.name === 'description' && item.content === 'Build your first route.'))
+test('search needs every word and prefers headings', () => {
+  const entries = [
+    { href: '/a', page: 'Routing', section: 'Ajo Kit', text: 'Pages and layouts follow files.' },
+    { href: '/b#layouts', page: 'Project setup', section: 'Ajo Kit', heading: 'Layouts', text: 'A layout wraps pages.' },
+    { href: '/c', page: 'Mail', section: 'Packages', text: 'Deliver messages.' },
+  ]
+  assert.deepEqual(rank(entries, '   '), [])
+  assert.equal(rank(entries, 'LAYOUTS')[0].href, '/b#layouts')
+  assert.deepEqual(rank(entries, 'layouts files').map(entry => entry.href), ['/a'])
+  assert.deepEqual(rank(entries, 'layouts nowhere-at-all'), [])
+  assert.equal(excerpt('alpha beta gamma delta', 'alpha', 12), 'alpha beta…')
+  const long = `${'word '.repeat(30)}needle and the rest`
+  assert.ok(excerpt(long, 'needle').startsWith('…word needle') || excerpt(long, 'needle').startsWith('…word word'))
+})
+
+test('metadata has one canonical URL without a trailing slash', () => {
+  const head = metadata('Routing · Ajo Kit docs', 'Pages and layouts.', '/docs/kit/routing/')
+  assert.deepEqual(head.link, [{ rel: 'canonical', href: 'https://ajo.dev/docs/kit/routing' }])
+  assert.deepEqual(metadata('Ajo', 'x', '/').link, [{ rel: 'canonical', href: 'https://ajo.dev/' }])
+  assert.ok(head.meta?.some(item => 'name' in item && item.name === 'description' && item.content === 'Pages and layouts.'))
 })

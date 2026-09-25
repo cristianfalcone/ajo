@@ -15,24 +15,25 @@
     "build": "kit build",
     "artifact": "kit build --compiler ajo-engine-compiler",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test tests/*.test.tsx",
+    "test": "tsx --import ./tests/register.mjs --test tests/*.test.tsx",
     "test:browser": "tsx tests/browser.ts",
     "deploy": "kit deploy --name ajo-site"
   },
   "dependencies": {
     "ajo": "0.1.35",
+    "ajo-cloves": "0.1.2",
     "ajo-kit": "0.3.2",
-    "ajo-ui-playa": "0.1.2"
+    "ajo-ui": "0.1.2"
   },
   "devDependencies": {
-    "@fontsource/cormorant-garamond": "5.3.0",
-    "@fontsource/dm-sans": "5.3.0",
+    "@fontsource-variable/dm-sans": "5.3.0",
+    "@fontsource-variable/fraunces": "5.3.0",
+    "@fontsource-variable/jetbrains-mono": "5.3.0",
     "@types/node": "25.9.3",
     "ajo-kit-server": "0.1.1",
     "playwright": "1.58.2",
     "tsx": "4.22.4",
     "typescript": "6.0.3",
-    "unocss": "66.7.2",
     "vite": "8.0.16"
   },
   "license": "ISC"

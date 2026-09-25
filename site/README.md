@@ -1,6 +1,6 @@
 # ajo.dev
 
-Independent public Ajo website: a dark editorial landing, four technology pages and practical guides. Built with the published Ajo UI library, Ajo Kit, Playa and UnoCSS. Production runs on Ajo Engine inside an Ajo Server App. Node is a development/build/test host.
+Independent public Ajo website: a storybook landing, four technology chapters and the documentation for Ajo, Ajo Kit, the package ecosystem, Ajo Engine and Ajo Server. Built with the published Ajo UI library, Ajo Kit, `ajo-ui` (dialog, command search, tabs) and `ajo-cloves`, with the site's own CSS. Production runs on Ajo Engine inside an Ajo Server App. Node is a development/build/test host.
 
 ## Develop
 
@@ -13,7 +13,7 @@ pnpm dev
 
 The default development URL is `http://localhost:5173`. Use `pnpm exec kit dev -p 5187` for another port. After changing Vite configuration or modules imported by route handlers, restart `kit dev` to refresh its server module snapshot. Route files themselves reload during development.
 
-The root layout imports the application CSS and `virtual:uno.css`. It is the single owner of styles in both development and production. Vite's dependency optimizer excludes `ajo-kit/client` because the published client entry has virtual route imports. No sibling repository or source alias is used.
+The root layout imports the stylesheets and exports `pending`, so client navigation keeps the previous page until the next route's data arrives and then reconciles the DOM in place. Vite's dependency optimizer excludes `ajo-kit/client` because the published client entry has virtual route imports. No sibling repository or source alias is used.
 
 ## Verify
 
@@ -23,9 +23,9 @@ pnpm test
 pnpm build
 ```
 
-`pnpm test:browser` checks a running server at `http://127.0.0.1:5173` with Playwright. It requires a compatible browser installed by the operator. Set `AJO_SITE_URL` for another origin and `AJO_SITE_EVIDENCE` for a result directory. For an existing Playwright browser server, `AJO_BROWSER_STATE` points to a private JSON file with `wsEndpoint`; that state is not part of the project.
+`pnpm test` renders every route on the server and checks the documentation registry against its page files and the sitemap, unique heading ids, every internal link and `#fragment`, lossless syntax highlighting, search ranking and canonical metadata. A small loader hook (`tests/register.mjs`) lets Node import Vite's `?raw` modules.
 
-The suite checks all 17 routes, SSR, titles and canonical links, client navigation, history, search, copy, anchors, 404s, reduced motion, keyboard entry and responsive overflow. Unit tests check guide destinations, search behavior, SSR content and escaped code. Browser screenshots are local evidence, not website assets.
+`pnpm test:browser` checks a running server at `http://127.0.0.1:5173` with Playwright: every route, 404s, DOM persistence across client navigation, keyboard search, the live landing component, the persisted theme, the phone menu, overflow and the skip link. Set `AJO_SITE_URL` for another origin and `AJO_SITE_EVIDENCE` for a result directory. Point `AJO_BROWSER_CDP` at a Chrome DevTools endpoint, or `AJO_BROWSER_STATE` at a private JSON file with a Playwright `wsEndpoint`, to use an existing browser; neither is part of the project.
 
 ## Build and run the native artifact
 
@@ -48,6 +48,8 @@ NODE_ENV=production HOST=127.0.0.1 PORT=8080 APP_URL=http://localhost:8080 \
 ```
 
 `pnpm artifact` is the same build when `ajo-engine-compiler` is already on PATH. The runtime and compiler must come from the same verified release. This public site has no database, migrations, auth or outgoing mail; no writable App data directory or secret is needed by its code.
+
+Because the site installs `ajo-kit-server`, its descriptor also declares the `/ajo/origin` filesystem root and the optional `AJO_ORIGINS_FILE` variable. An Ajo Server host mounts that directory read-only for every App. A direct run needs the same directory to exist, for example inside a disposable container; the engine refuses to start with an unavailable declared root. Set `APP_URL` to the exact origin you open in the browser, because the runtime checks the request host against it.
 
 ## Package and deploy
 
@@ -74,20 +76,20 @@ The command needs Podman and an App-scoped `apps:deploy` token. It does not comp
 
 ## Content and artwork
 
-`src/content.ts` owns the guides, source references and technology descriptions. Their search index derives from the same guide text. New guides need a matching `public/sitemap.xml` entry; the test checks the sitemap against the route inventory. Runtime capability limits and recovery status are explained in the relevant operation guides.
+`src/platform.ts` owns the four technologies and the package list. `src/docs/nav.ts` is the single registry of documentation pages: the sidebar, titles, metadata, pagination and search derive from it, and each entry's content lives in `src/docs/<path>/page.tsx`. `GET /api/docs` builds the search index by rendering those same pages with `ajo/html`. New pages need a matching `public/sitemap.xml` entry; the test checks it.
 
 Reference documentation:
 
 - Ajo `README.md` and `LLMs.md`: generator lifecycle, JSX, rendering and cloves.
-- Ajo Kit public package READMEs: routing, actions, data, auth, mail, cloves, UI and Playa.
-- Ajo Engine `README.md`, `docs/artifact.md` and native package READMEs: sealed graph, matching pins and verified native platforms.
-- Ajo Server `README.md` and `packages/ajo-kit-server/README.md`: container/deploy commands, host expectations and recovery limits.
+- Ajo Kit public package READMEs and `ai/architecture.md`: routing, loaders, actions, data, live updates, auth, mail, cloves, UI and Playa.
+- Ajo Engine `README.md`, `docs/` and native package READMEs: sealed artifact, runtime surface, security and verified platforms.
+- Ajo Server `README.md`, `docs/` and `packages/ajo-kit-server/README.md`: host, deployment and recovery limits.
 
-Public guides link directly to their full repository references.
+Every documentation page links to the repository document it is based on.
 
-The generated storybook illustrations live in `public/images/`: `layers.webp` represents the UI, framework, engine and server; `road.webp` accompanies the documentation. WebP delivery preserves the original dimensions and alpha.
+The painted illustrations and the mascot live in `public/art` as WebP with alpha, resized to twice their largest display size. The original generated PNGs and the prompts that produced them are kept in `art/originals`, outside the build. The mark (`src/components/logo.tsx`) and the favicon are vector drawings of the same face. `public/og.jpg` is the social card.
 
-Cormorant Garamond and DM Sans are self-hosted through exact `@fontsource` packages under SIL Open Font License 1.1. No remote font, analytics or search service is contacted by the website. Their font licenses are served in `/licenses/`.
+Fraunces, DM Sans and JetBrains Mono are self-hosted through exact `@fontsource-variable` packages under the SIL Open Font License 1.1; their licenses are served in `/licenses/`. The website contacts no remote font, analytics or search service.
 
 ## License
 

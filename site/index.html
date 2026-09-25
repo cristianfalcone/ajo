@@ -1,10 +1,19 @@
 <!DOCTYPE html>
-<html lang="en" class="dark">
+<html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="theme-color" content="#211e1b">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f5efe6">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#12151c">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <script>
+    try {
+      const mode = localStorage.getItem('theme')
+      if (mode === 'light' || mode === 'dark') document.documentElement.classList.add(mode)
+    } catch {}
+  </script>
   <!-- ssr:head -->
 </head>
 <body>

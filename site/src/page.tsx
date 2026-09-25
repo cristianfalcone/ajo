@@ -1,65 +1,244 @@
-import type { PageArgs } from 'ajo-kit'
-import Button from 'ajo-ui-playa/button'
-import type { technologies } from './content'
+import type { Stateless } from 'ajo'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from 'ajo-ui/tabs'
+import { Art, Dune, Stars } from './components/art'
+import Code from './components/code'
+import Install from './components/install'
+import { Lanterns } from './components/lanterns'
+import lanterns from './components/lanterns.tsx?raw'
+import { packages, technologies, type Technology } from './platform'
 
-const trails = [
-  ['Your first route', 'getting-started'],
-  ['UI and components', 'ajo'],
-  ['Routes and data', 'kit'],
-  ['Runtime and permissions', 'engine'],
-  ['Deploy and operate', 'server'],
-]
+const [ajo, kit, engine, server] = technologies
 
-export default ({ data }: PageArgs<{ technologies: typeof technologies }>) => (
-  <div class="landing wrap">
-    <section class="hero" aria-labelledby="welcome">
-      <div class="hero-copy">
-        <p class="eyebrow">A more considered web</p>
-        <h1 id="welcome" tabIndex={-1}>Small pieces.<br />Complete applications.</h1>
-        <p class="lead">A lightweight stack for building, running,<br class="desktop-break" /> and shipping web applications.</p>
-        <div class="actions">
-          <Button as="a" href="/docs" size="none" class="pill">Read the docs <span aria-hidden="true">→</span></Button>
-          <a href="#platform" class="text-link">Explore the stack</a>
+export default () => (
+  <div class="landing">
+    <Hero />
+    <Map />
+    <Chapter tech={ajo} facts={[
+      ['In-place reconciliation', 'Keys, memo and skip give you control; the rest of the DOM is updated where it stands.'],
+      ['Server rendering', 'ajo/html renders the same components to a string, or chunk by chunk through a callback.'],
+      ['Cloves', 'Shared behavior is a plain function of the component host. No hook rules.'],
+    ]}>
+      <figure class="demo">
+        <div class="demo-stage" aria-label="A live Ajo component">
+          <Lanterns attr:class="demo-lanterns" />
         </div>
-        <p class="margin-note">A longer road<br />for a brighter web.</p>
-      </div>
-      <figure class="hero-art">
-        <img src="/images/layers.webp" width="1024" height="1536" alt="Four engraved layers: interface windows, connected framework modules, an execution mechanism and server equipment." fetchpriority="high" />
-        <ol class="layer-labels" aria-label="Platform layers">
-          <li>Ajo</li><li>Ajo Kit</li><li>Ajo Engine</li><li>Ajo Server</li>
-        </ol>
+        <Code code={lanterns} lang="tsx" title="lanterns.tsx — running right here" />
+        <figcaption class="demo-note">This component is the one rendered above, imported from the site’s own source. Its browser runtime, ajo 0.1.35, is 4.5 KB minified.</figcaption>
       </figure>
-    </section>
-    <section id="platform" class="platform" aria-label="The four layers of Ajo">
-      {data?.technologies.map(tech => (
-        <a class="layer" href={`/technology/${tech.slug}`} key={tech.slug}>
-          <span class="layer-number">{tech.number}</span>
-          <h2>{tech.name}</h2>
-          <p class="layer-role">{tech.role}</p>
-          <p>{tech.description}</p>
-          <span class="layer-arrow" aria-hidden="true">↗</span>
-        </a>
-      ))}
-    </section>
-    <section class="journey" aria-labelledby="journey-title">
-      <div class="journey-copy">
-        <p class="eyebrow">Documentation</p>
-        <h2 id="journey-title">From the first route<br />to your own server.</h2>
-        <p>Clear, practical guides to help you build, ship,<br class="desktop-break" /> and grow with Ajo, at your own pace.</p>
-        <nav class="trails" aria-label="Documentation trails">
-          {trails.map(([label, slug]) => <a key={slug} href={`/docs/${slug}`}>{label}<span aria-hidden="true">→</span></a>)}
-        </nav>
-        <p class="margin-note">Same tools.<br />A wider tomorrow.</p>
-      </div>
-      <img class="journey-art" src="/images/road.webp" width="1536" height="1024" alt="An engraved woodland path winding toward a village and distant mountains." loading="lazy" />
-    </section>
-    <section class="ecosystem" aria-labelledby="ecosystem-title">
-      <p class="eyebrow">Room to build</p>
-      <h2 id="ecosystem-title">The little pieces, together.</h2>
-      <p>Build your interface, connect your data, and add what your application needs.</p>
-      <nav aria-label="Package guides">
-        {[['Auth', 'auth'], ['Mail', 'mail'], ['Cloves', 'cloves'], ['UI', 'ui'], ['Playa', 'playa']].map(([label, slug]) => <a key={slug} href={`/docs/${slug}`}>{label}<span aria-hidden="true">↗</span></a>)}
-      </nav>
-    </section>
+    </Chapter>
+    <Chapter tech={kit} facts={[
+      ['Loaders and actions', 'handler.ts sits next to page.tsx and owns reads, writes and metadata.'],
+      ['SQLite and migrations', 'Kysely queries, qualified migrations and transactional writes.'],
+      ['Live routes', 'Loaders track topics; actions emit them; open pages receive fresh data over SSE.'],
+    ]}>
+      <Tabs defaultValue="handler" class="code-tabs">
+        <TabsList aria-label="A route and its data">
+          <TabsTrigger value="handler">handler.ts</TabsTrigger>
+          <TabsTrigger value="page">page.tsx</TabsTrigger>
+          <TabsTrigger value="tree">Files</TabsTrigger>
+        </TabsList>
+        <TabsContent value="handler"><Code code={routeHandler} lang="ts" title="src/notes/handler.ts" /></TabsContent>
+        <TabsContent value="page"><Code code={routePage} lang="tsx" title="src/notes/page.tsx" /></TabsContent>
+        <TabsContent value="tree"><Code code={routeTree} lang="text" title="Routes follow files" /></TabsContent>
+      </Tabs>
+    </Chapter>
+    <Chapter tech={engine} facts={[
+      ['No parser in production', 'The runtime loads precompiled bytecode; it has no eval, REPL or Node module loader.'],
+      ['Declared authority', 'Capabilities, filesystem roots and FIFOs are named in the manifest and checked.'],
+      ['Fail closed', 'Missing files, hash or pin mismatches and absent environment stop startup.'],
+    ]}>
+      <ol class="pipeline">
+        <li>
+          <span class="pipeline-step">kit build</span>
+          <span class="pipeline-out">.ajo/compiler.json</span>
+          <p>A closed server graph, client assets, compiled migrations and the App’s declared authority.</p>
+        </li>
+        <li>
+          <span class="pipeline-step">ajo-engine-compiler</span>
+          <span class="pipeline-out">dist/ajo/manifest.json</span>
+          <p>One bytecode chunk per module, each with its SHA-256, plus the exact engine pin.</p>
+        </li>
+        <li>
+          <span class="pipeline-step">ajo-engine dist/ajo</span>
+          <span class="pipeline-out">HTTP, SSE, SQLite</span>
+          <p>Every file, hash, capability and root is checked before the entry module runs.</p>
+        </li>
+      </ol>
+    </Chapter>
+    <Chapter tech={server} facts={[
+      ['A reviewed host image', 'Alpine from a locked package set, nginx with TLS, rootless Podman and resource limits.'],
+      ['An administration App', 'Passkeys, live host data, typed operations, App secrets and custom domains.'],
+      ['Named versions', 'Each arrival gets a named version; if the new one does not answer, the host attempts to restore the previous image.'],
+    ]}>
+      <Code code={deploy} lang="sh" title="From the App directory, on a named branch" />
+    </Chapter>
+    <Ecosystem />
+    <Shore />
   </div>
 )
+
+const Hero = () => (
+  <section class="hero" aria-labelledby="hero-title">
+    <Stars points={[[6, 12, 9], [21, 9, 6], [36, 16, 5], [51, 11, 8], [60, 30, 5], [74, 9, 11], [88, 22, 7], [95, 42, 9], [47, 58, 5]]} />
+    <div class="wrap hero-grid">
+      <div class="hero-copy">
+        <p class="eyebrow">Once upon a component</p>
+        <h1 id="hero-title" tabIndex={-1}>Small pieces, <em class="gilt gilt-sheen">a whole application.</em></h1>
+        <p class="lead">Ajo is a UI library built on JavaScript generators, and a small platform around it: Kit for routes and data, Engine to run sealed applications, and Server to host them on a machine you control.</p>
+        <div class="actions">
+          <a class="button button-gold" href="/docs/start">Begin the story <span class="arrow" aria-hidden="true">→</span></a>
+          <Install command="pnpm add ajo" />
+        </div>
+      </div>
+      <div class="hero-art">
+        <Art name="mascot-hello" eager class="art hero-mascot" alt="Ajo, the mark as a character: the letters a and o are its eyes, j its nose, with a smile below, waving hello." />
+      </div>
+    </div>
+    <Dune />
+  </section>
+)
+
+const Map = () => (
+  <nav class="map wrap" aria-label="The four chapters">
+    <svg xmlns="http://www.w3.org/2000/svg" class="map-path" viewBox="0 0 1200 120" preserveAspectRatio="none" aria-hidden="true">
+      <path d="M40 80C200 20 320 110 460 70S740 10 860 60 1080 110 1160 40" vector-effect="non-scaling-stroke" />
+    </svg>
+    <ol>
+      {technologies.map(tech => (
+        <li key={tech.slug}>
+          <a href={`#${tech.slug}`}>
+            <Art name={tech.art} class="art map-art" />
+            <span class="map-chapter">Chapter {tech.chapter}</span>
+            <span class="map-name">{tech.name}</span>
+            <span class="map-role">{tech.role}</span>
+          </a>
+        </li>
+      ))}
+    </ol>
+  </nav>
+)
+
+type ChapterArgs = { tech: Technology; facts: [string, string][]; children?: unknown }
+
+const Chapter: Stateless<ChapterArgs> = ({ tech, facts, children }) => (
+  <section class={`chapter chapter-${tech.slug}`} id={tech.slug} aria-labelledby={`${tech.slug}-title`}>
+    <div class="wrap chapter-grid">
+      <div class="chapter-art">
+        <Art name={tech.art} alt={tech.alt} />
+      </div>
+      <div class="chapter-text">
+        <p class="chapter-mark"><span class="gilt">Chapter {tech.chapter}</span> · {tech.name}, {tech.role.toLowerCase()}</p>
+        <h2 id={`${tech.slug}-title`}>{tech.title}</h2>
+        <p class="chapter-summary">{tech.summary}</p>
+        <dl class="facts">
+          {facts.map(([term, text]) => (
+            <div key={term}><dt>{term}</dt><dd>{text}</dd></div>
+          ))}
+        </dl>
+        <p class="status"><span>Status</span> {tech.status}</p>
+        <div class="chapter-links">
+          <a class="link" href={tech.docs}>Read the {tech.name} docs <span class="arrow" aria-hidden="true">→</span></a>
+          <a class="link quiet" href={`/technology/${tech.slug}`}>About {tech.name}</a>
+        </div>
+      </div>
+      <div class="chapter-example">{children}</div>
+    </div>
+  </section>
+)
+
+const Ecosystem = () => (
+  <section class="ecosystem" aria-labelledby="ecosystem-title">
+    <div class="wrap">
+      <div class="ecosystem-head">
+        <Art name="cloves" class="art ecosystem-art" alt="A gilded garlic bulb with three separated cloves on the sand." />
+        <div>
+          <p class="eyebrow">Ajo means garlic</p>
+          <h2 id="ecosystem-title">A bulb is made of <em class="gilt">cloves.</em></h2>
+          <p>Every piece is its own package on npm. Take only the ones your application needs.</p>
+        </div>
+      </div>
+      <ul class="packages">
+        {packages.map(item => (
+          <li key={item.name}>
+            <a href={item.docs}>
+              <span class="package-name">{item.name}</span>
+              <span class="package-version">{item.version}</span>
+              <span class="package-summary">{item.summary}</span>
+            </a>
+          </li>
+        ))}
+      </ul>
+    </div>
+  </section>
+)
+
+const Shore = () => (
+  <section class="shore" aria-labelledby="shore-title">
+    <Art name="path" class="art shore-art" alt="A sandy path through the dunes toward a distant lighthouse under a crescent moon." />
+    <div class="wrap shore-copy">
+      <h2 id="shore-title">Every story begins <em class="gilt">at the shore.</em></h2>
+      <p>Start with a single page, then follow the path as far as your application needs to go.</p>
+      <div class="actions">
+        <a class="button button-gold" href="/docs/start">Read the quick start <span class="arrow" aria-hidden="true">→</span></a>
+        <a class="button button-ghost" href="/docs">Browse the documentation</a>
+      </div>
+    </div>
+  </section>
+)
+
+const routeHandler = `import type { ActionContext, Request, Response } from 'ajo-kit'
+import { db } from '/src/data'
+
+export async function page(req: Request) {
+  req.track?.('notes')
+  const notes = await db().selectFrom('notes').select(['id', 'text']).execute()
+  return { notes }
+}
+
+export const actions = {
+  async add(req: Request, _res: Response, action: ActionContext) {
+    await db().insertInto('notes').values({ text: String(req.body.text) }).execute()
+    action.emit('notes')
+    return { ok: true }
+  },
+}`
+
+const routePage = `import type { Stateful } from 'ajo'
+import type { PageArgs } from 'ajo-kit'
+import { action } from 'ajo-kit/client'
+
+type Data = { notes: { id: number; text: string }[] }
+
+const Notes: Stateful<PageArgs<Data>> = function* () {
+  const add = action('add')
+
+  for (const { data } of this) yield (
+    <>
+      <ul>{data?.notes.map(note => <li key={note.id}>{note.text}</li>)}</ul>
+      <form method="post" set:onsubmit={add.submit}>
+        <input name="text" required />
+        <button disabled={add.loading}>Add</button>
+      </form>
+    </>
+  )
+}
+
+export default Notes`
+
+const routeTree = `src/
+  layout.tsx              wraps every page
+  page.tsx                /
+  notes/
+    handler.ts            loaders and actions for /notes
+    page.tsx              /notes
+    [id]/page.tsx         /notes/:id
+  (account)/login/page.tsx  /login — a group adds no segment
+  wares.ts                middleware for the whole tree`
+
+const deploy = `pnpm add -D ajo-kit-server@0.1.1
+
+# Seal first: kit deploy builds the Containerfile, not the App.
+pnpm exec kit build --compiler /path/to/ajo-engine-compiler
+
+pnpm exec kit deploy https://panel.example.com \\
+  --token /private/deployment-token --name journal`

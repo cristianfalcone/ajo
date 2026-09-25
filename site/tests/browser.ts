@@ -1,168 +1,132 @@
 import assert from 'node:assert/strict'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
-import { chromium } from 'playwright'
-import { guides, technologies } from '../src/content'
+import { chromium, type Page } from 'playwright'
+import { docs } from '../src/docs/nav'
+import { technologies } from '../src/platform'
 
 const base = process.env.AJO_SITE_URL ?? 'http://127.0.0.1:5173'
 const output = resolve(process.env.AJO_SITE_EVIDENCE ?? '.tmp/browser-results')
-const state = process.env.AJO_BROWSER_STATE
 await mkdir(output, { recursive: true })
-const browser = state
-  ? await chromium.connect(JSON.parse(await readFile(state, 'utf8')).wsEndpoint)
-  : await chromium.launch()
-const record: Record<string, unknown> = { base, browser: browser.version(), checks: [] }
-const checks: string[] = []
+
+// A browser is found through a CDP endpoint, a Playwright server state file, or a local launch.
+const browser = process.env.AJO_BROWSER_CDP
+  ? await chromium.connectOverCDP(process.env.AJO_BROWSER_CDP)
+  : process.env.AJO_BROWSER_STATE
+    ? await chromium.connect(JSON.parse(await readFile(process.env.AJO_BROWSER_STATE, 'utf8')).wsEndpoint)
+    : await chromium.launch()
+
 const errors: string[] = []
-try {
-  const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, reducedMotion: 'reduce' })
+const passed: string[] = []
+
+const open = async (width: number, height: number, scheme: 'light' | 'dark' = 'dark', reducedMotion: 'reduce' | 'no-preference' = 'reduce') => {
+  const context = await browser.newContext({ viewport: { width, height }, colorScheme: scheme, reducedMotion })
   const page = await context.newPage()
-  page.on('pageerror', error => errors.push(error.message))
+  page.on('pageerror', error => errors.push(`${page.url()}: ${error.message}`))
   page.on('response', response => { if (response.status() >= 500) errors.push(`${response.status()} ${response.url()}`) })
-  const ready = async () => {
-    await page.waitForFunction(() => document.documentElement.dataset.ajoReady === 'true')
-    await page.evaluate(() => document.fonts.ready)
-  }
-  const settled = async () => page.evaluate(async () => {
-    let previous = scrollY, stable = 0
-    for (let frame = 0; frame < 300; frame++) {
-      await new Promise(requestAnimationFrame)
-      stable = Math.abs(scrollY - previous) < .2 ? stable + 1 : 0
-      previous = scrollY
-      if (stable >= 12) return
-    }
-    throw new Error('Navigation scroll did not settle')
-  })
-  const anchor = async (id: string) => {
-    await settled()
-    const position = await page.evaluate(id => ({
-      top: document.getElementById(id)?.getBoundingClientRect().top,
-      end: Math.abs(scrollY - (document.documentElement.scrollHeight - innerHeight)) < 2,
-      viewport: innerHeight,
-    }), id)
-    assert.ok(position.top !== undefined && position.top > -1 &&
-      (position.top < 100 || (position.end && position.top < position.viewport)),
-      `Anchor should reach the top or the document scroll limit: ${JSON.stringify(position)}`)
-  }
-  const routes = [
-    ['/', 'Small pieces.'], ['/docs', 'Make something'],
-    ...technologies.map(item => [`/technology/${item.slug}`, item.name]),
-    ...guides.map(item => [`/docs/${item.slug}`, item.title]),
-  ]
-  for (const [path, heading] of routes) {
-    const response = await page.goto(base + path, { waitUntil: 'networkidle' })
-    assert.equal(response?.status(), 200, path)
-    await ready()
-    assert.equal(await page.locator('main h1').count(), 1, path)
-    assert.ok((await page.locator('main h1').innerText()).includes(heading), path)
-    assert.equal(await page.locator('link[rel="canonical"]').getAttribute('href'), 'https://ajo.dev' + path)
-    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, path)
-  }
-  checks.push('All 17 routes: HTTP 200, one heading, hydration, canonical metadata and no desktop overflow')
-  await page.goto(base, { waitUntil: 'networkidle' })
-  await ready()
-  assert.equal(await page.evaluate(() => getComputedStyle(document.body).backgroundColor), 'rgb(33, 30, 27)')
-  assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).scrollBehavior), 'auto')
-  for (const image of await page.locator('img').all()) await image.evaluate((image: HTMLImageElement) => image.decode())
-  await page.screenshot({ path: resolve(output, 'desktop-review.jpg'), type: 'jpeg', quality: 70 })
-  await page.keyboard.press('Tab')
-  assert.equal(await page.evaluate(() => document.activeElement?.textContent), 'Skip to content')
-  await page.keyboard.press('Enter')
-  assert.equal(await page.evaluate(() => document.activeElement?.id), 'main')
-  checks.push('Visible styles and artwork, reduced motion and keyboard skip link')
-  await page.evaluate(() => { document.documentElement.dataset.navigationProof = 'same-document' })
-  await page.getByRole('link', { name: 'Read the docs', exact: false }).click()
-  await page.waitForURL('**/docs')
-  await page.getByRole('searchbox').waitFor()
-  assert.equal(await page.evaluate(() => document.documentElement.dataset.navigationProof), 'same-document')
-  await page.waitForFunction(() => document.title === 'Documentation · Ajo')
-  await page.getByRole('searchbox').fill('sqlite')
-  assert.ok(await page.locator('.guide-card').count() > 0)
-  await page.locator('.guide-card').filter({ hasText: 'Data that stays in sync' }).click()
-  await page.waitForURL('**/docs/data')
-  await page.waitForFunction(() => document.title === 'Data that stays in sync · Ajo Docs')
-  assert.equal(await page.title(), 'Data that stays in sync · Ajo Docs')
-  await page.goBack()
-  await page.waitForURL('**/docs')
-  await page.waitForFunction(() => document.title === 'Documentation · Ajo')
-  await page.getByRole('searchbox').fill('a-term-that-does-not-exist')
-  await page.getByRole('button', { name: 'Show all guides' }).click()
-  assert.equal(await page.locator('.guide-card').count(), guides.length)
-  await page.screenshot({ path: resolve(output, 'docs-desktop.png'), fullPage: true })
-  checks.push('Client navigation without document reload, specific titles, local search, empty state and history')
-  await page.goto(base + '/docs/getting-started', { waitUntil: 'networkidle' })
-  await ready()
-  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
-  await page.getByRole('button', { name: 'Copy Terminal', exact: true }).first().click()
-  await page.locator('.copy-status').filter({ hasText: 'Copied' }).waitFor()
-  assert.ok((await page.evaluate(() => navigator.clipboard.readText())).includes('mkdir hello-ajo\n'))
-  await page.locator('.contents').getByRole('link', { name: 'Write a page' }).click()
-  assert.equal(new URL(page.url()).hash, '#page')
-  await page.locator('#page').waitFor({ state: 'visible' })
-  await anchor('page')
-  await page.screenshot({ path: resolve(output, 'guide-desktop.png'), fullPage: true })
-  checks.push('Clipboard retains real newlines; guide table-of-contents anchors resolve after scroll settles')
-  await page.goto(base + '/docs/engine', { waitUntil: 'networkidle' })
-  await ready()
-  await page.getByRole('link', { name: 'Persistent data configuration', exact: true }).click()
-  await page.waitForURL('**/docs/data#production')
-  await page.waitForFunction(() => document.title === 'Data that stays in sync · Ajo Docs')
-  await anchor('production')
-  await page.goBack()
-  await page.waitForURL('**/docs/engine')
-  await page.waitForFunction(() => document.title === 'Build, seal and run · Ajo Docs')
-  await settled()
-  assert.equal(await page.evaluate(() => scrollY), 0)
-  await page.goForward()
-  await page.waitForURL('**/docs/data#production')
-  await page.waitForFunction(() => document.title === 'Data that stays in sync · Ajo Docs')
-  await anchor('production')
-  checks.push('Cross-guide fragment links and back/forward restore their intended destinations')
-  for (const path of ['/missing-page', '/docs/missing-guide', '/technology/missing-layer']) {
-    const response = await page.goto(base + path, { waitUntil: 'networkidle' })
-    assert.equal(response?.status(), 404, path)
-    assert.match(await page.locator('main').innerText(), /not found/i)
-  }
-  checks.push('Unknown page, guide and technology return HTTP 404 with useful navigation')
-  for (const width of [390, 320, 768]) {
-    await page.setViewportSize({ width, height: 844 })
-    for (const [path, label] of [['/', 'home'], ['/docs', 'docs'], ['/docs/getting-started', 'guide'], ['/technology/engine', 'technology']]) {
-      const response = await page.goto(base + path, { waitUntil: 'networkidle' })
-      assert.equal(response?.status(), 200)
-      await ready()
-      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, `${width}px ${path}`)
-      if (width === 390) await page.screenshot({ path: resolve(output, `${label}-mobile.jpg`), type: 'jpeg', quality: 70 })
-      if (path === '/docs') {
-        assert.equal(await page.locator('.mobile-docs').getAttribute('open'), null)
-        await page.locator('.mobile-docs summary').click()
-        await page.locator('.mobile-docs').getByRole('link', { name: 'Authentication and access' }).click()
-        await page.waitForURL('**/docs/auth')
-        await page.waitForFunction(() => document.title === 'Authentication and access · Ajo Docs')
-        assert.match(await page.locator('h1').innerText(), /Authentication/)
-      }
-    }
-  }
-  checks.push('320px, 390px and 768px layouts: no horizontal overflow; mobile documentation menu works')
-  await context.close()
-  const inert = await browser.newContext({ javaScriptEnabled: false, viewport: { width: 1440, height: 1000 } })
-  const raw = await inert.newPage()
-  for (const path of ['/', '/docs/getting-started']) {
-    const response = await raw.goto(base + path)
-    assert.equal(response?.status(), 200)
-    assert.ok((await raw.locator('main').innerText()).length > 200)
-  }
-  await inert.close()
-  checks.push('Landing and guide content available with JavaScript disabled')
-  assert.deepEqual(errors, [])
-  record.status = 'PASS'
-} catch (error) {
-  record.status = 'FAIL'
-  record.error = error instanceof Error ? error.stack : String(error)
-  throw error
-} finally {
-  record.checks = checks
-  record.errors = errors
-  await writeFile(resolve(output, 'receipt.json'), JSON.stringify(record, null, 2) + '\n')
-  await browser.close()
-  console.log(JSON.stringify(record, null, 2))
+  return page
 }
+
+const ready = (page: Page) => page.waitForFunction(() => document.documentElement.dataset.ajoReady === 'true')
+
+const check = async (name: string, run: () => Promise<void>) => {
+  await run()
+  passed.push(name)
+}
+
+try {
+  const page = await open(1440, 900)
+  const routes = ['/', ...technologies.map(tech => `/technology/${tech.slug}`), ...docs.map(doc => doc.href)]
+
+  await check('every route renders once, with one h1, its canonical URL and no overflow', async () => {
+    for (const path of routes) {
+      const response = await page.goto(base + path, { waitUntil: 'networkidle' })
+      assert.equal(response?.status(), 200, path)
+      await ready(page)
+      assert.equal(await page.locator('main h1').count(), 1, path)
+      assert.equal(await page.locator('link[rel="canonical"]').getAttribute('href'), 'https://ajo.dev' + (path === '/' ? '/' : path))
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `overflow on ${path}`)
+    }
+  })
+
+  await check('unknown routes answer 404 with a way back', async () => {
+    const response = await page.goto(base + '/no-such-page', { waitUntil: 'networkidle' })
+    assert.equal(response?.status(), 404)
+    await ready(page)
+    assert.ok(await page.locator('main a[href="/docs"]').count())
+  })
+
+  await check('client navigation reconciles the page instead of rebuilding it', async () => {
+    await page.goto(base + '/docs', { waitUntil: 'networkidle' })
+    await ready(page)
+    await page.evaluate(() => {
+      for (const selector of ['.site-header', '.docs-side', '.docs-nav-list', '.doc', '.site-footer']) {
+        (document.querySelector(selector) as HTMLElement & { kept?: boolean }).kept = true
+      }
+    })
+    await page.click('.docs-nav a[href="/docs/start"]')
+    await page.waitForFunction(() => document.querySelector('main h1')?.textContent === 'Quick start')
+    const kept = await page.evaluate(() => ['.site-header', '.docs-side', '.docs-nav-list', '.doc', '.site-footer']
+      .map(selector => (document.querySelector(selector) as HTMLElement & { kept?: boolean })?.kept === true))
+    assert.deepEqual(kept, [true, true, true, true, true])
+    assert.equal(await page.title(), 'Quick start · Ajo docs')
+    assert.equal(await page.locator('.docs-nav a[aria-current="page"]').innerText(), 'Quick start')
+    await page.goBack()
+    await page.waitForFunction(() => document.querySelector('main h1')?.textContent === 'Introduction')
+  })
+
+  await check('search opens with the keyboard and navigates to a section', async () => {
+    await page.keyboard.press('Control+k')
+    await page.locator('.search-dialog[open] input').fill('stateful component')
+    await page.waitForSelector('.search-result')
+    await page.keyboard.press('Enter')
+    await page.waitForFunction(() => !document.querySelector('.search-dialog[open]'))
+    assert.notEqual(new URL(page.url()).pathname, '/docs')
+  })
+
+  await check('the live component on the landing page responds', async () => {
+    await page.goto(base + '/', { waitUntil: 'networkidle' })
+    await ready(page)
+    await page.click('.demo-lanterns button')
+    await page.click('.demo-lanterns button')
+    assert.equal(await page.locator('.demo-lanterns .lit').count(), 2)
+    assert.match(await page.locator('.demo-lanterns p').innerText(), /^2 of 5/)
+  })
+
+  await check('the theme choice is kept across visits', async () => {
+    const before = await page.evaluate(() => document.documentElement.classList.contains('light'))
+    await page.click('.theme-toggle')
+    await page.reload({ waitUntil: 'networkidle' })
+    await ready(page)
+    assert.notEqual(await page.evaluate(() => document.documentElement.classList.contains('light')), before)
+    await page.evaluate(() => localStorage.removeItem('theme'))
+  })
+
+  const phone = await open(390, 844, 'light')
+  await check('phones get a menu, no horizontal scroll and a closing sheet', async () => {
+    for (const path of ['/', '/docs/start', '/technology/server']) {
+      await phone.goto(base + path, { waitUntil: 'networkidle' })
+      await ready(phone)
+      assert.ok(await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `overflow on ${path}`)
+    }
+    await phone.click('.menu-button')
+    await phone.click('.sheet-nav a[href="/docs"]')
+    await phone.waitForFunction(() => location.pathname === '/docs' && !document.querySelector('.sheet[open]'))
+    await phone.screenshot({ path: `${output}/phone-docs.png` })
+  })
+
+  await check('keyboard users can skip to the content', async () => {
+    await page.goto(base + '/', { waitUntil: 'networkidle' })
+    await ready(page)
+    await page.keyboard.press('Tab')
+    assert.equal(await page.evaluate(() => document.activeElement?.textContent), 'Skip to content')
+  })
+
+  await page.screenshot({ path: `${output}/landing.png` })
+} finally {
+  await browser.close()
+}
+
+assert.deepEqual(errors, [])
+console.log(`${passed.length} browser checks passed against ${base}`)
+for (const name of passed) console.log(`  ✓ ${name}`)
