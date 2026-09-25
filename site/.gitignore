@@ -2,7 +2,7 @@ node_modules/
 .ajo/
 dist/
 .tmp/
-runtime/
+/runtime/
 .env
 .env.*
 !.env.example
