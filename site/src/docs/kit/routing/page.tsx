@@ -16,11 +16,11 @@ export default () => (
     <Table
       head={['File', 'URL', 'On the server']}
       rows={[
-        [<code>src/page.tsx</code>, <code>/</code>, '—'],
-        [<code>src/notes/page.tsx</code>, <code>/notes</code>, '—'],
+        [<code>src/page.tsx</code>, <code>/</code>, ''],
+        [<code>src/notes/page.tsx</code>, <code>/notes</code>, ''],
         [<code>src/notes/[id]/page.tsx</code>, <code>/notes/:id</code>, <code>req.params.id</code>],
         [<code>src/help/[...]/page.tsx</code>, <code>/help/*</code>, <code>req.params['*']</code>],
-        [<code>src/(account)/login/page.tsx</code>, <code>/login</code>, '—'],
+        [<code>src/(account)/login/page.tsx</code>, <code>/login</code>, ''],
       ]}
     />
     <p>

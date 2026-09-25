@@ -56,12 +56,12 @@ configure({
       rows={[
         [<code>transport</code>, 'required', 'The delivery function.'],
         [<code>from</code>, 'required', <>Default sender: a bare address, or <code>{'{ address, name }'}</code>.</>],
-        [<code>replyTo</code>, '—', 'Default reply address.'],
+        [<code>replyTo</code>, '', 'Default reply address.'],
         [<code>timeout</code>, '10,000', 'Milliseconds allowed for one attempt.'],
         [<code>limit</code>, '262,144', 'Maximum bytes of text plus HTML. This is also the hard maximum.'],
         [<code>concurrency</code>, '4', 'Maximum sends in flight. It is backpressure, not throughput.'],
         [<code>label</code>, <>transport label</>, <>Name reported in delivery events; falls back to <code>mail</code>.</>],
-        [<code>observe</code>, '—', 'Synchronous observer for delivery events.'],
+        [<code>observe</code>, '', 'Synchronous observer for delivery events.'],
       ]}
     />
     <Note kind="caution" title="Senders with a name">
@@ -140,7 +140,7 @@ export const actions = {
         [<code>html</code>, 'string', 'Optional HTML body.'],
         [<><code>from</code>, <code>replyTo</code></>, 'address', 'Override the configured values for this message.'],
         [<code>kind</code>, 'string', <>Label for events such as <code>reset</code>, <code>verify</code> or <code>invite</code>. Default <code>mail</code>; a lowercase letter followed by up to 31 lowercase letters, digits or hyphens.</>],
-        [<code>key</code>, 'string', <>Idempotency key forwarded to providers that accept one; up to 128 characters from <code>A–Z a–z 0–9 . _ : -</code>. It is never deduplicated locally.</>],
+        [<code>key</code>, 'string', <>Idempotency key forwarded to providers that accept one; up to 128 characters from <code>A-Z a-z 0-9 . _ : -</code>. It is never deduplicated locally.</>],
         [<code>expires</code>, <><code>Date</code> or number</>, 'Hard deadline. Pass the expiry of the credential the message carries.'],
       ]}
     />

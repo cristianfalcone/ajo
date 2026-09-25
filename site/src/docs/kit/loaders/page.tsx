@@ -187,7 +187,7 @@ export function head(): Head {
         [<code>Forbidden(message?)</code>, '403', 'Access denied'],
         [<code>Denied(message?)</code>, '401', 'Authentication required'],
         [<code>Invalid(fields, message?)</code>, '400', <>Validation failed; see <a href="/docs/kit/actions#errors">Actions</a></>],
-        [<code>Failure(status, message)</code>, 'Any', '—'],
+        [<code>Failure(status, message)</code>, 'Any', ''],
       ]}
     />
     <p>

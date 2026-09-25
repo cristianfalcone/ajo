@@ -27,6 +27,16 @@ test('every documentation entry has a page, a unique route and a place in the si
   assert.deepEqual(new Set(listed), routes)
 })
 
+test('living paintings have their layers, and their posters keep the same size', async () => {
+  const { sizes } = await import('../src/components/art')
+  const hero = ['hero-moon', 'hero-sea', 'hero-headland', 'hero-pier', 'hero-bottle', 'hero-kite', 'hero-grass-left', 'hero-grass-right']
+  for (const name of ['ajo', 'kit', 'engine', 'server', ...hero, 'hero-gull']) {
+    const layout = JSON.parse(readFileSync(new URL(`public/art/${name}/layout.json`, root), 'utf8'))
+    if (name !== 'hero-gull') assert.deepEqual(sizes[name], layout.size, name)
+    for (const layer of Object.keys(layout.layers)) assert.ok(existsSync(new URL(`public/art/${name}/${layer}.webp`, root)), `${name}/${layer}`)
+  }
+})
+
 test('pagination follows reading order', () => {
   assert.equal(locate('/docs')?.previous, undefined)
   assert.equal(locate('/docs/start')?.previous?.href, '/docs')
@@ -42,6 +52,8 @@ test('documentation pages render on the server with unique ids and working inter
     const prose = html.replace(/<pre[\s\S]*?<\/pre>/g, '')
     const glued = prose.match(/[\w.,;:)]<(code|a|strong|em)[ >]|<\/(code|a|strong|em)>[A-Za-z(]|<code> /)
     assert.equal(glued, null, `${href} drops a space around an inline tag near “${glued && prose.slice(Math.max(0, glued.index! - 30), glued.index! + 30)}”`)
+    const words = prose.replace(/<code[\s\S]*?<\/code>/g, '').replace(/<[^>]+>/g, ' ')
+    assert.doesNotMatch(words, /[—–→↗]| - /, `${href} uses a dash or arrow as punctuation`)
     const found = ids(html)
     assert.equal(new Set(found).size, found.length, `duplicate id on ${href}`)
     assert.ok(/<h2 id="/.test(html), `${href} has sections`)
@@ -59,6 +71,7 @@ test('documentation pages render on the server with unique ids and working inter
 
 test('the landing and chapters render before JavaScript', () => {
   const landing = render(<Home />)
+  assert.doesNotMatch(landing.replace(/<pre[\s\S]*?<\/pre>/g, '').replace(/<[^>]+>/g, ' '), /[—–→↗]/)
   assert.match(landing, /Small pieces,/)
   assert.match(landing, /lanterns lit/)
   for (const tech of technologies) assert.ok(landing.includes(`id="${tech.slug}"`), tech.slug)

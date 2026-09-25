@@ -1,6 +1,8 @@
 import type { PageArgs } from 'ajo-kit'
 import { Art, Dune } from '../../components/art'
 import Code from '../../components/code'
+import Living from '../../components/living'
+import { alive } from '../../living/cloves'
 import { packages, technologies, type Slug } from '../../platform'
 
 /** One template for the four chapters, so moving between them updates the page in place. */
@@ -12,7 +14,7 @@ export default ({ data }: PageArgs<{ slug: Slug }>) => {
   const next = technologies[index + 1]
   return (
     <article class="technology">
-      <header class="tech-hero">
+      <header class="tech-hero" data-wall>
         <div class="wrap tech-hero-grid">
           <div class="tech-hero-copy">
             <p class="eyebrow">Chapter {tech.chapter} · {tech.role}</p>
@@ -20,11 +22,13 @@ export default ({ data }: PageArgs<{ slug: Slug }>) => {
             <p class="tech-title"><em class="gilt">{tech.title}</em></p>
             <p class="lead">{tech.summary}</p>
             <div class="actions">
-              <a class="button button-gold" href={tech.docs}>Read the docs <span class="arrow" aria-hidden="true">→</span></a>
+              <a class="button button-gold" href={tech.docs}>Read the docs</a>
               <a class="button button-ghost" href={tech.source}>Source on GitHub</a>
             </div>
           </div>
-          <Art name={tech.art} alt={tech.alt} eager class="art tech-art" />
+          {alive(tech.art)
+            ? <Living name={tech.art} alt={tech.alt} eager mode="loop" class="tech-art" />
+            : <Art name={tech.art} alt={tech.alt} eager class="art tech-art" />}
         </div>
         <Dune />
       </header>

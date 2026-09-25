@@ -11,6 +11,7 @@ import { Art } from './components/art'
 import { Dialog, DialogClose, DialogContent, DialogTitle, DialogTrigger } from 'ajo-ui/dialog'
 import ThemeToggle from './components/theme'
 import { github } from './site'
+import { backdrop } from './cloves'
 
 /** The root layout receives `loading` during client navigation and keeps the previous page on screen. */
 export const pending = true
@@ -30,12 +31,18 @@ const current = (path: string, href: string) => path === href || path.startsWith
 /** Documentation pages animate inside their own layout, so the shell stays still between them. */
 const scene = (path: string) => path.startsWith('/docs') ? '/docs' : path
 
+/** Pages that open on a painted wall, which the header floats over. */
+const walled = (path: string) => path === '/' || path.startsWith('/technology/')
+
 const Layout: Stateful<LayoutArgs<Data>> = function* (args) {
 
   let children: Children = args.children
   let path = args.data?.path ?? '/'
   let turn = 0
   let menu = false
+  let header: HTMLElement | null = null
+
+  const under = backdrop(this, { target: () => header, wall: () => walled(path) })
 
   for (args of this) {
 
@@ -50,11 +57,19 @@ const Layout: Stateful<LayoutArgs<Data>> = function* (args) {
       children = args.children
     }
 
+    const overlaid = !args.error && walled(path)
+    under.sync()
+
     yield (
       <>
         <a class="skip-link" href="#main">Skip to content</a>
         {args.loading && <div class="progress" role="progressbar" aria-label="Loading page" />}
-        <header class={`site-header${!args.error && (path === '/' || path.startsWith('/technology/')) ? ' over-wall' : ''}`}>
+        <header
+          ref={el => header = el}
+          class={`site-header${overlaid ? ' overlaid' : ''}`}
+          data-scrolled={under.scrolled ? 'true' : undefined}
+          data-over={under.wall && overlaid ? 'wall' : 'page'}
+        >
           <div class="site-header-inner wrap">
             <a href="/" class="brand" aria-label="Ajo home">
               <Logo id="header-logo" />
@@ -102,7 +117,7 @@ const Failure = ({ status }: { status?: number }) => (
     <h1 tabIndex={-1}>{status === 404 ? 'This page drifted away.' : 'This page could not be loaded.'}</h1>
     <p>{status === 404 ? 'The address may have changed, or it never existed.' : 'Please try again in a moment.'} The documentation is a good place to find your bearings.</p>
     <div class="actions">
-      <a class="button button-gold" href="/docs">Open the docs <span class="arrow" aria-hidden="true">→</span></a>
+      <a class="button button-gold" href="/docs">Open the docs</a>
       <a class="button button-ghost" href="/">Back to the beginning</a>
     </div>
   </section>

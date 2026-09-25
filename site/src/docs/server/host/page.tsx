@@ -69,7 +69,7 @@ export default () => (
     <Steps>
       <li>
         <p>
-          Open the App’s <strong>Settings → Domains</strong> tab. It requires the Owner role, meaning a browser session
+          Open the <strong>Domains</strong> tab in the App’s <strong>Settings</strong>. It requires the Owner role, meaning a browser session
           with the global <code>config:manage</code> grant; Bearer credentials are refused, even beside a cookie, so a
           deployment token cannot configure domains. Add the domain.
         </p>
@@ -132,7 +132,7 @@ export default () => (
 
     <H2 id="secrets">App secrets</H2>
     <p>
-      The App’s <strong>Settings → Secrets</strong> tab replaces its environment. It has the same requirements as
+      The <strong>Secrets</strong> tab in the App’s <strong>Settings</strong> replaces its environment. It has the same requirements as
       Domains: an Owner with a current browser session and <code>config:manage</code>, CSRF protection, and no
       Bearer credentials.
     </p>

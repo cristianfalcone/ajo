@@ -215,7 +215,7 @@ pnpm dev`} />
         [<code>kit migrate up</code>, 'Runs every pending migration, from installed plugins and from the project.', <><code>-d, --database</code>, default <code>./database.sqlite</code></>],
         [<code>kit migrate down</code>, 'Rolls back the latest executed migration.', <code>-d, --database</code>],
         [<code>kit migrate status</code>, 'Lists migrations and marks the executed ones.', <code>-d, --database</code>],
-        [<code>kit migrate create &lt;name&gt;</code>, <>Creates the next numbered file in <code>db/migrations</code>, such as <code>0002_tags.ts</code>, with empty <code>up()</code> and <code>down()</code>.</>, '—'],
+        [<code>kit migrate create &lt;name&gt;</code>, <>Creates the next numbered file in <code>db/migrations</code>, such as <code>0002_tags.ts</code>, with empty <code>up()</code> and <code>down()</code>.</>, ''],
         [<code>kit seed</code>, <>Imports each <code>db/seeds/*.ts</code> file in name order and calls its exported <code>seed(db)</code>.</>, <code>-d, --database</code>],
       ]}
     />

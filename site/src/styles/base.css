@@ -205,8 +205,6 @@ p { text-wrap: pretty; }
 
 .button-ghost:hover { --lift: -1px; opacity: 1; }
 
-.arrow { display: inline-block; transition: transform 300ms var(--ease); }
-a:hover > .arrow, button:hover > .arrow { transform: translateX(3px); }
 
 .visually-hidden {
   position: absolute !important;

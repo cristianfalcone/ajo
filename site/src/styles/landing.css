@@ -1,32 +1,44 @@
 /* Hero: the lit slate wall with a gilded dune rising across it. */
 
-.hero {
+/*
+ * The hero is exactly one screen tall, whatever the screen: the dune rests on
+ * the bottom edge and everything above it scales with the viewport's height.
+ * Content that needs more room (a narrow phone) simply makes it taller.
+ */
+.hero, .tech-hero {
+  --dune: clamp(96px, 21vh, 250px);
   position: relative;
   isolation: isolate;
   overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  min-height: max(100svh, 560px);
   color-scheme: dark;
   color: var(--on-wall);
   background: var(--grain), var(--wall);
   padding-top: 72px;
 }
 
+.hero { min-height: max(calc(100svh + var(--shore)), 560px); --shore: 40px; }
+
 .hero-grid {
   position: relative;
   z-index: 2;
+  flex: 1;
   display: grid;
-  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+  grid-template-columns: minmax(0, 1fr);
   align-items: center;
   gap: 40px;
-  min-height: min(calc(100svh - 72px), 800px);
-  padding-block: 56px 150px;
+  /* the dune is low on the left, under the words, and rises to the right */
+  padding-block: clamp(12px, 3vh, 48px) calc(var(--dune) * 0.62 + 2vh);
 }
 
 .hero-copy { max-width: 700px; }
 .hero .eyebrow { color: var(--on-wall-2); opacity: 0.8; }
 
 .hero h1 {
-  margin: 22px 0 26px;
-  font-size: clamp(2.9rem, 5.6vw, 5.1rem);
+  margin: clamp(10px, 2.4vh, 22px) 0 clamp(14px, 2.8vh, 26px);
+  font-size: clamp(2.6rem, min(5.6vw, 8.4vh), 5.1rem);
   font-weight: 340;
   font-variation-settings: 'opsz' 60;
   line-height: 1;
@@ -35,14 +47,44 @@
 .hero h1 em { display: inline-block; padding-bottom: 0.08em; }
 
 .lead { font-size: clamp(1.06rem, 1.5vw, 1.22rem); line-height: 1.6; max-width: 560px; }
-.hero .lead { color: var(--on-wall-2); }
+.hero .lead { color: var(--on-wall-2); font-size: clamp(1rem, min(1.5vw, 2.2vh), 1.22rem); }
+.hero .actions { margin-top: clamp(18px, 3.8vh, 34px); }
 
-.hero-art { position: relative; display: grid; place-items: center; }
-.hero-mascot {
-  width: min(100%, 540px);
-  animation: drift 7s ease-in-out infinite alternate;
-  filter: drop-shadow(0 24px 30px rgb(8 12 24 / 0.35));
+/*
+ * The night by the sea. Each painted piece is placed in percentages of the
+ * hero, and pieces that stand in the water put their own waterline on the
+ * water: `--w` is where the waterline is within the piece, from its top.
+ */
+.seaside { position: absolute; inset: 0; z-index: 1; pointer-events: none; --horizon: 57%; }
+.seaside-far, .seaside-near { position: absolute; inset: 0; }
+.seaside-near { z-index: 2; }
+.seaside canvas { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; }
+.seaside canvas[data-ready] { opacity: 1; }
+.seaside [data-covered] > img { visibility: hidden; }
+.seaside img { position: absolute; display: block; width: auto; max-width: none; }
+
+.seaside .hero-sea { left: 0; top: var(--horizon); width: 100%; height: calc(100% - var(--horizon)); }
+/* the moon stands over its own path of light, painted at 72% of the sea */
+.hero-moon { left: 72%; translate: -50% 0; top: 7%; height: 12%; }
+.hero-headland { --h: 27%; --w: 0.864; right: -1vw; height: var(--h); top: calc(var(--horizon) - var(--h) * var(--w)); }
+.hero-pier { --h: min(34%, 40vw); --w: 0.767; right: 9vw; height: var(--h); top: calc(var(--horizon) + 11% - var(--h) * var(--w)); }
+.hero-bottle { --h: 12%; --w: 0.718; left: 46vw; height: var(--h); top: calc(80% - var(--h) * var(--w)); }
+/*
+ * The kite flies in the open space left of the text, its knot at 45% of that
+ * space; the code draws its string up from the dune. (The knot is at 0.4766 of
+ * the painting's height from its left edge; the kite spans about 0.27 of it.)
+ */
+.hero-kite {
+  --zone: max(var(--gutter), (100vw - var(--measure)) / 2);
+  --kh: min(34vh, var(--zone) * 2.9);
+  height: var(--kh);
+  top: 6%;
+  left: calc(var(--zone) * 0.45 - var(--kh) * 0.4766);
 }
+/* the dune keeps its painted proportions; narrow screens see a wider stretch of it, its higher end */
+.seaside .hero-dune { --dw: 100vw; left: 0; bottom: 0; width: var(--dw); height: max(calc(var(--dw) / 3), 22vh); }
+.hero-grass-left { left: -2vw; bottom: 0; height: 40%; }
+.hero-grass-right { right: -3vw; bottom: 0; height: 31%; }
 
 @keyframes drift {
   from { transform: translate(0, 0) rotate(-1deg); }
@@ -66,7 +108,7 @@
   position: absolute;
   inset: auto 0 0;
   z-index: 1;
-  height: clamp(120px, 17vw, 240px);
+  height: var(--dune);
   pointer-events: none;
 }
 
@@ -97,10 +139,46 @@
 
 /* The map of four islands. */
 
-.map { position: relative; padding-block: 72px 24px; }
+/*
+ * The sea: it rises over the foot of the dune along a line of foam, holds the
+ * four islands in a pool of moonlight, and meets the page on a second shore.
+ * Its water is the wall's own slate, deeper, so it follows the theme.
+ */
+.sea {
+  --edge: 40px;
+  position: relative;
+  z-index: 1;
+  margin-top: calc(-1 * var(--edge) + 4px);
+  padding-block: calc(var(--edge) + clamp(56px, 9vh, 104px)) calc(var(--edge) + clamp(64px, 10vh, 112px));
+  color-scheme: dark;
+  color: var(--on-wall);
+  background:
+    linear-gradient(180deg, rgb(246 239 224 / 0.12), transparent 64px),
+    radial-gradient(55% 50% at 50% 40%, rgb(236 218 180 / 0.11), transparent 70%),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='470' height='148'%3E%3Cg fill='none' stroke='%23fff' stroke-linecap='round' stroke-width='1'%3E%3Cpath d='M40 30q10-3 20 0t20 0t20 0' opacity='.06'/%3E%3Cpath d='M300 64q12-4 24 0' opacity='.07'/%3E%3Cpath d='M150 118q14-4 28 0t28 0' opacity='.05'/%3E%3Cpath d='M390 132q9-3 18 0' opacity='.06'/%3E%3C/g%3E%3C/svg%3E"),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='320' height='96'%3E%3Cg fill='none' stroke='%23fff' stroke-linecap='round' stroke-width='1.2'%3E%3Cpath d='M14 18q14-5 28 0t28 0' opacity='.09'/%3E%3Cpath d='M170 40q12-4 24 0' opacity='.07'/%3E%3Cpath d='M92 70q16-5 32 0t32 0' opacity='.06'/%3E%3Cpath d='M236 84q12-4 24 0t24 0' opacity='.08'/%3E%3Cpath d='M260 22q10-3 20 0' opacity='.06'/%3E%3C/g%3E%3C/svg%3E"),
+    var(--grain),
+    linear-gradient(180deg, var(--wall-2) 0%, var(--wall-3) 50%, var(--wall-4) 100%);
+  background-size: auto, auto, 470px 148px, 320px 96px, auto, auto;
+  animation: tide 90s linear infinite;
+  -webkit-mask: var(--sea-top) top / 100% var(--edge) no-repeat, linear-gradient(#000 0 0) center / 100% calc(100% - 2 * var(--edge) + 2px) no-repeat, var(--sea-bottom) bottom / 100% var(--edge) no-repeat;
+  mask: var(--sea-top) top / 100% var(--edge) no-repeat, linear-gradient(#000 0 0) center / 100% calc(100% - 2 * var(--edge) + 2px) no-repeat, var(--sea-bottom) bottom / 100% var(--edge) no-repeat;
+}
+
+/* Two sets of ripples drift with the current, the nearer one faster. */
+@keyframes tide { to { background-position: 0 0, 0 0, -470px 0, 640px 0, 0 0, 0 0; } }
+
+.foam { position: absolute; left: 0; width: 100%; height: var(--edge); pointer-events: none; }
+.foam-top { top: 0; }
+.foam-bottom { bottom: 0; }
+.foam path { fill: none; stroke: #f6efe0; }
+.foam path:first-child { stroke-width: 1.6; opacity: 0.8; }
+.foam path:last-child { stroke-width: 1; opacity: 0.28; }
+
+.map { position: relative; }
 .map-path {
   position: absolute;
-  inset: 110px var(--gutter) auto;
+  inset: 38px var(--gutter) auto;
   width: calc(100% - 2 * var(--gutter));
   height: 120px;
   overflow: visible;
@@ -117,10 +195,13 @@
 .map ol { position: relative; display: grid; grid-template-columns: repeat(4, 1fr); gap: 24px; list-style: none; }
 .map a { display: flex; flex-direction: column; align-items: center; text-align: center; padding: 8px; border-radius: 20px; }
 .map-art { height: 150px; width: auto; max-width: 100%; object-fit: contain; transition: transform 600ms var(--ease); }
-.map a:hover .map-art { transform: translateY(-6px) scale(1.03); }
+.map { --band: 150px; }
+/* equal area, standing on a common line so the labels stay level */
+.map .living.map-art { max-width: none; height: calc(var(--band) / sqrt(var(--ratio))); margin-top: calc(var(--band) - var(--band) / sqrt(var(--ratio))); }
+.map a:hover .map-art { transform: translateY(-4px); }
 .map-chapter { margin-top: 14px; font: 500 0.68rem/1.4 var(--font-body); letter-spacing: 0.24em; text-transform: uppercase; color: var(--accent); }
 .map-name { margin-top: 4px; font: 330 1.5rem/1.2 var(--font-display); }
-.map-role { font-size: 0.9rem; color: var(--text-3); }
+.map-role { font-size: 0.9rem; color: var(--on-wall-2); }
 
 /* Chapters */
 
@@ -141,6 +222,8 @@
 
 .chapter-art { grid-area: art; position: sticky; top: 120px; display: grid; place-items: center; }
 .chapter-art .art { width: min(100%, 440px); }
+/* Paintings of any shape carry the same weight: equal area, not equal width. */
+.chapter-art .living.art { width: min(100%, calc(430px * sqrt(var(--ratio)))); }
 .chapter-text { grid-area: text; max-width: 640px; }
 .chapter-example { grid-area: example; min-width: 0; }
 
@@ -273,9 +356,14 @@
 .shore .actions { justify-content: center; }
 
 @media (max-width: 980px) {
-  .hero-grid { grid-template-columns: 1fr; padding-bottom: 170px; }
-  .hero-art { order: -1; }
-  .hero-mascot { width: min(80%, 380px); }
+  .hero-grid { grid-template-columns: 1fr; }
+  .seaside { --horizon: 66%; }
+  .hero-kite { --kh: 26vh; top: 5%; left: auto; right: calc(10vw - var(--kh) * 0.16); }
+  .hero-headland { --h: 20%; }
+  .hero-pier { --h: min(26%, 44vw); right: 2vw; }
+  .hero-bottle { --h: 8%; left: 12vw; top: calc(86% - var(--h) * var(--w)); }
+  .hero-moon { height: 8%; }
+  .seaside .hero-dune { --dw: 175vw; left: -70vw; }
   .chapter-grid,
   .chapter:nth-of-type(odd) .chapter-grid { grid-template-columns: 1fr; grid-template-areas: 'art' 'text' 'example'; }
   .chapter-art { position: static; }
@@ -288,35 +376,40 @@
 }
 
 @media (max-width: 560px) {
+  .seaside { --horizon: 74%; }
+  .seaside .hero-headland { display: none; }
+  .seaside .hero-dune { --dw: 290vw; left: -170vw; }
+  .hero-pier { --h: 15%; --w: 0.767; right: -7vw; top: calc(var(--horizon) + 8% - var(--h) * var(--w)); }
+  .hero-kite { --kh: 17vh; top: 9%; right: calc(9vw - var(--kh) * 0.16); }
+  .hero-moon { left: 58%; top: 10%; height: 5%; }
+  .hero-bottle { --h: 6%; left: 8vw; top: calc(90% - var(--h) * var(--w)); }
+  .hero-grass-left { height: 24%; }
+  .hero-grass-right { height: 18%; }
+  .map { --band: 110px; }
   .map-art { height: 110px; }
   .map-name { font-size: 1.25rem; }
 }
 
 /* Technology chapters */
 
-.tech-hero {
-  position: relative;
-  isolation: isolate;
-  overflow: hidden;
-  color-scheme: dark;
-  color: var(--on-wall);
-  background: var(--grain), var(--wall);
-  padding-top: 72px;
-}
 .tech-hero-grid {
   position: relative;
   z-index: 2;
+  flex: 1;
   display: grid;
   grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr);
   align-items: center;
   gap: 40px;
-  padding-block: 48px clamp(120px, 14vw, 200px);
+  padding-block: clamp(12px, 3vh, 48px) calc(var(--dune) * 0.62 + 2vh);
 }
 .tech-hero .eyebrow { color: var(--on-wall-2); opacity: 0.8; }
-.tech-hero h1 { margin: 18px 0 6px; font-size: clamp(3rem, 6vw, 5rem); line-height: 1; }
+.tech-hero h1 { margin: clamp(10px, 2vh, 18px) 0 6px; font-size: clamp(2.6rem, min(6vw, 8.4vh), 5rem); line-height: 1; }
 .tech-title { font: italic 340 clamp(1.5rem, 2.6vw, 2.1rem)/1.25 var(--font-display); }
-.tech-hero .lead { margin-top: 22px; color: var(--on-wall-2); }
-.tech-art { width: min(100%, 460px); justify-self: center; animation: drift 9s ease-in-out infinite alternate; }
+.tech-hero .lead { margin-top: clamp(12px, 2.4vh, 22px); color: var(--on-wall-2); font-size: clamp(1rem, min(1.5vw, 2.2vh), 1.22rem); }
+.tech-hero .actions { margin-top: clamp(18px, 3.8vh, 34px); }
+.tech-art { width: min(100%, 460px); justify-self: center; }
+.tech-art.living { width: min(100%, calc(450px * sqrt(var(--ratio))), calc(56vh * var(--ratio))); }
+.tech-hero-grid > .tech-art { justify-self: center; animation: drift 9s ease-in-out infinite alternate; }
 
 .tech-features { padding-block: clamp(56px, 8vw, 96px) 24px; }
 .tech-features ul { list-style: none; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
@@ -414,3 +507,10 @@
   from { opacity: 0; transform: translateY(28px); }
   to { opacity: 1; transform: none; }
 }
+
+/* Living paintings: the frame keeps the painting's proportions; poster and canvas fill it exactly. */
+.living { position: relative; display: block; }
+.living-paint, .living-paint > * { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
+.living-paint > canvas { opacity: 0; pointer-events: none; }
+.living-paint > canvas[data-ready] { opacity: 1; }
+.living-paint > img[data-covered] { visibility: hidden; }

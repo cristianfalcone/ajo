@@ -3,8 +3,8 @@ import type { Stateless } from 'ajo'
 type Args = { id: string; class?: string; label?: string }
 
 /**
- * The Ajo mark: the letters are a face — "a" and "o" are the eyes, "j" is the
- * nose — above a smile. Its paint comes from theme tokens: satin gold on the
+ * The Ajo mark: the letters are a face ("a" and "o" are the eyes, "j" is the
+ * nose) above a smile. Its paint comes from theme tokens: satin gold on the
  * dark theme, navy ink with a gilded smile on the light theme.
  */
 export const Logo: Stateless<Args> = ({ id, class: name, label }) => (

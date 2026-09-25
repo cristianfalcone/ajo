@@ -93,6 +93,45 @@ try {
     assert.match(await page.locator('.demo-lanterns p').innerText(), /^2 of 5/)
   })
 
+  await check('living paintings wake on hover, loop in chapter heroes and settle back to rest', async () => {
+    const lively = await open(1440, 900, 'dark', 'no-preference')
+    const moving = async (target: Page, selector: string) => {
+      const clip = (await target.locator(selector).boundingBox())!
+      const shot = () => target.screenshot({ clip, animations: 'disabled' })
+      const before = await shot()
+      await target.waitForTimeout(500)
+      return !before.equals(await shot())
+    }
+    await lively.goto(base + '/', { waitUntil: 'networkidle' })
+    await ready(lively)
+    // The home page's scene is always alive while it is on screen.
+    await lively.waitForSelector('.seaside canvas[data-ready]')
+    assert.ok(await moving(lively, '.hero'), 'the night by the sea moves on its own')
+    await lively.locator('#ajo .living').scrollIntoViewIfNeeded()
+    await lively.locator('#ajo .living').hover()
+    await lively.waitForSelector('#ajo .living canvas[data-ready]')
+    await lively.waitForTimeout(1200)
+    assert.ok(await moving(lively, '#ajo .living'), 'moves while hovered')
+    await lively.mouse.move(1, 1)
+    await lively.waitForTimeout(4500)
+    assert.ok(!(await moving(lively, '#ajo .living')), 'settles after the pointer leaves')
+    await lively.goto(base + '/technology/ajo', { waitUntil: 'networkidle' })
+    await ready(lively)
+    await lively.waitForSelector('.tech-hero .living canvas[data-ready]')
+    assert.ok(await moving(lively, '.tech-hero .living'), 'the chapter hero loops on its own')
+    // Another chapter reuses the page but not the painting: its canvas is new and draws its own scene.
+    await lively.evaluate(() => { (document.querySelector('.tech-hero canvas') as HTMLCanvasElement & { previous?: boolean }).previous = true })
+    await lively.click('.site-nav a[href="/technology/engine"]')
+    await lively.waitForSelector('.tech-hero .living img[src="/art/engine.webp"]')
+    await lively.waitForSelector('.tech-hero .living canvas[data-ready]')
+    assert.equal(await lively.evaluate(() => (document.querySelector('.tech-hero canvas') as HTMLCanvasElement & { previous?: boolean }).previous), undefined)
+    assert.equal(await lively.locator('canvas').count(), 1, 'the previous painting is released')
+    await page.goto(base + '/technology/ajo', { waitUntil: 'networkidle' })
+    await ready(page)
+    await page.waitForTimeout(1500)
+    assert.equal(await page.locator('.tech-hero .living canvas[data-ready]').count(), 0, 'reduced motion keeps the painting still')
+  })
+
   await check('the theme choice is kept across visits', async () => {
     const before = await page.evaluate(() => document.documentElement.classList.contains('light'))
     await page.click('.theme-toggle')

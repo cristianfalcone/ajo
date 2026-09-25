@@ -177,7 +177,7 @@ export default {
     <Table
       head={['Class', 'Status', 'Default message']}
       rows={[
-        [<code>new Failure(status, message)</code>, 'Any', '—'],
+        [<code>new Failure(status, message)</code>, 'Any', ''],
         [<code>new Missing(message?)</code>, '404', 'Page not found'],
         [<code>new Forbidden(message?)</code>, '403', 'Access denied'],
         [<code>new Denied(message?)</code>, '401', 'Authentication required'],

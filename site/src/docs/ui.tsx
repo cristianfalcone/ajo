@@ -50,7 +50,7 @@ export const Cards: Stateless<CardsArgs> = ({ items }) => (
     {items.map(([href, title, text]) => (
       <li key={href}>
         <a href={href}>
-          <span class="card-title">{title} <span class="arrow" aria-hidden="true">→</span></span>
+          <span class="card-title">{title}</span>
           <span class="card-text">{text}</span>
         </a>
       </li>

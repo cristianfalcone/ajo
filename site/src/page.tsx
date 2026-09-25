@@ -1,8 +1,11 @@
 import type { Stateless } from 'ajo'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from 'ajo-ui/tabs'
-import { Art, Dune, Stars } from './components/art'
+import { Art, Stars } from './components/art'
 import Code from './components/code'
 import Install from './components/install'
+import Living from './components/living'
+import Seaside from './components/seaside'
+import { alive } from './living/cloves'
 import { Lanterns } from './components/lanterns'
 import lanterns from './components/lanterns.tsx?raw'
 import { packages, technologies, type Technology } from './platform'
@@ -22,7 +25,7 @@ export default () => (
         <div class="demo-stage" aria-label="A live Ajo component">
           <Lanterns attr:class="demo-lanterns" />
         </div>
-        <Code code={lanterns} lang="tsx" title="lanterns.tsx — running right here" />
+        <Code code={lanterns} lang="tsx" title="lanterns.tsx" />
         <figcaption class="demo-note">This component is the one rendered above, imported from the site’s own source. Its browser runtime, ajo 0.1.35, is 4.5 KB minified.</figcaption>
       </figure>
     </Chapter>
@@ -78,44 +81,59 @@ export default () => (
 )
 
 const Hero = () => (
-  <section class="hero" aria-labelledby="hero-title">
-    <Stars points={[[6, 12, 9], [21, 9, 6], [36, 16, 5], [51, 11, 8], [60, 30, 5], [74, 9, 11], [88, 22, 7], [95, 42, 9], [47, 58, 5]]} />
+  <section class="hero" data-wall aria-labelledby="hero-title">
+    <Stars points={[[6, 12, 9], [21, 9, 6], [36, 16, 5], [51, 11, 8], [60, 30, 5], [74, 9, 11], [93, 24, 7], [44, 36, 5]]} />
+    <Seaside />
     <div class="wrap hero-grid">
       <div class="hero-copy">
         <p class="eyebrow">Once upon a component</p>
         <h1 id="hero-title" tabIndex={-1}>Small pieces, <em class="gilt gilt-sheen">a whole application.</em></h1>
         <p class="lead">Ajo is a UI library built on JavaScript generators, and a small platform around it: Kit for routes and data, Engine to run sealed applications, and Server to host them on a machine you control.</p>
         <div class="actions">
-          <a class="button button-gold" href="/docs/start">Begin the story <span class="arrow" aria-hidden="true">→</span></a>
+          <a class="button button-gold" href="/docs/start">Begin the story</a>
           <Install command="pnpm add ajo" />
         </div>
       </div>
-      <div class="hero-art">
-        <Art name="mascot-hello" eager class="art hero-mascot" alt="Ajo, the mark as a character: the letters a and o are its eyes, j its nose, with a smile below, waving hello." />
-      </div>
     </div>
-    <Dune />
   </section>
 )
 
+/** The sea's two shorelines, in a 1440 × 40 box: where it meets the dune, and where it meets the page. */
+const shore = { top: 'M0 22C240 10 420 34 720 20S1200 8 1440 24', bottom: 'M0 20C260 44 540 12 720 26S1180 40 1440 18' }
+
+/** An SVG shape as a CSS image, for masks. */
+const shape = (d: string) =>
+  `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1440 40' preserveAspectRatio='none'><path d='${d}'/></svg>`)}")`
+
+/** Below the dune, the sea, and on it the four islands of the story. */
 const Map = () => (
-  <nav class="map wrap" aria-label="The four chapters">
-    <svg xmlns="http://www.w3.org/2000/svg" class="map-path" viewBox="0 0 1200 120" preserveAspectRatio="none" aria-hidden="true">
-      <path d="M40 80C200 20 320 110 460 70S740 10 860 60 1080 110 1160 40" vector-effect="non-scaling-stroke" />
+  <div class="sea" data-wall style={`--sea-top: ${shape(shore.top + 'V40H0Z')}; --sea-bottom: ${shape(shore.bottom + 'V0H0Z')}`}>
+    <svg xmlns="http://www.w3.org/2000/svg" class="foam foam-top" viewBox="0 0 1440 40" preserveAspectRatio="none" aria-hidden="true">
+      <path d={shore.top} vector-effect="non-scaling-stroke" />
+      <path d={shore.top} transform="translate(0 6)" vector-effect="non-scaling-stroke" />
     </svg>
-    <ol>
-      {technologies.map(tech => (
-        <li key={tech.slug}>
-          <a href={`#${tech.slug}`}>
-            <Art name={tech.art} class="art map-art" />
-            <span class="map-chapter">Chapter {tech.chapter}</span>
-            <span class="map-name">{tech.name}</span>
-            <span class="map-role">{tech.role}</span>
-          </a>
-        </li>
-      ))}
-    </ol>
-  </nav>
+    <nav class="map wrap" aria-label="The four chapters">
+      <svg xmlns="http://www.w3.org/2000/svg" class="map-path" viewBox="0 0 1200 120" preserveAspectRatio="none" aria-hidden="true">
+        <path d="M40 80C200 20 320 110 460 70S740 10 860 60 1080 110 1160 40" vector-effect="non-scaling-stroke" />
+      </svg>
+      <ol>
+        {technologies.map(tech => (
+          <li key={tech.slug}>
+            <a href={`#${tech.slug}`}>
+              {alive(tech.art) ? <Living name={tech.art} class="map-art" /> : <Art name={tech.art} class="art map-art" />}
+              <span class="map-chapter">Chapter {tech.chapter}</span>
+              <span class="map-name">{tech.name}</span>
+              <span class="map-role">{tech.role}</span>
+            </a>
+          </li>
+        ))}
+      </ol>
+    </nav>
+    <svg xmlns="http://www.w3.org/2000/svg" class="foam foam-bottom" viewBox="0 0 1440 40" preserveAspectRatio="none" aria-hidden="true">
+      <path d={shore.bottom} vector-effect="non-scaling-stroke" />
+      <path d={shore.bottom} transform="translate(0 -6)" vector-effect="non-scaling-stroke" />
+    </svg>
+  </div>
 )
 
 type ChapterArgs = { tech: Technology; facts: [string, string][]; children?: unknown }
@@ -124,7 +142,7 @@ const Chapter: Stateless<ChapterArgs> = ({ tech, facts, children }) => (
   <section class={`chapter chapter-${tech.slug}`} id={tech.slug} aria-labelledby={`${tech.slug}-title`}>
     <div class="wrap chapter-grid">
       <div class="chapter-art">
-        <Art name={tech.art} alt={tech.alt} />
+        {alive(tech.art) ? <Living name={tech.art} alt={tech.alt} class="art" /> : <Art name={tech.art} alt={tech.alt} />}
       </div>
       <div class="chapter-text">
         <p class="chapter-mark"><span class="gilt">Chapter {tech.chapter}</span> · {tech.name}, {tech.role.toLowerCase()}</p>
@@ -137,7 +155,7 @@ const Chapter: Stateless<ChapterArgs> = ({ tech, facts, children }) => (
         </dl>
         <p class="status"><span>Status</span> {tech.status}</p>
         <div class="chapter-links">
-          <a class="link" href={tech.docs}>Read the {tech.name} docs <span class="arrow" aria-hidden="true">→</span></a>
+          <a class="link" href={tech.docs}>Read the {tech.name} docs</a>
           <a class="link quiet" href={`/technology/${tech.slug}`}>About {tech.name}</a>
         </div>
       </div>
@@ -179,7 +197,7 @@ const Shore = () => (
       <h2 id="shore-title">Every story begins <em class="gilt">at the shore.</em></h2>
       <p>Start with a single page, then follow the path as far as your application needs to go.</p>
       <div class="actions">
-        <a class="button button-gold" href="/docs/start">Read the quick start <span class="arrow" aria-hidden="true">→</span></a>
+        <a class="button button-gold" href="/docs/start">Read the quick start</a>
         <a class="button button-ghost" href="/docs">Browse the documentation</a>
       </div>
     </div>
@@ -232,7 +250,7 @@ const routeTree = `src/
     handler.ts            loaders and actions for /notes
     page.tsx              /notes
     [id]/page.tsx         /notes/:id
-  (account)/login/page.tsx  /login — a group adds no segment
+  (account)/login/page.tsx  /login (a group adds no segment)
   wares.ts                middleware for the whole tree`
 
 const deploy = `pnpm add -D ajo-kit-server@0.1.1

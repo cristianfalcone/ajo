@@ -133,9 +133,9 @@ NODE_ENV=production APP_URL=http://localhost:8080 /path/to/ajo-engine dist/ajo`}
       rows={[
         ['Linux x64, Alpine 3.24.1', 'musl 1.2.6', 'Verified'],
         ['Linux x64, Freedesktop 25.08 runtime', 'glibc 2.42', 'Verified'],
-        ['macOS', '—', 'No support claimed'],
-        ['Windows', '—', 'No support claimed'],
-        ['ARM, on any system', '—', 'No support claimed'],
+        ['macOS', '', 'No support claimed'],
+        ['Windows', '', 'No support claimed'],
+        ['ARM, on any system', '', 'No support claimed'],
       ]}
     />
     <p>
