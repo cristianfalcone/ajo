@@ -1,6 +1,10 @@
 """Split a painted vignette into animation layers and displacement fields.
 
-Usage: python art/layers.py <scene>     Scenes live in art/scenes.py.
+Usage: python art/layers.py <scene> [day]     Scenes live in art/scenes.py.
+
+With `day`, the scene's daytime painting (the source with a -day suffix, the
+same drawing in daylight) is cut with the very same measurements into
+<scene>-day, so both versions move alike and can cross-fade.
 
 Every layer is cut from the same painting, so compositing them at rest
 reproduces it. Each layer is saved cropped to its box, with an optional field
@@ -416,18 +420,28 @@ def layer_fields(spec, rgb, alpha, mask, shape):
     return np.stack([motion, swash, glint, light], -1)
 
 
-def main(name):
-    scene = SCENES[name]
+def publish(name, rgb, alpha, size, crop):
+    """Writes the poster: the whole painting, cleaned and framed."""
+    poster = np.dstack([rgb, alpha * 255]).clip(0, 255).astype(np.uint8)
+    Image.fromarray(poster).resize(tuple(size), Image.LANCZOS, box=crop).save(ROOT.parent / 'public' / 'art' / f'{name}.webp', 'WEBP', quality=84, method=6)
+
+
+def main(name, day=False):
+    scene = dict(SCENES[name])
     if 'strip' in scene: return strip(name, scene['strip'])
+    if day:
+        scene['source'] = scene['source'].replace('.png', '-day.png')
+        name = f'{name}-day'
     rgb, alpha = load(scene)
     shape = alpha.shape
-    out = ROOT.parent / 'public' / 'art' / name
-    out.mkdir(parents=True, exist_ok=True)
     scene.setdefault('crop', (0, 0, shape[1], shape[0]))
     scene.setdefault('actors', {})
     cx0, cy0, cx1, cy1 = scene['crop']
     scale = scene['width'] / (cx1 - cx0)
     size = [scene['width'], round((cy1 - cy0) * scale)]
+    if scene.get('still'): return publish(name, rgb, alpha, size, scene['crop'])
+    out = ROOT.parent / 'public' / 'art' / name
+    out.mkdir(parents=True, exist_ok=True)
 
     layers = masks(scene, shape, rgb, alpha)
     # The ground keeps its paint under parts that never move, so no seam opens where they meet.
@@ -465,6 +479,11 @@ def main(name):
         if layer in sprites: continue
         color, opacity = paint[layer]
         ys, xs = np.nonzero(opacity > 0.004)
+        if not len(xs):  # nothing painted there in this version (stars by day): an empty pixel
+            Image.new('RGBA', (1, 1)).save(out / f'{layer}.webp', 'WEBP', lossless=True)
+            layout['layers'][layer] = [0, 0, 1, 1]
+            if layer in fields: Image.new('RGBA', (1, 1), (0, 0, 0, 255)).save(out / f'{layer}-field.webp', 'WEBP', lossless=True)
+            continue
         x0 = max(cx0, xs.min() - MARGIN); y0 = max(cy0, ys.min() - MARGIN)
         x1 = min(cx1, xs.max() + MARGIN + 1); y1 = min(cy1, ys.max() + MARGIN + 1)
         # snap to whole art pixels so layers stay registered with each other
@@ -491,11 +510,10 @@ def main(name):
             color = c * a[..., None] + color * (1 - a[..., None])
             opacity = a + opacity * (1 - a)
         rgb, alpha = color / np.maximum(opacity, 1e-4)[..., None], opacity
-    poster = np.dstack([rgb, alpha * 255]).clip(0, 255).astype(np.uint8)
-    Image.fromarray(poster).resize(tuple(size), Image.LANCZOS, box=scene['crop']).save(ROOT.parent / 'public' / 'art' / f'{name}.webp', 'WEBP', quality=84, method=6)
+    publish(name, rgb, alpha, size, scene['crop'])
     (out / 'layout.json').write_text(json.dumps(layout))
     print(json.dumps({'scale': round(scale, 5), 'crop': scene['crop'], **layout}))
 
 
 if __name__ == '__main__':
-    main(sys.argv[1])
+    main(sys.argv[1], day=sys.argv[2:3] == ['day'])

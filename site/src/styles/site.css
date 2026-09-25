@@ -25,7 +25,10 @@
   backdrop-filter: blur(18px) saturate(1.3);
   box-shadow: 0 14px 34px -26px var(--shadow);
 }
-.site-header[data-over='wall'] { color-scheme: dark; color: var(--on-wall); }
+.site-header[data-over='wall'] { color: var(--on-wall); }
+/* over the sky, the controls take the words' color: ivory at night, ink by day */
+.site-header[data-over='wall'] :is(.site-nav a, .icon-button) { color: inherit; }
+.site-header[data-over='wall'] .site-nav a:not([aria-current], :hover) { opacity: 0.8; }
 .site-header[data-over='wall'][data-scrolled] { background-color: color-mix(in oklab, var(--wall-3) 58%, transparent); }
 
 .site-header-inner {

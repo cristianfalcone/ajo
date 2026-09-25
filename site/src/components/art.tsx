@@ -9,6 +9,7 @@ export const sizes: Record<string, [number, number]> = {
   cloves: [880, 649],
   path: [1400, 746],
   'hero-moon': [400, 400],
+  'hero-sun': [400, 400],
   'hero-sea': [2172, 724],
   'hero-headland': [1536, 1024],
   'hero-pier': [1774, 887],
@@ -25,23 +26,36 @@ export const sizes: Record<string, [number, number]> = {
   'mascot-book': [760, 706],
 }
 
+/** Paintings of the sea at night that also have a day version, published as `<name>-day`. */
+export const daily = new Set(['ajo', 'kit', 'engine', 'server', 'cloves', 'path', 'hero-sea', 'hero-headland', 'hero-pier', 'hero-bottle', 'hero-kite', 'hero-dune', 'hero-grass-left', 'hero-grass-right'])
+
 type Args = { name: string; alt?: string; class?: string; eager?: boolean }
 
-/** A painted illustration. Decorative unless it is given alt text. */
-export const Art: Stateless<Args> = ({ name, alt = '', class: css, eager }) => {
+/**
+ * A painted illustration, decorative unless it is given alt text. Night by the
+ * sea belongs to the dark theme and day to the light one: a painting with both
+ * versions renders both, CSS shows the one for the theme, and since both load
+ * lazily the hidden one is not fetched until the theme turns.
+ */
+export const Art: Stateless<Args & { asset?: boolean; covered?: boolean }> = ({ name, alt = '', class: css = 'art', eager, asset, covered }) => {
   const [width, height] = sizes[name] ?? [900, 900]
-  return (
+  const both = daily.has(name)
+  const image = (hour: 'night' | 'day') => (
     <img
-      class={css ?? 'art'}
-      src={`/art/${name}.webp`}
+      class={css || undefined}
+      src={`/art/${hour === 'day' ? `${name}-day` : name}.webp`}
       width={width}
       height={height}
       alt={alt}
-      loading={eager ? 'eager' : 'lazy'}
+      loading={eager && !both ? 'eager' : 'lazy'}
       decoding="async"
       fetchpriority={eager ? 'high' : undefined}
+      data-asset={asset ? name : undefined}
+      data-hour={both ? hour : undefined}
+      data-covered={covered ? 'true' : undefined}
     />
   )
+  return both ? <>{image('night')}{image('day')}</> : image('night')
 }
 
 /** A few gilded four-point stars; positions are percentages of the parent. */

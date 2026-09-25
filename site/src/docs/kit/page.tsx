@@ -4,7 +4,7 @@ import { Cards, Code, H2, Note, Source, Table } from '../ui'
 export default () => (
   <>
     <figure class="doc-figure">
-      <Art name="kit" alt="A small wooden pier linking three lit cabins over calm water." />
+      <Art name="kit" alt="A small wooden pier linking three cabins over calm water." />
     </figure>
 
     <p>

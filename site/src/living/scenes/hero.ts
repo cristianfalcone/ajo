@@ -2,7 +2,7 @@ import { gull, type Perch } from '../gull'
 import { breeze, place, type Point, type Pose, type Scene, type Space } from '../stage'
 
 /**
- * The home page's night by the sea: every layer of the ecosystem in one view.
+ * The home page's sea, by night or by day: every layer of the ecosystem in one view.
  * Nothing loops. Rates are cycles per 16 seconds, as in the chapter paintings,
  * but no two share a common period, every visit draws new phases, and the gull
  * plans its own day. Coordinates are art pixels of each painting.
@@ -55,8 +55,8 @@ const back: Scene = {
   span: Infinity,
   wind,
   boxes: { 'hero-gull': () => [0, 0, ...cell.size] },
+  constant: ['hero-gull'],
   layers: [
-    { asset: 'hero-moon', image: 'ground' },
     {
       asset: 'hero-sea',
       image: 'ground',

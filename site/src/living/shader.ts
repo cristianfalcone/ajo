@@ -2,6 +2,8 @@
  * One program draws every layer of a living painting. Each effect is an
  * inverse warp: a destination pixel asks where its paint came from, so the
  * painting keeps every brush stroke and, at rest, is exactly the original.
+ * A layer has a night and a day version, cut alike; the program reads both
+ * and mixes them, so the light can turn without the paint thinning out.
  */
 export const vertex = /* glsl */ `#version 300 es
 in vec2 a_corner;
@@ -15,6 +17,10 @@ const float TAU = 6.28318530718;
 uniform sampler2D u_image;
 uniform sampler2D u_field;
 uniform vec4 u_rect;        // where this layer sits in the painting, in art pixels
+uniform sampler2D u_dayImage;
+uniform sampler2D u_dayField;
+uniform vec4 u_dayRect;     // the day version is cut alike, but its layers may have other bounds
+uniform float u_mix;        // 0 at night, 1 by day
 uniform vec2 u_size;        // painting size in art pixels
 uniform vec2 u_resolution;  // canvas size in device pixels
 uniform float u_time;       // seconds into the loop
@@ -65,16 +71,33 @@ float wind(float t) {
   return sum;
 }
 
-vec2 local(vec2 q) { return (q - u_rect.xy) / u_rect.zw; }
-
 bool inside(vec2 uv) { return all(greaterThanEqual(uv, vec2(0.0))) && all(lessThanEqual(uv, vec2(1.0))); }
 
 // field.a stores light inverted, so it is decoded here.
+vec4 decode(sampler2D map, vec4 rect, vec2 q) {
+  vec2 uv = (q - rect.xy) / rect.zw;
+  vec4 f = texture(map, uv);
+  return inside(uv) ? vec4(f.rgb, (1.0 - f.a) * 255.0 / 230.0) : vec4(0.0);
+}
+
 vec4 field(vec2 q) {
-  vec2 uv = local(q);
-  if (!inside(uv)) return vec4(0.0);
-  vec4 f = texture(u_field, uv);
-  return vec4(f.rgb, (1.0 - f.a) * 255.0 / 230.0);
+  if (u_mix <= 0.0) return decode(u_field, u_rect, q);
+  if (u_mix >= 1.0) return decode(u_dayField, u_dayRect, q);
+  return mix(decode(u_field, u_rect, q), decode(u_dayField, u_dayRect, q), u_mix);
+}
+
+// Sampled before the bounds are checked: mipmapped reads need their neighbours' coordinates, even outside.
+vec4 paint(sampler2D map, vec4 rect, vec2 q) {
+  vec2 uv = (q - rect.xy) / rect.zw;
+  vec4 texel = texture(map, u_frames.x > 1.0 ? vec2((u_frames.y + uv.x) / u_frames.x, uv.y) : uv);
+  return inside(uv) ? texel : vec4(0.0);
+}
+
+// Premultiplied paint mixes like light: halfway, both versions show at half strength and nothing shows through.
+vec4 image(vec2 q) {
+  if (u_mix <= 0.0) return paint(u_image, u_rect, q);
+  if (u_mix >= 1.0) return paint(u_dayImage, u_dayRect, q);
+  return mix(paint(u_image, u_rect, q), paint(u_dayImage, u_dayRect, q), u_mix);
 }
 
 vec2 rotate(vec2 p, vec2 pivot, float angle) {
@@ -179,10 +202,7 @@ void main() {
     q = star.xy + (p - star.xy) / scale;
   }
 
-  vec2 uv = local(q);
-  bool within = inside(uv);
-  if (u_frames.x > 1.0) uv.x = (u_frames.y + uv.x) / u_frames.x;
-  color = within ? texture(u_image, uv) : vec4(0.0);
+  color = image(q);
 
   if (u_glint > 0.0) {
     // Glitter shimmers in soft bands that travel toward the shore with the waves.

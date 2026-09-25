@@ -1,4 +1,4 @@
-/* Hero: the lit slate wall with a gilded dune rising across it. */
+/* Hero: the sky over the sea (a lit slate wall at night) with a gilded dune rising across it. */
 
 /*
  * The hero is exactly one screen tall, whatever the screen: the dune rests on
@@ -13,7 +13,6 @@
   display: flex;
   flex-direction: column;
   min-height: max(100svh, 560px);
-  color-scheme: dark;
   color: var(--on-wall);
   background: var(--grain), var(--wall);
   padding-top: 72px;
@@ -56,16 +55,36 @@
  * water: `--w` is where the waterline is within the piece, from its top.
  */
 .seaside { position: absolute; inset: 0; z-index: 1; pointer-events: none; --horizon: 57%; }
+/* with JavaScript, the scene fades in once its paintings are decoded; without it, it is simply there */
+.seaside > div { transition: opacity 1.2s var(--ease); }
+.js .seaside > div:not([data-shown]) { opacity: 0; }
 .seaside-far, .seaside-near { position: absolute; inset: 0; }
 .seaside-near { z-index: 2; }
 .seaside canvas { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; }
 .seaside canvas[data-ready] { opacity: 1; }
-.seaside [data-covered] > img { visibility: hidden; }
+.seaside [data-covered] > img[data-asset] { visibility: hidden; }
 .seaside img { position: absolute; display: block; width: auto; max-width: none; }
 
 .seaside .hero-sea { left: 0; top: var(--horizon); width: 100%; height: calc(100% - var(--horizon)); }
-/* the moon stands over its own path of light, painted at 72% of the sea */
-.hero-moon { left: 72%; translate: -50% 0; top: 7%; height: 12%; }
+/*
+ * The moon and the sun stand over their own path of light, painted at 72% of
+ * the sea, behind the water. When the theme turns, one sets and the other
+ * rises, each on an arc: across and then down as it sets, up and then across
+ * as it rises. Only a turn animates them; a page opens with the sky at rest.
+ * Where the sea is far below the words (a phone), they fade into the sky instead.
+ */
+.seaside :is(.hero-moon, .hero-sun) { --x: 72%; --y: 7%; --low: var(--horizon); --fade: 1; left: var(--x); top: var(--y); height: 12%; translate: -50% 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .seaside .seaside-far[data-turn] :is(.hero-moon, .hero-sun) { display: block; }
+  .seaside-far[data-turn='day'] .hero-moon,
+  .seaside-far[data-turn='night'] .hero-sun { animation: set-x 1.4s cubic-bezier(0.2, 0.6, 0.4, 1) both, set-y 1.4s cubic-bezier(0.6, 0, 0.8, 0.5) both; }
+  .seaside-far[data-turn='day'] .hero-sun,
+  .seaside-far[data-turn='night'] .hero-moon { animation: rise-x 2s 0.6s cubic-bezier(0.6, 0, 0.8, 0.5) both, rise-y 2s 0.6s cubic-bezier(0.2, 0.6, 0.4, 1) both; }
+}
+@keyframes set-x { to { left: calc(var(--x) + 8%); } }
+@keyframes set-y { to { top: var(--low); opacity: var(--fade); } }
+@keyframes rise-x { from { left: calc(var(--x) - 8%); } }
+@keyframes rise-y { from { top: var(--low); opacity: var(--fade); } }
 .hero-headland { --h: 27%; --w: 0.864; right: -1vw; height: var(--h); top: calc(var(--horizon) - var(--h) * var(--w)); }
 .hero-pier { --h: min(34%, 40vw); --w: 0.767; right: 9vw; height: var(--h); top: calc(var(--horizon) + 11% - var(--h) * var(--w)); }
 .hero-bottle { --h: 12%; --w: 0.718; left: 46vw; height: var(--h); top: calc(80% - var(--h) * var(--w)); }
@@ -91,7 +110,10 @@
   to { transform: translate(6px, -14px) rotate(1.2deg); }
 }
 
-.stars { position: absolute; inset: 0; z-index: 1; pointer-events: none; }
+.stars { position: absolute; inset: 0; z-index: 1; pointer-events: none; transition: opacity 1.2s var(--ease); }
+/* stars are for the night */
+:root.light .stars { opacity: 0; }
+@media (prefers-color-scheme: light) { :root:not(.dark) .stars { opacity: 0; } }
 .stars svg {
   position: absolute;
   fill: #efe0c0;
@@ -150,7 +172,6 @@
   z-index: 1;
   margin-top: calc(-1 * var(--edge) + 4px);
   padding-block: calc(var(--edge) + clamp(56px, 9vh, 104px)) calc(var(--edge) + clamp(64px, 10vh, 112px));
-  color-scheme: dark;
   color: var(--on-wall);
   background:
     linear-gradient(180deg, rgb(246 239 224 / 0.12), transparent 64px),
@@ -362,7 +383,7 @@
   .hero-headland { --h: 20%; }
   .hero-pier { --h: min(26%, 44vw); right: 2vw; }
   .hero-bottle { --h: 8%; left: 12vw; top: calc(86% - var(--h) * var(--w)); }
-  .hero-moon { height: 8%; }
+  .seaside :is(.hero-moon, .hero-sun) { height: 8%; }
   .seaside .hero-dune { --dw: 175vw; left: -70vw; }
   .chapter-grid,
   .chapter:nth-of-type(odd) .chapter-grid { grid-template-columns: 1fr; grid-template-areas: 'art' 'text' 'example'; }
@@ -381,7 +402,7 @@
   .seaside .hero-dune { --dw: 290vw; left: -170vw; }
   .hero-pier { --h: 15%; --w: 0.767; right: -7vw; top: calc(var(--horizon) + 8% - var(--h) * var(--w)); }
   .hero-kite { --kh: 17vh; top: 9%; right: calc(9vw - var(--kh) * 0.16); }
-  .hero-moon { left: 58%; top: 10%; height: 5%; }
+  .seaside :is(.hero-moon, .hero-sun) { --x: 58%; --y: 10%; --low: 22%; --fade: 0; height: 5%; }
   .hero-bottle { --h: 6%; left: 8vw; top: calc(90% - var(--h) * var(--w)); }
   .hero-grass-left { height: 24%; }
   .hero-grass-right { height: 18%; }

@@ -1,6 +1,6 @@
 import type { Host } from 'ajo'
 import { dom } from 'ajo-cloves'
-import type { Rect, Scene } from './stage'
+import type { Rect, Scene, Stage, Variant } from './stage'
 
 /** Living paintings, loaded only when one is about to move. */
 const scenes = {
@@ -17,23 +17,46 @@ export const alive = (name: string): name is Name => name in scenes
 
 type Draw = (time: number, amount: number) => void
 
+/** How long the light takes to turn from night to day, in milliseconds (as long as the sky's own turn in CSS). */
+const dawn = 2200
+
 /**
  * A painting (or a composition of paintings) drawn by WebGL into one or more
  * canvases that share a clock; `ready` turns true once the first frame matches
  * the posters. Each asset's position is read from its poster, an <img
- * data-asset> inside the host, so the page's CSS owns the composition.
+ * data-asset> inside the host, so the page's CSS owns the composition. It
+ * follows `day`, cross-fading from one version to the other when it changes.
  */
-export const painting = (host: Host, options: { canvases: () => (HTMLCanvasElement | null)[]; name: () => Name }) => {
+export const painting = (host: Host, options: { canvases: () => (HTMLCanvasElement | null)[]; name: () => Name; day: () => boolean }) => {
 
-  let draws: Draw[] = []
+  let stages: Stage[] = []
   let started = false
+  // The fade between versions: from one mix to another, since a moment.
+  let fade = { from: 0, to: 0, start: 0 }
+  let last: [number, number] = [0, 0]
+  let draws = 0
+  let seen = -1
+  let request = 0
 
+  const progress = () => Math.min(Math.max((performance.now() - fade.start) / dawn, 0), 1)
+  const mix = (t = progress()) => t < 1 ? fade.from + (fade.to - fade.from) * t * t * (3 - 2 * t) : fade.to
+
+  // Posters exist for both versions and CSS shows one; the visible one places the asset.
   const locate = (canvas: HTMLCanvasElement) => (asset: string): Rect | null => {
-    const poster = host.querySelector<HTMLImageElement>(`img[data-asset="${asset}"]`)
+    const poster = [...host.querySelectorAll<HTMLImageElement>(`img[data-asset="${asset}"]`)].find(img => img.getClientRects().length)
     if (!poster) return null
     const [box, origin] = [poster.getBoundingClientRect(), canvas.getBoundingClientRect()]
     return [box.x - origin.x, box.y - origin.y, box.width, box.height]
   }
+
+  // A still painting redraws itself through a fade; a moving one is redrawn by its clock anyway.
+  const tick = () => {
+    if (draws === seen) view.draw(...last)
+    seen = draws
+    request = progress() < 1 ? requestAnimationFrame(tick) : 0
+  }
+
+  if (dom(host)) host.signal.addEventListener('abort', () => cancelAnimationFrame(request))
 
   const view = {
     ready: false,
@@ -44,21 +67,40 @@ export const painting = (host: Host, options: { canvases: () => (HTMLCanvasEleme
       if (started || !dom(host) || canvases.some(canvas => !canvas)) return
       started = true
       const name = options.name()
+      const variant: Variant = options.day() ? 'day' : 'night'
+      fade = { from: +options.day(), to: +options.day(), start: 0 }
       Promise.all([import('./stage'), scenes[name]()])
         .then(async ([{ stage }, { default: exported }]) => {
           const list: Scene[] = [exported].flat()
           const results = await Promise.all(list.map((scene, index) =>
-            stage(canvases[index]!, scene, { asset: name, locate: locate(canvases[index]!) }, host.signal)))
+            stage(canvases[index]!, scene, { asset: name, locate: locate(canvases[index]!), variant }, host.signal)))
           if (results.some(result => !result)) return
-          draws = results as Draw[]
+          stages = results as Stage[]
           view.span = list[0].span ?? list[0].period
           view.draw(0, 0)
           host.next(() => view.ready = true)
         })
         .catch(error => error?.name === 'AbortError' || console.error(error))
     },
+    /** Follows the theme once the painting is up; call on every render. */
+    sync() {
+      const to = +options.day()
+      if (!view.ready || to === fade.to) return
+      Promise.all(stages.map(stage => stage.load(to ? 'day' : 'night'))).then(() => {
+        if (+options.day() !== to || to === fade.to) return
+        fade = { from: mix(), to, start: performance.now() }
+        seen = -1
+        request ||= requestAnimationFrame(tick)
+      }, error => error?.name === 'AbortError' || console.error(error))
+    },
     draw(time: number, amount: number) {
-      for (const draw of draws) draw(time, amount)
+      last = [time, amount]
+      draws++
+      const value = mix()
+      for (const stage of stages) {
+        stage.mix = value
+        stage.draw(time, amount)
+      }
     },
   }
 

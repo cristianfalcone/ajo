@@ -192,7 +192,9 @@ SCENES = {
         },
     },
     'hero-bottle': {'source': 'originals/hero-bottle.png', 'width': 900},
-    'hero-moon': {'source': 'originals/hero-moon.png', 'width': 400},
+    # the moon and the sun hang in CSS, behind the painted sea: posters only
+    'hero-moon': {'source': 'originals/hero-moon.png', 'width': 400, 'still': True},
+    'hero-sun': {'source': 'originals/hero-sun.png', 'width': 400, 'still': True},
     # foreground grass, out of focus: blurred once, then swaying from its roots
     'hero-grass-left': {
         'source': 'originals/hero-grass-left.png', 'width': 512, 'blur': 14,
@@ -207,4 +209,8 @@ SCENES = {
         'source': 'originals/hero-dune.png', 'width': 2172, 'solid': True, 'shear': 0.126,
         'fields': {'ground': {'sway': {'ground_line': 'crest', 'dead_zone': 3, 'blade': 42}}},
     },
+    # still paintings, framed as they are published
+    # paintings that do not move, cut only to be framed like their day versions
+    'cloves': {'source': 'originals/vignette-cloves.png', 'crop': (75, 228, 1178, 1042), 'width': 880, 'still': True},
+    'path': {'source': 'originals/path-docs.png', 'crop': (16, 218, 1529, 1024), 'width': 1400, 'still': True},
 }

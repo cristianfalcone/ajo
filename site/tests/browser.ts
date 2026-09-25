@@ -132,6 +132,24 @@ try {
     assert.equal(await page.locator('.tech-hero .living canvas[data-ready]').count(), 0, 'reduced motion keeps the painting still')
   })
 
+  await check('the sea turns from night to day with the theme, and its day layers load only then', async () => {
+    const lively = await open(1440, 900, 'dark', 'no-preference')
+    // (hidden posters are lazy, so CSS keeps them from loading; this counts the scene's own layers)
+    const days: string[] = []
+    lively.on('request', request => { if (/\/art\/[\w-]+-day\//.test(request.url())) days.push(request.url()) })
+    await lively.goto(base + '/', { waitUntil: 'networkidle' })
+    await ready(lively)
+    await lively.waitForSelector('.seaside canvas[data-ready]')
+    assert.equal(days.length, 0, 'a night visit does not load the day')
+    const poster = () => lively.evaluate(() => [...document.querySelectorAll('.seaside img[data-asset="hero-sea"]')].find(img => img.getClientRects().length)?.getAttribute('src'))
+    assert.equal(await poster(), '/art/hero-sea.webp')
+    await lively.click('.theme-toggle')
+    await lively.waitForSelector('.seaside-far[data-turn="day"]')
+    assert.equal(await poster(), '/art/hero-sea-day.webp')
+    await lively.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue('--wall-1') === 'rgb(243, 238, 227)', null, { timeout: 8000 })
+    assert.ok(days.some(url => url.includes('/art/hero-sea-day/')), 'the scene loads its day layers')
+  })
+
   await check('the theme choice is kept across visits', async () => {
     const before = await page.evaluate(() => document.documentElement.classList.contains('light'))
     await page.click('.theme-toggle')

@@ -85,6 +85,8 @@ export type Scene = {
   layers: Layer[]
   /** Boxes for assets that are not on the page (a bird that only exists in motion). */
   boxes?: Record<string, (size: Point) => Rect>
+  /** Assets that look the same by day and by night, so they have no day version. */
+  constant?: string[]
 }
 
 /** The scene's wind as a function of time: the same sum of harmonics the shader evaluates. */
@@ -156,15 +158,23 @@ function compile(gl: WebGL2RenderingContext) {
 
 type Layout = { size: Point; layers: Record<string, Rect> }
 
+/** Every painting has a night and a day version, cut alike; a stage cross-fades between them. */
+export type Variant = 'night' | 'day'
+
 type Options = {
   /** The asset of layers that name none. */
   asset: string
   /** Where an asset's poster is, in CSS pixels relative to the canvas; null when it is not on the page. */
   locate: (asset: string) => Rect | null
+  /** The version to show first. */
+  variant: Variant
 }
 
-/** Prepares a scene on a canvas; resolves to its draw function, or null without WebGL2. */
-export async function stage(canvas: HTMLCanvasElement, scene: Scene, { asset: main, locate }: Options, signal: AbortSignal) {
+/** A drawn scene: `mix` goes from 0 (night) to 1 (day), and `load` prepares a version before it is shown. */
+export type Stage = { draw: (time: number, amount: number) => void; mix: number; load: (variant: Variant) => Promise<void> }
+
+/** Prepares a scene on a canvas; resolves to its stage, or null without WebGL2. */
+export async function stage(canvas: HTMLCanvasElement, scene: Scene, { asset: main, locate, variant }: Options, signal: AbortSignal): Promise<Stage | null> {
   const gl = canvas.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: false, powerPreference: 'low-power' })
   if (!gl) return null
   signal.addEventListener('abort', () => gl.getExtension('WEBGL_lose_context')?.loseContext(), { once: true })
@@ -185,13 +195,24 @@ export async function stage(canvas: HTMLCanvasElement, scene: Scene, { asset: ma
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4))
 
   const assetOf = (layer: Layer) => layer.asset ?? main
-  const layouts = new Map<string, Layout>()
-  await Promise.all([...new Set(scene.layers.map(assetOf))].map(async name =>
-    layouts.set(name, await (await fetch(`/art/${name}/layout.json`, { signal })).json())))
-  const textures = await Promise.all(scene.layers.map(async layer => ({
-    image: layer.beam || layer.thread ? empty : await texture(gl, `/art/${assetOf(layer)}/${layer.image}.webp`, false),
-    field: layer.field ? await texture(gl, `/art/${assetOf(layer)}/${layer.field}.webp`, true) : empty,
-  })))
+  const assets = [...new Set(scene.layers.map(assetOf))]
+  /** Where a version of an asset is published: `<asset>-day` by day, unless the asset is the same at any hour. */
+  const folder = (asset: string, variant: Variant) => variant === 'day' && !scene.constant?.includes(asset) ? `${asset}-day` : asset
+
+  type Version = { layouts: Map<string, Layout>; textures: { image: WebGLTexture | null; field: WebGLTexture | null }[] }
+  const versions: Partial<Record<Variant, Version>> = {}
+  const loading: Partial<Record<Variant, Promise<void>>> = {}
+  const load = (variant: Variant) => loading[variant] ??= (async () => {
+    const layouts = new Map<string, Layout>()
+    await Promise.all(assets.map(async name => layouts.set(name, await (await fetch(`/art/${folder(name, variant)}/layout.json`, { signal })).json())))
+    const textures = await Promise.all(scene.layers.map(async layer => ({
+      image: layer.beam || layer.thread ? empty : await texture(gl, `/art/${folder(assetOf(layer), variant)}/${layer.image}.webp`, false),
+      field: layer.field ? await texture(gl, `/art/${folder(assetOf(layer), variant)}/${layer.field}.webp`, true) : empty,
+    })))
+    versions[variant] = { layouts, textures }
+  })()
+
+  await load(variant)
   if (signal.aborted) return null
 
   gl.useProgram(program)
@@ -199,13 +220,16 @@ export async function stage(canvas: HTMLCanvasElement, scene: Scene, { asset: ma
   gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
   gl.uniform1i(at('u_image'), 0)
   gl.uniform1i(at('u_field'), 1)
+  gl.uniform1i(at('u_dayImage'), 2)
+  gl.uniform1i(at('u_dayField'), 3)
   gl.uniform1f(at('u_period'), scene.period)
   const wind = new Float32Array(16)
   scene.wind.forEach(([amplitude, cycles, phase], i) => wind.set([amplitude, cycles, phase, 0], i * 4))
   gl.uniform4fv(at('u_wind'), wind)
 
-  /** Where every asset is this frame, in scene units. */
+  /** Where every asset is this frame, in scene units. Both versions share the painting's frame. */
   const measure = (): Space => {
+    const layouts = (versions.night ?? versions.day)!.layouts
     const size: Point = scene.size ?? [canvas.clientWidth, canvas.clientHeight]
     const units = size[0] / (canvas.clientWidth || 1)
     const boxes = new Map<string, Rect>()
@@ -225,92 +249,112 @@ export async function stage(canvas: HTMLCanvasElement, scene: Scene, { asset: ma
     }
   }
 
-  /** Draws the scene at a moment of its time. */
-  return (time: number, amount: number) => {
-    const ratio = Math.min(devicePixelRatio || 1, 2)
-    const width = Math.round(canvas.clientWidth * ratio), height = Math.round(canvas.clientHeight * ratio)
-    if (!width || !height) return
-    if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height }
-    gl.viewport(0, 0, width, height)
-    gl.clearColor(0, 0, 0, 0)
-    gl.clear(gl.COLOR_BUFFER_BIT)
-    const space = measure()
-    gl.uniform2fv(at('u_size'), space.size)
-    gl.uniform2f(at('u_resolution'), width, height)
-    gl.uniform1f(at('u_time'), time)
-    gl.uniform1f(at('u_amount'), amount)
+  const view: Stage = {
+    mix: variant === 'day' ? 1 : 0,
+    load,
+    /** Draws the scene at a moment of its time, between night and day by `mix`. */
+    draw(time: number, amount: number) {
+      const ratio = Math.min(devicePixelRatio || 1, 2)
+      const width = Math.round(canvas.clientWidth * ratio), height = Math.round(canvas.clientHeight * ratio)
+      if (!width || !height) return
+      if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height }
+      gl.viewport(0, 0, width, height)
+      gl.clearColor(0, 0, 0, 0)
+      gl.clear(gl.COLOR_BUFFER_BIT)
+      const space = measure()
+      gl.uniform2fv(at('u_size'), space.size)
+      gl.uniform2f(at('u_resolution'), width, height)
+      gl.uniform1f(at('u_time'), time)
+      gl.uniform1f(at('u_amount'), amount)
 
-    scene.layers.forEach((layer, index) => {
-      const asset = assetOf(layer), k = space.scale(asset)
-      const point = (p: Point) => space.at(asset, p)
-      const layout = layouts.get(asset)!
+      scene.layers.forEach((layer, index) => {
+        const asset = assetOf(layer), k = space.scale(asset)
+        const point = (p: Point) => space.at(asset, p)
 
-      gl.activeTexture(gl.TEXTURE0)
-      gl.bindTexture(gl.TEXTURE_2D, textures[index].image)
-      gl.activeTexture(gl.TEXTURE1)
-      gl.bindTexture(gl.TEXTURE_2D, textures[index].field)
-
-      gl.uniform4fv(at('u_rect'), space.rect(asset, layout.layers[layer.image] ?? [0, 0, ...layout.size]))
-      gl.uniformMatrix3fv(at('u_pose'), false, layer.pose ? inverse(layer.pose(time, amount, space)) : identity)
-      gl.uniform2fv(at('u_follow'), layer.follow?.(time, amount, space) ?? [0, 0])
-      const swing = layer.swing
-      gl.uniform4f(at('u_swing'), ...(swing ? point(swing.pivot) : [0, 0] as Point), swing?.angle(time, amount, space) ?? 0, swing ? 1 : 0)
-      const flutter = layer.flutter
-      gl.uniform4f(at('u_flutter'), (flutter?.amplitude ?? 0) * k, flutter?.wavelengths ?? 0, flutter?.cycles ?? 0, flutter?.growth ?? 1)
-      gl.uniform2fv(at('u_flutterAxis'), flutter?.axis ?? [0, 0])
-      const sway = layer.sway
-      // gusts cross the whole scene at one speed, whatever the size of the painting they bend
-      gl.uniform4f(at('u_sway'), (sway?.amplitude ?? 0) * k, sway?.speed ?? 1, (sway?.flicker ?? 0) * k, sway?.cycles ?? 0)
-      gl.uniform2fv(at('u_swayAxis'), sway?.axis ?? [0, 0])
-      const swash = layer.swash
-      gl.uniform4f(at('u_swash'), (swash?.reach ?? 0) * k, swash?.cycles ?? 1, swash?.rise ?? 0.5, (swash?.ripple ?? 0) * k)
-      gl.uniform2fv(at('u_swashAxis'), swash?.axis ?? [0, 0])
-      gl.uniform1f(at('u_glint'), layer.glint ?? 0)
-      gl.uniform3f(at('u_light'), layer.light?.strength ?? 0, layer.light?.cycles ?? 0, layer.light?.sharpness ?? 0)
-      const pulse = layer.light?.pulse
-      gl.uniform3f(at('u_pulse'), ...(pulse ? point(pulse.center) : [0, 0] as Point), (pulse?.wavelength ?? 0) * k)
-      gl.uniform3f(at('u_wobble'), (layer.wobble?.amplitude ?? 0) * k, (layer.wobble?.wavelength ?? 1) * k, layer.wobble?.cycles ?? 0)
-      gl.uniform2f(at('u_frames'), layer.sprite?.frames ?? 1, layer.sprite?.frame(time, amount, space) ?? 0)
-      gl.uniform1f(at('u_glow'), layer.glow?.(time, amount, space) ?? 0)
-      gl.uniform4f(at('u_sheen'), layer.sheen?.strength ?? 0, layer.sheen?.cycles ?? 0, (layer.sheen?.width ?? 1) * k, 0)
-      gl.uniform2fv(at('u_sheenAxis'), layer.sheen?.axis ?? [1, 0])
-      gl.uniform1f(at('u_opacity'), layer.opacity?.(time, amount, space) ?? 1)
-      const stars = new Float32Array(16)
-      layer.twinkle?.stars.forEach(([sx, sy, radius, phase], i) => stars.set([...point([sx, sy]), radius * k, phase], i * 4))
-      gl.uniform4fv(at('u_stars'), stars)
-      gl.uniform2f(at('u_twinkle'), layer.twinkle?.size ?? 0, layer.twinkle?.cycles ?? 0)
-      const thread = layer.thread
-      if (thread) {
-        const [a, b] = [thread.from(time, amount, space), thread.to(time, amount, space)]
-        const length = Math.hypot(b[0] - a[0], b[1] - a[1])
-        const points = new Float32Array(24 * 4)
-        const box = [Infinity, Infinity, -Infinity, -Infinity]
-        for (let i = 0; i < 24; i++) {
-          const t = i / 23, near = (1 - t) ** 2
-          // it bows away from the line, toward the ground, most in the middle (a catenary is close to a parabola)
-          const bow = thread.sag * length * 4 * t * (1 - t), side = (b[0] - a[0]) * (b[1] - a[1]) < 0 ? 1 : -1
-          const x = a[0] + (b[0] - a[0]) * t + side * (b[1] - a[1]) / length * -bow
-          const y = a[1] + (b[1] - a[1]) * t + side * (b[0] - a[0]) / length * bow
-          const width = thread.width[1] + (thread.width[0] - thread.width[1]) * near
-          const blur = thread.blur[1] + (thread.blur[0] - thread.blur[1]) * near
-          points.set([x, y, width, blur], i * 4)
-          const reach = width + blur + 2
-          box[0] = Math.min(box[0], x - reach); box[1] = Math.min(box[1], y - reach)
-          box[2] = Math.max(box[2], x + reach); box[3] = Math.max(box[3], y + reach)
+        gl.uniformMatrix3fv(at('u_pose'), false, layer.pose ? inverse(layer.pose(time, amount, space)) : identity)
+        gl.uniform2fv(at('u_follow'), layer.follow?.(time, amount, space) ?? [0, 0])
+        const swing = layer.swing
+        gl.uniform4f(at('u_swing'), ...(swing ? point(swing.pivot) : [0, 0] as Point), swing?.angle(time, amount, space) ?? 0, swing ? 1 : 0)
+        const flutter = layer.flutter
+        gl.uniform4f(at('u_flutter'), (flutter?.amplitude ?? 0) * k, flutter?.wavelengths ?? 0, flutter?.cycles ?? 0, flutter?.growth ?? 1)
+        gl.uniform2fv(at('u_flutterAxis'), flutter?.axis ?? [0, 0])
+        const sway = layer.sway
+        // gusts cross the whole scene at one speed, whatever the size of the painting they bend
+        gl.uniform4f(at('u_sway'), (sway?.amplitude ?? 0) * k, sway?.speed ?? 1, (sway?.flicker ?? 0) * k, sway?.cycles ?? 0)
+        gl.uniform2fv(at('u_swayAxis'), sway?.axis ?? [0, 0])
+        const swash = layer.swash
+        gl.uniform4f(at('u_swash'), (swash?.reach ?? 0) * k, swash?.cycles ?? 1, swash?.rise ?? 0.5, (swash?.ripple ?? 0) * k)
+        gl.uniform2fv(at('u_swashAxis'), swash?.axis ?? [0, 0])
+        gl.uniform1f(at('u_glint'), layer.glint ?? 0)
+        const pulse = layer.light?.pulse
+        gl.uniform3f(at('u_pulse'), ...(pulse ? point(pulse.center) : [0, 0] as Point), (pulse?.wavelength ?? 0) * k)
+        gl.uniform3f(at('u_wobble'), (layer.wobble?.amplitude ?? 0) * k, (layer.wobble?.wavelength ?? 1) * k, layer.wobble?.cycles ?? 0)
+        gl.uniform2f(at('u_frames'), layer.sprite?.frames ?? 1, layer.sprite?.frame(time, amount, space) ?? 0)
+        gl.uniform4f(at('u_sheen'), layer.sheen?.strength ?? 0, layer.sheen?.cycles ?? 0, (layer.sheen?.width ?? 1) * k, 0)
+        gl.uniform2fv(at('u_sheenAxis'), layer.sheen?.axis ?? [1, 0])
+        const opacity = layer.opacity?.(time, amount, space) ?? 1
+        const stars = new Float32Array(16)
+        layer.twinkle?.stars.forEach(([sx, sy, radius, phase], i) => stars.set([...point([sx, sy]), radius * k, phase], i * 4))
+        gl.uniform4fv(at('u_stars'), stars)
+        gl.uniform2f(at('u_twinkle'), layer.twinkle?.size ?? 0, layer.twinkle?.cycles ?? 0)
+        const thread = layer.thread
+        if (thread) {
+          const [a, b] = [thread.from(time, amount, space), thread.to(time, amount, space)]
+          const length = Math.hypot(b[0] - a[0], b[1] - a[1])
+          const points = new Float32Array(24 * 4)
+          const box = [Infinity, Infinity, -Infinity, -Infinity]
+          for (let i = 0; i < 24; i++) {
+            const t = i / 23, near = (1 - t) ** 2
+            // it bows away from the line, toward the ground, most in the middle (a catenary is close to a parabola)
+            const bow = thread.sag * length * 4 * t * (1 - t), side = (b[0] - a[0]) * (b[1] - a[1]) < 0 ? 1 : -1
+            const x = a[0] + (b[0] - a[0]) * t + side * (b[1] - a[1]) / length * -bow
+            const y = a[1] + (b[1] - a[1]) * t + side * (b[0] - a[0]) / length * bow
+            const width = thread.width[1] + (thread.width[0] - thread.width[1]) * near
+            const blur = thread.blur[1] + (thread.blur[0] - thread.blur[1]) * near
+            points.set([x, y, width, blur], i * 4)
+            const reach = width + blur + 2
+            box[0] = Math.min(box[0], x - reach); box[1] = Math.min(box[1], y - reach)
+            box[2] = Math.max(box[2], x + reach); box[3] = Math.max(box[3], y + reach)
+          }
+          gl.uniform4fv(at('u_thread'), points)
+          gl.uniform1i(at('u_threadCount'), 24)
+          gl.uniform4fv(at('u_threadBox'), box)
+          gl.uniform3fv(at('u_threadColor'), thread.color)
+          // a string is the same at any hour
+          gl.uniform4f(at('u_beam'), 0, 0, 0, 0)
+          gl.uniform1f(at('u_opacity'), opacity)
+          gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
+          return
         }
-        gl.uniform4fv(at('u_thread'), points)
-        gl.uniform1i(at('u_threadCount'), 24)
-        gl.uniform4fv(at('u_threadBox'), box)
-        gl.uniform3fv(at('u_threadColor'), thread.color)
-      } else gl.uniform1i(at('u_threadCount'), 0)
-      const beam = layer.beam
-      if (beam) {
-        const turn = beam.turn(time, amount, space)
-        gl.uniform4f(at('u_beam'), ...point(beam.origin), beam.reach * k, beam.spread)
-        gl.uniform3f(at('u_beamTurn'), Math.sin(turn), Math.cos(turn), beam.glare * k)
-      } else gl.uniform4f(at('u_beam'), 0, 0, 0, 0)
+        gl.uniform1i(at('u_threadCount'), 0)
 
-      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
-    })
+        // one version stands in for the other until it has loaded (the mix is then 0 or 1 anyway)
+        const night = versions.night ?? versions.day!, day = versions.day ?? versions.night!
+        const bounds = (version: Version) => space.rect(asset, version.layouts.get(asset)!.layers[layer.image] ?? [0, 0, ...version.layouts.get(asset)!.size])
+        const bind = (unit: number, texture: WebGLTexture | null) => { gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, texture) }
+        bind(0, night.textures[index].image)
+        bind(1, night.textures[index].field)
+        bind(2, day.textures[index].image)
+        bind(3, day.textures[index].field)
+        gl.uniform4fv(at('u_rect'), bounds(night))
+        gl.uniform4fv(at('u_dayRect'), bounds(day))
+        gl.uniform1f(at('u_mix'), view.mix)
+        // lamps, glows and beams belong to the night, and go out as the day comes
+        const dark = 1 - view.mix
+        gl.uniform3f(at('u_light'), (layer.light?.strength ?? 0) * dark, layer.light?.cycles ?? 0, layer.light?.sharpness ?? 0)
+        gl.uniform1f(at('u_glow'), (layer.glow?.(time, amount, space) ?? 0) * dark)
+        const beam = layer.beam
+        if (beam) {
+          if (dark <= 0) return
+          const turn = beam.turn(time, amount, space)
+          gl.uniform4f(at('u_beam'), ...point(beam.origin), beam.reach * k, beam.spread)
+          gl.uniform3f(at('u_beamTurn'), Math.sin(turn), Math.cos(turn), beam.glare * k * Math.sqrt(dark))
+        } else gl.uniform4f(at('u_beam'), 0, 0, 0, 0)
+        gl.uniform1f(at('u_opacity'), opacity * (beam ? dark : 1))
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
+      })
+    },
   }
+
+  return view
 }

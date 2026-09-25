@@ -1,5 +1,5 @@
 import type { Host } from 'ajo'
-import { dom, frame } from 'ajo-cloves'
+import { dom, frame, scheme } from 'ajo-cloves'
 
 /**
  * What lies under a sticky bar: whether the page has scrolled, and whether a
@@ -33,4 +33,29 @@ export const backdrop = (host: Host, options: { target: () => HTMLElement | null
   }
 
   return view
+}
+
+/**
+ * Whether the page is in its day (light) theme: the choice saved as a class on
+ * <html>, or the system's preference until there is one. Unknown on the
+ * server, where CSS picks between both versions of everything.
+ */
+export const daylight = (host: Host) => {
+
+  const system = scheme(host)
+  const root = dom(host) ? document.documentElement : null
+  const chosen = () => root?.classList.contains('light') ? 'light' : root?.classList.contains('dark') ? 'dark' : undefined
+  let theme = chosen()
+
+  if (root) {
+    const observer = new MutationObserver(() => {
+      if (chosen() !== theme) host.next(() => theme = chosen())
+    })
+    observer.observe(root, { attributes: true, attributeFilter: ['class'] })
+    host.signal.addEventListener('abort', () => observer.disconnect())
+  }
+
+  return {
+    get day() { return theme ? theme === 'light' : !system.dark },
+  }
 }

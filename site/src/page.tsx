@@ -192,7 +192,7 @@ const Ecosystem = () => (
 
 const Shore = () => (
   <section class="shore" aria-labelledby="shore-title">
-    <Art name="path" class="art shore-art" alt="A sandy path through the dunes toward a distant lighthouse under a crescent moon." />
+    <Art name="path" class="art shore-art" alt="A sandy path through the dunes toward a distant lighthouse." />
     <div class="wrap shore-copy">
       <h2 id="shore-title">Every story begins <em class="gilt">at the shore.</em></h2>
       <p>Start with a single page, then follow the path as far as your application needs to go.</p>

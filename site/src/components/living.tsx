@@ -1,7 +1,8 @@
 import type { Stateful } from 'ajo'
 import { dom, media, visibility } from 'ajo-cloves'
+import { daylight } from '../cloves'
 import { clock, inView, painting, type Name } from '../living/cloves'
-import { sizes } from './art'
+import { Art, sizes } from './art'
 
 type Args = {
   name: Name
@@ -18,7 +19,7 @@ type Args = {
  * and the poster and the WebGL canvas both fill it, so they cannot drift apart.
  * The poster renders on the server and stays for reduced motion; near the
  * screen, WebGL takes over the same pixels at rest, and pointing at it (or its
- * loop) only sets it in motion.
+ * loop) only sets it in motion. Night or day follows the theme.
  */
 export const Living = ({ name, alt, mode, eager, class: css }: Args) => {
   const [width, height] = sizes[name]
@@ -38,7 +39,8 @@ const Painting: Stateful<Omit<Args, 'class'>, 'span'> = function* ({ name, mode 
   const still = media(this, { query: () => '(prefers-reduced-motion: reduce)' })
   const page = visibility(this)
   const seen = inView(this)
-  const art = painting(this, { canvases: () => [canvas], name: () => name })
+  const light = daylight(this)
+  const art = painting(this, { canvases: () => [canvas], name: () => name, day: () => light.day })
   const time = clock(this, {
     span: () => art.span,
     active: () => art.ready && !still.matches && page.visible && (mode === 'loop' ? seen.visible : pointed),
@@ -57,19 +59,11 @@ const Painting: Stateful<Omit<Args, 'class'>, 'span'> = function* ({ name, mode 
   for (const { alt = '', eager } of this) {
     still.sync()
     if (seen.visible && !still.matches) art.load()
+    art.sync()
     time.sync()
     yield (
       <>
-        <img
-          data-asset={name}
-          src={`/art/${name}.webp`}
-          width={sizes[name][0]}
-          height={sizes[name][1]}
-          alt={alt}
-          loading={eager ? 'eager' : 'lazy'}
-          decoding="async"
-          data-covered={art.ready ? 'true' : undefined}
-        />
+        <Art name={name} alt={alt} eager={eager} class="" asset covered={art.ready} />
         <canvas ref={el => canvas = el} aria-hidden="true" data-ready={art.ready ? 'true' : undefined} />
       </>
     )

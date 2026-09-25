@@ -9,6 +9,8 @@
 @property --wall-3 { syntax: '<color>'; inherits: true; initial-value: #27324b; }
 @property --wall-4 { syntax: '<color>'; inherits: true; initial-value: #1a2234; }
 @property --page { syntax: '<color>'; inherits: true; initial-value: #12151c; }
+@property --on-wall { syntax: '<color>'; inherits: true; initial-value: #f3eadf; }
+@property --on-wall-2 { syntax: '<color>'; inherits: true; initial-value: #c3c9da; }
 
 /*
  * Materials come from one photograph: a softly lit slate-blue wall, a satin
@@ -53,14 +55,20 @@
   /* Button and plate gold stays champagne in both themes. */
   --gilt-plate: linear-gradient(170deg, #f7eedb 0%, #e6d3ae 22%, #cdb58a 48%, #b59c73 66%, #d8c29b 84%, #efe2c4 100%);
 
-  /* The lit slate wall. */
-  --wall-1: light-dark(#8a92b0, #4d5a7c);
-  --wall-2: light-dark(#56638b, #36445f);
-  --wall-3: light-dark(#46547b, #27324b);
-  --wall-4: light-dark(#37446a, #1a2234);
+  /*
+   * The sky over the sea: the lit slate wall at night, a pale sunlit sky by
+   * day, brightest toward the moon or the sun. Words on it are ivory at night
+   * and ink by day. When the theme turns, the sky takes a moment to follow.
+   */
+  --wall-1: light-dark(#f3eee3, #4d5a7c);
+  --wall-2: light-dark(#d2dbeb, #36445f);
+  --wall-3: light-dark(#b7c5df, #27324b);
+  --wall-4: light-dark(#9eb0d3, #1a2234);
   --wall: radial-gradient(130% 110% at 88% -10%, var(--wall-1) 0%, var(--wall-2) 32%, var(--wall-3) 64%, var(--wall-4) 100%);
-  --on-wall: #f3eadf;
-  --on-wall-2: light-dark(#e3e6f0, #c3c9da);
+  --on-wall: light-dark(#1b2335, #f3eadf);
+  --on-wall-2: light-dark(#3a4766, #c3c9da);
+  --turn: 2.2s cubic-bezier(0.45, 0, 0.55, 1);
+  transition: --wall-1 var(--turn), --wall-2 var(--turn), --wall-3 var(--turn), --wall-4 var(--turn), --on-wall var(--turn), --on-wall-2 var(--turn);
 
   /* Enamelled slate panels with a bevelled edge. */
   --panel: linear-gradient(165deg, light-dark(#fdfbf7, #232a3a) 0%, light-dark(#f4eee5, #1b2130) 100%);
@@ -83,7 +91,14 @@
 :root.light { color-scheme: light; }
 :root.dark { color-scheme: dark; }
 
+/* The sea is painted at night for the dark theme and by day for the light one. */
+:root.dark [data-hour='day'], :root.light [data-hour='night'] { display: none; }
+@media (prefers-color-scheme: dark) { :root:not(.light) [data-hour='day'] { display: none; } }
+@media (prefers-color-scheme: light) { :root:not(.dark) [data-hour='night'] { display: none; } }
+
 *, *::before, *::after { box-sizing: border-box; }
+
+@media (prefers-reduced-motion: reduce) { :root { transition: none; } }
 
 html {
   background: var(--bg);

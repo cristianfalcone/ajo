@@ -27,13 +27,28 @@ test('every documentation entry has a page, a unique route and a place in the si
   assert.deepEqual(new Set(listed), routes)
 })
 
-test('living paintings have their layers, and their posters keep the same size', async () => {
-  const { sizes } = await import('../src/components/art')
-  const hero = ['hero-moon', 'hero-sea', 'hero-headland', 'hero-pier', 'hero-bottle', 'hero-kite', 'hero-grass-left', 'hero-grass-right']
+test('living paintings have the same layers by night and by day, and their posters keep the same size', async () => {
+  const { sizes, daily } = await import('../src/components/art')
+  const hero = ['hero-sea', 'hero-headland', 'hero-pier', 'hero-bottle', 'hero-kite', 'hero-dune', 'hero-grass-left', 'hero-grass-right']
+  const read = (name: string) => JSON.parse(readFileSync(new URL(`public/art/${name}/layout.json`, root), 'utf8'))
   for (const name of ['ajo', 'kit', 'engine', 'server', ...hero, 'hero-gull']) {
-    const layout = JSON.parse(readFileSync(new URL(`public/art/${name}/layout.json`, root), 'utf8'))
-    if (name !== 'hero-gull') assert.deepEqual(sizes[name], layout.size, name)
-    for (const layer of Object.keys(layout.layers)) assert.ok(existsSync(new URL(`public/art/${name}/${layer}.webp`, root)), `${name}/${layer}`)
+    const versions = name === 'hero-gull' ? [name] : [name, `${name}-day`]
+    for (const version of versions) {
+      const layout = read(version)
+      if (name !== 'hero-gull') assert.deepEqual(sizes[name], layout.size, version)
+      assert.deepEqual(Object.keys(layout.layers).sort(), Object.keys(read(name).layers).sort(), `${version} has the night's layers`)
+      for (const layer of Object.keys(layout.layers)) assert.ok(existsSync(new URL(`public/art/${version}/${layer}.webp`, root)), `${version}/${layer}`)
+    }
+  }
+  for (const name of daily) assert.ok(existsSync(new URL(`public/art/${name}-day.webp`, root)), `${name} has a day poster`)
+  for (const name of ['hero-moon', 'hero-sun']) assert.ok(existsSync(new URL(`public/art/${name}.webp`, root)), name)
+})
+
+test('stylesheets are linked from the client entry, so the first paint is styled', () => {
+  const config = readFileSync(new URL('vite.config.ts', root), 'utf8')
+  for (const name of ['base', 'site', 'code', 'landing', 'docs']) {
+    assert.ok(existsSync(new URL(`src/styles/${name}.css`, root)), name)
+    assert.ok(config.includes(`'${name}'`), `${name}.css is passed to kit({ css })`)
   }
 })
 
