@@ -12,7 +12,7 @@ export type Upload = {
 	size: number
 	sha256: string
 	offset: number
-	state: 'receiving' | 'ready' | 'deleting'
+	state: 'receiving' | 'deleting'
 	created: number
 	expiry: number
 }

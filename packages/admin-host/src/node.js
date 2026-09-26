@@ -21,6 +21,7 @@ import {
 import { hostname as hostName } from 'node:os'
 import { dirname } from 'node:path'
 import { createHash } from 'node:crypto'
+import { digestFiles } from './digest.js'
 
 const LIMIT = 8 * 1024 * 1024
 let temporary = 0
@@ -43,20 +44,6 @@ export const readText = (path, options) => {
 	const value = readFileSync(path)
 	if (value.byteLength > limit) throw new RangeError('filesystem read exceeds maxBytes')
 	return value.toString('utf8')
-}
-
-export const readRange = (path, offset, length) => {
-	if (!Number.isSafeInteger(offset) || offset < 0) throw new RangeError('offset must be a non-negative safe integer')
-	if (!Number.isSafeInteger(length) || length < 0 || length > LIMIT) throw new RangeError('length must be a non-negative safe integer')
-
-	const file = openSync(path, 'r')
-	try {
-		const value = Buffer.alloc(length)
-		const read = readSync(file, value, 0, length, offset)
-		return value.toString('utf8', 0, read)
-	} finally {
-		closeSync(file)
-	}
 }
 
 export const stat = path => {
@@ -116,13 +103,10 @@ export const rssBytes = () => process.memoryUsage.rss()
 // shutdown to the reactor.
 export const onShutdown = () => {}
 
-const range = (offset, length) => {
+// The engine's own bounds, mirrored so Node tests refuse what production refuses.
+export const readBytes = (path, offset, length) => {
 	if (!Number.isSafeInteger(offset) || offset < 0) throw new RangeError('offset must be a non-negative safe integer')
 	if (!Number.isSafeInteger(length) || length < 0 || length > LIMIT) throw new RangeError('length must be an integer from 0 to 8388608')
-}
-
-export const readBytes = (path, offset, length) => {
-	range(offset, length)
 	const file = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK)
 	try {
 		const info = fstatSync(file)
@@ -191,18 +175,4 @@ export const removeFile = path => {
 	syncDirectory(path)
 }
 
-export const sha256Files = files => {
-	const hash = createHash('sha256')
-	for (const { path, size } of files) {
-		if (!Number.isSafeInteger(size) || size < 0) throw new RangeError('file size must be a non-negative safe integer')
-		const info = stat(path)
-		if (info.type !== 'file' || info.size !== size) throw new Error('file does not match its declared size')
-		for (let offset = 0; offset < size; offset += 65536) {
-			const length = Math.min(65536, size - offset)
-			const bytes = readBytes(path, offset, length)
-			if (bytes.length !== length) throw new Error('file changed during hashing')
-			hash.update(bytes)
-		}
-	}
-	return hash.digest('hex')
-}
+export const sha256Files = digestFiles(createHash, stat, readBytes)

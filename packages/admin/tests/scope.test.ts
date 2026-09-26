@@ -213,6 +213,21 @@ test('an App outside the claims is a 404 for a developer, and exists for the own
 	expect(seen.name).toBe('blog')
 })
 
+test('the log tail decodes the last 64 KiB window and drops its torn first line', async () => {
+	// 62-byte records put the window's first byte inside a multi-byte character.
+	const message = `${'x'.repeat(22)}café ☕`
+	const record = `2026-08-19T08:00:00Z stdout F ${message}\n`
+	const text = record.repeat(Math.ceil(65536 / Buffer.byteLength(record)) + 1)
+	writeFileSync(at('logs/blog/ctr.log'), text)
+	const { log } = await detail.page({ ...owner(), params: { name: 'blog' } } as never)
+	expect(log.kind).toBe('ok')
+	if (log.kind === 'ok') {
+		expect(log).toMatchObject({ bytes: Buffer.byteLength(text), clipped: true })
+		expect(log.lines.length).toBeGreaterThan(1)
+		expect(log.lines.every(line => line.text === message && line.stream === 'stdout')).toBe(true)
+	}
+})
+
 test('the certs projection travels partitioned: a name serves only with its App', async () => {
 	const everything = await host.page(owner())
 	expect(everything.certs?.kind).toBe('ok')

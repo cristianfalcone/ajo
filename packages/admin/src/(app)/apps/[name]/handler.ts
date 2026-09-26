@@ -7,7 +7,7 @@
 // per-App directory watcher emits on it when conmon writes. The `host` topic
 // is tracked too, so the row updates when the apps projection republishes.
 
-import { readRange, stat } from 'ajo-admin-host'
+import { readBytes, stat } from 'ajo-admin-host'
 import * as auth from 'ajo-kit-auth'
 import type { Head, Request } from 'ajo-kit'
 import { Failure } from 'ajo-kit'
@@ -37,7 +37,7 @@ const tail = (path: string): LogView => {
 	try {
 		const size = stat(path).size
 		const start = Math.max(0, size - WINDOW_BYTES)
-		return parseLogWindow(readRange(path, start, Math.min(size, WINDOW_BYTES)), size, start === 0)
+		return parseLogWindow(new TextDecoder().decode(readBytes(path, start, Math.min(size, WINDOW_BYTES))), size, start === 0)
 	} catch {
 		return { kind: 'missing' }
 	}

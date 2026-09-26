@@ -9,7 +9,7 @@ import * as migration from '../db/migrations/0005_uploads'
 
 vi.mock('ajo-admin-host', async importOriginal => {
 	const actual = await importOriginal<typeof import('ajo-admin-host')>()
-	return { ...actual, writeBytesCreate: vi.fn(actual.writeBytesCreate), removeFile: vi.fn(actual.removeFile), statfs: vi.fn(actual.statfs), sha256Files: vi.fn(actual.sha256Files) }
+	return { ...actual, writeBytesCreate: vi.fn(actual.writeBytesCreate), removeFile: vi.fn(actual.removeFile), statfs: vi.fn(actual.statfs), sha256Files: vi.fn(actual.sha256Files), listDirectory: vi.fn(actual.listDirectory), stat: vi.fn(actual.stat) }
 })
 
 let root: string
@@ -42,6 +42,8 @@ async function boot(fresh: boolean) {
 	vi.mocked(host.removeFile).mockReset().mockImplementation(actual.removeFile)
 	vi.mocked(host.statfs).mockReset().mockImplementation(actual.statfs)
 	vi.mocked(host.sha256Files).mockReset().mockImplementation(actual.sha256Files)
+	vi.mocked(host.listDirectory).mockReset().mockImplementation(actual.listDirectory)
+	vi.mocked(host.stat).mockReset().mockImplementation(actual.stat)
 	uploads = await import('../src/uploads')
 	const { create } = await import('ajo-kit/server')
 	handle = await create(() => '', {
@@ -100,8 +102,6 @@ const invoke = async (method: string, target: string, token?: string, body?: unk
 }
 const start = (token: string, value: Uint8Array, target = 'demo') => invoke('POST', '/api/uploads', token, { target, size: value.length, sha256: hash(value) })
 const part = (token: string, id: string, value: Uint8Array, offset = 0, options: Input = {}) => invoke('PUT', `/api/uploads/${id}`, token, value, { ...options, headers: { 'upload-offset': String(offset), ...options.headers } })
-const complete = (token: string, id: string) => invoke('POST', `/api/uploads/${id}`, token)
-const inspect = (token: string, id: string) => invoke('GET', `/api/uploads/${id}`, token)
 const cancel = (token: string, id: string) => invoke('DELETE', `/api/uploads/${id}`, token)
 const deferred = <T>() => {
 	let resolve!: (value: T) => void
@@ -109,7 +109,7 @@ const deferred = <T>() => {
 	return { promise, resolve }
 }
 
-test('real API routing receives binary chunks, exact retries and an idempotent stored-only receipt', async () => {
+test('real API routing receives binary chunks and exact retries into a stored-only receipt', async () => {
 	const { token } = await principal()
 	const value = bytes(uploads.limits.chunk + 17)
 	value[value.length - 1] = 0
@@ -127,12 +127,9 @@ test('real API routing receives binary chunks, exact retries and an idempotent s
 	const writes = vi.mocked(host.writeBytesCreate).mock.calls.length
 	expect((await part(token, id, first)).body.offset).toBe(uploads.limits.chunk)
 	expect(vi.mocked(host.writeBytesCreate).mock.calls).toHaveLength(writes)
-	expect((await part(token, id, value.slice(uploads.limits.chunk), uploads.limits.chunk)).body.offset).toBe(value.length)
-	expect((await complete(token, id)).body.state).toBe('ready')
-	const hashes = vi.mocked(host.sha256Files).mock.calls.length
-	expect((await complete(token, id)).body.state).toBe('ready')
-	expect(vi.mocked(host.sha256Files).mock.calls).toHaveLength(hashes)
-	expect((await inspect(token, id)).body.state).toBe('ready')
+	expect((await part(token, id, value.slice(uploads.limits.chunk), uploads.limits.chunk)).body).toMatchObject({ offset: value.length, state: 'receiving' })
+	expect(host.sha256Files).not.toHaveBeenCalled()
+	for (const method of ['GET', 'POST']) expect((await invoke(method, `/api/uploads/${id}`, token)).status).toBe(404)
 	expect(statSync(join(root, 'uploads')).mode & 0o777).toBe(0o700)
 	expect(statSync(path(id)).mode & 0o777).toBe(0o600)
 	expect(Buffer.concat([readFileSync(path(id)), readFileSync(path(id, 1))])).toEqual(Buffer.from(value))
@@ -150,7 +147,7 @@ test('scope, account and originating credential are required even for Owner', as
 	const blog = await auth.token.create(owner.user, 'Blog', ['apps:deploy'], { subject: 'app:blog' })
 	const global = await auth.token.create(owner.user, 'Global', ['*'])
 	for (const token of [other.token, sibling, blog]) {
-		expect((await inspect(token, id)).status).toBe(404)
+		expect((await part(token, id, value)).status).toBe(404)
 		expect((await cancel(token, id)).status).toBe(404)
 	}
 	expect((await start(owner.token, value, 'blog')).status).toBe(403)
@@ -158,12 +155,12 @@ test('scope, account and originating credential are required even for Owner', as
 	const read = vi.fn(async () => value)
 	expect((await part(global, id, value, 0, { read })).status).toBe(403)
 	expect(read).not.toHaveBeenCalled()
-	expect((await invoke('GET', `/api/uploads/${id}`)).status).toBe(401)
+	expect((await invoke('DELETE', `/api/uploads/${id}`)).status).toBe(401)
 	const cookie = await auth.session.create(owner.user)
 	let header = ''
 	auth.cookie.write({ setHeader: (_: string, value: unknown) => { header = String(value).split(';')[0] } } as never, cookie)
-	expect((await invoke('GET', `/api/uploads/${id}`, undefined, undefined, { headers: { cookie: header } })).status).toBe(403)
-	expect((await invoke('GET', `/api/uploads/${id}`, 'invalid', undefined, { headers: { cookie: header } })).status).toBe(401)
+	expect((await invoke('DELETE', `/api/uploads/${id}`, undefined, undefined, { headers: { cookie: header } })).status).toBe(403)
+	expect((await invoke('DELETE', `/api/uploads/${id}`, 'invalid', undefined, { headers: { cookie: header } })).status).toBe(401)
 	expect((await stored())[0].offset).toBe(0)
 })
 
@@ -187,13 +184,19 @@ test.each(['../demo', 'demo/', 'a.b.demo', 'DEMO', '-demo', 'demo-', 'a'.repeat(
 	expect(await stored()).toEqual([])
 })
 
-test('metadata validates size/digest and rejects authority or filename overrides', async () => {
-	const { token } = await principal()
-	for (const changes of [{ size: 0 }, { size: -1 }, { size: 0.5 }, { size: '1' }, { sha256: 'F'.repeat(64) }, { sha256: '0'.repeat(63) }, { filename: '../x' }, { user: 100 }]) {
-		expect((await invoke('POST', '/api/uploads', token, { target: 'demo', size: 1, sha256: hash(bytes(1)), ...changes })).status).toBe(400)
+test('metadata validates size/digest and ignores authority or filename overrides', async () => {
+	const { user, token } = await principal()
+	for (const body of [null, [], 'demo', { size: 0 }, { size: -1 }, { size: 0.5 }, { size: '1' }, { sha256: 'F'.repeat(64) }, { sha256: '0'.repeat(63) }]) {
+		const input = body && typeof body === 'object' && !Array.isArray(body) ? { target: 'demo', size: 1, sha256: hash(bytes(1)), ...body } : body
+		expect((await invoke('POST', '/api/uploads', token, input)).status).toBe(400)
 	}
 	expect((await invoke('POST', '/api/uploads', token, { target: 'demo', size: uploads.limits.size + 1, sha256: hash(bytes(1)) })).status).toBe(413)
 	expect(await stored()).toEqual([])
+	const created = await invoke('POST', '/api/uploads', token, { target: 'demo', size: 1, sha256: hash(bytes(1)), filename: '../x', user: user + 1, id: 'f'.repeat(32) })
+	expect(created.status).toBe(201)
+	expect(created.body.id).not.toBe('f'.repeat(32))
+	expect(await stored()).toMatchObject([{ id: created.body.id, user, target: 'demo' }])
+	expect(names()).toEqual([])
 })
 
 test('chunk framing rejects wrong type, offsets, overlaps and lengths without advancing', async () => {
@@ -210,21 +213,11 @@ test('chunk framing rejects wrong type, offsets, overlaps and lengths without ad
 	expect((await part(token, id, bytes(1))).status).toBe(400)
 	expect((await part(token, id, first, 0, { read: async () => bytes(1) })).status).toBe(400)
 	expect((await part(token, id, first, 0, { read: async () => { throw Object.assign(new Error('large'), { status: 413 }) } })).status).toBe(413)
-	expect((await complete(token, id)).status).toBe(409)
-	expect((await inspect(token, id)).body.offset).toBe(0)
+	expect((await stored())[0].offset).toBe(0)
 	expect((await part(token, id, first)).status).toBe(200)
 	expect((await part(token, id, bytes(first.length, 99))).status).toBe(409)
 	expect((await part(token, id, bytes(1), uploads.limits.chunk)).status).toBe(200)
 	expect((await part(token, id, first)).status).toBe(409)
-})
-
-test('a full digest mismatch removes the bytes and cannot become ready', async () => {
-	const { token } = await principal()
-	const { body: { id } } = await start(token, bytes(19, 1))
-	expect((await part(token, id, bytes(19, 2))).status).toBe(200)
-	expect((await complete(token, id)).status).toBe(422)
-	expect(await stored()).toEqual([])
-	expect(names()).toEqual([])
 })
 
 test.each(['revoke', 'expiry', 'membership', 'claim', 'ability', 'global'])('authority change during body read: %s denies the pending write', async change => {
@@ -261,7 +254,7 @@ test('fixed upload expiry is rechecked after a pending body and does not slide',
 	expect(names()).toEqual([])
 })
 
-test('one busy writer excludes competing PUT, finalize and cancellation without buffering them', async () => {
+test('one busy writer excludes competing PUT and cancellation without buffering them', async () => {
 	const { token } = await principal()
 	const value = bytes(7)
 	const { body: { id } } = await start(token, value)
@@ -272,7 +265,6 @@ test('one busy writer excludes competing PUT, finalize and cancellation without 
 	const read = vi.fn(async () => value)
 	expect((await part(token, id, value, 0, { read })).status).toBe(409)
 	expect(read).not.toHaveBeenCalled()
-	expect((await complete(token, id)).status).toBe(409)
 	expect((await cancel(token, id)).status).toBe(409)
 	body.resolve(value)
 	expect((await pending).status).toBe(200)
@@ -288,12 +280,11 @@ test('simultaneous reservations cannot exceed the account quota through differen
 	expect(await stored()).toHaveLength(1)
 })
 
-test('ready uploads retain both account quota and global quota', async () => {
+test('complete uploads retain both account quota and global quota', async () => {
 	const people = await Promise.all(Array.from({ length: 5 }, () => principal()))
 	for (const person of people.slice(0, 4)) {
 		const { body: { id } } = await start(person.token, bytes(1))
-		await part(person.token, id, bytes(1))
-		expect((await complete(person.token, id)).body.state).toBe('ready')
+		expect((await part(person.token, id, bytes(1))).body.offset).toBe(1)
 	}
 	expect((await start(people[0].token, bytes(1))).status).toBe(429)
 	expect((await start(people[4].token, bytes(1))).status).toBe(429)
@@ -320,28 +311,15 @@ test('failed writes and failed offset commits retain metadata and recover an unc
 	vi.mocked(host.writeBytesCreate).mockImplementationOnce((name, value) => { writeFileSync(name, value.slice(0, 1)); throw new Error('injected write failure') })
 	expect((await part(token, id, value)).status).toBe(500)
 	expect((await stored())[0].offset).toBe(0)
-	expect((await inspect(token, id)).body.offset).toBe(0)
-	expect(names()).toEqual([])
+	expect(readFileSync(path(id))).toHaveLength(1)
+	// The next request recovers first: the one-byte tail goes before the full chunk is written.
 	await database.sql.raw("CREATE TRIGGER fail_offset BEFORE UPDATE OF offset ON uploads BEGIN SELECT RAISE(ABORT, 'injected metadata failure'); END").execute(db)
 	expect((await part(token, id, value)).status).toBe(500)
 	expect((await stored())[0].offset).toBe(0)
 	expect(readFileSync(path(id))).toEqual(Buffer.from(value))
 	await database.sql.raw('DROP TRIGGER fail_offset').execute(db)
-	expect((await inspect(token, id)).body.offset).toBe(0)
-	expect(names()).toEqual([])
-	expect((await part(token, id, value)).status).toBe(200)
-})
-
-test('failure to commit ready never reports completion and can safely retry', async () => {
-	const { token } = await principal()
-	const value = bytes(9)
-	const { body: { id } } = await start(token, value)
-	await part(token, id, value)
-	await database.sql.raw("CREATE TRIGGER fail_ready BEFORE UPDATE OF state ON uploads WHEN NEW.state = 'ready' BEGIN SELECT RAISE(ABORT, 'injected ready failure'); END").execute(db)
-	expect((await complete(token, id)).status).toBe(500)
-	expect((await stored())[0].state).toBe('receiving')
-	await database.sql.raw('DROP TRIGGER fail_ready').execute(db)
-	expect((await complete(token, id)).body.state).toBe('ready')
+	expect((await part(token, id, value)).body.offset).toBe(value.length)
+	expect(names()).toEqual([`${id}-0`])
 })
 
 test('delete failure keeps a charged deleting reservation until the file is gone', async () => {
@@ -367,51 +345,65 @@ test('restart removes orphan/tail chunks and resumes committed receiving bytes',
 	writeFileSync(path(id, 1), bytes(2))
 	writeFileSync(path('f'.repeat(32)), bytes(3))
 	await boot(false)
-	expect((await inspect(token, id)).body.offset).toBe(uploads.limits.chunk)
+	expect((await part(token, id, value.slice(0, uploads.limits.chunk))).body.offset).toBe(uploads.limits.chunk)
 	expect(names()).toEqual([`${id}-0`])
-	expect((await part(token, id, value.slice(uploads.limits.chunk), uploads.limits.chunk)).status).toBe(200)
-	expect((await complete(token, id)).body.state).toBe('ready')
+	expect((await part(token, id, value.slice(uploads.limits.chunk), uploads.limits.chunk)).body.offset).toBe(value.length)
+	expect(readFileSync(path(id, 1))).toEqual(Buffer.from(value.slice(uploads.limits.chunk)))
 })
 
-test.each(['missing', 'short', 'ready-corrupt'])('restart invalidates %s committed files before admitting requests', async failure => {
+test.each(['missing', 'short'])('restart invalidates %s committed files before admitting requests', async failure => {
 	const { token } = await principal()
 	const value = bytes(11)
 	const { body: { id } } = await start(token, value)
 	await part(token, id, value)
-	if (failure === 'ready-corrupt') await complete(token, id)
 	if (failure === 'missing') unlinkSync(path(id))
-	else writeFileSync(path(id), bytes(failure === 'short' ? 1 : value.length, 5))
+	else writeFileSync(path(id), bytes(1, 5))
 	await boot(false)
-	expect((await inspect(token, id)).status).toBe(404)
+	expect((await cancel(token, id)).status).toBe(404)
 	expect(await stored()).toEqual([])
 	expect(names()).toEqual([])
 })
 
-test('same-size receiving corruption resumes after restart but fails the final digest', async () => {
+test('recovery runs once after start and after a storage failure, never per request', async () => {
 	const { token } = await principal()
-	const value = bytes(11)
+	const value = bytes(uploads.limits.chunk * 2)
 	const { body: { id } } = await start(token, value)
-	await part(token, id, value)
-	writeFileSync(path(id), bytes(value.length, 1))
-	await boot(false)
-	expect((await inspect(token, id)).body.offset).toBe(value.length)
-	expect((await complete(token, id)).status).toBe(422)
-	expect(await stored()).toEqual([])
+	const executor = db.getExecutor()
+	const owners = vi.spyOn(executor, 'executeQuery')
+	const lookups = () => owners.mock.calls.filter(([query]) => query.sql.includes('from "uploads" where "id" = ? and "user" = ? and "token" = ?')).length
+	vi.mocked(host.listDirectory).mockClear()
+	expect((await part(token, id, value.slice(0, uploads.limits.chunk))).status).toBe(200)
+	expect(host.listDirectory).not.toHaveBeenCalled()
+	expect(lookups()).toBe(1)
+	vi.mocked(host.writeBytesCreate).mockImplementationOnce(() => { throw new Error('injected write failure') })
+	expect((await part(token, id, value.slice(uploads.limits.chunk), uploads.limits.chunk)).status).toBe(500)
+	expect((await part(token, id, value.slice(uploads.limits.chunk), uploads.limits.chunk)).status).toBe(200)
+	expect(host.listDirectory).toHaveBeenCalledOnce()
+	expect(lookups()).toBe(3)
+	expect(host.sha256Files).not.toHaveBeenCalled()
+	// A recovered spool lets a later reservation sweep rows without scanning or statting every file.
+	const other = await principal()
+	vi.mocked(host.stat).mockClear()
+	expect((await start(other.token, bytes(1))).status).toBe(201)
+	expect(host.listDirectory).toHaveBeenCalledOnce()
+	expect(host.stat).not.toHaveBeenCalled()
 })
 
-test('restart rehashes correct ready files and expiry reclaims them on a subsequent request', async () => {
-	const { token } = await principal()
-	const value = bytes(11)
-	const { body: { id, expiry } } = await start(token, value)
-	await part(token, id, value)
-	await complete(token, id)
-	await boot(false)
-	expect((await inspect(token, id)).body.state).toBe('ready')
-	expect(host.sha256Files).toHaveBeenCalled()
-	vi.spyOn(Date, 'now').mockReturnValue(expiry)
-	expect((await inspect(token, id)).status).toBe(404)
-	expect(await stored()).toEqual([])
-	expect(names()).toEqual([])
+test('a later reservation, not another upload request, sweeps expired sources', async () => {
+	const first = await principal()
+	const second = await principal()
+	const third = await principal()
+	const { body: { id } } = await start(first.token, bytes(11))
+	await part(first.token, id, bytes(11))
+	const { body: { id: other } } = await start(second.token, bytes(3))
+	await db.updateTable('uploads').set({ expiry: Date.now() - 1 }).where('id', '=', id).execute()
+	expect((await part(second.token, other, bytes(3))).status).toBe(200)
+	expect((await stored()).map(row => row.id)).toContain(id)
+	expect(names()).toContain(`${id}-0`)
+	expect((await start(third.token, bytes(1))).status).toBe(201)
+	expect((await stored()).map(row => row.id)).not.toContain(id)
+	expect(names()).toEqual([`${other}-0`])
+	expect((await cancel(first.token, id)).status).toBe(404)
 })
 
 test('contamination fails closed and preserves unrelated files', async () => {
@@ -419,7 +411,8 @@ test('contamination fails closed and preserves unrelated files', async () => {
 	const { body: { id } } = await start(token, bytes(1))
 	const unrelated = join(root, 'uploads', 'operator-note')
 	writeFileSync(unrelated, 'keep this')
-	expect((await inspect(token, id)).status).toBe(503)
+	await boot(false)
+	expect((await part(token, id, bytes(1))).status).toBe(503)
 	expect(readFileSync(unrelated, 'utf8')).toBe('keep this')
 	expect(await stored()).toHaveLength(1)
 })
@@ -465,19 +458,7 @@ test('restart preserves a charged deleting row until removal succeeds', async ()
 	vi.mocked(host.removeFile).mockImplementation(() => { throw new Error('injected removal failure') })
 	expect((await cancel(token, id)).status).toBe(500)
 	await boot(false)
-	expect((await inspect(token, id)).status).toBe(404)
+	expect((await part(token, id, value)).status).toBe(404)
 	expect(await stored()).toEqual([])
 	expect(names()).toEqual([])
-})
-
-test('missing finalization bytes cannot become ready and are reconciled on the next request', async () => {
-	const { token } = await principal()
-	const value = bytes(4)
-	const { body: { id } } = await start(token, value)
-	await part(token, id, value)
-	unlinkSync(path(id))
-	expect((await complete(token, id)).status).toBe(500)
-	expect((await stored())[0].state).toBe('receiving')
-	expect((await inspect(token, id)).status).toBe(404)
-	expect(await stored()).toEqual([])
 })

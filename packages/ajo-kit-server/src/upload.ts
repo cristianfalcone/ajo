@@ -268,9 +268,6 @@ export function uploader(origin: string, file: string, target: string, io: Trans
 						}
 					}
 				}
-				const complete = await request('POST', '/api/uploads/' + reserved.id)
-				if (complete.status !== 200) throw invalid()
-				metadata(complete.value, reserved, size, 'ready')
 				report('Deployment recovery ID ' + reserved.id + '; observe with --resume ' + reserved.id)
 				deadline = now() + operationTimeout
 				submitted = true
@@ -281,6 +278,8 @@ export function uploader(origin: string, file: string, target: string, io: Trans
 					first = receipt(response.value, reserved.id, reserved)
 					if ((response.status === 202) !== pending(first)) throw invalid()
 				} catch (error) {
+					// The server discards a source whose stored bytes do not match before recording any intent.
+					if (error instanceof Failure && error.kind === 'http' && error.status === 422) throw new Failure('Upload digest mismatch; nothing was submitted', 'http', 422)
 					if (!(error instanceof Failure) || !(error.kind === 'network' || (error.kind === 'http' && retryable(error.status)))) throw unconfirmed(reserved.id)
 				}
 				return await observe(reserved.id, reserved, first)

@@ -22,7 +22,6 @@ export type Environment = {
 
 export declare const env: Environment
 export declare function readText(path: string, options?: { maxBytes?: number }): string
-export declare function readRange(path: string, offset: number, length: number): string
 export declare function stat(path: string): FileStat
 export declare function statfs(path: string): FileSystemStat
 export declare function watchDirectory(path: string, callback: () => void): () => void

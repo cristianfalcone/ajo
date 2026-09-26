@@ -32,33 +32,31 @@ const dispatch = async (req: Request, res: Response, row: Deployment) => {
 	return current
 }
 
-const create = async (row: Upload) => {
+// One admin instance serializes admission, so the quota read still holds at the insert. The cheap
+// refusals run before the source hash: a refused retry never rereads its bytes.
+const create = async (row: Upload, verify: () => Promise<void>) => {
 	if (['admin', 'host'].includes(baseOf(row.target))) throw new Failure(403, 'This App requires an operator deployment')
 	if (admitting) throw new Failure(503, 'Deployment admission is busy')
 	admitting = true
 	try {
-		return await db().transaction().execute(async transaction => {
-			await transaction.deleteFrom('deployments').where('state', 'not in', pending).where('finished', '<=', Date.now() - retention).execute()
-			const retained = await transaction.selectFrom('deployments').select('user').execute()
-			if (retained.length >= 256 || retained.filter(value => value.user === row.user).length >= 16) throw new Failure(429, 'Deployment receipt quota is full')
-			const created = Date.now()
-			if (row.expiry <= created) throw new Failure(410, 'Upload expired before submission')
-			const intent: Deployment = { id: row.id, user: row.user, token: row.token, target: row.target, size: row.size, sha256: row.sha256, created, deadline: Math.floor(created / 1000) + 120, state: 'submitted', detail: 'awaiting_host', version: '', finished: 0 }
-			await transaction.insertInto('deployments').values(intent).execute()
-			return intent
-		})
+		await db().deleteFrom('deployments').where('state', 'not in', pending).where('finished', '<=', Date.now() - retention).execute()
+		const retained = await db().selectFrom('deployments').select('user').execute()
+		if (retained.length >= 256 || retained.filter(value => value.user === row.user).length >= 16) throw new Failure(429, 'Deployment receipt quota is full')
+		await verify()
+		const created = Date.now()
+		if (row.expiry <= created) throw new Failure(410, 'Upload expired before submission')
+		const intent: Deployment = { id: row.id, user: row.user, token: row.token, target: row.target, size: row.size, sha256: row.sha256, created, deadline: Math.floor(created / 1000) + 120, state: 'submitted', detail: 'awaiting_host', version: '', finished: 0 }
+		await db().insertInto('deployments').values(intent).execute()
+		return intent
 	} finally { admitting = false }
 }
 
-/** Submits a ready source once; explicit retries retain its original identity. */
+/** Submits a verified source once; explicit retries retain its original identity. */
 export const submit = async (req: Request, res: Response) => {
-	uploads.bearer(req)
-	if (req.headers['transfer-encoding'] !== undefined || (req.headers['content-length'] !== undefined && req.headers['content-length'] !== '0')
-		|| (req.body !== undefined && (!req.body || typeof req.body !== 'object' || Array.isArray(req.body) || Object.keys(req.body).length))) throw new Failure(400, 'Deployment submission takes no body')
 	const existing = await owned(req)
 	const row = existing
 		? await dispatch(req, res, existing)
-		: await uploads.handoff(req, async source => dispatch(req, res, await create(source)))
+		: await uploads.handoff(req, async (source, verify) => dispatch(req, res, await create(source, verify)))
 	return { status: terminal(row) ? 200 : 202, receipt: publicReceipt(row) }
 }
 

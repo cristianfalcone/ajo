@@ -81,7 +81,7 @@ unconfirmed result preserves its upload and recovery ID; `--resume` observes the
 same receipt without submitting host work. Only a validated terminal receipt
 permits source cleanup or a success report.
 
-A SHA-256 verified ready upload still requires OCI validation and deployment.
+Submission refuses protected targets and full receipt quotas before it reads the source, then verifies the stored upload's SHA-256; a verified upload still requires OCI validation and deployment.
 Submission freezes its target, length, digest and deadline in a durable intent
 before writing a closed typed FIFO request. The same originating credential and
 current App grant are required on explicit retries, with authentication reloaded

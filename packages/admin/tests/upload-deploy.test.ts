@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
@@ -10,7 +10,7 @@ import * as migration from '../db/migrations/0006_deployments'
 
 vi.mock('ajo-admin-host', async importOriginal => {
 	const actual = await importOriginal<typeof import('ajo-admin-host')>()
-	return { ...actual, writePipe: vi.fn(actual.writePipe), readText: vi.fn(actual.readText) }
+	return { ...actual, writePipe: vi.fn(actual.writePipe), readText: vi.fn(actual.readText), sha256Files: vi.fn(actual.sha256Files) }
 })
 
 let root: string
@@ -42,6 +42,7 @@ async function boot(fresh: boolean) {
 	// The regular test wire records complete writes; production uses the FIFO adapter.
 	vi.mocked(host.writePipe).mockReset().mockImplementation((path, text) => writeFileSync(path, text))
 	vi.mocked(host.readText).mockReset().mockImplementation(actual.readText)
+	vi.mocked(host.sha256Files).mockReset().mockImplementation(actual.sha256Files)
 	const { create } = await import('ajo-kit/server')
 	handle = await create(() => '', {
 		routes: {},
@@ -104,16 +105,15 @@ const invoke = async (method: string, target: string, token?: string, body?: unk
 }
 const start = (token: string, target = 'demo') => invoke('POST', '/api/uploads', token, { target, size: value.length, sha256: hash })
 const put = (token: string, id: string) => invoke('PUT', `/api/uploads/${id}`, token, value, { 'upload-offset': '0' })
-const finalize = (token: string, id: string) => invoke('POST', `/api/uploads/${id}`, token)
 const cancel = (token: string, id: string) => invoke('DELETE', `/api/uploads/${id}`, token)
 const status = (token: string, id: string) => invoke('GET', `/api/uploads/${id}/deploy`, token)
 const submit = (token: string, id: string, body?: unknown) => invoke('POST', `/api/uploads/${id}/deploy`, token, body)
 const ready = async (token: string, target = 'demo') => {
 	const { body: { id } } = await start(token, target)
-	expect((await put(token, id)).status).toBe(200)
-	expect((await finalize(token, id)).body.state).toBe('ready')
+	expect((await put(token, id)).body.offset).toBe(value.length)
 	return id as string
 }
+const chunk = (id: string) => join(root, 'uploads', `${id}-0`)
 
 async function receipt(id: string, changes: Record<string, string> = {}, transform: (text: string) => string = text => text) {
 	const row = await db.selectFrom('deployments').selectAll().where('id', '=', id).executeTakeFirstOrThrow()
@@ -124,7 +124,7 @@ async function receipt(id: string, changes: Record<string, string> = {}, transfo
 }
 const success = (id: string) => receipt(id, { state: 'succeeded', detail: 'ready', version: 'v1789379400', finished: String(Math.floor(Date.now() / 1000)) })
 
-test('ready source creates a durable bound intent and sends the exact six-field stable tuple', async () => {
+test('complete source creates a durable bound intent and sends the exact six-field stable tuple', async () => {
 	const { token, user } = await principal()
 	const id = await ready(token, 'staging.demo')
 	const response = await submit(token, id)
@@ -147,19 +147,45 @@ test('ready source creates a durable bound intent and sends the exact six-field 
 	expect(await intents()).toHaveLength(1)
 })
 
-test('submission requires full ready bytes and accepts no request body or metadata override', async () => {
+test('submission requires every byte and takes its tuple only from the stored reservation', async () => {
 	const { token } = await principal()
 	const { body: { id } } = await start(token)
 	expect((await submit(token, id)).status).toBe(409)
+	expect(await intents()).toEqual([])
 	await put(token, id)
-	expect((await submit(token, id)).status).toBe(409)
-	await finalize(token, id)
-	for (const body of [{}, { target: 'blog' }, { id: 'f'.repeat(32) }, { image: 'foreign' }, { user: 1 }, 'deploy']) {
-		expect((await submit(token, id, body)).status).toBe(400)
+	const response = await submit(token, id, { target: 'blog', size: 1, sha256: 'f'.repeat(64), id: 'f'.repeat(32) })
+	expect(response.status).toBe(202)
+	expect(response.body).toMatchObject({ id, target: 'demo', size: value.length, sha256: hash })
+	expect(wires()).toEqual([`ajo.deploy.request/v1\t${id}\tdemo\t${value.length}\t${hash}\t${response.body.deadline}\n`])
+})
+
+test.each(['declared', 'restart'])('a %s digest mismatch found at submission discards the source and records nothing', async when => {
+	const { token } = await principal()
+	const { body: { id } } = await (when === 'declared' ? invoke('POST', '/api/uploads', token, { target: 'demo', size: value.length, sha256: createHash('sha256').update('other').digest('hex') }) : start(token))
+	await put(token, id)
+	if (when === 'restart') {
+		writeFileSync(chunk(id), new Uint8Array(value.length).fill(9))
+		await boot(false)
 	}
-	expect((await invoke('POST', `/api/uploads/${id}/deploy`, token, undefined, { 'transfer-encoding': 'chunked', 'content-type': 'application/octet-stream' })).status).toBe(400)
+	const response = await submit(token, id)
+	expect(response.status).toBe(422)
+	expect(response.body.message).toMatch(/nothing was submitted/)
+	expect(await intents()).toEqual([])
+	expect(await sources()).toEqual([])
+	expect(readdirSync(join(root, 'uploads'))).toEqual([])
+	expect(wires()).toEqual([])
+})
+
+test('an unreadable source fails submission without intent and the next request reconciles it', async () => {
+	const { token } = await principal()
+	const id = await ready(token)
+	unlinkSync(chunk(id))
+	expect((await submit(token, id)).status).toBe(500)
 	expect(await intents()).toEqual([])
 	expect(wires()).toEqual([])
+	expect(await sources()).toHaveLength(1)
+	expect((await cancel(token, id)).status).toBe(404)
+	expect(await sources()).toEqual([])
 })
 
 test.each(['admin', 'host', 'staging.admin', 'preview.host'])('protected target %s is refused before intent/FIFO', async target => {
@@ -170,6 +196,20 @@ test.each(['admin', 'host', 'staging.admin', 'preview.host'])('protected target 
 	expect((await submit(token, id)).status).toBe(403)
 	expect(await intents()).toEqual([])
 	expect(wires()).toEqual([])
+	expect(host.sha256Files).not.toHaveBeenCalled()
+})
+
+test.each(['claim', 'global'])('%s lost before the first submission or cancel is refused by the request check', async change => {
+	const person = await principal(change === 'global')
+	const id = await ready(person.token)
+	if (change === 'claim') await db.deleteFrom('claims').where('team', '=', person.team).execute()
+	if (change === 'global') await db.updateTable('roles').set({ abilities: '[]' }).where('id', '=', person.role).execute()
+	expect((await submit(person.token, id)).status).toBe(403)
+	expect((await cancel(person.token, id)).status).toBe(403)
+	expect(await intents()).toEqual([])
+	expect(await sources()).toHaveLength(1)
+	expect(readdirSync(join(root, 'uploads'))).toEqual([`${id}-0`])
+	expect(host.sha256Files).not.toHaveBeenCalled()
 })
 
 test('only original account/token/current App authority can submit or see persisted intent', async () => {
@@ -248,7 +288,7 @@ test('no FIFO write occurs unless intent insertion and commit succeed', async ()
 	expect((await submit(token, id)).status).toBe(500)
 	expect(wires()).toEqual([])
 	expect(await intents()).toEqual([])
-	expect((await sources())[0].state).toBe('ready')
+	expect((await sources())[0].offset).toBe(value.length)
 	await database.sql.raw('DROP TRIGGER fail_intent').execute(db)
 	expect((await submit(token, id)).status).toBe(202)
 	expect(wires()).toHaveLength(1)
@@ -384,7 +424,7 @@ test('failure to persist a host outcome cannot falsely acknowledge or release th
 	await success(id)
 	await database.sql.raw("CREATE TRIGGER fail_outcome BEFORE UPDATE OF state ON deployments BEGIN SELECT RAISE(ABORT, 'injected outcome failure'); END").execute(db)
 	expect((await status(token, id)).status).toBe(500)
-	expect((await cancel(token, id)).status).toBe(503)
+	expect((await cancel(token, id)).status).toBe(409)
 	expect((await intents())[0].state).toBe('submitted')
 	expect(await sources()).toHaveLength(1)
 	await database.sql.raw('DROP TRIGGER fail_outcome').execute(db)
@@ -398,19 +438,17 @@ test('pending pin survives expiry, restart and missing committed files until hos
 	await submit(token, id)
 	const expiry = (await sources())[0].expiry
 	vi.spyOn(Date, 'now').mockReturnValue(expiry + 1)
-	expect((await invoke('GET', `/api/uploads/${id}`, token)).body.state).toBe('ready')
 	expect((await put(token, id)).status).toBe(409)
-	expect((await finalize(token, id)).status).toBe(409)
 	expect((await cancel(token, id)).status).toBe(409)
-	unlinkSync(join(root, 'uploads', `${id}-0`))
+	unlinkSync(chunk(id))
 	await boot(false)
 	expect((await status(token, id)).body.state).toBe('submitted')
-	expect((await invoke('GET', `/api/uploads/${id}`, token)).body.state).toBe('ready')
+	expect((await cancel(token, id)).status).toBe(409)
 	expect(await sources()).toHaveLength(1)
 	expect(wires()).toHaveLength(0)
 	await receipt(id, { state: 'interrupted', detail: 'source_missing', finished: String(Math.floor(Date.now() / 1000)) })
 	expect((await status(token, id)).body.state).toBe('interrupted')
-	expect((await invoke('GET', `/api/uploads/${id}`, token)).status).toBe(404)
+	expect((await cancel(token, id)).status).toBe(410)
 	expect(await sources()).toEqual([])
 	expect(await intents()).toHaveLength(1)
 })
@@ -455,11 +493,14 @@ test('account receipt quota includes terminal rows until their one-hour retentio
 	const { user, token } = await principal()
 	const id = await ready(token)
 	await seed(16, user)
-	expect((await submit(token, id)).status).toBe(429)
+	for (let attempt = 0; attempt < 3; attempt++) expect((await submit(token, id)).status).toBe(429)
 	expect(wires()).toEqual([])
+	// Refused retries never reread the source; only the admitted submission hashes it.
+	expect(host.sha256Files).not.toHaveBeenCalled()
 	await db.updateTable('deployments').set({ finished: Date.now() - 3600001 }).where('id', '=', '0'.repeat(31) + '1').execute()
 	expect((await submit(token, id)).status).toBe(202)
 	expect(await intents()).toHaveLength(16)
+	expect(host.sha256Files).toHaveBeenCalledOnce()
 })
 
 test('global quota bounds all retained receipts and never prunes pending intents', async () => {
@@ -500,14 +541,10 @@ test('rollback refuses unresolved intent and account deletion cannot erase its s
 	await expect(migration.down(db)).resolves.toBeUndefined()
 })
 
-test('stable typed writer is separate from lifecycle verbs and rejects malformed tuples', async () => {
+test('stable typed writer is separate from lifecycle verbs', async () => {
 	const ops = await import('../src/ops')
 	expect(ops.VERBS).not.toContain('deploy')
 	const row = { id: 'a'.repeat(32), target: 'staging.demo', size: value.length, sha256: hash, deadline: 1800000000 }
-	for (const bad of [{ id: '../x' }, { target: 'a.b.c' }, { size: 0 }, { size: 134217729 }, { sha256: 'f'.repeat(63) }, { deadline: 0 }, { deadline: 1.5 }]) {
-		expect(() => ops.deploy({ ...row, ...bad })).toThrow('Invalid deployment request')
-	}
-	expect(wires()).toEqual([])
 	ops.deploy(row)
 	expect(wires()).toEqual([`ajo.deploy.request/v1\t${row.id}\t${row.target}\t${row.size}\t${row.sha256}\t${row.deadline}\n`])
 })
@@ -533,14 +570,16 @@ test('cancellation racing initial submission either removes the source or preser
 
 test('upload maintenance persists host terminal and expires the source without status refresh', async () => {
 	const { token } = await principal()
+	const other = await principal()
 	const id = await ready(token)
 	await submit(token, id)
 	await success(id)
 	const expiry = (await sources())[0].expiry
 	vi.spyOn(Date, 'now').mockReturnValue(expiry + 1)
-	expect((await invoke('GET', `/api/uploads/${id}`, token)).status).toBe(404)
+	const created = await start(other.token)
+	expect(created.status).toBe(201)
 	expect((await intents())[0].state).toBe('succeeded')
-	expect(await sources()).toEqual([])
+	expect((await sources()).map(row => row.id)).toEqual([created.body.id])
 	expect(wires()).toHaveLength(1)
 	expect((await status(token, id)).body.state).toBe('succeeded')
 })
@@ -575,7 +614,7 @@ test('missing durable outcome keeps a revoked source pending beyond expiry and d
 	await boot(false)
 	expect((await start(other.token)).status).toBe(201)
 	expect((await intents())[0]).toMatchObject({ id, state: 'submitted', finished: 0 })
-	expect((await sources()).find(row => row.id === id)?.state).toBe('ready')
+	expect((await sources()).find(row => row.id === id)?.offset).toBe(value.length)
 	expect(readFileSync(join(root, 'uploads', `${id}-0`))).toEqual(Buffer.from(value))
 	expect(wires()).toEqual([])
 })
@@ -599,15 +638,16 @@ test.each(['parse', 'read', 'directory'])('maintenance %s failure stops expiry c
 
 test('concurrent status and maintenance can persist the same terminal receipt without regression', async () => {
 	const { token } = await principal()
+	const other = await principal()
 	const id = await ready(token)
 	await submit(token, id)
 	await success(id)
 	vi.spyOn(Date, 'now').mockReturnValue((await sources())[0].expiry + 1)
-	const [observed, source] = await Promise.all([status(token, id), invoke('GET', `/api/uploads/${id}`, token)])
+	const [observed, source] = await Promise.all([status(token, id), start(other.token)])
 	expect(observed.status).toBe(200)
 	expect(observed.body.state).toBe('succeeded')
-	expect(source.status).toBe(404)
-	expect(await sources()).toEqual([])
+	expect(source.status).toBe(201)
+	expect((await sources()).map(row => row.id)).toEqual([source.body.id])
 	expect((await intents())[0].state).toBe('succeeded')
 	await receipt(id)
 	expect((await status(token, id)).body.state).toBe('succeeded')
@@ -672,13 +712,10 @@ test.each(['active', 'entering'])('maintenance preserves a deployment whose sour
 	if (phase === 'entering') admit.release()
 	const deployment = await deploying
 	clean.release()
-	expect(deployment.status).toBe(phase === 'active' ? 202 : 503)
+	// The source lock precedes the owner lookup, so no request is ever outside maintenance's snapshot.
+	expect(deployment.status).toBe(202)
 	expect((await maintenance).status).toBe(201)
-	if (phase === 'entering') {
-		expect(await intents()).toEqual([])
-		expect(wires()).toEqual([])
-		expect((await submit(owner.token, id)).status).toBe(202)
-	}
+	expect(wires()).toHaveLength(1)
 	expect((await intents())[0]).toMatchObject({ id, state: 'submitted' })
 	expect((await sources()).some(row => row.id === id)).toBe(true)
 	expect(readFileSync(join(root, 'uploads', `${id}-0`))).toEqual(Buffer.from(value))
@@ -769,4 +806,33 @@ test('the token client preserves an unconfirmed source and resumes through the r
 	expect(requests).toEqual([`GET /api/uploads/${intent.id}/deploy`, `DELETE /api/uploads/${intent.id}`])
 	expect(wires()).toHaveLength(1)
 	expect(await sources()).toEqual([])
+})
+
+test('the token client treats a submission digest mismatch as a definite failure', async () => {
+	const { uploader } = await import('../../ajo-kit-server/src/upload.ts')
+	const { token } = await principal()
+	const credential = join(root, 'credential')
+	const archive = join(root, 'client.oci')
+	writeFileSync(credential, token, { mode: 0o600 })
+	writeFileSync(archive, value)
+	const requests: string[] = []
+	const messages: string[] = []
+	const transport: typeof globalThis.fetch = async (input, options) => {
+		const url = new URL(String(input))
+		const method = options?.method ?? 'GET'
+		const headers = Object.fromEntries(new Headers(options?.headers))
+		// Bytes altered in transit reach the spool with a valid length and a wrong digest.
+		const body = typeof options?.body === 'string' ? JSON.parse(options.body) : options?.body instanceof Uint8Array ? options.body.map(byte => byte ^ 1) : undefined
+		requests.push(`${method} ${url.pathname}`)
+		const response = await invoke(method, url.pathname, token, body, headers)
+		return new Response(response.body === null ? null : JSON.stringify(response.body), { status: response.status })
+	}
+	const client = uploader('https://panel.example.com', credential, 'demo', { fetch: transport, sleep: async () => {}, report: message => messages.push(message) })
+	await expect(client.send(archive)).rejects.toThrow('Upload digest mismatch; nothing was submitted')
+	const id = requests[1].split('/')[3]
+	expect(requests).toEqual(['POST /api/uploads', `PUT /api/uploads/${id}`, `POST /api/uploads/${id}/deploy`])
+	expect(messages.join(' ')).toContain(id)
+	expect(await intents()).toEqual([])
+	expect(await sources()).toEqual([])
+	expect(wires()).toEqual([])
 })

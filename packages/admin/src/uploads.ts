@@ -1,5 +1,6 @@
 import * as auth from 'ajo-kit-auth'
 import { Failure, type Request, type Response } from 'ajo-kit'
+import { number, object, parse, pipe, string, transform } from 'ajo-kit/validate'
 import { randomBase64Url, sha256Hex } from 'ajo-kit/platform'
 import { listDirectory, makeDirectory, readBytes, removeFile, sha256Files, stat, statfs, writeBytesCreate } from 'ajo-admin-host'
 import { db, type Deployment, type Upload } from './data'
@@ -11,7 +12,6 @@ import { pending, reconcile } from './receipts'
 /** Receiver bounds apply to retained files, including completed uploads. */
 export const limits = { chunk: 512 * 1024, size: 128 * 1024 * 1024, account: 1, total: 4, lifetime: 15 * 60 * 1000, reserve: 64 * 1024 * 1024 } as const
 const ID = /^[a-f0-9]{32}$/
-const HASH = /^[a-f0-9]{64}$/
 const FILE = /^([a-f0-9]{32})-(0|[1-9][0-9]*)$/
 const columns = ['id', 'user', 'token', 'target', 'size', 'sha256', 'offset', 'state', 'created', 'expiry'] as const
 const directory = () => join(DATA, 'uploads')
@@ -67,52 +67,35 @@ const discard = async (row: Upload) => {
 	await db().deleteFrom('uploads').where('id', '=', row.id).execute()
 }
 
-const valid = (row: Upload) => ID.test(row.id) && HASH.test(row.token) && TARGET.test(row.target) && HASH.test(row.sha256)
-	&& Number.isSafeInteger(row.user) && row.user > 0
-	&& Number.isSafeInteger(row.size) && row.size > 0 && row.size <= limits.size
-	&& Number.isSafeInteger(row.offset) && row.offset >= 0 && row.offset <= row.size
-	&& (row.offset === row.size || row.offset % limits.chunk === 0)
-	&& ['receiving', 'ready', 'deleting'].includes(row.state) && (row.state !== 'ready' || row.offset === row.size)
-	&& Number.isSafeInteger(row.created) && row.expiry === row.created + limits.lifetime
-
 // A single admin instance owns this spool. Refuse competing maintenance/admission instead of
-// accumulating waiting requests; active bounded body readers keep their files.
-const prepare = async () => {
+// accumulating waiting requests; active bounded body readers keep their files. Full recovery runs
+// after start and after any storage failure; every reservation also sweeps expired and deleting rows.
+const maintain = async () => {
 	if (cleaning || admitting) throw unavailable()
 	cleaning = true
 	// Keep sources protected even when their active request finishes during cleanup.
 	const protectedIds = new Set(busy)
 	try {
-		try { makeDirectory(directory()) }
-		catch (error) {
-			if (stat(directory()).type !== 'directory') throw error
+		if (!recovered) {
+			try { makeDirectory(directory()) }
+			catch (error) {
+				if (stat(directory()).type !== 'directory') throw error
+			}
 		}
-		const rows = await db().selectFrom('uploads').select(columns).limit(limits.total + 1).execute()
-		if (rows.length > limits.total || rows.some(row => !valid(row))) throw unavailable()
+		const rows = await db().selectFrom('uploads').select(columns).execute()
 		await reconcile()
 		for (const row of await db().selectFrom('deployments').select('id').where('state', 'in', pending).execute()) protectedIds.add(row.id)
-		const names = leaves()
-		for (const name of names) {
-			const match = FILE.exec(name)!
-			if (protectedIds.has(match[1])) continue
-			const row = rows.find(row => row.id === match[1])
-			if (!row || Number(match[2]) >= Math.ceil(row.offset / limits.chunk)) removeFile(join(directory(), name))
+		if (!recovered) {
+			for (const name of leaves()) {
+				const match = FILE.exec(name)!
+				if (protectedIds.has(match[1])) continue
+				const row = rows.find(row => row.id === match[1])
+				if (!row || Number(match[2]) >= Math.ceil(row.offset / limits.chunk)) removeFile(join(directory(), name))
+			}
 		}
 		for (const row of rows) {
 			if (protectedIds.has(row.id)) continue
-			if (row.state === 'deleting' || row.expiry <= Date.now()) {
-				await discard(row)
-				continue
-			}
-			if (!recovered) {
-				const stored = files(row)
-				let intact = true
-				try {
-					intact = stored.every(item => stat(item.path).type === 'file' && stat(item.path).size === item.size)
-					if (intact && row.state === 'ready') intact = sha256Files(stored) === row.sha256
-				} catch { intact = false }
-				if (!intact) await discard(row)
-			}
+			if (row.state === 'deleting' || row.expiry <= Date.now() || (!recovered && !intact(row))) await discard(row)
 		}
 		recovered = true
 	} catch {
@@ -123,15 +106,9 @@ const prepare = async () => {
 	}
 }
 
-const owned = async (req: Request) => {
-	const identity = bearer(req)
-	const id = req.params.id
-	if (!ID.test(id ?? '')) throw missing()
-	const row = await db().selectFrom('uploads').select(columns)
-		.where('id', '=', id).where('user', '=', identity.user).where('token', '=', identity.token).executeTakeFirst()
-	if (!row) throw missing()
-	await authorize(req, row)
-	return row
+const intact = (row: Upload) => {
+	try { return files(row).every(item => { const info = stat(item.path); return info.type === 'file' && info.size === item.size }) }
+	catch { return false }
 }
 
 const active = async (row: Upload) => {
@@ -142,35 +119,46 @@ const active = async (row: Upload) => {
 	if (row.state === 'deleting') throw new Failure(410, 'Upload is being removed')
 }
 
-const access = async <T>(req: Request, work: (row: Upload) => Promise<T>, write = false) => {
-	bearer(req)
-	await prepare()
-	const row = await owned(req)
+// Validate the id before it becomes the lock key; one owner check runs under the lock before any work.
+const access = async <T>(req: Request, work: (row: Upload) => Promise<T>) => {
+	const { user, token } = bearer(req)
+	const id = req.params.id ?? ''
+	if (!ID.test(id)) throw missing()
+	if (!recovered) await maintain()
 	if (cleaning) throw unavailable()
-	if (busy.has(row.id)) throw conflict()
-	busy.add(row.id)
+	if (busy.has(id)) throw conflict()
+	busy.add(id)
 	try {
-		const current = await owned(req)
-		if (await pinned(current.id)) {
-			if (write) throw new Failure(409, 'Upload is pinned by a pending deployment')
-		} else await active(current)
-		return await work(current)
-	} finally { busy.delete(row.id) }
+		const row = await db().selectFrom('uploads').select(columns).where('id', '=', id).where('user', '=', user).where('token', '=', token).executeTakeFirst()
+		if (!row) throw missing()
+		await auth.admit(req, `app:${baseOf(row.target)}`, 'apps:deploy')
+		if (await pinned(id)) throw new Failure(409, 'Upload is pinned by a pending deployment')
+		await active(row)
+		return await work(row)
+	} finally { busy.delete(id) }
 }
+
+const invalid = () => new Failure(400, 'Invalid upload metadata')
+const matching = (pattern: RegExp) => pipe(string(), transform(value => {
+	if (!pattern.test(value)) throw invalid()
+	return value
+}))
+const Metadata = object({
+	target: matching(TARGET),
+	size: pipe(number(), transform(value => {
+		if (!Number.isSafeInteger(value) || value < 1) throw invalid()
+		if (value > limits.size) throw new Failure(413, 'Upload exceeds the artifact limit')
+		return value
+	})),
+	sha256: matching(/^[a-f0-9]{64}$/),
+})
 
 /** Reserves space for one immutable upload, never a deployment. */
 export const create = async (req: Request) => {
 	const identity = bearer(req)
-	const input: unknown = req.body
-	if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Failure(400, 'Invalid upload metadata')
-	const { target, size, sha256 } = input as Record<string, unknown>
-	if (Object.keys(input).some(key => !['target', 'size', 'sha256'].includes(key))
-		|| typeof target !== 'string' || !TARGET.test(target)
-		|| typeof size !== 'number' || !Number.isSafeInteger(size) || size < 1
-		|| typeof sha256 !== 'string' || !HASH.test(sha256)) throw new Failure(400, 'Invalid upload metadata')
-	if (size > limits.size) throw new Failure(413, 'Upload exceeds the artifact limit')
+	const { target, size, sha256 } = parse(Metadata, req.body)
 	await auth.admit(req, `app:${baseOf(target)}`, 'apps:deploy')
-	await prepare()
+	await maintain()
 	if (cleaning || admitting) throw unavailable()
 	admitting = true
 	try {
@@ -189,9 +177,6 @@ export const create = async (req: Request) => {
 		})
 	} finally { admitting = false }
 }
-
-/** Reads the originating credential's upload receipt without exposing storage. */
-export const get = (req: Request) => access(req, async row => metadata(row))
 
 /** Accepts one bounded chunk or an exact retry of the last committed chunk. */
 export const put = (req: Request, res: Response) => access(req, async row => {
@@ -228,31 +213,21 @@ export const put = (req: Request, res: Response) => access(req, async row => {
 		throw error
 	}
 	return metadata({ ...row, offset: row.offset + bytes.byteLength })
-}, true)
-
-/** Verifies all stored bytes and records ready; it never imports or runs them. */
-export const complete = (req: Request) => access(req, async row => {
-	if (row.state === 'ready') return metadata(row)
-	if (row.offset !== row.size) throw conflict()
-	let digest: string
-	try { digest = sha256Files(files(row)) }
-	catch (error) { recovered = false; throw error }
-	if (digest !== row.sha256) {
-		await discard(row)
-		throw new Failure(422, 'Upload digest does not match')
-	}
-	await active(row)
-	const updated = await db().updateTable('uploads').set({ state: 'ready' }).where('id', '=', row.id).where('offset', '=', row.size).where('state', '=', 'receiving').executeTakeFirstOrThrow()
-	if (updated.numUpdatedRows !== 1n) throw conflict()
-	return metadata({ ...row, state: 'ready' })
-}, true)
+})
 
 /** Removes an owned upload and releases its reservation only after cleanup. */
-export const cancel = (req: Request) => access(req, async row => { await discard(row) }, true)
+export const cancel = (req: Request) => access(req, async row => { await discard(row) })
 
-
-/** Holds the source exclusively through durable intent creation and FIFO dispatch. */
-export const handoff = (req: Request, submit: (row: Upload) => Promise<Deployment>) => access(req, async row => {
-	if (row.state !== 'ready' || row.offset !== row.size) throw new Failure(409, 'Upload must be ready before deployment')
-	return submit(row)
-}, true)
+/** Holds the source exclusively through durable intent creation and FIFO dispatch; `verify` hashes every stored byte once the caller's cheap refusals pass. */
+export const handoff = (req: Request, submit: (row: Upload, verify: () => Promise<void>) => Promise<Deployment>) => access(req, async row => {
+	if (row.offset !== row.size) throw new Failure(409, 'Upload is incomplete')
+	return submit(row, async () => {
+		let digest: string
+		try { digest = sha256Files(files(row)) }
+		catch (error) { recovered = false; throw error }
+		if (digest !== row.sha256) {
+			await discard(row)
+			throw new Failure(422, 'Upload digest does not match; nothing was submitted')
+		}
+	})
+})

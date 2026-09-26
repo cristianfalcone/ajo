@@ -107,9 +107,10 @@ and retain current `apps:deploy` permission. Token deployment cannot replace the
 admin or an App with privileged host mounts.
 
 The client hashes the archive, reserves an upload, sends ordered 512 KiB chunks
-and requires verification of the full digest before submitting deployment. An
-archive can be at most 128 MiB. It prints the deployment ID before submission and
-reports success only after the host's terminal receipt confirms it. Failed
+and submits deployment; the admin verifies the full digest before recording it,
+and a mismatch fails with nothing submitted. An archive can be at most 128 MiB.
+The client prints the deployment ID before submission and reports success only
+after the host's terminal receipt confirms it. Failed
 readiness and a successful rollback still produce a deployment failure.
 
 If observation is interrupted, use the same credential, App name and Git branch

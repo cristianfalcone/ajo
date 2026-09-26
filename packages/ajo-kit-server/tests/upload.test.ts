@@ -36,9 +36,8 @@ function fixture(intercept?: (call: Call, respond: () => Response) => Response |
 	let clock = created
 	let tuple = { target, size: 5, sha256: createHash('sha256').update(Buffer.from([0, 255, 128, 10, 5])).digest('hex') }
 	let offset = 0
-	let state = 'receiving'
 	let terminal: Receipt['state'] = 'succeeded'
-	const metadata = () => ({ id, ...tuple, offset, state, created, expiry: created + 900000, limits: { chunk: chunkSize, size: 134217728, account: 1, total: 4, lifetime: 900000, reserve: 67108864 } })
+	const metadata = () => ({ id, ...tuple, offset, state: 'receiving', created, expiry: created + 900000, limits: { chunk: chunkSize, size: 134217728, account: 1, total: 4, lifetime: 900000, reserve: 67108864 } })
 	const receipt = (): Receipt => ({
 		id, ...tuple, created, deadline: Math.floor(created / 1000) + 120, state: terminal,
 		detail: terminal === 'failed' ? 'previous_restored' : terminal === 'submitted' ? 'awaiting_host' : 'ready',
@@ -60,7 +59,6 @@ function fixture(intercept?: (call: Call, respond: () => Response) => Response |
 				return Response.json(metadata())
 			}
 			if (call.path.endsWith('/deploy')) return Response.json(receipt(), { status: call.method === 'POST' && terminal === 'submitted' ? 202 : 200 })
-			if (call.method === 'POST') { state = 'ready'; return Response.json(metadata()) }
 			if (call.method === 'DELETE') return new Response(null, { status: 204 })
 			throw new Error('Unexpected fixture request')
 		}
@@ -125,7 +123,10 @@ describe('bounded upload', () => {
 		expect(result.sha256).toBe(createHash('sha256').update(bytes).digest('hex'))
 		expect(server.chunks.map(chunk => [chunk.offset, chunk.bytes.length])).toEqual([[0, chunkSize], [chunkSize, chunkSize], [chunkSize * 2, 19]])
 		expect(Buffer.concat(server.chunks.map(chunk => chunk.bytes))).toEqual(bytes)
-		expect(server.calls.map(call => call.method)).toEqual(['POST', 'PUT', 'PUT', 'PUT', 'POST', 'POST', 'DELETE'])
+		expect(server.calls.map(call => [call.method, call.path])).toEqual([
+			['POST', '/api/uploads'], ['PUT', '/api/uploads/' + id], ['PUT', '/api/uploads/' + id], ['PUT', '/api/uploads/' + id],
+			['POST', '/api/uploads/' + id + '/deploy'], ['DELETE', '/api/uploads/' + id],
+		])
 		expect(server.reports[0]).toContain(id)
 	})
 	it.each([0, 134217729])('rejects archive size %i before requesting a reservation', async size => {
@@ -214,6 +215,13 @@ describe('deployment observation', () => {
 		})
 		await expect(server.client().send(archive)).resolves.toMatchObject({ state: 'succeeded' })
 		expect(server.calls.filter(call => call.path.endsWith('/deploy')).map(call => call.method)).toEqual(['POST', 'GET'])
+	})
+	it('reports a submission digest mismatch as a definite failure without observing or cleaning up', async () => {
+		const server = fixture((call, respond) => call.method === 'POST' && call.path.endsWith('/deploy') ? new Response(secret, { status: 422 }) : respond())
+		await expect(server.client().send(archive)).rejects.toThrow('Upload digest mismatch; nothing was submitted')
+		expect(server.calls.map(call => call.method).slice(-2)).toEqual(['PUT', 'POST'])
+		expect(server.reports.join(' ')).toContain(id)
+		expect(server.reports.join(' ')).not.toContain(secret)
 	})
 	it.each([[202, 'succeeded'], [200, 'submitted']] as const)('rejects submit status %i inconsistent with state %s', async (status, state) => {
 		const server = fixture((call, respond) => call.method === 'POST' && call.path.endsWith('/deploy') ? Response.json(server.receipt(), { status }) : respond())

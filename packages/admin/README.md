@@ -116,10 +116,8 @@ Every upload belongs to both the account and the credential that created it.
 | Request | Contract |
 | --- | --- |
 | `POST /api/uploads` | JSON `{target, size, sha256}` reserves space; returns 201 with an opaque `id`, `offset: 0`, expiry and limits. SHA-256 is lowercase hex. |
-| `GET /api/uploads/:id` | Returns the originating credential's receipt and current offset. |
 | `PUT /api/uploads/:id` | `application/octet-stream`, no content encoding, and decimal `Upload-Offset`; sends exactly the next 512 KiB chunk, or the shorter final chunk. |
-| `POST /api/uploads/:id` | Verifies the complete stored SHA-256 and returns `state: "ready"`; incomplete bytes fail. |
-| `DELETE /api/uploads/:id` | Removes receiving or ready files and releases the reservation; returns 204. |
+| `DELETE /api/uploads/:id` | Removes the stored chunks and releases the reservation; returns 204. |
 
 The last committed chunk can be retried byte-for-byte without rewriting it.
 Other overlaps, gaps and an already active operation on the same upload return
@@ -129,7 +127,7 @@ body and refreshes authentication, permission and expiry before writing.
 Responses use `Cache-Control: no-store`; they expose no storage path or token.
 
 An artifact is at most 128 MiB, with one retained upload per account and four
-globally. Receiving, ready and unfinished deletion all retain the reservation.
+globally. Stored bytes and unfinished deletion both retain the reservation.
 The fixed upload lifetime is 15 minutes; activity does not extend it. A pending
 deployment pins its source and reservation until a verified terminal result. Creation accounts
 for all unreceived reservations and leaves a 64 MiB free-space reserve. Writes
@@ -139,26 +137,30 @@ and unavailable or contaminated storage 503.
 Migration `0005_uploads` owns metadata. The single admin process stores exclusive
 0600 chunks in a newly created 0700 `uploads` directory under `AJO_DATA`
 (default `/ajo/data`). It synchronizes each file before committing its offset.
-Before admitting the first request after startup, it reconciles files against
-metadata, removes orphan or uncommitted chunks and rehashes ready uploads.
+Before admitting the first request after startup, and again after any storage
+failure, it reconciles files against metadata, removes orphan or uncommitted
+chunks and discards uploads whose committed chunks are missing or short.
 Sources protected by active requests or pending deployments are preserved for
-their current custodian; maintenance does not rehash or remove their chunks.
+their current custodian; maintenance does not remove their chunks.
 Cleanup marks a row as deleting before removing files; failure keeps it charged.
 Do not edit this private directory. Unrecognized entries are preserved and
-block the receiver. Expiry cleanup runs on receiver requests, including the
-first request after restart; it has no background deletion deadline. An awaiting
+block the receiver. Expiry cleanup runs when a reservation is created and when
+an expired upload's own request arrives; it has no background deletion deadline. An awaiting
 body keeps its upload busy until the transport resolves or rejects the read.
 The host nginx configuration streams `/api/uploads` request bodies to the admin
 and limits each body to 512 KiB, for both HTTP and TLS. This policy belongs only
 to the admin virtual host. Runtime and proxy timeouts remain separate limits;
 verify their combined behavior with the deployed artifact before external rollout.
 
-A ready receipt confirms stored bytes only. It does not run an image.
+An upload receipt confirms stored bytes only. It does not run an image.
 
 ## Deployment requests
 
-`POST /api/uploads/:id/deploy` takes no body. It records an immutable intent before
-sending the typed host request, using the upload ID as its idempotency key.
+`POST /api/uploads/:id/deploy` ignores any body. The first submission requires every
+byte, then hashes the stored chunks under the upload's lock; a mismatch removes the
+upload and returns 422 without recording anything. A matching digest records an
+immutable intent before sending the typed host request, using the upload ID as its
+idempotency key.
 `GET /api/uploads/:id/deploy` observes that intent and never submits host work.
 Both require the originating account and token, exact App scope and current
 `apps:deploy`; POST refreshes authentication again immediately before FIFO dispatch.

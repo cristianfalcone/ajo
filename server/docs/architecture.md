@@ -196,11 +196,10 @@ App virtual hosts keep their own ingress policy.
 
 The admin upload receiver owns SQLite reservations and immutable chunks under
 its existing data root. A request authenticates an App-scoped bearer, reserves
-the complete size, writes bounded chunks, then verifies the ordered SHA-256
-before marking the upload ready. Recovery and deletion retain ownership
-metadata until files are reconciled. Ready means stored bytes. A separate deploy
-endpoint records the immutable intent and sends a typed FIFO request; it never
-receives a Podman socket. Pending intents pin their source until a validated
+the complete size and writes bounded chunks. Recovery and deletion retain ownership
+metadata until files are reconciled. A separate deploy endpoint verifies the
+ordered SHA-256 of the stored chunks, then records the immutable intent and sends
+a typed FIFO request; it never receives a Podman socket. Pending intents pin their source until a validated
 private host receipt establishes a terminal result.
 
 The operator-owned app-deploy supervisor shares one replacement path with SSH:
