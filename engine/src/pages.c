@@ -6,6 +6,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "io.h"
 #include "modules.h"
 #include "sha256.h"
 
@@ -52,39 +53,17 @@ static void ajo_pages_put64(uint8_t *bytes, uint64_t value) {
 
 static int ajo_pages_read(JSContext *ctx, int fd, void *buffer, size_t length,
 	off_t offset, const char *name) {
-	uint8_t *bytes = buffer; size_t done = 0;
-	while (done < length) {
-		ssize_t count = pread(fd, bytes + done, length - done, offset + (off_t)done);
-		if (count < 0 && errno == EINTR) { continue; }
-		if (count < 0) { JS_ThrowInternalError(ctx, "cannot read %s: %s", name, strerror(errno)); return -1; }
-		if (!count) { JS_ThrowTypeError(ctx, "%s ended before its declared length", name); return -1; }
-		done += (size_t)count;
-	}
+	ssize_t count = ajo_read_at(fd, buffer, length, offset);
+	if (count < 0) { JS_ThrowInternalError(ctx, "cannot read %s: %s", name, strerror(errno)); return -1; }
+	if ((size_t)count != length) { JS_ThrowTypeError(ctx, "%s ended before its declared length", name); return -1; }
 	return 0;
 }
 
+/* Writes at offset, or at the file position when offset is -1. */
 static int ajo_pages_write(JSContext *ctx, int fd, const void *buffer,
-	size_t length, const char *name) {
-	const uint8_t *bytes = buffer; size_t done = 0;
-	while (done < length) {
-		ssize_t count = write(fd, bytes + done, length - done);
-		if (count < 0 && errno == EINTR) { continue; }
-		if (count < 0) { JS_ThrowInternalError(ctx, "cannot write %s: %s", name, strerror(errno)); return -1; }
-		if (!count) { JS_ThrowInternalError(ctx, "%s write made no progress", name); return -1; }
-		done += (size_t)count;
-	}
-	return 0;
-}
-
-static int ajo_pages_pwrite(JSContext *ctx, int fd, const void *buffer,
 	size_t length, off_t offset, const char *name) {
-	const uint8_t *bytes = buffer; size_t done = 0;
-	while (done < length) {
-		ssize_t count = pwrite(fd, bytes + done, length - done, offset + (off_t)done);
-		if (count < 0 && errno == EINTR) { continue; }
-		if (count < 0) { JS_ThrowInternalError(ctx, "cannot write %s: %s", name, strerror(errno)); return -1; }
-		if (!count) { JS_ThrowInternalError(ctx, "%s write made no progress", name); return -1; }
-		done += (size_t)count;
+	if (ajo_write_all(fd, buffer, length, offset) < 0) {
+		JS_ThrowInternalError(ctx, "cannot write %s: %s", name, strerror(errno)); return -1;
 	}
 	return 0;
 }
@@ -144,24 +123,17 @@ static int ajo_pages_unchanged(JSContext *ctx, int fd,
 	if (fstat(fd, &current) < 0) {
 		JS_ThrowInternalError(ctx, "cannot re-inspect %s: %s", name, strerror(errno)); return -1;
 	}
-	if (current.st_dev != database->metadata.st_dev || current.st_ino != database->metadata.st_ino ||
-		current.st_size != database->metadata.st_size ||
-		current.st_mtim.tv_sec != database->metadata.st_mtim.tv_sec ||
-		current.st_mtim.tv_nsec != database->metadata.st_mtim.tv_nsec ||
-		current.st_ctim.tv_sec != database->metadata.st_ctim.tv_sec ||
-		current.st_ctim.tv_nsec != database->metadata.st_ctim.tv_nsec) {
+	if (!ajo_same_file(&current, &database->metadata)) {
 		JS_ThrowInternalError(ctx, "%s changed during page processing", name); return -1;
 	}
 	return 0;
 }
 
 static int ajo_pages_output_open(JSContext *ctx, const char *path,
-	AjoPagesOutput *output) {
-	memset(output, 0, sizeof(*output)); output->fd = -1; output->directory = -1;
-	output->directory = ajo_fs_open_parent_authorized(ctx, path, &output->base);
+	const char *label, AjoPagesOutput *output) {
+	output->directory = ajo_fs_open_parent_authorized(ctx, path, label, &output->base);
 	if (output->directory < 0) { return -1; }
-	output->fd = openat(output->directory, output->base,
-		O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+	output->fd = ajo_output_create(output->directory, output->base, 1);
 	if (output->fd < 0) {
 		JS_ThrowInternalError(ctx, "cannot create page output: %s", strerror(errno)); return -1;
 	}
@@ -169,24 +141,14 @@ static int ajo_pages_output_open(JSContext *ctx, const char *path,
 }
 
 static int ajo_pages_output_finish(JSContext *ctx, AjoPagesOutput *output) {
-	if (fsync(output->fd) < 0) {
-		JS_ThrowInternalError(ctx, "cannot sync page output: %s", strerror(errno)); return -1;
-	}
-	if (close(output->fd) < 0) {
-		output->fd = -1; JS_ThrowInternalError(ctx, "cannot close page output: %s", strerror(errno)); return -1;
-	}
-	output->fd = -1;
-	if (fsync(output->directory) < 0) {
-		JS_ThrowInternalError(ctx, "cannot sync page output directory: %s", strerror(errno)); return -1;
-	}
-	return 0;
+	int result = ajo_output_finish(output->fd, output->directory); output->fd = -1;
+	if (result < 0) { JS_ThrowInternalError(ctx, "cannot sync page output: %s", strerror(errno)); }
+	return result;
 }
 
 static void ajo_pages_output_close(AjoPagesOutput *output, int keep) {
 	if (output->fd >= 0) { close(output->fd); }
-	if (output->created && !keep && output->directory >= 0) {
-		unlinkat(output->directory, output->base, 0); fsync(output->directory);
-	}
+	if (output->created && !keep) { ajo_output_abort(output->directory, output->base); }
 	if (output->directory >= 0) { close(output->directory); }
 }
 
@@ -218,8 +180,8 @@ JSValue ajo_diff_pages(JSContext *ctx, JSValueConst this_value, int argc,
 	if (ajo_fs_path_value(ctx, argv[0], "old database path", &old_path) < 0 ||
 		ajo_fs_path_value(ctx, argv[1], "new database path", &new_path) < 0 ||
 		ajo_fs_path_value(ctx, argv[2], "delta path", &delta_path) < 0) { goto done; }
-	old_fd = ajo_fs_open_authorized(ctx, old_path, O_RDONLY | O_NONBLOCK);
-	new_fd = ajo_fs_open_authorized(ctx, new_path, O_RDONLY | O_NONBLOCK);
+	old_fd = ajo_fs_open_authorized(ctx, old_path, O_RDONLY, 0);
+	new_fd = ajo_fs_open_authorized(ctx, new_path, O_RDONLY, 0);
 	if (old_fd < 0 || new_fd < 0 ||
 		ajo_pages_database(ctx, old_fd, "old database", &old_database) < 0 ||
 		ajo_pages_database(ctx, new_fd, "new database", &new_database) < 0) { goto done; }
@@ -229,13 +191,13 @@ JSValue ajo_diff_pages(JSContext *ctx, JSValueConst this_value, int argc,
 	if (ajo_pages_hash(ctx, old_fd, &old_database, "old database", parent_hash) < 0) { goto done; }
 	old_page = malloc(old_database.page_size); new_page = malloc(old_database.page_size);
 	if (!old_page || !new_page) { JS_ThrowOutOfMemory(ctx); goto done; }
-	if (ajo_pages_output_open(ctx, delta_path, &output) < 0) { goto done; }
+	if (ajo_pages_output_open(ctx, delta_path, "delta path", &output) < 0) { goto done; }
 	memcpy(header, ajo_pages_magic, sizeof(ajo_pages_magic));
 	ajo_pages_put32(header + 8, old_database.page_size);
 	ajo_pages_put64(header + 12, old_database.page_count);
 	ajo_pages_put64(header + 20, new_database.page_count);
 	memcpy(header + 36, parent_hash, sizeof(parent_hash));
-	if (ajo_pages_write(ctx, output.fd, header, sizeof(header), "page delta") < 0) { goto done; }
+	if (ajo_pages_write(ctx, output.fd, header, sizeof(header), -1, "page delta") < 0) { goto done; }
 	for (page = 1; page <= new_database.page_count; page++) {
 		off_t offset = (off_t)((page - 1) * (uint64_t)old_database.page_size);
 		if (ajo_pages_read(ctx, new_fd, new_page, old_database.page_size, offset, "new database") < 0) { goto done; }
@@ -244,12 +206,12 @@ JSValue ajo_diff_pages(JSContext *ctx, JSValueConst this_value, int argc,
 			if (!memcmp(old_page, new_page, old_database.page_size)) { continue; }
 		}
 		ajo_pages_put64(page_number, page);
-		if (ajo_pages_write(ctx, output.fd, page_number, sizeof(page_number), "page delta") < 0 ||
-			ajo_pages_write(ctx, output.fd, new_page, old_database.page_size, "page delta") < 0) { goto done; }
+		if (ajo_pages_write(ctx, output.fd, page_number, sizeof(page_number), -1, "page delta") < 0 ||
+			ajo_pages_write(ctx, output.fd, new_page, old_database.page_size, -1, "page delta") < 0) { goto done; }
 		changed++;
 	}
 	ajo_pages_put64(page_number, changed);
-	if (ajo_pages_pwrite(ctx, output.fd, page_number, sizeof(page_number), 28, "page delta header") < 0 ||
+	if (ajo_pages_write(ctx, output.fd, page_number, sizeof(page_number), 28, "page delta header") < 0 ||
 		ajo_pages_unchanged(ctx, old_fd, &old_database, "old database") < 0 ||
 		ajo_pages_unchanged(ctx, new_fd, &new_database, "new database") < 0 ||
 		ajo_pages_close(ctx, &old_fd, "old database") < 0 ||
@@ -288,8 +250,8 @@ JSValue ajo_apply_pages(JSContext *ctx, JSValueConst this_value, int argc,
 	if (ajo_fs_path_value(ctx, argv[0], "old database path", &old_path) < 0 ||
 		ajo_fs_path_value(ctx, argv[1], "delta path", &delta_path) < 0 ||
 		ajo_fs_path_value(ctx, argv[2], "output database path", &output_path) < 0) { goto done; }
-	old_fd = ajo_fs_open_authorized(ctx, old_path, O_RDONLY | O_NONBLOCK);
-	delta_fd = ajo_fs_open_authorized(ctx, delta_path, O_RDONLY | O_NONBLOCK);
+	old_fd = ajo_fs_open_authorized(ctx, old_path, O_RDONLY, 0);
+	delta_fd = ajo_fs_open_authorized(ctx, delta_path, O_RDONLY, 0);
 	if (old_fd < 0 || delta_fd < 0 ||
 		ajo_pages_database(ctx, old_fd, "old database", &old_database) < 0) { goto done; }
 	if (fstat(delta_fd, &delta_metadata) < 0) {
@@ -326,11 +288,11 @@ JSValue ajo_apply_pages(JSContext *ctx, JSValueConst this_value, int argc,
 		JS_ThrowTypeError(ctx, "page delta has a non-canonical length"); goto done;
 	}
 	page = malloc(page_size); if (!page) { JS_ThrowOutOfMemory(ctx); goto done; }
-	if (ajo_pages_output_open(ctx, output_path, &output) < 0) { goto done; }
+	if (ajo_pages_output_open(ctx, output_path, "output database path", &output) < 0) { goto done; }
 	for (record = 1; record <= (old_pages < new_pages ? old_pages : new_pages); record++) {
 		off_t offset = (off_t)((record - 1) * (uint64_t)page_size);
 		if (ajo_pages_read(ctx, old_fd, page, page_size, offset, "old database") < 0 ||
-			ajo_pages_pwrite(ctx, output.fd, page, page_size, offset, "output database") < 0) { goto done; }
+			ajo_pages_write(ctx, output.fd, page, page_size, offset, "output database") < 0) { goto done; }
 	}
 	growth = old_pages + 1;
 	for (record = 0; record < changed; record++) {
@@ -345,7 +307,7 @@ JSValue ajo_apply_pages(JSContext *ctx, JSValueConst this_value, int argc,
 			JS_ThrowTypeError(ctx, "page delta omits a grown database page"); goto done;
 		}
 		if (ajo_pages_read(ctx, delta_fd, page, page_size, offset + 8, "page delta") < 0 ||
-			ajo_pages_pwrite(ctx, output.fd, page, page_size,
+			ajo_pages_write(ctx, output.fd, page, page_size,
 				(off_t)((number - 1) * (uint64_t)page_size), "output database") < 0) { goto done; }
 		previous = number;
 	}

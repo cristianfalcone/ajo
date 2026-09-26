@@ -28,7 +28,7 @@ test262 compiler/runner are build or verification tools, not runtime features.
 | Prelude | `runtime/prelude.js`, `src/precompiler.c`, `src/prelude.h` | Pure-JS web-style globals compiled into the runtime |
 | Reactor and workers | `src/loop.c`, `src/loop.h`, `src/pool.c`, `src/pool.h` | epoll, timers, signal shutdown, job draining and native worker completions |
 | HTTP and outbound I/O | `src/http.c`, `src/static.c`, `src/filebody.h`, `src/net.c`, `src/http1.h` | HTTP/1.1, bounded bodies, SSE, static files, DNS and TLS |
-| App authority | `src/app.c`, `src/fs.c`, `src/ipc.c` | App configuration, declared filesystem roots and exact FIFO writes |
+| App authority | `src/app.c`, `src/fs.c`, `src/io.h`, `src/ipc.c` | App configuration, declared filesystem roots, durable file output and exact FIFO writes |
 | Persistence | `src/sqlite.c`, `src/pages.c` | SQLite, consistent backups and parent-bound page deltas |
 | Cryptography | `src/crypto.c`, `src/argon2.c`, `src/verify.c`, `src/ed25519.c`, `src/age.c`, `src/sha256.c` | Crypto bindings and streaming backup encryption |
 | Module contract | `src/modules.h`, `src/runtime.internal.h` | Export registry and shared native binding helpers |

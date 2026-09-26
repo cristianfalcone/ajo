@@ -9,6 +9,7 @@
 #include <unistd.h>
 #include <psa/crypto.h>
 #include "wipe.h"
+#include "io.h"
 #include "artifact.h"
 #include "modules.h"
 
@@ -313,28 +314,10 @@ static void ajo_age_stream_nonce(uint8_t nonce[AJO_AGE_AEAD_NONCE_BYTES],
 	nonce[11] = final ? 1 : 0;
 }
 
-static int ajo_age_read(JSContext *ctx, int fd, uint8_t *bytes, size_t length,
-	off_t offset) {
-	size_t done = 0;
-	while (done < length) {
-		ssize_t count = pread(fd, bytes + done, length - done, offset + (off_t)done);
-		if (count < 0 && errno == EINTR) { continue; }
-		if (count < 0) { JS_ThrowInternalError(ctx, "cannot read age input: %s", strerror(errno)); return -1; }
-		if (!count) { JS_ThrowInternalError(ctx, "age input ended before its inspected length"); return -1; }
-		done += (size_t)count;
-	}
-	return 0;
-}
-
 static int ajo_age_write(JSContext *ctx, int fd, const uint8_t *bytes,
 	size_t length) {
-	size_t done = 0;
-	while (done < length) {
-		ssize_t count = write(fd, bytes + done, length - done);
-		if (count < 0 && errno == EINTR) { continue; }
-		if (count < 0) { JS_ThrowInternalError(ctx, "cannot write age output: %s", strerror(errno)); return -1; }
-		if (!count) { JS_ThrowInternalError(ctx, "age output write made no progress"); return -1; }
-		done += (size_t)count;
+	if (ajo_write_all(fd, bytes, length, -1) < 0) {
+		JS_ThrowInternalError(ctx, "cannot write age output: %s", strerror(errno)); return -1;
 	}
 	return 0;
 }
@@ -348,7 +331,11 @@ static int ajo_age_payload(JSContext *ctx, int input, int output,
 	do {
 		chunk = remaining > AJO_AGE_CHUNK_BYTES ? AJO_AGE_CHUNK_BYTES : (size_t)remaining;
 		final = remaining <= AJO_AGE_CHUNK_BYTES;
-		if ((chunk && ajo_age_read(ctx, input, plain, chunk, (off_t)position) < 0)) { goto done; }
+		if (chunk) {
+			ssize_t count = ajo_read_at(input, plain, chunk, (off_t)position);
+			if (count < 0) { JS_ThrowInternalError(ctx, "cannot read age input: %s", strerror(errno)); goto done; }
+			if ((size_t)count != chunk) { JS_ThrowInternalError(ctx, "age input ended before its inspected length"); goto done; }
+		}
 		ajo_age_stream_nonce(nonce, counter, final);
 		if (ajo_age_aead(ctx, key, nonce, NULL, 0, plain, chunk, sealed,
 			AJO_AGE_CHUNK_BYTES + AJO_AGE_TAG_BYTES, &sealed_length) < 0) { goto done; }
@@ -442,7 +429,7 @@ JSValue ajo_age_encrypt_file(JSContext *ctx, JSValueConst this_value, int argc,
 	JSValueConst *argv) {
 	char *recipient_text = NULL, *input_path = NULL, *output_path = NULL; const char *base = NULL;
 	uint8_t recipient[AJO_AGE_RECIPIENT_BYTES]; struct stat before, after;
-	int input = -1, output = -1, directory = -1, output_created = 0, result = -1, saved;
+	int input = -1, output = -1, directory = -1, output_created = 0, result = -1;
 	(void)this_value;
 	memset(recipient, 0, sizeof(recipient));
 	if (argc != 3) { return JS_ThrowTypeError(ctx, "ageEncryptFile requires recipient, inputPath, and outputPath"); }
@@ -453,26 +440,23 @@ JSValue ajo_age_encrypt_file(JSContext *ctx, JSValueConst this_value, int argc,
 		JS_ThrowTypeError(ctx, "age recipient must be a canonical X25519 recipient"); goto done;
 	}
 	if (ajo_age_selftest(ctx) < 0) { goto done; }
-	input = ajo_fs_open_authorized(ctx, input_path, O_RDONLY | O_NONBLOCK); if (input < 0) { goto done; }
+	input = ajo_fs_open_authorized(ctx, input_path, O_RDONLY, 0); if (input < 0) { goto done; }
 	if (fstat(input, &before) < 0) {
 		JS_ThrowInternalError(ctx, "cannot inspect age input: %s", strerror(errno)); goto done;
 	}
 	if (!S_ISREG(before.st_mode) || before.st_size < 0) {
 		JS_ThrowTypeError(ctx, "age input path must name a regular file"); goto done;
 	}
-	directory = ajo_fs_open_parent_authorized(ctx, output_path, &base);
+	directory = ajo_fs_open_parent_authorized(ctx, output_path, "age output path", &base);
 	if (directory < 0) { goto done; }
-	output = openat(directory, base, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+	output = ajo_output_create(directory, base, 0);
 	if (output < 0) { JS_ThrowInternalError(ctx, "cannot create age output: %s", strerror(errno)); goto done; }
 	output_created = 1;
 	if (ajo_age_encrypt(ctx, recipient, input, output, (uint64_t)before.st_size) < 0) { goto done; }
 	if (fstat(input, &after) < 0) {
 		JS_ThrowInternalError(ctx, "cannot re-inspect age input: %s", strerror(errno)); goto done;
 	}
-	if (before.st_dev != after.st_dev || before.st_ino != after.st_ino ||
-		before.st_size != after.st_size || before.st_mtim.tv_sec != after.st_mtim.tv_sec ||
-		before.st_mtim.tv_nsec != after.st_mtim.tv_nsec || before.st_ctim.tv_sec != after.st_ctim.tv_sec ||
-		before.st_ctim.tv_nsec != after.st_ctim.tv_nsec) {
+	if (!ajo_same_file(&before, &after)) {
 		JS_ThrowInternalError(ctx, "age input changed during encryption"); goto done;
 	}
 	if (close(input) < 0) {
@@ -480,24 +464,12 @@ JSValue ajo_age_encrypt_file(JSContext *ctx, JSValueConst this_value, int argc,
 		JS_ThrowInternalError(ctx, "cannot close age input: %s", strerror(errno)); goto done;
 	}
 	input = -1;
-	if (fsync(output) < 0) { JS_ThrowInternalError(ctx, "cannot sync age output: %s", strerror(errno)); goto done; }
-	if (close(output) < 0) {
-		output = -1;
-		JS_ThrowInternalError(ctx, "cannot close age output: %s", strerror(errno)); goto done;
-	}
-	output = -1;
-	if (fsync(directory) < 0) {
-		JS_ThrowInternalError(ctx, "cannot sync age output directory: %s", strerror(errno)); goto done;
-	}
-	result = 0;
+	result = ajo_output_finish(output, directory); output = -1;
+	if (result < 0) { JS_ThrowInternalError(ctx, "cannot sync age output: %s", strerror(errno)); }
 done:
 	if (input >= 0) { close(input); }
 	if (output >= 0) { close(output); }
-	if (result < 0 && output_created && directory >= 0) {
-		saved = errno;
-		if (unlinkat(directory, base, 0) == 0) { fsync(directory); }
-		errno = saved;
-	}
+	if (result < 0 && output_created) { ajo_output_abort(directory, base); }
 	if (directory >= 0) { close(directory); }
 	ajo_wipe(recipient, sizeof(recipient)); free(recipient_text); free(input_path); free(output_path);
 	return result < 0 ? JS_EXCEPTION : JS_UNDEFINED;

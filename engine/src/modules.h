@@ -13,23 +13,25 @@ JSModuleDef *ajo_net_module_init(JSContext *ctx, const char *name);
 JSModuleDef *ajo_app_module_init(JSContext *ctx, const char *name);
 JSModuleDef *ajo_fs_module_init(JSContext *ctx, const char *name);
 JSModuleDef *ajo_ipc_module_init(JSContext *ctx, const char *name);
+typedef struct { const char *path; size_t length; int fd; } AjoFsRoot; /* Borrows path; owns fd. */
 typedef struct {
 	char *const *fs_roots; size_t fs_root_count;
 	char *const *ipc_pipes; size_t ipc_pipe_count;
-	const char *artifact_root; /* Borrows the App-owned, realpath-resolved root; static reads only. */
+	/* App-owned, opened once at configuration: each fs root in order, then
+	   the realpath-resolved artifact root, which serves static reads only. */
+	AjoFsRoot *roots;
 } AjoRuntimeAuthority; /* Borrows artifact-owned declaration arrays. */
 int ajo_app_configure(JSContext *ctx, const char *root, const char *data, char **argv, int argc,
 	const AjoRuntimeAuthority *authority, const struct timespec *started);
 const AjoRuntimeAuthority *ajo_app_authority(JSContext *ctx);
 void ajo_app_cleanup(JSContext *ctx);
-int ajo_fs_open_authorized(JSContext *ctx, const char *path, int flags);
-int ajo_fs_open_static_authorized(JSContext *ctx, const char *path, int flags);
-int ajo_fs_require_static_authority(JSContext *ctx, const char *path);
+int ajo_fs_open(int root, const char *relative, int flags);
+int ajo_fs_open_authorized(JSContext *ctx, const char *path, int flags,
+	int include_artifact);
 int ajo_fs_open_parent_authorized(JSContext *ctx, const char *path,
-	const char **base);
+	const char *label, const char **base);
 int ajo_fs_path_value(JSContext *ctx, JSValueConst value, const char *label,
 	char **output);
-int ajo_fs_within(const char *root, size_t root_length, const char *path);
 JSValue ajo_static_files(JSContext *ctx, JSValueConst this_value, int argc,
 	JSValueConst *argv);
 

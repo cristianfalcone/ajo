@@ -1,5 +1,6 @@
 #define _GNU_SOURCE 1
 #include <errno.h>
+#include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -99,6 +100,28 @@ static int ajo_app_exports(JSContext *ctx, JSModuleDef *module) {
 JSModuleDef *ajo_app_module_init(JSContext *ctx, const char *name) {
 	return JS_NewCModule(ctx, name, ajo_app_exports); }
 
+/* Opens every validated root once; fs, sqlite, age, pages and static
+   resolve beneath these descriptors for the App's lifetime. */
+static int ajo_app_roots(JSContext *ctx, AjoApp *app) {
+	size_t count = app->authority.fs_root_count, index;
+	app->authority.roots = calloc(count + 1, sizeof(*app->authority.roots));
+	if (!app->authority.roots) { return JS_ThrowOutOfMemory(ctx), -1; }
+	for (index = 0; index <= count; index++) { app->authority.roots[index].fd = -1; }
+	for (index = 0; index <= count; index++) {
+		AjoFsRoot *root = &app->authority.roots[index];
+		root->path = index < count ? app->authority.fs_roots[index] : app->root; root->length = strlen(root->path);
+		root->fd = open(root->path, O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+		if (root->fd < 0) { return JS_ThrowInternalError(ctx, "cannot open declared root %s: %s", root->path, strerror(errno)), -1; }
+	}
+	return 0; }
+
+static void ajo_app_roots_close(AjoApp *app) {
+	size_t index;
+	if (app->authority.roots) for (index = 0; index <= app->authority.fs_root_count; index++) {
+		if (app->authority.roots[index].fd >= 0) { close(app->authority.roots[index].fd); }
+	}
+	free(app->authority.roots); }
+
 int ajo_app_configure(JSContext *ctx, const char *root, const char *data, char **argv, int argc,
 	const AjoRuntimeAuthority *authority, const struct timespec *started) {
 	AjoApp *app; struct stat info; char *resolved;
@@ -110,7 +133,7 @@ int ajo_app_configure(JSContext *ctx, const char *root, const char *data, char *
 	if (started) { app->started = *started; }
 	else if (clock_gettime(CLOCK_MONOTONIC, &app->started) < 0) { free(resolved); free(app); return JS_ThrowInternalError(ctx, "monotonic clock failed"), -1; }
 	if (authority) { app->authority = *authority; }
-	app->authority.artifact_root = app->root;
+	if (ajo_app_roots(ctx, app) < 0) { ajo_app_roots_close(app); free(resolved); free(app); return -1; }
 	JS_SetRuntimeOpaque(JS_GetRuntime(ctx), app); return 0; }
 
 const AjoRuntimeAuthority *ajo_app_authority(JSContext *ctx) {
@@ -120,4 +143,4 @@ void ajo_app_cleanup(JSContext *ctx) {
 	AjoApp *app = ajo_app_state(ctx); size_t index; if (!app) { return; }
 	if (app->registered) { ajo_loop_off_shutdown(app->loop, ajo_app_shutdown, app); }
 	for (index = 0; index < app->callback_count; index++) { JS_FreeValue(ctx, app->callbacks[index]); }
-	free(app->callbacks); free(app->root); free(app); JS_SetRuntimeOpaque(JS_GetRuntime(ctx), NULL); }
+	ajo_app_roots_close(app); free(app->callbacks); free(app->root); free(app); JS_SetRuntimeOpaque(JS_GetRuntime(ctx), NULL); }

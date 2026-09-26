@@ -12,10 +12,12 @@ ajo-server and remain necessary.
   metadata, feature states and verified files. Bytecode chunks are hashed
   again at the read used for execution. Missing required environment or data
   roots reject startup. See the [format contract](artifact.md).
-- **Filesystem:** declared roots are validated at startup. Native path-taking
-  operations enforce their authority. `openat2` confinement has a validated
-  realpath fallback. Static serving additionally permits the app's own artifact
-  root, without granting it as general filesystem or SQLite authority.
+- **Filesystem:** declared roots are validated and opened once at startup.
+  Native path-taking operations enforce their authority. `openat2` confinement
+  has a realpath fallback that also checks the opened object. Static serving
+  additionally permits the app's own artifact root, without granting it as
+  general filesystem or SQLite authority; `files()` proves its root once and
+  each request opens beneath it.
 - **SQLite:** declared-root checks, no-follow final opens, in-memory temporary
   storage and an authorizer blocking caller-path attachment, `VACUUM INTO`,
   directory overrides and extension loading. Connections start with

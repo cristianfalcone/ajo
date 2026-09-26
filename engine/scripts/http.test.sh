@@ -198,11 +198,16 @@ for _ in $(seq 1 20); do
 	sleep 0.1
 done
 equal "$FDS_RECOVERED" 1 'static stream fd count did not return to baseline'
-get /static/../http.js 404 'Not Found' 'raw traversal' --path-as-is
-get /static/%2e%2e/http.js 404 'Not Found' 'encoded traversal' --path-as-is
-mv "$ARTIFACT/client/swap.txt" "$ARTIFACT/client/swap-original.txt"
-ln -s "$TEMP/outside/secret.txt" "$ARTIFACT/client/swap.txt"
-get /static/swap.txt 404 'Not Found' 'swapped static symlink'
+# confined LABEL ARTIFACT: '..' and a symlink planted after startup name real
+# files outside the static root, and both stay unreachable.
+confined() {
+	get /static/../manifest.json 404 'Not Found' "$1 raw traversal" --path-as-is
+	get /static/%2e%2e/manifest.json 404 'Not Found' "$1 encoded traversal" --path-as-is
+	mv "$2/client/swap.txt" "$2/client/swap-original.txt"
+	ln -s "$TEMP/outside/secret.txt" "$2/client/swap.txt"
+	get /static/swap.txt 404 'Not Found' "$1 swapped static symlink"
+}
+confined openat2 "$ARTIFACT"
 get /static/blob 200 'plain bytes' 'unknown extension'
 equal "$(grep -ic '^content-type: application/octet-stream' "$TEMP/head")" 1 'unknown extension content type'
 request -sv "$URL/echo" --next --max-time 5 "$URL/echo" > "$TEMP/reuse-body" 2> "$TEMP/reuse-log" || fail 'keep-alive requests failed'
@@ -214,6 +219,20 @@ EXITED=0
 for _ in $(seq 1 50); do if ! kill -0 "$PID" 2>/dev/null; then EXITED=1; break; fi; sleep 0.1; done
 equal "$EXITED" 1 'server exit timeout'
 if ! wait "$PID"; then fail 'server exited nonzero'; fi
+
+# Kernels without openat2 take the realpath fallback, which must keep the
+# same boundary. Hashed client assets need a fresh artifact for this boot.
+cc -std=c11 -O2 -Wall -Wextra -Werror "$REPO/tests/no-openat2.c" -o "$TEMP/no-openat2" ||
+	fail 'openat2 blocker compile failed'
+FALLBACK_ARTIFACT="$TEMP/artifact-fallback"
+"$COMPILER" --input "$TEMP/descriptor.json" --output "$FALLBACK_ARTIFACT" || fail 'fallback fixture compile failed'
+"$TEMP/no-openat2" "$ENGINE" "$FALLBACK_ARTIFACT" "$TEMP/outside/static" "$BIG_ROOT" > "$OUT" 2> "$ERR" & PID=$!
+wait_line "$OUT" listening "$PID" 'fallback server'
+grep -qx 'static-confine true' "$OUT" || fail 'fallback static root authority checks did not pass'
+get /static/hello.txt 200 'hello static world!' 'fallback static'
+confined fallback "$FALLBACK_ARTIFACT"
+get /__quit 200 bye 'fallback quit'
+if ! wait "$PID"; then fail 'fallback server exited nonzero'; fi
 
 # Connection budgets: a second instance with short sweep windows. The idle
 # window (400 ms) and request cap (1200 ms) are far from every nc/curl

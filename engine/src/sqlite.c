@@ -9,6 +9,7 @@
 #include <unistd.h>
 #include <sqlite3.h>
 #include "quickjs.h"
+#include "io.h"
 #include "modules.h"
 typedef struct AjoSqliteDatabase AjoSqliteDatabase; typedef struct AjoSqliteStatement AjoSqliteStatement; typedef struct AjoSqliteIterator AjoSqliteIterator;
 typedef struct { char *path; const char *base; int directory; } AjoSqlitePath; /* Owns path and directory; base borrows path. */
@@ -49,7 +50,7 @@ static int ajo_sqlite_path_validate(JSContext *ctx, JSValueConst value,
 		return 0;
 	}
 	/* Prove the real parent through fs authority; SQLite needs a plain path for its VFS sidecars. */
-	path->directory = ajo_fs_open_parent_authorized(ctx, path->path, &path->base);
+	path->directory = ajo_fs_open_parent_authorized(ctx, path->path, label, &path->base);
 	if (path->directory < 0) { return -1; }
 	return 0;
 }
@@ -401,7 +402,7 @@ static int ajo_sqlite_confine_temp(sqlite3 *handle) {
 static JSValue ajo_sqlite_remove_partial(JSContext *ctx, AjoSqlitePath *path,
 	JSValue error) {
 	JSValue cause; int saved;
-	if (unlinkat(path->directory, path->base, 0) == 0 || errno == ENOENT) { return error; }
+	if (ajo_output_abort(path->directory, path->base) == 0 || errno == ENOENT) { return error; }
 	saved = errno;
 	if (JS_HasException(ctx)) { cause = JS_GetException(ctx); JS_FreeValue(ctx, cause); }
 	return JS_ThrowInternalError(ctx, "cannot remove partial backup destination %s: %s",
@@ -420,8 +421,7 @@ static JSValue ajo_sqlite_backup(JSContext *ctx, JSValueConst this_value, int ar
 		ajo_sqlite_path_free(&path); return JS_EXCEPTION;
 	}
 	/* SQLITE_OPEN_EXCLUSIVE is VFS-only; reserve the name atomically and privately. */
-	fd = openat(path.directory, path.base,
-		O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+	fd = ajo_output_create(path.directory, path.base, 0);
 	if (fd < 0) {
 		saved = errno;
 		error = saved == EEXIST ? JS_ThrowInternalError(ctx, "backup destination already exists: %s", path.path) :
@@ -466,10 +466,7 @@ static JSValue ajo_sqlite_backup(JSContext *ctx, JSValueConst this_value, int ar
 	   the completed file and the directory entry that names it. */
 	{
 		int synced = openat(path.directory, path.base, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-		saved = 0;
-		if (synced < 0) { saved = errno; }
-		else { if (fsync(synced) < 0) { saved = errno; } close(synced); }
-		if (!saved && fsync(path.directory) < 0) { saved = errno; }
+		saved = synced < 0 || ajo_output_finish(synced, path.directory) < 0 ? errno : 0;
 		if (saved) {
 			error = JS_ThrowInternalError(ctx, "cannot sync backup destination %s: %s", path.path, strerror(saved));
 			error = ajo_sqlite_remove_partial(ctx, &path, error);
