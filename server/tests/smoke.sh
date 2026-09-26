@@ -1465,8 +1465,11 @@ assert_preview_guard() {
 		*) die "$guard_label served a preview without its credential" ;;
 	esac
 
+	# The fixture answers only once the request has arrived, as an App does:
+	# an answer that wins the race lets nginx finish before it sends anything.
 	guard_upstream=$(guest_run "rm -f /tmp/ajo-smoke-upstream
-		{ { printf 'HTTP/1.0 200 OK\\r\\nContent-Length: 2\\r\\n\\r\\nok'; sleep 2; } |
+		{ { timeout 5 sh -c 'until [ -s /tmp/ajo-smoke-upstream ]; do sleep 0.1; done'
+			printf 'HTTP/1.0 200 OK\\r\\nContent-Length: 2\\r\\n\\r\\nok'; sleep 2; } |
 			timeout 10 nc -l -p 8089 > /tmp/ajo-smoke-upstream; } < /dev/null > /dev/null 2>&1 &
 		sleep 1
 		{ printf '%b' 'GET /page HTTP/1.0\\r\\nHost: $guard_host\\r\\nCookie: theme=dark; ajo_preview=$guard_secret; lang=en\\r\\n\\r\\n'; sleep 2; } |
