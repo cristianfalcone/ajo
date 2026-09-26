@@ -83,8 +83,8 @@ Remaining checkpoints:
 ### Custom App domains
 
 The [Domains screen](../packages/admin/README.md#production-domains) requires a
-browser session with global `config:manage`, rejects Bearer credentials even
-beside a cookie, and binds each operation to its App settings route. The host owns state;
+browser session with global `config:manage`, ignores Bearer credentials like
+every page route, and binds each operation to its App settings route. The host owns state;
 the admin observes correlated private receipts and public active-domain rows.
 
 Local acceptance on 2026-09-15 includes dedicated Alpine protocol tests, real

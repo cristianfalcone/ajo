@@ -11,9 +11,13 @@ import { domainName } from './domains'
  * never imports the module that touches the filesystem — not even for a type.
  */
 export type Data = {
-	host: HostRecord
+	/** The boot record, process and metrics below travel only to the global
+	 * `apps:operate` grant; a scoped viewer's payload has none of them. */
+	host?: HostRecord
 	apps: AppsRecord
-	self: { name: string; uptime: number; rss: number }
+	/** The host's public name, which App URLs derive from. */
+	site?: string
+	self?: { name: string; uptime: number; rss: number }
 	memory?: Memory
 	load?: [string, string, string]
 	uptime?: number

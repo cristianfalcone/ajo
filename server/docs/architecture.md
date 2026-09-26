@@ -166,8 +166,8 @@ adds an automatic www alias.
 
 The [Domains tab](../packages/admin/README.md#production-domains) is within each
 App's settings beside Secrets. It requires a browser session and global
-`config:manage`, with CSRF protection and explicit rejection of Bearer credentials
-even beside a cookie. Reads, writes and private receipt lookup bind the exact
+`config:manage`, with CSRF protection; like every page route, it ignores Bearer
+credentials. Reads, writes and private receipt lookup bind the exact
 route App. App-scoped certificate rows and incidents admit a custom name only
 through an active exact association. A domain link requires both active host
 state and its exact successful certificate row.
@@ -236,8 +236,8 @@ See [Security](security.md) for the privilege model and
 ## App secret replacement
 
 The App Secrets route requires an Owner browser session with global
-`config:manage` and CSRF protection. It explicitly refuses Bearer credentials,
-including a Bearer header beside a valid session cookie. `APP_URL` remains part
+`config:manage` and CSRF protection. Like every page route, it ignores Bearer
+credentials. `APP_URL` remains part
 of the Domains and deployment workflow.
 
 A submission replaces the complete desired App environment. The admin creates

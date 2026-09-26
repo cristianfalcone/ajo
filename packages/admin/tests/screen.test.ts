@@ -127,9 +127,9 @@ describe('Apps first', () => {
 })
 
 describe('App addresses', () => {
-	const namedHost = parse(record('ready', '').replace('hostname\tajo-server', 'hostname\tpanel.ajo.dev'))
+	const site = 'panel.ajo.dev'
 	test('shows the generated address and requires certificate material for that exact name', () => {
-		const over: Partial<Data> = { host: namedHost, ports: registry(['port\tblog\t8081']) }
+		const over: Partial<Data> = { site, ports: registry(['port\tblog\t8081']) }
 		for (const certs of [{ kind: 'missing' }, { kind: 'ok', record: { generated: 1, result: 'ready', reason: '', certs: [{ name: 'other.panel.ajo.dev', status: 'ok', detail: 'current' }] } }] as Data['certs'][]) {
 			const html = show({ ...over, certs })
 			expect(html).toContain('https://blog.panel.ajo.dev')
@@ -141,7 +141,7 @@ describe('App addresses', () => {
 	})
 	test('keeps Open when renewal failed with previous certificate material', () => {
 		for (const detail of ['acme_status_1', 'no_material']) {
-			const html = show({ host: namedHost, ports: registry(['port\tblog\t8081']),
+			const html = show({ site, ports: registry(['port\tblog\t8081']),
 				certs: { kind: 'ok', record: { generated: 1, result: 'ready', reason: '', certs: [
 					{ name: 'blog.panel.ajo.dev', status: 'failed', detail },
 				] } } })
@@ -149,7 +149,7 @@ describe('App addresses', () => {
 		}
 	})
 	test('does not invent an address without both host name and port claim', () => {
-		expect(show({ host: namedHost })).not.toContain('https://')
+		expect(show({ site })).not.toContain('https://')
 		expect(show({ ports: registry(['port\tblog\t8081']) })).not.toContain('https://')
 	})
 })
@@ -164,6 +164,15 @@ describe('progressive server diagnostics', () => {
 		expect(details).toContain('SHA256:0Q6bTLrCkKPGVJDLj4C1MoWMSC0kLmqYX1Amof2fdKs')
 		expect(details).toContain('Panel process: a1b2c3d4e5f6')
 		expect(details).toContain('Compare this with what your ssh client printed.')
+	})
+	test('a scoped viewer without the Host payload sees only their Apps', () => {
+		const { host: _host, self: _self, ...scoped } = ready()
+		const html = render(Page({ params: {}, loading: false, data: { ...scoped, site: 'panel.ajo.dev', ports: registry(['port\tblog\t8081']) } }))
+		expect(html).toContain('>blog</a>')
+		expect(html).toContain('https://blog.panel.ajo.dev')
+		expect(html).toContain('Your applications')
+		expect(html).not.toContain('Server status unavailable')
+		expect(html).not.toContain('<details')
 	})
 	test('surfaces startup problems without inventing current health', () => {
 		expect(show()).not.toContain('Server needs attention')

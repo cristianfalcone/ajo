@@ -9,11 +9,8 @@ const read = (path: string) => {
 	try { return readText(path, { maxBytes: 16_384 }) } catch { return '' }
 }
 
-export const browser = (req: Request) => {
-	auth.authorize(req, 'config:manage')
-	if (!req.session || req.token || /^\s*Bearer(?:\s|$)/i.test(req.headers.authorization ?? ''))
-		throw new Failure(403, 'Use your browser session to manage App settings')
-}
+// Page routes carry only the session cookie; bearers authenticate `/api` alone.
+export const browser = (req: Request) => auth.authorize(req, 'config:manage')
 
 export const target = (req: Request) => {
 	browser(req)

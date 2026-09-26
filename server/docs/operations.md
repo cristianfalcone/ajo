@@ -179,7 +179,7 @@ Every App has a generated address through the host wildcard DNS record. The host
 also supports up to eight exact custom names per production App. Open the App's
 **Settings → Domains** tab with an Owner browser session. Each alias retains its
 URL; no canonical redirect is imposed. The screen requires `config:manage` and
-CSRF and refuses Bearer credentials. The [roadmap](roadmap.md) owns acceptance
+CSRF; Bearer credentials never authenticate it. The [roadmap](roadmap.md) owns acceptance
 status. Over the trusted operator SSH session, an explicit request is:
 
 ~~~sh

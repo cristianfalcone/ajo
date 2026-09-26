@@ -287,21 +287,27 @@ const watchdog = (view: alerts.AlertsView, visible: Set<string> | undefined, sit
 }
 
 export async function page(req: Request): Promise<Data> {
-	// Host identity and metrics require global authority, including for Bearer callers.
-	if (req.token) auth.authorize(req, 'apps:operate')
+	// The Host identity, process and metrics are the operator's: a scoped
+	// viewer gets their Apps, the public name their URLs need, and nothing else.
+	const visible = await scope.held(req)
 	req.track?.('host')
 	const opsText = read(OPS)
-	const visible = await scope.held(req)
 	const host = state()
 	const site = host.kind === 'ok' ? publicName(host.record.hostname) : undefined
 	const registered = domains()
-	return {
-		host,
+	const payload: Data = {
+		site,
 		apps: scope.apps(apps(), visible),
 		ports: scope.ports(ports(), visible),
 		certs: scope.certs(certs(), visible, site, registered),
 		ops: scope.ops(opsText === undefined ? { kind: 'missing' } : ops.parseOpsResult(opsText), visible),
 		operable: ops.available(),
+		alerts: watchdog(live.alerts.view, visible, site, registered),
+	}
+	if (visible) return payload
+	return {
+		...payload,
+		host,
 		self: {
 			name: hostname(),
 			uptime: uptimeSeconds(),
@@ -311,7 +317,6 @@ export async function page(req: Request): Promise<Data> {
 		load: of('/proc/loadavg', parseLoadavg),
 		uptime: of('/proc/uptime', parseUptime),
 		cpus: of('/proc/cpuinfo', parseCpuCount),
-		alerts: watchdog(live.alerts.view, visible, site, registered),
 		live: {
 			step: TICK_MS / 1000,
 			span: SPAN,
@@ -322,10 +327,11 @@ export async function page(req: Request): Promise<Data> {
 	}
 }
 
+// Also the layout head of every nested screen, so it reads its own visibility
+// instead of trusting the entry it is handed.
 export async function head(req: Request): Promise<Head> {
-	if (req.token) auth.authorize(req, 'apps:operate')
-	const host = state()
-	return { title: host.kind === 'ok' ? `Host · ${host.record.hostname}` : 'Host' }
+	const host = await scope.held(req) ? undefined : state()
+	return { title: host?.kind === 'ok' ? `Host · ${host.record.hostname}` : 'Host' }
 }
 
 /** What the shell needs on every screen of this group. */

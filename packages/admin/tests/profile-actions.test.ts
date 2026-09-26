@@ -15,14 +15,13 @@ const { default: wares } = await import('../src/(app)/account/wares')
 const response = () => ({ setHeader: vi.fn() }) as unknown as Response
 const base = (): Request => ({ path: '/account/profile', originalUrl: '/account/profile', method: 'POST', headers: {}, body: {}, params: {}, track: vi.fn() }) as unknown as Request
 const identity = async (req: Request) => { await auth.wares.session()(req, response(), vi.fn()); return req }
-const browser = async (user: number, body: unknown = {}, authorization?: string) => {
+const browser = async (user: number, body: unknown = {}) => {
 	const plain = await auth.session.create(user)
 	const res = response()
 	auth.cookie.write(res, plain)
 	const cookie = String(vi.mocked(res.setHeader).mock.calls[0]![1]).split(';')[0]!
-	return identity({ ...base(), body, headers: { host: 'localhost:8080', cookie, ...(authorization && { authorization }) } })
+	return identity({ ...base(), body, headers: { host: 'localhost:8080', cookie } })
 }
-const bearer = (plain: string) => identity({ ...base(), path: '/api/probe', headers: { authorization: `Bearer ${plain}` } })
 
 let owner: number
 let developer: number
@@ -53,16 +52,11 @@ test('name update binds the row to the session identity and emits after the writ
 	expect(context.emit).toHaveBeenCalledWith([`profile:${developer}`, `user:${developer}`, 'people'])
 })
 
-test('profile entry points refuse bearer and mixed identities before database writes', async () => {
-	const plain = await auth.token.create(owner, 'Broad', ['*'])
-	const mixed = await bearer(plain)
-	mixed.session = (await browser(owner)).session
-	const callers = [base(), await bearer(plain), mixed, await browser(owner, {}, `Bearer ${plain}`), await browser(owner, {}, 'Bearer invalid')]
-	for (const req of callers) {
-		await expect(handler.page(req)).rejects.toHaveProperty('status')
-		await expect(handler.actions.name({ ...req, body: { name: 'Escalated' } }, response(), { emit: vi.fn() })).rejects.toHaveProperty('status')
-		expect(() => wares[0]!(req, response(), vi.fn())).toThrow()
-	}
+test('profile entry points refuse anonymous callers before database writes', async () => {
+	const req = base()
+	await expect(handler.page(req)).rejects.toHaveProperty('status')
+	await expect(handler.actions.name({ ...req, body: { name: 'Escalated' } }, response(), { emit: vi.fn() })).rejects.toHaveProperty('status')
+	expect(() => wares[0]!(req, response(), vi.fn())).toThrow()
 	expect((await db().selectFrom('users').select('name').where('id', '=', owner).executeTakeFirstOrThrow()).name).toBe('Owner')
 })
 

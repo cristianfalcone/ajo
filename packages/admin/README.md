@@ -51,8 +51,8 @@ must currently hold deployment permission for that exact App.
 
 The credential appears only in the creation response. Lists contain metadata,
 expiry and last use; revocation remains available after App access is lost.
-Management requires a browser session and refuses bearer credentials, including
-requests that also carry a cookie. Existing lifecycle actions still require
+Management requires a browser session; like every page route, it ignores bearer
+credentials, which authenticate only `/api`. Existing lifecycle actions still require
 `apps:operate`.
 
 The admin pins published `ajo-kit` 0.3.2, `ajo-kit-auth` 0.6.1 and
@@ -64,7 +64,7 @@ package and project migrations before starting the updated admin.
 
 `/apps/<app>/settings/domains` is the Domains tab beside Secrets in App settings.
 It requires a browser session with the global `config:manage` grant (the Owner
-role). Bearer credentials are refused even alongside a session cookie, and unsafe
+role). Bearer credentials never authenticate it, and unsafe
 requests use the existing CSRF middleware. Every read and operation is bound to
 the App named in the route. Deployment tokens cannot configure domains.
 
@@ -254,7 +254,7 @@ in a separate data directory rather than overwriting live data.
 
 Owners with a current browser session and the global `config:manage` grant can
 open `/apps/<app>/settings/secrets`, the Secrets tab in App settings. Unsafe submissions use CSRF protection. Bearer
-credentials, including a Bearer header beside a valid cookie, are refused.
+credentials never authenticate it.
 
 Each submission is the complete desired name/value set. Names omitted from the
 submission are removed. Values are write-only in the admin and remain in

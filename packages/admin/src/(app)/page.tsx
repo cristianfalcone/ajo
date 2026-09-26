@@ -11,7 +11,7 @@ import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, Tabl
 import { TypographyH2, TypographyInlineCode, TypographyMuted, TypographySmall } from 'ajo-ui-playa/typography'
 import type { PageArgs } from 'ajo-kit'
 import { groupApps } from '../group'
-import { bytesApprox, duration, mib, publicName, type Data, type HostState } from '../host'
+import { bytesApprox, duration, mib, type Data, type HostRecord, type HostState } from '../host'
 import { sparkPath } from '../metrics'
 import { linkStateOf, urlOf } from '../ports'
 
@@ -19,9 +19,9 @@ const DASH = '—'
 
 const cell = 'font-mono text-xs'
 
-const field = (host: Data['host'], key: keyof HostState) => host.kind === 'ok' ? host.record[key] : DASH
+const field = (host: HostRecord, key: keyof HostState) => host.kind === 'ok' ? host.record[key] : DASH
 
-const Banner = ({ host }: { host: Data['host'] }) => {
+const Banner = ({ host }: { host: HostRecord }) => {
 	if (host.kind === 'missing') return (
 		<Alert variant="warning">
 			<span data-slot="alert-icon" class="i-lucide-file-question" />
@@ -76,7 +76,7 @@ const Apps = ({ data }: { data: Data }) => {
 		<Card><CardHeader><CardTitle>Apps unavailable</CardTitle><CardDescription>The server has not provided a current App list. It will update automatically.</CardDescription></CardHeader></Card>
 	)
 	const groups = groupApps(apps.record.apps)
-	const site = data.host.kind === 'ok' ? publicName(data.host.record.hostname) : undefined
+	const site = data.site
 	const claims = data.ports?.kind === 'ok' ? new Map(data.ports.record.ports.map(row => [row.app, row.port])) : undefined
 	return groups.length === 0 ? (
 		<Card><CardHeader><CardTitle>No Apps yet</CardTitle><CardDescription>Deploy your first App with the Ajo CLI. It will appear here automatically.</CardDescription></CardHeader></Card>
@@ -285,7 +285,7 @@ const top = (series: (number | null)[]) =>
 const Host = ({ data }: { data?: Data }) => {
 	const live = data?.live
 	const cpu = live && live.cpu.length ? live.cpu[live.cpu.length - 1] : null
-	const size = data ? field(data.host, 'filesystem_size_bytes') : DASH
+	const size = data?.host ? field(data.host, 'filesystem_size_bytes') : DASH
 
 	const spark = live ? {
 		cpu: sparkPath(live.cpu, [0, 100], live.span, SPARK_H),
@@ -358,7 +358,7 @@ const RECORD_FIELDS: (keyof HostState)[] = [
 	'reason',
 ]
 
-const Record = ({ host }: { host: Data['host'] }) => (
+const Record = ({ host }: { host: HostRecord }) => (
 	<Card>
 		<CardHeader>
 			<CardTitle>Identity</CardTitle>
@@ -405,18 +405,22 @@ export default ({ data }: PageArgs<Data>) => !data ? (
 	<main class="mx-auto flex max-w-6xl flex-col gap-6 px-6 py-8">
 		<header>
 			<TypographyH2 class="border-b-0">Apps</TypographyH2>
-			<TypographyMuted>{data.host.kind === 'ok' ? data.host.record.hostname : 'Your applications'}</TypographyMuted>
+			<TypographyMuted>{data.host?.kind === 'ok' ? data.host.record.hostname : 'Your applications'}</TypographyMuted>
 		</header>
-		<Banner host={data.host} />
+		{/* The server itself is the operator's: a scoped viewer's payload has
+		    no host, so their screen holds only their Apps and incidents. */}
+		{data.host && <Banner host={data.host} />}
 		<Alerts view={data.alerts} operable={data.operable} ops={data.ops} />
 		<Apps data={data} />
-		<details class="rounded-lg border bg-card p-5">
-			<summary class="cursor-pointer text-sm font-medium">Server details</summary>
-			<div class="mt-5 flex flex-col gap-6">
-				<Host data={data} />
-				<Record host={data.host} />
-				{data.self && <TypographyMuted class="text-xs">Panel process: {data.self.name} · {bytesApprox(data.self.rss)} · up {duration(data.self.uptime)}</TypographyMuted>}
-			</div>
-		</details>
+		{data.host && (
+			<details class="rounded-lg border bg-card p-5">
+				<summary class="cursor-pointer text-sm font-medium">Server details</summary>
+				<div class="mt-5 flex flex-col gap-6">
+					<Host data={data} />
+					<Record host={data.host} />
+					{data.self && <TypographyMuted class="text-xs">Panel process: {data.self.name} · {bytesApprox(data.self.rss)} · up {duration(data.self.uptime)}</TypographyMuted>}
+				</div>
+			</details>
+		)}
 	</main>
 )

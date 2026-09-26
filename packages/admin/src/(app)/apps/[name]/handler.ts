@@ -152,10 +152,8 @@ export async function page(req: Request): Promise<Detail> {
 		certs: scope.certs(certsText === undefined ? { kind: 'missing' } : parseCertsState(certsText), visible, site, domains()),
 		backups: scope.backups(backupsText === undefined ? { kind: 'missing' } : parseBackupState(backupsText), visible),
 		previews: scope.previews(previewsText === undefined ? { kind: 'missing' } : parsePreviewsState(previewsText), visible),
-		site: !req.token || req.token.subject === null ? site : undefined,
-		manageSettings: (() => {
-			try { auth.authorize(req, 'config:manage'); return domainApp(name) && Boolean(req.session) && !req.token && !/^\s*Bearer(?:\s|$)/i.test(req.headers.authorization ?? '') } catch { return false }
-		})(),
+		site,
+		manageSettings: auth.can(req.user!.abilities, 'config:manage') && domainApp(name),
 	}
 }
 

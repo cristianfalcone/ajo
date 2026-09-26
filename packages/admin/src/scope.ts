@@ -21,36 +21,16 @@ import type { OpsRecord } from './ops'
 import type { PortsRecord } from './ports'
 import type { PreviewsRecord } from './previews'
 import type { UsageRecord } from './usage'
-import { APP, TARGET, baseOf } from './group'
+import { TARGET, baseOf } from './group'
 
-/** The Apps visible through current account grants and bearer restrictions. */
+/** The Apps the signed-in account may see: `undefined` for the global
+ * `apps:operate` grant, otherwise the Apps its teams claim. Page routes carry
+ * only the session cookie; bearers authenticate `/api` alone. */
 export async function held(req: Request): Promise<Set<string> | undefined> {
 	if (!req.user) return new Set()
-	if (!req.token) {
-		if (auth.can(req.user.abilities, 'apps:operate')) return undefined
-		const subjects = await auth.team.subjects(req.user.id)
-		return new Set(subjects.filter(subject => subject.startsWith('app:')).map(subject => subject.slice(4)))
-	}
-
-	// A token must carry the same permission its account currently holds.
-	const required = ['apps:operate', 'apps:deploy'].filter(ability => auth.can(req.token!.abilities, ability))
-	if (!required.length) return new Set()
-	const global = required.some(ability => auth.can(req.user!.abilities, ability))
-	if (req.token.subject === null && global) return undefined
-
-	const subjects = req.token.subject === null
-		? await auth.team.subjects(req.user.id)
-		: [req.token.subject]
-	const visible = new Set<string>()
-	for (const subject of subjects) {
-		// Stored scopes are exact base subjects; never normalize an environment
-		// in a credential into authority over its parent App.
-		const app = typeof subject === 'string' && subject.startsWith('app:') ? subject.slice(4) : ''
-		if (!APP.test(app)) continue
-		const scoped = global ? [] : await auth.account.scoped(req.user.id, subject)
-		if (global || required.some(ability => auth.can(scoped, ability))) visible.add(app)
-	}
-	return visible
+	if (auth.can(req.user.abilities, 'apps:operate')) return undefined
+	const subjects = await auth.team.subjects(req.user.id)
+	return new Set(subjects.filter(subject => subject.startsWith('app:')).map(subject => subject.slice(4)))
 }
 
 const admits = (visible: Set<string>, name: string) => visible.has(baseOf(name))

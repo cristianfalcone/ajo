@@ -36,18 +36,22 @@ list or revoke credentials through that screen. Revocation uses the complete
 stored token ID and checks its owner. Identity alone is not an authorization or
 resource filter.
 
-Bearer App reads intersect their current permission with their exact subject.
-The global Host payload and host operations require global authority. Teams
-cannot claim the host's own names (admin, host, ops, backup, bkp), and lifecycle
-operations on those Apps require global authority even under an existing claim. A deploy
-permission does not grant lifecycle, configuration, people or restore powers.
+Bearers authenticate only the `/api` upload and deploy routes. Page routes and
+their actions read the session cookie alone and ignore a Bearer header. The
+global Host payload (boot record, panel process and host metrics) and host
+operations require the global `apps:operate` grant; a team developer's Host
+screen carries only their Apps, their incidents and the public name their URLs
+use. Teams cannot claim the host's own names (admin, host, ops, backup, bkp),
+and lifecycle operations on those Apps require global authority even under an
+existing claim. A deploy permission does not grant lifecycle, configuration,
+people or restore powers.
 Generated certificate rows and incidents map through the validated host suffix;
 the host's own certificate has no App owner. A custom certificate or incident
 requires an active registry row whose domain and visible App match exactly.
 Pending registrations, prefixes and guessed suffixes grant no certificate access.
 
 Domain configuration requires a browser session with global `config:manage`
-and CSRF protection. It rejects Bearer credentials even alongside a valid cookie;
+and CSRF protection. Like every page route, it ignores Bearer credentials;
 `apps:deploy` grants no domain configuration authority. Authorized loaders read
 only the selected, tuple-bound private receipt; TXT challenges never enter shared
 projections or App-scoped payloads. The host retains registry/TLS authority and
@@ -158,4 +162,4 @@ those operational requirements.
 
 ## App secret non-disclosure
 
-App configuration requires Owner `config:manage`, a browser session, and CSRF. Any Bearer identity or Bearer header is rejected. Secret values are absent from loader data, receipts, URLs, logs, the admin database, and projections; password fields are cleared before awaiting dispatch.
+App configuration requires Owner `config:manage`, a browser session, and CSRF. Bearer credentials never authenticate it. Secret values are absent from loader data, receipts, URLs, logs, the admin database, and projections; password fields are cleared before awaiting dispatch.

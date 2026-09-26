@@ -41,14 +41,13 @@ const host = await import('ajo-admin-host')
 const res = () => ({ setHeader: vi.fn() }) as unknown as Response
 const base = (): Request => ({ path: '/apps/blog/settings/domains', originalUrl: '/apps/blog/settings/domains', method: 'POST', headers: {}, body: {}, query: {}, params: { name: 'blog' }, track: vi.fn() }) as unknown as Request
 const identity = async (req: Request) => { await auth.wares.session()(req, res(), vi.fn()); return req }
-const browser = async (user: number, body: unknown = {}, authorization?: string) => {
+const browser = async (user: number, body: unknown = {}) => {
 	const plain = await auth.session.create(user)
 	const response = res()
 	auth.cookie.write(response, plain)
 	const cookie = String(vi.mocked(response.setHeader).mock.calls[0]![1]).split(';')[0]!
-	return identity({ ...base(), body, headers: { host: 'localhost:8080', cookie, ...(authorization && { authorization }) } })
+	return identity({ ...base(), body, headers: { host: 'localhost:8080', cookie } })
 }
-const bearer = async (plain: string) => identity({ ...base(), path: '/api/probe', headers: { authorization: `Bearer ${plain}` } })
 let owner: number
 let developer: number
 beforeAll(async () => {
@@ -75,14 +74,8 @@ test('owner loader tracks host and joins only exact registered certificate names
 	expect(JSON.stringify(data)).not.toContain('APP_URL')
 })
 
-test('every domain entry point refuses anonymous, team, bearer and mixed identities before host I/O', async () => {
-	const broad = await auth.token.create(owner, 'Broad', ['*'])
-	const scoped = await auth.token.create(owner, 'Scoped', ['apps:deploy'], { subject: 'app:blog' })
-	const mixed = await bearer(broad); mixed.session = (await browser(owner)).session
-	const noSession = await browser(owner); delete noSession.session
-	const callers = [base(), await browser(developer), noSession, await bearer(broad), await bearer(scoped), mixed,
-		await browser(owner, {}, `Bearer ${broad}`), await browser(owner, {}, 'Bearer invalid'), await browser(owner, {}, 'Bearer'), await browser(owner, {}, '  bearer invalid')]
-	for (const req of callers) {
+test('every domain entry point refuses anonymous and team identities before host I/O', async () => {
+	for (const req of [base(), await browser(developer)]) {
 		vi.clearAllMocks()
 		await expect(handler.page(req)).rejects.toHaveProperty('status')
 		await expect(handler.head(req)).rejects.toHaveProperty('status')

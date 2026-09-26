@@ -1,7 +1,8 @@
 // Exercise the admin's credential and App boundaries with real auth middleware.
-// Synthetic /api requests exercise bearer identity; this slice adds no HTTP API.
+// Synthetic /api requests exercise bearer identity; page routes go through the
+// real kit router, where only the session cookie authenticates.
 
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Request, Response } from 'ajo-kit'
@@ -59,8 +60,6 @@ const tokens = await import('../src/(app)/account/tokens/handler')
 const scope = await import('../src/scope')
 const host = await import('../src/(app)/handler')
 const detail = await import('../src/(app)/apps/[name]/handler')
-const { default: people } = await import('../src/(app)/people/wares')
-const { default: config } = await import('../src/(app)/config/wares')
 
 const response = () => ({ setHeader: vi.fn() }) as unknown as Response
 const request = (path = '/account/tokens', headers: Record<string, string> = {}, body: unknown = {}): Request => ({
@@ -74,12 +73,12 @@ const authenticate = async (req: Request) => {
 	return req
 }
 
-const browser = async (user: number, body: unknown = {}, authorization?: string) => {
+const browser = async (user: number, body: unknown = {}) => {
 	const plain = await auth.session.create(user)
 	const res = response()
 	auth.cookie.write(res, plain)
 	const cookie = String(vi.mocked(res.setHeader).mock.calls[0]![1]).split(';')[0]!
-	return authenticate(request('/account/tokens', { cookie, ...(authorization && { authorization }) }, body))
+	return authenticate(request('/account/tokens', { cookie }, body))
 }
 
 const bearer = (plain: string) => authenticate(request('/api/probe', { authorization: `Bearer ${plain}` }))
@@ -101,13 +100,11 @@ let developer: number
 let crew: number
 let role: number
 let operate: number
-let deployer: number
 
 beforeAll(async () => {
 	await migrate(db())
 	role = (await db().selectFrom('roles').select('id').where('name', '=', 'developer').executeTakeFirstOrThrow()).id
 	operate = (await db().insertInto('roles').values({ id: 10001, name: 'operate-only', abilities: '["apps:operate"]' }).returning('id').executeTakeFirstOrThrow()).id
-	deployer = (await db().insertInto('roles').values({ id: 10002, name: 'deploy-only', abilities: '["apps:deploy"]' }).returning('id').executeTakeFirstOrThrow()).id
 })
 
 beforeEach(async () => {
@@ -187,25 +184,15 @@ test('another App and an empty token name cannot create a credential', async () 
 	expect(await count()).toBe(0)
 })
 
-test('management requires a session and refuses bearer escalation even beside a valid cookie', async () => {
+test('management requires a signed-in account', async () => {
 	const existing = await create(owner, { name: 'Existing', app: 'demo' })
-	const plain = await auth.token.create(owner, 'Broad existing token', ['*'])
-	const identity = await browser(owner)
-	delete identity.session
-	const both = await bearer(plain)
-	both.session = (await browser(owner)).session
-	const callers = [
-		request(), identity, await bearer(plain), both,
-		await browser(owner, {}, `Bearer ${plain}`), await browser(owner, {}, 'Bearer invalid'),
-	]
 	const initial = await count()
-	for (const req of callers) {
-		const context = { emit: vi.fn() }
-		await denied(tokens.page(req))
-		await denied(tokens.actions.create({ ...req, body: { name: 'Escalated', app: 'blog' } }, response(), context))
-		await denied(tokens.actions.revoke({ ...req, body: { id: auth.session.hash(existing.token) } }, response(), context))
-		expect(context.emit).not.toHaveBeenCalled()
-	}
+	const req = request()
+	const context = { emit: vi.fn() }
+	await denied(tokens.page(req))
+	await denied(tokens.actions.create({ ...req, body: { name: 'Escalated', app: 'blog' } }, response(), context))
+	await denied(tokens.actions.revoke({ ...req, body: { id: auth.session.hash(existing.token) } }, response(), context))
+	expect(context.emit).not.toHaveBeenCalled()
 	expect(await count()).toBe(initial)
 	expect(await auth.token.validate(existing.token)).not.toBeNull()
 })
@@ -227,52 +214,83 @@ test('revocation requires a full owned id, emits after removal, and removes auth
 	expect((await bearer(foreign.token)).user?.id).toBe(owner)
 })
 
-test.each(['owner', 'developer'] as const)('a scoped %s sees only the App and its environments', async who => {
-	const minted = await create(who === 'owner' ? owner : developer, { name: 'Demo CI', app: 'demo' })
-	const req = await bearer(minted.token)
-	expect(await scope.held(req)).toEqual(new Set(['demo']))
-	for (const name of ['demo', 'staging.demo', 'abc123.demo']) {
-		const view = await detail.page({ ...req, params: { name } })
-		expect(view.name).toBe(name)
-		expect(view.apps.kind).toBe('ok')
-		if (view.apps.kind === 'ok') expect(view.apps.record.apps.map(app => app.name)).toEqual(['demo', 'staging.demo', 'abc123.demo'])
-		expect(view.site).toBeUndefined()
-		expect(view.certs.kind).toBe('ok')
-		if (view.certs.kind === 'ok') expect(view.certs.record.certs.map(row => row.name)).toEqual([
-			'demo.private-host.example.test', 'staging.demo.private-host.example.test', 'abc123.demo.private-host.example.test',
-		])
-	}
-	for (const name of ['blog', 'staging.blog', 'demo-other', 'demo.example.test']) {
-		await expect(detail.page({ ...req, params: { name } })).rejects.toMatchObject({ status: 404 })
-	}
-})
-
 test('cookie visibility keeps the existing global and team behavior', async () => {
 	expect(await scope.held(await browser(owner))).toBeUndefined()
 	expect(await scope.held(await browser(developer))).toEqual(new Set(['blog', 'demo']))
 })
 
-test('scoped tokens cannot read the global Host payload or exercise host and lifecycle powers', async () => {
+test('the global Host payload reaches only the global grant; a scoped cookie gets its Apps and URLs', async () => {
 	const ownerPage = await host.page(await browser(owner))
-	expect(ownerPage.host.kind).toBe('ok')
-	expect(ownerPage.self.name).toBeTruthy()
-	const plain = await auth.token.create(owner, 'Scoped wildcard', ['*'], { subject: 'app:demo' })
-	const req = await bearer(plain)
-	await expect(host.page(req)).rejects.toMatchObject({ status: 403 })
-	await expect(host.head(req)).rejects.toMatchObject({ status: 403 })
-	await expect(host.actions.operate({ ...req, body: { verb: 'update', app: 'host' } })).rejects.toMatchObject({ status: 403 })
-	for (const middleware of [...people, ...config]) {
-		expect(() => middleware(req, response(), vi.fn())).toThrow()
+	expect(ownerPage.host?.kind).toBe('ok')
+	expect(ownerPage.self?.name).toBeTruthy()
+	expect(await host.head(await browser(owner))).toEqual({ title: 'Host · private-host.example.test' })
+
+	const req = await browser(developer)
+	const scoped = await host.page(req)
+	expect(Object.keys(scoped).sort()).toEqual(['alerts', 'apps', 'certs', 'operable', 'ops', 'ports', 'site'])
+	expect(scoped.site).toBe('private-host.example.test')
+	expect(scoped.apps.kind === 'ok' && scoped.apps.record.apps.map(app => app.name)).toEqual(['demo', 'staging.demo', 'abc123.demo', 'blog', 'staging.blog'])
+	expect(JSON.stringify(scoped)).not.toMatch(/private-host-fingerprint|Private vendor|1048576/)
+	expect(await host.head(req)).toEqual({ title: 'Host' })
+
+	const view = await detail.page({ ...req, params: { name: 'staging.demo' } })
+	expect(view.site).toBe('private-host.example.test')
+	expect(view.certs.kind === 'ok' && view.certs.record.certs.map(row => row.name)).toEqual([
+		'demo.private-host.example.test', 'staging.demo.private-host.example.test', 'abc123.demo.private-host.example.test',
+		'blog.private-host.example.test', 'staging.blog.private-host.example.test',
+	])
+	await expect(detail.page({ ...req, params: { name: 'demo-other' } })).rejects.toMatchObject({ status: 404 })
+})
+
+test('page routes ignore bearers: no cookie redirects, a cookie keeps its own identity', async () => {
+	const { create: server } = await import('ajo-kit/server')
+	const page = async () => ({ default: () => null })
+	const handle = await server(() => '', {
+		routes: { '/src/(app)/layout.tsx': page, '/src/(app)/page.tsx': page, '/src/(app)/apps/[name]/page.tsx': page, '/src/(app)/account/tokens/page.tsx': page },
+		handlers: {
+			'/src/(app)/handler.ts': () => import('../src/(app)/handler'),
+			'/src/(app)/apps/[name]/handler.ts': () => import('../src/(app)/apps/[name]/handler'),
+			'/src/(app)/account/tokens/handler.ts': () => import('../src/(app)/account/tokens/handler'),
+		},
+		wares: {
+			'/src/wares.ts': () => import('../src/wares'),
+			'/src/(app)/wares.ts': () => import('../src/(app)/wares'),
+			'/src/(app)/account/wares.ts': () => import('../src/(app)/account/wares'),
+		},
+	})
+	const global = await auth.token.create(owner, 'Global', ['*'])
+	const cookie = (await browser(developer)).headers.cookie as string
+	const fetch = async (method: string, target: string, headers: Record<string, string>) => {
+		const [path, query] = target.split('?')
+		const response = await handle({
+			method, target, path, originalUrl: target, params: {}, query: query ? { [query]: '' } : {},
+			headers: { accept: 'application/json', authorization: `Bearer ${global}`, ...headers },
+			read: async () => new Uint8Array(),
+		} as unknown as Request)
+		return { status: response.statusCode, body: JSON.parse(String(response.body)) }
 	}
-	const deployed = await create(owner, { name: 'Deploy only', app: 'demo' })
-	const deployReq = await bearer(deployed.token)
-	await expect(host.actions.operate({ ...deployReq, body: { verb: 'restart', app: 'demo' } })).rejects.toMatchObject({ status: 403 })
-	expect(readFileSync(wire, 'utf8')).toBe('')
+
+	for (const target of ['/', '/apps/demo', '/apps/demo-other']) {
+		expect(await fetch('GET', target, {})).toEqual({ status: 200, body: { redirect: '/login' } })
+	}
+	const initial = await count()
+	expect(await fetch('POST', '/account/tokens?/create', { host: 'localhost:8080', origin: 'http://localhost:8080' })).toEqual({ status: 200, body: { redirect: '/login' } })
+	expect(await count()).toBe(initial)
+
+	const shell = await fetch('GET', '/', { cookie })
+	expect(shell.status).toBe(200)
+	const [layout, data] = shell.body.data
+	expect(layout.user.name).toBe('Developer')
+	expect(data).not.toHaveProperty('host')
+	expect(shell.body.head.title).toBe('Host')
+	expect(data.apps.record.apps.map((app: { name: string }) => app.name)).not.toContain('demo-other')
+	expect((await fetch('GET', '/apps/demo', { cookie })).status).toBe(200)
+	expect((await fetch('GET', '/apps/demo-other', { cookie })).status).toBe(404)
 })
 
 test.each(['membership', 'claim', 'role', 'grant', 'team'] as const)('the next request loses bearer visibility after %s removal', async removal => {
 	const minted = await create(developer, { name: 'Losing authority', app: 'demo' })
-	expect(await scope.held(await bearer(minted.token))).toEqual(new Set(['demo']))
+	await expect(auth.admit(await bearer(minted.token), 'app:demo', 'apps:deploy')).resolves.toBeUndefined()
 	if (removal === 'membership') await auth.team.leave(crew, developer)
 	if (removal === 'claim') await auth.team.release(crew, 'app:demo')
 	if (removal === 'role') await auth.team.join(crew, developer, operate)
@@ -280,45 +298,13 @@ test.each(['membership', 'claim', 'role', 'grant', 'team'] as const)('the next r
 	if (removal === 'team') await auth.team.remove(crew)
 	const req = await bearer(minted.token)
 	expect(req.user?.id).toBe(developer)
-	expect(await scope.held(req)).toEqual(new Set())
-	await expect(detail.page({ ...req, params: { name: 'demo' } })).rejects.toMatchObject({ status: 404 })
 	await expect(auth.admit(req, 'app:demo', 'apps:deploy')).rejects.toMatchObject({ status: 403 })
 })
 
 test('global grant removal is reflected in the next scoped Owner request', async () => {
 	const minted = await create(owner, { name: 'Owner CI', app: 'demo' })
 	await db().updateTable('roles').set({ abilities: '[]' }).where('name', '=', 'owner').execute()
-	expect(await scope.held(await bearer(minted.token))).toEqual(new Set())
-})
-
-test.each(['app:staging.demo', 'app:', 'app:Demo', 'app:demo ', ' app:demo', 'app:demo/other', 'other:demo'])('a noncanonical stored subject %j grants no visibility', async subject => {
-	const plain = await auth.token.create(owner, 'Malformed subject', ['*'], { subject })
-	expect(await scope.held(await bearer(plain))).toEqual(new Set())
-})
-
-test('missing subject and unrelated token abilities fail closed', async () => {
-	for (const abilities of [[], ['people:manage']]) {
-		const plain = await auth.token.create(owner, 'No App ability', abilities, { subject: 'app:demo' })
-		expect(await scope.held(await bearer(plain))).toEqual(new Set())
-	}
-	const plain = await auth.token.create(owner, 'Missing subject', ['apps:deploy'], { subject: 'app:demo' })
-	const req = await bearer(plain)
-	delete (req.token as Partial<NonNullable<Request['token']>>).subject
-	expect(await scope.held(req)).toEqual(new Set())
-})
-
-test('global bearer visibility intersects the same permission and current team grants', async () => {
-	const broad = await auth.token.create(owner, 'Global deploy', ['apps:deploy'])
-	expect(await scope.held(await bearer(broad))).toBeUndefined()
-	await db().deleteFrom('members').where('user', '=', owner).execute()
-	await db().insertInto('members').values({ user: owner, role: operate }).execute()
-	expect(await scope.held(await bearer(broad))).toEqual(new Set())
-	await db().insertInto('members').values({ user: developer, role: deployer }).execute()
-	const teams = await auth.token.create(developer, 'Current teams', ['apps:deploy'])
-	await db().deleteFrom('members').where('user', '=', developer).execute()
-	expect(await scope.held(await bearer(teams))).toEqual(new Set(['blog', 'demo']))
-	await auth.team.release(crew, 'app:blog')
-	expect(await scope.held(await bearer(teams))).toEqual(new Set(['demo']))
+	await expect(auth.admit(await bearer(minted.token), 'app:demo', 'apps:deploy')).rejects.toMatchObject({ status: 403 })
 })
 
 test('the deploy migration adds and removes only its own grant', async () => {
