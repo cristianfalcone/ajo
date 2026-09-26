@@ -1,4 +1,5 @@
-import { Args, Context, Generator, current, defaults, iterate, reserved, setCurrent, walk } from './walk.js'
+import { Context, current, setCurrent } from './context.js'
+import { Args, Generator, iterate, reserved, walk } from './walk.js'
 
 const { keys } = Object
 
@@ -21,7 +22,7 @@ export const render = h => {
 
 const element = h => {
 
-	const nodeName = typeof h.nodeName == 'string' && Tag.test(h.nodeName) ? h.nodeName : defaults.tag
+	const nodeName = typeof h.nodeName == 'string' && Tag.test(h.nodeName) ? h.nodeName : 'div'
 
 	let a = ''
 

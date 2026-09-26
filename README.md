@@ -449,7 +449,6 @@ const pointer = (host: Host) => { /* ... */ }
 | Export | Description |
 |--------|-------------|
 | `render(h, el, child?, ref?)` | Render `h` into `el`, reconciling the existing children. Optional `child` and `ref` bound the reconciled range to `[child, ref)`. |
-| `defaults` | Default host tag (`defaults.tag`) for both DOM and SSR rendering. |
 
 ### `ajo/context`
 | Export | Description |

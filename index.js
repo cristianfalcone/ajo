@@ -1,6 +1,5 @@
-import { Args, Context, Generator, current, iterate, reserved, setCurrent, walk } from './walk.js'
-
-export { defaults } from './walk.js'
+import { Context, current, setCurrent } from './context.js'
+import { Args, Generator, iterate, reserved, walk } from './walk.js'
 
 const { isArray } = Array, { assign, hasOwn, keys } = Object
 

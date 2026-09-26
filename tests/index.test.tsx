@@ -8,9 +8,9 @@ import { loader } from './loader.js'
 
 describe('render', () => {
 
-	it('should export only defaults and render', async () => {
+	it('should export only render', async () => {
 
-		expect(Object.keys(await import('ajo')).sort()).toEqual(['defaults', 'render'])
+		expect(Object.keys(await import('ajo'))).toEqual(['render'])
 	})
 
 	beforeEach(() => {
@@ -615,9 +615,9 @@ describe('context', () => {
 		render(null, document.body)
 	})
 
-	it('should export only context and a read-only current', async () => {
+	it('should export context, current and the host internals the renderers share', async () => {
 
-		expect(Object.keys(await import('ajo/context')).sort()).toEqual(['context', 'current'])
+		expect(Object.keys(await import('ajo/context')).sort()).toEqual(['Context', 'context', 'current', 'setCurrent'])
 	})
 
 	it('should have no current host after a render and inside a next() callback', () => {

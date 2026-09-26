@@ -41,17 +41,11 @@ declare module 'ajo' {
 		xmlns: string,
 	}
 
-	interface Defaults { }
-
-	type DefaultTag = Defaults extends { tag: infer T extends string } ? T : 'div'
-
-	const defaults: { tag: string }
-
 	type Stateless<TArgs extends Args = {}> = (args: TArgs) => Children
 
-	type Stateful<TArgs extends Args = {}, TTag extends string = DefaultTag> = {
+	type Stateful<TArgs extends Args = {}, TTag extends string = 'div'> = {
 		(this: Host<ElementType<TTag>, TArgs>, args: TArgs): Iterator<Children>
-	} & (TTag extends DefaultTag ? { is?: TTag } : { is: TTag }) & {
+	} & (TTag extends 'div' ? { is?: TTag } : { is: TTag }) & {
 		attrs?: Partial<PropertySetter<TTag> & CommonAttrs> & Args,
 	}
 

@@ -1,6 +1,6 @@
 import type { Stateful, Children } from 'ajo'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { defaults, render as dom } from 'ajo'
+import { render as dom } from 'ajo'
 import { render } from 'ajo/html'
 import { context, current } from 'ajo/context'
 import { jsx } from 'ajo/jsx-runtime'
@@ -143,22 +143,6 @@ describe('render', () => {
 	it('should export only render', async () => {
 
 		expect(Object.keys(await import('ajo/html'))).toEqual(['render'])
-	})
-
-	it('should take the host tag from the defaults of ajo', () => {
-
-		const Plain: Stateful = function* () { while (true) yield 'x' }
-
-		defaults.tag = 'section'
-
-		try {
-
-			expect(render(<Plain />)).toBe('<section>x</section>')
-
-		} finally {
-
-			defaults.tag = 'div'
-		}
 	})
 
 	it('should close command but not keygen', () => {

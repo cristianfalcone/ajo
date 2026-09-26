@@ -2,17 +2,8 @@ import { isVNode } from './jsx.js'
 
 const { keys } = Object
 
-export const Context = Symbol.for('ajo.context')
 export const Generator = Symbol.for('ajo.generator')
 export const Args = Symbol.for('ajo.args')
-
-export const defaults = { tag: 'div' }
-
-let host = null
-
-export const current = () => host
-
-export const setCurrent = value => { host = value }
 
 export function* iterate() { while (true) yield this[Args] }
 
@@ -50,7 +41,7 @@ const split = (fn, h) => {
 		else args[key] = h[key]
 	}
 
-	attrs.nodeName = fn.is ?? defaults.tag
+	attrs.nodeName = fn.is ?? 'div'
 
 	attrs[Generator] = fn
 
