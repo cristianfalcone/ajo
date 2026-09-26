@@ -1,16 +1,16 @@
 format	ajo.inputs.lock/v1
-target	digitalocean	alpine	3.24.1	3.24	x86_64
-base	alpine-minirootfs-3.24.1-x86_64.tar.gz	https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/x86_64/alpine-minirootfs-3.24.1-x86_64.tar.gz	41f73e3cf5fa919b8aa5ca6b30dc48f0da2720776d7423e2a7748211456fe081	3698422	sha256
-checksum	sha256	alpine-minirootfs-3.24.1-x86_64.tar.gz.sha256	https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/x86_64/alpine-minirootfs-3.24.1-x86_64.tar.gz.sha256	b4e685e1676f2380d8983e0e3c9c067e2ce211e85cb6bc9e8be677014ffd71eb	105	sha256
-checksum	sha512	alpine-minirootfs-3.24.1-x86_64.tar.gz.sha512	https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/x86_64/alpine-minirootfs-3.24.1-x86_64.tar.gz.sha512	4f0d83e3d66ea6441f0ee3766fa805052ef60f06a20cafc059bf3b01d7f76b80	169	sha256
-signature	alpine-minirootfs-3.24.1-x86_64.tar.gz.asc	https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/x86_64/alpine-minirootfs-3.24.1-x86_64.tar.gz.asc	d42d84779434a6a9769cda29dcdb0307f61a097d98f0cb654097d1007a836dba	833	sha256
+target	digitalocean	alpine	3.24.2	3.24	x86_64
+base	alpine-minirootfs-3.24.2-x86_64.tar.gz	https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/x86_64/alpine-minirootfs-3.24.2-x86_64.tar.gz	c5ca053cfe1d85c5b96dff8b9bc57045f7f184a30ffb6b65776409ca90388677	3701382	sha256
+checksum	sha256	alpine-minirootfs-3.24.2-x86_64.tar.gz.sha256	https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/x86_64/alpine-minirootfs-3.24.2-x86_64.tar.gz.sha256	9d9bcdd9a6b1d0015fc9235bf6b7536c5488cb0a78e6c048901943df2abf34b2	105	sha256
+checksum	sha512	alpine-minirootfs-3.24.2-x86_64.tar.gz.sha512	https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/x86_64/alpine-minirootfs-3.24.2-x86_64.tar.gz.sha512	9eeecda56b3c7d491325504ace7a5228986481e6e1770bc8d21a6c2aeac99cc3	169	sha256
+signature	alpine-minirootfs-3.24.2-x86_64.tar.gz.asc	https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/x86_64/alpine-minirootfs-3.24.2-x86_64.tar.gz.asc	0d8bfa0e08e493824eaed554ac062d1869aac0dcc776dfa088208117b38473db	833	sha256
 trust	apk	6165ee59	alpine-devel@lists.alpinelinux.org-6165ee59.rsa.pub	https://gitlab.alpinelinux.org/alpine/aports/-/raw/5acbe0f2454ec7c0331387eac888cb33847afdf3/main/alpine-keys/alpine-devel%40lists.alpinelinux.org-6165ee59.rsa.pub	207e4696d3c05f7cb05966aee557307151f1f00217af4143c1bcaf33b8df733f	800	sha256
 trust	release	0482D84022F52DF1C4E7CD43293ACD0907D9495A	ncopa.asc	https://alpinelinux.org/keys/ncopa.asc	75a9a7e0cc35bfa946ce40c26133b3ed29a204fbd98a3b33331b659d927b3027	3092	sha256
-repository	community	https://dl-cdn.alpinelinux.org/alpine/v3.24/community/x86_64	APKINDEX.tar.gz	06710a119b708040b20b1d5ba2f5aa2228c8d00c7ebbd74e4cecbf1be2a2a208	2516771	6165ee59	sha256
-repository	main	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64	APKINDEX.tar.gz	b76c1e62e056428e7ae5630cba25c86e10f26f10db2f3cab7262f8391f1db445	528344	6165ee59	sha256
+repository	community	https://dl-cdn.alpinelinux.org/alpine/v3.24/community/x86_64	APKINDEX.tar.gz	6d82ae4bbb2e2266f8e6211240d5d0e12baf973778f12f3d9303ae806ced1882	2517259	6165ee59	sha256
+repository	main	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64	APKINDEX.tar.gz	093ced7b6d94907be046454322f91d63d474670f32686ad0f89ceab4ba190d00	528387	6165ee59	sha256
 root	acme-client	1.3.7-r0
 root	alpine-baselayout	3.7.2-r1
-root	alpine-release	3.24.1-r0
+root	alpine-release	3.24.2-r0
 root	apk-tools	3.0.8-r0
 root	busybox	1.37.0-r31
 root	busybox-mdev-openrc	1.37.0-r31
@@ -20,7 +20,7 @@ root	e2fsprogs-extra	1.47.4-r0
 root	ifupdown-ng	0.13.0-r0
 root	iptables	1.8.13-r0
 root	jq	1.8.2-r0
-root	linux-virt	6.18.52-r0
+root	linux-virt	6.18.53-r0
 root	nginx	1.30.4-r1
 root	openrc	0.63.2-r0
 root	openssh-server	10.3_p1-r1
@@ -47,7 +47,7 @@ package	community	shadow-subids	4.18.0-r1	x86_64	shadow-subids-4.18.0-r1.apk	htt
 package	main	alpine-baselayout	3.7.2-r1	noarch	alpine-baselayout-3.7.2-r1.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/alpine-baselayout-3.7.2-r1.apk	b41ddec2088fd7c794ab4fcd79945016d61eadcab56d2414c51463c8c13e7c65	8281	sha256
 package	main	alpine-baselayout-data	3.7.2-r1	noarch	alpine-baselayout-data-3.7.2-r1.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/alpine-baselayout-data-3.7.2-r1.apk	2eaa18c8535f6c50bd5846b1a3c27edd9b45a2672d81f13e1f8bf79bd18c41e3	10792	sha256
 package	main	alpine-keys	2.6-r0	x86_64	alpine-keys-2.6-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/alpine-keys-2.6-r0.apk	dd211936d544f4050924ce8aec078d24e7b1b036ae70b30bd07867349587c708	12200	sha256
-package	main	alpine-release	3.24.1-r0	noarch	alpine-release-3.24.1-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/alpine-release-3.24.1-r0.apk	14b514270d0b8fe028b25d15028a134150f29cd48666248d4d083b95c5120d56	2095	sha256
+package	main	alpine-release	3.24.2-r0	noarch	alpine-release-3.24.2-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/alpine-release-3.24.2-r0.apk	cdeb2b79bc63abe70a90007db9cfad8630f1c24db354c8de7a574953f784feab	2095	sha256
 package	main	apk-tools	3.0.8-r0	x86_64	apk-tools-3.0.8-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/apk-tools-3.0.8-r0.apk	91cb7303b27da01364550daa767b85cbe88fc5f7e37b9adae0f847ec7e0890d9	55395	sha256
 package	main	blkid	2.42.3-r1	x86_64	blkid-2.42.3-r1.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/blkid-2.42.3-r1.apk	821b98599ca79bc1c5e83d2e24aa9dc8c608505f48d490d3b24c1b652ce5b928	19557	sha256
 package	main	bridge	1.5-r5	noarch	bridge-1.5-r5.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/bridge-1.5-r5.apk	1ff3c2b1c451b35bc3efd2d7db697c3bc36506327e94876265e8d7bed7cd7f74	2866	sha256
@@ -56,7 +56,7 @@ package	main	busybox	1.37.0-r31	x86_64	busybox-1.37.0-r31.apk	https://dl-cdn.alp
 package	main	busybox-binsh	1.37.0-r31	noarch	busybox-binsh-1.37.0-r31.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/busybox-binsh-1.37.0-r31.apk	93f803ae5db6b729c0f66f4afba6e907ccc17d7d5f8b8c3d25bdb4636de2c48a	1571	sha256
 package	main	busybox-mdev-openrc	1.37.0-r31	noarch	busybox-mdev-openrc-1.37.0-r31.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/busybox-mdev-openrc-1.37.0-r31.apk	dc3c9dc0e6343ff83f6d48613290fcf67dd4f7a5ede560d7bb0fbd63b3c0134b	2035	sha256
 package	main	busybox-openrc	1.37.0-r31	noarch	busybox-openrc-1.37.0-r31.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/busybox-openrc-1.37.0-r31.apk	e0aafdbbcf62119611b7fad19b7653bc9ae2a602e432549fc96937a99e68a4b3	3756	sha256
-package	main	ca-certificates-bundle	20260611-r0	noarch	ca-certificates-bundle-20260611-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/ca-certificates-bundle-20260611-r0.apk	cd7752154d0fa628a5f7360218e9e8e83edf31f7fa26f58ee42d26b507bd0372	107328	sha256
+package	main	ca-certificates-bundle	20260909-r0	noarch	ca-certificates-bundle-20260909-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/ca-certificates-bundle-20260909-r0.apk	a35f8cf2366d90294d0bb089af565fd17f3fa03721e61bcc7f02ed3d8334e7ea	108542	sha256
 package	main	cryptsetup-libs	2.8.6-r0	x86_64	cryptsetup-libs-2.8.6-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/cryptsetup-libs-2.8.6-r0.apk	4e2803c61f4459800ff9b9b335138a9dfca6aeae2d2ea09d2fe97f8b06c30780	224562	sha256
 package	main	device-mapper-libs	2.03.35-r3	x86_64	device-mapper-libs-2.03.35-r3.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/device-mapper-libs-2.03.35-r3.apk	ba6522d2e88296a44b71a7038043552256feb14564a1886030102a262843abac	138220	sha256
 package	main	doas	6.8.2-r8	x86_64	doas-6.8.2-r8.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/doas-6.8.2-r8.apk	1b0198d957fee06b484fc0e23783f03213cc97d8003c5f46b8d940d8ca9f57c8	16556	sha256
@@ -113,9 +113,9 @@ package	main	libunistring	1.4.2-r0	x86_64	libunistring-1.4.2-r0.apk	https://dl-c
 package	main	libuuid	2.42.3-r1	x86_64	libuuid-2.42.3-r1.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libuuid-2.42.3-r1.apk	8306e5bb577696c9069fe1dfd9e1dcc39d2d481c6a1b0e707fd03c3e21aa6aa2	14261	sha256
 package	main	libxtables	1.8.13-r0	x86_64	libxtables-1.8.13-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libxtables-1.8.13-r0.apk	4b5c981a77af40f965debe18f06c0c20268956f141a1bfc1c8ff6a406d914465	24615	sha256
 package	main	linux-pam	1.7.1-r2	x86_64	linux-pam-1.7.1-r2.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/linux-pam-1.7.1-r2.apk	73c327468bfd849bf078fb3d59516f1adc54685682dec6386d8d9d75c00e939d	203565	sha256
-package	main	linux-virt	6.18.52-r0	x86_64	linux-virt-6.18.52-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/linux-virt-6.18.52-r0.apk	dff0c365a6d6c0fd015175af08dca0c39048fa39df6ef3150a7ea88d2cfdfa4f	44429845	sha256
+package	main	linux-virt	6.18.53-r0	x86_64	linux-virt-6.18.53-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/linux-virt-6.18.53-r0.apk	cad859cc46342e18002621fdde166bf2cd520dfec5e781d241de7d13e53970d6	44477773	sha256
 package	main	mdev-conf	4.10-r0	noarch	mdev-conf-4.10-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/mdev-conf-4.10-r0.apk	093c7e5e4cbc935f286d0cb2f2e4accfa94798d8bea922fb0a91b5d1eb188304	5416	sha256
-package	main	mkinitfs	3.14.0-r0	x86_64	mkinitfs-3.14.0-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/mkinitfs-3.14.0-r0.apk	66a8e7e29acd824f265542c348bc6422f3d9d0b36af872eca4e0327f2d24e0d5	36940	sha256
+package	main	mkinitfs	3.14.1-r0	x86_64	mkinitfs-3.14.1-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/mkinitfs-3.14.1-r0.apk	b58dd6e2cb21865cc6e581658695652b9f93ae599e4ef872089fad3296d0a55e	37077	sha256
 package	main	mtools	4.0.49-r0	x86_64	mtools-4.0.49-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/mtools-4.0.49-r0.apk	1c184791987bd684c807fdb18454a254dfbc0c568d71e6b9c1b3918410ce06a3	94023	sha256
 package	main	musl	1.2.6-r2	x86_64	musl-1.2.6-r2.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/musl-1.2.6-r2.apk	573712e2f49c15bfc20a2699f204acdfc74c772722b15e7353d768057fae0e71	415475	sha256
 package	main	ncurses-terminfo-base	6.6_p20260516-r0	noarch	ncurses-terminfo-base-6.6_p20260516-r0.apk	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/ncurses-terminfo-base-6.6_p20260516-r0.apk	ce83be6d0bd10584a53c3a5868cc1595ce5f0f8e0b621f8f7f70b6144e521fc9	22172	sha256

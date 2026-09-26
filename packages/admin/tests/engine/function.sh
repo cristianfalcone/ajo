@@ -149,7 +149,7 @@ if curl --max-time 0.2 -sS -o /dev/null "$BASE/login" 2>/dev/null; then
 fi
 
 claim_world /ajo || fatal 'fresh test world is required'
-mkdir -p /ajo/data /ajo/ops
+mkdir -p /ajo/data /ajo/ops /ajo/origin
 mkdir -p /ajo/logs/seeded-app /ajo/logs/stopped-app
 mkdir -p /ajo/state/apps /ajo/state/ops /ajo/state/data /ajo/state/images
 mkdir -p /ajo/state/ports /ajo/state/certs /ajo/state/security /ajo/state/previews

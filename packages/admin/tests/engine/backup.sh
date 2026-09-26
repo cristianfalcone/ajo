@@ -86,7 +86,7 @@ TMP=$(mktemp -d /tmp/ajo-admin-engine-backup.XXXXXX)
 umask 077
 
 claim_world /ajo || fatal 'fresh test world is required'
-mkdir -p /ajo/data /ajo/logs /ajo/ops
+mkdir -p /ajo/data /ajo/logs /ajo/ops /ajo/origin
 mkdir -p /ajo/state/apps /ajo/state/ops /ajo/state/data /ajo/state/images
 mkdir -p /ajo/state/ports /ajo/state/certs /ajo/state/security /ajo/state/previews
 
