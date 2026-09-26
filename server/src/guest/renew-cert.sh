@@ -278,6 +278,7 @@ render_tls_block() {
 		"	server_name $block_name;" \
 		"	if (\$ssl_server_name != \$host) { return 421; }" \
 		"	limit_conn ajo_per_ip $block_connections;" \
+		"	set \$ajo_app_cookie \$http_cookie;" \
 		"	include /etc/nginx/ajo-guards/$block_name.conf*;" \
 		"	ssl_certificate /etc/ssl/ajo/$block_name.pem;" \
 		"	ssl_certificate_key /etc/ssl/ajo/$block_name.key;" \
@@ -289,6 +290,7 @@ render_tls_block() {
 		"		proxy_http_version 1.1;" \
 		"		proxy_buffering off;" \
 		"		proxy_set_header Host \$host;" \
+		"		proxy_set_header Cookie \$ajo_app_cookie;" \
 		"		proxy_set_header X-Forwarded-For \$remote_addr;" \
 		"		proxy_set_header X-Forwarded-Proto \$scheme;" \
 		"		proxy_connect_timeout 5s;" \

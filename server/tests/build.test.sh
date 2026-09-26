@@ -1641,9 +1641,9 @@ grep -Fq 'an environment of an environment is not a name' "$port_claim" ||
 	fail 'the port claim does not cap name depth'
 
 # The app vhost renderer: root's fixed template for <app>.<hostname>, with
-# nginx -t judging the candidate and a failed candidate withdrawn whole. No
-# App ever supplies nginx text -- the invariant is that the ONLY inputs are
-# a validated name and a validated port.
+# nginx -t judging the candidate and a failed candidate replaced by the
+# previous block. No App ever supplies nginx text -- the invariant is that
+# the ONLY inputs are a validated name and a validated port.
 app_vhost=$guest_root/usr/local/libexec/ajo/app-vhost
 [ -f "$app_vhost" ] && [ -x "$app_vhost" ] ||
 	fail 'sealed image app vhost helper is missing or not executable'
@@ -1653,7 +1653,7 @@ grep -Fq '80[8-9][0-9])' "$app_vhost" ||
 	fail 'the app vhost does not hold the port to the claimed range'
 grep -Fq 'nginx -t' "$app_vhost" ||
 	fail 'the app vhost activates a block nginx never judged'
-grep -Fq 'the rendered block does not validate, removed' "$app_vhost" ||
+grep -Fq 'the rendered block does not validate' "$app_vhost" ||
 	fail 'the app vhost does not withdraw a failed candidate'
 grep -Fq 'proxy_buffering off;' "$app_vhost" ||
 	fail 'the app vhost buffers the SSE stream'
@@ -2608,9 +2608,9 @@ grep -Fq 'port-release' "$preview_sweep" ||
 		fail 'the preview guard lost its default-deny'
 	grep -Fq 'set $ajo_preview_cookie "";' "$guest_root/usr/local/libexec/ajo/app-vhost" ||
 		fail 'the preview guard has no empty cookie default for a 403 response'
-	grep -Fq 'if ($arg_preview = "%s") { set $ajo_preview_grant 1; set $ajo_preview_cookie "ajo_preview=%s; Path=/; Secure; HttpOnly"; }' \
+	grep -Fq 'if ($arg_preview = "%s") { set $ajo_preview_cookie "ajo_preview=%s; Path=/; Secure; HttpOnly"; return 303 /; }' \
 		"$guest_root/usr/local/libexec/ajo/app-vhost" ||
-		fail 'a valid preview argument no longer grants access and mints its cookie'
+		fail 'a valid preview link no longer becomes its cookie at nginx'
 	grep -Fq 'if ($cookie_ajo_preview = "%s") { set $ajo_preview_grant 1; }' \
 		"$guest_root/usr/local/libexec/ajo/app-vhost" ||
 		fail 'an existing preview cookie no longer grants access'
@@ -2619,9 +2619,9 @@ grep -Fq 'port-release' "$preview_sweep" ||
 	# preview can never obtain its certificate (live 2026-08-10). The
 	# escaped dot is part of the contract -- a lax pattern would open the
 	# preview to any /Xwell-known/... path.
-	grep -Fq 'if ($uri ~ "^/\.well-known/acme-challenge/") { set $ajo_preview_grant 1; set $ajo_preview_cookie ""; }' \
+	grep -Fq 'if ($uri ~ "^/\.well-known/acme-challenge/") { set $ajo_preview_grant 1; }' \
 		"$guest_root/usr/local/libexec/ajo/app-vhost" ||
-		fail 'the preview guard blocks ACME or leaks a cookie on its response'
+		fail 'the preview guard blocks ACME'
 	grep -Fq 'add_header Set-Cookie $ajo_preview_cookie always;' \
 		"$guest_root/usr/local/libexec/ajo/app-vhost" ||
 		fail 'the preview guard does not omit Set-Cookie when its value is empty'
@@ -2634,6 +2634,10 @@ grep -Fq 'port-release' "$preview_sweep" ||
 	grep -Fq 'include /etc/nginx/ajo-guards/$block_name.conf*;' \
 		"$guest_root/usr/local/libexec/ajo/renew-cert" ||
 		fail 'the TLS block does not include the guard -- https would bypass the link'
+	for guard_program in app-vhost renew-cert; do
+		grep -Fq 'proxy_set_header Cookie \$ajo_app_cookie;' "$guest_root/usr/local/libexec/ajo/$guard_program" ||
+			fail "$guard_program forwards the preview cookie to the App"
+	done
 	grep -Fq 'preview-link: https://%s/?preview=%s' \
 		"$guest_root/usr/local/libexec/ajo/app-vhost" ||
 		fail 'the deploy never learns the signed link'

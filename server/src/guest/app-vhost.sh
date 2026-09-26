@@ -59,6 +59,9 @@ esac
 # a tenant reading a sibling's secret would be a private preview that is
 # not -- and every deploy mints a fresh link: rotation is the revocation.
 guard_path=/etc/nginx/ajo-guards/$app_name.conf
+# Staged and previous copies stay outside the `<name>.conf*` include glob.
+guard_new=/etc/nginx/ajo-guards/.$app_name.new
+guard_old=/etc/nginx/ajo-guards/.$app_name.old
 preview=
 case $app in
 	staging.*) ;;
@@ -74,31 +77,36 @@ if [ -n "$preview" ]; then
 			exit 1
 			;;
 	esac
-	guard_temp=$guard_path.ajo
 	{
 		printf 'set $ajo_preview_grant 0;\n'
-		# add_header suppresses an empty value. Only the client that already
-		# presented the bearer argument earns the cookie; the default 403 and
-		# the public ACME path carry no copy of the secret.
+		# add_header suppresses an empty value: only the redirect that consumes
+		# the bearer argument carries the cookie.
 		printf 'set $ajo_preview_cookie "";\n'
-		printf 'if ($arg_preview = "%s") { set $ajo_preview_grant 1; set $ajo_preview_cookie "ajo_preview=%s; Path=/; Secure; HttpOnly"; }\n' \
-			"$secret" "$secret"
 		printf 'if ($cookie_ajo_preview = "%s") { set $ajo_preview_grant 1; }\n' "$secret"
 		# Exempt the public ACME challenge before server-level access rejection.
 		# Escape the dot so unrelated paths cannot bypass preview restrictions.
-		printf '%s\n' 'if ($uri ~ "^/\.well-known/acme-challenge/") { set $ajo_preview_grant 1; set $ajo_preview_cookie ""; }'
+		printf '%s\n' 'if ($uri ~ "^/\.well-known/acme-challenge/") { set $ajo_preview_grant 1; }'
+		# The link becomes the cookie at nginx and never reaches the App, its logs
+		# or a page URL. The target is fixed: the decoded $uri could split headers.
+		printf 'if ($arg_preview = "%s") { set $ajo_preview_cookie "ajo_preview=%s; Path=/; Secure; HttpOnly"; return 303 /; }\n' \
+			"$secret" "$secret"
 		printf 'if ($ajo_preview_grant = 0) { return 403; }\n'
 		printf 'add_header Set-Cookie $ajo_preview_cookie always;\n'
-	} > "$guard_temp" || {
-		/bin/busybox rm -f -- "$guard_temp"
+		# The cookie is nginx's credential, not the App's: drop its pair from
+		# the forwarded Cookie header.
+		printf '%s\n' \
+			'if ($ajo_app_cookie ~ "^ajo_preview=[^;]*;? *(.*)$") { set $ajo_app_cookie $1; }' \
+			'if ($ajo_app_cookie ~ "^(.*?); *ajo_preview=[^;]*(.*)$") { set $ajo_app_cookie $1$2; }'
+	} > "$guard_new" || {
+		/bin/busybox rm -f -- "$guard_new"
 		printf 'app-vhost: cannot write the preview guard\n' >&2
 		exit 1
 	}
-	/bin/busybox chmod 0600 "$guard_temp"
-	/bin/busybox mv -f -- "$guard_temp" "$guard_path"
+	/bin/busybox chmod 0600 "$guard_new"
 fi
 
-vhost_temp=$vhost_path.ajo
+vhost_new=$vhost_path.ajo
+vhost_old=$vhost_path.old
 
 printf '%s\n' \
 	"server {" \
@@ -106,6 +114,7 @@ printf '%s\n' \
 	"	listen [::]:80;" \
 	"	server_name $app_name;" \
 	"	limit_conn ajo_per_ip 256;" \
+	"	set \$ajo_app_cookie \$http_cookie;" \
 	"	include /etc/nginx/ajo-guards/$app_name.conf*;" \
 	"	location /.well-known/acme-challenge/ {" \
 	"		alias /var/www/acme/;" \
@@ -115,6 +124,7 @@ printf '%s\n' \
 	"		proxy_http_version 1.1;" \
 	"		proxy_buffering off;" \
 	"		proxy_set_header Host \$host;" \
+	"		proxy_set_header Cookie \$ajo_app_cookie;" \
 	"		proxy_set_header X-Forwarded-For \$remote_addr;" \
 	"		proxy_set_header X-Forwarded-Proto \$scheme;" \
 	"		proxy_connect_timeout 5s;" \
@@ -125,22 +135,38 @@ printf '%s\n' \
 	"	location @absent {" \
 	"		return 503;" \
 	"	}" \
-	"}" > "$vhost_temp" || {
-	rm -f -- "$vhost_temp"
+	"}" > "$vhost_new" || {
+	rm -f -- "$vhost_new" "$guard_new"
 	printf 'app-vhost: cannot write the candidate\n' >&2
 	exit 1
 }
-chmod 0644 "$vhost_temp"
+chmod 0644 "$vhost_new"
 
-# nginx only includes *.conf, so the candidate is invisible until the move —
-# and the move is what -t judges: on failure the block is withdrawn whole.
-mv -f -- "$vhost_temp" "$vhost_path"
-if ! nginx -t 8>&- 9>&- >/dev/null 2>&1; then
-	rm -f -- "$vhost_path"
-	printf 'app-vhost: the rendered block does not validate, removed\n' >&2
+# The previous guard and vhost stay beside the new pair until nginx runs it:
+# a failed check or reload restores and reloads them, so a deploy that could
+# not revoke the old link fails instead of reporting success.
+restore() {
+	if [ -e "$vhost_old" ]; then mv -f -- "$vhost_old" "$vhost_path"; else rm -f -- "$vhost_path"; fi
+	if [ -n "$preview" ]; then
+		if [ -e "$guard_old" ]; then
+			/bin/busybox mv -f -- "$guard_old" "$guard_path"
+		else
+			/bin/busybox rm -f -- "$guard_path"
+		fi
+	fi
+	rm -f -- "$vhost_new" "$guard_new"
+	nginx -s reload 8>&- 9>&- >/dev/null 2>&1 || true
+	printf 'app-vhost: %s, the previous ingress is restored\n' "$1" >&2
 	exit 1
-fi
-nginx -s reload 8>&- 9>&-
+}
+rm -f -- "$vhost_old" "$guard_old"
+[ ! -e "$vhost_path" ] || ln -f -- "$vhost_path" "$vhost_old"
+[ -z "$preview" ] || [ ! -e "$guard_path" ] || /bin/busybox ln -f -- "$guard_path" "$guard_old"
+[ -z "$preview" ] || /bin/busybox mv -f -- "$guard_new" "$guard_path" || restore 'cannot publish the guard'
+mv -f -- "$vhost_new" "$vhost_path" || restore 'cannot publish the block'
+nginx -t 8>&- 9>&- >/dev/null 2>&1 || restore 'the rendered block does not validate'
+nginx -s reload 8>&- 9>&- || restore 'nginx did not reload'
+rm -f -- "$vhost_old" "$guard_old"
 printf 'app-vhost: %s -> 127.0.0.1:%s\n' "$app_name" "$port"
 # The link crosses stdout exactly once, on its way to the person deploying:
 # nothing on the host keeps it outside the 0600 guard file.

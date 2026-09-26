@@ -566,20 +566,21 @@ if [ "$mode" = config ]; then
 	actual=$(podman inspect --format '{{.Image}}' "$app" 9>&-) || failed_replacement
 	[ "${actual#sha256:}" = "${previous#sha256:}" ] || failed_replacement
 fi
+# Ingress is the last readiness step, so ready means the route is live and a
+# preview's fresh guard has revoked its previous link. SSH can see the new link;
+# typed callers receive only the private TSV.
+if [ "$port" != 8080 ]; then
+	case $mode in
+		upload) doas "$lib/app-vhost" "$app" "$port" 9>&- >/dev/null || failed_replacement ;;
+		ssh) doas "$lib/app-vhost" "$app" "$port" 9>&- || failed_replacement ;;
+	esac
+fi
 phase=ready
 save || fail 'cannot record readiness'
 ready=yes
 if [ "$mode" = config ] || [ "$mode" = activate ]; then
 	"$lib/apps-projection" 9>&- || true
 	finish succeeded ready
-fi
-if [ "$port" != 8080 ]; then
-	# SSH can see a preview link; typed callers receive only the private TSV.
-	if [ "$mode" = upload ]; then
-		doas "$lib/app-vhost" "$app" "$port" 9>&- >/dev/null || printf 'app-deploy: vhost refresh failed\n' >&2
-	else
-		doas "$lib/app-vhost" "$app" "$port" 9>&- || printf 'app-deploy: vhost refresh failed\n' >&2
-	fi
 fi
 prunable=$(podman images --format '{{.Tag}}' "localhost/$app" 9>&-) || prunable=
 prunable=$(printf '%s\n' "$prunable" | awk '/^v[1-9][0-9]*$/ { print substr($0, 2) }' | sort -rn | awk 'NR > 3 { print "v" $0 }')

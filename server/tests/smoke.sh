@@ -982,6 +982,7 @@ assert_ingress_contract() {
 	assert_renewal_is_scheduled "$ingress_label"
 	assert_renewal_fails_closed "$ingress_label"
 	assert_renewal_success_branch "$ingress_label"
+	assert_preview_guard "$ingress_label"
 	plant_tls_material "$ingress_label"
 }
 
@@ -1412,6 +1413,83 @@ assert_renewal_success_branch() {
 		die "$success_label left its TLS material behind: $success_material_before -> $success_material_after"
 	assert_ingress_answers \
 		"$success_label after the success branch" "$metadata_hostname"
+}
+
+# A preview link is a bearer, and only a real nginx can show where it goes: the
+# shell tests stub nginx. The guard answers the link with a 303 to the fixed `/`
+# that sets the cookie, so the App never sees the bearer in a URL; the cookie
+# alone passes to the App, which never sees the cookie either; and a CRLF in the
+# decoded path cannot split the redirect. Nothing listens on the fixture port
+# except the one listener this assertion starts for the cookie case.
+guard_request() {
+	guest_run "{ printf '%b' '$1\\r\\n\\r\\n'; sleep 2; } | timeout 10 nc 127.0.0.1 80 | tr -d '\\r'"
+}
+
+assert_preview_guard() {
+	guard_label=$1
+	guard_sites_before=$(guest_run 'doas ls /etc/nginx/http.d/ | tr "\n" " "')
+	guard_host=smoke.demo.$(guest_run 'cat /etc/hostname')
+	guard_link=$(guest_run 'doas /usr/local/libexec/ajo/app-vhost smoke.demo 8089 2>&1')
+	guard_secret=$(printf '%s\n' "$guard_link" |
+		sed -n "s|^preview-link: https://$guard_host/?preview=\([0-9a-f]\{32\}\)\$|\1|p")
+	[ -n "$guard_secret" ] || die "$guard_label rendered no preview link: $guard_link"
+	case $(guest_run "doas ls -A /etc/nginx/ajo-guards | tr '\n' ' '") in
+		"$guard_host.conf ") ;;
+		*) die "$guard_label left a staged guard beside the published one" ;;
+	esac
+	case $(guest_run 'doas nginx -t 2>&1 | tail -1') in
+		*successful*) ;;
+		*) die "$guard_label preview guard left nginx invalid" ;;
+	esac
+
+	guard_cookie="Set-Cookie: ajo_preview=$guard_secret; Path=/; Secure; HttpOnly"
+	for guard_path in / /%0d%0aSet-Cookie:x=1; do
+		guard_response=$(guard_request "GET $guard_path?preview=$guard_secret HTTP/1.0\\r\\nHost: $guard_host")
+		case $guard_response in
+			'HTTP/1.1 303 '*) ;;
+			*) die "$guard_label did not redirect the preview link at $guard_path" ;;
+		esac
+		guard_locations=$(printf '%s\n' "$guard_response" | grep -c '^Location:' || true)
+		guard_cookies=$(printf '%s\n' "$guard_response" | grep -ci '^set-cookie:' || true)
+		[ "$guard_locations" -eq 1 ] && [ "$guard_cookies" -eq 1 ] ||
+			die "$guard_label split the redirect for $guard_path"
+		printf '%s\n' "$guard_response" | grep -Fqx "$guard_cookie" ||
+			die "$guard_label did not turn the preview link into its cookie"
+		case $(printf '%s\n' "$guard_response" | grep '^Location:') in
+			'Location: /' | "Location: http://$guard_host/") ;;
+			*) die "$guard_label redirected the preview link somewhere other than /" ;;
+		esac
+	done
+	case $(guard_request "GET / HTTP/1.0\\r\\nHost: $guard_host") in
+		'HTTP/1.1 403 '*) ;;
+		*) die "$guard_label served a preview without its credential" ;;
+	esac
+
+	guard_upstream=$(guest_run "rm -f /tmp/ajo-smoke-upstream
+		{ { printf 'HTTP/1.0 200 OK\\r\\nContent-Length: 2\\r\\n\\r\\nok'; sleep 2; } |
+			timeout 10 nc -l -p 8089 > /tmp/ajo-smoke-upstream; } < /dev/null > /dev/null 2>&1 &
+		sleep 1
+		{ printf '%b' 'GET /page HTTP/1.0\\r\\nHost: $guard_host\\r\\nCookie: theme=dark; ajo_preview=$guard_secret; lang=en\\r\\n\\r\\n'; sleep 2; } |
+			timeout 10 nc 127.0.0.1 80 | head -n 1 | tr -d '\\r'
+		wait
+		tr -d '\\r' < /tmp/ajo-smoke-upstream
+		rm -f /tmp/ajo-smoke-upstream")
+	case $guard_upstream in
+		'HTTP/1.1 200 '*) ;;
+		*) die "$guard_label did not pass the preview cookie through to the App" ;;
+	esac
+	printf '%s\n' "$guard_upstream" | grep -Fqx 'Cookie: theme=dark; lang=en' ||
+		die "$guard_label did not forward the App's own cookies"
+	case $guard_upstream in
+		*ajo_preview*) die "$guard_label forwarded the preview bearer to the App" ;;
+	esac
+
+	guest_run "doas rm -f /etc/nginx/http.d/30-app-smoke.demo.conf /etc/nginx/ajo-guards/$guard_host.conf" >/dev/null
+	guest_run 'doas nginx -s reload' >/dev/null
+	guest_run 'doas sync' >/dev/null
+	guard_sites_after=$(guest_run 'doas ls /etc/nginx/http.d/ | tr "\n" " "')
+	[ "$guard_sites_before" = "$guard_sites_after" ] ||
+		die "$guard_label left its preview site behind: $guard_sites_before -> $guard_sites_after"
 }
 
 # Two of the six guest budgets ai/ledger.md parked when the baseline stopped

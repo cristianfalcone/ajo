@@ -93,6 +93,7 @@ case $command_name in
 				jq -e '.phase == "replacing"' "$journal" >/dev/null
 			then rm -f "$world/fail-replace-directory"; exit 1; fi
 			jq -r .phase "$journal" > "$world/durable-phase"
+			cat "$world/durable-phase" >> "$world/durable-phases"
 		fi
 		;;
 	wget)
@@ -226,6 +227,8 @@ case $command_name in
 	app-vhost)
 		closed_lock
 		[ -e "$world/answered" ] || bad 'vhost published before readiness'
+		persisted replacing
+		[ ! -e "$world/vhost-fails" ] || exit 1
 		printf 'PRIVATE_PREVIEW_FIXTURE\n'
 		;;
 	apps-projection | images-projection) closed_lock ;;
@@ -577,7 +580,7 @@ for fault in import-fails load-fails; do
 	[ "$(cat "$world/container")" = "$OLD" ] || fail 'parser failure changed old App'
 done
 
-for fault in launch-fails not-ready rm-fails-once origin-contract-missing; do
+for fault in launch-fails not-ready rm-fails-once origin-contract-missing vhost-fails; do
 	new_case "$fault"
 	existing; : > "$world/$fault"
 	if [ "$fault" = origin-contract-missing ]; then
@@ -592,6 +595,10 @@ for fault in launch-fails not-ready rm-fails-once origin-contract-missing; do
 	if [ "$fault" = origin-contract-missing ]; then
 		grep -q '^app-domain verify demo$' "$world/calls" || fail 'candidate bypassed origin contract gate'
 		cmp "$world/aliases-before" "$world/aliases" || fail 'failed candidate changed registered aliases'
+	fi
+	if [ "$fault" = vhost-fails ]; then
+		grep -q '^app-vhost demo 8081$' "$world/calls" || fail 'candidate bypassed its ingress step'
+		! grep -qx ready "$world/durable-phases" || fail 'ready recorded before ingress was live'
 	fi
 done
 

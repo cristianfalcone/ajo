@@ -51,6 +51,7 @@ case $cmd in
 		printf 'fixture cert\n' > "$world/etc/ssl/ajo/$name.pem"
 		printf 'fixture key\n' > "$world/etc/ssl/ajo/$name.key" ;;
 	nginx)
+		[ ! -f "$world/nginx-fails-$1" ] || exit 1
 		if [ "$*" = '-t' ]; then
 			if [ "${AJO_BARRIER_ROLE-}" = renew ] && [ ! -f "$world/renew-released" ]; then
 				: > "$world/renew-paused"
@@ -90,6 +91,31 @@ printf 'port\tpreview.demo\t8082\n' > "$world/var/lib/ajo-state/ports/ports.tsv"
 "$world/lib/renew-cert" > /dev/null
 [ "$(stat -c %a "$world/http-01-token")" = 644 ] ||
 	fail 'renewal leaves its HTTP-01 token unreadable by nginx'
+# A rotation nginx does not run fails and leaves the previous guard and vhost.
+guards=$world/etc/nginx/ajo-guards
+guard=$guards/preview.demo.panel.test.conf
+vhost=$world/etc/nginx/http.d/30-app-preview.demo.conf
+cp "$guard" "$world/guard-before"
+cp "$vhost" "$world/vhost-before"
+for fault in -t -s; do
+	: > "$world/nginx-fails-$fault"
+	"$world/lib/app-vhost" preview.demo 8082 > "$world/rotate.out" 2>&1 &&
+		fail "rotation reported success when nginx $fault failed"
+	rm "$world/nginx-fails-$fault"
+	if ! cmp -s "$guard" "$world/guard-before" || ! cmp -s "$vhost" "$world/vhost-before"; then
+		fail "nginx $fault failure did not restore the previous guard and vhost"
+	fi
+	[ "$(stat -c %a "$guard")" = 600 ] && [ "$(stat -c %a "$vhost")" = 644 ] ||
+		fail "nginx $fault failure changed the restored modes"
+	[ "$(ls -A "$guards")" = preview.demo.panel.test.conf ] && [ ! -e "$vhost.ajo" ] && [ ! -e "$vhost.old" ] ||
+		fail "nginx $fault failure left a staged file"
+	! grep -q preview-link "$world/rotate.out" || fail 'a failed rotation printed a link'
+done
+"$world/lib/app-vhost" preview.demo 8082 > "$world/rotate.out"
+if cmp -s "$guard" "$world/guard-before" || ! grep -q '^preview-link: ' "$world/rotate.out"; then
+	fail 'a successful deploy did not rotate the preview link'
+fi
+[ "$(ls -A "$guards")" = preview.demo.panel.test.conf ] || fail 'a successful rotation left a staged file'
 mkfifo "$world/release-sweep" "$world/release-renew"
 wait_file() {
 	for _attempt in $(seq 1 100); do [ ! -f "$1" ] || return 0; sleep 0.05; done
