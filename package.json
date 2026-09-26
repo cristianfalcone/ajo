@@ -3,31 +3,31 @@
 	"version": "0.1.35",
 	"description": "ajo is a JavaScript view library for building user interfaces",
 	"type": "module",
-	"types": "./types.ts",
+	"types": "./types.d.ts",
 	"module": "./dist/index.js",
 	"exports": {
 		".": {
 			"react-native": "./index.js",
-			"types": "./types.ts",
+			"types": "./types.d.ts",
 			"import": "./dist/index.js"
 		},
 		"./context": {
 			"react-native": "./context.js",
-			"types": "./types.ts",
+			"types": "./types.d.ts",
 			"import": "./dist/context.js"
 		},
 		"./html": {
-			"types": "./types.ts",
+			"types": "./types.d.ts",
 			"import": "./dist/html.js"
 		},
 		"./jsx-runtime": {
 			"react-native": "./jsx.js",
-			"types": "./types.ts",
+			"types": "./types.d.ts",
 			"import": "./dist/jsx.js"
 		},
 		"./jsx-dev-runtime": {
 			"react-native": "./jsx.js",
-			"types": "./types.ts",
+			"types": "./types.d.ts",
 			"import": "./dist/jsx.js"
 		}
 	},
@@ -38,7 +38,7 @@
 		"index.js",
 		"jsx.js",
 		"LLMs.md",
-		"types.ts"
+		"types.d.ts"
 	],
 	"scripts": {
 		"test": "vitest --run",

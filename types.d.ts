@@ -127,17 +127,5 @@ declare module 'ajo/jsx-runtime' {
 }
 
 declare module 'ajo/jsx-dev-runtime' {
-	import { IntrinsicElements as _IE } from 'ajo'
-	export { Fragment, jsx, jsxs, jsxDEV } from 'ajo/jsx-runtime'
-	export namespace JSX {
-		type ElementChildrenAttribute = import('ajo').ElementChildrenAttribute
-		type LibraryManagedAttributes<C, P> = import('ajo').ManagedAttributes<C, P>
-		interface IntrinsicElements extends _IE { }
-	}
-}
-
-declare namespace JSX {
-	type ElementChildrenAttribute = import('ajo').ElementChildrenAttribute
-	type LibraryManagedAttributes<C, P> = import('ajo').ManagedAttributes<C, P>
-	type IntrinsicElements = import('ajo').IntrinsicElements
+	export * from 'ajo/jsx-runtime'
 }
