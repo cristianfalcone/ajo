@@ -41,24 +41,10 @@ function* Counter() {
 render(<Counter />, document.body)
 ```
 
-### Build Configuration
+### JSX Setup
 
-Configure your build tool to use Ajo's automatic JSX runtime:
+JSX compiles through Ajo's automatic runtime, `ajo/jsx-runtime`, so components never import it. Configure it in `tsconfig.json`; the editor reads it, and Vite reads it for `.ts` and `.tsx` files:
 
-**Vite:**
-```typescript
-// vite.config.ts
-import { defineConfig } from 'vite'
-
-export default defineConfig({
-  esbuild: {
-    jsx: 'automatic',
-    jsxImportSource: 'ajo',
-  },
-})
-```
-
-**TypeScript:**
 ```json
 {
   "compilerOptions": {
@@ -68,7 +54,7 @@ export default defineConfig({
 }
 ```
 
-**Other build tools:** Set `jsx: 'react-jsx'` (or `'automatic'`), `jsxImportSource: 'ajo'`. No manual imports needed — the build tool auto-imports from `ajo/jsx-runtime`.
+For `.jsx` files, or Vite projects without a tsconfig, set `oxc: { jsx: { importSource: 'ajo' } }` in `vite.config.ts`. Other build tools need their automatic JSX runtime with the import source `ajo`.
 
 ## Core Concepts
 
@@ -198,6 +184,20 @@ function* Clock() {
 }
 ```
 
+Rendering is synchronous, so work queued as a microtask during a render runs once the DOM is updated:
+
+```javascript
+function* ChatLog() {
+
+  let list = null
+
+  for (const { messages } of this) {
+    queueMicrotask(() => list.scrollTop = list.scrollHeight)
+    yield <ul ref={el => list = el}>{messages.map(m => <li key={m.id}>{m.text}</li>)}</ul>
+  }
+}
+```
+
 ### Error Boundaries
 
 Use `try...catch` **inside** the loop to catch errors and recover:
@@ -243,6 +243,10 @@ function* ErrorBoundary() {
 <input type="checkbox" set:checked={bool} />
 <video set:currentTime={0} set:muted />
 
+// Boolean attributes: true renders an empty attribute, false, null or undefined removes it
+<input type="checkbox" checked disabled />   // checked="" disabled=""
+<button disabled={false} />                  // no disabled attribute
+
 // innerHTML is only for trusted/sanitized HTML; skip preserves assigned children
 <div set:innerHTML={trustedHtml} skip />
 ```
@@ -284,7 +288,7 @@ function* Chart() {
   let chart = null
 
   for (const { data } of this) yield (
-    <div skip ref={el => el && (chart ??= new ChartLib(el, data))} />
+    <div skip ref={el => el ? (chart ??= new ChartLib(el, data)) : chart?.destroy()} />
   )
 }
 ```
@@ -345,26 +349,6 @@ function* FixedTheme() {
 }
 ```
 
-## Async Operations
-
-```javascript
-function* UserProfile({ id }) {
-
-  let data = null, error = null, loading = true
-
-  fetch(`/api/users/${id}`, { signal: this.signal })
-    .then(r => r.json())
-    .then(d => this.next(() => { data = d; loading = false }))
-    .catch(e => e.name == 'AbortError' || this.next(() => { error = e; loading = false }))
-
-  while (true) {
-    if (loading) yield <p>Loading...</p>
-    else if (error) yield <p>Error: {error.message}</p>
-    else yield <h1>{data.name}</h1>
-  }
-}
-```
-
 ## Cloves: Sharing Logic
 
 Other frameworks need a dedicated mechanism to share component logic — React has hooks (with ordering rules, because state lives in positional slots), Vue has composables (wired into a reactivity graph). Ajo needs neither: a generator body runs once, so closures are real, and the component instance already exposes everything shared logic needs — `this.signal` for cleanup and `this.next()` for invalidation.
@@ -376,9 +360,10 @@ const pointer = host => {
 
   const pos = { x: 0, y: 0 }
 
-  document.addEventListener('pointermove',
-    e => host.next(() => { pos.x = e.clientX; pos.y = e.clientY }),
-    { signal: host.signal })
+  if (typeof document != 'undefined' && host.nodeType == 1)
+    document.addEventListener('pointermove',
+      e => host.next(() => { pos.x = e.clientX; pos.y = e.clientY }),
+      { signal: host.signal })
 
   return pos
 }
@@ -389,29 +374,9 @@ function* Cursor() {
 }
 ```
 
-The rules that make a clove reliable:
+A clove takes the host first, cleans up only through `host.signal`, invalidates only through `host.next(fn)`, returns a stable view whose fields mutate and guards DOM access so it stays inert during SSR. Input that changes per render is an explicit call inside the render loop. Conditional calls are legal, because cloves are ordinary function calls; don't name them `useX`, a prefix that signals React rules Ajo does not have. [LLMs.md](./LLMs.md#cloves) holds the full contract.
 
-1. **`(host, options?) => view`** — the host (`this`) is always the first argument.
-2. **Cleanup through `host.signal` only.** Listeners take `{ signal: host.signal }`; timers and observers register an `abort` listener. Never return a dispose function. Teardown then composes automatically with unmount *and* with reset (`el.return()` + `el.next()` restarts the generator with a fresh signal, and the clove re-subscribes by re-running setup).
-3. **Invalidation through `host.next(fn)`**, mutating state inside the callback — safe by design: it no-ops after unmount and never re-renders reentrantly.
-4. **The view is a stable reference whose fields mutate** — the same live-object contract as Ajo's `args`. Never reassign or spread it; use getters for derived values.
-5. **Per-render input is an explicit call inside the render loop** (a no-op when unchanged), because in Ajo lifecycle is code position:
-
-```javascript
-function* User() {
-  const q = loader(this)
-  for (const { id } of this) {
-    q.load(`/api/users/${id}`)
-    yield q.loading ? <p>Loading...</p> : <h1>{q.data.name}</h1>
-  }
-}
-```
-
-6. **SSR-inert:** guard DOM access (`typeof document != 'undefined' && host.nodeType == 1`) and always return the correctly shaped view, so universal components can call cloves unconditionally.
-
-There are no ordering rules — cloves are ordinary function calls, so conditionals are legal and composition is just passing the host along. Don't name them `useX`: that prefix signals React constraints that don't exist here.
-
-TypeScript ships a `Host` type for authoring cloves — the host's protocol plus its DOM surface, satisfied by any stateful component's `this`:
+TypeScript ships a `Host` type for authoring cloves: the host's protocol plus its DOM surface, satisfied by any stateful component's `this`.
 
 ```typescript
 import type { Host } from 'ajo'
@@ -420,12 +385,28 @@ const focus = (host: Host) => { /* host.signal, host.next(), host.addEventListen
 const input = (host: Host<HTMLInputElement>) => host.value // narrow the element when needed
 ```
 
+### Async Data
+
+Load data with the keyed `loader` clove from [LLMs.md](./LLMs.md#cloves). It loads again only when the URL changes, ignores a response that arrives after a newer request and starts no fetch during SSR:
+
+```javascript
+function* User() {
+  const q = loader(this)
+  for (const { id } of this) {
+    q.load(`/api/users/${id}`)
+    yield q.loading ? <p>Loading...</p> : q.error ? <p>{q.error.message}</p> : <h1>{q.data.name}</h1>
+  }
+}
+```
+
 ## Server-Side Rendering
 
 ```javascript
 import { render } from 'ajo/html'
 const html = render(<App />)
 ```
+
+Each stateful component runs one iteration of its generator, then finishes: `this.signal` aborts and `this.next()` does nothing. On the client, `render(<App />, el)` from `ajo` reuses the matching server markup inside `el`.
 
 ## TypeScript
 
@@ -467,13 +448,14 @@ const pointer = (host: Host) => { /* ... */ }
 ### `ajo`
 | Export | Description |
 |--------|-------------|
-| `render(children, container, start?, end?)` | Render to DOM. Optional `start`/`end` for targeted updates. |
+| `render(h, el, child?, ref?)` | Render `h` into `el`, reconciling the existing children. Optional `child` and `ref` bound the reconciled range to `[child, ref)`. |
 | `defaults` | Default host tag (`defaults.tag`) for both DOM and SSR rendering. |
 
 ### `ajo/context`
 | Export | Description |
 |--------|-------------|
 | `context<T>(fallback?)` | Create context. Call with value to write, without to read. |
+| `current()` | The host of the innermost stateful component rendering now, or `null` outside a render. |
 
 ### `ajo/html`
 | Export | Description |
@@ -493,7 +475,7 @@ const pointer = (host: Host) => { /* ... */ }
 
 ## For AI Assistants
 
-See [LLMs.md](./LLMs.md) for a condensed reference.
+[LLMs.md](./LLMs.md) holds the rules for writing Ajo code, the clove contract and the anti-patterns. It ships with the package.
 
 ## License
 

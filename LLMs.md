@@ -1,99 +1,6 @@
 # Ajo LLM Instructions
 
-Ajo is a micro UI library using JSX and generators. **No React imports**: JSX compiles to Ajo via build config.
-
-## Stateless Component
-
-```tsx
-import type { Stateless, WithChildren } from 'ajo'
-import clsx from 'clsx' // optional, for conditional classes
-
-type Args = WithChildren<{ title: string; active?: boolean }>
-
-const Card: Stateless<Args> = ({ title, active, children }) => (
-  <div class={clsx('card', { active })}>
-    <h3>{title}</h3>
-    {children}
-  </div>
-)
-
-// Example usage - everything goes to args:
-<Card title="Hello" active>
-  <p>This is a card.</p>
-</Card>
-```
-
-## Stateful Component
-
-```tsx
-import type { Stateful } from 'ajo'
-
-type Args = { initial: number; step?: number }
-
-const Counter: Stateful<Args, 'section'> = function* ({ initial }) {
-
-  // before loop: init state & handlers (use parameter for initial args)
-
-  let count = initial
-  let inputRef: HTMLInputElement | null = null
-
-  const inc = () => this.next(({ step = 1 }) => count += step)
-  const dec = () => this.next(() => count--)
-
-  const handleKeydown = (e: KeyboardEvent) => {
-    if (e.key === 'ArrowUp') inc()
-    else if (e.key === 'ArrowDown' && count > 0) dec()
-  }
-
-  this.addEventListener('keydown', handleKeydown, { signal: this.signal }) // auto-cleanup on lifecycle end
-
-  for (const { step = 1 } of this) { // main render loop — `for...of this` yields fresh args each cycle
-
-    try { // optional: error boundary
-
-      // derived values
-      const isEven = count % 2 === 0
-
-      yield (
-        <>
-          <input
-            ref={el => inputRef = el}
-            set:value={count}
-            set:oninput={e => this.next(() => count = +(e.target as HTMLInputElement).value)}
-          />
-          <button set:onclick={inc}>+{step}</button>
-          <button set:onclick={dec} disabled={count <= 0}>-</button>
-          <p memo={isEven}>Even: {isEven ? 'yes' : 'no'}</p>
-          <footer memo>Static content - rendered once</footer>
-          <div skip>{/* third-party managed DOM here */}</div>
-        </>
-      )
-    } catch (err: unknown) {
-      yield <p class="error">{err instanceof Error ? err.message : String(err)}</p>
-    }
-  }
-}
-
-Counter.is = 'section'                    // host element (default: div)
-Counter.attrs = { class: 'counter-wrap' } // default host attributes
-
-// Example usage - special attrs apply to the host, rest goes to args:
-
-let ref: ThisParameterType<typeof Counter> | null = null
-
-<Counter
-  initial={0} step={5}                    // → args
-  attr:id="main" attr:class="my-counter"  // → host attributes (HTML attrs)
-  set:onclick={fn}                        // → host properties (DOM properties)
-  key={id}                                // → host key
-  memo={[id]}                             // → host memo (array)
-  memo={id}                               // → host memo (single value)
-  memo                                    // → host memo (render once)
-  ref={el => ref = el}                    // → host ref (el is <section> + .next()/.throw()/.return())
-/>
-
-ref?.next()  // trigger re-render from outside
-```
+Ajo is a micro UI library using JSX and generators. **No React imports**: JSX compiles to Ajo through `"jsxImportSource": "ajo"`. This file holds the rules, the clove contract and the anti-patterns; [README.md](./README.md) holds setup, examples and the API reference.
 
 ## Rules
 
@@ -123,131 +30,7 @@ ref?.next()  // trigger re-render from outside
 | **this** | The host element with `.signal`, `.next(fn?)` (returns `fn`'s result), `.throw()`, `.return(deep?)`. Iterable: `for...of this` yields args. Type: `ThisParameterType<typeof Component>` or `Host` |
 | **Cloves** | Shared logic = plain function `(host: Host, options?) => live view`. Pass `this` as host. See Cloves section |
 
-## Common Patterns
-
-```tsx
-import type { Stateful, Stateless, WithChildren } from 'ajo'
-import { context } from 'ajo/context'
-
-// Async data loading
-type LoaderArgs = { url: string }
-
-const DataLoader: Stateful<LoaderArgs> = function* ({ url }) {
-
-  let data: unknown = null
-  let error: Error | null = null
-
-  fetch(url, { signal: this.signal })  // signal auto-aborts on lifecycle end
-    .then(r => r.json())
-    .then(d => this.next(() => data = d)) // no-op if unmounted
-    .catch(e => e.name == 'AbortError' || this.next(() => error = e)) // skip AbortError: the signal already fired because the component ended
-
-  while (true) yield (
-    <>
-      {error ? <p>Error: {error.message}</p>
-       : data ? <div>{JSON.stringify(data)}</div>
-       : <p>Loading...</p>}
-    </>
-  )
-}
-
-// List with keys
-type Item = { id: string; text: string }
-
-const List: Stateless<{ items: Item[] }> = ({ items }) => (
-  <ul>
-    {items.map(item => <li key={item.id}>{item.text}</li>)}
-  </ul>
-)
-
-// Conditional rendering
-type ShowArgs = WithChildren<{ when: boolean }>
-
-const Show: Stateless<ShowArgs> = ({ when, children }) => when ? children : null
-
-// Context - create with fallback value
-const ThemeContext = context<'light' | 'dark'>('light')
-const UserContext = context<{ name: string } | null>(null)
-
-// Stateless - read only (call without args)
-const ThemedCard: Stateless<{ title: string }> = ({ title }) => {
-  const theme = ThemeContext()  // reads current value
-  return <div class={`card theme-${theme}`}>{title}</div>
-}
-
-// Stateful - read/write inside render loop
-const ThemeProvider: Stateful<WithChildren> = function* () {
-
-  let theme: 'light' | 'dark' = 'light'
-
-  const toggle = () => this.next(() => theme = theme === 'light' ? 'dark' : 'light')
-
-  for (const { children } of this) {
-
-    ThemeContext(theme)  // write: sets value for descendants
-    const user = UserContext()  // read: gets value from ancestor
-
-    yield (
-      <>
-        <button set:onclick={toggle}>Theme: {theme}</button>
-        {user && <span>User: {user.name}</span>}
-        {children}
-      </>
-    )
-  }
-}
-
-// Ref typing for stateful components
-let counterRef: ThisParameterType<typeof Counter> | null = null
-<Counter ref={el => counterRef = el} initial={0} />
-// counterRef is <section> element + .next(), .throw(), .return() methods
-counterRef?.next()  // trigger re-render from outside
-
-// memo variations
-<div memo={[a, b]}>{/* re-render when a or b changes */}</div>
-<div memo={count}>{/* re-render when count changes (single value) */}</div>
-<div memo>{/* render once, never update - good for static content */}</div>
-
-// Boolean attributes
-<input type="checkbox" checked disabled />  // checked="" disabled=""
-<button disabled={false} />                 // removes disabled attr
-
-// Attributes vs Properties (HTML-first)
-<input value="text" />                       // HTML attribute: initial value only
-<input set:value={text} />                   // DOM property: syncs with state
-<input type="checkbox" checked />            // HTML attribute: initial state
-<input type="checkbox" set:checked={bool} /> // DOM property: syncs with state
-<video set:currentTime={0} set:muted />      // DOM properties
-<div set:textContent={str} skip />           // DOM property + skip (required!)
-<div set:innerHTML={trustedHtml} skip />     // trusted/sanitized HTML + skip
-
-// Post-render work (DOM is updated by the time the microtask runs)
-const ScrollList: Stateful<{ items: Item[] }> = function* () {
-  let container: HTMLUListElement | null = null
-  for (const { items } of this) {
-    queueMicrotask(() => container!.scrollTop = container!.scrollHeight)
-    yield (
-      <ul ref={el => container = el}>
-        {items.map(item => <li key={item.id}>{item.text}</li>)}
-      </ul>
-    )
-  }
-}
-
-// Reassign parameter vars in render loop (no const/let — updates outer scope)
-const Greeter: Stateful<{ name: string }> = function* ({ name }) {
-  // name is available for init code here
-  for ({ name } of this) {  // reassigns `name` from parameter each cycle
-    yield <p>Hello, {name}!</p>
-  }
-}
-
-// Third-party managed DOM
-let map: MapLibrary | null = null
-<div skip ref={el => el ? (map ??= new MapLibrary(el)) : map?.destroy()} />  // skip lets library control children
-```
-
-## Cloves — Reusable Logic
+## Cloves
 
 A clove is Ajo's unit of shared component logic (what hooks/composables are in other frameworks): a plain function that takes the component host (`this`) and returns a live view of one stateful concern. No runtime, no registry, no ordering rules — generators already provide persistent closures, so the instance protocol (`signal` + `next`) is the whole mechanism.
 
@@ -282,10 +65,10 @@ function* Cursor() {
 5. **Per-render input is an explicit method call inside the render loop**, internally a no-op when input is unchanged. No hidden dependency tracking.
 6. **SSR-inert by shape.** During `ajo/html` SSR the host is protocol-only (`next` is a noop, no DOM). Guard DOM access (`typeof document != 'undefined' && host.nodeType == 1`) and always return the correctly shaped view so universal components can call cloves unconditionally.
 
-Per-render input + async, the canonical shape:
+Async data loading has one pattern, this keyed loader (per-render input plus async):
 
 ```tsx
-/** Keyed async loader: chains host.signal, re-loads only when the key changes. */
+/** Keyed async loader: chains host.signal, re-loads only when the key changes, drops stale responses. */
 const loader = <T,>(host: Host) => {
 
   let key: string | undefined
@@ -297,10 +80,11 @@ const loader = <T,>(host: Host) => {
       key = url
       q.loading = true
       q.data = q.error = null
+      if (typeof document == 'undefined' || host.nodeType != 1) return // SSR: no fetch, keep the loading shape
       fetch(url, { signal: host.signal })
         .then(r => r.json())
-        .then(d => host.next(() => { q.data = d; q.loading = false }))
-        .catch(e => e.name == 'AbortError' || host.next(() => { q.error = e; q.loading = false }))
+        .then(d => url == key && host.next(() => { q.data = d; q.loading = false })) // a stale response never lands
+        .catch(e => e.name == 'AbortError' || url != key || host.next(() => { q.error = e; q.loading = false }))
     },
   }
 
@@ -413,59 +197,4 @@ const inc = () => count++  // won't re-render
 // ✅ Correct
 const inc = () => this.next(() => count++)
 <div set:innerHTML={trustedHtml} skip />
-```
-
-## Setup
-
-```bash
-npm install ajo
-pnpm add ajo
-yarn add ajo
-```
-
-Configure the JSX automatic runtime in the build tool:
-
-```ts
-// vite.config.ts (Vite 8+, rolldown/oxc)
-export default defineConfig({
-  oxc: {
-    jsx: { importSource: 'ajo' },
-  },
-})
-
-// vite.config.ts (Vite 7 and below, esbuild)
-export default defineConfig({
-  esbuild: {
-    jsx: 'automatic',
-    jsxImportSource: 'ajo',
-  },
-})
-```
-
-And in tsconfig, so JSX types resolve in the editor:
-
-```jsonc
-// tsconfig.json
-{
-  "compilerOptions": {
-    "jsx": "react-jsx",
-    "jsxImportSource": "ajo"
-  }
-}
-```
-
-For other build systems: `jsx: 'react-jsx'` (or `'automatic'`), `jsxImportSource: 'ajo'`. No manual imports needed — the build tool auto-imports from `ajo/jsx-runtime`.
-
-Mount and server-render:
-
-```tsx
-import { render } from 'ajo'
-
-render(<App />, document.getElementById('root')!)
-// render(h, el, child?, ref?) — optional child/ref bound the reconciled
-// range to [child, ref) for hydration or partial updates inside el
-
-import { render as toString } from 'ajo/html'
-
-const html = toString(<App />)  // SSR: stateful components run one iteration, then finalize
 ```

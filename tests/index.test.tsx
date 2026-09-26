@@ -1,8 +1,10 @@
 import type { Stateful } from 'ajo'
 import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { readFile } from 'node:fs/promises'
 import { render } from 'ajo'
 import { context, current } from 'ajo/context'
 import { jsx } from 'ajo/jsx-runtime'
+import { loader } from './loader.js'
 
 describe('render', () => {
 
@@ -2476,5 +2478,69 @@ describe('error handling during cleanup', () => {
 		app!.next()
 
 		expect(document.body.textContent).toBe('dark')
+	})
+})
+
+describe('loader clove', () => {
+
+	beforeEach(() => {
+		render(null, document.body)
+	})
+
+	it('should test the loader that LLMs.md documents', async () => {
+
+		const read = (path: string) => readFile(new URL(path, import.meta.url), 'utf8')
+
+		const [doc, source] = await Promise.all([read('../LLMs.md'), read('./loader.ts')])
+
+		expect(doc).toContain(source.slice(source.indexOf('const loader')))
+	})
+
+	type Response = { done: (name: string) => void, fail: (e: Error) => void }
+
+	/** Renders user 1 then user 2, resolves user 2, then settles user 1 late with `first`. */
+	const race = async (first: (response: Response) => void) => {
+
+		const pending = new Map<string, Response>()
+
+		vi.stubGlobal('fetch', vi.fn((url: string) => new Promise((done, fail) => pending.set(url, {
+			done: name => done({ json: async () => ({ name }) }),
+			fail,
+		}))))
+
+		const User: Stateful<{ id: number }> = function* () {
+
+			const q = loader<{ name: string }>(this)
+
+			for (const { id } of this) {
+				q.load(`/api/users/${id}`)
+				yield q.error ? q.error.message : q.loading ? 'loading' : q.data!.name
+			}
+		}
+
+		const settle = () => new Promise(done => setTimeout(done))
+
+		try {
+			render(<User id={1} />, document.body)
+			render(<User id={2} />, document.body)
+
+			pending.get('/api/users/2')!.done('second')
+			await settle()
+
+			first(pending.get('/api/users/1')!)
+			await settle()
+
+			return document.body.textContent
+		} finally {
+			vi.unstubAllGlobals()
+		}
+	}
+
+	it('should keep the latest key when an earlier response resolves later', async () => {
+		expect(await race(r => r.done('first'))).toBe('second')
+	})
+
+	it('should keep the latest data when an earlier request rejects later', async () => {
+		expect(await race(r => r.fail(new Error('offline')))).toBe('second')
 	})
 })

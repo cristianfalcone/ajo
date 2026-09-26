@@ -4,6 +4,7 @@ import { defaults, render as dom } from 'ajo'
 import { render } from 'ajo/html'
 import { context, current } from 'ajo/context'
 import { jsx } from 'ajo/jsx-runtime'
+import { loader } from './loader.js'
 
 const Simple = ({ name, children }: { name: string, children: Children }) => (
 	<div>
@@ -268,6 +269,30 @@ describe('render', () => {
 		const Reader = () => <span>{NameContext()}</span>
 
 		expect(render(<Reader />)).toBe('<span>fallback</span>')
+	})
+
+	it('should start no fetch from the loader clove', () => {
+
+		const fetch = vi.fn(() => new Promise(() => { }))
+
+		vi.stubGlobal('fetch', fetch)
+
+		const User: Stateful<{ id: number }> = function* () {
+
+			const q = loader<{ name: string }>(this)
+
+			for (const { id } of this) {
+				q.load(`/api/users/${id}`)
+				yield q.loading ? 'loading' : q.data!.name
+			}
+		}
+
+		try {
+			expect(render(<User id={1} />)).toBe('<div>loading</div>')
+			expect(fetch).not.toHaveBeenCalled()
+		} finally {
+			vi.unstubAllGlobals()
+		}
 	})
 
 	it('should provide an aborted this.signal after SSR', () => {
