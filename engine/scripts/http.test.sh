@@ -89,6 +89,27 @@ head -1 "$TEMP/raw" | grep -q '^HTTP/1.1 200 ' || fail 'request at the header ca
 { printf 'GET /echo HTTP/1.1\r\nHost: a\r\nConnection: close\r\n'; headers $((HEADER_CAP + 1)); printf '\r\n'; } |
 	nc -w 5 127.0.0.1 8123 > "$TEMP/raw" || fail 'raw request above the header cap failed'
 head -1 "$TEMP/raw" | grep -q '^HTTP/1.1 431 ' || fail 'request above the header cap was not refused with 431'
+# answer REQUEST STATUS LABEL: one raw request (printf %b escapes) answered with STATUS.
+answer() {
+	printf '%b' "$1" | nc -w 5 127.0.0.1 8123 > "$TEMP/raw" || fail "raw $3 request failed"
+	head -1 "$TEMP/raw" | grep -q "^HTTP/1.1 $2 " || fail "$3 was not answered with $2"
+}
+answer 'POST /echo HTTP/1.1\r\nHost: a\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n' 400 'Content-Length with Transfer-Encoding'
+answer 'POST /echo HTTP/1.1\r\nHost: a\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\nx' 400 'duplicate Content-Length'
+answer 'POST /echo HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n' 400 'duplicate Transfer-Encoding'
+answer 'POST /echo HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: gzip\r\n\r\n' 400 'Transfer-Encoding other than chunked'
+answer 'GET /echo HTTP/1.1\r\nHost: a\r\n folded\r\n\r\n' 400 'obs-fold header line'
+answer 'GET /echo HTTP/1.1\r\nHost: a\nX: b\r\n\r\n' 400 'bare LF in a header line'
+# /big reads its body with a 16-byte limit and answers the body error's status.
+CHUNKED='POST /big HTTP/1.1\r\nHost: a\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n'
+answer "${CHUNKED}5;name=value\r\nhello\r\n0\r\nX-Trailer: t\r\n\r\n" 200 'chunk extension and trailer'
+equal "$(tail -c 8 "$TEMP/raw")" accepted 'chunk extension and trailer body'
+answer "${CHUNKED}5\r\nhelloXX0\r\n\r\n" 400 'chunk data without CRLF'
+answer "${CHUNKED};x\r\nX: y\r\n\r\n" 400 'empty chunk size'
+answer "${CHUNKED}11\r\n" 413 'chunk size over the body limit'
+answer "${CHUNKED}10000000000000000\r\n" 400 'overflowing chunk size'
+answer "${CHUNKED}1;$(printf '%8200s' '' | tr ' ' a)\r\na\r\n0\r\n\r\n" 400 'chunk size line over 8 KiB'
+answer "${CHUNKED}5\r\nhello\r\n0\r\nnot a field\r\n\r\n" 400 'malformed trailer'
 # The app's Transfer-Encoding never reaches the wire: each response carries
 # only the host's framing (Content-Length, none, or a close-delimited stream).
 framed() {

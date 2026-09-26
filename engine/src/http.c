@@ -16,6 +16,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #include "filebody.h"
+#include "http1.h"
 #include "loop.h"
 #include "modules.h"
 #define AJO_HTTP_HEAD_CAP 16384
@@ -30,11 +31,9 @@
 #define AJO_HTTP_SWEEP_MAX_MS 10000
 typedef enum { AJO_READ_HEAD, AJO_READ_BODY, AJO_HANDLER, AJO_WRITE, AJO_STREAM } AjoHttpState;
 typedef enum { AJO_BODY_NONE, AJO_BODY_LENGTH, AJO_BODY_CHUNKED } AjoBodyKind;
-typedef enum { AJO_CHUNK_SIZE, AJO_CHUNK_DATA, AJO_CHUNK_CRLF, AJO_CHUNK_TRAILER } AjoChunkState;
 typedef struct AjoHttpServer AjoHttpServer;
 typedef struct AjoHttpConnection AjoHttpConnection;
 typedef struct { char *name, *value; } AjoHeader;
-typedef struct { uint8_t *data; size_t length, capacity; } AjoBuffer;
 struct AjoHttpServer {
 	AjoLoop *loop; JSContext *ctx; int fd, closing, reserve_fd;
 	int64_t idle_ms, request_ms, warned_at; JSValue handler, ref, sweep;
@@ -42,9 +41,9 @@ struct AjoHttpServer {
 struct AjoHttpConnection {
 	AjoHttpServer *server; AjoHttpConnection *next; int fd, watching;
 	int64_t active_at, request_at;
-	AjoHttpState state; AjoBodyKind body_kind; AjoChunkState chunk_state;
+	AjoHttpState state; AjoBodyKind body_kind; AjoChunk chunk;
 	int close_after, head_method, response_ready, body_called, body_done, streaming, writer_closed;
-	char remote[NI_MAXHOST], head[AJO_HTTP_HEAD_CAP + 1]; size_t head_length, body_expected, body_seen, chunk_left, body_limit;
+	char remote[NI_MAXHOST], head[AJO_HTTP_HEAD_CAP + 1]; size_t head_length, body_expected, body_seen, body_limit;
 	uint8_t *body, *write; size_t body_length, body_capacity, write_length, write_offset;
 	int file_fd, file_fallback; off_t file_offset; size_t file_remaining;
 	JSValue ref, request, pending, settled[2], body_promise, body_resolve, body_reject;
@@ -52,23 +51,6 @@ struct AjoHttpConnection {
 static JSClassID ajo_http_ref_class; static const JSClassDef ajo_http_ref_definition = { "AjoHttpRef", NULL, NULL, NULL, NULL };
 static void ajo_connection_ready(AjoLoop *, int, int, void *);
 static void ajo_connection_close(AjoHttpConnection *connection); static int ajo_connection_drive(AjoHttpConnection *connection); static void ajo_server_stop(void *opaque);
-static int ajo_buffer_add(AjoBuffer *buffer, const void *data, size_t length) {
-	size_t capacity; uint8_t *bytes;
-	if (length > SIZE_MAX - buffer->length) return -1;
-	if (buffer->length + length > buffer->capacity) {
-		capacity = buffer->capacity ? buffer->capacity : 256;
-		while (capacity < buffer->length + length) { if (capacity > SIZE_MAX / 2) { capacity = buffer->length + length; break; } capacity *= 2; }
-		bytes = realloc(buffer->data, capacity); if (!bytes) return -1;
-		buffer->data = bytes; buffer->capacity = capacity;
-	}
-	memcpy(buffer->data + buffer->length, data, length); buffer->length += length;
-	return 0; }
-static int ajo_buffer_text(AjoBuffer *buffer, const char *text) { return ajo_buffer_add(buffer, text, strlen(text)); }
-static int ajo_token_char(unsigned char byte) { return byte > 32 && byte < 127 && !strchr("()<>@,;:\\\"/[]?={}\t", byte); }
-static int ajo_token(const char *text) {
-	const unsigned char *at = (const unsigned char *)text; if (!*at) return 0;
-	while (*at) if (!ajo_token_char(*at++)) return 0;
-	return 1; }
 static int ajo_has_token(const char *value, const char *wanted) {
 	while (*value) {
 		const char *end; size_t length; while (*value == ' ' || *value == '\t' || *value == ',') value++;
@@ -222,10 +204,6 @@ static void ajo_body_complete(AjoHttpConnection *connection) {
 		}
 	}
 	if (connection->response_ready) connection->state = AJO_WRITE; }
-static ssize_t ajo_crlf(const char *bytes, size_t length) {
-	size_t index;
-	for (index = 0; index + 1 < length; index++) if (bytes[index] == '\r' && bytes[index + 1] == '\n') return (ssize_t)index;
-	return -1; }
 static void ajo_consume(AjoHttpConnection *connection, size_t length) {
 	memmove(connection->head, connection->head + length, connection->head_length - length); connection->head_length -= length; }
 static int ajo_body_drive(AjoHttpConnection *connection) {
@@ -237,34 +215,16 @@ static int ajo_body_drive(AjoHttpConnection *connection) {
 			ajo_consume(connection, take);
 			if (connection->body_seen == connection->body_expected) ajo_body_complete(connection);
 			else return 0;
-		} else if (connection->chunk_state == AJO_CHUNK_SIZE) {
-			ssize_t end = ajo_crlf(connection->head, connection->head_length); size_t index, size = 0;
-			if (end < 0) { if (connection->head_length > AJO_HTTP_CHUNK_LINE_CAP) goto malformed; return 0; }
-			if (!end || (size_t)end > AJO_HTTP_CHUNK_LINE_CAP) goto malformed;
-			for (index = 0; index < (size_t)end && connection->head[index] != ';'; index++) {
-				int digit = connection->head[index] >= '0' && connection->head[index] <= '9' ? connection->head[index] - '0' :
-					connection->head[index] >= 'a' && connection->head[index] <= 'f' ? connection->head[index] - 'a' + 10 :
-					connection->head[index] >= 'A' && connection->head[index] <= 'F' ? connection->head[index] - 'A' + 10 : -1;
-				if (digit < 0 || size > (SIZE_MAX - (size_t)digit) / 16) goto malformed;
-				size = size * 16 + (size_t)digit;
-			}
-			if (!index) goto malformed;
-			ajo_consume(connection, (size_t)end + 2); connection->chunk_left = size;
-			connection->chunk_state = size ? AJO_CHUNK_DATA : AJO_CHUNK_TRAILER;
-		} else if (connection->chunk_state == AJO_CHUNK_DATA) {
-			size_t take = connection->head_length < connection->chunk_left ? connection->head_length : connection->chunk_left;
-			if (take && ajo_body_add(connection, (uint8_t *)connection->head, take) < 0) return 0;
-			ajo_consume(connection, take); connection->chunk_left -= take;
-			if (connection->chunk_left) { return 0; } connection->chunk_state = AJO_CHUNK_CRLF;
-		} else if (connection->chunk_state == AJO_CHUNK_CRLF) {
-			if (connection->head_length < 2) return 0;
-			if (connection->head[0] != '\r' || connection->head[1] != '\n') goto malformed;
-			ajo_consume(connection, 2); connection->chunk_state = AJO_CHUNK_SIZE;
 		} else {
-			ssize_t end = ajo_crlf(connection->head, connection->head_length);
-			if (end < 0) { if (connection->head_length == AJO_HTTP_HEAD_CAP) goto malformed; return 0; }
-			ajo_consume(connection, (size_t)end + 2);
-			if (!end) ajo_body_complete(connection);
+			size_t used; AjoChunkStep step = ajo_chunk_step(&connection->chunk, (uint8_t *)connection->head, connection->head_length, AJO_HTTP_CHUNK_LINE_CAP, &used);
+			if (step == AJO_STEP_MORE) return 0;
+			if (step == AJO_STEP_MALFORMED) goto malformed;
+			if (step == AJO_STEP_DATA && ajo_body_add(connection, (uint8_t *)connection->head, used) < 0) return 0;
+			ajo_consume(connection, used);
+			if (step == AJO_STEP_DONE) ajo_body_complete(connection);
+			/* A chunk the body limit cannot hold is refused at its size line, before its data. */
+			if (step == AJO_STEP_FRAME && connection->body_called && connection->chunk.left > connection->body_limit - connection->body_seen) {
+				ajo_body_reject(connection, 413); return 0; }
 		}
 	}
 	return 0;
@@ -330,12 +290,12 @@ static int ajo_header_line(AjoHttpConnection *connection, AjoBuffer *output,
 	if (JS_IsArray(value) && JS_GetLength(ctx, value, &length) < 0) return -1;
 	for (index = 0; index < length; index++) {
 		JSValue item = JS_IsArray(value) ? JS_GetPropertyInt64(ctx, value, index) : JS_DupValue(ctx, value);
-		const char *text; size_t size, at; int failed = 0;
+		const char *text; size_t size; int failed;
 		if (JS_IsException(item)) return -1;
 		if (!JS_IsString(item)) { JS_FreeValue(ctx, item); JS_ThrowTypeError(ctx, "response header values must be strings"); return -1; }
 		text = JS_ToCStringLen(ctx, &size, item);
 		if (!text) { JS_FreeValue(ctx, item); return -1; }
-		for (at = 0; at < size; at++) if (((unsigned char)text[at] < 32 && text[at] != '\t') || text[at] == 127) failed = 1;
+		failed = !ajo_http_field(text, size, 1);
 		if (!failed && is_connection && ajo_has_token(text, "close")) connection->close_after = 1;
 		if (!failed && emit && (ajo_buffer_text(output, name) < 0 || ajo_buffer_text(output, ": ") < 0 ||
 			ajo_buffer_add(output, text, size) < 0 || ajo_buffer_text(output, "\r\n") < 0)) failed = 1;
@@ -375,7 +335,7 @@ static int ajo_response(AjoHttpConnection *connection, JSValueConst response) { 
 			value = JS_GetProperty(ctx, headers, properties[index].atom);
 			is_connection = !strcasecmp(name, "connection"); reserved = !strcasecmp(name, "content-length") || !strcasecmp(name, "transfer-encoding") || is_connection || (stream &&
 				(!strcasecmp(name, "content-type") || !strcasecmp(name, "cache-control") || !strcasecmp(name, "x-accel-buffering")));
-			if (!ajo_token(name) || JS_IsException(value) || ajo_header_line(connection, &output, name, value,
+			if (!ajo_http_token(name) || JS_IsException(value) || ajo_header_line(connection, &output, name, value,
 				!reserved, is_connection) < 0) { JS_FreeValue(ctx, value); JS_FreeCString(ctx, name); goto failed; }
 			JS_FreeValue(ctx, value); JS_FreeCString(ctx, name);
 		}
@@ -456,10 +416,6 @@ static JSValue ajo_headers_object(JSContext *ctx, AjoHeader *headers, size_t cou
 		if (JS_IsException(value) || ajo_set(ctx, object, headers[index].name, value) < 0) { JS_FreeValue(ctx, object); return JS_EXCEPTION; }
 	}
 	return object; }
-static int ajo_decimal(const char *text, size_t *number) {
-	size_t value = 0; if (!*text) return -1;
-	for (; *text; text++) { unsigned digit = (unsigned)(*text - '0'); if (digit > 9 || value > (SIZE_MAX - digit) / 10) return -1; value = value * 10 + digit; }
-	*number = value; return 0; }
 static int ajo_dispatch(AjoHttpConnection *connection) {
 	JSContext *ctx = connection->server->ctx; JSValue result, then;
 	result = JS_Call(ctx, connection->server->handler, JS_UNDEFINED, 1, (JSValueConst *)&connection->request); /* Owns result. */
@@ -484,17 +440,16 @@ static int ajo_parse_head(AjoHttpConnection *connection) {
 	if (!request_end || request_end > connection->head + marker) { goto malformed; } *request_end = 0; method = connection->head;
 	space = strchr(method, ' '); if (!space) { goto malformed; } *space++ = 0; target = space; space = strchr(target, ' ');
 	if (!space) { goto malformed; } *space++ = 0; version = space;
-	if (!ajo_token(method) || !*target || strcmp(version, "HTTP/1.1") || strchr(version, ' ')) goto malformed;
-	for (cursor = target; *cursor; cursor++) if ((unsigned char)*cursor < 32 || *cursor == 127) goto malformed;
+	if (!ajo_http_token(method) || !*target || !ajo_http_field(target, strlen(target), 0) || strcmp(version, "HTTP/1.1")) goto malformed;
 	for (cursor = request_end + 2; cursor < connection->head + marker; cursor = next + 2) {
 		char *colon; next = strstr(cursor, "\r\n"); if (!next || next > connection->head + marker) { goto malformed; } *next = 0;
 		colon = strchr(cursor, ':'); if (!colon || colon == cursor) { goto malformed; } *colon++ = 0;
-		for (space = cursor; *space; space++) { if (*space >= 'A' && *space <= 'Z') *space += 'a' - 'A'; if (!ajo_token_char((unsigned char)*space)) goto malformed; }
+		for (space = cursor; *space; space++) { if (*space >= 'A' && *space <= 'Z') *space += 'a' - 'A'; if (!ajo_http_token_char((unsigned char)*space)) goto malformed; }
 		while (*colon == ' ' || *colon == '\t') { colon++; } space = colon + strlen(colon); while (space > colon && (space[-1] == ' ' || space[-1] == '\t')) { *--space = 0; }
-		for (space = colon; *space; space++) if (((unsigned char)*space < 32 && *space != '\t') || *space == 127) goto malformed;
+		if (!ajo_http_field(colon, strlen(colon), 1)) goto malformed;
 		if (count == AJO_HTTP_HEADER_CAP) { free(headers); return ajo_hard_error(connection, 431); }
 		{ AjoHeader *grown = realloc(headers, (count + 1) * sizeof(*headers)); if (!grown) { goto memory; } headers = grown; headers[count++] = (AjoHeader){cursor, colon}; }
-		if (!strcmp(cursor, "content-length")) { if (content_length++ || ajo_decimal(colon, &connection->body_expected) < 0) goto malformed; }
+		if (!strcmp(cursor, "content-length")) { if (content_length++ || ajo_http_decimal(colon, colon + strlen(colon), &connection->body_expected) < 0) goto malformed; }
 		else if (!strcmp(cursor, "transfer-encoding")) { if (transfer++ || strcasecmp(colon, "chunked")) goto malformed; }
 		else if (!strcmp(cursor, "host")) host++;
 		else if (!strcmp(cursor, "connection") && ajo_has_token(colon, "close")) connection->close_after = 1;
@@ -503,7 +458,7 @@ static int ajo_parse_head(AjoHttpConnection *connection) {
 	if (host != 1) goto malformed;
 	if (content_length && transfer) goto malformed;
 	connection->body_kind = transfer ? AJO_BODY_CHUNKED : content_length ? AJO_BODY_LENGTH : AJO_BODY_NONE;
-	connection->chunk_state = AJO_CHUNK_SIZE; connection->body_done = connection->body_kind == AJO_BODY_NONE ||
+	connection->chunk = (AjoChunk){AJO_CHUNK_SIZE, 0}; connection->body_done = connection->body_kind == AJO_BODY_NONE ||
 		(connection->body_kind == AJO_BODY_LENGTH && !connection->body_expected); connection->head_method = !strcmp(method, "HEAD");
 	connection->request = JS_NewObject(ctx); header_object = ajo_headers_object(ctx, headers, count); target_value = JS_NewString(ctx, target); query = strchr(target, '?');
 	if (query) *query++ = 0;
@@ -527,7 +482,7 @@ static void ajo_next_request(AjoHttpConnection *connection) {
 	connection->request_at = ajo_loop_now();
 	connection->state = AJO_READ_HEAD; connection->body_kind = AJO_BODY_NONE; connection->close_after = connection->head_method = 0;
 	connection->response_ready = connection->body_called = connection->body_done = connection->streaming = connection->writer_closed = 0;
-	connection->body_expected = connection->body_seen = connection->chunk_left = connection->body_limit = connection->write_length = connection->write_offset = 0; }
+	connection->body_expected = connection->body_seen = connection->body_limit = connection->write_length = connection->write_offset = 0; }
 static int ajo_connection_drive(AjoHttpConnection *connection) {
 	if (connection->state == AJO_READ_HEAD && ajo_parse_head(connection) < 0) return -1;
 	if (connection->state == AJO_READ_BODY && ajo_body_drive(connection) < 0) return -1;

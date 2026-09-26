@@ -11,6 +11,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "filebody.h"
+#include "http1.h"
 #include "modules.h"
 typedef struct { const char *extension, *type; } AjoMime;
 static const AjoMime ajo_mimes[] = {
@@ -47,8 +48,7 @@ static int ajo_decode(char *output, const char *input) {
 		if (*input != '%') *output++ = *input++;
 		else {
 			int high, low; if (!input[1] || !input[2]) return -1;
-			high = input[1] >= '0' && input[1] <= '9' ? input[1] - '0' : (input[1] | 32) >= 'a' && (input[1] | 32) <= 'f' ? (input[1] | 32) - 'a' + 10 : -1;
-			low = input[2] >= '0' && input[2] <= '9' ? input[2] - '0' : (input[2] | 32) >= 'a' && (input[2] | 32) <= 'f' ? (input[2] | 32) - 'a' + 10 : -1;
+			high = ajo_http_hex(input[1]); low = ajo_http_hex(input[2]);
 			if (high < 0 || low < 0 || !(high * 16 + low)) return -1;
 			*output++ = (char)(high * 16 + low); input += 3;
 		}
@@ -73,21 +73,17 @@ static int ajo_etag_match(const char *text, const char *etag) {
 		text = *end ? end + 1 : end;
 	}
 	return 0; }
-static int ajo_number(const char *start, const char *end, size_t *value) {
-	size_t number = 0; if (start == end) return -1;
-	for (; start < end; start++) { unsigned digit = (unsigned)(*start - '0'); if (digit > 9 || number > (SIZE_MAX - digit) / 10) return -1; number = number * 10 + digit; }
-	*value = number; return 0; }
 static int ajo_range(const char *text, size_t size, size_t *start, size_t *end) {
 	const char *dash; size_t first, last;
 	if (strncmp(text, "bytes=", 6) || strchr(text + 6, ',')) return 0;
 	text += 6; dash = strchr(text, '-'); if (!dash || strchr(dash + 1, '-')) return 0;
 	if (dash == text) {
-		if (ajo_number(dash + 1, text + strlen(text), &last) < 0) return 0;
+		if (ajo_http_decimal(dash + 1, text + strlen(text), &last) < 0) return 0;
 		if (!last || !size) { return 2; } *start = last >= size ? 0 : size - last; *end = size - 1; return 1;
 	}
-	if (ajo_number(text, dash, &first) < 0) return 0;
+	if (ajo_http_decimal(text, dash, &first) < 0) return 0;
 	if (!dash[1]) last = size ? size - 1 : 0;
-	else if (ajo_number(dash + 1, text + strlen(text), &last) < 0 || last < first) return 0;
+	else if (ajo_http_decimal(dash + 1, text + strlen(text), &last) < 0 || last < first) return 0;
 	if (first >= size) { return 2; } *start = first; *end = last >= size ? size - 1 : last; return 1; }
 static char *ajo_static_fd_path(int fd) {
 	char descriptor[64]; int length;

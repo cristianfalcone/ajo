@@ -10,7 +10,11 @@ if (app.argv[0] === 'bad-ca') {
 		console.log('tls-error', error.code === 'ETLS')
 	}
 } else if (app.argv[0] === 'chunked') {
-	console.log('chunked', await (await fetch(`http://${host}:18946/`)).text())
+	try {
+		console.log('chunked', await (await fetch(`http://${host}:18946/`, { maxBody: 16 })).text())
+	} catch (error) {
+		console.log('chunked', error.code)
+	}
 } else if (app.argv[0] === 'proxy') {
 	// A proxy copies every upstream header, including the upstream's chunked framing.
 	const server = serve({ host, port: 18947 }, async () => {

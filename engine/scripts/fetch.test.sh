@@ -67,17 +67,22 @@ env -u AJO_CA_FILE timeout 15 "$ENGINE" "$TRANSPORT" bad-ca > "$TEMP/bad.out" 2>
 printf 'tls-error true\n' > "$TEMP/bad.expected"
 expect_output "$TEMP/bad.expected" "$TEMP/bad.out" "$TEMP/bad.err" 'untrusted TLS'
 
-printf 'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n6\r\nhello \r\n5\r\nworld\r\n0\r\n\r\n' > "$TEMP/chunk.response"
 if nc -h 2>&1 | grep -q -- '-p PORT'; then NC_PORT=1; else NC_PORT=0; fi
-(
-	for _ in 1 2 3; do
-		if [ "$NC_PORT" -eq 1 ]; then nc -l -p 18946 < "$TEMP/chunk.response"
-		else nc -l 18946 < "$TEMP/chunk.response"
-		fi
-	done
-) > "$TEMP/chunk.server.out" 2> "$TEMP/chunk.server.err" & CHUNK_PID=$!
-wait_port 18946
-sleep 0.1
+# upstream RESPONSE CONNECTIONS: serve RESPONSE (printf %b escapes) on port
+# 18946 to CONNECTIONS connections in turn, the first being wait_port's probe.
+upstream() {
+	printf '%b' "$1" > "$TEMP/chunk.response"
+	(
+		for _ in $(seq 1 "$2"); do
+			if [ "$NC_PORT" -eq 1 ]; then nc -l -p 18946 < "$TEMP/chunk.response"
+			else nc -l 18946 < "$TEMP/chunk.response"
+			fi
+		done
+	) > "$TEMP/chunk.server.out" 2> "$TEMP/chunk.server.err" & CHUNK_PID=$!
+	wait_port 18946
+	sleep 0.1
+}
+upstream 'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n6\r\nhello \r\n5\r\nworld\r\n0\r\n\r\n' 3
 timeout 15 "$ENGINE" "$TRANSPORT" chunked > "$TEMP/chunk.out" 2> "$TEMP/chunk.err" || fail 'chunked run failed'
 printf 'chunked hello world\n' > "$TEMP/chunk.expected"
 expect_output "$TEMP/chunk.expected" "$TEMP/chunk.out" "$TEMP/chunk.err" 'chunked response'
@@ -92,4 +97,26 @@ printf 'HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 11\r\n\r\nhello 
 [ -s "$TEMP/proxy.raw" ] || fail 'proxy response was empty'
 cmp -s "$TEMP/proxy.raw-expected" "$TEMP/proxy.raw" || fail 'proxy response framing deviated'
 if ! wait "$CHUNK_PID"; then fail 'chunked server failed'; fi
+# framing RESPONSE EXPECTED LABEL: one fetch (maxBody 16) of RESPONSE prints
+# its body or its error code.
+framing() {
+	upstream "$1" 2
+	timeout 15 "$ENGINE" "$TRANSPORT" chunked > "$TEMP/chunk.out" 2> "$TEMP/chunk.err" || fail "$3 run failed"
+	printf 'chunked %s\n' "$2" > "$TEMP/chunk.expected"
+	expect_output "$TEMP/chunk.expected" "$TEMP/chunk.out" "$TEMP/chunk.err" "$3"
+	if wait "$CHUNK_PID"; then :; fi
+}
+CHUNKED='HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n'
+framing "${CHUNKED}5;name=value\r\nhello\r\n0\r\nX-Trailer: t\r\n\r\n" hello 'chunk extension and trailer'
+framing "${CHUNKED}5\r\nhelloXX0\r\n\r\n" EPROTO 'chunk data without CRLF'
+framing "${CHUNKED};x\r\nX: y\r\n\r\n" EPROTO 'empty chunk size'
+framing "${CHUNKED}10000000000000000\r\n" EPROTO 'overflowing chunk size'
+framing "${CHUNKED}11\r\n" EBODYLIMIT 'chunk size over maxBody'
+framing "${CHUNKED}5\r\nhello\r\n0\r\nnot a field\r\n\r\n" EPROTO 'malformed trailer'
+framing 'HTTP/1.1 200 OK\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n' EPROTO 'Content-Length with Transfer-Encoding'
+framing 'HTTP/1.1 200 OK\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\nx' EPROTO 'duplicate Content-Length'
+framing 'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n' EPROTO 'duplicate Transfer-Encoding'
+framing 'HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\n\r\n0\r\n\r\n' EPROTO 'Transfer-Encoding other than chunked'
+framing 'HTTP/1.1 200 OK\r\nContent-Length: 1\r\n folded\r\n\r\nx' EPROTO 'obs-fold header line'
+framing 'HTTP/1.1 200 OK\r\nContent-Length: 1\r\nX: a\nY: b\r\n\r\nx' EPROTO 'bare LF in a header line'
 echo '[ajo] fetch tests passed'
