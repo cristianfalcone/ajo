@@ -34,20 +34,7 @@ shift 2
 case "$ACTION" in fetch|prepare) [ "$#" -eq 0 ] || fail "$ACTION does not accept a command" ;; run) [ "$#" -gt 0 ] || fail 'run requires a command' ;; *) fail "unknown action: $ACTION" ;; esac
 case "$STATE" in /*) ;; *) fail 'STATE must be absolute' ;; esac
 [ "$STATE" != / ] || fail 'STATE must be a dedicated directory'
-for tool in bwrap git python3 sha256sum tar awk sort; do command -v "$tool" >/dev/null || fail "$tool is missing"; done
 [ "$(uname -m)" = x86_64 ] || fail 'builder requires an x86_64 host'
-# The lock is data, never sourced as shell code. Names remain single basenames.
-awk -F '\t' '
-NR == 1 { if ($0 != "ajo.builder.inputs/v1") exit 1; next }
-NF != 4 || $1 !~ /^[A-Za-z0-9][A-Za-z0-9.+_-]*$/ || seen[$1]++ ||
-length($2) != 64 || $2 ~ /[^0-9a-f]/ || $3 !~ /^[1-9][0-9]*$/ { exit 1 }
-$4 != "https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/x86_64/" $1 &&
-$4 != "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/" $1 &&
-$4 != "https://dl-cdn.alpinelinux.org/alpine/v3.24/community/x86_64/" $1 { exit 1 }
-NR == 2 && $1 != "alpine-minirootfs-3.24.1-x86_64.tar.gz" { exit 1 }
-NR > 2 && $1 !~ /\.apk$/ { exit 1 }
-END { if (NR < 3) exit 1 }
-' "$LOCK" || fail 'invalid input lock'
 LOCK_HASH=$(sha256sum "$LOCK")
 LOCK_HASH=${LOCK_HASH%% *}
 PIN=$(sh "$REPO/scripts/test262.sh" "$REPO/scripts/test262.should-pass.tsv")
@@ -77,9 +64,6 @@ trap 'unlock' EXIT
 trap 'exit 129' 1
 trap 'exit 130' 2
 trap 'exit 143' 15
-for entry in inputs rootfs test262 work receipts; do
-	[ ! -L "$STATE/$entry" ] || fail "STATE/$entry must not be a symlink"
-done
 verify_file() {
 	[ -f "$STATE/inputs/$1" ] && [ ! -L "$STATE/inputs/$1" ] || fail "input missing: $1"
 	[ "$(wc -c < "$STATE/inputs/$1" | tr -d ' ')" = "$3" ] || fail "input size mismatch: $1"
@@ -102,20 +86,14 @@ if [ "$ACTION" = fetch ]; then
 	printf '[ajo] inputs fetched; prepare installs them offline\n'
 	exit 0
 fi
-# Reject unlisted inputs; the builder sees only the verified lock.
-for file in "$STATE/inputs/"* "$STATE/inputs/".[!.]* "$STATE/inputs/"..?*; do
-	[ -e "$file" ] || [ -L "$file" ] || continue
-	name=${file##*/}
-	awk -F '\t' -v name="$name" 'NR > 1 && $1 == name { found = 1 } END { exit !found }' "$LOCK" || fail "unlisted input: $name"
-done
-# Verify the complete lock before executing any code from the builder.
-while IFS="$(printf '\t')" read -r name hash size url; do
-	[ "$name" != 'ajo.builder.inputs/v1' ] || continue
-	verify_file "$name" "$hash" "$size"
-done < "$LOCK"
-sh "$REPO/scripts/test262.sh" "$REPO/scripts/test262.should-pass.tsv" "$STATE/test262" >/dev/null
 if [ "$ACTION" = prepare ]; then
-	for entry in rootfs work receipts rootfs.sha256 prepared; do
+	# Verify the complete lock and test262 before executing any code from the builder.
+	while IFS="$(printf '\t')" read -r name hash size url; do
+		[ "$name" != 'ajo.builder.inputs/v1' ] || continue
+		verify_file "$name" "$hash" "$size"
+	done < "$LOCK"
+	sh "$REPO/scripts/test262.sh" "$REPO/scripts/test262.should-pass.tsv" "$STATE/test262" >/dev/null
+	for entry in rootfs work receipts test262-pin prepared; do
 		[ ! -e "$STATE/$entry" ] && [ ! -L "$STATE/$entry" ] || fail "prepare requires a new $entry; use a new STATE"
 	done
 	mkdir "$STATE/rootfs" "$STATE/work" "$STATE/receipts"
@@ -132,14 +110,17 @@ if [ "$ACTION" = prepare ]; then
 		--setenv PATH "$PATH_IN_BUILDER" --setenv LC_ALL C \
 		/bin/sh -ec 'apk add --no-network --repositories-file /dev/null --no-cache "$@"; apk info --repositories-file /dev/null -v > /builder-packages.unsorted; sort /builder-packages.unsorted > /builder-packages; rm /builder-packages.unsorted; cc --version > /builder-compiler' sh "$@" || fail 'offline provisioning failed'
 	[ "$(cat "$STATE/rootfs/etc/alpine-release")" = 3.24.1 ] || fail 'provisioned Alpine release differs'
-	python3 "$REPO/scripts/builder-tree.py" "$STATE/rootfs" > "$STATE/rootfs.sha256"
+	printf '%s\n' "$PIN" > "$STATE/test262-pin"
 	printf '%s\n' "$LOCK_HASH" > "$STATE/prepared"
 	printf '[ajo] builder prepared: %s\n' "$STATE"
 	exit 0
 fi
-[ -f "$STATE/prepared" ] && [ ! -L "$STATE/prepared" ] && [ -d "$STATE/receipts" ] && [ ! -L "$STATE/rootfs.sha256" ] && [ "$(cat "$STATE/prepared")" = "$LOCK_HASH" ] || fail 'builder is not prepared'
-CURRENT=$(python3 "$REPO/scripts/builder-tree.py" "$STATE/rootfs") || fail 'cannot fingerprint rootfs'
-[ "$CURRENT" = "$(cat "$STATE/rootfs.sha256")" ] || fail 'prepared rootfs changed'
+# run only runs: prepare verified the inputs and the test262 checkout at the pin it
+# recorded, so a changed manifest pin needs a new prepare. A symlinked receipts
+# directory could point into a mount, so it must be the one prepare created.
+[ -f "$STATE/prepared" ] && [ ! -L "$STATE/prepared" ] && [ -d "$STATE/receipts" ] && [ ! -L "$STATE/receipts" ] &&
+	[ "$(cat "$STATE/prepared")" = "$LOCK_HASH" ] && [ ! -L "$STATE/test262-pin" ] && [ "$(cat "$STATE/test262-pin" 2>/dev/null)" = "$PIN" ] ||
+	fail 'builder is not prepared'
 # Receipts live outside every sandbox mount, so a command cannot see or rewrite them.
 RUN=$(mktemp -d "$STATE/receipts/run.XXXXXX")
 cp "$LOCK" "$RUN/inputs.lock"

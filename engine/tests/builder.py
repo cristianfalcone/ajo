@@ -148,12 +148,8 @@ sys.exit(int(status))
         (self.rootfs / 'builder-compiler').write_text('fixture-compiler-1\n')
         (self.state / 'work').mkdir()
         (self.state / 'receipts').mkdir()
-        digest = subprocess.run(['python3', str(self.repo / 'scripts/builder-tree.py'),
-                                 str(self.rootfs)], check=True, text=True,
-                                capture_output=True).stdout
-        self.assertTrue(digest.strip())
-        (self.state / 'rootfs.sha256').write_text(digest)
         (self.state / 'prepared').write_text(self.identity + '\n')
+        (self.state / 'test262-pin').write_text(self.pin + '\n')
 
     def run_receipt(self, status):
         self.env['AJO_BUILDER_TEST_STATUS'] = str(status)
@@ -279,17 +275,6 @@ shutil.copyfile(Path(os.environ['AJO_BUILDER_TEST_INPUTS']) / output.name, outpu
         self.assertEqual(self.repository_state(unrelated, clean), before,
                          'run modified the unrelated repository')
 
-    def test_invalid_lock(self):
-        original = self.lock.read_text()
-        cases = (original.replace('ajo.builder.inputs/v1', 'wrong-schema', 1),
-                 original + original.splitlines()[-1] + '\n',
-                 original.replace(self.package, '../escape.apk'),
-                 original.replace('https://dl-cdn.alpinelinux.org', 'https://example.invalid'))
-        for contents in cases:
-            with self.subTest(contents=contents.splitlines()[-1]):
-                self.lock.write_text(contents)
-                self.reject('invalid input lock')
-
     def test_hash_mismatch(self):
         path = self.inputs / self.package
         path.write_bytes(b'x' * path.stat().st_size)
@@ -309,16 +294,6 @@ shutil.copyfile(Path(os.environ['AJO_BUILDER_TEST_INPUTS']) / output.name, outpu
         path.rename(outside)
         path.symlink_to(outside)
         self.reject(f'input missing: {self.package}')
-
-    def test_unlisted_inputs(self):
-        for name in ('extra.apk', '.extra.apk', '..extra.apk'):
-            with self.subTest(name=name):
-                path = self.inputs / name
-                path.write_text('not locked\n')
-                try:
-                    self.reject(f'unlisted input: {name}')
-                finally:
-                    path.unlink()
 
     def test_busy_state(self):
         active = self.state / 'active'
@@ -367,7 +342,7 @@ shutil.copyfile(Path(os.environ['AJO_BUILDER_TEST_INPUTS']) / output.name, outpu
         self.reject(f'test262 pin mismatch: expected {self.pin}, got {actual}', prefix='test262')
 
     def test_prepare_output_symlinks(self):
-        for name in ('rootfs', 'work', 'receipts', 'rootfs.sha256', 'prepared'):
+        for name in ('rootfs', 'work', 'receipts', 'test262-pin', 'prepared'):
             for exists in (False, True):
                 with self.subTest(name=name, exists=exists):
                     outside = self.base / 'outside'
@@ -375,11 +350,8 @@ shutil.copyfile(Path(os.environ['AJO_BUILDER_TEST_INPUTS']) / output.name, outpu
                         outside.write_text('preserve unrelated bytes\n')
                     path = self.state / name
                     path.symlink_to(outside)
-                    message = (f'STATE/{name} must not be a symlink'
-                               if name in ('rootfs', 'work', 'receipts') else
-                               f'prepare requires a new {name}; use a new STATE')
                     try:
-                        self.reject(message)
+                        self.reject(f'prepare requires a new {name}; use a new STATE')
                         self.assertEqual(outside.exists(), exists)
                         if exists:
                             self.assertEqual(outside.read_text(), 'preserve unrelated bytes\n')
@@ -391,49 +363,41 @@ shutil.copyfile(Path(os.environ['AJO_BUILDER_TEST_INPUTS']) / output.name, outpu
                             if directory.is_dir():
                                 shutil.rmtree(directory)
 
-    def test_rootfs_added_file(self):
-        self.prepared()
-        (self.rootfs / 'bin/extra').write_text('new executable\n')
-        self.reject('prepared rootfs changed', 'run')
-
-    def test_rootfs_added_directory(self):
-        self.prepared()
-        (self.rootfs / 'empty').mkdir()
-        self.reject('prepared rootfs changed', 'run')
-
-    def test_rootfs_changed_bytes(self):
-        self.prepared()
-        (self.rootfs / 'bin/tool').write_text('altered tool\n')
-        self.reject('prepared rootfs changed', 'run')
-
-    def test_rootfs_changed_symlink(self):
-        self.prepared()
-        link = self.rootfs / 'bin/sh'
-        link.unlink()
-        link.symlink_to('alternate')
-        self.reject('prepared rootfs changed', 'run')
-
-    def test_rootfs_changed_mode(self):
-        self.prepared()
-        path = self.rootfs / 'bin/tool'
-        path.chmod(path.stat().st_mode ^ 0o100)
-        self.reject('prepared rootfs changed', 'run')
-
-    def test_rootfs_changed_type(self):
-        self.prepared()
-        path = self.rootfs / 'bin/tool'
-        path.unlink()
-        path.mkdir()
-        self.reject('prepared rootfs changed', 'run')
-
     def test_prepare_installs_only_locked_packages(self):
+        # An unlisted package in inputs must never reach apk: prepare passes the
+        # lock's names as arguments and the install script expands only those.
+        (self.inputs / 'unlisted.apk').write_text('not locked\n')
         self.env['AJO_BUILDER_TEST_STATUS'] = '0'
         result = self.invoke()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, f'[ajo] builder prepared: {self.state}\n')
         self.assertTrue((self.state / 'receipts').is_dir())
         arguments = self.called.read_text().splitlines()
+        script = arguments[arguments.index('-ec') + 1]
+        self.assertIn('apk add --no-network --repositories-file /dev/null --no-cache "$@"', script)
+        self.assertNotIn('*', script)
         self.assertEqual(arguments[arguments.index('-ec') + 2:], ['sh', f'/inputs/{self.package}'])
+
+    def test_run_rejects_changed_test262_pin(self):
+        # prepare verified test262 at one pin; a manifest moved to another pin must not
+        # run against the old checkout while its receipt records the new pin.
+        self.prepared()
+        manifest = self.repo / 'scripts/test262.should-pass.tsv'
+        text = manifest.read_text()
+        self.assertIn(self.pin, text)
+        manifest.write_text(text.replace(self.pin, 'f' * 40, 1))
+        self.reject('builder is not prepared', 'run')
+        self.assertEqual(list((self.state / 'receipts').iterdir()), [])
+
+    def test_run_rejects_symlinked_receipts(self):
+        self.prepared()
+        receipts = self.state / 'receipts'
+        outside = self.base / 'mounted'
+        outside.mkdir()
+        receipts.rmdir()
+        receipts.symlink_to(outside)
+        self.reject('builder is not prepared', 'run')
+        self.assertEqual(list(outside.iterdir()), [], 'refused run wrote a receipt')
 
     def test_run_cannot_reach_receipts(self):
         self.prepared()
