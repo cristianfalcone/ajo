@@ -1,7 +1,11 @@
 #!/bin/sh
 . "$(dirname -- "$0")/harness.sh"
+if "$ENGINE" > "$TEMP/usage.out" 2> "$TEMP/usage.err"; then fail 'engine without an artifact exited zero'; else STATUS=$?; fi
+equal "$STATUS" 1 'engine without an artifact exit status'
+equal "$(cat "$TEMP/usage.err")" 'usage: ajo-engine <artifact-dir> [args...]' 'engine usage text'
+[ ! -s "$TEMP/usage.out" ] || fail 'engine usage wrote stdout'
 for FIXTURE in reject handled pool; do
-	"$COMPILER" "$REPO/tests/fixtures/rejection/$FIXTURE.js" "$TEMP/$FIXTURE" || fail "$FIXTURE compile failed"
+	seal "$TEMP/$FIXTURE" runtime:net "rejection/$FIXTURE.js" || fail "$FIXTURE compile failed"
 done
 "$COMPILER" --input "$REPO/tests/fixtures/strip/descriptor.json" \
 	--output "$TEMP/stripped-stack" || fail 'stripped stack fixture compile failed'

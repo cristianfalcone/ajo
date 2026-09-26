@@ -9,7 +9,7 @@ ajo-server and remain necessary.
 ## Enforced interfaces
 
 - **Artifacts:** exact schema and engine pin, declared capabilities, bounded
-  metadata, feature evidence and verified files. Bytecode chunks are hashed
+  metadata, feature states and verified files. Bytecode chunks are hashed
   again at the read used for execution. Missing required environment or data
   roots reject startup. See the [format contract](artifact.md).
 - **Filesystem:** declared roots are validated at startup. Native path-taking

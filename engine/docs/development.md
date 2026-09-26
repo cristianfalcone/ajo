@@ -122,7 +122,7 @@ host to prepare the exact tarballs (the npm JSON interface is versioned):
 
 ```sh
 python3 scripts/npm.py \
-  "$BUILDER/work/dist/ajo-engine-quickjs-ng-0.16.1-bc27.tar.gz" \
+  "$BUILDER/work/dist/ajo-engine-quickjs-ng-0.16.1-bc27-2.tar.gz" \
   "$BUILDER/receipts/run.RECEIPT" \
   "$PWD/dist/npm-0.1.0"
 ```
@@ -204,11 +204,14 @@ prepared dedicated environment.
 | Consumer acceptance | Fresh ajo-kit demo and ajo-server admin/backup artifacts through their own harnesses |
 
 The suites source `scripts/harness.sh` for the built pair, a private temporary
-directory, child cleanup and the shared assertions. Fixtures live in
-`tests/fixtures/<subject>/`. `fixtures.test.sh` compiles each `<name>.js` that
-has a `<name>.out`, runs it with the variables in an optional `<name>.env`, and
-requires exactly that stdout and an empty stderr. The other suites own fixtures
-that need a descriptor, arguments or a peer process.
+directory, child cleanup, the shared assertions and the descriptor helpers:
+the compiler accepts only a descriptor, so `seal` copies fixtures into a
+temporary module directory and compiles them through one. Fixtures live in
+`tests/fixtures/<subject>/`. `fixtures.test.sh` seals each `<name>.js` that
+has a `<name>.out` with the other `.js` files of its subject, runs it with the
+variables in an optional `<name>.env`, and requires exactly that stdout and an
+empty stderr. The other suites own fixtures that need roots, pipes, arguments
+or a peer process.
 
 `upstream.sh`, `gate2a.sh` and the builder share the manifest-pin and
 clean-checkout validation in `scripts/test262.sh`. Gate 2A also runs its

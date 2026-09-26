@@ -2,7 +2,7 @@
 . "$(dirname -- "$0")/harness.sh"
 count() { awk -v line="$2" '$0 == line { count++ } END { print count + 0 }' "$1"; }
 ARTIFACT="$TEMP/artifact" OUT="$TEMP/stdout" ERR="$TEMP/stderr"
-"$COMPILER" "$REPO/tests/fixtures/lifecycle/app.js" "$ARTIFACT" || fail 'fixture compile failed'
+seal "$ARTIFACT" '' lifecycle/app.js || fail 'fixture compile failed'
 AJO_TEST_VAR=hello "$ENGINE" "$ARTIFACT" first second > "$OUT" 2> "$ERR" & PID=$!
 wait_line "$OUT" listening "$PID" 'clean startup'
 equal "$(count "$OUT" 'root true')" 1 'app.root was not a present string'
@@ -41,5 +41,5 @@ if wait "$CURL_PID" 2>/dev/null; then :; fi
 equal "$(count "$OUT" 'shutdown ok')" 1 'deadline shutdown callback did not run exactly once'
 if AJO_DATA="$TEMP/missing" "$ENGINE" "$ARTIFACT" > "$OUT" 2> "$ERR"; then STATUS=0; else STATUS=$?; fi
 equal "$STATUS" 1 'invalid AJO_DATA exit status'
-equal "$(count "$ERR" '[ajo] [error] InternalError: AJO_DATA must name an existing directory')" 1 'invalid AJO_DATA message'
+equal "$(count "$ERR" '[ajo] [error] AJO_DATA must name an existing directory')" 1 'invalid AJO_DATA message'
 echo '[ajo] lifecycle PASS'

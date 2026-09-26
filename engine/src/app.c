@@ -11,10 +11,10 @@
 #include "modules.h"
 
 typedef struct {
-	JSContext *ctx; AjoLoop *loop; char *root, *data; char **argv; int argc, fired, registered;
+	JSContext *ctx; AjoLoop *loop; char *root; const char *data; char **argv; int argc, fired, registered;
 	JSValue *callbacks; size_t callback_count; struct timespec started;
 	AjoRuntimeAuthority authority;
-} AjoApp; /* Owns root, data, and every callback value; argv is borrowed from main. */
+} AjoApp; /* Owns root and every callback value; data and argv are borrowed from main. */
 
 static AjoApp *ajo_app_state(JSContext *ctx) { return JS_GetRuntimeOpaque(JS_GetRuntime(ctx)); }
 static int ajo_app_put(JSContext *ctx, JSValueConst object, const char *name, JSValue *value) {
@@ -71,13 +71,8 @@ static void ajo_app_shutdown(void *opaque) {
 }
 
 static JSValue ajo_app_object(JSContext *ctx, AjoApp *state) {
-	JSValue app = JS_NewObject(ctx), arguments = JS_NewArray(ctx), value = JS_UNDEFINED; int index; const char *data; struct stat info;
+	JSValue app = JS_NewObject(ctx), arguments = JS_NewArray(ctx), value = JS_UNDEFINED; int index;
 	if (JS_IsException(app) || JS_IsException(arguments)) { goto failed; }
-	data = getenv("AJO_DATA");
-	if (data) {
-		state->data = realpath(data, NULL);
-		if (!state->data || stat(state->data, &info) < 0 || !S_ISDIR(info.st_mode)) { JS_ThrowInternalError(ctx, "AJO_DATA must name an existing directory"); goto failed; }
-	}
 	for (index = 0; index < state->argc; index++) {
 		if (JS_SetPropertyUint32(ctx, arguments, (uint32_t)index, JS_NewString(ctx, state->argv[index])) < 0) { goto failed; }
 	}
@@ -104,14 +99,14 @@ static int ajo_app_exports(JSContext *ctx, JSModuleDef *module) {
 JSModuleDef *ajo_app_module_init(JSContext *ctx, const char *name) {
 	return JS_NewCModule(ctx, name, ajo_app_exports); }
 
-int ajo_app_configure(JSContext *ctx, const char *root, char **argv, int argc,
+int ajo_app_configure(JSContext *ctx, const char *root, const char *data, char **argv, int argc,
 	const AjoRuntimeAuthority *authority, const struct timespec *started) {
 	AjoApp *app; struct stat info; char *resolved;
 	if (ajo_app_state(ctx)) { return JS_ThrowInternalError(ctx, "runtime:app is already configured"), -1; }
 	resolved = realpath(root, NULL);
 	if (!resolved || stat(resolved, &info) < 0 || !S_ISDIR(info.st_mode)) { free(resolved); return JS_ThrowInternalError(ctx, "artifact root must name an existing directory"), -1; }
 	app = calloc(1, sizeof(*app)); if (!app) { free(resolved); return JS_ThrowOutOfMemory(ctx), -1; }
-	app->ctx = ctx; app->loop = JS_GetContextOpaque(ctx); app->root = resolved; app->argv = argv; app->argc = argc;
+	app->ctx = ctx; app->loop = JS_GetContextOpaque(ctx); app->root = resolved; app->data = data; app->argv = argv; app->argc = argc;
 	if (started) { app->started = *started; }
 	else if (clock_gettime(CLOCK_MONOTONIC, &app->started) < 0) { free(resolved); free(app); return JS_ThrowInternalError(ctx, "monotonic clock failed"), -1; }
 	if (authority) { app->authority = *authority; }
@@ -125,4 +120,4 @@ void ajo_app_cleanup(JSContext *ctx) {
 	AjoApp *app = ajo_app_state(ctx); size_t index; if (!app) { return; }
 	if (app->registered) { ajo_loop_off_shutdown(app->loop, ajo_app_shutdown, app); }
 	for (index = 0; index < app->callback_count; index++) { JS_FreeValue(ctx, app->callbacks[index]); }
-	free(app->callbacks); free(app->data); free(app->root); free(app); JS_SetRuntimeOpaque(JS_GetRuntime(ctx), NULL); }
+	free(app->callbacks); free(app->root); free(app); JS_SetRuntimeOpaque(JS_GetRuntime(ctx), NULL); }

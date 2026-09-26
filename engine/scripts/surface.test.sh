@@ -11,7 +11,7 @@ LC_ALL=C
 REPO=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
 fail() { echo "[ajo] [error] $1" >&2; exit 1; }
 
-RECORDED_PIN='quickjs-ng-0.16.1-bc27'
+RECORDED_PIN='quickjs-ng-0.16.1-bc27-2'
 RECORDED_SURFACE='6f75718ee9cd87c5979a819ec9b108b812a77ed5cc024ebd458b4c4b9f32db57'
 
 PIN=$(sed -n 's/^#define AJO_ENGINE_PIN "\([^"]*\)".*$/\1/p' "$REPO/src/artifact.h")

@@ -18,7 +18,7 @@ typedef struct {
 	char *const *ipc_pipes; size_t ipc_pipe_count;
 	const char *artifact_root; /* Borrows the App-owned, realpath-resolved root; static reads only. */
 } AjoRuntimeAuthority; /* Borrows artifact-owned declaration arrays. */
-int ajo_app_configure(JSContext *ctx, const char *root, char **argv, int argc,
+int ajo_app_configure(JSContext *ctx, const char *root, const char *data, char **argv, int argc,
 	const AjoRuntimeAuthority *authority, const struct timespec *started);
 const AjoRuntimeAuthority *ajo_app_authority(JSContext *ctx);
 void ajo_app_cleanup(JSContext *ctx);

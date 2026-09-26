@@ -4,7 +4,7 @@
    vendor tag, bytecode-affecting config change, or runtime:* surface change
    (module or export added, removed or renamed in modules.h);
    scripts/surface.test.sh holds the recorded pin/surface pair. */
-#define AJO_ENGINE_PIN "quickjs-ng-0.16.1-bc27"
+#define AJO_ENGINE_PIN "quickjs-ng-0.16.1-bc27-2"
 #define AJO_ARTIFACT_STRING_LIMIT 4096
 #define AJO_ARTIFACT_ITEM_LIMIT 65535
 #define AJO_ARTIFACT_CAPABILITY_LIMIT 256

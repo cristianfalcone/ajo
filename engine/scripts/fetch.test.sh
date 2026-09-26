@@ -16,7 +16,7 @@ wait_port() {
 	fail "port $1 did not open"
 }
 MAIN="$TEMP/main"
-"$COMPILER" "$REPO/tests/fixtures/fetch/fetch.js" "$MAIN" || fail 'fetch fixture compile failed'
+seal "$MAIN" runtime:net fetch/fetch.js || fail 'fetch fixture compile failed'
 timeout 30 "$ENGINE" "$MAIN" > "$TEMP/main.out" 2> "$TEMP/main.err" || {
 	cat "$TEMP/main.err" >&2
 	fail 'fetch fixture run failed'
@@ -59,7 +59,7 @@ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -sha256 -da
 	> "$TEMP/server.out" 2> "$TEMP/server.err" &
 wait_port 18443
 TRANSPORT="$TEMP/transport"
-"$COMPILER" "$REPO/tests/fixtures/fetch/transport.js" "$TRANSPORT" || fail 'transport fixture compile failed'
+seal "$TRANSPORT" runtime:net fetch/transport.js || fail 'transport fixture compile failed'
 AJO_CA_FILE="$TLS/cert.pem" timeout 15 "$ENGINE" "$TRANSPORT" > "$TEMP/tls.out" 2> "$TEMP/tls.err" || fail 'trusted TLS run failed'
 printf 'tls trusted tls body\n' > "$TEMP/tls.expected"
 expect_output "$TEMP/tls.expected" "$TEMP/tls.out" "$TEMP/tls.err" 'trusted TLS'

@@ -43,6 +43,7 @@ typedef struct {
 	size_t fs_root_count;
 	char **ipc_pipes;
 	size_t ipc_pipe_count;
+	char *data; /* The resolved AJO_DATA directory, or NULL when unset. */
 } AjoArtifact;
 static int add_runtime_exports(JSContext *ctx, JSModuleDef *module,
 	const char *const *exports)
@@ -280,18 +281,17 @@ static int artifact_runtime_known(const char *name)
 	return 0;
 }
 static int artifact_verify_file(const AjoArtifact *artifact, const char *file,
-	const char *label, const char hash[65], uint64_t size, int check_size)
+	const char *label, const char hash[65])
 {
 	static const char hex[] = "0123456789abcdef"; char actual[65]; uint8_t bytes[8192], digest[32];
 	char *path = artifact_path(artifact, file);
 	/* O_NONBLOCK so a FIFO cannot hang this open; fstat then rejects it. */
 	int fd = path ? open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC) : -1;
 	FILE *stream = NULL; struct stat info; AjoSha256 sha; size_t count, index; int failed = fd < 0;
-	if (!failed && (fstat(fd, &info) < 0 || !S_ISREG(info.st_mode) || info.st_size < 0 ||
-		(check_size && (uint64_t)info.st_size != size))) { failed = 1; }
+	if (!failed && (fstat(fd, &info) < 0 || !S_ISREG(info.st_mode))) { failed = 1; }
 	if (!failed) { stream = fdopen(fd, "rb"); if (stream) { fd = -1; } else { failed = 1; } }
 	if (fd >= 0) { close(fd); }
-	if (failed) { artifact_fail("artifact %s '%s' is missing or has wrong size", label, file); goto done; }
+	if (failed) { artifact_fail("artifact %s '%s' is missing or not a regular file", label, file); goto done; }
 	ajo_sha256_init(&sha); while ((count = fread(bytes, 1, sizeof(bytes), stream)) > 0) ajo_sha256_update(&sha, bytes, count);
 	if (ferror(stream)) { artifact_fail("cannot read artifact %s '%s'", label, file); failed = 1; goto done; }
 	ajo_sha256_final(&sha, digest); for (index = 0; index < 32; index++) { actual[index * 2] = hex[digest[index] >> 4]; actual[index * 2 + 1] = hex[digest[index] & 15]; } actual[64] = 0;
@@ -338,31 +338,28 @@ static void artifact_free(AjoArtifact *artifact)
 	artifact_strings_free(artifact->fs_roots, artifact->fs_root_count);
 	artifact_strings_free(artifact->ipc_pipes, artifact->ipc_pipe_count);
 	free(artifact->chunks); free(artifact->capabilities);
-	free(artifact->dir);
+	free(artifact->dir); free(artifact->data);
 	memset(artifact, 0, sizeof(*artifact));
 }
 static int artifact_load(JSContext *ctx, const char *dir, AjoArtifact *artifact)
 {
-	static const char *const manifest_fields[] = {"schema", "engine", "entry", "chunks", "capabilities", "client", "env", "data", "fs", "ipc", "migrations", "evidence"};
+	static const char *const manifest_fields[] = {"schema", "engine", "entry", "chunks", "capabilities", "client", "env", "data", "fs", "ipc", "features"};
 	static const char *const chunk_fields[] = {"name", "file", "sha256"};
-	static const char *const client_fields[] = {"root", "assets"}, *const asset_fields[] = {"file", "size", "sha256"};
-	static const char *const env_fields[] = {"required", "optional"}, *const data_fields[] = {"required"};
+	static const char *const client_fields[] = {"assets"}, *const asset_fields[] = {"file", "sha256"};
+	static const char *const env_fields[] = {"required"}, *const data_fields[] = {"required"};
 	static const char *const fs_fields[] = {"roots"}, *const ipc_fields[] = {"pipes"};
-	static const char *const migration_fields[] = {"name", "module"};
-	static const char *const evidence_fields[] = {"schema", "imports", "globals", "opcodes", "features", "uncertainty", "sidecar"};
 	static const char *const feature_fields[] = {"required", "absent", "uncertain"};
-	static const char *const sidecar_fields[] = {"file", "sha256"};
-	JSValue root = JS_UNDEFINED, value = JS_UNDEFINED, item = JS_UNDEFINED,
-		scan_value = JS_UNDEFINED;
-	char *path = NULL, *engine = NULL, *hash = NULL, *name = NULL,
-		*module = NULL, *client_root = NULL, *sidecar = NULL;
-	char **names = NULL, **other_names = NULL;
+	JSValue root = JS_UNDEFINED, value = JS_UNDEFINED, item = JS_UNDEFINED;
+	char *path = NULL, *engine = NULL, *hash = NULL, *name = NULL;
+	char **names = NULL;
+	const char *configured;
 	uint8_t *bytes = NULL;
-	size_t length = 0, index, prior, name_count = 0, other_count = 0;
+	size_t length = 0, index, prior, name_count = 0;
 	uint32_t required_features, absent_features, uncertain_features, feature_mask;
 	int64_t count;
-	double schema, declared_size;
+	double schema;
 	int valid, result = -1;
+	struct stat info;
 	artifact->dir = realpath(dir, NULL);
 	if (!artifact->dir) { artifact_fail("cannot resolve artifact directory %s", dir); goto done; }
 	path = artifact_path(artifact, "manifest.json");
@@ -372,64 +369,35 @@ static int artifact_load(JSContext *ctx, const char *dir, AjoArtifact *artifact)
 	free(bytes); bytes = NULL;
 	if (JS_IsException(root)) { artifact_fail("invalid artifact manifest %s", path); dump_exception(ctx); goto done; }
 	valid = ajo_validate_shape(ctx, root, manifest_fields, sizeof(manifest_fields) / sizeof(*manifest_fields));
-	if (valid <= 0) {
-		value = JS_GetPropertyStr(ctx, root, "schema");
-		if (JS_IsNumber(value) && JS_ToFloat64(ctx, &schema, value) >= 0 &&
-			(schema == 1 || schema == 2))
-			artifact_fail("artifact schema %.0f is unsupported; expected 3", schema);
-		else artifact_fail("artifact manifest has invalid fields");
-		goto done;
-	}
+	if (valid <= 0) { artifact_fail("artifact manifest has invalid fields"); goto done; }
 	value = JS_GetPropertyStr(ctx, root, "schema");
-	if (!JS_IsNumber(value) || JS_ToFloat64(ctx, &schema, value) < 0 || schema != 3) {
-		artifact_fail("artifact schema must be 3"); goto done;
+	if (!JS_IsNumber(value) || JS_ToFloat64(ctx, &schema, value) < 0 || schema != 4) {
+		artifact_fail("artifact schema must be 4"); goto done;
 	}
 	JS_FreeValue(ctx, value); value = JS_UNDEFINED;
 	valid = artifact_string(ctx, root, "engine", &engine);
 	if (valid <= 0 || strcmp(engine, AJO_ENGINE_PIN)) {
 		artifact_fail("artifact engine mismatch: expected %s", AJO_ENGINE_PIN); goto done;
 	}
-	value = JS_GetPropertyStr(ctx, root, "evidence");
-	if (ajo_validate_shape(ctx, value, evidence_fields,
-		sizeof(evidence_fields) / sizeof(*evidence_fields)) != 1) {
-		artifact_fail("artifact evidence has invalid fields"); goto done;
+	value = JS_GetPropertyStr(ctx, root, "features");
+	if (ajo_validate_shape(ctx, value, feature_fields, 3) != 1) {
+		artifact_fail("artifact features have invalid fields"); goto done;
 	}
-	item = JS_GetPropertyStr(ctx, value, "schema");
-	if (!JS_IsNumber(item) || JS_ToFloat64(ctx, &schema, item) < 0 || schema != 1) {
-		artifact_fail("artifact evidence schema must be 1"); goto done;
+	if (artifact_feature_mask(ctx, value, "required", &required_features)) {
+		artifact_fail("artifact required features are invalid"); goto done;
 	}
-	JS_FreeValue(ctx, item); item = JS_UNDEFINED;
-	if (artifact_sorted_strings(ctx, value, "imports", AJO_ARTIFACT_ITEM_LIMIT,
-		&names, &name_count)) { artifact_fail("artifact evidence imports are invalid"); goto done; }
-	artifact_strings_free(names, name_count); names = NULL; name_count = 0;
-	if (artifact_sorted_strings(ctx, value, "globals", AJO_ARTIFACT_ITEM_LIMIT,
-		&names, &name_count)) { artifact_fail("artifact evidence globals are invalid"); goto done; }
-	artifact_strings_free(names, name_count); names = NULL; name_count = 0;
-	if (artifact_sorted_strings(ctx, value, "opcodes", AJO_ARTIFACT_ITEM_LIMIT,
-		&names, &name_count)) { artifact_fail("artifact evidence opcodes are invalid"); goto done; }
-	artifact_strings_free(names, name_count); names = NULL; name_count = 0;
-	if (artifact_sorted_strings(ctx, value, "uncertainty", AJO_ARTIFACT_ITEM_LIMIT,
-		&names, &name_count)) { artifact_fail("artifact evidence uncertainty is invalid"); goto done; }
-	artifact_strings_free(names, name_count); names = NULL; name_count = 0;
-	scan_value = JS_GetPropertyStr(ctx, value, "features");
-	if (ajo_validate_shape(ctx, scan_value, feature_fields, 3) != 1) {
-		artifact_fail("artifact evidence features have invalid fields"); goto done;
+	if (artifact_feature_mask(ctx, value, "absent", &absent_features)) {
+		artifact_fail("artifact absent features are invalid"); goto done;
 	}
-	if (artifact_feature_mask(ctx, scan_value, "required", &required_features)) {
-		artifact_fail("artifact evidence required features are invalid"); goto done;
-	}
-	if (artifact_feature_mask(ctx, scan_value, "absent", &absent_features)) {
-		artifact_fail("artifact evidence absent features are invalid"); goto done;
-	}
-	if (artifact_feature_mask(ctx, scan_value, "uncertain", &uncertain_features)) {
-		artifact_fail("artifact evidence uncertain features are invalid"); goto done;
+	if (artifact_feature_mask(ctx, value, "uncertain", &uncertain_features)) {
+		artifact_fail("artifact uncertain features are invalid"); goto done;
 	}
 	feature_mask = required_features | absent_features | uncertain_features;
 	if ((required_features & absent_features) ||
 		(required_features & uncertain_features) ||
 		(absent_features & uncertain_features) ||
 		feature_mask != (((uint32_t)1 << AJO_FEATURE_COUNT) - 1)) {
-		artifact_fail("artifact evidence feature states must cover each feature exactly once"); goto done;
+		artifact_fail("artifact feature states must cover each feature exactly once"); goto done;
 	}
 	for (index = 0; index < AJO_FEATURE_COUNT; index++)
 		if ((required_features & ((uint32_t)1 << index)) &&
@@ -437,17 +405,6 @@ static int artifact_load(JSContext *ctx, const char *dir, AjoArtifact *artifact)
 			artifact_fail("artifact requires unsupported feature '%s'",
 				artifact_features[index].name); goto done;
 		}
-	JS_FreeValue(ctx, scan_value); scan_value = JS_GetPropertyStr(ctx, value, "sidecar");
-	if (ajo_validate_shape(ctx, scan_value, sidecar_fields, 2) != 1 ||
-		artifact_string(ctx, scan_value, "file", &sidecar) <= 0 ||
-		strcmp(sidecar, "scan.json") ||
-		artifact_string(ctx, scan_value, "sha256", &hash) <= 0 ||
-		strlen(hash) != 64 || strspn(hash, "0123456789abcdef") != 64) {
-		artifact_fail("artifact evidence sidecar is invalid"); goto done;
-	}
-	if (artifact_verify_file(artifact, sidecar, "scan sidecar", hash, 0, 0)) goto done;
-	free(hash); hash = NULL; free(sidecar); sidecar = NULL;
-	JS_FreeValue(ctx, scan_value); scan_value = JS_UNDEFINED;
 	JS_FreeValue(ctx, value); value = JS_UNDEFINED;
 	valid = artifact_string(ctx, root, "entry", &artifact->entry);
 	if (valid <= 0) { artifact_fail("artifact entry must be a non-empty string"); goto done; }
@@ -509,50 +466,49 @@ static int artifact_load(JSContext *ctx, const char *dir, AjoArtifact *artifact)
 	free(path); path = NULL;
 	for (index = 0; index < artifact->chunk_count; index++) {
 		if (artifact_verify_file(artifact, artifact->chunks[index].file,
-			artifact->chunks[index].name, artifact->chunks[index].hash, 0, 0)) goto done;
+			artifact->chunks[index].name, artifact->chunks[index].hash)) goto done;
 	}
 	value = JS_GetPropertyStr(ctx, root, "client");
 	if (!JS_IsNull(value)) {
-		if (ajo_validate_shape(ctx, value, client_fields, 2) != 1 ||
-			artifact_string(ctx, value, "root", &client_root) <= 0 ||
-			!ajo_validate_relative_path(client_root) || strchr(client_root, '/')) { artifact_fail("artifact client is invalid"); goto done; }
+		if (ajo_validate_shape(ctx, value, client_fields, 1) != 1) { artifact_fail("artifact client is invalid"); goto done; }
 		item = JS_GetPropertyStr(ctx, value, "assets");
 		if (!JS_IsArray(item) || JS_GetLength(ctx, item, &count) < 0 || count < 0 || count > AJO_ARTIFACT_ITEM_LIMIT) { artifact_fail("artifact client assets are invalid"); goto done; }
 		names = count ? calloc((size_t)count, sizeof(*names)) : NULL; if (count && !names) goto done; name_count = (size_t)count;
 		for (index = 0; index < name_count; index++) {
-			JSValue asset = JS_GetPropertyUint32(ctx, item, (uint32_t)index), size_value;
-			if (ajo_validate_shape(ctx, asset, asset_fields, 3) != 1 || artifact_string(ctx, asset, "file", &name) <= 0 ||
-				artifact_string(ctx, asset, "sha256", &hash) <= 0 || !ajo_validate_relative_path(name) ||
-				strncmp(name, client_root, strlen(client_root)) || name[strlen(client_root)] != '/' || !name[strlen(client_root) + 1] ||
-				strlen(hash) != 64 || strspn(hash, "0123456789abcdef") != 64) { JS_FreeValue(ctx, asset); artifact_fail("artifact client asset %zu is invalid", index); goto done; }
-			size_value = JS_GetPropertyStr(ctx, asset, "size"); valid = JS_IsNumber(size_value) && JS_ToFloat64(ctx, &declared_size, size_value) >= 0 &&
-				declared_size >= 0 && declared_size <= 9007199254740991.0 && declared_size == (double)(uint64_t)declared_size;
-			JS_FreeValue(ctx, size_value); JS_FreeValue(ctx, asset); if (!valid || artifact_verify_file(artifact, name, "client asset", hash, (uint64_t)declared_size, 1)) goto done;
+			JSValue asset = JS_GetPropertyUint32(ctx, item, (uint32_t)index);
+			valid = ajo_validate_shape(ctx, asset, asset_fields, 2) == 1 && artifact_string(ctx, asset, "file", &name) > 0 &&
+				artifact_string(ctx, asset, "sha256", &hash) > 0 && ajo_validate_relative_path(name) &&
+				!strncmp(name, "client/", 7) && name[7] && strlen(hash) == 64 && strspn(hash, "0123456789abcdef") == 64;
+			JS_FreeValue(ctx, asset);
+			if (!valid) { artifact_fail("artifact client asset %zu is invalid", index); goto done; }
+			if (artifact_verify_file(artifact, name, "client asset", hash)) goto done;
 			for (prior = 0; prior < index; prior++) if (!strcmp(names[prior], name)) { artifact_fail("duplicate artifact client asset '%s'", name); goto done; }
 			names[index] = name; name = NULL; free(hash); hash = NULL;
 		}
 		JS_FreeValue(ctx, item); item = JS_UNDEFINED; artifact_strings_free(names, name_count); names = NULL; name_count = 0;
 	}
 	JS_FreeValue(ctx, value); value = JS_GetPropertyStr(ctx, root, "env");
-	if (ajo_validate_shape(ctx, value, env_fields, 2) != 1 || artifact_names(ctx, value, "required", &names, &name_count) ||
-		artifact_names(ctx, value, "optional", &other_names, &other_count)) { artifact_fail("artifact env is invalid"); goto done; }
-	for (index = 0; index < name_count; index++) for (prior = 0; prior < other_count; prior++) if (!strcmp(names[index], other_names[prior])) { artifact_fail("artifact env name '%s' is both required and optional", names[index]); goto done; }
+	if (ajo_validate_shape(ctx, value, env_fields, 1) != 1 || artifact_names(ctx, value, "required", &names, &name_count)) { artifact_fail("artifact env is invalid"); goto done; }
 	/* Enforce required env at startup: a runtime that reports ready then fails
 	   a request because a declared variable is absent violates fail-closed. */
 	for (index = 0; index < name_count; index++) {
 		const char *present = getenv(names[index]);
 		if (!present || !*present) { artifact_fail("artifact requires environment variable '%s'", names[index]); goto done; }
 	}
-	artifact_strings_free(names, name_count); names = NULL; name_count = 0; artifact_strings_free(other_names, other_count); other_names = NULL; other_count = 0;
+	artifact_strings_free(names, name_count); names = NULL; name_count = 0;
 	JS_FreeValue(ctx, value); value = JS_GetPropertyStr(ctx, root, "data");
 	if (ajo_validate_shape(ctx, value, data_fields, 1) != 1) { artifact_fail("artifact data is invalid"); goto done; }
 	JS_FreeValue(ctx, item); item = JS_GetPropertyStr(ctx, value, "required");
 	if (!JS_IsBool(item)) { artifact_fail("artifact data.required must be boolean"); goto done; }
-	if (JS_ToBool(ctx, item)) {
-		const char *configured = getenv("AJO_DATA"); char *resolved = configured && *configured ? realpath(configured, NULL) : NULL; struct stat info;
-		if (!resolved || stat(resolved, &info) < 0 || !S_ISDIR(info.st_mode)) { free(resolved); artifact_fail("artifact requires a valid data root through AJO_DATA"); goto done; }
-		free(resolved);
-	}
+	/* The one AJO_DATA check: a set value must name a directory, and a
+	   data-requiring app refuses to start without one. */
+	configured = getenv("AJO_DATA");
+	if (configured) {
+		artifact->data = realpath(configured, NULL);
+		if (!artifact->data || stat(artifact->data, &info) < 0 || !S_ISDIR(info.st_mode)) {
+			artifact_fail("AJO_DATA must name an existing directory"); goto done;
+		}
+	} else if (JS_ToBool(ctx, item)) { artifact_fail("artifact requires a data root through AJO_DATA"); goto done; }
 	JS_FreeValue(ctx, item); item = JS_UNDEFINED; JS_FreeValue(ctx, value); value = JS_GetPropertyStr(ctx, root, "fs");
 	if (ajo_validate_shape(ctx, value, fs_fields, 1) != 1 ||
 		artifact_paths(ctx, value, "roots", &artifact->fs_roots, &artifact->fs_root_count, 1)) {
@@ -563,23 +519,11 @@ static int artifact_load(JSContext *ctx, const char *dir, AjoArtifact *artifact)
 		artifact_paths(ctx, value, "pipes", &artifact->ipc_pipes, &artifact->ipc_pipe_count, 0)) {
 		artifact_fail("artifact ipc pipes are invalid"); goto done;
 	}
-	JS_FreeValue(ctx, value); value = JS_GetPropertyStr(ctx, root, "migrations");
-	if (!JS_IsArray(value) || JS_GetLength(ctx, value, &count) < 0 || count < 0 || count > AJO_ARTIFACT_ITEM_LIMIT) { artifact_fail("artifact migrations are invalid"); goto done; }
-	names = count ? calloc((size_t)count, sizeof(*names)) : NULL; if (count && !names) goto done; name_count = (size_t)count;
-	for (index = 0; index < name_count; index++) {
-		item = JS_GetPropertyUint32(ctx, value, (uint32_t)index);
-		if (ajo_validate_shape(ctx, item, migration_fields, 2) != 1 || artifact_string(ctx, item, "name", &name) <= 0 ||
-			artifact_string(ctx, item, "module", &module) <= 0 || !artifact_chunk(artifact, module)) { artifact_fail("artifact migration %zu is invalid or names a missing module", index); goto done; }
-		for (prior = 0; prior < index; prior++) if (!strcmp(names[prior], name)) { artifact_fail("duplicate artifact migration '%s'", name); goto done; }
-		names[index] = name; name = NULL; free(module); module = NULL; JS_FreeValue(ctx, item); item = JS_UNDEFINED;
-	}
 	result = 0;
 done:
-	free(bytes); free(path); free(engine); free(hash); free(name); free(module);
-	free(client_root); free(sidecar);
-	artifact_strings_free(names, name_count); artifact_strings_free(other_names, other_count);
-	JS_FreeValue(ctx, scan_value); JS_FreeValue(ctx, item);
-	JS_FreeValue(ctx, value); JS_FreeValue(ctx, root);
+	free(bytes); free(path); free(engine); free(hash); free(name);
+	artifact_strings_free(names, name_count);
+	JS_FreeValue(ctx, item); JS_FreeValue(ctx, value); JS_FreeValue(ctx, root);
 	if (result) artifact_free(artifact);
 	return result;
 }
@@ -750,7 +694,7 @@ int main(int argc, char **argv)
 	size_t length;
 	int jobs, loop_status, status = 1;
 	JSPromiseStateEnum state;
-	if (argc < 2) { fprintf(stderr, "usage: ajo <artifact-dir> [args...]\n"); return 1; }
+	if (argc < 2) { fprintf(stderr, "usage: ajo-engine <artifact-dir> [args...]\n"); return 1; }
 	if (clock_gettime(CLOCK_MONOTONIC, &started) < 0) {
 		fprintf(stderr, "[ajo] [error] monotonic clock failed\n"); return 1;
 	}
@@ -768,7 +712,7 @@ int main(int argc, char **argv)
 		.fs_roots = artifact.fs_roots, .fs_root_count = artifact.fs_root_count,
 		.ipc_pipes = artifact.ipc_pipes, .ipc_pipe_count = artifact.ipc_pipe_count,
 	};
-	if (ajo_app_configure(ctx, argv[1], argv + 2, argc - 2, &authority,
+	if (ajo_app_configure(ctx, argv[1], artifact.data, argv + 2, argc - 2, &authority,
 		&started) < 0) goto exception;
 	global = JS_GetGlobalObject(ctx); console = JS_NewObject(ctx);
 	if (JS_IsException(global) || JS_IsException(console) ||

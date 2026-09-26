@@ -32,16 +32,31 @@ expect_output() {
 	[ ! -s "$3" ] || fail "$4 wrote stderr"
 }
 
-# descriptor ENTRY ROOTS PIPES DATA_REQUIRED [CLIENT]: print a one-module
-# descriptor; ROOTS and PIPES are space-separated absolute paths.
+# descriptor MODULES ROOTS PIPES DATA_REQUIRED [CLIENT [CAPABILITIES]]: print
+# a descriptor whose entry is the first of MODULES; MODULES, ROOTS, PIPES and
+# CAPABILITIES are space-separated lists.
 descriptor() {
-	printf '{\n  "schema": 1,\n  "entry": "%s",\n  "modules": ["%s"],\n' "$1" "$1"
+	printf '{\n  "schema": 1,\n  "entry": "%s",\n  "modules": [%s],\n' "${1%% *}" "$(json_strings "$1")"
 	if [ -n "${5:-}" ]; then printf '  "client": "%s",\n' "$5"; fi
-	printf '  "migrations": [],\n  "env": {"required": [], "optional": []},\n'
+	printf '  "env": {"required": []},\n'
 	printf '  "data": {"required": %s},\n' "$4"
 	printf '  "fs": {"roots": [%s]},\n' "$(json_strings "$2")"
 	printf '  "ipc": {"pipes": [%s]},\n' "$(json_strings "$3")"
-	printf '  "capabilities": []\n}\n'
+	printf '  "capabilities": [%s]\n}\n' "$(json_strings "${6:-}")"
+}
+# seal ARTIFACT CAPABILITIES FIXTURE...: copy the FIXTURE files (paths under
+# tests/fixtures, entry first) into ARTIFACT.source, the descriptor's module
+# directory, and compile them with no roots, pipes or data.
+seal() {
+	SEAL_ARTIFACT=$1 SEAL_CAPABILITIES=$2 SEAL_MODULES=
+	shift 2
+	mkdir "$SEAL_ARTIFACT.source"
+	for SEAL_FIXTURE in "$@"; do
+		cp "$REPO/tests/fixtures/$SEAL_FIXTURE" "$SEAL_ARTIFACT.source/"
+		SEAL_MODULES="$SEAL_MODULES${SEAL_MODULES:+ }${SEAL_FIXTURE##*/}"
+	done
+	descriptor "$SEAL_MODULES" '' '' false '' "$SEAL_CAPABILITIES" > "$SEAL_ARTIFACT.source/descriptor.json"
+	"$COMPILER" --input "$SEAL_ARTIFACT.source/descriptor.json" --output "$SEAL_ARTIFACT"
 }
 json_strings() {
 	LIST=

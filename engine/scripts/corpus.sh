@@ -63,9 +63,9 @@ trap 'exit 143' 15
 
 mkdir -p "$TEMP/artifacts" "$TEMP/reports"
 printf '[ajo] resealing demo from %s\n' "$DEMO_DESCRIPTOR"
-"$COMPILER" --input "$DEMO_DESCRIPTOR" --output "$TEMP/artifacts/demo"
+"$COMPILER" --scan "$TEMP/reports/demo.scan.json" --input "$DEMO_DESCRIPTOR" --output "$TEMP/artifacts/demo"
 printf '[ajo] resealing admin from %s\n' "$ADMIN_DESCRIPTOR"
-"$COMPILER" --input "$ADMIN_DESCRIPTOR" --output "$TEMP/artifacts/admin"
+"$COMPILER" --scan "$TEMP/reports/admin.scan.json" --input "$ADMIN_DESCRIPTOR" --output "$TEMP/artifacts/admin"
 cp "$MAP" "$TEMP/ajo.map"
 
 mkdir /ajo
@@ -119,10 +119,7 @@ footprint admin "$TEMP/artifacts/admin" 18082 "$TEMP/reports/admin"
 
 for name in demo admin; do
 	printf '[ajo] scan %s\n' "$name"
-	sed -n \
-		-e 's/^[[:space:]]*"features": /features=/p' \
-		-e 's/^[[:space:]]*"uncertainty": /uncertainty=/p' \
-		"$TEMP/artifacts/$name/manifest.json"
+	sed -n 's/^[[:space:]]*"features": /features=/p' "$TEMP/artifacts/$name/manifest.json"
 	awk -F '\t' -v name="$name" '
 		$1 == "ajo-footprint/v1" && $5 == "absolute" && $6 ~ /\.(Rss|Pss)$/ {
 			printf "[ajo] smaps %s run=%s checkpoint=%s %s=%s %s\n", name, $3, $4, $6, $7, $8
