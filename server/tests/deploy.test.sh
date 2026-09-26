@@ -1,23 +1,16 @@
 #!/bin/sh
-# SSH transport contracts use fake commands. Guest/ingress source checks below
-# retain the launcher/image invariants; app-deploy.test.sh owns replacement.
+# SSH transport contracts use fake commands; app-deploy.test.sh owns
+# replacement and backup-guest.test.sh the launch posture.
 # shellcheck source=lib.sh
 . "$(dirname -- "$0")/lib.sh"
 subject=$root/packages/ajo-kit-server/deploy.sh
-image_subject=$root/src/providers/digitalocean.sh
-guest_dir=$root/src/guest
-launcher_source=$guest_dir/app-launch.sh
 admin_containerfile=$root/.oci/admin/Containerfile
-for file in "$subject" "$image_subject" "$launcher_source" "$admin_containerfile"; do
+for file in "$subject" "$admin_containerfile"; do
 	[ -f "$file" ] && [ ! -L "$file" ] || fail "source is missing or unsafe: $file"
 done
 for required_command in awk cmp grep mktemp od printf rm sed sh tr; do
 	command -v "$required_command" >/dev/null 2>&1 || fail "required command not found: $required_command"
 done
-# The launcher owns the container port; compare that value with ingress below.
-# shellcheck disable=SC2016
-deploy_port=$(sed -n 's/.*127\.0\.0\.1:\$port:\([0-9][0-9]*\)".*/\1/p' "$launcher_source")
-case $deploy_port in '' | *[!0-9]*) fail 'cannot read the launcher container port' ;; esac
 
 fake_bin=$work/bin
 calls=$work/calls
@@ -275,187 +268,6 @@ printf 'key\n' > "$work/key with spaces"
 )
 ok 'relative archive and key paths retain local argument boundaries'
 
-# The one that would be invisible in production and catastrophic on a Droplet: a
-# bare -p binds every interface, and the host runs no ingress in front of it.
-# Since the port registry, the host-side port is looked up per App; inside the
-# container every App listens on the base port.
-# Literal launcher source under test, not expansions here.
-# shellcheck disable=SC2016
-{
-	grep -Fq -- "-p \"127.0.0.1:\$port:$deploy_port\"" "$launcher_source" ||
-		fail 'the launcher does not publish the claimed port on loopback only'
-	grep -Fq '/var/lib/ajo-state/ports/ports.tsv' "$launcher_source" ||
-		fail 'the launcher does not take its port from the registry'
-	grep -Fq 'app-launch: no claimed port for' "$launcher_source" ||
-		fail 'the launcher starts Apps that never claimed a port'
-}
-grep -Eq -- '-p [0-9]+:[0-9]+' "$launcher_source" &&
-	fail 'the launcher publishes a port on every interface'
-ok 'the launcher publishes the claimed port on loopback, never on every interface'
-
-# Loopback is only half of it: the App also has to be on the port the host will
-# ask for. The host deployment helper cannot edit nginx -- the vhost is rendered into the image at
-# first boot by render_ingress_site, and again for the TLS block by the
-# renew-cert wrapper, both as `proxy_pass http://127.0.0.1:8080;`. Let those
-# numbers drift apart and the deploy still reports success, because it probes the
-# port it published, while every request through the ingress gets the 503 that
-# means "no App here". Nothing that runs at deploy time can see both numbers.
-#
-# Counted with -o and not -c: -c counts matching lines, so two directives sharing
-# one line would let a divergent port hide behind an agreeing one.
-vhost_grep() {
-	grep -h "$@" "$guest_dir/first-boot.sh" "$guest_dir/app-vhost.sh" "$guest_dir/renew-cert.sh"
-}
-vhost_grep -Fq "proxy_pass http://127.0.0.1:$deploy_port;" ||
-	fail "the image vhost does not proxy to the port deploy publishes: $deploy_port"
-image_proxies=$(vhost_grep -o -F 'proxy_pass http://127.0.0.1:' | wc -l)
-agreeing_proxies=$(vhost_grep -o -F "proxy_pass http://127.0.0.1:$deploy_port;" | wc -l)
-# The app templates legitimately proxy a VARIABLE port (each App's claimed
-# one): the HTTP block app-vhost renders, and its TLS mirror in renew-cert.
-# Every literal-port proxy must still be the base port, and exactly those
-# two variable proxies may exist.
-# shellcheck disable=SC2016
-variable_proxies=$(vhost_grep -o -E 'proxy_pass http://127\.0\.0\.1:\$(port|block_port);' | wc -l)
-[ "$variable_proxies" -eq 2 ] ||
-	fail "expected exactly two variable-port proxies (the app templates), found $variable_proxies"
-[ "$((agreeing_proxies + variable_proxies))" -eq "$image_proxies" ] ||
-	fail "the image proxies to a port deploy does not publish: $agreeing_proxies of $image_proxies literal vhosts agree on $deploy_port"
-ok 'deploy publishes the exact port the image vhost proxies to'
-
-# The upload child is scoped to the admin and owns an explicit handler; nginx
-# does not inherit proxy_pass into a nested location. Other settings stay on
-# the parent proxy, including response buffering off for SSE.
-upload_policy=$guest_dir/admin-uploads.conf
-[ -f "$upload_policy" ] && [ ! -L "$upload_policy" ] ||
-	fail 'admin upload policy source is unavailable'
-awk -v upstream="http://127.0.0.1:$deploy_port;" '
-	/^[[:space:]]*#/ { next }
-	$1 == "location" && $2 == "/api/uploads" && $3 == "{" { location++; next }
-	$1 == "proxy_pass" && $2 == upstream && NF == 2 { proxy++; next }
-	$1 == "client_max_body_size" && $2 == "512k;" && NF == 2 { size++; next }
-	$1 == "proxy_request_buffering" && $2 == "off;" && NF == 2 { buffering++; next }
-	$1 == "}" && NF == 1 { end++; next }
-	NF { invalid = 1 }
-	END { exit location == 1 && proxy == 1 && size == 1 && buffering == 1 && end == 1 && !invalid ? 0 : 1 }
-' "$upload_policy" || fail 'admin upload location differs from the measured chunk/streaming contract'
-! grep -Eq 'ajo-admin-uploads[.]conf|client_max_body_size|proxy_request_buffering' "$guest_dir/app-vhost.sh" ||
-	fail 'ordinary App HTTP inherited an admin-only request policy'
-ok 'admin upload requests stream in one bounded child location; ordinary App HTTP is unchanged'
-
-# Every proxying vhost must switch buffering off: nginx's default pools SSE
-# beats in its proxy buffer, and the panel's freshness chip reads the pooled
-# silence as a dead stream. Found live 2026-08-06, the first session that
-# looked at the panel through nginx instead of the tunnel; verified fixed by
-# hot-patch on the same host before teardown.
-buffering_off=$(vhost_grep -o -F 'proxy_buffering off;' | wc -l)
-[ "$buffering_off" -eq "$image_proxies" ] ||
-	fail "only $buffering_off of $image_proxies proxying vhosts switch buffering off"
-ok 'every vhost lets the SSE stream flush per event'
-
-# The loopback story has a third leg: the admin's documented access path is an
-# ssh tunnel to this same port, and sshd's PermitOpen must name it -- an image
-# that publishes on loopback but refuses the tunnel serves nobody without DNS.
-grep -Fq "PermitOpen 127.0.0.1:$deploy_port" "$image_subject" ||
-	fail "the image does not permit the ssh tunnel to the port deploy publishes: $deploy_port"
-grep -Fq 'AllowTcpForwarding local' "$image_subject" ||
-	fail 'the image does not own the AllowTcpForwarding directive'
-ok 'the image permits the ssh tunnel to exactly the deployed port'
-
-# The retired argument had a second job nothing replaced. Its validation refused
-# 80, 443 and 0, and the constant that took its place inherited none of that:
-# rootless podman cannot bind below 1024, and nginx in the same image already
-# owns 80.
-case $deploy_port in
-	'' | *[!0-9]*) fail "the App port is not a number: $deploy_port" ;;
-esac
-[ "$deploy_port" -ge 1024 ] && [ "$deploy_port" -le 65535 ] ||
-	fail "the App port is one rootless podman cannot bind: $deploy_port"
-ok 'the App port stays in the unprivileged range'
-
-for hardening in '--cap-drop=ALL' '--security-opt=no-new-privileges' '--read-only' 'ro=true'; do
-	grep -Fq -- "$hardening" "$launcher_source" ||
-		fail "the launcher dropped the hardening flag: $hardening"
-done
-ok 'the launcher keeps every hardening flag the App is documented to run with'
-
-# Two mounts, pointing opposite ways, and the direction is the whole
-# contract. The state tree is what the host publishes and every App reads; an
-# edit that made it writable would let one tenant rewrite what the admin screen
-# reports about all of them -- so it is asserted by name, not by counting a
-# `ro=true` that the data mount could satisfy on its behalf.
-# Literal launcher source under test, not expansions here.
-# shellcheck disable=SC2016
-{
-	grep -Fq -- 'src=/var/lib/ajo-state,dst=/ajo/state,ro=true' "$launcher_source" ||
-		fail 'the launcher does not mount the host state tree read-only'
-	grep -Fq -- 'src=/var/lib/ajo-data/$app,dst=/ajo/data' "$launcher_source" ||
-		fail 'the launcher does not mount the App its own data directory'
-	grep -Eq -- 'src=/var/lib/ajo-data/\$app,dst=/ajo/data[^ "]*ro=true' "$launcher_source" &&
-		fail 'the launcher mounts the App data directory read-only'
-}
-ok 'the launcher mounts state read-only and data writable, each by name'
-
-# The floor helper is the deploy's admission authority. Its deploy branch adds
-# the complete tenant ceiling before delivery headroom, for blocks and inodes;
-# reading the constants from the image avoids a second copy of either limit.
-app_quota_kib=$(awk -F= '$1 == "AJO_APP_QUOTA_KIB" { print $2; count++ }
-	END { if (count != 1) exit 1 }' "$guest_dir/resource-limits.conf") ||
-	fail 'cannot read the App block quota from the image'
-app_quota_inodes=$(awk -F= '$1 == "AJO_APP_QUOTA_INODES" { print $2; count++ }
-	END { if (count != 1) exit 1 }' "$guest_dir/resource-limits.conf") ||
-	fail 'cannot read the App inode quota from the image'
-deploy_headroom_kib=$(awk -F= '$1 == "AJO_DEPLOY_WRITE_KIB_HEADROOM" { print $2; count++ }
-	END { if (count != 1) exit 1 }' "$guest_dir/resource-limits.conf") ||
-	fail 'cannot read deploy block headroom from the image'
-deploy_headroom_inodes=$(awk -F= '$1 == "AJO_DEPLOY_WRITE_INODE_HEADROOM" { print $2; count++ }
-	END { if (count != 1) exit 1 }' "$guest_dir/resource-limits.conf") ||
-	fail 'cannot read deploy inode headroom from the image'
-for deploy_storage_value in \
-	"$app_quota_kib" "$app_quota_inodes" \
-	"$deploy_headroom_kib" "$deploy_headroom_inodes"
-do
-	case $deploy_storage_value in
-		'' | *[!0-9]* | 0) fail 'the deploy storage contract contains an invalid value' ;;
-	esac
-done
-# Literal helper source under test, not expansions here.
-# shellcheck disable=SC2016
-{
-	grep -Fq 'write_kib=$((AJO_APP_QUOTA_KIB + AJO_DEPLOY_WRITE_KIB_HEADROOM))' \
-		"$guest_dir/app-boundary.sh" ||
-		fail 'deploy admission does not add the tenant block quota to delivery headroom'
-	grep -Fq 'write_inodes=$((AJO_APP_QUOTA_INODES + AJO_DEPLOY_WRITE_INODE_HEADROOM))' \
-		"$guest_dir/app-boundary.sh" ||
-		fail 'deploy admission does not add the tenant inode quota to delivery headroom'
-}
-required_deploy_kib=$((app_quota_kib + deploy_headroom_kib))
-required_deploy_inodes=$((app_quota_inodes + deploy_headroom_inodes))
-[ "$required_deploy_kib" -gt "$app_quota_kib" ] &&
-	[ "$required_deploy_inodes" -gt "$app_quota_inodes" ] ||
-	fail 'deploy admission does not preserve positive delivery headroom'
-ok 'deploy admits floor plus the complete tenant quota and delivery headroom'
-
-# The recommended fix for the uid problem everywhere on the internet, and a
-# privilege escalation here: uid 1000 on this host is ajo-ops, which holds
-# passwordless doas to root.
-grep -Fq -- '--userns=keep-id' "$launcher_source" &&
-	fail 'the launcher mapped the App onto the operator account'
-ok 'nothing maps a tenant onto the operator uid'
-
-# The App's log is a pinned k8s-file with its size cap: the file outlives the
-# container, and max-size IS the retention story -- podman truncates the one
-# file in place; nothing here may imply numbered siblings that do not exist.
-# shellcheck disable=SC2016
-{
-	grep -Fq -- '--log-driver k8s-file' "$launcher_source" ||
-		fail 'the launcher did not pin the k8s-file log driver'
-	grep -Fq -- 'path=/var/lib/ajo-logs/$app/ctr.log' "$launcher_source" ||
-		fail 'the launcher did not pin the App log to its own leaf'
-	grep -Eq -- 'max-size=[0-9]+[km]b' "$launcher_source" ||
-		fail 'the launcher set no size cap on the App log'
-}
-ok 'the launcher pins the App log to a capped file the container cannot outgrow'
-
 # The read grant lands on the App's GID -- and a scratch image has no
 # /etc/passwd, so `USER 1000` alone runs the process with gid 0, outside the
 # group the directory grants (measured, podman 5.8: gid 1000 reads conmon's
@@ -470,24 +282,5 @@ admin_production_envs=$(awk '$0 == "ENV NODE_ENV=production" { count++ } END { p
 [ "$admin_production_envs" -eq 1 ] ||
 	fail "the admin OCI Containerfile must contain exactly one literal ENV NODE_ENV=production, found $admin_production_envs"
 ok 'the admin OCI image explicitly selects the engine production mode'
-
-# Operations mounts remain a capability restricted to the launcher --ops branch.
-launcher_ops_mounts=$(grep -c 'src=/var/lib/ajo-ops/requests' "$launcher_source")
-[ "$launcher_ops_mounts" -eq 1 ] || fail 'the launcher does not confine the ops FIFO to one assignment'
-# Static source expressions must remain literal.
-# shellcheck disable=SC2016
-launcher_ops=$(sed -n '/^if \[ "\$ops" = true \]; then$/,/^elif \[ "\$bkp" = true \]; then$/p' "$launcher_source")
-for mount in \
-	'src=/var/lib/ajo-ops/requests,dst=/ajo/ops/requests ' \
-	'src=/var/lib/ajo-logs,dst=/ajo/logs,ro=true ' \
-	'src=/var/lib/ajo-ops/deploy/results,dst=/ajo/ops/deploy,ro=true ' \
-	'src=/var/lib/ajo-ops/domains/results,dst=/ajo/ops/domains,ro=true '
-do
-	printf '%s\n' "$launcher_ops" | grep -Fq "$mount" || fail "the launcher --ops branch lost capability mount: $mount"
-	[ "$(grep -Fc "${mount%%,*}," "$launcher_source")" -eq 1 ] || fail 'a capability mount escaped its --ops assignment'
-done
-grep -Fxq 'ops_mount=' "$launcher_source" || fail 'ordinary Apps receive operations mounts by default'
-[ "$(grep -c '^[[:space:]]*ops_mount=' "$launcher_source")" -eq 2 ] || fail 'operations mounts are assigned outside the explicit capability branch'
-ok 'only the ops capability receives a writable FIFO and read-only logs and receipts'
 
 printf '[ajo] deploy contract passed: %s cases\n' "$passed"

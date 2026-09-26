@@ -51,7 +51,8 @@ Provision the tools required by the build's preflight on a dedicated disposable
 Alpine host. Image work requires root, namespaces, qemu-img/qemu-nbd, partition
 and ext4 tools, GNU tar, Git, GPG and BusyBox. Boot tests additionally need KVM,
 qemu-system-x86_64, PHP and an SSH client. The shell gate needs ash, ShellCheck,
-APK v3, OpenSSL and jq.
+APK v3, OpenSSL, jq and the OpenSSH server (sshd and ssh-keygen), which checks
+the sealed sshd configuration.
 
 Check source for the exact requirements: preflight reports missing tools and
 never installs them. Load the NBD module before image builds:

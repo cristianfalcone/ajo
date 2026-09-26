@@ -82,6 +82,16 @@ printf 'panel.test\n' > "$work/etc/hostname"
 printf 'authority letsencrypt {\n api url "https://acme.invalid/directory"\n account key "/fixture/account.key"\n}\n' > "$work/etc/acme-client.conf"
 printf 'port\tpreview.demo\t8082\n' > "$work/var/lib/ajo-state/ports/ports.tsv"
 "$work/lib/app-vhost" preview.demo 8082 > /dev/null
+# The ordinary App vhost overwrites X-Forwarded-For with its socket peer and
+# never claims the default server.
+# shellcheck disable=SC2016
+grep -Fq 'proxy_set_header X-Forwarded-For $remote_addr;' "$work/etc/nginx/http.d/30-app-preview.demo.conf" ||
+	fail 'the App vhost keeps a client X-Forwarded-For'
+# shellcheck disable=SC2016
+if grep -Fq -e '$proxy_add_x_forwarded_for' -e default_server -e ajo-admin-uploads.conf \
+	-e client_max_body_size -e proxy_request_buffering "$work/etc/nginx/http.d/30-app-preview.demo.conf"; then
+	fail 'the App vhost trusts a client X-Forwarded-For, claims the default server or takes the admin upload policy'
+fi
 "$work/lib/renew-cert" > /dev/null
 [ "$(stat -c %a "$work/http-01-token")" = 644 ] ||
 	fail 'renewal leaves its HTTP-01 token unreadable by nginx'

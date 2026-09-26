@@ -1,6 +1,6 @@
 #!/bin/sh
-# Backup and containment guest scripts against stub su, podman, app-boundary
-# and a busybox that fakes only cgroupfs and ownership.
+# Backup, containment and launch guest scripts against stub su, doas, podman,
+# the root helpers and a busybox that fakes only cgroupfs and ownership.
 # shellcheck source=lib.sh
 . "$(dirname -- "$0")/lib.sh"
 children=
@@ -20,6 +20,16 @@ case ${0##*/} in
 			rmdir) case $2 in "$world"/cgroup/*) exec /bin/busybox rm -rf -- "$2" ;; esac ;;
 			cat) case ${2-} in */cgroup.procs) exit 0 ;; esac ;;
 			rm) [ ! -e "$world/retention-fails" ] || case $* in *.sha256*) exit 1 ;; esac ;;
+			# Env files belong to the App user unless the test hands one to
+			# root; the mode and links stay real.
+			stat)
+				if [ "$2 $3" = '-c %u:%g:%a:%h' ]; then
+					owner=1000:1000
+					[ ! -e "$world/foreign-env" ] || owner=0:0
+					printf '%s:%s\n' "$owner" "$(/bin/busybox stat -c %a:%h "$4")"
+					exit 0
+				fi
+				;;
 		esac
 		exec /bin/busybox "$@"
 		;;
@@ -27,6 +37,9 @@ case ${0##*/} in
 		[ "$1 $2 $3 $4" = '-s /bin/ash ajo-ops -c' ] || exit 97
 		exec sh -c "$5"
 		;;
+	doas) exec "$@" ;;
+	app-env) case $* in 'revision demo' | 'revision admin') ;; *) exit 97 ;; esac ;;
+	app-domain) case $* in 'origins demo' | 'origins admin') printf 'https://%s.test\n' "$2" ;; *) exit 97 ;; esac ;;
 	app-boundary)
 		printf '%s\n' "$*" >> "$world/boundary"
 		case $1 in
@@ -37,12 +50,16 @@ case ${0##*/} in
 				exit 0
 				;;
 			verify) ! grep -Fqx "$2" "$world/drift" 2>/dev/null ;;
+			prepare) [ "$2" = demo ] || [ "$2" = admin ] ;;
 			*) exit 97 ;;
 		esac
 		;;
 	podman)
 		case $* in
-			'ps --no-trunc --format {{.ID}} {{.Names}}') cat "$world/containers" ;;
+			'ps --no-trunc --format {{.ID}} {{.Names}}')
+				[ ! -e "$world/listing-fails" ] || exit 125
+				cat "$world/containers"
+				;;
 			'stop --time 5 '*) printf '%s\n' "$*" >> "$world/stopped" ;;
 			'ps --format {{.Names}}')
 				printf x >> "$world/listings"
@@ -63,7 +80,18 @@ case ${0##*/} in
 				if mkdir "$world/slow" 2>/dev/null; then sleep 1; else sleep 0.1; fi
 				printf '%s %s %s\n' "$app" "$start" "$(cat "$freeze")" >> "$world/tars"
 				;;
-			'run '*) printf '%s\n' "$@" > "$world/connect-argv" ;;
+			'unshare chown 1000:1000 '* | 'unshare chmod 0700 '*) ;;
+			'run '*)
+				printf '%s\n' "$@" > "$world/run-argv"
+				case "$2 $3 $4" in
+					'-d --name demo' | '-d --name admin')
+						printf 'run %s\n' "$4" >> "$world/boundary"
+						printf 'cid-%s\n' "$4"
+						;;
+				esac
+				;;
+			'container exists demo') [ ! -e "$world/removed" ] ;;
+			'rm -f demo') printf '%s\n' "$*" >> "$world/removed" ;;
 			*) exit 97 ;;
 		esac
 		;;
@@ -71,12 +99,13 @@ case ${0##*/} in
 esac
 MOCK
 chmod 0755 "$work/mock"
-for command in busybox su podman; do ln -s "$work/mock" "$work/bin/$command"; done
-ln -s "$work/mock" "$work/lib/app-boundary"
-for script in backup-apps backup-connect backup-kit contain-apps; do
+for command in busybox su doas podman; do ln -s "$work/mock" "$work/bin/$command"; done
+for command in app-boundary app-env app-domain; do ln -s "$work/mock" "$work/lib/$command"; done
+for script in backup-apps backup-connect backup-kit contain-apps app-launch; do
 	sed -e 's|/bin/busybox |busybox |g' -e 's|/usr/bin/podman|podman|' \
 		-e "s|/usr/local/libexec/ajo|$work/lib|g" -e "s|/var/lib/|$work/var/|g" \
-		-e "s|/sys/fs/cgroup|$work/cgroup|g" "$root/src/guest/$script.sh" > "$work/$script"
+		-e "s|/sys/fs/cgroup|$work/cgroup|g" -e "s|/proc/self/cgroup|$work/launcher.cgroup|" \
+		"$root/src/guest/$script.sh" > "$work/$script"
 done
 AJO_BACKUP_WORLD=$work
 PATH=$work/bin:$PATH
@@ -102,6 +131,151 @@ if sh "$work/contain-apps" 2>/dev/null; then fail 'contain-apps accepted a name 
 [ "$(cat "$work/stopped")" = "stop --time 5 $(hex d)" ] || fail 'contain-apps did not stop the stray by its ID'
 [ "$(field "$contain_state" result) $(field "$contain_state" reason)" = 'failed container_name_invalid' ] ||
 	fail 'the stopped stray was not published as a failed sweep'
+# An empty host is a clean sweep; a listing that fails is not an empty host.
+: > "$work/containers"
+: > "$work/boundary"
+sh "$work/contain-apps" || fail 'contain-apps failed on an empty host'
+[ "$(field "$contain_state" result) $(field "$contain_state" contained)" = 'ok 0' ] ||
+	fail 'contain-apps did not publish an empty host as clean'
+printf '%s web\n' "$(hex b)" > "$work/containers"
+: > "$work/listing-fails"
+if sh "$work/contain-apps" 2>/dev/null; then fail 'contain-apps accepted a failed listing'; fi
+rm -f "$work/listing-fails"
+[ ! -s "$work/boundary" ] || fail 'contain-apps verified Apps from a failed listing'
+[ "$(field "$contain_state" result) $(field "$contain_state" reason) $(field "$contain_state" contained)" = \
+	'failed operator_listing_failed 0' ] || fail 'a failed listing was not published as a failed sweep'
+
+# app-launch: every App runs without capabilities or privilege gain on a
+# read-only root, published on loopback at its claimed port, with read-only
+# state and receipts; only --ops mounts the operations tree and only --bkp the
+# backup windows. Root places the launcher in the App's boundary before podman
+# runs and verifies it after.
+mkdir -p "$work/var/ajo-state/ports"
+claim_port() { printf 'schema\tajo.ports.state/v1\nport\tdemo\t8081\nport\tadmin\t8082\n' > "$work/var/ajo-state/ports/ports.tsv"; }
+claim_port
+printf '0::/ajo/demo/.launcher\n' > "$work/launcher.cgroup"
+launched=demo
+launch() {
+	rm -f "$work/run-argv"
+	: > "$work/boundary"
+	sh "$work/app-launch" "$launched" "localhost/$launched:v1" "$@" > "$work/launch-out" & launcher=$!
+	wait "$launcher" || fail "app-launch $launched $* failed"
+	[ "$(cat "$work/launch-out")" = "cid-$launched" ] || fail "app-launch $launched $* did not print the container ID"
+	[ "$(tr '\n' ' ' < "$work/boundary")" = "prepare $launched $launcher run $launched verify $launched " ] ||
+		fail "app-launch $launched $* did not prepare, run and verify in order: $(cat "$work/boundary")"
+}
+# after <flag> <value>: the last run passed <value> as the argument of <flag>.
+after() { grep -A1 -Fx -- "$1" "$work/run-argv" | grep -Fqx -- "$2"; }
+# refused <label>: app-launch exits non-zero before podman runs anything.
+refused() {
+	rm -f "$work/run-argv"
+	: > "$work/boundary"
+	if sh "$work/app-launch" demo localhost/demo:v1 > "$work/launch-out" 2>/dev/null; then
+		fail "app-launch accepted $1"
+	fi
+	[ ! -s "$work/launch-out" ] || fail "app-launch printed a container ID for $1"
+	[ ! -e "$work/run-argv" ] || fail "$1 reached podman run"
+}
+# mounts <label>: the last run mounted exactly the sources and modes on stdin.
+mounts() {
+	grep -A1 -Fx -- --mount "$work/run-argv" | grep -v -e '^--mount$' -e '^--$' | sort > "$work/mounts"
+	sort > "$work/mounts-expected"
+	cmp -s "$work/mounts" "$work/mounts-expected" || fail "$1 mounted: $(cat "$work/mounts")"
+}
+for capability in plain --ops --bkp; do
+	case $capability in plain) launch ;; *) launch "$capability" ;; esac
+	for flag in --cap-drop=ALL --security-opt=no-new-privileges --read-only \
+		--cgroups=no-conmon --cgroup-parent=/ajo/demo --restart=always
+	do
+		grep -Fqx -- "$flag" "$work/run-argv" || fail "app-launch $capability ran without $flag"
+	done
+	[ "$(grep -A1 -Fx -- -p "$work/run-argv" | grep -v -e '^-p$' -e '^--$')" = 127.0.0.1:8081:8080 ] ||
+		fail "app-launch $capability did not publish the claimed port on loopback only"
+	if grep -Fq -- keep-id "$work/run-argv"; then fail "app-launch $capability mapped the App onto the operator"; fi
+	if grep -Fq -- TRUST_PROXY "$work/run-argv"; then fail "app-launch $capability trusted a proxy for an App"; fi
+	if grep -Fq -- --env-file "$work/run-argv"; then fail "app-launch $capability passed an env file that does not exist"; fi
+	after --log-driver k8s-file || fail "app-launch $capability did not pin the k8s-file log driver"
+	for log_option in "path=$work/var/ajo-logs/demo/ctr.log" max-size=4mb; do
+		grep -Fqx -- "$log_option" "$work/run-argv" ||
+			fail "app-launch $capability logged without $log_option"
+	done
+	case $capability in
+		plain)
+			mounts 'app-launch plain' <<EOF
+type=bind,src=$work/var/ajo-origins/demo,dst=/ajo/origin,ro=true
+type=bind,src=$work/var/ajo-state,dst=/ajo/state,ro=true
+type=bind,src=$work/var/ajo-data/demo,dst=/ajo/data
+EOF
+			;;
+		--ops)
+			mounts 'app-launch --ops' <<EOF
+type=bind,src=$work/var/ajo-origins/demo,dst=/ajo/origin,ro=true
+type=bind,src=$work/var/ajo-state,dst=/ajo/state,ro=true
+type=bind,src=$work/var/ajo-data/demo,dst=/ajo/data
+type=bind,src=$work/var/ajo-ops/requests,dst=/ajo/ops/requests
+type=bind,src=$work/var/ajo-ops/deploy/results,dst=/ajo/ops/deploy,ro=true
+type=bind,src=$work/var/ajo-ops/domains/results,dst=/ajo/ops/domains,ro=true
+type=bind,src=$work/var/ajo-ops/config/requests,dst=/ajo/ops/config/requests
+type=bind,src=$work/var/ajo-ops/config/views,dst=/ajo/ops/config/views,ro=true
+type=bind,src=$work/var/ajo-ops/config/results,dst=/ajo/ops/config/results,ro=true
+type=bind,src=$work/var/ajo-logs,dst=/ajo/logs,ro=true
+EOF
+			;;
+		--bkp)
+			mounts 'app-launch --bkp' <<EOF
+type=bind,src=$work/var/ajo-data,dst=/ajo/data
+type=bind,src=$work/var/ajo-bkp,dst=/ajo/bkp
+type=bind,src=$work/var/ajo-state/bkp,dst=/ajo/state/bkp
+EOF
+			;;
+	esac
+done
+printf '0::/ajo/other/.launcher\n' > "$work/launcher.cgroup"
+refused 'a launcher outside its App boundary'
+printf '0::/ajo/demo/.launcher\n' > "$work/launcher.cgroup"
+printf 'schema\tajo.ports.state/v1\n' > "$work/var/ajo-state/ports/ports.tsv"
+refused 'an App without a claimed port'
+[ ! -s "$work/boundary" ] || fail 'app-launch prepared a boundary for an App without a claimed port'
+claim_port
+printf 'SECRET=1\n' > "$work/env-target"
+ln -s "$work/env-target" "$work/var/ajo-env/demo.env"
+refused 'a symlinked env file'
+rm "$work/var/ajo-env/demo.env"
+printf 'SECRET=1\n' > "$work/var/ajo-env/demo.env"
+chmod 0644 "$work/var/ajo-env/demo.env"
+refused 'an env file other users can read'
+chmod 0600 "$work/var/ajo-env/demo.env"
+: > "$work/foreign-env"
+refused 'an env file the App user does not own'
+rm "$work/foreign-env"
+ln "$work/var/ajo-env/demo.env" "$work/env-link"
+refused 'an env file with a second link'
+rm "$work/env-link"
+# A private env file reaches the App, and an APP_URL it sets replaces the
+# default origin.
+printf 'APP_URL=https://shop.test\n' > "$work/var/ajo-env/demo.env"
+launch
+after --env-file "$work/var/ajo-env/demo.env" || fail 'app-launch did not hand the private env file to podman'
+if grep -Fq -- APP_URL= "$work/run-argv"; then fail 'app-launch overrode the APP_URL the env file sets'; fi
+rm "$work/var/ajo-env/demo.env"
+launch
+after --env APP_URL=https://demo.test || fail 'app-launch did not default APP_URL to the App origin'
+# Only the sealed admin trusts its loopback proxy for client addresses.
+launched='admin'
+printf '0::/ajo/admin/.launcher\n' > "$work/launcher.cgroup"
+launch
+after --env TRUST_PROXY=true || fail 'the admin launch does not trust its loopback proxy'
+after -p 127.0.0.1:8082:8080 || fail 'the admin launch did not publish its claimed port on loopback'
+launched=demo
+printf '0::/ajo/demo/.launcher\n' > "$work/launcher.cgroup"
+# A container whose boundary does not verify is removed and never reported.
+printf 'demo\n' > "$work/drift"
+if sh "$work/app-launch" demo localhost/demo:v1 > "$work/launch-out" 2>/dev/null; then
+	fail 'app-launch accepted a boundary that did not verify'
+fi
+[ ! -s "$work/launch-out" ] || fail 'app-launch printed the ID of an unverified container'
+[ "$(cat "$work/removed")" = 'rm -f demo' ] || fail 'app-launch kept a container whose boundary did not verify'
+rm -f "$work/drift" "$work/removed" "$work/run-argv"
 
 # backup-connect runs only the reserved coordinator image and never pulls.
 printf 'AJO_BKP_CLIENT_ID=id\nAJO_BKP_CLIENT_SECRET=secret\n' > "$work/var/ajo-env/bkp.env"
@@ -109,12 +283,18 @@ for image in localhost/app:1 localhost/bkp:latest localhost/bkp:v0 localhost/bkp
 	localhost/web:v1700000000 docker.io/x/bkp:v1; do
 	if sh "$work/backup-connect" "$image" 2>/dev/null; then fail "backup-connect accepted $image"; fi
 done
-[ ! -e "$work/connect-argv" ] || fail 'a refused image reached podman'
+[ ! -e "$work/run-argv" ] || fail 'a refused image reached podman'
 sh "$work/backup-connect" localhost/bkp:v1700000000 || fail 'backup-connect refused the coordinator image'
-grep -Fqx -- --pull=never "$work/connect-argv" || fail 'backup-connect may pull a missing tag'
-grep -A1 -Fx -- --name "$work/connect-argv" | grep -Fqx ajo_bkp_connect ||
+grep -Fqx -- --pull=never "$work/run-argv" || fail 'backup-connect may pull a missing tag'
+grep -A1 -Fx -- --name "$work/run-argv" | grep -Fqx ajo_bkp_connect ||
 	fail 'the ceremony is not named for the containment skip'
-[ "$(tail -n 2 "$work/connect-argv" | tr '\n' ' ')" = 'localhost/bkp:v1700000000 /connect ' ] ||
+for flag in --read-only --cap-drop=ALL no-new-privileges; do
+	grep -Fqx -- "$flag" "$work/run-argv" || fail "backup-connect ran without $flag"
+done
+mounts backup-connect <<EOF
+type=bind,src=$work/var/ajo-bkp,dst=/ajo/bkp
+EOF
+[ "$(tail -n 2 "$work/run-argv" | tr '\n' ' ')" = 'localhost/bkp:v1700000000 /connect ' ] ||
 	fail 'backup-connect did not run the named image'
 
 # backup-kit: one snapshot per source, the recipient bound to the coordinator,

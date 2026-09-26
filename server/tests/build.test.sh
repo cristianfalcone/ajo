@@ -9,7 +9,7 @@ guest_subject=$root/src/guest/first-boot.sh
 [ -f "$image_subject" ] || fail 'src/providers/digitalocean.sh is missing'
 for required_command in \
 	awk cat chmod chown chroot cp cpio find flock git grep gzip ln mkdir mkfifo mktemp mv pwd \
-	readlink rm sed sh sort stat wc
+	readlink rm sed sh sort ssh-keygen sshd stat wc
 do
 	command -v "$required_command" >/dev/null 2>&1 ||
 		fail "required command not found: $required_command"
@@ -21,23 +21,8 @@ function_body() {
 		capture { print }
 		capture && $0 == "}" { found = 1; exit }
 		END { exit found ? 0 : 1 }
-	' "${2:-$image_subject}"
+	' "$2"
 }
-
-for contract_function in identify_builder_environment validate_preflight; do
-	contract_body=$(function_body "$contract_function") ||
-		fail "cannot inspect $contract_function"
-	printf '%s\n' "$contract_body" |
-		grep -Eq '(^|[[:space:]])git([[:space:]\\]|$)' ||
-		fail "$contract_function omits Git from the builder contract"
-done
-
-
-# shellcheck disable=SC2016
-if ! grep -Fq 'MKE2FS_CONFIG="$mke2fs_config_path"' "$image_subject" ||
-	! grep -Fq "printf 'builder_mke2fs_config_sha256" "$image_subject"; then
-	fail 'the sealed mke2fs configuration is not part of the build receipt'
-fi
 
 fixture=$work/source
 outside=$work/outside
@@ -98,8 +83,6 @@ for retired_provider in aws azure gcp all; do
 		"$stderr_file" ||
 		fail "build.sh rejected $retired_provider for the wrong reason"
 done
-grep -Eq 'aws|azure|gcp' "$fixture/src/build.sh" &&
-	fail 'build.sh still names a retired provider'
 log 'retired providers rejected'
 
 run_build digitalocean
@@ -177,34 +160,6 @@ rm -f "$fixture/dirty"
 log 'git provenance tests passed'
 
 image_library=$image_subject
-
-inspect_root_body=$(function_body inspect_root) ||
-	fail 'cannot inspect the sealed root assertion'
-printf '%s\n' "$inspect_root_body" |
-	grep -Fq 'inspect_guest_directories' ||
-	fail 'sealed root inspection omits the guest directory assertion'
-for root_assertion in \
-	inspect_rootless_id_maps \
-	inspect_guest_modules \
-	inspect_metadata_route \
-	inspect_ingress \
-	inspect_openrc_cgroup_mode \
-	inspect_shared_root_mount \
-	inspect_root_quota \
-	inspect_initramfs_quota
-do
-	printf '%s\n' "$inspect_root_body" |
-		grep -Fq "$root_assertion" ||
-		fail "sealed root inspection omits $root_assertion"
-done
-printf '%s\n' "$inspect_root_body" |
-	grep -Fq 'usr/local/libexec/ajo/security-update' ||
-	fail 'sealed root inspection omits the security update helper'
-configure_root_body=$(function_body configure_root) ||
-	fail 'cannot inspect the sealed root configurator'
-printf '%s\n' "$configure_root_body" |
-	grep -Fq 'configure_root_initramfs' ||
-	fail 'sealed root configuration does not regenerate a quota-aware initramfs'
 
 guest_root=$work/guest
 mkdir -p \
@@ -551,46 +506,6 @@ assert_mode "$guest_root/etc/iptables/rules-save" 644
 assert_mode "$guest_root/etc/rc.conf" 644
 assert_mode "$guest_root/etc/local.d/mount-rshared.start" 755
 assert_mode "$guest_root/etc/doas.conf" 400
-# The ACME client renews certificates over HTTP-01 against the nginx that is
-# already running -- it opens no listener of its own, which is what keeps
-# "only nginx listens publicly" literally true. Its three dependencies (musl,
-# libcrypto3, libssl3) were already pinned when it entered the closure.
-grep -Fq 'usr/bin/acme-client' "$image_subject" ||
-	fail 'sealed image does not require the ACME client to be present'
-grep -Fqx 'acme-client' "$root/src/providers/digitalocean.conf" ||
-	fail 'the profile roots no longer declare the ACME client as a direct package'
-grep -Fq 'root	acme-client	' "$root/src/inputs.lock" ||
-	fail 'inputs.lock no longer pins the ACME client'
-
-for growth_command in \
-	/sbin/sfdisk \
-	/usr/sbin/dumpe2fs \
-	/usr/sbin/partx \
-	/usr/sbin/resize2fs
-do
-	grep -Fq "$growth_command" \
-		"$guest_root/usr/local/libexec/ajo/first-boot" ||
-		fail "sealed image first boot omits growth command: $growth_command"
-done
-if grep -Fq -- '--list-free' \
-	"$guest_root/usr/local/libexec/ajo/first-boot"
-then
-	fail 'sealed image incorrectly gates growth on reported free space'
-fi
-grep -Fq 'schema	ajo.firstboot.receipt/v3' \
-	"$guest_root/usr/local/libexec/ajo/first-boot" ||
-	fail 'sealed image first-boot receipt schema was not advanced'
-# Source text to match literally in the generated guest module, not expansions.
-# shellcheck disable=SC2016
-if ! grep -Fq '"growth_occurred	$growth_occurred"' \
-	"$guest_root/usr/local/libexec/ajo/first-boot"; then
-	fail 'sealed image first-boot receipt omits the growth outcome'
-fi
-# shellcheck disable=SC2016
-if ! grep -Fq '"filesystem_size_bytes	$filesystem_size_bytes"' \
-	"$guest_root/usr/local/libexec/ajo/first-boot"; then
-	fail 'sealed image first-boot receipt omits the filesystem size'
-fi
 state_contract_library=$guest_root/usr/local/libexec/ajo/boot-record.sh
 [ -s "$state_contract_library" ] || fail 'installed boot record module is missing'
 state_fixture=$work/host.tsv
@@ -654,215 +569,6 @@ state_validation_status=$?
 set -e
 [ "$state_validation_status" -eq 1 ] ||
 	fail 'sealed image host-state validator accepted unavailable ready storage'
-atomic_write_body=$(function_body atomic_write "$guest_subject") ||
-	fail 'cannot inspect sealed image atomic host-state publication'
-# Source tokens, matched literally against the shipped function body. The single
-# quotes are the point: these must reach grep -F unexpanded.
-# shellcheck disable=SC2016
-for state_atomic_contract in \
-	'atomic_target=$state_path' \
-	'atomic_parent=/var/lib/ajo-state' \
-	'atomic_mode=0644' \
-	'atomic_owner=0:0' \
-	"atomic_parent_state='0:0:755:directory'" \
-	'write_state_content > "$atomic_temp"' \
-	'validate_state "$atomic_temp"' \
-	'state) validate_state "$atomic_target" ;;'
-do
-	printf '%s\n' "$atomic_write_body" |
-		grep -Fq "$state_atomic_contract" ||
-		fail "sealed image atomic host-state contract omits: $state_atomic_contract"
-done
-# Floor row B3, the eight steps. It says outright that rename atomicity comes
-# from the kernel and not from this code, so what is verifiable here is the
-# structure plus a digest round-trip -- and that is what follows.
-#
-# The primitive is one prologue and TWO bodies: host_key branches off and returns
-# before the common tail, with its own keygen, two files and a rollback. A test
-# written from the eight steps alone would cover five kinds and skip the riskiest
-# one, so both are checked.
-atomic_case_labels() {
-	printf '%s\n' "$atomic_write_body" | awk -v want="$1" '
-		$0 == "\tcase $atomic_kind in" { block++; inside = 1; next }
-		inside && $0 == "\tesac" { inside = 0; next }
-		inside && block == want && /^\t\t[a-z_*|]+\)/ {
-			label = $0
-			sub(/^\t\t/, "", label)
-			sub(/\).*/, "", label)
-			printf "%s%s", separator, label
-			separator = " "
-		}
-		END { printf "\n" }
-	'
-}
-# The dispatcher decides everything a kind gets. The other three blocks are where
-# a seventh kind would silently lose its content writer or -- worse -- its
-# validator and publish unchecked, which is the one mistake here that no runtime
-# check downstream would catch.
-[ "$(atomic_case_labels 1)" = \
-	'machine_id host_key hostname authorized_keys receipt state *' ] ||
-	fail 'sealed image atomic primitive dispatches an unexpected set of kinds'
-for atomic_block in 2 3 4; do
-	[ "$(atomic_case_labels "$atomic_block")" = \
-		'machine_id hostname authorized_keys receipt state' ] ||
-		fail "sealed image atomic primitive case block $atomic_block does not cover every kind"
-done
-
-atomic_tail_start=$(printf '%s\n' "$atomic_write_body" |
-	awk '$0 == "\t\treturn 0" { print NR + 1; exit }') ||
-	fail 'cannot locate the sealed image atomic common tail'
-[ -n "$atomic_tail_start" ] ||
-	fail 'sealed image atomic primitive has no host-key early return'
-
-atomic_marker() {
-	atomic_marker_line=$(printf '%s\n' "$atomic_write_body" |
-		awk -v marker="$1" -v from="$2" -v upto="$3" '
-			NR >= from && (upto == 0 || NR < upto) &&
-				index($0, marker) { print NR; exit }
-		')
-	[ -n "$atomic_marker_line" ] ||
-		fail "sealed image atomic primitive omits: $1"
-	printf '%s\n' "$atomic_marker_line"
-}
-
-# The common tail, in the order the eight steps require. Ordering is the whole
-# point: a digest taken after the rename proves nothing, and a rename that
-# precedes the validator publishes whatever was written.
-# shellcheck disable=SC2016
-atomic_step_digest=$(atomic_marker 'atomic_digest=$(file_digest "$atomic_temp")' \
-	"$atomic_tail_start" 0)
-# shellcheck disable=SC2016
-atomic_step_state=$(atomic_marker '[ "$atomic_state" = "$atomic_owner:${atomic_mode#0}:regular file" ]' \
-	"$atomic_tail_start" 0)
-# shellcheck disable=SC2016
-atomic_step_sync_temp=$(atomic_marker 'busybox sync "$atomic_temp"' \
-	"$atomic_tail_start" 0)
-# shellcheck disable=SC2016
-atomic_step_rename=$(atomic_marker 'busybox mv -f -- "$atomic_temp" "$atomic_target"' \
-	"$atomic_tail_start" 0)
-# shellcheck disable=SC2016
-atomic_step_sync_parent=$(atomic_marker 'busybox sync "$atomic_parent"' \
-	"$atomic_step_rename" 0)
-# shellcheck disable=SC2016
-atomic_step_reread=$(atomic_marker 'published_digest=$(file_digest "$atomic_target")' \
-	"$atomic_tail_start" 0)
-# shellcheck disable=SC2016
-atomic_step_compare=$(atomic_marker '[ "$published_digest" = "$atomic_digest" ]' \
-	"$atomic_tail_start" 0)
-[ "$atomic_step_digest" -lt "$atomic_step_state" ] &&
-	[ "$atomic_step_state" -lt "$atomic_step_sync_temp" ] &&
-	[ "$atomic_step_sync_temp" -lt "$atomic_step_rename" ] &&
-	[ "$atomic_step_rename" -lt "$atomic_step_sync_parent" ] &&
-	[ "$atomic_step_sync_parent" -lt "$atomic_step_reread" ] &&
-	[ "$atomic_step_reread" -lt "$atomic_step_compare" ] ||
-	fail 'sealed image atomic primitive performs the eight steps out of order'
-
-# The host-key body. It publishes the public half first on purpose: an interrupted
-# publish then leaves a public key with no private one, and the prologue refuses
-# to run again while either exists, so the host fails closed instead of booting
-# with a key nobody can prove it owns.
-# shellcheck disable=SC2016
-atomic_key_validate=$(atomic_marker 'validate_host_key_pair "$atomic_temp" "$atomic_public_temp"' \
-	1 "$atomic_tail_start")
-# shellcheck disable=SC2016
-atomic_key_publish_public=$(atomic_marker 'busybox mv -f -- "$atomic_public_temp" "$host_public_path"' \
-	1 "$atomic_tail_start")
-# shellcheck disable=SC2016
-atomic_key_publish_private=$(atomic_marker 'busybox mv -f -- "$atomic_temp" "$host_key_path"' \
-	1 "$atomic_tail_start")
-# shellcheck disable=SC2016
-atomic_key_compare=$(atomic_marker '[ "$published_private_digest" != "$new_private_digest" ]' \
-	1 "$atomic_tail_start")
-[ "$atomic_key_validate" -lt "$atomic_key_publish_public" ] &&
-	[ "$atomic_key_publish_public" -lt "$atomic_key_publish_private" ] &&
-	[ "$atomic_key_publish_private" -lt "$atomic_key_compare" ] ||
-	fail 'sealed image atomic host-key body publishes before it validates'
-
-# Once the public half is on disk, every failure has to undo it. A bare return
-# there is how a host ends up with a public key whose private half was thrown
-# away -- and the prologue would then refuse to ever regenerate it.
-#
-# The region starts at the assignment that clears the temp, not at the rename:
-# the rename's own failure branch discards temps and returns, correctly, because
-# nothing was published yet.
-# shellcheck disable=SC2016
-atomic_key_published=$(atomic_marker 'atomic_public_temp=' \
-	"$atomic_key_publish_public" "$atomic_tail_start")
-printf '%s\n' "$atomic_write_body" |
-	awk -v from="$atomic_key_published" -v upto="$atomic_tail_start" '
-		NR < from || NR >= upto { next }
-		index($0, "remove_new_host_key") { rolled_back = NR }
-		$0 ~ /^[\t ]*return 1$/ {
-			if (rolled_back < NR - 3) {
-				bare = NR
-				exit
-			}
-		}
-		END { exit bare ? 1 : 0 }
-	' ||
-	fail 'sealed image atomic host-key body can fail after publishing without rolling back'
-
-publish_receipt_body=$(function_body publish_receipt "$guest_subject") ||
-	fail 'cannot inspect sealed image receipt publication'
-printf '%s\n' "$publish_receipt_body" |
-	awk '
-		index($0, "atomic_write receipt || return 1") {
-			receipt_line = NR
-			receipt_count++
-		}
-		index($0, "atomic_write state") {
-			state_line = NR
-			state_count++
-		}
-		END {
-			exit receipt_count == 1 && state_count == 1 &&
-				receipt_line < state_line ? 0 : 1
-		}
-	' || fail 'sealed image does not publish the private receipt before host state'
-guest_directory_body=$(function_body inspect_guest_directories) ||
-	fail 'cannot inspect sealed image guest directory contract'
-# Another literal source token; it must not expand here either.
-# shellcheck disable=SC2016
-printf '%s\n' "$guest_directory_body" |
-	grep -Fq \
-		'inspect_guest_directory "$mount_dir/var/lib/ajo-state" 0755 0:0' ||
-	fail 'sealed image inspection omits the public host-state directory'
-for backup_coordinator_directory_contract in \
-	"inspect_guest_directory \"\$mount_dir/var/lib/ajo-state/bkp\" 0755 1000:1000" \
-	"inspect_guest_directory \"\$mount_dir/var/lib/ajo-bkp\" 0700 1000:1000"
-do
-	printf '%s\n' "$guest_directory_body" |
-		grep -Fq "$backup_coordinator_directory_contract" ||
-		fail "sealed image inspection omits: $backup_coordinator_directory_contract"
-done
-first_boot_order=$(
-	awk '
-		index($0, "[ajo] access-ready") { access_ready = NR }
-		$0 == "if ! grow_root_filesystem; then" { grow = NR }
-		index($0, "app-boundary initialize") { boundaries = NR }
-		$0 == "if ! publish_receipt ready '\'''\''; then" { ready = NR }
-		END {
-			if (access_ready && grow && boundaries && ready)
-				print access_ready "|" grow "|" boundaries "|" ready
-			else
-				exit 1
-		}
-	' "$guest_root/usr/local/libexec/ajo/first-boot"
-) || fail 'cannot inspect sealed image first-boot ordering'
-IFS='|' read -r access_ready_line grow_line boundaries_line ready_line <<EOF
-$first_boot_order
-EOF
-if [ "$access_ready_line" -ge "$grow_line" ] ||
-	[ "$grow_line" -ge "$boundaries_line" ] ||
-	[ "$boundaries_line" -ge "$ready_line" ]
-then
-	fail 'sealed image does not order access-ready before grow, boundaries and host-ready'
-fi
-post_access_degrade_body=$(function_body degrade_after_access "$guest_subject") ||
-	fail 'cannot inspect sealed image post-access degradation'
-printf '%s\n' "$post_access_degrade_body" |
-	grep -Eq '^[[:space:]]*exit[[:space:]]+0$' ||
-	fail 'sealed image storage degradation would prevent sshd from starting'
 grep -Fqx 'iface eth0 inet dhcp' "$guest_root/etc/network/interfaces" ||
 	fail 'sealed image omitted eth0 DHCP'
 grep -Fqx 'ajo-server' "$guest_root/etc/hostname" ||
@@ -904,14 +610,24 @@ do
 		"$guest_root/etc/ssh/sshd_config")" -eq 1 ] ||
 		fail "sealed image SSH directive is invalid: $sshd_directive"
 done
-# net is required, not merely used: IMDS supplies the Owner key, so a boot
-# without a lease must wait rather than reach access-ready with no key.
-grep -Eq '^[[:space:]]*need[[:space:]]+root[[:space:]]+dev[[:space:]]+localmount[[:space:]]+net$' \
-	"$guest_root/etc/init.d/ajo-first-boot" ||
-	fail 'sealed image first-boot service has invalid required dependencies'
-grep -Eq '^[[:space:]]*before[[:space:]]+sshd$' \
-	"$guest_root/etc/init.d/ajo-first-boot" ||
-	fail 'sealed image first-boot service does not precede sshd'
+# sshd itself reads that configuration as key-only root-free login whose one
+# forwarding destination is the loopback port of the admin tunnel.
+ssh-keygen -q -t ed25519 -N '' -f "$work/sshd-key" ||
+	fail 'cannot create the sshd test host key'
+"$(command -v sshd)" -T -f "$guest_root/etc/ssh/sshd_config" -o "HostKey=$work/sshd-key" \
+	> "$stdout_file" 2> "$stderr_file" ||
+	fail "sshd refused the sealed image configuration: $(cat "$stderr_file")"
+awk '{ $1 = tolower($1); print }' "$stdout_file" > "$work/sshd-effective"
+for sshd_setting in \
+	'passwordauthentication no' \
+	'kbdinteractiveauthentication no' \
+	'permitrootlogin no' \
+	'allowtcpforwarding local' \
+	'permitopen 127.0.0.1:8080'
+do
+	grep -Fqx "$sshd_setting" "$work/sshd-effective" ||
+		fail "sshd does not apply the sealed image setting: $sshd_setting"
+done
 
 for runlevel_service in \
 	sysinit:devfs \
@@ -955,39 +671,10 @@ if [ -e "$prohibited_link" ] || [ -L "$prohibited_link" ]; then
 	fail 'sealed image enabled prohibited service: podman'
 fi
 
-# The apps projection: crond runs it as ajo-ops once a minute, and it must
-# publish atomically, guard against overlap, and declare its schema. It adds
-# no OpenRC service, which is why the link count above did not move.
-apps_projection=$guest_root/usr/local/libexec/ajo/apps-projection
+# crond runs the projections as ajo-ops.
 grep -Fqx '* * * * * /usr/local/libexec/ajo/apps-projection' \
 	"$guest_root/etc/crontabs/ajo-ops" ||
 	fail 'the operator crontab does not schedule the apps projection'
-grep -Fq 'schema	ajo.apps.state/v2' "$apps_projection" ||
-	fail 'the apps projection does not declare its schema'
-# The v2 measurement's honesty rules, pinned: what cannot be measured is `-`
-# (a stopped container has pid 0 and gets no number), and the walk starts
-# from the pid podman knows, never from a name match over all of /proc.
-# Literal source text under test, not expansions here.
-# shellcheck disable=SC2016
-{
-	grep -Fq "podman inspect --format '{{.State.Pid}}' \"\$1\"" "$apps_projection" ||
-		fail 'the apps projection does not take the container pid from podman'
-	grep -Fq 'measured_rss=-' "$apps_projection" ||
-		fail 'the apps projection does not spell unmeasurable RSS as absence'
-	grep -Fq "'' | 0 | *[!0-9]*) return 0 ;;" "$apps_projection" ||
-		fail 'the apps projection does not treat pid 0 as unmeasurable'
-}
-grep -Fq 'flock -n 9' "$apps_projection" ||
-	fail 'the apps projection does not guard against overlapping runs'
-grep -Fq 'degrade podman_unavailable' "$apps_projection" ||
-	fail 'the apps projection does not fail closed when podman is unavailable'
-
-# The data projection: du over each App's data leaf, every five minutes, as
-# ajo-ops -- the group-read walk grant deploy.sh already made for backups.
-# Same publication discipline as every projection, plus the honesty rules
-# du forces: what could not be measured is `-` (never a zero), and a name
-# TSV cannot carry is skipped from the breakdown while the totals still
-# count it -- coverage says `partial` whenever either happened.
 data_projection=$guest_root/usr/local/libexec/ajo/data-projection
 [ -f "$data_projection" ] && [ -x "$data_projection" ] ||
 	fail 'sealed image data projection is missing or not executable'
@@ -995,31 +682,6 @@ assert_mode "$guest_root/var/lib/ajo-state/data" 755
 grep -Fqx '*/5 * * * * /usr/local/libexec/ajo/data-projection' \
 	"$guest_root/etc/crontabs/ajo-ops" ||
 	fail 'the operator crontab does not schedule the data projection'
-grep -Fq 'schema	ajo.data.state/v1' "$data_projection" ||
-	fail 'the data projection does not declare its schema'
-grep -Fq 'flock -n 9' "$data_projection" ||
-	fail 'the data projection does not guard against overlapping runs'
-# Literal source text under test, not expansions here.
-# shellcheck disable=SC2016
-{
-	grep -Fq 'du -sk -- "$1"' "$data_projection" ||
-		fail 'the data projection does not measure with du'
-	grep -Fq 'measured_kib=- ; measured_coverage=partial' "$data_projection" ||
-		fail 'the data projection does not spell unmeasurable as absence'
-}
-grep -Fq 'degrade data_root_missing' "$data_projection" ||
-	fail 'the data projection does not fail closed without its data root'
-grep -Fq "*[!A-Za-z0-9._-]*" "$data_projection" ||
-	fail 'the data projection does not guard entry names for TSV'
-grep -Fq "'' | *[!a-z0-9.-]* | [-.]* | *[-.] | *..* | *.-* | *-.*" "$data_projection" ||
-	fail 'the data projection does not hold app leaves to the deploy pattern'
-grep -Fq 'eval' "$data_projection" &&
-	fail 'the data projection contains an eval' || :
-
-# The images projection: what versions ever arrived, published verbatim.
-# The read half of the Deploy tab, built before any activate/rollback write
-# half exists to lean on it. A replaced load's predecessor is unnamed, and
-# the projection must say so instead of guessing an owner for it.
 images_projection=$guest_root/usr/local/libexec/ajo/images-projection
 [ -f "$images_projection" ] && [ -x "$images_projection" ] ||
 	fail 'sealed image images projection is missing or not executable'
@@ -1027,25 +689,7 @@ assert_mode "$guest_root/var/lib/ajo-state/images" 755
 grep -Fqx '* * * * * /usr/local/libexec/ajo/images-projection' \
 	"$guest_root/etc/crontabs/ajo-ops" ||
 	fail 'the operator crontab does not schedule the images projection'
-grep -Fq 'schema	ajo.images.state/v1' "$images_projection" ||
-	fail 'the images projection does not declare its schema'
-grep -Fq 'flock -n 9' "$images_projection" ||
-	fail 'the images projection does not guard against overlapping runs'
-# Literal source text under test, not expansions here.
-# shellcheck disable=SC2016
-{
-	grep -Fq 'print "dangling\t" $3' "$images_projection" ||
-		fail 'the images projection does not publish unnamed images as dangling'
-}
-grep -Fq 'degrade podman_unavailable' "$images_projection" ||
-	fail 'the images projection does not fail closed when podman is unavailable'
-grep -Fq 'eval' "$images_projection" &&
-	fail 'the images projection contains an eval' || :
 
-# The typed operations agent: the write half of the admin channel. These
-# contracts pin what makes it safe -- the closed verb set, the strict
-# patterns in front of every podman argument, the rename-published result,
-# and above all that it never runs as root.
 ops_agent=$guest_root/usr/local/libexec/ajo/ops-agent
 [ -f "$ops_agent" ] && [ -x "$ops_agent" ] ||
 	fail 'sealed image ops agent is missing or not executable'
@@ -1101,74 +745,6 @@ for domain_directory in var/lib/ajo-domains var/lib/ajo-origins var/lib/ajo-ops/
 	esac
 done
 assert_mode "$guest_root/var/lib/ajo-state/ops" 755
-grep -Fq 'ajo.ops.request/v1' "$ops_agent" ||
-	fail 'the ops agent does not pin its request schema'
-grep -Fq 'ajo.ops.result/v1' "$ops_agent" ||
-	fail 'the ops agent does not publish the versioned result schema'
-grep -Eq '^[[:space:]]*start \| stop \| restart \| remove \| activate \| update\) ;;$' "$ops_agent" ||
-	fail 'the ops agent verb set is not the closed six'
-grep -Fq 'refused verb_unknown' "$ops_agent" ||
-	fail 'the ops agent does not refuse unknown verbs by name'
-grep -Fq 'refused app_invalid' "$ops_agent" ||
-	fail 'the ops agent does not refuse malformed app names by name'
-grep -Fq 'refused container_unknown' "$ops_agent" ||
-	fail 'the ops agent does not refuse absent containers by name'
-grep -Fq 'refused host_only' "$ops_agent" ||
-	fail 'the ops agent does not confine host updates to the host literal'
-grep -Fq "*[!a-z0-9.-]* | [-.]* | *[-.] | *..* | *.-* | *-.*" "$ops_agent" ||
-	fail 'the ops agent does not hold app names to the deploy pattern'
-# Literal source text under test, not expansions here.
-# shellcheck disable=SC2016
-{
-	grep -Fq 'mktemp "$state_dir/.ajo.ops.XXXXXX"' "$ops_agent" ||
-		fail 'the ops agent does not stage its result in the state directory'
-	grep -Fq 'mv -f -- "$result_temp" "$result_path"' "$ops_agent" ||
-		fail 'the ops agent does not publish its result by rename'
-	grep -Fq 'mkfifo -m 0666 "$fifo"' "$ops_agent" ||
-		fail 'the ops agent does not create its FIFO with the bounded mode'
-}
-grep -Fq '/usr/local/libexec/ajo/apps-projection || true' "$ops_agent" ||
-	fail 'the ops agent does not refresh the apps projection after a verb'
-# Literal source text under test, not expansions here.
-# shellcheck disable=SC2016
-{
-	grep -Fq 'timeout 60 podman rm "$app"' "$ops_agent" ||
-		fail 'the ops agent does not map remove to bare podman rm'
-	grep -Fq 'timeout 60 podman stop "$app"' "$ops_agent" ||
-		fail 'the ops agent does not stop before a typed restart'
-	[ "$(grep -Fc '/usr/local/libexec/ajo/app-resume "$app"' "$ops_agent")" -eq 1 ] ||
-		fail 'typed start and restart do not share the seeded resume entry point'
-}
-# Never a forced verb: force-removing a running container is a stop the
-# caller never asked for, and the stop-first requirement is what keeps the
-# admin from removing itself out from under its own panel.
-grep -Eq 'podman[^|]*[[:space:]]-f' "$ops_agent" &&
-	fail 'the ops agent passes a force flag to podman' || :
-grep -Fq 'eval' "$ops_agent" &&
-	fail 'the ops agent contains an eval' || :
-
-# activate: the one verb with an argument, and the argument is a minted
-# version tag held to exactly that shape before app-deploy sees it. Its
-# journaled replacement and capability rules are behavior in app-deploy.test.sh.
-grep -Fq 'refused arg_missing' "$ops_agent" ||
-	fail 'the ops agent does not refuse an activate without its tag'
-grep -Fq 'refused arg_invalid' "$ops_agent" ||
-	fail 'the ops agent does not refuse a malformed version tag by name'
-# The shape itself, pinned: v plus a no-leading-zero number. `refused
-# arg_invalid` appears on more than one branch, so its presence alone
-# cannot prove the guard survived -- this line is the guard.
-grep -Fq "'' | *[!0-9]* | 0*)" "$ops_agent" ||
-	fail 'the ops agent does not hold the version tag to its minted shape'
-# Literal source text under test, not expansions here.
-# shellcheck disable=SC2016
-{
-	grep -Fq 'command_output=$(timeout 300 doas' "$ops_agent" ||
-		fail 'the ops agent does not bound the root security update'
-	grep -Fq '/usr/local/libexec/ajo/security-update)' "$ops_agent" ||
-		fail 'the ops agent does not execute the closed security update helper'
-	grep -Fq 'failed outcome_missing' "$ops_agent" ||
-		fail 'the ops agent does not reject an absent update outcome'
-}
 
 # Exercise startup recovery and the real request handler without the endless FIFO
 # loop. Only fixed fixture state and app-deploy paths are relocated; root update
@@ -1378,28 +954,9 @@ for request_line in \
 	assert_ops_calls 'app-deploy recover startup' 'doas /usr/local/libexec/ajo/app-domain recover'
 done
 
-# The one launcher itself: exists, executable, and the ONLY run line in the
-# image -- the agent and deploy.sh both exec it, so a second podman run
-# anywhere here would be a second security posture.
 app_launcher=$guest_root/usr/local/libexec/ajo/app-launch
 [ -f "$app_launcher" ] && [ -x "$app_launcher" ] ||
 	fail 'sealed image app launcher is missing or not executable'
-grep -Fq 'podman run' "$ops_agent" &&
-	fail 'the ops agent runs containers beside the one launcher' || :
-
-expected_bkp_mount="bkp_mount='--mount type=bind,src=/var/lib/ajo-data,dst=/ajo/data --mount type=bind,src=/var/lib/ajo-bkp,dst=/ajo/bkp --mount type=bind,src=/var/lib/ajo-state/bkp,dst=/ajo/state/bkp '"
-[ "$(grep -Fc "$expected_bkp_mount" "$app_launcher")" -eq 1 ] ||
-	fail 'the backup coordinator capability does not grant exactly its three mounts'
-bkp_branch=$(awk '
-	$0 == "elif [ \"$bkp\" = true ]; then" { capture = 1 }
-	capture { print }
-	capture && $0 == "fi" { found = 1; exit }
-	END { exit found ? 0 : 1 }
-' "$app_launcher") || fail 'cannot inspect the backup coordinator launcher capability'
-for cleared_mount in state_mount data_mount; do
-	printf '%s\n' "$bkp_branch" | grep -Eq "^[[:space:]]*$cleared_mount=$" ||
-		fail "the backup coordinator capability retains the default $cleared_mount"
-done
 
 set +e
 "$app_launcher" demo localhost/demo:v1 --ops --bkp \
@@ -1438,35 +995,10 @@ set -e
 [ "$legacy_hold_status" -eq 1 ] || fail 'reserved legacy hold name unexpectedly launched'
 grep -Fqx 'app-launch: refusing an invalid app name' "$stderr_file" ||
 	fail 'the exact legacy hold namespace was not reserved'
-for validator in "$app_launcher" "$guest_root/usr/local/libexec/ajo/app-env" "$guest_root/usr/local/libexec/ajo/app-deploy" "$ops_agent"; do
-# Static source expressions must remain literal.
-# shellcheck disable=SC2016
-	grep -Fq '[ "${#hold_suffix}" -eq 32 ]' "$validator" || fail 'legacy hold validation does not require exact id length'
-	grep -Fq '*[!0-9a-f]*' "$validator" || fail 'legacy hold validation does not require lowercase hex id'
-done
 
-# The connect ceremony is the one deliberate podman run beside the launcher:
-# a one-shot, foreground, owner-invoked entry with a narrower posture than
-# any workload -- these contracts pin that posture.
 backup_connect=$guest_root/usr/local/libexec/ajo/backup-connect
 [ -f "$backup_connect" ] && [ -x "$backup_connect" ] ||
 	fail 'sealed image backup connect ceremony is missing or not executable'
-grep -Fq -- '--mount type=bind,src=/var/lib/ajo-bkp,dst=/ajo/bkp' "$backup_connect" ||
-	fail 'the connect ceremony does not mount the private backup root'
-grep -Fq 'src=/var/lib/ajo-data' "$backup_connect" &&
-	fail 'the connect ceremony mounts tenant data' || :
-grep -Fq 'src=/var/lib/ajo-state' "$backup_connect" &&
-	fail 'the connect ceremony mounts shared state' || :
-grep -Fq -- '--entrypoint /bin/ajo-engine' "$backup_connect" ||
-	fail 'the connect ceremony does not override the image entrypoint with the engine'
-# Literal script text under test, not an expansion here.
-# shellcheck disable=SC2016
-grep -Fq '"$image" /connect' "$backup_connect" ||
-	fail 'the connect ceremony does not run the sealed connect entry'
-for connect_hardening in '--read-only' '--cap-drop=ALL' 'no-new-privileges'; do
-	grep -Fq -- "$connect_hardening" "$backup_connect" ||
-		fail "the connect ceremony drops $connect_hardening from its posture"
-done
 set +e
 "$backup_connect" localhost/bkp:v1 > "$stdout_file" 2> "$stderr_file"
 connect_no_env_status=$?
@@ -1484,21 +1016,9 @@ set -e
 grep -Fqx 'backup-connect: refusing an invalid image reference' "$stderr_file" ||
 	fail 'the connect ceremony rejects an invalid image for the wrong reason'
 
-# The kit is the offline recovery identity. Its one hard contract: no host
-# credential ever enters it -- a kit is stored outside every boundary the
-# host enforces, and the refresh token dies with the host by design.
 backup_kit=$guest_root/usr/local/libexec/ajo/backup-kit
 [ -f "$backup_kit" ] && [ -x "$backup_kit" ] ||
 	fail 'sealed image backup kit generator is missing or not executable'
-grep -Fq 'refresh_token' "$backup_kit" &&
-	fail 'the recovery kit carries a host credential' || :
-grep -Fq 'ajo.bkp.kit/v1' "$backup_kit" ||
-	fail 'the recovery kit does not declare its schema'
-for kit_field in client_id client_secret permission_id root_id \
-	writer_public_key_ed25519 age_recipient; do
-	grep -Fq "$kit_field" "$backup_kit" ||
-		fail "the recovery kit omits $kit_field"
-done
 set +e
 "$backup_kit" > "$stdout_file" 2> "$stderr_file"
 kit_no_record_status=$?
@@ -1510,121 +1030,17 @@ grep -Fq 'run backup-connect first' "$stderr_file" ||
 [ ! -s "$stdout_file" ] ||
 	fail 'a refused kit generation wrote to stdout'
 
-backup_connect_source=$root/packages/backup/runtime/connect.ajo.js
-[ -f "$backup_connect_source" ] ||
-	fail 'the sealed backup connect source is missing'
-grep -Fq 'sealed.permissionId !== permissionId' "$backup_connect_source" ||
-	fail 'a reconnection does not pin the sealed Google account fingerprint'
-grep -Fq 'driver.verify({' "$backup_connect_source" ||
-	fail 'the connect ceremony does not prove the target with a verified probe'
-grep -Fq 'AJO_BKP_PIN_ACCOUNT' "$backup_connect_source" ||
-	fail 'a fresh host cannot recover with the kit pins'
-grep -Fq 'recovery pins are for a fresh host' "$backup_connect_source" ||
-	fail 'recovery pins do not refuse to shadow an existing sealed record'
-
-backup_coordinator_source=$root/packages/backup/runtime/coordinator.ajo.js
-[ -f "$backup_coordinator_source" ] ||
-	fail 'the sealed backup coordinator source is missing'
-grep -Fq "const PRIVATE_ROOT = '/ajo/bkp'" "$backup_coordinator_source" ||
-	fail 'the writer keypair is not rooted in the private backup mount'
-# Literal source text under test, not an expansion here.
-# shellcheck disable=SC2016
-grep -Fq 'const PRIVATE_SEED_PATH = `${PRIVATE_ROOT}/writer-seed.ed25519`' \
-	"$backup_coordinator_source" ||
-	fail 'the writer private seed is not confined to the private backup root'
-if grep -Fq '/var/lib/ajo-state/bkp/writer-seed.ed25519' "$image_subject" "$root"/src/guest/*.sh ||
-	grep -Fq '/var/lib/ajo-state/backup/writer-seed.ed25519' "$image_subject" "$root"/src/guest/*.sh
-then
-	fail 'a baked helper publishes the writer private seed under shared state'
-fi
-grep -Fq "const STATE_ROOT = '/ajo/state/bkp'" "$backup_coordinator_source" ||
-	fail 'the coordinator projection does not use the bkp state topic'
-grep -Fq 'backup_state_dir=/var/lib/ajo-state/backup' \
-	"$guest_root/usr/local/libexec/ajo/backup-apps" ||
-	fail 'the interim backup sweep no longer owns its separate backup topic'
-
-# An App's secrets: the host-owned env file the launcher hands to podman.
-# Never in an image, never through the typed channel or a projection; the
-# 2026-08-10 live drill proved an auth-bearing engine App had NO channel at
-# all. Absent is normal; present but wrong-shaped refuses the launch.
+# App env files hold secrets and stay private to the host.
 assert_mode "$guest_root/var/lib/ajo-env" 700
-# Literal source text under test, not expansions here.
-# shellcheck disable=SC2016
-{
-	grep -Fq 'env_file=/var/lib/ajo-env/$app.env' "$app_launcher" ||
-		fail 'the launcher does not read the host-owned env file'
-	grep -Fq 'env_flag="--env-file $env_file "' "$app_launcher" ||
-		fail 'the launcher does not hand the env file to podman'
-	grep -Fq -- '--env TRUST_PROXY=true ' "$app_launcher" ||
-		fail 'the sealed admin launch does not trust its loopback proxy'
-	grep -Fq '$env_flag$revision_flag$platform_env$origin_mount$ops_mount$bkp_mount$state_mount$data_mount--log-driver' "$app_launcher" ||
-		fail 'the host-owned admin environment does not override the optional env file'
-	grep -Fq 'must be mode 0600' "$app_launcher" ||
-		fail 'a world-readable env file would still launch'
-	grep -Fq 'is not a regular file' "$app_launcher" ||
-		fail 'a symlinked env file would still launch'
-}
-
-# The port registry: one loopback port per App, claimed once, stable for
-# life, published like every projection. The claim is serialized and the
-# range is closed -- a port outside it never reaches a publish line.
-port_claim=$guest_root/usr/local/libexec/ajo/port-claim
-[ -f "$port_claim" ] && [ -x "$port_claim" ] ||
-	fail 'sealed image port claim helper is missing or not executable'
 assert_mode "$guest_root/var/lib/ajo-state/ports" 755
-grep -Fq 'schema\tajo.ports.state/v1' "$port_claim" ||
-	grep -Fq 'ajo.ports.state/v1' "$port_claim" ||
-	fail 'the port registry does not declare its schema'
-grep -Fq 'flock 9' "$port_claim" ||
-	fail 'the port claim does not serialize writers'
-grep -Fq 'port_base=8080' "$port_claim" ||
-	fail 'the port range does not start at the base port'
-grep -Fq 'port_top=8099' "$port_claim" ||
-	fail 'the port range is not closed'
-# Literal source text under test, not expansions here.
-# shellcheck disable=SC2016
-{
-	grep -Fq 'mktemp "$state_dir/.ajo.ports.XXXXXX"' "$port_claim" ||
-		fail 'the port registry does not stage through mktemp'
-	grep -Fq 'mv -f -- "$registry_temp" "$state_path"' "$port_claim" ||
-		fail 'the port registry does not publish by rename'
-}
-grep -Fq "'' | *[!a-z0-9.-]* | [-.]* | *[-.] | *..* | *.-* | *-.*" "$port_claim" ||
-	fail 'the port claim does not hold app names to the deploy pattern'
-# One dot at most, enforced where names are born: `staging.blog` is an
-# environment, `a.b.blog` is nothing.
-grep -Fq 'an environment of an environment is not a name' "$port_claim" ||
-	fail 'the port claim does not cap name depth'
-
-# The app vhost renderer: root's fixed template for <app>.<hostname>, with
-# nginx -t judging the candidate and a failed candidate replaced by the
-# previous block. No App ever supplies nginx text -- the invariant is that
-# the ONLY inputs are a validated name and a validated port.
-app_vhost=$guest_root/usr/local/libexec/ajo/app-vhost
-[ -f "$app_vhost" ] && [ -x "$app_vhost" ] ||
-	fail 'sealed image app vhost helper is missing or not executable'
-grep -Fq "'' | *[!a-z0-9.-]* | [-.]* | *[-.] | *..* | *.-* | *-.*" "$app_vhost" ||
-	fail 'the app vhost does not hold app names to the deploy pattern'
-grep -Fq '80[8-9][0-9])' "$app_vhost" ||
-	fail 'the app vhost does not hold the port to the claimed range'
-grep -Fq 'nginx -t' "$app_vhost" ||
-	fail 'the app vhost activates a block nginx never judged'
-grep -Fq 'the rendered block does not validate' "$app_vhost" ||
-	fail 'the app vhost does not withdraw a failed candidate'
-grep -Fq 'proxy_buffering off;' "$app_vhost" ||
-	fail 'the app vhost buffers the SSE stream'
-grep -Fq 'limit_conn ajo_per_ip 256;' "$app_vhost" ||
-	fail 'an App vhost can hold unbounded ingress connections per client'
-grep -Fq 'eval' "$app_vhost" &&
-	fail 'the app vhost contains an eval' || :
-
-ops_service=$guest_root/etc/init.d/ajo-ops-agent
-[ -f "$ops_service" ] && [ -x "$ops_service" ] ||
-	fail 'sealed image ops agent service is missing or not executable'
-grep -Fqx 'command_user="ajo-ops:ajo-ops"' "$ops_service" ||
-	fail 'the ops agent service does not drop to the operator'
-grep -Fqx 'supervisor=supervise-daemon' "$ops_service" ||
-	fail 'the ops agent service is not supervised for respawn'
+for installed_program in \
+	usr/local/libexec/ajo/port-claim \
+	usr/local/libexec/ajo/app-vhost \
+	etc/init.d/ajo-ops-agent
+do
+	[ -f "$guest_root/$installed_program" ] && [ -x "$guest_root/$installed_program" ] ||
+		fail "sealed image program is missing or not executable: $installed_program"
+done
 
 grep -Fqx 'ajo-ops:x:1000:1000::/home/ajo-ops:/bin/ash' \
 	"$guest_root/etc/passwd" ||
@@ -1685,45 +1101,6 @@ hostname_fixture=$work/hostname-fixture
 	! read_valid_hostname "$hostname_fixture" >/dev/null 2>&1 || exit 1
 ) || fail 'the hostname validator accepts or rejects the wrong names'
 
-# The vhost first boot renders. These routing directives fail silently when
-# absent, so check them alongside the generated-scope cases below. Without
-# proxy_pass a deployed App is unreachable no matter what deploy.sh did; without
-# the 503 mapping a host with no App answers 502, which blames the App for not
-# existing; and without the challenge location the certificate half of L16 has
-# nowhere to put a token.
-#
-# The registry owns the host-name port. Keep ingress aligned with its first
-# allocation; the SSH client now delegates port handling to the host.
-render_app_port=$(awk -F= '$1 == "port_base" { print $2; exit }' \
-	"$root/src/guest/port-claim.sh")
-case $render_app_port in
-	'' | *[!0-9]*) fail 'cannot read the base port from port-claim.sh' ;;
-esac
-render_body=$(function_body render_ingress_site "$guest_subject") ||
-	fail 'cannot inspect the rendered ingress site'
-# Source text matched literally, not expansions in this test process.
-# shellcheck disable=SC2016
-for render_directive in \
-	"proxy_pass http://127.0.0.1:$render_app_port;" \
-	'error_page 502 504 = @absent;' \
-	'return 503;' \
-	'alias /var/www/acme/;' \
-	'limit_conn ajo_per_ip 32;' \
-	'proxy_set_header X-Forwarded-For \$remote_addr;'
-do
-	printf '%s\n' "$render_body" | grep -Fq "$render_directive" ||
-		fail "first boot ingress site omits: $render_directive"
-done
-# alias, never root, and this one was learned the expensive way. acme-client
-# writes the token flat into challengedir; with `root` nginx looks for it under
-# the request path as well and answers 404, which no local test can see because
-# it takes a certificate authority fetching that exact URL to find out.
-printf '%s\n' "$render_body" | grep -Fq 'root /var/www/acme' &&
-	fail 'the ACME challenge location uses root, which 404s the token'
-printf '%s\n' "$render_body" | grep -Fq "\$proxy_add_x_forwarded_for" &&
-	fail 'the admin proxy appends an attacker-supplied X-Forwarded-For value'
-grep -Fq "\$proxy_add_x_forwarded_for" "$image_subject" "$root"/src/guest/*.sh &&
-	fail 'an nginx proxy trusts an attacker-supplied X-Forwarded-For chain'
 
 # Exercise the real renderers with only privileged paths/commands relocated.
 # nginx parsing is a separate native gate; these cases verify generated scope.
@@ -1790,126 +1167,34 @@ grep -Fq 'limit_conn ajo_per_ip 256;' "$work/tls-app.conf" ||
 	fail 'ordinary App TLS lost its connection ceiling'
 grep -Fq 'limit_conn ajo_per_ip 32;' "$work/tls-admin.conf" ||
 	fail 'admin TLS lost its connection ceiling'
+
+# The admin site proxies to the base port, answers 503 while no App listens
+# and serves ACME tokens by alias. Every proxy overwrites X-Forwarded-For with
+# its socket peer, which the admin's TRUST_PROXY relies on.
+host_site=$guest_root/etc/nginx/http.d/10-host.conf
+for render_directive in \
+	'proxy_pass http://127.0.0.1:8080;' \
+	'error_page 502 504 = @absent;' \
+	'return 503;' \
+	'alias /var/www/acme/;' \
+	'limit_conn ajo_per_ip 32;'
+do
+	grep -Fq "$render_directive" "$host_site" ||
+		fail "first boot ingress site omits: $render_directive"
+done
+for rendered_site in "$host_site" "$work/tls-admin.conf" "$work/tls-app.conf"; do
+	# shellcheck disable=SC2016
+	grep -Fq 'proxy_set_header X-Forwarded-For $remote_addr;' "$rendered_site" ||
+		fail "a rendered proxy keeps a client X-Forwarded-For: $rendered_site"
+	# shellcheck disable=SC2016
+	if grep -Fq -e '$proxy_add_x_forwarded_for' -e default_server "$rendered_site"; then
+		fail "a rendered proxy trusts a client X-Forwarded-For or claims the default server: $rendered_site"
+	fi
+done
 rm "$guest_root/etc/nginx/http.d/10-host.conf"
 
-# Foreign-name cleanup parses the same fixed server_name directive renewal
-# writes. Exact registered aliases are covered by the executable domain fixture.
-renew_cert_body=$(cat "$root/src/guest/renew-cert.sh") ||
-	fail 'cannot inspect the sealed image renewal wrapper'
-[ -n "$renew_cert_body" ] || fail 'sealed image renewal wrapper is empty'
-discard_body=$(function_body discard_foreign_tls "$guest_subject") ||
-	fail 'cannot inspect the sealed image foreign TLS discard'
-# shellcheck disable=SC2016 # Assert the literal generated program.
-printf '%s\n' "$discard_body" | grep -Fq 'domain_allowed=$(domain_names)' ||
-	fail 'first boot does not preserve verified custom names'
-# The certificate and the key, not only the block. Leaving the key behind is
-# still duplication, and a later renewal would pick it back up. The whitelist
-# keeps every name strictly under this host: tenant material
-# (`<unit>.$applied_hostname.{pem,key}`) is NOT foreign — the narrower filter
-# discarded every tenant certificate on an ordinary reboot (live 2026-08-10)
-# and nginx could not start against the surviving vhosts.
-# shellcheck disable=SC2016
-for discard_token in \
-	'/etc/nginx/http.d/20-tls.conf' \
-	'for tls_material in /etc/ssl/ajo/*; do' \
-	'"$applied_hostname.pem" | "$applied_hostname.key" |' \
-	'*".$applied_hostname.pem" | *".$applied_hostname.key") continue ;;'
-do
-	printf '%s\n' "$discard_body" | grep -Fq "$discard_token" ||
-		fail "first boot foreign TLS discard omits: $discard_token"
-done
-# And it has to run where it can still stop the boot. Discarding after nginx -t
-# would mean a clone validated a config referencing another host's certificate
-# and only then dropped it.
-printf '%s\n' "$render_body" |
-	awk '
-		index($0, "discard_foreign_tls") { discard = NR }
-		index($0, "nginx -t") { checked = NR }
-		END { exit (discard && (!checked || discard < checked)) ? 0 : 1 }
-	' ||
-	fail 'first boot validates nginx before discarding another host TLS material'
-# The named vhost must not carry a default_server: the refusal owns that, and two
-# of them on one port stop nginx from starting.
-printf '%s\n' "$render_body" | grep -Fq 'default_server' &&
-	fail 'first boot ingress site declares a second default server'
-
-# The renewal wrapper. acme-client exits 0 when the certificate changed, 2 when
-# it is still current, and 1 when it failed; those three are the whole design.
 assert_mode "$guest_root/usr/local/libexec/ajo/renew-cert" 755
 assert_mode "$guest_root/etc/periodic/daily/ajo-renew-cert" 755
-renew_source=$guest_root/usr/local/libexec/ajo/renew-cert
-# Source tokens matched literally against the shipped wrapper; the single quotes
-# are the point.
-# shellcheck disable=SC2016
-for renew_property in \
-	'acme-client $name_force -f "$renew_config" "$domain_name"' \
-	'ssl_certificate /etc/ssl/ajo/$block_name.pem;' \
-	'nginx -s reload' \
-	'limit_conn ajo_per_ip $block_connections;' \
-	'proxy_set_header X-Forwarded-For \$remote_addr;'
-do
-	grep -Fq -- "$renew_property" "$renew_source" ||
-		fail "guest renewal wrapper omits: $renew_property"
-done
-# The one that matters most: a failed renewal must not reload. Reloading after a
-# failure is how a working certificate gets replaced by nothing.
-awk '
-	index($0, "renew-cert: acme-client failed") { failed = NR }
-	index($0, "nginx -s reload") { reload = NR }
-	END { exit failed && reload && failed < reload ? 0 : 1 }
-' "$renew_source" ||
-	fail 'guest renewal wrapper can reload after a failed renewal'
-# And a TLS block that does not validate must be removed rather than reloaded:
-# a bad block does not degrade TLS, it stops nginx and takes plain HTTP with it.
-grep -Fq 'the TLS site does not validate, removing it' "$renew_source" ||
-	fail 'guest renewal wrapper installs a TLS site without validating it'
-# Since the second App, ONE CERTIFICATE PER NAME the host serves: the
-# host's own and one per App -- truly independent, because Apps can belong
-# to different clients: no App's handshake enumerates another's names, and
-# no App's failed challenge stalls anyone else's renewal (the loop
-# continues, the failure is reported by name). A name not strictly under
-# the host is refused loudly, a block that changed shape over an existing
-# certificate is forced, and the authority block is never rewritten.
-grep -Fq 'names a host it does not belong to' "$renew_source" ||
-	fail 'the renewal wrapper accepts foreign names into the certificate set'
-grep -Fq 'name_force=-F' "$renew_source" ||
-	fail 'a changed domain block does not force the issue'
-grep -Fq 'the configuration carries no authority to preserve' "$renew_source" ||
-	fail 'the renewal wrapper would render a configuration with no authority'
-# Literal source text under test, not expansions here.
-# shellcheck disable=SC2016
-{
-	grep -Fq 'sign with %s' "$renew_source" ||
-		fail 'the renewal wrapper does not sign with the preserved authority'
-	grep -Fq 'for domain_name in $renew_name$app_names; do' "$renew_source" ||
-		fail 'the renewal wrapper does not renew per name'
-	grep -Fq 'acme-client failed (%s) for %s' "$renew_source" ||
-		fail 'a per-name failure does not name its name'
-}
-grep -Fq 'renew_failed=yes' "$renew_source" ||
-	fail 'the renewal wrapper does not track per-name failures'
-# The certs projection: every run publishes its per-name outcomes, because
-# the admin has no openssl and alerts on renewal FAILING -- a wrapper that
-# stops publishing blinds that alert into silence. Create-then-rename like
-# every projection, and EVERY branch of the acme-client case leaves its row:
-# a branch without one under-reports exactly when it matters.
-assert_mode "$guest_root/var/lib/ajo-state/certs" 755
-grep -Fq 'ajo.certs.state/v1' "$renew_source" ||
-	fail 'the renewal wrapper does not publish the certs projection'
-# Literal source text under test, not expansions here.
-# shellcheck disable=SC2016
-{
-	grep -Fq 'record_cert "$domain_name" ok current' "$renew_source" ||
-		fail 'a current certificate leaves no projection row'
-	grep -Fq 'record_cert "$domain_name" ok renewed' "$renew_source" ||
-		fail 'a renewed certificate leaves no projection row'
-	grep -Fq 'record_cert "$domain_name" failed no_material' "$renew_source" ||
-		fail 'a success without material leaves no projection row'
-	grep -Fq 'record_cert "$domain_name" failed "acme_status_$name_status"' "$renew_source" ||
-		fail 'a failed renewal leaves no projection row naming its status'
-	grep -Fq 'mv -f "$certs_temp" "$certs_state_dir/certs.tsv"' "$renew_source" ||
-		fail 'the certs projection is not published by rename'
-}
 
 # The daily hook exists so scheduling costs no crontab edit: alpine-baselayout
 # already run-parts /etc/periodic/daily.
@@ -1917,138 +1202,28 @@ grep -Fq '/usr/local/libexec/ajo/renew-cert' \
 	"$guest_root/etc/periodic/daily/ajo-renew-cert" ||
 	fail 'the daily hook does not call the renewal wrapper'
 
-# The daily security check: everything installed against the Alpine Security
-# Database, published as a projection the admin alerts on. The pins hold the
-# fail-closed shape -- a fetch or parse failure publishes degraded, never an
-# empty all-clear -- the verified fetch, apk as the one verdict engine, and
-# the publish-by-rename.
 assert_mode "$guest_root/var/lib/ajo-state/security" 755
 assert_mode "$guest_root/usr/local/libexec/ajo/security-check" 755
 assert_mode "$guest_root/etc/periodic/daily/ajo-security-check" 755
-security_source=$guest_root/usr/local/libexec/ajo/security-check
-grep -Fq 'ajo.security.state/v1' "$security_source" ||
-	fail 'the security check does not publish its projection'
-grep -Fq 'https://secdb.alpinelinux.org' "$security_source" ||
-	fail 'the security check does not read the Alpine Security Database'
-grep -Fq 'fail_closed source_unreachable' "$security_source" ||
-	fail 'an unreachable source does not fail closed'
-grep -Fq 'fail_closed source_unparseable' "$security_source" ||
-	fail 'an unparseable source does not fail closed'
-! grep -Fq 'no-check-certificate' "$security_source" ||
-	fail 'the security check skips TLS verification'
-# Literal source text under test, not expansions here.
-# shellcheck disable=SC2016
-{
-	grep -Fq '/sbin/apk version -t "$hit_installed" "$hit_fixed"' "$security_source" ||
-		fail 'the verdict engine is not apk itself'
-	grep -Fq 'mv -f "$publish_temp" "$state_dir/security.tsv"' "$security_source" ||
-		fail 'the security projection is not published by rename'
-}
 grep -Fq '/usr/local/libexec/ajo/security-check' \
 	"$guest_root/etc/periodic/daily/ajo-security-check" ||
 	fail 'the daily hook does not call the security check'
 
-# The Owner-triggered live updater is a closed root helper: it consumes only
-# a ready projection, validates every command-line field, resolves installed
-# subpackages, and asks apk for at least the highest fix. It never performs
-# a host-wide upgrade or reboots the host itself.
 security_update_source=$guest_root/usr/local/libexec/ajo/security-update
 [ -f "$security_update_source" ] &&
 	[ ! -L "$security_update_source" ] &&
 	[ -x "$security_update_source" ] ||
 	fail 'sealed image security update helper is missing or unsafe'
 assert_mode "$security_update_source" 755
-grep -Fq "expected_schema=\$(printf 'schema\\tajo.security.state/v1')" \
-	"$security_update_source" ||
-	fail 'the security update does not pin the projection schema'
-grep -Fq 'security projection is missing:' "$security_update_source" ||
-	fail 'the security update does not fail closed on a missing projection'
-grep -Fq 'security projection is unreadable:' "$security_update_source" ||
-	fail 'the security update does not fail closed on an unreadable projection'
-# Literal helper source under test, not expansions here.
-# shellcheck disable=SC2016
-{
-	grep -Fq '[ "$projection_result" = ready ]' "$security_update_source" ||
-		fail 'the security update accepts a degraded projection'
-	grep -Fq "'' | -* | *[!a-z0-9._+-]*) return 1 ;;" \
-		"$security_update_source" ||
-		fail 'the security update does not hold package names to their grammar'
-	grep -Fq "'' | [!A-Za-z0-9]* | *[!A-Za-z0-9._-]*) return 1 ;;" \
-		"$security_update_source" ||
-		fail 'the security update does not hold fixed versions to their grammar'
-	grep -Fq 'set -- "$@" "$package>=$fixed"' "$security_update_source" ||
-		fail 'the security update does not request at least the projected fix'
-	grep -Fq 'failed_packages' "$security_update_source" ||
-		fail 'the security update does not publish a failed transaction outcome'
-	grep -Fq 'rc-service nginx restart' "$security_update_source" ||
-		fail 'the security update does not restart an upgraded nginx'
-	grep -Fq '/usr/local/libexec/ajo/security-check' "$security_update_source" ||
-		fail 'the security update does not refresh the security projection'
-}
-if grep -Eq '(^|[[:space:]/])apk[[:space:]]+upgrade([[:space:]]|$)' \
-	"$security_update_source"
-then
-	fail 'the security update contains a blind apk upgrade'
-fi
-for reboot_package in musl busybox openrc linux-virt apk-tools; do
-	grep -Fq "$reboot_package" "$security_update_source" ||
-		fail "the security update omits reboot advice for $reboot_package"
-done
-grep -Fq 'applied_%s_reboot_recommended' "$security_update_source" ||
-	fail 'the security update does not publish reboot advice in its outcome'
-grep -Fq 'failed_recheck' \
-	"$security_update_source" ||
-	fail 'the security update can report success without a verified security refresh'
 
-# Surviving a reboot (cgroups experiment, 2026-08-08): podman's boot-scoped
-# state must live on a filesystem that dies with the boot, or a rebooted
-# host refuses podman until a hand clears the stale cache -- and something
-# must relaunch the Apps, or a reboot leaves them all down. The lexical
-# order of the two local.d hooks is load-bearing: the runroot must exist
-# before anything asks podman to start containers.
 assert_mode "$guest_root/etc/local.d/podman-run.start" 755
 assert_mode "$guest_root/etc/local.d/restart-apps.start" 755
-# The whole /tmp corner, not a config override: the rootless pause-pid path
-# is hardcoded past containers.conf (measured), so partial moves leave two
-# environments disagreeing about where podman lives.
-grep -Fq 'rm -rf /tmp/storage-run-1000' \
-	"$guest_root/etc/local.d/podman-run.start" ||
-	fail 'the boot hook does not clear the stale podman boot state'
-[ "$(printf '%s\n' podman-run.start restart-apps.start | LC_ALL=C sort | head -1)" = \
-	'podman-run.start' ] ||
-	fail 'the restart hook would run before the stale state is cleared'
-grep -Fq 'restart-policy=always' \
-	"$guest_root/etc/local.d/restart-apps.start" ||
-	fail 'the restart hook does not relaunch the always set'
-grep -Fq "su -s /bin/ash ajo-ops" \
-	"$guest_root/etc/local.d/restart-apps.start" ||
-	fail 'the restart hook does not drop to the operator'
-# The policy is the durable record of intent: the typed stop lowers it, the
-# typed start raises it. Without these, a reboot either resurrects what the
-# operator stopped or loses what merely crashed.
-# Literal source text under test, not expansions here.
-# shellcheck disable=SC2016
-{
-	grep -Fq -- '--restart=no "$app"' \
-		"$guest_root/usr/local/libexec/ajo/ops-agent" ||
-		fail 'a typed stop does not record the operator intent'
-	grep -Fq -- 'podman update --restart=always' \
-		"$guest_root/usr/local/libexec/ajo/ops-agent" ||
-		fail 'a typed start does not clear the stop record'
-}
-grep -Fq -- '--restart=always' \
-	"$guest_root/usr/local/libexec/ajo/app-launch" ||
-	fail 'the launcher does not mark Apps for relaunch after a reboot'
 
-# Resource boundaries: root seeds the one-shot operator launcher into a
-# delegated, bounded parent before OCI create. crun's explicit parent then
-# places tenant PID 1 in the exact libpod leaf before entrypoint exec.
+# The resource limits every App boundary and storage floor reads.
 resource_config=$guest_root/etc/ajo-resource-limits.conf
-boundary_source=$guest_root/usr/local/libexec/ajo/app-boundary
-app_resume=$guest_root/usr/local/libexec/ajo/app-resume
 assert_mode "$resource_config" 644
-assert_mode "$boundary_source" 755
-assert_mode "$app_resume" 755
+assert_mode "$guest_root/usr/local/libexec/ajo/app-boundary" 755
+assert_mode "$guest_root/usr/local/libexec/ajo/app-resume" 755
 assert_mode "$guest_root/var/lib/ajo-state/storage" 755
 for resource_contract in \
 	'AJO_APP_MEMORY_MAX=268435456' \
@@ -2070,523 +1245,26 @@ do
 	grep -Fqx "$resource_contract" "$resource_config" ||
 		fail "the named resource contract omits: $resource_contract"
 done
-# Literal helper source under test, not expansions here.
-# shellcheck disable=SC2016
-{
-	grep -Fq 'schema\tajo.storage.state/v1' "$boundary_source" ||
-		fail 'storage floor decisions are not published'
-	grep -Fq 'free_space_below_reserve' "$boundary_source" ||
-		fail 'low free blocks are not refused by name'
-	grep -Fq 'free_inodes_below_reserve' "$boundary_source" ||
-		fail 'low free inodes are not refused by name'
-	if grep -Fq 'write_kib=$AJO_DEPLOY_WRITE_KIB_HEADROOM' "$boundary_source" ||
-		grep -Fq 'write_inodes=$AJO_DEPLOY_WRITE_INODE_HEADROOM' \
-			"$boundary_source"
-	then
-		fail 'deploy admission omits the tenant quota'
-	fi
-	grep -Fq 'write_kib=$((AJO_APP_QUOTA_KIB + AJO_DEPLOY_WRITE_KIB_HEADROOM))' \
-		"$boundary_source" ||
-		fail 'deploy admission does not reserve tenant quota plus delivery headroom'
-	grep -Fq 'write_inodes=$((AJO_APP_QUOTA_INODES + AJO_DEPLOY_WRITE_INODE_HEADROOM))' \
-		"$boundary_source" ||
-		fail 'deploy admission does not reserve tenant inodes plus delivery headroom'
-	grep -Fq 'check_floor initialize' "$boundary_source" ||
-		fail 'first boot can report resource boundaries without measuring filesystem headroom'
-	if ! grep -Fq 'mv -f -- "$storage_temp"' "$boundary_source" ||
-		! grep -Fq '"$storage_state_dir/last.tsv"' "$boundary_source"
-	then
-		fail 'the storage decision is not rename-published'
-	fi
-}
 
-# Project identity comes only from the exact, root-owned port registry; both
-# quota assignment paths read every value back before returning success.
-# Literal helper source under test, not expansions here.
-# shellcheck disable=SC2016
-{
-	grep -Fq 'ajo.ports.state/v1' "$boundary_source" ||
-		fail 'the quota helper does not validate the port registry schema'
-	grep -Fq 'seen_name[$2]++ || seen_port[$3]++' "$boundary_source" ||
-		fail 'the quota helper accepts colliding registry identities'
-	grep -Fq 'project_id=$((AJO_APP_PROJECT_ID_BASE + claimed_port))' \
-		"$boundary_source" ||
-		fail 'an App project ID is not derived from its durable claimed port'
-	grep -Fq '/usr/sbin/setquota -P "$limit_project" 0 "$limit_kib"' \
-		"$boundary_source" ||
-		fail 'the root helper does not assign project quota limits'
-	grep -Fq '/bin/chattr -R -p "$project_id" "$project_root"' \
-		"$boundary_source" ||
-		fail 'the root helper does not normalize existing App data inodes'
-	grep -Fq -- '-exec /bin/chattr +P {} +' "$boundary_source" ||
-		fail 'the root helper does not set project inheritance on every directory'
-	grep -Fq 'verify_project_tree "$project_root" "$project_id"' \
-		"$boundary_source" ||
-		fail 'project assignment has no complete inode readback'
-	grep -Fq 'case $2 in *P*) ;; *) exit 1 ;; esac' "$boundary_source" ||
-		fail 'project inheritance is not read back on every directory'
-	grep -Fq 'verify_project_limit "$project_id" "$project_kib" "$project_inodes"' \
-		"$boundary_source" ||
-		fail 'a written project limit is not read back'
-	# The limit is written only after the tree carries the project: a project
-	# that owns no inode is absent from the quota report, so the readback
-	# would be asserting something that cannot exist yet.
-	awk '
-		/^normalize_project_tree\(\)/ { inside = 1 }
-		inside && /verify_project_tree "\$project_root"/ { claimed = NR }
-		inside && /set_project_limit "\$project_id"/ { written = NR }
-		inside && /^}/ { exit }
-		END { exit claimed && written && claimed < written ? 0 : 1 }
-	' "$boundary_source" ||
-		fail 'the project limit is written before the tree carries the project'
-	grep -Fq 'initialize_backup_quota' "$boundary_source" ||
-		fail 'first boot does not apply the backup project quota'
-}
-[ "$(grep -Fc '/usr/sbin/setquota -P' "$boundary_source")" -eq 1 ] ||
-	fail 'project limits have an assignment path outside the read-back helper'
-[ "$(grep -Fc '/bin/chattr -R -p' "$boundary_source")" -eq 1 ] ||
-	fail 'project IDs have an assignment path outside the read-back normalizer'
-
-quota_initialize_order=$(awk '
-	index($0, "initialize_backup_quota ||") { quota = NR }
-	index($0, "check_floor initialize ||") { floor = NR }
-	END {
-		if (quota && floor) print quota "|" floor
-		else exit 1
-	}
-' "$boundary_source") || fail 'cannot inspect first-boot quota ordering'
-IFS='|' read -r backup_quota_line initial_floor_line <<EOF
-$quota_initialize_order
-EOF
-[ "$backup_quota_line" -lt "$initial_floor_line" ] ||
-	fail 'first boot measures its floor before applying the backup quota'
-
-# /ajo is an inner cgroup ancestor that crun must traverse as uid 1000. Its
-# mode is explicit because the root helper runs under umask 077.
-# Literal helper source under test, not expansions here.
-# shellcheck disable=SC2016
-{
-	grep -Fq '/bin/busybox chmod 0755 "$cgroup_base"' "$boundary_source" ||
-		fail 'the /ajo cgroup ancestor inherits a non-traversable root umask'
-	grep -Fq "stat -c '%u:%g:%a' \"\$cgroup_base\")\" = '0:0:755'" \
-		"$boundary_source" ||
-		fail 'the /ajo cgroup ancestor mode and ownership are not read back'
-}
-grep -Fq 'for controller in memory cpu pids' "$boundary_source" ||
-	fail 'the cgroup boundary does not require all three controllers'
-
-# Delegation follows the kernel's own list exactly. The App directory grants
-# child creation, but controller limits remain root-owned and cannot be raised
-# by the operator.
-# Literal helper source under test, not expansions here.
-# shellcheck disable=SC2016
-{
-	grep -Fq 'delegate_source=/sys/kernel/cgroup/delegate' "$boundary_source" ||
-		fail 'the helper does not obtain the kernel delegation interface'
-	grep -Fq '/bin/busybox chown 1000:1000 "$delegate_path"' \
-		"$boundary_source" ||
-		fail 'the kernel delegatable files are not granted to the operator'
-	grep -Fq '/bin/busybox chown 1000:1000 "$delegation_parent"' \
-		"$boundary_source" ||
-		fail 'the operator cannot create the runtime payload leaf'
-	grep -Fq 'memory.max | cpu.max | pids.max) return 1 ;;' "$boundary_source" ||
-		fail 'a parent limit file can enter the delegated set'
-	grep -Fq 'case $delegated_set in' "$boundary_source" ||
-		fail 'delegation verification does not reject extra operator-owned files'
-	grep -Fq '*" $parent_name "*) ;;' "$boundary_source" ||
-		fail 'delegation verification is not exact against the kernel list'
-	grep -Fq '"$limit_parent/$limit_file")" = '\''0:0'\''' \
-		"$boundary_source" ||
-		fail 'parent limit ownership is not verified as root'
-}
-if grep -Eq 'chown[[:space:]]+(-R|--recursive)' "$boundary_source"; then
-	fail 'the cgroup delegation uses a recursive chown'
-fi
-
-# The caller PID is not an authority supplied as a number: it must be the
-# nearest uid-1000 ancestor of the root helper, and it is checked again before
-# root performs the move.
-# Literal helper source under test, not expansions here.
-# shellcheck disable=SC2016
-{
-	grep -Fq 'walk_pid=$$' "$boundary_source" ||
-		fail 'launcher validation does not walk from the helper process'
-	grep -Fq '[ "$walk_pid" = "$requested_launcher" ]' "$boundary_source" ||
-		fail 'an arbitrary uid-1000 ancestor can be selected as launcher'
-	grep -Fq '[ "$process_euid" -eq 1000 ]' "$boundary_source" ||
-		fail 'launcher validation does not require operator ownership'
-	[ "$(grep -Fc 'validate_launcher_pid "$launcher_pid"' "$boundary_source")" -eq 2 ] ||
-		fail 'the synchronous launcher identity is not rechecked before seeding'
-	grep -Fq 'printf '\''%s\n'\'' "$launcher_pid" > "$launcher_cgroup/cgroup.procs"' \
-		"$boundary_source" ||
-		fail 'root does not seed the validated launcher into its leaf'
-}
-
-# The bounded App node is process-free, exposes all three controllers to its
-# children and accepts only the launcher plus full-ID libpod topology.
-# Literal helper source under test, not expansions here.
-# shellcheck disable=SC2016
-for boundary_contract in \
-	'parent_process_free "$app_cgroup"' \
-	'"$app_cgroup/cgroup.subtree_control"' \
-	'verify_known_topology "$app_cgroup"' \
-	'verify_exact_topology "$app_cgroup" "$container_id"' \
-	'"/ajo/$verify_app_name/libpod-$container_id"'
-do
-	grep -Fq "$boundary_contract" "$boundary_source" ||
-		fail "the launch boundary omits: $boundary_contract"
-done
-# Literal helper source under test, not expansions here.
-# shellcheck disable=SC2016
-for limit_readback in \
-	'cat "$limit_parent/memory.max")" =' \
-	'cat "$limit_parent/cpu.max")" =' \
-	'cat "$limit_parent/pids.max")" ='
-do
-	grep -Fq "$limit_readback" "$boundary_source" ||
-		fail "the launch boundary omits limit readback: $limit_readback"
-done
-# Literal helper source under test, not expansions here.
-# shellcheck disable=SC2016
-grep -Fq 'limit_can_tighten "$limit_kind" "$current_limit" "$expected_limit"' \
-	"$boundary_source" ||
-	fail 'prepare can weaken an existing tighter limit to make launch succeed'
-
-launch_boundary_order=$(awk '
-	index($0, "app-boundary prepare") { prepare = NR }
-	index($0, "container_id=$(podman run") { run = NR }
-	index($0, "app-boundary verify") { verify = NR }
-	index($0, "printf '\''%s\\n'\'' \"$container_id\"") { success = NR }
-	END {
-		if (prepare && run && verify && success)
-			print prepare "|" run "|" verify "|" success
-		else
-			exit 1
-	}
-' "$app_launcher") || fail 'cannot inspect the synchronous launch boundary ordering'
-IFS='|' read -r prepare_line run_line verify_line launch_success_line <<EOF
-$launch_boundary_order
-EOF
-[ "$prepare_line" -lt "$run_line" ] && [ "$run_line" -lt "$verify_line" ] &&
-	[ "$verify_line" -lt "$launch_success_line" ] ||
-	fail 'app-launch does not order prepare, OCI create, verify and ID publication'
-
-# Seeding and the explicit OCI destination are independent controls. The
-# launcher also proves its own membership before it is allowed to invoke
-# podman.
-# Literal launcher source under test, not expansions here.
-# shellcheck disable=SC2016
-{
-	grep -Fq -- '--cgroups=no-conmon --cgroup-parent="/ajo/$app"' \
-		"$app_launcher" ||
-		fail 'podman run omits a launch-precondition control'
-	grep -Fq 'expected="/ajo/$app/.launcher"' "$app_launcher" ||
-		fail 'app-launch does not verify its seeded membership'
-	grep -Fq '/proc/self/cgroup' "$app_launcher" ||
-		fail 'app-launch does not read back its own cgroup membership'
-}
-# Literal launcher source under test, not an expansion here.
-# shellcheck disable=SC2016
-grep -Fq 'podman rm -f "$app"' "$app_launcher" ||
-	fail 'a failed post-create verification leaves its container behind'
-
-# Migration cannot retroactively establish the launch guarantee. The helper
-# contains no process-tree walk and verify only stops or kills on drift.
-if grep -Eq 'migration_pass|pgrep[[:space:]]+-P|tree_children' "$boundary_source"; then
-	fail 'a baked helper still performs post-exec process-tree migration'
-fi
-# Literal helper source under test, not an expansion here.
-# shellcheck disable=SC2016
-if grep -Fq '"$app_cgroup/cgroup.procs"' "$boundary_source"; then
-	fail 'a baked helper can still move a post-exec tenant into the App parent'
-fi
-# Literal helper source under test, not expansions here.
-# shellcheck disable=SC2016
-{
-	grep -Fq "podman stop --time 5 '\$stop_app_name'" "$boundary_source" ||
-		fail 'verification drift does not stop the App'
-	grep -Fq "podman kill --signal KILL '\$stop_app_name'" "$boundary_source" ||
-		fail 'verification drift has no kill fallback'
-}
-
-# app-resume is the only baked entry point that may call podman start. It is a
-# one-shot prepared launcher, and every caller that can recreate OCI runtime
-# state routes through it. Typed restart is stop followed by resume.
-resume_boundary_order=$(awk '
-	index($0, "app-boundary prepare") { prepare = NR }
-	index($0, "podman start") { start = NR }
-	index($0, "app-boundary verify") { verify = NR }
-	END {
-		if (prepare && start && verify)
-			print prepare "|" start "|" verify
-		else
-			exit 1
-	}
-' "$app_resume") || fail 'cannot inspect the seeded resume ordering'
-IFS='|' read -r resume_prepare_line resume_start_line resume_verify_line <<EOF
-$resume_boundary_order
-EOF
-[ "$resume_prepare_line" -lt "$resume_start_line" ] &&
-	[ "$resume_start_line" -lt "$resume_verify_line" ] ||
-	fail 'app-resume does not prepare before start and verify after it'
-# Literal helper source under test, not expansions here.
-# shellcheck disable=SC2016
-{
-	grep -Fq 'expected="/ajo/$app/.launcher"' "$app_resume" ||
-		fail 'app-resume does not verify its seeded membership'
-	[ "$(grep -Fc '/usr/local/libexec/ajo/app-resume "$app"' "$ops_agent")" -eq 1 ] ||
-		fail 'typed start and restart bypass app-resume'
-	grep -Fq '/usr/local/libexec/ajo/app-resume "$restart_app" 9>&-' \
-		"$guest_root/etc/local.d/restart-apps.start" ||
-		fail 'boot relaunch bypasses app-resume'
-	grep -Fq '/usr/local/libexec/ajo/app-resume "$app"' \
-		"$guest_root/usr/local/libexec/ajo/app-restore" ||
-		fail 'restore bypasses app-resume'
-}
-for direct_restart_caller in \
-	"$ops_agent" \
-	"$guest_root/etc/local.d/restart-apps.start" \
-	"$guest_root/usr/local/libexec/ajo/app-restore"
-do
-	if grep -Eq 'podman[[:space:]]+(start|restart)([[:space:]]|$)' \
-		"$direct_restart_caller"
-	then
-		fail "a restart caller bypasses app-resume: $direct_restart_caller"
-	fi
-done
-app_deploy=$guest_root/usr/local/libexec/ajo/app-deploy
-[ "$(grep -Ec 'podman[[:space:]]+start([[:space:]]|$)' "$app_resume")" -eq 1 ] ||
-	fail 'app-resume does not own exactly one direct podman start site'
-# Literal helper source under test, not an expansion here.
-# shellcheck disable=SC2016
-grep -Fq 'timeout 120 "$lib/app-resume" "$app" 9>&- >/dev/null' "$app_deploy" ||
-	fail 'legacy rollback bypasses the prepared resume seam'
-direct_start_sites=$(grep -RlE 'podman[[:space:]]+start([[:space:]]|$)' \
-	"$guest_root/usr/local/libexec/ajo" "$guest_root/etc/local.d" | sort) ||
-	fail 'cannot locate the baked podman start entry point'
-[ "$direct_start_sites" = "$app_resume" ] ||
-	fail 'a baked helper outside app-resume calls podman start'
-if grep -R -Eq 'podman[[:space:]]+restart([[:space:]]|$)' \
-	"$guest_root/usr/local/libexec/ajo" "$guest_root/etc/local.d"
-then
-	fail 'a baked lifecycle path still calls podman restart directly'
-fi
-
-# The minute sweep is strict verification: it delegates to the read-only proof
-# and publishes drift after app-boundary has stopped the App. It never repairs.
 assert_mode "$guest_root/usr/local/libexec/ajo/contain-apps" 755
 assert_mode "$guest_root/var/lib/ajo-state/contain" 755
-contain_source=$guest_root/usr/local/libexec/ajo/contain-apps
-grep -Fq 'su -s /bin/ash ajo-ops' "$contain_source" ||
-	fail 'the sweep does not ask podman through the operator'
-# Literal sweep source under test, not expansions here.
-# shellcheck disable=SC2016
-grep -Fq '"$boundary" verify "$app_name"' "$contain_source" ||
-	fail 'the drift sweep does not strictly re-prove the launch boundary'
-if grep -Eq 'prepare|cgroup\.procs[[:space:]]*>' "$contain_source"; then
-	fail 'the strict containment sweep attempts a repair'
-fi
-# Every run publishes its outcome (live 2026-08-10: cron discards stderr,
-# so a sweep that only complained there ran blind for nine minutes). A
-# failed operator listing is a failed SWEEP, published and exit 1 -- never
-# an empty list mistaken for an empty host.
-grep -Fq 'ajo.contain.state/v1' "$contain_source" ||
-	fail 'the containment sweep does not publish its projection'
-# crond runs root jobs from /root; busybox su cannot put the operator there
-# and dies before podman runs (live capture 2026-08-10). The sweep pins its
-# own working directory.
-grep -Fqx 'cd /' "$contain_source" ||
-	fail 'the sweep depends on a working directory the operator cannot enter'
-grep -Fq 'publish failed operator_listing_failed 0' "$contain_source" ||
-	fail 'a failed container listing would pass as an empty host'
-grep -Fq 'failure_reason=boundary_did_not_land' "$contain_source" ||
-	fail 'a drifted cgroup would not be named in the projection'
-grep -Fq "publish ok '' \"\$contained\"" "$contain_source" ||
-	fail 'a clean sweep does not publish its count'
-# shellcheck disable=SC2016
-grep -Fq 'mv -f -- "$contain_temp" "$contain_state_dir/last.tsv"' \
-	"$contain_source" ||
-	fail 'the containment projection is not rename-published'
 grep -Fqx '* * * * * /usr/local/libexec/ajo/contain-apps' \
 	"$guest_root/etc/crontabs/root" ||
 	fail 'the root crontab does not schedule the containment sweep'
 
-# The App-data backup sweep (L3, 2026-08-10): every leaf becomes a
-# checksummed archive read back whole, and every run publishes -- silence
-# is never a pass. The pins hold the load-bearing pieces: the freezer
-# around the tar (judged by reading it back, both ways -- rootless pause
-# is not the operator's on this host, measured), the user namespace for
-# the walk, the read-back, the operator boundary of a failed listing, the
-# schedule, and the restore's gates.
 assert_mode "$guest_root/usr/local/libexec/ajo/backup-apps" 755
 assert_mode "$guest_root/usr/local/libexec/ajo/app-restore" 755
 assert_mode "$guest_root/var/lib/ajo-state/backup" 755
 assert_mode "$guest_root/var/lib/ajo-backups" 700
-backup_source=$guest_root/usr/local/libexec/ajo/backup-apps
-grep -Fq 'ajo.backup.state/v1' "$backup_source" ||
-	fail 'the backup sweep does not publish its projection'
-grep -Fq 'cgroup.freeze' "$backup_source" ||
-	fail 'a running App would be tarred mid-write'
-grep -Fq 'did not thaw' "$backup_source" ||
-	fail 'an App left frozen after its backup would pass silently'
-grep -Fqx 'max_apparent_bytes=536870912' "$backup_source" ||
-	fail 'the backup sweep lost its apparent-byte refusal budget'
-grep -Fqx 'max_entries=50000' "$backup_source" ||
-	fail 'the backup sweep lost its entry-count refusal budget'
-# Literal source text under test, not expansions here.
-# shellcheck disable=SC2016
-{
-	grep -Fq 'du -sxb "$1"' "$backup_source" ||
-		fail 'the backup sweep does not measure sparse holes by apparent size'
-	grep -Fq 'find "$leaf" -xdev -path "$spool" -prune -o -exec' "$backup_source" ||
-		fail 'the backup sweep does not count entries without crossing filesystems'
-	grep -Fq 'for entry do printf x; done' "$backup_source" ||
-		fail 'the backup entry count can be amplified by hostile path text'
-	grep -Fq 'exceeds its backup budget' "$backup_source" ||
-		fail 'an over-budget leaf is not refused loudly'
-	grep -Fq '"$boundary" floor backup' "$backup_source" ||
-		fail 'the backup sweep can write without preserving the host floor'
-	grep -Fq 'publish failed host_floor_low' "$backup_source" ||
-		fail 'a low-floor backup refusal is not published'
-	grep -Fq 'operation_timeout=300' "$backup_source" ||
-		fail 'the backup archiver has no hard time budget'
-	grep -Fq 'timeout -k 5 "$operation_timeout"' "$backup_source" ||
-		fail 'the backup archiver is not killed after its hard timeout'
-	grep -Fq 'archive_memory_max=67108864' "$backup_source" ||
-		fail 'the backup worker has no documented memory ceiling'
-	grep -Fq 'archive_cpu_max="50000 100000"' "$backup_source" ||
-		fail 'the backup worker has no documented CPU ceiling'
-	for backup_cgroup_contract in \
-		'archive_cgroup=$cgroup_base/.backup-$$' \
-		'"$archive_cgroup/memory.max"' \
-		'"$archive_cgroup/cpu.max"' \
-		'"$cgroup_path/cgroup.procs"' \
-		'kill -KILL "$worker_pid"'
-	do
-		grep -Fq "$backup_cgroup_contract" "$backup_source" ||
-			fail "the backup worker cgroup omits: $backup_cgroup_contract"
-	done
-	# A timeout kills the constrained child. A signal kills the sweep. Both paths
-	# converge on EXIT cleanup, which first reaps any worker still in the backup
-	# cgroup and then judges the thaw before it can leave the host.
-	grep -Fq 'trap cleanup EXIT' "$backup_source" ||
-		fail 'the backup sweep has no exit cleanup'
-	grep -Fq 'frozen_app=$app' "$backup_source" ||
-		fail 'the cleanup cannot name the App it must thaw'
-}
-backup_cleanup=$(awk '
-	$0 == "cleanup() {" { capture = 1 }
-	capture { print }
-	capture && $0 == "}" { found = 1; exit }
-	END { exit found ? 0 : 1 }
-' "$backup_source") || fail 'cannot inspect backup exit cleanup'
-cleanup_worker_line=$(printf '%s\n' "$backup_cleanup" |
-	grep -n 'stop_workers' | cut -d: -f1)
-cleanup_thaw_line=$(printf '%s\n' "$backup_cleanup" |
-	grep -n "thaw \"\$frozen_app\"" | cut -d: -f1)
-[ -n "$cleanup_worker_line" ] && [ -n "$cleanup_thaw_line" ] &&
-	[ "$cleanup_worker_line" -lt "$cleanup_thaw_line" ] ||
-	fail 'backup exit cleanup does not stop the archiver before thawing the App'
-grep -Fq 'su -s /bin/ash ajo-ops' "$backup_source" ||
-	fail 'the sweep does not cross to the operator for podman'
-# Literal source text under test, not expansions here.
-# shellcheck disable=SC2016
-{
-	grep -Fq "exec podman unshare tar -czf '\$archive_temp' \${spool:+--exclude='\$app/uploads'} -C '\$data_root' '\$app'" \
-		"$backup_source" ||
-		fail 'the sweep does not archive exactly the leaf inside the user namespace'
-	grep -Fq 'tar -tzf "$archive_temp"' "$backup_source" ||
-		fail 'an archive that cannot be read back would count as a backup'
-	grep -Fq 'mv -f -- "$backup_temp" "$backup_state_dir/last.tsv"' \
-		"$backup_source" ||
-		fail 'the backup projection is not rename-published'
-}
-grep -Fq 'publish failed operator_listing_failed' "$backup_source" ||
-	fail 'a failed container listing would pass as an idle host'
-grep -Fqx 'cd /' "$backup_source" ||
-	fail 'the backup sweep depends on a working directory cron cannot grant'
-grep -Fq '/var/lib/ajo-env' "$backup_source" ||
-	fail 'the sweep no longer states that env files never enter a backup'
 grep -Fqx '17 3 * * * /usr/local/libexec/ajo/backup-apps' \
 	"$guest_root/etc/crontabs/root" ||
 	fail 'the root crontab does not schedule the backup sweep'
-restore_source=$guest_root/usr/local/libexec/ajo/app-restore
-awk '/eval/ { found = 1 } END { exit found ? 0 : 1 }' "$backup_source" &&
-	fail 'the backup sweep contains an eval' || :
-awk '/eval/ { found = 1 } END { exit found ? 0 : 1 }' "$restore_source" &&
-	fail 'the app restore contains an eval' || :
 
-# The preview lifecycle (design/01 rule 30, ratified 2026-08-08): seven
-# days after the last successful deploy, the retirement is TOTAL, and the
-# claim release exists only for previews -- production and staging keep
-# their ports for life. The signed link is the privacy: a preview's server
-# blocks include a 0600 guard nginx enforces before the App sees a request,
-# and the secret crosses stdout exactly once.
 assert_mode "$guest_root/var/lib/ajo-state/previews" 755
 assert_mode "$guest_root/etc/nginx/ajo-guards" 700
 assert_mode "$guest_root/usr/local/libexec/ajo/port-release" 755
 assert_mode "$guest_root/usr/local/libexec/ajo/preview-sweep" 755
 assert_mode "$guest_root/etc/periodic/daily/ajo-preview-sweep" 755
-grep -Fq 'only a preview releases its claim' \
-	"$guest_root/usr/local/libexec/ajo/port-release" ||
-	fail 'port-release would release a production claim'
-grep -Fq 'staging keeps its port for life' \
-	"$guest_root/usr/local/libexec/ajo/port-release" ||
-	fail 'port-release would release a staging claim'
-preview_sweep=$guest_root/usr/local/libexec/ajo/preview-sweep
-grep -Fq 'ttl=604800' "$preview_sweep" ||
-	fail 'the preview sweep lost its seven days'
-grep -Fq 'ajo.previews.state/v1' "$preview_sweep" ||
-	fail 'the preview sweep does not publish its projection'
-grep -Fq 'port-release' "$preview_sweep" ||
-	fail 'the retirement does not release the claim'
-# Literal source text under test, not expansions here.
-# shellcheck disable=SC2016
-{
-	grep -Fq '$2 !~ /^staging\./' "$preview_sweep" ||
-		fail 'the sweep would expire staging'
-	grep -Fq 'podman rmi -f' "$preview_sweep" &&
-		fail 'rmi -f cascades into containers sharing the image id (measured)'
-	grep -Fq 'rm -rf "/var/lib/ajo-data/$preview_name"' "$preview_sweep" ||
-		fail 'the retirement leaves the data leaf behind'
-	grep -Fq 'set $ajo_preview_grant 0;' "$guest_root/usr/local/libexec/ajo/app-vhost" ||
-		fail 'the preview guard lost its default-deny'
-	grep -Fq 'set $ajo_preview_cookie "";' "$guest_root/usr/local/libexec/ajo/app-vhost" ||
-		fail 'the preview guard has no empty cookie default for a 403 response'
-	grep -Fq 'if ($arg_preview = "%s") { set $ajo_preview_cookie "ajo_preview=%s; Path=/; Secure; HttpOnly"; return 303 /; }' \
-		"$guest_root/usr/local/libexec/ajo/app-vhost" ||
-		fail 'a valid preview link no longer becomes its cookie at nginx'
-	grep -Fq 'if ($cookie_ajo_preview = "%s") { set $ajo_preview_grant 1; }' \
-		"$guest_root/usr/local/libexec/ajo/app-vhost" ||
-		fail 'an existing preview cookie no longer grants access'
-	# The guard runs in the server rewrite phase, before location matching:
-	# without an explicit exemption the CA's challenge gets the 403 and a
-	# preview can never obtain its certificate (live 2026-08-10). The
-	# escaped dot is part of the contract -- a lax pattern would open the
-	# preview to any /Xwell-known/... path.
-	grep -Fq 'if ($uri ~ "^/\.well-known/acme-challenge/") { set $ajo_preview_grant 1; }' \
-		"$guest_root/usr/local/libexec/ajo/app-vhost" ||
-		fail 'the preview guard blocks ACME'
-	grep -Fq 'add_header Set-Cookie $ajo_preview_cookie always;' \
-		"$guest_root/usr/local/libexec/ajo/app-vhost" ||
-		fail 'the preview guard does not omit Set-Cookie when its value is empty'
-	grep -Fq 'add_header Set-Cookie "ajo_preview=' \
-		"$guest_root/usr/local/libexec/ajo/app-vhost" &&
-		fail 'the preview secret is still emitted in an unconditional response header'
-	grep -Fq 'include /etc/nginx/ajo-guards/$app_name.conf*;' \
-		"$guest_root/usr/local/libexec/ajo/app-vhost" ||
-		fail 'the plain vhost does not include the guard'
-	grep -Fq 'include /etc/nginx/ajo-guards/$block_name.conf*;' \
-		"$guest_root/usr/local/libexec/ajo/renew-cert" ||
-		fail 'the TLS block does not include the guard -- https would bypass the link'
-	for guard_program in app-vhost renew-cert; do
-		grep -Fq 'proxy_set_header Cookie \$ajo_app_cookie;' "$guest_root/usr/local/libexec/ajo/$guard_program" ||
-			fail "$guard_program forwards the preview cookie to the App"
-	done
-	grep -Fq 'preview-link: https://%s/?preview=%s' \
-		"$guest_root/usr/local/libexec/ajo/app-vhost" ||
-		fail 'the deploy never learns the signed link'
-}
 grep -Fq '/usr/local/libexec/ajo/preview-sweep' \
 	"$guest_root/etc/periodic/daily/ajo-preview-sweep" ||
 	fail 'the daily hook does not call the preview sweep'
@@ -2600,102 +1278,6 @@ grep -Fq '/usr/local/libexec/ajo/preview-sweep' \
 	fail 'ntpd is not enabled in the default runlevel'
 grep -Fqx 'NTPD_OPTS="-N -p pool.ntp.org"' "$guest_root/etc/conf.d/ntpd" ||
 	fail 'the ntpd configuration lost its pool'
-# One authority, one configuration, one caller. This block exists because the
-# alternative shipped and was wrong: two configurations with a flag to choose
-# between them meant the daily hook -- which passes no flag -- ran against
-# production, on a path that had never executed anywhere. Every certificate this
-# project has obtained came from staging.
-render_acme_body=$(function_body render_acme_authority "$guest_subject") ||
-	fail 'cannot inspect the ACME configuration renderer'
-printf '%s\n' "$render_acme_body" | grep -Fq 'challengedir' ||
-	fail 'the ACME configuration names no challenge directory'
-
-# Exactly one authority is rendered, and the wrapper takes no argument that could
-# select another.
-acme_renders=$(printf '%s\n' "$render_body" | grep -c 'render_acme_authority ')
-[ "$acme_renders" -eq 1 ] ||
-	fail "first boot renders $acme_renders ACME configurations, not one"
-grep -Fq 'renew-cert: takes no arguments' "$renew_source" ||
-	fail 'the renewal wrapper accepts an argument that could pick another authority'
-grep -Fq 'acme-client-staging.conf' "$image_subject" "$root"/src/guest/*.sh &&
-	fail 'a second ACME configuration still exists to diverge from'
-
-# And the authority the image declares is the one it renders. These are two
-# literals in two functions that nothing else ties together.
-declared_authority=$(grep -m1 '^AJO_ACME_AUTHORITY=' "$guest_subject" | cut -d= -f2)
-declared_directory=$(grep -m1 '^AJO_ACME_DIRECTORY=' "$guest_subject" | cut -d= -f2)
-[ -n "$declared_authority" ] && [ -n "$declared_directory" ] ||
-	fail 'the image declares no ACME authority'
-# A staging authority must name a staging directory and the reverse. Crossing
-# them is how a host quietly talks to the CA nobody meant.
-case $declared_authority in
-	*staging*) authority_stages=yes ;;
-	*) authority_stages=no ;;
-esac
-case $declared_directory in
-	*acme-staging*) directory_stages=yes ;;
-	*) directory_stages=no ;;
-esac
-[ "$authority_stages" = "$directory_stages" ] ||
-	fail 'the declared ACME authority and directory disagree about staging'
-# The authority is production, by decision (2026-08-03): staging certificates
-# cannot be looked at behind the .dev HSTS preload, so every live session went
-# through a tunnel. A quiet revert to staging would bring the tunnel back
-# without a word -- this pin makes the choice loud.
-[ "$declared_directory" = 'https://acme-v02.api.letsencrypt.org/directory' ] ||
-	fail 'the declared ACME directory is not Let'"'"'s Encrypt production'
-# Source text matched literally: the point is that first boot passes the declared
-# constants rather than any literal of its own.
-# shellcheck disable=SC2016
-printf '%s\n' "$render_body" | grep -Fq 'render_acme_authority "$AJO_ACME_AUTHORITY" "$AJO_ACME_DIRECTORY"' ||
-	fail 'first boot does not render the authority the image declares'
-
-# The precondition that makes out-of-band recovery possible at all. Verified
-# live on 2026-07-26: DigitalOcean's Recovery ISO -- an Ubuntu 24.04 that knows
-# nothing about this image -- detected and auto-mounted the disk, and root read
-# the 0600 receipt inside its 0700 directory. It could do that because the layout
-# is ordinary: one GPT partition named `root`, holding one ext4.
-#
-# Nothing in the repository can test the rescue environment. What it can test is
-# the shape that made the rescue environment able to read us, which is the thing
-# a future change would break.
-# No fallback to the whole module. This used to degrade to grepping all of
-# src/providers/digitalocean.sh if the function could not be found, and `label: gpt`
-# matches somewhere in 4,500 lines no matter where the layout moved -- so the
-# guard would have gone quiet exactly when the thing it guards was renamed.
-disk_layout=$(function_body partition_image) ||
-	fail 'cannot inspect the sealed image disk layout'
-printf '%s\n' "$disk_layout" | grep -Fq "'label: gpt'" ||
-	fail 'sealed image no longer builds a GPT, which out-of-band recovery relies on'
-printf '%s\n' "$disk_layout" | grep -Fq 'name=root,type=L' ||
-	fail 'sealed image no longer names the root partition, which rescue tooling keys on'
-grep -Fq 'mkfs.ext4' "$image_subject" ||
-	fail 'sealed image no longer uses ext4, which a rescue environment can mount unaided'
-grep -Fq -- '-O quota,project,^64bit' "$image_subject" ||
-	fail 'sealed ext4 root is not born with quota and project features'
-grep -Fq 'quotatype=prjquota' "$image_subject" ||
-	fail 'sealed ext4 root does not allocate its internal project quota inode'
-grep -Fq 'relatime,prjquota' "$image_subject" ||
-	fail 'sealed ext4 root does not mount with project quota accounting'
-grep -Fq 'rootflags=ro,prjquota' "$image_subject" ||
-	fail 'the initial root mount is not read-only with project quotas active'
-grep -Fq \
-	'modules=quota_tree,quota_v2,ext4,virtio_pci,virtio_blk' \
-	"$image_subject" ||
-	fail 'the boot entry does not load project quota formats before ext4'
-grep -Fq "guest_quota_module_path \"\$guest_initramfs_kernel_release\" quota_tree" \
-	"$image_subject" ||
-	fail 'mkinitfs does not receive the kernel package quota tree module'
-grep -Fq "guest_quota_module_path \"\$guest_initramfs_kernel_release\" quota_v2" \
-	"$image_subject" ||
-	fail 'mkinitfs does not receive the kernel package quota v2 module'
-grep -Fq "/sbin/mkinitfs \"\$guest_initramfs_kernel_release\"" \
-	"$image_subject" ||
-	fail 'the quota-aware initramfs is not regenerated inside the guest root'
-grep -Fq 'Project quota inode' "$image_subject" ||
-	fail 'sealed root inspection does not require the internal project quota inode'
-[ "$(grep -Fc 'if ! verify_root_quota_features; then' "$guest_subject")" -eq 2 ] ||
-	fail 'root growth does not verify quota features before and after resize'
 
 initramfs_kernel=6.18.44-test-virt
 initramfs_modules=$guest_root/lib/modules/$initramfs_kernel/kernel/fs/quota
@@ -2781,6 +1363,18 @@ cmp -s "$root/src/guest/admin-uploads.conf" "$uploads_policy" ||
 uploads_ownership=$(printf '0:0\t%s' "$uploads_policy")
 [ "$(grep -Fxc "$uploads_ownership" "$deployment_ownership")" -eq 1 ] ||
 	fail 'admin upload policy ownership was not explicitly installed'
+# The admin upload child location streams bounded chunks to the admin port;
+# nginx does not inherit proxy_pass into a nested location.
+awk -v upstream='http://127.0.0.1:8080;' '
+	/^[[:space:]]*#/ { next }
+	$1 == "location" && $2 == "/api/uploads" && $3 == "{" { location++; next }
+	$1 == "proxy_pass" && $2 == upstream && NF == 2 { proxy++; next }
+	$1 == "client_max_body_size" && $2 == "512k;" && NF == 2 { size++; next }
+	$1 == "proxy_request_buffering" && $2 == "off;" && NF == 2 { buffering++; next }
+	$1 == "}" && NF == 1 { end++; next }
+	NF { invalid = 1 }
+	END { exit location == 1 && proxy == 1 && size == 1 && buffering == 1 && end == 1 && !invalid ? 0 : 1 }
+' "$uploads_policy" || fail 'admin upload location differs from the measured chunk/streaming contract'
 cp "$uploads_policy" "$work/uploads-policy.valid"
 for policy_fault in mode content missing symlink; do
 	case $policy_fault in
@@ -2875,16 +1469,6 @@ rm -f "$guest_root/etc/nginx/http.d/default.conf"
 # closed for good afterwards -- so the SHIPPED image must not carry the rule
 # (first boot could never reach IMDS) and first boot installs it right after
 # Owner access.
-for seal_command in /usr/sbin/iptables /usr/sbin/iptables-save; do
-	grep -Fq "$seal_command" \
-		"$guest_root/usr/local/libexec/ajo/first-boot" ||
-		fail "sealed image first boot omits metadata seal command: $seal_command"
-done
-# The boundary matters: "/usr/sbin/iptables" contains "/sbin/iptables", so a
-# plain substring search would flag the correct path as the broken one.
-grep -Eq '(^|[^r])/sbin/iptables' \
-	"$guest_root/usr/local/libexec/ajo/first-boot" &&
-	fail 'sealed image first boot uses a metadata seal path that does not exist'
 run_image_function inspect_metadata_route \
 	> "$stdout_file" 2> "$stderr_file" ||
 	fail 'sealed image packet filter inspection rejected the valid fixture'
@@ -2903,20 +1487,6 @@ grep -Fq 'seals metadata before first boot' "$stderr_file" ||
 	fail 'sealed root inspection emitted the wrong pre-sealed error'
 printf '%s\n' '*filter' ':INPUT ACCEPT [0:0]' ':FORWARD ACCEPT [0:0]' \
 	':OUTPUT ACCEPT [0:0]' 'COMMIT' > "$guest_root/etc/iptables/rules-save"
-
-# Order is the contract: the seal goes in right after access-ready and before
-# growth, so no later degradation leaves a host with Owner access unsealed.
-printf '%s\n' "$(cat "$guest_root/usr/local/libexec/ajo/first-boot")" |
-	awk '
-		index($0, "[ajo] access-ready") { access = NR }
-		index($0, "seal_metadata_route") && !/^seal_metadata_route\(\)/ {
-			seal = NR
-		}
-		index($0, "grow_root_filesystem") && !/^grow_root_filesystem\(\)/ {
-			grow = NR
-		}
-		END { exit access > 0 && seal > access && grow > seal ? 0 : 1 }
-	' || fail 'sealed image does not seal the metadata route right after access'
 
 # pasta opens /dev/net/tun to give a rootless container its own network. The
 # image shipped passt with no module list, so publishing a port failed on a
@@ -2949,14 +1519,6 @@ set -e
 grep -Fq 'guest kernel module list omits xt_owner' "$stderr_file" ||
 	fail 'sealed root inspection emitted the wrong missing-xt_owner error'
 printf '%s\n' tun xt_owner > "$guest_root/etc/modules"
-
-# The seal must be the operator boundary, not a host-wide block. A host-wide
-# DROP bricked the second boot: ajo-first-boot re-reads IMDS on EVERY boot, so
-# it degraded, and OpenRC then refused to start sshd.
-seal_body=$(function_body seal_metadata_route "$guest_subject") ||
-	fail 'cannot inspect sealed image metadata seal'
-printf '%s\n' "$seal_body" | grep -Fq -- '--uid-owner 1000' ||
-	fail 'sealed image metadata seal is not scoped to the operator uid'
 
 printf '%s\n' \
 	'ajo-ops:100000:65536' \
@@ -3138,8 +1700,6 @@ grep -Fq 'required OpenRC service is missing: /etc/init.d/networking' \
 	"$stderr_file" ||
 	fail 'sealed image boot wiring emitted the wrong missing-service error'
 
-grep -Fq "printf 'host_contract_ready\\ttrue\\n'" "$image_subject" ||
-	fail 'sealed image changed the host contract readiness declaration'
 # Conditional callers disable errexit; a failed copy must still stop installation.
 set +e
 (

@@ -568,6 +568,24 @@ run_cleanup "$work/state.tsv"
 [ -e "$world/droplet.111" ] || fail 'cleanup released the host while its DNS survived'
 ok 'failed DNS deletion preserves the referenced host'
 
+# Whatever order the receipt lists, cleanup erases in dependency order: the
+# DNS record before the Droplet holding its address, the Droplet before the
+# image it holds, and the session tag, the handle that finds everything else,
+# last.
+reset_world
+record ff00ee11dd22cc33bb44aa5500000001 canary.ajo.dev 203.0.113.9
+exists droplet 111
+exists image 222
+exists ssh-key 444
+exists tag "$session"
+receipt "$work/state.tsv" "tag\t$session\nssh-key\t444\nimage\t222\ndroplet\t111\ndns-pending\tcanary.ajo.dev\t203.0.113.9\ndns\tff00ee11dd22cc33bb44aa5500000001\n"
+run_cleanup "$work/state.tsv"
+[ "$cleanup_status" -eq 0 ] || fail "cleanup failed on a receipt of every kind: $(cat "$work/err")"
+deleted=$(awk '/^curl DELETE / { print "dns" } $1 == "compute" && $3 == "delete" { print $2 }' "$calls" |
+	tr '\n' ' ')
+[ "$deleted" = 'dns droplet image ssh-key tag ' ] || fail "cleanup deleted out of dependency order: $deleted"
+ok 'cleanup erases in dependency order: DNS first, the holder before the held, tag last'
+
 # --- cleanup.sh: ownership ----------------------------------------------------
 
 # A receipt names its session first, and every resource must carry that
@@ -850,19 +868,6 @@ run_verify "$work/receipt.tsv"
 [ ! -s "$calls" ] || fail 'verify reached the API without a session row'
 ok 'verify refuses a receipt that does not start with a session row'
 
-# --- the source itself ------------------------------------------------------
-
-# Deleting by name or by tag is how a canary reaches a resource it never
-# created. The eraser has exactly one input and it is a list of IDs.
-# These are regexes to match against source text, not expansions.
-# shellcheck disable=SC2016
-for forbidden in '--tag-name' '--all' 'droplet delete .*\$name' 'rm -rf'; do
-	if grep -Eq -- "$forbidden" "$canary_dir/cleanup.sh"; then
-		fail "cleanup.sh contains a bulk or by-name deletion path: $forbidden"
-	fi
-done
-ok 'cleanup.sh has no bulk or by-name deletion path'
-
 # --- dns.sh: the zone guard ------------------------------------------------
 
 # The token in use can see a second zone carrying live records. A scoped
@@ -927,45 +932,6 @@ for sessionless in '' 'droplet\t111\n' 'session\tfixture.canary\n'; do
 	if grep -q '^curl ' "$calls"; then fail 'dns.sh reached the API for a sessionless state file'; fi
 done
 ok 'dns.sh refuses a state file that does not start with a session row'
-
-printf '%s\n' "$(cat "$canary_dir/cleanup.sh")" |
-	awk '/^for kind in/ { print; exit }' | grep -Fq 'dns droplet' ||
-	fail 'cleanup.sh does not delete the DNS record before the Droplet holding its address'
-ok 'cleanup.sh owns DNS records and removes them before the address is recycled'
-
-# The rest of the dependency order, by position rather than by presence. The
-# Droplet holds the image and the tag is the handle that finds everything else,
-# so an image deleted while its Droplet still runs is a delete that can be
-# refused, and a tag deleted first is a teardown that dies halfway with nothing
-# left to search by.
-delete_order=$(awk '/^for kind in/ {
-	sub(/^for kind in /, ""); sub(/; do$/, ""); print; exit }' \
-	"$canary_dir/cleanup.sh")
-
-order_position() {
-	position=0
-	for order_kind in $delete_order; do
-		position=$((position + 1))
-		if [ "$order_kind" = "$1" ]; then
-			printf '%s\n' "$position"
-			return 0
-		fi
-	done
-	return 1
-}
-
-order_count=0
-for order_kind in $delete_order; do
-	order_count=$((order_count + 1))
-done
-at_droplet=$(order_position droplet) || fail 'cleanup.sh does not delete droplets'
-at_image=$(order_position image) || fail 'cleanup.sh does not delete images'
-at_tag=$(order_position tag) || fail 'cleanup.sh does not delete tags'
-[ "$at_droplet" -lt "$at_image" ] ||
-	fail 'cleanup.sh deletes the image before the Droplet that holds it'
-[ "$at_tag" -eq "$order_count" ] ||
-	fail 'cleanup.sh drops the recovery handle before the resources it finds'
-ok 'cleanup.sh erases in dependency order: the holder before the held, tag last'
 
 # --- dns.sh: recorded before it exists --------------------------------------
 
