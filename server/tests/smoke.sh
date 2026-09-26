@@ -483,10 +483,10 @@ assert_access_result() {
 
 # Floor row B6: a tenant must not reach IMDS. The rule lives in the kernel and
 # this harness only reads the serial console, so the console line is the
-# observable. It must appear on EVERY boot, not only the first: the seal is
-# re-applied each time, and a host-wide version of it once bricked the second
-# boot -- ajo-first-boot re-reads IMDS on every boot, so a rule that blocks root
-# degrades the host and OpenRC then refuses to start sshd.
+# observable. It must appear on EVERY boot that reached access-ready, ready or
+# degraded after access: Owner access means Apps can exist, and the seal is
+# re-applied each time. It drops only uid 1000, because ajo-first-boot re-reads
+# IMDS as root on every boot; a host-wide version once bricked the second boot.
 assert_metadata_sealed() {
 	seal_label=$1
 	seal_log=$2
@@ -500,29 +500,40 @@ assert_metadata_sealed() {
 	then
 		die "$seal_label did not seal the metadata route"
 	fi
-	# The seal is the last thing first boot does. Published before the ready
-	# receipt it would claim a boundary the host had not finished earning.
+	# The seal is the first step after access, so no later step (growth,
+	# boundaries, ready receipt, ingress) can degrade the host with it open.
 	if ! awk '
 		{
 			line = $0
 			sub(/\r$/, "", line)
 			if (index(line, "[ajo] access-ready")) access_ready = NR
 			if (index(line, "[ajo] metadata-sealed")) sealed = NR
+			if (!later && (index(line, "[ajo] resource-boundaries-ready") ||
+				index(line, "[ajo] ingress-ready") ||
+				index(line, "[ajo] host-ready")))
+				later = NR
 		}
-		END { exit access_ready && sealed && access_ready < sealed ? 0 : 1 }
+		END {
+			exit access_ready && sealed && access_ready < sealed &&
+				(!later || sealed < later) ? 0 : 1
+		}
 	' "$seal_log"
 	then
-		die "$seal_label sealed the metadata route before reporting access-ready"
+		die "$seal_label did not seal the metadata route right after access-ready"
 	fi
 }
 
-# The other half of B6, and the reason a degraded host must NOT be sealed: it
-# has to be able to retry, and ajo-first-boot needs IMDS to do that.
+# The other half of B6: a boot that degraded before access-ready never installed
+# Owner access, so it has no tenant and nothing to seal. A boot that reached
+# access-ready is judged by assert_metadata_sealed instead.
 assert_metadata_not_sealed() {
 	unsealed_label=$1
 	unsealed_log=$2
+	if grep -Fq -- '[ajo] access-ready' "$unsealed_log"; then
+		die "$unsealed_label reached access-ready, so it must be sealed"
+	fi
 	if grep -Fq -- '[ajo] metadata-sealed' "$unsealed_log"; then
-		die "$unsealed_label sealed the metadata route without reaching ready"
+		die "$unsealed_label sealed the metadata route before access-ready"
 	fi
 }
 
@@ -1690,9 +1701,7 @@ run_fault_boot() {
 	assert_log_absent \
 		"$fault_label reported result=ready" \
 		'[ajo] result=ready'
-	# A degraded host must keep IMDS reachable: ajo-first-boot re-reads it on
-	# every boot, and sealing a host that never reached ready would leave it
-	# unable to retry -- with sshd refusing to start, so unable to be repaired.
+	# Degraded before access: no Owner access, so no tenant and no seal.
 	assert_metadata_not_sealed "$fault_label" "$fault_serial_log"
 	assert_service_not_started sshd
 }

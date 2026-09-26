@@ -1879,6 +1879,11 @@ fi
 
 printf '[ajo] access-ready instance_id=%s hostname=%s authorized_key_count=%s\n' \
 	"$instance_id" "$applied_hostname" "$authorized_key_count"
+# Owner access exists from here on, so Apps can too: close IMDS to the operator
+# UID before any later step can degrade the host with sshd still starting.
+if ! seal_metadata_route; then
+	degrade_after_access metadata_route_seal_failed
+fi
 if ! grow_root_filesystem; then
 	degrade_after_access "$grow_failure_reason"
 fi
@@ -1890,9 +1895,6 @@ if ! publish_receipt ready ''; then
 fi
 if ! render_ingress_site; then
 	degrade_after_access ingress_site_render_failed
-fi
-if ! seal_metadata_route; then
-	degrade_after_access metadata_route_seal_failed
 fi
 host_ready
 console_result ready

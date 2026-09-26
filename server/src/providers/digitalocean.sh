@@ -2035,13 +2035,12 @@ configure_metadata_route() {
 	# legitimately has to read it -- the iptables service is in the boot runlevel
 	# and ajo-first-boot is in default, so the rule would already be in force.
 	#
-	# First boot seals the route itself, on the ready path only. A host that
-	# degraded keeps IMDS reachable so its next boot can retry; that host has no
-	# tenant on it either, because Apps are deployed by hand after ready.
-	# Catch a wrong path here rather than at first boot. The seal originally used
-	# /sbin/iptables, which does not exist on Alpine 3.24 -- the binaries live
-	# under /usr/sbin -- and the only symptom was a booted host degrading with
-	# metadata_route_seal_failed.
+	# First boot seals the route itself, right after Owner access is installed
+	# and before any later step can degrade the host. The rule drops only the
+	# operator UID, so root first boot still reads IMDS on every boot.
+	# Catch a wrong path here rather than at first boot: the binaries live under
+	# /usr/sbin on Alpine, and the only symptom of a wrong one is a booted host
+	# degrading with metadata_route_seal_failed.
 	for metadata_seal_command in /usr/sbin/iptables /usr/sbin/iptables-save; do
 		[ -f "$mount_dir$metadata_seal_command" ] &&
 			[ -x "$mount_dir$metadata_seal_command" ] ||

@@ -99,10 +99,14 @@ no_marker_log=$test_root/no-marker.serial.log
 service_started_log=$test_root/service-started.serial.log
 unsealed_log=$test_root/unsealed.serial.log
 early_seal_log=$test_root/early-seal.serial.log
+late_seal_log=$test_root/late-seal.serial.log
+after_access_log=$test_root/after-access.serial.log
+after_access_unsealed_log=$test_root/after-access-unsealed.serial.log
+pre_access_seal_log=$test_root/pre-access-seal.serial.log
 printf '%s\r\n' \
 	' * Establish Ajo host identity and Owner access ...[ajo] access-ready instance_id=123456789 hostname=ajo-server authorized_key_count=1' \
-	'[ajo] resource-boundaries-ready cgroup=memory,cpu,pids quota=project storage_floor=measured' \
 	'[ajo] metadata-sealed uid=1000 address=169.254.169.254' \
+	'[ajo] resource-boundaries-ready cgroup=memory,cpu,pids quota=project storage_floor=measured' \
 	'[ajo] host-ready growth_occurred=yes filesystem_size_bytes=2147483648' \
 	'[ajo] result=ready machine_id=0123456789abcdef0123456789abcdef host_key_fingerprint=SHA256:fixture instance_id=123456789 hostname=ajo-server authorized_key_count=1' \
 	' * Starting local ...' \
@@ -119,6 +123,32 @@ printf '%s\r\n' \
 	' * Establish Ajo host identity and Owner access ...[ajo] access-ready instance_id=123456789 hostname=ajo-server authorized_key_count=1' \
 	'[ajo] host-ready growth_occurred=yes filesystem_size_bytes=2147483648' \
 	'ajo-server login:' > "$early_seal_log"
+# Sealed last: growth or boundaries could have degraded the host with it open.
+printf '%s\r\n' \
+	' * Establish Ajo host identity and Owner access ...[ajo] access-ready instance_id=123456789 hostname=ajo-server authorized_key_count=1' \
+	'[ajo] resource-boundaries-ready cgroup=memory,cpu,pids quota=project storage_floor=measured' \
+	'[ajo] metadata-sealed uid=1000 address=169.254.169.254' \
+	'[ajo] host-ready growth_occurred=yes filesystem_size_bytes=2147483648' \
+	'ajo-server login:' > "$late_seal_log"
+# Degraded after access: sshd still starts, so the seal must already be in.
+printf '%s\r\n' \
+	' * Establish Ajo host identity and Owner access ...[ajo] access-ready instance_id=123456789 hostname=ajo-server authorized_key_count=1' \
+	'[ajo] metadata-sealed uid=1000 address=169.254.169.254' \
+	'[ajo] result=degraded machine_id=0123456789abcdef0123456789abcdef host_key_fingerprint=SHA256:fixture instance_id=123456789 hostname=ajo-server authorized_key_count=1' \
+	'[ajo] [error] first boot degraded: resource_boundaries_failed' \
+	' * Starting sshd ...' \
+	'ajo-server login:' > "$after_access_log"
+printf '%s\r\n' \
+	' * Establish Ajo host identity and Owner access ...[ajo] access-ready instance_id=123456789 hostname=ajo-server authorized_key_count=1' \
+	'[ajo] result=degraded machine_id=0123456789abcdef0123456789abcdef host_key_fingerprint=SHA256:fixture instance_id=123456789 hostname=ajo-server authorized_key_count=1' \
+	'[ajo] [error] first boot degraded: resource_boundaries_failed' \
+	' * Starting sshd ...' \
+	'ajo-server login:' > "$after_access_unsealed_log"
+printf '%s\r\n' \
+	'[ajo] metadata-sealed uid=1000 address=169.254.169.254' \
+	' * Establish Ajo host identity and Owner access ...[ajo] result=degraded machine_id=0123456789abcdef0123456789abcdef host_key_fingerprint=SHA256:fixture instance_id=123456789 hostname=ajo-server authorized_key_count=0' \
+	'[ajo] [error] first boot degraded: imds_public_keys_invalid' \
+	'ajo-server login:' > "$pre_access_seal_log"
 printf '%s\r\n' \
 	' * Establish Ajo host identity and Owner access ...[ajo] result=degraded machine_id=0123456789abcdef0123456789abcdef host_key_fingerprint=SHA256:fixture instance_id=123456789 hostname=ajo-server authorized_key_count=0' \
 	'[ajo] [error] first boot degraded: imds_public_keys_invalid' \
@@ -357,10 +387,30 @@ expect_reject \
 expect_reject \
 	'assert_metadata_sealed rejects a seal claimed before access-ready' \
 	"$early_seal_log" \
-	'[ajo] [error] fixture boot sealed the metadata route before reporting access-ready' \
+	'[ajo] [error] fixture boot did not seal the metadata route right after access-ready' \
 	assert_metadata_sealed \
 	'fixture boot' \
 	"$early_seal_log"
+expect_reject \
+	'assert_metadata_sealed rejects a seal after later first-boot steps' \
+	"$late_seal_log" \
+	'[ajo] [error] fixture boot did not seal the metadata route right after access-ready' \
+	assert_metadata_sealed \
+	'fixture boot' \
+	"$late_seal_log"
+expect_accept \
+	'assert_metadata_sealed accepts a boot degraded after access that sealed' \
+	"$after_access_log" \
+	assert_metadata_sealed \
+	'fixture boot' \
+	"$after_access_log"
+expect_reject \
+	'assert_metadata_sealed rejects a boot degraded after access unsealed' \
+	"$after_access_unsealed_log" \
+	'[ajo] [error] fixture boot did not seal the metadata route' \
+	assert_metadata_sealed \
+	'fixture boot' \
+	"$after_access_unsealed_log"
 expect_reject \
 	'assert_metadata_sealed rejects a log without the terminal marker' \
 	"$no_marker_log" \
@@ -376,12 +426,19 @@ expect_accept \
 	'fixture fault' \
 	"$degraded_log"
 expect_reject \
-	'assert_metadata_not_sealed rejects a boot sealed without reaching ready' \
-	"$ready_log" \
-	'[ajo] [error] fixture fault sealed the metadata route without reaching ready' \
+	'assert_metadata_not_sealed rejects a pre-access boot that sealed' \
+	"$pre_access_seal_log" \
+	'[ajo] [error] fixture fault sealed the metadata route before access-ready' \
 	assert_metadata_not_sealed \
 	'fixture fault' \
-	"$ready_log"
+	"$pre_access_seal_log"
+expect_reject \
+	'assert_metadata_not_sealed rejects a boot that reached access-ready' \
+	"$after_access_unsealed_log" \
+	'[ajo] [error] fixture fault reached access-ready, so it must be sealed' \
+	assert_metadata_not_sealed \
+	'fixture fault' \
+	"$after_access_unsealed_log"
 
 # The live assertions judge a running guest instead of a serial log, so there is
 # no fixture file to hand them. They all reach the guest through one function,

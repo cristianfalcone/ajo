@@ -2938,8 +2938,8 @@ rm -f "$guest_root/etc/nginx/http.d/default.conf"
 
 # The metadata seal. IMDS is read exactly once, by first boot, and the route is
 # closed for good afterwards -- so the SHIPPED image must not carry the rule
-# (first boot could never reach IMDS) and first boot must install it only after
-# the ready receipt is published.
+# (first boot could never reach IMDS) and first boot installs it right after
+# Owner access.
 for seal_command in /usr/sbin/iptables /usr/sbin/iptables-save; do
 	grep -Fq "$seal_command" \
 		"$guest_root/usr/local/libexec/ajo/first-boot" ||
@@ -2969,16 +2969,19 @@ grep -Fq 'seals metadata before first boot' "$stderr_file" ||
 printf '%s\n' '*filter' ':INPUT ACCEPT [0:0]' ':FORWARD ACCEPT [0:0]' \
 	':OUTPUT ACCEPT [0:0]' 'COMMIT' > "$guest_root/etc/iptables/rules-save"
 
-# Order is the contract: the seal goes in after the ready receipt, so a host
-# that degraded keeps IMDS reachable and its next boot can retry.
+# Order is the contract: the seal goes in right after access-ready and before
+# growth, so no later degradation leaves a host with Owner access unsealed.
 printf '%s\n' "$(cat "$guest_root/usr/local/libexec/ajo/first-boot")" |
 	awk '
-		index($0, "publish_receipt ready") { receipt = NR }
+		index($0, "[ajo] access-ready") { access = NR }
 		index($0, "seal_metadata_route") && !/^seal_metadata_route\(\)/ {
 			seal = NR
 		}
-		END { exit receipt > 0 && seal > receipt ? 0 : 1 }
-	' || fail 'sealed image seals the metadata route before publishing ready'
+		index($0, "grow_root_filesystem") && !/^grow_root_filesystem\(\)/ {
+			grow = NR
+		}
+		END { exit access > 0 && seal > access && grow > seal ? 0 : 1 }
+	' || fail 'sealed image does not seal the metadata route right after access'
 
 # pasta opens /dev/net/tun to give a rootless container its own network. The
 # image shipped passt with no module list, so publishing a port failed on a
