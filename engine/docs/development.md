@@ -22,15 +22,16 @@ The builder has three operations:
 
 - `fetch STATE`: download and verify the locked files and check out pinned
   test262 into a **new** state directory. This is the online step.
-- `prepare STATE`: verify those inputs and install a fresh rootfs using local
-  APKs, with networking disabled. Record the installed packages, compiler
-  version and rootfs fingerprint.
+- `prepare STATE`: verify those inputs and install a fresh rootfs from exactly
+  the locked APKs, with networking disabled. Record the installed packages,
+  compiler version and rootfs fingerprint.
 - `run STATE COMMAND ...`: recheck inputs, test262 and the rootfs fingerprint,
   then run the command in a new network namespace. The rootfs and source are
   read-only; the dedicated build workspace remains writable.
 
-`STATE` must be an absolute directory dedicated to this builder, preferably
-outside the checkout. The internal mount layout is independent of host paths:
+`STATE` must be an absolute directory dedicated to this builder and outside the
+checkout; every run mounts the checkout, so the builder refuses a `STATE` inside
+it. The internal mount layout is independent of host paths:
 
 | Builder path | Host content |
 |---|---|
@@ -99,7 +100,8 @@ writable inside the sandbox; use `env AJO_RELEASE_OUTPUT=/root/ajo/other`
 before the command. Direct `release.sh` use outside the
 wrapper retains its checkout `dist/` default.
 
-Each run writes a receipt under `STATE/work/run.*`: the lock, installed package
+Each run writes a receipt under `STATE/receipts/run.*`, which the sandbox never
+mounts, so a command can neither read nor rewrite it: the lock, installed package
 inventory, compiler version, source commit/status and scoped source fingerprint,
 test262 pin, command arguments and exit status. The source fingerprint covers
 `src`, `runtime`, `scripts`, `tests`, `patches`, `vendor/quickjs` and
@@ -122,7 +124,7 @@ host to prepare the exact tarballs (the npm JSON interface is versioned):
 ```sh
 python3 scripts/npm.py \
   "$BUILDER/work/dist/ajo-engine-quickjs-ng-0.16.1-bc27.tar.gz" \
-  "$BUILDER/work/run.RECEIPT" \
+  "$BUILDER/receipts/run.RECEIPT" \
   "$PWD/dist/npm-0.1.0"
 ```
 
@@ -170,8 +172,8 @@ cp -R "$BUILDER/inputs" "$BUILDER/test262" "$OFFLINE/"
 sh scripts/builder.sh prepare "$OFFLINE"
 ```
 
-Do not copy `rootfs`, `work`, `prepared` or `rootfs.sha256` when preparing a
-fresh state. A partial or failed preparation requires a fresh state; the command
+Do not copy `rootfs`, `work`, `receipts`, `prepared` or `rootfs.sha256` when
+preparing a fresh state. A partial or failed preparation requires a fresh state; the command
 refuses to reuse its rootfs. A changed lock requires matching inputs and a new
 identity. If a pinned file disappears from its mirror, `fetch` fails; it never
 substitutes a newer package. Retain verified inputs for later offline builds.

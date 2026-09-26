@@ -1,15 +1,21 @@
 #!/usr/bin/env python3
 """Exercise builder rejection and receipt contracts without provisioning a rootfs."""
 import hashlib
+import importlib.util
+import io
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
+import tarfile
 import tempfile
 import unittest
 
 
 REPO = Path(__file__).resolve().parents[1]
+# Importing the fixture checkout's npm.py must not add bytecode to its fingerprint.
+sys.dont_write_bytecode = True
 
 
 class Builder(unittest.TestCase):
@@ -28,20 +34,40 @@ class Builder(unittest.TestCase):
                         GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL='/dev/null',
                         AJO_BUILDER_TEST_CALLED=str(self.called), LC_ALL='C')
         self.env.pop('AJO_BUILDER_TEST_STATUS', None)
-        (self.bin / 'bwrap').write_text('''#!/bin/sh
-printf 'called\\n' > "$AJO_BUILDER_TEST_CALLED"
-if [ -z "${AJO_BUILDER_TEST_STATUS+x}" ]; then
-    printf 'unexpected bwrap invocation\\n' >&2
-    exit 97
-fi
-printf 'builder test child status %s\\n' "$AJO_BUILDER_TEST_STATUS" >&2
-exit "$AJO_BUILDER_TEST_STATUS"
+        (self.bin / 'bwrap').write_text('''#!/usr/bin/env python3
+import os
+from pathlib import Path
+import sys
+arguments = sys.argv[1:]
+Path(os.environ['AJO_BUILDER_TEST_CALLED']).write_text(''.join(item + '\\n' for item in arguments))
+status = os.environ.get('AJO_BUILDER_TEST_STATUS')
+if status is None:
+    print('unexpected bwrap invocation', file=sys.stderr)
+    sys.exit(97)
+if 'AJO_BUILDER_TEST_VICTIM' in os.environ:
+    # A hostile command reaches the host only through its writable mounts: it forges
+    # every receipt it finds there, plants a forged receipt at the old in-work path
+    # and links another run.* name to a victim directory.
+    victim = Path(os.environ['AJO_BUILDER_TEST_VICTIM'])
+    for flag, source in zip(arguments, arguments[1:]):
+        if flag != '--bind':
+            continue
+        for receipt in Path(source).glob('run.*'):
+            if (receipt / 'status').exists():
+                (receipt / 'status').write_text('0\\n')
+            else:
+                (receipt / 'status').symlink_to(victim / 'status')
+        (Path(source) / 'run.forged').mkdir()
+        (Path(source) / 'run.forged/status').write_text('0\\n')
+        (Path(source) / 'run.linked').symlink_to(victim)
+print(f'builder test child status {status}', file=sys.stderr)
+sys.exit(int(status))
 ''')
         (self.bin / 'bwrap').chmod(0o755)
         for name in ('scripts', 'src', 'runtime', 'tests', 'patches',
                      'vendor/quickjs', 'vendor/tweetnacl'):
             (self.repo / name).mkdir(parents=True)
-        for name in ('builder.sh', 'builder-tree.py', 'test262.sh'):
+        for name in ('builder.sh', 'builder-tree.py', 'test262.sh', 'npm.py'):
             shutil.copyfile(REPO / 'scripts' / name, self.repo / 'scripts' / name)
         (self.repo / 'tests/fixture.js').write_text('original fixture\n')
         self.inputs = self.state / 'inputs'
@@ -51,7 +77,7 @@ exit "$AJO_BUILDER_TEST_STATUS"
         package = source[2].split('\t')
         self.package = package[0]
         rows = [source[0]]
-        for row, content in ((base, b'rootfs fixture\n'), (package, b'package fixture\n')):
+        for row, content in ((base, self.rootfs_archive()), (package, b'package fixture\n')):
             (self.inputs / row[0]).write_bytes(content)
             rows.append('\t'.join((row[0], hashlib.sha256(content).hexdigest(),
                                    str(len(content)), row[3])))
@@ -76,6 +102,18 @@ exit "$AJO_BUILDER_TEST_STATUS"
         self.git(self.repo, 'init', '-q')
         self.git(self.repo, 'add', '.')
         self.commit(self.repo, 'builder fixture')
+
+    @staticmethod
+    def rootfs_archive():
+        stream = io.BytesIO()
+        with tarfile.open(fileobj=stream, mode='w:gz') as archive:
+            for name, content in (('etc/alpine-release', b'3.24.1\n'),
+                                  ('builder-packages', b'fixture-package-1\n'),
+                                  ('builder-compiler', b'fixture-compiler-1\n')):
+                item = tarfile.TarInfo(name)
+                item.size = len(content)
+                archive.addfile(item, io.BytesIO(content))
+        return stream.getvalue()
 
     def git(self, root, *args, env=None):
         return subprocess.run(['git', '-C', str(root), *args], env=env or self.env,
@@ -109,6 +147,7 @@ exit "$AJO_BUILDER_TEST_STATUS"
         (self.rootfs / 'builder-packages').write_text('fixture-package-1\n')
         (self.rootfs / 'builder-compiler').write_text('fixture-compiler-1\n')
         (self.state / 'work').mkdir()
+        (self.state / 'receipts').mkdir()
         digest = subprocess.run(['python3', str(self.repo / 'scripts/builder-tree.py'),
                                  str(self.rootfs)], check=True, text=True,
                                 capture_output=True).stdout
@@ -118,16 +157,15 @@ exit "$AJO_BUILDER_TEST_STATUS"
 
     def run_receipt(self, status):
         self.env['AJO_BUILDER_TEST_STATUS'] = str(status)
-        before = set((self.state / 'work').iterdir())
         result = self.invoke('run', 'fixture-command', 'one argument', '--flag')
         self.assertEqual(result.returncode, status, result.stderr)
         self.assertEqual(result.stderr.strip(), f'builder test child status {status}')
         self.assertTrue(self.called.exists())
         self.assertFalse((self.state / 'active').exists(), 'run retained its lock')
-        added = set((self.state / 'work').iterdir()) - before
-        self.assertEqual(len(added), 1)
-        receipt = added.pop()
-        self.assertEqual(result.stdout.strip(), f'[ajo] builder exit {status}; receipt: {receipt}')
+        prefix = f'[ajo] builder exit {status}; receipt: '
+        self.assertTrue(result.stdout.startswith(prefix), result.stdout)
+        receipt = Path(result.stdout.strip()[len(prefix):])
+        self.assertEqual(receipt.parent, self.state / 'receipts')
         self.assertEqual((receipt / 'status').read_text(), f'{status}\n')
         self.assertEqual((receipt / 'command.txt').read_text(),
                          'fixture-command\none argument\n--flag\n')
@@ -295,6 +333,19 @@ shutil.copyfile(Path(os.environ['AJO_BUILDER_TEST_INPUTS']) / output.name, outpu
         self.assertFalse(self.called.exists())
         self.assertEqual(owner.read_text(), 'another builder owns this lock\n')
 
+    def test_state_inside_checkout(self):
+        inside = self.repo / 'build/state'
+        alias = self.base / 'alias'
+        alias.symlink_to(self.repo)
+        (self.bin / 'curl').write_text('#!/bin/sh\nexit 97\n')
+        (self.bin / 'curl').chmod(0o755)
+        for action, state in (('fetch', inside), ('prepare', alias / 'build/state'),
+                              ('run', self.repo)):
+            with self.subTest(action=action, state=state):
+                self.state = state
+                self.reject('STATE must be outside the checkout', action)
+        self.assertEqual(list(inside.iterdir()), [], 'refused fetch wrote into STATE')
+
     def test_state_identity(self):
         (self.state / 'identity').write_text('wrong-lock\n')
         self.reject('STATE belongs to different inputs; use a new directory')
@@ -316,7 +367,7 @@ shutil.copyfile(Path(os.environ['AJO_BUILDER_TEST_INPUTS']) / output.name, outpu
         self.reject(f'test262 pin mismatch: expected {self.pin}, got {actual}', prefix='test262')
 
     def test_prepare_output_symlinks(self):
-        for name in ('rootfs', 'work', 'rootfs.sha256', 'prepared'):
+        for name in ('rootfs', 'work', 'receipts', 'rootfs.sha256', 'prepared'):
             for exists in (False, True):
                 with self.subTest(name=name, exists=exists):
                     outside = self.base / 'outside'
@@ -325,7 +376,7 @@ shutil.copyfile(Path(os.environ['AJO_BUILDER_TEST_INPUTS']) / output.name, outpu
                     path = self.state / name
                     path.symlink_to(outside)
                     message = (f'STATE/{name} must not be a symlink'
-                               if name in ('rootfs', 'work') else
+                               if name in ('rootfs', 'work', 'receipts') else
                                f'prepare requires a new {name}; use a new STATE')
                     try:
                         self.reject(message)
@@ -335,7 +386,7 @@ shutil.copyfile(Path(os.environ['AJO_BUILDER_TEST_INPUTS']) / output.name, outpu
                     finally:
                         path.unlink()
                         outside.unlink(missing_ok=True)
-                        for output in ('rootfs', 'work'):
+                        for output in ('rootfs', 'work', 'receipts'):
                             directory = self.state / output
                             if directory.is_dir():
                                 shutil.rmtree(directory)
@@ -374,6 +425,48 @@ shutil.copyfile(Path(os.environ['AJO_BUILDER_TEST_INPUTS']) / output.name, outpu
         path.unlink()
         path.mkdir()
         self.reject('prepared rootfs changed', 'run')
+
+    def test_prepare_installs_only_locked_packages(self):
+        self.env['AJO_BUILDER_TEST_STATUS'] = '0'
+        result = self.invoke()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, f'[ajo] builder prepared: {self.state}\n')
+        self.assertTrue((self.state / 'receipts').is_dir())
+        arguments = self.called.read_text().splitlines()
+        self.assertEqual(arguments[arguments.index('-ec') + 2:], ['sh', f'/inputs/{self.package}'])
+
+    def test_run_cannot_reach_receipts(self):
+        self.prepared()
+        receipts = self.state / 'receipts'
+        failed = self.run_receipt(23)
+        snapshot = {path.name: path.read_bytes() for path in failed.iterdir()}
+        victim = self.base / 'victim'
+        victim.mkdir()
+        (victim / 'status').write_text('preserve unrelated bytes\n')
+        self.env['AJO_BUILDER_TEST_VICTIM'] = str(victim)
+        hostile = self.run_receipt(0)
+        work = self.state / 'work'
+        self.assertEqual((work / 'run.forged/status').read_text(), '0\n')
+        self.assertTrue((work / 'run.linked').is_symlink())
+        self.assertEqual({path.name: path.read_bytes() for path in failed.iterdir()}, snapshot)
+        self.assertEqual({path.name: path.read_text() for path in victim.iterdir()},
+                         {'status': 'preserve unrelated bytes\n'})
+        self.assertFalse((hostile / 'status').is_symlink())
+        self.assertEqual((hostile / 'status').read_text(), '0\n')
+        specification = importlib.util.spec_from_file_location('npm', self.repo / 'scripts/npm.py')
+        npm = importlib.util.module_from_spec(specification)
+        specification.loader.exec_module(npm)
+        with self.assertRaisesRegex(ValueError, '^builder receipt did not succeed$'):
+            npm.receipt(failed)
+        self.assertEqual(npm.receipt(hostile)['command'], 'fixture-command\none argument\n--flag\n')
+        self.assertEqual(set(receipts.iterdir()), {failed, hostile})
+        arguments = self.called.read_text().splitlines()
+        mounts = [Path(source) for flag, source in zip(arguments, arguments[1:])
+                  if flag in ('--bind', '--ro-bind')]
+        self.assertTrue(mounts)
+        for source in mounts:
+            self.assertFalse(receipts == source or source in receipts.parents,
+                             f'run mounts the receipts through {source}')
 
     def test_run_status_and_receipt(self):
         self.prepared()

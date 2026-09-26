@@ -18,10 +18,11 @@ Usage: scripts/builder.sh fetch|prepare|run STATE [COMMAND ...]
   fetch    Download the locked inputs and pinned test262 into a new STATE.
   prepare  Verify inputs and install a fresh rootfs offline in that STATE.
   run      Execute COMMAND in the prepared, network-isolated builder.
-STATE must be an absolute directory dedicated to this builder. Source and
-rootfs are read-only during run; /root/ajo persists in STATE/work. Commands
-start at /source. Only the checkout, test262 and dedicated builder state are
-mounted; ignored files within the checkout are also visible.
+STATE must be an absolute directory outside the checkout, dedicated to this
+builder. Source and rootfs are read-only during run; /root/ajo persists in STATE/work. Receipts
+go to STATE/receipts, which run never mounts. Commands start at /source.
+Only the checkout, test262 and dedicated builder state are mounted; ignored
+files within the checkout are also visible.
 Run from a Linux host with bwrap, curl, git, python3, sha256sum and tar available.
 EOF
 }
@@ -56,11 +57,13 @@ if [ "$ACTION" = fetch ]; then
 	[ ! -e "$STATE" ] && [ ! -L "$STATE" ] || fail 'fetch requires a new STATE'
 	mkdir -p "$(dirname -- "$STATE")"
 	mkdir "$STATE" || fail 'fetch requires a new STATE'
-	printf '%s\n' "$LOCK_HASH" > "$STATE/identity"
 else
 	[ -d "$STATE" ] && [ ! -L "$STATE" ] || fail 'STATE is missing or a symlink'
 fi
 STATE=$(CDPATH='' cd -- "$STATE" && pwd -P)
+# Every run mounts the checkout, so a STATE inside it would expose the receipts.
+case "$STATE/" in "$REPO"/*) fail 'STATE must be outside the checkout' ;; esac
+[ "$ACTION" != fetch ] || printf '%s\n' "$LOCK_HASH" > "$STATE/identity"
 [ -f "$STATE/identity" ] && [ ! -L "$STATE/identity" ] || fail 'STATE has no builder identity'
 [ "$(cat "$STATE/identity")" = "$LOCK_HASH" ] || fail 'STATE belongs to different inputs; use a new directory'
 mkdir "$STATE/active" 2>/dev/null || fail 'STATE is busy; an active or interrupted command owns it'
@@ -76,7 +79,7 @@ trap 'unlock' EXIT
 trap 'exit 129' 1
 trap 'exit 130' 2
 trap 'exit 143' 15
-for entry in inputs rootfs test262 work; do
+for entry in inputs rootfs test262 work receipts; do
 	[ ! -L "$STATE/$entry" ] || fail "STATE/$entry must not be a symlink"
 done
 verify_file() {
@@ -101,7 +104,7 @@ if [ "$ACTION" = fetch ]; then
 	printf '[ajo] inputs fetched; prepare installs them offline\n'
 	exit 0
 fi
-# Reject unlisted inputs before the offline package glob can consume them.
+# Reject unlisted inputs; the builder sees only the verified lock.
 for file in "$STATE/inputs/"* "$STATE/inputs/".[!.]* "$STATE/inputs/"..?*; do
 	[ -e "$file" ] || [ -L "$file" ] || continue
 	name=${file##*/}
@@ -114,28 +117,33 @@ while IFS="$(printf '\t')" read -r name hash size url; do
 done < "$LOCK"
 sh "$REPO/scripts/test262.sh" "$STATE/test262" "$REPO/scripts/test262.should-pass.tsv" >/dev/null
 if [ "$ACTION" = prepare ]; then
-	for entry in rootfs work rootfs.sha256 prepared; do
+	for entry in rootfs work receipts rootfs.sha256 prepared; do
 		[ ! -e "$STATE/$entry" ] && [ ! -L "$STATE/$entry" ] || fail "prepare requires a new $entry; use a new STATE"
 	done
-	mkdir "$STATE/rootfs" "$STATE/work"
+	mkdir "$STATE/rootfs" "$STATE/work" "$STATE/receipts"
 	tar -xzf "$STATE/inputs/$BASE" -C "$STATE/rootfs"
 	mkdir -p "$STATE/rootfs/source" "$STATE/rootfs/root/ajo" "$STATE/rootfs/root/test262"
+	# Install exactly the packages the lock names.
+	while IFS="$(printf '\t')" read -r name rest; do
+		case "$name" in *.apk) set -- "$@" "/inputs/$name" ;; esac
+	done < "$LOCK"
 	# No resolver, host network, or writable host paths other than this rootfs.
 	bwrap --unshare-all --die-with-parent --uid 0 --gid 0 \
 		--bind "$STATE/rootfs" / --ro-bind "$STATE/inputs" /inputs \
 		--proc /proc --dev /dev --tmpfs /tmp --clearenv \
 		--setenv PATH "$PATH_IN_BUILDER" --setenv LC_ALL C \
-		/bin/sh -ec 'apk add --no-network --repositories-file /dev/null --no-cache /inputs/*.apk; apk info --repositories-file /dev/null -v > /builder-packages.unsorted; sort /builder-packages.unsorted > /builder-packages; rm /builder-packages.unsorted; cc --version > /builder-compiler' || fail 'offline provisioning failed'
+		/bin/sh -ec 'apk add --no-network --repositories-file /dev/null --no-cache "$@"; apk info --repositories-file /dev/null -v > /builder-packages.unsorted; sort /builder-packages.unsorted > /builder-packages; rm /builder-packages.unsorted; cc --version > /builder-compiler' sh "$@" || fail 'offline provisioning failed'
 	[ "$(cat "$STATE/rootfs/etc/alpine-release")" = 3.24.1 ] || fail 'provisioned Alpine release differs'
 	python3 "$REPO/scripts/builder-tree.py" "$STATE/rootfs" > "$STATE/rootfs.sha256"
 	printf '%s\n' "$LOCK_HASH" > "$STATE/prepared"
 	printf '[ajo] builder prepared: %s\n' "$STATE"
 	exit 0
 fi
-[ -f "$STATE/prepared" ] && [ ! -L "$STATE/prepared" ] && [ ! -L "$STATE/rootfs.sha256" ] && [ "$(cat "$STATE/prepared")" = "$LOCK_HASH" ] || fail 'builder is not prepared'
+[ -f "$STATE/prepared" ] && [ ! -L "$STATE/prepared" ] && [ -d "$STATE/receipts" ] && [ ! -L "$STATE/rootfs.sha256" ] && [ "$(cat "$STATE/prepared")" = "$LOCK_HASH" ] || fail 'builder is not prepared'
 CURRENT=$(python3 "$REPO/scripts/builder-tree.py" "$STATE/rootfs") || fail 'cannot fingerprint rootfs'
 [ "$CURRENT" = "$(cat "$STATE/rootfs.sha256")" ] || fail 'prepared rootfs changed'
-RUN=$(mktemp -d "$STATE/work/run.XXXXXX")
+# Receipts live outside every sandbox mount, so a command cannot see or rewrite them.
+RUN=$(mktemp -d "$STATE/receipts/run.XXXXXX")
 cp "$LOCK" "$RUN/inputs.lock"
 cp "$STATE/rootfs/builder-packages" "$RUN/packages.txt"
 cp "$STATE/rootfs/builder-compiler" "$RUN/compiler.txt"
