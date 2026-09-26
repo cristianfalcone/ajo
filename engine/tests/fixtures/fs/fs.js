@@ -96,6 +96,8 @@ console.log('confine',
 	rejects(() => readText(input, { maxBytes: 8 }), 'exceeds maxBytes'),
 	rejects(() => readText(oversized), 'exceeds maxBytes'),
 	rejects(() => readText(input, { maxBytes: byteLimit + 1 }), 'maxBytes'),
+	rejects(() => readText(`${input}\0`), 'contain no NUL'),
+	rejects(() => readText(`${root}/${'x'.repeat(4096)}`), '1 to 4096 bytes'),
 )
 
 const entries = listDirectory(listing)

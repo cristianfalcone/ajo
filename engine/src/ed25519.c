@@ -100,11 +100,7 @@ static int ajo_ed25519_expand(const uint8_t seed32[32], uint8_t pubkey32[32],
 }
 
 int ajo_ed25519_keypair(uint8_t pubkey32[32], uint8_t seed32[32]) {
-	uint8_t secret[64]; psa_status_t status; int result = -1;
-	status = psa_crypto_init();
-	if (status != PSA_SUCCESS) {
-		ajo_wipe(pubkey32, 32); ajo_wipe(seed32, 32); return -1;
-	}
+	uint8_t secret[64]; int result = -1;
 	ajo_ed25519_random_status = PSA_SUCCESS;
 	if (crypto_sign_keypair(pubkey32, secret) == 0 &&
 		ajo_ed25519_random_status == PSA_SUCCESS) {

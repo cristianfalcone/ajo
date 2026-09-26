@@ -149,3 +149,7 @@ try { sign({ ...vectorPrivate, d: encodedSeed.slice(0, -1) }, message) } catch (
 console.log('21', hmacSha256('Jefe', 'what do ya want for nothing?').toHex() === jefeHmac,
 	sign({ ...vectorPrivate, d: encodedSeed }, new Uint8Array(0)).toHex() === expectedSignature,
 	truncated)
+
+// Lone surrogates hash as U+FFFD in every string input, streaming included.
+console.log('22', hmacSha256('k\uDC00', 'a\uD800b').toHex() === hmacSha256('k\uFFFD', 'a\uFFFDb').toHex(),
+	createHash('sha256').update('a').update('\uD800b').digest().toHex() === surrogateHash)

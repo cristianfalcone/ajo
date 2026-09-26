@@ -8,11 +8,8 @@
 #include <unistd.h>
 #include "artifact.h"
 #include "modules.h"
-
-static int ajo_ipc_set(JSContext *ctx, JSValueConst object, const char *name,
-	JSValue value) {
-	return JS_DefinePropertyValueStr(ctx, object, name, value, JS_PROP_C_W_E);
-} /* Consumes value. */
+#include "runtime.internal.h"
+#include "validate.h"
 
 static const char *ajo_ipc_code(int error) {
 	switch (error) {
@@ -24,64 +21,51 @@ static const char *ajo_ipc_code(int error) {
 }
 
 static JSValue ajo_ipc_error(JSContext *ctx, int error, const char *message) {
-	JSValue value = JS_NewError(ctx);
-	if (JS_IsException(value) || ajo_ipc_set(ctx, value, "name", JS_NewString(ctx, "IpcError")) < 0 ||
-		ajo_ipc_set(ctx, value, "code", JS_NewString(ctx, ajo_ipc_code(error))) < 0 ||
-		ajo_ipc_set(ctx, value, "message", JS_NewString(ctx, message)) < 0) {
-		JS_FreeValue(ctx, value); return JS_EXCEPTION;
-	}
-	return JS_Throw(ctx, value);
+	JSValue value = ajo_error(ctx, "IpcError", message, JS_NewString(ctx, ajo_ipc_code(error)));
+	return JS_IsException(value) ? value : JS_Throw(ctx, value);
 }
 
 static JSValue ajo_ipc_write_pipe(JSContext *ctx, JSValueConst this_value,
 	int argc, JSValueConst *argv) {
-	const AjoRuntimeAuthority *authority = ajo_app_authority(ctx); const char *path, *text;
-	size_t path_length, length, index; int fd, error; struct stat info; ssize_t count;
+	const AjoRuntimeAuthority *authority = ajo_app_authority(ctx); const char *text = NULL;
+	char *path = NULL; size_t length, index; int fd = -1, error; struct stat info; ssize_t count;
+	JSValue result = JS_EXCEPTION;
 	(void)this_value;
 	/* This is the typed host-agent boundary, never an exec/spawn capability. */
 	if (argc != 2 || !JS_IsString(argv[0]) || !JS_IsString(argv[1])) {
 		return JS_ThrowTypeError(ctx, "writePipe requires a declared path and text");
 	}
-	path = JS_ToCStringLen(ctx, &path_length, argv[0]); if (!path) { return JS_EXCEPTION; }
-	if (!path_length || path_length > AJO_ARTIFACT_STRING_LIMIT || memchr(path, 0, path_length)) {
-		JS_FreeCString(ctx, path); return JS_ThrowTypeError(ctx, "pipe path must be 1 to 4096 bytes and contain no NUL");
-	}
+	if (ajo_string(ctx, argv[0], "pipe path", AJO_ARTIFACT_STRING_LIMIT, &path) < 0) { return JS_EXCEPTION; }
 	for (index = 0; authority && index < authority->ipc_pipe_count; index++) {
 		if (!strcmp(path, authority->ipc_pipes[index])) { break; }
 	}
 	if (!authority || index == authority->ipc_pipe_count) {
-		JS_FreeCString(ctx, path); return JS_ThrowReferenceError(ctx, "pipe path is not declared");
+		JS_ThrowReferenceError(ctx, "pipe path is not declared"); goto done;
 	}
 	text = JS_ToCStringLen(ctx, &length, argv[1]);
-	if (!text) { JS_FreeCString(ctx, path); return JS_EXCEPTION; }
-	if (length > PIPE_BUF) {
-		JS_FreeCString(ctx, text); JS_FreeCString(ctx, path);
-		return JS_ThrowRangeError(ctx, "pipe write exceeds PIPE_BUF");
-	}
+	if (!text) { goto done; }
+	if (length > PIPE_BUF) { JS_ThrowRangeError(ctx, "pipe write exceeds PIPE_BUF"); goto done; }
 	fd = open(path, O_WRONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
 	if (fd < 0) {
-		error = errno; JS_FreeCString(ctx, text); JS_FreeCString(ctx, path);
-		return ajo_ipc_error(ctx, error, error == ENOENT ? "declared pipe does not exist" :
+		error = errno;
+		ajo_ipc_error(ctx, error, error == ENOENT ? "declared pipe does not exist" :
 			error == ENXIO ? "declared pipe has no reader" : "cannot open declared pipe");
+		goto done;
 	}
-	if (fstat(fd, &info) < 0) {
-		error = errno; close(fd); JS_FreeCString(ctx, text); JS_FreeCString(ctx, path);
-		return ajo_ipc_error(ctx, error, "cannot inspect declared pipe");
-	}
-	if (!S_ISFIFO(info.st_mode)) {
-		error = EINVAL; close(fd); JS_FreeCString(ctx, text); JS_FreeCString(ctx, path);
-		return ajo_ipc_error(ctx, error, "declared pipe is not a FIFO");
-	}
+	if (fstat(fd, &info) < 0) { ajo_ipc_error(ctx, errno, "cannot inspect declared pipe"); goto done; }
+	if (!S_ISFIFO(info.st_mode)) { ajo_ipc_error(ctx, EINVAL, "declared pipe is not a FIFO"); goto done; }
 	do { count = write(fd, text, length); } while (count < 0 && errno == EINTR);
 	if (count < 0 || (size_t)count != length) {
-		error = count < 0 ? errno : EIO; close(fd); JS_FreeCString(ctx, text); JS_FreeCString(ctx, path);
-		return ajo_ipc_error(ctx, error, error == EAGAIN ? "declared pipe is full" : "cannot write declared pipe");
+		error = count < 0 ? errno : EIO;
+		ajo_ipc_error(ctx, error, error == EAGAIN ? "declared pipe is full" : "cannot write declared pipe");
+		goto done;
 	}
-	if (close(fd) < 0) {
-		error = errno; JS_FreeCString(ctx, text); JS_FreeCString(ctx, path);
-		return ajo_ipc_error(ctx, error, "cannot close declared pipe");
-	}
-	JS_FreeCString(ctx, text); JS_FreeCString(ctx, path); return JS_UNDEFINED;
+	error = close(fd) < 0 ? errno : 0; fd = -1;
+	if (error) { ajo_ipc_error(ctx, error, "cannot close declared pipe"); goto done; }
+	result = JS_UNDEFINED;
+done:
+	if (fd >= 0) { close(fd); }
+	JS_FreeCString(ctx, text); free(path); return result;
 }
 
 static int ajo_ipc_exports(JSContext *ctx, JSModuleDef *module) {

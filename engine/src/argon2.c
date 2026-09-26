@@ -9,6 +9,7 @@
 #include "pool.h"
 #include "modules.h"
 #include "runtime.internal.h"
+#include "validate.h"
 #define AJO_ARGON2_MEMORY 19456
 #define AJO_ARGON2_TIME 2
 #define AJO_ARGON2_PARALLELISM 1
@@ -27,22 +28,14 @@ static void ajo_argon2_job_free(JSContext *ctx, AjoArgon2Job *job) {
 	ajo_wipe(job->password, job->password_length); free(job->password); free(job->phc);
 	JS_FreeValue(ctx, job->resolve); JS_FreeValue(ctx, job->reject); free(job);
 }
+/* The worker outlives this call, so the job owns a copy of array bytes. */
 static int ajo_argon2_password(JSContext *ctx, JSValueConst value, AjoArgon2Job *job) {
-	const uint8_t *source; const char *text = NULL;
-	if (JS_IsString(value)) {
-		text = JS_ToCStringLen(ctx, &job->password_length, value); source = (const uint8_t *)text;
-		if (!text) { return -1; }
-	} else if (JS_GetTypedArrayType(value) == JS_TYPED_ARRAY_UINT8) {
-		source = JS_GetUint8Array(ctx, &job->password_length, value);
-		if (!source && (job->password_length || JS_HasException(ctx))) { return -1; }
-	} else { JS_ThrowTypeError(ctx, "password must be a string or Uint8Array"); return -1; }
-	if (job->password_length) {
-		job->password = malloc(job->password_length);
-		if (!job->password) { JS_FreeCString(ctx, text); JS_ThrowOutOfMemory(ctx); return -1; }
-		memcpy(job->password, source, job->password_length);
-		if (text) { ajo_wtf8_fix_surrogates(job->password, job->password_length); }
-	}
-	JS_FreeCString(ctx, text); return 0;
+	AjoBytes bytes;
+	if (ajo_utf8_bytes(ctx, value, "password", &bytes) < 0) { return -1; }
+	job->password = bytes.owned ? bytes.owned : malloc(bytes.length ? bytes.length : 1);
+	if (!job->password) { JS_ThrowOutOfMemory(ctx); return -1; }
+	if (!bytes.owned) { memcpy(job->password, bytes.data, bytes.length); }
+	job->password_length = bytes.length; return 0;
 }
 static int ajo_argon2_random(JSContext *ctx, uint8_t *salt) {
 	size_t offset = 0;
@@ -70,27 +63,18 @@ static void ajo_argon2_run(void *opaque) {
 	}
 	ajo_wipe(job->password, job->password_length);
 }
-static JSValue ajo_argon2_error(JSContext *ctx, int code, const char *message) {
-	JSValue error = JS_NewError(ctx);
-	if (JS_IsException(error) || JS_DefinePropertyValueStr(ctx, error, "message",
-		JS_NewString(ctx, message), JS_PROP_C_W_E) < 0 || JS_DefinePropertyValueStr(ctx,
-		error, "code", JS_NewInt32(ctx, code), JS_PROP_C_W_E) < 0) {
-		JS_FreeValue(ctx, error); return JS_EXCEPTION;
-	}
-	return error;
-}
 static void ajo_argon2_finish(JSContext *ctx, AjoArgon2Job *job, JSValue value, int rejected) {
 	JSValue called;
 	if (JS_IsException(value)) { value = JS_GetException(ctx); rejected = 1; }
 	called = JS_Call(ctx, rejected ? job->reject : job->resolve, JS_UNDEFINED, 1, (JSValueConst *)&value);
 	JS_FreeValue(ctx, value);
-	if (JS_IsException(called)) { ajo_loop_dump_exception(ctx); }
+	if (JS_IsException(called)) { ajo_dump_exception(ctx); }
 	else { JS_FreeValue(ctx, called); }
 	ajo_argon2_job_free(ctx, job);
 }
 static void ajo_argon2_settle(JSContext *ctx, void *arg) {
 	AjoArgon2Job *job = arg; JSValue value; int rejected = job->error != 0;
-	value = rejected ? ajo_argon2_error(ctx, job->error, argon2_error_message(job->error)) :
+	value = rejected ? ajo_error(ctx, NULL, argon2_error_message(job->error), JS_NewInt32(ctx, job->error)) :
 		(job->verify ? JS_NewBool(ctx, job->match) : JS_NewString(ctx, job->phc));
 	ajo_argon2_finish(ctx, job, value, rejected);
 }
@@ -101,7 +85,7 @@ static JSValue ajo_argon2_start(JSContext *ctx, int argc, JSValueConst *argv,
 	int verify, JSValueConst holder) {
 	AjoPool *pool = ajo_crypto_module_pool(holder); AjoArgon2Job *job;
 	JSValue functions[2] = { JS_UNDEFINED, JS_UNDEFINED }, promise, error;
-	const char *phc = NULL; size_t phc_length = 0, encoded_length; int code;
+	size_t encoded_length; int code;
 	if (!pool) { return JS_ThrowInternalError(ctx, "crypto worker pool is unavailable"); }
 	if (argc != (verify ? 2 : 1) || (verify && !JS_IsString(argv[0]))) {
 		return JS_ThrowTypeError(ctx, verify ? "argon2Verify requires a PHC string and password" : "argon2Hash requires a password");
@@ -110,15 +94,10 @@ static JSValue ajo_argon2_start(JSContext *ctx, int argc, JSValueConst *argv,
 	if (!job) { return JS_ThrowOutOfMemory(ctx); }
 	job->resolve = job->reject = JS_UNDEFINED; job->verify = verify;
 	if (verify) {
-		phc = JS_ToCStringLen(ctx, &phc_length, argv[0]);
-		if (!phc) { ajo_argon2_job_free(ctx, job); return JS_EXCEPTION; }
-		if (memchr(phc, 0, phc_length)) {
-			JS_FreeCString(ctx, phc); ajo_argon2_job_free(ctx, job); return JS_ThrowTypeError(ctx, "PHC string contains NUL");
+		if (ajo_string(ctx, argv[0], "PHC string", AJO_ARTIFACT_STRING_LIMIT, &job->phc) < 0) {
+			ajo_argon2_job_free(ctx, job); return JS_EXCEPTION;
 		}
-		job->phc = malloc(phc_length + 1);
-		if (job->phc) { memcpy(job->phc, phc, phc_length + 1); }
-		JS_FreeCString(ctx, phc);
-		if (job->phc && strncmp(job->phc, AJO_ARGON2_PHC_PREFIX, strlen(AJO_ARGON2_PHC_PREFIX))) {
+		if (strncmp(job->phc, AJO_ARGON2_PHC_PREFIX, strlen(AJO_ARGON2_PHC_PREFIX))) {
 			ajo_argon2_job_free(ctx, job); return JS_ThrowTypeError(ctx, "argon2Verify hash has unexpected parameters");
 		}
 	} else {
@@ -139,7 +118,7 @@ static JSValue ajo_argon2_start(JSContext *ctx, int argc, JSValueConst *argv,
 	job->resolve = functions[0]; job->reject = functions[1];
 	if (ajo_pool_submit(pool, ajo_argon2_run, ajo_argon2_settle,
 		ajo_argon2_discard, job) < 0) {
-		code = errno ? errno : ENOMEM; error = ajo_argon2_error(ctx, code, strerror(code));
+		code = errno ? errno : ENOMEM; error = ajo_error(ctx, NULL, strerror(code), JS_NewInt32(ctx, code));
 		ajo_argon2_finish(ctx, job, error, 1);
 	}
 	return promise;

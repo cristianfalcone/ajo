@@ -164,8 +164,7 @@ static char *ajo_file_path(const char *root, const char *name)
 	snprintf(joined, length, "%s/%s", root, name);
 	resolved = realpath(joined, NULL);
 	free(joined);
-	if (!resolved || strncmp(resolved, root, root_length) ||
-		(resolved[root_length] && resolved[root_length] != '/') ||
+	if (!resolved || !ajo_fs_within(root, root_length, resolved) ||
 		stat(resolved, &info) < 0 || !S_ISREG(info.st_mode)) {
 		free(resolved);
 		return NULL;
@@ -816,9 +815,7 @@ static int ajo_write_artifact(const char *directory, const char *pin,
 {
 	AjoWriter writer = {0};
 	char temp[PATH_MAX], target[PATH_MAX], hash[65];
-	uint8_t digest[32];
 	size_t index;
-	static const char hex[] = "0123456789abcdef";
 	if (snprintf(temp, sizeof(temp), "%s/artifact.%ld.tmp", directory,
 		(long)getpid()) >= (int)sizeof(temp)) return ajo_fail("artifact path is too long");
 	writer.file = fopen(temp, "wb");
@@ -850,12 +847,7 @@ static int ajo_write_artifact(const char *directory, const char *pin,
 		unlink(temp);
 		return ajo_fail("cannot write artifact for %s", row->path);
 	}
-	ajo_sha256_final(&writer.sha, digest);
-	for (index = 0; index < 32; index++) {
-		hash[index * 2] = hex[digest[index] >> 4];
-		hash[index * 2 + 1] = hex[digest[index] & 15];
-	}
-	hash[64] = 0;
+	ajo_sha256_final_hex(&writer.sha, hash);
 	if (snprintf(output, 70, "%s.t262", hash) != 69 ||
 		snprintf(target, sizeof(target), "%s/%s", directory, output) >=
 			(int)sizeof(target)) {

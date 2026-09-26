@@ -14,11 +14,11 @@
 #include <mbedtls/net_sockets.h>
 #include <mbedtls/ssl.h>
 #include <mbedtls/x509_crt.h>
-#include <psa/crypto.h>
 #include "http1.h"
 #include "loop.h"
 #include "pool.h"
 #include "modules.h"
+#include "runtime.internal.h"
 #define AJO_NET_BODY_DEFAULT (8 * 1024 * 1024)
 #define AJO_NET_CONNECT_DEFAULT 10000
 #define AJO_NET_DEADLINE_DEFAULT 300000
@@ -43,13 +43,9 @@ struct AjoNetRequest {
 }; /* Owns native fields and every JSValue. */
 static JSClassID ajo_net_handle_class, ajo_net_module_class;
 static mbedtls_x509_crt ajo_net_ca;
-static int ajo_net_ca_state, ajo_net_psa_ready;
+static int ajo_net_ca_state;
 static void ajo_net_ready(AjoLoop *, int, int, void *);
 static void ajo_net_connect_next(AjoNetRequest *request);
-static int ajo_net_set(JSContext *ctx, JSValueConst object, const char *name, JSValue value) {
-	return JS_DefinePropertyValueStr(ctx, object, name, value, JS_PROP_C_W_E); } /* Consumes value. */
-static int ajo_net_put(JSContext *ctx, JSValueConst object, const char *name, JSValue *value) {
-	int result = ajo_net_set(ctx, object, name, *value); *value = JS_UNDEFINED; return result; }
 static int ajo_net_ipv4_global(const struct in_addr *address) {
 	uint32_t value;
 	memcpy(&value, address, sizeof(value)); value = ntohl(value);
@@ -126,7 +122,7 @@ static int ajo_net_number(JSContext *ctx, JSValueConst options, const char *name
 	JS_FreeValue(ctx, value); *output = number; return 0; }
 static void ajo_net_timer_stop(AjoNetRequest *request, JSValue *slot) {
 	if (JS_IsUndefined(*slot)) { return; }
-	if (ajo_loop_clear_timeout(request->ctx, *slot) < 0) { ajo_loop_dump_exception(request->ctx); }
+	if (ajo_loop_clear_timeout(request->ctx, *slot) < 0) { ajo_dump_exception(request->ctx); }
 	JS_FreeValue(request->ctx, *slot); *slot = JS_UNDEFINED; }
 static void ajo_net_timer_clear(AjoNetRequest *request) { ajo_net_timer_stop(request, &request->timer); }
 static void ajo_net_close(AjoNetRequest *request) {
@@ -151,12 +147,10 @@ static void ajo_net_native_free(AjoNetRequest *request) {
 	free(request->write.data); free(request->body.data); free(request); }
 static JSValue ajo_net_error(JSContext *ctx, const char *code,
 	const char *message, int aborting) {
-	JSValue error = aborting ? JS_NewError(ctx) : JS_NewTypeError(ctx, "%s", message);
+	JSValue error = aborting ? ajo_error(ctx, "AbortError", message, JS_UNDEFINED) :
+		JS_NewTypeError(ctx, "%s", message);
 	if (JS_IsException(error)) { return error; }
-	if (aborting && (ajo_net_set(ctx, error, "name",
-		JS_NewString(ctx, "AbortError")) < 0 || ajo_net_set(ctx, error, "message",
-		JS_NewString(ctx, message)) < 0)) { JS_FreeValue(ctx, error); return JS_EXCEPTION; }
-	if (code && ajo_net_set(ctx, error, "code", JS_NewString(ctx, code)) < 0) {
+	if (code && ajo_set(ctx, error, "code", JS_NewString(ctx, code)) < 0) {
 		JS_FreeValue(ctx, error); return JS_EXCEPTION; }
 	return error; }
 static void ajo_net_settle(AjoNetRequest *request, JSValue value, int rejected) {
@@ -164,7 +158,7 @@ static void ajo_net_settle(AjoNetRequest *request, JSValue value, int rejected) 
 	ajo_net_close(request); JS_SetOpaque(request->handle, NULL);
 	result = JS_Call(ctx, rejected ? request->reject : request->resolve,
 		JS_UNDEFINED, 1, (JSValueConst *)&value);
-	if (JS_IsException(result)) { ajo_loop_dump_exception(ctx); }
+	if (JS_IsException(result)) { ajo_dump_exception(ctx); }
 	else { JS_FreeValue(ctx, result); }
 	JS_FreeValue(ctx, value); JS_FreeValue(ctx, request->resolve);
 	JS_FreeValue(ctx, request->reject); JS_FreeValue(ctx, request->headers);
@@ -204,10 +198,10 @@ static JSValue ajo_net_response(AjoNetRequest *request) {
 	if (!JS_IsException(body) && request->body.data) { request->body = (AjoBuffer){0}; }
 	if (JS_IsException(object) || JS_IsException(body)) {
 		JS_FreeValue(ctx, object); JS_FreeValue(ctx, body); return JS_EXCEPTION; }
-	if (ajo_net_set(ctx, object, "body", body) < 0 ||
-		ajo_net_set(ctx, object, "status", JS_NewInt32(ctx, request->status)) < 0 ||
-		ajo_net_set(ctx, object, "reason", JS_NewString(ctx, request->reason)) < 0 ||
-		ajo_net_set(ctx, object, "headers", JS_DupValue(ctx, request->headers)) < 0) {
+	if (ajo_set(ctx, object, "body", body) < 0 ||
+		ajo_set(ctx, object, "status", JS_NewInt32(ctx, request->status)) < 0 ||
+		ajo_set(ctx, object, "reason", JS_NewString(ctx, request->reason)) < 0 ||
+		ajo_set(ctx, object, "headers", JS_DupValue(ctx, request->headers)) < 0) {
 		JS_FreeValue(ctx, object); return JS_EXCEPTION; }
 	return object; }
 static void ajo_net_succeed(AjoNetRequest *request) {
@@ -336,9 +330,6 @@ static int ajo_net_want(AjoNetRequest *request, int code) {
 	return 1; }
 static int ajo_net_tls_start(AjoNetRequest *request) {
 	const char *path; int code;
-	if (!ajo_net_psa_ready) {
-		if (psa_crypto_init() != PSA_SUCCESS) { return -1; }
-		ajo_net_psa_ready = 1; }
 	if (!ajo_net_ca_state) {
 		mbedtls_x509_crt_init(&ajo_net_ca);
 		path = getenv("AJO_CA_FILE");
@@ -565,6 +556,7 @@ static int ajo_net_options(JSContext *ctx, JSValueConst options,
 		JS_ThrowTypeError(ctx, "port must be an integer from 1 to 65535"); goto done; }
 	if (!JS_IsBool(tls)) { JS_ThrowTypeError(ctx, "tls must be a boolean"); goto done; }
 	request->tls = JS_ToBool(ctx, tls);
+	if (request->tls && ajo_psa_ready(ctx) < 0) { goto done; }
 	if (ajo_net_text(ctx, method, "method", &request->method) < 0 ||
 		!ajo_http_token(request->method)) {
 		if (!JS_HasException(ctx)) { JS_ThrowTypeError(ctx, "method is invalid"); }
@@ -654,8 +646,8 @@ static JSValue ajo_net_request(JSContext *ctx, JSValueConst this_value, int argc
 	functions[0] = functions[1] = JS_UNDEFINED;
 	abort = JS_NewCFunctionData2(ctx, ajo_net_abort, "abort", 0, 0, 1,
 		(JSValueConst *)&request->handle);
-	if (JS_IsException(abort) || ajo_net_put(ctx, object, "promise", &promise) < 0 ||
-		ajo_net_put(ctx, object, "abort", &abort) < 0) { goto failed; }
+	if (JS_IsException(abort) || ajo_put(ctx, object, "promise", &promise) < 0 ||
+		ajo_put(ctx, object, "abort", &abort) < 0) { goto failed; }
 	request->dns_pending = 1; request->state = AJO_NET_DNS;
 	if (ajo_net_arm(request, &request->deadline, ajo_net_expire, request->overall_timeout) < 0) { JS_ThrowInternalError(ctx, "cannot arm request deadline"); goto failed; }
 	if (ajo_pool_submit(request->pool, ajo_net_resolve, ajo_net_resolved,

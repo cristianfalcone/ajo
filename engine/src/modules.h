@@ -30,8 +30,6 @@ int ajo_fs_open_authorized(JSContext *ctx, const char *path, int flags,
 	int include_artifact);
 int ajo_fs_open_parent_authorized(JSContext *ctx, const char *path,
 	const char *label, const char **base);
-int ajo_fs_path_value(JSContext *ctx, JSValueConst value, const char *label,
-	char **output);
 JSValue ajo_static_files(JSContext *ctx, JSValueConst this_value, int argc,
 	JSValueConst *argv);
 

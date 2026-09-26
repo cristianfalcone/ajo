@@ -67,7 +67,7 @@ static void ajo_app_shutdown(void *opaque) {
 	AjoApp *app = opaque; size_t index, length = app->callback_count; app->fired = 1;
 	for (index = 0; index < length; index++) {
 		JSValue result = JS_Call(app->ctx, app->callbacks[index], JS_UNDEFINED, 0, NULL);
-		if (JS_IsException(result)) { ajo_loop_dump_exception(app->ctx); } else { JS_FreeValue(app->ctx, result); }
+		if (JS_IsException(result)) { ajo_dump_exception(app->ctx); } else { JS_FreeValue(app->ctx, result); }
 	}
 }
 

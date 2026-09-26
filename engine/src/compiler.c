@@ -38,21 +38,8 @@ static int fail(const char *format, const char *detail)
 {
 	fputs("[ajo] [error] ", stderr); fprintf(stderr, format, detail); fputc('\n', stderr); return -1;
 }
-static char *copy_text(JSContext *ctx, JSValueConst value)
-{
-	const char *text; size_t length; char *copy = NULL;
-	if (!JS_IsString(value)) return NULL;
-	text = JS_ToCStringLen(ctx, &length, value);
-	if (text && length && length <= AJO_ARTIFACT_STRING_LIMIT && !memchr(text, 0, length)) {
-		copy = malloc(length + 1); if (copy) memcpy(copy, text, length + 1); else JS_ThrowOutOfMemory(ctx);
-	}
-	JS_FreeCString(ctx, text); return copy;
-}
-static char *property_string(JSContext *ctx, JSValueConst object, const char *name)
-{
-	JSValue value = JS_GetPropertyStr(ctx, object, name); char *text = JS_IsException(value) ? NULL : copy_text(ctx, value);
-	JS_FreeValue(ctx, value); return text;
-}
+/* Resolves name strictly beneath root: the root itself is refused, so a
+   client directory can never publish the server modules beside it. */
 static char *resolve_path(const char *root, const char *name, int directory, int no_link)
 {
 	struct stat info; size_t root_length = strlen(root), length; char *joined, *resolved;
@@ -63,7 +50,7 @@ static char *resolve_path(const char *root, const char *name, int directory, int
 		free(joined); return NULL;
 	}
 	resolved = realpath(joined, NULL); free(joined); if (!resolved) return NULL;
-	if (strncmp(resolved, root, root_length) || (root[root_length - 1] != '/' && resolved[root_length] != '/') ||
+	if (!ajo_fs_within(root, root_length, resolved) || !strcmp(resolved, root) ||
 		stat(resolved, &info) < 0 || (directory ? !S_ISDIR(info.st_mode) : !S_ISREG(info.st_mode))) {
 		free(resolved); return NULL;
 	}
@@ -75,10 +62,6 @@ static int runtime_known(const char *name)
 	AJO_RUNTIME_MODULES(AJO_KNOWN)
 #undef AJO_KNOWN
 	return 0;
-}
-static int compare_string(const void *left, const void *right)
-{
-	return strcmp(*(const char *const *)left, *(const char *const *)right);
 }
 static int strings_add(JSContext *ctx, Strings *strings, const char *text)
 {
@@ -99,7 +82,7 @@ static int strings_add(JSContext *ctx, Strings *strings, const char *text)
 static void strings_sort(Strings *strings)
 {
 	if (strings->count > 1)
-		qsort(strings->items, strings->count, sizeof(*strings->items), compare_string);
+		qsort(strings->items, strings->count, sizeof(*strings->items), ajo_string_compare);
 }
 static int strings_has(const Strings *strings, const char *text)
 {
@@ -122,49 +105,6 @@ static void strings_free(Strings *strings)
 	free(strings->items);
 	memset(strings, 0, sizeof(*strings));
 }
-static int string_array(JSContext *ctx, JSValueConst object, const char *field,
-	char ***output, size_t *count, int environment, int capability)
-{
-	JSValue value = JS_GetPropertyStr(ctx, object, field), item = JS_UNDEFINED; int64_t length; size_t index;
-	*output = NULL; *count = 0;
-	if (!JS_IsArray(value) || JS_GetLength(ctx, value, &length) < 0 || length < 0 ||
-		length > (environment || capability ? AJO_ARTIFACT_CAPABILITY_LIMIT : AJO_ARTIFACT_ITEM_LIMIT)) goto failed;
-	*output = length ? calloc((size_t)length, sizeof(**output)) : NULL; if (length && !*output) goto failed;
-	*count = (size_t)length;
-	for (index = 0; index < *count; index++) {
-		item = JS_GetPropertyUint32(ctx, value, (uint32_t)index); (*output)[index] = copy_text(ctx, item);
-		JS_FreeValue(ctx, item); item = JS_UNDEFINED;
-		if (!(*output)[index] || (environment && !ajo_validate_environment_name((*output)[index])) ||
-			(capability && !runtime_known((*output)[index]))) goto failed;
-	}
-	if (*count > 1) qsort(*output, *count, sizeof(**output), compare_string);
-	for (index = 1; index < *count; index++) if (!strcmp((*output)[index - 1], (*output)[index])) goto failed;
-	JS_FreeValue(ctx, value); return 0;
-failed:
-	JS_FreeValue(ctx, item); JS_FreeValue(ctx, value); return -1;
-}
-static int path_array(JSContext *ctx, JSValueConst object, const char *field,
-	char ***output, size_t *count)
-{
-	JSValue value = JS_GetPropertyStr(ctx, object, field), item = JS_UNDEFINED;
-	int64_t length; size_t index;
-	*output = NULL; *count = 0;
-	if (!JS_IsArray(value) || JS_GetLength(ctx, value, &length) < 0 || length < 0 ||
-		length > AJO_ARTIFACT_CAPABILITY_LIMIT) goto failed;
-	*output = length ? calloc((size_t)length, sizeof(**output)) : NULL;
-	if (length && !*output) goto failed;
-	*count = (size_t)length;
-	for (index = 0; index < *count; index++) {
-		item = JS_GetPropertyUint32(ctx, value, (uint32_t)index);
-		(*output)[index] = copy_text(ctx, item); JS_FreeValue(ctx, item); item = JS_UNDEFINED;
-		if (!(*output)[index] || !ajo_validate_absolute_path((*output)[index])) goto failed;
-	}
-	if (*count > 1) qsort(*output, *count, sizeof(**output), compare_string);
-	for (index = 1; index < *count; index++) if (!strcmp((*output)[index - 1], (*output)[index])) goto failed;
-	JS_FreeValue(ctx, value); return 0;
-failed:
-	JS_FreeValue(ctx, item); JS_FreeValue(ctx, value); return -1;
-}
 static Module *find_module(Build *build, const char *name)
 {
 	size_t index; for (index = 0; index < build->module_count; index++)
@@ -177,7 +117,7 @@ static int parse_descriptor(JSContext *ctx, const char *input, Build *build)
 	static const char *const fields_no_client[] = {"schema", "entry", "modules", "env", "data", "fs", "ipc", "capabilities"};
 	static const char *const env_fields[] = {"required"}, *const data_fields[] = {"required"};
 	static const char *const fs_fields[] = {"roots"}, *const ipc_fields[] = {"pipes"};
-	JSValue root = JS_UNDEFINED, value = JS_UNDEFINED, item = JS_UNDEFINED; uint8_t *bytes = NULL;
+	JSValue root = JS_UNDEFINED, value = JS_UNDEFINED, item = JS_UNDEFINED; uint8_t *bytes = NULL; int copied;
 	char *path = NULL, *slash, *client_path = NULL; struct stat info; size_t length, index, other; int64_t count; double schema; int valid, result = -1;
 	path = realpath(input, NULL); if (!path || stat(path, &info) < 0 || !S_ISREG(info.st_mode) || info.st_size > AJO_DESCRIPTOR_LIMIT) {
 		fail("cannot read descriptor %s", input); goto done;
@@ -192,14 +132,17 @@ static int parse_descriptor(JSContext *ctx, const char *input, Build *build)
 	JS_FreeValue(ctx, value); value = JS_UNDEFINED;
 	slash = strrchr(path, '/'); if (!slash) { fail("cannot resolve descriptor directory: %s", path); goto done; }
 	*slash = 0; build->root = strdup(*path ? path : "/"); *slash = '/';
-	build->entry = property_string(ctx, root, "entry"); if (!build->root || !build->entry || !ajo_validate_relative_path(build->entry)) { fail("descriptor entry is invalid: %s", path); goto done; }
+	value = JS_GetPropertyStr(ctx, root, "entry"); copied = ajo_string(ctx, value, "descriptor entry", AJO_ARTIFACT_STRING_LIMIT, &build->entry);
+	JS_FreeValue(ctx, value); value = JS_UNDEFINED;
+	if (!build->root || copied < 0 || !ajo_validate_relative_path(build->entry)) { fail("descriptor entry is invalid: %s", path); goto done; }
 	value = JS_GetPropertyStr(ctx, root, "modules");
 	if (!JS_IsArray(value) || JS_GetLength(ctx, value, &count) < 0 || count < 1 || count > AJO_ARTIFACT_ITEM_LIMIT) { fail("descriptor modules are invalid: %s", path); goto done; }
 	build->modules = calloc((size_t)count, sizeof(*build->modules)); if (!build->modules) goto done; build->module_count = (size_t)count;
 	for (index = 0; index < build->module_count; index++) {
-		item = JS_GetPropertyUint32(ctx, value, (uint32_t)index); build->modules[index].name = copy_text(ctx, item);
+		item = JS_GetPropertyUint32(ctx, value, (uint32_t)index);
+		copied = ajo_string(ctx, item, "descriptor module", AJO_ARTIFACT_STRING_LIMIT, &build->modules[index].name);
 		JS_FreeValue(ctx, item); item = JS_UNDEFINED;
-		if (!build->modules[index].name || !ajo_validate_relative_path(build->modules[index].name) ||
+		if (copied < 0 || !ajo_validate_relative_path(build->modules[index].name) ||
 			!strncmp(build->modules[index].name, "runtime:", 8) ||
 			!(build->modules[index].file = resolve_path(build->root, build->modules[index].name, 0, 0))) {
 			fail("descriptor module is invalid: %s", build->modules[index].name ? build->modules[index].name : path); goto done;
@@ -211,28 +154,33 @@ static int parse_descriptor(JSContext *ctx, const char *input, Build *build)
 	if (!find_module(build, build->entry)) { fail("descriptor entry is not in modules: %s", build->entry); goto done; }
 	value = JS_GetPropertyStr(ctx, root, "client");
 	if (!JS_IsUndefined(value)) {
-		build->client = copy_text(ctx, value); client_path = build->client ? resolve_path(build->root, build->client, 1, 1) : NULL;
+		client_path = ajo_string(ctx, value, "descriptor client", AJO_ARTIFACT_STRING_LIMIT, &build->client) < 0 ? NULL :
+			resolve_path(build->root, build->client, 1, 1);
 		if (!client_path) { fail("descriptor client is invalid: %s", path); goto done; }
 		free(client_path); client_path = NULL;
 	}
 	JS_FreeValue(ctx, value); value = JS_UNDEFINED;
 	value = JS_GetPropertyStr(ctx, root, "env"); if (ajo_validate_shape(ctx, value, env_fields, 1) != 1 ||
-		string_array(ctx, value, "required", &build->required, &build->required_count, 1, 0)) { fail("descriptor env is invalid: %s", path); goto done; }
+		ajo_json_strings(ctx, value, "required", AJO_ARTIFACT_CAPABILITY_LIMIT, ajo_validate_environment_name, 0,
+		&build->required, &build->required_count)) { fail("descriptor env is invalid: %s", path); goto done; }
 	JS_FreeValue(ctx, value); value = JS_GetPropertyStr(ctx, root, "data");
 	if (ajo_validate_shape(ctx, value, data_fields, 1) != 1) { fail("descriptor data is invalid: %s", path); goto done; }
-	JS_FreeValue(ctx, value); value = JS_GetPropertyStr(ctx, root, "data"); item = JS_GetPropertyStr(ctx, value, "required");
+	item = JS_GetPropertyStr(ctx, value, "required");
 	if (!JS_IsBool(item)) { fail("descriptor data.required must be boolean: %s", path); goto done; } build->data_required = JS_ToBool(ctx, item);
 	JS_FreeValue(ctx, item); item = JS_UNDEFINED; JS_FreeValue(ctx, value); value = JS_UNDEFINED;
 	value = JS_GetPropertyStr(ctx, root, "fs");
-	if (ajo_validate_shape(ctx, value, fs_fields, 1) != 1 || path_array(ctx, value, "roots", &build->fs_roots, &build->fs_root_count)) {
+	if (ajo_validate_shape(ctx, value, fs_fields, 1) != 1 || ajo_json_strings(ctx, value, "roots",
+		AJO_ARTIFACT_CAPABILITY_LIMIT, ajo_validate_absolute_path, 0, &build->fs_roots, &build->fs_root_count)) {
 		fail("descriptor fs roots are invalid: %s", path); goto done;
 	}
 	JS_FreeValue(ctx, value); value = JS_GetPropertyStr(ctx, root, "ipc");
-	if (ajo_validate_shape(ctx, value, ipc_fields, 1) != 1 || path_array(ctx, value, "pipes", &build->ipc_pipes, &build->ipc_pipe_count)) {
+	if (ajo_validate_shape(ctx, value, ipc_fields, 1) != 1 || ajo_json_strings(ctx, value, "pipes",
+		AJO_ARTIFACT_CAPABILITY_LIMIT, ajo_validate_absolute_path, 0, &build->ipc_pipes, &build->ipc_pipe_count)) {
 		fail("descriptor ipc pipes are invalid: %s", path); goto done;
 	}
 	JS_FreeValue(ctx, value); value = JS_UNDEFINED;
-	if (string_array(ctx, root, "capabilities", &build->capabilities, &build->capability_count, 0, 1)) { fail("descriptor capabilities are invalid: %s", path); goto done; }
+	if (ajo_json_strings(ctx, root, "capabilities", AJO_ARTIFACT_CAPABILITY_LIMIT, runtime_known, 0,
+		&build->capabilities, &build->capability_count)) { fail("descriptor capabilities are invalid: %s", path); goto done; }
 	result = 0;
 done:
 	free(client_path); free(path); js_free(ctx, bytes); JS_FreeValue(ctx, item); JS_FreeValue(ctx, value); JS_FreeValue(ctx, root); return result;
@@ -499,11 +447,6 @@ static int write_module(JSContext *ctx, Module *module, const char *directory,
 	if (!failed) { return 0; }
 	fprintf(stderr, "[ajo] [error] cannot write %s\n", module->output); unlink(module->output); return -1;
 }
-static void hash_final(AjoSha256 *sha, char output[65])
-{
-	static const char hex[] = "0123456789abcdef"; uint8_t digest[32]; size_t index;
-	ajo_sha256_final(sha, digest); for (index = 0; index < 32; index++) { output[index * 2] = hex[digest[index] >> 4]; output[index * 2 + 1] = hex[digest[index] & 15]; } output[64] = 0;
-}
 static int copy_asset(Build *build, const char *source, const char *target, const char *relative)
 {
 	FILE *input = fopen(source, "rb"), *output = input ? fopen(target, "wb") : NULL; Asset *items; AjoSha256 sha; uint8_t bytes[8192]; size_t count; int failed = !output;
@@ -517,7 +460,7 @@ static int copy_asset(Build *build, const char *source, const char *target, cons
 	if (build->asset_count == AJO_ARTIFACT_ITEM_LIMIT) { unlink(target); return fail("too many client assets at %s", relative); }
 	items = realloc(build->assets, (build->asset_count + 1) * sizeof(*items)); if (!items) { unlink(target); return -1; }
 	build->assets = items; items = &build->assets[build->asset_count++]; items->file = malloc(strlen(relative) + 8);
-	if (!items->file) { unlink(target); return -1; } sprintf(items->file, "client/%s", relative); hash_final(&sha, items->hash); return 0;
+	if (!items->file) { unlink(target); return -1; } sprintf(items->file, "client/%s", relative); ajo_sha256_final_hex(&sha, items->hash); return 0;
 }
 static int copy_client(Build *build, const char *source, const char *target, const char *relative)
 {
@@ -657,13 +600,12 @@ static void free_build(Build *build)
 		strings_free(&build->modules[index].source_imports);
 		strings_free(&build->modules[index].uncertainty);
 	}
-	for (index = 0; index < build->capability_count; index++) free(build->capabilities[index]);
-	for (index = 0; index < build->required_count; index++) { free(build->required[index]); }
-	for (index = 0; index < build->fs_root_count; index++) { free(build->fs_roots[index]); }
-	for (index = 0; index < build->ipc_pipe_count; index++) { free(build->ipc_pipes[index]); }
+	ajo_json_strings_free(build->capabilities, build->capability_count);
+	ajo_json_strings_free(build->required, build->required_count);
+	ajo_json_strings_free(build->fs_roots, build->fs_root_count);
+	ajo_json_strings_free(build->ipc_pipes, build->ipc_pipe_count);
 	for (index = 0; index < build->asset_count; index++) free(build->assets[index].file);
-	free(build->modules); free(build->capabilities); free(build->required);
-	free(build->fs_roots); free(build->ipc_pipes); free(build->assets);
+	free(build->modules); free(build->assets);
 }
 /* A root is the entry or a listed module the static graph never imports. */
 static int compile_root(JSContext *ctx, Module *module)
@@ -706,7 +648,7 @@ int main(int argc, char **argv)
 		for (reason = 0; reason < build.modules[index].uncertainty.count; reason++)
 			fprintf(stderr, "[ajo] [warn] scan uncertainty in %s: %s\n", build.modules[index].name, build.modules[index].uncertainty.items[reason]);
 	if (build.capability_count > 1) qsort(build.capabilities,
-		build.capability_count, sizeof(*build.capabilities), compare_string);
+		build.capability_count, sizeof(*build.capabilities), ajo_string_compare);
 	temp = malloc(strlen(output) + 32);
 	if (!temp) { goto done; }
 	sprintf(temp, "%s.tmp.%ld", output, (long)getpid());

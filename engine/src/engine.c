@@ -53,19 +53,6 @@ static int add_runtime_exports(JSContext *ctx, JSModuleDef *module,
 	}
 	return 0;
 }
-static void dump_exception(JSContext *ctx)
-{
-	JSValue exception = JS_GetException(ctx), stack = JS_UNDEFINED;
-	const char *text = JS_ToCString(ctx, exception), *trace = NULL;
-	fprintf(stderr, "[ajo] [error] %s\n", text ? text : "JavaScript exception");
-	if (JS_IsObject(exception)) {
-		stack = JS_GetPropertyStr(ctx, exception, "stack");
-		if (!JS_IsException(stack) && !JS_IsUndefined(stack)) trace = JS_ToCString(ctx, stack);
-		if (trace) fprintf(stderr, "%s\n", trace);
-	}
-	JS_FreeCString(ctx, trace); JS_FreeCString(ctx, text);
-	JS_FreeValue(ctx, stack); JS_FreeValue(ctx, exception);
-}
 static int ajo_run_prelude(JSRuntime *runtime, JSContext *ctx)
 {
 	JSContext *job_ctx;
@@ -80,13 +67,13 @@ static int ajo_run_prelude(JSRuntime *runtime, JSContext *ctx)
 	while ((jobs = JS_ExecutePendingJob(runtime, &job_ctx)) > 0) {}
 	if (jobs < 0) {
 		fprintf(stderr, "[ajo] [error] runtime prelude job failed\n");
-		dump_exception(job_ctx);
+		ajo_dump_exception(job_ctx);
 		return -1;
 	}
 	return 0;
 exception:
 	fprintf(stderr, "[ajo] [error] runtime prelude failed\n");
-	dump_exception(ctx);
+	ajo_dump_exception(ctx);
 	return -1;
 }
 static int artifact_fail(const char *format, ...)
@@ -118,13 +105,6 @@ static uint8_t *read_file(const char *path, size_t limit, size_t *length)
 	bytes[size] = 0; *length = size; close(fd);
 	return bytes;
 }
-static void artifact_hash_hex(const uint8_t *bytes, size_t length, char out[65])
-{
-	static const char hex[] = "0123456789abcdef"; uint8_t digest[32]; AjoSha256 sha; size_t index;
-	ajo_sha256_init(&sha); ajo_sha256_update(&sha, bytes, length); ajo_sha256_final(&sha, digest);
-	for (index = 0; index < 32; index++) { out[index * 2] = hex[digest[index] >> 4]; out[index * 2 + 1] = hex[digest[index] & 15]; }
-	out[64] = 0;
-}
 static char *artifact_path(const AjoArtifact *artifact, const char *file)
 {
 	size_t root_length = strlen(artifact->dir);
@@ -134,36 +114,14 @@ static char *artifact_path(const AjoArtifact *artifact, const char *file)
 	snprintf(candidate, length, "%s/%s", artifact->dir, file);
 	path = realpath(candidate, NULL); free(candidate);
 	if (!path) return NULL;
-	if (strncmp(path, artifact->dir, root_length) ||
-		(strcmp(artifact->dir, "/") && path[root_length] && path[root_length] != '/')) {
-		free(path); return NULL;
-	}
+	if (!ajo_fs_within(artifact->dir, root_length, path)) { free(path); return NULL; }
 	return path;
-}
-static int artifact_copy_string(JSContext *ctx, JSValueConst value, char **output)
-{
-	const char *text;
-	size_t length;
-	int result = 0;
-	*output = NULL;
-	if (!JS_IsString(value)) return 0;
-	text = JS_ToCStringLen(ctx, &length, value);
-	if (!text) return -1;
-	if (length && length <= AJO_ARTIFACT_STRING_LIMIT && !memchr(text, '\0', length)) {
-		*output = malloc(length + 1);
-		if (!*output) { JS_ThrowOutOfMemory(ctx); result = -1; }
-		else { memcpy(*output, text, length + 1); result = 1; }
-	}
-	JS_FreeCString(ctx, text);
-	return result;
 }
 static int artifact_string(JSContext *ctx, JSValueConst object,
 	const char *field, char **output)
 {
 	JSValue value = JS_GetPropertyStr(ctx, object, field);
-	int result;
-	*output = NULL;
-	result = JS_IsException(value) ? -1 : artifact_copy_string(ctx, value, output);
+	int result = ajo_string(ctx, value, field, AJO_ARTIFACT_STRING_LIMIT, output);
 	JS_FreeValue(ctx, value);
 	return result;
 }
@@ -172,87 +130,21 @@ static int artifact_chunk_compare(const void *left, const void *right)
 	return strcmp(((const AjoArtifactChunk *)left)->name,
 		((const AjoArtifactChunk *)right)->name);
 }
-static int artifact_string_compare(const void *left, const void *right)
+/* Fs roots must name existing directories by their real path. */
+static int artifact_directories(char **paths, size_t count)
 {
-	return strcmp(*(const char *const *)left, *(const char *const *)right);
-}
-static void artifact_strings_free(char **items, size_t count)
-{
-	size_t index; for (index = 0; index < count; index++) free(items[index]); free(items);
-}
-static int artifact_paths(JSContext *ctx, JSValueConst object, const char *field,
-	char ***output, size_t *count, int directories)
-{
-	JSValue value = JS_GetPropertyStr(ctx, object, field), item = JS_UNDEFINED;
-	int64_t length;
+	struct stat info;
+	char *resolved;
 	size_t index;
-	*output = NULL; *count = 0;
-	if (!JS_IsArray(value) || JS_GetLength(ctx, value, &length) < 0 || length < 0 ||
-		length > AJO_ARTIFACT_CAPABILITY_LIMIT) goto failed;
-	*output = length ? calloc((size_t)length, sizeof(**output)) : NULL;
-	if (length && !*output) goto failed;
-	*count = (size_t)length;
-	for (index = 0; index < *count; index++) {
-		item = JS_GetPropertyUint32(ctx, value, (uint32_t)index);
-		if (artifact_copy_string(ctx, item, &(*output)[index]) <= 0 ||
-			!ajo_validate_absolute_path((*output)[index]) ||
-			(index && strcmp((*output)[index - 1], (*output)[index]) >= 0)) goto failed;
-		JS_FreeValue(ctx, item); item = JS_UNDEFINED;
-	}
-	if (directories) for (index = 0; index < *count; index++) {
-		char *resolved = realpath((*output)[index], NULL); struct stat info;
-		if (!resolved || strcmp(resolved, (*output)[index]) ||
+	for (index = 0; index < count; index++) {
+		resolved = realpath(paths[index], NULL);
+		if (!resolved || strcmp(resolved, paths[index]) ||
 			stat(resolved, &info) < 0 || !S_ISDIR(info.st_mode)) {
-			free(resolved); goto failed;
+			free(resolved); return -1;
 		}
 		free(resolved);
 	}
-	JS_FreeValue(ctx, value); return 0;
-failed:
-	JS_FreeValue(ctx, item); JS_FreeValue(ctx, value); return -1;
-}
-static int artifact_names(JSContext *ctx, JSValueConst object, const char *field,
-	char ***output, size_t *count)
-{
-	JSValue value = JS_GetPropertyStr(ctx, object, field), item = JS_UNDEFINED;
-	int64_t length; size_t index, prior; *output = NULL; *count = 0;
-	if (!JS_IsArray(value) || JS_GetLength(ctx, value, &length) < 0 || length < 0 ||
-		length > AJO_ARTIFACT_CAPABILITY_LIMIT) goto failed;
-	*output = length ? calloc((size_t)length, sizeof(**output)) : NULL;
-	if (length && !*output) { goto failed; }
-	*count = (size_t)length;
-	for (index = 0; index < *count; index++) {
-		item = JS_GetPropertyUint32(ctx, value, (uint32_t)index);
-		if (artifact_copy_string(ctx, item, &(*output)[index]) <= 0 ||
-			!ajo_validate_environment_name((*output)[index])) goto failed;
-		for (prior = 0; prior < index; prior++) if (!strcmp((*output)[prior], (*output)[index])) goto failed;
-		JS_FreeValue(ctx, item); item = JS_UNDEFINED;
-	}
-	JS_FreeValue(ctx, value); return 0;
-failed:
-	JS_FreeValue(ctx, item); JS_FreeValue(ctx, value); return -1;
-}
-static int artifact_sorted_strings(JSContext *ctx, JSValueConst object,
-	const char *field, size_t limit, char ***output, size_t *count)
-{
-	JSValue value = JS_GetPropertyStr(ctx, object, field), item = JS_UNDEFINED;
-	int64_t length;
-	size_t index;
-	*output = NULL; *count = 0;
-	if (!JS_IsArray(value) || JS_GetLength(ctx, value, &length) < 0 ||
-		length < 0 || (uint64_t)length > limit) goto failed;
-	*output = length ? calloc((size_t)length, sizeof(**output)) : NULL;
-	if (length && !*output) goto failed;
-	*count = (size_t)length;
-	for (index = 0; index < *count; index++) {
-		item = JS_GetPropertyUint32(ctx, value, (uint32_t)index);
-		if (artifact_copy_string(ctx, item, &(*output)[index]) <= 0 ||
-			(index && strcmp((*output)[index - 1], (*output)[index]) >= 0)) goto failed;
-		JS_FreeValue(ctx, item); item = JS_UNDEFINED;
-	}
-	JS_FreeValue(ctx, value); return 0;
-failed:
-	JS_FreeValue(ctx, item); JS_FreeValue(ctx, value); return -1;
+	return 0;
 }
 static int artifact_feature_mask(JSContext *ctx, JSValueConst object,
 	const char *field, uint32_t *mask)
@@ -261,7 +153,7 @@ static int artifact_feature_mask(JSContext *ctx, JSValueConst object,
 	size_t count = 0, feature, index;
 	int result = -1;
 	*mask = 0;
-	if (artifact_sorted_strings(ctx, object, field, AJO_FEATURE_COUNT,
+	if (ajo_json_strings(ctx, object, field, AJO_FEATURE_COUNT, NULL, 1,
 		&items, &count)) goto done;
 	for (index = 0; index < count; index++) {
 		for (feature = 0; feature < AJO_FEATURE_COUNT; feature++)
@@ -271,7 +163,7 @@ static int artifact_feature_mask(JSContext *ctx, JSValueConst object,
 	}
 	result = 0;
 done:
-	artifact_strings_free(items, count);
+	ajo_json_strings_free(items, count);
 	return result;
 }
 static int artifact_runtime_known(const char *name)
@@ -283,22 +175,18 @@ static int artifact_runtime_known(const char *name)
 static int artifact_verify_file(const AjoArtifact *artifact, const char *file,
 	const char *label, const char hash[65])
 {
-	static const char hex[] = "0123456789abcdef"; char actual[65]; uint8_t bytes[8192], digest[32];
-	char *path = artifact_path(artifact, file);
+	char actual[65], *path = artifact_path(artifact, file);
 	/* O_NONBLOCK so a FIFO cannot hang this open; fstat then rejects it. */
-	int fd = path ? open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC) : -1;
-	FILE *stream = NULL; struct stat info; AjoSha256 sha; size_t count, index; int failed = fd < 0;
-	if (!failed && (fstat(fd, &info) < 0 || !S_ISREG(info.st_mode))) { failed = 1; }
-	if (!failed) { stream = fdopen(fd, "rb"); if (stream) { fd = -1; } else { failed = 1; } }
-	if (fd >= 0) { close(fd); }
-	if (failed) { artifact_fail("artifact %s '%s' is missing or not a regular file", label, file); goto done; }
-	ajo_sha256_init(&sha); while ((count = fread(bytes, 1, sizeof(bytes), stream)) > 0) ajo_sha256_update(&sha, bytes, count);
-	if (ferror(stream)) { artifact_fail("cannot read artifact %s '%s'", label, file); failed = 1; goto done; }
-	ajo_sha256_final(&sha, digest); for (index = 0; index < 32; index++) { actual[index * 2] = hex[digest[index] >> 4]; actual[index * 2 + 1] = hex[digest[index] & 15]; } actual[64] = 0;
-	if (strcmp(actual, hash)) { artifact_fail("artifact %s '%s' hash mismatch", label, file); failed = 1; }
-done:
-	if (stream && fclose(stream)) { artifact_fail("cannot close artifact %s '%s'", label, file); failed = 1; }
-	free(path); return failed ? -1 : 0;
+	int fd = path ? open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC) : -1, result = -1;
+	struct stat info;
+	free(path);
+	if (fd < 0 || fstat(fd, &info) < 0 || !S_ISREG(info.st_mode))
+		artifact_fail("artifact %s '%s' is missing or not a regular file", label, file);
+	else if (ajo_sha256_fd(fd, actual) < 0) artifact_fail("cannot read artifact %s '%s'", label, file);
+	else if (strcmp(actual, hash)) artifact_fail("artifact %s '%s' hash mismatch", label, file);
+	else result = 0;
+	if (fd >= 0) close(fd);
+	return result;
 }
 /* Reads a chunk and verifies its bytes against the manifest hash before the
    caller executes them. The startup pass hashed the same files, but a chunk
@@ -311,7 +199,7 @@ static uint8_t *artifact_read_verified(const AjoArtifact *artifact,
 	if (!path) return NULL;
 	bytes = read_file(path, 0, length); free(path);
 	if (!bytes) return NULL;
-	artifact_hash_hex(bytes, *length, actual);
+	ajo_sha256_hex(bytes, *length, actual);
 	if (strcmp(actual, chunk->hash)) { free(bytes); return NULL; }
 	return bytes;
 }
@@ -325,7 +213,7 @@ static int artifact_capability(const AjoArtifact *artifact, const char *name)
 {
 	if (!artifact->capability_count) return 0;
 	return bsearch(&name, artifact->capabilities, artifact->capability_count,
-		sizeof(*artifact->capabilities), artifact_string_compare) != NULL;
+		sizeof(*artifact->capabilities), ajo_string_compare) != NULL;
 }
 static void artifact_free(AjoArtifact *artifact)
 {
@@ -334,10 +222,10 @@ static void artifact_free(AjoArtifact *artifact)
 	for (index = 0; index < artifact->chunk_count; index++) {
 		free(artifact->chunks[index].name); free(artifact->chunks[index].file);
 	}
-	for (index = 0; index < artifact->capability_count; index++) free(artifact->capabilities[index]);
-	artifact_strings_free(artifact->fs_roots, artifact->fs_root_count);
-	artifact_strings_free(artifact->ipc_pipes, artifact->ipc_pipe_count);
-	free(artifact->chunks); free(artifact->capabilities);
+	ajo_json_strings_free(artifact->capabilities, artifact->capability_count);
+	ajo_json_strings_free(artifact->fs_roots, artifact->fs_root_count);
+	ajo_json_strings_free(artifact->ipc_pipes, artifact->ipc_pipe_count);
+	free(artifact->chunks);
 	free(artifact->dir); free(artifact->data);
 	memset(artifact, 0, sizeof(*artifact));
 }
@@ -367,7 +255,7 @@ static int artifact_load(JSContext *ctx, const char *dir, AjoArtifact *artifact)
 	if (!bytes) { artifact_fail("cannot read artifact manifest %s", path ? path : dir); goto done; }
 	root = JS_ParseJSON(ctx, (char *)bytes, length, path);
 	free(bytes); bytes = NULL;
-	if (JS_IsException(root)) { artifact_fail("invalid artifact manifest %s", path); dump_exception(ctx); goto done; }
+	if (JS_IsException(root)) { artifact_fail("invalid artifact manifest %s", path); ajo_dump_exception(ctx); goto done; }
 	valid = ajo_validate_shape(ctx, root, manifest_fields, sizeof(manifest_fields) / sizeof(*manifest_fields));
 	if (valid <= 0) { artifact_fail("artifact manifest has invalid fields"); goto done; }
 	value = JS_GetPropertyStr(ctx, root, "schema");
@@ -375,8 +263,7 @@ static int artifact_load(JSContext *ctx, const char *dir, AjoArtifact *artifact)
 		artifact_fail("artifact schema must be 4"); goto done;
 	}
 	JS_FreeValue(ctx, value); value = JS_UNDEFINED;
-	valid = artifact_string(ctx, root, "engine", &engine);
-	if (valid <= 0 || strcmp(engine, AJO_ENGINE_PIN)) {
+	if (artifact_string(ctx, root, "engine", &engine) < 0 || strcmp(engine, AJO_ENGINE_PIN)) {
 		artifact_fail("artifact engine mismatch: expected %s", AJO_ENGINE_PIN); goto done;
 	}
 	value = JS_GetPropertyStr(ctx, root, "features");
@@ -406,8 +293,7 @@ static int artifact_load(JSContext *ctx, const char *dir, AjoArtifact *artifact)
 				artifact_features[index].name); goto done;
 		}
 	JS_FreeValue(ctx, value); value = JS_UNDEFINED;
-	valid = artifact_string(ctx, root, "entry", &artifact->entry);
-	if (valid <= 0) { artifact_fail("artifact entry must be a non-empty string"); goto done; }
+	if (artifact_string(ctx, root, "entry", &artifact->entry) < 0) { artifact_fail("artifact entry must be a non-empty string"); goto done; }
 	value = JS_GetPropertyStr(ctx, root, "chunks");
 	if (!JS_IsArray(value) || JS_GetLength(ctx, value, &count) < 0 || count < 1 || count > AJO_ARTIFACT_ITEM_LIMIT) {
 		artifact_fail("artifact chunks must be a non-empty bounded array"); goto done;
@@ -420,15 +306,15 @@ static int artifact_load(JSContext *ctx, const char *dir, AjoArtifact *artifact)
 	for (index = 0; index < artifact->chunk_count; index++) {
 		item = JS_GetPropertyUint32(ctx, value, (uint32_t)index);
 		valid = ajo_validate_shape(ctx, item, chunk_fields, sizeof(chunk_fields) / sizeof(*chunk_fields));
-		if (valid <= 0 || artifact_string(ctx, item, "name", &artifact->chunks[index].name) <= 0 ||
-			artifact_string(ctx, item, "file", &artifact->chunks[index].file) <= 0 ||
-			artifact_string(ctx, item, "sha256", &hash) <= 0) {
+		if (valid <= 0 || artifact_string(ctx, item, "name", &artifact->chunks[index].name) < 0 ||
+			artifact_string(ctx, item, "file", &artifact->chunks[index].file) < 0 ||
+			artifact_string(ctx, item, "sha256", &hash) < 0) {
 			artifact_fail("artifact chunk %zu has invalid fields", index); goto done;
 		}
 		if (!ajo_validate_relative_path(artifact->chunks[index].file)) {
 			artifact_fail("artifact chunk '%s' has unsafe file", artifact->chunks[index].name); goto done;
 		}
-		if (strlen(hash) != 64 || strspn(hash, "0123456789abcdef") != 64) {
+		if (!ajo_validate_sha256_hex(hash)) {
 			artifact_fail("artifact chunk '%s' has invalid sha256", artifact->chunks[index].name); goto done;
 		}
 		memcpy(artifact->chunks[index].hash, hash, 65); free(hash); hash = NULL;
@@ -441,28 +327,10 @@ static int artifact_load(JSContext *ctx, const char *dir, AjoArtifact *artifact)
 			artifact_fail("duplicate artifact chunk name '%s'", artifact->chunks[index].name); goto done;
 		}
 	if (!artifact_chunk(artifact, artifact->entry)) { artifact_fail("artifact entry is not in chunks"); goto done; }
-	value = JS_GetPropertyStr(ctx, root, "capabilities");
-	if (!JS_IsArray(value) || JS_GetLength(ctx, value, &count) < 0 || count < 0 || count > AJO_ARTIFACT_CAPABILITY_LIMIT) {
-		artifact_fail("artifact capabilities must be a bounded array"); goto done;
+	if (ajo_json_strings(ctx, root, "capabilities", AJO_ARTIFACT_CAPABILITY_LIMIT,
+		artifact_runtime_known, 1, &artifact->capabilities, &artifact->capability_count)) {
+		artifact_fail("artifact capabilities must be sorted, unique runtime modules"); goto done;
 	}
-	artifact->capabilities = count ? calloc((size_t)count, sizeof(*artifact->capabilities)) : NULL;
-	if (count && !artifact->capabilities) {
-		JS_ThrowOutOfMemory(ctx); artifact_fail("out of memory while loading artifact"); goto done;
-	}
-	artifact->capability_count = (size_t)count;
-	for (index = 0; index < artifact->capability_count; index++) {
-		item = JS_GetPropertyUint32(ctx, value, (uint32_t)index);
-		if (artifact_copy_string(ctx, item, &artifact->capabilities[index]) <= 0 ||
-			strncmp(artifact->capabilities[index], "runtime:", 8) ||
-			!artifact->capabilities[index][8] || !artifact_runtime_known(artifact->capabilities[index])) {
-			artifact_fail("artifact capability %zu is invalid", index); goto done;
-		}
-		if (index && strcmp(artifact->capabilities[index - 1], artifact->capabilities[index]) >= 0) {
-			artifact_fail("artifact capabilities must be sorted and unique"); goto done;
-		}
-		JS_FreeValue(ctx, item); item = JS_UNDEFINED;
-	}
-	JS_FreeValue(ctx, value); value = JS_UNDEFINED;
 	free(path); path = NULL;
 	for (index = 0; index < artifact->chunk_count; index++) {
 		if (artifact_verify_file(artifact, artifact->chunks[index].file,
@@ -476,26 +344,27 @@ static int artifact_load(JSContext *ctx, const char *dir, AjoArtifact *artifact)
 		names = count ? calloc((size_t)count, sizeof(*names)) : NULL; if (count && !names) goto done; name_count = (size_t)count;
 		for (index = 0; index < name_count; index++) {
 			JSValue asset = JS_GetPropertyUint32(ctx, item, (uint32_t)index);
-			valid = ajo_validate_shape(ctx, asset, asset_fields, 2) == 1 && artifact_string(ctx, asset, "file", &name) > 0 &&
-				artifact_string(ctx, asset, "sha256", &hash) > 0 && ajo_validate_relative_path(name) &&
-				!strncmp(name, "client/", 7) && name[7] && strlen(hash) == 64 && strspn(hash, "0123456789abcdef") == 64;
+			valid = ajo_validate_shape(ctx, asset, asset_fields, 2) == 1 && !artifact_string(ctx, asset, "file", &name) &&
+				!artifact_string(ctx, asset, "sha256", &hash) && ajo_validate_relative_path(name) &&
+				!strncmp(name, "client/", 7) && name[7] && ajo_validate_sha256_hex(hash);
 			JS_FreeValue(ctx, asset);
 			if (!valid) { artifact_fail("artifact client asset %zu is invalid", index); goto done; }
 			if (artifact_verify_file(artifact, name, "client asset", hash)) goto done;
 			for (prior = 0; prior < index; prior++) if (!strcmp(names[prior], name)) { artifact_fail("duplicate artifact client asset '%s'", name); goto done; }
 			names[index] = name; name = NULL; free(hash); hash = NULL;
 		}
-		JS_FreeValue(ctx, item); item = JS_UNDEFINED; artifact_strings_free(names, name_count); names = NULL; name_count = 0;
+		JS_FreeValue(ctx, item); item = JS_UNDEFINED; ajo_json_strings_free(names, name_count); names = NULL; name_count = 0;
 	}
 	JS_FreeValue(ctx, value); value = JS_GetPropertyStr(ctx, root, "env");
-	if (ajo_validate_shape(ctx, value, env_fields, 1) != 1 || artifact_names(ctx, value, "required", &names, &name_count)) { artifact_fail("artifact env is invalid"); goto done; }
+	if (ajo_validate_shape(ctx, value, env_fields, 1) != 1 || ajo_json_strings(ctx, value, "required",
+		AJO_ARTIFACT_CAPABILITY_LIMIT, ajo_validate_environment_name, 0, &names, &name_count)) { artifact_fail("artifact env is invalid"); goto done; }
 	/* Enforce required env at startup: a runtime that reports ready then fails
 	   a request because a declared variable is absent violates fail-closed. */
 	for (index = 0; index < name_count; index++) {
 		const char *present = getenv(names[index]);
 		if (!present || !*present) { artifact_fail("artifact requires environment variable '%s'", names[index]); goto done; }
 	}
-	artifact_strings_free(names, name_count); names = NULL; name_count = 0;
+	ajo_json_strings_free(names, name_count); names = NULL; name_count = 0;
 	JS_FreeValue(ctx, value); value = JS_GetPropertyStr(ctx, root, "data");
 	if (ajo_validate_shape(ctx, value, data_fields, 1) != 1) { artifact_fail("artifact data is invalid"); goto done; }
 	JS_FreeValue(ctx, item); item = JS_GetPropertyStr(ctx, value, "required");
@@ -511,18 +380,21 @@ static int artifact_load(JSContext *ctx, const char *dir, AjoArtifact *artifact)
 	} else if (JS_ToBool(ctx, item)) { artifact_fail("artifact requires a data root through AJO_DATA"); goto done; }
 	JS_FreeValue(ctx, item); item = JS_UNDEFINED; JS_FreeValue(ctx, value); value = JS_GetPropertyStr(ctx, root, "fs");
 	if (ajo_validate_shape(ctx, value, fs_fields, 1) != 1 ||
-		artifact_paths(ctx, value, "roots", &artifact->fs_roots, &artifact->fs_root_count, 1)) {
+		ajo_json_strings(ctx, value, "roots", AJO_ARTIFACT_CAPABILITY_LIMIT, ajo_validate_absolute_path, 1,
+			&artifact->fs_roots, &artifact->fs_root_count) ||
+		artifact_directories(artifact->fs_roots, artifact->fs_root_count)) {
 		artifact_fail("artifact fs roots are invalid or unavailable"); goto done;
 	}
 	JS_FreeValue(ctx, value); value = JS_GetPropertyStr(ctx, root, "ipc");
 	if (ajo_validate_shape(ctx, value, ipc_fields, 1) != 1 ||
-		artifact_paths(ctx, value, "pipes", &artifact->ipc_pipes, &artifact->ipc_pipe_count, 0)) {
+		ajo_json_strings(ctx, value, "pipes", AJO_ARTIFACT_CAPABILITY_LIMIT, ajo_validate_absolute_path, 1,
+			&artifact->ipc_pipes, &artifact->ipc_pipe_count)) {
 		artifact_fail("artifact ipc pipes are invalid"); goto done;
 	}
 	result = 0;
 done:
 	free(bytes); free(path); free(engine); free(hash); free(name);
-	artifact_strings_free(names, name_count);
+	ajo_json_strings_free(names, name_count);
 	JS_FreeValue(ctx, item); JS_FreeValue(ctx, value); JS_FreeValue(ctx, root);
 	if (result) artifact_free(artifact);
 	return result;
@@ -590,33 +462,15 @@ static const JSCFunctionListEntry console_functions[] = {
 	JS_CFUNC_MAGIC_DEF("info", 1, console_write, 0), JS_CFUNC_MAGIC_DEF("debug", 1, console_write, 0),
 	JS_CFUNC_MAGIC_DEF("warn", 1, console_write, 1),
 };
-/* QuickJS exposes lone surrogates to C as WTF-8 (ED A0-BF 80-BF), while
-   WHATWG string encoding replaces each with U+FFFD. The encodings have the
-   same length, so the fix overwrites each surrogate triple in place. */
-void ajo_wtf8_fix_surrogates(uint8_t *bytes, size_t length)
-{
-	size_t index = 0;
-	while (index + 2 < length) {
-		if (bytes[index] == 0xED && bytes[index + 1] >= 0xA0 && bytes[index + 1] <= 0xBF &&
-			bytes[index + 2] >= 0x80 && bytes[index + 2] <= 0xBF) {
-			bytes[index] = 0xEF; bytes[index + 1] = 0xBF; bytes[index + 2] = 0xBD; index += 3;
-		} else { index++; }
-	}
-}
 static JSValue ajo_encode_utf8(JSContext *ctx, JSValueConst this_value, int argc,
 	JSValueConst *argv)
 {
-	const char *text; size_t length; uint8_t *buffer; JSValue result; (void)this_value;
+	AjoBytes bytes; JSValue result; (void)this_value;
 	if (argc != 1 || !JS_IsString(argv[0])) {
 		return JS_ThrowTypeError(ctx, "encodeUtf8 requires a string");
 	}
-	text = JS_ToCStringLen(ctx, &length, argv[0]);
-	if (!text) { return JS_EXCEPTION; }
-	buffer = malloc(length ? length : 1);
-	if (!buffer) { JS_FreeCString(ctx, text); return JS_ThrowOutOfMemory(ctx); }
-	memcpy(buffer, text, length); JS_FreeCString(ctx, text);
-	ajo_wtf8_fix_surrogates(buffer, length);
-	result = JS_NewUint8ArrayCopy(ctx, buffer, length); free(buffer); return result;
+	if (ajo_utf8_bytes(ctx, argv[0], "text", &bytes) < 0) { return JS_EXCEPTION; }
+	result = JS_NewUint8ArrayCopy(ctx, bytes.data, bytes.length); ajo_bytes_free(&bytes); return result;
 }
 static JSValue ajo_decode_utf8(JSContext *ctx, JSValueConst this_value, int argc,
 	JSValueConst *argv)
@@ -739,7 +593,7 @@ int main(int argc, char **argv)
 	entry = JS_UNDEFINED; /* JS_EvalFunction consumes entry. */
 	if (JS_IsException(result)) goto exception;
 	while ((jobs = JS_ExecutePendingJob(runtime, &job_ctx)) > 0) {}
-	if (jobs < 0) { dump_exception(job_ctx); goto done; }
+	if (jobs < 0) { ajo_dump_exception(job_ctx); goto done; }
 	loop_status = ajo_loop_run(loop, ctx);
 	if (loop_status < 0) goto loop_error;
 	if (loop_status == 2) { fprintf(stderr, "[ajo] [error] shutdown deadline exceeded\n"); fflush(stderr); _Exit(2); }
@@ -754,7 +608,7 @@ system_error:
 loop_error:
 	fprintf(stderr, "[ajo] [error] event loop failure\n"); goto done;
 exception:
-	dump_exception(ctx);
+	ajo_dump_exception(ctx);
 done:
 	free(bytes);
 	if (ctx) ajo_app_cleanup(ctx);

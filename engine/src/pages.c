@@ -8,7 +8,9 @@
 #include <unistd.h>
 #include "io.h"
 #include "modules.h"
+#include "runtime.internal.h"
 #include "sha256.h"
+#include "validate.h"
 
 #define AJO_PAGES_SQLITE_HEADER 100
 #define AJO_PAGES_PARENT_HASH 32
@@ -160,11 +162,6 @@ static int ajo_pages_close(JSContext *ctx, int *fd, const char *name) {
 	*fd = -1; return 0;
 }
 
-static int ajo_pages_set(JSContext *ctx, JSValueConst object, const char *name,
-	JSValue value) {
-	return JS_DefinePropertyValueStr(ctx, object, name, value, JS_PROP_C_W_E);
-} /* Consumes value. */
-
 /* Borrows argv/data; owns copied paths, descriptors, and page buffers until return. */
 JSValue ajo_diff_pages(JSContext *ctx, JSValueConst this_value, int argc,
 	JSValueConst *argv, int magic, JSValueConst *data) {
@@ -177,9 +174,9 @@ JSValue ajo_diff_pages(JSContext *ctx, JSValueConst this_value, int argc,
 	(void)this_value; (void)magic; (void)data;
 	memset(&output, 0, sizeof(output)); output.fd = -1; output.directory = -1;
 	if (argc != 3) { return JS_ThrowTypeError(ctx, "diffPages requires oldPath, newPath, and deltaPath"); }
-	if (ajo_fs_path_value(ctx, argv[0], "old database path", &old_path) < 0 ||
-		ajo_fs_path_value(ctx, argv[1], "new database path", &new_path) < 0 ||
-		ajo_fs_path_value(ctx, argv[2], "delta path", &delta_path) < 0) { goto done; }
+	if (ajo_string(ctx, argv[0], "old database path", AJO_ARTIFACT_STRING_LIMIT, &old_path) < 0 ||
+		ajo_string(ctx, argv[1], "new database path", AJO_ARTIFACT_STRING_LIMIT, &new_path) < 0 ||
+		ajo_string(ctx, argv[2], "delta path", AJO_ARTIFACT_STRING_LIMIT, &delta_path) < 0) { goto done; }
 	old_fd = ajo_fs_open_authorized(ctx, old_path, O_RDONLY, 0);
 	new_fd = ajo_fs_open_authorized(ctx, new_path, O_RDONLY, 0);
 	if (old_fd < 0 || new_fd < 0 ||
@@ -220,11 +217,11 @@ JSValue ajo_diff_pages(JSContext *ctx, JSValueConst this_value, int argc,
 	delta_bytes = AJO_PAGES_HEADER_BYTES + changed * ((uint64_t)old_database.page_size + 8);
 	result = JS_NewObject(ctx);
 	if (JS_IsException(result) ||
-		ajo_pages_set(ctx, result, "pageSize", JS_NewInt32(ctx, (int32_t)old_database.page_size)) < 0 ||
-		ajo_pages_set(ctx, result, "oldPages", JS_NewInt64(ctx, (int64_t)old_database.page_count)) < 0 ||
-		ajo_pages_set(ctx, result, "newPages", JS_NewInt64(ctx, (int64_t)new_database.page_count)) < 0 ||
-		ajo_pages_set(ctx, result, "changedPages", JS_NewInt64(ctx, (int64_t)changed)) < 0 ||
-		ajo_pages_set(ctx, result, "deltaBytes", JS_NewInt64(ctx, (int64_t)delta_bytes)) < 0) {
+		ajo_set(ctx, result, "pageSize", JS_NewInt32(ctx, (int32_t)old_database.page_size)) < 0 ||
+		ajo_set(ctx, result, "oldPages", JS_NewInt64(ctx, (int64_t)old_database.page_count)) < 0 ||
+		ajo_set(ctx, result, "newPages", JS_NewInt64(ctx, (int64_t)new_database.page_count)) < 0 ||
+		ajo_set(ctx, result, "changedPages", JS_NewInt64(ctx, (int64_t)changed)) < 0 ||
+		ajo_set(ctx, result, "deltaBytes", JS_NewInt64(ctx, (int64_t)delta_bytes)) < 0) {
 		JS_FreeValue(ctx, result); result = JS_EXCEPTION; goto done;
 	}
 	keep = 1;
@@ -247,9 +244,9 @@ JSValue ajo_apply_pages(JSContext *ctx, JSValueConst this_value, int argc,
 	memset(&delta_state, 0, sizeof(delta_state));
 	memset(&output, 0, sizeof(output)); output.fd = -1; output.directory = -1;
 	if (argc != 3) { return JS_ThrowTypeError(ctx, "applyPages requires oldPath, deltaPath, and outputPath"); }
-	if (ajo_fs_path_value(ctx, argv[0], "old database path", &old_path) < 0 ||
-		ajo_fs_path_value(ctx, argv[1], "delta path", &delta_path) < 0 ||
-		ajo_fs_path_value(ctx, argv[2], "output database path", &output_path) < 0) { goto done; }
+	if (ajo_string(ctx, argv[0], "old database path", AJO_ARTIFACT_STRING_LIMIT, &old_path) < 0 ||
+		ajo_string(ctx, argv[1], "delta path", AJO_ARTIFACT_STRING_LIMIT, &delta_path) < 0 ||
+		ajo_string(ctx, argv[2], "output database path", AJO_ARTIFACT_STRING_LIMIT, &output_path) < 0) { goto done; }
 	old_fd = ajo_fs_open_authorized(ctx, old_path, O_RDONLY, 0);
 	delta_fd = ajo_fs_open_authorized(ctx, delta_path, O_RDONLY, 0);
 	if (old_fd < 0 || delta_fd < 0 ||

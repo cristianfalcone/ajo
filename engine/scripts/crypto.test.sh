@@ -45,7 +45,8 @@ printf '%s\n' \
 	'18 true' \
 	'19 true' \
 	'20 true' \
-	'21 true true true' > "$EXPECTED"
+	'21 true true true' \
+	'22 true true' > "$EXPECTED"
 expect_output "$EXPECTED" "$OUT" "$ERR" fixture
 
 AGE_TOOL=

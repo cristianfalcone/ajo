@@ -1,4 +1,6 @@
+#include <errno.h>
 #include <string.h>
+#include <unistd.h>
 #include "sha256.h"
 static const uint32_t ajo_sha256_constants[64] = {
 	0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
@@ -66,14 +68,31 @@ void ajo_sha256_final(AjoSha256 *sha, uint8_t output[32]) {
 		output[index * 4 + 2] = (uint8_t)(sha->state[index] >> 8); output[index * 4 + 3] = (uint8_t)sha->state[index];
 	}
 }
-void ajo_sha256_hex(const uint8_t *data, size_t length, char output[65]) {
+void ajo_sha256_final_hex(AjoSha256 *sha, char output[65]) {
 	static const char hex[] = "0123456789abcdef";
-	AjoSha256 sha;
 	uint8_t digest[32];
 	int index;
-	ajo_sha256_init(&sha); ajo_sha256_update(&sha, data, length); ajo_sha256_final(&sha, digest);
+	ajo_sha256_final(sha, digest);
 	for (index = 0; index < 32; index++) {
 		output[index * 2] = hex[digest[index] >> 4]; output[index * 2 + 1] = hex[digest[index] & 15];
 	}
 	output[64] = '\0';
+}
+void ajo_sha256_hex(const uint8_t *data, size_t length, char output[65]) {
+	AjoSha256 sha;
+	ajo_sha256_init(&sha); ajo_sha256_update(&sha, data, length); ajo_sha256_final_hex(&sha, output);
+}
+int ajo_sha256_fd(int fd, char output[65]) {
+	uint8_t bytes[64 * 1024];
+	AjoSha256 sha;
+	ssize_t count;
+	ajo_sha256_init(&sha);
+	for (;;) {
+		count = read(fd, bytes, sizeof(bytes));
+		if (count < 0 && errno == EINTR) { continue; }
+		if (count < 0) { return -1; }
+		if (!count) { break; }
+		ajo_sha256_update(&sha, bytes, (size_t)count);
+	}
+	ajo_sha256_final_hex(&sha, output); return 0;
 }

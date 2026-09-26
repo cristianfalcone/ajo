@@ -94,6 +94,10 @@ fi
 grep -F '"runtime:sqlite"' "$CAP/manifest.json" > /dev/null || fail 'compiler omitted direct capability'
 tamper undeclared-import "$CAP" 's/\[ "runtime:sqlite" \]/[]/'
 rejects 'undeclared import' undeclared "$ENGINE" "$TEMP/undeclared-import"
+tamper unsorted-capabilities "$CAP" 's/\[ "runtime:sqlite" \]/[ "runtime:sqlite", "runtime:app" ]/'
+rejects 'unsorted capabilities' 'capabilities must be sorted' "$ENGINE" "$TEMP/unsorted-capabilities"
+tamper chunk-hash "$BASE" 's/"sha256": "[0-9a-f]/"sha256": "G/'
+rejects 'malformed chunk hash' 'has invalid sha256' "$ENGINE" "$TEMP/chunk-hash"
 FIXTURE="$REPO/tests/fixtures/manifest/app"
 APP="$TEMP/app"
 if ! "$COMPILER" --input "$FIXTURE/descriptor.json" --output "$APP"; then

@@ -105,11 +105,10 @@ static void ajo_dump_value(JSContext *ctx, JSValueConst exception) {
 	JS_FreeCString(ctx, trace); JS_FreeCString(ctx, text);
 	JS_FreeValue(ctx, stack);
 }
-static void ajo_dump_exception(JSContext *ctx) {
+void ajo_dump_exception(JSContext *ctx) {
 	JSValue exception = JS_GetException(ctx);
 	ajo_dump_value(ctx, exception); JS_FreeValue(ctx, exception);
 }
-void ajo_loop_dump_exception(JSContext *ctx) { ajo_dump_exception(ctx); }
 static void ajo_rejection_tracker(JSContext *ctx, JSValueConst promise,
 	JSValueConst reason, bool is_handled, void *opaque) {
 	AjoLoop *loop = opaque; void *pointer = JS_VALUE_GET_PTR(promise);

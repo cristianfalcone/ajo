@@ -55,7 +55,7 @@ printf '%s\n' \
 	'stat true true true' \
 	'statfs true' \
 	'atomic true true' \
-	'confine true true true true true true' \
+	'confine true true true true true true true true' \
 	'directory true true' \
 	'directory-reject true true true true' \
 	'mkdir true true' \

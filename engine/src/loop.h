@@ -18,7 +18,8 @@ int ajo_loop_on_shutdown(AjoLoop *loop, AjoShutdownCallback *callback,
 	void *opaque);
 void ajo_loop_off_shutdown(AjoLoop *loop, AjoShutdownCallback *callback,
 	void *opaque);
-void ajo_loop_dump_exception(JSContext *ctx);
+/* Takes the pending exception and prints it with its stack as [ajo] [error]. */
+void ajo_dump_exception(JSContext *ctx);
 /* Borrows callback and returns an owned timer handle or JS_EXCEPTION. */
 JSValue ajo_loop_set_timeout(JSContext *ctx, JSValueConst callback, int64_t delay);
 /* Borrows callback and returns an owned repeating-timer handle or JS_EXCEPTION. */

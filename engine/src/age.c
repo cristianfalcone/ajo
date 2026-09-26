@@ -12,6 +12,8 @@
 #include "io.h"
 #include "artifact.h"
 #include "modules.h"
+#include "runtime.internal.h"
+#include "validate.h"
 
 #define AJO_AGE_CHUNK_BYTES 65536
 #define AJO_AGE_TAG_BYTES 16
@@ -293,11 +295,8 @@ static int ajo_age_stream_nonce_test(void) {
 }
 
 static int ajo_age_selftest(JSContext *ctx) {
-	psa_status_t status;
 	if (ajo_age_tested > 0) { return 0; }
 	if (ajo_age_tested < 0) { JS_ThrowInternalError(ctx, "age primitive self-test previously failed"); return -1; }
-	status = psa_crypto_init();
-	if (status != PSA_SUCCESS) { ajo_age_tested = -1; return ajo_age_error(ctx, "PSA crypto initialization", status); }
 	if (ajo_age_x25519_test() < 0 || ajo_age_hkdf_test(ctx) < 0 ||
 		ajo_age_chacha_test(ctx) < 0 || ajo_age_stream_nonce_test() < 0) {
 		ajo_age_tested = -1;
@@ -410,20 +409,6 @@ done:
 	return result;
 }
 
-static int ajo_age_text(JSContext *ctx, JSValueConst value, const char *name,
-	char **output) {
-	const char *text; size_t length;
-	*output = NULL;
-	if (!JS_IsString(value)) { JS_ThrowTypeError(ctx, "%s must be a string", name); return -1; }
-	text = JS_ToCStringLen(ctx, &length, value); if (!text) { return -1; }
-	if (!length || length > AJO_ARTIFACT_STRING_LIMIT || memchr(text, 0, length)) {
-		JS_FreeCString(ctx, text); JS_ThrowTypeError(ctx, "%s must be 1 to 4096 bytes and contain no NUL", name); return -1;
-	}
-	*output = malloc(length + 1);
-	if (!*output) { JS_FreeCString(ctx, text); JS_ThrowOutOfMemory(ctx); return -1; }
-	memcpy(*output, text, length + 1); JS_FreeCString(ctx, text); return 0;
-}
-
 /* Borrows argv; owns copied paths, descriptors, and every native secret until return. */
 JSValue ajo_age_encrypt_file(JSContext *ctx, JSValueConst this_value, int argc,
 	JSValueConst *argv) {
@@ -433,13 +418,13 @@ JSValue ajo_age_encrypt_file(JSContext *ctx, JSValueConst this_value, int argc,
 	(void)this_value;
 	memset(recipient, 0, sizeof(recipient));
 	if (argc != 3) { return JS_ThrowTypeError(ctx, "ageEncryptFile requires recipient, inputPath, and outputPath"); }
-	if (ajo_age_text(ctx, argv[0], "age recipient", &recipient_text) < 0 ||
-		ajo_fs_path_value(ctx, argv[1], "age input path", &input_path) < 0 ||
-		ajo_fs_path_value(ctx, argv[2], "age output path", &output_path) < 0) { goto done; }
+	if (ajo_string(ctx, argv[0], "age recipient", AJO_ARTIFACT_STRING_LIMIT, &recipient_text) < 0 ||
+		ajo_string(ctx, argv[1], "age input path", AJO_ARTIFACT_STRING_LIMIT, &input_path) < 0 ||
+		ajo_string(ctx, argv[2], "age output path", AJO_ARTIFACT_STRING_LIMIT, &output_path) < 0) { goto done; }
 	if (ajo_age_recipient(recipient_text, recipient) < 0) {
 		JS_ThrowTypeError(ctx, "age recipient must be a canonical X25519 recipient"); goto done;
 	}
-	if (ajo_age_selftest(ctx) < 0) { goto done; }
+	if (ajo_psa_ready(ctx) < 0 || ajo_age_selftest(ctx) < 0) { goto done; }
 	input = ajo_fs_open_authorized(ctx, input_path, O_RDONLY, 0); if (input < 0) { goto done; }
 	if (fstat(input, &before) < 0) {
 		JS_ThrowInternalError(ctx, "cannot inspect age input: %s", strerror(errno)); goto done;

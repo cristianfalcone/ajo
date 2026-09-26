@@ -6,6 +6,7 @@
 #include "quickjs.h"
 #include "ed25519.h"
 #include "modules.h"
+#include "runtime.internal.h"
 
 #define AJO_VERIFY_EC 1
 #define AJO_VERIFY_RSA 2
@@ -25,7 +26,6 @@ typedef struct {
 	int kind;
 	uint8_t ed25519[32];
 } AjoVerifyKey; /* Owns handle when kind is EC/RSA; contains the raw public key for OKP. */
-static int ajo_psa_initialized;
 
 static void ajo_verify_bytes_free(JSContext *ctx, AjoVerifyBytes *bytes) {
 	if (bytes->owned) { ajo_wipe(bytes->owned, bytes->length); }
@@ -104,19 +104,14 @@ static int ajo_verify_shape(JSContext *ctx, JSValueConst key, int kind) {
 	return ajo_key_shape(ctx, key, kind == AJO_VERIFY_EC ? 4 : 3, "public key");
 }
 static JSValue ajo_psa_error(JSContext *ctx, const char *message, psa_status_t code) {
-	JSValue error = JS_NewError(ctx);
-	if (JS_IsException(error) || JS_DefinePropertyValueStr(ctx, error, "message", JS_NewString(ctx, message), JS_PROP_C_W_E) < 0 ||
-		JS_DefinePropertyValueStr(ctx, error, "code", JS_NewInt32(ctx, code), JS_PROP_C_W_E) < 0) {
-		JS_FreeValue(ctx, error); return JS_EXCEPTION;
-	}
-	return JS_Throw(ctx, error);
+	JSValue error = ajo_error(ctx, NULL, message, JS_NewInt32(ctx, code));
+	return JS_IsException(error) ? error : JS_Throw(ctx, error);
 }
-static int ajo_psa_initialize(JSContext *ctx) {
-	psa_status_t status;
-	if (ajo_psa_initialized) { return 0; }
-	status = psa_crypto_init();
-	if (status != PSA_SUCCESS) { ajo_psa_error(ctx, "PSA crypto initialization failed", status); return -1; }
-	ajo_psa_initialized = 1; return 0;
+/* psa_crypto_init is idempotent, so every caller asks again. */
+int ajo_psa_ready(JSContext *ctx) {
+	psa_status_t status = psa_crypto_init();
+	if (status == PSA_SUCCESS) { return 0; }
+	ajo_psa_error(ctx, "PSA crypto initialization failed", status); return -1;
 }
 static int ajo_der_length(const uint8_t *der, size_t size, size_t *offset, size_t *length) {
 	size_t count, value = 0, index; uint8_t first;
@@ -207,7 +202,7 @@ static int ajo_verify_key_import(JSContext *ctx, JSValueConst value, AjoVerifyKe
 		if (!length) { JS_ThrowTypeError(ctx, "RSA public key is too large"); goto done; }
 		type = PSA_KEY_TYPE_RSA_PUBLIC_KEY; bits = 0; algorithm = PSA_ALG_RSA_PKCS1V15_SIGN(PSA_ALG_SHA_256);
 	}
-	if (ajo_psa_initialize(ctx) < 0) { goto done; }
+	if (ajo_psa_ready(ctx) < 0) { goto done; }
 	psa_set_key_type(&attributes, type); psa_set_key_bits(&attributes, bits); psa_set_key_algorithm(&attributes, algorithm);
 	psa_set_key_usage_flags(&attributes, PSA_KEY_USAGE_VERIFY_MESSAGE);
 	status = psa_import_key(&attributes, data, length, &key->handle); psa_reset_key_attributes(&attributes);
@@ -275,19 +270,14 @@ JSValue ajo_verify_signature(JSContext *ctx, JSValueConst this_value, int argc, 
 	return ajo_psa_verify(ctx, &key, PSA_ALG_RSA_PKCS1V15_SIGN(PSA_ALG_SHA_256), data, data_length, signature, signature_length);
 }
 
-static int ajo_key_set(JSContext *ctx, JSValueConst object, const char *name,
-	JSValue value) {
-	return JS_DefinePropertyValueStr(ctx, object, name, value, JS_PROP_C_W_E);
-} /* Consumes value. */
-
 static JSValue ajo_ed25519_key(JSContext *ctx, const uint8_t public_key[32],
 	const uint8_t *seed) {
 	JSValue key = JS_NewObject(ctx);
 	if (JS_IsException(key) ||
-		ajo_key_set(ctx, key, "kty", JS_NewString(ctx, "OKP")) < 0 ||
-		ajo_key_set(ctx, key, "crv", JS_NewString(ctx, "Ed25519")) < 0 ||
-		ajo_key_set(ctx, key, "x", JS_NewUint8ArrayCopy(ctx, public_key, 32)) < 0 ||
-		(seed && ajo_key_set(ctx, key, "d", JS_NewUint8ArrayCopy(ctx, seed, 32)) < 0)) {
+		ajo_set(ctx, key, "kty", JS_NewString(ctx, "OKP")) < 0 ||
+		ajo_set(ctx, key, "crv", JS_NewString(ctx, "Ed25519")) < 0 ||
+		ajo_set(ctx, key, "x", JS_NewUint8ArrayCopy(ctx, public_key, 32)) < 0 ||
+		(seed && ajo_set(ctx, key, "d", JS_NewUint8ArrayCopy(ctx, seed, 32)) < 0)) {
 		JS_FreeValue(ctx, key); return JS_EXCEPTION;
 	}
 	return key;
@@ -299,6 +289,7 @@ JSValue ajo_generate_key_pair(JSContext *ctx, JSValueConst this_value, int argc,
 	uint8_t public_key[32], seed[32]; JSValue pair, public_value = JS_UNDEFINED;
 	JSValue private_value = JS_UNDEFINED; (void)this_value; (void)argv;
 	if (argc) { return JS_ThrowTypeError(ctx, "generateKeyPair takes no arguments"); }
+	if (ajo_psa_ready(ctx) < 0) { return JS_EXCEPTION; }
 	if (ajo_ed25519_keypair(public_key, seed) < 0) {
 		return JS_ThrowInternalError(ctx, "Ed25519 key generation failed");
 	}
@@ -306,11 +297,11 @@ JSValue ajo_generate_key_pair(JSContext *ctx, JSValueConst this_value, int argc,
 	private_value = ajo_ed25519_key(ctx, public_key, seed);
 	ajo_wipe(seed, sizeof(seed)); ajo_wipe(public_key, sizeof(public_key));
 	if (JS_IsException(pair) || JS_IsException(public_value) || JS_IsException(private_value)) { goto failed; }
-	if (ajo_key_set(ctx, pair, "publicKey", public_value) < 0) {
+	if (ajo_set(ctx, pair, "publicKey", public_value) < 0) {
 		public_value = JS_UNDEFINED; goto failed;
 	}
 	public_value = JS_UNDEFINED;
-	if (ajo_key_set(ctx, pair, "privateKey", private_value) < 0) {
+	if (ajo_set(ctx, pair, "privateKey", private_value) < 0) {
 		private_value = JS_UNDEFINED; goto failed;
 	}
 	private_value = JS_UNDEFINED; return pair;

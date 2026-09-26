@@ -19,6 +19,7 @@
 #include "http1.h"
 #include "loop.h"
 #include "modules.h"
+#include "runtime.internal.h"
 #define AJO_HTTP_HEAD_CAP 16384
 #define AJO_HTTP_HEADER_CAP 100
 #define AJO_HTTP_CHUNK_LINE_CAP 8192
@@ -60,10 +61,6 @@ static int ajo_has_token(const char *value, const char *wanted) {
 		value = *end ? end + 1 : end;
 	}
 	return 0; }
-static int ajo_set(JSContext *ctx, JSValueConst object, const char *name, JSValue value) {
-	return JS_DefinePropertyValueStr(ctx, object, name, value, JS_PROP_C_W_E); } /* Consumes value. */
-static int ajo_put(JSContext *ctx, JSValueConst object, const char *name, JSValue *value) {
-	int result = ajo_set(ctx, object, name, *value); *value = JS_UNDEFINED; return result; }
 /* watching holds the registered epoll mask (0 = unwatched). Drives with an
    unchanged mask are the common case in the read loops, so they cost no
    syscall; a real change is one EPOLL_CTL_MOD, not a del+add pair. */
@@ -78,7 +75,7 @@ static int ajo_watch(AjoHttpConnection *connection, int events) {
 	connection->watching = events; return 0; }
 static void ajo_server_sweep_stop(AjoHttpServer *server) {
 	if (JS_IsUndefined(server->sweep)) { return; }
-	if (ajo_loop_clear_timeout(server->ctx, server->sweep) < 0) ajo_loop_dump_exception(server->ctx);
+	if (ajo_loop_clear_timeout(server->ctx, server->sweep) < 0) ajo_dump_exception(server->ctx);
 	JS_FreeValue(server->ctx, server->sweep); server->sweep = JS_UNDEFINED; }
 static void ajo_server_free(AjoHttpServer *server) {
 	ajo_loop_off_shutdown(server->loop, ajo_server_stop, server);
@@ -132,7 +129,7 @@ static void ajo_connection_close(AjoHttpConnection *connection) {
 	if (!JS_IsUndefined(connection->stream_resolve)) {
 		JSValue resolve = connection->stream_resolve; connection->stream_resolve = JS_UNDEFINED;
 		result = JS_Call(server->ctx, resolve, JS_UNDEFINED, 0, NULL);
-		if (JS_IsException(result)) ajo_loop_dump_exception(server->ctx); else JS_FreeValue(server->ctx, result);
+		if (JS_IsException(result)) ajo_dump_exception(server->ctx); else JS_FreeValue(server->ctx, result);
 		JS_FreeValue(server->ctx, resolve);
 	}
 	if (connection->watching) { ajo_loop_del_fd(server->loop, connection->fd); } close(connection->fd); ajo_connection_file_close(connection); JS_SetOpaque(connection->ref, NULL); ajo_request_free(connection);
@@ -156,10 +153,8 @@ static int ajo_hard_error(AjoHttpConnection *connection, int status) {
 	connection->write = output.data; connection->write_length = output.length; connection->write_offset = 0;
 	connection->close_after = connection->response_ready = 1; connection->state = AJO_WRITE; return 0; }
 static JSValue ajo_http_error(JSContext *ctx, int status) {
-	JSValue error = JS_NewError(ctx);
-	if (JS_IsException(error) || ajo_set(ctx, error, "name", JS_NewString(ctx, "AjoHttpError")) < 0 ||
-		ajo_set(ctx, error, "message", JS_NewString(ctx, ajo_reason(status))) < 0 ||
-		ajo_set(ctx, error, "status", JS_NewInt32(ctx, status)) < 0) {
+	JSValue error = ajo_error(ctx, "AjoHttpError", ajo_reason(status), JS_UNDEFINED);
+	if (JS_IsException(error) || ajo_set(ctx, error, "status", JS_NewInt32(ctx, status)) < 0) {
 		JS_FreeValue(ctx, error); return JS_EXCEPTION;
 	}
 	return error; }
@@ -168,7 +163,7 @@ static void ajo_body_reject(AjoHttpConnection *connection, int status) {
 	connection->close_after = connection->body_done = 1; connection->state = AJO_HANDLER; error = ajo_http_error(ctx, status);
 	if (JS_IsException(error)) error = JS_GetException(ctx);
 	result = JS_Call(ctx, connection->body_reject, JS_UNDEFINED, 1, (JSValueConst *)&error);
-	if (JS_IsException(result)) { ajo_loop_dump_exception(ctx); } else { JS_FreeValue(ctx, result); } JS_FreeValue(ctx, error);
+	if (JS_IsException(result)) { ajo_dump_exception(ctx); } else { JS_FreeValue(ctx, result); } JS_FreeValue(ctx, error);
 	if (connection->response_ready) connection->state = AJO_WRITE; }
 static int ajo_body_add(AjoHttpConnection *connection, const uint8_t *bytes, size_t length) {
 	uint8_t *body; size_t capacity;
@@ -197,10 +192,10 @@ static void ajo_body_complete(AjoHttpConnection *connection) {
 	connection->body_done = 1; connection->state = AJO_HANDLER;
 	if (connection->body_called) {
 		bytes = JS_NewUint8ArrayCopy(ctx, connection->body, connection->body_length);
-		if (JS_IsException(bytes)) { ajo_loop_dump_exception(ctx); ajo_body_reject(connection, 500); }
+		if (JS_IsException(bytes)) { ajo_dump_exception(ctx); ajo_body_reject(connection, 500); }
 		else {
 			result = JS_Call(ctx, connection->body_resolve, JS_UNDEFINED, 1, (JSValueConst *)&bytes);
-			if (JS_IsException(result)) { ajo_loop_dump_exception(ctx); } else { JS_FreeValue(ctx, result); } JS_FreeValue(ctx, bytes);
+			if (JS_IsException(result)) { ajo_dump_exception(ctx); } else { JS_FreeValue(ctx, result); } JS_FreeValue(ctx, bytes);
 		}
 	}
 	if (connection->response_ready) connection->state = AJO_WRITE; }
@@ -282,7 +277,7 @@ static void ajo_sse_open(AjoHttpConnection *connection) {
 	connection->stream_open = connection->stream_writer = JS_UNDEFINED;
 	result = JS_Call(ctx, open, JS_UNDEFINED, 1, (JSValueConst *)&writer); JS_FreeValue(ctx, open); JS_FreeValue(ctx, writer);
 	connection = JS_GetOpaque(ref, ajo_http_ref_class);
-	if (JS_IsException(result)) { ajo_loop_dump_exception(ctx); if (connection) ajo_connection_close(connection); }
+	if (JS_IsException(result)) { ajo_dump_exception(ctx); if (connection) ajo_connection_close(connection); }
 	else { JS_FreeValue(ctx, result); } JS_FreeValue(ctx, ref); }
 static int ajo_header_line(AjoHttpConnection *connection, AjoBuffer *output,
 	const char *name, JSValueConst value, int emit, int is_connection) {
@@ -379,9 +374,9 @@ static void ajo_handler_values_free(AjoHttpConnection *connection) {
 	connection->request = connection->pending = connection->settled[0] = connection->settled[1] = JS_UNDEFINED; }
 static int ajo_handler_done(AjoHttpConnection *connection, JSValueConst value, int rejected) { /* Borrows value. */
 	JSContext *ctx = connection->server->ctx;
-	if (rejected) { JS_Throw(ctx, JS_DupValue(ctx, value)); ajo_loop_dump_exception(ctx); }
+	if (rejected) { JS_Throw(ctx, JS_DupValue(ctx, value)); ajo_dump_exception(ctx); }
 	if (rejected || ajo_response(connection, value) < 0) {
-		if (!rejected) ajo_loop_dump_exception(ctx);
+		if (!rejected) ajo_dump_exception(ctx);
 		if (ajo_hard_error(connection, 500) < 0) { ajo_handler_values_free(connection); return -1; }
 	}
 	ajo_handler_values_free(connection); connection->response_ready = 1;
@@ -428,7 +423,7 @@ static int ajo_dispatch(AjoHttpConnection *connection) {
 	then = JS_PromiseThen(ctx, result, connection->settled[0], connection->settled[1]);
 	if (JS_IsException(then)) { goto failed; } JS_FreeValue(ctx, then); return 0;
 failed:
-	ajo_loop_dump_exception(ctx); if (ajo_hard_error(connection, 500) < 0) return -1;
+	ajo_dump_exception(ctx); if (ajo_hard_error(connection, 500) < 0) return -1;
 	ajo_handler_values_free(connection); return 0; }
 static int ajo_parse_head(AjoHttpConnection *connection) {
 	JSContext *ctx = connection->server->ctx; AjoHeader *headers = NULL; size_t count = 0, marker, body_at;
@@ -474,7 +469,7 @@ static int ajo_parse_head(AjoHttpConnection *connection) {
 memory:
 	JS_ThrowOutOfMemory(ctx);
 exception:
-	ajo_loop_dump_exception(ctx); JS_FreeValue(ctx, header_object); JS_FreeValue(ctx, target_value); JS_FreeValue(ctx, body_function); free(headers); return ajo_hard_error(connection, 500);
+	ajo_dump_exception(ctx); JS_FreeValue(ctx, header_object); JS_FreeValue(ctx, target_value); JS_FreeValue(ctx, body_function); free(headers); return ajo_hard_error(connection, 500);
 malformed:
 	free(headers); return ajo_hard_error(connection, 400); }
 static void ajo_next_request(AjoHttpConnection *connection) {
@@ -602,7 +597,7 @@ static void ajo_accept_ready(AjoLoop *loop, int fd, int events, void *opaque) {
 		connection->stream_open = connection->stream_writer = connection->stream_resolve = JS_UNDEFINED;
 		if (getnameinfo((struct sockaddr *)&address, length, connection->remote, sizeof(connection->remote), NULL, 0, NI_NUMERICHOST)) strcpy(connection->remote, "unknown");
 		connection->ref = JS_NewObjectClass(server->ctx, ajo_http_ref_class);
-		if (JS_IsException(connection->ref) || JS_SetOpaque(connection->ref, connection) < 0) { if (JS_HasException(server->ctx)) { ajo_loop_dump_exception(server->ctx); } JS_FreeValue(server->ctx, connection->ref); close(client); free(connection); continue; }
+		if (JS_IsException(connection->ref) || JS_SetOpaque(connection->ref, connection) < 0) { if (JS_HasException(server->ctx)) { ajo_dump_exception(server->ctx); } JS_FreeValue(server->ctx, connection->ref); close(client); free(connection); continue; }
 		connection->next = server->connections; server->connections = connection;
 		if (ajo_watch(connection, EPOLLIN | EPOLLRDHUP) < 0) ajo_connection_close(connection);
 	} }

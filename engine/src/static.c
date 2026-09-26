@@ -12,6 +12,8 @@
 #include "filebody.h"
 #include "http1.h"
 #include "modules.h"
+#include "runtime.internal.h"
+#include "validate.h"
 typedef struct { const char *extension, *type; } AjoMime;
 static const AjoMime ajo_mimes[] = {
 	{"html", "text/html; charset=utf-8"}, {"css", "text/css; charset=utf-8"},
@@ -38,10 +40,6 @@ JSValue ajo_file_body_new(JSContext *ctx, int fd, off_t offset, size_t length) {
 	return object; }
 AjoFileBody *ajo_file_body_get(JSValueConst value) { return JS_GetOpaque(value, ajo_file_body_class); }
 void ajo_file_body_discard(AjoFileBody *body) { if (body->fd >= 0) { close(body->fd); body->fd = -1; } }
-static int ajo_static_set(JSContext *ctx, JSValueConst object, const char *name, JSValue value) {
-	return JS_DefinePropertyValueStr(ctx, object, name, value, JS_PROP_C_W_E); } /* Consumes value. */
-static int ajo_static_put(JSContext *ctx, JSValueConst object, const char *name, JSValue *value) {
-	int result = ajo_static_set(ctx, object, name, *value); *value = JS_UNDEFINED; return result; }
 static int ajo_decode(char *output, const char *input) {
 	while (*input) {
 		if (*input != '%') *output++ = *input++;
@@ -133,12 +131,12 @@ static JSValue ajo_static_request(JSContext *ctx, JSValueConst this_value, int a
 		if (JS_IsException(body)) { goto exception; } fd = -1;
 	}
 	response = JS_NewObject(ctx); output_headers = JS_NewObject(ctx); if (JS_IsException(response) || JS_IsException(output_headers)) goto exception;
-	if (ajo_static_set(ctx, output_headers, "content-type", JS_NewString(ctx, ajo_mime(relative))) < 0 ||
-		ajo_static_set(ctx, output_headers, "last-modified", JS_NewString(ctx, modified)) < 0 || ajo_static_set(ctx, output_headers, "etag", JS_NewString(ctx, etag)) < 0) goto exception;
-	if (code == 206) { snprintf(content_range, sizeof(content_range), "bytes %zu-%zu/%ju", start, end, (uintmax_t)status.st_size); if (ajo_static_set(ctx, output_headers, "content-range", JS_NewString(ctx, content_range)) < 0) goto exception; }
-	if (code == 416) { snprintf(content_range, sizeof(content_range), "bytes */%ju", (uintmax_t)status.st_size); if (ajo_static_set(ctx, output_headers, "content-range", JS_NewString(ctx, content_range)) < 0) goto exception; }
-	if (ajo_static_set(ctx, response, "status", JS_NewInt32(ctx, code)) < 0 || ajo_static_put(ctx, response, "headers", &output_headers) < 0) goto exception;
-	if (!JS_IsUndefined(body) && ajo_static_put(ctx, response, "body", &body) < 0) { goto exception; } goto done;
+	if (ajo_set(ctx, output_headers, "content-type", JS_NewString(ctx, ajo_mime(relative))) < 0 ||
+		ajo_set(ctx, output_headers, "last-modified", JS_NewString(ctx, modified)) < 0 || ajo_set(ctx, output_headers, "etag", JS_NewString(ctx, etag)) < 0) goto exception;
+	if (code == 206) { snprintf(content_range, sizeof(content_range), "bytes %zu-%zu/%ju", start, end, (uintmax_t)status.st_size); if (ajo_set(ctx, output_headers, "content-range", JS_NewString(ctx, content_range)) < 0) goto exception; }
+	if (code == 416) { snprintf(content_range, sizeof(content_range), "bytes */%ju", (uintmax_t)status.st_size); if (ajo_set(ctx, output_headers, "content-range", JS_NewString(ctx, content_range)) < 0) goto exception; }
+	if (ajo_set(ctx, response, "status", JS_NewInt32(ctx, code)) < 0 || ajo_put(ctx, response, "headers", &output_headers) < 0) goto exception;
+	if (!JS_IsUndefined(body) && ajo_put(ctx, response, "body", &body) < 0) { goto exception; } goto done;
 memory:
 	JS_ThrowOutOfMemory(ctx);
 exception:
@@ -151,7 +149,7 @@ done:
 JSValue ajo_static_files(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv) {
 	char *path = NULL; JSValue root, function; int fd; (void)this_value;
 	if (argc != 1) return JS_ThrowTypeError(ctx, "files requires one root path");
-	if (ajo_fs_path_value(ctx, argv[0], "files root", &path) < 0) { return JS_EXCEPTION; }
+	if (ajo_string(ctx, argv[0], "files root", AJO_ARTIFACT_STRING_LIMIT, &path) < 0) { return JS_EXCEPTION; }
 	fd = ajo_fs_open_authorized(ctx, path, O_PATH | O_DIRECTORY, 1); free(path);
 	if (fd < 0) { return JS_EXCEPTION; }
 	root = ajo_file_body_new(ctx, fd, 0, 0); if (JS_IsException(root)) { close(fd); return root; }

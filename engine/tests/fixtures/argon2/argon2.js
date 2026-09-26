@@ -28,3 +28,8 @@ try { await argon2Verify(inflated, 'correct horse') } catch (error) {
 console.log('4', refused)
 const surrogate = await argon2Hash('p\uD800w')
 console.log('5', await argon2Verify(surrogate, 'p\uFFFDw'))
+let nul = false
+try { await argon2Verify(`${hashes[0]}\0`, 'correct horse') } catch (error) {
+	nul = error instanceof TypeError && error.message.includes('contain no NUL')
+}
+console.log('6', nul)

@@ -17,6 +17,7 @@
 #include "io.h"
 #include "loop.h"
 #include "modules.h"
+#include "runtime.internal.h"
 #include "sha256.h"
 #include "validate.h"
 
@@ -25,7 +26,6 @@
 #define AJO_FS_BYTE_LIMIT (8 * 1024 * 1024)
 /* Bound both native name storage and the returned JavaScript array. */
 #define AJO_FS_DIRECTORY_ENTRY_LIMIT 4096
-#define AJO_FS_HASH_CHUNK (64 * 1024)
 #define AJO_FS_WATCH_LIMIT 64
 #define AJO_FS_WATCH_MASK (IN_CREATE | IN_MODIFY | IN_CLOSE_WRITE | IN_MOVED_TO | \
 	IN_DELETE | IN_ATTRIB | IN_MOVE_SELF | IN_DELETE_SELF | IN_EXCL_UNLINK)
@@ -49,31 +49,6 @@ struct AjoFsModule {
 }; /* Owns disposers; active watchers are rooted by disposers. */
 
 static JSClassID ajo_fs_module_class, ajo_fs_watcher_class;
-
-static int ajo_fs_set(JSContext *ctx, JSValueConst object, const char *name,
-	JSValue value) {
-	return JS_DefinePropertyValueStr(ctx, object, name, value, JS_PROP_C_W_E);
-} /* Consumes value. */
-
-int ajo_fs_path_value(JSContext *ctx, JSValueConst value, const char *label,
-	char **output) {
-	const char *text; size_t length;
-	*output = NULL;
-	if (!JS_IsString(value)) { JS_ThrowTypeError(ctx, "%s must be a string", label); return -1; }
-	text = JS_ToCStringLen(ctx, &length, value); if (!text) { return -1; }
-	if (!length || length > AJO_ARTIFACT_STRING_LIMIT || memchr(text, 0, length)) {
-		JS_FreeCString(ctx, text); JS_ThrowTypeError(ctx, "%s must be 1 to 4096 bytes and contain no NUL", label); return -1;
-	}
-	*output = malloc(length + 1);
-	if (!*output) { JS_FreeCString(ctx, text); JS_ThrowOutOfMemory(ctx); return -1; }
-	memcpy(*output, text, length + 1); JS_FreeCString(ctx, text); return 0;
-}
-
-static int ajo_fs_within(const char *root, size_t root_length, const char *path) {
-	return (root_length == 1 && root[0] == '/') ||
-		(!strncmp(path, root, root_length) &&
-		(!path[root_length] || path[root_length] == '/'));
-}
 
 /* The real path an open descriptor names, or NULL with errno. */
 static char *ajo_fs_real(int fd) {
@@ -184,7 +159,7 @@ int ajo_fs_open_parent_authorized(JSContext *ctx, const char *path,
 static int ajo_fs_open_kind(JSContext *ctx, JSValueConst value, int flags,
 	mode_t kind, const char *operation) {
 	char *path; struct stat info; int fd;
-	if (ajo_fs_path_value(ctx, value, "filesystem path", &path) < 0) { return -1; }
+	if (ajo_string(ctx, value, "filesystem path", AJO_ARTIFACT_STRING_LIMIT, &path) < 0) { return -1; }
 	fd = ajo_fs_open_authorized(ctx, path, flags, 0); free(path);
 	if (fd < 0) { return -1; }
 	if (fstat(fd, &info) < 0) {
@@ -265,28 +240,15 @@ failed:
 
 static JSValue ajo_fs_sha256_file(JSContext *ctx, JSValueConst this_value, int argc,
 	JSValueConst *argv, int magic, JSValueConst *data) {
-	static const char hex[] = "0123456789abcdef";
-	AjoFsModule *module = JS_GetOpaque(data[0], ajo_fs_module_class); AjoSha256 sha;
-	char output[65]; uint8_t bytes[AJO_FS_HASH_CHUNK], digest[32];
-	int fd, index; ssize_t count; off_t offset = 0;
+	AjoFsModule *module = JS_GetOpaque(data[0], ajo_fs_module_class);
+	char output[65]; int fd, hashed;
 	(void)this_value; (void)magic;
 	if (!module || argc != 1) { return JS_ThrowTypeError(ctx, "sha256File requires a path"); }
 	fd = ajo_fs_open_kind(ctx, argv[0], O_RDONLY, S_IFREG, "sha256File");
 	if (fd < 0) { return JS_EXCEPTION; }
-	ajo_sha256_init(&sha);
-	do {
-		count = ajo_read_at(fd, bytes, sizeof(bytes), offset);
-		if (count < 0) {
-			JS_ThrowInternalError(ctx, "cannot hash filesystem path: %s", strerror(errno)); close(fd); return JS_EXCEPTION;
-		}
-		ajo_sha256_update(&sha, bytes, (size_t)count); offset += count;
-	} while (count == (ssize_t)sizeof(bytes));
-	close(fd); ajo_sha256_final(&sha, digest);
-	for (index = 0; index < 32; index++) {
-		output[index * 2] = hex[digest[index] >> 4];
-		output[index * 2 + 1] = hex[digest[index] & 15];
-	}
-	output[64] = 0; return JS_NewStringLen(ctx, output, 64);
+	hashed = ajo_sha256_fd(fd, output);
+	if (hashed < 0) { JS_ThrowInternalError(ctx, "cannot hash filesystem path: %s", strerror(errno)); }
+	close(fd); return hashed < 0 ? JS_EXCEPTION : JS_NewStringLen(ctx, output, 64);
 }
 
 static JSValue ajo_fs_stat(JSContext *ctx, JSValueConst this_value, int argc,
@@ -295,7 +257,7 @@ static JSValue ajo_fs_stat(JSContext *ctx, JSValueConst this_value, int argc,
 	struct stat info; const char *type; int fd = -1, saved; JSValue object;
 	(void)this_value; (void)magic;
 	if (!module || argc != 1) { return JS_ThrowTypeError(ctx, "stat requires a path"); }
-	if (ajo_fs_path_value(ctx, argv[0], "filesystem path", &path) < 0) { return JS_EXCEPTION; }
+	if (ajo_string(ctx, argv[0], "filesystem path", AJO_ARTIFACT_STRING_LIMIT, &path) < 0) { return JS_EXCEPTION; }
 	fd = ajo_fs_open_authorized(ctx, path, O_PATH, 0); free(path);
 	if (fd < 0) { return JS_EXCEPTION; }
 	if (fstat(fd, &info) < 0) {
@@ -304,10 +266,10 @@ static JSValue ajo_fs_stat(JSContext *ctx, JSValueConst this_value, int argc,
 	close(fd); type = S_ISREG(info.st_mode) ? "file" : S_ISDIR(info.st_mode) ? "directory" :
 		S_ISFIFO(info.st_mode) ? "fifo" : "other";
 	object = JS_NewObject(ctx);
-	if (JS_IsException(object) || ajo_fs_set(ctx, object, "size", JS_NewInt64(ctx, info.st_size)) < 0 ||
-		ajo_fs_set(ctx, object, "mtime", JS_NewFloat64(ctx, (double)info.st_mtim.tv_sec +
+	if (JS_IsException(object) || ajo_set(ctx, object, "size", JS_NewInt64(ctx, info.st_size)) < 0 ||
+		ajo_set(ctx, object, "mtime", JS_NewFloat64(ctx, (double)info.st_mtim.tv_sec +
 			(double)info.st_mtim.tv_nsec / 1000000000.0)) < 0 ||
-		ajo_fs_set(ctx, object, "type", JS_NewString(ctx, type)) < 0) {
+		ajo_set(ctx, object, "type", JS_NewString(ctx, type)) < 0) {
 		JS_FreeValue(ctx, object); return JS_EXCEPTION;
 	}
 	return object;
@@ -319,7 +281,7 @@ static JSValue ajo_fs_statfs(JSContext *ctx, JSValueConst this_value, int argc,
 	struct statfs info; int fd = -1, saved; JSValue object; double block;
 	(void)this_value; (void)magic;
 	if (!module || argc != 1) { return JS_ThrowTypeError(ctx, "statfs requires a path"); }
-	if (ajo_fs_path_value(ctx, argv[0], "filesystem path", &path) < 0) { return JS_EXCEPTION; }
+	if (ajo_string(ctx, argv[0], "filesystem path", AJO_ARTIFACT_STRING_LIMIT, &path) < 0) { return JS_EXCEPTION; }
 	fd = ajo_fs_open_authorized(ctx, path, O_PATH, 0); free(path);
 	if (fd < 0) { return JS_EXCEPTION; }
 	if (fstatfs(fd, &info) < 0) {
@@ -327,9 +289,9 @@ static JSValue ajo_fs_statfs(JSContext *ctx, JSValueConst this_value, int argc,
 	}
 	close(fd); block = info.f_bsize > 0 ? (double)info.f_bsize : 1;
 	object = JS_NewObject(ctx);
-	if (JS_IsException(object) || ajo_fs_set(ctx, object, "totalBytes",
+	if (JS_IsException(object) || ajo_set(ctx, object, "totalBytes",
 		JS_NewFloat64(ctx, block * (double)info.f_blocks)) < 0 ||
-		ajo_fs_set(ctx, object, "freeBytes", JS_NewFloat64(ctx, block * (double)info.f_bavail)) < 0) {
+		ajo_set(ctx, object, "freeBytes", JS_NewFloat64(ctx, block * (double)info.f_bavail)) < 0) {
 		JS_FreeValue(ctx, object); return JS_EXCEPTION;
 	}
 	return object;
@@ -396,7 +358,7 @@ static JSValue ajo_fs_make_directory(JSContext *ctx, JSValueConst this_value,
 	const char *base; int directory = -1, saved;
 	(void)this_value; (void)magic;
 	if (!module || argc != 1) { return JS_ThrowTypeError(ctx, "makeDirectory requires a path"); }
-	if (ajo_fs_path_value(ctx, argv[0], "filesystem path", &path) < 0) { return JS_EXCEPTION; }
+	if (ajo_string(ctx, argv[0], "filesystem path", AJO_ARTIFACT_STRING_LIMIT, &path) < 0) { return JS_EXCEPTION; }
 	directory = ajo_fs_open_parent_authorized(ctx, path, "makeDirectory path", &base);
 	if (directory < 0) { goto failed; }
 	if (mkdirat(directory, base, 0700) < 0) {
@@ -419,7 +381,7 @@ static JSValue ajo_fs_remove_file(JSContext *ctx, JSValueConst this_value,
 	const char *base; struct stat info; int directory = -1, saved;
 	(void)this_value; (void)magic;
 	if (!module || argc != 1) { return JS_ThrowTypeError(ctx, "removeFile requires a path"); }
-	if (ajo_fs_path_value(ctx, argv[0], "filesystem path", &path) < 0) { return JS_EXCEPTION; }
+	if (ajo_string(ctx, argv[0], "filesystem path", AJO_ARTIFACT_STRING_LIMIT, &path) < 0) { return JS_EXCEPTION; }
 	directory = ajo_fs_open_parent_authorized(ctx, path, "removeFile path", &base);
 	if (directory < 0) { goto failed; }
 	if (fstatat(directory, base, &info, AT_SYMLINK_NOFOLLOW) < 0) {
@@ -500,7 +462,7 @@ static void ajo_fs_ready(AjoLoop *loop, int fd, int events, void *opaque) {
 	if (stopping) { ajo_fs_watcher_stop(watcher); }
 	{
 		JSValue result = JS_Call(ctx, callback, JS_UNDEFINED, 0, NULL);
-		if (JS_IsException(result)) { ajo_loop_dump_exception(ctx); }
+		if (JS_IsException(result)) { ajo_dump_exception(ctx); }
 		else { JS_FreeValue(ctx, result); }
 	}
 	JS_FreeValue(ctx, callback);
@@ -586,7 +548,7 @@ static JSValue ajo_fs_write_atomic(JSContext *ctx, JSValueConst this_value, int 
 	if (!module || argc != 2 || (!JS_IsString(argv[1]) && JS_GetTypedArrayType(argv[1]) != JS_TYPED_ARRAY_UINT8)) {
 		return JS_ThrowTypeError(ctx, "writeAtomic requires a path and a string or Uint8Array");
 	}
-	if (ajo_fs_path_value(ctx, argv[0], "filesystem path", &path) < 0) { return JS_EXCEPTION; }
+	if (ajo_string(ctx, argv[0], "filesystem path", AJO_ARTIFACT_STRING_LIMIT, &path) < 0) { return JS_EXCEPTION; }
 	if (JS_IsString(argv[1])) {
 		text = JS_ToCStringLen(ctx, &length, argv[1]);
 		bytes = (const uint8_t *)text;
@@ -605,7 +567,7 @@ static JSValue ajo_fs_write_bytes_create(JSContext *ctx, JSValueConst this_value
 	if (!module || argc != 2 || JS_GetTypedArrayType(argv[1]) != JS_TYPED_ARRAY_UINT8) {
 		return JS_ThrowTypeError(ctx, "writeBytesCreate requires a path and Uint8Array");
 	}
-	if (ajo_fs_path_value(ctx, argv[0], "filesystem path", &path) < 0) { return JS_EXCEPTION; }
+	if (ajo_string(ctx, argv[0], "filesystem path", AJO_ARTIFACT_STRING_LIMIT, &path) < 0) { return JS_EXCEPTION; }
 	bytes = JS_GetUint8Array(ctx, &length, argv[1]);
 	if (!bytes && JS_HasException(ctx)) { goto failed; }
 	if (length > AJO_FS_BYTE_LIMIT) {

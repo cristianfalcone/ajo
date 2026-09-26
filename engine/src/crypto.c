@@ -12,7 +12,6 @@
 #include "sha256.h"
 
 typedef struct { AjoSha256 sha; int done; } AjoCryptoContext; /* Owned by its JSClass object. */
-typedef struct { const uint8_t *data; size_t length; uint8_t *owned; } AjoCryptoBytes; /* Borrows Uint8Array data; owns normalized string data. */
 typedef struct { AjoPool *pool; } AjoCryptoModule; /* Holder-owned state; borrows the shared pool. */
 static JSClassID ajo_crypto_context_class, ajo_crypto_module_class;
 static void ajo_hmac(const uint8_t *key, size_t key_length, const uint8_t *data, size_t length, uint8_t output[32]) {
@@ -25,26 +24,6 @@ static void ajo_hmac(const uint8_t *key, size_t key_length, const uint8_t *data,
 	for (index = 0; index < 64; index++) { pad[index] ^= 0x36 ^ 0x5c; }
 	ajo_sha256_init(&sha); ajo_sha256_update(&sha, pad, sizeof(pad)); ajo_sha256_update(&sha, digest, sizeof(digest)); ajo_sha256_final(&sha, output);
 	ajo_wipe(pad, sizeof(pad)); ajo_wipe(digest, sizeof(digest)); ajo_wipe(&sha, sizeof(sha));
-}
-/* Borrows value; bytes owns normalized string storage until free, or borrows
-   Uint8Array storage for the same interval. */
-static int ajo_crypto_bytes(JSContext *ctx, JSValueConst value, const char *name, AjoCryptoBytes *bytes) {
-	const char *text;
-	memset(bytes, 0, sizeof(*bytes));
-	if (JS_IsString(value)) {
-		text = JS_ToCStringLen(ctx, &bytes->length, value);
-		if (!text) { return -1; }
-		bytes->owned = malloc(bytes->length ? bytes->length : 1);
-		if (!bytes->owned) { JS_FreeCString(ctx, text); JS_ThrowOutOfMemory(ctx); return -1; }
-		memcpy(bytes->owned, text, bytes->length); JS_FreeCString(ctx, text);
-		ajo_wtf8_fix_surrogates(bytes->owned, bytes->length); bytes->data = bytes->owned;
-		return 0;
-	}
-	if (JS_GetTypedArrayType(value) != JS_TYPED_ARRAY_UINT8) { JS_ThrowTypeError(ctx, "%s must be a Uint8Array or string", name); return -1; }
-	bytes->data = JS_GetUint8Array(ctx, &bytes->length, value); return bytes->data ? 0 : -1;
-}
-static void ajo_crypto_bytes_free(JSContext *ctx, AjoCryptoBytes *bytes) {
-	(void)ctx; if (bytes->owned) { ajo_wipe(bytes->owned, bytes->length); } free(bytes->owned);
 }
 static int ajo_crypto_algorithm(JSContext *ctx, JSValueConst value) {
 	const char *name; size_t length; int valid;
@@ -88,19 +67,19 @@ static JSValue ajo_random_uuid(JSContext *ctx, JSValueConst this_value, int argc
 	uuid[target] = '\0'; ajo_wipe(bytes, sizeof(bytes)); return JS_NewString(ctx, uuid);
 }
 static JSValue ajo_sha256(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv) {
-	AjoCryptoBytes input; AjoSha256 sha; uint8_t output[32]; JSValue result; (void)this_value;
+	AjoBytes input; AjoSha256 sha; uint8_t output[32]; JSValue result; (void)this_value;
 	if (argc != 1) { return JS_ThrowTypeError(ctx, "sha256 requires data"); }
-	if (ajo_crypto_bytes(ctx, argv[0], "data", &input) < 0) { return JS_EXCEPTION; }
-	ajo_sha256_init(&sha); ajo_sha256_update(&sha, input.data, input.length); ajo_sha256_final(&sha, output); ajo_crypto_bytes_free(ctx, &input);
+	if (ajo_utf8_bytes(ctx, argv[0], "data", &input) < 0) { return JS_EXCEPTION; }
+	ajo_sha256_init(&sha); ajo_sha256_update(&sha, input.data, input.length); ajo_sha256_final(&sha, output); ajo_bytes_free(&input);
 	result = JS_NewUint8ArrayCopy(ctx, output, sizeof(output)); ajo_wipe(&sha, sizeof(sha)); ajo_wipe(output, sizeof(output)); return result;
 }
 static JSValue ajo_hmac_sha256(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv) {
-	AjoCryptoBytes key, input; uint8_t output[32]; JSValue result; (void)this_value;
+	AjoBytes key, input; uint8_t output[32]; JSValue result; (void)this_value;
 	if (argc != 2) { return JS_ThrowTypeError(ctx, "hmacSha256 requires key and data"); }
-	if (ajo_crypto_bytes(ctx, argv[0], "key", &key) < 0) { return JS_EXCEPTION; }
-	if (ajo_crypto_bytes(ctx, argv[1], "data", &input) < 0) { ajo_crypto_bytes_free(ctx, &key); return JS_EXCEPTION; }
+	if (ajo_utf8_bytes(ctx, argv[0], "key", &key) < 0) { return JS_EXCEPTION; }
+	if (ajo_utf8_bytes(ctx, argv[1], "data", &input) < 0) { ajo_bytes_free(&key); return JS_EXCEPTION; }
 	ajo_hmac(key.data, key.length, input.data, input.length, output);
-	ajo_crypto_bytes_free(ctx, &input); ajo_crypto_bytes_free(ctx, &key); result = JS_NewUint8ArrayCopy(ctx, output, sizeof(output));
+	ajo_bytes_free(&input); ajo_bytes_free(&key); result = JS_NewUint8ArrayCopy(ctx, output, sizeof(output));
 	ajo_wipe(output, sizeof(output)); return result;
 }
 static JSValue ajo_timing_safe_equal(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv) {
@@ -138,12 +117,12 @@ static JSValue ajo_crypto_context_new(JSContext *ctx) {
 	return object;
 }
 static JSValue ajo_crypto_update(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv) {
-	AjoCryptoContext *context = JS_GetOpaque2(ctx, this_value, ajo_crypto_context_class); AjoCryptoBytes input;
+	AjoCryptoContext *context = JS_GetOpaque2(ctx, this_value, ajo_crypto_context_class); AjoBytes input;
 	if (!context) { return JS_EXCEPTION; }
 	if (context->done) { return JS_ThrowTypeError(ctx, "digest is already finalized"); }
 	if (argc != 1) { return JS_ThrowTypeError(ctx, "update requires data"); }
-	if (ajo_crypto_bytes(ctx, argv[0], "data", &input) < 0) { return JS_EXCEPTION; }
-	ajo_sha256_update(&context->sha, input.data, input.length); ajo_crypto_bytes_free(ctx, &input); return JS_DupValue(ctx, this_value);
+	if (ajo_utf8_bytes(ctx, argv[0], "data", &input) < 0) { return JS_EXCEPTION; }
+	ajo_sha256_update(&context->sha, input.data, input.length); ajo_bytes_free(&input); return JS_DupValue(ctx, this_value);
 }
 static JSValue ajo_crypto_digest(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv) {
 	AjoCryptoContext *context = JS_GetOpaque2(ctx, this_value, ajo_crypto_context_class); uint8_t output[32]; JSValue result; (void)argv;
