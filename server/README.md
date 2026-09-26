@@ -59,7 +59,8 @@ pnpm build
 ~~~
 
 The last command prepares the App bundle and compiler descriptor. Producing
-bytecode also requires ajo-engine-compiler; see [Development](docs/development.md).
+bytecode uses the pinned ajo-engine-compiler, installed on Linux x64; see
+[Development](docs/development.md).
 
 Linux image, shell and boot checks run on a dedicated disposable Alpine builder:
 

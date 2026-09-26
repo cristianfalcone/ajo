@@ -314,7 +314,6 @@ restart-apps.test.sh
 domains.test.sh
 domain-ingress.test.sh
 app-restore.test.sh
-stage.test.sh
 backup-guest.test.sh'
 for contract_test in $contract_tests; do
 	contract_path=$repo_root/tests/$contract_test

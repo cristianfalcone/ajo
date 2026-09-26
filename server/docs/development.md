@@ -32,12 +32,14 @@ kit build prepares .ajo/client, .ajo/server and .ajo/compiler.json. It compiles
 bytecode only when given a compiler:
 
 ~~~sh
-pnpm --filter admin exec kit build --compiler /absolute/path/to/ajo-engine-compiler
+pnpm --filter admin exec kit build --compiler "$PWD/node_modules/.bin/ajo-engine-compiler"
 ~~~
 
-Use an engine/compiler pair with the same embedded pin. [stage-engine.sh](../stage-engine.sh)
-validates the release checksums and pin before staging the pair. It takes an
-engine release tarball (`.tar.gz`); it does not build a sibling repository.
+The root [package.json](../package.json) pins `ajo-engine` and `ajo-engine-compiler`
+at one exact version as optional dependencies, and the lockfile records their
+integrity. pnpm installs them on Linux x64 and skips them elsewhere; they run no
+install scripts. When bumping the pin, check that each package's PIN and
+SHA256SUMS match the ajo-js release.
 
 Container contexts live under [.oci](../.oci). Staged binaries, certificates
 and App bytecode are generated inputs and are ignored by Git.

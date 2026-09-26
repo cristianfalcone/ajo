@@ -41,10 +41,10 @@ the boot result before retrying. Do not bypass the access gate.
 ## Build App artifacts
 
 Node builds JavaScript; ajo-engine-compiler produces production bytecode.
-Use the pinned engine/compiler pair:
+Use the pair pinned in the root package.json (see [Development](development.md)):
 
 ~~~sh
-pnpm --filter admin exec kit build --compiler /path/to/ajo-engine-compiler
+pnpm --filter admin exec kit build --compiler "$PWD/node_modules/.bin/ajo-engine-compiler"
 ~~~
 
 After compiling the admin, normalize its output tree before copying it into
@@ -60,7 +60,11 @@ test -z "$(find packages/admin/dist/ajo -type f ! -perm -0004 -print -quit)"
 
 The admin's container context is [.oci/admin](../.oci/admin). It expects the
 compiled App in artifact/. The base context expects ajo-engine and its CA
-bundle, staged by [stage-engine.sh](../stage-engine.sh).
+bundle; copy the engine from the pinned package:
+
+~~~sh
+install -m 755 node_modules/ajo-engine/bin/ajo-engine .oci/base/ajo-engine
+~~~
 
 The contexts are explicit generated inputs. Build the base image as
 localhost/ajo-base:latest, then build the admin from .oci/admin and save it as

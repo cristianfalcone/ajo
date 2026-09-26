@@ -8,7 +8,14 @@ pnpmfileChecksum: sha256-ZqtXjjSqfrzZPb5J9WfHw058Yas6II3+eSHRd4lHa9I=
 
 importers:
 
-  .: {}
+  .:
+    optionalDependencies:
+      ajo-engine:
+        specifier: 0.1.0
+        version: 0.1.0
+      ajo-engine-compiler:
+        specifier: 0.1.0
+        version: 0.1.0
 
   packages/admin:
     dependencies:
@@ -522,6 +529,18 @@ packages:
     engines: {node: '>=22.18.0'}
     peerDependencies:
       ajo: ^0.1.35
+
+  ajo-engine-compiler@0.1.0:
+    resolution: {integrity: sha512-Bvi4J9Sp8IFpXRkNCSOVUvclbTO+8EBBQHsrQ7d5LadebUiKpHbW6Ug2Te6eXQaNnef1Q0IMFnYzrwGIYzQK5A==}
+    cpu: [x64]
+    os: [linux]
+    hasBin: true
+
+  ajo-engine@0.1.0:
+    resolution: {integrity: sha512-DEQcHoql1UJvnI/cKttgQ2Tqvg5QE7nqC0vwlrkd5TbokE1Rj+xCaNlitYwokj60EIT34OHDWLpiSJsg+bv0Qg==}
+    cpu: [x64]
+    os: [linux]
+    hasBin: true
 
   ajo-kit-auth@0.6.1:
     resolution: {integrity: sha512-GKIKl920DTIbT6k8WszT0p1EumUbrrzsvHEfEHnEcUshJIDAU6N0WxOYlo8Ker0aaCkAhOwhbglk/zTCh5bH0g==}
@@ -1630,6 +1649,12 @@ snapshots:
   ajo-cloves@0.1.2(ajo@0.1.35):
     dependencies:
       ajo: 0.1.35
+
+  ajo-engine-compiler@0.1.0:
+    optional: true
+
+  ajo-engine@0.1.0:
+    optional: true
 
   ajo-kit-auth@0.6.1(ajo-kit@0.3.2(ajo@0.1.35)(typescript@6.0.3)(vite@8.0.16(@types/node@25.9.3)(jiti@2.7.0))):
     dependencies:
