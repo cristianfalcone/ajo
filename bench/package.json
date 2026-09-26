@@ -6,18 +6,17 @@
 		"bench": "node run.mjs"
 	},
 	"devDependencies": {
+		"@b9g/crank": "0.7.12",
 		"@babel/core": "8.0.6",
+		"babel-plugin-inferno": "7.0.0",
 		"babel-preset-solid": "1.9.15",
+		"bootstrap": "3.3.6",
 		"esbuild": "0.28.2",
 		"inferno": "9.1.0",
-		"inferno-create-element": "9.1.0",
-		"lit": "3.3.3",
-		"mikado": "0.8.400",
 		"playwright-core": "1.63.0",
 		"preact": "10.29.8",
 		"react": "19.3.0",
 		"react-dom": "19.3.0",
-		"solid-js": "1.9.15",
-		"svelte": "5.57.1"
+		"solid-js": "1.9.15"
 	}
 }

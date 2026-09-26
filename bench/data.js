@@ -6,10 +6,10 @@ let id = 1
 
 export const pick = values => values[Math.round(Math.random() * 1000) % values.length]
 export const label = () => `${pick(adjectives)} ${pick(colours)} ${pick(nouns)}`
-export const build = count => {
+export const build = (count, make = (id, label) => ({ id, label })) => {
 	const rows = Array(count)
 
-	for (let i = 0; i < count; i++) rows[i] = { id: id++, label: label() }
+	for (let i = 0; i < count; i++) rows[i] = make(id++, label())
 
 	return rows
 }
