@@ -5,10 +5,11 @@
 // says so instead of quoting values it cannot verify. Changing those is
 // replacing the host image, never editing a field.
 
-import { env, stat } from 'ajo-admin-host'
+import { stat } from 'ajo-admin-host'
 import type { ActionContext, Head, Request, Response } from 'ajo-kit'
 import { Failure } from 'ajo-kit'
-import { maxLength, object, optional, parse, pipe, string, trim } from 'ajo-kit/validate'
+import { env } from 'ajo-kit/platform'
+import { email, maxLength, object, optional, parse, pipe, string, trim } from 'ajo-kit/validate'
 import { APPS, DATA, HOST } from '../../files'
 import * as mailer from '../../mailer'
 import { party } from '../../wares'
@@ -16,19 +17,20 @@ import { party } from '../../wares'
 /** Where a setting's value came from: deployment env, or the code default. */
 export type Setting = { key: string; value: string; source: 'env' | 'default' }
 export type Mount = { path: string; present: boolean }
-/** The mail channel as the screen may see it: label and addresses, no key. */
-export type Mail = { label: string; from?: string; to?: string }
+// Bare addresses only: seal() treats a string sender as a bare address, so a
+// display name would fail every send.
+const address = pipe(string(), trim(), maxLength(254), email('addresses must be bare (alerts@mail.ajo.dev)'))
 
 const Channel = object({
 	key: optional(pipe(string(), trim(), maxLength(1024)), ''),
-	from: pipe(string(), trim(), maxLength(254)),
-	to: pipe(string(), trim(), maxLength(254)),
+	from: address,
+	to: address,
 })
 
 const setting = (key: string, name: string, value: string): Setting => ({
 	key,
 	value,
-	source: env.get(name) === undefined ? 'default' : 'env',
+	source: env(name) === undefined ? 'default' : 'env',
 })
 
 const present = (path: string) => {
@@ -47,16 +49,16 @@ export async function page(req: Request) {
 		panel: [
 			setting('relying party', 'AJO_RP_ID', party.rpId),
 			setting('origins', 'AJO_ORIGINS', party.origins.join(', ')),
-			setting('port', 'PORT', env.get('PORT') ?? '8080'),
-			setting('environment', 'NODE_ENV', env.get('NODE_ENV') ?? 'development'),
-			setting('database', 'DATABASE_PATH', env.get('DATABASE_PATH') ?? './database.sqlite'),
+			setting('port', 'PORT', env('PORT') ?? '8080'),
+			setting('environment', 'NODE_ENV', env('NODE_ENV') ?? 'development'),
+			setting('database', 'DATABASE_PATH', env('DATABASE_PATH') ?? './database.sqlite'),
 		],
 		mounts: [
 			{ path: HOST, present: present(HOST) },
 			{ path: APPS, present: present(APPS) },
 			{ path: DATA, present: present(DATA) },
 		] satisfies Mount[],
-		mail: mailer.view() satisfies Mail,
+		mail: mailer.view(),
 	}
 }
 

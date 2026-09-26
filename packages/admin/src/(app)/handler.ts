@@ -1,8 +1,9 @@
 // Read projections, sample host metrics and publish authenticated live payloads.
 
-import { env, hostname, onShutdown, rssBytes, stat, statfs, uptimeSeconds, writeAtomic } from 'ajo-admin-host'
+import { hostname, onShutdown, rssBytes, stat, statfs, uptimeSeconds, writeAtomic } from 'ajo-admin-host'
 import * as auth from 'ajo-kit-auth'
 import type { Head, Request, Response } from 'ajo-kit'
+import { env } from 'ajo-kit/platform'
 import * as alerts from '../alerts'
 import * as mailer from '../mailer'
 import * as ops from '../ops'
@@ -32,7 +33,7 @@ import { dirname, join } from '../path'
 
 // The database the kit opens beneath the data leaf; its age says how long a
 // host that never exported has owed a backup.
-const DATABASE = join(DATA, (env.get('DATABASE_PATH') ?? 'database.sqlite').replace(/^\.\//, ''))
+const DATABASE = join(DATA, (env('DATABASE_PATH') ?? 'database.sqlite').replace(/^\.\//, ''))
 // The sealed backup artifact writes this after every verified export.
 const BACKUP_RECEIPT = join(DATA, 'backup-receipt.tsv')
 // The watchdog's memory, persisted beside the database: a deploy replaces
@@ -59,7 +60,7 @@ const of = <T>(path: string, parse: (text: string) => T | undefined) => {
 // its own net too: the projection cron rewrites apps.tsv every minute even
 // when no event fired.
 const DEBOUNCE_MS = 100
-const TICK_MS = Number(env.get('AJO_TICK_MS') ?? '') || 5_000
+const TICK_MS = Number(env('AJO_TICK_MS') ?? '') || 5_000
 const SPAN = 360
 
 // The singleton lives on globalThis so a dev reload finds the running
@@ -162,7 +163,7 @@ const live = shared.__ajoAdminLive ??= (() => {
 			const result = alerts.evaluate(reading, watchdog.state)
 			watchdog.state = result.state
 			persist(result.state)
-			watchdog.view = { ...watchdog.view, channel: mailer.channel(), ran: now, incidents: result.state.incidents }
+			watchdog.view = { ...watchdog.view, channel: mailer.view().label, ran: now, incidents: result.state.incidents }
 			if (result.opened.length || result.closed.length) {
 				const parsedHost = load(HOST, parseHostState)
 				const site = parsedHost.kind === 'ok'

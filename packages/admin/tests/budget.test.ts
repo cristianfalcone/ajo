@@ -39,41 +39,12 @@ const server = () => {
 	return { files, source: files.map(read).join('\n') }
 }
 
-// The two database packages are direct dependencies for measured reasons, not
-// because src/ imports them. kysely: the bundled kit imports it, and a package
-// the App does not declare is one vite cannot leave external — from the App
-// root it would be unresolvable at runtime — so it inlined the entire library
-// into the SSR bundle (458,534 B measured, against 174,310 declared).
-// better-sqlite3 is the database driver of the Node dev/test host. It already
-// rides transitively through ajo-kit, so declaring that dev-time seam costs no
-// additional installed bytes.
-test('the App depends on the public packages, internal host seam, and database layer', () => {
-	const metadata = JSON.parse(read('package.json')) as { dependencies: Record<string, string> }
-
-	expect(Object.keys(metadata.dependencies).sort()).toEqual(['ajo', 'ajo-admin-host', 'ajo-kit', 'ajo-kit-auth', 'ajo-kit-mail', 'ajo-ui-playa', 'better-sqlite3', 'kysely'])
-	expect(metadata.dependencies).not.toHaveProperty('ajo-ui')
-	expect(metadata.dependencies).not.toHaveProperty('ajo-cloves')
-})
-
 test('the admin source graph reaches host APIs only through its seam', () => {
 	expect(sources()).not.toMatch(/\b(?:import|export)[^'"\n]*['"]node:/)
 	expect(sources()).not.toMatch(/['"]runtime:/)
 	expect(sources()).not.toMatch(/\bprocess\./)
 	expect(sources()).not.toMatch(/\bBuffer\./)
-})
-
-// The Node dev/test driver and the server graph's Kysely dependency stay exact
-// against the workspace lockfile. Neither declaration is a production runtime
-// closure: the ajo artifact is the only production path.
-test('the dev-time database pins match the workspace lockfile exactly', () => {
-	const lock = read('../../pnpm-lock.yaml')
-	const metadata = JSON.parse(read('package.json')) as { dependencies: Record<string, string> }
-
-	for (const name of ['better-sqlite3', 'kysely']) {
-		const resolved = lock.match(new RegExp(`^  ${name}@([0-9][^:]*):$`, 'm'))?.[1]
-		expect(resolved, `${name} is not in the workspace lockfile`).toBeTruthy()
-		expect(metadata.dependencies[name], `${name} pin`).toBe(resolved)
-	}
+	expect(read('../admin-host/src/ajo.js')).not.toMatch(/['"]node:/)
 })
 
 beforeAll(async () => {
@@ -104,6 +75,9 @@ test('nothing that carries a positioner reaches the SSR graph', () => {
 // coarse margin above the measured build (server 467,857 B, client JS
 // 117,723 B, CSS 71,492 B with Playa Tabs and Input); raise them only after
 // measuring the output.
+// kysely stays a declared dependency although src/ never imports it: the
+// bundled kit imports it, and vite inlines a package the App does not declare
+// into the server graph (458,534 B measured, against 174,310 declared).
 test('the build stays on the near side of the cliff', () => {
 	const { source } = server()
 

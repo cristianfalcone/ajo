@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import type { Request } from 'ajo-kit'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import { migrate } from './database'
+import { boot, migrate } from './helpers'
 import * as migration from '../db/migrations/0005_uploads'
 
 vi.mock('ajo-admin-host', async importOriginal => {
@@ -26,7 +26,7 @@ const names = () => readdirSync(join(root, 'uploads'))
 const path = (id: string, index = 0) => join(root, 'uploads', `${id}-${index}`)
 const bytes = (size: number, fill = 47) => new Uint8Array(size).fill(fill)
 
-async function boot(fresh: boolean) {
+async function launch(fresh: boolean) {
 	if (!fresh) await database.close()
 	vi.resetModules()
 	database = await import('ajo-kit/database')
@@ -45,17 +45,9 @@ async function boot(fresh: boolean) {
 	vi.mocked(host.listDirectory).mockReset().mockImplementation(actual.listDirectory)
 	vi.mocked(host.stat).mockReset().mockImplementation(actual.stat)
 	uploads = await import('../src/uploads')
-	const { create } = await import('ajo-kit/server')
-	handle = await create(() => '', {
-		routes: {},
-		handlers: {
-			'/src/(app)/uploads/handler.ts': () => import('../src/(app)/uploads/handler'),
-			'/src/(app)/uploads/[id]/handler.ts': () => import('../src/(app)/uploads/[id]/handler'),
-		},
-		wares: {
-			'/src/wares.ts': async () => ({ default: [auth.wares.session(), auth.wares.csrf] }),
-			'/src/(app)/wares.ts': async () => ({ default: [auth.auth()] }),
-		},
+	handle = await boot({
+		'/src/(app)/uploads/handler.ts': () => import('../src/(app)/uploads/handler'),
+		'/src/(app)/uploads/[id]/handler.ts': () => import('../src/(app)/uploads/[id]/handler'),
 	})
 }
 
@@ -63,7 +55,7 @@ beforeEach(async () => {
 	root = mkdtempSync(join(tmpdir(), 'admin-uploads-'))
 	process.env.AJO_DATA = root
 	process.env.APP_URL = 'http://localhost:8080'
-	await boot(true)
+	await launch(true)
 	vi.spyOn(console, 'error').mockImplementation(() => {})
 })
 
@@ -344,7 +336,7 @@ test('restart removes orphan/tail chunks and resumes committed receiving bytes',
 	await part(token, id, value.slice(0, uploads.limits.chunk))
 	writeFileSync(path(id, 1), bytes(2))
 	writeFileSync(path('f'.repeat(32)), bytes(3))
-	await boot(false)
+	await launch(false)
 	expect((await part(token, id, value.slice(0, uploads.limits.chunk))).body.offset).toBe(uploads.limits.chunk)
 	expect(names()).toEqual([`${id}-0`])
 	expect((await part(token, id, value.slice(uploads.limits.chunk), uploads.limits.chunk)).body.offset).toBe(value.length)
@@ -358,7 +350,7 @@ test.each(['missing', 'short'])('restart invalidates %s committed files before a
 	await part(token, id, value)
 	if (failure === 'missing') unlinkSync(path(id))
 	else writeFileSync(path(id), bytes(1, 5))
-	await boot(false)
+	await launch(false)
 	expect((await cancel(token, id)).status).toBe(404)
 	expect(await stored()).toEqual([])
 	expect(names()).toEqual([])
@@ -411,7 +403,7 @@ test('contamination fails closed and preserves unrelated files', async () => {
 	const { body: { id } } = await start(token, bytes(1))
 	const unrelated = join(root, 'uploads', 'operator-note')
 	writeFileSync(unrelated, 'keep this')
-	await boot(false)
+	await launch(false)
 	expect((await part(token, id, bytes(1))).status).toBe(503)
 	expect(readFileSync(unrelated, 'utf8')).toBe('keep this')
 	expect(await stored()).toHaveLength(1)
@@ -457,7 +449,7 @@ test('restart preserves a charged deleting row until removal succeeds', async ()
 	await part(token, id, value)
 	vi.mocked(host.removeFile).mockImplementation(() => { throw new Error('injected removal failure') })
 	expect((await cancel(token, id)).status).toBe(500)
-	await boot(false)
+	await launch(false)
 	expect((await part(token, id, value)).status).toBe(404)
 	expect(await stored()).toEqual([])
 	expect(names()).toEqual([])

@@ -4,20 +4,12 @@
 // registration, the uniformity of its failures (a refusal reason names server
 // internals, so none may leave), and the relying-party configuration.
 
-import { fileURLToPath } from 'node:url'
-import { beforeAll, expect, test } from 'vitest'
-import { migrate } from './database'
+import { expect, test } from 'vitest'
+import { setup } from './helpers'
 
-fileURLToPath(new URL('../', import.meta.url))
-
-process.env.DATABASE_PATH = ':memory:'
-
-const database = await import('ajo-kit/database')
-database.connect(':memory:')
-const { db } = await import('../src/data')
-// Configures the auth store and the relying party — the same module the
+// Configures the auth store and the relying party: the same module the
 // server composes in front of every route.
-await import('../src/wares')
+const db = await setup()
 const { invite } = await import('ajo-kit-auth')
 const claim = await import('../src/(public)/claim/[token]/handler')
 const login = await import('../src/(public)/login/handler')
@@ -46,10 +38,6 @@ const failure = async (work: Promise<unknown>) => {
 	}
 	throw new Error('expected the action to refuse')
 }
-
-beforeAll(async () => {
-	await migrate(db())
-})
 
 test('the login challenge is a discoverable-credential ceremony for the configured party', async () => {
 	const options = await login.actions.challenge(request()) as {

@@ -3,9 +3,9 @@ import { CONFIG, FIFO, watch } from './files'
 import { APP, reserved } from './group'
 import { join } from './path'
 
-export const REQUESTS = join(CONFIG, 'requests')
-export const VIEWS = join(CONFIG, 'views')
-export const RESULTS = join(CONFIG, 'results')
+const REQUESTS = join(CONFIG, 'requests')
+const VIEWS = join(CONFIG, 'views')
+const RESULTS = join(CONFIG, 'results')
 const HEX = /^[a-f0-9]{32}$/
 const NAME = /^[A-Z][A-Z0-9_]{0,63}$/
 const PROTECTED = /^(?:APP_URL|NODE_ENV|HOST|PORT|TRUST_PROXY|DATABASE_PATH|AJO_.*)$/

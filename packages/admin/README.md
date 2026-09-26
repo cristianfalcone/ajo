@@ -226,8 +226,7 @@ artifacts. [Operations](../../docs/operations.md) describes staging, the require
 environment file and deployment with --ops.
 
 The engine requires production mode, APP_URL, APP_SECRET and its data root.
-Production environment is immutable: the development APP_URL fallback cannot
-repair missing host configuration after engine startup.
+In development, kit dev loads APP_URL and the other settings from `.env`.
 
 The first account is created through a single-use invitation written to the
 App log after migrations. Use the public HTTPS origin for the passkey ceremony.

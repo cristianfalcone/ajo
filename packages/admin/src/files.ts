@@ -1,11 +1,12 @@
 // Server-only host paths, reads and directory watches. Production paths are
 // fixed under /ajo; AJO_ROOT relocates the whole tree for development and tests.
 
-import { env, readText, watchDirectory } from 'ajo-admin-host'
+import { readText, watchDirectory } from 'ajo-admin-host'
+import { env } from 'ajo-kit/platform'
 import { emit } from 'ajo-kit/server'
 import { join } from './path'
 
-const root = env.get('AJO_ROOT') ?? '/ajo'
+const root = env('AJO_ROOT') ?? '/ajo'
 const state = (path: string) => join(root, 'state', path)
 
 export const HOST = state('host.tsv')
@@ -27,7 +28,7 @@ export const DOMAIN_RESULTS = join(root, 'ops', 'domains')
 export const DEPLOY_RESULTS = join(root, 'ops', 'deploy')
 export const CONFIG = join(root, 'ops', 'config')
 /** The App's persistent data leaf, the directory the engine resolves as AJO_DATA. */
-export const DATA = env.get('AJO_DATA') ?? join(root, 'data')
+export const DATA = env('AJO_DATA') ?? join(root, 'data')
 
 /** A file's text, or undefined when it cannot be read within `max` bytes. */
 export const read = (path: string, max?: number) => {

@@ -11,7 +11,8 @@ import Input from 'ajo-ui-playa/input'
 import { Skeleton } from 'ajo-ui-playa/skeleton'
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from 'ajo-ui-playa/table'
 import { TypographyH2, TypographyMuted } from 'ajo-ui-playa/typography'
-import type { Mail, Mount, Setting } from './handler'
+import type { Mail } from '../../mailer'
+import type { Mount, Setting } from './handler'
 
 type Data = { panel: Setting[]; mounts: Mount[]; mail?: Mail }
 

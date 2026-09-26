@@ -10,9 +10,9 @@ not a separately deployed workload.
 | types | [src/index.d.ts](src/index.d.ts) | Declared consumer contract |
 
 The interface includes bounded file reads, file state, directory watches,
-atomic writes, pipe writes and process/environment information. The engine
-enforces the artifact's declared capabilities. Its application environment is
-immutable; env.set is a development convenience and throws in the engine adapter.
+atomic writes, pipe writes and process information. The engine enforces the
+artifact's declared capabilities. The admin reads its environment through
+`env` from ajo-kit/platform.
 
 Keep engine and Node behavior aligned where the contract is shared. Any
 intentional difference belongs in the declaration and its consuming tests.

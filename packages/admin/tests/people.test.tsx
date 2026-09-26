@@ -6,15 +6,11 @@
 
 import { render } from 'ajo/html'
 import { beforeAll, expect, test } from 'vitest'
-import { migrate } from './database'
+import { setup } from './helpers'
 
-process.env.DATABASE_PATH = ':memory:'
 process.env.AJO_TICK_MS = '3600000'
 
-const database = await import('ajo-kit/database')
-database.connect(':memory:')
-const { db } = await import('../src/data')
-await import('../src/wares')
+const db = await setup()
 
 const { invite, session, team } = await import('ajo-kit-auth')
 const people = await import('../src/(app)/people/handler')
@@ -39,7 +35,6 @@ const failure = async (work: Promise<unknown>) => {
 let crew: number
 
 beforeAll(async () => {
-	await migrate(db())
 	crew = await team.create('platform')
 
 	const created = await db()

@@ -40,7 +40,7 @@ export type Data = {
 
 /** The wire shape of the alerts card: the evaluator's full view for the
  * operator, incidents alone for a scoped viewer. */
-export type Watchdog = Pick<import('./alerts').AlertsView, 'ran' | 'incidents'> &
+type Watchdog = Pick<import('./alerts').AlertsView, 'ran' | 'incidents'> &
 	Partial<Pick<import('./alerts').AlertsView, 'channel' | 'sent'>>
 
 /** The nine fields of an `ajo.hostimage.state/v1` projection. */
@@ -60,10 +60,10 @@ export type HostState = {
 export type HostRecord = Projection<HostState>
 
 /** The schema line the host writes. A different value is a different contract. */
-export const SCHEMA = 'ajo.hostimage.state/v1'
+const SCHEMA = 'ajo.hostimage.state/v1'
 
 // The field set is the contract; the order is the writer's business.
-const FIELDS = [
+export const FIELDS: (keyof HostState)[] = [
 	'result',
 	'host_key_type',
 	'host_key_fingerprint',
@@ -109,7 +109,7 @@ export const parseHostState = (text: string): HostRecord => {
 
 	for (const line of lines.slice(1)) {
 		const pair = split(line)
-		if (!pair || !FIELDS.includes(pair[0]) || Object.hasOwn(record, pair[0])) return reject()
+		if (!pair || !FIELDS.includes(pair[0] as keyof HostState) || Object.hasOwn(record, pair[0])) return reject()
 		record[pair[0]] = pair[1]
 	}
 

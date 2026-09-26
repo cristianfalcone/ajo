@@ -3,7 +3,7 @@
 // a tenant container quoting the host's TLS authority or image version would
 // be inventing them. The design's mock values must never leak into the render.
 
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { render } from 'ajo/html'
@@ -96,14 +96,20 @@ test('the mail card renders the form, and the probe promises a real mail', async
 	expect(html).toContain('Leave the API key blank')
 })
 
-test('the channel action refuses bad addresses with the reason, not a stack', async () => {
+// seal() treats a string sender as a bare address, so a display name would
+// fail every send: the action refuses it before anything lands.
+test.each([
+	{ key: 'k', from: 'Ajo <a@b.dev>', to: 'x@y.dev' },
+	{ key: 'k', from: 'a@b.dev', to: 'not-an-address' },
+])('the channel action refuses bad addresses with the reason, not a stack', async body => {
 	try {
-		await config.actions.channel({ body: { key: 'k', from: 'Ajo <a@b.dev>', to: 'x@y.dev' } } as never, {} as never, context)
+		await config.actions.channel({ body } as never, {} as never, context)
 		throw new Error('expected a refusal')
 	} catch (error) {
 		expect((error as { status?: number }).status).toBe(400)
 		expect((error as Error).message).toContain('bare')
 	}
+	expect(existsSync(join(root, 'data', 'mail.json'))).toBe(false)
 })
 
 test('the channel action cannot write where no data leaf exists, and says so', async () => {

@@ -4,7 +4,8 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { beforeAll, expect, test } from 'vitest'
+import { afterAll, expect, test } from 'vitest'
+import { setup } from './helpers'
 
 const dir = mkdtempSync(join(tmpdir(), 'admin-ops-'))
 const wire = join(dir, 'ops', 'requests')
@@ -14,21 +15,13 @@ mkdirSync(join(dir, 'ops'))
 writeFileSync(wire, '')
 
 process.env.AJO_ROOT = dir
-process.env.DATABASE_PATH = ':memory:'
 process.env.AJO_TICK_MS = '3600000'
 
+const db = await setup()
 const ops = await import('../src/ops')
-await import('../src/wares')
 const handler = await import('../src/(app)/handler')
-const { migrate } = await import('./database')
-const database = await import('ajo-kit/database')
-database.connect(':memory:')
-const { db } = await import('../src/data')
 
-beforeAll(async () => {
-	await migrate(db())
-	return () => rmSync(dir, { recursive: true, force: true })
-})
+afterAll(() => rmSync(dir, { recursive: true, force: true }))
 
 test('the parser refuses everything that is not a well-formed result', () => {
 	expect(ops.parseOpsResult('')).toMatchObject({ kind: 'invalid' })

@@ -5,10 +5,9 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import type { Request, Response } from 'ajo-kit'
+import type { Request } from 'ajo-kit'
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from 'vitest'
-import { migrate } from './database'
-import * as deploy from '../db/migrations/0004_deploy'
+import { boot, identify, res, session, setup } from './helpers'
 
 const dir = mkdtempSync(join(tmpdir(), 'admin-tokens-'))
 const at = (path: string) => { mkdirSync(dirname(join(dir, path)), { recursive: true }); return join(dir, path) }
@@ -34,65 +33,38 @@ for (const name of names) {
 	writeFileSync(at(`logs/${name}/ctr.log`), `${name} private log\n`)
 }
 
-process.env.DATABASE_PATH = ':memory:'
 process.env.APP_URL = 'http://localhost:8080'
 process.env.AJO_TICK_MS = '3600000'
 process.env.AJO_ROOT = dir
 
-const database = await import('ajo-kit/database')
-database.connect(':memory:')
-const { db } = await import('../src/data')
-await import('../src/wares')
+const db = await setup()
 const auth = await import('ajo-kit-auth')
 const tokens = await import('../src/(app)/account/tokens/handler')
 const scope = await import('../src/scope')
 const host = await import('../src/(app)/handler')
 const detail = await import('../src/(app)/apps/[name]/handler')
 
-const response = () => ({ setHeader: vi.fn() }) as unknown as Response
 const request = (path = '/account/tokens', headers: Record<string, string> = {}, body: unknown = {}): Request => ({
 	path, originalUrl: path, method: 'POST', headers, body, params: {}, socket: {}, track: vi.fn(),
 }) as unknown as Request
 
-const authenticate = async (req: Request) => {
-	const next = vi.fn()
-	await auth.wares.session()(req, response(), next)
-	expect(next).toHaveBeenCalledOnce()
-	return req
-}
-
-const browser = async (user: number, body: unknown = {}) => {
-	const plain = await auth.session.create(user)
-	const res = response()
-	auth.cookie.write(res, plain)
-	const cookie = String(vi.mocked(res.setHeader).mock.calls[0]![1]).split(';')[0]!
-	return authenticate(request('/account/tokens', { cookie }, body))
-}
-
-const bearer = (plain: string) => authenticate(request('/api/probe', { authorization: `Bearer ${plain}` }))
+const browser = (user: number, body: unknown = {}) => session(user, request('/account/tokens', {}, body))
+const bearer = (plain: string) => identify(request('/api/probe', { authorization: `Bearer ${plain}` }))
 const create = async (user: number, body: unknown) => {
 	const context = { emit: vi.fn() }
-	const result = await tokens.actions.create(await browser(user, body), response(), context)
+	const result = await tokens.actions.create(await browser(user, body), res(), context)
 	return { ...result, context }
 }
 const count = async () => Number((await db().selectFrom('tokens').select(eb => eb.fn.countAll().as('total')).executeTakeFirstOrThrow()).total)
 
 // The real kit router over the admin's own wares and handlers.
-const { create: server } = await import('ajo-kit/server')
 const blank = async () => ({ default: () => null })
-const handle = await server(() => '', {
-	routes: Object.fromEntries(['layout', 'page', 'apps/[name]/page', 'account/tokens/page', 'account/profile/page'].map(route => [`/src/(app)/${route}.tsx`, blank])),
-	handlers: {
-		'/src/(app)/handler.ts': () => import('../src/(app)/handler'),
-		'/src/(app)/apps/[name]/handler.ts': () => import('../src/(app)/apps/[name]/handler'),
-		'/src/(app)/account/tokens/handler.ts': () => import('../src/(app)/account/tokens/handler'),
-		'/src/(app)/account/profile/handler.ts': () => import('../src/(app)/account/profile/handler'),
-	},
-	wares: {
-		'/src/wares.ts': () => import('../src/wares'),
-		'/src/(app)/wares.ts': () => import('../src/(app)/wares'),
-	},
-})
+const handle = await boot({
+	'/src/(app)/handler.ts': () => import('../src/(app)/handler'),
+	'/src/(app)/apps/[name]/handler.ts': () => import('../src/(app)/apps/[name]/handler'),
+	'/src/(app)/account/tokens/handler.ts': () => import('../src/(app)/account/tokens/handler'),
+	'/src/(app)/account/profile/handler.ts': () => import('../src/(app)/account/profile/handler'),
+}, Object.fromEntries(['layout', 'page', 'apps/[name]/page', 'account/tokens/page', 'account/profile/page'].map(route => [`/src/(app)/${route}.tsx`, blank])))
 const fetch = async (method: string, target: string, headers: Record<string, string>, body?: unknown) => {
 	const [path, query] = target.split('?')
 	const response = await handle({
@@ -110,7 +82,6 @@ let role: number
 let operate: number
 
 beforeAll(async () => {
-	await migrate(db())
 	role = (await db().selectFrom('roles').select('id').where('name', '=', 'developer').executeTakeFirstOrThrow()).id
 	operate = (await db().insertInto('roles').values({ id: 10001, name: 'operate-only', abilities: '["apps:operate"]' }).returning('id').executeTakeFirstOrThrow()).id
 })
@@ -216,13 +187,13 @@ test('revocation requires a full owned id, emits after removal, and removes auth
 	const foreign = await create(owner, { name: 'Foreign', app: 'demo' })
 	const id = auth.session.hash(mine.token)
 	const context = { emit: vi.fn() }
-	await expect(tokens.actions.revoke(await browser(owner, { id }), response(), context)).rejects.toMatchObject({ status: 404 })
-	await expect(tokens.actions.revoke(await browser(developer, { id: auth.session.hash(foreign.token) }), response(), context)).rejects.toMatchObject({ status: 404 })
-	await expect(tokens.actions.revoke(await browser(developer, { id: '0'.repeat(64) }), response(), context)).rejects.toMatchObject({ status: 404 })
-	await expect(tokens.actions.revoke(await browser(developer, { id: id.slice(0, 12) }), response(), context)).rejects.toMatchObject({ status: 400 })
+	await expect(tokens.actions.revoke(await browser(owner, { id }), res(), context)).rejects.toMatchObject({ status: 404 })
+	await expect(tokens.actions.revoke(await browser(developer, { id: auth.session.hash(foreign.token) }), res(), context)).rejects.toMatchObject({ status: 404 })
+	await expect(tokens.actions.revoke(await browser(developer, { id: '0'.repeat(64) }), res(), context)).rejects.toMatchObject({ status: 404 })
+	await expect(tokens.actions.revoke(await browser(developer, { id: id.slice(0, 12) }), res(), context)).rejects.toMatchObject({ status: 400 })
 	expect(context.emit).not.toHaveBeenCalled()
 	expect((await bearer(mine.token)).user?.id).toBe(developer)
-	await tokens.actions.revoke(await browser(developer, { id }), response(), context)
+	await tokens.actions.revoke(await browser(developer, { id }), res(), context)
 	expect(context.emit).toHaveBeenCalledExactlyOnceWith(`tokens:${developer}`)
 	expect((await bearer(mine.token)).user).toBeUndefined()
 	expect((await bearer(foreign.token)).user?.id).toBe(owner)
@@ -294,16 +265,4 @@ test('global grant removal is reflected in the next scoped Owner request', async
 	const minted = await create(owner, { name: 'Owner CI', app: 'demo' })
 	await db().updateTable('roles').set({ abilities: '[]' }).where('name', '=', 'owner').execute()
 	await expect(auth.admit(await bearer(minted.token), 'app:demo', 'apps:deploy')).rejects.toMatchObject({ status: 403 })
-})
-
-test('the deploy migration adds and removes only its own grant', async () => {
-	await db().updateTable('roles').set({ abilities: '["apps:operate","custom:grant"]' }).where('id', '=', role).execute()
-	const grants = async () => JSON.parse((await db().selectFrom('roles').select('abilities').where('id', '=', role).executeTakeFirstOrThrow()).abilities)
-	await deploy.up(db())
-	await deploy.up(db())
-	expect((await grants()).sort()).toEqual(['apps:deploy', 'apps:operate', 'custom:grant'])
-	await deploy.down(db())
-	expect((await grants()).sort()).toEqual(['apps:operate', 'custom:grant'])
-	const ownerRole = await db().selectFrom('roles').select('abilities').where('name', '=', 'owner').executeTakeFirstOrThrow()
-	expect(JSON.parse(ownerRole.abilities)).toEqual(['*'])
 })

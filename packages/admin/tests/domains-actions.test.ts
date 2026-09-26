@@ -1,9 +1,9 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import type { Request, Response } from 'ajo-kit'
+import type { Request } from 'ajo-kit'
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from 'vitest'
-import { migrate } from './database'
+import { res, session, setup } from './helpers'
 
 const fixture = vi.hoisted(() => ({ wire: '' }))
 vi.mock('ajo-admin-host', async importOriginal => {
@@ -22,32 +22,18 @@ writeFileSync(at('state/host.tsv'), ['schema\tajo.hostimage.state/v1', 'result\t
 writeFileSync(at('state/apps/apps.tsv'), ['schema\tajo.apps.state/v2', 'generated\t1800000000', 'result\tready', 'reason\t', ...['blog', 'staging.blog', 'abc.blog', 'admin', 'shop'].map(name => `app\t${name}\tlocalhost/${name}:v1\trunning\t2026-09-15\tUp\t51200\t900`)].join('\n'))
 writeFileSync(at('state/domains/domains.tsv'), ['schema\tajo.domains.state/v1', 'generated\t1800000000', 'result\tready', 'reason\t', 'domain\tblog\tblog.test\tfalse\ttxt_required'].join('\n'))
 writeFileSync(at('state/certs/certs.tsv'), ['schema\tajo.certs.state/v1', 'generated\t1800000000', 'result\tready', 'reason\t', ...['blog.test', 'shop.test', 'canary.example.test'].map(name => `cert\t${name}\tok\tcurrent`)].join('\n'))
-process.env.DATABASE_PATH = ':memory:'
 process.env.APP_URL = 'http://localhost:8080'
 process.env.AJO_TICK_MS = '3600000'
 process.env.AJO_ROOT = dir
-const database = await import('ajo-kit/database')
-database.connect(':memory:')
-const { db } = await import('../src/data')
-await import('../src/wares')
+const db = await setup()
 const operations = await import('../src/domain-ops')
 const auth = await import('ajo-kit-auth')
 const handler = await import('../src/(app)/apps/[name]/settings/domains/handler')
 const host = await import('ajo-admin-host')
-const res = () => ({ setHeader: vi.fn() }) as unknown as Response
-const base = (): Request => ({ path: '/apps/blog/settings/domains', originalUrl: '/apps/blog/settings/domains', method: 'POST', headers: {}, body: {}, query: {}, params: { name: 'blog' }, track: vi.fn() }) as unknown as Request
-const identity = async (req: Request) => { await auth.wares.session()(req, res(), vi.fn()); return req }
-const browser = async (user: number, body: unknown = {}) => {
-	const plain = await auth.session.create(user)
-	const response = res()
-	auth.cookie.write(response, plain)
-	const cookie = String(vi.mocked(response.setHeader).mock.calls[0]![1]).split(';')[0]!
-	return identity({ ...base(), body, headers: { host: 'localhost:8080', cookie } })
-}
+const browser = (user: number, body: unknown = {}) => session(user, { path: '/apps/blog/settings/domains', originalUrl: '/apps/blog/settings/domains', method: 'POST', headers: { host: 'localhost:8080' }, body, query: {}, params: { name: 'blog' }, track: vi.fn() } as unknown as Request)
 let owner: number
 let developer: number
 beforeAll(async () => {
-	await migrate(db())
 	owner = (await db().insertInto('users').values({ email: 'owner@domains.test', name: 'Owner', password: null }).returning('id').executeTakeFirstOrThrow()).id
 	developer = (await db().insertInto('users').values({ email: 'dev@domains.test', name: 'Dev', password: null }).returning('id').executeTakeFirstOrThrow()).id
 	const role = await db().selectFrom('roles').select('id').where('name', '=', 'owner').executeTakeFirstOrThrow()

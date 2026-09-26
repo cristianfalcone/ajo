@@ -20,7 +20,7 @@ export type Incident = {
 }
 
 /** The last typed-operation result, reduced to what suppression needs. */
-export type OpsSignal = {
+type OpsSignal = {
 	generated: number
 	verb: string
 	app: string
@@ -79,7 +79,7 @@ export function revive(text: string | undefined): AlertState {
 	}
 }
 
-export type Evaluation = {
+type Evaluation = {
 	state: AlertState
 	opened: Incident[]
 	closed: Incident[]

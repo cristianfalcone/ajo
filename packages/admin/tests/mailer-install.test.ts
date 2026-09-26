@@ -47,14 +47,6 @@ describe('install', () => {
 		expect(view().to).toBe('other@example.com')
 	})
 
-	test('a display name or a garbage address is refused before anything lands', () => {
-		const before = readFileSync(join(dir, 'mail.json'), 'utf8')
-
-		expect(install({ from: 'Ajo <alerts@mail.ajo.dev>', to: 'owner@example.com' }).ok).toBe(false)
-		expect(install({ from: 'alerts@mail.ajo.dev', to: 'not-an-address' }).ok).toBe(false)
-		expect(readFileSync(join(dir, 'mail.json'), 'utf8')).toBe(before)
-	})
-
 	// NODE_ENV is test here, but a CONFIGURED file must win over the dev
 	// capture — the view saying `resend` is the choice made visible. (No
 	// send is attempted: a test that reaches the real provider is not a

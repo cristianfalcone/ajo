@@ -1,26 +1,18 @@
 // Verify navigation, identity rendering and session teardown.
 
 import { render } from 'ajo/html'
-import { beforeAll, expect, test } from 'vitest'
-import { migrate } from './database'
+import { expect, test } from 'vitest'
+import { setup } from './helpers'
 
-process.env.DATABASE_PATH = ':memory:'
 // Park the sampler tick beyond the suite: importing the handler starts it,
 // and a live tick would make emits unattributable (same rule as live.test).
 process.env.AJO_TICK_MS = '3600000'
 
-const database = await import('ajo-kit/database')
-database.connect(':memory:')
-const { db } = await import('../src/data')
+const db = await setup()
 const auth = await import('ajo-kit-auth')
-await import('../src/wares')
 const handler = await import('../src/(app)/handler')
 const { default: Shell } = await import('../src/(app)/layout')
 const { default: Frame } = await import('../src/layout')
-
-beforeAll(async () => {
-	await migrate(db())
-})
 
 const owner = async () => {
 	const existing = await db().selectFrom('users').select('id').where('email', '=', 'shell@example.dev').executeTakeFirst()

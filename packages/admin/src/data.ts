@@ -1,6 +1,6 @@
-// Share the Kysely handle attached by bootstrap; tests may use the kit default.
+// The admin's tables over the kit's shared Kysely handle.
 
-import { db as base, type Kysely } from 'ajo-kit/database'
+import { db as base } from 'ajo-kit/database'
 import type { Auth } from 'ajo-kit-auth'
 
 /** Durable upload reservations survive credential deletion until files are gone. */
@@ -36,10 +36,5 @@ export type Deployment = {
 
 export type DB = Auth & { uploads: Upload; deployments: Deployment }
 
-let attached: Kysely<DB> | undefined
-
-/** Installs the handle connected and migrated by the production launcher. */
-export const attach = (database: Kysely<DB>) => { attached = database }
-
-/** The launcher's shared Kysely instance. */
-export const db = () => attached ?? base<DB>()
+/** The shared Kysely instance the engine connects and migrates at start. */
+export const db = () => base<DB>()

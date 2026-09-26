@@ -14,13 +14,6 @@ export type FileSystemStat = {
 	freeBytes: number
 }
 
-export type Environment = {
-	get(name: string): string | undefined
-	/** The ajo face is immutable and throws; callers must only set Node fallbacks. */
-	set(name: string, value: string): void
-}
-
-export declare const env: Environment
 export declare function readText(path: string, options?: { maxBytes?: number }): string
 export declare function stat(path: string): FileStat
 export declare function statfs(path: string): FileSystemStat

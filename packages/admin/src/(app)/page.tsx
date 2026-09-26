@@ -10,7 +10,7 @@ import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, Tabl
 import { TypographyH2, TypographyInlineCode, TypographyMuted, TypographySmall } from 'ajo-ui-playa/typography'
 import type { PageArgs } from 'ajo-kit'
 import { groupApps } from '../group'
-import { bytesApprox, duration, mib, type Data, type HostRecord, type HostState } from '../host'
+import { bytesApprox, duration, FIELDS, mib, type Data, type HostRecord, type HostState } from '../host'
 import { sparkPath } from '../metrics'
 import { linkStateOf, urlOf } from '../ports'
 import { operation } from '../operation'
@@ -318,18 +318,6 @@ const Host = ({ data }: { data?: Data }) => {
 	)
 }
 
-const RECORD_FIELDS: (keyof HostState)[] = [
-	'result',
-	'host_key_type',
-	'host_key_fingerprint',
-	'dmi_vendor',
-	'hostname',
-	'authorized_key_count',
-	'growth_occurred',
-	'filesystem_size_bytes',
-	'reason',
-]
-
 const Record = ({ host }: { host: HostRecord }) => (
 	<Card>
 		<CardHeader>
@@ -346,7 +334,7 @@ const Record = ({ host }: { host: HostRecord }) => (
 					</TableRow>
 				</TableHeader>
 				<TableBody>
-					{RECORD_FIELDS.map(key => (
+					{FIELDS.map(key => (
 						<TableRow key={key}>
 							<TableCell class={cell}>{key}</TableCell>
 							{/* The one column allowed to wrap: fingerprints and reasons are

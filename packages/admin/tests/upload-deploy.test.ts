@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto'
 import type { Request } from 'ajo-kit'
 import type { Deployment } from '../src/data'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import { migrate } from './database'
+import { boot, migrate } from './helpers'
 import * as migration from '../db/migrations/0006_deployments'
 
 vi.mock('ajo-admin-host', async importOriginal => {
@@ -28,7 +28,7 @@ const intents = () => db.selectFrom('deployments').selectAll().execute()
 const sources = () => db.selectFrom('uploads').selectAll().execute()
 const wires = () => vi.mocked(host.writePipe).mock.calls.map(call => call[1])
 
-async function boot(fresh: boolean) {
+async function launch(fresh: boolean) {
 	if (!fresh) await database.close()
 	vi.resetModules()
 	database = await import('ajo-kit/database')
@@ -43,18 +43,10 @@ async function boot(fresh: boolean) {
 	vi.mocked(host.writePipe).mockReset().mockImplementation((path, text) => writeFileSync(path, text))
 	vi.mocked(host.readText).mockReset().mockImplementation(actual.readText)
 	vi.mocked(host.sha256Files).mockReset().mockImplementation(actual.sha256Files)
-	const { create } = await import('ajo-kit/server')
-	handle = await create(() => '', {
-		routes: {},
-		handlers: {
-			'/src/(app)/uploads/handler.ts': () => import('../src/(app)/uploads/handler'),
-			'/src/(app)/uploads/[id]/handler.ts': () => import('../src/(app)/uploads/[id]/handler'),
-			'/src/(app)/uploads/[id]/deploy/handler.ts': () => import('../src/(app)/uploads/[id]/deploy/handler'),
-		},
-		wares: {
-			'/src/wares.ts': async () => ({ default: [auth.wares.session(), auth.wares.csrf] }),
-			'/src/(app)/wares.ts': async () => ({ default: [auth.auth()] }),
-		},
+	handle = await boot({
+		'/src/(app)/uploads/handler.ts': () => import('../src/(app)/uploads/handler'),
+		'/src/(app)/uploads/[id]/handler.ts': () => import('../src/(app)/uploads/[id]/handler'),
+		'/src/(app)/uploads/[id]/deploy/handler.ts': () => import('../src/(app)/uploads/[id]/deploy/handler'),
 	})
 }
 
@@ -67,7 +59,7 @@ beforeEach(async () => {
 	process.env.AJO_ROOT = root
 	process.env.AJO_DATA = root
 	process.env.APP_URL = 'http://localhost:8080'
-	await boot(true)
+	await launch(true)
 	vi.spyOn(console, 'error').mockImplementation(() => {})
 })
 
@@ -165,7 +157,7 @@ test.each(['declared', 'restart'])('a %s digest mismatch found at submission dis
 	await put(token, id)
 	if (when === 'restart') {
 		writeFileSync(chunk(id), new Uint8Array(value.length).fill(9))
-		await boot(false)
+		await launch(false)
 	}
 	const response = await submit(token, id)
 	expect(response.status).toBe(422)
@@ -441,7 +433,7 @@ test('pending pin survives expiry, restart and missing committed files until hos
 	expect((await put(token, id)).status).toBe(409)
 	expect((await cancel(token, id)).status).toBe(409)
 	unlinkSync(chunk(id))
-	await boot(false)
+	await launch(false)
 	expect((await status(token, id)).body.state).toBe('submitted')
 	expect((await cancel(token, id)).status).toBe(409)
 	expect(await sources()).toHaveLength(1)
@@ -593,7 +585,7 @@ test.each(['revocation', 'account'])('maintenance releases a terminal source aft
 	if (change === 'revocation') await auth.token.revoke(owner.user, auth.session.hash(owner.token))
 	else await db.deleteFrom('users').where('id', '=', owner.user).execute()
 	vi.spyOn(Date, 'now').mockReturnValue((await sources())[0].expiry + 1)
-	await boot(false)
+	await launch(false)
 	const response = await start(other.token)
 	expect(response.status).toBe(201)
 	expect(JSON.stringify(response.body)).not.toContain(id)
@@ -611,7 +603,7 @@ test('missing durable outcome keeps a revoked source pending beyond expiry and d
 	await submit(owner.token, id)
 	await auth.token.revoke(owner.user, auth.session.hash(owner.token))
 	vi.spyOn(Date, 'now').mockReturnValue((await sources())[0].expiry + 1)
-	await boot(false)
+	await launch(false)
 	expect((await start(other.token)).status).toBe(201)
 	expect((await intents())[0]).toMatchObject({ id, state: 'submitted', finished: 0 })
 	expect((await sources()).find(row => row.id === id)?.offset).toBe(value.length)

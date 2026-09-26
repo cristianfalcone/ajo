@@ -1,21 +1,18 @@
 import { mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { Request,Response } from 'ajo-kit'
+import type { Request } from 'ajo-kit'
 import { afterAll,beforeAll,beforeEach,expect,test,vi } from 'vitest'
-import { migrate } from './database'
+import { res, session, setup } from './helpers'
 const fixture=vi.hoisted(()=>({fifo:''}))
 vi.mock('ajo-admin-host',async original=>{const host=await original<typeof import('ajo-admin-host')>();return {...host,readText:vi.fn(host.readText),writeBytesCreate:vi.fn(host.writeBytesCreate),writePipe:vi.fn((path:string,text:string)=>writeFileSync(path,text)),stat:vi.fn((path:string)=>{const value=host.stat(path);return path===fixture.fifo?{...value,type:'fifo' as const}:value})}})
 const tree=mkdtempSync(join(tmpdir(),'admin-secrets-'));const root=join(tree,'ops','config');mkdirSync(root,{recursive:true});for(const name of ['requests','views','results'])mkdirSync(join(root,name));fixture.fifo=join(tree,'ops','requests');writeFileSync(fixture.fifo,'')
 const revision='b'.repeat(32);const marker='never-return-this-value';const view={schema:'ajo.env.view/v1',target:'blog',revision,present:true,names:['APP_SECRET','MAIL_TOKEN'],applied:true,generated:1800000000};writeFileSync(join(root,'views','blog.json'),JSON.stringify(view))
-process.env.AJO_ROOT=tree;process.env.DATABASE_PATH=':memory:';process.env.APP_URL='http://localhost:8080';process.env.AJO_TICK_MS='3600000'
-const database=await import('ajo-kit/database');database.connect(':memory:');const {db}=await import('../src/data');await import('../src/wares');const auth=await import('ajo-kit-auth');const handler=await import('../src/(app)/apps/[name]/settings/secrets/handler');const host=await import('ajo-admin-host')
-const res=()=>({setHeader:vi.fn()}) as unknown as Response
-const base=():Request=>({path:'/apps/blog/settings/secrets',originalUrl:'/apps/blog/settings/secrets',method:'POST',headers:{},body:{},query:{},params:{name:'blog'},track:vi.fn()}) as unknown as Request
-const identity=async(req:Request)=>{await auth.wares.session()(req,res(),vi.fn());return req}
-const browser=async(user:number,body:unknown={})=>{const plain=await auth.session.create(user);const response=res();auth.cookie.write(response,plain);const cookie=String(vi.mocked(response.setHeader).mock.calls[0]![1]).split(';')[0]!;return identity({...base(),body,headers:{host:'localhost:8080',cookie}})}
+process.env.AJO_ROOT=tree;process.env.APP_URL='http://localhost:8080';process.env.AJO_TICK_MS='3600000'
+const db=await setup();const auth=await import('ajo-kit-auth');const handler=await import('../src/(app)/apps/[name]/settings/secrets/handler');const host=await import('ajo-admin-host')
+const browser=(user:number,body:unknown={})=>session(user,{path:'/apps/blog/settings/secrets',originalUrl:'/apps/blog/settings/secrets',method:'POST',headers:{host:'localhost:8080'},body,query:{},params:{name:'blog'},track:vi.fn()} as unknown as Request)
 let owner:number
-beforeAll(async()=>{await migrate(db());owner=(await db().insertInto('users').values({email:'owner@secrets.test',name:'Owner',password:null}).returning('id').executeTakeFirstOrThrow()).id;const role=await db().selectFrom('roles').select('id').where('name','=','owner').executeTakeFirstOrThrow();await db().insertInto('members').values({user:owner,role:role.id}).execute()})
+beforeAll(async()=>{owner=(await db().insertInto('users').values({email:'owner@secrets.test',name:'Owner',password:null}).returning('id').executeTakeFirstOrThrow()).id;const role=await db().selectFrom('roles').select('id').where('name','=','owner').executeTakeFirstOrThrow();await db().insertInto('members').values({user:owner,role:role.id}).execute()})
 beforeEach(()=>{rmSync(join(root,'requests'),{recursive:true,force:true});mkdirSync(join(root,'requests'));writeFileSync(fixture.fifo,'');writeFileSync(join(root,'views','blog.json'),JSON.stringify(view));vi.clearAllMocks()});afterAll(()=>rmSync(tree,{recursive:true,force:true}))
 test('owner loader exposes names and revision only and tracks the exact topic',async()=>{const req=await browser(owner);const data=handler.page(req);expect(data.view).toEqual({kind:'ok',record:view});expect(data.locked).toEqual([]);expect(req.track).toHaveBeenCalledWith('app-config:blog');expect(JSON.stringify(data)).not.toContain(marker)})
 test('cookie action requires same-origin CSRF and writes correlated immutable request',async()=>{const id='a'.repeat(32);const body={id,revision,set:[{name:'MAIL_TOKEN',value:marker}],remove:['OLD_TOKEN']};const req=await browser(owner,body);expect(()=>auth.wares.csrf(req,res(),vi.fn())).toThrow();req.headers.origin='http://localhost:8080';auth.wares.csrf(req,res(),vi.fn());const result=handler.actions.save(req);expect(result).toEqual({redirect:`/apps/blog/settings/secrets?id=${id}`});const payload=JSON.parse(readFileSync(join(root,'requests',`${id}.json`),'utf8'));expect(payload).toMatchObject({actor:String(owner),id,revision,target:'blog',set:body.set,remove:body.remove});expect(readFileSync(fixture.fifo,'utf8')).toBe(`ajo.env.request/v1\t${id}\tblog\n`);expect(JSON.stringify(result)).not.toContain(marker);expect(()=>handler.actions.save(req)).toThrow();expect(JSON.parse(readFileSync(join(root,'requests',`${id}.json`),'utf8')).set[0].value).toBe(marker)})

@@ -1,30 +1,16 @@
-import type { Request, Response } from 'ajo-kit'
-import { beforeAll, beforeEach, expect, test, vi } from 'vitest'
-import { migrate } from './database'
+import type { Request } from 'ajo-kit'
+import { beforeEach, expect, test, vi } from 'vitest'
+import { res, session, setup } from './helpers'
 
-process.env.DATABASE_PATH = ':memory:'
 process.env.APP_URL = 'http://localhost:8080'
-const database = await import('ajo-kit/database')
-database.connect(':memory:')
-const { db } = await import('../src/data')
-await import('../src/wares')
+const db = await setup()
 const auth = await import('ajo-kit-auth')
 const handler = await import('../src/(app)/account/profile/handler')
 
-const response = () => ({ setHeader: vi.fn() }) as unknown as Response
-const base = (): Request => ({ path: '/account/profile', originalUrl: '/account/profile', method: 'POST', headers: {}, body: {}, params: {}, track: vi.fn() }) as unknown as Request
-const identity = async (req: Request) => { await auth.wares.session()(req, response(), vi.fn()); return req }
-const browser = async (user: number, body: unknown = {}) => {
-	const plain = await auth.session.create(user)
-	const res = response()
-	auth.cookie.write(res, plain)
-	const cookie = String(vi.mocked(res.setHeader).mock.calls[0]![1]).split(';')[0]!
-	return identity({ ...base(), body, headers: { host: 'localhost:8080', cookie } })
-}
+const browser = (user: number, body: unknown = {}) => session(user, { path: '/account/profile', originalUrl: '/account/profile', method: 'POST', headers: { host: 'localhost:8080' }, body, params: {}, track: vi.fn() } as unknown as Request)
 
 let owner: number
 let developer: number
-beforeAll(async () => { await migrate(db()) })
 beforeEach(async () => {
 	await db().deleteFrom('users').execute()
 	owner = (await db().insertInto('users').values({ email: 'owner@profile.test', name: 'Owner', password: null }).returning('id').executeTakeFirstOrThrow()).id
@@ -44,7 +30,7 @@ test('profile reads only the signed-in account and its resolved roles', async ()
 
 test('name update binds the row to the session identity and emits after the write', async () => {
 	const context = { emit: vi.fn() }
-	const result = await handler.actions.name(await browser(developer, { name: '  Changed  ', user: owner }), response(), context)
+	const result = await handler.actions.name(await browser(developer, { name: '  Changed  ', user: owner }), res(), context)
 	expect(result).toEqual({ success: true, name: 'Changed' })
 	expect((await db().selectFrom('users').select('name').where('id', '=', developer).executeTakeFirstOrThrow()).name).toBe('Changed')
 	expect((await db().selectFrom('users').select('name').where('id', '=', owner).executeTakeFirstOrThrow()).name).toBe('Owner')
@@ -53,13 +39,13 @@ test('name update binds the row to the session identity and emits after the writ
 
 test('cookie name mutation requires the configured origin CSRF proof', async () => {
 	const req = await browser(owner, { name: 'Changed' })
-	expect(() => auth.wares.csrf(req, response(), vi.fn())).toThrow()
+	expect(() => auth.wares.csrf(req, res(), vi.fn())).toThrow()
 	req.headers.origin = 'https://foreign.test'
-	expect(() => auth.wares.csrf(req, response(), vi.fn())).toThrow()
+	expect(() => auth.wares.csrf(req, res(), vi.fn())).toThrow()
 	req.headers.origin = 'http://localhost:8080'
 	const next = vi.fn()
-	auth.wares.csrf(req, response(), next)
+	auth.wares.csrf(req, res(), next)
 	expect(next).toHaveBeenCalledOnce()
-	await handler.actions.name(req, response(), { emit: vi.fn() })
+	await handler.actions.name(req, res(), { emit: vi.fn() })
 	expect((await db().selectFrom('users').select('name').where('id', '=', owner).executeTakeFirstOrThrow()).name).toBe('Changed')
 })

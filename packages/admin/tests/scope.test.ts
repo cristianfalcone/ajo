@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { beforeAll, expect, test } from 'vitest'
-import { migrate } from './database'
+import { setup } from './helpers'
 
 const dir = mkdtempSync(join(tmpdir(), 'admin-scope-'))
 const at = (path: string) => { mkdirSync(dirname(join(dir, path)), { recursive: true }); return join(dir, path) }
@@ -119,13 +119,9 @@ writeFileSync(state, [
 	'authorized_key_count\t1', 'growth_occurred\tno', 'filesystem_size_bytes\t1048576', 'reason\t', '',
 ].join('\n'))
 process.env.AJO_ROOT = dir
-process.env.DATABASE_PATH = ':memory:'
 process.env.AJO_TICK_MS = '3600000'
 
-const database = await import('ajo-kit/database')
-database.connect(':memory:')
-const { db } = await import('../src/data')
-await import('../src/wares')
+const db = await setup()
 const { team } = await import('ajo-kit-auth')
 const scope = await import('../src/scope')
 const host = await import('../src/(app)/handler')
@@ -145,8 +141,6 @@ const failure = async (work: Promise<unknown>) => {
 }
 
 beforeAll(async () => {
-	await migrate(db())
-
 	const created = await db()
 		.insertInto('users')
 		.values({ email: 'dev@scope.dev', name: 'Dev', password: null, verified: null })

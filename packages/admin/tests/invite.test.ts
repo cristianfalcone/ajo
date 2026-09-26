@@ -1,23 +1,17 @@
 // The admin's consumption of the auth package's invitations: the bootstrap
-// mints through it, the project migration moves pending rows into it without
-// breaking outstanding claim links, and a team invitation attaches through
-// the team. The invitation mechanics themselves are the package's own suite.
+// mints through it, the project migrations seed the roles it grants, and a
+// team invitation attaches through the team. The invitation mechanics
+// themselves are the package's own suite.
 
-import { createHash, randomBytes } from 'node:crypto'
-import { beforeAll, expect, test, vi } from 'vitest'
-import { migrate } from './database'
+import { expect, test, vi } from 'vitest'
+import * as teams from '../db/migrations/0002_teams'
+import * as invites from '../db/migrations/0003_invites'
+import * as deploy from '../db/migrations/0004_deploy'
+import { setup } from './helpers'
 
-process.env.DATABASE_PATH = ':memory:'
-
-const database = await import('ajo-kit/database')
-database.connect(':memory:')
-const { db } = await import('../src/data')
+const db = await setup()
 const { invite, team } = await import('ajo-kit-auth')
 const wares = await import('../src/wares')
-
-beforeAll(async () => {
-	await migrate(db())
-})
 
 test('bootstrap mints one live Owner invitation and is idempotent', async () => {
 	const output = vi.spyOn(console, 'log').mockImplementation(() => undefined)
@@ -38,60 +32,20 @@ test('bootstrap mints one live Owner invitation and is idempotent', async () => 
 	output.mockRestore()
 })
 
-// The move must not break an outstanding claim link: the token protocol and
-// stored hashes are identical on both sides, so a row copied by 0003_invites
-// keeps redeeming through the package.
-test('the migration carries a pending legacy invitation across, link intact', async () => {
-	const { Kysely, SqliteDialect } = await import('kysely')
-	const { default: Database } = await import('better-sqlite3')
-	const fresh = new Kysely<any>({ dialect: new SqliteDialect({ database: new Database(':memory:') }) })
+// Fresh and existing databases end with the same roles: 0001 seeds them in
+// their final form and 0002-0004 only keep the migration history, so an
+// existing database that replays nothing new keeps its rows. The developer
+// seed is a grant: it must stay exactly operate and deploy.
+test('migrations seed exactly the owner and developer roles, and the history modules change nothing', async () => {
+	const roles = () => db().selectFrom('roles').select(['name', 'abilities']).where('name', 'in', ['owner', 'developer']).orderBy('name').execute()
+	const seeded = [
+		{ name: 'developer', abilities: '["apps:operate","apps:deploy"]' },
+		{ name: 'owner', abilities: '["*"]' },
+	]
+	expect(await roles()).toEqual(seeded)
 
-	// The exact boot replay of a pre-move database: plugin migrations first
-	// (name order), then the project's, stopping short of the move itself.
-	await migrate(fresh, { until: '0002_teams' })
-
-	const plain = 'ajoinv_' + randomBytes(32).toString('base64url')
-	await fresh
-		.insertInto('invitations')
-		.values({
-			id: createHash('sha256').update(plain).digest('hex'),
-			role: 'owner',
-			name: 'Carried Over',
-			team: null,
-			expiry: new Date(Date.now() + 60_000).toISOString(),
-			accepted: null,
-			acceptor: null,
-			revoked: null,
-		})
-		.execute()
-
-	const { up: moved } = await import('../db/migrations/0003_invites')
-	await moved(fresh)
-
-	const carried = await fresh
-		.selectFrom('invites')
-		.select(['id', 'role', 'name', 'email', 'inviter', 'accepted', 'revoked'])
-		.executeTakeFirstOrThrow()
-	expect(carried).toEqual({
-		id: createHash('sha256').update(plain).digest('hex'),
-		role: 'owner',
-		name: 'Carried Over',
-		email: null,
-		inviter: null,
-		accepted: null,
-		revoked: null,
-	})
-
-	// The legacy table is gone — the copy is a move, not a fork.
-	const tables = await fresh
-		.selectFrom('sqlite_master')
-		.select('name')
-		.where('type', '=', 'table')
-		.where('name', '=', 'invitations')
-		.execute()
-	expect(tables).toEqual([])
-
-	await fresh.destroy()
+	for (const migration of [teams, invites, deploy]) await migration.up()
+	expect(await roles()).toEqual(seeded)
 })
 
 // The attachment point is the scope: a team invitation joins the acceptor to

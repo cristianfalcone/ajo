@@ -48,7 +48,7 @@ export const urlOf = (app: string, port: number | undefined, hostname: string | 
 	return port === 8080 ? `https://${hostname}` : `https://${app}.${hostname}`
 }
 
-export type LinkState = 'ready' | 'arriving' | 'unknown'
+type LinkState = 'ready' | 'arriving' | 'unknown'
 
 /**
  * Whether the derived URL serves yet. The claim makes the URL derivable the

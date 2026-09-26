@@ -3,7 +3,7 @@
 // wares.ts computes `party` once at import, so the branches are proven here.
 
 import { expect, test } from 'vitest'
-import { appUrlOf, partyOf } from '../src/wares'
+import { partyOf } from '../src/wares'
 
 const state = (hostname: string) => [
 	'schema\tajo.hostimage.state/v1',
@@ -47,14 +47,6 @@ test('env overrides the projection in both fields, deliberately', () => {
 		rpId: 'drill.example',
 		origins: ['https://drill.example', 'http://localhost:8080'],
 	})
-})
-
-// The kit's origin(req) wants APP_URL in production; the projection supplies
-// it through the same derivation, and the tunnel's localhost never does —
-// the kit already trusts local hosts without it.
-test('a real party yields its https APP_URL, localhost yields none', () => {
-	expect(appUrlOf({ rpId: 'canary.ajo.dev' })).toBe('https://canary.ajo.dev')
-	expect(appUrlOf({ rpId: 'localhost' })).toBeUndefined()
 })
 
 test('a hostname that is not a clean dns name never becomes an rpId', () => {

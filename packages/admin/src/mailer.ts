@@ -9,10 +9,11 @@
 // production nothing is sent and the panel says so; in development the
 // capture transport stands in so the whole machinery runs.
 
-import { env, writeAtomic } from 'ajo-admin-host'
+import { writeAtomic } from 'ajo-admin-host'
 import { configure, deliver } from 'ajo-kit-mail'
 import { capture } from 'ajo-kit-mail/capture'
 import { http } from 'ajo-kit-mail/http'
+import { env } from 'ajo-kit/platform'
 import { DATA, read } from './files'
 import { join } from './path'
 
@@ -26,29 +27,19 @@ export type MailConfig = {
 	to: string
 }
 
-// The full validation boundary is ajo-kit-mail's seal(); this only refuses
-// shapes that could never configure, so a typo reads as "unconfigured" in
-// the panel instead of as a refusal on the first incident.
-// Written with escapes on purpose, like every control-byte regex in this
-// repository: a literal control byte is invisible in a diff.
-const CONTROL = /[\u0000-\u001f\u007f]/
-const text = (value: unknown): value is string =>
-	typeof value === 'string' && value.length > 0 && value.length <= 1024 &&
-	!CONTROL.test(value)
+/** What the panel may see of the channel: label and addresses, never the key. */
+export type Mail = { label: string; from?: string; to?: string }
 
-// Bare addresses only — `alerts@ajo.dev`, never `Ajo <alerts@ajo.dev>`:
-// seal() treats a string sender as a bare address, so a display name here
-// would fail every send. Light on purpose; seal() is the real boundary.
-const address = (value: unknown): value is string =>
-	text(value) && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(value)
+// The Configuration action validates what it writes and ajo-kit-mail's seal()
+// is the delivery boundary; a file missing a field or naming another provider
+// reads as "unconfigured" in the panel instead of failing the first incident.
+const filled = (value: unknown): value is string => typeof value === 'string' && value !== ''
 
 /** Parses the channel configuration, failing closed to undefined. */
 export const parseMailConfig = (raw: string): MailConfig | undefined => {
 	try {
-		const value = JSON.parse(raw) as Record<string, unknown>
-		if (!value || typeof value !== 'object') return undefined
-		if (value.provider !== 'resend') return undefined
-		if (!text(value.key) || !address(value.from) || !address(value.to)) return undefined
+		const value = JSON.parse(raw) as Partial<Record<keyof MailConfig, unknown>> | null
+		if (value?.provider !== 'resend' || !filled(value.key) || !filled(value.from) || !filled(value.to)) return undefined
 		return { provider: 'resend', key: value.key, from: value.from, to: value.to }
 	} catch {
 		return undefined
@@ -70,15 +61,15 @@ const resend = (config: MailConfig) => http({
 	label: 'resend',
 })
 
-type Channel = { label: string; from?: string; to?: string }
-
 let seen: string | symbol | undefined
-let active: Channel = { label: 'unconfigured' }
+let active: Mail = { label: 'unconfigured' }
 
 const NOTHING = Symbol('no file')
 
-/** Reads the configuration and (re)installs the transport when it changed. */
-const arm = (): Channel => {
+/** The channel as the panel may show it: reads the configuration and
+ * (re)installs the transport when it changed. The key never leaves this
+ * module: not masked, not last-four, not at all. */
+export const view = (): Mail => {
 	const raw = read(FILE) ?? NOTHING
 
 	if (raw === seen) return active
@@ -88,38 +79,24 @@ const arm = (): Channel => {
 	if (config) {
 		configure({ transport: resend(config), from: config.from })
 		active = { label: config.provider, from: config.from, to: config.to }
-	} else if (env.get('NODE_ENV') !== 'production') {
+	} else if (env('NODE_ENV') !== 'production') {
 		configure({ transport: capture({ log: true }), from: { address: 'alerts@ajo.test', name: 'Ajo Alerts' } })
 		active = { label: 'capture (dev)', from: 'alerts@ajo.test', to: 'owner@ajo.test' }
 	} else {
 		// No file, or a file that does not parse: nothing is sent, and the
-		// panel wears the label. A wrong key still configures — that failure
+		// panel wears the label. A wrong key still configures; that failure
 		// belongs to delivery, where it comes back classified per send.
 		active = { label: 'unconfigured' }
 	}
 	return active
 }
 
-/** The label the panel shows for the channel. */
-export const channel = () => arm().label
-
-/** What the Configuration screen may show: label and addresses. The key
- * never leaves this module — not masked, not last-four, not at all. */
-export const view = (): { label: string; from?: string; to?: string } => {
-	const current = arm()
-	return {
-		label: current.label,
-		...(current.from !== undefined && { from: current.from }),
-		...(current.to !== undefined && { to: current.to }),
-	}
-}
-
 /**
- * Writes the channel configuration — the panel's hand, behind the
- * config:manage ability. A blank key means "keep the one already
- * configured", so rotating an address never asks the Owner to retype the
- * secret. The candidate must survive parseMailConfig before it lands, the
- * write is staged-then-renamed, and the next send re-arms from the file.
+ * Writes the channel configuration: the panel's hand, behind the
+ * config:manage ability, whose action validates the addresses. A blank key
+ * means "keep the one already configured", so rotating an address never asks
+ * the Owner to retype the secret. The write is staged-then-renamed, and the
+ * next send re-arms from the file.
  */
 export const install = (input: { key?: string; from: string; to: string }): { ok: true } | { ok: false; reason: string } => {
 	let key = input.key
@@ -128,12 +105,8 @@ export const install = (input: { key?: string; from: string; to: string }): { ok
 		key = raw === undefined ? undefined : parseMailConfig(raw)?.key
 	}
 	if (!key) return { ok: false, reason: 'a key is required the first time' }
-	const candidate = `${JSON.stringify({ provider: 'resend', key, from: input.from, to: input.to }, null, '\t')}\n`
-	if (!parseMailConfig(candidate)) {
-		return { ok: false, reason: 'addresses must be bare (alerts@mail.ajo.dev), the key clean' }
-	}
 	try {
-		writeAtomic(FILE, candidate)
+		writeAtomic(FILE, `${JSON.stringify({ provider: 'resend', key, from: input.from, to: input.to }, null, '\t')}\n`)
 	} catch {
 		return { ok: false, reason: 'cannot write the channel file' }
 	}
@@ -143,7 +116,7 @@ export const install = (input: { key?: string; from: string; to: string }): { ok
 
 /** Sends one alert mail. Never throws; the outcome is the caller's to record. */
 export const post = async (subject: string, body: string): Promise<{ ok: boolean; code?: string }> => {
-	const current = arm()
+	const current = view()
 	if (!current.to) return { ok: false, code: 'unconfigured' }
 	const outcome = await deliver({ to: current.to, subject, text: body, kind: 'alert' })
 	return outcome.ok ? { ok: true } : { ok: false, code: outcome.code }

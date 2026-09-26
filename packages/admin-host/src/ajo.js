@@ -4,11 +4,6 @@ import * as ipc from 'runtime:ipc'
 import { createHash } from 'runtime:crypto'
 import { digestFiles } from './digest.js'
 
-export const env = {
-	get: name => app.env(name),
-	set: () => { throw new TypeError('runtime application environment is immutable') },
-}
-
 export const readText = filesystem.readText
 export const stat = filesystem.stat
 export const statfs = filesystem.statfs

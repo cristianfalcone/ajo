@@ -9,7 +9,6 @@ import { TARGET } from './group'
 import type { Projection } from './projection'
 
 export const VERBS = ['start', 'stop', 'restart', 'remove', 'activate', 'update'] as const
-export type Verb = typeof VERBS[number]
 
 export type OpsRecord = Projection<{
 	generated: number

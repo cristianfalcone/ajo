@@ -34,11 +34,6 @@ const byteLimit = options => {
 	return limit
 }
 
-export const env = {
-	get: name => process.env[name],
-	set: (name, value) => { process.env[name] = value },
-}
-
 export const readText = (path, options) => {
 	const limit = byteLimit(options)
 	const value = readFileSync(path)
