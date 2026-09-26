@@ -125,6 +125,38 @@ test('documentation pages render on the server with unique ids and working inter
   }
 })
 
+test('each documented fact is written on one owner page, and commands have one spelling', async () => {
+  const owners: [RegExp, string][] = [
+    [/"artifact": "kit build --compiler ajo-engine-compiler"/, '/docs/engine/run'],
+    [/100 KiB/, '/docs/kit/actions'],
+    [/Authentication required/, '/docs/kit/loaders'],
+    [/The request target/, '/docs/kit/loaders'],
+    [/migrate status/, '/docs/kit/database'],
+    [/Kit refuses any other value on the engine/, '/docs/kit/build'],
+    [/ajo\.origins\/v1/, '/docs/server/host'],
+    [/quickjs-ng-\d/, '/docs/engine/artifact'],
+    [/Source text is stripped/, '/docs/engine/artifact'],
+    [/X-XSRF-TOKEN/, '/docs/packages/auth'],
+    [/FROM scratch/, '/docs/server/deploy'],
+    [/"moduleResolution"/, '/docs/start'],
+    [/On an element\s*On a stateful component/, '/docs/ajo/api'],
+    [/re-entrant/, '/docs/ajo/lifecycle'],
+  ]
+  const entities: Record<string, string> = { quot: '"', lt: '<', gt: '>', amp: '&' }
+  const text = new Map<string, string>()
+  for (const doc of docs) {
+    const html = render(<>{(await page(doc.href))({})}</>)
+    text.set(doc.href, html.replace(/<[^>]+>/g, '').replace(/&(#\d+|\w+);/g, (entity, name) => name[0] === '#' ? String.fromCharCode(+name.slice(1)) : entities[name] ?? entity))
+  }
+  for (const [fact, owner] of owners) {
+    assert.deepEqual([...text].filter(([, words]) => fact.test(words)).map(([href]) => href), [owner], `${fact} is written once, on ${owner}`)
+  }
+  for (const [href, words] of text) {
+    assert.doesNotMatch(words, /\bnpm install\b|\bnpx\b|\bpnpm kit\b/, `${href} spells commands with pnpm and pnpm exec kit`)
+    assert.ok((words.match(/FROM scratch/g) ?? []).length <= 1, `${href} shows one Containerfile`)
+  }
+})
+
 test('the landing and chapters render before JavaScript', () => {
   const landing = render(<Home />)
   assert.doesNotMatch(landing.replace(/<pre[\s\S]*?<\/pre>/g, '').replace(/<[^>]+>/g, ' '), /[—–→↗]/)

@@ -25,21 +25,10 @@ pnpm exec kit deploy --help`} />
     </p>
 
     <H3 id="plugin">What the plugin adds to the build</H3>
-    <p>The plugin carries its own engine metadata, which Kit merges into the App’s compiler descriptor:</p>
-    <Code lang="json" title="node_modules/ajo-kit-server/package.json (excerpt)" code={`{
-  "kit": {
-    "engine": {
-      "env": { "optional": ["AJO_ORIGINS_FILE"] },
-      "fs": { "roots": ["/ajo/origin"] }
-    }
-  }
-}`} />
     <p>
-      The host mounts a read-only directory at <code>/ajo/origin</code> for every App, including Apps without custom
-      domains, and points <code>AJO_ORIGINS_FILE</code> at the origins manifest inside it. This tells the App which
-      request origins are current without changing its canonical <code>APP_URL</code>. Rebuild the App after updating
-      the plugin, and use a host release that provides this mount. To run such an artifact directly on the engine,
-      provide the same directory; <code>kit dev</code> does not need it.
+      The plugin’s own <a href="/docs/kit/build#plugins">engine metadata</a> adds the <code>/ajo/origin</code> root and
+      the optional <code>AJO_ORIGINS_FILE</code> variable to the App’s descriptor, so the App reads the origins manifest
+      the host mounts there; <a href="/docs/server/host#origins">Origins and CSRF</a> describes it.
     </p>
 
     <H2 id="prerequisites">Prerequisites</H2>
@@ -60,31 +49,17 @@ pnpm exec kit deploy --help`} />
     <H2 id="image">Prepare the image</H2>
     <p>
       <code>kit deploy</code> runs Podman build and save. It does not run <code>kit build</code> or compile the App,
-      so seal the production artifact first, with an engine and compiler from the same verified release:
+      so <a href="/docs/engine/run#seal">seal the production artifact</a> first, with an engine and compiler from the
+      same verified release.
     </p>
-    <Code lang="sh" code={`pnpm exec kit build --compiler /absolute/path/to/ajo-engine-compiler`} />
     <p>
       The compiler writes <code>dist/ajo</code>, and the <code>Containerfile</code> must include that artifact and the
       matching engine. A standalone App builds from its own directory. An App inside a workspace builds from the root
       that holds <code>pnpm-workspace.yaml</code>, so its <code>COPY</code> paths are relative to that root.
     </p>
-    <p>For a standalone App, place the engine next to the artifact and make both readable by the container user:</p>
-    <Code lang="sh" code={`mkdir -p runtime
-cp /absolute/path/to/ajo-engine runtime/ajo-engine
-chmod 755 runtime/ajo-engine
-chmod -R a+rX dist/ajo`} />
-    <p>A minimal <code>Containerfile</code> is:</p>
-    <Code lang="text" title="Containerfile" code={`FROM scratch
-COPY runtime/ajo-engine /bin/ajo-engine
-COPY dist/ajo /app
-USER 1000:1000
-ENV NODE_ENV=production
-EXPOSE 8080
-ENTRYPOINT ["/bin/ajo-engine"]
-CMD ["/app"]`} />
     <p>
-      This website uses a fuller version. It gives the artifact to the container user, sets the listen address
-      explicitly and keeps the engine’s ISC and third-party notices, which must accompany a redistributed image:
+      For a standalone App, place the engine and its ISC and third-party notices, which must accompany a redistributed
+      image, next to the artifact:
     </p>
     <Code lang="sh" code={`mkdir -p runtime/notices/licenses
 cp /path/to/ajo-toolchain/node_modules/ajo-engine/bin/ajo-engine runtime/ajo-engine
@@ -102,7 +77,10 @@ ENV PORT=8080
 EXPOSE 8080
 ENTRYPOINT ["/bin/ajo-engine"]
 CMD ["/app"]`} />
-    <p>An allowlist keeps everything else, credentials included, out of the build context:</p>
+    <p>
+      The <code>Containerfile</code> gives the artifact to the container user, runs as that user and sets the listen
+      address explicitly. An allowlist keeps everything else, credentials included, out of the build context:
+    </p>
     <Code lang="text" title=".containerignore" code={`*
 !Containerfile
 !runtime/
@@ -119,7 +97,7 @@ dist/*
       <li>
         <strong>SQLite on disk.</strong> Declare <code>/ajo/data</code> as a filesystem root and
         add <code>ENV AJO_DATA=/ajo/data DATABASE_PATH=notes.sqlite</code>. The host mounts each App’s own persistent
-        data directory at <code>/ajo/data</code>. See <a href="/docs/engine/run#data">the data root</a>.
+        data directory at <code>/ajo/data</code>. See <a href="/docs/kit/database#data-on-disk">Data on disk</a>.
       </li>
       <li>
         <strong>Outbound HTTPS</strong>, for example mail delivery. The engine verifies TLS peers, so copy a verified

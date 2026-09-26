@@ -86,8 +86,9 @@ ajo-engine-compiler [--keep-source] --input <descriptor.json> --output <outdir>`
       Bytecode belongs to one QuickJS-NG build. The manifest’s <code>engine</code> value must equal the runtime’s
       pin, for example <code>quickjs-ng-0.16.1-bc27</code>, or the runtime refuses to start. When you move to a
       runtime with a different pin, seal the App again with the matching compiler. A new upstream tag, a
-      bytecode-affecting configuration change or a change to the runtime modules and exports requires a pin update;
-      fixes within an existing surface do not automatically change it.
+      bytecode-affecting configuration change, or a module or export added to, removed from or renamed in the runtime
+      surface requires a pin update; fixes within an existing surface do not automatically change it. A pin change
+      requires resealing every artifact, and the pin does not uniquely identify a compiled binary.
     </p>
 
     <H3 id="source">Source stripping</H3>

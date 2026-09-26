@@ -48,7 +48,8 @@ export default () => (
     <p>
       Start with the <a href="/docs/start">quick start</a> to build a page that renders server data. Each layer then has
       its own section, from first steps to a complete reference. The packages section covers authentication, mail
-      and the component libraries. Every page links to the repository document it is based on.
+      and the component libraries. Every page after the quick start ends by naming the repository documents it is
+      based on.
     </p>
     <Cards items={[
       ['/docs/start', 'Quick start', 'Create a Kit application and render your first route.'],

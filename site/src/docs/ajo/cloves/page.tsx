@@ -53,7 +53,8 @@ export const pointer = (host: Host) => {
       </li>
       <li>
         <strong>Invalidation goes through <code>host.next(fn)</code></strong>, with the state mutated
-        inside <code>fn</code>. That is safe by design: it does nothing after unmount and never renders re-entrantly.
+        inside <code>fn</code>. That is safe by design, as <a href="/docs/ajo/lifecycle#next-rules">the rules of
+        this.next()</a> show.
       </li>
       <li>
         <strong>The view is a stable reference.</strong> Mutate its fields; never reassign or spread it, which breaks the

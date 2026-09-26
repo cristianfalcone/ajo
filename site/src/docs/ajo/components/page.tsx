@@ -110,9 +110,8 @@ const later = () => this.next(async () => {
 })`} />
     <p>
       An async callback returns its promise. Only the part before its first <code>await</code> is applied to the render
-      that <code>next()</code> performs; changes made after an <code>await</code> need another <code>this.next()</code>. After the component
-      has been removed, <code>next()</code> does nothing, so late callbacks are safe; <a href="/docs/ajo/lifecycle#next-rules">Lifecycle</a> lists
-      the exact rules.
+      that <code>next()</code> performs; changes made after an <code>await</code> need another <code>this.next()</code>.{' '}
+      <a href="/docs/ajo/lifecycle#next-rules">Lifecycle</a> lists the exact rules, including when it does nothing.
     </p>
 
     <H2 id="args">Args in the render loop</H2>
@@ -182,19 +181,10 @@ export const Shelf = stateful(function* ({ title }: Args) {
     </p>
 
     <H3 id="host-or-args">What goes to the host</H3>
-    <p>Written on a stateful component, a few names configure the host. Everything else, children included, becomes an arg.</p>
-    <Table
-      head={['Written as', 'Goes to', 'Effect']}
-      rows={[
-        [<code>key</code>, 'Host', 'Identifies the component among its siblings.'],
-        [<code>memo</code>, 'Host', 'Skips updates from the parent while its value is unchanged.'],
-        [<code>skip</code>, 'Host', 'Ajo leaves the host’s children alone; the component does not render.'],
-        [<code>ref</code>, 'Host', 'Receives the host element, or null when it is removed.'],
-        [<code>set:name</code>, 'Host', 'Assigns a DOM property on the host.'],
-        [<code>attr:name</code>, 'Host', 'Sets an HTML attribute on the host.'],
-        ['Anything else', 'Args', <>Available through the parameter, <code>for…of this</code> and <code>this.next(fn)</code>.</>],
-      ]}
-    />
+    <p>
+      Written on a stateful component, the <a href="/docs/ajo/api#special-attributes">special attributes</a> configure
+      the host. Every other name, children included, is an arg.
+    </p>
     <Code lang="tsx" code={`<Notebook
   title="Travel"                    // arg
   attr:id="travel"                  // host attribute

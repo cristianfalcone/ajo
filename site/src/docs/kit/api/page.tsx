@@ -1,4 +1,4 @@
-import { Cards, Code, H2, H3, Note, Source, Table } from '../../ui'
+import { Cards, Code, H2, H3, Source, Table } from '../../ui'
 
 export default () => (
   <>
@@ -127,27 +127,9 @@ export default {
 
     <H2 id="request">The request</H2>
     <p>
-      Handlers receive the same host-neutral request under <code>kit dev</code> and on the engine. The fields you will
-      use most:
-    </p>
-    <Table
-      head={['Field', 'Contents']}
-      rows={[
-        [<code>method</code>, 'Upper-case HTTP method.'],
-        [<code>path</code>, 'The path without the query string.'],
-        [<code>originalUrl</code>, 'The request target, including the query string.'],
-        [<code>query</code>, 'Query parameters. A repeated key becomes an array of strings.'],
-        [<code>params</code>, 'Values of dynamic segments.'],
-        [<code>headers</code>, 'Request headers with lower-case names.'],
-        [<code>body</code>, <>In actions and API handlers, the parsed JSON body, or <code>{'{}'}</code> when there is none.</>],
-        [<><code>user</code>, <code>session</code>, <code>token</code></>, <>Set by authentication middleware such as <a href="/docs/packages/auth">ajo-kit-auth</a>.</>],
-      ]}
-    />
-    <p>
-      API handlers and page actions parse the body as JSON when its <code>Content-Type</code> is JSON or absent. Other
-      content types are not parsed and leave <code>req.body</code> empty. The limit is 100 KiB: a larger body fails with{' '}
-      <code>413</code> “Content Too Large”, and malformed JSON with <code>422</code> “Invalid content”. Page{' '}
-      <code>GET</code> requests never parse a body.
+      Handlers receive the same host-neutral request as loaders and actions, under <code>kit dev</code> and on the
+      engine; <a href="/docs/kit/loaders#request">Loaders</a> lists its fields, and{' '}
+      <a href="/docs/kit/actions#body">Actions</a> describes how the JSON body is read and limited.
     </p>
 
     <H2 id="helpers">Request helpers</H2>
@@ -167,36 +149,18 @@ export default {
     />
     <p>
       Adding origins does not redirect requests or share cookies, sessions or passkeys between them. Managed origins are
-      covered in <a href="/docs/kit/build#environment">Build and configuration</a>.
+      covered in <a href="/docs/server/host#origins">The host</a>.
     </p>
 
     <H2 id="errors">Errors</H2>
     <p>
-      Throw an HTTP error from any handler, loader, action or middleware. Kit catches it and answers with its status.
-    </p>
-    <Table
-      head={['Class', 'Status', 'Default message']}
-      rows={[
-        [<code>new Failure(status, message)</code>, 'Any', ''],
-        [<code>new Missing(message?)</code>, '404', 'Page not found'],
-        [<code>new Forbidden(message?)</code>, '403', 'Access denied'],
-        [<code>new Denied(message?)</code>, '401', 'Authentication required'],
-        [<code>new Invalid(fields, message?)</code>, '400', <>Validation failed, with per-field messages. <code>parse()</code> from <code>ajo-kit/validate</code> throws it.</>],
-      ]}
-    />
-    <p>
+      Throw the same error classes as in loaders; <a href="/docs/kit/loaders#errors">Loaders</a> lists them and what
+      reaches the client in production.
       Under <code>/api/</code> an error becomes a JSON body such as <code>{'{ "message": "Note not found", "status": 404 }'}</code>,
       plus <code>fields</code> for <code>Invalid</code>. Page requests render the error route instead, or return{' '}
       <code>{'{ "error": … }'}</code> when the client asked for route data. An unmatched <code>/api/</code> path
       answers <code>404</code> in the same JSON shape.
     </p>
-    <Note kind="caution" title="What reaches the client">
-      <p>
-        In production, any status of 500 or above is serialized as “Internal Server Error”. A thrown value that is not a{' '}
-        <code>Failure</code> and ends as a 5xx is also logged on the server. Messages of 4xx errors stay public, so never
-        put secrets or internal details in them. The development server adds the stack trace.
-      </p>
-    </Note>
 
     <H2 id="middleware">Middleware</H2>
     <p>

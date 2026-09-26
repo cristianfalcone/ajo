@@ -54,9 +54,15 @@ export const actions = {
       {' '}<code>400</code>.
     </p>
     <p>
-      Middleware from <code>wares.ts</code> runs before the action, as it does for page loads. Kit parses a JSON body into
-      {' '}<code>req.body</code> first, up to 100 KiB: a larger body fails with <code>413</code> and malformed JSON with
-      {' '}<code>422</code>. Other content types are not parsed.
+      Middleware from <code>wares.ts</code> runs before the action, as it does for page loads.
+    </p>
+
+    <H3 id="body">The request body</H3>
+    <p>
+      Actions and API handlers parse the body into <code>req.body</code> as JSON when its <code>Content-Type</code> is
+      JSON or absent. Other content types are not parsed and leave <code>req.body</code> empty. The limit is 100 KiB: a
+      larger body fails with <code>413</code> “Content Too Large”, and malformed JSON with <code>422</code> “Invalid
+      content”. Page <code>GET</code> requests never parse a body.
     </p>
 
     <H2 id="context">The action context</H2>
@@ -253,19 +259,10 @@ export async function input(req: Request): Promise<Record<string, unknown>> {
     <H2 id="csrf">CSRF and sessions</H2>
     <p>
       Actions run with the visitor’s cookies, so a page on another site must not be able to trigger them. With
-      {' '}<a href="/docs/packages/auth">ajo-kit-auth</a>, add its CSRF middleware after the session middleware in the root
-      {' '}<code>wares.ts</code>, as the starter does:
-    </p>
-    <Code lang="ts" title="src/wares.ts" code={`import type { Middleware } from 'ajo-kit'
-import { wares } from 'ajo-kit-auth'
-
-export default [wares.session(), wares.csrf] satisfies Middleware[]`} />
-    <p>
-      It checks unsafe requests, including actions such as sign-in that run before a session exists, and skips safe
-      methods, bearer-token requests and unauthenticated API requests. A request passes with a signed, session-bound token
-      (the <code>XSRF-TOKEN</code> cookie echoed in an <code>X-XSRF-TOKEN</code> header) or when its <code>Origin</code> or
-      {' '}<code>Referer</code> matches the request’s own origin; anything else fails with <code>403</code>. Browsers send that
-      proof with forms and <code>action()</code> calls from your own pages, so they pass without extra code.
+      {' '}<a href="/docs/packages/auth">ajo-kit-auth</a>, register <code>wares.csrf</code> after{' '}
+      <code>wares.session()</code> in the root <code>wares.ts</code>; forms and <code>action()</code> calls from your own
+      pages then pass without extra code, and <a href="/docs/packages/auth#csrf">CSRF protection</a> explains which
+      requests need proof.
     </p>
     <Note kind="caution">
       <p>

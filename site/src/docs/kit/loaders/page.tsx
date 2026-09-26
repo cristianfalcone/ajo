@@ -179,7 +179,10 @@ export function head(): Head {
     </Note>
 
     <H2 id="errors">Throwing errors</H2>
-    <p>Throw from a loader, <code>head()</code> or an action to stop and answer with a status:</p>
+    <p>
+      Throw from a loader, <code>head()</code>, an action, middleware or an API handler to stop and answer with a
+      status:
+    </p>
     <Table
       head={['Class', 'Status', 'Default message']}
       rows={[
@@ -194,13 +197,16 @@ export function head(): Head {
       All are exported from <code>ajo-kit</code> and extend <code>Failure</code>. Anything else is converted by
       {' '}<code>normalize()</code>: an error with a numeric <code>status</code> or <code>statusCode</code> between 400 and 599
       keeps it, and everything else becomes a 500 that the server logs. The route then renders with <code>error</code>{' '}
-      instead of <code>data</code>, as described in <a href="/docs/kit/routing#errors">Routing</a>.
+      instead of <code>data</code>, as described in <a href="/docs/kit/routing#errors">Routing</a>; under{' '}
+      <code>/api/</code> the error becomes a <a href="/docs/kit/api#errors">JSON body</a>.
     </p>
-    <p>
-      Messages below 500 reach the browser as written, so write them for people. In production, messages of 500 and
-      above are replaced with “Internal Server Error” in JSON responses and in the page state; the
-      {' '}<a href="/docs/kit/routing#errors">caution in Routing</a> explains what that leaves to your layout.
-    </p>
+    <Note kind="caution" title="What reaches the client">
+      <p>
+        Messages below 500 reach the browser as written, so write them for people and never put secrets or internal
+        details in them. In production, messages of 500 and above are replaced with “Internal Server Error” in JSON
+        responses and in the page state. The development server adds the stack trace.
+      </p>
+    </Note>
     <p>
       Loaders do not redirect. A redirect decided before the loaders belongs in middleware: the guards in
       {' '}<a href="/docs/packages/auth">ajo-kit-auth</a> answer a document request with a <code>302</code> and a navigation
@@ -219,7 +225,7 @@ export function head(): Head {
         [<code>params</code>, 'Decoded route parameters, as strings.'],
         [<code>query</code>, 'The parsed query string. A repeated key becomes an array of strings.'],
         [<code>headers</code>, 'Request headers, with lower-case names.'],
-        [<code>body</code>, 'The parsed JSON body, for actions and API handlers.'],
+        [<code>body</code>, <>In actions and API handlers, the parsed JSON body, or <code>{'{}'}</code> when there is none. <a href="/docs/kit/actions#body">Actions</a> describes how it is read.</>],
         [<code>read(limit)</code>, <>Reads the raw body as bytes and fails with <code>413</code> past <code>limit</code> bytes.</>],
         [<code>remoteAddress</code>, <>The peer address. <code>ip(req)</code> resolves the client address, trusting forwarded headers only when <code>TRUST_PROXY</code> is set.</>],
         [<><code>user</code>, <code>session</code>, <code>token</code></>, <>Set by authentication middleware such as <a href="/docs/packages/auth">ajo-kit-auth</a>.</>],

@@ -249,19 +249,6 @@ const Log: Stateful<{ lines: Line[] }> = function* () {
   }
 }`} />
 
-    <H2 id="special-attributes">Special attributes at a glance</H2>
-    <Table
-      head={['Attribute', 'On an element', 'On a stateful component']}
-      rows={[
-        [<code>key</code>, 'Identifies it among its siblings.', 'Identifies the host.'],
-        [<code>memo</code>, 'Skips updates while unchanged.', 'Skips updates from the parent while unchanged.'],
-        [<code>skip</code>, 'Leaves its children alone.', 'Leaves the host’s children alone; the component does not render.'],
-        [<code>ref</code>, 'Receives the element, then null.', 'Receives the host, then null.'],
-        [<code>set:name</code>, 'Assigns a DOM property.', 'Assigns a DOM property on the host.'],
-        [<code>attr:name</code>, 'Not special on elements.', 'Sets an HTML attribute on the host.'],
-      ]}
-    />
-    <p>On a stateless component, all of these are ordinary args.</p>
 
     <Cards items={[
       ['/docs/ajo/components', 'Components', 'Stateless and stateful components, args and the host.'],

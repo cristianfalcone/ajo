@@ -119,7 +119,7 @@ jsx('button', { class: 'save', children: 'Save' }) // the same as <button class=
         [<code>{'[Symbol.iterator]()'}</code>, <code>{'Iterator<TArgs>'}</code>, <>Yields the live args object on every iteration. <code>for…of this</code> uses it.</>],
         [<code>signal</code>, <code>AbortSignal</code>, 'Aborts when the component ends. Each run of the generator gets a new one.'],
         [<code>next</code>, <code>{'(): undefined'}</code>, 'Renders the component again.'],
-        [<code>next</code>, <code>{'<R>(fn: (this: Host, args: TArgs) => R): R'}</code>, <>Calls <code>fn</code> with the current args, renders again and returns what <code>fn</code> returned. Does nothing when the host is not connected or is ending; does not render re-entrantly.</>],
+        [<code>next</code>, <code>{'<R>(fn: (this: Host, args: TArgs) => R): R'}</code>, <>Calls <code>fn</code> with the current args, renders again and returns what <code>fn</code> returned. <a href="/docs/ajo/lifecycle#next-rules">Lifecycle</a> lists its rules.</>],
         [<code>throw</code>, <code>{'(value?: unknown) => void'}</code>, 'Throws value into this component, then into its ancestors, until one catches it; rethrows it if none does.'],
         [<code>return</code>, <code>{'(deep?: boolean) => void'}</code>, <>Ends the generator: <code>finally</code> blocks run and the signal aborts. <code>deep</code> defaults to <code>true</code> and ends stateful descendants too; <code>false</code> ends only this component.</>],
       ]}
@@ -182,8 +182,8 @@ jsx('button', { class: 'save', children: 'Save' }) // the same as <button class=
       ]}
     />
     <p>
-      Component args must be assignable to <code>Args</code>, so declare them with a <code>type</code> alias rather than
-      an <code>interface</code>.
+      Component args must be assignable to <code>Args</code>; <a href="/docs/ajo/components#typescript">TypeScript</a>{' '}
+      shows how to declare them.
     </p>
 
     <Cards items={[

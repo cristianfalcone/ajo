@@ -96,30 +96,11 @@ export default () => (
           'Web subsets',
           'Intl and fetch are bounded subsets. Neither is a claim of standards compliance.',
         ],
-        [
-          'Test networking',
-          'The test suite contains test-only networking arrangements. They are not a production policy and must not become an App-controlled bypass.',
-        ],
       ]}
     />
     <p>
       The release packages carry checksums and a provenance record of their build inputs. These local records do
       not authenticate a publisher or prove reproducible builds; a reviewed provenance contract is planned work.
-    </p>
-
-    <H2 id="evidence">Tests are evidence, not certification</H2>
-    <p>
-      The engine’s verification gates run regression suites, including manifest tampering, HTTP, bindings and
-      lifecycle fixtures, and test262, both with the full parser and as an exact admitted set sealed and run by the
-      parserless profile. Sanitizer runs,
-      consumer acceptance with Ajo Kit and Ajo Server artifacts, and performance measurements are separate checks,
-      recorded when they apply. Each check proves its own scope, and some sanitizer findings in shutdown paths remain
-      open in the <a href="https://github.com/cristianfalcone/ajo-js/blob/main/docs/roadmap.md">roadmap</a>.
-    </p>
-    <p>
-      Neither a historical audit nor a green test run is a permanent security certification. Changes are reviewed by
-      tracing hostile input to its final native operation, reproducing a finding before fixing it and recording any
-      residual explicitly.
     </p>
 
     <Cards items={[

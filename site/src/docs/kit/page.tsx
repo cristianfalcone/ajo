@@ -27,7 +27,7 @@ export default () => (
     <Table
       head={['Path', 'Purpose']}
       rows={[
-        [<code>package.json</code>, <>Declares <code>"type": "module"</code>, the <code>kit</code> scripts and the dependencies. An optional <code>kit.engine</code> block declares what the engine may access.</>],
+        [<code>package.json</code>, <>Declares <code>"type": "module"</code>, the <code>kit</code> scripts and the dependencies. An optional <a href="/docs/kit/build#engine-config"><code>kit.engine</code> block</a> declares what the engine may access.</>],
         [<code>pnpm-workspace.yaml</code>, <>Allows the install scripts of dependencies such as <code>better-sqlite3</code> and <code>esbuild</code>.</>],
         [<code>vite.config.ts</code>, <>Registers the <code>kit()</code> Vite plugin.</>],
         [<code>tsconfig.json</code>, 'Compiles JSX to Ajo and type-checks the project.'],
@@ -38,93 +38,20 @@ export default () => (
         [<><code>.ajo/</code>, <code>dist/ajo</code></>, <>Build output: the staged engine inputs and the sealed artifact. Keep both out of version control.</>],
       ]}
     />
-
-    <H2 id="package">package.json</H2>
     <p>
-      The package must be an ES module. Pin exact versions; <code>ajo-kit</code> declares <code>ajo</code> and{' '}
-      <code>vite</code> as peer dependencies.
+      The <a href="/docs/start#project">quick start</a> writes each of these files. Pin exact versions;{' '}
+      <code>ajo-kit</code> declares <code>ajo</code> and <code>vite</code> as peer dependencies. The plugins that{' '}
+      <code>kit()</code> registers, and their options, are described in <a href="/docs/kit/build#vite">Build and
+      configuration</a>.
     </p>
-    <Code lang="json" title="package.json" code={`{
-  "name": "notes",
-  "private": true,
-  "type": "module",
-  "scripts": {
-    "dev": "kit dev",
-    "build": "kit build",
-    "artifact": "kit build --compiler ajo-engine-compiler"
-  },
-  "dependencies": {
-    "ajo": "0.1.35",
-    "ajo-kit": "0.3.2"
-  },
-  "devDependencies": {
-    "@types/node": "25.9.3",
-    "typescript": "6.0.3",
-    "vite": "8.0.16"
-  },
-  "engines": {
-    "node": ">=22.18.0"
-  }
-}`} />
     <p>
-      The <code>artifact</code> script needs the <code>ajo-engine-compiler</code> package, which is installed separately
-      on a supported Linux host; <a href="/docs/engine/run">Seal and run</a> covers it. An application that keeps SQLite
-      files on disk also declares its data directory under <code>kit.engine</code>, as described
-      in <a href="/docs/kit/build">Build and configuration</a>.
+      If you import modules with absolute <code>/src/…</code> paths, also add{' '}
+      <code>{'"paths": { "/src/*": ["./src/*"] }'}</code> to <code>tsconfig.json</code> so TypeScript resolves them the way
+      Vite does.
     </p>
-
-    <H2 id="vite">vite.config.ts</H2>
-    <Code lang="ts" title="vite.config.ts" code={`import { defineConfig } from 'vite'
-import { kit } from 'ajo-kit/vite'
-
-export default defineConfig({
-  // The client entry imports a virtual route graph; keep it in Vite's plugin pipeline.
-  optimizeDeps: { exclude: ['ajo-kit/client'] },
-  plugins: [...kit()],
-})`} />
-    <p>
-      <code>kit()</code> returns a list of plugins. Together they generate the route and handler registries from
-      {' '}<code>src</code>, resolve the <code>@kit</code> aliases, keep <code>handler</code> and <code>wares</code> modules
-      (and server-only plugin packages) out of the browser bundle, and give pages and layouts hot updates. Its
-      {' '}<code>css</code> and <code>guard</code> options are described in <a href="/docs/kit/build">Build and configuration</a>.
-    </p>
-
-    <H2 id="typescript">tsconfig.json</H2>
-    <p>
-      JSX compiles through Ajo’s automatic runtime. If you import modules with absolute <code>/src/…</code> paths, also
-      add <code>{'"paths": { "/src/*": ["./src/*"] }'}</code> so TypeScript resolves them the way Vite does.
-    </p>
-    <Code lang="json" title="tsconfig.json" code={`{
-  "compilerOptions": {
-    "target": "ESNext",
-    "lib": ["ESNext", "DOM"],
-    "types": ["node", "vite/client"],
-    "module": "ESNext",
-    "moduleResolution": "bundler",
-    "allowImportingTsExtensions": true,
-    "isolatedModules": true,
-    "noEmit": true,
-    "strict": true,
-    "jsx": "react-jsx",
-    "jsxImportSource": "ajo"
-  },
-  "exclude": ["node_modules", "dist", ".ajo"]
-}`} />
 
     <H2 id="document">index.html</H2>
-    <Code lang="html" title="index.html" code={`<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <!-- ssr:head -->
-</head>
-<body>
-  <!-- ssr:data -->
-  <div id="root"><!-- ssr:root --></div>
-  <script src="/src/client" type="module"></script>
-</body>
-</html>`} />
+    <p>The document template has three slots that Kit fills on every server render:</p>
     <Table
       head={['Slot', 'Filled with']}
       rows={[
@@ -136,7 +63,7 @@ export default defineConfig({
     <p>
       <code>/src/client</code> is an alias for <code>ajo-kit/client</code>, so the application has no client entry file
       of its own. Once the client has started it sets <code>data-ajo-ready="true"</code> on the <code>html</code> element,
-      which browser tests can wait for. <code>kit dev</code> falls back to this same document when
+      which browser tests can wait for. <code>kit dev</code> falls back to the quick start’s document when
       {' '}<code>index.html</code> is missing; <code>kit build</code> needs the file.
     </p>
     <Note kind="tip">
@@ -212,17 +139,11 @@ pnpm dev`} />
       rows={[
         [<code>kit dev</code>, 'Starts the development server: Vite in middleware mode with server rendering. If the port is taken, it tries the next one.', <><code>-p, --port</code>, default <code>5173</code></>],
         [<code>kit build</code>, <>Builds the client, the closed server graph and the compiled migrations into <code>.ajo/</code>, and writes the <code>.ajo/compiler.json</code> descriptor. Without <code>--compiler</code> it prints the sealing command.</>, <><code>--compiler &lt;path&gt;</code> runs that <code>ajo-engine-compiler</code> executable and writes the sealed artifact to <code>dist/ajo</code>, replacing any previous one.</>],
-        [<code>kit migrate up</code>, 'Runs every pending migration, from installed plugins and from the project.', <><code>-d, --database</code>, default <code>./database.sqlite</code></>],
-        [<code>kit migrate down</code>, 'Rolls back the latest executed migration.', <code>-d, --database</code>],
-        [<code>kit migrate status</code>, 'Lists migrations and marks the executed ones.', <code>-d, --database</code>],
-        [<code>kit migrate create &lt;name&gt;</code>, <>Creates the next numbered file in <code>db/migrations</code>, such as <code>0002_tags.ts</code>, with empty <code>up()</code> and <code>down()</code>.</>, ''],
+        [<code>kit migrate</code>, <>Creates, runs, rolls back and lists migrations; <a href="/docs/kit/database#migrations">Database</a> covers its subcommands.</>, <><code>-d, --database</code>, default <code>./database.sqlite</code></>],
         [<code>kit seed</code>, <>Imports each <code>db/seeds/*.ts</code> file in name order and calls its exported <code>seed(db)</code>.</>, <code>-d, --database</code>],
       ]}
     />
-    <Code lang="sh" code={`pnpm exec kit dev -p 3000
-pnpm exec kit migrate create tags
-pnpm exec kit migrate up
-pnpm exec kit migrate status --database ./scratch.sqlite`} />
+    <Code lang="sh" code={`pnpm exec kit dev -p 3000`} />
     <p>
       The migrations folder is always <code>db/migrations</code> and the seeds folder is always <code>db/seeds</code>,
       relative to the directory where you run the command. Every build rejects Node built-ins and any other import

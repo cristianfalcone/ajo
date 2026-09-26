@@ -1,5 +1,5 @@
 import { Art } from '../../components/art'
-import { Cards, Code, H2, H3, Note, Source, Steps, Table } from '../ui'
+import { Cards, H2, Note, Source, Steps, Table } from '../ui'
 
 export default () => (
   <>
@@ -34,7 +34,14 @@ export default () => (
     <p>
       Both are static PIE executables linked with musl. They have no installation scripts, downloaders or runtime npm
       dependencies, and the installed binary runs without Node. Always use the same version of both packages: the
-      runtime only loads bytecode written for its own engine pin, described <a href="#pin">below</a>.
+      runtime only loads bytecode written for its own <a href="/docs/engine/artifact#pin">engine pin</a>, which
+      the <code>PIN</code> file in each package names.
+    </p>
+    <p>
+      Each package also carries <code>SHA256SUMS</code> and <code>PROVENANCE.json</code>, which identify its contents
+      and recorded build inputs. These local records do not authenticate a publisher or prove reproducible builds.
+      Ajo-authored code is ISC licensed; linked third-party code keeps the licenses and notices listed
+      in <code>THIRD_PARTY.md</code> and <code>licenses/</code>.
     </p>
     <Note>
       <p>
@@ -95,11 +102,9 @@ export default () => (
         </p>
       </li>
     </Steps>
-    <p>For a notes application, the whole path is two commands on a verified Linux host:</p>
-    <Code lang="sh" code={`pnpm exec kit build --compiler /path/to/ajo-engine-compiler
-NODE_ENV=production APP_URL=http://localhost:8080 /path/to/ajo-engine dist/ajo`} />
     <p>
-      <a href="/docs/engine/run">Seal and run</a> covers installation, environment and data in detail.
+      On a verified Linux host the whole path is two commands, <code>kit build --compiler</code> and{' '}
+      <code>ajo-engine dist/ajo</code>; <a href="/docs/engine/run">Seal and run</a> walks through them.
     </p>
 
     <H2 id="capabilities">What an application can use</H2>
@@ -147,37 +152,9 @@ NODE_ENV=production APP_URL=http://localhost:8080 /path/to/ajo-engine dist/ajo`}
 
     <H2 id="status">Pre-release status</H2>
     <p>
-      <code>ajo-engine</code> and <code>ajo-engine-compiler</code> 0.1.0 are pre-release. What exists today: the
-      parserless runtime and matching compiler, the precompiled prelude, sealed artifacts with capability and
-      feature evidence, the native HTTP, fetch, filesystem, IPC, SQLite and crypto modules, Kit integration, and the
-      Ajo Server administration and backup workloads, which run only on the engine.
-    </p>
-    <p>
-      Changes to the artifact format or to the runtime modules still require coordinated compiler and runtime pins
-      and updates to their consumers. Open items, such as sanitizer findings in shutdown paths and a
-      provenance contract for releases, are tracked in the
+      Both packages are pre-release: changes to the artifact format or the runtime modules still need coordinated
+      compiler and runtime pins, and open items are tracked in the
       public <a href="https://github.com/cristianfalcone/ajo-js/blob/main/docs/roadmap.md">roadmap</a>.
-    </p>
-
-    <H3 id="pin">The engine pin</H3>
-    <p>
-      Bytecode is specific to one QuickJS-NG build. Each artifact records the exact engine pin it was compiled for,
-      for example <code>quickjs-ng-0.16.1-bc27</code>, and the runtime refuses to start an artifact with any other
-      pin. The <code>PIN</code> file in each package names it.
-    </p>
-    <ul>
-      <li>
-        A new upstream tag, a bytecode-affecting configuration change, or a module or export added to, removed from
-        or renamed in the runtime surface requires a new pin.
-      </li>
-      <li>Fixes within an existing surface do not automatically change the pin.</li>
-      <li>A pin change requires resealing every artifact. The pin does not uniquely identify a compiled binary.</li>
-    </ul>
-    <p>
-      Each package also carries <code>SHA256SUMS</code> and <code>PROVENANCE.json</code>, which identify its contents
-      and recorded build inputs. These local records do not authenticate a publisher or prove reproducible builds.
-      Ajo-authored code is ISC licensed; linked third-party code keeps the licenses and notices listed
-      in <code>THIRD_PARTY.md</code> and <code>licenses/</code>.
     </p>
 
     <Cards items={[

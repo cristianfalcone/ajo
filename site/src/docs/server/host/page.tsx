@@ -105,17 +105,26 @@ export default () => (
 
     <H3 id="origins">Origins and CSRF</H3>
     <p>
-      The host mounts the App’s origin directory read-only at <code>/ajo/origin</code> and
-      sets <code>AJO_ORIGINS_FILE=/ajo/origin/origins.json</code>. The manifest holds the generated address and every
-      verified alias, including the canonical <code>APP_URL</code>. The App admits the direct Host header against
-      this list before it serves routes or assets.
+      For every App, including Apps without custom domains, the host mounts the App’s origin directory read-only at{' '}
+      <code>/ajo/origin</code> and sets <code>AJO_ORIGINS_FILE=/ajo/origin/origins.json</code>. The file is
+      an <code>ajo.origins/v1</code> manifest of one to nine unique HTTPS origins: the generated address and every
+      verified alias, including the canonical <code>APP_URL</code>, which must then be an exact HTTPS origin without
+      path, port or credentials. The App admits the direct Host header against this list before it serves routes or
+      assets, and its responses carry <code>X-Ajo-Origins: v1</code>.
+    </p>
+    <p>
+      <code>ajo-kit-server</code> declares the <code>/ajo/origin</code> root and the variable, so its Apps read the
+      manifest; rebuild the App after updating the plugin, and use a host release that provides this mount. To run such
+      an artifact directly on the engine, provide the same directory; <code>kit dev</code> does not need it.
     </p>
     <ul>
       <li>Browser writes must match the address currently in use, so two admitted aliases do not allow cross-alias CSRF.</li>
       <li>Forwarded headers do not expand the list.</li>
       <li>
-        Links the App generates still use <code>APP_URL</code>. Cookies and the passkey relying-party scope are not
-        broadened by adding a domain, so a session does not transfer to an unrelated domain.
+        Links the App generates still use <code>APP_URL</code>: <code>origin(req)</code> stays canonical, while{' '}
+        <code>requestOrigin(req)</code> returns the alias the visitor used. Aliases do not redirect, and cookies, sessions
+        and the passkey relying-party scope are not broadened by adding a domain, so a session does not transfer to an
+        unrelated domain.
       </li>
       <li>
         The acknowledgement the host checks during activation identifies runtime support. It is not cryptographic

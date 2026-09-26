@@ -16,7 +16,10 @@ export default () => (
     <H2 id="project">Create the project</H2>
     <Steps>
       <li>
-        <p>Create a directory and a <code>package.json</code> for an ES module with two commands.</p>
+        <p>
+          Create a directory and a <code>package.json</code> for an ES module with two commands and the Node version it
+          needs.
+        </p>
         <Code lang="sh" code={`mkdir hello-ajo && cd hello-ajo`} />
         <Code lang="json" title="package.json" code={`{
   "name": "hello-ajo",
@@ -25,6 +28,9 @@ export default () => (
   "scripts": {
     "dev": "kit dev",
     "build": "kit build"
+  },
+  "engines": {
+    "node": ">=22.18.0"
   }
 }`} />
       </li>
@@ -70,7 +76,8 @@ export default defineConfig({
     "strict": true,
     "jsx": "react-jsx",
     "jsxImportSource": "ajo"
-  }
+  },
+  "exclude": ["node_modules", "dist", ".ajo"]
 }`} />
       </li>
       <li>

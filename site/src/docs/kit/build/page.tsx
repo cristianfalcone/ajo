@@ -1,4 +1,4 @@
-import { Cards, Code, H2, H3, Note, Source, Table } from '../../ui'
+import { Cards, Code, H2, Source, Table } from '../../ui'
 
 export default () => (
   <>
@@ -36,23 +36,9 @@ compiler.json         the descriptor for ajo-engine-compiler`} />
       </li>
     </ul>
     <p>
-      Without options, <code>kit build</code> ends by printing the command that seals the staging tree:
-    </p>
-    <Code lang="sh" code={`ajo-engine-compiler --input .ajo/compiler.json --output dist/ajo`} />
-    <p>
-      With <code>--compiler &lt;path&gt;</code> it removes any previous <code>dist/ajo</code> and runs the given compiler
-      executable with those arguments. The official starter keeps this as a script, where the installed binary name
-      resolves.
-    </p>
-    <Code lang="json" title="package.json" code={`{
-  "scripts": {
-    "build": "kit build",
-    "artifact": "kit build --compiler ajo-engine-compiler"
-  }
-}`} />
-    <p>
-      The compiler and engine are native Linux x64 tools. <a href="/docs/engine/run">Seal and run</a> covers
-      installing them and running <code>dist/ajo</code>.
+      Without options, <code>kit build</code> ends by printing the command that seals the staging tree; with{' '}
+      <code>--compiler &lt;path&gt;</code> it runs that compiler itself. <a href="/docs/engine/run#seal">Seal and
+      run</a> covers installing the native tools, sealing and running <code>dist/ajo</code>.
     </p>
 
     <H2 id="descriptor">The descriptor</H2>
@@ -181,9 +167,8 @@ compiler.json         the descriptor for ajo-engine-compiler`} />
     <p>
       That is how <code>ajo-kit-server</code> adds <code>kit deploy</code> and the managed origin file. When the combined
       declaration names both <code>AJO_ORIGINS_FILE</code> and the <code>/ajo/origin</code> root, the build loads Kit’s
-      reader for that file; other applications never load it. The Ajo Server host provides <code>/ajo/origin</code> as a
-      read-only mount, even for an App without custom domains. To run such an artifact directly on the engine, provide
-      the same mount.
+      reader for that file; other applications never load it. <a href="/docs/server/host#origins">Origins and CSRF</a>{' '}
+      describes that mount.
     </p>
 
     <H2 id="vite">Vite API</H2>
@@ -244,35 +229,23 @@ const port = await listen(app, 4173, { strict: true })`} />
     <Table
       head={['Variable', 'Meaning']}
       rows={[
-        [<code>NODE_ENV</code>, <>Must be <code>production</code>.</>],
+        [<code>NODE_ENV</code>, <>Required. Must be <code>production</code>; Kit refuses any other value on the engine.</>],
         [<code>APP_URL</code>, <>Required. The public origin as an absolute http or https URL; <code>origin(req)</code> builds canonical links from it.</>],
-        [<code>APP_SECRET</code>, <>Required when the server includes <code>ajo-kit-auth</code>. Use a random value of at least 32 characters.</>],
+        [<code>APP_SECRET</code>, <>Required when the server includes <code>ajo-kit-auth</code>. Use a random value of at least 32 characters; production refuses a missing, short or placeholder value.</>],
         [<><code>AJO_DATA</code>, <code>DATABASE_PATH</code></>, <>The data directory and a database file relative to it; see <a href="/docs/kit/database#data-on-disk">Data on disk</a>.</>],
-        [<><code>HOST</code>, <code>PORT</code></>, <>The listen address, <code>0.0.0.0</code> and <code>8080</code> by default.</>],
+        [<><code>HOST</code>, <code>PORT</code></>, <>The listen address: a hostname or numeric IP, <code>0.0.0.0</code> by default, and a port from 1 to 65535, <code>8080</code> by default.</>],
         [<code>TRUST_PROXY</code>, <><code>1</code> or <code>true</code> to trust <code>X-Forwarded-For</code> and <code>X-Forwarded-Proto</code> from your proxy.</>],
         [<code>AJO_TIMING</code>, <>Any value other than empty, <code>0</code>, <code>false</code> or <code>off</code> adds <code>Server-Timing</code> and <code>X-Ajo-Bytes</code> headers and route timing logs.</>],
-        [<code>AJO_ORIGINS_FILE</code>, <>Set by the host for managed origins; it must be <code>/ajo/origin/origins.json</code>.</>],
+        [<code>AJO_ORIGINS_FILE</code>, <>Set by the host for <a href="/docs/server/host#origins">managed origins</a>; it must be <code>/ajo/origin/origins.json</code>.</>],
       ]}
     />
     <p>
       The engine checks the <code>Host</code> of every request before it serves assets or routes. Without managed
       origins the host must be <code>APP_URL</code>’s; anything else receives <code>421 Misdirected Request</code>.
-      Point <code>APP_URL</code> at the exact address clients use, including when you run the artifact locally.
+      Point <code>APP_URL</code> at the exact address clients use, including when you run the artifact locally. With
+      managed origins, any host in the manifest is admitted; see <a href="/docs/server/host#origins">Origins and
+      CSRF</a>.
     </p>
-    <H3 id="managed-origins">Managed origins</H3>
-    <p>
-      An Ajo Server host can serve one App on several domains. It writes an <code>ajo.origins/v1</code> manifest of one
-      to nine unique HTTPS origins to <code>/ajo/origin/origins.json</code> and sets <code>AJO_ORIGINS_FILE</code>. Then{' '}
-      <code>APP_URL</code> must be an exact HTTPS origin, without path, port or credentials, and must appear in that list.
-      Requests for any listed host are admitted, and responses carry <code>X-Ajo-Origins: v1</code>.
-    </p>
-    <Note kind="note" title="Aliases stay separate">
-      <p>
-        <code>origin(req)</code> keeps producing canonical links from <code>APP_URL</code>, while{' '}
-        <code>requestOrigin(req)</code> returns the alias the visitor used. Aliases do not redirect, and cookies, sessions
-        and passkey registrations are not shared between them.
-      </p>
-    </Note>
 
     <Cards items={[
       ['/docs/engine/run', 'Seal and run', 'Install the native pair, seal the build and run it.'],

@@ -73,9 +73,10 @@ export default [wares.session(), wares.csrf] satisfies Middleware[]`} />
       <li>
         <p>
           Run the migrations. The package declares <code>kit.migrations</code>, so <code>kit migrate</code> discovers
-          them next to your own and creates the auth, passkey, team and invitation tables.
+          them <a href="/docs/kit/database#sources">next to your own</a> and creates the auth, passkey, team and
+          invitation tables.
         </p>
-        <Code lang="sh" code={`kit migrate up`} />
+        <Code lang="sh" code={`pnpm exec kit migrate up`} />
       </li>
       <li>
         <p>

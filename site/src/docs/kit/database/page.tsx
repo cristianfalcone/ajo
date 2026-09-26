@@ -116,7 +116,7 @@ export const actions = {
     <Steps>
       <li>
         <p>Create the next file. Kit picks the number and turns the name into lowercase words joined by underscores.</p>
-        <Code lang="sh" code={`pnpm kit migrate create notes`} />
+        <Code lang="sh" code={`pnpm exec kit migrate create notes`} />
       </li>
       <li>
         <p>Write both directions.</p>
@@ -139,8 +139,8 @@ export async function down(db: Kysely<any>): Promise<void> {
       </li>
       <li>
         <p>Apply it, and check what has run.</p>
-        <Code lang="sh" code={`pnpm kit migrate up
-pnpm kit migrate status`} />
+        <Code lang="sh" code={`pnpm exec kit migrate up
+pnpm exec kit migrate status`} />
       </li>
     </Steps>
     <Table
@@ -155,7 +155,7 @@ pnpm kit migrate status`} />
     <p>
       <code>up</code>, <code>down</code> and <code>status</code> use <code>./database.sqlite</code> unless you pass{' '}
       <code>-d</code> or <code>--database</code>. They do not read <code>DATABASE_PATH</code>, so if your application
-      uses another file, pass the same path: <code>pnpm kit migrate up -d ./notes.sqlite</code>.
+      uses another file, pass the same path: <code>pnpm exec kit migrate up -d ./notes.sqlite</code>.
     </p>
     <ul>
       <li>
@@ -247,6 +247,9 @@ export async function seed(db: Kysely<Database>) {
       relative <code>DATABASE_PATH</code> such as <code>notes.sqlite</code>. The file then lives at{' '}
       <code>/ajo/data/notes.sqlite</code>.
     </p>
+    <Code lang="sh" code={`NODE_ENV=production APP_URL=http://localhost:8080 \\
+AJO_DATA=/ajo/data DATABASE_PATH=notes.sqlite \\
+  /path/to/ajo-toolchain/node_modules/.bin/ajo-engine dist/ajo`} />
     <ul>
       <li>
         The data path must sit inside a declared root. Setting <code>AJO_DATA</code> alone grants nothing.
@@ -258,7 +261,11 @@ export async function seed(db: Kysely<Database>) {
       </li>
       <li>
         When the build uses the database, the artifact requires a data root, and the engine refuses to start without
-        an available <code>AJO_DATA</code>.
+        an available <code>AJO_DATA</code>. Every declared root must be valid and available at startup.
+      </li>
+      <li>
+        Roots are absolute paths. Create them inside a disposable container or virtual machine rather than on a shared
+        workstation.
       </li>
       <li>
         When the application uses the database, the engine connects to <code>DATABASE_PATH</code> (default{' '}
@@ -269,7 +276,7 @@ export async function seed(db: Kysely<Database>) {
     </ul>
     <p>
       <a href="/docs/kit/build#engine-config">Build and configuration</a> lists every <code>kit.engine</code> field, and{' '}
-      <a href="/docs/engine/run">Seal and run</a> shows the full engine command.
+      <a href="/docs/engine/run">Seal and run</a> covers sealing and running the App.
     </p>
 
     <H2 id="backups">Backups</H2>

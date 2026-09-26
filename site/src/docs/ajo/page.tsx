@@ -15,8 +15,6 @@ export default () => (
 
     <H2 id="install">Install the package</H2>
     <p>Ajo is a single package with no runtime dependencies.</p>
-    <Code lang="sh" code={`npm install ajo@0.1.35`} />
-    <p>Or, with pnpm:</p>
     <Code lang="sh" code={`pnpm add ajo@0.1.35`} />
     <p>You import from the first three entry points; your build tool imports the JSX runtime.</p>
     <Table

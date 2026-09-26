@@ -131,21 +131,19 @@ export default () => (
 
     <H2 id="status">Status and release limits</H2>
     <p>
-      The project has working builds, deployments and recovery tests. It has no supported release service and no
-      automated host replacement. DigitalOcean is the current image target; support for another provider waits
-      until a second provider can demonstrate the same host contract. A successful test run is evidence for that
-      test’s scope, not a production-readiness claim, and existing deployments are not a public release channel.
+      You can build a host image, deploy Apps to it and back up their data, but there is no supported release service
+      and no automated host replacement. DigitalOcean is the only image target today.
     </p>
     <Table
       head={['Area', 'Where it stands']}
       rows={[
-        ['Token deployment for external developers', 'Partial. Passed local and temporary live acceptance; a first human developer’s own environment remains a separate checkpoint.'],
-        ['Backup and recovery', 'Partial. Mechanisms exist; supported packaging for the coordinator and a complete host-loss drill remain.'],
-        ['Release for other operators', 'Partial. A durable signing identity and distribution of verified images are not established.'],
-        ['Host provisioning', 'Planned. Image import, Droplet creation and DNS are manual steps.'],
-        ['Safe host replacement', 'Planned. It requires complete recovery evidence first.'],
-        ['Unattended operation', 'Partial. Automatic TLS renewal has not yet been observed on a long-lived host.'],
-        ['Development platforms', 'Deferred. Podman and SSH behavior on Windows and macOS is not verified.'],
+        ['Token deployment for external developers', 'Partial. It works, but is not yet proven outside the maintainer’s environments.'],
+        ['Backup and recovery', 'Partial. You can archive App data on the host and restore it, or upload encrypted snapshots; the backup coordinator has no supported packaging yet, and recovery from a lost host is unproven.'],
+        ['Release for other operators', 'Partial. You cannot yet obtain signed, verified host images.'],
+        ['Host provisioning', 'Planned. You import the image, create the Droplet and set up DNS by hand.'],
+        ['Safe host replacement', 'Planned. You cannot yet replace a host safely.'],
+        ['Unattended operation', 'Partial. TLS renewal is automatic but unproven on a long-lived host.'],
+        ['Development platforms', 'Deferred. Deploying from Windows or macOS with Podman and SSH is not verified.'],
       ]}
     />
     <Note kind="caution" title="Before relying on an App’s data">

@@ -205,17 +205,10 @@ export default Root`} />
     <H2 id="errors">Errors and missing pages</H2>
     <p>
       When a route fails, components receive <code>error</code> in place of <code>data</code>. It carries a
-      {' '}<code>status</code> and a <code>message</code>.
+      {' '}<code>status</code> and a <code>message</code>: the status of an error thrown by a loader, <code>head()</code>{' '}
+      or middleware (<a href="/docs/kit/loaders#errors">Loaders</a> lists the classes and statuses), <code>404</code>{' '}
+      when no page matches the URL, or <code>500</code> when the navigation request fails in the browser.
     </p>
-    <Table
-      head={['Cause', 'Status']}
-      rows={[
-        [<>A loader, <code>head()</code> or middleware throws <code>Missing</code>, <code>Forbidden</code>, <code>Denied</code>, <code>Invalid</code> or <code>Failure</code></>, <>404, 403, 401, 400, or the status given to <code>Failure</code></>],
-        ['Any other thrown error', <>Its <code>status</code> or <code>statusCode</code> when that is between 400 and 599; otherwise 500</>],
-        ['No page matches the URL', '404'],
-        ['The navigation request fails in the browser', '500'],
-      ]}
-    />
     <p>
       On a document request the server renders the root layout with <code>error</code>, leaves the page empty, and
       responds with the error’s status. On a client navigation the matched route’s layouts and page all receive
@@ -243,9 +236,8 @@ export default Problem`} />
     </p>
     <Note kind="caution" title="Server errors">
       <p>
-        Show a fixed message for statuses of 500 and above. In production Kit replaces those messages with
-        “Internal Server Error” in JSON responses and in the page state, but the server render passes the original error
-        to your layout.
+        Show a fixed message for statuses of 500 and above. Production masks those messages in JSON responses and in
+        the page state, but the server render passes the original error to your layout.
       </p>
     </Note>
 

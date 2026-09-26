@@ -27,52 +27,19 @@ pnpm build
 
 `pnpm test:browser` checks a running server at `http://127.0.0.1:5173` with Playwright: every route, 404s, DOM persistence across client navigation, keyboard search, the live landing component, the persisted theme, the phone menu, overflow and the skip link. Set `AJO_SITE_URL` for another origin and `AJO_SITE_EVIDENCE` for a result directory. Point `AJO_BROWSER_CDP` at a Chrome DevTools endpoint, or `AJO_BROWSER_STATE` at a private JSON file with a Playwright `wsEndpoint`, to use an existing browser; neither is part of the project.
 
-## Build and run the native artifact
+## Build, seal and deploy
 
-`pnpm build` prepares `.ajo/compiler.json`, the closed server graph and client assets. It does not run a production Node server.
+`pnpm build` prepares `.ajo/compiler.json`, the closed server graph and client assets. It does not run a production Node server. Sealing, running and packaging follow the public guides, which this repository applies as written:
 
-On a verified Linux x64 host, install the matching public native pair in a separate toolchain directory:
+- [Seal and run](https://ajo.dev/docs/engine/run): install the native pair in a separate toolchain directory on a verified Linux x64 host (it is deliberately not a dependency of this website), then `pnpm exec kit build --compiler /path/to/ajo-toolchain/node_modules/.bin/ajo-engine-compiler`. `pnpm artifact` is the same build when `ajo-engine-compiler` is on PATH.
+- [Deploy an App](https://ajo.dev/docs/server/deploy): copy the engine and its notices into `runtime/`; the `Containerfile` and the `.containerignore` allowlist at the root of this repository are the ones that guide shows.
 
-```sh
-mkdir -p /path/to/ajo-toolchain
-cd /path/to/ajo-toolchain
-npm install --save-dev --save-exact ajo-engine@0.1.0 ajo-engine-compiler@0.1.0
-```
+Values specific to this site:
 
-The native pair is deliberately not a mandatory dependency of this website's UI development environment. Check the package platform matrix before choosing a native build host. Back in the website directory:
-
-```sh
-pnpm exec kit build --compiler /path/to/ajo-toolchain/node_modules/.bin/ajo-engine-compiler
-NODE_ENV=production HOST=127.0.0.1 PORT=8080 APP_URL=http://localhost:8080 \
-  /path/to/ajo-toolchain/node_modules/.bin/ajo-engine dist/ajo
-```
-
-`pnpm artifact` is the same build when `ajo-engine-compiler` is already on PATH. The runtime and compiler must come from the same verified release. This public site has no database, migrations, auth or outgoing mail; no writable App data directory or secret is needed by its code.
-
-Because the site installs `ajo-kit-server`, its descriptor also declares the `/ajo/origin` filesystem root and the optional `AJO_ORIGINS_FILE` variable. An Ajo Server host mounts that directory read-only for every App. A direct run needs the same directory to exist, for example inside a disposable container; the engine refuses to start with an unavailable declared root. Set `APP_URL` to the exact origin you open in the browser, because the runtime checks the request host against it.
-
-## Package and deploy
-
-Prepare the matching native engine and the complete sealed artifact:
-
-```sh
-mkdir -p runtime/notices/licenses
-cp /path/to/ajo-toolchain/node_modules/ajo-engine/bin/ajo-engine runtime/ajo-engine
-cp /path/to/ajo-toolchain/node_modules/ajo-engine/LICENSE /path/to/ajo-toolchain/node_modules/ajo-engine/THIRD_PARTY.md runtime/notices/
-cp -R /path/to/ajo-toolchain/node_modules/ajo-engine/licenses/. runtime/notices/licenses/
-chmod 755 runtime/ajo-engine
-pnpm exec kit deploy --help
-```
-
-The Containerfile gives the compiled App to UID/GID 1000 and runs as that user, listens on port 8080 and uses `NODE_ENV=production`. Configure `APP_URL=https://ajo.dev` on the host before deployment. The `.containerignore` allowlist includes only the Containerfile, engine, runtime notices and sealed App; credentials stay outside the build context. The runtime’s ISC and third-party notices remain in `/usr/share/licenses/ajo-engine` and must accompany redistributed images. The host operator manages the domain, TLS and deployment credential.
-
-After reviewing the artifact, from a named Git branch:
-
-```sh
-pnpm exec kit deploy https://panel.example.com --token /private/deployment-token --name ajo-site
-```
-
-The command needs Podman and an App-scoped `apps:deploy` token. It does not compile the App first. Observe the terminal receipt; a failed readiness rollback is still a deployment failure. See the [CLI reference](https://github.com/cristianfalcone/ajo-server/blob/main/packages/ajo-kit-server/README.md).
+- `APP_URL=https://ajo.dev`, configured on the host before deployment. For a local run, use the exact origin you open, such as `http://localhost:8080`.
+- The App name is `ajo-site`: after reviewing the artifact, from a named Git branch, run `pnpm exec kit deploy https://panel.example.com --token /private/deployment-token --name ajo-site`.
+- No data root or secret: the site has no database, migrations, auth or outgoing mail.
+- The site installs `ajo-kit-server`, so a direct engine run needs the `/ajo/origin` directory, for example inside a disposable container ([Origins and CSRF](https://ajo.dev/docs/server/host#origins)).
 
 ## Content and artwork
 
@@ -85,7 +52,7 @@ Reference documentation:
 - Ajo Engine `README.md`, `docs/` and native package READMEs: sealed artifact, runtime surface, security and verified platforms.
 - Ajo Server `README.md`, `docs/` and `packages/ajo-kit-server/README.md`: host, deployment and recovery limits.
 
-Every documentation page links to the repository document it is based on.
+Every documentation page after the quick start ends with a Source line naming the repository documents it is based on.
 
 The painted illustrations and the mascot live in `public/art` as WebP with alpha, resized to twice their largest display size. The original generated PNGs and the prompts that produced them are kept in `art/originals`, outside the build.
 
