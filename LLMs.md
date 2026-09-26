@@ -76,12 +76,6 @@ const Counter: Stateful<Args, 'section'> = function* ({ initial }) {
 
 Counter.is = 'section'                    // host element (default: div)
 Counter.attrs = { class: 'counter-wrap' } // default host attributes
-Counter.args = { step: 1 }                // default args
-
-// Or use stateful() to avoid duplicating 'section':
-// const Counter = stateful(function* ({ initial }: Args) { ... }, 'section')
-// Counter.attrs = { class: 'counter-wrap' }
-// Counter.args = { step: 1 }
 
 // Example usage - special attrs apply to the host, rest goes to args:
 
@@ -121,9 +115,9 @@ ref?.next()  // trigger re-render from outside
 | **Refs** | `ref={el => ...}` on elements. Receives `null` on unmount. Stateful ref type: `ThisParameterType<typeof Component>` |
 | **Memo** | `memo={[deps]}` array, `memo={value}` single, or just `memo` (never re-render). Skips subtree if unchanged |
 | **Skip** | `skip` excludes children from reconciliation; it does not sanitize `set:innerHTML` |
-| **Custom host** | `stateful(fn, 'tagname')` sets `.is` and infers `this` type. Or manually: `Stateful<Args, 'tagname'>` + `.is = 'tagname'`. Default is `div` (no need to set) |
+| **Custom host** | `Stateful<Args, 'tagname'>` + `.is = 'tagname'` sets the host and types `this`. Default is `div` (no need to set) |
 | **Default attrs** | `.attrs = { class: '...' }` on stateful component generator function |
-| **Default args** | `.args = { step: 1 }` on stateful component generator function |
+| **Default args** | Destructuring defaults: `({ step = 1 })` in the parameter, `for (const { step = 1 } of this)` in the loop |
 | **Cleanup** | `this.signal` aborts on lifecycle end (unmount, `this.return()`, generator done). Use for fetch, addEventListener, etc. `try/finally` for the rest |
 | **Error recovery** | `try { ... } catch { yield error UI }` inside loop |
 | **this** | The host element with `.signal`, `.next(fn?)` (returns `fn`'s result), `.throw()`, `.return(deep?)`. Iterable: `for...of this` yields args. Type: `ThisParameterType<typeof Component>` or `Host` |
@@ -133,7 +127,6 @@ ref?.next()  // trigger re-render from outside
 
 ```tsx
 import type { Stateful, Stateless, WithChildren } from 'ajo'
-import { stateful } from 'ajo'
 import { context } from 'ajo/context'
 
 // Async data loading

@@ -1,7 +1,5 @@
 const VNode = Symbol()
 
-export const mark = v => (v[VNode] = v, v)
-
 export const isVNode = v => v?.[VNode] === v
 
 export const Fragment = args => args.children
@@ -12,7 +10,7 @@ export function jsx(type, args, key) {
 
 	if (key != null) args.key = key
 
-	return mark(args)
+	return args[VNode] = args
 }
 
 export const jsxs = jsx

@@ -452,10 +452,6 @@ const Counter: Stateful<CounterArgs, 'section'> = function* ({ initial }) {
 
 Counter.is = 'section'               // host element (default: 'div')
 Counter.attrs = { class: 'counter' } // default host attributes
-Counter.args = { step: 1 }           // default args
-
-// Or use stateful() to avoid duplicating 'section':
-// const Counter = stateful(function* ({ initial }: CounterArgs) { ... }, 'section')
 
 // Ref typing
 let ref: ThisParameterType<typeof Counter> | null = null
@@ -472,7 +468,6 @@ const pointer = (host: Host) => { /* ... */ }
 | Export | Description |
 |--------|-------------|
 | `render(children, container, start?, end?)` | Render to DOM. Optional `start`/`end` for targeted updates. |
-| `stateful(fn, tag?)` | Create stateful component with type inference for a custom host. |
 | `defaults` | Default host tag config (`defaults.tag`). |
 
 ### `ajo/context`
@@ -484,7 +479,6 @@ const pointer = (host: Host) => { /* ... */ }
 | Export | Description |
 |--------|-------------|
 | `render(children)` | Render to HTML string. |
-| `html(children, emit)` | Render to HTML chunks by calling `emit(chunk)`. |
 | `defaults` | Default SSR host tag config (`defaults.tag`). |
 
 ### Stateful `this`

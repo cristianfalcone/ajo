@@ -1,10 +1,15 @@
 import type { Children, Stateful } from 'ajo'
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { render, stateful } from 'ajo'
+import { render } from 'ajo'
 import { context } from 'ajo/context'
 import { jsx } from 'ajo/jsx-runtime'
 
 describe('render', () => {
+
+	it('should export only defaults and render', async () => {
+
+		expect(Object.keys(await import('ajo')).sort()).toEqual(['defaults', 'render'])
+	})
 
 	beforeEach(() => {
 		render(null, document.body)
@@ -784,12 +789,93 @@ describe('components', () => {
 
 		expect(document.body.innerHTML).toBe('<div><div><span>B1</span></div></div>')
 	})
+
+	it('should work with args, this.next(), and cleanup', () => {
+
+		type Args = { label: string }
+
+		const events: string[] = []
+
+		const Counter: Stateful<Args, 'article'> = function* ({ label }) {
+
+			let count = 0
+
+			this.signal.addEventListener('abort', () => events.push('abort'))
+
+			for ({} of this) {
+				yield <span>{label}:{count}</span>
+				count++
+			}
+		}
+
+		Counter.is = 'article'
+
+		let ref: ThisParameterType<typeof Counter> | null = null
+
+		render(<Counter ref={e => ref = e} label="x" />, document.body)
+
+		expect(document.body.innerHTML).toBe('<article><span>x:0</span></article>')
+
+		ref!.next()
+
+		expect(document.body.innerHTML).toBe('<article><span>x:1</span></article>')
+
+		render(null, document.body)
+
+		expect(events).toEqual(['abort'])
+	})
+
+	it('should keep the args parameter live across renders', () => {
+
+		const Secret: Stateful<{ isAdmin?: boolean }> = function* (args) {
+			while (true) yield <span>{args.isAdmin ? 'secret' : 'public'}</span>
+		}
+
+		render(<Secret isAdmin={true} />, document.body)
+		render(<Secret />, document.body)
+
+		expect(document.body.textContent).toBe('public')
+	})
+
+	it('should take default args only from destructuring', () => {
+
+		const Label: Stateful<{ text?: string }> = function* ({ text = 'default' }) {
+			while (true) yield <span>{text}</span>
+		}
+
+		// @ts-expect-error Stateful has no default args
+		Label.args = { text: 'static' }
+
+		render(<Label />, document.body)
+
+		expect(document.body.textContent).toBe('default')
+	})
 })
 
 describe('context', () => {
 
 	beforeEach(() => {
 		render(null, document.body)
+	})
+
+	it('should ignore context calls outside a render, even with an explicit this', () => {
+
+		const ThemeContext = context('light')
+
+		let host: ThisParameterType<Stateful> | null = null
+
+		const App: Stateful = function* () {
+			host = this
+			while (true) yield <span>{ThemeContext()}</span>
+		}
+
+		render(<App />, document.body)
+
+		expect(ThemeContext.call(host, 'dark')).toBe('light')
+
+		host!.next()
+
+		expect(document.body.innerHTML).toBe('<div><span>light</span></div>')
 	})
 
 	it('should create and use a context with default value', () => {
@@ -846,14 +932,17 @@ describe('context', () => {
 
 			let count = 0
 
-			const increment = () => this.next(() => CountContext.call(this, ++count))
+			const increment = () => this.next(() => count++)
 
-			while (true) yield (
-				<>
-					<Counter />
-					<button set:onclick={increment}>Increment</button>
-				</>
-			)
+			while (true) {
+				CountContext(count)
+				yield (
+					<>
+						<Counter />
+						<button set:onclick={increment}>Increment</button>
+					</>
+				)
+			}
 		}
 
 		render(<App />, document.body)
@@ -948,14 +1037,17 @@ describe('context', () => {
 		const App: Stateful = function* () {
 			let count = 0
 
-			const increment = () => this.next(() => CountContext.call(this, ++count))
+			const increment = () => this.next(() => count++)
 
-			while (true) yield (
-				<>
-					<Counter />
-					<button set:onclick={increment}>Increment</button>
-				</>
-			)
+			while (true) {
+				CountContext(count)
+				yield (
+					<>
+						<Counter />
+						<button set:onclick={increment}>Increment</button>
+					</>
+				)
+			}
 		}
 
 		render(<App />, document.body)
@@ -2991,96 +3083,5 @@ describe('error handling during cleanup', () => {
 		app!.next()
 
 		expect(document.body.textContent).toBe('dark')
-	})
-})
-
-describe('stateful()', () => {
-
-	beforeEach(() => {
-		render(null, document.body)
-	})
-
-	it('should set .is and create custom host element', () => {
-
-		const Box = stateful(function* () {
-			while (true) yield <span>content</span>
-		}, 'section')
-
-		expect(Box.is).toBe('section')
-
-		render(<Box />, document.body)
-
-		expect(document.body.innerHTML).toBe('<section><span>content</span></section>')
-	})
-
-	it('should use default host when no tag is provided', () => {
-
-		const Box = stateful(function* () {
-			while (true) yield <span>content</span>
-		})
-
-		expect(Box.is).toBeUndefined()
-
-		render(<Box />, document.body)
-
-		expect(document.body.innerHTML).toBe('<div><span>content</span></div>')
-	})
-
-	it('should work with args, this.next(), and cleanup', () => {
-
-		type Args = { label: string }
-
-		const events: string[] = []
-
-		const Counter = stateful(function* ({ label }: Args) {
-
-			let count = 0
-
-			this.signal.addEventListener('abort', () => events.push('abort'))
-
-			for ({} of this) {
-				yield <span>{label}:{count}</span>
-				count++
-			}
-
-		}, 'article')
-
-		let ref: ThisParameterType<typeof Counter> | null = null
-
-		render(<Counter ref={e => ref = e} label="x" />, document.body)
-
-		expect(document.body.innerHTML).toBe('<article><span>x:0</span></article>')
-
-		ref!.next()
-
-		expect(document.body.innerHTML).toBe('<article><span>x:1</span></article>')
-
-		render(null, document.body)
-
-		expect(events).toEqual(['abort'])
-	})
-
-	it('should keep legacy args parameter live across renders', () => {
-
-		const Secret: Stateful<{ isAdmin?: boolean }> = function* (args) {
-			while (true) yield <span>{args.isAdmin ? 'secret' : 'public'}</span>
-		}
-
-		render(<Secret isAdmin={true} />, document.body)
-		render(<Secret />, document.body)
-
-		expect(document.body.textContent).toBe('public')
-	})
-
-	it('should return the same function reference', () => {
-
-		const fn = function* () {
-			while (true) yield <div />
-		}
-
-		const result = stateful(fn, 'nav')
-
-		expect(result).toBe(fn)
-		expect(result.is).toBe('nav')
 	})
 })

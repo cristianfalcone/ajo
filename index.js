@@ -15,8 +15,6 @@ const Controller = Symbol.for('ajo.controller')
 
 export const defaults = { tag: 'div' }
 
-export const stateful = (fn, is) => (is && (fn.is = is), fn)
-
 export const render = (h, el, child = el.firstChild, ref = null) => {
 
 	walk(h, h => {
@@ -88,7 +86,7 @@ const walk = (h, fn) => {
 
 const runGenerator = (fn, h) => {
 
-	const attrs = { ...fn.attrs }, args = { ...fn.args }
+	const attrs = { ...fn.attrs }, args = {}
 
 	for (const key of keys(h)) {
 

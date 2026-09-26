@@ -6,6 +6,17 @@ import { jsx } from 'ajo/jsx-runtime'
 
 describe('render', () => {
 
+	it('should export only defaults and render', async () => {
+
+		expect(Object.keys(await import('ajo/html')).sort()).toEqual(['defaults', 'render'])
+	})
+
+	it('should close command but not keygen', () => {
+
+		expect(render(jsx('command', {}))).toBe('<command></command>')
+		expect(render(jsx('keygen', {}))).toBe('<keygen>')
+	})
+
 	it('should render simple elements', () => {
 
 		const html = render(<div>Hello, World!</div>)

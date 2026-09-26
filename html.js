@@ -3,7 +3,7 @@ import { isVNode } from './jsx.js'
 
 const { keys } = Object
 
-const Void = new Set(['area', 'base', 'br', 'col', 'command', 'embed', 'hr', 'img', 'input', 'keygen', 'link', 'meta', 'param', 'source', 'track', 'wbr'])
+const Void = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'keygen', 'link', 'meta', 'param', 'source', 'track', 'wbr'])
 
 const Args = Symbol.for('ajo.args')
 
@@ -26,7 +26,7 @@ export const render = h => {
 	return out
 }
 
-export const html = (h, emit) => {
+const html = (h, emit) => {
 
 	if (h == null) return
 
@@ -35,8 +35,6 @@ export const html = (h, emit) => {
 	if (type == 'boolean') return
 
 	if (type == 'string') emit(escape(h))
-
-	else if (type == 'number' || type == 'bigint') emit(escape(String(h)))
 
 	else if (isVNode(h)) typeof h.nodeName == 'function' ? run(h, emit) : element(h, emit)
 
@@ -81,7 +79,7 @@ const run = ({ nodeName, ...h }, emit) => {
 
 const runGenerator = (fn, h, emit) => {
 
-	const attrs = { ...fn.attrs }, args = { ...fn.args }
+	const attrs = { ...fn.attrs }, args = {}
 
 	for (const key of keys(h)) {
 

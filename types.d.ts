@@ -53,7 +53,6 @@ declare module 'ajo' {
 		(this: Host<ElementType<TTag>, TArgs>, args: TArgs): Iterator<Children>
 	} & (TTag extends DefaultTag ? { is?: TTag } : { is: TTag }) & {
 		attrs?: Partial<PropertySetter<TTag> & CommonAttrs> & Args,
-		args?: Partial<TArgs>,
 	}
 
 	type Component<TArgs extends Args = {}> = Stateless<TArgs> | Stateful<TArgs>
@@ -92,11 +91,6 @@ declare module 'ajo' {
 			: P
 
 	function render(h: Children, el: ParentNode, child?: ChildNode | null, ref?: ChildNode | null): void
-
-	function stateful<TArgs extends Args, TTag extends string = DefaultTag>(
-		fn: (this: Host<ElementType<TTag>, TArgs>, args: TArgs) => Iterator<Children>,
-		is?: TTag
-	): Stateful<TArgs, TTag>
 }
 
 declare module 'ajo/context' {
@@ -110,7 +104,6 @@ declare module 'ajo/context' {
 declare module 'ajo/html' {
 	const defaults: { tag: string }
 	function render(h: import('ajo').Children): string
-	function html(h: import('ajo').Children, emit: (chunk: string) => void): void
 }
 
 declare module 'ajo/jsx-runtime' {
