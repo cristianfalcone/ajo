@@ -202,9 +202,9 @@ case $command_name in
 		[ ! -e "$world/import-alive" ] || bad 'launch before importer drain'
 		[ "$1" = demo ] || bad 'foreign App launched'
 		case $2 in
-			"localhost/demo:v$NOW")
+			"localhost/demo:v$NOW" | localhost/demo:v100)
 				printf '%s\n' "$NEW" > "$world/container"
-				printf 'localhost/demo:v%s\n' "$NOW" > "$world/container-name"
+				printf '%s\n' "$2" > "$world/container-name"
 				[ ! -e "$world/launch-fails" ] || exit 1
 				;;
 			"$OLD" | "sha256:$OLD")
@@ -397,6 +397,14 @@ seed() {
 		ops:"",phase:$phase,state:$state,detail:"accepted",generated:$generated,finished:$finished}' \
 		> "$world/var/lib/ajo-ops/deploy/journals/$seed_id.json"
 	printf '%s\n' "$seed_phase" > "$world/durable-phase"
+}
+# Rewrite a seeded journal as v3, overriding the given fields.
+v3() {
+	v3_file=$world/var/lib/ajo-ops/deploy/journals/$1.json
+	jq --argjson fields "$2" '.schema = "ajo.deploy.journal/v3" |
+		. + {environment:false,cleaned:true,legacy:false,held:"",previous_ops:""} + $fields' \
+		"$v3_file" > "$world/seeded"
+	mv "$world/seeded" "$v3_file"
 }
 
 new_case success
@@ -686,6 +694,85 @@ success 'trusted SSH path failed'
 [ ! -e "$world/tmp/ajo-ssh-deploy-$ID.oci" ] || fail 'SSH staging archive survived'
 grep -q PRIVATE_PREVIEW "$world/out" || fail 'SSH preview output lost'
 
+# A capability is asserted for one image. Rollback relaunches the previous
+# image with the capability its own container held, never the candidate's.
+new_case ssh_capability_rollback
+existing; : > "$world/not-ready"
+printf 'trusted SSH fixture\n' > "$world/tmp/ajo-ssh-deploy-$ID.oci"
+invoke ssh "$ID" demo --ops
+failure 'unready SSH candidate succeeded'
+state_is failed previous_restored
+grep -qx "app-launch demo localhost/demo:v$NOW --ops" "$world/calls" || fail 'SSH capability assertion lost'
+grep -qx "app-launch demo $OLD" "$world/calls" || fail 'rollback granted the candidate capability to the previous image'
+jq -e '.ops == "--ops" and .previous_ops == ""' "$journal" >/dev/null || fail 'journal lost the previous container capability'
+new_case ssh_capability_restored
+existing; : > "$world/not-ready"
+printf '%s\n' "$world/var/lib/ajo-ops/requests" > "$world/mounts"
+printf 'trusted SSH fixture\n' > "$world/tmp/ajo-ssh-deploy-$ID.oci"
+invoke ssh "$ID" demo
+failure 'unready SSH candidate succeeded'
+state_is failed previous_restored
+grep -qx "app-launch demo localhost/demo:v$NOW" "$world/calls" || fail 'SSH candidate acquired a capability'
+grep -qx "app-launch demo $OLD --ops" "$world/calls" || fail 'rollback dropped the previous container capability'
+jq -e '.ops == "" and .previous_ops == "--ops"' "$journal" >/dev/null || fail 'journal lost the previous container capability'
+# Crash recovery rolls back with the journaled capability of the previous
+# container, never the candidate's, in either direction.
+for capability in plain ops; do
+	new_case "recover_capability_$capability"
+	if [ "$capability" = plain ]; then candidate_ops=--ops; previous_ops=; else candidate_ops=; previous_ops=--ops; fi
+	seed "$ID" ssh replacing running "$OLD"
+	v3 "$ID" "$(jq -n --arg ops "$candidate_ops" --arg previous_ops "$previous_ops" \
+		'{ops:$ops,previous_ops:$previous_ops,environment:true,cleaned:false}')"
+	printf '%s\n' "$NEW" > "$world/container"
+	printf 'candidate\n' > "$world/environment"; printf 'before\n' > "$world/before-environment"
+	invoke recover
+	success 'capability recovery failed'
+	state_is interrupted previous_restored
+	[ "$(grep '^app-launch ' "$world/calls")" = "app-launch demo $OLD${previous_ops:+ $previous_ops}" ] ||
+		fail 'recovery relaunched the previous image with the candidate capability'
+	jq -e --arg ops "$previous_ops" '.previous_ops == $ops' "$journal" >/dev/null || fail 'recovery rewrote the journaled capability'
+done
+
+# Activation replaces a stopped App with a stored version of itself through
+# the same journal, verified launch and rollback, and never with a capability.
+activation() { existing; : > "$world/stopped"; : > "$world/version-exists"; }
+new_case activate
+activation
+invoke activate "$ID" demo v100
+success 'stored version activation failed'
+state_is succeeded ready
+jq -e '.mode == "activate" and .version == "v100" and .previous_ops == ""' "$journal" >/dev/null ||
+	fail 'activation journal changed'
+grep -qx 'app-launch demo localhost/demo:v100' "$world/calls" || fail 'plain activation acquired a capability'
+grep -qx 'app-deploy: succeeded ready v100' "$world/out" || fail 'activation outcome changed'
+new_case activate_rollback
+activation; : > "$world/not-ready"
+invoke activate "$ID" demo v100
+failure 'unready activation succeeded'
+state_is failed previous_restored
+grep -qx "app-launch demo $OLD" "$world/calls" || fail 'activation did not restore the immutable previous image'
+for protected_mount in /var/lib/ajo-ops/requests /var/lib/ajo-bkp; do
+	new_case "activate-mount-$(printf '%s' "$protected_mount" | tr / -)"
+	activation
+	printf '%s\n' "$world$protected_mount" > "$world/mounts"
+	invoke activate "$ID" demo v100
+	failure 'capability container activation accepted'
+	state_is refused target_protected
+	no_replace
+done
+new_case activate_running
+activation; rm "$world/stopped"
+invoke activate "$ID" demo v100
+failure 'running App activation accepted'
+state_is refused target_running
+no_replace
+new_case activate_unknown
+existing; : > "$world/stopped"
+invoke activate "$ID" demo v100
+failure 'absent version activation accepted'
+state_is refused image_unknown
+no_replace
+
 # Counts are independent: operator journals cannot consume upload admission.
 new_case ssh_capacity
 index=1
@@ -695,6 +782,21 @@ while [ "$index" -le 32 ]; do
 done
 upload
 success 'SSH journals consumed upload capacity'
+
+# Activation has the operator allowance, and exhaustion never reaches the App.
+new_case activate_capacity
+index=1
+while [ "$index" -le 32 ]; do
+	seed "$(printf '%032x' "$index")" activate terminal succeeded "$OLD"
+	v3 "$(printf '%032x' "$index")" '{"mode":"activate","size":0,"sha256":"","version":"v100"}'
+	index=$((index + 1))
+done
+activation
+invoke activate "$ID" demo v100
+failure 'activate journal cap not enforced'
+grep -q 'deployment journal capacity exhausted' "$world/err" || fail 'activation capacity refusal changed'
+[ ! -e "$journal" ] || fail 'full capacity admitted an activation'
+no_replace
 
 new_case upload_capacity
 index=1

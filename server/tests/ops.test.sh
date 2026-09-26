@@ -19,7 +19,9 @@ case $cmd in
   flock) exit 0 ;;
   timeout) shift; exec "$@" ;;
   doas) exec "$@" ;;
-  app-deploy|apps-projection|images-projection) exit 0 ;;
+  app-deploy)
+    [ "$1" = activate ] && [ -f "$w/deploy-out" ] && cat "$w/deploy-out"; exit 0 ;;
+  apps-projection|images-projection) exit 0 ;;
   app-resume) : > "$w/running"; exit 0 ;;
   app-launch)
     printf '%s\n' "$2" > "$w/image"; : > "$w/container"; : > "$w/running"; exit 0 ;;
@@ -112,17 +114,21 @@ run_request s2 start
 expect failed start-incompatible 'exit_1 update_required_stop_failed'
 [ -f "$world/restart-no-attempted" ] && [ -f "$world/stop-attempted" ] || fail 'incompatible start did not attempt both shutdown steps'
 
-new_case activate-rollback
-rm "$world/running"; : > "$world/candidate-fails"
-run_request a1 activate "$(printf '\tv2')"
-expect failed activate-rollback update_required_rolled_back
-[ "$(cat "$world/image")" = "$OLD" ] || fail 'activate did not restore immutable image'
-grep -q "app-launch demo $OLD" "$world/calls" || fail 'rollback did not use immutable ID'
-
-new_case activate-cleanup-fails
-rm "$world/running"; : > "$world/candidate-fails"; : > "$world/stop-fails"
-run_request a2 activate "$(printf '\tv2')"
-expect failed activate-cleanup-fails update_required_rollback_failed
-! grep -q '^status	ok$' "$world/var/lib/ajo-state/ops/last.tsv" || fail 'cleanup failure became success'
+# Activation crosses into app-deploy's journal with only the validated App and
+# version; the agent maps its one-line outcome and never launches on its own.
+activate() {
+  new_case "$1"
+  [ -z "$2" ] || printf '%s\n' "$2" > "$world/deploy-out"
+  run_request "$1" activate "$(printf '\tv2')"
+  expect "$3" "$1" "$4"
+  journal_id=$(printf '%s' "$1" | sha256sum | cut -c 1-32)
+  grep -qx "app-deploy activate $journal_id demo v2" "$world/calls" || fail "$1 was not forwarded to the journal"
+  ! grep -Eq '^(app-launch|podman rm|podman stop) ' "$world/calls" || fail "$1 replaced the App outside the journal"
+}
+activate activate-ready 'app-deploy: succeeded ready v2' ok v2
+activate activate-protected 'app-deploy: refused target_protected v2' refused target_protected
+activate activate-rolled-back 'app-deploy: failed previous_restored v2' failed previous_restored
+activate activate-incomplete '' failed outcome_missing
+activate activate-other-version 'app-deploy: succeeded ready v3' failed outcome_missing
 
 echo '[ajo] ops lifecycle tests passed'

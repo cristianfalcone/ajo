@@ -1180,8 +1180,8 @@ grep -Fq '/usr/local/libexec/ajo/apps-projection || true' "$ops_agent" ||
 		fail 'the ops agent does not map remove to bare podman rm'
 	grep -Fq 'timeout 60 podman stop "$app"' "$ops_agent" ||
 		fail 'the ops agent does not stop before a typed restart'
-	[ "$(grep -Fc '/usr/local/libexec/ajo/app-resume "$app"' "$ops_agent")" -eq 2 ] ||
-		fail 'typed start and restart do not both cross the seeded resume entry point'
+	[ "$(grep -Fc '/usr/local/libexec/ajo/app-resume "$app"' "$ops_agent")" -eq 1 ] ||
+		fail 'typed start and restart do not share the seeded resume entry point'
 }
 # Never a forced verb: force-removing a running container is a stop the
 # caller never asked for, and the stop-first requirement is what keeps the
@@ -1192,9 +1192,8 @@ grep -Fq 'eval' "$ops_agent" &&
 	fail 'the ops agent contains an eval' || :
 
 # activate: the one verb with an argument, and the argument is a minted
-# version tag held to exactly that shape before any podman line sees it.
-# The relaunch goes through the image's one launcher; the ops capability is
-# COPIED from the running container's own mounts, never granted here.
+# version tag held to exactly that shape before app-deploy sees it. Its
+# journaled replacement and capability rules are behavior in app-deploy.test.sh.
 grep -Fq 'refused arg_missing' "$ops_agent" ||
 	fail 'the ops agent does not refuse an activate without its tag'
 grep -Fq 'refused arg_invalid' "$ops_agent" ||
@@ -1204,22 +1203,9 @@ grep -Fq 'refused arg_invalid' "$ops_agent" ||
 # cannot prove the guard survived -- this line is the guard.
 grep -Fq "'' | *[!0-9]* | 0*)" "$ops_agent" ||
 	fail 'the ops agent does not hold the version tag to its minted shape'
-grep -Fq 'refused image_unknown' "$ops_agent" ||
-	fail 'the ops agent does not refuse an absent version image by name'
 # Literal source text under test, not expansions here.
 # shellcheck disable=SC2016
 {
-	grep -Fq 'timeout 120 /usr/local/libexec/ajo/app-launch' "$ops_agent" ||
-		fail 'the ops agent activate does not relaunch through the one launcher'
-	grep -Fq 'podman image exists "localhost/$app:$arg"' "$ops_agent" ||
-		fail 'the ops agent activate does not pin the image to the app own repository'
-	grep -Fq "*'/var/lib/ajo-ops/requests'*) ops_flag=--ops ;;" "$ops_agent" ||
-		fail 'the ops agent activate does not copy the capability from the mounts'
-	grep -Fq '$ops_flag --unverified' "$ops_agent" ||
-		fail 'activate can claim an unverified configuration revision'
-	grep -Fq 'if [ "$verified" = true ]; then revision=' \
-		"$guest_root/usr/local/libexec/ajo/app-launch" ||
-		fail 'the launcher does not suppress revisions for unverified activation'
 	grep -Fq 'command_output=$(timeout 300 doas' "$ops_agent" ||
 		fail 'the ops agent does not bound the root security update'
 	grep -Fq '/usr/local/libexec/ajo/security-update)' "$ops_agent" ||
@@ -2392,7 +2378,7 @@ EOF
 {
 	grep -Fq 'expected="/ajo/$app/.launcher"' "$app_resume" ||
 		fail 'app-resume does not verify its seeded membership'
-	[ "$(grep -Fc '/usr/local/libexec/ajo/app-resume "$app"' "$ops_agent")" -eq 2 ] ||
+	[ "$(grep -Fc '/usr/local/libexec/ajo/app-resume "$app"' "$ops_agent")" -eq 1 ] ||
 		fail 'typed start and restart bypass app-resume'
 	grep -Fq '/usr/local/libexec/ajo/app-resume "$restart_app" 9>&-' \
 		"$guest_root/etc/local.d/restart-apps.start" ||

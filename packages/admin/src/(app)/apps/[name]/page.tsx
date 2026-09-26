@@ -249,10 +249,10 @@ const DeployPanel = ({ data, busy, run }: {
 	const row = rowOf(data)
 	const mine = data.images.record.images.filter(image => image.repository === `localhost/${data.name}`)
 	const orphans = data.images.record.dangling.length
-	// Activate mirrors what the host will accept, exactly like Remove: the
-	// agent's bare rm refuses a running container, so the switch is offered
-	// only when the App is stopped -- and only for minted v-tags, the one
-	// shape the agent admits as an argument.
+	// Activate mirrors what the host will accept: app-deploy refuses a running
+	// App (target_running), so the switch is offered only when the App is
+	// stopped -- and only for minted v-tags, the one shape the agent admits
+	// as an argument.
 	const switchable = data.operable && row !== undefined && row.state !== 'running'
 
 	return (

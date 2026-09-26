@@ -102,6 +102,10 @@ cgroup before cleanup or further work.
 App-scoped deployment cannot replace admin, the host-port App or an App holding
 operations/backup mounts. The operator's trusted SSH path retains its platform
 capabilities. Both paths use the same journal, replacement and readiness logic.
+A capability applies only to the image it was asserted for: rollback relaunches
+the previous image with the operations capability its own container held, and
+stored-version activation refuses an App holding operations or backup mounts.
+The backup capability is not asserted or restored by this path.
 Private deployment results stay outside shared App projections. The
 [roadmap](roadmap.md#deployment-for-external-developers) records local integrated
 deployment acceptance and the remaining deployed consumer verification.

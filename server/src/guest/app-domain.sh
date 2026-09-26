@@ -93,9 +93,9 @@ for domain_deploy_journal in /var/lib/ajo-ops/deploy/journals/*.json; do
 				keys == ["cleaned","deadline","detail","environment","finished","generated","id","mode","ops","phase","previous","schema","sha256","size","state","target","version"] and
 				(.environment | type == "boolean") and .cleaned == true and (.mode == "upload" or .mode == "ssh" or .mode == "config")
 			elif .schema == "ajo.deploy.journal/v3" then
-				keys == ["cleaned","deadline","detail","environment","finished","generated","held","id","legacy","mode","ops","phase","previous","schema","sha256","size","state","target","version"] and
+				keys - ["previous_ops"] == ["cleaned","deadline","detail","environment","finished","generated","held","id","legacy","mode","ops","phase","previous","schema","sha256","size","state","target","version"] and
 				(.environment | type == "boolean") and (.legacy | type == "boolean") and .cleaned == true and .held == "" and
-				(.mode == "upload" or .mode == "ssh" or .mode == "config")
+				(.mode == "upload" or .mode == "ssh" or .mode == "config" or .mode == "activate")
 			else false end) and
 			.phase == "terminal" and (.state == "succeeded" or .state == "failed" or .state == "refused" or .state == "interrupted")' \
 			"$domain_deploy_journal" >/dev/null || exit 1

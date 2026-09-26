@@ -206,6 +206,10 @@ jq -n '{schema:"ajo.deploy.journal/v2",id:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",mod
 jq '.schema = "ajo.deploy.journal/v3" | . + {legacy:false,held:""}' "$deploy_journal" > "$world/v3"
 mv "$world/v3" "$deploy_journal"
 "$world/lib/app-domain" recover || fail 'closed terminal v3 journal blocked domain recovery'
+cp "$deploy_journal" "$world/journal-before"
+jq '.mode = "activate" | .version = "v100" | . + {previous_ops:"--ops"}' "$world/journal-before" > "$deploy_journal"
+"$world/lib/app-domain" recover || fail 'closed terminal activation journal blocked domain recovery'
+cp "$world/journal-before" "$deploy_journal"
 for mutation in '.schema = "ajo.deploy.journal/v4"' '.environment = "true"' '.cleaned = false' '.held = ("demo.ajo-legacy-" + .id) | .legacy = true | .cleaned = false' '.unexpected = true' '.phase = "replacing" | .state = "running"'; do
 	cp "$deploy_journal" "$world/journal-before"
 	jq "$mutation" "$world/journal-before" > "$deploy_journal"

@@ -1,5 +1,6 @@
 #!/bin/sh
-# One host replacement path for SSH archives and App-scoped verified uploads.
+# One host replacement path for SSH archives, App-scoped verified uploads,
+# environment edits and stored-version activation.
 # Journals are private operator state; only the bounded result is mounted in admin.
 set -eu
 LC_ALL=C
@@ -54,7 +55,7 @@ save() {
 	new=$(mktemp "$journals/.new.XXXXXX") || { durability_failed=yes; return 1; }
 	if ! jq -n --arg id "$id" --arg mode "$mode" --arg target "$app" \
 		--argjson size "$size" --arg sha256 "$digest" --argjson deadline "$deadline" \
-		--arg version "$version" --arg previous "$previous" --arg ops "$ops" \
+		--arg version "$version" --arg previous "$previous" --arg ops "$ops" --arg previous_ops "$previous_ops" \
 		--arg phase "$phase" --arg state "$state" --arg detail "$detail" \
 		--argjson generated "$stamp" --argjson finished "$finished" --argjson environment "$environment" \
 		--arg schema "$journal_schema" --argjson cleaned "$cleaned" --argjson legacy "$legacy" --arg held "$held" \
@@ -62,7 +63,7 @@ save() {
 		sha256:$sha256,deadline:$deadline,version:$version,previous:$previous,ops:$ops,
 		phase:$phase,state:$state,detail:$detail,generated:$generated,finished:$finished}
 		| if $schema == "ajo.deploy.journal/v2" then . + {environment:$environment,cleaned:$cleaned}
-		elif $schema == "ajo.deploy.journal/v3" then . + {environment:$environment,cleaned:$cleaned,legacy:$legacy,held:$held}
+		elif $schema == "ajo.deploy.journal/v3" then . + {environment:$environment,cleaned:$cleaned,legacy:$legacy,held:$held,previous_ops:$previous_ops}
 		else . end' > "$new" ||
 		! sync -f "$new" || ! mv -f "$new" "$journals/$id.json" || ! sync -f "$journals"
 	then
@@ -100,18 +101,20 @@ read_journal() {
 			(.mode == "upload" or .mode == "ssh" or .mode == "config") and
 			(if .phase == "replacing" or .phase == "ready" then .environment == true else true end)
 		elif .schema == "ajo.deploy.journal/v3" then
-			keys == ["cleaned","deadline","detail","environment","finished","generated","held","id","legacy","mode","ops","phase","previous","schema","sha256","size","state","target","version"] and
+			keys - ["previous_ops"] == ["cleaned","deadline","detail","environment","finished","generated","held","id","legacy","mode","ops","phase","previous","schema","sha256","size","state","target","version"] and
 			(.environment | type == "boolean") and (.cleaned | type == "boolean") and (.legacy | type == "boolean") and
+			((.previous_ops // "") == "" or .previous_ops == "--ops") and
 			(.held | type == "string" and test("^$|^[a-z0-9.-]+[.]ajo-legacy-[0-9a-f]{32}$")) and
 			(.held == "" or .held == (.target + ".ajo-legacy-" + .id)) and
 			(if .legacy then .environment == true else .held == "" end) and
 			(if .state == "running" then .cleaned == false else true end) and
-			(.mode == "upload" or .mode == "ssh" or .mode == "config") and
+			(.mode == "upload" or .mode == "ssh" or .mode == "config" or .mode == "activate") and
 			(if .phase == "replacing" or .phase == "ready" then .environment == true else true end)
 		else false end)
 		and (.id | type == "string" and test("^[0-9a-f]{32}$"))
 		and (.target | type == "string" and test("^[a-z0-9][a-z0-9.-]*$"))
-		and (if .mode == "config" then .size == 0 and .sha256 == "" and .version == "" and .ops == ""
+		and (if .mode == "config" or .mode == "activate" then .size == 0 and .sha256 == "" and .ops == "" and
+			(.version == "") == (.mode == "config")
 			else (.size | type == "number" and . >= 1 and floor == .) and
 			(.sha256 | type == "string" and test("^[0-9a-f]{64}$")) end)
 		and (.deadline | type == "number" and . >= 0 and floor == .)
@@ -128,6 +131,7 @@ read_journal() {
 		"$journal" >/dev/null || return 1
 	journal_schema=$(jq -r .schema "$journal"); environment=$(jq -r '.environment // false' "$journal"); cleaned=$(jq -r '.cleaned // false' "$journal")
 	legacy=$(jq -r '.legacy // false' "$journal"); held=$(jq -r '.held // ""' "$journal")
+	previous_ops=$(jq -r '.previous_ops // ""' "$journal")
 	id=$(jq -r .id "$journal"); mode=$(jq -r .mode "$journal")
 	app=$(jq -r .target "$journal"); size=$(jq -r .size "$journal")
 	digest=$(jq -r .sha256 "$journal"); deadline=$(jq -r .deadline "$journal")
@@ -151,9 +155,10 @@ answers() {
 	return 1
 }
 launch() {
-	# The only optional argument is a journaled capability asserted by SSH.
+	# The only optional argument is a journaled capability: asserted by SSH for
+	# the candidate, observed on the previous container's own mounts for rollback.
 	# shellcheck disable=SC2086
-	timeout 120 "$lib/app-launch" "$app" "$1" $ops 9>&-
+	timeout 120 "$lib/app-launch" "$app" "$1" $2 9>&-
 }
 port_for_app() {
 	port=$(awk -F '\t' -v app="$app" '$1 == "port" && $2 == app { print $3 }' \
@@ -217,7 +222,7 @@ rollback() {
 		return 1
 	fi
 	if [ -n "$previous" ]; then
-		if ! port_for_app || ! launch "$previous" || ! answers 15; then
+		if ! port_for_app || ! launch "$previous" "$previous_ops" || ! answers 15; then
 			detail=rollback_failed
 			return 1
 		fi
@@ -301,7 +306,7 @@ recover || fail 'cannot reconcile deployment journals'
 [ "${1-}" != recover ] || { [ "$#" -eq 1 ]; exit; }
 mode=${1-}; id=${2-}; app=${3-}
 if ! hex "$id" 32 || ! name "$app"; then fail 'invalid request identity'; fi
-ops=; previous=; version=; phase=prepared; state=running; detail=accepted; finished=0
+ops=; previous=; previous_ops=; version=; phase=prepared; state=running; detail=accepted; finished=0
 legacy=false; held=
 environment=false; cleaned=false; journal_schema=ajo.deploy.journal/v3
 case $mode in
@@ -332,12 +337,24 @@ case $mode in
 		size=$(stat -c %s "$archive"); number "$size" || fail 'invalid archive size'
 		digest=$(sha256sum "$archive"); digest=${digest%% *}
 		;;
+	activate)
+		# A stored, minted version of this App; activation never carries a capability.
+		[ "$#" -eq 4 ] || fail 'invalid activate arity'
+		version=$4; size=0; digest=; deadline=0
+		case ${version#v} in '' | *[!0-9]* | 0*) fail 'invalid version' ;; esac
+		[ "$version" != "${version#v}" ] && [ "${#version}" -le 13 ] || fail 'invalid version'
+		;;
 	*) fail 'unknown deployment mode' ;;
 esac
 if [ -e "$journals/$id.json" ]; then
-	requested=$(printf '%s\t%s\t%s\t%s\t%s\t%s' "$mode" "$app" "$size" "$digest" "$deadline" "$ops")
+	# An activation binds its requested version; other modes mint theirs later.
+	bound() {
+		printf '%s\t%s\t%s\t%s\t%s\t%s' "$mode" "$app" "$size" "$digest" "$deadline" "$ops"
+		[ "$mode" != activate ] || printf '\t%s' "$version"
+	}
+	requested=$(bound)
 	read_journal "$journals/$id.json" || fail 'cannot read existing request'
-	[ "$requested" = "$(printf '%s\t%s\t%s\t%s\t%s\t%s' "$mode" "$app" "$size" "$digest" "$deadline" "$ops")" ] || fail 'request identity was already bound'
+	[ "$requested" = "$(bound)" ] || fail 'request identity was already bound'
 	publish || fail 'cannot publish existing result'
 	printf 'app-deploy: %s %s %s\n' "$state" "$detail" "$version"
 	[ "$state" = succeeded ]
@@ -352,7 +369,7 @@ done
 # Admin retains at most256 upload intents. SSH has its own smaller allowance so
 # operator deployments cannot consume a bearer request's receipt reservation.
 capacity=256
-[ "$mode" != ssh ] || capacity=32
+[ "$mode" != ssh ] && [ "$mode" != activate ] || capacity=32
 [ "$mode" != config ] || capacity=128
 [ "$count" -lt "$capacity" ] || fail 'deployment journal capacity exhausted'
 if ! save || ! publish; then fail 'cannot record deployment intent'; fi
@@ -442,24 +459,37 @@ if [ "$exists" -eq 0 ]; then
 	names=$(podman image inspect --format '{{range .RepoTags}}{{println .}}{{end}}' "$previous" 9>&-) || refuse container_unreadable
 	printf '%s\n' "$names" | awk -v prefix="localhost/$app:" '
 		index($0, prefix) == 1 { owned = 1 } END { exit owned ? 0 : 1 }' || refuse container_foreign
-	if [ "$mode" != ssh ]; then
-		mounts=$(podman inspect --format '{{range .Mounts}}{{.Source}}{{"\n"}}{{end}}' "$app" 9>&-) || refuse container_unreadable
-		if printf '%s\n' "$mounts" | grep -Eq '^(/var/lib/ajo-ops(/|$)|/var/lib/ajo-bkp(/|$)|/var/lib/ajo-data$)'; then
-			refuse target_protected
-		fi
+	mounts=$(podman inspect --format '{{range .Mounts}}{{.Source}}{{"\n"}}{{end}}' "$app" 9>&-) || refuse container_unreadable
+	# Rollback restores the previous container's own capability, never the candidate's.
+	if printf '%s\n' "$mounts" | grep -qx '/var/lib/ajo-ops/requests'; then previous_ops=--ops; fi
+	# Only SSH may replace a capability container; capabilities never reach another image.
+	if [ "$mode" != ssh ] &&
+		printf '%s\n' "$mounts" | grep -Eq '^(/var/lib/ajo-ops(/|$)|/var/lib/ajo-bkp(/|$)|/var/lib/ajo-data$)'
+	then
+		refuse target_protected
 	fi
 fi
-if [ "$mode" = config ]; then
+if [ "$mode" = config ] || [ "$mode" = activate ]; then
 	[ "$exists" -eq 0 ] || refuse target_missing
-	[ "$(podman inspect --format '{{.State.Running}}' "$app" 9>&-)" = true ] || refuse target_stopped
+	running=$(podman inspect --format '{{.State.Running}}' "$app" 9>&-) || refuse container_unreadable
+	# Activation keeps the lifecycle verbs' explicit stop-first contract.
+	case $mode:$running in
+		config:true | activate:false) ;;
+		config:*) refuse target_stopped ;;
+		*) refuse target_running ;;
+	esac
 	port_for_app || refuse port_unavailable
 else port=$("$lib/port-claim" "$app" 9>&-) || refuse port_unavailable; fi
 case $port in 80[8-9][0-9]) ;; *) refuse port_invalid ;; esac
 if [ "$port" = 8080 ]; then
-	[ "$mode" = ssh ] || refuse target_protected
+	[ "$mode" = ssh ] || [ "$mode" = activate ] || refuse target_protected
 	case $app in *.*) refuse environment_host_port ;; esac
 fi
-if [ "$mode" != config ]; then
+if [ "$mode" = activate ]; then
+	exists=0
+	podman image exists "localhost/$app:$version" 9>&- || exists=$?
+	case $exists in 0) ;; 1) refuse image_unknown ;; *) refuse image_state_unreadable ;; esac
+elif [ "$mode" != config ]; then
 	version=v$(now)
 	exists=0
 	podman image exists "localhost/$app:$version" 9>&- || exists=$?
@@ -527,7 +557,7 @@ if [ -n "$previous" ]; then
 fi
 candidate=localhost/$app:$version
 [ "$mode" != config ] || candidate=$previous
-if ! launch "$candidate" || ! answers 30 ||
+if ! launch "$candidate" "$ops" || ! answers 30 ||
 	! doas "$lib/app-domain" verify "$app" 9>&- >/dev/null ||
 	! "$lib/app-env" verify "$id" "$app"; then
 	failed_replacement
@@ -539,7 +569,7 @@ fi
 phase=ready
 save || fail 'cannot record readiness'
 ready=yes
-if [ "$mode" = config ]; then
+if [ "$mode" = config ] || [ "$mode" = activate ]; then
 	"$lib/apps-projection" 9>&- || true
 	finish succeeded ready
 fi

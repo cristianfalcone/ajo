@@ -127,12 +127,15 @@ fails, the original container is restored and the edited host environment is
 shown as pending rather than applied. Correct the pending file and retry the
 normal deployment; do not edit deployment journals or retained containers.
 
-Starting, restarting or activating a stored version checks runtime compatibility
-when the App has verified custom domains. An incompatible start or restart is
-stopped; failed activation attempts to restore and verify the previous immutable
-image. Inspect the correlated result before retrying. Activation still leaves
-configuration status unverified; use normal deployment to establish a new applied
-revision. Neither operation rolls back App data or database migrations.
+Starting or restarting checks runtime compatibility when the App has verified
+custom domains; an incompatible start or restart is stopped. Activating a stored
+version of a stopped App is a journaled deployment: it passes the same readiness,
+domain and configuration checks, records the applied revision, and a failure
+restores the previous immutable image with that container's own operations
+capability. The host refuses to activate an App that holds the operations or
+backup capability; deploy an operations App over SSH. The backup coordinator is
+not deployed through this path. Inspect the correlated result before retrying. Neither operation
+rolls back App data or database migrations.
 
 The admin also implements a separate, App-scoped upload and deployment API.
 A verified upload is submitted through `POST /api/uploads/:id/deploy`; its ID

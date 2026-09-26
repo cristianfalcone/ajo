@@ -149,10 +149,10 @@ TLS. Public active state also checks the running origin configuration, routing
 and material. Activation probes the exact alias through ingress for the runtime's
 `X-Ajo-Origins: v1` acknowledgement. When any verified alias exists, deployment
 checks that capability through the generated host before accepting the candidate;
-failure follows the existing deployment rollback. Start, restart and stored-version
-activation also wait for this check. An incompatible start or restart is stopped;
-failed activation attempts to restore the previous immutable image and checks it
-again. The acknowledgement identifies runtime support, not cryptographic
+failure follows the existing deployment rollback. Start and restart also wait for
+this check, and stored-version activation runs as a deployment. An incompatible
+start or restart is stopped; failed activation follows the deployment rollback.
+The acknowledgement identifies runtime support, not cryptographic
 attestation or continuous monitoring. Changes made outside the supported host
 flows can leave recorded state stale.
 
