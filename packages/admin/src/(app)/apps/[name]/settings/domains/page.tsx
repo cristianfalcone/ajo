@@ -33,7 +33,7 @@ const Domains: Stateful<PageArgs<DomainsData>> = function* (args) {
 		}
 		const receipt = data.receipt?.kind === 'ok' ? data.receipt.record : undefined
 		const pending = receipt?.state === 'pending' && receipt.expires > data.now
-		const rows = data.domains.kind === 'ok' ? data.domains.record.domains : []
+		const rows = data.domains.kind === 'ok' ? data.domains.record.rows : []
 		if (removing && !rows.some(row => row.app === removing!.app && row.name === removing!.name)) { removing = undefined; confirmation = '' }
 		const disabled = request.loading || !data.operable
 		yield (

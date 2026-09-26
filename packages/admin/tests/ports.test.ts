@@ -30,7 +30,7 @@ describe('the golden file', () => {
 				generated: 1754500000,
 				result: 'ready',
 				reason: '',
-				ports: [
+				rows: [
 					{ app: 'admin', port: 8080 },
 					{ app: 'blog', port: 8081 },
 				],
@@ -47,14 +47,14 @@ describe('the golden file', () => {
 		]))
 
 		expect(parsed.kind).toBe('ok')
-		expect(parsed.kind === 'ok' && parsed.record.ports[1]).toEqual({ app: 'staging.blog', port: 8082 })
+		expect(parsed.kind === 'ok' && parsed.record.rows[1]).toEqual({ app: 'staging.blog', port: 8082 })
 	})
 
 	test('a registry with no claims yet is legal and empty', () => {
 		const parsed = parsePortsState(projection([]))
 
 		expect(parsed.kind).toBe('ok')
-		expect(parsed.kind === 'ok' && parsed.record.ports).toEqual([])
+		expect(parsed.kind === 'ok' && parsed.record.rows).toEqual([])
 	})
 
 	test('a degraded registry carries its reason and no rows', () => {
@@ -71,41 +71,6 @@ describe('what the parser refuses', () => {
 		expect(parsed.kind).toBe('invalid')
 		return parsed
 	}
-
-	test('a different schema is a different contract, and the schema is reported', () => {
-		const parsed = invalid(projection([], { schema: 'ajo.ports.state/v2' }))
-		expect(parsed.kind === 'invalid' && parsed.schema).toBe('ajo.ports.state/v2')
-	})
-
-	test('a file that does not start with a schema line reports what stood there', () => {
-		const parsed = invalid('port\tadmin\t8080\n')
-		expect(parsed.kind === 'invalid' && parsed.schema).toBe('port\tadmin\t8080')
-	})
-
-	test('header order is the contract: a reordered header is a changed writer', () => {
-		invalid([
-			`schema\t${PORTS_SCHEMA}`,
-			'result\tready',
-			'generated\t1754500000',
-			'reason\t',
-			'',
-		].join('\n'))
-	})
-
-	test('generated must be a positive epoch, never zero or prose', () => {
-		invalid(projection([], { generated: '0' }))
-		invalid(projection([], { generated: 'now' }))
-	})
-
-	test('the result vocabulary is closed, and reason must match it', () => {
-		invalid(projection([], { result: 'fine' }))
-		invalid(projection([], { result: 'ready', reason: 'but' }))
-		invalid(projection([], { result: 'degraded' }))
-	})
-
-	test('a degraded registry claiming ports would be claiming and failing at once', () => {
-		invalid(projection(['port\tadmin\t8080'], { result: 'degraded', reason: 'lock_timeout' }))
-	})
 
 	test('rows are exactly three fields tagged port', () => {
 		invalid(projection(['claim\tadmin\t8080']))
@@ -190,7 +155,7 @@ describe('the link goes live only when the name serves', () => {
 	// nothing (live 2026-08-10).
 	const certsOf = (rows: { name: string; status: 'ok' | 'failed'; detail: string }[]): CertsRecord => ({
 		kind: 'ok',
-		record: { generated: 1754500000, result: 'ready', reason: '', certs: rows },
+		record: { generated: 1754500000, result: 'ready', reason: '', rows },
 	})
 
 	test('an issued name links', () => {

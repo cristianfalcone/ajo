@@ -28,7 +28,7 @@ describe('the golden file', () => {
 				generated: 1786500000,
 				result: 'ready',
 				reason: '',
-				findings: [
+				rows: [
 					{ package: 'nginx', installed: '1.30.4-r0', fixed: '1.30.5-r0', advisory: 'CVE-2026-1234' },
 					{ package: 'busybox', installed: '1.37.0-r31', fixed: '1.37.0-r32', advisory: 'GHSA-abcd-1234-efgh' },
 				],
@@ -51,24 +51,6 @@ describe('what the parser refuses', () => {
 	const invalid = (text: string) => {
 		expect(parseSecurityState(text).kind).toBe('invalid')
 	}
-
-	test('a different schema is a different contract', () => {
-		invalid(projection([], { schema: 'ajo.security.state/v2' }))
-	})
-
-	test('header shapes are the contract', () => {
-		invalid(projection([], { generated: '0' }))
-		invalid(projection([], { result: 'fine' }))
-		invalid(projection([], { result: 'ready', reason: 'but' }))
-		invalid(projection([], { result: 'degraded', reason: 'It Broke Badly' }))
-	})
-
-	// A checker that failed AND reports findings is claiming and failing at
-	// once: reject whole rather than trust either half.
-	test('a degraded run with findings aboard rejects whole', () => {
-		invalid(projection(['finding\tnginx\t1.30.4-r0\t1.30.5-r0\tCVE-2026-1234'],
-			{ result: 'degraded', reason: 'source_unreachable' }))
-	})
 
 	test('rows are exactly five fields tagged finding', () => {
 		invalid(projection(['finding\tnginx\t1.30.4-r0\t1.30.5-r0']))

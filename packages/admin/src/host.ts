@@ -5,6 +5,7 @@ import type { CertsRecord } from './certs'
 import type { Live } from './metrics'
 import type { PortsRecord } from './ports'
 import { domainName } from './domains'
+import type { Projection } from './projection'
 
 /**
  * Everything the screen renders. It lives here, not in handler.ts, so page.tsx
@@ -42,7 +43,7 @@ export type Data = {
 export type Watchdog = Pick<import('./alerts').AlertsView, 'ran' | 'incidents'> &
 	Partial<Pick<import('./alerts').AlertsView, 'channel' | 'sent'>>
 
-/** The nine fields of an `ajo.hostimage.state/v1` projection, in written order. */
+/** The nine fields of an `ajo.hostimage.state/v1` projection. */
 export type HostState = {
 	result: string
 	host_key_type: string
@@ -55,22 +56,13 @@ export type HostState = {
 	reason: string
 }
 
-/**
- * A projection is either absent, unrecognized, or parsed whole. There is no
- * partially populated state: a record that deviates anywhere is `invalid`, and
- * the screen then treats every field as absent.
- */
-export type HostRecord =
-	| { kind: 'missing' }
-	| { kind: 'invalid'; schema: string }
-	| { kind: 'ok'; record: HostState }
+/** A record that deviates anywhere is `invalid`, and the screen then treats every field as absent. */
+export type HostRecord = Projection<HostState>
 
 /** The schema line the host writes. A different value is a different contract. */
 export const SCHEMA = 'ajo.hostimage.state/v1'
 
-// Field order is the contract, not a convenience. The projection is a fixed
-// ten-line TSV and the parser rejects any reordering, because a reordered file
-// means the writer changed and this reader has not been reviewed against it.
+// The field set is the contract; the order is the writer's business.
 const FIELDS = [
 	'result',
 	'host_key_type',
@@ -81,7 +73,7 @@ const FIELDS = [
 	'growth_occurred',
 	'filesystem_size_bytes',
 	'reason',
-] as const
+]
 
 const RESULTS = ['ready', 'degraded']
 const GROWTH = ['yes', 'no', 'unavailable']
@@ -95,10 +87,11 @@ const split = (line: string) => {
 }
 
 /**
- * Parses the projection, failing closed. Any deviation in the schema line, the
- * line count, the field names, their order, or the documented value shapes
- * yields `invalid` — including a `machine_id` or `instance_id` line, which a v1
- * file does not contain and which this screen must never be able to render.
+ * Parses the projection by field name, failing closed. Any deviation in the
+ * schema line, the field set (a missing, repeated or extra field) or the
+ * documented value shapes yields `invalid`, including a `machine_id` or
+ * `instance_id` line, which a v1 file does not contain and which this screen
+ * must never be able to render.
  */
 export const parseHostState = (text: string): HostRecord => {
 	const lines = text.split('\n')
@@ -112,11 +105,11 @@ export const parseHostState = (text: string): HostRecord => {
 	if (!first || first[0] !== 'schema' || first[1] !== SCHEMA) return reject()
 	if (lines.length !== FIELDS.length + 1) return reject()
 
-	const record = {} as Record<string, string>
+	const record: Record<string, string> = Object.create(null)
 
-	for (let i = 0; i < FIELDS.length; i++) {
-		const pair = split(lines[i + 1])
-		if (!pair || pair[0] !== FIELDS[i]) return reject()
+	for (const line of lines.slice(1)) {
+		const pair = split(line)
+		if (!pair || !FIELDS.includes(pair[0]) || Object.hasOwn(record, pair[0])) return reject()
 		record[pair[0]] = pair[1]
 	}
 
@@ -131,7 +124,7 @@ export const parseHostState = (text: string): HostRecord => {
 	// cannot claim it is ready while admitting it never observed its own storage.
 	if (record.result === 'ready' && (record.growth_occurred === 'unavailable' || size === 'unavailable')) return reject()
 
-	return { kind: 'ok', record: record as HostState }
+	return { kind: 'ok', record: { ...record } as HostState }
 }
 
 /**

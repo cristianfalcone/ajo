@@ -1,8 +1,8 @@
 import * as auth from 'ajo-kit-auth'
 import { Failure, type ActionContext, type Head, type Request, type Response } from 'ajo-kit'
 import { maxLength, minLength, object, parse, pipe, string, trim } from 'ajo-kit/validate'
-import { env, readText } from 'ajo-admin-host'
 import { parseAppsState } from '../../../apps'
+import { APPS, load } from '../../../files'
 import { APP, baseOf } from '../../../group'
 import { browser } from '../wares'
 
@@ -29,13 +29,11 @@ export async function page(req: Request): Promise<Data> {
 	const apps = new Set<string>()
 	if (auth.can(req.user!.abilities, 'apps:deploy')) {
 		// The inventory supplies suggestions; a global account may also name
-		// a new App for its first deployment.
-		let text: string | undefined
-		try { text = readText(env.get('AJO_APPS_FILE') ?? '/ajo/state/apps/apps.tsv') }
-		catch { /* The projection can be absent during initial setup. */ }
-		const record = text === undefined ? undefined : parseAppsState(text)
-		if (record?.kind === 'ok') {
-			for (const row of record.record.apps) {
+		// a new App for its first deployment. The projection can be absent
+		// during initial setup.
+		const record = load(APPS, parseAppsState)
+		if (record.kind === 'ok') {
+			for (const row of record.record.rows) {
 				const app = baseOf(row.name)
 				if (APP.test(app)) apps.add(app)
 			}

@@ -7,6 +7,7 @@ import type { CertsRecord } from './certs'
 import type { ContainRecord } from './contain'
 import type { Memory } from './host'
 import type { PreviewsRecord } from './previews'
+import type { Projection } from './projection'
 import type { SecurityRecord } from './security'
 
 /** One thing currently wrong, keyed so it can open once and close once. */
@@ -63,38 +64,16 @@ export type AlertState = {
 export const initial: AlertState = { incidents: [], states: {}, starving: 0 }
 
 /**
- * Revives a persisted evaluator state, fail-closed to `initial` on any
- * deviation. The state persists across deploys because incidents are
- * transitions with memory: a container replaced by a deploy must resume the
- * incidents it already announced, or every standing condition would mail its
- * opening again on every restart.
+ * Revives the evaluator state `persist()` wrote, or `initial` when there is
+ * none. The state persists across deploys because incidents are transitions
+ * with memory: a container replaced by a deploy must resume the incidents it
+ * already announced, or every standing condition would mail its opening again
+ * on every restart.
  */
 export function revive(text: string | undefined): AlertState {
-	if (text === undefined) return initial
-
 	try {
-		const parsed = JSON.parse(text) as AlertState
-
-		if (typeof parsed !== 'object' || parsed === null) return initial
-		if (!Array.isArray(parsed.incidents)) return initial
-		if (typeof parsed.states !== 'object' || parsed.states === null || Array.isArray(parsed.states)) return initial
-		if (typeof parsed.starving !== 'number' || !Number.isFinite(parsed.starving)) return initial
-
-		const incidents = parsed.incidents.every(incident =>
-			incident !== null && typeof incident === 'object' &&
-			typeof incident.key === 'string' && incident.key !== '' &&
-			typeof incident.title === 'string' &&
-			typeof incident.detail === 'string' &&
-			typeof incident.since === 'number' && Number.isFinite(incident.since))
-		const states = Object.values(parsed.states).every(value => typeof value === 'string')
-
-		if (!incidents || !states) return initial
-
-		return {
-			incidents: parsed.incidents.map(({ key, title, detail, since }) => ({ key, title, detail, since })),
-			states: { ...parsed.states },
-			starving: parsed.starving,
-		}
+		const parsed = JSON.parse(text ?? '') as AlertState | null
+		return Array.isArray(parsed?.incidents) ? parsed : initial
 	} catch {
 		return initial
 	}
@@ -173,6 +152,27 @@ export const evaluate = (reading: Reading, previous: AlertState): Evaluation => 
 			: { key, title, detail, since: reading.now })
 	}
 
+	// A daily or per-minute projection's own health. A missing projection is
+	// silence, not an incident (a host may predate it); an unreadable one is
+	// drift; a stale one means its writer, or the host itself, stopped. Returns
+	// the parsed record, and whether it is fresh, for the block's own follow-ups.
+	const health = <T extends { generated: number }>(
+		key: string,
+		record: Projection<T> | undefined,
+		stale: number,
+		words: { noun: string; blind: string; title: string; detail: string },
+	) => {
+		if (record?.kind === 'invalid') {
+			open(`projection:${key}`,
+				`the ${words.noun} projection no longer parses`,
+				`The ${words.noun} projection exists but does not parse. The writer changed, or the file is corrupt; ${words.blind} until it recovers.`)
+		}
+		if (record?.kind !== 'ok') return undefined
+		const fresh = reading.now / 1000 - record.record.generated <= stale
+		if (!fresh) open(`projection:${key}`, words.title, words.detail)
+		return { ...record.record, fresh }
+	}
+
 	// The apps projection, and the Apps in it. When the projection cannot be
 	// read the App incidents are carried unchanged: no data is not the same
 	// claim as "everything stopped", and the projection incident says why.
@@ -188,7 +188,7 @@ export const evaluate = (reading: Reading, previous: AlertState): Evaluation => 
 		}
 
 		const current: Record<string, string> = {}
-		for (const app of record.apps) current[app.name] = app.state
+		for (const app of record.rows) current[app.name] = app.state
 
 		for (const [name, was] of Object.entries(previous.states)) {
 			if (was !== 'running') continue
@@ -232,127 +232,91 @@ export const evaluate = (reading: Reading, previous: AlertState): Evaluation => 
 	// Certificates: renewal failing, name by name. There is no expiry
 	// countdown on purpose — the admin cannot read pem files and does not
 	// need to: with a working renewal certificates never approach expiry,
-	// so renewal FAILING is the earlier, actionable event. A missing
-	// projection is silence, not an incident (a host may predate it, or
-	// have no certificate work yet); an unreadable one is drift; a stale
-	// one means the daily renewal cron itself died.
-	const certs = reading.certs
-	if (certs && certs.kind === 'invalid') {
-		open('projection:certs',
-			'the certs projection no longer parses',
-			'The certs projection exists but does not parse. The writer changed, or the file is corrupt; renewal outcomes are invisible until it recovers.')
-	} else if (certs && certs.kind === 'ok') {
-		if (reading.now / 1000 - certs.record.generated > DAILY_STALE_SECONDS) {
-			open('projection:certs',
-				'certificate renewal stopped running',
-				'The certs projection has not been republished for over a day. renew-cert runs daily; its cron, or the host itself, has stopped — left unattended this eventually becomes an expiry.')
-		}
-		for (const row of certs.record.certs) {
-			if (row.status !== 'failed') continue
-			open(`cert:${row.name}`,
-				`certificate renewal is failing for ${row.name}`,
-				`renew-cert reported "${row.detail}" for ${row.name}. Nothing is down yet — the served certificate keeps working until its expiry — but every day this stays red eats into that window.`)
-		}
+	// so renewal FAILING is the earlier, actionable event.
+	const certs = health('certs', reading.certs, DAILY_STALE_SECONDS, {
+		noun: 'certs',
+		blind: 'renewal outcomes are invisible',
+		title: 'certificate renewal stopped running',
+		detail: 'The certs projection has not been republished for over a day. renew-cert runs daily; its cron, or the host itself, has stopped — left unattended this eventually becomes an expiry.',
+	})
+	for (const row of certs?.rows ?? []) {
+		if (row.status !== 'failed') continue
+		open(`cert:${row.name}`,
+			`certificate renewal is failing for ${row.name}`,
+			`renew-cert reported "${row.detail}" for ${row.name}. Nothing is down yet — the served certificate keeps working until its expiry — but every day this stays red eats into that window.`)
 	}
 
 	// Known vulnerabilities: the daily secdb comparison. ONE incident for
 	// the whole set — the alternative mails every count drift — opened when
 	// findings appear, closed when they reach zero, words refreshing in
 	// between. A degraded check is its own incident: a checker that cannot
-	// see must never read as a clean bill. Missing stays silence, exactly
-	// like certs: a host may predate the projection.
-	const security = reading.security
-	if (security && security.kind === 'invalid') {
+	// see must never read as a clean bill.
+	const security = health('security', reading.security, DAILY_STALE_SECONDS, {
+		noun: 'security',
+		blind: 'the vulnerability picture is invisible',
+		title: 'the security check stopped running',
+		detail: 'The security projection has not been republished for over a day. The check runs daily; its cron, or the host itself, has stopped — a run that never happened is not a clean bill.',
+	})
+	if (security?.result === 'degraded') {
 		open('projection:security',
-			'the security projection no longer parses',
-			'The security projection exists but does not parse. The writer changed, or the file is corrupt; the vulnerability picture is invisible until it recovers.')
-	} else if (security && security.kind === 'ok') {
-		if (reading.now / 1000 - security.record.generated > DAILY_STALE_SECONDS) {
-			open('projection:security',
-				'the security check stopped running',
-				'The security projection has not been republished for over a day. The check runs daily; its cron, or the host itself, has stopped — a run that never happened is not a clean bill.')
-		}
-		if (security.record.result === 'degraded') {
-			open('projection:security',
-				'the security check cannot see',
-				`The last run published degraded: ${security.record.reason || '(no reason)'}. An unreachable or unparseable source is not a clean bill.`)
-		}
-		const findings = security.record.findings
-		if (findings.length > 0) {
-			const shown = findings.slice(0, 5)
-				.map(finding => `${finding.package} ${finding.installed} -> ${finding.fixed} (${finding.advisory})`)
-				.join('; ')
-			open('security',
-				`${findings.length} known ${findings.length === 1 ? 'vulnerability' : 'vulnerabilities'} with fixes available`,
-				`${shown}${findings.length > 5 ? ` — and ${findings.length - 5} more` : ''}. The database already names the fixed versions; a rebuilt image carries them durably.`)
-		}
+			'the security check cannot see',
+			`The last run published degraded: ${security.reason || '(no reason)'}. An unreachable or unparseable source is not a clean bill.`)
+	}
+	const findings = security?.rows ?? []
+	if (findings.length > 0) {
+		const shown = findings.slice(0, 5)
+			.map(finding => `${finding.package} ${finding.installed} -> ${finding.fixed} (${finding.advisory})`)
+			.join('; ')
+		open('security',
+			`${findings.length} known ${findings.length === 1 ? 'vulnerability' : 'vulnerabilities'} with fixes available`,
+			`${shown}${findings.length > 5 ? ` — and ${findings.length - 5} more` : ''}. The database already names the fixed versions; a rebuilt image carries them durably.`)
 	}
 
 	// Launch establishes resource limits; the periodic sweep verifies them.
-	const contain = reading.contain
-	if (contain && contain.kind === 'invalid') {
+	const contain = health('contain', reading.contain, STALE_SECONDS, {
+		noun: 'containment',
+		blind: 'whether tenants are contained is invisible',
+		title: 'the containment sweep stopped running',
+		detail: 'The containment projection has not been republished for over five minutes. Current containment checks are unavailable; inspect the host containment service.',
+	})
+	if (contain?.fresh && contain.result === 'failed') {
 		open('projection:contain',
-			'the containment projection no longer parses',
-			'The containment projection exists but does not parse. The writer changed, or the file is corrupt; whether tenants are contained is invisible until it recovers.')
-	} else if (contain && contain.kind === 'ok') {
-		if (reading.now / 1000 - contain.record.generated > STALE_SECONDS) {
-			open('projection:contain',
-				'the containment sweep stopped running',
-				'The containment projection has not been republished for over five minutes. Current containment checks are unavailable; inspect the host containment service.')
-		} else if (contain.record.result === 'failed') {
-			open('projection:contain',
-				'the containment sweep is failing',
-				`The last run published "${contain.record.reason}" with ${contain.record.contained} contained. Inspect the failed containment checks before treating the host as healthy.`)
-		}
+			'the containment sweep is failing',
+			`The last run published "${contain.reason}" with ${contain.contained} contained. Inspect the failed containment checks before treating the host as healthy.`)
 	}
 
 	// Report stale or failed local backup receipts; missing projections are unknown.
-	const appBackups = reading.appBackups
-	if (appBackups && appBackups.kind === 'invalid') {
+	const appBackups = health('backup', reading.appBackups, DAILY_STALE_SECONDS, {
+		noun: 'backup',
+		blind: 'whether App data has a current copy is invisible',
+		title: 'the App backup sweep stopped running',
+		detail: 'The backup projection has not been republished for over a day. The sweep runs daily from root’s crontab; while it is silent, every App is accumulating data that exists in exactly one place.',
+	})
+	const failing = appBackups?.rows.filter(row => row.status === 'failed').map(row => row.app) ?? []
+	if (appBackups?.fresh && (appBackups.result === 'failed' || failing.length)) {
 		open('projection:backup',
-			'the backup projection no longer parses',
-			'The backup projection exists but does not parse. The writer changed, or the file is corrupt; whether App data has a current copy is invisible until it recovers.')
-	} else if (appBackups && appBackups.kind === 'ok') {
-		if (reading.now / 1000 - appBackups.record.generated > DAILY_STALE_SECONDS) {
-			open('projection:backup',
-				'the App backup sweep stopped running',
-				'The backup projection has not been republished for over a day. The sweep runs daily from root’s crontab; while it is silent, every App is accumulating data that exists in exactly one place.')
-		} else if (appBackups.record.result === 'failed' ||
-			appBackups.record.backups.some(row => row.status === 'failed')) {
-			const failing = appBackups.record.backups
-				.filter(row => row.status === 'failed')
-				.map(row => row.app)
-			open('projection:backup',
-				'the App backup sweep is failing',
-				failing.length
-					? `The last run could not archive: ${failing.join(', ')}. Whatever those Apps hold exists in exactly one place until a run succeeds.`
-					: `The last run published "${appBackups.record.reason}" and archived nothing. Every App's data exists in exactly one place until a run succeeds.`)
-		}
+			'the App backup sweep is failing',
+			failing.length
+				? `The last run could not archive: ${failing.join(', ')}. Whatever those Apps hold exists in exactly one place until a run succeeds.`
+				: `The last run published "${appBackups.reason}" and archived nothing. Every App's data exists in exactly one place until a run succeeds.`)
 	}
 
 	// Previews about to expire: the 24-hour warning the design promises.
 	// The mail is the warning; the panel carries the same words. A deploy
 	// resets the clock and closes the incident; the retirement itself
 	// removes the row, which closes it too — either way the story ends.
-	// Missing/invalid/stale mirror the other daily projections.
-	const previews = reading.previews
-	if (previews && previews.kind === 'invalid') {
-		open('projection:previews',
-			'the previews projection no longer parses',
-			'The previews projection exists but does not parse. The writer changed, or the file is corrupt; expiring previews are invisible until it recovers.')
-	} else if (previews && previews.kind === 'ok') {
-		if (reading.now / 1000 - previews.record.generated > DAILY_STALE_SECONDS) {
-			open('projection:previews',
-				'the preview sweep stopped running',
-				'The previews projection has not been republished for over a day. The sweep runs daily; its cron, or the host itself, has stopped — expired previews are accumulating unretired.')
-		}
-		for (const row of previews.record.previews) {
-			const left = row.expires - reading.now / 1000
-			if (left > 86400 || left <= 0) continue
-			open(`preview:${row.name}`,
-				`preview ${row.name} expires tomorrow`,
-				`About ${Math.max(1, Math.round(left / 3600))} h left. A deploy resets its seven days; otherwise the retirement is total — container, name, certificate, data.`)
-		}
+	const previews = health('previews', reading.previews, DAILY_STALE_SECONDS, {
+		noun: 'previews',
+		blind: 'expiring previews are invisible',
+		title: 'the preview sweep stopped running',
+		detail: 'The previews projection has not been republished for over a day. The sweep runs daily; its cron, or the host itself, has stopped — expired previews are accumulating unretired.',
+	})
+	for (const row of previews?.rows ?? []) {
+		const left = row.expires - reading.now / 1000
+		if (left > 86400 || left <= 0) continue
+		open(`preview:${row.name}`,
+			`preview ${row.name} expires tomorrow`,
+			`About ${Math.max(1, Math.round(left / 3600))} h left. A deploy resets its seven days; otherwise the retirement is total — container, name, certificate, data.`)
 	}
 
 	// The backup's age. Two ways to owe one: the last export is a week old,

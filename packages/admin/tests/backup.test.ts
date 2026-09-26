@@ -29,7 +29,7 @@ describe('the backup projection', () => {
 				generated: 1786200000,
 				result: 'ok',
 				reason: '',
-				backups: [
+				rows: [
 					{ app: 'demo', taken: 1786199000, bytes: 20480, sha256: SHA, status: 'ok' },
 					{ app: 'staging.demo', taken: 1786199010, bytes: 4096, sha256: SHA, status: 'ok' },
 				],
@@ -47,7 +47,7 @@ describe('the backup projection', () => {
 		]))
 		expect(parsed.kind).toBe('ok')
 		if (parsed.kind === 'ok') {
-			expect(parsed.record.backups[0]).toEqual({ app: 'demo', taken: 1786199000, bytes: 0, sha256: '-', status: 'failed' })
+			expect(parsed.record.rows[0]).toEqual({ app: 'demo', taken: 1786199000, bytes: 0, sha256: '-', status: 'failed' })
 		}
 	})
 
@@ -55,19 +55,6 @@ describe('the backup projection', () => {
 		const parsed = parseBackupState(record([], { result: 'failed', reason: 'container_listing_failed' }))
 		expect(parsed.kind).toBe('ok')
 		if (parsed.kind === 'ok') expect(parsed.record.reason).toBe('container_listing_failed')
-	})
-
-	test('a foreign schema is invalid, named', () => {
-		expect(parseBackupState(record([], { schema: 'ajo.backup.state/v9' })))
-			.toEqual({ kind: 'invalid', schema: 'ajo.backup.state/v9' })
-	})
-
-	test('ok with a reason is a contradiction, not a report', () => {
-		expect(parseBackupState(record([], { reason: 'leftover' })).kind).toBe('invalid')
-	})
-
-	test('failed without a reason is refusal, not tolerance', () => {
-		expect(parseBackupState(record([], { result: 'failed', reason: '' })).kind).toBe('invalid')
 	})
 
 	test('an ok row cannot be empty or unhashed — that would be a backup that never happened', () => {

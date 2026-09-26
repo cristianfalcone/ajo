@@ -1,7 +1,7 @@
 // Parse port claims and derive App URLs from host and certificate state.
 
 import { LISTED } from './group'
-import { projection } from './projection'
+import { table, type Projection, type Table } from './projection'
 
 import type { CertsRecord } from './certs'
 
@@ -12,61 +12,30 @@ export type PortRow = {
 }
 
 /** The `ajo.ports.state/v1` projection, parsed whole. */
-export type PortsState = {
-	generated: number
-	result: string
-	reason: string
-	ports: PortRow[]
-}
-
-export type PortsRecord =
-	| { kind: 'missing' }
-	| { kind: 'invalid'; schema: string }
-	| { kind: 'ok'; record: PortsState }
+export type PortsState = Table<PortRow>
+export type PortsRecord = Projection<PortsState>
 
 export const PORTS_SCHEMA = 'ajo.ports.state/v1'
 
-const RESULTS = ['ready', 'degraded']
 // The exact closed range the host claims from; anything else is drift.
 const PORT = /^80[8-9][0-9]$/
 
 export const parsePortsState = (text: string): PortsRecord => {
-	const content = projection(text, PORTS_SCHEMA)
-	if (content.kind === 'invalid') return content
-	const { header } = content
-	const reject = (): PortsRecord => ({ kind: 'invalid', schema: PORTS_SCHEMA })
-
-	if (!RESULTS.includes(header.result)) return reject()
-	if (header.result === 'ready' && header.reason !== '') return reject()
-	if (header.result === 'degraded' && header.reason === '') return reject()
-
 	const seen = new Set<string>()
 	const taken = new Set<string>()
-	const ports: PortRow[] = []
-	for (const line of content.rows) {
-		const fields = line.split('\t')
-		if (fields.length !== 3 || fields[0] !== 'port') return reject()
-		const [, app, port] = fields
-		if (!LISTED.test(app)) return reject()
-		if (!PORT.test(port)) return reject()
-		// A registry with two claims for one App, or one port for two Apps,
-		// is not a registry: reject whole rather than pick a winner.
-		if (seen.has(app) || taken.has(port)) return reject()
-		seen.add(app)
-		taken.add(port)
-		ports.push({ app, port: Number(port) })
-	}
-	if (header.result === 'degraded' && ports.length > 0) return reject()
-
-	return {
-		kind: 'ok',
-		record: {
-			generated: Number(header.generated),
-			result: header.result,
-			reason: header.reason,
-			ports,
+	return table(text, PORTS_SCHEMA, {
+		results: ['ready', 'degraded'],
+		fields: { port: 3 },
+		empty: true,
+		row: ([, app, port]) => {
+			// A registry with two claims for one App, or one port for two Apps,
+			// is not a registry: reject whole rather than pick a winner.
+			if (!LISTED.test(app) || !PORT.test(port) || seen.has(app) || taken.has(port)) return undefined
+			seen.add(app)
+			taken.add(port)
+			return { app, port: Number(port) }
 		},
-	}
+	})
 }
 
 /**
@@ -97,7 +66,7 @@ export type LinkState = 'ready' | 'arriving' | 'unknown'
 export const linkStateOf = (app: string, port: number, hostname: string, certs: CertsRecord): LinkState => {
 	if (certs.kind !== 'ok') return 'unknown'
 	const name = port === 8080 ? hostname : `${app}.${hostname}`
-	const row = certs.record.certs.find(cert => cert.name === name)
+	const row = certs.record.rows.find(cert => cert.name === name)
 	if (!row) return 'arriving'
 	return row.detail === 'no_material' ? 'arriving' : 'ready'
 }

@@ -1,13 +1,9 @@
-import { env, readText } from 'ajo-admin-host'
 import { Failure, type Request } from 'ajo-kit'
 import * as auth from 'ajo-kit-auth'
 import { parseCertsState } from '../../../../certs'
 import { domainApp } from '../../../../domains'
+import { CERTS, HOST, load } from '../../../../files'
 import { parseHostState, publicName } from '../../../../host'
-
-const read = (path: string) => {
-	try { return readText(path, { maxBytes: 16_384 }) } catch { return '' }
-}
 
 // Page routes carry only the session cookie; bearers authenticate `/api` alone.
 export const browser = (req: Request) => auth.authorize(req, 'config:manage')
@@ -24,13 +20,13 @@ export type SettingsData = { name: string; path: string; url?: string; serving?:
 export const settings = (req: Request): SettingsData => {
 	const name = target(req)
 	req.track?.('host')
-	const host = parseHostState(read(env.get('AJO_STATE_FILE') ?? '/ajo/state/host.tsv'))
+	const host = load(HOST, parseHostState)
 	const site = host.kind === 'ok' ? publicName(host.record.hostname) : undefined
 	const url = site ? `https://${name}.${site}` : undefined
 	if (!url) return { name, path: req.path }
-	const certs = parseCertsState(read(env.get('AJO_CERTS_FILE') ?? '/ajo/state/certs/certs.tsv'))
+	const certs = load(CERTS, parseCertsState)
 	const hostname = url.slice('https://'.length)
-	return { name, path: req.path, url, serving: certs.kind === 'ok' && certs.record.certs.some(row => row.name === hostname && row.detail !== 'no_material') }
+	return { name, path: req.path, url, serving: certs.kind === 'ok' && certs.record.rows.some(row => row.name === hostname && row.detail !== 'no_material') }
 }
 
 export const layout = settings

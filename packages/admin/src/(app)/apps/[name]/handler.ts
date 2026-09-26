@@ -1,4 +1,3 @@
-import { domains } from '../../../domain-ops'
 // The App detail screen's reads: the App's row from the same apps projection
 // the Host screen parses, and the App's own log — the k8s-file conmon writes
 // on the host, arriving through the --ops bundle's read-only mount. The kit
@@ -8,18 +7,19 @@ import { domains } from '../../../domain-ops'
 // per-App directory watcher emits on it when conmon writes. The `host` topic
 // is tracked too, so the row updates when the apps projection republishes.
 
-import { env, readRange, readText, stat, watchDirectory } from 'ajo-admin-host'
+import { readRange, stat } from 'ajo-admin-host'
 import * as auth from 'ajo-kit-auth'
 import type { Head, Request } from 'ajo-kit'
 import { Failure } from 'ajo-kit'
-import { emit } from 'ajo-kit/server'
 import { TARGET, baseOf } from '../../../group'
 import * as ops from '../../../ops'
 import * as scope from '../../../scope'
 import { parseAppsState, type AppsRecord } from '../../../apps'
 import { domainApp } from '../../../domains'
+import { domains } from '../../../domain-ops'
 import { parseBackupState, type BackupRecord } from '../../../backup'
 import { parseCertsState, type CertsRecord } from '../../../certs'
+import { APPS, BACKUPS, CERTS, HOST, IMAGES, LOGS, OPS, PORTS, PREVIEWS, USAGE, load, watch } from '../../../files'
 import { parseLogWindow, type LogView } from '../../../logs'
 import { parseImagesState, type ImagesRecord } from '../../../images'
 import { parseUsageState, type UsageRecord } from '../../../usage'
@@ -29,20 +29,8 @@ import { parsePreviewsState, type PreviewsRecord } from '../../../previews'
 import { operate } from '../../operate'
 import { join } from '../../../path'
 
-const APPS = env.get('AJO_APPS_FILE') ?? '/ajo/state/apps/apps.tsv'
-const LOGS = env.get('AJO_LOGS_DIR') ?? '/ajo/logs'
-const DATA = env.get('AJO_DATA_FILE') ?? '/ajo/state/data/data.tsv'
-const IMAGES = env.get('AJO_IMAGES_FILE') ?? '/ajo/state/images/images.tsv'
-const STATE = env.get('AJO_STATE_FILE') ?? '/ajo/state/host.tsv'
-const PORTS = env.get('AJO_PORTS_FILE') ?? '/ajo/state/ports/ports.tsv'
-
 /** How much of the file the view holds: the tail window, then a line cap. */
 const WINDOW_BYTES = 64 * 1024
-
-const read = (path: string) => {
-	try { return readText(path) }
-	catch { return undefined }
-}
 
 /** Tails the log without loading the whole capped file into memory. */
 const tail = (path: string): LogView => {
@@ -55,39 +43,14 @@ const tail = (path: string): LogView => {
 	}
 }
 
-// One watcher per App directory, created on first visit, kept for the process
-// lifetime on globalThis so dev reloads find them instead of stacking new
-// ones. conmon's writes are chatty, so the debounce is wider than the state
+// conmon's writes are chatty, so the debounce is wider than the state
 // watchers'; the emit is per-App, so only this route's open loaders re-run.
 const DEBOUNCE_MS = 300
-type LogWatchers = { watchers: Map<string, () => void>; channel: { emit: typeof emit } }
-const shared = globalThis as { __ajoAdminLogWatch?: LogWatchers }
-const live = shared.__ajoAdminLogWatch ??= { watchers: new Map(), channel: { emit } }
-live.channel.emit = emit
-
-const observe = (name: string) => {
-	if (live.watchers.has(name)) return
-	try {
-		let settle: ReturnType<typeof setTimeout> | undefined
-		const dispose = watchDirectory(join(LOGS, name), () => {
-			if (settle) return
-			settle = setTimeout(() => {
-				settle = undefined
-				live.channel.emit(`app:${name}`)
-			}, DEBOUNCE_MS)
-			settle.unref?.()
-		})
-		live.watchers.set(name, dispose)
-	} catch {
-		// Directory absent: the App predates the log leaf, or the logs mount
-		// is not there. The view says so; the next visit tries again.
-	}
-}
 
 export type Detail = {
 	name: string
 	apps: AppsRecord
-	ops: ReturnType<typeof ops.parseOpsResult> | { kind: 'missing' }
+	ops: ops.OpsRecord
 	operable: boolean
 	log: LogView
 	usage: UsageRecord
@@ -106,11 +69,6 @@ export type Detail = {
 	manageSettings?: boolean
 }
 
-const OPS = env.get('AJO_OPS_RESULT') ?? '/ajo/state/ops/last.tsv'
-const CERTS = env.get('AJO_CERTS_FILE') ?? '/ajo/state/certs/certs.tsv'
-const BACKUPS = env.get('AJO_BACKUP_FILE') ?? '/ajo/state/backup/last.tsv'
-const PREVIEWS = env.get('AJO_PREVIEWS_FILE') ?? '/ajo/state/previews/previews.tsv'
-
 export async function page(req: Request): Promise<Detail> {
 	const name = String(req.params.name ?? '')
 	// A URL segment that does not match never touches the filesystem: the
@@ -126,32 +84,25 @@ export async function page(req: Request): Promise<Detail> {
 
 	req.track?.('host')
 	req.track?.(`app:${name}`)
-	observe(name)
+	// A lazy per-App watcher, kept for the process lifetime; an absent log
+	// directory (the App predates the log leaf) is tried again on the next visit.
+	watch(join(LOGS, name), `app:${name}`, DEBOUNCE_MS)
 
-	const appsText = read(APPS)
-	const opsText = read(OPS)
-	const usageText = read(DATA)
-	const imagesText = read(IMAGES)
-	const portsText = read(PORTS)
-	const certsText = read(CERTS)
-	const backupsText = read(BACKUPS)
-	const previewsText = read(PREVIEWS)
-	const hostText = read(STATE)
-	const host = hostText === undefined ? undefined : parseHostState(hostText)
-	const site = host?.kind === 'ok' ? publicName(host.record.hostname) : undefined
+	const host = load(HOST, parseHostState)
+	const site = host.kind === 'ok' ? publicName(host.record.hostname) : undefined
 
 	return {
 		name,
-		apps: scope.apps(appsText === undefined ? { kind: 'missing' } : parseAppsState(appsText), visible),
-		ops: scope.ops(opsText === undefined ? { kind: 'missing' } : ops.parseOpsResult(opsText), visible),
+		apps: scope.rows(load(APPS, parseAppsState), visible, row => row.name),
+		ops: scope.ops(load(OPS, ops.parseOpsResult), visible),
 		operable: ops.available(),
 		log: tail(join(LOGS, name, 'ctr.log')),
-		usage: scope.usage(usageText === undefined ? { kind: 'missing' } : parseUsageState(usageText), visible),
-		images: scope.images(imagesText === undefined ? { kind: 'missing' } : parseImagesState(imagesText), visible),
-		ports: scope.ports(portsText === undefined ? { kind: 'missing' } : parsePortsState(portsText), visible),
-		certs: scope.certs(certsText === undefined ? { kind: 'missing' } : parseCertsState(certsText), visible, site, domains()),
-		backups: scope.backups(backupsText === undefined ? { kind: 'missing' } : parseBackupState(backupsText), visible),
-		previews: scope.previews(previewsText === undefined ? { kind: 'missing' } : parsePreviewsState(previewsText), visible),
+		usage: scope.rows(load(USAGE, parseUsageState), visible, row => row.app),
+		images: scope.images(load(IMAGES, parseImagesState), visible),
+		ports: scope.rows(load(PORTS, parsePortsState), visible, row => row.app),
+		certs: scope.certs(load(CERTS, parseCertsState), visible, site, domains()),
+		backups: scope.rows(load(BACKUPS, parseBackupState), visible, row => row.app),
+		previews: scope.rows(load(PREVIEWS, parsePreviewsState), visible, row => row.name),
 		site,
 		manageSettings: auth.can(req.user!.abilities, 'config:manage') && domainApp(name),
 	}

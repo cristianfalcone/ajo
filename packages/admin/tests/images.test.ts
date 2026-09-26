@@ -22,7 +22,7 @@ test('named and dangling rows parse to their own kinds, literals untouched', () 
 
 	expect(parsed.kind).toBe('ok')
 	if (parsed.kind !== 'ok') return
-	expect(parsed.record.images).toEqual([{
+	expect(parsed.record.rows).toEqual([{
 		repository: 'localhost/demo',
 		tag: 'deploy',
 		id: 'sha256:d529dd0c6e55',
@@ -53,7 +53,6 @@ test('everything malformed rejects the file whole', () => {
 	]) {
 		expect(parseImagesState(state([bad])), bad).toMatchObject({ kind: 'invalid' })
 	}
-	expect(parseImagesState('schema\tother/v9\n')).toMatchObject({ kind: 'invalid', schema: 'other/v9' })
 })
 
 test('a degraded projection carries a reason and no rows of either kind', () => {
@@ -67,14 +66,13 @@ test('a degraded projection carries a reason and no rows of either kind', () => 
 
 	expect(parseImagesState(degraded)).toMatchObject({
 		kind: 'ok',
-		record: { result: 'degraded', images: [], dangling: [] },
+		record: { result: 'degraded', rows: [], dangling: [] },
 	})
-	expect(parseImagesState(`${degraded.trimEnd()}\nimage\tlocalhost/x\tdeploy\tsha256:aa\tnow\t1 MB\n`)).toMatchObject({ kind: 'invalid' })
 })
 
 test('an empty host parses ready with nothing to report', () => {
 	expect(parseImagesState(state([]))).toMatchObject({
 		kind: 'ok',
-		record: { images: [], dangling: [] },
+		record: { rows: [], dangling: [] },
 	})
 })

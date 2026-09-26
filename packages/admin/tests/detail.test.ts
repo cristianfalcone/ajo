@@ -154,7 +154,7 @@ describe('the overview', () => {
 		const html = screen({
 			ports: registry(['port\tdemo\t8081']),
 			site: 'canary.ajo.dev',
-			certs: { kind: 'ok', record: { generated: 1754500000, result: 'ready', reason: '', certs: [] } },
+			certs: { kind: 'ok', record: { generated: 1754500000, result: 'ready', reason: '', rows: [] } },
 		})
 
 		expect(html).toContain('https://demo.canary.ajo.dev')
@@ -170,7 +170,7 @@ describe('the overview', () => {
 				kind: 'ok',
 				record: {
 					generated: 1754500000, result: 'ready', reason: '',
-					certs: [{ name: 'demo.canary.ajo.dev', status: 'ok', detail: 'current' }],
+					rows: [{ name: 'demo.canary.ajo.dev', status: 'ok', detail: 'current' }],
 				},
 			},
 		})
@@ -182,7 +182,7 @@ describe('the overview', () => {
 	test('keeps the existing address after a failed renewal, but not before first issuance', () => {
 		for (const detail of ['acme_status_1', 'no_material']) {
 			const html = screen({ ports: registry(['port\tdemo\t8081']), site: 'canary.ajo.dev',
-				certs: { kind: 'ok', record: { generated: 1754500000, result: 'ready', reason: '', certs: [
+				certs: { kind: 'ok', record: { generated: 1754500000, result: 'ready', reason: '', rows: [
 					{ name: 'demo.canary.ajo.dev', status: 'failed', detail },
 				] } } })
 			expect(html.includes('href="https://demo.canary.ajo.dev"')).toBe(detail !== 'no_material')

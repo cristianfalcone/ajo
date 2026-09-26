@@ -12,16 +12,12 @@ import { describe, expect, test, vi } from 'vitest'
 vi.mock('ajo-kit/server', () => ({ emit: vi.fn() }))
 
 const root = mkdtempSync(join(tmpdir(), 'ajo-admin-live-'))
-const appsDir = join(root, 'apps')
-mkdirSync(appsDir)
-const domainsDir = join(root, 'domains')
+const stateDir = join(root, 'state')
+const appsDir = join(stateDir, 'apps')
+const domainsDir = join(stateDir, 'domains')
 const resultsDir = join(root, 'ops', 'domains')
-mkdirSync(domainsDir)
-mkdirSync(resultsDir, { recursive: true })
-process.env.AJO_DOMAINS_FILE = join(domainsDir, 'domains.tsv')
-process.env.AJO_OPS_FIFO = join(root, 'ops', 'requests')
-process.env.AJO_STATE_FILE = join(root, 'host.tsv')
-process.env.AJO_APPS_FILE = join(appsDir, 'apps.tsv')
+for (const dir of [appsDir, domainsDir, resultsDir]) mkdirSync(dir, { recursive: true })
+process.env.AJO_ROOT = root
 // Park the sampler tick beyond the suite's lifetime. Without this, a tick
 // landing inside an expect.poll window could satisfy a watcher assertion for
 // a watcher that is completely broken — the emits below must be attributable
@@ -51,8 +47,8 @@ describe('the live channel', () => {
 
 	test('a publish beside host.tsv is watched by the same channel', async () => {
 		const before = emitted()
-		writeFileSync(join(root, '.ajo.host.test'), 'x')
-		renameSync(join(root, '.ajo.host.test'), join(root, 'host.tsv'))
+		writeFileSync(join(stateDir, '.ajo.host.test'), 'x')
+		renameSync(join(stateDir, '.ajo.host.test'), join(stateDir, 'host.tsv'))
 		await expect.poll(emitted, { timeout: 3000 }).toBeGreaterThan(before)
 	})
 })

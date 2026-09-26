@@ -28,7 +28,7 @@ describe('the golden file', () => {
 				generated: 1786500000,
 				result: 'ready',
 				reason: '',
-				certs: [
+				rows: [
 					{ name: 'canary.ajo.dev', status: 'ok', detail: 'current' },
 					{ name: 'demo.canary.ajo.dev', status: 'failed', detail: 'acme_status_1' },
 				],
@@ -52,18 +52,6 @@ describe('what the parser refuses', () => {
 		expect(parsed.kind).toBe('invalid')
 		return parsed
 	}
-
-	test('a different schema is a different contract', () => {
-		const parsed = invalid(projection([], { schema: 'ajo.certs.state/v2' }))
-		expect(parsed.kind === 'invalid' && parsed.schema).toBe('ajo.certs.state/v2')
-	})
-
-	test('header order and value shapes are the contract', () => {
-		invalid(projection([], { generated: '0' }))
-		invalid(projection([], { result: 'fine' }))
-		invalid(projection([], { result: 'ready', reason: 'but' }))
-		invalid(projection([], { result: 'degraded' }))
-	})
 
 	test('rows are exactly four fields tagged cert, statuses closed', () => {
 		invalid(projection(['cert\tcanary.ajo.dev\tok']))

@@ -1,19 +1,13 @@
 // Server-only host adapter. The registry and receipts remain host-owned.
-import { env, readText, stat, writePipe } from 'ajo-admin-host'
+import { readText, stat, writePipe } from 'ajo-admin-host'
 import { randomBase64Url, sha256Hex } from 'ajo-kit/platform'
-import { dirname, join } from './path'
+import { join } from './path'
 import { domainRequest, parseDomainReceipt, parseDomainsState } from './domains'
 import type { DomainOperation, DomainRequest, DomainsRecord, ReceiptRecord } from './domains'
-
-export const DOMAINS = env.get('AJO_DOMAINS_FILE') ?? '/ajo/state/domains/domains.tsv'
-const FIFO = env.get('AJO_OPS_FIFO') ?? '/ajo/ops/requests'
-export const DOMAIN_RESULTS = join(dirname(FIFO), 'domains')
+import { DOMAIN_RESULTS, DOMAINS, FIFO, load } from './files'
 
 /** Read the public projection with its protocol size bound. */
-export const domains = (): DomainsRecord => {
-	try { return parseDomainsState(readText(DOMAINS, { maxBytes: 65_536 })) }
-	catch { return { kind: 'missing' } }
-}
+export const domains = (): DomainsRecord => load(DOMAINS, parseDomainsState, 65_536)
 /** The domain control capability needs both the FIFO and private result mount. */
 export const domainAvailable = () => {
 	try { return stat(FIFO).type === 'fifo' && stat(DOMAIN_RESULTS).type === 'directory' }

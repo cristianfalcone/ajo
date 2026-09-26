@@ -1,8 +1,9 @@
 import * as auth from 'ajo-kit-auth'
 import { Failure, type Request, type Response } from 'ajo-kit'
 import { randomBase64Url, sha256Hex } from 'ajo-kit/platform'
-import { env, listDirectory, makeDirectory, readBytes, removeFile, sha256Files, stat, statfs, writeBytesCreate } from 'ajo-admin-host'
+import { listDirectory, makeDirectory, readBytes, removeFile, sha256Files, stat, statfs, writeBytesCreate } from 'ajo-admin-host'
 import { db, type Deployment, type Upload } from './data'
+import { DATA } from './files'
 import { APP, TARGET, baseOf } from './group'
 import { join } from './path'
 import { pending, reconcile } from './receipts'
@@ -13,7 +14,7 @@ const ID = /^[a-f0-9]{32}$/
 const HASH = /^[a-f0-9]{64}$/
 const FILE = /^([a-f0-9]{32})-(0|[1-9][0-9]*)$/
 const columns = ['id', 'user', 'token', 'target', 'size', 'sha256', 'offset', 'state', 'created', 'expiry'] as const
-const directory = () => join(env.get('AJO_DATA') ?? '/ajo/data', 'uploads')
+const directory = () => join(DATA, 'uploads')
 const file = (id: string, index: number) => join(directory(), `${id}-${index}`)
 const length = (row: Upload, index: number) => Math.min(limits.chunk, row.size - index * limits.chunk)
 const files = (row: Upload) => Array.from({ length: Math.ceil(row.offset / limits.chunk) }, (_, index) => ({ path: file(row.id, index), size: length(row, index) }))

@@ -4,17 +4,18 @@
 // refusals carry their exact reasons, and an App outside the claims is a
 // 404, never a 403 that would confirm the name.
 
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { beforeAll, expect, test } from 'vitest'
 import { migrate } from './database'
 
 const dir = mkdtempSync(join(tmpdir(), 'admin-scope-'))
-const wire = join(dir, 'requests')
+const at = (path: string) => { mkdirSync(dirname(join(dir, path)), { recursive: true }); return join(dir, path) }
+const wire = at('ops/requests')
 writeFileSync(wire, '')
 
-const apps = join(dir, 'apps.tsv')
+const apps = at('state/apps/apps.tsv')
 writeFileSync(apps, [
 	'schema\tajo.apps.state/v2',
 	'generated\t1786200000',
@@ -26,7 +27,7 @@ writeFileSync(apps, [
 	'',
 ].join('\n'))
 
-const ports = join(dir, 'ports.tsv')
+const ports = at('state/ports/ports.tsv')
 writeFileSync(ports, [
 	'schema\tajo.ports.state/v1',
 	'generated\t1786200000',
@@ -38,7 +39,7 @@ writeFileSync(ports, [
 	'',
 ].join('\n'))
 
-const certs = join(dir, 'certs.tsv')
+const certs = at('state/certs/certs.tsv')
 writeFileSync(certs, [
 	'schema\tajo.certs.state/v1',
 	'generated\t1786200000',
@@ -53,7 +54,7 @@ writeFileSync(certs, [
 
 // One result file, rewritten per test: the projection only ever holds the
 // last operation.
-const opsResult = join(dir, 'ops-last.tsv')
+const opsResult = at('state/ops/last.tsv')
 const operation = (app: string) => writeFileSync(opsResult, [
 	'schema\tajo.ops.result/v1',
 	'generated\t1786200000',
@@ -66,7 +67,7 @@ const operation = (app: string) => writeFileSync(opsResult, [
 ].join('\n'))
 operation('blog')
 
-const previews = join(dir, 'previews.tsv')
+const previews = at('state/previews/previews.tsv')
 writeFileSync(previews, [
 	'schema\tajo.previews.state/v1',
 	'generated\t1786200000',
@@ -77,7 +78,7 @@ writeFileSync(previews, [
 	'',
 ].join('\n'))
 
-const backups = join(dir, 'backup-last.tsv')
+const backups = at('state/backup/last.tsv')
 writeFileSync(backups, [
 	'schema\tajo.backup.state/v1',
 	'generated\t1786200000',
@@ -88,7 +89,7 @@ writeFileSync(backups, [
 	'',
 ].join('\n'))
 
-const usage = join(dir, 'data.tsv')
+const usage = at('state/data/data.tsv')
 writeFileSync(usage, [
 	'schema\tajo.data.state/v1',
 	'generated\t1786200000',
@@ -99,7 +100,7 @@ writeFileSync(usage, [
 	'',
 ].join('\n'))
 
-const images = join(dir, 'images.tsv')
+const images = at('state/images/images.tsv')
 writeFileSync(images, [
 	'schema\tajo.images.state/v1',
 	'generated\t1786200000',
@@ -111,22 +112,13 @@ writeFileSync(images, [
 	'',
 ].join('\n'))
 
-const state = join(dir, 'host.tsv')
+const state = at('state/host.tsv')
 writeFileSync(state, [
 	'schema\tajo.hostimage.state/v1', 'result\tready', 'host_key_type\ted25519',
 	'host_key_fingerprint\tSHA256:scope-test', 'dmi_vendor\tTest', 'hostname\tcanary.ajo.dev',
 	'authorized_key_count\t1', 'growth_occurred\tno', 'filesystem_size_bytes\t1048576', 'reason\t', '',
 ].join('\n'))
-process.env.AJO_STATE_FILE = state
-process.env.AJO_OPS_FIFO = wire
-process.env.AJO_APPS_FILE = apps
-process.env.AJO_PORTS_FILE = ports
-process.env.AJO_CERTS_FILE = certs
-process.env.AJO_OPS_RESULT = opsResult
-process.env.AJO_PREVIEWS_FILE = previews
-process.env.AJO_BACKUP_FILE = backups
-process.env.AJO_DATA_FILE = usage
-process.env.AJO_IMAGES_FILE = images
+process.env.AJO_ROOT = dir
 process.env.DATABASE_PATH = ':memory:'
 process.env.AJO_TICK_MS = '3600000'
 
@@ -194,18 +186,18 @@ test('the host inventory is partitioned: claims decide what a developer sees', a
 	const everything = await host.page(owner())
 	expect(everything.apps.kind).toBe('ok')
 	if (everything.apps.kind === 'ok') {
-		expect(everything.apps.record.apps.map(row => row.name)).toEqual(['demo', 'staging.demo', 'blog'])
+		expect(everything.apps.record.rows.map(row => row.name)).toEqual(['demo', 'staging.demo', 'blog'])
 	}
 
 	const mine = await host.page(scoped())
 	expect(mine.apps.kind).toBe('ok')
 	if (mine.apps.kind === 'ok') {
-		expect(mine.apps.record.apps.map(row => row.name)).toEqual(['demo', 'staging.demo'])
+		expect(mine.apps.record.rows.map(row => row.name)).toEqual(['demo', 'staging.demo'])
 	}
 	const registry = mine.ports
 	expect(registry?.kind).toBe('ok')
 	if (registry?.kind === 'ok') {
-		expect(registry.record.ports.map(row => row.app)).toEqual(['demo', 'staging.demo'])
+		expect(registry.record.rows.map(row => row.app)).toEqual(['demo', 'staging.demo'])
 	}
 })
 
@@ -225,7 +217,7 @@ test('the certs projection travels partitioned: a name serves only with its App'
 	const everything = await host.page(owner())
 	expect(everything.certs?.kind).toBe('ok')
 	if (everything.certs?.kind === 'ok') {
-		expect(everything.certs.record.certs.map(row => row.name))
+		expect(everything.certs.record.rows.map(row => row.name))
 			.toEqual(['canary.ajo.dev', 'demo.canary.ajo.dev', 'staging.demo.canary.ajo.dev', 'blog.canary.ajo.dev'])
 	}
 
@@ -234,7 +226,7 @@ test('the certs projection travels partitioned: a name serves only with its App'
 	if (mine.certs?.kind === 'ok') {
 		// The environment's cert rides with its App; the host's own certificate
 		// and the foreign App's failure are the operator's alone.
-		expect(mine.certs.record.certs.map(row => row.name)).toEqual(['demo.canary.ajo.dev', 'staging.demo.canary.ajo.dev'])
+		expect(mine.certs.record.rows.map(row => row.name)).toEqual(['demo.canary.ajo.dev', 'staging.demo.canary.ajo.dev'])
 	}
 })
 
@@ -290,7 +282,7 @@ test('the App detail payload is partitioned end to end for a developer', async (
 
 	expect(mine.apps.kind).toBe('ok')
 	if (mine.apps.kind === 'ok') {
-		expect(mine.apps.record.apps.map(row => row.name)).toEqual(['demo', 'staging.demo'])
+		expect(mine.apps.record.rows.map(row => row.name)).toEqual(['demo', 'staging.demo'])
 	}
 	expect(mine.ops).toEqual({ kind: 'missing' })
 	expect(mine.usage.kind).toBe('ok')
@@ -299,23 +291,23 @@ test('the App detail payload is partitioned end to end for a developer', async (
 	}
 	expect(mine.images.kind).toBe('ok')
 	if (mine.images.kind === 'ok') {
-		expect(mine.images.record.images.map(row => row.repository)).toEqual(['localhost/demo'])
+		expect(mine.images.record.rows.map(row => row.repository)).toEqual(['localhost/demo'])
 		// Dangling images carry no name: nobody's, so not a developer's.
 		expect(mine.images.record.dangling).toEqual([])
 	}
 	expect(mine.previews.kind).toBe('ok')
 	if (mine.previews.kind === 'ok') {
-		expect(mine.previews.record.previews.map(row => row.name)).toEqual(['abc123.demo'])
+		expect(mine.previews.record.rows.map(row => row.name)).toEqual(['abc123.demo'])
 	}
 	expect(mine.backups.kind).toBe('ok')
 	if (mine.backups.kind === 'ok') {
-		expect(mine.backups.record.backups.map(row => row.app)).toEqual(['demo'])
+		expect(mine.backups.record.rows.map(row => row.app)).toEqual(['demo'])
 	}
 
 	const everything = await detail.page({ ...owner(), params: { name: 'demo' } } as never)
 	expect(everything.images.kind).toBe('ok')
 	if (everything.images.kind === 'ok') {
-		expect(everything.images.record.images.map(row => row.repository))
+		expect(everything.images.record.rows.map(row => row.repository))
 			.toEqual(['localhost/demo', 'localhost/blog'])
 		expect(everything.images.record.dangling.map(row => row.id)).toEqual(['ccc333'])
 	}

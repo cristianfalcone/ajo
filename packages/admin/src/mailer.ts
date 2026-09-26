@@ -9,12 +9,14 @@
 // production nothing is sent and the panel says so; in development the
 // capture transport stands in so the whole machinery runs.
 
-import { env, readText, writeAtomic } from 'ajo-admin-host'
+import { env, writeAtomic } from 'ajo-admin-host'
 import { configure, deliver } from 'ajo-kit-mail'
 import { capture } from 'ajo-kit-mail/capture'
 import { http } from 'ajo-kit-mail/http'
+import { DATA, read } from './files'
+import { join } from './path'
 
-const FILE = env.get('AJO_MAIL_FILE') ?? '/ajo/data/mail.json'
+const FILE = join(DATA, 'mail.json')
 
 /** The one provider wired so far. The shape leaves room for a second. */
 export type MailConfig = {
@@ -77,9 +79,7 @@ const NOTHING = Symbol('no file')
 
 /** Reads the configuration and (re)installs the transport when it changed. */
 const arm = (): Channel => {
-	let raw: string | symbol
-	try { raw = readText(FILE) }
-	catch { raw = NOTHING }
+	const raw = read(FILE) ?? NOTHING
 
 	if (raw === seen) return active
 	seen = raw
@@ -124,8 +124,7 @@ export const view = (): { label: string; from?: string; to?: string } => {
 export const install = (input: { key?: string; from: string; to: string }): { ok: true } | { ok: false; reason: string } => {
 	let key = input.key
 	if (!key) {
-		let raw: string | undefined
-		try { raw = readText(FILE) } catch { raw = undefined }
+		const raw = read(FILE)
 		key = raw === undefined ? undefined : parseMailConfig(raw)?.key
 	}
 	if (!key) return { ok: false, reason: 'a key is required the first time' }

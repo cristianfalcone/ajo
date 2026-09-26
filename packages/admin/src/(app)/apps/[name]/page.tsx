@@ -35,7 +35,7 @@ const stamp = (epoch?: number) => epoch === undefined ? DASH : `${new Date(epoch
 // outlive the container (that is the point of the pinned path), so a removed
 // App's post-mortem still renders below.
 const rowOf = (data: Detail) =>
-	data.apps.kind === 'ok' ? data.apps.record.apps.find(app => app.name === data.name) : undefined
+	data.apps.kind === 'ok' ? data.apps.record.rows.find(app => app.name === data.name) : undefined
 
 const inventoryNote = (data: Detail) => {
 	if (data.apps.kind === 'missing') return 'App status is not available yet. This page updates automatically.'
@@ -247,7 +247,7 @@ const DeployPanel = ({ data, busy, run }: {
 	)
 
 	const row = rowOf(data)
-	const mine = data.images.record.images.filter(image => image.repository === `localhost/${data.name}`)
+	const mine = data.images.record.rows.filter(image => image.repository === `localhost/${data.name}`)
 	const orphans = data.images.record.dangling.length
 	// Activate mirrors what the host will accept: app-deploy refuses a running
 	// App (target_running), so the switch is offered only when the App is
@@ -353,11 +353,11 @@ const EnvironmentsPanel = ({ data, busy, run, remove }: {
 	run: (verb: string, app: string) => void
 	remove: (app: string) => void
 }) => {
-	const rows = data.apps.kind === 'ok' ? data.apps.record.apps : []
+	const rows = data.apps.kind === 'ok' ? data.apps.record.rows : []
 	const group = groupApps(rows).find(candidate => candidate.app === data.name)
 	const environments = group?.environments ?? []
-	const claims = data.ports.kind === 'ok' ? new Map(data.ports.record.ports.map(claim => [claim.app, claim.port])) : undefined
-	const expiries = data.previews.kind === 'ok' ? new Map(data.previews.record.previews.map(preview => [preview.name, preview.expires])) : undefined
+	const claims = data.ports.kind === 'ok' ? new Map(data.ports.record.rows.map(claim => [claim.app, claim.port])) : undefined
+	const expiries = data.previews.kind === 'ok' ? new Map(data.previews.record.rows.map(preview => [preview.name, preview.expires])) : undefined
 
 	return (
 		<Card>
@@ -454,10 +454,10 @@ const EnvironmentsPanel = ({ data, busy, run, remove }: {
 
 const Overview = ({ data }: { data: Detail }) => {
 	const row = rowOf(data)
-	const port = data.ports.kind === 'ok' ? data.ports.record.ports.find(claim => claim.app === data.name)?.port : undefined
+	const port = data.ports.kind === 'ok' ? data.ports.record.rows.find(claim => claim.app === data.name)?.port : undefined
 	const url = urlOf(data.name, port, data.site)
 	const link = port !== undefined && data.site ? linkStateOf(data.name, port, data.site, data.certs) : 'unknown'
-	const backup = data.backups.kind === 'ok' ? data.backups.record.backups.find(entry => entry.app === data.name) : undefined
+	const backup = data.backups.kind === 'ok' ? data.backups.record.rows.find(entry => entry.app === data.name) : undefined
 	return <div class="flex flex-col gap-6">
 		<Card>
 			<CardHeader><CardTitle>App address</CardTitle><CardDescription>Available on this host, with custom domains in Settings.</CardDescription></CardHeader>

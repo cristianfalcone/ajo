@@ -27,7 +27,7 @@ describe('the golden file', () => {
 				generated: 1786300000,
 				result: 'ready',
 				reason: '',
-				previews: [{ name: 'df7c7a.blog', deployed: 1786200000, expires: 1786804800 }],
+				rows: [{ name: 'df7c7a.blog', deployed: 1786200000, expires: 1786804800 }],
 			},
 		})
 	})
@@ -41,10 +41,6 @@ describe('what the parser refuses', () => {
 	const invalid = (text: string) => {
 		expect(parsePreviewsState(text).kind).toBe('invalid')
 	}
-
-	test('a different schema is a different contract', () => {
-		invalid(projection([], { schema: 'ajo.previews.state/v2' }))
-	})
 
 	test('only dotted preview names belong here — never an App, never staging', () => {
 		invalid(projection(['preview\tblog\t1786200000\t1786804800']))

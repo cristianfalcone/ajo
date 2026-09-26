@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import type { Request, Response } from 'ajo-kit'
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from 'vitest'
 import { migrate } from './database'
@@ -14,21 +14,18 @@ vi.mock('ajo-admin-host', async importOriginal => {
 	}) }
 })
 const dir = mkdtempSync(join(tmpdir(), 'admin-domains-'))
-fixture.wire = join(dir, 'requests')
-mkdirSync(join(dir, 'domains'))
+const at = (path: string) => { mkdirSync(dirname(join(dir, path)), { recursive: true }); return join(dir, path) }
+fixture.wire = at('ops/requests')
+mkdirSync(at('ops/domains'))
 writeFileSync(fixture.wire, '')
-writeFileSync(join(dir, 'host.tsv'), ['schema\tajo.hostimage.state/v1', 'result\tready', 'host_key_type\ted25519', 'host_key_fingerprint\tSHA256:test', 'dmi_vendor\tTest', 'hostname\tcanary.example.test', 'authorized_key_count\t1', 'growth_occurred\tno', 'filesystem_size_bytes\t1048576', 'reason\t'].join('\n'))
-writeFileSync(join(dir, 'apps.tsv'), ['schema\tajo.apps.state/v2', 'generated\t1800000000', 'result\tready', 'reason\t', ...['blog', 'staging.blog', 'abc.blog', 'admin', 'shop'].map(name => `app\t${name}\tlocalhost/${name}:v1\trunning\t2026-09-15\tUp\t51200\t900`)].join('\n'))
-writeFileSync(join(dir, 'domains.tsv'), ['schema\tajo.domains.state/v1', 'generated\t1800000000', 'result\tready', 'reason\t', 'domain\tblog\tblog.test\tfalse\ttxt_required'].join('\n'))
-writeFileSync(join(dir, 'certs.tsv'), ['schema\tajo.certs.state/v1', 'generated\t1800000000', 'result\tready', 'reason\t', ...['blog.test', 'shop.test', 'canary.example.test'].map(name => `cert\t${name}\tok\tcurrent`)].join('\n'))
+writeFileSync(at('state/host.tsv'), ['schema\tajo.hostimage.state/v1', 'result\tready', 'host_key_type\ted25519', 'host_key_fingerprint\tSHA256:test', 'dmi_vendor\tTest', 'hostname\tcanary.example.test', 'authorized_key_count\t1', 'growth_occurred\tno', 'filesystem_size_bytes\t1048576', 'reason\t'].join('\n'))
+writeFileSync(at('state/apps/apps.tsv'), ['schema\tajo.apps.state/v2', 'generated\t1800000000', 'result\tready', 'reason\t', ...['blog', 'staging.blog', 'abc.blog', 'admin', 'shop'].map(name => `app\t${name}\tlocalhost/${name}:v1\trunning\t2026-09-15\tUp\t51200\t900`)].join('\n'))
+writeFileSync(at('state/domains/domains.tsv'), ['schema\tajo.domains.state/v1', 'generated\t1800000000', 'result\tready', 'reason\t', 'domain\tblog\tblog.test\tfalse\ttxt_required'].join('\n'))
+writeFileSync(at('state/certs/certs.tsv'), ['schema\tajo.certs.state/v1', 'generated\t1800000000', 'result\tready', 'reason\t', ...['blog.test', 'shop.test', 'canary.example.test'].map(name => `cert\t${name}\tok\tcurrent`)].join('\n'))
 process.env.DATABASE_PATH = ':memory:'
 process.env.APP_URL = 'http://localhost:8080'
 process.env.AJO_TICK_MS = '3600000'
-process.env.AJO_OPS_FIFO = fixture.wire
-process.env.AJO_DOMAINS_FILE = join(dir, 'domains.tsv')
-process.env.AJO_STATE_FILE = join(dir, 'host.tsv')
-process.env.AJO_APPS_FILE = join(dir, 'apps.tsv')
-process.env.AJO_CERTS_FILE = join(dir, 'certs.tsv')
+process.env.AJO_ROOT = dir
 const database = await import('ajo-kit/database')
 database.connect(':memory:')
 const { db } = await import('../src/data')
@@ -67,7 +64,7 @@ test('owner loader tracks host and joins only exact registered certificate names
 	expect(data.defaultUrl).toBe('https://blog.canary.example.test')
 	expect(data.defaultServing).toBe(false)
 	expect(data.certs.map(row => row.name)).toEqual(['blog.test'])
-	expect(data.domains.kind === 'ok' && data.domains.record.domains.map(row => row.app)).toEqual(['blog'])
+	expect(data.domains.kind === 'ok' && data.domains.record.rows.map(row => row.app)).toEqual(['blog'])
 	expect(data.operable).toBe(true)
 	expect(req.track).toHaveBeenCalledWith('host')
 	expect(JSON.stringify(data)).not.toContain('challenge')
@@ -115,7 +112,7 @@ test('submission writes one bounded tuple and redirects without claiming complet
 	expect(waiting.receipt).toEqual({ kind: 'missing' })
 	const now = Math.floor(Date.now() / 1000)
 	const receipt = { schema: 'ajo.domain.result/v1', id, operation: 'add', app: 'blog', domain: 'blog.test', state: 'pending', detail: 'txt_required', challenge: 'b'.repeat(64), generated: now, expires: now + 3600 }
-	writeFileSync(join(dir, 'domains', `${id}.json`), JSON.stringify(receipt))
+	writeFileSync(join(dir, 'ops', 'domains', `${id}.json`), JSON.stringify(receipt))
 	expect((await handler.page(req)).receipt).toEqual({ kind: 'ok', record: receipt })
 	for (const key of ['app', 'domain', 'operation']) {
 		const value = key === 'app' ? 'shop' : key === 'domain' ? 'other.test' : 'check'
@@ -146,7 +143,7 @@ test('receipt paths and result sizes are bounded without listing private results
 		await expect(handler.page({ ...req, query: { id, app: 'blog', domain: 'blog.test', operation: 'add' } })).rejects.toMatchObject({ status: 400 })
 		expect(host.readText).not.toHaveBeenCalled()
 	}
-	writeFileSync(join(dir, 'domains', 'oversized.json'), 'x'.repeat(2049))
+	writeFileSync(join(dir, 'ops', 'domains', 'oversized.json'), 'x'.repeat(2049))
 	const invalid = await handler.page({ ...req, query: { id: 'oversized', app: 'blog', domain: 'blog.test', operation: 'add' } })
 	expect(invalid.receipt).toEqual({ kind: 'invalid' })
 })
@@ -169,7 +166,7 @@ test('actions reject reserved namespaces, environments, injection, and unconfirm
 
 
 test('the automatic address keeps its link during a failed renewal with existing material', async () => {
-	const file = join(dir, 'certs.tsv')
+	const file = join(dir, 'state', 'certs', 'certs.tsv')
 	const original = readFileSync(file, 'utf8')
 	try {
 		for (const detail of ['acme_status_1', 'no_material']) {

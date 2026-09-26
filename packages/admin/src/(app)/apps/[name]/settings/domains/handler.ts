@@ -1,14 +1,10 @@
-import { env, readText } from 'ajo-admin-host'
 import { Failure, type Request } from 'ajo-kit'
 import { parseCertsState } from '../../../../../certs'
 import { domainName, domainRequest } from '../../../../../domains'
 import type { DomainRequest, DomainsData, DomainsRecord } from '../../../../../domains'
 import { domainAvailable, domainReceipt, domains, requestDomain } from '../../../../../domain-ops'
+import { CERTS, load } from '../../../../../files'
 import { settings, target } from '../handler'
-
-const read = (path: string) => {
-	try { return readText(path, { maxBytes: 16_384 }) } catch { return '' }
-}
 
 export const page = async (req: Request): Promise<DomainsData> => {
 	const app = target(req)
@@ -23,17 +19,17 @@ export const page = async (req: Request): Promise<DomainsData> => {
 	}
 	const all = domains()
 	const record: DomainsRecord = all.kind === 'ok'
-		? { kind: 'ok', record: { ...all.record, domains: all.record.domains.filter(row => row.app === app) } }
+		? { kind: 'ok', record: { ...all.record, rows: all.record.rows.filter(row => row.app === app) } }
 		: all
-	const certs = parseCertsState(read(env.get('AJO_CERTS_FILE') ?? '/ajo/state/certs/certs.tsv'))
-	const names = record.kind === 'ok' ? new Set(record.record.domains.map(row => row.name)) : new Set<string>()
+	const certs = load(CERTS, parseCertsState)
+	const names = record.kind === 'ok' ? new Set(record.record.rows.map(row => row.name)) : new Set<string>()
 	const defaults = settings(req)
 	return {
 		target: app,
 		defaultUrl: defaults.url,
 		defaultServing: defaults.serving ?? false,
 		domains: record,
-		certs: certs.kind === 'ok' ? certs.record.certs.filter(cert => names.has(cert.name)) : [],
+		certs: certs.kind === 'ok' ? certs.record.rows.filter(cert => names.has(cert.name)) : [],
 		operable: domainAvailable(),
 		now,
 		...(request && { request, receipt: domainReceipt(request, now) }),

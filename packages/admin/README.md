@@ -25,6 +25,8 @@ See [Security](../../docs/security.md).
 | [src/wares.ts](src/wares.ts) | Authentication configuration and account bootstrap |
 | [src/(app)/handler.ts](src/(app)/handler.ts) | Host sampling, projections and live payloads |
 | [src/(app)/operate.ts](src/(app)/operate.ts) | Validated and authorized host operation requests |
+| [src/files.ts](src/files.ts) | Host paths under `/ajo` (`AJO_ROOT` relocates them for development and tests), reads and directory watches |
+| [src/projection.ts](src/projection.ts) | Shared projection header, result, reason and row rules |
 | [src/ops.ts](src/ops.ts) | FIFO submission and result parsing |
 | [src/domains.ts](src/domains.ts), [src/domain-ops.ts](src/domain-ops.ts) | Closed domain contracts and private host adapter |
 | [src/uploads.ts](src/uploads.ts) | Scoped binary upload reservations, chunks and recovery |
@@ -97,10 +99,9 @@ receipt on host/SSE updates, including after reload. No result is inferred from
 submission, no operation is retried automatically, and missing or invalid
 receipts leave completion unconfirmed. Receipts expire after 24 hours. The
 read-only mounts are `/ajo/state/domains/domains.tsv` and `/ajo/ops/domains`;
-the latter is required alongside the operations FIFO. `AJO_DOMAINS_FILE` is the
-development override for the public projection. The challenge never enters the
-public projection. App-scoped certificate views admit a custom name only through
-an active exact domain/App association.
+the latter is required alongside the operations FIFO. The challenge never enters
+the public projection. App-scoped certificate views admit a custom name only
+through an active exact domain/App association.
 
 ## Upload receiver
 

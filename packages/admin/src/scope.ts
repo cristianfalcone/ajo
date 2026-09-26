@@ -12,15 +12,11 @@
 import * as auth from 'ajo-kit-auth'
 import type { Request } from 'ajo-kit'
 import type { Incident } from './alerts'
-import type { AppsRecord } from './apps'
-import type { BackupRecord } from './backup'
 import type { CertsRecord } from './certs'
 import type { DomainsRecord } from './domains'
 import type { ImagesRecord } from './images'
 import type { OpsRecord } from './ops'
-import type { PortsRecord } from './ports'
-import type { PreviewsRecord } from './previews'
-import type { UsageRecord } from './usage'
+import type { Projection } from './projection'
 import { TARGET, baseOf } from './group'
 
 /** The Apps the signed-in account may see: `undefined` for the global
@@ -40,27 +36,15 @@ const admits = (visible: Set<string>, name: string) => visible.has(baseOf(name))
 const certificate = (visible: Set<string>, name: string, host?: string, domains?: DomainsRecord) => {
 	if (!host || name === host) return false
 	if (!name.endsWith(`.${host}`)) return domains?.kind === 'ok' &&
-		domains.record.domains.some(row => row.active && row.name === name && visible.has(row.app))
+		domains.record.rows.some(row => row.active && row.name === name && visible.has(row.app))
 	const app = name.slice(0, -host.length - 1)
 	return TARGET.test(app) && admits(visible, app)
 }
 
-/** The inventory, reduced to the viewer's Apps. */
-export const apps = (record: AppsRecord, visible: Set<string> | undefined): AppsRecord => {
+/** A projection's rows, reduced to those whose `key` names one of the viewer's Apps. */
+export const rows = <T extends { rows: unknown[] }>(record: Projection<T>, visible: Set<string> | undefined, key: (row: T['rows'][number]) => string): Projection<T> => {
 	if (!visible || record.kind !== 'ok') return record
-	return {
-		...record,
-		record: { ...record.record, apps: record.record.apps.filter(row => admits(visible, row.name)) },
-	}
-}
-
-/** The port registry, reduced to the viewer's claims. */
-export const ports = (record: PortsRecord, visible: Set<string> | undefined): PortsRecord => {
-	if (!visible || record.kind !== 'ok') return record
-	return {
-		...record,
-		record: { ...record.record, ports: record.record.ports.filter(row => admits(visible, row.app)) },
-	}
+	return { ...record, record: { ...record.record, rows: record.record.rows.filter(row => admits(visible, key(row))) } }
 }
 
 /** The certs projection: a name's cert row travels only with its App. The
@@ -69,7 +53,7 @@ export const certs = (record: CertsRecord, visible: Set<string> | undefined, hos
 	if (!visible || record.kind !== 'ok') return record
 	return {
 		...record,
-		record: { ...record.record, certs: record.record.certs.filter(row => certificate(visible, row.name, host, domains)) },
+		record: { ...record.record, rows: record.record.rows.filter(row => certificate(visible, row.name, host, domains)) },
 	}
 }
 
@@ -81,33 +65,6 @@ export const ops = (record: OpsRecord, visible: Set<string> | undefined): OpsRec
 	return admits(visible, record.record.app) ? record : { kind: 'missing' }
 }
 
-/** The previews projection, reduced to previews of the viewer's Apps. */
-export const previews = (record: PreviewsRecord, visible: Set<string> | undefined): PreviewsRecord => {
-	if (!visible || record.kind !== 'ok') return record
-	return {
-		...record,
-		record: { ...record.record, previews: record.record.previews.filter(row => admits(visible, row.name)) },
-	}
-}
-
-/** The backup projection, reduced to the viewer's leaves. */
-export const backups = (record: BackupRecord, visible: Set<string> | undefined): BackupRecord => {
-	if (!visible || record.kind !== 'ok') return record
-	return {
-		...record,
-		record: { ...record.record, backups: record.record.backups.filter(row => admits(visible, row.app)) },
-	}
-}
-
-/** The disk-usage projection, reduced to the viewer's leaves. */
-export const usage = (record: UsageRecord, visible: Set<string> | undefined): UsageRecord => {
-	if (!visible || record.kind !== 'ok') return record
-	return {
-		...record,
-		record: { ...record.record, rows: record.record.rows.filter(row => admits(visible, row.app)) },
-	}
-}
-
 // A named image belongs to the App its repository names: deploy retags every
 // arriving version localhost/<app>:v<epoch>. Dangling images carry no name at
 // all, so for a scoped viewer they are nobody's — dropped, never guessed at.
@@ -115,15 +72,8 @@ const holder = (repository: string) => repository.slice(repository.lastIndexOf('
 
 /** The images projection, reduced to the viewer's Apps' named versions. */
 export const images = (record: ImagesRecord, visible: Set<string> | undefined): ImagesRecord => {
-	if (!visible || record.kind !== 'ok') return record
-	return {
-		...record,
-		record: {
-			...record.record,
-			images: record.record.images.filter(row => admits(visible, holder(row.repository))),
-			dangling: [],
-		},
-	}
+	const scoped = rows(record, visible, row => holder(row.repository))
+	return visible && scoped.kind === 'ok' ? { ...scoped, record: { ...scoped.record, dangling: [] } } : scoped
 }
 
 // The watchdog's incident keys are structured: `app:`, `cert:` and `preview:`

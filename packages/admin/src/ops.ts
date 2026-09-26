@@ -2,29 +2,23 @@
 // The mounted FIFO grants access; server authorization controls its use.
 
 import { randomBase64Url, sha256Hex } from 'ajo-kit/platform'
-import { env, stat, writePipe } from 'ajo-admin-host'
+import { stat, writePipe } from 'ajo-admin-host'
 import type { Deployment } from './data'
+import { FIFO } from './files'
 import { TARGET } from './group'
-
-const FIFO = env.get('AJO_OPS_FIFO') ?? '/ajo/ops/requests'
+import type { Projection } from './projection'
 
 export const VERBS = ['start', 'stop', 'restart', 'remove', 'activate', 'update'] as const
 export type Verb = typeof VERBS[number]
 
-export type OpsRecord =
-	| { kind: 'missing' }
-	| { kind: 'invalid'; schema: string }
-	| {
-		kind: 'ok'
-		record: {
-			generated: number
-			id: string
-			verb: string
-			app: string
-			status: 'ok' | 'refused' | 'failed'
-			detail: string
-		}
-	}
+export type OpsRecord = Projection<{
+	generated: number
+	id: string
+	verb: string
+	app: string
+	status: 'ok' | 'refused' | 'failed'
+	detail: string
+}>
 
 /** True when the deploy handed this container the request FIFO. */
 export const available = () => {

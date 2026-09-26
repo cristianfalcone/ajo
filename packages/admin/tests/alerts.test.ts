@@ -627,22 +627,13 @@ describe('state revival', () => {
 		expect(healed[0].closed.map(incident => incident.key)).toEqual(['security'])
 	})
 
-	test('revival fails closed to the empty state on any deviation', () => {
-		expect(revive(undefined)).toEqual(initial)
-		expect(revive('not json')).toEqual(initial)
-		expect(revive('[]')).toEqual(initial)
-		expect(revive('{"incidents":{},"states":{},"starving":0}')).toEqual(initial)
-		expect(revive('{"incidents":[],"states":[],"starving":0}')).toEqual(initial)
-		expect(revive('{"incidents":[],"states":{},"starving":"much"}')).toEqual(initial)
-		expect(revive('{"incidents":[{"key":"","title":"","detail":"","since":1}],"states":{},"starving":0}')).toEqual(initial)
-		expect(revive('{"incidents":[{"key":"disk","title":"Disk","detail":"","since":"soon"}],"states":{},"starving":0}')).toEqual(initial)
-		expect(revive('{"incidents":[],"states":{"demo":7},"starving":0}')).toEqual(initial)
-
-		const kept = revive('{"incidents":[{"key":"disk","title":"Disk low","detail":"d","since":5,"extra":true}],"states":{"demo":"running"},"starving":2}')
-		expect(kept).toEqual({
-			incidents: [{ key: 'disk', title: 'Disk low', detail: 'd', since: 5 }],
-			states: { demo: 'running' },
-			starving: 2,
-		})
+	// Only persist() writes the file, so revival trusts its shape: anything
+	// that is not an evaluator state at all starts from the empty one.
+	test('revival returns what persist wrote, and the empty state for anything else', () => {
+		for (const text of [undefined, '', 'not json', 'null', '[]', '{"incidents":{},"states":{},"starving":0}']) {
+			expect(revive(text)).toEqual(initial)
+		}
+		const state = { incidents: [{ key: 'disk', title: 'Disk low', detail: 'd', since: 5 }], states: { demo: 'running' }, starving: 2 }
+		expect(revive(JSON.stringify(state))).toEqual(state)
 	})
 })

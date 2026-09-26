@@ -110,7 +110,7 @@ describe('Apps first', () => {
 	})
 	test('distinguishes an empty App list from unavailable inventory', () => {
 		expect(show({ apps: parseApps(projection([])) })).toContain('No Apps yet')
-		for (const apps of [{ kind: 'missing' }, { kind: 'invalid', schema: 'unknown' }, { kind: 'ok', record: { generated: 1, result: 'degraded', reason: 'unavailable', apps: [] } }] as AppsRecord[]) {
+		for (const apps of [{ kind: 'missing' }, { kind: 'invalid', schema: 'unknown' }, { kind: 'ok', record: { generated: 1, result: 'degraded', reason: 'unavailable', rows: [] } }] as AppsRecord[]) {
 			const html = show({ apps })
 			expect(html).toContain('Apps unavailable')
 			expect(html).not.toContain('No Apps yet')
@@ -130,19 +130,19 @@ describe('App addresses', () => {
 	const site = 'panel.ajo.dev'
 	test('shows the generated address and requires certificate material for that exact name', () => {
 		const over: Partial<Data> = { site, ports: registry(['port\tblog\t8081']) }
-		for (const certs of [{ kind: 'missing' }, { kind: 'ok', record: { generated: 1, result: 'ready', reason: '', certs: [{ name: 'other.panel.ajo.dev', status: 'ok', detail: 'current' }] } }] as Data['certs'][]) {
+		for (const certs of [{ kind: 'missing' }, { kind: 'ok', record: { generated: 1, result: 'ready', reason: '', rows: [{ name: 'other.panel.ajo.dev', status: 'ok', detail: 'current' }] } }] as Data['certs'][]) {
 			const html = show({ ...over, certs })
 			expect(html).toContain('https://blog.panel.ajo.dev')
 			expect(html).not.toContain('href="https://blog.panel.ajo.dev"')
 		}
-		const html = show({ ...over, certs: { kind: 'ok', record: { generated: 1, result: 'ready', reason: '', certs: [{ name: 'blog.panel.ajo.dev', status: 'ok', detail: 'current' }] } } })
+		const html = show({ ...over, certs: { kind: 'ok', record: { generated: 1, result: 'ready', reason: '', rows: [{ name: 'blog.panel.ajo.dev', status: 'ok', detail: 'current' }] } } })
 		expect(html).toContain('href="https://blog.panel.ajo.dev"')
 		expect(html).toContain('rel="noopener noreferrer"')
 	})
 	test('keeps Open when renewal failed with previous certificate material', () => {
 		for (const detail of ['acme_status_1', 'no_material']) {
 			const html = show({ site, ports: registry(['port\tblog\t8081']),
-				certs: { kind: 'ok', record: { generated: 1, result: 'ready', reason: '', certs: [
+				certs: { kind: 'ok', record: { generated: 1, result: 'ready', reason: '', rows: [
 					{ name: 'blog.panel.ajo.dev', status: 'failed', detail },
 				] } } })
 			expect(html.includes('href="https://blog.panel.ajo.dev"')).toBe(detail !== 'no_material')

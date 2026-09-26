@@ -1,5 +1,5 @@
 // The channel's write path, exercised against a real file. This suite sets
-// its own AJO_MAIL_FILE BEFORE importing the module (the path is captured at
+// its own AJO_DATA BEFORE importing the module (the path is captured at
 // import), so it must stay isolated from mailer.test.ts — vitest gives each
 // file its own module graph, which is exactly what this depends on.
 
@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import { afterAll, describe, expect, test } from 'vitest'
 
 const dir = mkdtempSync(join(tmpdir(), 'admin-mailer-'))
-process.env.AJO_MAIL_FILE = join(dir, 'mail.json')
+process.env.AJO_DATA = dir
 
 const { install, view } = await import('../src/mailer')
 

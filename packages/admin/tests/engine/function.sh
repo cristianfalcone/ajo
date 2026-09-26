@@ -265,21 +265,8 @@ BOOT_LOG=$TMP/admin.boot.log
 	export HOST=127.0.0.1
 	export PORT=$PORT_NUMBER
 	export AJO_DATA=/ajo/data
-	export AJO_APPS_FILE=/ajo/state/apps/apps.tsv
-	export AJO_BACKUP_RECEIPT=/ajo/data/backup-receipt.tsv
-	export AJO_CERTS_FILE=/ajo/state/certs/certs.tsv
-	export AJO_DATA_FILE=/ajo/state/data/data.tsv
-	export AJO_IMAGES_FILE=/ajo/state/images/images.tsv
-	export AJO_LOGS_DIR=/ajo/logs
-	export AJO_MAIL_FILE=/ajo/data/mail.json
-	export AJO_OPS_FIFO=/ajo/ops/requests
-	export AJO_OPS_RESULT=/ajo/state/ops/last.tsv
 	export AJO_ORIGINS=$BASE
-	export AJO_PORTS_FILE=/ajo/state/ports/ports.tsv
-	export AJO_PREVIEWS_FILE=/ajo/state/previews/previews.tsv
 	export AJO_RP_ID=localhost
-	export AJO_SECURITY_FILE=/ajo/state/security/security.tsv
-	export AJO_STATE_FILE=/ajo/state/host.tsv
 	export AJO_TICK_MS=60000
 	exec "$ENGINE" "$ADMIN_ARTIFACT"
 ) > "$BOOT_LOG" 2>&1 &

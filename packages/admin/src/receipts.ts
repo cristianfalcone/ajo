@@ -1,7 +1,8 @@
 import { Failure } from 'ajo-kit'
-import { env, listDirectory, readText, stat } from 'ajo-admin-host'
+import { listDirectory, readText, stat } from 'ajo-admin-host'
 import { db, type Deployment } from './data'
-import { dirname, join } from './path'
+import { DEPLOY_RESULTS } from './files'
+import { join } from './path'
 
 /** Stored deployment fields shared by receipt readers and submission. */
 export const columns = ['id', 'user', 'token', 'target', 'size', 'sha256', 'created', 'deadline', 'state', 'detail', 'version', 'finished'] as const
@@ -37,12 +38,11 @@ const parse = (text: string, row: Deployment): Pick<Deployment, 'state' | 'detai
 }
 
 // Listing distinguishes an absent receipt from IO failure on engines without errno.
-const directory = () => join(dirname(env.get('AJO_OPS_FIFO') ?? '/ajo/ops/requests'), 'deploy')
 const receipt = (row: Deployment, names?: readonly string[]) => {
 	const name = `${row.id}.tsv`
 	try {
-		if (!(names ?? listDirectory(directory())).includes(name)) return undefined
-		const path = join(directory(), name)
+		if (!(names ?? listDirectory(DEPLOY_RESULTS)).includes(name)) return undefined
+		const path = join(DEPLOY_RESULTS, name)
 		const info = stat(path)
 		if (info.type !== 'file' || info.size > 8192) throw unavailable()
 		return parse(readText(path, { maxBytes: 8192 }), row)
@@ -62,6 +62,6 @@ export const refresh = async (row: Deployment, names?: readonly string[]) => {
 export const reconcile = async () => {
 	const rows = await db().selectFrom('deployments').select(columns).where('state', 'in', pending).execute()
 	if (!rows.length) return
-	const names = listDirectory(directory())
+	const names = listDirectory(DEPLOY_RESULTS)
 	for (const row of rows) await refresh(row, names)
 }

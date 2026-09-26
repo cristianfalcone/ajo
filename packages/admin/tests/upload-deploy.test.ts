@@ -59,12 +59,12 @@ async function boot(fresh: boolean) {
 
 beforeEach(async () => {
 	root = mkdtempSync(join(tmpdir(), 'admin-deploy-'))
-	wire = join(root, 'requests')
-	results = join(root, 'deploy')
-	mkdirSync(results)
+	wire = join(root, 'ops', 'requests')
+	results = join(root, 'ops', 'deploy')
+	mkdirSync(results, { recursive: true })
 	writeFileSync(wire, '')
+	process.env.AJO_ROOT = root
 	process.env.AJO_DATA = root
-	process.env.AJO_OPS_FIFO = wire
 	process.env.APP_URL = 'http://localhost:8080'
 	await boot(true)
 	vi.spyOn(console, 'error').mockImplementation(() => {})

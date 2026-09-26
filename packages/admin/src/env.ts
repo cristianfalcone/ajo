@@ -1,12 +1,11 @@
-import { env as hostEnv, readText, stat, watchDirectory, writeBytesCreate, writePipe } from 'ajo-admin-host'
-import { emit } from 'ajo-kit/server'
+import { readText, stat, writeBytesCreate, writePipe } from 'ajo-admin-host'
+import { CONFIG, FIFO, watch } from './files'
 import { APP, reserved } from './group'
 import { join } from './path'
 
-export const REQUESTS = hostEnv.get('AJO_CONFIG_REQUESTS') ?? '/ajo/ops/config/requests'
-export const VIEWS = hostEnv.get('AJO_CONFIG_VIEWS') ?? '/ajo/ops/config/views'
-export const RESULTS = hostEnv.get('AJO_CONFIG_RESULTS') ?? '/ajo/ops/config/results'
-const FIFO = hostEnv.get('AJO_OPS_FIFO') ?? '/ajo/ops/requests'
+export const REQUESTS = join(CONFIG, 'requests')
+export const VIEWS = join(CONFIG, 'views')
+export const RESULTS = join(CONFIG, 'results')
 const HEX = /^[a-f0-9]{32}$/
 const NAME = /^[A-Z][A-Z0-9_]{0,63}$/
 const PROTECTED = /^(?:APP_URL|NODE_ENV|HOST|PORT|TRUST_PROXY|DATABASE_PATH|AJO_.*)$/
@@ -67,6 +66,5 @@ export const encode = (request:RequestData, now:number) => { validate(request,no
 export const dispatch = (request:RequestData, now:number) => { const bytes=encode(request,now); if(!available()) throw new Error('Configuration operations are unavailable'); writeBytesCreate(join(REQUESTS,`${request.id}.json`),bytes); writePipe(FIFO,`ajo.env.request/v1\t${request.id}\t${request.target}\n`) }
 
 const active=new Set<string>()
-const channel={emit}
-for(const directory of [VIEWS,RESULTS]) try { watchDirectory(directory,()=>{ for(const value of active) channel.emit(`app-config:${value}`) }) } catch { /* retried on next process start */ }
+for(const directory of [VIEWS,RESULTS]) watch(directory,()=>[...active].map(value=>`app-config:${value}`),0)
 export const observe = (value:string) => { if(target(value)) active.add(value) }

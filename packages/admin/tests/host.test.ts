@@ -110,10 +110,15 @@ describe('the boot record projection', () => {
 		expect(parseHostState(edit('result', 'healthy')).kind).toBe('invalid')
 	})
 
-	test('a reordered file is refused even though every field is present', () => {
+	// The field set is the contract, not the order the writer happens to use.
+	test('a reordered file parses to the same record', () => {
 		const lines = GOLDEN.split('\n')
 		const swapped = [lines[0], lines[2], lines[1], ...lines.slice(3)].join('\n')
-		expect(parseHostState(swapped).kind).toBe('invalid')
+		expect(parseHostState(swapped)).toEqual(parseHostState(GOLDEN))
+	})
+
+	test('a repeated field is refused even when the line count holds', () => {
+		expect(parseHostState(GOLDEN.replace('dmi_vendor\tDigitalOcean', 'hostname\tspoofed')).kind).toBe('invalid')
 	})
 })
 

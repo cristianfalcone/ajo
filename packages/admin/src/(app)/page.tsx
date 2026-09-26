@@ -75,9 +75,9 @@ const Apps = ({ data }: { data: Data }) => {
 	if (!apps || apps.kind !== 'ok' || apps.record.result !== 'ready') return (
 		<Card><CardHeader><CardTitle>Apps unavailable</CardTitle><CardDescription>The server has not provided a current App list. It will update automatically.</CardDescription></CardHeader></Card>
 	)
-	const groups = groupApps(apps.record.apps)
+	const groups = groupApps(apps.record.rows)
 	const site = data.site
-	const claims = data.ports?.kind === 'ok' ? new Map(data.ports.record.ports.map(row => [row.app, row.port])) : undefined
+	const claims = data.ports?.kind === 'ok' ? new Map(data.ports.record.rows.map(row => [row.app, row.port])) : undefined
 	return groups.length === 0 ? (
 		<Card><CardHeader><CardTitle>No Apps yet</CardTitle><CardDescription>Deploy your first App with the Ajo CLI. It will appear here automatically.</CardDescription></CardHeader></Card>
 	) : (

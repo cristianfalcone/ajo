@@ -1,19 +1,19 @@
-import { DOMAINS, DOMAIN_RESULTS, domains } from '../domain-ops'
-import type { DomainsRecord } from '../domains'
 // Read projections, sample host metrics and publish authenticated live payloads.
 
-import { env, hostname, onShutdown, readText, rssBytes, stat, statfs, uptimeSeconds, watchDirectory, writeAtomic } from 'ajo-admin-host'
+import { env, hostname, onShutdown, rssBytes, stat, statfs, uptimeSeconds, writeAtomic } from 'ajo-admin-host'
 import * as auth from 'ajo-kit-auth'
 import type { Head, Request, Response } from 'ajo-kit'
-import { emit } from 'ajo-kit/server'
 import * as alerts from '../alerts'
 import * as mailer from '../mailer'
 import * as ops from '../ops'
 import { operate } from './operate'
-import { parseAppsState, type AppsRecord } from '../apps'
+import { parseAppsState } from '../apps'
 import { parseBackupState } from '../backup'
-import { parseCertsState, type CertsRecord } from '../certs'
+import { parseCertsState } from '../certs'
 import { parseContainState } from '../contain'
+import { domains } from '../domain-ops'
+import type { DomainsRecord } from '../domains'
+import { APPS, BACKUPS, CERTS, CONTAIN, DATA, DOMAIN_RESULTS, DOMAINS, HOST, IMAGES, OPS, PORTS, PREVIEWS, SECURITY, USAGE, load, read, signal, watch } from '../files'
 import { parsePreviewsState } from '../previews'
 import { parseSecurityState } from '../security'
 import {
@@ -24,52 +24,32 @@ import {
 	parseUptime,
 	publicName,
 	type Data,
-	type HostRecord,
 } from '../host'
 import * as scope from '../scope'
 import { cpuBusy, parseCpuStat, ring, type CpuSample, type Ring } from '../metrics'
-import { parsePortsState, type PortsRecord } from '../ports'
-import { databaseFile, dirname } from '../path'
+import { parsePortsState } from '../ports'
+import { dirname, join } from '../path'
 
-const STATE = env.get('AJO_STATE_FILE') ?? '/ajo/state/host.tsv'
-const APPS = env.get('AJO_APPS_FILE') ?? '/ajo/state/apps/apps.tsv'
-const OPS = env.get('AJO_OPS_RESULT') ?? '/ajo/state/ops/last.tsv'
-const DATA = env.get('AJO_DATA_FILE') ?? '/ajo/state/data/data.tsv'
-const IMAGES = env.get('AJO_IMAGES_FILE') ?? '/ajo/state/images/images.tsv'
-const PORTS = env.get('AJO_PORTS_FILE') ?? '/ajo/state/ports/ports.tsv'
-const CERTS = env.get('AJO_CERTS_FILE') ?? '/ajo/state/certs/certs.tsv'
-const CONTAIN = env.get('AJO_CONTAIN_FILE') ?? '/ajo/state/contain/last.tsv'
-const APP_BACKUPS = env.get('AJO_BACKUP_FILE') ?? '/ajo/state/backup/last.tsv'
-const SECURITY = env.get('AJO_SECURITY_FILE') ?? '/ajo/state/security/security.tsv'
-const PREVIEWS = env.get('AJO_PREVIEWS_FILE') ?? '/ajo/state/previews/previews.tsv'
-// The filesystem the disk rule watches: the data leaf rides the host's root
-// filesystem, so statfs on it measures the disk that actually fills.
-const DB = databaseFile(env.get('DATABASE_PATH') ?? './database.sqlite')
-const DATA_DIR = dirname(DB)
+// The database the kit opens beneath the data leaf; its age says how long a
+// host that never exported has owed a backup.
+const DATABASE = join(DATA, (env.get('DATABASE_PATH') ?? 'database.sqlite').replace(/^\.\//, ''))
 // The sealed backup artifact writes this after every verified export.
-const BACKUP_RECEIPT = env.get('AJO_BACKUP_RECEIPT') ?? `${DATA_DIR}/backup-receipt.tsv`
+const BACKUP_RECEIPT = join(DATA, 'backup-receipt.tsv')
 // The watchdog's memory, persisted beside the database: a deploy replaces
 // the container, and incidents already announced must not mail their opening
 // again just because the process is new.
-const ALERTS_STATE = env.get('AJO_ALERTS_FILE') ?? `${DATA_DIR}/alerts.json`
+const ALERTS_STATE = join(DATA, 'alerts.json')
 
 // Each source is wrapped on its own. A source that fails yields undefined, which
 // the screen renders as an em dash; it never throws the request, and it never
 // degrades into a zero.
-const read = (path: string) => {
-	try { return readText(path) }
-	catch { return undefined }
-}
-
 const of = <T>(path: string, parse: (text: string) => T | undefined) => {
 	const text = read(path)
 	return text === undefined ? undefined : parse(text)
 }
 
-// Watch the DIRECTORIES, not the files: both projections publish by atomic
-// rename, which replaces the inode a file watch would be pinned to. A directory
-// watch survives every rewrite. The 100 ms debounce folds one publish's burst
-// of events into one emit.
+// Every projection directory is watched, with a 100 ms debounce folding one
+// publish's burst of events into one emit.
 //
 // Reliability is layered, not assumed: a watcher can fail to start (the mount
 // absent in dev) or die silently (inotify exhaustion), so the sampler tick
@@ -83,20 +63,15 @@ const TICK_MS = Number(env.get('AJO_TICK_MS') ?? '') || 5_000
 const SPAN = 360
 
 // The singleton lives on globalThis so a dev reload finds the running
-// sampler's rings instead of empty ones no interval feeds. But the closures
-// below capture this evaluation's `emit`, and a dev reload that re-evaluates
-// the kit's server graph gives later evaluations a NEW connection set — so
-// the ticker calls emit through a channel that every evaluation rebinds,
-// keeping the one running sampler pointed at the graph that has the clients.
+// sampler's rings instead of empty ones no interval feeds; its emits go
+// through files.ts, which follows the reloaded graph.
 type LiveState = {
 	rings: { cpu: Ring; mem: Ring; load: Ring }
-	channel: { emit: typeof emit }
 	alerts: { state: alerts.AlertState; view: alerts.AlertsView }
 }
 const shared = globalThis as { __ajoAdminLive?: LiveState }
 
 const live = shared.__ajoAdminLive ??= (() => {
-	const channel = { emit }
 	const rings = { cpu: ring(SPAN), mem: ring(SPAN), load: ring(SPAN) }
 	const revived = alerts.revive(read(ALERTS_STATE))
 	const watchdog: LiveState['alerts'] = {
@@ -118,28 +93,14 @@ const live = shared.__ajoAdminLive ??= (() => {
 		}
 	}
 
-	let settle: ReturnType<typeof setTimeout> | undefined
-	const poke = () => {
-		if (settle) return
-		settle = setTimeout(() => {
-			settle = undefined
-			channel.emit('host')
-		}, DEBOUNCE_MS)
-		settle.unref?.()
-	}
-	for (const dir of new Set([dirname(STATE), dirname(APPS), dirname(OPS), dirname(DATA), dirname(IMAGES), dirname(PORTS), dirname(CERTS), dirname(CONTAIN), dirname(SECURITY), dirname(PREVIEWS), dirname(DOMAINS), DOMAIN_RESULTS])) {
-		try {
-			watchDirectory(dir, poke)
-		} catch {
-			// Directory absent (dev without the state mount): the tick still emits.
-		}
-	}
+	for (const path of [HOST, APPS, OPS, USAGE, IMAGES, PORTS, CERTS, CONTAIN, SECURITY, PREVIEWS, DOMAINS]) watch(dirname(path), 'host', DEBOUNCE_MS)
+	watch(DOMAIN_RESULTS, 'host', DEBOUNCE_MS)
 
 	// The disk the alert rule watches, measured where it can fill: statfs on
 	// the data leaf's directory. Absent (dev without the mount) is absent.
 	const disk = () => {
 		try {
-			const disk = statfs(DATA_DIR)
+			const disk = statfs(DATA)
 			return { free: disk.freeBytes, total: disk.totalBytes }
 		} catch {
 			return undefined
@@ -155,7 +116,7 @@ const live = shared.__ajoAdminLive ??= (() => {
 		const taken = text === undefined ? undefined : alerts.parseBackupReceipt(text)
 		let dataBorn: number | undefined
 		try {
-			const file = stat(DB)
+			const file = stat(DATABASE)
 			const born = file.birthtime ?? file.mtime
 			dataBorn = born > 0 ? Math.floor(born) : undefined
 		} catch {
@@ -174,7 +135,7 @@ const live = shared.__ajoAdminLive ??= (() => {
 				...watchdog.view,
 				sent: { at: Date.now(), ok: outcome.ok, ...(outcome.code && { code: outcome.code }), subject: letter.subject },
 			}
-			channel.emit('host')
+			signal('host')
 		})
 	}
 
@@ -184,27 +145,18 @@ const live = shared.__ajoAdminLive ??= (() => {
 	const guard = () => {
 		try {
 			const now = Date.now()
-			const appsText = read(APPS)
-			const opsText = read(OPS)
-			const certsText = read(CERTS)
-			const securityText = read(SECURITY)
-			const containText = read(CONTAIN)
-			const appBackupsText = read(APP_BACKUPS)
-			const parsedOps = opsText === undefined ? undefined : ops.parseOpsResult(opsText)
+			const parsedOps = load(OPS, ops.parseOpsResult)
 			const reading: alerts.Reading = {
 				now,
-				apps: appsText === undefined ? { kind: 'missing' } : parseAppsState(appsText),
-				ops: parsedOps?.kind === 'ok' ? parsedOps.record : undefined,
+				apps: load(APPS, parseAppsState),
+				ops: parsedOps.kind === 'ok' ? parsedOps.record : undefined,
 				disk: disk(),
 				memory: of('/proc/meminfo', parseMeminfo),
-				certs: certsText === undefined ? { kind: 'missing' } : parseCertsState(certsText),
-				security: securityText === undefined ? { kind: 'missing' } : parseSecurityState(securityText),
-				contain: containText === undefined ? { kind: 'missing' } : parseContainState(containText),
-				appBackups: appBackupsText === undefined ? { kind: 'missing' } : parseBackupState(appBackupsText),
-				previews: (() => {
-					const text = read(PREVIEWS)
-					return text === undefined ? { kind: 'missing' as const } : parsePreviewsState(text)
-				})(),
+				certs: load(CERTS, parseCertsState),
+				security: load(SECURITY, parseSecurityState),
+				contain: load(CONTAIN, parseContainState),
+				appBackups: load(BACKUPS, parseBackupState),
+				previews: load(PREVIEWS, parsePreviewsState),
 				backup: backup(),
 			}
 			const result = alerts.evaluate(reading, watchdog.state)
@@ -212,9 +164,8 @@ const live = shared.__ajoAdminLive ??= (() => {
 			persist(result.state)
 			watchdog.view = { ...watchdog.view, channel: mailer.channel(), ran: now, incidents: result.state.incidents }
 			if (result.opened.length || result.closed.length) {
-				const hostText = read(STATE)
-				const parsedHost = hostText === undefined ? undefined : parseHostState(hostText)
-				const site = parsedHost?.kind === 'ok'
+				const parsedHost = load(HOST, parseHostState)
+				const site = parsedHost.kind === 'ok'
 					? publicName(parsedHost.record.hostname) ?? parsedHost.record.hostname
 					: 'host'
 				for (const incident of result.opened) dispatch(alerts.opening(incident, site))
@@ -240,7 +191,7 @@ const live = shared.__ajoAdminLive ??= (() => {
 		rings.mem.push(memory ? memory.available : null)
 		rings.load.push(loadavg ? Number(loadavg[0]) : null)
 		guard()
-		channel.emit('host')
+		signal('host')
 	}
 	sample()
 	const ticker = setInterval(sample, TICK_MS)
@@ -249,34 +200,8 @@ const live = shared.__ajoAdminLive ??= (() => {
 	ticker.unref?.()
 	onShutdown(() => clearInterval(ticker))
 
-	return { rings, channel, alerts: watchdog }
+	return { rings, alerts: watchdog }
 })()
-
-live.channel.emit = emit
-
-/** The projection, or the reason there is none. Unreadable counts as missing. */
-const state = (): HostRecord => {
-	const text = read(STATE)
-	return text === undefined ? { kind: 'missing' } : parseHostState(text)
-}
-
-/** Same contract for the apps projection: absent until its first write. */
-const apps = (): AppsRecord => {
-	const text = read(APPS)
-	return text === undefined ? { kind: 'missing' } : parseAppsState(text)
-}
-
-/** And for the port registry: absent until the first claim publishes it. */
-const ports = (): PortsRecord => {
-	const text = read(PORTS)
-	return text === undefined ? { kind: 'missing' } : parsePortsState(text)
-}
-
-/** And for the certs projection: the host's word on which names serve. */
-const certs = (): CertsRecord => {
-	const text = read(CERTS)
-	return text === undefined ? { kind: 'missing' } : parseCertsState(text)
-}
 
 // The read boundary: the alerts view splits here too — a scoped viewer gets
 // the incidents about their Apps and nothing of the mail channel, which is
@@ -291,16 +216,15 @@ export async function page(req: Request): Promise<Data> {
 	// viewer gets their Apps, the public name their URLs need, and nothing else.
 	const visible = await scope.held(req)
 	req.track?.('host')
-	const opsText = read(OPS)
-	const host = state()
+	const host = load(HOST, parseHostState)
 	const site = host.kind === 'ok' ? publicName(host.record.hostname) : undefined
 	const registered = domains()
 	const payload: Data = {
 		site,
-		apps: scope.apps(apps(), visible),
-		ports: scope.ports(ports(), visible),
-		certs: scope.certs(certs(), visible, site, registered),
-		ops: scope.ops(opsText === undefined ? { kind: 'missing' } : ops.parseOpsResult(opsText), visible),
+		apps: scope.rows(load(APPS, parseAppsState), visible, row => row.name),
+		ports: scope.rows(load(PORTS, parsePortsState), visible, row => row.app),
+		certs: scope.certs(load(CERTS, parseCertsState), visible, site, registered),
+		ops: scope.ops(load(OPS, ops.parseOpsResult), visible),
 		operable: ops.available(),
 		alerts: watchdog(live.alerts.view, visible, site, registered),
 	}
@@ -330,7 +254,7 @@ export async function page(req: Request): Promise<Data> {
 // Also the layout head of every nested screen, so it reads its own visibility
 // instead of trusting the entry it is handed.
 export async function head(req: Request): Promise<Head> {
-	const host = await scope.held(req) ? undefined : state()
+	const host = await scope.held(req) ? undefined : load(HOST, parseHostState)
 	return { title: host?.kind === 'ok' ? `Host · ${host.record.hostname}` : 'Host' }
 }
 

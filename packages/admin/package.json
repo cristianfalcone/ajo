@@ -8,22 +8,8 @@
     "engine": {
       "env": {
         "optional": [
-          "AJO_APPS_FILE",
-          "AJO_BACKUP_RECEIPT",
-          "AJO_CERTS_FILE",
-          "AJO_DATA_FILE",
-          "AJO_DOMAINS_FILE",
-          "AJO_IMAGES_FILE",
-          "AJO_LOGS_DIR",
-          "AJO_MAIL_FILE",
-          "AJO_OPS_FIFO",
-          "AJO_OPS_RESULT",
           "AJO_ORIGINS",
-          "AJO_PORTS_FILE",
-          "AJO_PREVIEWS_FILE",
           "AJO_RP_ID",
-          "AJO_SECURITY_FILE",
-          "AJO_STATE_FILE",
           "AJO_TICK_MS"
         ]
       },

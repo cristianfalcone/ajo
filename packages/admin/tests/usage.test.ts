@@ -61,7 +61,6 @@ test('everything malformed rejects the file whole', () => {
 	]) {
 		expect(parseUsageState(state([bad])), bad).toMatchObject({ kind: 'invalid' })
 	}
-	expect(parseUsageState('schema\tsomething/else\n')).toMatchObject({ kind: 'invalid', schema: 'something/else' })
 })
 
 test('a degraded projection carries a reason and no rows', () => {
@@ -77,7 +76,6 @@ test('a degraded projection carries a reason and no rows', () => {
 		kind: 'ok',
 		record: { result: 'degraded', reason: 'data_root_missing', rows: [] },
 	})
-	expect(parseUsageState(degraded.replace('reason\tdata_root_missing', 'reason\t'))).toMatchObject({ kind: 'invalid' })
 })
 
 test('an environment row (one dot) parses; deeper names are refused', () => {

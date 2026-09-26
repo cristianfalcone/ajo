@@ -3,9 +3,16 @@
 // a tenant container quoting the host's TLS authority or image version would
 // be inventing them. The design's mock values must never leak into the render.
 
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { render } from 'ajo/html'
 import { afterAll, expect, test } from 'vitest'
 
+// A host tree with only the data leaf: the state mounts are absent, as on a dev machine.
+const root = mkdtempSync(join(tmpdir(), 'admin-config-'))
+mkdirSync(join(root, 'data'))
+process.env.AJO_ROOT = root
 process.env.DATABASE_PATH = ':memory:'
 // PORT is the env-provenance probe: nothing else in the suite reads it, so it
 // cannot leak meaning into another test file sharing this worker.
@@ -17,6 +24,7 @@ const { default: Screen } = await import('../src/(app)/config/page')
 
 afterAll(() => {
 	delete process.env.PORT
+	rmSync(root, { recursive: true, force: true })
 })
 
 type Request = Parameters<typeof config.page>[0]
@@ -47,11 +55,10 @@ test('mounts are tested, not assumed: the absent state mount says absent', async
 	const data = await config.page({} as Request)
 	const by = new Map(data.mounts.map(mount => [mount.path, mount.present]))
 
-	// The database's directory exists wherever the suite runs; the host's
-	// bind-mount paths do not exist on a dev machine, and must say so.
-	expect(by.get('.')).toBe(true)
-	expect(by.get('/ajo/state/host.tsv')).toBe(false)
-	expect(by.get('/ajo/state/apps/apps.tsv')).toBe(false)
+	// The data leaf exists; the state bind-mounts do not, and must say so.
+	expect(by.get(join(root, 'data'))).toBe(true)
+	expect(by.get(join(root, 'state/host.tsv'))).toBe(false)
+	expect(by.get(join(root, 'state/apps/apps.tsv'))).toBe(false)
 })
 
 test('editable settings precede closed technical details without placeholder features', async () => {
@@ -100,6 +107,7 @@ test('the channel action refuses bad addresses with the reason, not a stack', as
 })
 
 test('the channel action cannot write where no data leaf exists, and says so', async () => {
+	rmSync(join(root, 'data'), { recursive: true })
 	try {
 		await config.actions.channel({ body: { key: 're_1', from: 'a@b.dev', to: 'x@y.dev' } } as never, {} as never, context)
 		throw new Error('expected a refusal')

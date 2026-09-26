@@ -18,9 +18,9 @@ test('production names and DNS labels are canonical without normalization', () =
 
 test('projection accepts exact unique rows and one optional LF', () => {
 	const parsed = parseDomainsState(state())
-	expect(parsed).toEqual({ kind: 'ok', record: { generated: now, domains: [{ app: 'blog', name: 'blog.example.test', active: false, detail: 'txt_required' }] } })
+	expect(parsed).toEqual({ kind: 'ok', record: { generated: now, result: 'ready', reason: '', rows: [{ app: 'blog', name: 'blog.example.test', active: false, detail: 'txt_required' }] } })
 	expect(parseDomainsState(state() + '\n')).toEqual(parsed)
-	expect(parseDomainsState(state([]))).toEqual({ kind: 'ok', record: { generated: now, domains: [] } })
+	expect(parseDomainsState(state([]))).toEqual({ kind: 'ok', record: { generated: now, result: 'ready', reason: '', rows: [] } })
 })
 
 test('projection refuses framing, partial rows, extra fields, duplicate domain ownership and unsafe integers', () => {
@@ -61,4 +61,4 @@ test('an expired pending receipt remains an honest historical result, never rene
 	for (const clock of [NaN, Infinity, 0, -1]) expect(parseDomainReceipt(JSON.stringify(receipt), request, clock)).toEqual(invalid)
 })
 
-test('allows multiple globally unique custom domains for one App',()=>{const text=['schema\tajo.domains.state/v1','generated\t'+now,'result\tready','reason\t','domain\tblog\tone.test\ttrue\tactive','domain\tblog\ttwo.test\tfalse\ttxt_required'].join('\n');const parsed=parseDomainsState(text);expect(parsed.kind).toBe('ok');if(parsed.kind==='ok')expect(parsed.record.domains.map(row=>row.name)).toEqual(['one.test','two.test'])})
+test('allows multiple globally unique custom domains for one App',()=>{const text=['schema\tajo.domains.state/v1','generated\t'+now,'result\tready','reason\t','domain\tblog\tone.test\ttrue\tactive','domain\tblog\ttwo.test\tfalse\ttxt_required'].join('\n');const parsed=parseDomainsState(text);expect(parsed.kind).toBe('ok');if(parsed.kind==='ok')expect(parsed.record.rows.map(row=>row.name)).toEqual(['one.test','two.test'])})

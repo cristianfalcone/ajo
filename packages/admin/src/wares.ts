@@ -2,8 +2,9 @@
 
 import * as auth from 'ajo-kit-auth'
 import type { Bootstrap, Middleware } from 'ajo-kit'
-import { env, readText } from 'ajo-admin-host'
+import { env } from 'ajo-admin-host'
 import { attach, db, type DB } from './data'
+import { HOST, read } from './files'
 import { parseHostState, publicName } from './host'
 
 auth.configure(() => db())
@@ -24,12 +25,7 @@ export const partyOf = (state: string | undefined, env: { rpId?: string; origins
 	}
 }
 
-const projection = () => {
-	try { return readText(env.get('AJO_STATE_FILE') ?? '/ajo/state/host.tsv') }
-	catch { return undefined }
-}
-
-export const party = partyOf(projection(), {
+export const party = partyOf(read(HOST), {
 	rpId: env.get('AJO_RP_ID'),
 	origins: env.get('AJO_ORIGINS'),
 })

@@ -6,7 +6,7 @@ import Screen from '../src/(app)/apps/[name]/settings/domains/page'
 import type { DomainsData } from '../src/domains'
 
 const data: DomainsData = {
-	domains: { kind: 'ok', record: { generated: 1800000000, domains: [{ app: 'blog', name: 'blog.test', active: false, detail: 'txt_required' }] } },
+	domains: { kind: 'ok', record: { generated: 1800000000, result: 'ready', reason: '', rows: [{ app: 'blog', name: 'blog.test', active: false, detail: 'txt_required' }] } },
 	target: 'blog', defaultUrl: 'https://blog.panel.example.test', defaultServing: true, certs: [], operable: true, now: 1800000000,
 }
 const mount = (value = data) => render(<Screen params={{}} loading={false} data={value} />, document.body)
@@ -51,7 +51,7 @@ test('SSR separates the automatic address from a custom domain awaiting verifica
 })
 
 test('only an exact certificate with an active host row enables the domain link', () => {
-	const active: DomainsData = { ...data, domains: { kind: 'ok', record: { generated: data.now, domains: [{ app: 'blog', name: 'blog.test', active: true, detail: 'active' }] } } }
+	const active: DomainsData = { ...data, domains: { kind: 'ok', record: { generated: data.now, result: 'ready', reason: '', rows: [{ app: 'blog', name: 'blog.test', active: true, detail: 'active' }] } } }
 	for (const certs of [[], [{ name: 'www.blog.test', status: 'ok' as const, detail: 'current' }], [{ name: 'blog.test', status: 'failed' as const, detail: 'no_material' }]]) {
 		expect(html(<Screen params={{}} loading={false} data={{ ...active, certs }} />)).not.toContain('Open domain')
 	}
@@ -94,7 +94,7 @@ test('register and fresh row actions send the exact current tuple', async () => 
 	await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
 	expect(posted(fetch, 1)).toEqual({ operation: 'add', app: 'blog', domain: 'blog.test' })
 	await vi.waitFor(() => expect(button('Verify domain').disabled).toBe(false))
-	mount({ ...data, domains: { kind: 'ok', record: { generated: data.now + 5, domains: [{ app: 'blog', name: 'new.test', active: false, detail: 'txt_required' }] } } })
+	mount({ ...data, domains: { kind: 'ok', record: { generated: data.now + 5, result: 'ready', reason: '', rows: [{ app: 'blog', name: 'new.test', active: false, detail: 'txt_required' }] } } })
 	button('Verify domain').click()
 	await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(3))
 	expect(posted(fetch, 2)).toEqual({ operation: 'check', app: 'blog', domain: 'new.test' })
@@ -113,7 +113,7 @@ test('typed retirement survives a live payload without replacing its focused inp
 	button('Confirm removal').click()
 	await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce())
 	expect(posted(fetch)).toEqual({ operation: 'remove', app: 'blog', domain: 'blog.test', confirm: 'blog.test' })
-	mount({ ...data, domains: { kind: 'ok', record: { generated: data.now + 5, domains: [] } } })
+	mount({ ...data, domains: { kind: 'ok', record: { generated: data.now + 5, result: 'ready', reason: '', rows: [] } } })
 	expect(document.body.textContent).not.toContain('Type the exact domain to confirm')
 })
 
@@ -131,7 +131,7 @@ test('cancel resets typed confirmation, unmounted controls stay disabled, and re
 })
 
 test('App settings retain the automatic address alongside each custom domain', () => {
-	const output = html(<Screen params={{ name: 'blog' }} loading={false} data={{ ...data, domains: { kind: 'ok', record: { generated: data.now, domains: [
+	const output = html(<Screen params={{ name: 'blog' }} loading={false} data={{ ...data, domains: { kind: 'ok', record: { generated: data.now, result: 'ready', reason: '', rows: [
 		{ app: 'blog', name: 'blog.test', active: true, detail: 'active' },
 		{ app: 'blog', name: 'another.test', active: true, detail: 'active' },
 	] } }, certs: [{ name: 'blog.test', status: 'ok', detail: 'current' }, { name: 'another.test', status: 'ok', detail: 'current' }] }} />)

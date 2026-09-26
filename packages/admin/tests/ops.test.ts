@@ -1,18 +1,19 @@
-// Exercise request validation and result parsing. POSIX covers FIFO transport;
-// Windows wire tests use a regular file.
+// Exercise request validation and result parsing. A regular file stands in
+// for the FIFO transport.
 
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { beforeAll, expect, test } from 'vitest'
 
 const dir = mkdtempSync(join(tmpdir(), 'admin-ops-'))
-const wire = join(dir, 'requests')
+const wire = join(dir, 'ops', 'requests')
 // The stand-in for the FIFO must pre-exist, as the mounted FIFO would:
 // available() is an existence test, and O_WRONLY creates nothing.
+mkdirSync(join(dir, 'ops'))
 writeFileSync(wire, '')
 
-process.env.AJO_OPS_FIFO = wire
+process.env.AJO_ROOT = dir
 process.env.DATABASE_PATH = ':memory:'
 process.env.AJO_TICK_MS = '3600000'
 

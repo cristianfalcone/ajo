@@ -9,8 +9,8 @@ import { env, stat } from 'ajo-admin-host'
 import type { ActionContext, Head, Request, Response } from 'ajo-kit'
 import { Failure } from 'ajo-kit'
 import { maxLength, object, optional, parse, pipe, string, trim } from 'ajo-kit/validate'
+import { APPS, DATA, HOST } from '../../files'
 import * as mailer from '../../mailer'
-import { databaseFile, dirname } from '../../path'
 import { party } from '../../wares'
 
 /** Where a setting's value came from: deployment env, or the code default. */
@@ -43,23 +43,18 @@ export async function head(): Promise<Head> {
 export async function page(req: Request) {
 	req.track?.('host')
 
-	const database = env.get('DATABASE_PATH') ?? './database.sqlite'
-	const state = env.get('AJO_STATE_FILE') ?? '/ajo/state/host.tsv'
-	const apps = env.get('AJO_APPS_FILE') ?? '/ajo/state/apps/apps.tsv'
-	const databaseDirectory = dirname(databaseFile(database))
-
 	return {
 		panel: [
 			setting('relying party', 'AJO_RP_ID', party.rpId),
 			setting('origins', 'AJO_ORIGINS', party.origins.join(', ')),
 			setting('port', 'PORT', env.get('PORT') ?? '8080'),
 			setting('environment', 'NODE_ENV', env.get('NODE_ENV') ?? 'development'),
-			setting('database', 'DATABASE_PATH', database),
+			setting('database', 'DATABASE_PATH', env.get('DATABASE_PATH') ?? './database.sqlite'),
 		],
 		mounts: [
-			{ path: state, present: present(state) },
-			{ path: apps, present: present(apps) },
-			{ path: databaseDirectory, present: present(databaseDirectory) },
+			{ path: HOST, present: present(HOST) },
+			{ path: APPS, present: present(APPS) },
+			{ path: DATA, present: present(DATA) },
 		] satisfies Mount[],
 		mail: mailer.view() satisfies Mail,
 	}

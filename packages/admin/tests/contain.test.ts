@@ -36,19 +36,6 @@ describe('the containment projection', () => {
 		expect(parsed.kind).toBe('ok')
 	})
 
-	test('a foreign schema is invalid, named', () => {
-		expect(parseContainState(record({ schema: 'ajo.contain.state/v9' })))
-			.toEqual({ kind: 'invalid', schema: 'ajo.contain.state/v9' })
-	})
-
-	test('ok with a reason is a contradiction, not a report', () => {
-		expect(parseContainState(record({ reason: 'leftover' })).kind).toBe('invalid')
-	})
-
-	test('failed without a reason is refusal, not tolerance', () => {
-		expect(parseContainState(record({ result: 'failed', reason: '' })).kind).toBe('invalid')
-	})
-
 	test('a non-numeric count never becomes a number', () => {
 		expect(parseContainState(record({ contained: '-1' })).kind).toBe('invalid')
 		expect(parseContainState(record({ contained: 'three' })).kind).toBe('invalid')

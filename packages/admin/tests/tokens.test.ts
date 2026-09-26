@@ -4,52 +4,40 @@
 
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import type { Request, Response } from 'ajo-kit'
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from 'vitest'
 import { migrate } from './database'
 import * as deploy from '../db/migrations/0004_deploy'
 
 const dir = mkdtempSync(join(tmpdir(), 'admin-tokens-'))
-const wire = join(dir, 'requests')
+const at = (path: string) => { mkdirSync(dirname(join(dir, path)), { recursive: true }); return join(dir, path) }
+const wire = at('ops/requests')
 writeFileSync(wire, '')
 const names = ['demo', 'staging.demo', 'abc123.demo', 'blog', 'staging.blog', 'demo-other']
-writeFileSync(join(dir, 'apps.tsv'), [
+writeFileSync(at('state/apps/apps.tsv'), [
 	'schema\tajo.apps.state/v2', 'generated\t1786200000', 'result\tready', 'reason\t',
 	...names.map(name => `app\t${name}\tlocalhost/${name}:v1\trunning\t2026-08-19 08:00:00 +0000 UTC\tUp 1 hour\t51200\t900`),
 	'',
 ].join('\n'))
-writeFileSync(join(dir, 'host.tsv'), [
+writeFileSync(at('state/host.tsv'), [
 	'schema\tajo.hostimage.state/v1', 'result\tready', 'host_key_type\ted25519',
 	'host_key_fingerprint\tSHA256:private-host-fingerprint', 'dmi_vendor\tPrivate vendor',
 	'hostname\tprivate-host.example.test', 'authorized_key_count\t1', 'growth_occurred\tyes',
 	'filesystem_size_bytes\t1048576', 'reason\t', '',
 ].join('\n'))
-writeFileSync(join(dir, 'certs.tsv'), [
+writeFileSync(at('state/certs/certs.tsv'), [
 	'schema\tajo.certs.state/v1', 'generated\t1786200000', 'result\tready', 'reason\t',
 	...['private-host.example.test', ...names.map(name => `${name}.private-host.example.test`)].map(name => `cert\t${name}\tok\tcurrent`), '',
 ].join('\n'))
 for (const name of names) {
-	mkdirSync(join(dir, name))
-	writeFileSync(join(dir, name, 'ctr.log'), `${name} private log\n`)
+	writeFileSync(at(`logs/${name}/ctr.log`), `${name} private log\n`)
 }
 
 process.env.DATABASE_PATH = ':memory:'
 process.env.APP_URL = 'http://localhost:8080'
 process.env.AJO_TICK_MS = '3600000'
-process.env.AJO_OPS_FIFO = wire
-process.env.AJO_APPS_FILE = join(dir, 'apps.tsv')
-process.env.AJO_STATE_FILE = join(dir, 'host.tsv')
-process.env.AJO_LOGS_DIR = dir
-process.env.AJO_OPS_RESULT = join(dir, 'absent-ops.tsv')
-process.env.AJO_DATA_FILE = join(dir, 'absent-data.tsv')
-process.env.AJO_IMAGES_FILE = join(dir, 'absent-images.tsv')
-process.env.AJO_PORTS_FILE = join(dir, 'absent-ports.tsv')
-process.env.AJO_CERTS_FILE = join(dir, 'certs.tsv')
-process.env.AJO_BACKUP_FILE = join(dir, 'absent-backup.tsv')
-process.env.AJO_PREVIEWS_FILE = join(dir, 'absent-previews.tsv')
-process.env.AJO_ALERTS_FILE = join(dir, 'alerts.json')
-process.env.AJO_MAIL_FILE = join(dir, 'mail.json')
+process.env.AJO_ROOT = dir
 
 const database = await import('ajo-kit/database')
 database.connect(':memory:')
@@ -229,13 +217,13 @@ test('the global Host payload reaches only the global grant; a scoped cookie get
 	const scoped = await host.page(req)
 	expect(Object.keys(scoped).sort()).toEqual(['alerts', 'apps', 'certs', 'operable', 'ops', 'ports', 'site'])
 	expect(scoped.site).toBe('private-host.example.test')
-	expect(scoped.apps.kind === 'ok' && scoped.apps.record.apps.map(app => app.name)).toEqual(['demo', 'staging.demo', 'abc123.demo', 'blog', 'staging.blog'])
+	expect(scoped.apps.kind === 'ok' && scoped.apps.record.rows.map(app => app.name)).toEqual(['demo', 'staging.demo', 'abc123.demo', 'blog', 'staging.blog'])
 	expect(JSON.stringify(scoped)).not.toMatch(/private-host-fingerprint|Private vendor|1048576/)
 	expect(await host.head(req)).toEqual({ title: 'Host' })
 
 	const view = await detail.page({ ...req, params: { name: 'staging.demo' } })
 	expect(view.site).toBe('private-host.example.test')
-	expect(view.certs.kind === 'ok' && view.certs.record.certs.map(row => row.name)).toEqual([
+	expect(view.certs.kind === 'ok' && view.certs.record.rows.map(row => row.name)).toEqual([
 		'demo.private-host.example.test', 'staging.demo.private-host.example.test', 'abc123.demo.private-host.example.test',
 		'blog.private-host.example.test', 'staging.blog.private-host.example.test',
 	])
@@ -283,7 +271,7 @@ test('page routes ignore bearers: no cookie redirects, a cookie keeps its own id
 	expect(layout.user.name).toBe('Developer')
 	expect(data).not.toHaveProperty('host')
 	expect(shell.body.head.title).toBe('Host')
-	expect(data.apps.record.apps.map((app: { name: string }) => app.name)).not.toContain('demo-other')
+	expect(data.apps.record.rows.map((app: { name: string }) => app.name)).not.toContain('demo-other')
 	expect((await fetch('GET', '/apps/demo', { cookie })).status).toBe(200)
 	expect((await fetch('GET', '/apps/demo-other', { cookie })).status).toBe(404)
 })
