@@ -47,9 +47,9 @@ if ! timeout -s KILL 60 "$ENGINE" "$ARTIFACT" "$ROOT" "$OUTSIDE" \
 	fail 'fixture run failed'
 fi
 printf '%s\n' \
-	'read true true' \
+	'read true true true' \
 	'bytes true true true true' \
-	'bytes-reject true true true true' \
+	'bytes-reject true true true true true' \
 	'sha256 true true true' \
 	'hash-confine true true true' \
 	'stat true true true' \

@@ -138,11 +138,10 @@
 			label = String(label).trim().toLowerCase()
 			if (!['utf-8', 'utf8', 'unicode-1-1-utf-8'].includes(label))
 				throw new RangeError('Unsupported encoding')
-			if (options.fatal) throw new RangeError('fatal decoding is not supported')
-			decoders.set(this, { ignoreBOM: Boolean(options.ignoreBOM) })
+			decoders.set(this, { fatal: Boolean(options.fatal), ignoreBOM: Boolean(options.ignoreBOM) })
 		}
 		get encoding() { decoderState(this); return 'utf-8' }
-		get fatal() { decoderState(this); return false }
+		get fatal() { return decoderState(this).fatal }
 		get ignoreBOM() { return decoderState(this).ignoreBOM }
 		decode(input, options = {}) {
 			const data = decoderState(this)
@@ -153,7 +152,7 @@
 			else if (ArrayBuffer.isView(input))
 				bytes = new Uint8Array(input.buffer, input.byteOffset, input.byteLength)
 			else throw new TypeError('Input must be an ArrayBuffer or view')
-			const text = natives.decodeUtf8(bytes)
+			const text = natives.decodeUtf8(bytes, data.fatal)
 			return !data.ignoreBOM && text.charCodeAt(0) === 0xfeff ? text.slice(1) : text
 		}
 	}

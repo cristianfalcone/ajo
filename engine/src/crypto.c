@@ -11,26 +11,20 @@
 #include "runtime.internal.h"
 #include "sha256.h"
 
-typedef struct { AjoSha256 inner, outer; int hmac, done; } AjoCryptoContext; /* Owned by its JSClass object. */
+typedef struct { AjoSha256 sha; int done; } AjoCryptoContext; /* Owned by its JSClass object. */
 typedef struct { const uint8_t *data; size_t length; uint8_t *owned; } AjoCryptoBytes; /* Borrows Uint8Array data; owns normalized string data. */
 typedef struct { AjoPool *pool; } AjoCryptoModule; /* Holder-owned state; borrows the shared pool. */
 static JSClassID ajo_crypto_context_class, ajo_crypto_module_class;
-static void ajo_hmac_init(AjoCryptoContext *context, const uint8_t *key, size_t length) {
+static void ajo_hmac(const uint8_t *key, size_t key_length, const uint8_t *data, size_t length, uint8_t output[32]) {
 	uint8_t pad[64] = {0}, digest[32]; AjoSha256 sha; int index;
-	if (length > 64) {
-		ajo_sha256_init(&sha); ajo_sha256_update(&sha, key, length); ajo_sha256_final(&sha, digest);
-		memcpy(pad, digest, sizeof(digest)); ajo_wipe(&sha, sizeof(sha)); ajo_wipe(digest, sizeof(digest));
-	} else if (length) { memcpy(pad, key, length); }
+	if (key_length > 64) {
+		ajo_sha256_init(&sha); ajo_sha256_update(&sha, key, key_length); ajo_sha256_final(&sha, pad);
+	} else if (key_length) { memcpy(pad, key, key_length); }
 	for (index = 0; index < 64; index++) { pad[index] ^= 0x36; }
-	ajo_sha256_init(&context->inner); ajo_sha256_update(&context->inner, pad, sizeof(pad));
+	ajo_sha256_init(&sha); ajo_sha256_update(&sha, pad, sizeof(pad)); ajo_sha256_update(&sha, data, length); ajo_sha256_final(&sha, digest);
 	for (index = 0; index < 64; index++) { pad[index] ^= 0x36 ^ 0x5c; }
-	ajo_sha256_init(&context->outer); ajo_sha256_update(&context->outer, pad, sizeof(pad));
-	context->hmac = 1; ajo_wipe(pad, sizeof(pad));
-}
-static void ajo_hmac_final(AjoCryptoContext *context, uint8_t output[32]) {
-	uint8_t inner[32];
-	ajo_sha256_final(&context->inner, inner); ajo_sha256_update(&context->outer, inner, sizeof(inner));
-	ajo_sha256_final(&context->outer, output); ajo_wipe(inner, sizeof(inner));
+	ajo_sha256_init(&sha); ajo_sha256_update(&sha, pad, sizeof(pad)); ajo_sha256_update(&sha, digest, sizeof(digest)); ajo_sha256_final(&sha, output);
+	ajo_wipe(pad, sizeof(pad)); ajo_wipe(digest, sizeof(digest)); ajo_wipe(&sha, sizeof(sha));
 }
 /* Borrows value; bytes owns normalized string storage until free, or borrows
    Uint8Array storage for the same interval. */
@@ -101,13 +95,13 @@ static JSValue ajo_sha256(JSContext *ctx, JSValueConst this_value, int argc, JSV
 	result = JS_NewUint8ArrayCopy(ctx, output, sizeof(output)); ajo_wipe(&sha, sizeof(sha)); ajo_wipe(output, sizeof(output)); return result;
 }
 static JSValue ajo_hmac_sha256(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv) {
-	AjoCryptoBytes key, input; AjoCryptoContext context = {0}; uint8_t output[32]; JSValue result; (void)this_value;
+	AjoCryptoBytes key, input; uint8_t output[32]; JSValue result; (void)this_value;
 	if (argc != 2) { return JS_ThrowTypeError(ctx, "hmacSha256 requires key and data"); }
 	if (ajo_crypto_bytes(ctx, argv[0], "key", &key) < 0) { return JS_EXCEPTION; }
 	if (ajo_crypto_bytes(ctx, argv[1], "data", &input) < 0) { ajo_crypto_bytes_free(ctx, &key); return JS_EXCEPTION; }
-	ajo_hmac_init(&context, key.data, key.length); ajo_sha256_update(&context.inner, input.data, input.length); ajo_hmac_final(&context, output);
+	ajo_hmac(key.data, key.length, input.data, input.length, output);
 	ajo_crypto_bytes_free(ctx, &input); ajo_crypto_bytes_free(ctx, &key); result = JS_NewUint8ArrayCopy(ctx, output, sizeof(output));
-	ajo_wipe(&context, sizeof(context)); ajo_wipe(output, sizeof(output)); return result;
+	ajo_wipe(output, sizeof(output)); return result;
 }
 static JSValue ajo_timing_safe_equal(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv) {
 	const uint8_t *first, *second; size_t first_length, second_length, length, index; volatile size_t difference; (void)this_value;
@@ -135,10 +129,10 @@ AjoPool *ajo_crypto_module_pool(JSValueConst holder) {
 	AjoCryptoModule *module = JS_GetOpaque(holder, ajo_crypto_module_class);
 	return module ? module->pool : NULL;
 }
-static JSValue ajo_crypto_context_new(JSContext *ctx, AjoCryptoBytes *key) {
+static JSValue ajo_crypto_context_new(JSContext *ctx) {
 	AjoCryptoContext *context = calloc(1, sizeof(*context)); JSValue object;
 	if (!context) { return JS_ThrowOutOfMemory(ctx); }
-	if (key) { ajo_hmac_init(context, key->data, key->length); } else { ajo_sha256_init(&context->inner); }
+	ajo_sha256_init(&context->sha);
 	object = JS_NewObjectClass(ctx, ajo_crypto_context_class);
 	if (JS_IsException(object) || JS_SetOpaque(object, context) < 0) { JS_FreeValue(ctx, object); ajo_wipe(context, sizeof(*context)); free(context); return JS_EXCEPTION; }
 	return object;
@@ -149,40 +143,33 @@ static JSValue ajo_crypto_update(JSContext *ctx, JSValueConst this_value, int ar
 	if (context->done) { return JS_ThrowTypeError(ctx, "digest is already finalized"); }
 	if (argc != 1) { return JS_ThrowTypeError(ctx, "update requires data"); }
 	if (ajo_crypto_bytes(ctx, argv[0], "data", &input) < 0) { return JS_EXCEPTION; }
-	ajo_sha256_update(&context->inner, input.data, input.length); ajo_crypto_bytes_free(ctx, &input); return JS_DupValue(ctx, this_value);
+	ajo_sha256_update(&context->sha, input.data, input.length); ajo_crypto_bytes_free(ctx, &input); return JS_DupValue(ctx, this_value);
 }
 static JSValue ajo_crypto_digest(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv) {
 	AjoCryptoContext *context = JS_GetOpaque2(ctx, this_value, ajo_crypto_context_class); uint8_t output[32]; JSValue result; (void)argv;
 	if (!context) { return JS_EXCEPTION; }
 	if (argc) { return JS_ThrowTypeError(ctx, "digest takes no arguments"); }
 	if (context->done) { return JS_ThrowTypeError(ctx, "digest is already finalized"); }
-	if (context->hmac) { ajo_hmac_final(context, output); } else { ajo_sha256_final(&context->inner, output); }
-	context->done = 1; result = JS_NewUint8ArrayCopy(ctx, output, sizeof(output)); ajo_wipe(&context->inner, sizeof(context->inner));
-	ajo_wipe(&context->outer, sizeof(context->outer)); ajo_wipe(output, sizeof(output)); return result;
+	ajo_sha256_final(&context->sha, output);
+	context->done = 1; result = JS_NewUint8ArrayCopy(ctx, output, sizeof(output)); ajo_wipe(&context->sha, sizeof(context->sha));
+	ajo_wipe(output, sizeof(output)); return result;
 }
 static JSValue ajo_create_hash(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv) {
 	(void)this_value;
 	if (argc != 1) { return JS_ThrowTypeError(ctx, "createHash requires an algorithm"); }
 	if (ajo_crypto_algorithm(ctx, argv[0]) < 0) { return JS_EXCEPTION; }
-	return ajo_crypto_context_new(ctx, NULL);
-}
-static JSValue ajo_create_hmac(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv) {
-	AjoCryptoBytes key; JSValue result; (void)this_value;
-	if (argc != 2) { return JS_ThrowTypeError(ctx, "createHmac requires an algorithm and key"); }
-	if (ajo_crypto_algorithm(ctx, argv[0]) < 0 || ajo_crypto_bytes(ctx, argv[1], "key", &key) < 0) { return JS_EXCEPTION; }
-	result = ajo_crypto_context_new(ctx, &key); ajo_crypto_bytes_free(ctx, &key); return result;
+	return ajo_crypto_context_new(ctx);
 }
 static const JSCFunctionListEntry ajo_crypto_context_functions[] = {
 	JS_CFUNC_DEF("update", 1, ajo_crypto_update), JS_CFUNC_DEF("digest", 0, ajo_crypto_digest)
 };
 static const JSCFunctionListEntry ajo_crypto_functions[] = {
-	JS_CFUNC_DEF(AJO_CRYPTO_RANDOM_BYTES_EXPORT, 1, ajo_random_bytes), JS_CFUNC_DEF(AJO_CRYPTO_RANDOM_UUID_EXPORT, 0, ajo_random_uuid),
-	JS_CFUNC_DEF(AJO_CRYPTO_SHA256_EXPORT, 1, ajo_sha256), JS_CFUNC_DEF(AJO_CRYPTO_HMAC_SHA256_EXPORT, 2, ajo_hmac_sha256),
-	JS_CFUNC_DEF(AJO_CRYPTO_TIMING_SAFE_EQUAL_EXPORT, 2, ajo_timing_safe_equal), JS_CFUNC_DEF(AJO_CRYPTO_CREATE_HASH_EXPORT, 1, ajo_create_hash),
-	JS_CFUNC_DEF(AJO_CRYPTO_CREATE_HMAC_EXPORT, 2, ajo_create_hmac),
-	JS_CFUNC_DEF(AJO_CRYPTO_AGE_ENCRYPT_FILE_EXPORT, 3, ajo_age_encrypt_file),
-	JS_CFUNC_DEF(AJO_CRYPTO_GENERATE_KEY_PAIR_EXPORT, 0, ajo_generate_key_pair),
-	JS_CFUNC_DEF(AJO_CRYPTO_SIGN_EXPORT, 2, ajo_sign_message)
+	JS_CFUNC_DEF("randomBytes", 1, ajo_random_bytes), JS_CFUNC_DEF("randomUUID", 0, ajo_random_uuid),
+	JS_CFUNC_DEF("sha256", 1, ajo_sha256), JS_CFUNC_DEF("hmacSha256", 2, ajo_hmac_sha256),
+	JS_CFUNC_DEF("timingSafeEqual", 2, ajo_timing_safe_equal), JS_CFUNC_DEF("createHash", 1, ajo_create_hash),
+	JS_CFUNC_DEF("ageEncryptFile", 3, ajo_age_encrypt_file),
+	JS_CFUNC_DEF("generateKeyPair", 0, ajo_generate_key_pair),
+	JS_CFUNC_DEF("sign", 2, ajo_sign_message)
 };
 static const JSClassDef ajo_crypto_context_definition = { "AjoCryptoContext", ajo_crypto_context_finalizer, NULL, NULL, NULL };
 static const JSClassDef ajo_crypto_module_definition = { "AjoCryptoModule", ajo_crypto_module_finalizer, NULL, NULL, NULL };
@@ -190,19 +177,19 @@ static int ajo_crypto_exports(JSContext *ctx, JSModuleDef *module) {
 	JSValue holder = JS_GetModulePrivateValue(ctx, module), hash, argon_verify, validate, verify;
 	int result;
 	if (JS_IsException(holder)) { return -1; }
-	hash = JS_NewCFunctionData2(ctx, ajo_argon2_hash, AJO_CRYPTO_ARGON2_HASH_EXPORT, 1, 0, 1, (JSValueConst *)&holder);
-	argon_verify = JS_NewCFunctionData2(ctx, ajo_argon2_verify, AJO_CRYPTO_ARGON2_VERIFY_EXPORT, 2, 0, 1, (JSValueConst *)&holder);
-	validate = JS_NewCFunction(ctx, ajo_validate_public_key, AJO_CRYPTO_VALIDATE_PUBLIC_KEY_EXPORT, 1);
-	verify = JS_NewCFunction(ctx, ajo_verify_signature, AJO_CRYPTO_VERIFY_EXPORT, 3);
+	hash = JS_NewCFunctionData2(ctx, ajo_argon2_hash, "argon2Hash", 1, 0, 1, (JSValueConst *)&holder);
+	argon_verify = JS_NewCFunctionData2(ctx, ajo_argon2_verify, "argon2Verify", 2, 0, 1, (JSValueConst *)&holder);
+	validate = JS_NewCFunction(ctx, ajo_validate_public_key, "validatePublicKey", 1);
+	verify = JS_NewCFunction(ctx, ajo_verify_signature, "verify", 3);
 	if (JS_IsException(hash) || JS_IsException(argon_verify) || JS_IsException(validate) || JS_IsException(verify)) { JS_FreeValue(ctx, hash); JS_FreeValue(ctx, argon_verify); JS_FreeValue(ctx, validate); JS_FreeValue(ctx, verify); JS_FreeValue(ctx, holder); return -1; }
 	result = JS_SetModuleExportList(ctx, module, ajo_crypto_functions, sizeof(ajo_crypto_functions) / sizeof(*ajo_crypto_functions));
-	if (!result) { result = JS_SetModuleExport(ctx, module, AJO_CRYPTO_ARGON2_HASH_EXPORT, hash); hash = JS_UNDEFINED; }
-	if (!result) { result = JS_SetModuleExport(ctx, module, AJO_CRYPTO_ARGON2_VERIFY_EXPORT, argon_verify); argon_verify = JS_UNDEFINED; }
-	if (!result) { result = JS_SetModuleExport(ctx, module, AJO_CRYPTO_VALIDATE_PUBLIC_KEY_EXPORT, validate); validate = JS_UNDEFINED; }
-	if (!result) { result = JS_SetModuleExport(ctx, module, AJO_CRYPTO_VERIFY_EXPORT, verify); verify = JS_UNDEFINED; }
+	if (!result) { result = JS_SetModuleExport(ctx, module, "argon2Hash", hash); hash = JS_UNDEFINED; }
+	if (!result) { result = JS_SetModuleExport(ctx, module, "argon2Verify", argon_verify); argon_verify = JS_UNDEFINED; }
+	if (!result) { result = JS_SetModuleExport(ctx, module, "validatePublicKey", validate); validate = JS_UNDEFINED; }
+	if (!result) { result = JS_SetModuleExport(ctx, module, "verify", verify); verify = JS_UNDEFINED; }
 	JS_FreeValue(ctx, hash); JS_FreeValue(ctx, argon_verify); JS_FreeValue(ctx, validate); JS_FreeValue(ctx, verify); JS_FreeValue(ctx, holder); return result;
 }
-JSModuleDef *ajo_crypto_module_init(JSContext *ctx) {
+JSModuleDef *ajo_crypto_module_init(JSContext *ctx, const char *name) {
 	JSRuntime *runtime = JS_GetRuntime(ctx); AjoLoop *loop = JS_GetContextOpaque(ctx); AjoCryptoModule *state;
 	JSModuleDef *module; JSValue prototype, holder; int code;
 	if (!ajo_crypto_context_class) { JS_NewClassID(runtime, &ajo_crypto_context_class); }
@@ -218,7 +205,7 @@ JSModuleDef *ajo_crypto_module_init(JSContext *ctx) {
 	if (!state->pool) { code = errno ? errno : ENOMEM; free(state); JS_ThrowInternalError(ctx, "cannot create crypto worker pool: %s", strerror(code)); return NULL; }
 	holder = JS_NewObjectClass(ctx, ajo_crypto_module_class);
 	if (JS_IsException(holder) || JS_SetOpaque(holder, state) < 0) { JS_FreeValue(ctx, holder); free(state); return NULL; }
-	module = JS_NewCModule(ctx, AJO_CRYPTO_MODULE, ajo_crypto_exports);
+	module = JS_NewCModule(ctx, name, ajo_crypto_exports);
 	if (!module) { JS_FreeValue(ctx, holder); return NULL; }
 	JS_SetModulePrivateValue(ctx, module, holder); return module;
 }

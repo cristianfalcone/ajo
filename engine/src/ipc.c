@@ -85,14 +85,14 @@ static JSValue ajo_ipc_write_pipe(JSContext *ctx, JSValueConst this_value,
 }
 
 static int ajo_ipc_exports(JSContext *ctx, JSModuleDef *module) {
-	return JS_SetModuleExport(ctx, module, AJO_IPC_WRITE_PIPE_EXPORT,
-		JS_NewCFunction(ctx, ajo_ipc_write_pipe, AJO_IPC_WRITE_PIPE_EXPORT, 2));
+	return JS_SetModuleExport(ctx, module, "writePipe",
+		JS_NewCFunction(ctx, ajo_ipc_write_pipe, "writePipe", 2));
 }
 
-JSModuleDef *ajo_ipc_module_init(JSContext *ctx) {
+JSModuleDef *ajo_ipc_module_init(JSContext *ctx, const char *name) {
 	const AjoRuntimeAuthority *authority = ajo_app_authority(ctx);
 	if (!authority || !authority->ipc_pipe_count) {
 		JS_ThrowReferenceError(ctx, "runtime:ipc requires declared pipe paths"); return NULL;
 	}
-	return JS_NewCModule(ctx, AJO_IPC_MODULE, ajo_ipc_exports);
+	return JS_NewCModule(ctx, name, ajo_ipc_exports);
 }

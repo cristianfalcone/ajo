@@ -1,9 +1,9 @@
 import app from 'runtime:app'
 import {
-	applyPages, diffPages, listDirectory, makeDirectory, readBytes, readRange,
-	readText, removeFile, sha256File, stat, statfs, watchDirectory, writeAtomic,
-	writeBytesAtomic, writeBytesCreate
+	applyPages, diffPages, listDirectory, makeDirectory, readBytes, readText,
+	removeFile, sha256File, stat, statfs, watchDirectory, writeAtomic, writeBytesCreate
 } from 'runtime:fs'
+import * as fsModule from 'runtime:fs'
 import open from 'runtime:sqlite'
 import { ageEncryptFile } from 'runtime:crypto'
 import { files } from 'runtime:http'
@@ -45,11 +45,12 @@ const rejectsExactly = (call, message) => {
 }
 
 const text = readText(input)
-console.log('read', text === 'alpha beta gamma\n', readRange(input, 6, 4) === 'beta')
+console.log('read', text === 'alpha beta gamma\n', new TextDecoder().decode(readBytes(input, 6, 4)) === 'beta',
+	!('readRange' in fsModule) && !('writeBytesAtomic' in fsModule))
 const expectedBytes = Uint8Array.fromHex('00fffe80410a')
 const binaryBytes = readBytes(binary, 0, expectedBytes.length)
 const window = readBytes(binary, 1, 3)
-writeBytesAtomic(atomicBinary, binaryBytes)
+writeAtomic(atomicBinary, binaryBytes)
 console.log('bytes',
 	binaryBytes.toHex() === expectedBytes.toHex(),
 	window.toHex() === 'fffe80',
@@ -58,9 +59,10 @@ console.log('bytes',
 )
 console.log('bytes-reject',
 	rejects(() => readBytes(binary, 0, byteLimit + 1), 'length'),
-	rejects(() => writeBytesAtomic(`${root}/oversized.bin`, new Uint8Array(byteLimit + 1)), byteLimitText),
+	rejects(() => writeAtomic(`${root}/oversized.bin`, new Uint8Array(byteLimit + 1)), byteLimitText),
 	rejects(() => readBytes(`${outside}/secret.txt`, 0, 1), 'outside declared roots'),
-	rejects(() => writeBytesAtomic(`${outside}/binary.dat`, expectedBytes), 'outside declared roots'),
+	rejects(() => writeAtomic(`${outside}/binary.dat`, expectedBytes), 'outside declared roots'),
+	rejects(() => writeAtomic(`${root}/wrong-bytes.bin`, [1]), 'string or Uint8Array'),
 )
 const textReceipt = sha256File(input)
 const binaryReceipt = sha256File(binary)
@@ -160,7 +162,7 @@ const pageCount = pageBytes.length / pageSize
 const pageSame = `${root}/page-same.db`
 const sameDelta = `${root}/page-same.delta`
 const sameApplied = `${root}/page-same-applied.db`
-writeBytesAtomic(pageSame, pageBytes)
+writeAtomic(pageSame, pageBytes)
 const same = diffPages(pageBase, pageSame, sameDelta)
 applyPages(pageBase, sameDelta, sameApplied)
 const sameAppliedHash = sha256File(sameApplied)
@@ -178,7 +180,7 @@ const singleDelta = `${root}/page-single.delta`
 const singleApplied = `${root}/page-single-applied.db`
 const singleBytes = pageBytes.slice()
 singleBytes[pageSize + 10] ^= 1
-writeBytesAtomic(pageSingle, singleBytes)
+writeAtomic(pageSingle, singleBytes)
 const single = diffPages(pageBase, pageSingle, singleDelta)
 applyPages(pageBase, singleDelta, singleApplied)
 const singleAppliedHash = sha256File(singleApplied)
@@ -193,7 +195,7 @@ const growthApplied = `${root}/page-growth-applied.db`
 const growthBytes = new Uint8Array(pageBytes.length + pageSize)
 growthBytes.set(pageBytes)
 growthBytes[pageBytes.length] = 0x7a
-writeBytesAtomic(pageGrowth, growthBytes)
+writeAtomic(pageGrowth, growthBytes)
 const growth = diffPages(pageBase, pageGrowth, growthDelta)
 applyPages(pageBase, growthDelta, growthApplied)
 const growthAppliedHash = sha256File(growthApplied)
@@ -203,7 +205,7 @@ const pageShrink = `${root}/page-shrink.db`
 const shrinkDelta = `${root}/page-shrink.delta`
 const shrinkApplied = `${root}/page-shrink-applied.db`
 const shrinkBytes = pageBytes.slice(0, pageBytes.length - pageSize)
-writeBytesAtomic(pageShrink, shrinkBytes)
+writeAtomic(pageShrink, shrinkBytes)
 const shrink = diffPages(pageBase, pageShrink, shrinkDelta)
 applyPages(pageBase, shrinkDelta, shrinkApplied)
 const shrinkAppliedHash = sha256File(shrinkApplied)

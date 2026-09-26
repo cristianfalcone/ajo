@@ -65,7 +65,7 @@ console.log('16', decoder.decode(view) === 'AB', throws(() => decoder.decode(vie
 console.log('17', throws(() => new URL('ftp://x.test/')), throws(() => new URL('https://a:b@x.test/')),
 	throws(() => new URL('https://é.test/')), throws(() => new URL('https://x.test:0/')))
 console.log('18', throws(() => new TextDecoder('latin1'), RangeError),
-	throws(() => new TextDecoder('utf-8', { fatal: true }), RangeError, 'fatal decoding is not supported'))
+	new TextDecoder('utf-8', { fatal: true }).fatal === true && new TextDecoder().fatal === false)
 const changed = new URL('http://old.test:443/a?q=1')
 changed.protocol = 'https:'; changed.host = 'edge.test:8443'; changed.hostname = 'new.test'; changed.port = '443'
 changed.pathname = '/a b'; changed.hash = '#c d'
@@ -94,3 +94,23 @@ console.log('22',
 console.log('23',
 	new URL('  https://x.test/a\tb  ').href === 'https://x.test/ab',
 	new URL('https://x.test/p\n?q\r=1').href === 'https://x.test/p?q=1')
+// Fatal decoding throws at every point where replacement would apply:
+// overlongs, surrogates, values above U+10FFFF, stray continuations and
+// truncated tails; valid input decodes as in replacement mode.
+const fatal = new TextDecoder('utf-8', { fatal: true })
+const invalidUtf8 = [
+	[0x80], [0xff], [0xf5, 0x80, 0x80, 0x80], [0xc0, 0x80], [0xc1, 0xbf],
+	[0xe0, 0x9f, 0xbf], [0xf0, 0x8f, 0xbf, 0xbf], [0xed, 0xa0, 0x80], [0xf4, 0x90, 0x80, 0x80],
+	[0xc2], [0xe1, 0x80], [0xf1, 0x80, 0x80], [0xc2, 0x20], [0xe1, 0x80, 0x20], [0xf1, 0x80, 0x80, 0x20],
+]
+console.log('24', ...invalidUtf8.map(bytes =>
+	throws(() => fatal.decode(new Uint8Array(bytes)), TypeError, 'The encoded data was not valid UTF-8')))
+const validUtf8 = [
+	[[], ''],
+	[[0x00, 0x7f], '\u0000\u007f'],
+	[[0xc2, 0x80, 0xdf, 0xbf], '\u0080\u07ff'],
+	[[0xe0, 0xa0, 0x80, 0xed, 0x9f, 0xbf, 0xee, 0x80, 0x80, 0xef, 0xbf, 0xbf], '\u0800\ud7ff\ue000\uffff'],
+	[[0xf0, 0x90, 0x80, 0x80, 0xf4, 0x8f, 0xbf, 0xbf], '\ud800\udc00\udbff\udfff'],
+	[[0xef, 0xbb, 0xbf, 0x61], 'a'],
+]
+console.log('25', ...validUtf8.map(([bytes, expected]) => fatal.decode(new Uint8Array(bytes)) === expected))

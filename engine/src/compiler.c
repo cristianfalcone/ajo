@@ -13,7 +13,6 @@
 #include "sha256.h"
 #include "modules.h"
 #include "validate.h"
-AJO_DEFINE_RUNTIME_EXPORTS
 #define AJO_DESCRIPTOR_LIMIT (1024 * 1024)
 typedef struct { char **items; size_t count; } Strings;
 typedef struct {
@@ -74,7 +73,7 @@ static char *resolve_path(const char *root, const char *name, int directory, int
 }
 static int runtime_known(const char *name)
 {
-#define AJO_KNOWN(module_name, init, exports) if (!strcmp(name, module_name)) return 1;
+#define AJO_KNOWN(module_name, init, ...) if (!strcmp(name, module_name)) return 1;
 	AJO_RUNTIME_MODULES(AJO_KNOWN)
 #undef AJO_KNOWN
 	return 0;
@@ -262,9 +261,9 @@ static int runtime_stub_init(JSContext *ctx, JSModuleDef *module) { (void)ctx; (
 static JSModuleDef *runtime_stub(JSContext *ctx, const char *name)
 {
 	JSModuleDef *module; const char *const *export_name;
-#define AJO_STUB(module_name, init, exports) if (!strcmp(name, module_name)) { \
+#define AJO_STUB(module_name, init, ...) if (!strcmp(name, module_name)) { \
 	module = JS_NewCModule(ctx, module_name, runtime_stub_init); \
-	for (export_name = exports; module && *export_name; export_name++) { \
+	for (export_name = (const char *const[]){ __VA_ARGS__, NULL }; module && *export_name; export_name++) { \
 		if (JS_AddModuleExport(ctx, module, *export_name) < 0) { return NULL; } \
 	} \
 	return module; }
@@ -764,7 +763,7 @@ int main(int argc, char **argv)
 		if (!build.entry || !build.modules[0].name) goto done;
 		/* Legacy mode is the dev/test harness: grant every runtime capability.
 		   Sealed production artifacts use the descriptor's explicit authority. */
-#define AJO_GRANT(module_name, init, exports) if (record_capability(ctx, &build, module_name)) { goto done; }
+#define AJO_GRANT(module_name, init, ...) if (record_capability(ctx, &build, module_name)) { goto done; }
 		AJO_RUNTIME_MODULES(AJO_GRANT)
 #undef AJO_GRANT
 	}

@@ -538,10 +538,10 @@ static int ajo_sqlite_register(JSContext *ctx, JSClassID id, const JSClassDef *d
 	JSRuntime *runtime = JS_GetRuntime(ctx); JSValue prototype; if (!JS_IsRegisteredClass(runtime, id) && JS_NewClass(runtime, id, definition) < 0) { return -1; } prototype = JS_NewObject(ctx); if (JS_IsException(prototype) || JS_SetPropertyFunctionList(ctx, prototype, functions, count) < 0) { JS_FreeValue(ctx, prototype); return -1; } JS_SetClassProto(ctx, id, prototype); return 0;
 }
 static int ajo_sqlite_exports(JSContext *ctx, JSModuleDef *module) {
-	return JS_SetModuleExport(ctx, module, AJO_SQLITE_DEFAULT_EXPORT, JS_NewCFunction(ctx, ajo_sqlite_open, "open", 2)) < 0 ||
-		JS_SetModuleExport(ctx, module, AJO_SQLITE_BACKUP_EXPORT, JS_NewCFunction(ctx, ajo_sqlite_backup, AJO_SQLITE_BACKUP_EXPORT, 2)) < 0 ? -1 : 0;
+	return JS_SetModuleExport(ctx, module, "default", JS_NewCFunction(ctx, ajo_sqlite_open, "open", 2)) < 0 ||
+		JS_SetModuleExport(ctx, module, "backup", JS_NewCFunction(ctx, ajo_sqlite_backup, "backup", 2)) < 0 ? -1 : 0;
 }
-JSModuleDef *ajo_sqlite_module_init(JSContext *ctx) {
+JSModuleDef *ajo_sqlite_module_init(JSContext *ctx, const char *name) {
 	JSRuntime *runtime = JS_GetRuntime(ctx);
 	if (!ajo_sqlite_database_class) {
 		JS_NewClassID(runtime, &ajo_sqlite_database_class);
@@ -556,5 +556,5 @@ JSModuleDef *ajo_sqlite_module_init(JSContext *ctx) {
 			ajo_iterator_functions, sizeof(ajo_iterator_functions) / sizeof(*ajo_iterator_functions)) < 0) {
 		return NULL;
 	}
-	return JS_NewCModule(ctx, AJO_SQLITE_MODULE, ajo_sqlite_exports);
+	return JS_NewCModule(ctx, name, ajo_sqlite_exports);
 }

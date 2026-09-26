@@ -18,9 +18,8 @@
 #include "prelude.h"
 #include "modules.h"
 #include "validate.h"
-AJO_DEFINE_RUNTIME_EXPORTS
 typedef struct { const char *name; AjoRuntimeModuleInit *init; const char *const *exports; } RuntimeModule;
-#define AJO_RUNTIME_ENTRY(name, init, exports) { name, init, exports },
+#define AJO_RUNTIME_ENTRY(name, init, ...) { name, init, (const char *const[]){ __VA_ARGS__, NULL } },
 static const RuntimeModule runtime_modules[] = {
 	AJO_RUNTIME_MODULES(AJO_RUNTIME_ENTRY)
 };
@@ -599,7 +598,7 @@ static JSModuleDef *load_module(JSContext *ctx, const char *name, void *opaque)
 	}
 	for (index = 0; index < sizeof(runtime_modules) / sizeof(*runtime_modules); index++) {
 		if (!strcmp(name, runtime_modules[index].name)) {
-			module = runtime_modules[index].init(ctx);
+			module = runtime_modules[index].init(ctx, name);
 			return !module || add_runtime_exports(ctx, module, runtime_modules[index].exports) < 0 ? NULL : module;
 		}
 	}
@@ -679,18 +678,20 @@ static JSValue ajo_decode_utf8(JSContext *ctx, JSValueConst this_value, int argc
 	JSValueConst *argv)
 {
 	const uint8_t *bytes; size_t length, index = 0, output = 0, start = 0;
-	uint8_t *buffer, needed = 0, lower = 0x80, upper = 0xBF; JSValue result;
+	uint8_t *buffer, needed = 0, lower = 0x80, upper = 0xBF; int fatal; JSValue result;
 	(void)this_value;
-	if (argc != 1 || JS_GetTypedArrayType(argv[0]) != JS_TYPED_ARRAY_UINT8) {
+	if (argc < 1 || JS_GetTypedArrayType(argv[0]) != JS_TYPED_ARRAY_UINT8) {
 		return JS_ThrowTypeError(ctx, "decodeUtf8 requires a Uint8Array");
 	}
+	fatal = argc > 1 && JS_ToBool(ctx, argv[1]);
 	bytes = JS_GetUint8Array(ctx, &length, argv[0]);
 	if (!bytes && length) { return JS_EXCEPTION; }
 	if (length > SIZE_MAX / 3) { return JS_ThrowOutOfMemory(ctx); }
 	buffer = malloc(length ? length * 3 : 1);
 	if (!buffer) { return JS_ThrowOutOfMemory(ctx); }
 	/* WHATWG consumes valid sequences with first-continuation boundaries;
-	   an invalid continuation emits one replacement and is reprocessed. */
+	   an invalid continuation emits one replacement and is reprocessed.
+	   Fatal mode throws at the first replacement instead. */
 	while (index < length) {
 		uint8_t byte = bytes[index];
 		if (!needed) {
@@ -706,12 +707,14 @@ static JSValue ajo_decode_utf8(JSContext *ctx, JSValueConst this_value, int argc
 				if (byte == 0xF0) { lower = 0x90; }
 				else if (byte == 0xF4) { upper = 0x8F; }
 			} else {
+				if (fatal) { goto invalid; }
 				memcpy(buffer + output, "\xEF\xBF\xBD", 3); output += 3; index++;
 				continue;
 			}
 			index++; continue;
 		}
 		if (byte < lower || byte > upper) {
+			if (fatal) { goto invalid; }
 			memcpy(buffer + output, "\xEF\xBF\xBD", 3); output += 3;
 			needed = 0; lower = 0x80; upper = 0xBF; continue;
 		}
@@ -719,8 +722,13 @@ static JSValue ajo_decode_utf8(JSContext *ctx, JSValueConst this_value, int argc
 		if (--needed) { continue; }
 		memcpy(buffer + output, bytes + start, index - start); output += index - start;
 	}
-	if (needed) { memcpy(buffer + output, "\xEF\xBF\xBD", 3); output += 3; }
+	if (needed) {
+		if (fatal) { goto invalid; }
+		memcpy(buffer + output, "\xEF\xBF\xBD", 3); output += 3;
+	}
 	result = JS_NewStringLen(ctx, (const char *)buffer, output); free(buffer); return result;
+invalid:
+	free(buffer); return JS_ThrowTypeError(ctx, "The encoded data was not valid UTF-8");
 }
 static const JSCFunctionListEntry ajo_native_functions[] = {
 	JS_CFUNC_DEF("encodeUtf8", 1, ajo_encode_utf8),

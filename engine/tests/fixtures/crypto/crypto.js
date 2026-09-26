@@ -1,8 +1,9 @@
 import app from 'runtime:app'
 import {
-	ageEncryptFile, createHash, createHmac, generateKeyPair, hmacSha256,
+	ageEncryptFile, createHash, generateKeyPair, hmacSha256,
 	randomBytes, randomUUID, sha256, sign, timingSafeEqual, verify
 } from 'runtime:crypto'
+import * as cryptoModule from 'runtime:crypto'
 import { readBytes, sha256File, stat } from 'runtime:fs'
 
 const emptyHash = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
@@ -25,7 +26,11 @@ const bytes = Uint8Array.fromHex('010203')
 const mismatch = () => { try { timingSafeEqual(bytes, new Uint8Array(2)); return false } catch (error) { return error instanceof RangeError && error.message.includes('equal-length') } }
 console.log('6', timingSafeEqual(bytes, Uint8Array.fromHex('010203')), !timingSafeEqual(bytes, Uint8Array.fromHex('010204')), mismatch())
 console.log('7', createHash('sha256').update('a').update(Uint8Array.fromHex('6263')).digest().toHex() === abcHash)
-console.log('8', createHmac('sha256', key).update('Hi ').update('There').digest().toHex() === hmac)
+// RFC 4231 case 6: a key longer than the block is hashed first.
+const longKey = new Uint8Array(131).fill(0xaa)
+const longHmac = '60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54'
+console.log('8', hmacSha256(longKey, 'Test Using Larger Than Block-Size Key - Hash Key First').toHex() === longHmac,
+	!('createHmac' in cryptoModule))
 
 const rejects = (call, fragment) => {
 	try {
@@ -142,6 +147,5 @@ try { sign({ ...vectorPrivate, d: encodedSeed.slice(0, -1) }, message) } catch (
 	truncated = error instanceof TypeError && error.message === 'key.d must be canonical unpadded base64url'
 }
 console.log('21', hmacSha256('Jefe', 'what do ya want for nothing?').toHex() === jefeHmac,
-	createHmac('sha256', 'Jefe').update('what do ya want ').update('for nothing?').digest().toHex() === jefeHmac,
 	sign({ ...vectorPrivate, d: encodedSeed }, new Uint8Array(0)).toHex() === expectedSignature,
 	truncated)

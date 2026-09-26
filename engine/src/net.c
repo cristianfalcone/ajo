@@ -771,13 +771,13 @@ static const JSClassDef ajo_net_module_definition = { "AjoNetModule", ajo_net_mo
 static int ajo_net_exports(JSContext *ctx, JSModuleDef *module) {
 	JSValue holder = JS_GetModulePrivateValue(ctx, module), request; int result;
 	if (JS_IsException(holder)) { return -1; }
-	request = JS_NewCFunctionData2(ctx, ajo_net_request, AJO_NET_REQUEST_EXPORT,
+	request = JS_NewCFunctionData2(ctx, ajo_net_request, "request",
 		1, 0, 1, (JSValueConst *)&holder);
 	if (JS_IsException(request)) { JS_FreeValue(ctx, holder); return -1; }
-	result = JS_SetModuleExport(ctx, module, AJO_NET_REQUEST_EXPORT, request);
+	result = JS_SetModuleExport(ctx, module, "request", request);
 	if (result < 0) { JS_FreeValue(ctx, request); }
 	JS_FreeValue(ctx, holder); return result; }
-JSModuleDef *ajo_net_module_init(JSContext *ctx) {
+JSModuleDef *ajo_net_module_init(JSContext *ctx, const char *name) {
 	JSRuntime *runtime = JS_GetRuntime(ctx); AjoLoop *loop = JS_GetContextOpaque(ctx);
 	AjoNetModule *state; JSModuleDef *module; JSValue holder; int code;
 	if (!ajo_net_handle_class) { JS_NewClassID(runtime, &ajo_net_handle_class); }
@@ -795,5 +795,5 @@ JSModuleDef *ajo_net_module_init(JSContext *ctx) {
 	holder = JS_NewObjectClass(ctx, ajo_net_module_class);
 	if (JS_IsException(holder) || JS_SetOpaque(holder, state) < 0) {
 		JS_FreeValue(ctx, holder); free(state); return NULL; }
-	module = JS_NewCModule(ctx, AJO_NET_MODULE, ajo_net_exports); if (!module) { JS_FreeValue(ctx, holder); return NULL; }
+	module = JS_NewCModule(ctx, name, ajo_net_exports); if (!module) { JS_FreeValue(ctx, holder); return NULL; }
 	JS_SetModulePrivateValue(ctx, module, holder); return module; }

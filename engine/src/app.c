@@ -99,10 +99,10 @@ static int ajo_app_exports(JSContext *ctx, JSModuleDef *module) {
 	if (!app) { return JS_ThrowInternalError(ctx, "runtime:app is not configured"), -1; }
 	object = ajo_app_object(ctx, app); if (JS_IsException(object)) { return -1; }
 	if (ajo_loop_on_shutdown(app->loop, ajo_app_shutdown, app) < 0) { JS_FreeValue(ctx, object); JS_ThrowInternalError(ctx, "cannot register app lifecycle"); return -1; }
-	app->registered = 1; return JS_SetModuleExport(ctx, module, AJO_APP_DEFAULT_EXPORT, object); }
+	app->registered = 1; return JS_SetModuleExport(ctx, module, "default", object); }
 
-JSModuleDef *ajo_app_module_init(JSContext *ctx) {
-	return JS_NewCModule(ctx, AJO_APP_MODULE, ajo_app_exports); }
+JSModuleDef *ajo_app_module_init(JSContext *ctx, const char *name) {
+	return JS_NewCModule(ctx, name, ajo_app_exports); }
 
 int ajo_app_configure(JSContext *ctx, const char *root, char **argv, int argc,
 	const AjoRuntimeAuthority *authority, const struct timespec *started) {
