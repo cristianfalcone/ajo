@@ -30,7 +30,8 @@ test('every documentation entry has a page, a unique route and a place in the si
 
 test('living paintings have the same layers by night and by day, publish nothing else, and their posters keep the same size', async () => {
   const { sizes, daily } = await import('../src/components/art')
-  const hero = ['hero-sea', 'hero-headland', 'hero-pier', 'hero-bottle', 'hero-kite', 'hero-dune', 'hero-grass-left', 'hero-grass-right']
+  const { far, near } = await import('../src/components/seaside')
+  const hero = [...far, ...near]
   const read = (name: string) => JSON.parse(readFileSync(new URL(`public/art/${name}/layout.json`, root), 'utf8'))
   const drawn = new Set<string>()
   const draws = (scene: Scene, name?: string) => scene.layers.forEach(layer => drawn.add(`${layer.asset ?? name}/${layer.image}`))
@@ -226,7 +227,7 @@ test('search needs every word and prefers headings', () => {
   assert.deepEqual(rank(entries, 'layouts nowhere-at-all'), [])
   assert.equal(excerpt('alpha beta gamma delta', 'alpha', 12), 'alpha beta…')
   const long = `${'word '.repeat(30)}needle and the rest`
-  assert.ok(excerpt(long, 'needle').startsWith('…word needle') || excerpt(long, 'needle').startsWith('…word word'))
+  assert.ok(excerpt(long, 'needle').startsWith('…') && excerpt(long, 'needle').includes('needle and the rest'))
 })
 
 test('metadata has one canonical URL without a trailing slash', () => {

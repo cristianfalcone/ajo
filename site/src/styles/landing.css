@@ -20,7 +20,7 @@
 
 .hero { min-height: max(calc(100svh + var(--shore)), 560px); --shore: 40px; }
 
-.hero-grid {
+:is(.hero-grid, .tech-hero-grid) {
   position: relative;
   z-index: 2;
   flex: 1;
@@ -32,8 +32,10 @@
   padding-block: clamp(12px, 3vh, 48px) calc(var(--dune) * 0.62 + 2vh);
 }
 
+.tech-hero-grid { grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr); }
+
 .hero-copy { max-width: 700px; }
-.hero .eyebrow { color: var(--on-wall-2); opacity: 0.8; }
+:is(.hero, .tech-hero) .eyebrow { color: var(--on-wall-2); opacity: 0.8; }
 
 .hero h1 {
   margin: clamp(10px, 2.4vh, 22px) 0 clamp(14px, 2.8vh, 26px);
@@ -46,8 +48,8 @@
 .hero h1 em { display: inline-block; padding-bottom: 0.08em; }
 
 .lead { font-size: clamp(1.06rem, 1.5vw, 1.22rem); line-height: 1.6; max-width: 560px; }
-.hero .lead { color: var(--on-wall-2); font-size: clamp(1rem, min(1.5vw, 2.2vh), 1.22rem); }
-.hero .actions { margin-top: clamp(18px, 3.8vh, 34px); }
+:is(.hero, .tech-hero) .lead { color: var(--on-wall-2); font-size: clamp(1rem, min(1.5vw, 2.2vh), 1.22rem); }
+:is(.hero, .tech-hero) .actions { margin-top: clamp(18px, 3.8vh, 34px); }
 
 /*
  * The night by the sea. Each painted piece is placed in percentages of the
@@ -141,8 +143,8 @@
     linear-gradient(180deg, #f3e7cb 0%, #e2cda3 16%, #c9ae7e 42%, #ae9264 70%, #8f7650 100%);
   background-size: 600px 300px, 100% 100%, 100% 100%;
   background-blend-mode: overlay, screen, normal;
-  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1440 240' preserveAspectRatio='none'%3E%3Cpath d='M0 196C300 214 620 196 900 142C1120 100 1300 58 1440 36V240H0Z'/%3E%3C/svg%3E") 0 0 / 100% 100% no-repeat;
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1440 240' preserveAspectRatio='none'%3E%3Cpath d='M0 196C300 214 620 196 900 142C1120 100 1300 58 1440 36V240H0Z'/%3E%3C/svg%3E") 0 0 / 100% 100% no-repeat;
+  -webkit-mask: var(--crest) 0 0 / 100% 100% no-repeat;
+  mask: var(--crest) 0 0 / 100% 100% no-repeat;
 }
 
 :root.dark .dune-body { filter: brightness(0.86) saturate(0.95); }
@@ -312,7 +314,8 @@
   padding: 0 0 30px 40px;
   counter-increment: step;
 }
-.pipeline li::before {
+/* A numbered gold disc, here and before the docs' steps (docs.css sets their size). */
+:is(.pipeline li, .steps > li)::before {
   content: counter(step);
   position: absolute;
   left: 0;
@@ -357,7 +360,7 @@
   padding: 20px 22px;
   border-radius: var(--radius);
   background: var(--panel);
-  box-shadow: var(--panel-edge), 0 1px 2px var(--shadow);
+  box-shadow: var(--panel-rest);
   transition: transform 400ms var(--ease), box-shadow 400ms var(--ease);
 }
 .packages a:hover { transform: translateY(-2px); box-shadow: var(--panel-edge), var(--panel-shadow); }
@@ -411,24 +414,12 @@
 
 /* Technology chapters */
 
-.tech-hero-grid {
-  position: relative;
-  z-index: 2;
-  flex: 1;
-  display: grid;
-  grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr);
-  align-items: center;
-  gap: 40px;
-  padding-block: clamp(12px, 3vh, 48px) calc(var(--dune) * 0.62 + 2vh);
-}
-.tech-hero .eyebrow { color: var(--on-wall-2); opacity: 0.8; }
 .tech-hero h1 { margin: clamp(10px, 2vh, 18px) 0 6px; font-size: clamp(2.6rem, min(6vw, 8.4vh), 5rem); line-height: 1; }
 .tech-title { font: italic 340 clamp(1.5rem, 2.6vw, 2.1rem)/1.25 var(--font-display); }
-.tech-hero .lead { margin-top: clamp(12px, 2.4vh, 22px); color: var(--on-wall-2); font-size: clamp(1rem, min(1.5vw, 2.2vh), 1.22rem); }
-.tech-hero .actions { margin-top: clamp(18px, 3.8vh, 34px); }
+.tech-hero .lead { margin-top: clamp(12px, 2.4vh, 22px); }
 .tech-art { width: min(100%, 460px); justify-self: center; }
 .tech-art.living { width: min(100%, calc(450px * sqrt(var(--ratio))), calc(56vh * var(--ratio))); }
-.tech-hero-grid > .tech-art { justify-self: center; animation: drift 9s ease-in-out infinite alternate; }
+.tech-hero-grid > .tech-art { animation: drift 9s ease-in-out infinite alternate; }
 
 .tech-features { padding-block: clamp(56px, 8vw, 96px) 24px; }
 .tech-features ul { list-style: none; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
@@ -440,7 +431,7 @@
   padding: 24px 24px 26px;
   border-radius: var(--radius);
   background: var(--panel);
-  box-shadow: var(--panel-edge), 0 1px 2px var(--shadow);
+  box-shadow: var(--panel-rest);
   transition: transform 400ms var(--ease), box-shadow 400ms var(--ease);
 }
 .tech-features a:hover { transform: translateY(-2px); box-shadow: var(--panel-edge), var(--panel-shadow); }
@@ -468,7 +459,7 @@
   padding: 14px 22px 14px 14px;
   border-radius: 20px;
   background: var(--panel);
-  box-shadow: var(--panel-edge), 0 1px 2px var(--shadow);
+  box-shadow: var(--panel-rest);
   transition: transform 400ms var(--ease);
 }
 .tech-turn-link.next { margin-left: auto; padding: 14px 14px 14px 22px; text-align: right; }

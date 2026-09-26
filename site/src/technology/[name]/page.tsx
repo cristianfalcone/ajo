@@ -2,7 +2,6 @@ import type { PageArgs } from 'ajo-kit'
 import { Art, Dune } from '../../components/art'
 import Code from '../../components/code'
 import Living from '../../components/living'
-import { alive } from '../../living/cloves'
 import { packages, technologies, type Slug } from '../../platform'
 
 /** One template for the four chapters, so moving between them updates the page in place. */
@@ -26,9 +25,7 @@ export default ({ data }: PageArgs<{ slug: Slug }>) => {
               <a class="button button-ghost" href={tech.source}>Source on GitHub</a>
             </div>
           </div>
-          {alive(tech.art)
-            ? <Living name={tech.art} alt={tech.alt} eager mode="loop" class="tech-art" />
-            : <Art name={tech.art} alt={tech.alt} eager class="art tech-art" />}
+          <Living name={tech.art} alt={tech.alt} eager mode="loop" class="tech-art" />
         </div>
         <Dune />
       </header>

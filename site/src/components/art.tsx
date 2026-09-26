@@ -65,12 +65,19 @@ export const Stars: Stateless<{ points: [number, number, number][] }> = ({ point
   </div>
 )
 
+/** An SVG shape in a box 1440 wide, as a CSS image for masks. */
+export const shape = (d: string, height: number) =>
+  `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1440 ${height}' preserveAspectRatio='none'><path d='${d}'/></svg>`)}")`
+
+/** The dune's crest, in a 1440 × 240 box. */
+const crest = 'M0 196C300 214 620 196 900 142C1120 100 1300 58 1440 36'
+
 /** The gold wall of the reference photograph, as a satin dune rising across the blue. */
 export const Dune = () => (
   <div class="dune" aria-hidden="true">
-    <div class="dune-body" />
+    <div class="dune-body" style={`--crest: ${shape(crest + 'V240H0Z', 240)}`} />
     <svg xmlns="http://www.w3.org/2000/svg" class="dune-edge" viewBox="0 0 1440 240" preserveAspectRatio="none">
-      <path d="M0 196C300 214 620 196 900 142C1120 100 1300 58 1440 36" vector-effect="non-scaling-stroke" />
+      <path d={crest} vector-effect="non-scaling-stroke" />
     </svg>
   </div>
 )

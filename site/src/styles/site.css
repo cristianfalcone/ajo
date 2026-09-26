@@ -127,7 +127,7 @@
 
 /* Failure */
 
-.failure { padding-block: clamp(80px, 14vh, 160px); max-width: 860px; }
+.failure { display: grid; justify-items: start; padding-block: clamp(80px, 14vh, 160px); max-width: 860px; }
 .failure h1 { font-size: clamp(2.6rem, 6vw, 4.6rem); margin: 18px 0 20px; }
 .failure p:not(.eyebrow) { color: var(--text-2); max-width: 520px; font-size: 1.08rem; }
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; margin-top: 34px; }
@@ -172,11 +172,6 @@
   box-shadow: -30px 0 60px -30px rgb(8 12 24 / 0.5);
 }
 .sheet[open] { animation: slide-in 360ms var(--ease); }
-/* The sheet lives inside the header, which borrows the night palette over the wall; follow the page theme instead. */
-:root.light .sheet { color-scheme: light; }
-:root.dark .sheet { color-scheme: dark; }
-@media (prefers-color-scheme: light) { :root:not(.dark) .sheet { color-scheme: light; } }
-@media (prefers-color-scheme: dark) { :root:not(.light) .sheet { color-scheme: dark; } }
 .sheet::backdrop { background: rgb(14 18 30 / 0.4); -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px); }
 .sheet-close { position: absolute; top: 16px; right: 16px; }
 .sheet-nav { display: flex; flex-direction: column; gap: 4px; }
@@ -184,7 +179,6 @@
 .sheet-nav a[aria-current] { color: var(--text); }
 @keyframes slide-in { from { transform: translateX(24px); opacity: 0; } }
 
-.failure { display: grid; justify-items: start; }
 .failure-art { width: min(360px, 80%); margin-bottom: 12px; animation: drift 8s ease-in-out infinite alternate; }
 
 @media (max-width: 860px) {

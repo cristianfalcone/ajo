@@ -4,8 +4,8 @@ import { living } from '../living/cloves'
 import { Art, sizes } from './art'
 
 /** The painted pieces of the scene, back to front; the page's CSS places each one. */
-const far = ['hero-sea', 'hero-headland', 'hero-pier', 'hero-bottle', 'hero-kite', 'hero-dune']
-const near = ['hero-grass-left', 'hero-grass-right']
+export const far = ['hero-sea', 'hero-headland', 'hero-pier', 'hero-bottle', 'hero-kite', 'hero-dune']
+export const near = ['hero-grass-left', 'hero-grass-right']
 
 const poster = (asset: string) => <Art name={asset} class={asset} asset />
 

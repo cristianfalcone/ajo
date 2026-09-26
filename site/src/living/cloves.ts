@@ -14,8 +14,6 @@ const scenes = {
 
 export type Name = keyof typeof scenes
 
-export const alive = (name: string): name is Name => name in scenes
-
 type Draw = (time: number, amount: number) => void
 
 /**

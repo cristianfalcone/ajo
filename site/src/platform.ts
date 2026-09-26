@@ -1,3 +1,4 @@
+import type { Name } from './living/cloves'
 import { repositories } from './site'
 
 export type Slug = 'ajo' | 'kit' | 'engine' | 'server'
@@ -12,7 +13,7 @@ export type Technology = {
   summary: string
   /** What the layer does, in one line for the docs overview. */
   line: string
-  art: string
+  art: Name
   alt: string
   /** Public packages that make up this layer. */
   packages: string[]

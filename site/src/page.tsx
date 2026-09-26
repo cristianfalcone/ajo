@@ -1,11 +1,10 @@
 import type { Stateless } from 'ajo'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from 'ajo-ui/tabs'
-import { Art, Stars } from './components/art'
+import { Art, shape, Stars } from './components/art'
 import Code from './components/code'
 import Install from './components/install'
 import Living from './components/living'
 import Seaside from './components/seaside'
-import { alive } from './living/cloves'
 import { Lanterns } from './components/lanterns'
 import lanterns from './components/lanterns.tsx?raw'
 import { packages, technologies, type Technology } from './platform'
@@ -85,13 +84,9 @@ const Hero = () => (
 /** The sea's two shorelines, in a 1440 × 40 box: where it meets the dune, and where it meets the page. */
 const shore = { top: 'M0 22C240 10 420 34 720 20S1200 8 1440 24', bottom: 'M0 20C260 44 540 12 720 26S1180 40 1440 18' }
 
-/** An SVG shape as a CSS image, for masks. */
-const shape = (d: string) =>
-  `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1440 40' preserveAspectRatio='none'><path d='${d}'/></svg>`)}")`
-
 /** Below the dune, the sea, and on it the four islands of the story. */
 const Map = () => (
-  <div class="sea" data-wall style={`--sea-top: ${shape(shore.top + 'V40H0Z')}; --sea-bottom: ${shape(shore.bottom + 'V0H0Z')}`}>
+  <div class="sea" data-wall style={`--sea-top: ${shape(shore.top + 'V40H0Z', 40)}; --sea-bottom: ${shape(shore.bottom + 'V0H0Z', 40)}`}>
     <svg xmlns="http://www.w3.org/2000/svg" class="foam foam-top" viewBox="0 0 1440 40" preserveAspectRatio="none" aria-hidden="true">
       <path d={shore.top} vector-effect="non-scaling-stroke" />
       <path d={shore.top} transform="translate(0 6)" vector-effect="non-scaling-stroke" />
@@ -104,7 +99,7 @@ const Map = () => (
         {technologies.map(tech => (
           <li key={tech.slug}>
             <a href={`#${tech.slug}`}>
-              {alive(tech.art) ? <Living name={tech.art} class="map-art" /> : <Art name={tech.art} class="art map-art" />}
+              <Living name={tech.art} class="map-art" />
               <span class="map-chapter">Chapter {tech.chapter}</span>
               <span class="map-name">{tech.name}</span>
               <span class="map-role">{tech.role}</span>
@@ -126,7 +121,7 @@ const Chapter: Stateless<ChapterArgs> = ({ tech, children }) => (
   <section class={`chapter chapter-${tech.slug}`} id={tech.slug} aria-labelledby={`${tech.slug}-title`}>
     <div class="wrap chapter-grid">
       <div class="chapter-art">
-        {alive(tech.art) ? <Living name={tech.art} alt={tech.alt} class="art" /> : <Art name={tech.art} alt={tech.alt} />}
+        <Living name={tech.art} alt={tech.alt} class="art" />
       </div>
       <div class="chapter-text">
         <p class="chapter-mark"><span class="gilt">Chapter {tech.chapter}</span> · {tech.name}, {tech.role.toLowerCase()}</p>
