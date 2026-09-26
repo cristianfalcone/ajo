@@ -20,11 +20,27 @@ export type Group = {
 	production?: AppRow
 }
 
-// The composed shape the host mints: exactly two hyphen-safe labels joined
-// by one dot. A name outside this shape (hand-made container, future
-// convention) groups as itself — mangling it into someone else's App would
-// hide a container the projection honestly reported.
-const COMPOSED = /^([a-z0-9](?:[a-z0-9-]*[a-z0-9])?)\.([a-z0-9](?:[a-z0-9-]*[a-z0-9])?)$/
+// One lowercase label with interior hyphens. The host's own name checks put
+// no length on it, so projection rows are read with the unbounded form.
+const LABEL = '[a-z0-9](?:[a-z0-9-]*[a-z0-9])?'
+// The same label within 32 characters: every name the admin authorizes,
+// joins into a path or writes to a pipe uses this bounded form.
+const BOUNDED = '[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?'
+
+/** A base App: one bounded label. Grants, tokens, domains and env targets. */
+export const APP = new RegExp(`^${BOUNDED}$`)
+/** An App or one environment of it (`<env>.<app>`), bounded. Deploy and operation targets. */
+export const TARGET = new RegExp(`^${BOUNDED}(?:\\.${BOUNDED})?$`)
+/** A name as a host projection reports it (`<app>` or `<env>.<app>`). For display only. */
+export const LISTED = new RegExp(`^${LABEL}(?:\\.${LABEL})?$`)
+/** Names the host itself owns; no team can hold authority over them. */
+export const reserved = ['admin', 'host', 'ops', 'backup', 'bkp']
+
+// The composed shape the host mints: exactly two labels joined by one dot.
+// Grouping and display only, never authorization. A name outside this shape
+// (hand-made container, future convention) groups as itself: mangling it
+// into someone else's App would hide a container the projection honestly reported.
+export const COMPOSED = new RegExp(`^(${LABEL})\\.(${LABEL})$`)
 
 export const trackOf = (name: string): Track => {
 	const parts = COMPOSED.exec(name)

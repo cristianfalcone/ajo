@@ -1,5 +1,6 @@
 // Parse the host's local App-backup projection.
 
+import { LISTED } from './group'
 import { projection } from './projection'
 
 /** One leaf's outcome: a verified archive, or the fact that there is none. */
@@ -35,8 +36,6 @@ const STATUSES = ['ok', 'failed']
 const positive = /^[1-9][0-9]*$/
 const size = /^(0|[1-9][0-9]*)$/
 const REASON = /^[a-z0-9_]{1,64}$/
-// The same name shape the leaves are held to: `<app>` or `<env>.<app>`.
-const APP = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)?$/
 const SHA = /^[0-9a-f]{64}$/
 
 export const parseBackupState = (text: string): BackupRecord => {
@@ -55,7 +54,7 @@ export const parseBackupState = (text: string): BackupRecord => {
 		const fields = line.split('\t')
 		if (fields.length !== 6 || fields[0] !== 'backup') return reject()
 		const [, app, taken, bytes, sha256, status] = fields
-		if (!APP.test(app)) return reject()
+		if (!LISTED.test(app)) return reject()
 		if (!positive.test(taken)) return reject()
 		if (!size.test(bytes)) return reject()
 		if (!STATUSES.includes(status)) return reject()

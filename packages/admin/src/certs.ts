@@ -1,5 +1,6 @@
 // Parse per-name certificate renewal outcomes from the host projection.
 
+import { dnsName } from './domains'
 import { projection } from './projection'
 
 /** One attempt: a name, whether its renewal path is healthy, and the word for why. */
@@ -28,9 +29,6 @@ export const CERTS_SCHEMA = 'ajo.certs.state/v1'
 
 const RESULTS = ['ready', 'degraded']
 const STATUSES = ['ok', 'failed']
-// The same public-name shape first boot renders and the vhosts carry:
-// dotted lowercase labels, no edge dashes or dots.
-const NAME = /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/
 const DETAIL = /^[a-z0-9_]{1,64}$/
 
 export const parseCertsState = (text: string): CertsRecord => {
@@ -49,7 +47,8 @@ export const parseCertsState = (text: string): CertsRecord => {
 		const fields = line.split('\t')
 		if (fields.length !== 4 || fields[0] !== 'cert') return reject()
 		const [, name, status, detail] = fields
-		if (!NAME.test(name) || name.includes('..')) return reject()
+		// The name first boot validated and the vhosts carry; a dotless host name is valid here.
+		if (!dnsName(name)) return reject()
 		if (!STATUSES.includes(status)) return reject()
 		if (!DETAIL.test(detail)) return reject()
 		// Two rows for one name is not a report, it is a contradiction.

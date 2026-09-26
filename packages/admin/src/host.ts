@@ -4,6 +4,7 @@ import type { AppsRecord } from './apps'
 import type { CertsRecord } from './certs'
 import type { Live } from './metrics'
 import type { PortsRecord } from './ports'
+import { domainName } from './domains'
 
 /**
  * Everything the screen renders. It lives here, not in handler.ts, so page.tsx
@@ -137,11 +138,7 @@ export const parseHostState = (text: string): HostRecord => {
  * labels or edge dashes are not a name at all, the same refusals first boot
  * applies to the hostname it renders.
  */
-export const publicName = (name: string | undefined) =>
-	name !== undefined && name.includes('.') && !name.includes('..') &&
-	/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/.test(name) &&
-	!name.split('.').some(label => label.startsWith('-') || label.endsWith('-'))
-		? name : undefined
+export const publicName = (name: string | undefined) => domainName(name) ? name : undefined
 
 /** `MemTotal` and `MemAvailable`, both in kB as the kernel reports them. */
 export type Memory = { total: number; available: number }

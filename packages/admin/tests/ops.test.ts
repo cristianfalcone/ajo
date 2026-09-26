@@ -196,7 +196,7 @@ test('update targets the host under the global grant, and only the host', async 
 	expect(() => ops.request('update', 'demo')).toThrow('update targets the host')
 })
 
-test('a team claim on an App named host never reaches the host verb', async () => {
+test('a team claim on a reserved App never reaches it: only the global grant operates the host\'s own Apps', async () => {
 	const { team } = await import('ajo-kit-auth')
 	const created = await db()
 		.insertInto('users')
@@ -206,21 +206,30 @@ test('a team claim on an App named host never reaches the host verb', async () =
 	const role = await db().selectFrom('roles').select('id').where('name', '=', 'developer').executeTakeFirstOrThrow()
 	const crew = await team.create('host-claimers')
 	await team.join(crew, created.id, role.id)
+	await team.claim(crew, 'app:admin')
 	await team.claim(crew, 'app:host')
 
-	// The claim grants the App named host: start passes through admit...
-	const app = await handler.actions.operate({
-		user: { id: created.id, abilities: [] },
-		body: { verb: 'start', app: 'host' },
-	} as never) as { id: string }
-	expect(app.id).toMatch(/^[0-9a-f]{16}$/)
+	const operations = [
+		{ verb: 'stop', app: 'admin' },
+		{ verb: 'restart', app: 'admin' },
+		{ verb: 'remove', app: 'admin', confirm: 'admin' },
+		{ verb: 'activate', app: 'admin', arg: 'v1' },
+		{ verb: 'restart', app: 'staging.admin' },
+		{ verb: 'start', app: 'host' },
+		{ verb: 'update', app: 'host' },
+	]
+	for (const body of operations) {
+		try {
+			await handler.actions.operate({ user: { id: created.id, abilities: [] }, body } as never)
+			throw new Error(`expected a refusal for ${body.verb} ${body.app}`)
+		} catch (error) {
+			expect((error as { status?: number }).status).toBe(403)
+			expect((error as { message?: string }).message).toBe('Missing ability: apps:operate')
+		}
+	}
 
-	// ...but update answers only to the global grant.
-	try {
-		await handler.actions.operate({ user: { id: created.id, abilities: [] }, body: { verb: 'update', app: 'host' } } as never)
-		throw new Error('expected a refusal')
-	} catch (error) {
-		expect((error as { status?: number }).status).toBe(403)
-		expect((error as { message?: string }).message).toBe('Missing ability: apps:operate')
+	for (const body of operations.slice(0, 4)) {
+		const sent = await handler.actions.operate({ user: { id: 1, abilities: ['*'] }, body } as never) as { id: string }
+		expect(sent.id).toMatch(/^[0-9a-f]{16}$/)
 	}
 })

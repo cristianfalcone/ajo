@@ -4,7 +4,7 @@ import * as auth from 'ajo-kit-auth'
 import type { Request } from 'ajo-kit'
 import { Failure } from 'ajo-kit'
 import { maxLength, object, optional, parse, pipe, string, trim } from 'ajo-kit/validate'
-import { baseOf } from '../group'
+import { baseOf, reserved } from '../group'
 import * as ops from '../ops'
 
 // A composed name is two 32-char labels and a dot.
@@ -25,6 +25,10 @@ export const operate = async (req: Request) => {
 	// a team claiming an App named `host` must not reach the host itself.
 	if (input.verb === 'update') {
 		if (input.app !== 'host') throw new Failure(400, 'update targets the host')
+		auth.authorize(req, 'apps:operate')
+	} else if (reserved.includes(baseOf(input.app))) {
+		// The host's own Apps (the admin itself among them) stay global even
+		// when a team holds a claim on the name.
 		auth.authorize(req, 'apps:operate')
 	} else {
 		// The subject is the App, never the environment: a team that holds

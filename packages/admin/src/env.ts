@@ -1,5 +1,6 @@
 import { env as hostEnv, readText, stat, watchDirectory, writeBytesCreate, writePipe } from 'ajo-admin-host'
 import { emit } from 'ajo-kit/server'
+import { APP, reserved } from './group'
 import { join } from './path'
 
 export const REQUESTS = hostEnv.get('AJO_CONFIG_REQUESTS') ?? '/ajo/ops/config/requests'
@@ -7,7 +8,6 @@ export const VIEWS = hostEnv.get('AJO_CONFIG_VIEWS') ?? '/ajo/ops/config/views'
 export const RESULTS = hostEnv.get('AJO_CONFIG_RESULTS') ?? '/ajo/ops/config/results'
 const FIFO = hostEnv.get('AJO_OPS_FIFO') ?? '/ajo/ops/requests'
 const HEX = /^[a-f0-9]{32}$/
-const TARGET = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/
 const NAME = /^[A-Z][A-Z0-9_]{0,63}$/
 const PROTECTED = /^(?:APP_URL|NODE_ENV|HOST|PORT|TRUST_PROXY|DATABASE_PATH|AJO_.*)$/
 const DETAILS = new Set(['accepted','candidate_removed','configuration_changed','configuration_invalid','container_foreign','container_unreadable','data_prepare_failed','deadline_expired','deadline_invalid','environment_host_port','host_port_unassigned','image_load_failed','image_mismatch','image_state_unreadable','image_tag_failed','image_unknown','import_cleanup_failed','import_failed','import_invalid','interrupted_before_replace','legacy_restored','logs_prepare_failed','port_invalid','port_unavailable','previous_restored','ready','rollback_environment_failed','rollback_environment_mismatch','rollback_failed','rollback_legacy_missing','rollback_legacy_rename_failed','rollback_legacy_start_failed','rollback_remove_failed','rollback_state_unreadable','storage_reserve','target_missing','target_protected','target_stopped','version_collision','workspace_invalid','workspace_unavailable'])
@@ -19,10 +19,12 @@ export type Change = { name:string; value:string }
 export type RequestData = { actor:string; deadline:number; id:string; remove:string[]; revision:string; schema:'ajo.env.request/v1'; set:Change[]; target:string }
 
 const object = (value:unknown): value is Record<string,unknown> => value !== null && typeof value === 'object' && !Array.isArray(value)
-const keys = (value:Record<string,unknown>, expected:string[]) => Object.keys(value).join('\0') === expected.join('\0')
+const keys = (value:Record<string,unknown>, expected:string[]) => { const actual=Object.keys(value); return actual.length===expected.length&&expected.every(key=>actual.includes(key)) }
 const integer = (value:unknown) => Number.isSafeInteger(value) && Number(value) > 0
-export const target = (value:unknown): value is string => typeof value === 'string' && TARGET.test(value) && !['admin','host','ops','backup','bkp'].includes(value)
-export const name = (value:unknown): value is string => typeof value === 'string' && NAME.test(value) && !PROTECTED.test(value)
+export const target = (value:unknown): value is string => typeof value === 'string' && APP.test(value) && !reserved.includes(value)
+const listed = (value:unknown): value is string => typeof value === 'string' && NAME.test(value)
+/** A name a caller may set or remove: the grammar, minus the platform's protected names. */
+export const name = (value:unknown): value is string => listed(value) && !PROTECTED.test(value)
 export const id = (value:unknown): value is string => typeof value === 'string' && HEX.test(value)
 
 const missing = (error:unknown) => {
@@ -36,7 +38,7 @@ const read = (path:string, limit:number) => {
 export const parseView = (text:string, expected:string):Read<View> => {
  try {
   const value:unknown=JSON.parse(text); if(!object(value)||!keys(value,['schema','target','revision','present','names','applied','generated'])) return {kind:'invalid'}
-  if(value.schema!=='ajo.env.view/v1'||value.target!==expected||!target(value.target)||!id(value.revision)||typeof value.present!=='boolean'||typeof value.applied!=='boolean'||!integer(value.generated)||!Array.isArray(value.names)||value.names.length>64||!value.names.every(name)||new Set(value.names).size!==value.names.length) return {kind:'invalid'}
+  if(value.schema!=='ajo.env.view/v1'||value.target!==expected||!target(value.target)||!id(value.revision)||typeof value.present!=='boolean'||typeof value.applied!=='boolean'||!integer(value.generated)||!Array.isArray(value.names)||value.names.length>64||!value.names.every(listed)||new Set(value.names).size!==value.names.length) return {kind:'invalid'}
   return {kind:'ok',record:value as View}
  } catch { return {kind:'invalid'} }
 }

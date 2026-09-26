@@ -260,6 +260,7 @@ Each submission is the complete desired name/value set. Names omitted from the
 submission are removed. Values are write-only in the admin and remain in
 mode-0600 host custody; views, receipts and SSE never return them. `APP_URL`
 remains an operator-owned canonical setting and is not changed when adding aliases.
+Protected platform names the host lists, such as `APP_URL`, are shown read-only.
 
 The admin writes one exclusive mode-0600 request and sends only its schema,
 attempt ID and target through the host FIFO. It waits for the result correlated

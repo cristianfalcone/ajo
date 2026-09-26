@@ -1,5 +1,6 @@
 // Parse preview expiry and retirement state.
 
+import { COMPOSED } from './group'
 import { projection } from './projection'
 
 /** One living preview: its name, its last deploy, and its appointment. */
@@ -26,9 +27,6 @@ export const PREVIEWS_SCHEMA = 'ajo.previews.state/v1'
 
 const RESULTS = ['ready', 'degraded']
 const positive = /^[1-9][0-9]*$/
-// A preview name is exactly `<label>.<app>`: the dot is what makes it a
-// preview, and staging never appears here — staging does not expire.
-const NAME = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/
 
 export const parsePreviewsState = (text: string): PreviewsRecord => {
 	const content = projection(text, PREVIEWS_SCHEMA)
@@ -46,7 +44,9 @@ export const parsePreviewsState = (text: string): PreviewsRecord => {
 		const fields = line.split('\t')
 		if (fields.length !== 4 || fields[0] !== 'preview') return reject()
 		const [, name, deployed, expires] = fields
-		if (!NAME.test(name) || name.startsWith('staging.')) return reject()
+		// A preview name is exactly `<label>.<app>`: the dot is what makes it a
+		// preview, and staging never appears here — staging does not expire.
+		if (!COMPOSED.test(name) || name.startsWith('staging.')) return reject()
 		if (!positive.test(deployed) || !positive.test(expires)) return reject()
 		// An expiry at or before the deploy is not a clock, it is a bug.
 		if (Number(expires) <= Number(deployed)) return reject()

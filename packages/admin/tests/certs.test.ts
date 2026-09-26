@@ -36,6 +36,10 @@ describe('the golden file', () => {
 		})
 	})
 
+	test('a dotless host name renew-cert accepts still parses', () => {
+		expect(parseCertsState(projection(['cert\tajo-server\tok\tcurrent'])).kind).toBe('ok')
+	})
+
 	test('a projection with no names yet is legal and empty', () => {
 		const parsed = parseCertsState(projection([]))
 		expect(parsed.kind).toBe('ok')
@@ -72,6 +76,8 @@ describe('what the parser refuses', () => {
 		invalid(projection(['cert\tCanary.Ajo.Dev\tok\tcurrent']))
 		invalid(projection(['cert\t-canary.ajo.dev\tok\tcurrent']))
 		invalid(projection(['cert\tcanary..ajo.dev\tok\tcurrent']))
+		invalid(projection(['cert\tcanary-.ajo.dev\tok\tcurrent']))
+		invalid(projection([`cert\t${'a'.repeat(64)}.ajo.dev\tok\tcurrent`]))
 	})
 
 	test('a detail with spaces or provider prose never parses', () => {

@@ -21,7 +21,7 @@ import type { OpsRecord } from './ops'
 import type { PortsRecord } from './ports'
 import type { PreviewsRecord } from './previews'
 import type { UsageRecord } from './usage'
-import { baseOf } from './group'
+import { APP, TARGET, baseOf } from './group'
 
 /** The Apps visible through current account grants and bearer restrictions. */
 export async function held(req: Request): Promise<Set<string> | undefined> {
@@ -45,10 +45,10 @@ export async function held(req: Request): Promise<Set<string> | undefined> {
 	for (const subject of subjects) {
 		// Stored scopes are exact base subjects; never normalize an environment
 		// in a credential into authority over its parent App.
-		const match = typeof subject === 'string' && /^app:([a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?)$/.exec(subject)
-		if (!match) continue
+		const app = typeof subject === 'string' && subject.startsWith('app:') ? subject.slice(4) : ''
+		if (!APP.test(app)) continue
 		const scoped = global ? [] : await auth.account.scoped(req.user.id, subject)
-		if (global || required.some(ability => auth.can(scoped, ability))) visible.add(match[1])
+		if (global || required.some(ability => auth.can(scoped, ability))) visible.add(app)
 	}
 	return visible
 }
@@ -62,7 +62,7 @@ const certificate = (visible: Set<string>, name: string, host?: string, domains?
 	if (!name.endsWith(`.${host}`)) return domains?.kind === 'ok' &&
 		domains.record.domains.some(row => row.active && row.name === name && visible.has(row.app))
 	const app = name.slice(0, -host.length - 1)
-	return /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?)?$/.test(app) && admits(visible, app)
+	return TARGET.test(app) && admits(visible, app)
 }
 
 /** The inventory, reduced to the viewer's Apps. */

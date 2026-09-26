@@ -3,7 +3,8 @@ import { Failure } from 'ajo-kit'
 import * as config from '../../../../../env'
 import { target } from '../handler'
 
-export type SecretsData = { target: string; available: boolean; view: config.Read<config.View>; attempt?: string; result?: config.Read<config.Result> }
+/** `locked` lists the listed names the platform protects: shown, never offered for editing. */
+export type SecretsData = { target: string; available: boolean; view: config.Read<config.View>; locked: string[]; attempt?: string; result?: config.Read<config.Result> }
 
 export const page = (req: Request): SecretsData => {
 	const app = target(req)
@@ -12,7 +13,9 @@ export const page = (req: Request): SecretsData => {
 	const attempt = req.query?.id
 	if (req.query?.app !== undefined && req.query.app !== app) throw new Failure(400, 'Configuration attempt belongs to another App')
 	if (attempt !== undefined && !config.id(attempt)) throw new Failure(400, 'Invalid configuration attempt')
-	return { target: app, available: config.available(), view: config.view(app), ...(typeof attempt === 'string' && { attempt, result: config.result(attempt, app) }) }
+	const view = config.view(app)
+	const locked = view.kind === 'ok' ? view.record.names.filter(name => !config.name(name)) : []
+	return { target: app, available: config.available(), view, locked, ...(typeof attempt === 'string' && { attempt, result: config.result(attempt, app) }) }
 }
 
 export const head = (req: Request): Head => ({ title: `${target(req)} - Secrets` })

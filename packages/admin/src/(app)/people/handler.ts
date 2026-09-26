@@ -9,6 +9,7 @@ import type { ActionContext, Head, Request, Response } from 'ajo-kit'
 import { Failure } from 'ajo-kit'
 import { maxLength, minLength, number, object, optional, parse, pipe, string, transform, trim } from 'ajo-kit/validate'
 import { db } from '../../data'
+import { APP, reserved } from '../../group'
 
 // A team id from the wire must be a positive integer before it ever meets
 // the database — a float or a negative is a malformed request, not a lookup.
@@ -37,8 +38,6 @@ const Subject = object({
 	// the same grammar port-claim mints, one label with interior hyphens.
 	app: pipe(string(), trim(), maxLength(32)),
 })
-
-const APP = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/
 
 export type Person = {
 	id: number
@@ -183,6 +182,7 @@ export const actions = {
 		const input = parse(Subject, req.body)
 
 		if (!APP.test(input.app)) throw new Failure(400, 'Invalid app name')
+		if (reserved.includes(input.app)) throw new Failure(400, 'This App belongs to the host')
 		if (!(await team.get(input.team))) throw new Failure(400, 'Unknown team')
 
 		await team.claim(input.team, `app:${input.app}`)

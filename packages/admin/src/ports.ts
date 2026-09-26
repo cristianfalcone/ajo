@@ -1,5 +1,6 @@
 // Parse port claims and derive App URLs from host and certificate state.
 
+import { LISTED } from './group'
 import { projection } from './projection'
 
 import type { CertsRecord } from './certs'
@@ -26,9 +27,6 @@ export type PortsRecord =
 export const PORTS_SCHEMA = 'ajo.ports.state/v1'
 
 const RESULTS = ['ready', 'degraded']
-// A name is `<app>` or `<env>.<app>`: one dot at most, every segment a valid
-// label — the same shape port-claim enforces at birth.
-const APP = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)?$/
 // The exact closed range the host claims from; anything else is drift.
 const PORT = /^80[8-9][0-9]$/
 
@@ -49,7 +47,7 @@ export const parsePortsState = (text: string): PortsRecord => {
 		const fields = line.split('\t')
 		if (fields.length !== 3 || fields[0] !== 'port') return reject()
 		const [, app, port] = fields
-		if (!APP.test(app)) return reject()
+		if (!LISTED.test(app)) return reject()
 		if (!PORT.test(port)) return reject()
 		// A registry with two claims for one App, or one port for two Apps,
 		// is not a registry: reject whole rather than pick a winner.

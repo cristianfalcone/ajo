@@ -3,10 +3,9 @@ import { Failure, type ActionContext, type Head, type Request, type Response } f
 import { maxLength, minLength, object, parse, pipe, string, trim } from 'ajo-kit/validate'
 import { env, readText } from 'ajo-admin-host'
 import { parseAppsState } from '../../../apps'
-import { baseOf } from '../../../group'
+import { APP, baseOf } from '../../../group'
 import { browser } from '../wares'
 
-const APP = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/
 const Create = object({
 	name: pipe(string(), trim(), minLength(1), maxLength(64)),
 	app: pipe(string(), trim(), minLength(1), maxLength(32)),

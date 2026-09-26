@@ -1,5 +1,6 @@
 // Client-safe domain contracts. Filesystem access belongs to domain-ops.ts.
 import type { CertRow } from './certs'
+import { APP, reserved } from './group'
 import { projection } from './projection'
 
 /** One production App's exact host-owned domain registration. */
@@ -39,10 +40,12 @@ const KEYS = ['app', 'challenge', 'detail', 'domain', 'expires', 'generated', 'i
 
 /** Only a production base name can own a domain. */
 export const domainApp = (value: unknown): value is string => typeof value === 'string' &&
-	/^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/.test(value) && !['admin', 'host', 'ops', 'backup', 'bkp'].includes(value)
-/** Canonical public DNS name; no wildcard, port, path or normalization. */
-export const domainName = (value: unknown): value is string => typeof value === 'string' && value.length <= 253 &&
-	value.includes('.') && value.split('.').every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))
+	APP.test(value) && !reserved.includes(value)
+/** Lowercase DNS name: labels of at most 63 characters, 253 in total; no wildcard, port, path or normalization. */
+export const dnsName = (value: unknown): value is string => typeof value === 'string' && value.length <= 253 &&
+	value.split('.').every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))
+/** Canonical public DNS name: a DNS name with at least one dot. */
+export const domainName = (value: unknown): value is string => dnsName(value) && value.includes('.')
 /** Validate the exact tuple before it can enter a path or FIFO record. */
 export const domainRequest = (value: unknown): value is DomainRequest => {
 	if (!value || typeof value !== 'object') return false

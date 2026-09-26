@@ -13,7 +13,7 @@ import * as auth from 'ajo-kit-auth'
 import type { Head, Request } from 'ajo-kit'
 import { Failure } from 'ajo-kit'
 import { emit } from 'ajo-kit/server'
-import { baseOf } from '../../../group'
+import { TARGET, baseOf } from '../../../group'
 import * as ops from '../../../ops'
 import * as scope from '../../../scope'
 import { parseAppsState, type AppsRecord } from '../../../apps'
@@ -35,13 +35,6 @@ const DATA = env.get('AJO_DATA_FILE') ?? '/ajo/state/data/data.tsv'
 const IMAGES = env.get('AJO_IMAGES_FILE') ?? '/ajo/state/images/images.tsv'
 const STATE = env.get('AJO_STATE_FILE') ?? '/ajo/state/host.tsv'
 const PORTS = env.get('AJO_PORTS_FILE') ?? '/ajo/state/ports/ports.tsv'
-
-// The exact shape port-claim holds names to: `<app>` or `<env>.<app>`, one
-// dot at most, every segment a valid label. A URL segment that does not
-// match never touches the filesystem: the name IS the path component, and
-// validation-before-join is what makes that safe — the label grammar cannot
-// produce `.` or `..` or a separator.
-const NAME = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?)?$/
 
 /** How much of the file the view holds: the tail window, then a line cap. */
 const WINDOW_BYTES = 64 * 1024
@@ -120,7 +113,10 @@ const PREVIEWS = env.get('AJO_PREVIEWS_FILE') ?? '/ajo/state/previews/previews.t
 
 export async function page(req: Request): Promise<Detail> {
 	const name = String(req.params.name ?? '')
-	if (!NAME.test(name)) throw new Failure(404, 'No such App')
+	// A URL segment that does not match never touches the filesystem: the
+	// name IS the path component, and the bounded label grammar cannot produce
+	// `.`, `..` or a separator.
+	if (!TARGET.test(name)) throw new Failure(404, 'No such App')
 
 	// A scoped user reaches only the Apps their teams claim; an App outside
 	// the claims does not exist for them — the same 404, not a 403 that would

@@ -148,6 +148,11 @@ test('teams are created once, claim Apps by base name, and release them', async 
 	const composed = await failure(people.actions.claim(request({ team: made.id, app: 'staging.blog' }), respond, context))
 	expect(composed.status).toBe(400)
 	expect(composed.message).toBe('Invalid app name')
+	for (const app of ['admin', 'host', 'ops', 'backup', 'bkp']) {
+		const refused = await failure(people.actions.claim(request({ team: made.id, app }), respond, context))
+		expect(refused.status).toBe(400)
+		expect(refused.message).toBe('This App belongs to the host')
+	}
 	const phantom = await failure(people.actions.claim(request({ team: 9999, app: 'blog' }), respond, context))
 	expect(phantom.status).toBe(400)
 	expect(phantom.message).toBe('Unknown team')

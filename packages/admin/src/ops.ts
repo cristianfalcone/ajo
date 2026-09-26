@@ -4,6 +4,7 @@
 import { randomBase64Url, sha256Hex } from 'ajo-kit/platform'
 import { env, stat, writePipe } from 'ajo-admin-host'
 import type { Deployment } from './data'
+import { TARGET } from './group'
 
 const FIFO = env.get('AJO_OPS_FIFO') ?? '/ajo/ops/requests'
 
@@ -31,10 +32,6 @@ export const available = () => {
 	catch { return false }
 }
 
-// An App or one environment of it: `<app>` or `<env>.<app>`, at most one
-// dot, each segment lowercase alphanumerics with interior hyphens — the
-// grammar the host agent and the detail route hold names to.
-const NAME = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?)?$/
 // The minted version shape, the same pattern the agent holds it to: v plus
 // a no-leading-zero number.
 const TAG = /^v[1-9][0-9]*$/
@@ -51,7 +48,7 @@ const TAG = /^v[1-9][0-9]*$/
  */
 export function request(verb: string, app: string, arg?: string): string {
 	if (!(VERBS as readonly string[]).includes(verb)) throw new Error(`unknown verb: ${verb}`)
-	if (!NAME.test(app)) throw new Error(`invalid app name`)
+	if (!TARGET.test(app)) throw new Error(`invalid app name`)
 	// update is the one host-scoped verb: its target is the literal `host`,
 	// never an App — the agent enforces the same equality on its side.
 	if (verb === 'update' && app !== 'host') throw new Error('update targets the host')
@@ -107,7 +104,7 @@ export function parseOpsResult(text: string): OpsRecord {
 
 /** Sends one immutable deployment tuple with its stable upload identity. */
 export function deploy(row: Pick<Deployment, 'id' | 'target' | 'size' | 'sha256' | 'deadline'>): void {
-	if (!/^[a-f0-9]{32}$/.test(row.id) || !NAME.test(row.target)
+	if (!/^[a-f0-9]{32}$/.test(row.id) || !TARGET.test(row.target)
 		|| !Number.isSafeInteger(row.size) || row.size < 1 || row.size > 134217728
 		|| !/^[a-f0-9]{64}$/.test(row.sha256) || !Number.isSafeInteger(row.deadline) || row.deadline < 1) {
 		throw new Error('Invalid deployment request')

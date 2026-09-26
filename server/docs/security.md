@@ -37,7 +37,9 @@ stored token ID and checks its owner. Identity alone is not an authorization or
 resource filter.
 
 Bearer App reads intersect their current permission with their exact subject.
-The global Host payload and host operations require global authority. A deploy
+The global Host payload and host operations require global authority. Teams
+cannot claim the host's own names (admin, host, ops, backup, bkp), and lifecycle
+operations on those Apps require global authority even under an existing claim. A deploy
 permission does not grant lifecycle, configuration, people or restore powers.
 Generated certificate rows and incidents map through the validated host suffix;
 the host's own certificate has no App owner. A custom certificate or incident

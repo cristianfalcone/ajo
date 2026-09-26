@@ -3,7 +3,7 @@ import { Failure, type Request, type Response } from 'ajo-kit'
 import { randomBase64Url, sha256Hex } from 'ajo-kit/platform'
 import { env, listDirectory, makeDirectory, readBytes, removeFile, sha256Files, stat, statfs, writeBytesCreate } from 'ajo-admin-host'
 import { db, type Deployment, type Upload } from './data'
-import { baseOf } from './group'
+import { APP, TARGET, baseOf } from './group'
 import { join } from './path'
 import { pending, reconcile } from './receipts'
 
@@ -11,8 +11,6 @@ import { pending, reconcile } from './receipts'
 export const limits = { chunk: 512 * 1024, size: 128 * 1024 * 1024, account: 1, total: 4, lifetime: 15 * 60 * 1000, reserve: 64 * 1024 * 1024 } as const
 const ID = /^[a-f0-9]{32}$/
 const HASH = /^[a-f0-9]{64}$/
-const TARGET = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?)?$/
-const SUBJECT = /^app:[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/
 const FILE = /^([a-f0-9]{32})-(0|[1-9][0-9]*)$/
 const columns = ['id', 'user', 'token', 'target', 'size', 'sha256', 'offset', 'state', 'created', 'expiry'] as const
 const directory = () => join(env.get('AJO_DATA') ?? '/ajo/data', 'uploads')
@@ -31,7 +29,7 @@ const pinned = async (id: string) => !!await db().selectFrom('deployments').sele
 /** Only the originating App-scoped bearer can reach this receiver. */
 export const bearer = (req: Request) => {
 	auth.authorize(req)
-	if (!req.token || typeof req.token.subject !== 'string' || !SUBJECT.test(req.token.subject)) {
+	if (!req.token || typeof req.token.subject !== 'string' || !req.token.subject.startsWith('app:') || !APP.test(req.token.subject.slice(4))) {
 		throw new Failure(403, 'An App-scoped deployment token is required')
 	}
 	return { user: req.user!.id, token: req.token.id }
