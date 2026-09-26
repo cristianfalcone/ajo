@@ -3,9 +3,7 @@
 	"private": true,
 	"type": "module",
 	"scripts": {
-		"bench": "node run.mjs",
-		"bench:quick": "node run.mjs --quick",
-		"bench:ajo": "node run.mjs --ajo"
+		"bench": "node run.mjs"
 	},
 	"devDependencies": {
 		"@babel/core": "7.29.7",

@@ -1,4 +1,4 @@
-import type { Children, Stateful } from 'ajo'
+import type { Stateful } from 'ajo'
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { render } from 'ajo'
 import { context, current } from 'ajo/context'
@@ -13,102 +13,6 @@ describe('render', () => {
 
 	beforeEach(() => {
 		render(null, document.body)
-	})
-
-	it('should render a simple element', () => {
-
-		render(<div>Hello, World!</div>, document.body)
-
-		expect(document.body.innerHTML).toBe('<div>Hello, World!</div>')
-	})
-
-	it('should render nested elements', () => {
-
-		render(
-			<div>
-				<h1>Title</h1>
-				<p>Paragraph</p>
-			</div>,
-			document.body
-		)
-
-		expect(document.body.innerHTML).toBe('<div><h1>Title</h1><p>Paragraph</p></div>')
-	})
-
-	it('should render fragments', () => {
-
-		render(
-			<>
-				<div>First</div>
-				<div>Second</div>
-			</>,
-			document.body
-		)
-
-		expect(document.body.innerHTML).toBe('<div>First</div><div>Second</div>')
-	})
-
-	it('should render with attributes', () => {
-
-		render(<div id="test" class="sample">Attributes</div>, document.body)
-
-		expect(document.body.innerHTML).toBe('<div id="test" class="sample">Attributes</div>')
-	})
-
-	it('should handle boolean attributes', () => {
-
-		render(<input type="checkbox" checked disabled />, document.body)
-
-		const input = document.body.querySelector('input')
-
-		expect(input).not.toBeNull()
-		expect(input!.checked).toBe(true)
-		expect(input!.disabled).toBe(true)
-	})
-
-	it('should render numbers and booleans correctly', () => {
-
-		render(<div>{42}</div>, document.body)
-
-		expect(document.body.innerHTML).toBe('<div>42</div>')
-
-		render(<div>{true}</div>, document.body)
-
-		expect(document.body.innerHTML).toBe('<div></div>')
-	})
-
-	it('should render forged vnode-shaped objects as text', () => {
-
-		render({ nodeName: 'img', src: 'x', onerror: 'window.__xss = true' }, document.body)
-
-		expect(document.body.querySelector('img')).toBeNull()
-		expect(document.body.textContent).toBe('[object Object]')
-	})
-
-	it('should not treat inherited nodeName properties as vnodes', () => {
-
-		render(Object.assign(Object.create({ nodeName: 'img' }), {
-			src: 'x',
-			onerror: 'window.__xss = true',
-		}), document.body)
-
-		expect(document.body.querySelector('img')).toBeNull()
-		expect(document.body.textContent).toBe('[object Object]')
-	})
-
-	it('should not treat copied or inherited vnode markers as vnodes', () => {
-
-		const vnode = jsx('img', { src: 'x', onerror: 'window.__xss = true' })
-
-		render({ ...vnode }, document.body)
-
-		expect(document.body.querySelector('img')).toBeNull()
-		expect(document.body.textContent).toBe('[object Object]')
-
-		render(Object.create(vnode), document.body)
-
-		expect(document.body.querySelector('img')).toBeNull()
-		expect(document.body.textContent).toBe('[object Object]')
 	})
 
 	it('should render SVG elements', () => {
@@ -131,23 +35,6 @@ describe('render', () => {
 		expect(circle!.namespaceURI).toBe(ns)
 		expect(svg!.getAttribute('class')).toBe('icon')
 		expect(circle!.getAttribute('class')).toBe('dot')
-	})
-
-	it('should not render set: prefixed attributes', () => {
-
-		render(
-			<button set:onclick={() => { }} data-testid="test-button">
-				Click me
-			</button>,
-			document.body
-		)
-
-		const button = document.body.querySelector('button')
-
-		expect(button).not.toBeNull()
-		expect(button!.getAttribute('set:onclick')).toBeNull()
-		expect(button!.getAttribute('onclick')).toBeNull()
-		expect(button!.getAttribute('data-testid')).toBe('test-button')
 	})
 
 	it('should start rendering from the provided child node', () => {
@@ -275,100 +162,6 @@ describe('components', () => {
 		render(null, document.body)
 	})
 
-	it('should render null and undefined correctly', () => {
-
-		const NullComponent = () => null
-
-		render(<NullComponent />, document.body)
-
-		expect(document.body.innerHTML).toBe('')
-
-		const UndefinedComponent = () => undefined
-
-		render(<UndefinedComponent />, document.body)
-
-		expect(document.body.innerHTML).toBe('')
-	})
-
-	it('should render a stateless component with attrs and children', () => {
-
-		const Simple = ({
-			name,
-			children,
-		}: {
-			name: string
-			children: Children
-		}) => (
-			<div class="container">
-				Hello {name},<br /> and {children}!
-			</div>
-		)
-
-		render(<Simple name="world">you</Simple>, document.body)
-
-		expect(document.body.innerHTML).toBe('<div class="container">Hello world,<br> and you!</div>')
-	})
-
-	it('should hydrate a stateless component', () => {
-
-		const fn = vi.fn()
-
-		const Simple = () => (
-			<div class="container" set:onclick={fn} ref={el => ref = el}>
-				Hello world
-			</div>
-		)
-
-		const html = '<div class="container">Hello world</div>'
-
-		let ref: HTMLDivElement | null = null
-
-		document.body.innerHTML = html
-
-		render(<Simple />, document.body)
-
-		expect(document.body.innerHTML).toBe(html)
-		expect(ref!.onclick).toBe(fn)
-
-		ref!.click()
-
-		expect(fn).toHaveBeenCalled()
-	})
-
-	it('should render a stateful component with attrs and children', () => {
-
-		const Self: Stateful<{ name: string, children: Children }> = function* () {
-			for (const { name, children } of this) yield (
-				<div>
-					Hello {name},<br /> and {children}!
-				</div>
-			)
-		}
-
-		render(
-			<Self name="world" attr:class="container">
-				you
-			</Self>,
-			document.body
-		)
-
-		expect(document.body.innerHTML).toBe('<div class="container"><div>Hello world,<br> and you!</div></div>')
-	})
-
-	it('should not copy inherited attr: args on stateful components', () => {
-
-		const Component: Stateful = function* () {
-			while (true) yield <span>safe</span>
-		}
-
-		const args = Object.create({ 'attr:onmouseover': 'alert(1)' })
-
-		render(jsx(Component, args), document.body)
-
-		expect(document.body.firstElementChild!.getAttribute('onmouseover')).toBeNull()
-		expect(document.body.innerHTML).toBe('<div><span>safe</span></div>')
-	})
-
 	it('should reuse the same stateful component instance', () => {
 
 		const Self: Stateful<{ name: string }> = function* () {
@@ -399,19 +192,6 @@ describe('components', () => {
 		expect(document.body.innerHTML).toBe('<div><div>Hello you!</div></div>')
 		expect(firstDiv).toBe(secondDiv)
 		expect(count).toBe(2)
-	})
-
-	it('should extend a built-in element', () => {
-
-		const Self: Stateful<{ name: string }, 'section'> = function* () {
-			for (const { name } of this) yield <div>Hello {name}!</div>
-		}
-
-		Self.is = 'section'
-
-		render(<Self name="world" attr:class="container" />, document.body)
-
-		expect(document.body.innerHTML).toBe('<section class="container"><div>Hello world!</div></section>')
 	})
 
 	it('should properly use generator function', () => {
@@ -480,31 +260,6 @@ describe('components', () => {
 		expect(end).toHaveBeenCalledTimes(1)
 		expect(ref).toBe(null)
 		expect(child).toBe(null)
-	})
-
-	it('should catch errors from children', () => {
-
-		function Thrower() {
-			throw new Error('test')
-		}
-
-		function* Child() {
-			while (true) yield <Thrower />
-		}
-
-		function* Parent() {
-			while (true) {
-				try {
-					yield <Child />
-				} catch (e) {
-					yield <div>{e instanceof Error ? e.message : String(e)}</div>
-				}
-			}
-		}
-
-		render(<Parent />, document.body)
-
-		expect(document.body.innerHTML).toBe('<div><div>test</div></div>')
 	})
 
 	it('should pass the original error through non-catching components', () => {
@@ -902,45 +657,6 @@ describe('context', () => {
 		expect(document.body.innerHTML).toBe('<div><span>light</span></div>')
 	})
 
-	it('should create and use a context with default value', () => {
-
-		const ThemeContext = context('light')
-
-		const ThemedButton: Stateful = function* () {
-			while (true) {
-				const theme = ThemeContext()
-				yield <button class={`theme-${theme}`}>Click me</button>
-			}
-		}
-
-		render(<ThemedButton />, document.body)
-
-		expect(document.body.innerHTML).toBe('<div><button class="theme-light">Click me</button></div>')
-	})
-
-	it('should set and retrieve context value', () => {
-
-		const UserContext = context<{ name: string } | null>(null)
-
-		const UserProfile: Stateful = function* () {
-			while (true) {
-				const user = UserContext()
-				yield <div>Welcome, {user ? user.name : 'Guest'}!</div>
-			}
-		}
-
-		const App: Stateful = function* () {
-			while (true) {
-				UserContext({ name: 'John' })
-				yield <UserProfile />
-			}
-		}
-
-		render(<App />, document.body)
-
-		expect(document.body.innerHTML).toBe('<div><div><div>Welcome, John!</div></div></div>')
-	})
-
 	it('should update context and re-render', () => {
 
 		const CountContext = context(0)
@@ -978,77 +694,6 @@ describe('context', () => {
 		expect(document.body.innerHTML).toBe('<div><div><span>Count: 1</span></div><button>Increment</button></div>')
 	})
 
-	it('should handle multiple contexts', () => {
-
-		const ThemeContext = context('light')
-		const LanguageContext = context('en')
-
-		const Component: Stateful = function* () {
-			while (true) {
-				const theme = ThemeContext()
-				const lang = LanguageContext()
-				yield <span class={`theme-${theme}`}>{lang === 'en' ? 'Hello' : 'Hola'}</span>
-			}
-		}
-
-		const App: Stateful = function* () {
-			while (true) {
-				ThemeContext('dark')
-				LanguageContext('es')
-				yield <Component />
-			}
-		}
-
-		render(<App />, document.body)
-
-		expect(document.body.innerHTML).toBe('<div><div><span class="theme-dark">Hola</span></div></div>')
-	})
-
-	it('should propagate context through nested components', () => {
-
-		const ColorContext = context('blue')
-
-		const GrandChild: Stateful = function* () {
-			while (true) {
-				const color = ColorContext()
-				yield <span style={`color: ${color}`}>Text</span>
-			}
-		}
-
-		const Child = () => <div><GrandChild /></div>
-
-		const Parent: Stateful = function* () {
-			while (true) {
-				ColorContext('red')
-				yield <Child />
-			}
-		}
-
-		render(<Parent />, document.body)
-
-		expect(document.body.innerHTML).toBe('<div><div><div><span style="color: red">Text</span></div></div></div>')
-	})
-
-	it('should access context in a stateless component', () => {
-
-		const ThemeContext = context('light')
-
-		const ThemedButton = () => {
-			const theme = ThemeContext()
-			return <button class={`theme-${theme}`}>Click me</button>
-		}
-
-		const App = () => (
-			<div>
-				<ThemedButton />
-			</div>
-		)
-
-		render(<App />, document.body)
-
-		expect(document.body.innerHTML).toBe('<div><button class="theme-light">Click me</button></div>')
-	})
-
 	it('should update context for stateless components', () => {
 
 		const CountContext = context(0)
@@ -1082,81 +727,12 @@ describe('context', () => {
 
 		expect(document.body.innerHTML).toBe('<div><span>Count: 1</span><button>Increment</button></div>')
 	})
-
-	it('should handle multiple contexts in stateless components', () => {
-
-		const ThemeContext = context('light')
-		const LanguageContext = context('en')
-
-		const ThemedMultiLingualButton = () => {
-			const theme = ThemeContext()
-			const lang = LanguageContext()
-			return <button class={`theme-${theme}`}>{lang === 'en' ? 'Click me' : 'Cliquez-moi'}</button>
-		}
-
-		const App: Stateful = function* () {
-			while (true) {
-				ThemeContext('dark')
-				LanguageContext('fr')
-				yield <ThemedMultiLingualButton />
-			}
-		}
-
-		render(<App />, document.body)
-
-		expect(document.body.innerHTML).toBe('<div><button class="theme-dark">Cliquez-moi</button></div>')
-	})
-
-	it('should propagate context through nested stateless components', () => {
-
-		const ColorContext = context('blue')
-
-		const GrandChild = () => {
-			const color = ColorContext()
-			return <span style={`color: ${color}`}>Text</span>
-		}
-
-		const Child = () => <div><GrandChild /></div>
-
-		const Parent: Stateful = function* () {
-			while (true) {
-				ColorContext('red')
-				yield <Child />
-			}
-		}
-
-		render(<Parent />, document.body)
-
-		expect(document.body.innerHTML).toBe('<div><div><span style="color: red">Text</span></div></div>')
-	})
 })
 
 describe('key special attribute', () => {
 
 	beforeEach(() => {
 		document.body.innerHTML = ''
-	})
-
-	it('should render a list with keyed items', () => {
-
-		const List = ({ items }: { items: string[] }) => (
-			<ul>
-				{items.map(item => (
-					<li key={item}>{item}</li>
-				))}
-			</ul>
-		)
-
-		const items = ['Apple', 'Banana', 'Cherry']
-
-		render(<List items={items} />, document.body)
-
-		const listItems = document.querySelectorAll('li')
-
-		expect(listItems.length).toBe(3)
-		expect(listItems[0].textContent).toBe('Apple')
-		expect(listItems[1].textContent).toBe('Banana')
-		expect(listItems[2].textContent).toBe('Cherry')
 	})
 
 	it('should update keyed list efficiently', () => {
@@ -1340,73 +916,79 @@ describe('key special attribute', () => {
 	})
 })
 
-it('should hydrate a server-rendered keyed list', () => {
+describe('hydration', () => {
 
-	document.body.innerHTML = '<div><ul><li>Apple</li><li>Banana</li><li>Cherry</li></ul></div>'
+	beforeEach(() => {
+		render(null, document.body)
+	})
 
-	const List: Stateful<{ items: string[] }> = function* () {
-		for (const { items } of this) yield (
-			<ul>
-				{items.map(item => <li key={item}>{item}</li>)}
-			</ul>
+	it('should hydrate a stateless component', () => {
+
+		const fn = vi.fn()
+
+		const Simple = () => (
+			<div class="container" set:onclick={fn} ref={el => ref = el}>
+				Hello world
+			</div>
 		)
-	}
 
-	const items = ['Apple', 'Banana', 'Cherry']
+		const html = '<div class="container">Hello world</div>'
 
-	const original = Array.from(document.querySelectorAll('li'))
+		let ref: HTMLDivElement | null = null
 
-	render(<List items={items} />, document.body)
+		document.body.innerHTML = html
 
-	const hydrated = document.querySelectorAll('li')
+		render(<Simple />, document.body)
 
-	// Same order, same text, same DOM nodes
-	expect(Array.from(hydrated).map(n => n.textContent)).toEqual(items)
-	expect(hydrated[0]).toBe(original[0])
-	expect(hydrated[1]).toBe(original[1])
-	expect(hydrated[2]).toBe(original[2])
-})
+		expect(document.body.innerHTML).toBe(html)
+		expect(ref!.onclick).toBe(fn)
 
-it('should remove stale attributes when hydrating reused elements', () => {
+		ref!.click()
 
-	document.body.innerHTML = '<button onclick="alert(document.domain)" data-old="1">Click</button>'
+		expect(fn).toHaveBeenCalled()
+	})
 
-	const original = document.querySelector('button')
+	it('should remove stale attributes when hydrating reused elements', () => {
 
-	render(<button class="safe">Click</button>, document.body)
+		document.body.innerHTML = '<button onclick="alert(document.domain)" data-old="1">Click</button>'
 
-	const button = document.querySelector('button')
+		const original = document.querySelector('button')
 
-	expect(button).toBe(original)
-	expect(button!.getAttribute('onclick')).toBeNull()
-	expect(button!.getAttribute('data-old')).toBeNull()
-	expect(button!.getAttribute('class')).toBe('safe')
-	expect(button!.textContent).toBe('Click')
-})
+		render(<button class="safe">Click</button>, document.body)
 
-it('should remove stale attributes when hydrating undefined values', () => {
+		const button = document.querySelector('button')
 
-	document.body.innerHTML = '<button id="stale">Click</button>'
+		expect(button).toBe(original)
+		expect(button!.getAttribute('onclick')).toBeNull()
+		expect(button!.getAttribute('data-old')).toBeNull()
+		expect(button!.getAttribute('class')).toBe('safe')
+		expect(button!.textContent).toBe('Click')
+	})
 
-	render(jsx('button', { id: undefined, children: 'Click' }), document.body)
+	it('should remove stale attributes when hydrating undefined values', () => {
 
-	expect(document.querySelector('button')!.getAttribute('id')).toBeNull()
-})
+		document.body.innerHTML = '<button id="stale">Click</button>'
 
-it('should remove stale attributes when hydrating memoized elements', () => {
+		render(jsx('button', { id: undefined, children: 'Click' }), document.body)
 
-	document.body.innerHTML = '<a onclick="alert(document.domain)" href="/old">old</a>'
+		expect(document.querySelector('button')!.getAttribute('id')).toBeNull()
+	})
 
-	const original = document.querySelector('a')
+	it('should remove stale attributes when hydrating memoized elements', () => {
 
-	render(<a memo={true} href="/safe">safe</a>, document.body)
+		document.body.innerHTML = '<a onclick="alert(document.domain)" href="/old">old</a>'
 
-	const link = document.querySelector('a')!
+		const original = document.querySelector('a')
 
-	expect(link).toBe(original)
-	expect(link.getAttribute('onclick')).toBeNull()
-	expect(link.getAttribute('href')).toBe('/safe')
-	expect(link.textContent).toBe('safe')
+		render(<a memo={true} href="/safe">safe</a>, document.body)
+
+		const link = document.querySelector('a')!
+
+		expect(link).toBe(original)
+		expect(link.getAttribute('onclick')).toBeNull()
+		expect(link.getAttribute('href')).toBe('/safe')
+		expect(link.textContent).toBe('safe')
+	})
 })
 
 describe('skip special attribute', () => {
@@ -2049,35 +1631,32 @@ describe('memo attribute', () => {
 	})
 })
 
-describe('render callback', () => {
+describe('next', () => {
 
 	beforeEach(() => {
 		render(null, document.body)
 	})
 
-	it('should update state via render(fn) callback', () => {
+	it('should return the callback result from next()', async () => {
 
 		const App: Stateful = function* () {
-
-			let count = 0
-
-			const onclick = () => this.next(() => count++)
-
-			while (true) yield (
-				<button set:onclick={onclick}>Count: {count}</button>
-			)
+			while (true) yield <div>Hello</div>
 		}
 
 		render(<App />, document.body)
 
-		expect(document.body.innerHTML).toBe('<div><button>Count: 0</button></div>')
+		const el = document.body.firstElementChild as ThisParameterType<typeof App>
 
-		document.querySelector('button')!.click()
+		expect(el.next()).toBeUndefined()
+		expect(el.next(() => 42)).toBe(42)
 
-		expect(document.body.innerHTML).toBe('<div><button>Count: 1</button></div>')
+		const result = el.next(async () => 'fetched')
+
+		expect(result).toBeInstanceOf(Promise)
+		expect(await result).toBe('fetched')
 	})
 
-	it('should receive args in render(fn) and use them', () => {
+	it('should receive args in next(fn) and use them', () => {
 
 		const App: Stateful<{ step: number }> = function* () {
 
@@ -2097,77 +1676,6 @@ describe('render callback', () => {
 		document.querySelector('button')!.click()
 
 		expect(document.body.innerHTML).toBe('<div><button>Count: 2</button></div>')
-	})
-})
-
-describe('async next', () => {
-
-	beforeEach(() => {
-		render(null, document.body)
-	})
-
-	it('should return undefined from next() without callback', () => {
-
-		const App: Stateful = function* () {
-			while (true) yield <div>Hello</div>
-		}
-
-		render(<App />, document.body)
-
-		const el = document.body.firstElementChild as ThisParameterType<typeof App>
-		const result = el.next()
-
-		expect(result).toBeUndefined()
-	})
-
-	it('should return sync callback value directly', () => {
-
-		const App: Stateful = function* () {
-			while (true) yield <div>Hello</div>
-		}
-
-		render(<App />, document.body)
-
-		const el = document.body.firstElementChild as ThisParameterType<typeof App>
-		const result = el.next(() => 42)
-
-		expect(result).toBe(42)
-		expect(result).not.toBeInstanceOf(Promise)
-	})
-
-	it('should return a promise from async callback', () => {
-
-		const App: Stateful = function* () {
-			while (true) yield <div>Hello</div>
-		}
-
-		render(<App />, document.body)
-
-		const el = document.body.firstElementChild as ThisParameterType<typeof App>
-		const result = el.next(async () => 42)
-
-		expect(result).toBeInstanceOf(Promise)
-	})
-
-	it('should resolve with the async callback result', async () => {
-
-		const App: Stateful = function* () {
-
-			let data = 'loading'
-
-			while (true) yield <div>{data}</div>
-		}
-
-		render(<App />, document.body)
-
-		expect(document.body.innerHTML).toBe('<div><div>loading</div></div>')
-
-		const el = document.body.firstElementChild as ThisParameterType<typeof App>
-		const result = await el.next(async () => {
-			return await Promise.resolve('fetched')
-		})
-
-		expect(result).toBe('fetched')
 	})
 
 	it('should update DOM with sync part of async callback before promise resolves', async () => {
@@ -2228,57 +1736,6 @@ describe('async next', () => {
 		})
 
 		expect(document.body.innerHTML).toBe('<div><div>async failure</div></div>')
-	})
-
-	it('should allow post-render work after sync next()', () => {
-
-		const App: Stateful = function* () {
-
-			let count = 0
-
-			while (true) yield (
-				<button set:onclick={() => this.next(() => count++)}>Count: {count}</button>
-			)
-		}
-
-		render(<App />, document.body)
-
-		const el = document.body.firstElementChild as ThisParameterType<typeof App>
-
-		el.next(() => { })
-
-		// DOM was updated synchronously during next()
-		expect(document.body.innerHTML).toBe('<div><button>Count: 0</button></div>')
-	})
-
-	it('should allow post-render work after async next()', async () => {
-
-		const actions: string[] = []
-
-		const App: Stateful = function* () {
-
-			let count = 0
-
-			while (true) yield (
-				<button set:onclick={() => this.next(() => count++)}>Count: {count}</button>
-			)
-		}
-
-		render(<App />, document.body)
-
-		const el = document.body.firstElementChild as ThisParameterType<typeof App>
-
-		actions.push('before next')
-
-		await el.next(async () => {
-			actions.push('async callback')
-			await Promise.resolve()
-			actions.push('after await inside callback')
-		})
-
-		actions.push('after await')
-
-		expect(actions).toEqual(['before next', 'async callback', 'after await inside callback', 'after await'])
 	})
 })
 
@@ -2503,94 +1960,6 @@ describe('this.signal', () => {
 
 		expect(document.body.firstElementChild).not.toBe(removed)
 		expect(document.body.textContent).toBe('two')
-	})
-})
-
-describe('post-render work via queueMicrotask', () => {
-
-	beforeEach(() => {
-		render(null, document.body)
-	})
-
-	it('should run queueMicrotask after DOM is updated on first render', async () => {
-
-		let domContentDuringMicrotask = ''
-
-		const App: Stateful = function* () {
-			while (true) {
-				queueMicrotask(() => {
-					domContentDuringMicrotask = document.body.innerHTML
-				})
-				yield <p>hello</p>
-			}
-		}
-
-		render(<App />, document.body)
-
-		// microtask hasn't run yet
-		expect(domContentDuringMicrotask).toBe('')
-
-		await Promise.resolve()
-
-		// microtask ran after render() completed
-		expect(domContentDuringMicrotask).toBe('<div><p>hello</p></div>')
-	})
-
-	it('should run queueMicrotask after DOM is updated on re-render', async () => {
-
-		const snapshots: string[] = []
-		let el: ThisParameterType<typeof Counter> | null = null
-
-		const Counter: Stateful = function* () {
-			let count = 0
-			while (true) {
-				queueMicrotask(() => {
-					snapshots.push(document.body.innerHTML)
-				})
-				yield <p>count: {count}</p>
-				count++ // runs when generator resumes on next this.next()
-			}
-		}
-
-		render(<Counter ref={e => el = e} />, document.body)
-		await Promise.resolve()
-
-		expect(snapshots).toHaveLength(1)
-		expect(snapshots[0]).toContain('count: 0')
-
-		el!.next()
-		await Promise.resolve()
-
-		expect(snapshots).toHaveLength(2)
-		expect(snapshots[1]).toContain('count: 1')
-	})
-
-	it('should see updated DOM when scrolling after render', async () => {
-
-		let container: HTMLUListElement | null = null
-		let scrollTopSet = false
-		const List: Stateful<{ items: string[] }> = function* () {
-			for (const { items } of this) {
-				queueMicrotask(() => {
-					if (container) {
-						container.scrollTop = container.scrollHeight
-						scrollTopSet = true
-					}
-				})
-				yield (
-					<ul ref={e => container = e as HTMLUListElement}>
-						{items.map((item, i) => <li key={i}>{item}</li>)}
-					</ul>
-				)
-			}
-		}
-
-		render(<List items={['a', 'b']} />, document.body)
-		await Promise.resolve()
-
-		expect(scrollTopSet).toBe(true)
-		expect(container).toBeInstanceOf(HTMLUListElement)
-		expect(container!.children.length).toBe(2)
 	})
 })
 

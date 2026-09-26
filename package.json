@@ -36,10 +36,8 @@
 		"walk.js"
 	],
 	"scripts": {
-		"test": "vitest --run",
+		"test": "vitest --run && tsc --noEmit && tsc --noEmit --module nodenext --moduleResolution nodenext",
 		"bench": "pnpm --dir bench bench",
-		"bench:quick": "pnpm --dir bench bench:quick",
-		"bench:ajo": "pnpm --dir bench bench:ajo",
 		"bump": "pnpm version patch && git push && git push --tags",
 		"release": "pnpm test && pnpm bump && pnpm publish"
 	},

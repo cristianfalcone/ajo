@@ -1,9 +1,141 @@
 import type { Stateful, Children } from 'ajo'
-import { describe, it, expect, vi } from 'vitest'
-import { defaults } from 'ajo'
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { defaults, render as dom } from 'ajo'
 import { render } from 'ajo/html'
 import { context, current } from 'ajo/context'
 import { jsx } from 'ajo/jsx-runtime'
+
+const Simple = ({ name, children }: { name: string, children: Children }) => (
+	<div>
+		Hello {name},<br /> and {children}!
+	</div>
+)
+
+const Self: Stateful<{ name: string, children: Children }> = function* () {
+	for (const { name, children } of this) yield (
+		<div>
+			Hello {name},<br /> and {children}!
+		</div>
+	)
+}
+
+const Section: Stateful<{ name: string }, 'section'> = function* () {
+	for (const { name } of this) yield <p>Hello {name}!</p>
+}
+
+Section.is = 'section'
+
+const Safe: Stateful = function* () {
+	while (true) yield <span>safe</span>
+}
+
+const Conditional = ({ showExtra }: { showExtra: boolean }) => (
+	<div>
+		<p>Always shown</p>
+		{showExtra && <p>Extra content</p>}
+		{showExtra ? null : undefined}
+	</div>
+)
+
+const List: Stateful<{ items: string[] }> = function* () {
+	for (const { items } of this) yield (
+		<ul>
+			{items.map(item => <li key={item}>{item}</li>)}
+		</ul>
+	)
+}
+
+const Thrower = (): null => {
+	throw new Error('test')
+}
+
+function* Child() {
+	while (true) yield <Thrower />
+}
+
+function* Boundary() {
+	while (true) {
+		try {
+			yield <Child />
+		} catch (e) {
+			yield <p>{e instanceof Error ? e.message : String(e)}</p>
+		}
+	}
+}
+
+const Theme = context('light')
+const Language = context('en')
+
+const Themed: Stateful = function* () {
+	while (true) yield <button class={`theme-${Theme()}`}>{Language() == 'en' ? 'Hello' : 'Bonjour'}</button>
+}
+
+const Flat = () => <span class={`theme-${Theme()}`}>{Language() == 'en' ? 'Hello' : 'Bonjour'}</span>
+
+const Provider: Stateful<{ theme: string, language: string, children: Children }> = function* () {
+	for (const { theme, language, children } of this) {
+		Theme(theme)
+		Language(language)
+		yield children
+	}
+}
+
+const vnode = jsx('img', { src: 'x', onerror: 'alert(1)' })
+
+const cases: [string, Children, string][] = [
+	['an element', <div>Hello, World!</div>, '<div>Hello, World!</div>'],
+	['nested elements', <div><h1>Title</h1><p>Paragraph</p></div>, '<div><h1>Title</h1><p>Paragraph</p></div>'],
+	['fragments', <><div>First</div><div>Second</div></>, '<div>First</div><div>Second</div>'],
+	['attributes', <div id="test" class="sample">Attributes</div>, '<div id="test" class="sample">Attributes</div>'],
+	['boolean attributes', <input type="checkbox" checked disabled />, '<input type="checkbox" checked disabled>'],
+	['numeric attributes', <div><input type="number" value={42} min={0} max={100} /><progress value={0.5}></progress></div>, '<div><input type="number" value="42" min="0" max="100"><progress value="0.5"></progress></div>'],
+	['numbers and booleans', <div>{42}{true}{false}{null}{undefined}</div>, '<div>42</div>'],
+	['void elements', <div><input type="text" /><br /><img src="image.jpg" alt="An image" /><hr /></div>, '<div><input type="text"><br><img src="image.jpg" alt="An image"><hr></div>'],
+	['set: attributes as properties only', <div id="test" set:hidden={false} data-test="shown"><button set:onclick={() => { }}>Click me</button></div>, '<div id="test" data-test="shown"><button>Click me</button></div>'],
+	['forged vnode-shaped objects as text', { nodeName: 'img', src: 'x', onerror: 'alert(1)' }, '[object Object]'],
+	['inherited nodeName properties as text', Object.assign(Object.create({ nodeName: 'img' }), { src: 'x', onerror: 'alert(1)' }), '[object Object]'],
+	['copied vnode markers as text', { ...vnode }, '[object Object]'],
+	['inherited vnode markers as text', Object.create(vnode), '[object Object]'],
+	['own vnode attributes only', jsx('input', Object.assign(Object.create({ autofocus: true, onfocus: 'alert(1)' }), { type: 'text' })), '<input type="text">'],
+	['own attr: args only on stateful components', jsx(Safe, Object.create({ 'attr:onmouseover': 'alert(1)' })), '<div><span>safe</span></div>'],
+	['null and undefined components', <>{jsx(() => null, {})}{jsx(() => undefined, {})}</>, ''],
+	['a stateless component with args and children', <Simple name="world">you</Simple>, '<div>Hello world,<br> and you!</div>'],
+	['a stateful component with args, attrs and children', <Self name="world" attr:class="container">you</Self>, '<div class="container"><div>Hello world,<br> and you!</div></div>'],
+	['a stateful component on a built-in element', <Section name="world" attr:class="container" />, '<section class="container"><p>Hello world!</p></section>'],
+	['conditional content', <><Conditional showExtra={true} /><Conditional showExtra={false} /></>, '<div><p>Always shown</p><p>Extra content</p></div><div><p>Always shown</p></div>'],
+	['a keyed list', <List items={['Apple', 'Banana', 'Cherry']} />, '<div><ul><li>Apple</li><li>Banana</li><li>Cherry</li></ul></div>'],
+	['an error caught from children', <Boundary />, '<div><p>test</p></div>'],
+	['context defaults', <><Themed /><Flat /></>, '<div><button class="theme-light">Hello</button></div><span class="theme-light">Hello</span>'],
+	['contexts set by an ancestor', <Provider theme="dark" language="fr"><Themed /><Flat /></Provider>, '<div><div><button class="theme-dark">Bonjour</button></div><span class="theme-dark">Bonjour</span></div>'],
+	['contexts through stateless components and elements', <Provider theme="dark" language="fr"><section><Simple name="x"><Themed /></Simple></section></Provider>, '<div><section><div>Hello x,<br> and <div><button class="theme-dark">Bonjour</button></div>!</div></section></div>'],
+	['nested context values', <Provider theme="dark" language="fr"><Flat /><Provider theme="blue" language="en"><Flat /></Provider><Flat /></Provider>, '<div><span class="theme-dark">Bonjour</span><div><span class="theme-blue">Hello</span></div><span class="theme-dark">Bonjour</span></div>'],
+]
+
+describe('DOM and SSR parity', () => {
+
+	beforeEach(() => {
+		dom(null, document.body)
+	})
+
+	it.each(cases)('should render %s alike and hydrate it in place', (_, h, html) => {
+
+		expect(render(h)).toBe(html)
+
+		document.body.innerHTML = html
+
+		const markup = document.body.innerHTML, nodes = [...document.body.querySelectorAll('*')]
+
+		dom(h, document.body)
+
+		expect(document.body.innerHTML).toBe(markup)
+		expect([...document.body.querySelectorAll('*')].filter((node, i) => node != nodes[i])).toEqual([])
+
+		dom(null, document.body)
+		dom(h, document.body)
+
+		expect(document.body.innerHTML).toBe(markup)
+	})
+})
 
 describe('render', () => {
 
@@ -34,44 +166,6 @@ describe('render', () => {
 		expect(render(jsx('keygen', {}))).toBe('<keygen>')
 	})
 
-	it('should render simple elements', () => {
-
-		const html = render(<div>Hello, World!</div>)
-
-		expect(html).toBe('<div>Hello, World!</div>')
-	})
-
-	it('should render nested elements', () => {
-
-		const html = render(
-			<div>
-				<h1>Title</h1>
-				<p>Paragraph</p>
-			</div>
-		)
-
-		expect(html).toBe('<div><h1>Title</h1><p>Paragraph</p></div>')
-	})
-
-	it('should render fragments', () => {
-
-		const html = render(
-			<>
-				<div>First</div>
-				<div>Second</div>
-			</>
-		)
-
-		expect(html).toBe('<div>First</div><div>Second</div>')
-	})
-
-	it('should handle boolean attributes', () => {
-
-		const html = render(<input type="checkbox" checked disabled />)
-
-		expect(html).toBe('<input type="checkbox" checked disabled>')
-	})
-
 	it('should escape attribute values', () => {
 
 		const html = render(<div data-text="<script>alert('XSS')</script>">Safe</div>)
@@ -95,65 +189,13 @@ describe('render', () => {
 		expect(render(Symbol('x'))).toBe('Symbol(x)')
 	})
 
-	it('should render forged vnode-shaped objects as escaped text', () => {
-
-		const html = render({ nodeName: 'img', src: 'x', onerror: 'alert(1)' })
-
-		expect(html).toBe('[object Object]')
-	})
-
-	it('should not treat inherited nodeName properties as vnodes', () => {
-
-		const html = render(Object.assign(Object.create({ nodeName: 'img' }), {
-			src: 'x',
-			onerror: 'alert(1)',
-		}))
-
-		expect(html).toBe('[object Object]')
-	})
-
-	it('should not treat copied or inherited vnode markers as vnodes', () => {
-
-		const vnode = jsx('img', { src: 'x', onerror: 'alert(1)' })
-
-		expect(render({ ...vnode })).toBe('[object Object]')
-		expect(render(Object.create(vnode))).toBe('[object Object]')
-	})
-
 	it('should not emit unsafe tag or attribute names', () => {
 
 		expect(render(jsx('img', { src: 'x', ['onerror=alert(1)']: true }))).toBe('<img src="x">')
 		expect(render(jsx('div><script>alert(1)</script><div', { children: 'safe text' }))).toBe('<div>safe text</div>')
 	})
 
-	it('should not serialize inherited vnode attributes', () => {
-
-		const html = render(jsx('input', Object.assign(Object.create({
-			autofocus: true,
-			onfocus: 'alert(1)',
-		}), {
-			type: 'text',
-		})))
-
-		expect(html).toBe('<input type="text">')
-	})
-
-	it('should not copy inherited attr: args on stateful components', () => {
-
-		const Component: Stateful = function* () {
-			while (true) yield <span>safe</span>
-		}
-
-		const args = Object.create({ 'attr:onmouseover': 'alert(1)' })
-
-		expect(render(jsx(Component, args))).toBe('<div><span>safe</span></div>')
-	})
-
 	it('should not copy polluted Object.prototype attrs onto stateful components', () => {
-
-		const Component: Stateful = function* () {
-			while (true) yield <span>safe</span>
-		}
 
 		Object.defineProperty(Object.prototype, 'attr:onmouseover', {
 			configurable: true,
@@ -163,188 +205,13 @@ describe('render', () => {
 		})
 
 		try {
-			expect(render(<Component />)).toBe('<div><span>safe</span></div>')
+			expect(render(<Safe />)).toBe('<div><span>safe</span></div>')
 		} finally {
 			delete (Object.prototype as Record<string, unknown>)['attr:onmouseover']
 		}
 	})
-})
 
-describe('components', () => {
-
-	it('should render components with attrs and children', () => {
-
-		const Simple = ({ name, children }: { name: string, children: Children }) => (
-			<div>
-				Hello {name},<br /> and {children}!
-			</div>
-		)
-
-		const html = render(<Simple name="world">all who inhabit it</Simple>)
-
-		expect(html).toBe('<div>Hello world,<br> and all who inhabit it!</div>')
-	})
-
-	it('should render nested components', () => {
-
-		const Child = () => <span>Child</span>
-		const Parent = () => <div><Child /></div>
-
-		const html = render(<Parent />)
-
-		expect(html).toBe('<div><span>Child</span></div>')
-	})
-
-	it('should handle conditional rendering', () => {
-
-		const ConditionalComponent = ({ showExtra }: { showExtra: boolean }) => (
-			<div>
-				<p>Always shown</p>
-				{showExtra && <p>Extra content</p>}
-			</div>
-		)
-
-		const htmlWithExtra = render(<ConditionalComponent showExtra={true} />)
-
-		expect(htmlWithExtra).toBe('<div><p>Always shown</p><p>Extra content</p></div>')
-
-		const htmlWithoutExtra = render(<ConditionalComponent showExtra={false} />)
-
-		expect(htmlWithoutExtra).toBe('<div><p>Always shown</p></div>')
-	})
-
-	it('should render lists', () => {
-
-		const List = ({ items }: { items: string[] }) => (
-			<ul>
-				{items.map(item => <li key={item}>{item}</li>)}
-			</ul>
-		)
-
-		const html = render(<List items={['Apple', 'Banana', 'Cherry']} />)
-
-		expect(html).toBe('<ul><li>Apple</li><li>Banana</li><li>Cherry</li></ul>')
-	})
-
-	it('should not render set: prefixed attributes', () => {
-
-		const ButtonComponent = () => (
-			<button
-				set:onclick={() => console.log('Clicked')}
-				set:disabled={false}
-			>
-				Click me
-			</button>
-		)
-
-		const html = render(<ButtonComponent />)
-
-		expect(html).toBe('<button>Click me</button>')
-	})
-
-	it('should render normal attributes but not set: prefixed ones', () => {
-
-		const MixedAttributesComponent = () => (
-			<div
-				id="test-div"
-				class="test-class"
-				set:textContent="This should not appear"
-				data-test="This should appear"
-				set:hidden={false}
-			>
-				Visible Content
-			</div>
-		)
-
-		const html = render(<MixedAttributesComponent />)
-
-		expect(html).toBe('<div id="test-div" class="test-class" data-test="This should appear">Visible Content</div>')
-	})
-
-	it('should handle components with set: attributes in children', () => {
-
-		const ChildComponent = () => (
-			<button set:onclick={() => console.log('Child clicked')}>
-				Child Button
-			</button>
-		)
-
-		const ParentComponent = () => (
-			<div set:onmouseover={() => console.log('Parent hovered')}>
-				<ChildComponent />
-			</div>
-		)
-
-		const html = render(<ParentComponent />)
-
-		expect(html).toBe('<div><button>Child Button</button></div>')
-	})
-
-	it('should handle void elements correctly', () => {
-
-		const VoidElements = () => (
-			<div>
-				<input type="text" />
-				<br />
-				<img src="image.jpg" alt="An image" />
-				<hr />
-			</div>
-		)
-
-		const html = render(<VoidElements />)
-
-		expect(html).toBe('<div><input type="text"><br><img src="image.jpg" alt="An image"><hr></div>')
-	})
-
-	it('should handle numeric and boolean attrs values', () => {
-
-		const NumberAttrs = () => (
-			<div>
-				<input type="number" value={42} min={0} max={100} />
-				<progress value={0.5}></progress>
-			</div>
-		)
-
-		const html = render(<NumberAttrs />)
-
-		expect(html).toBe('<div><input type="number" value="42" min="0" max="100"><progress value="0.5"></progress></div>')
-	})
-
-	it('should handle undefined and null children', () => {
-
-		const NullableContent = ({ showContent }: { showContent: boolean }) => (
-			<div>
-				<h1>Title</h1>
-				{showContent ? <p>Content</p> : null}
-				{undefined}
-			</div>
-		)
-
-		const htmlWithContent = render(<NullableContent showContent={true} />)
-
-		expect(htmlWithContent).toBe('<div><h1>Title</h1><p>Content</p></div>')
-
-		const htmlWithoutContent = render(<NullableContent showContent={false} />)
-
-		expect(htmlWithoutContent).toBe('<div><h1>Title</h1></div>')
-	})
-
-	it('should render a stateful component with attrs and children', () => {
-
-		const Component: Stateful<{ name: string, children: Children }> = function* () {
-			for (const { name, children } of this) yield (
-				<div>
-					Hello {name},<br /> and {children}!
-				</div>
-			)
-		}
-
-		const html = render(<Component name="world">you</Component>)
-
-		expect(html).toBe('<div><div>Hello world,<br> and you!</div></div>')
-	})
-
-	it('should properly use generator function', () => {
+	it('should run a stateful component once and finish it', () => {
 
 		const init = vi.fn()
 		const loop = vi.fn()
@@ -370,269 +237,6 @@ describe('components', () => {
 		expect(init).toHaveBeenCalledTimes(1)
 		expect(loop).toHaveBeenCalledTimes(1)
 		expect(end).toHaveBeenCalledTimes(1)
-	})
-
-	it('should catch errors from children', () => {
-
-		const Thrower = () => {
-			throw new Error('test')
-		}
-
-		function* Child() {
-			while (true) yield <Thrower />
-		}
-
-		function* Parent() {
-			while (true) {
-				try {
-					yield <Child />
-				} catch (e) {
-					yield <div>{e instanceof Error ? e.message : String(e)}</div>
-				}
-			}
-		}
-
-		const html = render(<Parent attr:class="parent" />)
-
-		expect(html).toBe('<div class="parent"><div>test</div></div>')
-	})
-})
-
-describe('context', () => {
-
-	it('should render with default context value', () => {
-
-		const ThemeContext = context('light')
-
-		const ThemedButton: Stateful = function* () {
-			while (true) {
-				const theme = ThemeContext()
-				yield <button class={`theme-${theme}`}>Click me</button>
-			}
-		}
-
-		const html = render(<ThemedButton />)
-
-		expect(html).toBe('<div><button class="theme-light">Click me</button></div>')
-	})
-
-	it('should render with set context value', () => {
-
-		const UserContext = context('Guest')
-
-		const Greeting: Stateful = function* () {
-			while (true) {
-				const user = UserContext()
-				yield <h1>Welcome, {user}!</h1>
-			}
-		}
-
-		const App: Stateful = function* () {
-			UserContext('John')
-			while (true) yield <Greeting />
-		}
-
-		const html = render(<App />)
-
-		expect(html).toBe('<div><div><h1>Welcome, John!</h1></div></div>')
-	})
-
-	it('should handle multiple contexts', () => {
-
-		const ThemeContext = context('light')
-		const LanguageContext = context('en')
-
-		const MultiContextComponent: Stateful = function* () {
-			while (true) {
-				const theme = ThemeContext()
-				const lang = LanguageContext()
-				yield <div class={`theme-${theme}`}>{lang === 'en' ? 'Hello' : 'Bonjour'}</div>
-			}
-		}
-
-		const App: Stateful = function* () {
-			ThemeContext('dark')
-			LanguageContext('fr')
-			while (true) yield <MultiContextComponent />
-		}
-
-		const html = render(<App />)
-
-		expect(html).toBe('<div><div><div class="theme-dark">Bonjour</div></div></div>')
-	})
-
-	it('should propagate context through nested components', () => {
-
-		const ColorContext = context('black')
-
-		const DeepChild: Stateful = function* () {
-			while (true) {
-				const color = ColorContext()
-				yield <span style={`color: ${color}`}>Nested Content</span>
-			}
-		}
-
-		const MiddleComponent = () => <div><DeepChild /></div>
-
-		const ParentComponent: Stateful = function* () {
-			ColorContext('blue')
-			while (true) yield <MiddleComponent />
-		}
-
-		const html = render(<ParentComponent />)
-
-		expect(html).toBe('<div><div><div><span style="color: blue">Nested Content</span></div></div></div>')
-	})
-
-	it('should use custom host element', () => {
-
-		const CustomContext = context('default')
-
-		const CustomComponent: Stateful<{}, 'section'> = function* () {
-			while (true) {
-				const value = CustomContext()
-				yield <p>{value}</p>
-			}
-		}
-		CustomComponent.is = 'section'
-
-		const html = render(<CustomComponent />)
-
-		expect(html).toBe('<section><p>default</p></section>')
-	})
-
-	it('should handle complex nested structure with multiple contexts', () => {
-
-		const ThemeContext = context('light')
-		const UserContext = context('Anonymous')
-		const LanguageContext = context('en')
-
-		const Header: Stateful = function* () {
-			while (true) {
-				const theme = ThemeContext()
-				const lang = LanguageContext()
-				yield <header class={`theme-${theme}`}>{lang === 'en' ? 'Welcome' : 'Bienvenue'}</header>
-			}
-		}
-
-		const Content: Stateful = function* () {
-			while (true) {
-				const user = UserContext()
-				const lang = LanguageContext()
-				yield <main>{lang === 'en' ? `Hello, ${user}!` : `Bonjour, ${user}!`}</main>
-			}
-		}
-
-		const Footer: Stateful = function* () {
-			while (true) {
-				const theme = ThemeContext()
-				yield <footer class={`theme-${theme}`}>© 2024</footer>
-			}
-		}
-
-		const App: Stateful = function* () {
-			ThemeContext('dark')
-			UserContext('Alice')
-			LanguageContext('fr')
-			while (true) yield (
-				<>
-					<Header />
-					<Content />
-					<Footer />
-				</>
-			)
-		}
-
-		const html = render(<App />)
-
-		expect(html).toBe('<div><div><header class="theme-dark">Bienvenue</header></div><div><main>Bonjour, Alice!</main></div><div><footer class="theme-dark">© 2024</footer></div></div>')
-	})
-
-	it('should access context in a stateless component', () => {
-
-		const ThemeContext = context('light')
-
-		const ThemedButton = () => {
-			const theme = ThemeContext()
-			return <button class={`theme-${theme}`}>Click me</button>
-		}
-
-		const App = () => (
-			<div>
-				<ThemedButton />
-			</div>
-		)
-
-		const html = render(<App />)
-
-		expect(html).toBe('<div><button class="theme-light">Click me</button></div>')
-	})
-
-	it('should handle context updates for stateless components', () => {
-
-		const CountContext = context(0)
-
-		const Counter = () => {
-			const count = CountContext()
-			return <span>Count: {count}</span>
-		}
-
-		const App: Stateful = function* () {
-			CountContext(5)
-			while (true) yield (
-				<>
-					<Counter />
-					<button>Increment</button>
-				</>
-			)
-		}
-
-		const html = render(<App />)
-
-		expect(html).toBe('<div><span>Count: 5</span><button>Increment</button></div>')
-	})
-
-	it('should handle multiple contexts in stateless components', () => {
-
-		const ThemeContext = context('light')
-		const LanguageContext = context('en')
-
-		const ThemedMultiLingualButton = () => {
-			const theme = ThemeContext()
-			const lang = LanguageContext()
-			return <button class={`theme-${theme}`}>{lang === 'en' ? 'Click me' : 'Cliquez-moi'}</button>
-		}
-
-		const App: Stateful = function* () {
-			ThemeContext('dark')
-			LanguageContext('fr')
-			while (true) yield <ThemedMultiLingualButton />
-		}
-
-		const html = render(<App />)
-
-		expect(html).toBe('<div><button class="theme-dark">Cliquez-moi</button></div>')
-	})
-
-	it('should propagate context through nested stateless components', () => {
-
-		const ColorContext = context('blue')
-
-		const GrandChild = () => {
-			const color = ColorContext()
-			return <span style={`color: ${color}`}>Text</span>
-		}
-
-		const Child = () => <div><GrandChild /></div>
-
-		const Parent: Stateful = function* () {
-			ColorContext('red')
-			while (true) yield <Child />
-		}
-
-		const html = render(<Parent />)
-
-		expect(html).toBe('<div><div><span style="color: red">Text</span></div></div>')
 	})
 
 	it('should restore the current host after each component and leave none after a render', () => {
@@ -666,7 +270,7 @@ describe('context', () => {
 		expect(render(<Reader />)).toBe('<span>fallback</span>')
 	})
 
-	it('should provide this.signal during SSR', () => {
+	it('should provide an aborted this.signal after SSR', () => {
 
 		let signal: AbortSignal | null = null
 

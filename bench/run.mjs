@@ -38,13 +38,13 @@ const subjects = {
 }
 const actions = {
 	create: ['clear', '#run', 1000],
-	replace: ['run', '#run', 1000],
+	replace: ['create', '#run', 1000],
 	runlots: ['clear', '#runlots', 10000],
 	add: ['runlots', '#add', 11000],
 	update: ['runlots', '#update', 10000],
-	select: ['run', 'tbody tr:nth-child(500) td:nth-child(2) a', 1000, 1],
-	swap: ['run', '#swaprows', 1000],
-	remove: ['run', 'tbody tr:nth-child(500) td:nth-child(3) a', 999],
+	select: ['create', 'tbody tr:nth-child(500) td:nth-child(2) a', 1000, 1],
+	swap: ['create', '#swaprows', 1000],
+	remove: ['create', 'tbody tr:nth-child(500) td:nth-child(3) a', 999],
 	clear: ['runlots', '#clear', 0],
 }
 const svelte = {
@@ -125,8 +125,10 @@ async function bench(browser, subject) {
 
 		if (!action) throw Error(`Unknown op ${id}`)
 
+		const [, reset, rows] = actions[action[0]]
+
 		for (let i = 0; i < warmups + samples; i++) {
-			await setup(page, action[0])
+			await click(page, reset, rows)
 			const value = await click(page, action[1], action[2], action[3])
 			if (i >= warmups) row.push(value)
 		}
@@ -137,12 +139,6 @@ async function bench(browser, subject) {
 	await page.close()
 
 	return { id: subject.id, errors, values }
-}
-
-async function setup(page, name) {
-	if (name == 'clear') await click(page, '#clear', 0)
-	else if (name == 'run') await click(page, '#run', 1000)
-	else if (name == 'runlots') await click(page, '#runlots', 10000)
 }
 
 function click(page, selector, rows, selected = 0) {
@@ -184,10 +180,11 @@ function click(page, selector, rows, selected = 0) {
 function serve() {
 	const server = createServer(async (request, response) => {
 		const url = new URL(request.url, `http://${request.headers.host}`)
-		const asset = url.pathname == '/style.css' ? path.join(dir, 'style.css') : url.pathname.startsWith('/assets/') && safe(out, url.pathname.slice(8))
+		const script = ready.find(subject => url.pathname == `/assets/${subject.id}.js`)
 		const subject = ready.find(subject => url.pathname == `/${subject.id}`)
 
-		if (asset) return send(response, asset)
+		if (url.pathname == '/style.css') return send(response, path.join(dir, 'style.css'))
+		if (script) return send(response, path.join(out, `${script.id}.js`))
 		if (subject) return end(response, 200, 'text/html', page(subject))
 		end(response, url.pathname == '/favicon.ico' ? 204 : 404, 'text/plain', '')
 	})
@@ -205,12 +202,6 @@ async function send(response, file) {
 	} catch {
 		end(response, 404, 'text/plain', '')
 	}
-}
-
-function safe(base, file) {
-	file = path.resolve(base, file)
-
-	return path.relative(base, file).startsWith('..') ? null : file
 }
 
 function report(results) {

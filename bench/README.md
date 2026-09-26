@@ -12,45 +12,45 @@ Install benchmark dependencies separately from Ajo's package dependencies:
 pnpm --dir bench install
 ```
 
-The benchmark uses `playwright-core` and launches the system Chrome channel by default. Override when needed:
+The benchmark uses `playwright-core` and launches the system Chrome channel by default. Set one of these when needed:
 
 ```sh
-$env:PLAYWRIGHT_CHANNEL="msedge"
-$env:PLAYWRIGHT_EXECUTABLE="C:\path\to\chrome.exe"
+PLAYWRIGHT_CHANNEL=msedge pnpm bench --ajo
+PLAYWRIGHT_EXECUTABLE=/path/to/chrome pnpm bench --ajo
+PLAYWRIGHT_CHANNEL=bundled pnpm bench --ajo
 ```
+
+`bundled` launches the Chromium build that Playwright manages, installed with `pnpm --dir bench exec playwright-core install chromium`.
 
 ## Usage
 
-Quick smoke run:
-
-```sh
-pnpm bench:quick
-```
+`pnpm bench` is the one entry; flags pass through to `run.mjs`.
 
 Fast Ajo feedback loop:
 
 ```sh
-pnpm bench:ajo
+pnpm bench --ajo
 ```
 
-Use `pnpm --dir bench bench:ajo -- --samples 5 --warmups 1` when a change needs a less noisy read.
+Add `--samples 5 --warmups 1` when a change needs a less noisy read.
 
-Full default run:
+Quick smoke run:
+
+```sh
+pnpm bench --quick
+```
+
+Full default run, then one with more samples:
 
 ```sh
 pnpm bench
-```
-
-Full run with more samples:
-
-```sh
-pnpm bench -- --samples 9 --warmups 2
+pnpm bench --samples 9 --warmups 2
 ```
 
 Run a narrower set:
 
 ```sh
-pnpm bench -- --frameworks ajo,vanilla,solid --ops create,update,select,swap,remove,clear
+pnpm bench --frameworks ajo,vanilla,solid --ops create,update,select,swap,remove,clear
 ```
 
 ## Subjects
