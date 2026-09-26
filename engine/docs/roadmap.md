@@ -40,7 +40,7 @@ closeouts. A completed investigation may have correctly resulted in no code.
 | Engine distribution channel | Owner decision at the first external consumer | Choose a channel for the reviewed matching bundle, document provenance and the full consumer workflow; publication requires separate authorization |
 | Build-host toolchain experiments | Deferred candidate, not a Bun-runtime migration | Compare ordinary ESM output against real kit artifacts, resolution, source maps and engine acceptance before adoption |
 | Parserless test262 admission | New language/app need or vendor change | Metadata-exact admission, written exclusions and zero unexpected outcomes; no mocks or broad skip rules |
-| Real upstream-tag update rehearsal | A selected upstream update | Keep vendor-verbatim, rebase narrow patches and run pin/reseal, conformance, sanitizer, consumer and target gates; the existing synthetic rehearsal is not this proof |
+| Real upstream-tag update rehearsal | A selected upstream update | Keep vendor-verbatim, rebase narrow patches until `build.sh` applies them with zero fuzz, and run pin/reseal, conformance, sanitizer, consumer and target gates |
 | Security residuals | A concrete consumer need or an appropriate linked primitive | Address the limits in security.md without weakening verification or adding disproportionate native machinery |
 
 Team ownership, developer deploy flows, host projections and publishing
@@ -50,8 +50,8 @@ roadmap or introduce Node production parity.
 
 ## Do not restart without new evidence
 
-PGO is tooling, not the adopted production build. Reconsider only after a
-measured serving win without footprint regression on fresh profiles.
+PGO is not adopted. Reconsider only after a measured serving win without
+footprint regression on fresh profiles.
 
 Feature cuts require app scans and integration tests to establish absence;
 uncertainty blocks them. Large serialized modules, reserved stacks or static

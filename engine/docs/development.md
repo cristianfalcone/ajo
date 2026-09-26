@@ -74,10 +74,12 @@ sh scripts/builder.sh run "$BUILDER" sh -ec '
 '
 ```
 
-`regress.sh` includes the surface check. `build.sh` profiles are `release`,
-`static`, `compiler`, `engine`, `test262` and `all` (default). `engine` builds
-its precompiler but not the standalone app compiler. Use `all` for a fresh
-matching pair and all gate tools. The shipped runtime is
+`regress.sh` includes the surface check. `build.sh` applies the patch stack
+with zero fuzz and fails on any hunk that does not match exactly. Its profiles
+are `release`, `compiler`, `engine`, `test262`, `all` (default, all four) and
+`static`, the upstream static `qjs` for size comparison, built only on request.
+`engine` builds its precompiler but not the standalone app compiler. Use `all`
+for a fresh matching pair and all gate tools. The shipped runtime is
 `STATE/work/bin/ajo-engine-stripped`.
 
 Inside Flatpak, invoke the same command on the host, using absolute paths
@@ -181,11 +183,14 @@ Refreshing the lock is a reviewed dependency change, followed by fresh
 provisioning and the applicable gates; it is not part of an ordinary build.
 
 The default wrapper supports the standard build, regression, conformance and
-packaging commands above. PGO, corpus measurements, consumer harnesses and the
-upstream rehearsal need additional prepared inputs and mounts. Their `AJO_*`
-path overrides remain available, but sibling repositories are not mounted by
-this wrapper. PGO also needs matching Clang/LLVM tools absent from this lock.
-Use a separately prepared dedicated environment for those optional workflows.
+packaging commands above. `scripts/corpus.sh <new-directory>` reseals the
+ajo-kit demo and ajo-server admin staging graphs with the built compiler and
+records smaps attribution, reconciled against `smaps_rollup`, at ready, first
+SSR, fifty SSR and idle settle for three runs of each. It needs the sibling
+descriptors and admin fixtures (`AJO_DEMO_DESCRIPTOR`, `AJO_ADMIN_DESCRIPTOR`,
+`AJO_ADMIN_FIXTURES`) and a writable `/ajo`, which this wrapper does not
+provide; consumer harnesses have the same needs. Run them in a separately
+prepared dedicated environment.
 
 ## What each check proves
 

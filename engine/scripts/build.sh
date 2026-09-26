@@ -2,7 +2,8 @@
 # Build the vendor engine in the canonical Alpine 3.24.1 builder.
 # Usage: scripts/build.sh [release|static|compiler|engine|test262|all]
 # Copies vendor + patches to the builder's native fs, applies the patch stack,
-# then builds the requested profile(s). Outputs stay in /root/ajo.
+# then builds the requested profile(s). Outputs stay in /root/ajo. `static` is
+# the upstream static qjs for size comparison and is not part of `all`.
 set -eu
 LC_ALL=C
 REPO=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
@@ -21,7 +22,7 @@ cp -r "$REPO/vendor/quickjs/." "$WORK/src"
 for p in "$REPO"/patches/*.patch; do
 	[ -e "$p" ] || break
 	echo "[ajo] applying $(basename "$p")"
-	patch -d "$WORK/src" -p1 -s < "$p"
+	patch --batch --forward --fuzz=0 -d "$WORK/src" -p1 -s < "$p"
 done
 
 cd "$WORK/src"
@@ -48,7 +49,7 @@ if [ "$PROFILE" = compiler ] || [ "$PROFILE" = all ]; then
 	echo "[ajo] compiler: $WORK/bin/ajo-engine-compiler ($(stat -c %s "$WORK/bin/ajo-engine-compiler") bytes)"
 fi
 
-if [ "$PROFILE" = static ] || [ "$PROFILE" = all ]; then
+if [ "$PROFILE" = static ]; then
 	echo "[ajo] building static (MinSizeRel + LTO)"
 	cmake -B "$WORK/build-static" -G Ninja -DCMAKE_BUILD_TYPE=MinSizeRel \
 		-DQJS_BUILD_CLI_STATIC=ON -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON \
