@@ -20,21 +20,7 @@ const notes = await loadNotes()           // your data access
 
 const html = toHTML(<Journal notes={notes} />) // a string of HTML, ready to send`} />
     <p>
-      <code>html(children, emit)</code> produces the same markup in pieces, calling <code>emit</code> with each chunk in
-      document order, so you can write to a response as the tree is walked.
-    </p>
-    <Code lang="tsx" title="server/page.tsx" code={`import { html } from 'ajo/html'
-import { Journal, type Note } from '../src/journal'
-
-export function write(res: { write(chunk: string): void }, notes: Note[]) {
-  res.write('<!DOCTYPE html><html lang="en"><body><div id="root">')
-  html(<Journal notes={notes} />, chunk => res.write(chunk))
-  res.write('</div><script type="module" src="/main.js"></script></body></html>')
-}`} />
-    <p>
-      Both functions are synchronous. Plain elements and text are emitted as they are reached; a stateful component’s
-      markup is collected and emitted in one piece when it finishes, so an error it catches can replace its partial
-      output. Nothing waits for promises: load data first and pass it in as args.
+      Rendering is synchronous and nothing waits for promises: load data first and pass it in as args.
     </p>
 
     <H2 id="stateful">Stateful components on the server</H2>
@@ -106,7 +92,7 @@ export const Draft: Stateful = function* () {
         [<><code>false</code>, <code>null</code> or <code>undefined</code></>, 'The attribute is left out.'],
         [<><code>key</code>, <code>memo</code>, <code>skip</code>, <code>ref</code> and every <code>set:</code> name</>, <>Not rendered. Event handlers, <code>set:value</code> and <code>set:innerHTML</code> leave no trace in the HTML.</>],
         ['An attribute name with whitespace, quotes, /, >, = or control characters', 'Dropped.'],
-        [<>A tag name that does not match <code>{'^[A-Za-z][\\w:.-]*$'}</code></>, <>Replaced with <code>defaults.tag</code> from <code>ajo/html</code>.</>],
+        [<>A tag name that does not match <code>{'^[A-Za-z][\\w:.-]*$'}</code></>, <>Replaced with <code>defaults.tag</code> from <code>ajo</code>.</>],
         [<>Void elements, such as <code>input</code>, <code>img</code> and <code>br</code></>, 'No closing tag; children are ignored.'],
         ['A plain object that was not created by JSX', <>Rendered as escaped text, such as <code>[object Object]</code>, never as an element.</>],
         [<>Children of an element with <code>skip</code></>, 'Rendered. In the browser, Ajo then leaves them as they are.'],
@@ -118,7 +104,7 @@ export const Draft: Stateful = function* () {
       Content inserted with <code>set:innerHTML</code> is not in the server HTML either.
     </p>
     <p>
-      The void elements are <code>area</code>, <code>base</code>, <code>br</code>, <code>col</code>, <code>command</code>, <code>embed</code>, <code>hr</code>, <code>img</code>, <code>input</code>, <code>keygen</code>, <code>link</code>, <code>meta</code>, <code>param</code>, <code>source</code>, <code>track</code> and <code>wbr</code>.
+      The void elements are <code>area</code>, <code>base</code>, <code>br</code>, <code>col</code>, <code>embed</code>, <code>hr</code>, <code>img</code>, <code>input</code>, <code>keygen</code>, <code>link</code>, <code>meta</code>, <code>param</code>, <code>source</code>, <code>track</code> and <code>wbr</code>.
     </p>
 
     <H2 id="hydration">Take over in the browser</H2>
@@ -160,7 +146,7 @@ render(<Journal notes={notes} />, document.getElementById('root')!)`} />
     <Cards items={[
       ['/docs/kit/routing', 'Routing', 'Pages and layouts, rendered on the server and continued in the browser.'],
       ['/docs/ajo/lifecycle', 'Lifecycle', 'Signals and cleanup, which server rendering runs once.'],
-      ['/docs/ajo/api#html', 'API reference', 'render(), html() and defaults from ajo/html.'],
+      ['/docs/ajo/api#html', 'API reference', 'render() from ajo/html.'],
     ]} />
 
     <Source href="https://github.com/cristianfalcone/ajo/blob/main/README.md" />

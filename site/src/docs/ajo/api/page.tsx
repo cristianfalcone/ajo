@@ -3,8 +3,8 @@ import { Cards, Code, H2, H3, Note, Source, Table } from '../../ui'
 export default () => (
   <>
     <p>
-      This page lists every export declared in the TypeScript definitions of the <code>ajo</code> package, version 0.1.35,
-      with its signature. The entry points are <code>ajo</code>, <code>ajo/context</code>, <code>ajo/html</code> and the JSX
+      This page lists every export declared in the TypeScript definitions of the <code>ajo</code> package, with its
+      signature. The entry points are <code>ajo</code>, <code>ajo/context</code>, <code>ajo/html</code> and the JSX
       runtime, <code>ajo/jsx-runtime</code> with its twin <code>ajo/jsx-dev-runtime</code>. Types are imported from <code>ajo</code> with <code>import type</code>.
     </p>
 
@@ -18,14 +18,9 @@ export default () => (
           <>Reconciles the children of <code>el</code> with <code>h</code>, from <code>child</code> (default: <code>el.firstChild</code>) up to, but not including, <code>ref</code> (default: the end). Nodes outside that range are not touched.</>,
         ],
         [
-          <code>stateful</code>,
-          <code>{'stateful<TArgs extends Args, TTag extends string = DefaultTag>(fn: (this: Host<ElementType<TTag>, TArgs>, args: TArgs) => Iterator<Children>, is?: TTag): Stateful<TArgs, TTag>'}</code>,
-          <>Sets <code>fn.is</code> when a tag is given and returns <code>fn</code> itself, typed so that <code>this</code> is the host of that tag.</>,
-        ],
-        [
           <code>defaults</code>,
           <code>{'{ tag: string }'}</code>,
-          <>The host tag for stateful components without <code>is</code>. Starts as <code>'div'</code>.</>,
+          <>The host tag for stateful components without <code>is</code>, in the browser and on the server, where it also replaces an invalid tag name. Starts as <code>'div'</code>.</>,
         ],
       ]}
     />
@@ -35,15 +30,13 @@ export default () => (
     </p>
     <H3 id="default-tag">Changing the default host tag</H3>
     <p>
-      The browser and server renderers each read their own <code>defaults</code>, so change both, before rendering. To make
+      The browser and server renderers read the same <code>defaults</code>, so set it once, before rendering. To make
       the types follow, augment the <code>Defaults</code> interface; <code>Stateful</code> then types <code>this</code> with the new
       element by default.
     </p>
     <Code lang="ts" title="src/defaults.ts" code={`import { defaults } from 'ajo'
-import { defaults as serverDefaults } from 'ajo/html'
 
 defaults.tag = 'section'
-serverDefaults.tag = 'section'
 
 declare module 'ajo' {
   interface Defaults { tag: 'section' }
@@ -75,12 +68,10 @@ declare module 'ajo' {
       head={['Export', 'Signature', 'Description']}
       rows={[
         [<code>render</code>, <code>{'render(h: Children): string'}</code>, 'Renders to an HTML string.'],
-        [<code>html</code>, <code>{'html(h: Children, emit: (chunk: string) => void): void'}</code>, <>Renders to HTML chunks, calling <code>emit</code> with each one in document order.</>],
-        [<code>defaults</code>, <code>{'{ tag: string }'}</code>, <>The host tag for stateful components during server rendering, and the tag that replaces an invalid tag name. Starts as <code>'div'</code>.</>],
       ]}
     />
     <p>
-      Both functions are synchronous. Stateful components run once and are finished right after;
+      <code>render</code> is synchronous. Stateful components run once and are finished right after;
       see <a href="/docs/ajo/server-rendering">Server rendering</a> for the output rules.
     </p>
 
@@ -134,7 +125,6 @@ jsx('button', { class: 'save', children: 'Save' }) // the same as <button class=
       rows={[
         [<code>is</code>, <code>TTag</code>, <>The host tag. Optional when <code>TTag</code> is the default tag, required otherwise.</>],
         [<code>attrs</code>, <code>{'Partial<PropertySetter<TTag> & CommonAttrs> & Args'}</code>, <>Default host attributes and <code>set:</code> properties. An <code>attr:</code> value written in JSX replaces the default of the same name.</>],
-        [<code>args</code>, <code>{'Partial<TArgs>'}</code>, 'Default args, overridden by the args written in JSX.'],
       ]}
     />
 
@@ -160,7 +150,7 @@ jsx('button', { class: 'save', children: 'Save' }) // the same as <button class=
       head={['Type', 'Definition']}
       rows={[
         [<code>{'Stateless<TArgs = {}>'}</code>, <code>{'(args: TArgs) => Children'}</code>],
-        [<code>{'Stateful<TArgs = {}, TTag = DefaultTag>'}</code>, <>A function with <code>{'this: Host<ElementType<TTag>, TArgs>'}</code> that takes <code>TArgs</code> and returns <code>{'Iterator<Children>'}</code>, plus <code>is</code>, <code>attrs</code> and <code>args</code>.</>],
+        [<code>{'Stateful<TArgs = {}, TTag = DefaultTag>'}</code>, <>A function with <code>{'this: Host<ElementType<TTag>, TArgs>'}</code> that takes <code>TArgs</code> and returns <code>{'Iterator<Children>'}</code>, plus <code>is</code> and <code>attrs</code>.</>],
         [<code>{'Component<TArgs = {}>'}</code>, <code>{'Stateless<TArgs> | Stateful<TArgs>'}</code>],
         [<code>{'Host<TElement = HTMLElement, TArgs = Args>'}</code>, <>The element type combined with the host members above. Written for <a href="/docs/ajo/cloves#host-type">cloves</a>.</>],
         [<code>{'WithChildren<T = {}>'}</code>, <><code>T</code> with an optional <code>children</code>.</>],

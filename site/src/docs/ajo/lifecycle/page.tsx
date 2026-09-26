@@ -154,9 +154,8 @@ export const Boundary: Stateful<WithChildren> = function* () {
       than <code>this.next()</code>.
     </p>
     <p>
-      When an error passes through a stateful component that does not catch it, Ajo hands it to the next ancestor as a
-      new <code>Error</code> with the same message, and the error it replaces as its <code>cause</code>.
-      Check <code>error.cause</code> if you look for a specific error class. When no component catches the error, it is thrown
+      When an error passes through a stateful component that does not catch it, Ajo hands the same value to the next
+      ancestor, so a boundary receives the original error, with its class and fields. When no component catches it, it is thrown
       from the call that started the render: <code>render()</code>, <code>this.next()</code> or the event handler that called
       it. An error thrown by a <code>finally</code> block while its component is removed also goes to the nearest
       boundary above it; the component still ends and its signal still aborts.

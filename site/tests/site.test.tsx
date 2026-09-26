@@ -194,6 +194,10 @@ test('versions, statuses and chapter facts come from the platform registry', asy
     for (const [term, text] of tech.features.slice(0, 3)) assert.ok(landing.includes(`<dt>${term}</dt><dd>${text}</dd>`), term)
   }
   assert.ok(landing.includes(technologies[3].example.title), 'the server chapter shows the server example')
+  const ajo = packages.find(item => item.name === 'ajo')!, version = ajo.version
+  ajo.version = '9.9.9'
+  try { assert.ok(render(<Home />).includes('browser runtime, ajo 9.9.9,'), 'the landing names the registry version') }
+  finally { ajo.version = version }
 })
 
 test('code is highlighted without losing or reordering a character', () => {

@@ -21,7 +21,7 @@ export default () => (
           <Lanterns attr:class="demo-lanterns" />
         </div>
         <Code code={lanterns} lang="tsx" title="lanterns.tsx" />
-        <figcaption class="demo-note">This component is the one rendered above, imported from the site’s own source. Its browser runtime, ajo 0.1.35, is 4.5 KB minified.</figcaption>
+        <figcaption class="demo-note">This component is the one rendered above, imported from the site’s own source. Its browser runtime, ajo {packages.find(item => item.name === 'ajo')!.version}, is 4.3 KB minified.</figcaption>
       </figure>
     </Chapter>
     <Chapter tech={kit}>

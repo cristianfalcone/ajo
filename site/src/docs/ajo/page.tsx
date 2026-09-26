@@ -20,9 +20,9 @@ export default () => (
     <Table
       head={['Import', 'Contains']}
       rows={[
-        [<code>ajo</code>, <><code>render</code>, <code>stateful</code>, <code>defaults</code> and the TypeScript types.</>],
+        [<code>ajo</code>, <><code>render</code>, <code>defaults</code> and the TypeScript types.</>],
         [<code>ajo/context</code>, <><code>context</code> and <code>current</code>, for values shared down a tree.</>],
-        [<code>ajo/html</code>, <><code>render</code> and <code>html</code>, which turn components into HTML on a server.</>],
+        [<code>ajo/html</code>, <><code>render</code>, which turns components into HTML on a server.</>],
         [<code>ajo/jsx-runtime</code>, <>The automatic JSX runtime. <code>ajo/jsx-dev-runtime</code> exports the same functions.</>],
       ]}
     />
@@ -31,29 +31,7 @@ export default () => (
     <p>
       Ajo uses the <strong>automatic JSX runtime</strong>: the compiler turns every JSX expression into a call to a
       function it imports from <code>ajo/jsx-runtime</code> on its own. Components never import anything to use JSX.
-      Tell your tools that the JSX import source is <code>ajo</code>.
-    </p>
-    <p>With Vite 8 or newer, which transforms code with Oxc:</p>
-    <Code lang="ts" title="vite.config.ts" code={`import { defineConfig } from 'vite'
-
-export default defineConfig({
-  oxc: {
-    jsx: { importSource: 'ajo' },
-  },
-})`} />
-    <p>With Vite 7 and earlier, which use esbuild:</p>
-    <Code lang="ts" title="vite.config.ts" code={`import { defineConfig } from 'vite'
-
-export default defineConfig({
-  esbuild: {
-    jsx: 'automatic',
-    jsxImportSource: 'ajo',
-  },
-})`} />
-    <p>
-      TypeScript needs the same information to check JSX and to resolve element types in your editor. The
-      value <code>react-jsx</code> is only TypeScript’s name for the automatic runtime mode; the import source decides which
-      library provides it, and nothing here involves React.
+      Tell your tools that the JSX import source is <code>ajo</code>, in <code>tsconfig.json</code>.
     </p>
     <Code lang="json" title="tsconfig.json" code={`{
   "compilerOptions": {
@@ -62,8 +40,15 @@ export default defineConfig({
   }
 }`} />
     <p>
-      Other build tools take the same two settings: <code>jsx</code> set to <code>react-jsx</code> or <code>automatic</code> (the
-      name depends on the tool) and <code>jsxImportSource</code> set to <code>ajo</code>.
+      TypeScript uses it to check JSX and to resolve element types in your editor, and Vite reads it for{' '}
+      <code>.ts</code> and <code>.tsx</code> files. The value <code>react-jsx</code> is only TypeScript’s name for the
+      automatic runtime mode; the import source decides which library provides it, and nothing here involves React.
+    </p>
+    <p>
+      For <code>.jsx</code> files, or Vite projects without a tsconfig,
+      set <code>{"oxc: { jsx: { importSource: 'ajo' } }"}</code> in <code>vite.config.ts</code>. Other build tools take
+      the same two settings: <code>jsx</code> set to <code>react-jsx</code> or <code>automatic</code> (the name depends on
+      the tool) and <code>jsxImportSource</code> set to <code>ajo</code>.
     </p>
     <Note kind="tip" title="Not React">
       <p>

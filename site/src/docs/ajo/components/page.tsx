@@ -153,12 +153,10 @@ const Goal: Stateful<GoalArgs> = function* ({ start }) {
 
     <H2 id="host">The host element</H2>
     <p>
-      Three properties on the generator function configure its host. <code>is</code> picks the tag, <code>attrs</code> sets
-      default host attributes and <code>args</code> sets default args. The <code>stateful()</code> helper
-      sets <code>is</code> and infers the type of <code>this</code> in one step.
+      Two properties on the generator function configure its host: <code>is</code> picks the tag and <code>attrs</code> sets
+      default host attributes. Default args are ordinary destructuring defaults in the loop.
     </p>
     <Code lang="tsx" title="src/notebook.tsx" code={`import type { Stateful } from 'ajo'
-import { stateful } from 'ajo'
 
 type Args = { title: string; limit?: number }
 
@@ -167,13 +165,7 @@ export const Notebook: Stateful<Args, 'section'> = function* () {
 }
 
 Notebook.is = 'section'                  // host tag, default div
-Notebook.attrs = { class: 'notebook' }   // default host attributes
-Notebook.args = { limit: 20 }            // default args
-
-// The same host, without repeating 'section':
-export const Shelf = stateful(function* ({ title }: Args) {
-  while (true) yield <h2>{title}</h2>
-}, 'section')`} />
+Notebook.attrs = { class: 'notebook' }   // default host attributes`} />
     <p>
       <code>{'<Notebook title="Travel" />'}</code> renders <code>{'<section class="notebook"><h2>Travel (latest 20)</h2></section>'}</code>.
       Without <code>is</code>, the host uses <code>defaults.tag</code>, which is <code>div</code>; the <a href="/docs/ajo/api#default-tag">API reference</a> shows
@@ -269,10 +261,10 @@ let timer: ThisParameterType<typeof Timer> | null = null // HTMLTimeElement plus
       </li>
       <li>
         When the type names a host tag other than <code>div</code>, <code>is</code> becomes a required property. Assign it
-        after the function, or use <code>stateful(fn, tag)</code>, which sets it for you.
+        after the function.
       </li>
       <li>
-        Annotate a generator with <code>Stateful</code> or wrap it with <code>stateful()</code> so <code>this</code> is typed.
+        Annotate a generator with <code>Stateful</code> so <code>this</code> is typed.
       </li>
       <li>
         TypeScript narrows <code>let note: Note | null = null</code> to <code>null</code> and does not see assignments made
