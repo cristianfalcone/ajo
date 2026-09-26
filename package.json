@@ -4,35 +4,29 @@
 	"description": "ajo is a JavaScript view library for building user interfaces",
 	"type": "module",
 	"types": "./types.d.ts",
-	"module": "./dist/index.js",
 	"exports": {
 		".": {
-			"react-native": "./index.js",
 			"types": "./types.d.ts",
-			"import": "./dist/index.js"
+			"import": "./index.js"
 		},
 		"./context": {
-			"react-native": "./context.js",
 			"types": "./types.d.ts",
-			"import": "./dist/context.js"
+			"import": "./context.js"
 		},
 		"./html": {
 			"types": "./types.d.ts",
-			"import": "./dist/html.js"
+			"import": "./html.js"
 		},
 		"./jsx-runtime": {
-			"react-native": "./jsx.js",
 			"types": "./types.d.ts",
-			"import": "./dist/jsx.js"
+			"import": "./jsx.js"
 		},
 		"./jsx-dev-runtime": {
-			"react-native": "./jsx.js",
 			"types": "./types.d.ts",
-			"import": "./dist/jsx.js"
+			"import": "./jsx.js"
 		}
 	},
 	"files": [
-		"dist",
 		"context.js",
 		"html.js",
 		"index.js",
@@ -45,14 +39,12 @@
 		"bench": "pnpm --dir bench bench",
 		"bench:quick": "pnpm --dir bench bench:quick",
 		"bench:ajo": "pnpm --dir bench bench:ajo",
-		"build": "vite build",
 		"bump": "pnpm version patch && git push && git push --tags",
-		"release": "pnpm test && pnpm build && pnpm bump && pnpm publish"
+		"release": "pnpm test && pnpm bump && pnpm publish"
 	},
 	"devDependencies": {
 		"@types/node": "26.0.0",
 		"happy-dom": "20.10.6",
-		"terser": "5.48.0",
 		"typescript": "6.0.3",
 		"vite": "8.0.16",
 		"vitest": "4.1.9"
