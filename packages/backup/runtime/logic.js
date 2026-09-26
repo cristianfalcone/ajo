@@ -4,13 +4,9 @@ const GENERATION = /^[0-9a-f]{32}$/
 const DECIMAL = /^(0|[1-9][0-9]*)$/
 const BECH32 = 'qpzry9x8gf2tvdw0s3jn54khce6mua7l'
 
-// runtime:fs rejects the 4097th listDirectory entry. Each completed unit owns
-// one payload and one descriptor, while the current head and capture scratch
-// files share the same generation directory. The reserve keeps recovery well
-// below that hard engine boundary.
-export const ENGINE_DIRECTORY_ENTRY_LIMIT = 4096
-export const GENERATION_WORKING_ENTRIES = 4
-export const GENERATION_ENTRY_RESERVE = 256
+// runtime:fs rejects the 4097th listDirectory entry. A generation holds one
+// payload and one descriptor per unit plus a head and up to four capture
+// scratch files: 1800 * 2 + 1 + 4 leaves a 491-entry reserve below it.
 export const MAXIMUM_UNITS = 1800
 
 /** @typedef {{size: number, mtime: number}} FileSignature */
@@ -90,21 +86,8 @@ export const decodeFileName = value => {
 	return decoded
 }
 
-/** @param {unknown} value @returns {value is FileSignature} */
-const validFileSignature = value => {
-	if (value === null || typeof value !== 'object') return false
-	const signature = /** @type {Record<string, unknown>} */ (value)
-	return typeof signature.size === 'number' && typeof signature.mtime === 'number' &&
-		Number.isSafeInteger(signature.size) && signature.size >= 0 &&
-		Number.isFinite(signature.mtime) && signature.mtime >= 0
-}
-
 /** @param {Glance | undefined} previous @param {Glance} current */
 export const glanceChanged = (previous, current) => {
-	if (!validFileSignature(current.database) ||
-		(current.wal !== null && !validFileSignature(current.wal))) {
-		throw new Error('glance signature is invalid')
-	}
 	if (!previous) return true
 	return previous.database.size !== current.database.size ||
 		previous.database.mtime !== current.database.mtime ||
@@ -124,9 +107,6 @@ export const shouldCapture = ({
 	currentDataVersion,
 	statChanged,
 }) => {
-	if (typeof generationDue !== 'boolean' || typeof statChanged !== 'boolean' ||
-		![previousDataVersion, currentDataVersion].every(value => value === undefined ||
-			Number.isSafeInteger(value) && value >= 0)) throw new Error('capture decision inputs are invalid')
 	if (generationDue) return true
 	if (currentDataVersion !== undefined) {
 		return previousDataVersion === undefined || currentDataVersion !== previousDataVersion
@@ -159,33 +139,10 @@ export const projectionReason = ({
 }
 
 /** @param {number} value */
-export const sequenceName = value => {
-	if (!Number.isSafeInteger(value) || value < 0 || value > 99999999999999999999) {
-		throw new Error('sequence is outside the spool namespace')
-	}
-	return String(value).padStart(20, '0')
-}
-
-/** @param {string} spoolRoot @param {string} sourceId */
-export const planSource = (spoolRoot, sourceId) => {
-	if (!spoolRoot.startsWith('/') || spoolRoot.endsWith('/') || !HASH.test(sourceId)) {
-		throw new Error('spool source path inputs are invalid')
-	}
-	return `${spoolRoot}/${sourceId}`
-}
-
-/** @param {string} sourceRoot @param {string} generation */
-export const planGeneration = (sourceRoot, generation) => {
-	if (!sourceRoot.startsWith('/') || sourceRoot.endsWith('/') || !GENERATION.test(generation)) {
-		throw new Error('spool generation path inputs are invalid')
-	}
-	return `${sourceRoot}/${generation}`
-}
+export const sequenceName = value => String(value).padStart(20, '0')
 
 /** @param {string} generationRoot @param {number} sequence @param {'base' | 'delta'} kind */
 export const planUnit = (generationRoot, sequence, kind) => {
-	if (!generationRoot.startsWith('/') || generationRoot.endsWith('/') ||
-		(kind !== 'base' && kind !== 'delta')) throw new Error('spool unit path inputs are invalid')
 	const position = sequenceName(sequence)
 	return {
 		candidate: `${generationRoot}/head-${position}.sqlite`,
@@ -203,24 +160,8 @@ export const planUnit = (generationRoot, sequence, kind) => {
  */
 /** @param {{nowMs: number, startedMs: number, units: number, generationSeconds: number, maximumUnits: number}} options */
 export const shouldRotate = ({ nowMs, startedMs, units, generationSeconds, maximumUnits }) => {
-	for (const [name, value] of Object.entries({ nowMs, startedMs, units, generationSeconds, maximumUnits })) {
-		if (!Number.isSafeInteger(value) || value < 0) throw new Error(`${name} is invalid`)
-	}
 	return units >= maximumUnits || nowMs < startedMs ||
 		nowMs - startedMs >= generationSeconds * 1000
-}
-
-/**
- * A verified recovery break requires exactly one fresh generation. Consuming
- * its source ID prevents later discovery cycles from rotating every capture.
- * @param {Set<string>} brokenSources
- * @param {string} sourceId
- */
-export const takeRecoveryBreak = (brokenSources, sourceId) => {
-	if (!(brokenSources instanceof Set) || !HASH.test(sourceId)) {
-		throw new Error('recovery break inputs are invalid')
-	}
-	return brokenSources.delete(sourceId)
 }
 
 /**
@@ -234,8 +175,6 @@ export const takeRecoveryBreak = (brokenSources, sourceId) => {
  * @param {number} toleranceMs
  */
 export const sampleClock = (prior, wallMs, monotonicMs, toleranceMs = 1000) => {
-	if (![wallMs, monotonicMs, toleranceMs].every(Number.isFinite) ||
-		wallMs < 0 || monotonicMs < 0 || toleranceMs < 0) throw new Error('clock sample is invalid')
 	const current = {
 		wallMs: Math.floor(wallMs),
 		monotonicMs: Math.floor(monotonicMs),

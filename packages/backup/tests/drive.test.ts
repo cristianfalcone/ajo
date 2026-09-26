@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
 	accountOrigin,
-	advanceRemoteState,
 	CHUNK_BYTES,
 	checkReadResponse,
 	classifyChunk,
@@ -16,10 +15,7 @@ import {
 	finishVerify,
 	isFileId,
 	isSessionUri,
-	MAXIMUM_OBJECT_BYTES,
-	planChunk,
 	protectedThrough,
-	REMOTE_STATES,
 	retryable,
 	retryDelay,
 	verifyMetadata,
@@ -103,7 +99,6 @@ describe('retry classification and backoff', () => {
 		expect(retryDelay({ attempt: 3, random: 0 })).toBe(0)
 		expect(retryDelay({ attempt: 3, random: 0.999 })).toBeLessThanOrEqual(8000)
 		expect(retryDelay({ attempt: 50, random: 0.999 })).toBeLessThanOrEqual(64000)
-		expect(() => retryDelay({ attempt: 0, random: 1 })).toThrow('random')
 	})
 })
 
@@ -192,30 +187,6 @@ describe('protocol A: refresh', () => {
 	})
 })
 
-describe('protocol B: chunk planning', () => {
-	it('plans aligned fixed chunks with an exact final remainder', () => {
-		expect(planChunk({ totalBytes: CHUNK_BYTES * 2 + 5, offset: 0 })).toEqual({
-			offset: 0,
-			length: CHUNK_BYTES,
-			final: false,
-			contentRange: `bytes 0-${CHUNK_BYTES - 1}/${CHUNK_BYTES * 2 + 5}`,
-		})
-		expect(planChunk({ totalBytes: CHUNK_BYTES * 2 + 5, offset: CHUNK_BYTES * 2 })).toEqual({
-			offset: CHUNK_BYTES * 2,
-			length: 5,
-			final: true,
-			contentRange: `bytes ${CHUNK_BYTES * 2}-${CHUNK_BYTES * 2 + 4}/${CHUNK_BYTES * 2 + 5}`,
-		})
-	})
-
-	it('refuses misaligned or out-of-range offsets and empty objects', () => {
-		expect(() => planChunk({ totalBytes: CHUNK_BYTES, offset: 5 })).toThrow('aligned')
-		expect(() => planChunk({ totalBytes: CHUNK_BYTES, offset: CHUNK_BYTES })).toThrow('past the object end')
-		expect(() => planChunk({ totalBytes: 0, offset: 0 })).toThrow('totalBytes')
-		expect(() => planChunk({ totalBytes: MAXIMUM_OBJECT_BYTES + 1, offset: 0 })).toThrow('totalBytes')
-	})
-})
-
 describe('protocol B: committed progress', () => {
 	it('reads absent progress as zero and a prefix as its next offset', () => {
 		expect(committedOffset(undefined, 1000)).toBe(0)
@@ -301,9 +272,8 @@ describe('protocol C: metadata and readback', () => {
 		capabilities: { canDownload: true },
 	}
 
-	it('accepts the exact stored identity and pins the version', () => {
-		expect(verifyMetadata(expected, JSON.stringify(metadata), undefined)).toEqual({ version: '3', sha256: expected.sha256 })
-		expect(verifyMetadata(expected, JSON.stringify(metadata), '3')).toEqual({ version: '3', sha256: expected.sha256 })
+	it('accepts the exact stored identity and returns its version', () => {
+		expect(verifyMetadata(expected, JSON.stringify(metadata))).toEqual({ version: '3', sha256: expected.sha256 })
 	})
 
 	it.each([
@@ -318,17 +288,12 @@ describe('protocol C: metadata and readback', () => {
 		[{ ...metadata, capabilities: { canDownload: false } }, 'not downloadable'],
 		[{ ...metadata, version: 3 }, 'version is invalid'],
 	])('names deviation %#', (body, reason) => {
-		expect(() => verifyMetadata(expected, JSON.stringify(body), undefined)).toThrow(reason)
-	})
-
-	it('rejects version drift after a verification', () => {
-		expect(() => verifyMetadata(expected, JSON.stringify({ ...metadata, version: '4' }), '3'))
-			.toThrow('drifted')
+		expect(() => verifyMetadata(expected, JSON.stringify(body))).toThrow(reason)
 	})
 
 	it('accepts uppercase server digests by normalizing case', () => {
 		const upper = { ...metadata, sha256Checksum: expected.sha256.toUpperCase() }
-		expect(verifyMetadata(expected, JSON.stringify(upper), undefined)).toEqual({ version: '3', sha256: expected.sha256 })
+		expect(verifyMetadata(expected, JSON.stringify(upper))).toEqual({ version: '3', sha256: expected.sha256 })
 	})
 
 	it('validates ranged readback exactly', () => {
@@ -363,37 +328,13 @@ describe('protocol C: metadata and readback', () => {
 	})
 })
 
-describe('remote unit lifecycle', () => {
-	it('walks the legal path and repairs degraded with a late success', () => {
-		expect(REMOTE_STATES).toEqual(['pending', 'syncing', 'verified', 'degraded', 'failed'])
-		expect(advanceRemoteState('pending', 'syncing')).toBe('syncing')
-		expect(advanceRemoteState('syncing', 'verified')).toBe('verified')
-		expect(advanceRemoteState('syncing', 'degraded')).toBe('degraded')
-		expect(advanceRemoteState('degraded', 'verified')).toBe('verified')
-		expect(advanceRemoteState('syncing', 'syncing')).toBe('syncing')
-	})
-
-	it('keeps failed and verified sticky and refuses shortcuts', () => {
-		expect(() => advanceRemoteState('pending', 'verified')).toThrow('cannot move')
-		expect(() => advanceRemoteState('failed', 'syncing')).toThrow('cannot move')
-		expect(() => advanceRemoteState('verified', 'degraded')).toThrow('cannot move')
-		expect(() => advanceRemoteState('pending', 'unknown')).toThrow('unknown')
-	})
-})
-
 describe('protected_through', () => {
-	const unit = (capturedAtMs: number, payloadVerified: boolean, descriptorVerified: boolean) =>
-		({ capturedAtMs, payloadVerified, descriptorVerified })
+	const unit = (capturedMs: number, verified: boolean) => ({ capturedMs, verified })
 
 	it('advances through the contiguous verified prefix only', () => {
-		expect(protectedThrough([unit(10, true, true), unit(20, true, true)], 0)).toBe(20)
-		expect(protectedThrough([unit(10, true, true), unit(20, true, false), unit(30, true, true)], 0)).toBe(10)
-		expect(protectedThrough([unit(10, false, true)], 0)).toBe(0)
-		expect(protectedThrough([], 5)).toBe(5)
-	})
-
-	it('never moves backwards and requires capture order', () => {
-		expect(protectedThrough([unit(10, true, true)], 50)).toBe(50)
-		expect(() => protectedThrough([unit(20, true, true), unit(10, true, true)], 0)).toThrow('capture order')
+		expect(protectedThrough([unit(10, true), unit(20, true)])).toBe(20)
+		expect(protectedThrough([unit(10, true), unit(20, false), unit(30, true)])).toBe(10)
+		expect(protectedThrough([unit(10, false)])).toBe(0)
+		expect(protectedThrough([])).toBe(0)
 	})
 })

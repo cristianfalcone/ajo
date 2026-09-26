@@ -9,14 +9,14 @@ verification. It is deployed separately from the admin.
 | --- | --- |
 | [coordinator.ajo.js](runtime/coordinator.ajo.js) | Discover databases, capture snapshots/deltas, encrypt and upload units |
 | [connect.ajo.js](runtime/connect.ajo.js) | Authorize and verify the remote Drive connection |
-| [restore-proof.ajo.js](runtime/restore-proof.ajo.js) | Apply and verify a restored SQLite image |
 
 The adjacent descriptor JSON files declare each entry's modules, environment,
 filesystem roots and network capabilities. Compile each descriptor with the
 pinned ajo-engine-compiler; the engine executes the resulting artifact.
 
 Pure protocol and format logic lives in logic.js, descriptor.js, drive.js and
-uploader.js. remote.js owns the effectful Drive adapter. The coordinator owns
+records.js. remote.js owns the effectful Drive adapter, and engine.js the engine
+effects and bounded record reads both entries share. The coordinator owns
 scheduling and durable state.
 
 These runtime sources are JavaScript because they are compiler inputs without
@@ -77,8 +77,11 @@ pnpm --filter backup test
 ~~~
 
 [harness.sh](harness.sh) uses actual engine/compiler binaries with isolated
-SQLite fixtures and a local fake Drive. Run it on the disposable Alpine
-builder with AJO_BKP_ENGINE and AJO_BKP_COMPILER set to the pinned binaries.
+SQLite fixtures and a local fake Drive. Its restore tooling lives under tests:
+[verify-chain.mjs](tests/verify-chain.mjs) verifies a generation's signed chain
+and [restore-proof.ajo.js](tests/restore-proof.ajo.js) applies and checks each
+delta. Run it on the disposable Alpine builder with AJO_BKP_ENGINE and
+AJO_BKP_COMPILER set to the pinned binaries.
 It requires Node, PHP, age, sqlite3 and namespace tools in addition to the shell tools checked by
 its preflight. AJO_HARNESS_KEEP=1 retains its test directory for diagnosis.
 

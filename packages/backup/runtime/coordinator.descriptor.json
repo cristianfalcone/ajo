@@ -1,7 +1,7 @@
 {
 	"schema": 1,
 	"entry": "coordinator.ajo.js",
-	"modules": ["coordinator.ajo.js", "descriptor.js", "drive.js", "logic.js", "remote.js", "uploader.js"],
+	"modules": ["coordinator.ajo.js", "descriptor.js", "drive.js", "engine.js", "logic.js", "records.js", "remote.js"],
 	"migrations": [],
 	"env": {
 		"required": ["AJO_BKP_RECIPIENT"],

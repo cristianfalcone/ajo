@@ -77,6 +77,17 @@ describe('unit descriptors', () => {
 		expect(() => encodeDescriptor({ ...unit(), result_image_sha256: HASH_B }, signer(privateKey)))
 			.toThrow('base result image hash does not match its plaintext')
 	})
+	it('writes unpadded standard base64 and reads only its canonical form', () => {
+		const { privateKey, publicKey } = keys()
+		const text = encodeDescriptor(unit(), signer(privateKey))
+		const { signature, signatureText } = parseDescriptor(text)
+		const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+		const last = signatureText.at(-1)!
+		const variant = `${text.slice(0, -2)}${alphabet[alphabet.indexOf(last) | 1]}\n`
+
+		expect(signatureText).toBe(Buffer.from(signature).toString('base64').replace(/=+$/, ''))
+		expect(() => verifyDescriptor(variant, verifier(publicKey))).toThrow('descriptor signature encoding is invalid')
+	})
 })
 
 describe('descriptor chains', () => {
@@ -86,10 +97,11 @@ describe('descriptor chains', () => {
 		const delta = unit(1, base.result_image_sha256)
 		const descriptors = [base, delta].map(record => encodeDescriptor(record, signer(privateKey)))
 
-		expect(validateChain(descriptors, verifier(publicKey))).toMatchObject({
+		expect(validateChain(descriptors, verifier(publicKey))).toEqual({
 			valid: true,
 			breakIndex: 2,
 			reason: '',
+			records: [base, delta],
 		})
 	})
 
@@ -110,10 +122,11 @@ describe('descriptor chains', () => {
 		expect(validateChain([
 			encodeDescriptor(base, signer(privateKey)),
 			encodeDescriptor(wrong, signer(privateKey)),
-		], verifier(publicKey))).toMatchObject({
+		], verifier(publicKey))).toEqual({
 			valid: false,
 			breakIndex: 1,
 			reason: 'descriptor parent hash is wrong',
+			records: [base],
 		})
 	})
 

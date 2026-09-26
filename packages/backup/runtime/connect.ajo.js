@@ -1,14 +1,15 @@
 import app from 'runtime:app'
-import { createHash, randomBytes, randomUUID } from 'runtime:crypto'
-import { readBytes, stat, writeAtomic } from 'runtime:fs'
+import { randomBytes, randomUUID, sha256 } from 'runtime:crypto'
+import { writeAtomic } from 'runtime:fs'
+import { isFileId } from './drive.js'
+import { digest, driveDeps, hex, readRecord } from './engine.js'
+import { encodeConnection, parseConnection } from './records.js'
 import { createRemote } from './remote.js'
-import { CONNECTION_SCHEMA, parseConnection } from './uploader.js'
 
 const PRIVATE_ROOT = '/ajo/bkp'
 const CONNECTION_PATH = `${PRIVATE_ROOT}/drive.tsv`
 
 const fail = reason => { throw new Error(reason) }
-const hex = bytes => [...bytes].map(value => value.toString(16).padStart(2, '0')).join('')
 
 const requireToken = name => {
 	const value = app.env(name)
@@ -18,28 +19,12 @@ const requireToken = name => {
 	return value
 }
 
-const existing = () => {
-	let found
-	try { found = stat(CONNECTION_PATH) } catch { return undefined }
-	if (found.type !== 'file' || found.size <= 0 || found.size > 16384) {
-		fail('an existing drive connection record is not a bounded regular file')
-	}
-	return parseConnection(new TextDecoder().decode(readBytes(CONNECTION_PATH, 0, found.size)))
-}
-
-const digest = () => {
-	const hasher = createHash('sha256')
-	return {
-		update: bytes => hasher.update(bytes),
-		hex: () => hex(hasher.digest()),
-	}
-}
-
 const connect = async () => {
 	if (app.argv.length) fail('the backup connect ceremony does not accept arguments')
 	const [clientId, clientSecret] =
 		['AJO_BKP_CLIENT_ID', 'AJO_BKP_CLIENT_SECRET'].map(requireToken)
-	let sealed = existing()
+	const record = readRecord(CONNECTION_PATH)
+	let sealed = record === undefined ? undefined : parseConnection(record)
 	// A fresh host recovering from total loss has no sealed record; the
 	// recovery kit's pins take its place, so the account and the root are
 	// still required to match what the lost host was bound to.
@@ -51,23 +36,11 @@ const connect = async () => {
 	if (pinnedAccount !== undefined) {
 		if (sealed) fail('recovery pins are for a fresh host; a sealed record already exists')
 		const account = requireToken('AJO_BKP_PIN_ACCOUNT')
-		const root = requireToken('AJO_BKP_PIN_ROOT')
-		sealed = { clientId, clientSecret, refreshToken: '', permissionId: account, rootId: root }
+		// The root is interpolated into Drive URLs that carry the bearer token.
+		if (!isFileId(pinnedRoot)) fail('AJO_BKP_PIN_ROOT must be a Drive file ID')
+		sealed = { clientId, clientSecret, refreshToken: '', permissionId: account, rootId: pinnedRoot }
 	}
-	const driver = createRemote({
-		request: async ({ url, method, headers, body, maxBody }) => {
-			const response = await fetch(url, { method, headers, body, maxBody, redirect: 'manual' })
-			return {
-				status: response.status,
-				header: name => response.headers.get(name) ?? undefined,
-				body: async () => new Uint8Array(await response.arrayBuffer()),
-			}
-		},
-		now: () => performance.now(),
-		sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),
-		random: () => Math.random(),
-		testOrigin: app.env('AJO_BKP_TEST_DRIVE_ORIGIN'),
-	})
+	const driver = createRemote(driveDeps(app.env('AJO_BKP_TEST_DRIVE_ORIGIN')))
 
 	const grant = await driver.authorize({
 		clientId,
@@ -105,7 +78,7 @@ const connect = async () => {
 	// OAuth success alone is not target health: one small immutable object
 	// must survive the exact upload-then-full-readback path units will use.
 	const probe = randomBytes(1024)
-	const probeHash = hex(createHash('sha256').update(probe).digest())
+	const probeHash = hex(sha256(probe))
 	const probeId = (await driver.generateId(access)).fileId
 	const token = async () => access
 	await driver.upload({
@@ -116,7 +89,6 @@ const connect = async () => {
 		totalBytes: probe.length,
 		appProperties: { ajo_schema: 'ajo.bkp/v1', ajo_kind: 'probe' },
 		read: (offset, length) => probe.slice(offset, offset + length),
-		saveOffset: () => {},
 	})
 	await driver.verify({
 		token,
@@ -124,15 +96,13 @@ const connect = async () => {
 		digest,
 	})
 
-	writeAtomic(CONNECTION_PATH, [
-		CONNECTION_SCHEMA,
-		`client_id\t${clientId}`,
-		`client_secret\t${clientSecret}`,
-		`refresh_token\t${grant.refreshToken}`,
-		`permission_id\t${permissionId}`,
-		`root_id\t${rootId}`,
-		'',
-	].join('\n'))
+	writeAtomic(CONNECTION_PATH, encodeConnection({
+		clientId,
+		clientSecret,
+		refreshToken: grant.refreshToken,
+		permissionId,
+		rootId,
+	}))
 	console.log(`[ajo] backup target connected\troot=${rootId}\taccount=${permissionId}`)
 	console.log('[ajo] restart the backup coordinator to pick up the connection')
 }

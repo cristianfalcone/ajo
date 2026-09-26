@@ -1,7 +1,7 @@
 import { decodeFileName, isAppName, isDecimal, isGeneration, isHash } from './logic.js'
 
-export const UNIT_SCHEMA = 'ajo.bkp.unit/v1'
-export const MAX_DESCRIPTOR_BYTES = 16 * 1024
+const UNIT_SCHEMA = 'ajo.bkp.unit/v1'
+const MAX_DESCRIPTOR_BYTES = 16 * 1024
 
 const FIELDS = [
 	'schema',
@@ -35,46 +35,6 @@ const ASCII = /^[\x20-\x7e]*$/
 
 /** @param {string} text */
 const bytes = text => new TextEncoder().encode(text)
-
-/** @param {Uint8Array} input */
-export const base64Encode = input => {
-	const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
-	let result = ''
-	for (let offset = 0; offset < input.length; offset += 3) {
-		const remaining = input.length - offset
-		const value = (input[offset] << 16) |
-			((remaining > 1 ? input[offset + 1] : 0) << 8) |
-			(remaining > 2 ? input[offset + 2] : 0)
-		result += alphabet[(value >>> 18) & 63]
-		result += alphabet[(value >>> 12) & 63]
-		if (remaining > 1) result += alphabet[(value >>> 6) & 63]
-		if (remaining > 2) result += alphabet[value & 63]
-	}
-	return result
-}
-
-/** @param {string} input */
-export const base64Decode = input => {
-	if (!SIGNATURE.test(input)) throw new Error('descriptor signature encoding is invalid')
-	const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
-	const output = new Uint8Array(64)
-	let accumulator = 0
-	let bits = 0
-	let offset = 0
-	for (const character of input) {
-		const value = alphabet.indexOf(character)
-		if (value < 0) throw new Error('descriptor signature encoding is invalid')
-		accumulator = (accumulator << 6) | value
-		bits += 6
-		if (bits >= 8) {
-			bits -= 8
-			output[offset++] = (accumulator >>> bits) & 255
-			accumulator &= bits ? (1 << bits) - 1 : 0
-		}
-	}
-	if (offset !== 64 || accumulator !== 0) throw new Error('descriptor signature encoding is invalid')
-	return output
-}
 
 /** @param {UnitDescriptor} record */
 const validate = record => {
@@ -121,22 +81,16 @@ const validate = record => {
 	}
 }
 
-/** @param {UnitDescriptor} record */
-export const encodeUnsignedDescriptor = record => {
-	validate(record)
-	const text = `${FIELDS.map(field => `${field}\t${record[field]}`).join('\n')}\n`
-	if (bytes(text).length + 110 > MAX_DESCRIPTOR_BYTES) throw new Error('descriptor exceeds 16384 bytes')
-	return text
-}
-
 /** @param {UnitDescriptor} record @param {(message: Uint8Array) => Uint8Array} signer */
 export const encodeDescriptor = (record, signer) => {
-	const unsigned = encodeUnsignedDescriptor(record)
+	validate(record)
+	const unsigned = `${FIELDS.map(field => `${field}\t${record[field]}`).join('\n')}\n`
+	if (bytes(unsigned).length + 110 > MAX_DESCRIPTOR_BYTES) throw new Error('descriptor exceeds 16384 bytes')
 	const signature = signer(bytes(unsigned))
 	if (!(signature instanceof Uint8Array) || signature.length !== 64) {
 		throw new Error('descriptor signer returned an invalid signature')
 	}
-	return `${unsigned}signature_ed25519\t${base64Encode(signature)}\n`
+	return `${unsigned}signature_ed25519\t${signature.toBase64({ omitPadding: true })}\n`
 }
 
 /** @param {string} text */
@@ -162,7 +116,13 @@ export const parseDescriptor = text => {
 		throw new Error('descriptor signature field is invalid')
 	}
 	const signatureText = signatureLine.slice(at + 1)
-	const signature = base64Decode(signatureText)
+	if (!SIGNATURE.test(signatureText)) throw new Error('descriptor signature encoding is invalid')
+	// Strict decoding keeps one textual form per signature: the four unused
+	// trailing bits must be zero.
+	let signature
+	try { signature = Uint8Array.fromBase64(`${signatureText}==`, { lastChunkHandling: 'strict' }) }
+	catch { throw new Error('descriptor signature encoding is invalid') }
+	if (signature.length !== 64) throw new Error('descriptor signature encoding is invalid')
 	const record = /** @type {UnitDescriptor} */ (values)
 	validate(record)
 	const unsigned = `${lines.slice(0, FIELDS.length).join('\n')}\n`
@@ -179,31 +139,32 @@ export const verifyDescriptor = (text, verifier) => {
 }
 
 /**
+ * Verify one generation's descriptors in sequence order. `records` is the
+ * verified prefix; `breakIndex` is the first unit that does not extend it.
  * @param {string[]} descriptors
  * @param {(message: Uint8Array, signature: Uint8Array) => boolean} verifier
  */
 export const validateChain = (descriptors, verifier) => {
-	/** @type {UnitDescriptor | undefined} */
-	let previous
-	for (let index = 0; index < descriptors.length; index++) {
+	/** @type {UnitDescriptor[]} */
+	const records = []
+	/** @param {string} reason */
+	const broken = reason => ({ valid: false, breakIndex: records.length, reason, records })
+	for (const [index, text] of descriptors.entries()) {
 		let current
-		try { current = verifyDescriptor(descriptors[index], verifier) }
-		catch (error) {
-			return { valid: false, breakIndex: index, reason: error instanceof Error ? error.message : 'descriptor is invalid' }
-		}
-		if (Number(current.sequence) !== index) {
-			return { valid: false, breakIndex: index, reason: 'descriptor sequence has a gap' }
-		}
+		try { current = verifyDescriptor(text, verifier) }
+		catch (error) { return broken(error instanceof Error ? error.message : 'descriptor is invalid') }
+		const previous = records[index - 1]
+		if (Number(current.sequence) !== index) return broken('descriptor sequence has a gap')
 		if (index === 0) {
-			if (current.kind !== 'base') return { valid: false, breakIndex: index, reason: 'generation has no base' }
-		} else if (!previous || current.app !== previous.app || current.file !== previous.file ||
+			if (current.kind !== 'base') return broken('generation has no base')
+		} else if (current.app !== previous.app || current.file !== previous.file ||
 			current.generation !== previous.generation ||
 			current.age_recipient_fingerprint !== previous.age_recipient_fingerprint) {
-			return { valid: false, breakIndex: index, reason: 'descriptor source identity changed' }
+			return broken('descriptor source identity changed')
 		} else if (current.parent_plaintext_sha256 !== previous.result_image_sha256) {
-			return { valid: false, breakIndex: index, reason: 'descriptor parent hash is wrong' }
+			return broken('descriptor parent hash is wrong')
 		}
-		previous = current
+		records.push(current)
 	}
-	return { valid: true, breakIndex: descriptors.length, reason: '', head: previous }
+	return { valid: true, breakIndex: records.length, reason: '', records }
 }

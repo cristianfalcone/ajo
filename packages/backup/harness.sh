@@ -87,10 +87,11 @@ trap 'exit 130' 2
 trap 'exit 143' 15
 
 wait_for() {
-	wait_label=$1
-	shift
+	wait_limit=$1
+	wait_label=$2
+	shift 2
 	wait_count=0
-	while [ "$wait_count" -lt 200 ]; do
+	while [ "$wait_count" -lt "$wait_limit" ]; do
 		if "$@"; then return 0; fi
 		wait_count=$((wait_count + 1))
 		sleep 0.05
@@ -279,8 +280,8 @@ start_coordinator() {
 	) > "$CURRENT_LOG" 2>&1 &
 	COORDINATOR_SUPERVISOR_PID=$!
 	COORDINATOR_PID=
-	if wait_for 'coordinator child process' coordinator_child_ready &&
-		wait_for 'coordinator ready log' ready_log &&
+	if wait_for 200 'coordinator child process' coordinator_child_ready &&
+		wait_for 200 'coordinator ready log' ready_log &&
 		kill -0 "$COORDINATOR_PID" 2>/dev/null; then return 0; fi
 	sed -n '1,240p' "$CURRENT_LOG" >&2
 	return 1
@@ -334,53 +335,25 @@ restore_generation() {
 		restore_public_key=$(descriptor_value "$WORLD/ajo/state/bkp/last.tsv" writer_public_key_ed25519) || return 1
 		restore_writer_key_id=$(descriptor_value "$WORLD/ajo/state/bkp/last.tsv" writer_key_id) || return 1
 	fi
-	restore_expected_sequence=0
-	restore_app=
-	restore_file=
-	restore_generation=
-	restore_recipient=
-	# Spool object paths are fixed ASCII names and cannot contain whitespace.
-	for restore_descriptor in $(find "$restore_dir" -maxdepth 1 -type f -name '*.unit.tsv' -print | sort); do
-		if ! node "$PACKAGE/tests/verify-descriptor.mjs" "$restore_descriptor" "$restore_public_key" \
-			> "$TMP/verify-descriptor.out" 2> "$TMP/verify-descriptor.err"; then
-			return 1
-		fi
-		restore_name=${restore_descriptor##*/}
-		restore_sequence=${restore_name%.unit.tsv}
-		restore_descriptor_sequence=$(descriptor_value "$restore_descriptor" sequence) || return 1
-		restore_expected_name=$(awk -v sequence="$restore_expected_sequence" 'BEGIN { printf "%020d", sequence }')
-		[ "$restore_descriptor_sequence" -eq "$restore_expected_sequence" ] || return 1
-		[ "$restore_sequence" = "$restore_expected_name" ] || return 1
-		[ "$(descriptor_value "$restore_descriptor" writer_key_id)" = "$restore_writer_key_id" ] || return 1
-		if [ "$restore_expected_sequence" -eq 0 ]; then
-			restore_app=$(descriptor_value "$restore_descriptor" app) || return 1
-			restore_file=$(descriptor_value "$restore_descriptor" file) || return 1
-			restore_generation=$(descriptor_value "$restore_descriptor" generation) || return 1
-			restore_recipient=$(descriptor_value "$restore_descriptor" age_recipient_fingerprint) || return 1
-		else
-			[ "$(descriptor_value "$restore_descriptor" app)" = "$restore_app" ] || return 1
-			[ "$(descriptor_value "$restore_descriptor" file)" = "$restore_file" ] || return 1
-			[ "$(descriptor_value "$restore_descriptor" generation)" = "$restore_generation" ] || return 1
-			[ "$(descriptor_value "$restore_descriptor" age_recipient_fingerprint)" = "$restore_recipient" ] || return 1
-		fi
-		restore_kind=$(descriptor_value "$restore_descriptor" kind) || return 1
+	# The chain verifier owns signatures, order, source identity and parent
+	# links; the shell proves the payload bytes against each verified unit.
+	if ! node "$PACKAGE/tests/verify-chain.mjs" "$restore_dir" "$restore_public_key" "$restore_writer_key_id" \
+		> "$TMP/verify-chain.out" 2> "$TMP/verify-chain.err"; then
+		return 1
+	fi
+	while IFS="$TAB" read -r restore_sequence restore_kind restore_ciphertext_hash restore_plaintext_hash \
+		restore_parent_hash restore_result_hash; do
 		restore_payload=$restore_dir/$restore_sequence.$restore_kind.age
-		restore_ciphertext_hash=$(descriptor_value "$restore_descriptor" ciphertext_sha256) || return 1
 		[ "$(sha256sum "$restore_payload" | awk '{ print $1 }')" = "$restore_ciphertext_hash" ] || return 1
 		restore_plain=$WORLD/ajo/restore/$restore_sequence.$restore_kind.plain
 		if ! age --decrypt -i "$IDENTITY" -o "$restore_plain" "$restore_payload" > "$TMP/age.out" 2> "$TMP/age.err"; then
 			return 1
 		fi
-		restore_plaintext_hash=$(descriptor_value "$restore_descriptor" plaintext_sha256) || return 1
 		[ "$(sha256sum "$restore_plain" | awk '{ print $1 }')" = "$restore_plaintext_hash" ] || return 1
 		if [ "$restore_kind" = base ]; then
-			[ "$(descriptor_value "$restore_descriptor" parent_plaintext_sha256)" = - ] || return 1
-			[ "$(descriptor_value "$restore_descriptor" result_image_sha256)" = "$restore_plaintext_hash" ] || return 1
 			restore_parent=$restore_plain
 		else
 			restore_output=$WORLD/ajo/restore/$restore_sequence.sqlite
-			restore_parent_hash=$(descriptor_value "$restore_descriptor" parent_plaintext_sha256) || return 1
-			restore_result_hash=$(descriptor_value "$restore_descriptor" result_image_sha256) || return 1
 			parent_guest=/ajo/restore/${restore_parent##*/}
 			plain_guest=/ajo/restore/${restore_plain##*/}
 			output_guest=/ajo/restore/${restore_output##*/}
@@ -392,8 +365,7 @@ restore_generation() {
 			if ! grep -Fx 'ajo.bkp.restore-proof/v1' "$TMP/restore.out" >/dev/null 2>&1; then return 1; fi
 			restore_parent=$restore_output
 		fi
-		restore_expected_sequence=$((restore_expected_sequence + 1))
-	done
+	done < "$TMP/verify-chain.out"
 	[ -n "$restore_parent" ] || return 1
 	RESTORED=$restore_parent
 }
@@ -401,7 +373,7 @@ restore_generation() {
 ENGINE=$(command -v "$ENGINE") || fatal '00 engine executable is available'
 COMPILER=$(command -v "$COMPILER") || fatal '00 compiler executable is available'
 for required in "$ENGINE" "$COMPILER" "$PACKAGE/runtime/coordinator.descriptor.json" \
-	"$PACKAGE/runtime/restore-proof.descriptor.json" "$PACKAGE/tests/verify-descriptor.mjs" \
+	"$PACKAGE/tests/restore-proof.descriptor.json" "$PACKAGE/tests/verify-chain.mjs" \
 	"$PACKAGE/tests/namespace.sh"; do
 	[ -f "$required" ] || fatal '00 required harness input exists' "$required is missing"
 done
@@ -433,7 +405,7 @@ if grep -Fq '"fs": {"roots": ["/ajo/data", "/ajo/bkp", "/ajo/state/bkp"]}' \
 	"$PACKAGE/runtime/connect.descriptor.json" &&
 	"$COMPILER" --input "$PACKAGE/runtime/coordinator.descriptor.json" \
 	--output "$WORLD/coordinator" > "$TMP/compiler-coordinator.out" 2> "$TMP/compiler-coordinator.err" &&
-	"$COMPILER" --input "$PACKAGE/runtime/restore-proof.descriptor.json" \
+	"$COMPILER" --input "$PACKAGE/tests/restore-proof.descriptor.json" \
 	--output "$WORLD/restore-proof" > "$TMP/compiler-restore.out" 2> "$TMP/compiler-restore.err" &&
 	"$COMPILER" --input "$PACKAGE/runtime/connect.descriptor.json" \
 	--output "$WORLD/connect" > "$TMP/compiler-connect.out" 2> "$TMP/compiler-connect.err" &&
@@ -469,11 +441,11 @@ WAL_KEEPER_PID=$!
 exec 7> "$TMP/wal-keeper.fifo"
 printf "PRAGMA wal_autocheckpoint=0; ATTACH DATABASE '%s' AS beta; PRAGMA beta.wal_autocheckpoint=0; BEGIN IMMEDIATE; INSERT INTO events(value) VALUES ('alpha-keeper'); INSERT INTO beta.events(value) VALUES ('beta-keeper'); COMMIT;\n" \
 	"$WORLD/ajo/data/beta.preview/state.sqlite" >&7
-wait_for 'healthy WAL sidecars' wal_sidecars_present ||
+wait_for 200 'healthy WAL sidecars' wal_sidecars_present ||
 	fatal '01 healthy WAL fixtures retain readable sidecars'
 
-if start_coordinator && wait_for 'initial three-source projection' initial_projection &&
-	wait_for 'healthy three-source projection' ready_projection &&
+if start_coordinator && wait_for 200 'initial three-source projection' initial_projection &&
+	wait_for 200 'healthy three-source projection' ready_projection &&
 	grep -Fx 'ajo.bkp.state/v1' "$WORLD/ajo/state/bkp/last.tsv" >/dev/null 2>&1 &&
 	grep -Fx "scope${TAB}sqlite-only" "$WORLD/ajo/state/bkp/last.tsv" >/dev/null 2>&1 &&
 	grep -Fx "off_host${TAB}disconnected" "$WORLD/ajo/state/bkp/last.tsv" >/dev/null 2>&1; then
@@ -487,9 +459,9 @@ CLOSED_LAST=
 CLOSED_CHAIN_HASH=
 CLOSED_RESTORED_HASH=
 RESTORED=
-if wait_for 'protected closed WAL source' closed_wal_source_protected &&
-	wait_for 'closed WAL source unit' more_units_for closed 0 &&
-	wait_for 'materialized closed WAL sidecars' closed_wal_sidecars_present; then
+if wait_for 200 'protected closed WAL source' closed_wal_source_protected &&
+	wait_for 200 'closed WAL source unit' more_units_for closed 0 &&
+	wait_for 200 'materialized closed WAL sidecars' closed_wal_sidecars_present; then
 	CLOSED_LAST=$(descriptors_for closed | tail -n 1)
 	CLOSED_GENERATION=${CLOSED_LAST%/*}
 	if CLOSED_CHAIN_HASH=$(descriptor_value "$CLOSED_LAST" result_image_sha256) &&
@@ -503,7 +475,7 @@ if [ -n "$CLOSED_RESTORED_HASH" ] && [ "$CLOSED_RESTORED_HASH" = "$CLOSED_CHAIN_
 	pass '01a a cleanly closed WAL source is captured, projected healthy, and restored after its sidecars materialize'
 else
 	sed -n '1,240p' "$CURRENT_LOG" >&2
-	if [ -f "$TMP/verify-descriptor.err" ]; then sed -n '1,160p' "$TMP/verify-descriptor.err" >&2; fi
+	if [ -f "$TMP/verify-chain.err" ]; then sed -n '1,160p' "$TMP/verify-chain.err" >&2; fi
 	if [ -f "$TMP/age.err" ]; then sed -n '1,160p' "$TMP/age.err" >&2; fi
 	fail_assert '01a a cleanly closed WAL source is captured, projected healthy, and restored after its sidecars materialize'
 fi
@@ -520,7 +492,7 @@ RESTORED=
 ) > "$TMP/writer.out" 2> "$TMP/writer.err" &
 WRITER_PID=$!
 if wait "$WRITER_PID"; then WRITER_PID=; else fatal '02 scheduled WAL writers commit cleanly'; fi
-if wait_for 'scheduled WAL captures' scheduled_units_present; then :; fi
+if wait_for 200 'scheduled WAL captures' scheduled_units_present; then :; fi
 CAPTURED=$(unit_count)
 ALPHA_UNITS=$(descriptors_for alpha | wc -l | tr -d ' ')
 BETA_UNITS=$(descriptors_for beta.preview | wc -l | tr -d ' ')
@@ -561,8 +533,8 @@ while [ "$CROWD_INDEX" -lt 5000 ]; do
 done
 BETA_BEFORE=$(descriptors_for beta.preview | wc -l | tr -d ' ')
 sqlite3 "$WORLD/ajo/data/beta.preview/state.sqlite" "INSERT INTO events(value) VALUES ('beta-after-crowd');"
-if wait_for 'overcrowded App source failure projection' failed_source_published &&
-	wait_for 'healthy App capture beside overcrowded App' more_units_for beta.preview "$BETA_BEFORE" &&
+if wait_for 200 'overcrowded App source failure projection' failed_source_published &&
+	wait_for 200 'healthy App capture beside overcrowded App' more_units_for beta.preview "$BETA_BEFORE" &&
 	kill -0 "$COORDINATOR_PID" 2>/dev/null; then
 	pass '03c an over-cap tenant leaf fails only its source while another App remains protected'
 else
@@ -570,7 +542,7 @@ else
 	fail_assert '03c an over-cap tenant leaf fails only its source while another App remains protected'
 fi
 find "$WORLD/ajo/data/alpha" -type f -name 'crowd-*' -delete
-if wait_for 'projection recovery after crowded leaf cleanup' ready_projection; then :; else
+if wait_for 200 'projection recovery after crowded leaf cleanup' ready_projection; then :; else
 	fail_assert '03c crowded source returns to ready after its leaf is listable'
 fi
 
@@ -605,7 +577,7 @@ fi
 sqlite3 "$WORLD/ajo/data/alpha/main.sqlite" "INSERT INTO events(value) VALUES ('alpha-final');"
 EXPECTED=$WORLD/ajo/restore/expected.sqlite
 sqlite3 "$WORLD/ajo/data/alpha/main.sqlite" ".backup '$EXPECTED'"
-if wait_for 'final committed row captured' final_capture_present; then :; else
+if wait_for 200 'final committed row captured' final_capture_present; then :; else
 	fail_assert '05 final committed row appears in the captured image'
 fi
 ALPHA_LAST=$(descriptors_for alpha | tail -n 1)
@@ -639,7 +611,7 @@ if [ -n "$RESTORED_HASH" ] && [ "$RESTORED_HASH" = "$EXPECTED_HASH" ] &&
 	pass '05 spool-only reconstruction and sqlite3 reference are byte-identical after identical proof canonicalization'
 else
 	sed -n '1,160p' "$TMP/age.err" >&2
-	sed -n '1,160p' "$TMP/verify-descriptor.err" >&2
+	sed -n '1,160p' "$TMP/verify-chain.err" >&2
 	sed -n '1,160p' "$TMP/restore.err" >&2
 	sed -n '1,160p' "$TMP/normalize-expected.err" >&2
 	sed -n '1,160p' "$TMP/normalize-restored.err" >&2
@@ -647,9 +619,12 @@ else
 fi
 
 WRITER_PUBLIC_KEY=$(descriptor_value "$WORLD/ajo/state/bkp/last.tsv" writer_public_key_ed25519)
-cp "$ALPHA_LAST" "$TMP/tampered.unit.tsv"
-sed -i "s/^app${TAB}alpha$/app${TAB}alphb/" "$TMP/tampered.unit.tsv"
-if ! node "$PACKAGE/tests/verify-descriptor.mjs" "$TMP/tampered.unit.tsv" "$WRITER_PUBLIC_KEY" \
+WRITER_KEY_ID=$(descriptor_value "$WORLD/ajo/state/bkp/last.tsv" writer_key_id)
+mkdir "$TMP/tampered"
+find "$ALPHA_GENERATION" -maxdepth 1 -type f -name '*.unit.tsv' -exec cp {} "$TMP/tampered/" \;
+TAMPERED_LAST=$(find "$TMP/tampered" -type f -name '*.unit.tsv' -print | sort | tail -n 1)
+sed -i "s/^app${TAB}alpha$/app${TAB}alphb/" "$TAMPERED_LAST"
+if ! node "$PACKAGE/tests/verify-chain.mjs" "$TMP/tampered" "$WRITER_PUBLIC_KEY" "$WRITER_KEY_ID" \
 	> "$TMP/tampered-verify.out" 2> "$TMP/tampered-verify.err" &&
 	grep -F 'descriptor signature is invalid' "$TMP/tampered-verify.err" >/dev/null 2>&1; then
 	pass '05b restore rejects a descriptor changed under the projection writer public key'
@@ -705,7 +680,7 @@ ALPHA_SOURCE_ROOT=${ALPHA_GENERATION_ROOT%/*}
 EMPTY_GENERATION=$ALPHA_SOURCE_ROOT/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
 mkdir "$EMPTY_GENERATION"
 EMPTY_GENERATION_COUNT=$(generation_count)
-if start_coordinator && wait_for 'recovered empty generation reuse' empty_generation_reclaimed &&
+if start_coordinator && wait_for 200 'recovered empty generation reuse' empty_generation_reclaimed &&
 	[ "$(generation_count)" -eq "$EMPTY_GENERATION_COUNT" ]; then
 	pass '06a recovery immediately reclaims an empty generation without allocating another directory'
 else
@@ -728,13 +703,13 @@ if ! grep -Fx "app${TAB}beta.preview" "$BETA_LAST" >/dev/null 2>&1; then fatal '
 sed -i "s/^app${TAB}beta\.preview$/app${TAB}beta.previem/" "$BETA_LAST"
 if grep -Fx "app${TAB}beta.previem" "$BETA_LAST" >/dev/null 2>&1; then :; else fatal '06 descriptor tamper landed'; fi
 
-if start_coordinator && wait_for 'degraded recovery projection' degraded_projection &&
-	wait_for 'one fresh generation per broken source' expected_generations "$EXPECTED_GENERATIONS" &&
+if start_coordinator && wait_for 200 'degraded recovery projection' degraded_projection &&
+	wait_for 200 'one fresh generation per broken source' expected_generations "$EXPECTED_GENERATIONS" &&
 	[ "$(grep -c "backup_recovery${TAB}recovery_integrity_failure" "$CURRENT_LOG")" -ge 2 ] &&
 	grep -Fx "result${TAB}degraded" "$WORLD/ajo/state/bkp/last.tsv" >/dev/null 2>&1; then
 	TAMPER_UNITS=$(unit_count)
 	sqlite3 "$WORLD/ajo/data/alpha/main.sqlite" "INSERT INTO events(value) VALUES ('alpha-after-tamper');"
-	if wait_for 'continued protection after tamper' more_units "$TAMPER_UNITS" &&
+	if wait_for 200 'continued protection after tamper' more_units "$TAMPER_UNITS" &&
 		[ "$(generation_count)" -eq "$EXPECTED_GENERATIONS" ] && no_empty_generations; then
 		pass '06b tamper degrades loudly, starts fresh chains, and keeps protecting'
 	else
@@ -756,10 +731,10 @@ while [ "$OVERCAP_INDEX" -le 4096 ]; do
 	: > "$OVERCAP_GENERATION/entry-$OVERCAP_INDEX"
 	OVERCAP_INDEX=$((OVERCAP_INDEX + 1))
 done
-if start_coordinator && wait_for 'recovery-failed source projection' recovery_failed_source_published; then
+if start_coordinator && wait_for 200 'recovery-failed source projection' recovery_failed_source_published; then
 	BETA_BEFORE=$(descriptors_for beta.preview | wc -l | tr -d ' ')
 	sqlite3 "$WORLD/ajo/data/beta.preview/state.sqlite" "INSERT INTO events(value) VALUES ('beta-after-recovery-failure');"
-	if wait_for 'healthy source capture beside unrecoverable generation' more_units_for beta.preview "$BETA_BEFORE" &&
+	if wait_for 200 'healthy source capture beside unrecoverable generation' more_units_for beta.preview "$BETA_BEFORE" &&
 		[ "$(find "$OVERCAP_GENERATION" -type f -print | wc -l | tr -d ' ')" -eq 4097 ]; then
 		pass '07 an over-cap generation blocks only its source, preserves its files, and leaves other protection running'
 	else
@@ -772,8 +747,8 @@ fi
 
 rm -f "$WORLD/ajo/data/beta.preview/state.sqlite" "$WORLD/ajo/data/beta.preview/state.sqlite-wal" \
 	"$WORLD/ajo/data/beta.preview/state.sqlite-shm"
-if wait_for 'removed source leaves projection' source_absent beta.preview &&
-	wait_for 'removed source observer closes' beta_observer_closed; then
+if wait_for 200 'removed source leaves projection' source_absent beta.preview &&
+	wait_for 200 'removed source observer closes' beta_observer_closed; then
 	pass '08 a persistent data_version observer closes when its source disappears'
 else
 	fail_assert '08 a persistent data_version observer closes when its source disappears'
@@ -782,19 +757,6 @@ fi
 stop_coordinator
 
 # --- Off-host: the coordinator drains its spool into a fake Drive ---------
-
-wait_longer() {
-	wait_longer_label=$1
-	shift
-	wait_longer_count=0
-	while [ "$wait_longer_count" -lt 800 ]; do
-		if "$@"; then return 0; fi
-		wait_longer_count=$((wait_longer_count + 1))
-		sleep 0.05
-	done
-	printf '[ajo] [error] timed out: %s\n' "$wait_longer_label" >&2
-	return 1
-}
 
 fake_drive_ready() {
 	wget -q -O /dev/null "http://127.0.0.1:$FAKE_PORT/drive/v3/about" 2>/dev/null
@@ -849,7 +811,7 @@ FAKE_DRIVE_ROOT=$FAKE_ROOT FAKE_DRIVE_TOKEN_SECONDS=2 \
 	php -S "127.0.0.1:$FAKE_PORT" "$PACKAGE/tests/fake-drive.php" \
 	> "$TMP/fake-drive.log" 2>&1 &
 FAKE_DRIVE_PID=$!
-wait_for 'fake drive responds' fake_drive_ready || fatal '09 fake drive server starts'
+wait_for 200 'fake drive responds' fake_drive_ready || fatal '09 fake drive server starts'
 DRIVE_ORIGIN=http://127.0.0.1:$FAKE_PORT
 
 # The connection record is sealed by the real ceremony: device flow against
@@ -901,7 +863,7 @@ drained_and_mirrored() {
 	spool_drained_off_host && remote_mirror_identical
 }
 
-if start_coordinator && wait_longer 'spool drained off-host' drained_and_mirrored; then
+if start_coordinator && wait_for 800 'spool drained off-host' drained_and_mirrored; then
 	pass '09 every sealed unit uploads, verifies by full readback, and the remote mirror is byte-identical'
 else
 	sed -n '1,240p' "$CURRENT_LOG" >&2
@@ -914,10 +876,10 @@ fi
 CORRUPT_NEXT=$(awk -v counter="$(cat "$FAKE_ROOT/counter")" 'BEGIN { printf "fake0id%013d", counter + 1 }')
 touch "$FAKE_ROOT/corrupt/$CORRUPT_NEXT"
 sqlite3 "$WORLD/ajo/data/alpha/main.sqlite" "INSERT INTO events(value) VALUES ('alpha-off-host-corrupt');"
-if wait_longer 'corrupted readback degrades off-host health' off_host_degraded &&
+if wait_for 800 'corrupted readback degrades off-host health' off_host_degraded &&
 	grep -F "backup_upload${TAB}alpha" "$CURRENT_LOG" >/dev/null 2>&1; then
 	rm -f "$FAKE_ROOT/corrupt/$CORRUPT_NEXT"
-	if wait_longer 'off-host health repairs after the corruption clears' spool_drained_off_host; then
+	if wait_for 800 'off-host health repairs after the corruption clears' spool_drained_off_host; then
 		pass '09b a tampered readback degrades loudly and a clean retry repairs protection'
 	else
 		sed -n '1,240p' "$CURRENT_LOG" >&2
@@ -932,7 +894,7 @@ fi
 
 touch "$FAKE_ROOT/revoked"
 sqlite3 "$WORLD/ajo/data/alpha/main.sqlite" "INSERT INTO events(value) VALUES ('alpha-off-host-revoked');"
-if wait_longer 'revoked grant surfaces the reauthorization boundary' off_host_reauth; then
+if wait_for 800 'revoked grant surfaces the reauthorization boundary' off_host_reauth; then
 	pass '09c a revoked grant publishes reauth_required and stops uploading without dying'
 else
 	sed -n '1,240p' "$CURRENT_LOG" >&2
@@ -989,7 +951,7 @@ if node "$PACKAGE/tests/restore-remote.mjs" "$DRIVE_ORIGIN" "$RESTORE_ROOT_ID" \
 	fi
 else
 	sed -n '1,80p' "$TMP/restore-remote.err" >&2
-	sed -n '1,80p' "$TMP/verify-descriptor.err" >&2
+	sed -n '1,80p' "$TMP/verify-chain.err" >&2
 	sed -n '1,80p' "$TMP/age.err" >&2
 	fail_assert '10 a point restored entirely from the remote catalog matches its sealed chain'
 fi
@@ -1029,7 +991,7 @@ while [ "$SEED_INDEX" -lt 3 ]; do
 	sleep 2.5
 	SEED_INDEX=$((SEED_INDEX + 1))
 done
-wait_longer 'seeded retention history drains off-host' spool_drained_off_host ||
+wait_for 800 'seeded retention history drains off-host' spool_drained_off_host ||
 	fatal '11 seeded retention history did not drain'
 stop_coordinator
 GENERATION_SECONDS=60
@@ -1040,7 +1002,7 @@ CLOSED_GENS_BEFORE=$(populated_generations "$CLOSED_SRC")
 
 RETAIN_GENERATIONS=1
 touch "$FAKE_ROOT/truncate-listing"
-if start_coordinator && wait_longer 'truncated listing refuses retirement' gc_refused &&
+if start_coordinator && wait_for 800 'truncated listing refuses retirement' gc_refused &&
 	[ "$(populated_generations "$ALPHA_SRC")" -eq "$ALPHA_GENS_BEFORE" ] &&
 	[ "$(populated_generations "$CLOSED_SRC")" -eq "$CLOSED_GENS_BEFORE" ] &&
 	! grep -q "^\[ajo\] backup_gc${TAB}" "$CURRENT_LOG"; then
@@ -1053,10 +1015,10 @@ stop_coordinator
 
 rm -f "$FAKE_ROOT/truncate-listing"
 touch "$FAKE_ROOT/fail-delete"
-if start_coordinator && wait_longer 'retirement completes through one failed removal' gc_completed &&
+if start_coordinator && wait_for 800 'retirement completes through one failed removal' gc_completed &&
 	[ ! -e "$FAKE_ROOT/fail-delete" ] &&
 	[ "$(populated_generations "$ALPHA_SRC")" -lt "$ALPHA_GENS_BEFORE" ] &&
-	wait_longer 'protection stays drained after retirement' spool_drained_off_host; then
+	wait_for 800 'protection stays drained after retirement' spool_drained_off_host; then
 	pass '11b retirement retires only covered history and absorbs an injected removal failure'
 else
 	sed -n '1,240p' "$CURRENT_LOG" >&2
@@ -1093,6 +1055,18 @@ else
 fi
 rm -f "$FAKE_ROOT/permission"
 
+# The pinned root is interpolated into Drive URLs that carry the bearer token.
+CONNECT_PIN_ROOT='../about?x='
+if ! run_connect &&
+	grep -F 'AJO_BKP_PIN_ROOT must be a Drive file ID' "$TMP/connect.log" >/dev/null 2>&1 &&
+	[ ! -e "$WORLD/ajo/bkp/drive.tsv" ]; then
+	pass '12a a pinned recovery refuses a root that is not a Drive file ID before any request'
+else
+	sed -n '1,80p' "$TMP/connect.log" >&2
+	fail_assert '12a a pinned recovery refuses a root that is not a Drive file ID before any request'
+fi
+CONNECT_PIN_ROOT=$KIT_ROOT_ID
+
 # Total local loss: spool, ledgers, writer keys, and the sealed record all
 # vanish with the host. Only the kit pins and the remote catalog survive.
 find "$WORLD/ajo/bkp" -mindepth 1 -delete
@@ -1100,7 +1074,7 @@ RETAIN_GENERATIONS=
 if run_connect &&
 	grep -F '[ajo] backup target connected' "$TMP/connect.log" >/dev/null 2>&1 &&
 	grep -Fx "root_id${TAB}$KIT_ROOT_ID" "$WORLD/ajo/bkp/drive.tsv" >/dev/null 2>&1 &&
-	start_coordinator && wait_longer 'fresh baselines drain after recovery' spool_drained_off_host; then
+	start_coordinator && wait_for 800 'fresh baselines drain after recovery' spool_drained_off_host; then
 	RESTORE_KIT_DIR=$TMP/kit-restore
 	find "$WORLD/ajo/restore" -mindepth 1 -maxdepth 1 -type f -delete
 	RESTORED=
@@ -1114,7 +1088,7 @@ if run_connect &&
 		pass '12b after total local loss the kit pins recover the target and the pre-loss point restores'
 	else
 		sed -n '1,80p' "$TMP/kit-restore.err" >&2
-		sed -n '1,80p' "$TMP/verify-descriptor.err" >&2
+		sed -n '1,80p' "$TMP/verify-chain.err" >&2
 		sed -n '1,80p' "$TMP/age.err" >&2
 		fail_assert '12b after total local loss the kit pins recover the target and the pre-loss point restores'
 	fi
@@ -1131,4 +1105,4 @@ if [ "$FAILURES" -ne 0 ]; then
 	printf '[ajo] [error] backup harness failed: %s assertion(s)\n' "$FAILURES" >&2
 	exit 1
 fi
-printf '[ajo] backup harness passed: 25 assertions\n'
+printf '[ajo] backup harness passed: 26 assertions\n'

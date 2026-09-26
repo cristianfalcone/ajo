@@ -156,9 +156,8 @@ describe('upload', () => {
 	const total = CHUNK_BYTES + 5
 	const bytes = new Uint8Array(total).map((_, index) => index % 251)
 
-	const uploadWith = (script: Scripted[], session?: { uri: string, save: (uri: string) => void, clear: () => void }) => {
-		const { remote, calls } = harness(script)
-		const offsets: number[] = []
+	const uploadWith = (script: Scripted[]) => {
+		const { remote } = harness(script)
 		const result = remote.upload({
 			token: async () => 'access-test-only',
 			fileId,
@@ -167,15 +166,13 @@ describe('upload', () => {
 			totalBytes: total,
 			appProperties: { ajo_kind: 'unit' },
 			read: (offset: number, length: number) => bytes.slice(offset, offset + length),
-			session,
-			saveOffset: (offset: number) => { offsets.push(offset) },
 		})
-		return { result, calls, offsets }
+		return { result }
 	}
 
 	it('initiates, streams fixed chunks, and completes', async () => {
 		const session = `${origin}/upload/session-test-only`
-		const { result, offsets } = uploadWith([
+		const { result } = uploadWith([
 			{
 				status: 200,
 				match: call => {
@@ -203,39 +200,46 @@ describe('upload', () => {
 			},
 		])
 		expect(await result).toEqual({ existing: false })
-		expect(offsets).toEqual([0, CHUNK_BYTES])
 	})
 
-	it('resumes a saved session from the server-confirmed offset', async () => {
-		const saved = `${origin}/upload/saved-session-test-only`
-		const cleared: string[] = []
-		const { result, offsets } = uploadWith([
+	it('resumes an interrupted chunk from the server-confirmed offset', async () => {
+		const session = `${origin}/upload/session-test-only`
+		const { result } = uploadWith([
+			{ status: 200, headers: { location: session } },
+			{ status: 200, reject: 'connection reset' },
 			{
 				status: 308,
 				match: call => {
-					expect(call.url).toBe(saved)
+					expect(call.url).toBe(session)
 					expect(call.headers['content-range']).toBe(`bytes */${total}`)
 				},
 				headers: { range: `bytes=0-${CHUNK_BYTES - 1}` },
 			},
-			{ status: 200 },
-		], { uri: saved, save: () => {}, clear: () => { cleared.push('cleared') } })
+			{
+				status: 200,
+				match: call => {
+					expect(call.headers['content-range']).toBe(`bytes ${CHUNK_BYTES}-${total - 1}/${total}`)
+				},
+			},
+		])
 		expect(await result).toEqual({ existing: false })
-		expect(offsets).toEqual([CHUNK_BYTES])
-		expect(cleared).toEqual([])
 	})
 
-	it('re-initiates once after an expired session and refuses to loop', async () => {
-		const saved = `${origin}/upload/expired-session-test-only`
+	it('re-initiates once after an expired session', async () => {
 		const fresh = `${origin}/upload/fresh-session-test-only`
-		const { result, offsets } = uploadWith([
+		const { result } = uploadWith([
+			{ status: 200, headers: { location: `${origin}/upload/expired-session-test-only` } },
+			{ status: 503 },
 			{ status: 404 },
 			{ status: 200, headers: { location: fresh } },
-			{ status: 308, headers: { range: `bytes=0-${CHUNK_BYTES - 1}` } },
+			{
+				status: 308,
+				match: call => { expect(call.headers['content-range']).toBe(`bytes 0-${CHUNK_BYTES - 1}/${total}`) },
+				headers: { range: `bytes=0-${CHUNK_BYTES - 1}` },
+			},
 			{ status: 200 },
-		], { uri: saved, save: () => {}, clear: () => {} })
+		])
 		expect(await result).toEqual({ existing: false })
-		expect(offsets).toEqual([0, CHUNK_BYTES])
 	})
 
 	it('reports an existing object on initiation conflict', async () => {

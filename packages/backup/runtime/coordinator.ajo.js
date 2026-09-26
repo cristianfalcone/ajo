@@ -1,7 +1,6 @@
 import app from 'runtime:app'
 import {
 	ageEncryptFile,
-	createHash,
 	generateKeyPair,
 	randomUUID,
 	sha256,
@@ -22,10 +21,11 @@ import {
 	writeBytesCreate,
 } from 'runtime:fs'
 import open, { backup } from 'runtime:sqlite'
-import { base64Encode, encodeDescriptor, verifyDescriptor } from './descriptor.js'
+import { encodeDescriptor, parseDescriptor, validateChain } from './descriptor.js'
 import { protectedThrough } from './drive.js'
+import { digest, driveDeps, hex, readRecord } from './engine.js'
+import { encodeRemote, offHostState, parseConnection, parseRemote, retire } from './records.js'
 import { createRemote, ReauthorizationRequired } from './remote.js'
-import { encodeRemote, offHostState, parseConnection, parseRemote, retire } from './uploader.js'
 import {
 	decodeFileName,
 	encodeFileName,
@@ -36,15 +36,12 @@ import {
 	isHash,
 	isSqliteFile,
 	MAXIMUM_UNITS,
-	planGeneration,
-	planSource,
 	planUnit,
 	projectionReason,
 	sampleClock,
 	sequenceName,
 	shouldCapture,
 	shouldRotate,
-	takeRecoveryBreak,
 } from './logic.js'
 
 const DATA_ROOT = '/ajo/data'
@@ -123,8 +120,6 @@ const probeDirectory = path => {
 	writeBytesCreate(probe, new Uint8Array([0]))
 	removeFile(probe)
 }
-
-const hex = bytes => [...bytes].map(value => value.toString(16).padStart(2, '0')).join('')
 
 const readExact = (path, expected, label) => {
 	const found = details(path)
@@ -246,11 +241,6 @@ const readRecoveryDescriptor = path => {
 	if (!(bytes instanceof Uint8Array) || bytes.length !== found.size) {
 		fail('descriptor recovery read was incomplete')
 	}
-	for (const byte of bytes) {
-		if (byte !== 9 && byte !== 10 && (byte < 32 || byte > 126)) {
-			integrityFail('descriptor contains non-ASCII bytes')
-		}
-	}
 	return textDecoder.decode(bytes)
 }
 
@@ -271,49 +261,32 @@ const recoverGeneration = (sourceId, generation, root, writer) => {
 		if (descriptorPattern.test(name)) descriptorNames.push(name)
 		else if (!payloadPattern.test(name) && !headPattern.test(name)) degraded = true
 	}
-	const records = []
-	for (let index = 0; index < descriptorNames.length; index++) {
-		const expected = `${sequenceName(index)}.unit.tsv`
-		if (descriptorNames[index] !== expected) {
+	const texts = []
+	for (const [index, name] of descriptorNames.entries()) {
+		if (name !== `${sequenceName(index)}.unit.tsv`) {
 			breakAt = index
 			break
 		}
-		try {
-			const descriptor = readRecoveryDescriptor(`${root}/${expected}`)
-			let record
-			try {
-				record = verifyDescriptor(descriptor,
-					(data, signature) => verify(writer.publicKey, data, signature))
-			} catch (error) {
-				integrityFail(message(error))
-			}
-			if (record.generation !== generation || record.writer_key_id !== writer.keyId ||
-				sourceIdentity(record.app, decodeFileName(record.file)) !== sourceId ||
-				Number(record.sequence) !== index || (index > 0 && (
-					record.app !== records[index - 1].app || record.file !== records[index - 1].file ||
-					record.age_recipient_fingerprint !== records[index - 1].age_recipient_fingerprint ||
-					record.parent_plaintext_sha256 !== records[index - 1].result_image_sha256))) {
-				integrityFail('descriptor chain identity is inconsistent')
-			}
-			const unit = planUnit(root, index, record.kind)
-			if (!entries.has(unit.payload.slice(root.length + 1))) {
-				integrityFail('unit payload is missing for its descriptor')
-			}
-			const payload = stat(unit.payload)
-			if (payload.type !== 'file' || payload.size !== Number(record.ciphertext_bytes)) {
-				integrityFail('unit payload shape does not match its descriptor')
-			}
-			if (sha256File(unit.payload) !== record.ciphertext_sha256) {
-				integrityFail('unit payload hash does not match its descriptor')
-			}
-			records.push(record)
-		} catch (error) {
-			if (error instanceof RecoveryIntegrityError) {
-				breakAt = index
-				break
-			}
-			throw error
+		try { texts.push(readRecoveryDescriptor(`${root}/${name}`)) } catch (error) {
+			if (!(error instanceof RecoveryIntegrityError)) throw error
+			breakAt = index
+			break
 		}
+	}
+	const chain = validateChain(texts, (data, signature) => verify(writer.publicKey, data, signature))
+	if (!chain.valid) breakAt = chain.breakIndex
+	const records = []
+	for (const record of chain.records) {
+		const unit = planUnit(root, records.length, record.kind)
+		const payload = entries.has(unit.payload.slice(root.length + 1)) ? stat(unit.payload) : undefined
+		if (record.generation !== generation || record.writer_key_id !== writer.keyId ||
+			sourceIdentity(record.app, decodeFileName(record.file)) !== sourceId ||
+			payload?.type !== 'file' || payload.size !== Number(record.ciphertext_bytes) ||
+			sha256File(unit.payload) !== record.ciphertext_sha256) {
+			breakAt = records.length
+			break
+		}
+		records.push(record)
 	}
 	if (breakAt !== undefined) {
 		truncateGeneration(root, breakAt, names)
@@ -517,11 +490,11 @@ const createGeneration = state => {
 		state.planned = reusable
 		return state.planned
 	}
-	const sourceRoot = planSource(SPOOL_ROOT, state.id)
+	const sourceRoot = `${SPOOL_ROOT}/${state.id}`
 	ensureDirectory(sourceRoot)
 	for (let attempt = 0; attempt < 16; attempt++) {
 		const generation = randomUUID().replaceAll('-', '')
-		const root = planGeneration(sourceRoot, generation)
+		const root = `${sourceRoot}/${generation}`
 		if (details(root)) continue
 		makeDirectory(root)
 		state.planned = { generation, root }
@@ -534,15 +507,7 @@ const cleanupAttempt = paths => {
 	for (const path of paths) removeRegular(path)
 }
 
-const capture = (state, currentGlance, currentDataVersion, context) => {
-	const nowMs = Math.floor(Date.now())
-	const rotate = state.forceGeneration || !state.generation || shouldRotate({
-		nowMs,
-		startedMs: state.startedMs,
-		units: state.units,
-		generationSeconds: context.config.generationSeconds,
-		maximumUnits: MAXIMUM_UNITS,
-	})
+const capture = (state, rotate, currentGlance, currentDataVersion, context) => {
 	const next = rotate ? 0 : state.sequence + 1
 	const generation = rotate ? createGeneration(state) : {
 		generation: state.generation,
@@ -674,30 +639,9 @@ const capture = (state, currentGlance, currentDataVersion, context) => {
 	}
 }
 
-const remoteRequest = async ({ url, method, headers, body, maxBody }) => {
-	const response = await fetch(url, { method, headers, body, maxBody, redirect: 'manual' })
-	return {
-		status: response.status,
-		header: name => response.headers.get(name) ?? undefined,
-		body: async () => new Uint8Array(await response.arrayBuffer()),
-	}
-}
-
-const remoteDigest = () => {
-	const hasher = createHash('sha256')
-	return {
-		update: bytes => hasher.update(bytes),
-		hex: () => hex(hasher.digest()),
-	}
-}
-
 const loadConnection = () => {
-	const found = details(CONNECTION_PATH)
-	if (!found) return undefined
-	if (found.type !== 'file' || found.size <= 0 || found.size > 16384) {
-		fail('drive connection record is not a bounded regular file')
-	}
-	return parseConnection(textDecoder.decode(readBytes(CONNECTION_PATH, 0, found.size)))
+	const text = readRecord(CONNECTION_PATH)
+	return text === undefined ? undefined : parseConnection(text)
 }
 
 const createRemoteContext = config => {
@@ -705,13 +649,7 @@ const createRemoteContext = config => {
 	if (!connection) return undefined
 	return {
 		connection,
-		driver: createRemote({
-			request: remoteRequest,
-			now: () => performance.now(),
-			sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),
-			random: () => Math.random(),
-			testOrigin: config.testOrigin,
-		}),
+		driver: createRemote(driveDeps(config.testOrigin)),
 		access: undefined,
 		accessExpiresMs: 0,
 		reauth: false,
@@ -732,41 +670,17 @@ const remoteToken = async context => {
 	return remote.access
 }
 
-const descriptorFields = path => {
-	const found = stat(path)
-	if (found.type !== 'file' || found.size <= 0 || found.size > 16384) {
-		fail('unit descriptor is not a bounded regular file')
-	}
-	const text = textDecoder.decode(readBytes(path, 0, found.size))
-	const fields = new Map()
-	for (const line of text.split('\n')) {
-		const separator = line.indexOf('\t')
-		if (separator > 0) fields.set(line.slice(0, separator), line.slice(separator + 1))
-	}
-	return fields
-}
-
 const ledgerPath = (sourceId, generation, sequence) =>
 	`${REMOTE_ROOT}/${sourceId}/${generation}/${sequenceName(sequence)}.tsv`
 
 const readLedger = path => {
-	const found = details(path)
-	if (!found) return undefined
-	if (found.type !== 'file' || found.size <= 0 || found.size > 16384) {
-		fail(`remote ledger is not a bounded regular file: ${path}`)
-	}
-	return parseRemote(textDecoder.decode(readBytes(path, 0, found.size)))
+	const text = readRecord(path)
+	return text === undefined ? undefined : parseRemote(text)
 }
 
 const protectedForSource = state => {
 	let best = 0
-	for (const units of state.remoteUnits.values()) {
-		best = Math.max(best, protectedThrough(units.map(unit => ({
-			payloadVerified: unit.verified,
-			descriptorVerified: unit.verified,
-			capturedAtMs: unit.capturedMs,
-		})), 0))
-	}
+	for (const units of state.remoteUnits.values()) best = Math.max(best, protectedThrough(units))
 	return best
 }
 
@@ -786,15 +700,11 @@ const remoteScan = (context, state, sourceId) => {
 		const generationRoot = `${sourceRoot}/${generation}`
 		const units = []
 		for (let sequence = 0; ; sequence++) {
-			const name = `${sequenceName(sequence)}.unit.tsv`
-			const descriptorPath = `${generationRoot}/${name}`
-			if (!details(descriptorPath)) break
-			const fields = descriptorFields(descriptorPath)
-			const capturedMs = Number(fields.get('source_time_lower_bound_ms'))
-			const kind = fields.get('kind')
-			if (!Number.isSafeInteger(capturedMs) || (kind !== 'base' && kind !== 'delta')) {
-				fail('unit descriptor timing or kind is invalid')
-			}
+			const text = readRecord(`${generationRoot}/${sequenceName(sequence)}.unit.tsv`)
+			if (text === undefined) break
+			const { record } = parseDescriptor(text)
+			const capturedMs = Number(record.source_time_lower_bound_ms)
+			const kind = record.kind
 			const ledger = readLedger(ledgerPath(sourceId, generation, sequence))
 			const verified = ledger?.verified === true
 			units.push({ capturedMs: ledger?.capturedMs ?? capturedMs, verified })
@@ -827,13 +737,9 @@ const uploadUnit = async (context, entry) => {
 	// Tamper recovery truncates chains between pumps: a queued unit whose
 	// spool pair vanished is finished work, not a failure.
 	if (!payload || !descriptor) return false
-	const fields = descriptorFields(paths.descriptor)
-	const ciphertextHash = fields.get('ciphertext_sha256')
-	const ciphertextBytes = Number(fields.get('ciphertext_bytes'))
-	if (!isHash(ciphertextHash) || !Number.isSafeInteger(ciphertextBytes) ||
-		ciphertextBytes !== payload.size) {
-		fail('queued unit descriptor does not match its payload')
-	}
+	const { record } = parseDescriptor(readRecord(paths.descriptor))
+	const ciphertextHash = record.ciphertext_sha256
+	if (Number(record.ciphertext_bytes) !== payload.size) fail('queued unit descriptor does not match its payload')
 	const token = () => remoteToken(context)
 	const path = ledgerPath(entry.sourceId, entry.generation, entry.sequence)
 	let ledger = readLedger(path)
@@ -871,12 +777,11 @@ const uploadUnit = async (context, entry) => {
 		totalBytes: payload.size,
 		appProperties: { ...properties, ajo_kind: 'payload' },
 		read: (offset, length) => readBytes(paths.payload, offset, length),
-		saveOffset: () => {},
 	})
 	const payloadVersion = (await remote.driver.verify({
 		token,
 		expected: { id: ledger.payloadFileId, size: payload.size, sha256: ciphertextHash, parent },
-		digest: remoteDigest,
+		digest,
 	})).version
 	const descriptorHash = sha256File(paths.descriptor)
 	await remote.driver.upload({
@@ -887,12 +792,11 @@ const uploadUnit = async (context, entry) => {
 		totalBytes: descriptor.size,
 		appProperties: { ...properties, ajo_kind: 'descriptor' },
 		read: (offset, length) => readBytes(paths.descriptor, offset, length),
-		saveOffset: () => {},
 	})
 	const descriptorVersion = (await remote.driver.verify({
 		token,
 		expected: { id: ledger.descriptorFileId, size: descriptor.size, sha256: descriptorHash, parent },
-		digest: remoteDigest,
+		digest,
 	})).version
 	writeAtomic(path, encodeRemote({ ...ledger, payloadVersion, descriptorVersion, verified: true }))
 	const units = entry.state.remoteUnits.get(entry.generation)
@@ -1065,7 +969,9 @@ const discover = context => {
 					state.forceGeneration = state.reusableGenerations.length > 0
 					context.reusable.delete(id)
 				}
-				if (takeRecoveryBreak(context.broken, id)) {
+				// A verified recovery break requires exactly one fresh
+				// generation; consuming it keeps later cycles from rotating.
+				if (context.broken.delete(id)) {
 					state.forceGeneration = true
 					state.recoveryReason = 'recovery_integrity_failure'
 				}
@@ -1105,7 +1011,6 @@ const publish = context => {
 	const offHost = offHostState({
 		connected: context.remote !== undefined,
 		reauthRequired: context.remote?.reauth === true,
-		anyFailed: false,
 		anyDegraded: states.some(state => state.remoteFailure !== ''),
 	})
 	const lines = [
@@ -1116,7 +1021,7 @@ const publish = context => {
 		'scope\tsqlite-only',
 		`off_host\t${offHost}`,
 		`writer_key_id\t${context.writer.keyId}`,
-		`writer_public_key_ed25519\t${base64Encode(context.writer.publicBytes)}`,
+		`writer_public_key_ed25519\t${context.writer.publicBytes.toBase64({ omitPadding: true })}`,
 		`age_recipient_fingerprint\t${context.config.recipientId}`,
 		'source\tapp\tfile\tgeneration\tlast_sequence\tlast_capture_epoch\tpending_units\tstatus\treason\tverified_units\tprotected_through_epoch',
 	]
@@ -1200,7 +1105,7 @@ const cycle = (context, wake) => {
 				continue
 			}
 			if (!currentGlance) currentGlance = glance(state.path)
-			const outcome = capture(state, currentGlance, currentDataVersion, context)
+			const outcome = capture(state, generationDue, currentGlance, currentDataVersion, context)
 			console.log(`[ajo] backup_capture\t${state.app}\t${state.encodedFile}\t${outcome.emitted ? 'unit' : 'no-op'}`)
 		} catch (error) {
 			state.failure = 'capture_failed'

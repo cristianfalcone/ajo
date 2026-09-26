@@ -1,39 +1,14 @@
 ﻿const FILE_ID = /^[A-Za-z0-9_-]{10,128}$/
-const SHA256 = /^[0-9a-f]{64}$/
 const DECIMAL = /^(0|[1-9][0-9]*)$/
 
 export const CHUNK_BYTES = 262144
 export const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file'
-export const REMOTE_STATES = ['pending', 'syncing', 'verified', 'degraded', 'failed']
-
-/**
- * Sanity ceiling for one backup object. Transfers move in 256 KiB requests,
- * so this bounds bookkeeping arithmetic, never a request body.
- */
-export const MAXIMUM_OBJECT_BYTES = 68719476736
 
 /** @type {(reason: string) => never} */
 const fail = reason => { throw new Error(reason) }
 
 /** @param {unknown} value */
 export const isFileId = value => typeof value === 'string' && FILE_ID.test(value)
-
-/** @param {unknown} value @param {string} name @returns {number} */
-const requireCount = (value, name) => {
-	if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
-		fail(`${name} must be a non-negative safe integer`)
-	}
-	return value
-}
-
-/** @param {unknown} value @param {string} name @returns {number} */
-const requireSize = (value, name) => {
-	requireCount(value, name)
-	if (value === 0 || typeof value !== 'number' || value > MAXIMUM_OBJECT_BYTES) {
-		fail(`${name} must be from 1 through ${MAXIMUM_OBJECT_BYTES}`)
-	}
-	return value
-}
 
 /**
  * A resumable session URI is a bearer capability. Only a URI on the exact
@@ -78,10 +53,6 @@ export const accountOrigin = override => override === undefined
  * @param {{attempt: number, retryAfterSeconds?: unknown, baseDelayMs?: number, capMs?: number, random: number}} options
  */
 export const retryDelay = ({ attempt, retryAfterSeconds, baseDelayMs = 1000, capMs = 64000, random }) => {
-	requireCount(attempt, 'attempt')
-	requireCount(baseDelayMs, 'baseDelayMs')
-	requireCount(capMs, 'capMs')
-	if (typeof random !== 'number' || !(random >= 0) || random >= 1) fail('random must be in [0, 1)')
 	if (typeof retryAfterSeconds === 'number' && Number.isSafeInteger(retryAfterSeconds) &&
 		retryAfterSeconds >= 0 && retryAfterSeconds * 1000 <= capMs) {
 		return retryAfterSeconds * 1000
@@ -96,10 +67,7 @@ export const retryDelay = ({ attempt, retryAfterSeconds, baseDelayMs = 1000, cap
  * caller's ledger.
  * @param {number} status
  */
-export const retryable = status => {
-	requireCount(status, 'status')
-	return status === 408 || status === 429 || (status >= 500 && status <= 599)
-}
+export const retryable = status => status === 408 || status === 429 || (status >= 500 && status <= 599)
 
 /** @param {unknown} body */
 const parsed = body => {
@@ -121,7 +89,6 @@ const oauthError = payload => typeof payload?.error === 'string' ? payload.error
  * @param {{status: number, body: unknown}} response
  */
 export const classifyDeviceStart = ({ status, body }) => {
-	requireCount(status, 'status')
 	if (status !== 200) {
 		return retryable(status) ? { action: 'retry' } : { action: 'terminal', reason: `device code request failed with status ${status}` }
 	}
@@ -156,7 +123,6 @@ export const classifyDeviceStart = ({ status, body }) => {
  * @param {{status: number, body: unknown}} response
  */
 export const classifyDevicePoll = ({ status, body }) => {
-	requireCount(status, 'status')
 	const payload = parsed(body)
 	const error = oauthError(payload)
 	if (status === 428 || error === 'authorization_pending') return { action: 'wait' }
@@ -189,7 +155,6 @@ export const classifyDevicePoll = ({ status, body }) => {
  * @param {{status: number, body: unknown}} response
  */
 export const classifyRefresh = ({ status, body }) => {
-	requireCount(status, 'status')
 	const payload = parsed(body)
 	if (oauthError(payload) === 'invalid_grant') return { action: 'reauth' }
 	if (status !== 200) {
@@ -206,32 +171,11 @@ export const classifyRefresh = ({ status, body }) => {
 }
 
 /**
- * Protocol B step 5: one fixed-size chunk. Every non-final chunk is exactly
- * 256 KiB and the caller must already sit on a confirmed offset.
- * @param {{totalBytes: number, offset: number}} options
- */
-export const planChunk = ({ totalBytes, offset }) => {
-	requireSize(totalBytes, 'totalBytes')
-	requireCount(offset, 'offset')
-	if (offset >= totalBytes) fail('chunk offset is past the object end')
-	if (offset % CHUNK_BYTES !== 0) fail('chunk offset is not 256 KiB aligned')
-	const length = Math.min(CHUNK_BYTES, totalBytes - offset)
-	const end = offset + length - 1
-	return {
-		offset,
-		length,
-		final: end === totalBytes - 1,
-		contentRange: `bytes ${offset}-${end}/${totalBytes}`,
-	}
-}
-
-/**
  * Parse the committed-progress Range of a 308. Progress is only ever a
  * single contiguous prefix; anything else is a protocol violation.
  * @param {unknown} header @param {number} totalBytes
  */
 export const committedOffset = (header, totalBytes) => {
-	requireSize(totalBytes, 'totalBytes')
 	if (header === undefined || header === null) return 0
 	if (typeof header !== 'string') fail('committed range must be a string header')
 	const match = /^bytes=0-([0-9]{1,15})$/.exec(header)
@@ -246,7 +190,6 @@ export const committedOffset = (header, totalBytes) => {
  * @param {{status: number, location: unknown, origin: string}} response
  */
 export const classifyInitiate = ({ status, location, origin }) => {
-	requireCount(status, 'status')
 	if (status === 200) {
 		if (!isSessionUri(location, origin)) return { action: 'terminal', reason: 'resumable session URI is not on the issuing origin' }
 		return { action: 'created', sessionUri: location }
@@ -264,9 +207,6 @@ export const classifyInitiate = ({ status, location, origin }) => {
  * @param {{status: number, rangeHeader?: unknown, sentEnd: number, totalBytes: number}} response
  */
 export const classifyChunk = ({ status, rangeHeader, sentEnd, totalBytes }) => {
-	requireCount(status, 'status')
-	requireCount(sentEnd, 'sentEnd')
-	requireSize(totalBytes, 'totalBytes')
 	if (status === 308) {
 		let next
 		try { next = committedOffset(rangeHeader, totalBytes) } catch (error) {
@@ -286,8 +226,6 @@ export const classifyChunk = ({ status, rangeHeader, sentEnd, totalBytes }) => {
  * @param {{status: number, rangeHeader?: unknown, totalBytes: number}} response
  */
 export const classifyProbe = ({ status, rangeHeader, totalBytes }) => {
-	requireCount(status, 'status')
-	requireSize(totalBytes, 'totalBytes')
 	if (status === 200 || status === 201) return { action: 'complete' }
 	if (status === 308) {
 		let next
@@ -307,12 +245,8 @@ export const classifyProbe = ({ status, rangeHeader, totalBytes }) => {
  * read back. Every deviation names itself.
  * @param {{id: string, size: number, sha256: string, parent: string}} expected
  * @param {unknown} body
- * @param {string | undefined} previousVersion
  */
-export const verifyMetadata = (expected, body, previousVersion) => {
-	if (!isFileId(expected.id) || !isFileId(expected.parent)) fail('expected identity is invalid')
-	requireSize(expected.size, 'expected.size')
-	if (!SHA256.test(expected.sha256)) fail('expected digest is invalid')
+export const verifyMetadata = (expected, body) => {
 	const payload = parsed(body)
 	if (!payload) fail('file metadata is not a bounded JSON object')
 	if (payload.id !== expected.id) fail('file metadata names a different object')
@@ -337,9 +271,6 @@ export const verifyMetadata = (expected, body, previousVersion) => {
 	}
 	const version = payload.version
 	if (typeof version !== 'string' || !DECIMAL.test(version)) fail('remote version is invalid')
-	if (previousVersion !== undefined && version !== previousVersion) {
-		fail(`remote version drifted after verification: ${previousVersion} became ${version}`)
-	}
 	return { version, sha256: payload.sha256Checksum.toLowerCase() }
 }
 
@@ -349,10 +280,6 @@ export const verifyMetadata = (expected, body, previousVersion) => {
  * @param {{status: number, contentRange: unknown, bodyLength: number, offset: number, totalBytes: number}} response
  */
 export const checkReadResponse = ({ status, contentRange, bodyLength, offset, totalBytes }) => {
-	requireCount(status, 'status')
-	requireCount(bodyLength, 'bodyLength')
-	requireCount(offset, 'offset')
-	requireSize(totalBytes, 'totalBytes')
 	if (status === 200) {
 		if (offset !== 0 || bodyLength !== totalBytes) fail('a whole-object response must be the exact complete object')
 		return { final: true }
@@ -374,11 +301,6 @@ export const checkReadResponse = ({ status, contentRange, bodyLength, offset, to
  * @param {{readBytes: number, localSize: number, readSha256: string, localSha256: string, metadataSha256: string}} evidence
  */
 export const finishVerify = ({ readBytes, localSize, readSha256, localSha256, metadataSha256 }) => {
-	requireCount(readBytes, 'readBytes')
-	requireSize(localSize, 'localSize')
-	for (const [name, value] of Object.entries({ readSha256, localSha256, metadataSha256 })) {
-		if (typeof value !== 'string' || !SHA256.test(value)) fail(`${name} is not a canonical digest`)
-	}
 	if (readBytes !== localSize) fail(`readback returned ${readBytes} bytes for a ${localSize}-byte object`)
 	if (readSha256 !== localSha256) fail('readback digest differs from the local digest')
 	if (metadataSha256 !== localSha256) fail('metadata digest differs from the local digest')
@@ -386,45 +308,15 @@ export const finishVerify = ({ readBytes, localSize, readSha256, localSha256, me
 }
 
 /**
- * Remote unit lifecycle. verified is reachable from degraded (a late
- * success repairs the promise); failed is sticky and only an operator
- * ceremony may clear it.
- * @param {string} current @param {string} next
- */
-export const advanceRemoteState = (current, next) => {
-	/** @type {Record<string, string[] | undefined>} */
-	const transitions = {
-		pending: ['syncing'],
-		syncing: ['verified', 'degraded', 'failed'],
-		degraded: ['verified', 'failed'],
-		verified: [],
-		failed: [],
-	}
-	const allowed = transitions[current]
-	if (!allowed || !REMOTE_STATES.includes(next)) fail('remote state is unknown')
-	if (current === next) return next
-	if (!allowed.includes(next)) fail(`remote state cannot move from ${current} to ${next}`)
-	return next
-}
-
-/**
  * protected_through is the capture time of the newest unit whose payload
- * AND descriptor are both verified with no unverified unit before it. It
- * never moves backwards.
- * @param {Array<{payloadVerified: boolean, descriptorVerified: boolean, capturedAtMs: number}>} units
- * @param {number} previousMs
+ * and descriptor are both verified with no unverified unit before it.
+ * @param {Array<{verified: boolean, capturedMs: number}>} units
  */
-export const protectedThrough = (units, previousMs) => {
-	requireCount(previousMs, 'previousMs')
-	let through = previousMs
-	let last = 0
+export const protectedThrough = units => {
+	let through = 0
 	for (const unit of units) {
-		requireCount(unit.capturedAtMs, 'capturedAtMs')
-		if (unit.capturedAtMs < last) fail('units are not in capture order')
-		last = unit.capturedAtMs
-		if (unit.payloadVerified !== true || unit.descriptorVerified !== true) break
-		if (unit.capturedAtMs > through) through = unit.capturedAtMs
+		if (!unit.verified) break
+		through = Math.max(through, unit.capturedMs)
 	}
 	return through
 }
-

@@ -1,24 +1,17 @@
 import { describe, expect, it } from 'vitest'
 import {
 	decodeFileName,
-	ENGINE_DIRECTORY_ENTRY_LIMIT,
 	encodeFileName,
-	GENERATION_ENTRY_RESERVE,
-	GENERATION_WORKING_ENTRIES,
 	glanceChanged,
 	isAgeRecipient,
 	isAppName,
 	isSqliteFile,
-	MAXIMUM_UNITS,
-	planGeneration,
-	planSource,
 	planUnit,
 	projectionReason,
 	sampleClock,
 	sequenceName,
 	shouldCapture,
 	shouldRotate,
-	takeRecoveryBreak,
 } from '../runtime/logic.js'
 
 describe('App and source discovery grammar', () => {
@@ -103,27 +96,12 @@ describe('glance signatures', () => {
 })
 
 describe('generation and clock decisions', () => {
-	it('keeps every generation listable beneath the engine directory cap', () => {
-		const completedEntries = MAXIMUM_UNITS * 2 + 1
-		expect(completedEntries + GENERATION_WORKING_ENTRIES + GENERATION_ENTRY_RESERVE)
-			.toBeLessThanOrEqual(ENGINE_DIRECTORY_ENTRY_LIMIT)
-		expect(MAXIMUM_UNITS).toBe(1800)
-	})
-
 	it('rotates on age, object cap, or a backwards wall clock', () => {
 		const common = { startedMs: 1000, generationSeconds: 60, maximumUnits: 4096 }
 		expect(shouldRotate({ ...common, nowMs: 60_999, units: 8 })).toBe(false)
 		expect(shouldRotate({ ...common, nowMs: 61_000, units: 8 })).toBe(true)
 		expect(shouldRotate({ ...common, nowMs: 2000, units: 4096 })).toBe(true)
 		expect(shouldRotate({ ...common, nowMs: 999, units: 8 })).toBe(true)
-	})
-
-	it('consumes a recovered break after requesting one fresh generation', () => {
-		const source = 'a'.repeat(64)
-		const broken = new Set([source])
-
-		expect(takeRecoveryBreak(broken, source)).toBe(true)
-		expect(takeRecoveryBreak(broken, source)).toBe(false)
 	})
 
 	it('freezes the lower bound for one discontinuous sample and then recovers', () => {
@@ -150,9 +128,8 @@ describe('projection health', () => {
 })
 
 describe('spool planning', () => {
-	it('builds fixed-width create-only unit names beneath opaque source and generation IDs', () => {
-		const source = planSource('/ajo/bkp/spool', 'a'.repeat(64))
-		const generation = planGeneration(source, 'b'.repeat(32))
+	it('builds fixed-width create-only unit names beneath a generation', () => {
+		const generation = `/ajo/bkp/spool/${'a'.repeat(64)}/${'b'.repeat(32)}`
 
 		expect(sequenceName(42)).toBe('00000000000000000042')
 		expect(planUnit(generation, 42, 'delta')).toEqual({

@@ -1,9 +1,10 @@
 import { isFileId } from './drive.js'
 
-export const CONNECTION_SCHEMA = 'ajo.bkp.drive/v1'
-export const REMOTE_SCHEMA = 'ajo.bkp.remote/v1'
+const CONNECTION_SCHEMA = 'ajo.bkp.drive/v1'
+const REMOTE_SCHEMA = 'ajo.bkp.remote/v1'
 
 const DECIMAL = /^(0|[1-9][0-9]*)$/
+const safeDecimal = (/** @type {string} */ value) => DECIMAL.test(value) && Number.isSafeInteger(Number(value))
 const TOKEN = /^[\x21-\x7e]{1,4096}$/
 
 /** @type {(reason: string) => never} */
@@ -42,7 +43,23 @@ const encodeRecord = (record, schema, names) => {
 	return lines.join('\n')
 }
 
-const CONNECTION_FIELDS = ['client_id', 'client_secret', 'refresh_token', 'permission_id', 'root_id']
+// Each connection field and the key the entries read it by.
+const CONNECTION = [
+	['client_id', 'clientId'],
+	['client_secret', 'clientSecret'],
+	['refresh_token', 'refreshToken'],
+	['permission_id', 'permissionId'],
+	['root_id', 'rootId'],
+]
+const CONNECTION_FIELDS = CONNECTION.map(([field]) => field)
+
+/** @param {Record<string, string>} record */
+const checkConnection = record => {
+	for (const field of CONNECTION_FIELDS) {
+		if (!TOKEN.test(record[field])) fail(`connection field ${field} is not printable ASCII`)
+	}
+	if (!isFileId(record.root_id)) fail('connection root_id is not a Drive file ID')
+}
 
 /**
  * The connection record the SSH ceremony seals into the private root. Every
@@ -51,17 +68,19 @@ const CONNECTION_FIELDS = ['client_id', 'client_secret', 'refresh_token', 'permi
  */
 export const parseConnection = text => {
 	const record = parseRecord(text, CONNECTION_SCHEMA, CONNECTION_FIELDS)
-	for (const field of CONNECTION_FIELDS) {
-		if (!TOKEN.test(record[field])) fail(`connection field ${field} is not printable ASCII`)
-	}
-	if (!isFileId(record.root_id)) fail('connection root_id is not a Drive file ID')
-	return {
-		clientId: record.client_id,
-		clientSecret: record.client_secret,
-		refreshToken: record.refresh_token,
-		permissionId: record.permission_id,
-		rootId: record.root_id,
-	}
+	checkConnection(record)
+	return Object.fromEntries(CONNECTION.map(([field, key]) => [key, record[field]]))
+}
+
+/**
+ * The same rules apply before the ceremony writes, so the record it seals
+ * always parses.
+ * @param {Record<string, string>} connection
+ */
+export const encodeConnection = connection => {
+	const record = Object.fromEntries(CONNECTION.map(([field, key]) => [field, connection[key]]))
+	checkConnection(record)
+	return encodeRecord(record, CONNECTION_SCHEMA, CONNECTION_FIELDS)
 }
 
 const REMOTE_FIELDS = ['source', 'generation', 'sequence', 'captured_ms',
@@ -100,7 +119,7 @@ export const encodeRemote = record => {
 /** @param {string} text */
 export const parseRemote = text => {
 	const record = parseRecord(text, REMOTE_SCHEMA, REMOTE_FIELDS)
-	if (!DECIMAL.test(record.sequence) || !DECIMAL.test(record.captured_ms) ||
+	if (!safeDecimal(record.sequence) || !safeDecimal(record.captured_ms) ||
 		!isFileId(record.payload_file_id) || !isFileId(record.descriptor_file_id) ||
 		(record.verified !== '0' && record.verified !== '1')) {
 		fail('remote ledger record is invalid')
@@ -130,19 +149,6 @@ export const parseRemote = text => {
  * @param {{generations: Array<{id: string, lastMs: number, complete: boolean, current: boolean}>, retain: number}} options
  */
 export const retire = ({ generations, retain }) => {
-	if (!Number.isSafeInteger(retain) || retain < 1 || retain > 365) {
-		fail('retention count must be an integer from 1 through 365')
-	}
-	const seen = new Set()
-	for (const generation of generations) {
-		if (typeof generation.id !== 'string' || !generation.id ||
-			!Number.isSafeInteger(generation.lastMs) || generation.lastMs < 0 ||
-			typeof generation.complete !== 'boolean' || typeof generation.current !== 'boolean') {
-			fail('retention input generation is invalid')
-		}
-		if (seen.has(generation.id)) fail('retention input repeats a generation')
-		seen.add(generation.id)
-	}
 	const complete = generations.filter(generation => generation.complete)
 		.sort((left, right) => right.lastMs - left.lastMs)
 	const kept = complete.slice(0, retain)
@@ -157,17 +163,12 @@ export const retire = ({ generations, retain }) => {
 
 /**
  * The single off-host health word the projection publishes. Reauthorization
- * outranks failures because only the owner ceremony can clear it; failures
- * outrank degradation because they stop retrying.
- * @param {{connected: boolean, reauthRequired: boolean, anyFailed: boolean, anyDegraded: boolean}} evidence
+ * outranks degradation because only the owner ceremony can clear it.
+ * @param {{connected: boolean, reauthRequired: boolean, anyDegraded: boolean}} evidence
  */
-export const offHostState = ({ connected, reauthRequired, anyFailed, anyDegraded }) => {
-	for (const value of [connected, reauthRequired, anyFailed, anyDegraded]) {
-		if (typeof value !== 'boolean') fail('off-host evidence is invalid')
-	}
+export const offHostState = ({ connected, reauthRequired, anyDegraded }) => {
 	if (!connected) return 'disconnected'
 	if (reauthRequired) return 'reauth_required'
-	if (anyFailed) return 'failed'
 	if (anyDegraded) return 'degraded'
 	return 'ready'
 }

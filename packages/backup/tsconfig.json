@@ -15,5 +15,5 @@
 		"noFallthroughCasesInSwitch": true,
 		"skipLibCheck": true
 	},
-	"include": ["runtime/descriptor.js", "runtime/logic.js", "runtime/sqlite.js", "tests/**/*.ts"]
+	"include": ["runtime/descriptor.js", "runtime/logic.js", "tests/sqlite.js", "tests/**/*.ts"]
 }

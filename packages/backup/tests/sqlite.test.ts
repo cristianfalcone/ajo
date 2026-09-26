@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { canonicalizeSqliteImage } from '../runtime/sqlite.js'
+import { canonicalizeSqliteImage } from './sqlite.js'
 
 const MAGIC = new TextEncoder().encode('SQLite format 3\0')
 

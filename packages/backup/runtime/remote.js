@@ -12,7 +12,6 @@ import {
 	DRIVE_SCOPE,
 	finishVerify,
 	isFileId,
-	isSessionUri,
 	retryable,
 	retryDelay,
 	verifyMetadata,
@@ -205,66 +204,60 @@ export const createRemote = ({ request, now, sleep, random, testOrigin }) => {
 	 * caller validates it instead.
 	 * @param {{token: string, fileId: string, name: string, appProperties: Record<string, string>}} options
 	 */
-	const createFolder = ({ token, fileId, name, appProperties }) => {
-		if (!isFileId(fileId)) fail('folder identity is invalid')
-		return attempt('root folder creation',
-			() => request({
-				url: `${drive}/drive/v3/files?fields=id,mimeType,appProperties,isAppAuthorized`,
-				method: 'POST',
-				headers: {
-					authorization: `Bearer ${token}`,
-					'content-type': 'application/json; charset=UTF-8',
-				},
-				body: JSON.stringify({
-					id: fileId,
-					name,
-					mimeType: 'application/vnd.google-apps.folder',
-					appProperties,
-				}),
-				maxBody: MAXIMUM_RESPONSE_BYTES,
+	const createFolder = ({ token, fileId, name, appProperties }) => attempt('root folder creation',
+		() => request({
+			url: `${drive}/drive/v3/files?fields=id,mimeType,appProperties,isAppAuthorized`,
+			method: 'POST',
+			headers: {
+				authorization: `Bearer ${token}`,
+				'content-type': 'application/json; charset=UTF-8',
+			},
+			body: JSON.stringify({
+				id: fileId,
+				name,
+				mimeType: 'application/vnd.google-apps.folder',
+				appProperties,
 			}),
-			async response => {
-				if (retryable(response.status)) return undefined
-				if (response.status === 409) return { existing: true }
-				if (response.status !== 200) fail(`root folder creation failed with status ${response.status}`)
-				let payload
-				try { payload = JSON.parse(await text(response)) } catch { fail('root folder creation returned invalid JSON') }
-				if (payload?.id !== fileId ||
-					payload.mimeType !== 'application/vnd.google-apps.folder' ||
-					payload.isAppAuthorized !== true) {
-					fail('created root folder identity does not match')
-				}
-				return { existing: false }
-			})
-	}
+			maxBody: MAXIMUM_RESPONSE_BYTES,
+		}),
+		async response => {
+			if (retryable(response.status)) return undefined
+			if (response.status === 409) return { existing: true }
+			if (response.status !== 200) fail(`root folder creation failed with status ${response.status}`)
+			let payload
+			try { payload = JSON.parse(await text(response)) } catch { fail('root folder creation returned invalid JSON') }
+			if (payload?.id !== fileId ||
+				payload.mimeType !== 'application/vnd.google-apps.folder' ||
+				payload.isAppAuthorized !== true) {
+				fail('created root folder identity does not match')
+			}
+			return { existing: false }
+		})
 
 	/**
 	 * Protocol D step 3: validate the sealed root directly by ID. A missing
 	 * or unauthorized root is recovery_blocked, never an empty backup.
 	 * @param {{token: string, fileId: string}} options
 	 */
-	const validateFolder = ({ token, fileId }) => {
-		if (!isFileId(fileId)) fail('folder identity is invalid')
-		return attempt('root folder validation',
-			() => request({
-				url: `${drive}/drive/v3/files/${fileId}?fields=id,mimeType,trashed,isAppAuthorized,appProperties`,
-				method: 'GET',
-				headers: { authorization: `Bearer ${token}` },
-				maxBody: MAXIMUM_RESPONSE_BYTES,
-			}),
-			async response => {
-				if (retryable(response.status)) return undefined
-				if (response.status !== 200) fail(`sealed root folder is not reachable: status ${response.status}`)
-				let payload
-				try { payload = JSON.parse(await text(response)) } catch { fail('root folder validation returned invalid JSON') }
-				if (payload?.id !== fileId ||
-					payload.mimeType !== 'application/vnd.google-apps.folder' ||
-					payload.trashed !== false || payload.isAppAuthorized !== true) {
-					fail('sealed root folder identity does not match')
-				}
-				return true
-			})
-	}
+	const validateFolder = ({ token, fileId }) => attempt('root folder validation',
+		() => request({
+			url: `${drive}/drive/v3/files/${fileId}?fields=id,mimeType,trashed,isAppAuthorized,appProperties`,
+			method: 'GET',
+			headers: { authorization: `Bearer ${token}` },
+			maxBody: MAXIMUM_RESPONSE_BYTES,
+		}),
+		async response => {
+			if (retryable(response.status)) return undefined
+			if (response.status !== 200) fail(`sealed root folder is not reachable: status ${response.status}`)
+			let payload
+			try { payload = JSON.parse(await text(response)) } catch { fail('root folder validation returned invalid JSON') }
+			if (payload?.id !== fileId ||
+				payload.mimeType !== 'application/vnd.google-apps.folder' ||
+				payload.trashed !== false || payload.isAppAuthorized !== true) {
+				fail('sealed root folder identity does not match')
+			}
+			return true
+		})
 
 	/**
 	 * Protocol D step 4: enumerate the complete catalog under one parent.
@@ -314,30 +307,29 @@ export const createRemote = ({ request, now, sleep, random, testOrigin }) => {
 	 * interrupted retirement pass is idempotent.
 	 * @param {{token: string, fileId: string}} options
 	 */
-	const remove = ({ token, fileId }) => {
-		if (!isFileId(fileId)) fail('removal identity is invalid')
-		return attempt('object removal',
-			() => request({
-				url: `${drive}/drive/v3/files/${fileId}`,
-				method: 'DELETE',
-				headers: { authorization: `Bearer ${token}` },
-				maxBody: MAXIMUM_RESPONSE_BYTES,
-			}),
-			response => {
-				if (retryable(response.status)) return undefined
-				if (response.status === 204 || response.status === 404) return true
-				fail(`object removal failed with status ${response.status}`)
-			})
-	}
+	const remove = ({ token, fileId }) => attempt('object removal',
+		() => request({
+			url: `${drive}/drive/v3/files/${fileId}`,
+			method: 'DELETE',
+			headers: { authorization: `Bearer ${token}` },
+			maxBody: MAXIMUM_RESPONSE_BYTES,
+		}),
+		response => {
+			if (retryable(response.status)) return undefined
+			if (response.status === 204 || response.status === 404) return true
+			fail(`object removal failed with status ${response.status}`)
+		})
 
 	/**
-	 * Protocol B. read(offset, length) supplies exact ciphertext bytes; the
-	 * saved session hooks persist confirmed progress before it is trusted.
-	 * @param {{token: () => Promise<string>, fileId: string, name: string, parent: string, totalBytes: number, appProperties: Record<string, string>, read: (offset: number, length: number) => Uint8Array, session?: {uri: string, save: (uri: string) => void, clear: () => void}, saveOffset: (offset: number) => void}} options
+	 * Protocol B. read(offset, length) supplies exact ciphertext bytes. Within
+	 * one call, an interrupted session resumes from the offset the server
+	 * confirms.
+	 * @param {{token: () => Promise<string>, fileId: string, name: string, parent: string, totalBytes: number, appProperties: Record<string, string>, read: (offset: number, length: number) => Uint8Array}} options
 	 */
-	const upload = async ({ token, fileId, name, parent, totalBytes, appProperties, read, session, saveOffset }) => {
+	const upload = async ({ token, fileId, name, parent, totalBytes, appProperties, read }) => {
 		if (!isFileId(fileId) || !isFileId(parent)) fail('upload identity is invalid')
-		let sessionUri = session?.uri
+		/** @type {string | undefined} */
+		let sessionUri
 		let offset
 		const initiate = async () => {
 			const created = await attempt('resumable initiation',
@@ -375,9 +367,7 @@ export const createRemote = ({ request, now, sleep, random, testOrigin }) => {
 			const uri = created.sessionUri
 			if (typeof uri !== 'string') fail('resumable initiation returned no session URI')
 			sessionUri = uri
-			session?.save(uri)
 			offset = 0
-			saveOffset(0)
 			return true
 		}
 		// Content-Length belongs to the engine, which derives it from the
@@ -404,15 +394,10 @@ export const createRemote = ({ request, now, sleep, random, testOrigin }) => {
 				return result
 			})
 
-		if (sessionUri && !isSessionUri(sessionUri, drive)) {
-			session?.clear()
-			sessionUri = undefined
-		}
-		if (!sessionUri && !await initiate()) return { existing: true }
+		if (!await initiate()) return { existing: true }
 		let restarts = 0
 		const restart = async () => {
 			if (++restarts > 2) fail('resumable upload exceeded its session restart budget')
-			session?.clear()
 			sessionUri = undefined
 			offset = undefined
 			return initiate()
@@ -426,7 +411,6 @@ export const createRemote = ({ request, now, sleep, random, testOrigin }) => {
 					continue
 				}
 				offset = status.nextOffset
-				saveOffset(offset)
 			}
 			if (offset >= totalBytes) fail('confirmed offset is past the object end')
 			const start = offset
@@ -461,7 +445,6 @@ export const createRemote = ({ request, now, sleep, random, testOrigin }) => {
 			if (result.action === 'advance') {
 				if (typeof result.nextOffset !== 'number') fail('advance without a confirmed offset')
 				offset = result.nextOffset
-				saveOffset(offset)
 				continue
 			}
 			if (result.action === 'terminal') fail(result.reason ?? 'unnamed terminal failure')
@@ -477,9 +460,9 @@ export const createRemote = ({ request, now, sleep, random, testOrigin }) => {
 	/**
 	 * Protocol C. digest() is an incremental SHA-256 factory so readback
 	 * never retains the object.
-	 * @param {{token: () => Promise<string>, expected: {id: string, size: number, sha256: string, parent: string}, previousVersion?: string, digest: () => {update: (bytes: Uint8Array) => void, hex: () => string}}} options
+	 * @param {{token: () => Promise<string>, expected: {id: string, size: number, sha256: string, parent: string}, digest: () => {update: (bytes: Uint8Array) => void, hex: () => string}}} options
 	 */
-	const verifyObject = async ({ token, expected, previousVersion, digest }) => {
+	const verifyObject = async ({ token, expected, digest }) => {
 		const metadata = await attempt('verification metadata',
 			async () => request({
 				url: `${drive}/drive/v3/files/${expected.id}?fields=id,size,md5Checksum,sha256Checksum,version,parents,trashed,isAppAuthorized,appProperties,capabilities(canDownload)`,
@@ -490,7 +473,7 @@ export const createRemote = ({ request, now, sleep, random, testOrigin }) => {
 			async response => {
 				if (retryable(response.status) || response.status === 401) return undefined
 				if (response.status !== 200) fail(`file metadata failed with status ${response.status}`)
-				return verifyMetadata(expected, await text(response), previousVersion)
+				return verifyMetadata(expected, await text(response))
 			})
 		const hasher = digest()
 		let read = 0
