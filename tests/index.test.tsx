@@ -502,6 +502,43 @@ describe('components', () => {
 		expect(document.body.innerHTML).toBe('<div><div>test</div></div>')
 	})
 
+	it('should pass the original error through non-catching components', () => {
+
+		class Custom extends Error {}
+
+		const thrown = new Custom('custom')
+
+		let caught: unknown
+
+		function Thrower(): null {
+			throw thrown
+		}
+
+		function* Middle() {
+			while (true) yield <Thrower />
+		}
+
+		function* Child() {
+			while (true) yield <Middle />
+		}
+
+		function* Parent() {
+			while (true) {
+				try {
+					yield <Child />
+				} catch (e) {
+					caught = e
+					yield <p>caught</p>
+				}
+			}
+		}
+
+		render(<Parent />, document.body)
+
+		expect(caught).toBe(thrown)
+		expect(document.body.innerHTML).toBe('<div><p>caught</p></div>')
+	})
+
 	it('should render and update simple elements', () => {
 
 		const App: Stateful = function* () {
@@ -1048,6 +1085,33 @@ describe('key special attribute', () => {
 
 		// 'Date' should be a new node
 		expect(listItems[2]).not.toBe(originalNodes[1])
+	})
+
+	it('should keep state when a keyed row switches component and then moves', () => {
+
+		const View: Stateful = function* () {
+			while (true) yield 'view'
+		}
+
+		const Edit: Stateful = function* () {
+			let count = 0
+			while (true) yield <button set:onclick={() => this.next(() => count++)}>{count}</button>
+		}
+
+		const row = (key: string) => <p key={key}>{key}</p>
+
+		render([<View key="a" />, row('b'), row('c')], document.body)
+
+		render([<Edit key="a" />, row('b'), row('c')], document.body)
+
+		const edit = document.querySelector('button')!.parentElement
+
+		document.querySelector('button')!.click()
+
+		render([row('b'), <Edit key="a" />, row('c')], document.body)
+
+		expect(document.body.innerHTML).toBe('<p>b</p><div><button>1</button></div><p>c</p>')
+		expect(document.body.children[1] == edit).toBe(true)
 	})
 
 	it('should handle keyed elements with the same content but different keys', () => {
@@ -2161,6 +2225,29 @@ describe('this.signal', () => {
 		expect(starts).toBe(1)
 		expect(aborts).toBe(1)
 		expect(document.body.innerHTML).toBe('')
+	})
+
+	it('should not restart from abort-triggered next during an explicit return', () => {
+
+		let starts = 0
+		let el: ThisParameterType<typeof Component> | null = null
+
+		const Component: Stateful = function* () {
+			starts++
+			this.signal.addEventListener('abort', () => this.next())
+			while (true) yield <div>test</div>
+		}
+
+		render(<Component ref={e => el = e} />, document.body)
+
+		el!.return()
+
+		expect(starts).toBe(1)
+		expect(el!.signal.aborted).toBe(true)
+
+		el!.next()
+
+		expect(starts).toBe(2)
 	})
 
 	it('should abort signal after generator finally block runs', () => {

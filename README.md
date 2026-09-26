@@ -493,7 +493,7 @@ const pointer = (host: Host) => { /* ... */ }
 | `for...of this` | Iterable: yields fresh args each render cycle. |
 | `this.signal` | AbortSignal that aborts on unmount. Pass to `fetch()`, `addEventListener()`, etc. |
 | `this.next(fn?)` | Re-render. Callback receives current args. Returns callback's result. |
-| `this.throw(error)` | Throw to parent boundary. |
+| `this.throw(error)` | Throw into this generator; if it does not catch, the same value reaches the nearest parent boundary. |
 | `this.return(deep?)` | Terminate generator. Deep cleanup is the default; pass `false` to skip child generators. |
 
 `this` is also the host element itself (`this.addEventListener()`, etc).

@@ -232,7 +232,9 @@ const unref = (root, parent) => {
 			clean(child)
 		}
 
-		if (node[Key] != null) (node.parentNode ?? parent)?.[Keyed]?.delete(node[Key])
+		const map = (node.parentNode ?? parent)?.[Keyed]
+
+		if (map?.get(node[Key]) == node) map.delete(node[Key])
 
 		if (typeof node.return == 'function') node.return(false)
 
@@ -329,7 +331,7 @@ const methods = {
 
 		} catch (e) {
 
-			value = new Error(e?.message ?? e, { cause: value })
+			value = e
 		}
 
 		throw value
@@ -355,9 +357,9 @@ const methods = {
 
 		} finally {
 
-			this[Iterator] = null
-
 			this[Controller]?.abort()
+
+			this[Iterator] = null
 		}
 	}
 }
