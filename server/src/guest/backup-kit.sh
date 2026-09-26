@@ -19,62 +19,69 @@ cd /
 	exit 1
 }
 
+tab=$(printf '\t')
+newline='
+'
+refuse() {
+	printf 'backup-kit: %s\n' "$1" >&2
+	exit 1
+}
+
+# value <snapshot> <key> <separator>: the key's one non-empty value, refused
+# when the key is missing, repeated or malformed.
 value() {
-	/bin/busybox awk -F '\t' -v wanted="$2" \
-		'$1 == wanted && NF == 2 { print $2; found++ } END { exit found != 1 }' "$1"
+	/bin/busybox awk -F "$3" -v wanted="$2" '
+		$1 == wanted { count++; result = $2; valid = NF == 2 && $2 != "" }
+		END { if (count != 1 || !valid) exit 1; print result }
+	' <<EOF
+$1
+EOF
 }
 
-record=/var/lib/ajo-bkp/drive.tsv
-if [ -L "$record" ] || [ ! -f "$record" ]; then
-	printf 'backup-kit: no sealed drive connection; run backup-connect first\n' >&2
-	exit 1
-fi
-projection=/var/lib/ajo-state/bkp/last.tsv
-if [ -L "$projection" ] || [ ! -f "$projection" ]; then
-	printf 'backup-kit: the coordinator has not published its projection yet\n' >&2
-	exit 1
-fi
+# Each source is read once, so the kit never mixes two generations of it.
+snapshot() {
+	[ ! -L "$1" ] && [ -f "$1" ] || refuse "$2"
+	/bin/busybox cat -- "$1" || refuse "cannot read $1"
+}
+drive=$(snapshot /var/lib/ajo-bkp/drive.tsv \
+	'no sealed drive connection; run backup-connect first') || exit 1
+projection=$(snapshot /var/lib/ajo-state/bkp/last.tsv \
+	'the coordinator has not published its projection yet') || exit 1
 env_file=/var/lib/ajo-env/bkp.env
-if [ -L "$env_file" ] || [ ! -f "$env_file" ]; then
-	printf 'backup-kit: %s is missing\n' "$env_file" >&2
-	exit 1
-fi
+settings=$(snapshot "$env_file" "$env_file is missing") || exit 1
+case $drive in "ajo.bkp.drive/v1$newline"*) ;; *) refuse 'the sealed record is not ajo.bkp.drive/v1' ;; esac
+case $projection in "ajo.bkp.state/v1$newline"*) ;; *) refuse 'the projection is not ajo.bkp.state/v1' ;; esac
 
-kit_client_id=$(value "$record" client_id) || {
-	printf 'backup-kit: the sealed record names no client identity\n' >&2
-	exit 1
-}
-kit_client_secret=$(value "$record" client_secret) || {
-	printf 'backup-kit: the sealed record names no client credential\n' >&2
-	exit 1
-}
-kit_account=$(value "$record" permission_id) || {
-	printf 'backup-kit: the sealed record names no account fingerprint\n' >&2
-	exit 1
-}
-kit_root=$(value "$record" root_id) || {
-	printf 'backup-kit: the sealed record names no root folder\n' >&2
-	exit 1
-}
-kit_writer=$(value "$projection" writer_public_key_ed25519) || {
-	printf 'backup-kit: the projection names no writer public key\n' >&2
-	exit 1
-}
-kit_recipient=$(/bin/busybox sed -n 's/^AJO_BKP_RECIPIENT=//p' "$env_file")
-case $kit_recipient in
-	age1*) ;;
-	*)
-		printf 'backup-kit: %s does not define AJO_BKP_RECIPIENT\n' "$env_file" >&2
-		exit 1
+kit=ajo.bkp.kit/v1
+for field in client_id client_secret permission_id root_id; do
+	field_value=$(value "$drive" "$field" "$tab") ||
+		refuse "the sealed record does not name exactly one $field"
+	kit=$kit$newline$field$tab$field_value
+done
+writer=$(value "$projection" writer_public_key_ed25519 "$tab") ||
+	refuse 'the projection does not name exactly one writer public key'
+fingerprint=$(value "$projection" age_recipient_fingerprint "$tab") ||
+	refuse 'the projection does not name exactly one recipient fingerprint'
+recipient=$(value "$settings" AJO_BKP_RECIPIENT =) ||
+	refuse "$env_file does not define AJO_BKP_RECIPIENT exactly once"
+# The coordinator seals every generation to the recipient it hashed; a kit
+# carrying any other recipient could not decrypt them.
+recipient_hash=$(printf '%s' "$recipient" | /bin/busybox sha256sum)
+[ "${recipient_hash%% *}" = "$fingerprint" ] ||
+	refuse "$env_file names a recipient the coordinator does not use; restart the coordinator or restore the recipient"
+kit=$kit${newline}writer_public_key_ed25519$tab$writer${newline}age_recipient$tab$recipient
+
+# The kit carries the OAuth client secret: a redirect may only land in a
+# private file the caller owns. Terminals and pipes pass.
+sink=$(/bin/busybox stat -L -c '%F %u %a %h' "/proc/$$/fd/1") ||
+	refuse 'cannot inspect standard output'
+case $sink in
+	'regular file '* | 'regular empty file '*)
+		[ "${sink#regular*file }" = "$(/bin/busybox id -u) 600 1" ] ||
+			refuse 'redirect only to a private file you own (mode 0600, one link) or a pipe'
 		;;
 esac
 
-printf 'ajo.bkp.kit/v1\n'
-printf 'client_id\t%s\n' "$kit_client_id"
-printf 'client_secret\t%s\n' "$kit_client_secret"
-printf 'permission_id\t%s\n' "$kit_account"
-printf 'root_id\t%s\n' "$kit_root"
-printf 'writer_public_key_ed25519\t%s\n' "$kit_writer"
-printf 'age_recipient\t%s\n' "$kit_recipient"
+printf '%s\n' "$kit"
 printf '[ajo] staple your age IDENTITY (never stored on this host) to this record\n' >&2
 printf '[ajo] keep two offline copies; a fresh host recovers with backup-connect and the pins above\n' >&2

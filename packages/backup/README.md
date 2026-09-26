@@ -49,10 +49,11 @@ The coordinator requires AJO_BKP_RECIPIENT. Its descriptor lists optional
 cadence, generation and retention settings. The connection entry requires
 AJO_BKP_CLIENT_ID and AJO_BKP_CLIENT_SECRET.
 
-On the host, backup-connect runs the one-shot /connect artifact from the
-coordinator image. Configuration comes from the host-owned bkp.env file, not
-command arguments. Authorization codes are shown only in the owner's SSH
-session; the sealed connection belongs under the private backup mount.
+On the host, `backup-connect localhost/bkp:<version>` runs the one-shot /connect
+artifact from the local coordinator image and never pulls. Configuration comes
+from the host-owned bkp.env file, not command arguments. Authorization codes are
+shown only in the owner's SSH session; the sealed connection belongs under the
+private backup mount.
 
 The adapter requests Google's drive.file scope. This is per-file access, not
 access to every personal Drive file and not a generic filesystem permission on

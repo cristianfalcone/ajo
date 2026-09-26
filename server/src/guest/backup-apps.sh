@@ -30,6 +30,7 @@ backup_state_dir=/var/lib/ajo-state/backup
 cgroup_base=/sys/fs/cgroup/ajo
 archive_cgroup=$cgroup_base/.backup-$$
 boundary=/usr/local/libexec/ajo/app-boundary
+deploy_lock=/var/lib/ajo-ops/deploy/lock
 keep=2
 
 # These refusal budgets bound backup measurement and duplication work. They do
@@ -48,6 +49,7 @@ operation_timeout=300
 rows_file=
 apparent_file=
 entries_file=
+archive_temp=
 frozen_app=
 
 # Rename-published like every projection; last-wins, readers never see a
@@ -149,7 +151,7 @@ run_constrained() {
 		shift
 		printf "%s" "$$" > "$cgroup_path/cgroup.procs" || exit 125
 		exec "$@"
-	' ajo-backup "$archive_cgroup" "$@"
+	' ajo-backup "$archive_cgroup" "$@" 9>&-
 }
 
 run_bounded() {
@@ -187,6 +189,7 @@ cleanup() {
 	[ -z "$rows_file" ] || /bin/busybox rm -f -- "$rows_file"
 	[ -z "$apparent_file" ] || /bin/busybox rm -f -- "$apparent_file"
 	[ -z "$entries_file" ] || /bin/busybox rm -f -- "$entries_file"
+	[ -z "$archive_temp" ] || /bin/busybox rm -f -- "$archive_temp"
 	if [ -d "$archive_cgroup" ] && ! /bin/busybox rmdir "$archive_cgroup"; then
 		printf '[ajo] [error] backup-apps: cannot remove the backup cgroup\n' >&2
 		cleanup_status=1
@@ -202,6 +205,36 @@ trap 'exit 143' TERM
 rows_file=$(/bin/busybox mktemp) || exit 1
 apparent_file=$(/bin/busybox mktemp) || exit 1
 entries_file=$(/bin/busybox mktemp) || exit 1
+
+# Every holder of the deployment lock (deploys, lifecycle verbs, preview
+# retirement, an overlapping sweep) excludes the others. `command` keeps a
+# failed open from exiting before the reason is published.
+lock_deploy() {
+	command exec 9> "$deploy_lock" && /bin/busybox flock 9 && return 0
+	printf '[ajo] [error] backup-apps: cannot take the deployment lock\n' >&2
+	publish failed deploy_lock_failed
+	exit 1
+}
+
+# Only this sweep writes partials, always under the lock, so any partial
+# found under it was left by an interrupted run. Partials hold the backup
+# quota and the host reserve, so they go before anything is measured, in
+# every backup directory, including those of Apps whose data is gone. Neither
+# the glob nor rm follows a symlinked entry.
+lock_deploy
+for partial_dir in "$backup_root"/*; do
+	[ -d "$partial_dir" ] && [ ! -L "$partial_dir" ] || continue
+	for partial in "$partial_dir"/.partial.*.tar.gz; do
+		[ -e "$partial" ] || [ -L "$partial" ] || continue
+		/bin/busybox rm -f -- "$partial" && continue
+		printf '[ajo] [error] backup-apps: cannot remove the stale partial %s\n' \
+			"$partial" >&2
+		exec 9>&-
+		publish failed partial_cleanup_failed
+		exit 1
+	done
+done
+exec 9>&-
 
 if ! "$boundary" floor backup; then
 	printf '[ajo] [error] backup-apps: host storage reserve is unavailable\n' >&2
@@ -240,66 +273,42 @@ if ! prepare_archive_cgroup; then
 	exit 1
 fi
 
-# Rootless containers are the operator's; root asks podman through the
-# operator. A failed listing is a failed SWEEP: a running App would be
-# tarred live because nothing said to freeze it -- never an empty list
-# mistaken for an idle host.
-running=$(/bin/busybox su -s /bin/ash ajo-ops -c \
-	"podman ps --format '{{.Names}}'" 2>/dev/null) || {
-	printf '[ajo] [error] backup-apps: cannot list containers through the operator\n' >&2
-	publish failed operator_listing_failed
-	exit 1
-}
-
-sweep_failed=
-for leaf in "$data_root"/*; do
-	[ -d "$leaf" ] || continue
-	app=${leaf##*/}
-	case $app in
-		'' | *[!a-z0-9.-]* | [-.]* | *[-.] | *..* | *.-* | *-.*) continue ;;
-	esac
-	if ! "$boundary" floor backup; then
-		printf '[ajo] [error] backup-apps: host storage reserve reached before %s\n' \
-			"$app" >&2
-		row "$app" "$(/bin/busybox date +%s)" 0 - failed
-		sweep_failed=yes
-		break
-	fi
-	taken=$(/bin/busybox date +%s)
+# One App at a time under the deployment lock: every other holder waits only
+# while this leaf is captured, so the App cannot change between the running
+# state read here and its thaw. The caller tests this function, which turns
+# `set -e` off inside it: every step that can fail is checked explicitly.
+backup_leaf() {
+	taken=$(/bin/busybox date +%s) || return 1
 	dest_dir=$backup_root/$app
 	archive=$dest_dir/$app-$taken.tar.gz
-	archive_temp=$dest_dir/.partial.$$.tar.gz
 	if ! /bin/busybox mkdir -p "$dest_dir" ||
 		! /bin/busybox chown 1000:1000 "$dest_dir"; then
-		row "$app" "$taken" 0 - failed
-		sweep_failed=yes
-		continue
+		return 1
 	fi
-	frozen=
+	# Rootless containers are the operator's; root asks podman through the
+	# operator. A failed listing is a failed SWEEP: a running App would be
+	# tarred live because nothing said to freeze it -- never an empty list
+	# mistaken for an idle host.
+	running=$(/bin/busybox su -s /bin/ash ajo-ops -c \
+		"podman ps --format '{{.Names}}'" 9>&- 2>/dev/null) || {
+		printf '[ajo] [error] backup-apps: cannot list containers through the operator\n' >&2
+		publish failed operator_listing_failed
+		exit 1
+	}
 	if printf '%s\n' "$running" | /bin/busybox grep -Fqx "$app"; then
-		if freeze "$app"; then
-			frozen=yes
-			frozen_app=$app
-		else
+		if ! freeze "$app"; then
 			# Running but not freezable means the synchronous launch boundary
 			# drifted. This leaf waits rather than get a torn copy.
 			printf '[ajo] [error] backup-apps: cannot freeze %s\n' "$app" >&2
-			row "$app" "$taken" 0 - failed
-			sweep_failed=yes
-			continue
+			return 1
 		fi
+		frozen_app=$app
 	fi
 	if ! measure_leaf; then
 		printf '[ajo] [error] backup-apps: cannot measure the backup budget for %s\n' \
 			"$app" >&2
-		row "$app" "$taken" 0 - failed
-		sweep_failed=yes
-		if [ -n "$frozen" ] && ! release_freeze "$app"; then
-			printf '[ajo] [error] backup-apps: %s did not thaw\n' "$app" >&2
-			publish failed thaw_failed
-			exit 1
-		fi
-		continue
+		thaw_leaf
+		return 1
 	fi
 	if [ "$apparent_bytes" -gt "$max_apparent_bytes" ] ||
 		[ "$entries" -gt "$max_entries" ]
@@ -307,15 +316,10 @@ for leaf in "$data_root"/*; do
 		printf '[ajo] [error] backup-apps: %s exceeds its backup budget (apparent_bytes=%s/%s entries=%s/%s)\n' \
 			"$app" "$apparent_bytes" "$max_apparent_bytes" \
 			"$entries" "$max_entries" >&2
-		row "$app" "$taken" 0 - failed
-		sweep_failed=yes
-		if [ -n "$frozen" ] && ! release_freeze "$app"; then
-			printf '[ajo] [error] backup-apps: %s did not thaw\n' "$app" >&2
-			publish failed thaw_failed
-			exit 1
-		fi
-		continue
+		thaw_leaf
+		return 1
 	fi
+	archive_temp=$dest_dir/.partial.$$.tar.gz
 	if run_bounded /bin/busybox su -s /bin/ash ajo-ops -c \
 		"exec podman unshare tar -czf '$archive_temp' -C '$data_root' '$app'" \
 		>/dev/null 2>&1
@@ -324,20 +328,12 @@ for leaf in "$data_root"/*; do
 	else
 		tar_status=$?
 	fi
-	if [ -n "$frozen" ] && ! release_freeze "$app"; then
-		printf '[ajo] [error] backup-apps: %s did not thaw\n' "$app" >&2
-		row "$app" "$taken" 0 - failed
-		publish failed thaw_failed
-		exit 1
-	fi
+	thaw_leaf
 	# The archive is only a backup once it read back whole.
 	if [ "$tar_status" -ne 0 ] ||
 		! /bin/busybox tar -tzf "$archive_temp" >/dev/null 2>&1
 	then
-		/bin/busybox rm -f -- "$archive_temp"
-		row "$app" "$taken" 0 - failed
-		sweep_failed=yes
-		continue
+		return 1
 	fi
 	digest=$(/bin/busybox sha256sum "$archive_temp") || digest=
 	digest=${digest%% *}
@@ -348,17 +344,15 @@ for leaf in "$data_root"/*; do
 		! printf '%s  %s\n' "$digest" "${archive##*/}" > "$archive.sha256" ||
 		! /bin/busybox chown 1000:1000 "$archive.sha256"
 	then
-		/bin/busybox rm -f -- "$archive_temp"
-		row "$app" "$taken" 0 - failed
-		sweep_failed=yes
-		continue
+		return 1
 	fi
-	row "$app" "$taken" "$bytes" "$digest" ok
+	archive_temp=
 	# Retention: the newest $keep stay, the rest go with their sidecars.
 	# Epochs are fixed-width for the next two centuries, so the reverse
-	# lexical sort IS the numeric one.
+	# lexical sort IS the numeric one. A retention failure fails this leaf
+	# before its row, so each App gets exactly one row; the new archive stays.
 	kept=0
-	for candidate in $(/bin/busybox ls -1r "$dest_dir" 2>/dev/null); do
+	for candidate in $(/bin/busybox ls -1ar "$dest_dir" 2>/dev/null); do
 		case $candidate in
 			"$app"-*.tar.gz) ;;
 			*) continue ;;
@@ -366,8 +360,46 @@ for leaf in "$data_root"/*; do
 		kept=$((kept + 1))
 		[ "$kept" -le "$keep" ] && continue
 		/bin/busybox rm -f -- "$dest_dir/$candidate" \
-			"$dest_dir/$candidate.sha256"
+			"$dest_dir/$candidate.sha256" || return 1
 	done
+	row "$app" "$taken" "$bytes" "$digest" ok
+}
+
+# A thaw that did not land is an outage: stop the sweep and say so.
+thaw_leaf() {
+	release_freeze "$app" && return 0
+	printf '[ajo] [error] backup-apps: %s did not thaw\n' "$app" >&2
+	row "$app" "$taken" 0 - failed
+	publish failed thaw_failed
+	exit 1
+}
+
+sweep_failed=
+for leaf in "$data_root"/*; do
+	[ -d "$leaf" ] || continue
+	app=${leaf##*/}
+	case $app in
+		'' | *[!a-z0-9.-]* | [-.]* | *[-.] | *..* | *.-* | *-.*) continue ;;
+	esac
+	lock_deploy
+	# Measured under the lock, right before this leaf writes: another holder
+	# may have written while this sweep waited.
+	if ! "$boundary" floor backup 9>&-; then
+		printf '[ajo] [error] backup-apps: host storage reserve reached before %s\n' \
+			"$app" >&2
+		exec 9>&-
+		row "$app" "$(/bin/busybox date +%s)" 0 - failed
+		sweep_failed=yes
+		break
+	fi
+	taken=
+	if ! backup_leaf; then
+		[ -z "$archive_temp" ] || /bin/busybox rm -f -- "$archive_temp"
+		archive_temp=
+		row "$app" "${taken:-$(/bin/busybox date +%s)}" 0 - failed
+		sweep_failed=yes
+	fi
+	exec 9>&-
 done
 if ! stop_workers || ! /bin/busybox rmdir "$archive_cgroup"; then
 	printf '[ajo] [error] backup-apps: cannot retire the backup worker cgroup\n' >&2

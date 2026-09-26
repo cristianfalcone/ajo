@@ -37,8 +37,8 @@ publish() {
 # the operator, and validates every answer before trusting it near a write.
 # A failed listing is a failed SWEEP: nothing was contained and the
 # projection says so -- never an empty list mistaken for an empty host.
-app_names=$(/bin/busybox su -s /bin/ash ajo-ops -c \
-	"podman ps --format '{{.Names}}'" 2>/dev/null) || {
+containers=$(/bin/busybox su -s /bin/ash ajo-ops -c \
+	"podman ps --no-trunc --format '{{.ID}} {{.Names}}'" 2>/dev/null) || {
 	printf '[ajo] [error] contain-apps: cannot list containers through the operator\n' >&2
 	publish failed operator_listing_failed 0
 	exit 1
@@ -47,15 +47,29 @@ app_names=$(/bin/busybox su -s /bin/ash ajo-ops -c \
 sweep_failed=
 failure_reason=
 contained=0
-for app_name in $app_names; do
+while read -r container_id app_name; do
+	[ -n "$container_id" ] || continue
+	# The backup connect ceremony runs outside the launcher under a name no
+	# deploy, upload or FIFO path can create.
+	[ "$app_name" != ajo_bkp_connect ] || continue
 	case $app_name in
 		'' | *[!a-z0-9.-]* | [-.]* | *[-.] | *..* | *.-* | *-.*)
+			# Nothing Ajo launches carries this name: stop it by its exact ID.
+			case $container_id in
+				*[!0-9a-f]*) ;;
+				????????????????????????????????????????????????????????????????)
+					/bin/busybox su -s /bin/ash ajo-ops -c \
+						"podman stop --time 5 $container_id" </dev/null >/dev/null 2>&1 ||
+						printf '[ajo] [error] contain-apps: cannot stop container %s\n' \
+							"$container_id" >&2
+					;;
+			esac
 			sweep_failed=yes
 			failure_reason=container_name_invalid
 			continue
 			;;
 	esac
-	if ! "$boundary" verify "$app_name"; then
+	if ! "$boundary" verify "$app_name" </dev/null; then
 		printf '[ajo] [error] contain-apps: the boundary drifted for %s\n' \
 			"$app_name" >&2
 		sweep_failed=yes
@@ -63,7 +77,9 @@ for app_name in $app_names; do
 		continue
 	fi
 	contained=$((contained + 1))
-done
+done <<EOF
+$containers
+EOF
 if [ -n "$sweep_failed" ]; then
 	publish failed "$failure_reason" "$contained"
 	exit 1
