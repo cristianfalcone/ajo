@@ -47,21 +47,20 @@ Use the pinned engine/compiler pair:
 pnpm --filter admin exec kit build --compiler /path/to/ajo-engine-compiler
 ~~~
 
-After compiling the admin and backup artifacts, normalize both output trees before
-copying them into `.oci/admin`. The compiler inherits the caller's umask, and the
-container runs as UID 1000, so every directory must be traversable and every file
-must be readable by that runtime user:
+After compiling the admin, normalize its output tree before copying it into
+`.oci/admin`. The compiler inherits the caller's umask, and the container runs
+as UID 1000, so every directory must be traversable and every file must be
+readable by that runtime user:
 
 ~~~sh
-chmod -R a+rX packages/admin/dist/ajo packages/admin/dist/backup
-test -z "$(find packages/admin/dist/ajo packages/admin/dist/backup -type d ! -perm -0005 -print -quit)"
-test -z "$(find packages/admin/dist/ajo packages/admin/dist/backup -type f ! -perm -0004 -print -quit)"
+chmod -R a+rX packages/admin/dist/ajo
+test -z "$(find packages/admin/dist/ajo -type d ! -perm -0005 -print -quit)"
+test -z "$(find packages/admin/dist/ajo -type f ! -perm -0004 -print -quit)"
 ~~~
 
 The admin's container context is [.oci/admin](../.oci/admin). It expects the
-compiled App in artifact/ and the independently compiled backup artifact in
-backup/. The base context expects ajo-engine and its CA bundle, staged by
-[stage-engine.sh](../stage-engine.sh).
+compiled App in artifact/. The base context expects ajo-engine and its CA
+bundle, staged by [stage-engine.sh](../stage-engine.sh).
 
 The contexts are explicit generated inputs. Build the base image as
 localhost/ajo-base:latest, then build the admin from .oci/admin and save it as
@@ -265,21 +264,14 @@ the image's reviewed inputs.lock.
 
 ## Backup and recovery
 
-There are three distinct facilities:
+There are two distinct facilities:
 
-- The admin's sealed /backup artifact exports and verifies its accounts database.
-- backup-apps and app-restore provide local App-data archives and restoration.
+- backup-apps and app-restore provide local App-data archives and restoration
+  for every App, the admin included. The archive leaves out the admin's
+  transient uploads spool.
 - The separate [backup package](../packages/backup/README.md) captures encrypted
   SQLite units and verifies uploads to a configured remote destination.
 
-For the admin artifact, run the engine inside its container:
-
-~~~sh
-podman exec admin /bin/ajo-engine /backup export /ajo/data/accounts-copy.sqlite
-podman exec admin /bin/ajo-engine /backup verify /ajo/data/accounts-copy.sqlite
-~~~
-
-Transfer the copy over authenticated SSH and verify the off-host copy as well.
 Use a separate data directory for a restore drill; do not overwrite the live
 database merely to test a backup. Preserve the App's origin and secret
 configuration needed to interpret restored credentials.

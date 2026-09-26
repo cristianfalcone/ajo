@@ -2480,9 +2480,9 @@ grep -Fqx 'max_entries=50000' "$backup_source" ||
 # Literal source text under test, not expansions here.
 # shellcheck disable=SC2016
 {
-	grep -Fq 'du -sxb "$leaf"' "$backup_source" ||
+	grep -Fq 'du -sxb "$1"' "$backup_source" ||
 		fail 'the backup sweep does not measure sparse holes by apparent size'
-	grep -Fq 'find "$leaf" -xdev -exec' "$backup_source" ||
+	grep -Fq 'find "$leaf" -xdev -path "$spool" -prune -o -exec' "$backup_source" ||
 		fail 'the backup sweep does not count entries without crossing filesystems'
 	grep -Fq 'for entry do printf x; done' "$backup_source" ||
 		fail 'the backup entry count can be amplified by hostile path text'
@@ -2536,7 +2536,7 @@ grep -Fq 'su -s /bin/ash ajo-ops' "$backup_source" ||
 # Literal source text under test, not expansions here.
 # shellcheck disable=SC2016
 {
-	grep -Fq "exec podman unshare tar -czf '\$archive_temp' -C '\$data_root' '\$app'" \
+	grep -Fq "exec podman unshare tar -czf '\$archive_temp' \${spool:+--exclude='\$app/uploads'} -C '\$data_root' '\$app'" \
 		"$backup_source" ||
 		fail 'the sweep does not archive exactly the leaf inside the user namespace'
 	grep -Fq 'tar -tzf "$archive_temp"' "$backup_source" ||

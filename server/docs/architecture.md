@@ -220,7 +220,6 @@ admin also lets capture continue when the admin is redeployed.
 
 | Layer | Purpose | Evidence it provides |
 | --- | --- | --- |
-| Admin backup artifact | Export and verify the accounts database | Integrity/hash and table counts on the copy |
 | Host backup-apps/app-restore | Local App-data recovery | Verified local archives and restore path |
 | Backup coordinator | SQLite snapshots/deltas, encryption and remote upload | Remote readback of immutable units |
 

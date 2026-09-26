@@ -178,7 +178,6 @@ render_fixture security.tsv.in /ajo/state/security/security.tsv
 render_fixture previews.tsv.in /ajo/state/previews/previews.tsv
 render_fixture data.tsv.in /ajo/state/data/data.tsv
 render_fixture ops-result.tsv.in /ajo/state/ops/last.tsv
-render_fixture backup-receipt.tsv.in /ajo/data/backup-receipt.tsv
 cp "$FIXTURES/seeded-app.log" /ajo/logs/seeded-app/ctr.log
 cp "$FIXTURES/stopped-app.log" /ajo/logs/stopped-app/ctr.log
 mkfifo /ajo/ops/requests

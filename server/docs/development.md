@@ -39,8 +39,8 @@ Use an engine/compiler pair with the same embedded pin. [stage-engine.sh](../sta
 validates the release checksums and pin before staging the pair. It takes an
 engine release tarball (`.tar.gz`); it does not build a sibling repository.
 
-Container contexts live under [.oci](../.oci). Staged binaries, certificates,
-App bytecode and backup artifacts are generated inputs and are ignored by Git.
+Container contexts live under [.oci](../.oci). Staged binaries, certificates
+and App bytecode are generated inputs and are ignored by Git.
 See [Operations](operations.md) before assembling or deploying those contexts.
 
 ## Alpine builder

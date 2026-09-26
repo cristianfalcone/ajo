@@ -24,7 +24,7 @@ dependencies below do not authorize implementation, publication or cloud changes
 | Host foundation | Authenticated offline image builds, first boot, SSH/ingress, TLS issuance, rootless containers and resource limits. See [architecture](architecture.md). |
 | App deployment | SSH or App-scoped HTTPS deployment, named versions, readiness, rollback and interrupted-result observation; production, staging and previews derived from branches. See [deployment](../packages/ajo-kit-server/README.md). |
 | Administration | Passkeys, invitations, scoped team access, App controls, logs, live projections, mail alerts and security-update feedback. See [admin](../packages/admin/README.md). |
-| Backup mechanisms | Account exports, local App archives, encrypted coordinator units, remote readback, generation retention, restore proofs and recovery-kit primitives. See [backup](../packages/backup/README.md). |
+| Backup mechanisms | Local App archives, encrypted coordinator units, remote readback, generation retention, restore proofs and recovery-kit primitives. See [backup](../packages/backup/README.md). |
 | Release mechanisms | Signing, trust generations, key transitions and verification exist in [release tooling](../src/release.sh); durable release identities and distribution are not established. |
 
 Do not reopen staging/previews, basic access control, alerting, the backup

@@ -46,9 +46,6 @@ export type Reading = {
 	appBackups?: BackupRecord
 	/** What the preview sweep left alive, each with its appointment. */
 	previews?: PreviewsRecord
-	/** When the last verified export was taken, and how old the data is —
-	 * both epoch seconds, both optional: absence is honestly not knowing. */
-	backup?: { taken?: number; dataBorn?: number }
 }
 
 /** What the evaluator carries between readings. */
@@ -122,12 +119,6 @@ const STALE_SECONDS = 300
 // slack of silence means the cron itself died — a run that never happened
 // must not read as a clean bill.
 const DAILY_STALE_SECONDS = 26 * 3600
-
-// Backups are the operator's hand: an upload counts for nothing; what counts
-// is what the off-host destination can open and restore. A week without one
-// is the point where forgetting becomes a risk worth a mail. The same floor
-// governs never-having-one: young data has nothing worth losing yet.
-const BACKUP_STALE_SECONDS = 7 * 24 * 3600
 
 const megabytes = (bytes: number) => Math.round(bytes / (1024 * 1024))
 
@@ -319,27 +310,6 @@ export const evaluate = (reading: Reading, previous: AlertState): Evaluation => 
 			`About ${Math.max(1, Math.round(left / 3600))} h left. A deploy resets its seven days; otherwise the retirement is total — container, name, certificate, data.`)
 	}
 
-	// The backup's age. Two ways to owe one: the last export is a week old,
-	// or the data is a week old and NO export was ever taken — the worse
-	// case wears the louder words. Absence of both readings is silence:
-	// a host that cannot know must not guess.
-	const backup = reading.backup
-	if (backup) {
-		const days = (seconds: number) => Math.floor((reading.now / 1000 - seconds) / 86400)
-		if (backup.taken !== undefined) {
-			if (reading.now / 1000 - backup.taken > BACKUP_STALE_SECONDS) {
-				open('backup',
-					`the last backup is ${days(backup.taken)} days old`,
-					'Everything the accounts database gained since then exists in exactly one place. Run the sealed backup export, then verify the copy off-host — an upload alone is not a backup.')
-			}
-		} else if (backup.dataBorn !== undefined &&
-			reading.now / 1000 - backup.dataBorn > BACKUP_STALE_SECONDS) {
-			open('backup',
-				'this host has never been backed up',
-				`The accounts database is ${days(backup.dataBorn)} days old and no verified export was ever taken. Everything on it exists in exactly one place.`)
-		}
-	}
-
 	// Disk, with hysteresis around the floor. The absolute floors were sized
 	// for a host disk; a project-quota leaf reports its quota as the whole
 	// filesystem, so each floor is capped to a fraction of the measured total
@@ -377,18 +347,6 @@ export const evaluate = (reading: Reading, previous: AlertState): Evaluation => 
 	const closed = previous.incidents.filter(incident => !wanted.has(incident.key))
 
 	return { state: { incidents, states, starving }, opened, closed }
-}
-
-/**
- * The receipt the sealed backup artifact writes after a verified
- * export: when the last backup was taken, or undefined for anything that
- * does not parse — a receipt that cannot be read is honestly not knowing.
- */
-export const parseBackupReceipt = (text: string): number | undefined => {
-	const lines = text.split('\n')
-	if (lines[0] !== 'ajo.backup.receipt/v1') return undefined
-	const taken = lines.find(line => line.startsWith('taken\t'))?.slice(6)
-	return taken !== undefined && /^[1-9][0-9]*$/.test(taken) ? Number(taken) : undefined
 }
 
 /** The mail for an incident opening. The subject carries the host's name so

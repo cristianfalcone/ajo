@@ -47,7 +47,6 @@ export const stat = path => {
 		size: value.size,
 		mtime: value.mtimeMs / 1000,
 		type: value.isFile() ? 'file' : value.isDirectory() ? 'directory' : value.isFIFO() ? 'fifo' : 'other',
-		...(value.birthtimeMs > 0 && { birthtime: value.birthtimeMs / 1000 }),
 	}
 }
 

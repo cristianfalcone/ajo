@@ -245,6 +245,21 @@ rm -f "$work/retention-fails"
 [ "$(awk -F '\t' '$1 == "backup" && $2 == "a" { print $6 }' "$backup_state")" = failed ] ||
 	fail 'a failed retention did not leave exactly one failed row'
 
+# The admin's transient uploads spool is neither measured nor archived: a spool
+# alone past the budget still leaves the accounts database backed up.
+mkdir -p "$work/var/ajo-data/admin/uploads" "$work/cgroup/ajo/admin"
+printf 'accounts\n' > "$work/var/ajo-data/admin/database.sqlite"
+truncate -s 600M "$work/var/ajo-data/admin/uploads/spool"
+printf '0\n' > "$work/cgroup/ajo/admin/cgroup.freeze"
+sh "$work/backup-apps" || fail 'an admin spool past the budget failed the sweep'
+[ "$(awk -F '\t' '$1 == "backup" && $2 == "admin" { print $6 }' "$backup_state")" = ok ] ||
+	fail 'the admin leaf was not archived beside its spool'
+admin_archive=$(ls "$work"/var/ajo-backups/admin/admin-*.tar.gz)
+tar -tzf "$admin_archive" > "$work/admin-members"
+grep -Fqx admin/database.sqlite "$work/admin-members" || fail 'the admin archive lost its database'
+if grep -q '^admin/uploads' "$work/admin-members"; then fail 'the admin archive holds the uploads spool'; fi
+rm -rf "$work/var/ajo-data/admin"
+
 # A lock that cannot even be opened still publishes its reason.
 rm -f "$work/var/ajo-ops/deploy/lock"
 mkdir "$work/var/ajo-ops/deploy/lock"

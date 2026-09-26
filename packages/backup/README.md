@@ -40,8 +40,8 @@ for the configured recipient, signed and stored with verifiable descriptors.
 Remote protection advances only after readback verification.
 
 Transport verification and successful restoration are distinct evidence.
-Local App-data archives and the admin accounts export are separate backup
-facilities; see [Operations](../../docs/operations.md).
+Local App-data archives, the admin's included, are a separate backup
+facility; see [Operations](../../docs/operations.md).
 
 ## Configuration
 

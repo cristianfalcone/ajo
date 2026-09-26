@@ -5,8 +5,6 @@ export type FileStat = {
 	/** Seconds since the Unix epoch. */
 	mtime: number
 	type: FileType
-	/** Node exposes birth time; the ajo runtime deliberately does not. */
-	birthtime?: number
 }
 
 export type FileSystemStat = {

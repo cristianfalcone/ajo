@@ -1,6 +1,5 @@
 FROM localhost/ajo-base:latest
 COPY artifact /app
-COPY backup /backup
 # Non-secret platform contracts: the engine requires production mode and this
 # data root, which the launcher mounts at the fixed path below.
 ENV NODE_ENV=production

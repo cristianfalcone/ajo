@@ -1,6 +1,6 @@
 // Read projections, sample host metrics and publish authenticated live payloads.
 
-import { hostname, onShutdown, rssBytes, stat, statfs, uptimeSeconds, writeAtomic } from 'ajo-admin-host'
+import { hostname, onShutdown, rssBytes, statfs, uptimeSeconds, writeAtomic } from 'ajo-admin-host'
 import * as auth from 'ajo-kit-auth'
 import type { Head, Request, Response } from 'ajo-kit'
 import { env } from 'ajo-kit/platform'
@@ -31,11 +31,6 @@ import { cpuBusy, parseCpuStat, ring, type CpuSample, type Ring } from '../metri
 import { parsePortsState } from '../ports'
 import { dirname, join } from '../path'
 
-// The database the kit opens beneath the data leaf; its age says how long a
-// host that never exported has owed a backup.
-const DATABASE = join(DATA, (env('DATABASE_PATH') ?? 'database.sqlite').replace(/^\.\//, ''))
-// The sealed backup artifact writes this after every verified export.
-const BACKUP_RECEIPT = join(DATA, 'backup-receipt.tsv')
 // The watchdog's memory, persisted beside the database: a deploy replaces
 // the container, and incidents already announced must not mail their opening
 // again just because the process is new.
@@ -108,24 +103,6 @@ const live = shared.__ajoAdminLive ??= (() => {
 		}
 	}
 
-	// The backup reading: the receipt's epoch when one exists, and the
-	// database's age so a host that never exported can still owe one. Node
-	// retains the former birth-time reading; the engine uses its only bounded
-	// timestamp, mtime, as the conservative portable fallback.
-	const backup = (): alerts.Reading['backup'] => {
-		const text = read(BACKUP_RECEIPT)
-		const taken = text === undefined ? undefined : alerts.parseBackupReceipt(text)
-		let dataBorn: number | undefined
-		try {
-			const file = stat(DATABASE)
-			const born = file.birthtime ?? file.mtime
-			dataBorn = born > 0 ? Math.floor(born) : undefined
-		} catch {
-			dataBorn = undefined
-		}
-		return { ...(taken !== undefined && { taken }), ...(dataBorn !== undefined && { dataBorn }) }
-	}
-
 	// One send, outcome recorded where the panel reads it: without a
 	// heartbeat (declined on purpose — no daily "all good" mail), the
 	// channel's own health has to be visible somewhere, and that somewhere
@@ -158,7 +135,6 @@ const live = shared.__ajoAdminLive ??= (() => {
 				contain: load(CONTAIN, parseContainState),
 				appBackups: load(BACKUPS, parseBackupState),
 				previews: load(PREVIEWS, parsePreviewsState),
-				backup: backup(),
 			}
 			const result = alerts.evaluate(reading, watchdog.state)
 			watchdog.state = result.state

@@ -36,7 +36,6 @@ See [Security](../../docs/security.md).
 | [src/operation.tsx](src/operation.tsx), [src/parts.tsx](src/parts.tsx) | Shared screen pieces: operation tracking, lifecycle and removal controls, section links, one-time secrets and projection alerts |
 | [src/ceremony.ts](src/ceremony.ts) | Browser passkey ceremonies for sign-in and invitation claims |
 | [db/migrations](db/migrations) | Admin-owned schema changes |
-| [runtime](runtime) | Sealed account-backup entry |
 | [tests](tests) | Unit, rendering, protocol and engine tests |
 
 Route components render server payloads. Host reads belong in handlers and
@@ -221,8 +220,8 @@ adapter lets tests run without pretending that Node is a production runtime.
 
 ## Deploy and configure
 
-Use the [.oci/admin](../../.oci/admin) context with compiled App and backup
-artifacts. [Operations](../../docs/operations.md) describes staging, the required
+Use the [.oci/admin](../../.oci/admin) context with the compiled App.
+[Operations](../../docs/operations.md) describes staging, the required
 environment file and deployment with --ops.
 
 The engine requires production mode, APP_URL, APP_SECRET and its data root.
@@ -244,12 +243,9 @@ A submitted action is not completed work. The UI waits for a matching
 ops-result id, shows errors and reports an unconfirmed timeout instead of
 silently retrying. Security updates may require a host reboot.
 
-The separate account-backup artifact is compiled from
-[runtime/backup.descriptor.json](runtime/backup.descriptor.json) and placed at
-/backup in the admin OCI. Run it with /bin/ajo-engine. It exports and verifies
-the database copy; App-data and off-host backups have separate owners.
-
-Use [Operations](../../docs/operations.md) for commands and
+The admin's data leaf, accounts database included, is archived by the host's
+backup-apps and restored by app-restore like any App; the coordinator owns
+off-host backups. Use [Operations](../../docs/operations.md) for commands and
 [the backup package](../backup/README.md) for the coordinator. Test restoration
 in a separate data directory rather than overwriting live data.
 

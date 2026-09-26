@@ -242,20 +242,28 @@ if ! "$boundary" floor backup; then
 	exit 1
 fi
 
-measure_leaf() {
+# One du line of apparent bytes; sparse holes count.
+apparent() {
 	: > "$apparent_file"
-	: > "$entries_file"
-	if ! run_bounded /bin/busybox du -sxb "$leaf" > "$apparent_file"; then
-		return 1
-	fi
-	apparent_bytes=$(/bin/busybox awk '
+	run_bounded /bin/busybox du -sxb "$1" > "$apparent_file" || return 1
+	/bin/busybox awk '
 		NR == 1 && $1 ~ /^[0-9]+$/ { value = $1 }
 		END { if (NR != 1 || value == "") exit 1; print value }
-	' "$apparent_file") || return 1
+	' "$apparent_file"
+}
+
+# The budget measures what the tar archives: the leaf without its spool.
+measure_leaf() {
+	: > "$entries_file"
+	apparent_bytes=$(apparent "$leaf") || return 1
+	if [ -n "$spool" ]; then
+		spool_bytes=$(apparent "$spool") || return 1
+		apparent_bytes=$((apparent_bytes - spool_bytes))
+	fi
 	# One byte per entry, batched through find's `+` form: hostile path lengths
 	# and newlines never become output, and even a huge tree cannot amplify the
-	# counting scratch beyond its own entry count.
-	if ! run_bounded /bin/busybox find "$leaf" -xdev -exec \
+	# counting scratch beyond its own entry count. An empty spool matches no path.
+	if ! run_bounded /bin/busybox find "$leaf" -xdev -path "$spool" -prune -o -exec \
 		/bin/busybox ash -c 'for entry do printf x; done' ajo-count '{}' + \
 		> "$entries_file"
 	then
@@ -304,6 +312,13 @@ backup_leaf() {
 		fi
 		frozen_app=$app
 	fi
+	# The admin's uploads spool holds transient chunks that alone can exceed
+	# the budget; it stays out of the measure and the archive, so it never
+	# pushes the accounts database beside it over the budget.
+	spool=
+	if [ "$app" = admin ] && [ -d "$leaf/uploads" ] && [ ! -L "$leaf/uploads" ]; then
+		spool=$leaf/uploads
+	fi
 	if ! measure_leaf; then
 		printf '[ajo] [error] backup-apps: cannot measure the backup budget for %s\n' \
 			"$app" >&2
@@ -321,7 +336,7 @@ backup_leaf() {
 	fi
 	archive_temp=$dest_dir/.partial.$$.tar.gz
 	if run_bounded /bin/busybox su -s /bin/ash ajo-ops -c \
-		"exec podman unshare tar -czf '$archive_temp' -C '$data_root' '$app'" \
+		"exec podman unshare tar -czf '$archive_temp' ${spool:+--exclude='$app/uploads'} -C '$data_root' '$app'" \
 		>/dev/null 2>&1
 	then
 		tar_status=0
