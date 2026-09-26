@@ -80,18 +80,6 @@ int main(void)
 
 	job = job_new(&normal, 0);
 	if (!job) goto cleanup;
-	errno = 0;
-	if (ajo_pool_submit(pool, run, done, NULL, job) != -1 || errno != EINVAL ||
-		atomic_load(&normal.ran) || atomic_load(&normal.done) ||
-		atomic_load(&normal.discarded)) {
-		error = "failed submit consumed its caller-owned payload";
-		free(job);
-		goto cleanup;
-	}
-	free(job);
-
-	job = job_new(&normal, 0);
-	if (!job) goto cleanup;
 	if (ajo_pool_submit(pool, run, done, discard, job) < 0) {
 		free(job);
 		goto cleanup;

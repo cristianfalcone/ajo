@@ -161,11 +161,9 @@ static JSValue ajo_timer_schedule(JSContext *ctx, JSValueConst this_value,
 	AjoLoop *loop = JS_GetContextOpaque(ctx); AjoTimer timer = {0};
 	int64_t delay = 0, now; int index;
 	(void)this_value;
-	if (!loop) return JS_ThrowInternalError(ctx, "event loop is not installed");
 	if (argc < 1 || !JS_IsFunction(ctx, argv[0])) return JS_ThrowTypeError(ctx, "timer callback must be callable");
 	if (argc > 1 && JS_ToInt64(ctx, &delay, argv[1]) < 0) return JS_EXCEPTION;
 	if (delay < 0) delay = 0;
-	if (loop->next_id > INT64_C(9007199254740991)) return JS_ThrowInternalError(ctx, "timer id space exhausted");
 	now = ajo_now(); if (now < 0) return JS_ThrowInternalError(ctx, "monotonic clock failed");
 	timer.id = loop->next_id;
 	timer.deadline = delay > INT64_MAX - now ? INT64_MAX : now + delay;
@@ -185,7 +183,6 @@ static JSValue ajo_timer_clear(JSContext *ctx, JSValueConst this_value,
 	int argc, JSValueConst *argv) {
 	AjoLoop *loop = JS_GetContextOpaque(ctx); int64_t id = 0; size_t index;
 	(void)this_value;
-	if (!loop) return JS_UNDEFINED;
 	if (argc && JS_ToInt64(ctx, &id, argv[0]) < 0) return JS_EXCEPTION;
 	if (loop->active_id && id == loop->active_id) loop->active_cancelled = 1;
 	for (index = 0; index < loop->timer_count; index++)
@@ -218,7 +215,7 @@ static JSValue ajo_performance_now(JSContext *ctx, JSValueConst this_value,
 	int argc, JSValueConst *argv) {
 	AjoLoop *loop = JS_GetContextOpaque(ctx); int64_t now = ajo_now();
 	(void)this_value; (void)argc; (void)argv;
-	if (!loop || now < 0) return JS_ThrowInternalError(ctx, "monotonic clock failed");
+	if (now < 0) return JS_ThrowInternalError(ctx, "monotonic clock failed");
 	return JS_NewFloat64(ctx, (double)(now - loop->epoch));
 }
 static const JSCFunctionListEntry ajo_performance_functions[] = { JS_CFUNC_DEF("now", 0, ajo_performance_now) };
@@ -289,8 +286,6 @@ int ajo_loop_add_fd(AjoLoop *loop, int fd, int events, AjoFdCallback *callback,
 	void *opaque) {
 	struct epoll_event event = { .events = (uint32_t)events, .data.fd = fd };
 	AjoWatch *watches; size_t capacity;
-	if (fd < 0 || !callback || (events & (EPOLLET | EPOLLONESHOT)))
-		{ errno = EINVAL; return -1; }
 	if (loop->watch_count == loop->watch_capacity) {
 		capacity = loop->watch_capacity ? loop->watch_capacity * 2 : 8;
 		if (capacity < loop->watch_capacity || capacity > SIZE_MAX / sizeof(*watches)) { errno = ENOMEM; return -1; }
@@ -305,7 +300,6 @@ int ajo_loop_add_fd(AjoLoop *loop, int fd, int events, AjoFdCallback *callback,
 int ajo_loop_mod_fd(AjoLoop *loop, int fd, int events) {
 	struct epoll_event event = { .events = (uint32_t)events, .data.fd = fd };
 	size_t index;
-	if (fd < 0 || !events || (events & (EPOLLET | EPOLLONESHOT))) { errno = EINVAL; return -1; }
 	for (index = 0; index < loop->watch_count; index++)
 		if (loop->watches[index].fd == fd) break;
 	if (index == loop->watch_count) { errno = ENOENT; return -1; }
@@ -338,9 +332,6 @@ static int ajo_loop_has_work(AjoLoop *loop) {
 }
 void ajo_timers_install(AjoLoop *loop, JSContext *ctx) {
 	JSValue global;
-	if (JS_GetContextOpaque(ctx)) {
-		JS_ThrowInternalError(ctx, "cannot install event loop"); return;
-	}
 	JS_SetContextOpaque(ctx, loop); global = JS_GetGlobalObject(ctx);
 	if (JS_IsException(global) || JS_SetPropertyFunctionList(ctx, global,
 		ajo_timer_functions, 5) < 0) {

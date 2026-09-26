@@ -6,14 +6,12 @@
 #include <sys/random.h>
 #include "wipe.h"
 #include "quickjs.h"
-#include "pool.h"
 #include "modules.h"
 #include "runtime.internal.h"
 #include "sha256.h"
 
 typedef struct { AjoSha256 sha; int done; } AjoCryptoContext; /* Owned by its JSClass object. */
-typedef struct { AjoPool *pool; } AjoCryptoModule; /* Holder-owned state; borrows the shared pool. */
-static JSClassID ajo_crypto_context_class, ajo_crypto_module_class;
+static JSClassID ajo_crypto_context_class;
 static void ajo_hmac(const uint8_t *key, size_t key_length, const uint8_t *data, size_t length, uint8_t output[32]) {
 	uint8_t pad[64] = {0}, digest[32]; AjoSha256 sha; int index;
 	if (key_length > 64) {
@@ -100,14 +98,6 @@ static void ajo_crypto_context_finalizer(JSRuntime *runtime, JSValueConst value)
 	AjoCryptoContext *context = JS_GetOpaque(value, ajo_crypto_context_class); (void)runtime;
 	if (context) { ajo_wipe(context, sizeof(*context)); free(context); }
 }
-static void ajo_crypto_module_finalizer(JSRuntime *runtime, JSValueConst value) {
-	AjoCryptoModule *module = JS_GetOpaque(value, ajo_crypto_module_class); (void)runtime;
-	free(module);
-}
-AjoPool *ajo_crypto_module_pool(JSValueConst holder) {
-	AjoCryptoModule *module = JS_GetOpaque(holder, ajo_crypto_module_class);
-	return module ? module->pool : NULL;
-}
 static JSValue ajo_crypto_context_new(JSContext *ctx) {
 	AjoCryptoContext *context = calloc(1, sizeof(*context)); JSValue object;
 	if (!context) { return JS_ThrowOutOfMemory(ctx); }
@@ -146,45 +136,22 @@ static const JSCFunctionListEntry ajo_crypto_functions[] = {
 	JS_CFUNC_DEF("randomBytes", 1, ajo_random_bytes), JS_CFUNC_DEF("randomUUID", 0, ajo_random_uuid),
 	JS_CFUNC_DEF("sha256", 1, ajo_sha256), JS_CFUNC_DEF("hmacSha256", 2, ajo_hmac_sha256),
 	JS_CFUNC_DEF("timingSafeEqual", 2, ajo_timing_safe_equal), JS_CFUNC_DEF("createHash", 1, ajo_create_hash),
+	JS_CFUNC_MAGIC_DEF("argon2Hash", 1, ajo_argon2, 0), JS_CFUNC_MAGIC_DEF("argon2Verify", 2, ajo_argon2, 1),
+	JS_CFUNC_DEF("validatePublicKey", 1, ajo_validate_public_key), JS_CFUNC_DEF("verify", 3, ajo_verify_signature),
 	JS_CFUNC_DEF("ageEncryptFile", 3, ajo_age_encrypt_file),
 	JS_CFUNC_DEF("generateKeyPair", 0, ajo_generate_key_pair),
 	JS_CFUNC_DEF("sign", 2, ajo_sign_message)
 };
 static const JSClassDef ajo_crypto_context_definition = { "AjoCryptoContext", ajo_crypto_context_finalizer, NULL, NULL, NULL };
-static const JSClassDef ajo_crypto_module_definition = { "AjoCryptoModule", ajo_crypto_module_finalizer, NULL, NULL, NULL };
 static int ajo_crypto_exports(JSContext *ctx, JSModuleDef *module) {
-	JSValue holder = JS_GetModulePrivateValue(ctx, module), hash, argon_verify, validate, verify;
-	int result;
-	if (JS_IsException(holder)) { return -1; }
-	hash = JS_NewCFunctionData2(ctx, ajo_argon2_hash, "argon2Hash", 1, 0, 1, (JSValueConst *)&holder);
-	argon_verify = JS_NewCFunctionData2(ctx, ajo_argon2_verify, "argon2Verify", 2, 0, 1, (JSValueConst *)&holder);
-	validate = JS_NewCFunction(ctx, ajo_validate_public_key, "validatePublicKey", 1);
-	verify = JS_NewCFunction(ctx, ajo_verify_signature, "verify", 3);
-	if (JS_IsException(hash) || JS_IsException(argon_verify) || JS_IsException(validate) || JS_IsException(verify)) { JS_FreeValue(ctx, hash); JS_FreeValue(ctx, argon_verify); JS_FreeValue(ctx, validate); JS_FreeValue(ctx, verify); JS_FreeValue(ctx, holder); return -1; }
-	result = JS_SetModuleExportList(ctx, module, ajo_crypto_functions, sizeof(ajo_crypto_functions) / sizeof(*ajo_crypto_functions));
-	if (!result) { result = JS_SetModuleExport(ctx, module, "argon2Hash", hash); hash = JS_UNDEFINED; }
-	if (!result) { result = JS_SetModuleExport(ctx, module, "argon2Verify", argon_verify); argon_verify = JS_UNDEFINED; }
-	if (!result) { result = JS_SetModuleExport(ctx, module, "validatePublicKey", validate); validate = JS_UNDEFINED; }
-	if (!result) { result = JS_SetModuleExport(ctx, module, "verify", verify); verify = JS_UNDEFINED; }
-	JS_FreeValue(ctx, hash); JS_FreeValue(ctx, argon_verify); JS_FreeValue(ctx, validate); JS_FreeValue(ctx, verify); JS_FreeValue(ctx, holder); return result;
+	return JS_SetModuleExportList(ctx, module, ajo_crypto_functions, sizeof(ajo_crypto_functions) / sizeof(*ajo_crypto_functions));
 }
 JSModuleDef *ajo_crypto_module_init(JSContext *ctx, const char *name) {
-	JSRuntime *runtime = JS_GetRuntime(ctx); AjoLoop *loop = JS_GetContextOpaque(ctx); AjoCryptoModule *state;
-	JSModuleDef *module; JSValue prototype, holder; int code;
-	if (!ajo_crypto_context_class) { JS_NewClassID(runtime, &ajo_crypto_context_class); }
-	if (!ajo_crypto_module_class) { JS_NewClassID(runtime, &ajo_crypto_module_class); }
+	JSRuntime *runtime = JS_GetRuntime(ctx); JSValue prototype;
+	JS_NewClassID(runtime, &ajo_crypto_context_class);
 	if (!JS_IsRegisteredClass(runtime, ajo_crypto_context_class) && JS_NewClass(runtime, ajo_crypto_context_class, &ajo_crypto_context_definition) < 0) { return NULL; }
-	if (!JS_IsRegisteredClass(runtime, ajo_crypto_module_class) && JS_NewClass(runtime, ajo_crypto_module_class, &ajo_crypto_module_definition) < 0) { return NULL; }
 	prototype = JS_NewObject(ctx);
 	if (JS_IsException(prototype) || JS_SetPropertyFunctionList(ctx, prototype, ajo_crypto_context_functions, sizeof(ajo_crypto_context_functions) / sizeof(*ajo_crypto_context_functions)) < 0) { JS_FreeValue(ctx, prototype); return NULL; }
 	JS_SetClassProto(ctx, ajo_crypto_context_class, prototype);
-	state = calloc(1, sizeof(*state));
-	if (!state) { JS_ThrowOutOfMemory(ctx); return NULL; }
-	state->pool = loop ? ajo_pool_shared(loop, ctx) : NULL;
-	if (!state->pool) { code = errno ? errno : ENOMEM; free(state); JS_ThrowInternalError(ctx, "cannot create crypto worker pool: %s", strerror(code)); return NULL; }
-	holder = JS_NewObjectClass(ctx, ajo_crypto_module_class);
-	if (JS_IsException(holder) || JS_SetOpaque(holder, state) < 0) { JS_FreeValue(ctx, holder); free(state); return NULL; }
-	module = JS_NewCModule(ctx, name, ajo_crypto_exports);
-	if (!module) { JS_FreeValue(ctx, holder); return NULL; }
-	JS_SetModulePrivateValue(ctx, module, holder); return module;
+	return JS_NewCModule(ctx, name, ajo_crypto_exports);
 }

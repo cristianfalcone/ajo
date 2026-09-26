@@ -684,6 +684,6 @@ static int ajo_http_exports(JSContext *ctx, JSModuleDef *module) {
 JSModuleDef *ajo_http_module_init(JSContext *ctx, const char *name) {
 	JSRuntime *runtime = JS_GetRuntime(ctx);
 	if (ajo_file_body_register(runtime) < 0) { return NULL; }
-	if (!ajo_http_ref_class) { JS_NewClassID(runtime, &ajo_http_ref_class); }
+	JS_NewClassID(runtime, &ajo_http_ref_class);
 	if (!JS_IsRegisteredClass(runtime, ajo_http_ref_class) && JS_NewClass(runtime, ajo_http_ref_class, &ajo_http_ref_definition) < 0) { return NULL; }
 	return JS_NewCModule(ctx, name, ajo_http_exports); }

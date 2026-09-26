@@ -52,12 +52,9 @@ JSValue ajo_static_files(JSContext *ctx, JSValueConst this_value, int argc,
 		"applyPages") \
 	X("runtime:ipc", ajo_ipc_module_init, "writePipe")
 
-struct AjoPool;
-struct AjoPool *ajo_crypto_module_pool(JSValueConst holder);
-JSValue ajo_argon2_hash(JSContext *ctx, JSValueConst this_value, int argc,
-	JSValueConst *argv, int magic, JSValueConst *data);
-JSValue ajo_argon2_verify(JSContext *ctx, JSValueConst this_value, int argc,
-	JSValueConst *argv, int magic, JSValueConst *data);
+/* magic 0 hashes a password, magic 1 verifies one against a PHC string. */
+JSValue ajo_argon2(JSContext *ctx, JSValueConst this_value, int argc,
+	JSValueConst *argv, int magic);
 JSValue ajo_validate_public_key(JSContext *ctx, JSValueConst this_value, int argc,
 	JSValueConst *argv);
 JSValue ajo_verify_signature(JSContext *ctx, JSValueConst this_value, int argc,

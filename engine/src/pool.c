@@ -146,12 +146,7 @@ void ajo_pool_shared_free(void) {
 }
 int ajo_pool_submit(AjoPool *pool, AjoPoolRun *run, AjoPoolDone *done,
 	AjoPoolDiscard *discard, void *arg) {
-	AjoPoolJob *job;
-	if (!pool || !run || !done || !discard || !arg) {
-		errno = EINVAL;
-		return -1;
-	}
-	job = malloc(sizeof(*job));
+	AjoPoolJob *job = malloc(sizeof(*job));
 	if (!job) {
 		return -1;
 	}

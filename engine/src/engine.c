@@ -53,21 +53,26 @@ static int add_runtime_exports(JSContext *ctx, JSModuleDef *module,
 	}
 	return 0;
 }
-static int ajo_run_prelude(JSRuntime *runtime, JSContext *ctx)
+/* Runs every pending job. A job error is fatal: it is printed and -1 returned. */
+static int drain_jobs(JSRuntime *runtime)
 {
 	JSContext *job_ctx;
-	JSValue value;
 	int jobs;
+	while ((jobs = JS_ExecutePendingJob(runtime, &job_ctx)) > 0) {}
+	if (jobs < 0) ajo_dump_exception(job_ctx);
+	return jobs;
+}
+static int ajo_run_prelude(JSRuntime *runtime, JSContext *ctx)
+{
+	JSValue value;
 	value = JS_ReadObject(ctx, ajo_prelude_bytecode,
 		ajo_prelude_bytecode_len, JS_READ_OBJ_BYTECODE);
 	if (JS_IsException(value)) { goto exception; }
 	value = JS_EvalFunction(ctx, value); /* Consumes the bytecode value. */
 	if (JS_IsException(value)) { goto exception; }
 	JS_FreeValue(ctx, value);
-	while ((jobs = JS_ExecutePendingJob(runtime, &job_ctx)) > 0) {}
-	if (jobs < 0) {
+	if (drain_jobs(runtime) < 0) {
 		fprintf(stderr, "[ajo] [error] runtime prelude job failed\n");
-		ajo_dump_exception(job_ctx);
 		return -1;
 	}
 	return 0;
@@ -418,10 +423,6 @@ static JSModuleDef *load_module(JSContext *ctx, const char *name, void *opaque)
 			return !module || add_runtime_exports(ctx, module, runtime_modules[index].exports) < 0 ? NULL : module;
 		}
 	}
-	if (!strncmp(name, "runtime:", 8)) {
-		JS_ThrowReferenceError(ctx, "unknown runtime module '%s'", name);
-		return NULL;
-	}
 	chunk = artifact_chunk(artifact, name);
 	if (!chunk) { JS_ThrowReferenceError(ctx, "artifact has no chunk for module '%s'", name); return NULL; }
 	bytes = artifact_read_verified(artifact, chunk, &length);
@@ -535,7 +536,7 @@ static const JSCFunctionListEntry ajo_native_functions[] = {
 int main(int argc, char **argv)
 {
 	JSRuntime *runtime = NULL;
-	JSContext *ctx = NULL, *job_ctx;
+	JSContext *ctx = NULL;
 	AjoLoop *loop = NULL;
 	JSValue global = JS_UNDEFINED, console = JS_UNDEFINED, natives = JS_UNDEFINED;
 	JSValue entry = JS_UNDEFINED;
@@ -592,8 +593,7 @@ int main(int argc, char **argv)
 	result = JS_EvalFunction(ctx, entry);
 	entry = JS_UNDEFINED; /* JS_EvalFunction consumes entry. */
 	if (JS_IsException(result)) goto exception;
-	while ((jobs = JS_ExecutePendingJob(runtime, &job_ctx)) > 0) {}
-	if (jobs < 0) { ajo_dump_exception(job_ctx); goto done; }
+	if (drain_jobs(runtime) < 0) goto done;
 	loop_status = ajo_loop_run(loop, ctx);
 	if (loop_status < 0) goto loop_error;
 	if (loop_status == 2) { fprintf(stderr, "[ajo] [error] shutdown deadline exceeded\n"); fflush(stderr); _Exit(2); }

@@ -125,14 +125,11 @@ static void ajo_app_roots_close(AjoApp *app) {
 int ajo_app_configure(JSContext *ctx, const char *root, const char *data, char **argv, int argc,
 	const AjoRuntimeAuthority *authority, const struct timespec *started) {
 	AjoApp *app; struct stat info; char *resolved;
-	if (ajo_app_state(ctx)) { return JS_ThrowInternalError(ctx, "runtime:app is already configured"), -1; }
 	resolved = realpath(root, NULL);
 	if (!resolved || stat(resolved, &info) < 0 || !S_ISDIR(info.st_mode)) { free(resolved); return JS_ThrowInternalError(ctx, "artifact root must name an existing directory"), -1; }
 	app = calloc(1, sizeof(*app)); if (!app) { free(resolved); return JS_ThrowOutOfMemory(ctx), -1; }
 	app->ctx = ctx; app->loop = JS_GetContextOpaque(ctx); app->root = resolved; app->data = data; app->argv = argv; app->argc = argc;
-	if (started) { app->started = *started; }
-	else if (clock_gettime(CLOCK_MONOTONIC, &app->started) < 0) { free(resolved); free(app); return JS_ThrowInternalError(ctx, "monotonic clock failed"), -1; }
-	if (authority) { app->authority = *authority; }
+	app->started = *started; app->authority = *authority;
 	if (ajo_app_roots(ctx, app) < 0) { ajo_app_roots_close(app); free(resolved); free(app); return -1; }
 	JS_SetRuntimeOpaque(JS_GetRuntime(ctx), app); return 0; }
 

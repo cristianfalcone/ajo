@@ -81,12 +81,12 @@ static void ajo_argon2_settle(JSContext *ctx, void *arg) {
 static void ajo_argon2_discard(JSContext *ctx, void *arg) {
 	ajo_argon2_job_free(ctx, arg);
 }
-static JSValue ajo_argon2_start(JSContext *ctx, int argc, JSValueConst *argv,
-	int verify, JSValueConst holder) {
-	AjoPool *pool = ajo_crypto_module_pool(holder); AjoArgon2Job *job;
+JSValue ajo_argon2(JSContext *ctx, JSValueConst this_value, int argc,
+	JSValueConst *argv, int verify) {
+	AjoPool *pool; AjoArgon2Job *job;
 	JSValue functions[2] = { JS_UNDEFINED, JS_UNDEFINED }, promise, error;
 	size_t encoded_length; int code;
-	if (!pool) { return JS_ThrowInternalError(ctx, "crypto worker pool is unavailable"); }
+	(void)this_value;
 	if (argc != (verify ? 2 : 1) || (verify && !JS_IsString(argv[0]))) {
 		return JS_ThrowTypeError(ctx, verify ? "argon2Verify requires a PHC string and password" : "argon2Hash requires a password");
 	}
@@ -116,18 +116,12 @@ static JSValue ajo_argon2_start(JSContext *ctx, int argc, JSValueConst *argv,
 		ajo_argon2_job_free(ctx, job); return promise;
 	}
 	job->resolve = functions[0]; job->reject = functions[1];
-	if (ajo_pool_submit(pool, ajo_argon2_run, ajo_argon2_settle,
+	/* The shared pool starts on first use, so an App that never hashes runs no workers. */
+	pool = ajo_pool_shared(JS_GetContextOpaque(ctx), ctx);
+	if (!pool || ajo_pool_submit(pool, ajo_argon2_run, ajo_argon2_settle,
 		ajo_argon2_discard, job) < 0) {
 		code = errno ? errno : ENOMEM; error = ajo_error(ctx, NULL, strerror(code), JS_NewInt32(ctx, code));
 		ajo_argon2_finish(ctx, job, error, 1);
 	}
 	return promise;
-}
-JSValue ajo_argon2_hash(JSContext *ctx, JSValueConst this_value, int argc,
-	JSValueConst *argv, int magic, JSValueConst *data) {
-	(void)this_value; (void)magic; return ajo_argon2_start(ctx, argc, argv, 0, data[0]);
-}
-JSValue ajo_argon2_verify(JSContext *ctx, JSValueConst this_value, int argc,
-	JSValueConst *argv, int magic, JSValueConst *data) {
-	(void)this_value; (void)magic; return ajo_argon2_start(ctx, argc, argv, 1, data[0]);
 }

@@ -64,8 +64,9 @@ surfaces must remain explicit; see their fixtures and the security limits.
 
 QuickJS values, strings and atoms carry explicit borrowed/owned/consumed
 contracts in native code. Worker jobs contain native data, never JS values
-accessed by worker threads. DNS and Argon2 use the pool; ordinary SQLite and
-signature verification remain synchronous.
+accessed by worker threads. DNS and Argon2 use the pool, which starts on the
+first submitted job; ordinary SQLite and signature verification remain
+synchronous.
 
 Native deadlines and quotas use native reactor APIs, not writable JS globals.
 Unhandled promise rejections are fatal. Shutdown stops new work and drains

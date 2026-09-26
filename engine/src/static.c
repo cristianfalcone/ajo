@@ -30,7 +30,7 @@ static void ajo_file_body_finalizer(JSRuntime *runtime, JSValueConst value) {
 }
 static const JSClassDef ajo_file_body_definition = { "AjoFileBody", ajo_file_body_finalizer, NULL, NULL, NULL };
 int ajo_file_body_register(JSRuntime *runtime) {
-	if (!ajo_file_body_class) { JS_NewClassID(runtime, &ajo_file_body_class); }
+	JS_NewClassID(runtime, &ajo_file_body_class);
 	return !JS_IsRegisteredClass(runtime, ajo_file_body_class) ? JS_NewClass(runtime, ajo_file_body_class, &ajo_file_body_definition) : 0; }
 JSValue ajo_file_body_new(JSContext *ctx, int fd, off_t offset, size_t length) {
 	AjoFileBody *body = malloc(sizeof(*body)); JSValue object;

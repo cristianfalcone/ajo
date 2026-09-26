@@ -6,6 +6,7 @@ typedef void AjoPoolRun(void *arg);
 typedef void AjoPoolDone(JSContext *ctx, void *arg);
 typedef void AjoPoolDiscard(JSContext *ctx, void *arg);
 AjoPool *ajo_pool_new(AjoLoop *loop, JSContext *ctx);
+/* The process pool, started on the first call; NULL with errno if it cannot start. */
 AjoPool *ajo_pool_shared(AjoLoop *loop, JSContext *ctx);
 void ajo_pool_shared_free(void);
 /* Consumes arg on success; done or discard consumes its payload exactly once. */

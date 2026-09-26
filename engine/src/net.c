@@ -27,9 +27,8 @@ typedef enum { AJO_NET_DNS, AJO_NET_CONNECT, AJO_NET_TLS, AJO_NET_WRITE,
 	AJO_NET_HEAD, AJO_NET_BODY } AjoNetState;
 typedef enum { AJO_NET_LENGTH, AJO_NET_CHUNKED, AJO_NET_EOF } AjoNetBody;
 typedef struct AjoNetRequest AjoNetRequest;
-typedef struct { AjoPool *pool; } AjoNetModule; /* Holder-owned state; borrows the shared pool. */
 struct AjoNetRequest {
-	AjoLoop *loop; JSContext *ctx; AjoPool *pool; AjoNetState state;
+	AjoLoop *loop; JSContext *ctx; AjoNetState state;
 	AjoNetBody body_kind; AjoChunk chunk;
 	int fd, watching, tls, tls_ready, dead, dns_pending, dns_code, status;
 	int connect_timeout, overall_timeout, destination_blocked, destination_attempted;
@@ -41,7 +40,7 @@ struct AjoNetRequest {
 	JSValue handle, resolve, reject, timer, deadline, headers;
 	mbedtls_ssl_context ssl; mbedtls_ssl_config config;
 }; /* Owns native fields and every JSValue. */
-static JSClassID ajo_net_handle_class, ajo_net_module_class;
+static JSClassID ajo_net_handle_class;
 static mbedtls_x509_crt ajo_net_ca;
 static int ajo_net_ca_state;
 static void ajo_net_ready(AjoLoop *, int, int, void *);
@@ -625,18 +624,17 @@ static JSValue ajo_net_abort(JSContext *ctx, JSValueConst this_value, int argc,
 	if (request) { ajo_net_abort_pending(request); }
 	return JS_UNDEFINED; }
 static JSValue ajo_net_request(JSContext *ctx, JSValueConst this_value, int argc,
-	JSValueConst *argv, int magic, JSValueConst *data) {
-	AjoNetModule *module = JS_GetOpaque(data[0], ajo_net_module_class);
-	AjoNetRequest *request = NULL; JSValue functions[2] = { JS_UNDEFINED, JS_UNDEFINED };
+	JSValueConst *argv) {
+	AjoNetRequest *request = NULL; AjoPool *pool; JSValue functions[2] = { JS_UNDEFINED, JS_UNDEFINED };
 	JSValue promise = JS_UNDEFINED, object = JS_UNDEFINED, abort = JS_UNDEFINED;
-	(void)this_value; (void)magic;
-	if (!module || argc != 1) { return JS_ThrowTypeError(ctx, "request requires options"); }
+	(void)this_value;
+	if (argc != 1) { return JS_ThrowTypeError(ctx, "request requires options"); }
 	request = calloc(1, sizeof(*request));
 	if (!request) { return JS_ThrowOutOfMemory(ctx); }
-	request->ctx = ctx; request->loop = JS_GetContextOpaque(ctx); request->pool = module->pool;
+	request->ctx = ctx; request->loop = JS_GetContextOpaque(ctx);
 	request->fd = -1; request->handle = request->resolve = request->reject =
 		request->timer = request->deadline = request->headers = JS_UNDEFINED;
-	if (!request->loop || ajo_net_options(ctx, argv[0], request) < 0) { goto failed; }
+	if (ajo_net_options(ctx, argv[0], request) < 0) { goto failed; }
 	promise = JS_NewPromiseCapability(ctx, functions);
 	request->handle = JS_NewObjectClass(ctx, ajo_net_handle_class);
 	object = JS_NewObject(ctx);
@@ -650,7 +648,9 @@ static JSValue ajo_net_request(JSContext *ctx, JSValueConst this_value, int argc
 		ajo_put(ctx, object, "abort", &abort) < 0) { goto failed; }
 	request->dns_pending = 1; request->state = AJO_NET_DNS;
 	if (ajo_net_arm(request, &request->deadline, ajo_net_expire, request->overall_timeout) < 0) { JS_ThrowInternalError(ctx, "cannot arm request deadline"); goto failed; }
-	if (ajo_pool_submit(request->pool, ajo_net_resolve, ajo_net_resolved,
+	/* The shared pool starts on first use, so an App that never fetches runs no workers. */
+	pool = ajo_pool_shared(request->loop, ctx);
+	if (!pool || ajo_pool_submit(pool, ajo_net_resolve, ajo_net_resolved,
 		ajo_net_discard, request) < 0) {
 		request->dns_pending = 0; JS_ThrowInternalError(ctx, "cannot submit DNS lookup"); goto failed;
 	}
@@ -666,9 +666,6 @@ failed:
 	}
 	return JS_EXCEPTION;
 }
-static void ajo_net_module_finalizer(JSRuntime *runtime, JSValueConst value) {
-	AjoNetModule *module = JS_GetOpaque(value, ajo_net_module_class); (void)runtime;
-	free(module); }
 static void ajo_net_handle_finalizer(JSRuntime *runtime, JSValueConst value) {
 	AjoNetRequest *request = JS_GetOpaque(value, ajo_net_handle_class);
 	if (!request) { return; }
@@ -681,33 +678,11 @@ static void ajo_net_handle_finalizer(JSRuntime *runtime, JSValueConst value) {
 	if (request->tls_ready) { mbedtls_ssl_free(&request->ssl); mbedtls_ssl_config_free(&request->config); }
 	ajo_net_native_free(request); }
 static const JSClassDef ajo_net_handle_definition = { "AjoNetHandle", ajo_net_handle_finalizer, NULL, NULL, NULL };
-static const JSClassDef ajo_net_module_definition = { "AjoNetModule", ajo_net_module_finalizer, NULL, NULL, NULL };
 static int ajo_net_exports(JSContext *ctx, JSModuleDef *module) {
-	JSValue holder = JS_GetModulePrivateValue(ctx, module), request; int result;
-	if (JS_IsException(holder)) { return -1; }
-	request = JS_NewCFunctionData2(ctx, ajo_net_request, "request",
-		1, 0, 1, (JSValueConst *)&holder);
-	if (JS_IsException(request)) { JS_FreeValue(ctx, holder); return -1; }
-	result = JS_SetModuleExport(ctx, module, "request", request);
-	if (result < 0) { JS_FreeValue(ctx, request); }
-	JS_FreeValue(ctx, holder); return result; }
+	return JS_SetModuleExport(ctx, module, "request", JS_NewCFunction(ctx, ajo_net_request, "request", 1)); }
 JSModuleDef *ajo_net_module_init(JSContext *ctx, const char *name) {
-	JSRuntime *runtime = JS_GetRuntime(ctx); AjoLoop *loop = JS_GetContextOpaque(ctx);
-	AjoNetModule *state; JSModuleDef *module; JSValue holder; int code;
-	if (!ajo_net_handle_class) { JS_NewClassID(runtime, &ajo_net_handle_class); }
-	if (!ajo_net_module_class) { JS_NewClassID(runtime, &ajo_net_module_class); }
-	if ((!JS_IsRegisteredClass(runtime, ajo_net_handle_class) &&
-		JS_NewClass(runtime, ajo_net_handle_class, &ajo_net_handle_definition) < 0) ||
-		(!JS_IsRegisteredClass(runtime, ajo_net_module_class) &&
-		JS_NewClass(runtime, ajo_net_module_class, &ajo_net_module_definition) < 0)) { return NULL; }
-	state = calloc(1, sizeof(*state));
-	if (!state) { JS_ThrowOutOfMemory(ctx); return NULL; }
-	state->pool = loop ? ajo_pool_shared(loop, ctx) : NULL;
-	if (!state->pool) {
-		code = errno ? errno : ENOMEM; free(state);
-		JS_ThrowInternalError(ctx, "cannot create net worker pool: %s", strerror(code)); return NULL; }
-	holder = JS_NewObjectClass(ctx, ajo_net_module_class);
-	if (JS_IsException(holder) || JS_SetOpaque(holder, state) < 0) {
-		JS_FreeValue(ctx, holder); free(state); return NULL; }
-	module = JS_NewCModule(ctx, name, ajo_net_exports); if (!module) { JS_FreeValue(ctx, holder); return NULL; }
-	JS_SetModulePrivateValue(ctx, module, holder); return module; }
+	JSRuntime *runtime = JS_GetRuntime(ctx);
+	JS_NewClassID(runtime, &ajo_net_handle_class);
+	if (!JS_IsRegisteredClass(runtime, ajo_net_handle_class) &&
+		JS_NewClass(runtime, ajo_net_handle_class, &ajo_net_handle_definition) < 0) { return NULL; }
+	return JS_NewCModule(ctx, name, ajo_net_exports); }
