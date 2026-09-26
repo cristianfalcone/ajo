@@ -25,3 +25,5 @@ ai
 .oci/base/ca-certificates.crt
 .oci/admin/artifact/
 .oci/engine/artifact/
+AGENTS.md
+CLAUDE.md
