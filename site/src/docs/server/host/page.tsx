@@ -253,6 +253,10 @@ export default () => (
       ['/docs/engine/security', 'Engine security', 'What the runtime inside each container enforces.'],
     ]} />
 
-    <Source href="https://github.com/cristianfalcone/ajo-server/blob/main/docs/architecture.md" label="ajo-server docs/architecture.md, security.md and operations.md" />
+    <Source href={[
+      'https://github.com/cristianfalcone/ajo-server/blob/main/docs/architecture.md',
+      'https://github.com/cristianfalcone/ajo-server/blob/main/docs/security.md',
+      'https://github.com/cristianfalcone/ajo-server/blob/main/docs/operations.md',
+    ]} />
   </>
 )

@@ -297,6 +297,6 @@ let timer: ThisParameterType<typeof Timer> | null = null // HTMLTimeElement plus
       ['/docs/ajo/api', 'API reference', 'Every export, host member and type.'],
     ]} />
 
-    <Source href="https://github.com/cristianfalcone/ajo/blob/main/README.md" label="README.md in cristianfalcone/ajo" />
+    <Source href="https://github.com/cristianfalcone/ajo/blob/main/README.md" />
   </>
 )

@@ -217,6 +217,9 @@ format.format(Date.UTC(2026, 8, 25)) // 'Sep 25, 2026'`} />
       ['/docs/kit/database', 'Database', 'Kit’s SQLite layer on top of runtime:sqlite.'],
     ]} />
 
-    <Source href="https://github.com/cristianfalcone/ajo-js/blob/main/docs/architecture.md" label="ajo-js docs/architecture.md and src/modules.h" />
+    <Source href={[
+      'https://github.com/cristianfalcone/ajo-js/blob/main/docs/architecture.md',
+      'https://github.com/cristianfalcone/ajo-js/blob/main/src/modules.h',
+    ]} />
   </>
 )

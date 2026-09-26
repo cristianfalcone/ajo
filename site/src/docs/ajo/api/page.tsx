@@ -192,6 +192,6 @@ jsx('button', { class: 'save', children: 'Save' }) // the same as <button class=
       ['/docs/ajo/lifecycle', 'Lifecycle', 'signal, next, throw and return in use.'],
     ]} />
 
-    <Source href="https://github.com/cristianfalcone/ajo/blob/main/README.md" label="README.md in cristianfalcone/ajo" />
+    <Source href="https://github.com/cristianfalcone/ajo/blob/main/README.md" />
   </>
 )

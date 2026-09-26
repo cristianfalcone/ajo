@@ -31,7 +31,7 @@
     "@fontsource-variable/jetbrains-mono": "5.3.0",
     "@types/node": "25.9.3",
     "ajo-kit-server": "0.1.1",
-    "playwright": "1.58.2",
+    "playwright": "1.61.0",
     "tsx": "4.22.4",
     "typescript": "6.0.3",
     "vite": "8.0.16"

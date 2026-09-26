@@ -233,7 +233,7 @@ const Notes: Stateful<PageArgs<Data>> = function* () {
   for (const { data } of this) yield (
     <>
       <ul>{data?.notes.map(note => <li key={note.id}>{note.text}</li>)}</ul>
-      <form method="post" set:onsubmit={add.submit}>
+      <form method="post" action="?/add" set:onsubmit={add.submit}>
         <input name="text" required />
         <button disabled={add.loading}>Add</button>
       </form>

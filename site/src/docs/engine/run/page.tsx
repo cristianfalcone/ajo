@@ -182,6 +182,9 @@ AJO_DATA=/ajo/data DATABASE_PATH=notes.sqlite \\
       ['/docs/server/deploy', 'Deploy an App', 'Package the artifact in an image and deploy it.'],
     ]} />
 
-    <Source href="https://github.com/cristianfalcone/ajo-js/blob/main/packages/ajo-engine/README.md" label="ajo-engine README.md and ajo-kit README.md" />
+    <Source href={[
+      'https://github.com/cristianfalcone/ajo-js/blob/main/packages/ajo-engine/README.md',
+      'https://github.com/cristianfalcone/ajo-kit/blob/main/packages/ajo-kit/README.md',
+    ]} />
   </>
 )

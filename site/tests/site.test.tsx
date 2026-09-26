@@ -69,6 +69,12 @@ test('documentation pages render on the server with unique ids and working inter
     assert.equal(glued, null, `${href} drops a space around an inline tag near “${glued && prose.slice(Math.max(0, glued.index! - 30), glued.index! + 30)}”`)
     const words = prose.replace(/<code[\s\S]*?<\/code>/g, '').replace(/<[^>]+>/g, ' ')
     assert.doesNotMatch(words, /[—–→↗]| - /, `${href} uses a dash or arrow as punctuation`)
+    const sources = [...(/<p class="source">([\s\S]*?)<\/p>/.exec(html)?.[1] ?? '').matchAll(/<a href="([^"]+)">([^<]*)<\/a>/g)]
+    for (const [, link, label] of sources) {
+      const [, repo, path] = /^https:\/\/github\.com\/cristianfalcone\/([^/]+)\/blob\/main\/(.+)$/.exec(link) ?? []
+      assert.equal(label, `${repo} ${path}`, `${href} labels ${link} by what it links`)
+      assert.ok(!path.startsWith('ai/'), `${href} links to the untracked ${link}`)
+    }
     const found = ids(html)
     assert.equal(new Set(found).size, found.length, `duplicate id on ${href}`)
     assert.ok(/<h2 id="/.test(html), `${href} has sections`)
@@ -89,6 +95,9 @@ test('the landing and chapters render before JavaScript', () => {
   assert.doesNotMatch(landing.replace(/<pre[\s\S]*?<\/pre>/g, '').replace(/<[^>]+>/g, ' '), /[—–→↗]/)
   assert.match(landing, /Small pieces,/)
   assert.match(landing, /lanterns lit/)
+  const forms = readFileSync(new URL('src/page.tsx', root), 'utf8').match(/<form method="post"[^>]*>/g) ?? []
+  assert.ok(forms.length)
+  for (const form of forms) assert.match(form, /\saction="\?\/\w+"/, 'a landing example form posts to its action without JavaScript')
   for (const tech of technologies) assert.ok(landing.includes(`id="${tech.slug}"`), tech.slug)
   for (const item of packages) assert.ok(landing.includes(item.name), item.name)
   for (const tech of technologies) {

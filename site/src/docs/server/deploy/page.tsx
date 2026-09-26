@@ -282,6 +282,6 @@ dist/*
       ['/docs/server', 'Ajo Server', 'What the host includes and its current status.'],
     ]} />
 
-    <Source href="https://github.com/cristianfalcone/ajo-server/blob/main/packages/ajo-kit-server/README.md" label="ajo-server packages/ajo-kit-server/README.md" />
+    <Source href="https://github.com/cristianfalcone/ajo-server/blob/main/packages/ajo-kit-server/README.md" />
   </>
 )

@@ -187,6 +187,9 @@ NODE_ENV=production APP_URL=http://localhost:8080 /path/to/ajo-engine dist/ajo`}
       ['/docs/engine/security', 'Security model', 'What the engine enforces and what it leaves to the host.'],
     ]} />
 
-    <Source href="https://github.com/cristianfalcone/ajo-js/blob/main/docs/architecture.md" label="ajo-js docs/architecture.md and README.md" />
+    <Source href={[
+      'https://github.com/cristianfalcone/ajo-js/blob/main/docs/architecture.md',
+      'https://github.com/cristianfalcone/ajo-js/blob/main/README.md',
+    ]} />
   </>
 )

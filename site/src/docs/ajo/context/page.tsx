@@ -169,6 +169,6 @@ export const Margin: Stateful = function* () {
       ['/docs/ajo/api#context', 'API reference', 'context() and current() in detail.'],
     ]} />
 
-    <Source href="https://github.com/cristianfalcone/ajo/blob/main/README.md" label="README.md in cristianfalcone/ajo" />
+    <Source href="https://github.com/cristianfalcone/ajo/blob/main/README.md" />
   </>
 )

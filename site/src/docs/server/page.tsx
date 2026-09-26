@@ -162,6 +162,9 @@ export default () => (
       ['/docs/engine', 'Ajo Engine', 'The runtime every App on the host uses.'],
     ]} />
 
-    <Source href="https://github.com/cristianfalcone/ajo-server/blob/main/README.md" label="ajo-server README.md and docs/roadmap.md" />
+    <Source href={[
+      'https://github.com/cristianfalcone/ajo-server/blob/main/README.md',
+      'https://github.com/cristianfalcone/ajo-server/blob/main/docs/roadmap.md',
+    ]} />
   </>
 )

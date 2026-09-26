@@ -129,7 +129,6 @@
 
 .table { margin-block: 1.5em; overflow-x: auto; border-radius: var(--radius); background: var(--panel); box-shadow: var(--panel-edge), 0 1px 2px var(--shadow); }
 .table table { width: 100%; border-collapse: collapse; font-size: 0.9rem; line-height: 1.55; }
-.table caption { padding: 14px 18px 0; text-align: left; font-size: 0.8rem; color: var(--text-3); }
 .table th { padding: 12px 18px 8px; text-align: left; font: 500 0.68rem/1.4 var(--font-body); letter-spacing: 0.18em; text-transform: uppercase; color: var(--accent); white-space: nowrap; }
 .table td { padding: 10px 18px; vertical-align: top; color: var(--text-2); }
 .table tbody tr:nth-child(odd) td { background: color-mix(in oklab, var(--text) 3%, transparent); }

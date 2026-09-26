@@ -31,7 +31,7 @@ export default () => (
       <li>
         <p>
           Ajo Kit depends on <code>better-sqlite3</code>, and Vite on <code>esbuild</code>; both run install scripts,
-          which recent pnpm versions only run when allowed. The official starter allows exactly these two:
+          which recent pnpm versions only run when allowed. Allow both builds:
         </p>
         <Code lang="text" title="pnpm-workspace.yaml" code={`allowBuilds:
   better-sqlite3: true

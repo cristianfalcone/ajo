@@ -163,6 +163,6 @@ render(<Journal notes={notes} />, document.getElementById('root')!)`} />
       ['/docs/ajo/api#html', 'API reference', 'render(), html() and defaults from ajo/html.'],
     ]} />
 
-    <Source href="https://github.com/cristianfalcone/ajo/blob/main/README.md" label="README.md in cristianfalcone/ajo" />
+    <Source href="https://github.com/cristianfalcone/ajo/blob/main/README.md" />
   </>
 )

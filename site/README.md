@@ -81,7 +81,7 @@ The command needs Podman and an App-scoped `apps:deploy` token. It does not comp
 Reference documentation:
 
 - Ajo `README.md` and `LLMs.md`: generator lifecycle, JSX, rendering and cloves.
-- Ajo Kit public package READMEs and `ai/architecture.md`: routing, loaders, actions, data, live updates, auth, mail, cloves, UI and Playa.
+- Ajo Kit public package READMEs: routing, loaders, actions, data, live updates, auth, mail, cloves, UI and Playa.
 - Ajo Engine `README.md`, `docs/` and native package READMEs: sealed artifact, runtime surface, security and verified platforms.
 - Ajo Server `README.md`, `docs/` and `packages/ajo-kit-server/README.md`: host, deployment and recovery limits.
 

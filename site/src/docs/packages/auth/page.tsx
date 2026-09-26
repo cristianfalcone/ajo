@@ -539,6 +539,6 @@ declare module 'ajo-kit' {
       ['/docs/kit/api', 'API routes and middleware', 'Where wares.ts files and /api handlers fit.'],
       ['/docs/kit/database', 'Database', 'Migrations, seeds and the SQLite file on disk.'],
     ]} />
-    <Source href="https://github.com/cristianfalcone/ajo-kit/blob/main/packages/ajo-kit-auth/README.md" label="ajo-kit-auth README" />
+    <Source href="https://github.com/cristianfalcone/ajo-kit/blob/main/packages/ajo-kit-auth/README.md" />
   </>
 )

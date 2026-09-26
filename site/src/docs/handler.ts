@@ -3,7 +3,7 @@ import { render } from 'ajo/html'
 import { jsx } from 'ajo/jsx-runtime'
 import type { Head, Request, Response } from 'ajo-kit'
 import { send } from 'ajo-kit/server'
-import { docs, locate, type Entry } from './nav'
+import { locate, sections, type Entry } from './nav'
 import { metadata } from '../head'
 
 export const layout = (req: Request) => ({ path: req.path })
@@ -29,11 +29,8 @@ const decode = (html: string) => html
 /** Splits each rendered page at its h2/h3 headings. */
 function build(): Entry[] {
   const entries: Entry[] = []
-  for (const doc of docs) {
-    const page = pages[`/src${doc.href}/page.tsx`]
-    if (!page) continue
-    const section = locate(doc.href)!.section.title
-    const html = render(jsx(page, {}))
+  for (const { title: section, pages: list } of sections) for (const doc of list) {
+    const html = render(jsx(pages[`/src${doc.href}/page.tsx`], {}))
     const parts = html.split(/(?=<h[23][^>]*\sid=")/)
     entries.push({ href: doc.href, page: doc.title, section, text: `${doc.description} ${decode(parts[0])}`.slice(0, 700) })
     for (const part of parts.slice(1)) {

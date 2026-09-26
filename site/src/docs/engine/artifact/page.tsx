@@ -174,6 +174,6 @@ ajo-engine-compiler [--keep-source] --input <descriptor.json> --output <outdir>`
       ['/docs/engine/security', 'Security model', 'Trust, enforced interfaces and documented residuals.'],
     ]} />
 
-    <Source href="https://github.com/cristianfalcone/ajo-js/blob/main/docs/artifact.md" label="ajo-js docs/artifact.md" />
+    <Source href="https://github.com/cristianfalcone/ajo-js/blob/main/docs/artifact.md" />
   </>
 )

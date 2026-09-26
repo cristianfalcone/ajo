@@ -25,13 +25,12 @@ export const Note: Stateless<NoteArgs> = ({ kind = 'note', title, children }) =>
   </aside>
 )
 
-type TableArgs = { head: string[]; rows: unknown[][]; caption?: string }
+type TableArgs = { head: string[]; rows: unknown[][] }
 
 /** A reference table; cells may hold code or links. */
-export const Table: Stateless<TableArgs> = ({ head, rows, caption }) => (
-  <div class="table" tabIndex={0} role="region" aria-label={caption ?? head.join(', ')}>
+export const Table: Stateless<TableArgs> = ({ head, rows }) => (
+  <div class="table" tabIndex={0} role="region" aria-label={head.join(', ')}>
     <table>
-      {caption && <caption>{caption}</caption>}
       <thead><tr>{head.map(cell => <th key={cell} scope="col">{cell}</th>)}</tr></thead>
       <tbody>
         {rows.map((row, index) => (
@@ -61,7 +60,14 @@ export const Cards: Stateless<CardsArgs> = ({ items }) => (
 /** Numbered steps; each child is one step. */
 export const Steps: Stateless<WithChildren> = ({ children }) => <ol class="steps">{children}</ol>
 
-/** A link to the canonical source document in a repository. */
-export const Source: Stateless<{ href: string; label: string }> = ({ href, label }) => (
-  <p class="source">Source of truth: <a href={href}>{label}</a></p>
+/** Names a GitHub document by its repository and path, so the label cannot drift from the link. */
+const label = (href: string) => {
+  const url = new URL(href)
+  const [, , repo, , , ...path] = url.pathname.split('/')
+  return `${repo} ${path.join('/')}${url.hash}`
+}
+
+/** Links to the canonical source documents in their repositories. */
+export const Source: Stateless<{ href: string | string[] }> = ({ href }) => (
+  <p class="source">Source of truth: {[href].flat().map((link, index) => [index > 0 && ', ', <a key={link} href={link}>{label(link)}</a>])}</p>
 )

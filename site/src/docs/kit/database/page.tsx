@@ -289,6 +289,6 @@ export async function seed(db: Kysely<Database>) {
       ['/docs/kit/build', 'Build and configuration', 'Declare engine authority and plugins.'],
       ['/docs/engine/run', 'Seal and run', 'Run the sealed application with its data root.'],
     ]} />
-    <Source href="https://github.com/cristianfalcone/ajo-kit/blob/main/packages/ajo-kit/README.md" label="ajo-kit README" />
+    <Source href="https://github.com/cristianfalcone/ajo-kit/blob/main/packages/ajo-kit/README.md" />
   </>
 )

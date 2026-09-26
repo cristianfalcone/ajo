@@ -246,6 +246,6 @@ pnpm exec kit migrate status --database ./scratch.sqlite`} />
       ['/docs/kit/build', 'Build and configuration', 'What kit build stages, and the engine descriptor.'],
     ]} />
 
-    <Source href="https://github.com/cristianfalcone/ajo-kit/blob/main/packages/ajo-kit/README.md" label="ajo-kit README" />
+    <Source href="https://github.com/cristianfalcone/ajo-kit/blob/main/packages/ajo-kit/README.md" />
   </>
 )

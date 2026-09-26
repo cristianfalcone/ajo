@@ -280,6 +280,6 @@ export default [wares.session(), wares.csrf] satisfies Middleware[]`} />
       ['/docs/packages/auth', 'Authentication', 'Sessions, CSRF, guards and tokens.'],
     ]} />
 
-    <Source href="https://github.com/cristianfalcone/ajo-kit/blob/main/packages/ajo-kit/README.md" label="ajo-kit README" />
+    <Source href="https://github.com/cristianfalcone/ajo-kit/blob/main/packages/ajo-kit/README.md" />
   </>
 )

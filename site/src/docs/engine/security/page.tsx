@@ -128,6 +128,6 @@ export default () => (
       ['/docs/server/host', 'The host', 'The container and privilege model around the engine.'],
     ]} />
 
-    <Source href="https://github.com/cristianfalcone/ajo-js/blob/main/docs/security.md" label="ajo-js docs/security.md" />
+    <Source href="https://github.com/cristianfalcone/ajo-js/blob/main/docs/security.md" />
   </>
 )

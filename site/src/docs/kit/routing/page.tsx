@@ -283,6 +283,6 @@ export default Problem`} />
       ['/docs/kit/api', 'API routes and middleware', 'Guard a branch of routes with wares.ts.'],
     ]} />
 
-    <Source href="https://github.com/cristianfalcone/ajo-kit/blob/main/packages/ajo-kit/README.md" label="ajo-kit README" />
+    <Source href="https://github.com/cristianfalcone/ajo-kit/blob/main/packages/ajo-kit/README.md" />
   </>
 )

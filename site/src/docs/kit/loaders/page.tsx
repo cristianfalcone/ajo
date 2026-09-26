@@ -265,6 +265,6 @@ export function head(): Head {
       ['/docs/kit/database', 'Database', 'Query SQLite through Kysely.'],
     ]} />
 
-    <Source href="https://github.com/cristianfalcone/ajo-kit/blob/main/packages/ajo-kit/README.md" label="ajo-kit README" />
+    <Source href="https://github.com/cristianfalcone/ajo-kit/blob/main/packages/ajo-kit/README.md" />
   </>
 )

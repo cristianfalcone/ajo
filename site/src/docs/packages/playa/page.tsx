@@ -194,6 +194,6 @@ export default defineConfig({
       ['/docs/kit/build', 'Build and configuration', 'The Kit Vite plugin and its options.'],
       ['/docs/start', 'Quick start', 'Create a Kit application to style.'],
     ]} />
-    <Source href="https://github.com/cristianfalcone/ajo-kit/blob/main/packages/ajo-ui-playa/README.md" label="ajo-ui-playa README" />
+    <Source href="https://github.com/cristianfalcone/ajo-kit/blob/main/packages/ajo-ui-playa/README.md" />
   </>
 )
