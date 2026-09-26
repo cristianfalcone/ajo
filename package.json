@@ -32,7 +32,8 @@
 		"index.js",
 		"jsx.js",
 		"LLMs.md",
-		"types.d.ts"
+		"types.d.ts",
+		"walk.js"
 	],
 	"scripts": {
 		"test": "vitest --run",

@@ -1,14 +1,31 @@
 import type { Stateful, Children } from 'ajo'
 import { describe, it, expect, vi } from 'vitest'
+import { defaults } from 'ajo'
 import { render } from 'ajo/html'
-import { context } from 'ajo/context'
+import { context, current } from 'ajo/context'
 import { jsx } from 'ajo/jsx-runtime'
 
 describe('render', () => {
 
-	it('should export only defaults and render', async () => {
+	it('should export only render', async () => {
 
-		expect(Object.keys(await import('ajo/html')).sort()).toEqual(['defaults', 'render'])
+		expect(Object.keys(await import('ajo/html'))).toEqual(['render'])
+	})
+
+	it('should take the host tag from the defaults of ajo', () => {
+
+		const Plain: Stateful = function* () { while (true) yield 'x' }
+
+		defaults.tag = 'section'
+
+		try {
+
+			expect(render(<Plain />)).toBe('<section>x</section>')
+
+		} finally {
+
+			defaults.tag = 'div'
+		}
 	})
 
 	it('should close command but not keygen', () => {
@@ -616,6 +633,37 @@ describe('context', () => {
 		const html = render(<Parent />)
 
 		expect(html).toBe('<div><div><span style="color: red">Text</span></div></div>')
+	})
+
+	it('should restore the current host after each component and leave none after a render', () => {
+
+		const NameContext = context('fallback')
+
+		const Inner: Stateful = function* () {
+			NameContext('inner')
+			while (true) yield 'inner'
+		}
+
+		const Thrower = () => { throw new Error('boom') }
+
+		const Outer: Stateful = function* () {
+			NameContext('outer')
+			while (true) {
+				try {
+					yield <><Inner /><Thrower /></>
+				} catch {
+					yield 'caught:' + NameContext()
+				}
+			}
+		}
+
+		expect(render(<Outer />)).toBe('<div>caught:outer</div>')
+
+		expect(current()).toBeNull()
+
+		const Reader = () => <span>{NameContext()}</span>
+
+		expect(render(<Reader />)).toBe('<span>fallback</span>')
 	})
 
 	it('should provide this.signal during SSR', () => {

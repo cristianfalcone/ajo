@@ -468,7 +468,7 @@ const pointer = (host: Host) => { /* ... */ }
 | Export | Description |
 |--------|-------------|
 | `render(children, container, start?, end?)` | Render to DOM. Optional `start`/`end` for targeted updates. |
-| `defaults` | Default host tag config (`defaults.tag`). |
+| `defaults` | Default host tag (`defaults.tag`) for both DOM and SSR rendering. |
 
 ### `ajo/context`
 | Export | Description |
@@ -479,7 +479,6 @@ const pointer = (host: Host) => { /* ... */ }
 | Export | Description |
 |--------|-------------|
 | `render(children)` | Render to HTML string. |
-| `defaults` | Default SSR host tag config (`defaults.tag`). |
 
 ### Stateful `this`
 | Property | Description |

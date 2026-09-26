@@ -1,11 +1,8 @@
-import { Context, current } from './context.js'
-import { isVNode } from './jsx.js'
+import { Args, Context, Generator, current, defaults, iterate, reserved, setCurrent, walk } from './walk.js'
 
 const { keys } = Object
 
 const Void = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'keygen', 'link', 'meta', 'param', 'source', 'track', 'wbr'])
-
-const Args = Symbol.for('ajo.args')
 
 const escape = s => s.replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`)
 
@@ -13,92 +10,42 @@ const Tag = /^[A-Za-z][\w:.-]*$/, Attr = /^[^\s"'/>=\0-\x1F\x7F]+$/
 
 const noop = () => { }
 
-const special = key => key == 'key' || key == 'skip' || key == 'memo' || key == 'ref' || key.startsWith('set:')
-
-export const defaults = { tag: 'div' }
-
 export const render = h => {
 
-	let out = ''
+	let html = ''
 
-	html(h, chunk => out += chunk)
+	walk(h, h => html += typeof h == 'string' ? escape(h) : h[Generator] ? run(h) : element(h))
 
-	return out
+	return html
 }
 
-const html = (h, emit) => {
+const element = h => {
 
-	if (h == null) return
-
-	const type = typeof h
-
-	if (type == 'boolean') return
-
-	if (type == 'string') emit(escape(h))
-
-	else if (isVNode(h)) typeof h.nodeName == 'function' ? run(h, emit) : element(h, emit)
-
-	else if (Symbol.iterator in Object(h)) for (h of h) html(h, emit)
-
-	else emit(escape(String(h)))
-}
-
-const element = (h, emit) => {
-
-	let { nodeName, children } = h
-
-	nodeName = typeof nodeName == 'string' && Tag.test(nodeName) ? nodeName : defaults.tag
+	const nodeName = typeof h.nodeName == 'string' && Tag.test(h.nodeName) ? h.nodeName : defaults.tag
 
 	let a = ''
 
 	for (const key of keys(h)) {
 
-		if (key == 'nodeName' || key == 'children' || special(key) || !Attr.test(key) || h[key] == null || h[key] === false) continue
+		const value = h[key]
 
-		if (h[key] === true) a += ` ${key}`
+		if (reserved(key) || key == 'ref' || key.startsWith('set:') || !Attr.test(key) || value == null || value === false) continue
 
-		else a += ` ${key}="${escape(String(h[key]))}"`
+		a += value === true ? ` ${key}` : ` ${key}="${escape(String(value))}"`
 	}
 
-	emit(`<${nodeName}${a}>`)
-
-	if (!Void.has(nodeName)) {
-
-		if (children != null) html(children, emit)
-
-		emit(`</${nodeName}>`)
-	}
+	return Void.has(nodeName) ? `<${nodeName}${a}>` : `<${nodeName}${a}>${render(h.children)}</${nodeName}>`
 }
 
-const run = ({ nodeName, ...h }, emit) => {
+const run = h => {
 
-	if (nodeName.prototype?.next) runGenerator(nodeName, h, emit)
-
-	else html(nodeName(h), emit)
-}
-
-const runGenerator = (fn, h, emit) => {
-
-	const attrs = { ...fn.attrs }, args = {}
-
-	for (const key of keys(h)) {
-
-		if (key.startsWith('attr:')) attrs[key.slice(5)] = h[key]
-
-		else if (special(key)) attrs[key] = h[key]
-
-		else args[key] = h[key]
-	}
-
-	attrs.nodeName = fn.is ?? defaults.tag
-
-	const controller = new AbortController()
+	const fn = h[Generator], args = h[Args], parent = current(), controller = new AbortController()
 
 	const instance = {
 
-		*[Symbol.iterator]() { while (true) yield this[Args] },
+		[Symbol.iterator]: iterate,
 
-		[Context]: Object.create(current()?.[Context] ?? null),
+		[Context]: Object.create(parent?.[Context] ?? null),
 
 		[Args]: args,
 
@@ -113,27 +60,19 @@ const runGenerator = (fn, h, emit) => {
 
 	const iterator = fn.call(instance, args)
 
-	const parent = current()
-
-	current(instance)
-
-	let out = ''
-
-	const write = chunk => out += chunk
+	setCurrent(instance)
 
 	try {
 
-		attrs.children = iterator.next().value
+		h.children = iterator.next().value
 
-		element(attrs, write)
+		return element(h)
 
 	} catch (error) {
 
-		out = ''
+		h.children = iterator.throw(error).value
 
-		attrs.children = iterator.throw(error).value
-
-		element(attrs, write)
+		return element(h)
 
 	} finally {
 
@@ -141,8 +80,6 @@ const runGenerator = (fn, h, emit) => {
 
 		controller.abort()
 
-		current(parent)
+		setCurrent(parent)
 	}
-
-	emit(out)
 }

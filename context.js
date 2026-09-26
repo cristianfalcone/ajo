@@ -1,18 +1,21 @@
-export const Context = Symbol.for('ajo.context')
+import { Context, current } from './walk.js'
+
+export { current }
 
 export const context = fallback => {
 
 	const key = Symbol()
 
-	return (...args) => !component
-		? fallback
-		: args.length
-			? component[Context][key] = args[0]
-			: key in component[Context]
-				? component[Context][key]
-				: fallback
+	return (...args) => {
+
+		const host = current()
+
+		return !host
+			? fallback
+			: args.length
+				? host[Context][key] = args[0]
+				: key in host[Context]
+					? host[Context][key]
+					: fallback
+	}
 }
-
-let component = null
-
-export const current = (...args) => args.length ? (component = args[0]) : component

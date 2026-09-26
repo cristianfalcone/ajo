@@ -1,7 +1,7 @@
 import type { Children, Stateful } from 'ajo'
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { render } from 'ajo'
-import { context } from 'ajo/context'
+import { context, current } from 'ajo/context'
 import { jsx } from 'ajo/jsx-runtime'
 
 describe('render', () => {
@@ -856,6 +856,30 @@ describe('context', () => {
 
 	beforeEach(() => {
 		render(null, document.body)
+	})
+
+	it('should export only context and a read-only current', async () => {
+
+		expect(Object.keys(await import('ajo/context')).sort()).toEqual(['context', 'current'])
+	})
+
+	it('should have no current host after a render and inside a next() callback', () => {
+
+		let host: ThisParameterType<Stateful> | null = null, inside: unknown = 'unset'
+
+		const App: Stateful = function* () {
+			host = this
+			while (true) yield <span />
+		}
+
+		render(<App />, document.body)
+
+		expect(current()).toBeNull()
+
+		host!.next(() => { inside = current() })
+
+		expect(inside).toBeNull()
+		expect(current()).toBeNull()
 	})
 
 	it('should ignore context calls outside a render, even with an explicit this', () => {

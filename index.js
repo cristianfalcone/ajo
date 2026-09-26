@@ -1,5 +1,6 @@
-import { Context, current } from './context.js'
-import { isVNode } from './jsx.js'
+import { Args, Context, Generator, current, iterate, reserved, setCurrent, walk } from './walk.js'
+
+export { defaults } from './walk.js'
 
 const { isArray } = Array, { assign, hasOwn, keys } = Object
 
@@ -7,13 +8,9 @@ const Key = Symbol.for('ajo.key')
 const Keyed = Symbol.for('ajo.keyed')
 const Memo = Symbol.for('ajo.memo')
 const Cache = Symbol.for('ajo.cache')
-const Generator = Symbol.for('ajo.generator')
 const Iterator = Symbol.for('ajo.iterator')
 const Render = Symbol.for('ajo.render')
-const Args = Symbol.for('ajo.args')
 const Controller = Symbol.for('ajo.controller')
-
-export const defaults = { tag: 'div' }
 
 export const render = (h, el, child = el.firstChild, ref = null) => {
 
@@ -65,47 +62,6 @@ export const render = (h, el, child = el.firstChild, ref = null) => {
 	}
 }
 
-const walk = (h, fn) => {
-
-	if (h == null || typeof h == 'boolean') return
-
-	if (isVNode(h)) {
-
-		if (typeof h.nodeName != 'function') return fn(h)
-
-		const { nodeName, ...rest } = h
-
-		if (nodeName.prototype?.next) fn(runGenerator(nodeName, rest))
-
-		else walk(nodeName(rest), fn)
-
-	} else if (typeof h == 'object' && Symbol.iterator in h) for (h of h) walk(h, fn)
-
-	else fn(String(h))
-}
-
-const runGenerator = (fn, h) => {
-
-	const attrs = { ...fn.attrs }, args = {}
-
-	for (const key of keys(h)) {
-
-		if (key.startsWith('attr:')) attrs[key.slice(5)] = h[key]
-
-		else if (key == 'key' || key == 'skip' || key == 'memo' || key == 'ref' || key.startsWith('set:')) attrs[key] = h[key]
-
-		else args[key] = h[key]
-	}
-
-	attrs.nodeName = fn.is ?? defaults.tag
-
-	attrs[Generator] = fn
-
-	attrs[Args] = args
-
-	return attrs
-}
-
 const text = (h, node, ref) => {
 
 	while (node && node != ref && node.nodeType != 3) node = node.nextSibling
@@ -142,7 +98,7 @@ const element = (h, el, node, ref) => {
 
 		if (!h.skip) {
 
-			if (gen) next(gen, h[Args], node)
+			if (gen) run(gen, h[Args], node)
 
 			else if (!node[Cache] && (typeof h.children == 'string' || typeof h.children == 'number')) node.textContent = h.children + ''
 
@@ -157,13 +113,11 @@ const element = (h, el, node, ref) => {
 	return node
 }
 
-const special = key => key == 'nodeName' || key == 'children' || key == 'key' || key == 'skip' || key == 'memo'
-
 const attrs = (cache, h, node) => {
 
 	for (const key of cache ? keys(cache) : node.getAttributeNames()) {
 
-		if (hasOwn(h, key) || special(key)) continue
+		if (hasOwn(h, key) || reserved(key)) continue
 
 		if (key.startsWith('set:')) node[key.slice(4)] = undefined
 
@@ -174,7 +128,7 @@ const attrs = (cache, h, node) => {
 
 		const value = h[key]
 
-		if (cache && cache[key] === value || special(key)) continue
+		if (cache && cache[key] === value || reserved(key)) continue
 
 		if (key == 'ref' && typeof value == 'function') value(node)
 
@@ -244,7 +198,7 @@ const unref = (root, parent) => {
 
 let observer
 
-const next = (fn, args, el) => {
+const run = (fn, args, el) => {
 
 	if (!el[Generator]) {
 
@@ -270,13 +224,13 @@ const next = (fn, args, el) => {
 
 const methods = {
 
-	*[Symbol.iterator]() { while (true) yield this[Args] },
+	[Symbol.iterator]: iterate,
 
 	[Render]() {
 
 		const parent = current()
 
-		current(this)
+		setCurrent(this)
 
 		try {
 
@@ -299,7 +253,7 @@ const methods = {
 
 		} finally {
 
-			current(parent)
+			setCurrent(parent)
 		}
 	},
 
