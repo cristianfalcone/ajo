@@ -1,17 +1,13 @@
 #!/bin/sh
 # SSH transport contracts use fake commands. Guest/ingress source checks below
 # retain the launcher/image invariants; app-deploy.test.sh owns replacement.
-set -eu
-export LC_ALL=C
-
-case $0 in */*) test_parent=${0%/*} ;; *) test_parent=. ;; esac
-test_dir=$(CDPATH='' cd -- "$test_parent" && pwd -P) || exit 1
-subject=$test_dir/../packages/ajo-kit-server/deploy.sh
-image_subject=$test_dir/../src/providers/digitalocean.sh
-guest_dir=$test_dir/../src/guest
+# shellcheck source=lib.sh
+. "$(dirname -- "$0")/lib.sh"
+subject=$root/packages/ajo-kit-server/deploy.sh
+image_subject=$root/src/providers/digitalocean.sh
+guest_dir=$root/src/guest
 launcher_source=$guest_dir/app-launch.sh
-admin_containerfile=$test_dir/../.oci/admin/Containerfile
-fail() { printf '[ajo] [error] deploy test: %s\n' "$*" >&2; exit 1; }
+admin_containerfile=$root/.oci/admin/Containerfile
 for file in "$subject" "$image_subject" "$launcher_source" "$admin_containerfile"; do
 	[ -f "$file" ] && [ ! -L "$file" ] || fail "source is missing or unsafe: $file"
 done
@@ -23,29 +19,12 @@ done
 deploy_port=$(sed -n 's/.*127\.0\.0\.1:\$port:\([0-9][0-9]*\)".*/\1/p' "$launcher_source")
 case $deploy_port in '' | *[!0-9]*) fail 'cannot read the launcher container port' ;; esac
 
-umask 077
-test_root=$(mktemp -d /tmp/ajo-deploy-test.XXXXXX) || fail 'cannot create test directory'
-case $test_root in /tmp/ajo-deploy-test.*) ;; *) fail 'unexpected test directory' ;; esac
-cleanup_test_root() {
-	cleanup_status=$?
-	trap - EXIT HUP INT TERM
-	case ${test_root:-} in
-		/tmp/ajo-deploy-test.*) rm -rf -- "$test_root" || cleanup_status=1 ;;
-		*) cleanup_status=1 ;;
-	esac
-	exit "$cleanup_status"
-}
-trap cleanup_test_root EXIT
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
-
-fake_bin=$test_root/bin
-calls=$test_root/calls
-options=$test_root/options
+fake_bin=$work/bin
+calls=$work/calls
+options=$work/options
 mkdir -p "$fake_bin"
-archive=$test_root/app.oci
-key=$test_root/id
+archive=$work/app.oci
+key=$work/id
 printf 'oci\n' > "$archive"
 printf 'key\n' > "$key"
 cat > "$fake_bin/ssh" <<'FAKE'
@@ -103,7 +82,7 @@ run_deploy() {
 	: > "$calls"
 	: > "$options"
 	set +e
-	sh "$subject" "$@" > "$test_root/out" 2> "$test_root/err"
+	sh "$subject" "$@" > "$work/out" 2> "$work/err"
 	deploy_status=$?
 	set -e
 }
@@ -124,10 +103,10 @@ cleaned
 grep -Fqx "/usr/local/libexec/ajo/app-deploy ssh '$first_id' 'admin'" "$calls" || fail 'transport did not invoke the bound host helper'
 [ "$(grep -c '^scp ' "$calls")" -eq 1 ] || fail 'transport did not copy exactly once'
 [ "$(wc -l < "$calls")" -eq 7 ] || fail 'transport issued unexpected remote work'
-grep -Fq 'app-deploy: succeeded ready v100' "$test_root/out" || fail 'transport swallowed the host outcome'
+grep -Fq 'app-deploy: succeeded ready v100' "$work/out" || fail 'transport swallowed the host outcome'
 ok 'one random transfer and one host helper call preserve the host outcome'
 
-expected=$test_root/expected
+expected=$work/expected
 cat > "$expected" <<EXPECTED
 true
 command -v podman >/dev/null 2>&1
@@ -196,7 +175,7 @@ ok 'host helper and SSH failures propagate exactly and still clean the transfer'
 AJO_FAKE_CLEANUP=1 export AJO_FAKE_CLEANUP
 run_deploy "$archive" "$key" ajo-ops@host admin
 [ "$deploy_status" -eq 0 ] || fail 'cleanup changed a confirmed host result'
-grep -Fq 'could not remove temporary archive' "$test_root/err" || fail 'cleanup failure was silent'
+grep -Fq 'could not remove temporary archive' "$work/err" || fail 'cleanup failure was silent'
 AJO_FAKE_DEPLOY=42 export AJO_FAKE_DEPLOY
 run_deploy "$archive" "$key" ajo-ops@host admin
 unset AJO_FAKE_DEPLOY AJO_FAKE_CLEANUP
@@ -209,10 +188,10 @@ for failure in hostkey key network; do
 	unset AJO_FAKE_CONNECT
 	[ "$deploy_status" -ne 0 ] || fail 'unreachable host reported success'
 	[ "$(cat "$calls")" = true ] || fail 'unreachable host caused more remote work'
-	grep -Fq 'cannot reach' "$test_root/err" || fail 'SSH failure was misclassified'
+	grep -Fq 'cannot reach' "$work/err" || fail 'SSH failure was misclassified'
 	case $failure in
-		hostkey) grep -Fq 'host key is not trusted' "$test_root/err" || fail 'missing host trust explanation' ;;
-		key) grep -Fq 'the key does not open' "$test_root/err" || fail 'missing rejected identity explanation' ;;
+		hostkey) grep -Fq 'host key is not trusted' "$work/err" || fail 'missing host trust explanation' ;;
+		key) grep -Fq 'the key does not open' "$work/err" || fail 'missing rejected identity explanation' ;;
 	esac
 done
 ok 'reachability and identity failures stop before dependency checks or copying'
@@ -234,8 +213,8 @@ AJO_FAKE_PODMAN=255 export AJO_FAKE_PODMAN
 run_deploy "$archive" "$key" ajo-ops@host admin
 unset AJO_FAKE_PODMAN
 [ "$deploy_status" -ne 0 ] || fail 'lost SSH connection reported success'
-grep -Fq 'SSH connection to' "$test_root/err" || fail 'post-connect transport error was called a missing dependency'
-if grep -Fq 'has no podman' "$test_root/err"; then fail 'connection loss was reported as missing podman'; fi
+grep -Fq 'SSH connection to' "$work/err" || fail 'post-connect transport error was called a missing dependency'
+if grep -Fq 'has no podman' "$work/err"; then fail 'connection loss was reported as missing podman'; fi
 if grep -Eq '^scp |^rm ' "$calls"; then fail 'connection loss caused transfer or cleanup'; fi
 ok 'connection loss during capability checks is not mistaken for a missing dependency'
 
@@ -251,10 +230,10 @@ ok 'App and explicit user@host grammar are validated before any network call'
 
 run_deploy "$archive" "$key" ajo-ops@host admin --ops-please
 [ "$deploy_status" -ne 0 ] && [ ! -s "$calls" ] || fail 'unknown flag reached SSH'
-grep -Fq 'unknown argument' "$test_root/err" || fail 'unknown argument was not named'
+grep -Fq 'unknown argument' "$work/err" || fail 'unknown argument was not named'
 run_deploy "$archive" "$key" ajo-ops@host admin 9090
 [ "$deploy_status" -ne 0 ] && [ ! -s "$calls" ] || fail 'caller-selected port reached SSH'
-grep -Fq 'port comes from the host registry' "$test_root/err" || fail 'port refusal lost its explanation'
+grep -Fq 'port comes from the host registry' "$work/err" || fail 'port refusal lost its explanation'
 run_deploy "$archive" "$key" ajo-ops@host admin --ops --ops
 [ "$deploy_status" -ne 0 ] && [ ! -s "$calls" ] || fail 'duplicate ops flag reached SSH'
 run_deploy "$archive" "$key" ajo-ops@host blog --env staging --env preview
@@ -267,29 +246,29 @@ for bad_environment in '' Staging _stage -stage stage- a.b abcdefghijklmnopqrstu
 done
 run_deploy "$archive" "$key" ajo-ops@host blog --env staging --ops
 [ "$deploy_status" -ne 0 ] && [ ! -s "$calls" ] || fail 'environment carried the ops capability'
-grep -Fq 'never carries --ops' "$test_root/err" || fail 'ops/environment refusal lost its explanation'
+grep -Fq 'never carries --ops' "$work/err" || fail 'ops/environment refusal lost its explanation'
 ok 'only one ops or environment option is accepted and caller ports are refused'
 
 for missing in archive key; do
-	if [ "$missing" = archive ]; then run_deploy "$test_root/missing" "$key" ajo-ops@host admin
-	else run_deploy "$archive" "$test_root/missing" ajo-ops@host admin; fi
+	if [ "$missing" = archive ]; then run_deploy "$work/missing" "$key" ajo-ops@host admin
+	else run_deploy "$archive" "$work/missing" ajo-ops@host admin; fi
 	[ "$deploy_status" -ne 0 ] && [ ! -s "$calls" ] || fail 'missing input reached SSH'
 done
-ln -s "$archive" "$test_root/archive-link"
-ln -s "$key" "$test_root/key-link"
-run_deploy "$test_root/archive-link" "$key" ajo-ops@host admin
+ln -s "$archive" "$work/archive-link"
+ln -s "$key" "$work/key-link"
+run_deploy "$work/archive-link" "$key" ajo-ops@host admin
 [ "$deploy_status" -ne 0 ] && [ ! -s "$calls" ] || fail 'symlink archive reached SSH'
-run_deploy "$archive" "$test_root/key-link" ajo-ops@host admin
+run_deploy "$archive" "$work/key-link" ajo-ops@host admin
 [ "$deploy_status" -ne 0 ] && [ ! -s "$calls" ] || fail 'symlink key reached SSH'
 run_deploy "$archive" "$key" ajo-ops@host
 [ "$deploy_status" -ne 0 ] && [ ! -s "$calls" ] || fail 'missing argument reached SSH'
 ok 'missing, symlinked and incomplete local inputs cannot reach SSH'
 
-printf 'oci\n' > "$test_root/-local:archive.oci"
-printf 'key\n' > "$test_root/key with spaces"
+printf 'oci\n' > "$work/-local:archive.oci"
+printf 'key\n' > "$work/key with spaces"
 (
-	cd "$test_root"
-	run_deploy '-local:archive.oci' "$test_root/key with spaces" ajo-ops@host admin
+	cd "$work"
+	run_deploy '-local:archive.oci' "$work/key with spaces" ajo-ops@host admin
 	[ "$deploy_status" -eq 0 ] || fail 'safe relative path or spaced key was not preserved'
 	grep -Fq 'scp ./-local:archive.oci ajo-ops@host:/tmp/ajo-ssh-deploy-' "$calls" || fail 'relative archive could be interpreted as an scp option or host'
 	cleaned
@@ -482,7 +461,7 @@ ok 'the launcher pins the App log to a capped file the container cannot outgrow'
 # group the directory grants (measured, podman 5.8: gid 1000 reads conmon's
 # 0640 file, gid 0 cannot; live 2026-08-10 as the Logs tab's "no log file").
 # The base image every tenant inherits from must pin BOTH halves.
-grep -Fqx 'USER 1000:1000' "$test_dir/../.oci/base/Containerfile" ||
+grep -Fqx 'USER 1000:1000' "$root/.oci/base/Containerfile" ||
 	fail 'the base image does not pin USER 1000:1000, so the log grant misses its gid'
 ok 'the base image runs tenants as 1000:1000 so the log grant lands'
 

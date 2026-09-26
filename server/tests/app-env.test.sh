@@ -1,29 +1,15 @@
 #!/bin/sh
 # Real private-file helper with a local Podman/uid boundary. The VM smoke owns
 # real rootless UID mapping and the App's exact runtime environment values.
-set -eu
-export LC_ALL=C
-case $0 in */*) test_parent=${0%/*} ;; *) test_parent=. ;; esac
-test_dir=$(CDPATH='' cd -- "$test_parent" && pwd -P)
-subject=$test_dir/../src/guest/app-env.sh
-fail() { printf '[ajo] [error] app-env test: %s\n' "$*" >&2; exit 1; }
-umask 077
-test_root=$(mktemp -d /tmp/ajo-env-test.XXXXXX)
+# shellcheck source=lib.sh
+. "$(dirname -- "$0")/lib.sh"
+subject=$root/src/guest/app-env.sh
 job=
-cleanup() {
-	status=$?
-	trap - EXIT HUP INT TERM
-	if [ -n "$job" ]; then
-		/bin/busybox kill -KILL "-$job" 2>/dev/null || true
-		wait "$job" 2>/dev/null || true
-	fi
-	case $test_root in /tmp/ajo-env-test.*) rm -rf -- "$test_root" ;; *) status=1 ;; esac
-	exit "$status"
+teardown() {
+	[ -n "$job" ] || return 0
+	/bin/busybox kill -KILL "-$job" 2>/dev/null || true
+	wait "$job" 2>/dev/null || true
 }
-trap cleanup EXIT
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
 real_path=$PATH
 AJO_REAL_STAT=$(command -v stat)
 AJO_REAL_JQ=$(command -v jq)
@@ -31,7 +17,7 @@ export AJO_REAL_STAT AJO_REAL_JQ
 ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 NOW=1789387200
 export ID NOW
-cat > "$test_root/mock" <<'MOCK'
+cat > "$work/mock" <<'MOCK'
 #!/bin/sh
 set -eu
 world=$AJO_ENV_WORLD
@@ -68,13 +54,13 @@ case $verb in
 	*) exit 97 ;;
 esac
 MOCK
-chmod 0755 "$test_root/mock"
+chmod 0755 "$work/mock"
 new_case() {
-	world=$test_root/$1
+	world=$work/$1
 	mkdir -p "$world/bin" "$world/var/lib/ajo-ops/deploy/journals" "$world/var/lib/ajo-ops/deploy/env" \
 		"$world/var/lib/ajo-env" "$world/var/lib/ajo-ops/config/private" \
 		"$world/var/lib/ajo-ops/config/requests" "$world/var/lib/ajo-ops/config/views" "$world/var/lib/ajo-ops/config/results"
-	for command in id date stat sync jq podman; do ln -s "$test_root/mock" "$world/bin/$command"; done
+	for command in id date stat sync jq podman; do ln -s "$work/mock" "$world/bin/$command"; done
 	sed "s|/var/lib/ajo-|$world/var/lib/ajo-|g" "$subject" > "$world/helper"
 	chmod 0755 "$world/helper"
 	AJO_ENV_WORLD=$world
@@ -83,7 +69,7 @@ new_case() {
 	metadata=$world/var/lib/ajo-ops/config/private/demo.json
 	view=$world/var/lib/ajo-ops/config/views/demo.json
 	request=$world/var/lib/ajo-ops/config/requests/$ID.json
-	work=$world/var/lib/ajo-ops/deploy/env/$ID
+	staged=$world/var/lib/ajo-ops/deploy/env/$ID
 	printf '# exact prior bytes\nAPP_URL=https://demo.example\nKEEP=before=literal\nREMOVE=obsolete\n' > "$env"
 	cp "$env" "$world/original.env"
 	exec 9> "$world/var/lib/ajo-ops/deploy/lock"
@@ -186,7 +172,7 @@ do
 	cmp -s "$env" "$world/original.env" || fail 'invalid request changed env'
 	invoke discard "$ID" demo
 	success 'refused payload cleanup failed'
-	[ ! -e "$request" ] && [ ! -e "$work" ] || fail 'refused private bytes retained'
+	[ ! -e "$request" ] && [ ! -e "$staged" ] || fail 'refused private bytes retained'
 done
 
 # Every consumer is bound to the one canonical JSON document admitted above.
@@ -290,7 +276,7 @@ invoke install "$ID" demo; success 'install failed'
 : > "$world/fail-env-sync"
 invoke restore "$ID" demo
 failure 'failed restore directory barrier was accepted'
-[ -f "$work/before.env" ] || fail 'failed barrier consumed undo'
+[ -f "$staged/before.env" ] || fail 'failed barrier consumed undo'
 rm "$world/fail-env-sync"
 invoke restore "$ID" demo
 success 'restore could not recover after failed barrier'
@@ -321,8 +307,8 @@ printf 'SSH_EDIT=desired\n' >> "$env"
 cp "$env" "$world/desired.env"
 invoke prepare "$ID" demo deploy
 success 'desired SSH edit could not use the applied rollback pair'
-cmp -s "$work/before.env" "$world/original.env" || fail 'rollback snapshot used desired bytes'
-cmp -s "$work/candidate.env" "$world/desired.env" || fail 'deployment candidate lost desired SSH bytes'
+cmp -s "$staged/before.env" "$world/original.env" || fail 'rollback snapshot used desired bytes'
+cmp -s "$staged/candidate.env" "$world/desired.env" || fail 'deployment candidate lost desired SSH bytes'
 invoke check "$ID" demo; success 'desired deploy candidate failed the supervisor precheck'
 printf 'LATE_EDIT=must-not-be-overwritten\n' >> "$env"
 invoke install "$ID" demo; failure 'late SSH edit after deploy precheck was overwritten'

@@ -1,17 +1,7 @@
 #!/bin/sh
 # Check local links in publishable Markdown without accessing the network.
-set -eu
-export LC_ALL=C
-here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
-root=$(git -C "$here/.." rev-parse --show-toplevel)
-work=$(mktemp -d /tmp/ajo-docs.XXXXXX)
-identity=$(stat -c '%d:%i' "$work")
-cleanup() {
-	[ ! -L "$work" ] && [ "$(stat -c '%d:%i' "$work")" = "$identity" ] || return 1
-	rm -rf -- "$work"
-}
-trap cleanup EXIT
-fail() { printf '[ajo] [error] docs: %s\n' "$*" >&2; exit 1; }
+# shellcheck source=lib.sh
+. "$(dirname -- "$0")/lib.sh"
 
 git -C "$root" ls-files --cached --others --exclude-standard -- '*.md' > "$work/files"
 checked=0

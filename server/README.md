@@ -16,7 +16,6 @@ service or automated host replacement.
 | Set up a builder, change code and run checks | [Development](docs/development.md) |
 | Build a host, deploy Apps and operate it | [Operations](docs/operations.md) |
 | Understand privileges and security limits | [Security](docs/security.md) |
-| Work on the repository as an AI agent | [AGENTS.md](AGENTS.md) |
 
 ## What is included
 
@@ -65,7 +64,7 @@ bytecode uses the pinned ajo-engine-compiler, installed on Linux x64; see
 Linux image, shell and boot checks run on a dedicated disposable Alpine builder:
 
 ~~~sh
-./tests/test.sh check
+./check.sh
 doas ./src/build.sh digitalocean
 ./tests/smoke.sh <release-directory>
 ~~~

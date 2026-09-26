@@ -15,22 +15,9 @@
 # Order is not visible in the files afterwards -- both orders leave the same two
 # lines on disk -- so the fakes log every call and snapshot the state file at the
 # instant of the create, and the assertions read that.
-set -eu
-
-export LC_ALL=C
-
-case $0 in
-	*/*) test_parent=${0%/*} ;;
-	*) test_parent=. ;;
-esac
-test_dir=$(CDPATH='' cd -- "$test_parent" && pwd -P) ||
-	{ printf '[ajo] [error] canary test: cannot resolve test directory\n' >&2; exit 1; }
-canary_dir=$test_dir/../canary
-
-fail() {
-	printf '[ajo] [error] canary test: %s\n' "$*" >&2
-	exit 1
-}
+# shellcheck source=lib.sh
+. "$(dirname -- "$0")/lib.sh"
+canary_dir=$root/canary
 
 for canary_script in cleanup.sh verify.sh; do
 	[ -f "$canary_dir/$canary_script" ] && [ ! -L "$canary_dir/$canary_script" ] ||
@@ -42,32 +29,11 @@ for required_command in awk grep jq mktemp printf rm sh sort; do
 		fail "required command not found: $required_command"
 done
 
-umask 077
-test_root=$(mktemp -d /tmp/ajo-canary-test.XXXXXX) || fail 'cannot create test directory'
-case $test_root in
-	/tmp/ajo-canary-test.*) ;;
-	*) fail 'unexpected test directory' ;;
-esac
-
-cleanup_test_root() {
-	cleanup_status=$?
-	trap - EXIT HUP INT TERM
-	case ${test_root:-} in
-		/tmp/ajo-canary-test.*) rm -rf -- "$test_root" || cleanup_status=1 ;;
-		*) cleanup_status=1 ;;
-	esac
-	exit "$cleanup_status"
-}
-trap cleanup_test_root EXIT
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
-
-fake_bin=$test_root/bin
-world=$test_root/world
-calls=$test_root/calls
-argv=$test_root/argv
-headers=$test_root/headers
+fake_bin=$work/bin
+world=$work/world
+calls=$work/calls
+argv=$work/argv
+headers=$work/headers
 mkdir -p "$fake_bin" "$world"
 
 # A fake doctl backed by files. Existing resources are files under $world named
@@ -391,14 +357,14 @@ ok() {
 
 run_cleanup() {
 	set +e
-	CF_API_TOKEN=$token sh "$canary_dir/cleanup.sh" "$@" > "$test_root/out" 2> "$test_root/err"
+	CF_API_TOKEN=$token sh "$canary_dir/cleanup.sh" "$@" > "$work/out" 2> "$work/err"
 	cleanup_status=$?
 	set -e
 }
 
 run_verify() {
 	set +e
-	CF_API_TOKEN=$token sh "$canary_dir/verify.sh" "$@" > "$test_root/out" 2> "$test_root/err"
+	CF_API_TOKEN=$token sh "$canary_dir/verify.sh" "$@" > "$work/out" 2> "$work/err"
 	verify_status=$?
 	set -e
 }
@@ -408,8 +374,8 @@ run_verify() {
 reset_world
 exists droplet 111
 exists image 222
-receipt "$test_root/state.tsv" 'droplet\t111\nimage\t222\n'
-run_cleanup "$test_root/state.tsv"
+receipt "$work/state.tsv" 'droplet\t111\nimage\t222\n'
+run_cleanup "$work/state.tsv"
 [ "$cleanup_status" -eq 0 ] || fail 'cleanup rejected a state file it should have erased'
 [ ! -e "$world/droplet.111" ] || fail 'cleanup left the droplet behind'
 [ ! -e "$world/image.222" ] || fail 'cleanup left the image behind'
@@ -421,8 +387,8 @@ ok 'cleanup deletes every recorded resource'
 reset_world
 exists droplet 111
 exists droplet 900000001
-receipt "$test_root/state.tsv" 'droplet\t111\n'
-run_cleanup "$test_root/state.tsv"
+receipt "$work/state.tsv" 'droplet\t111\n'
+run_cleanup "$work/state.tsv"
 [ "$cleanup_status" -eq 0 ] || fail 'cleanup failed on a valid state file'
 [ -e "$world/droplet.900000001" ] ||
 	fail 'CLEANUP DELETED A RESOURCE THAT WAS NOT IN THE STATE FILE'
@@ -431,17 +397,17 @@ grep -Fq 900000001 "$calls" &&
 ok 'cleanup cannot touch, or even name, a resource outside the state file'
 
 reset_world
-receipt "$test_root/state.tsv" 'droplet\t111\n'
-run_cleanup "$test_root/state.tsv"
+receipt "$work/state.tsv" 'droplet\t111\n'
+run_cleanup "$work/state.tsv"
 [ "$cleanup_status" -eq 0 ] ||
 	fail 'cleanup failed when the resource was already gone'
 ok 'cleanup is idempotent: an absent resource is success, not an error'
 
 reset_world
 exists droplet 111
-receipt "$test_root/state.tsv" 'droplet\t111\n'
-run_cleanup "$test_root/state.tsv"
-run_cleanup "$test_root/state.tsv"
+receipt "$work/state.tsv" 'droplet\t111\n'
+run_cleanup "$work/state.tsv"
+run_cleanup "$work/state.tsv"
 [ "$cleanup_status" -eq 0 ] || fail 'a second cleanup run failed'
 ok 'cleanup can be run twice'
 
@@ -451,23 +417,23 @@ reset_world
 exists droplet 111
 AJO_FAKE_DELETE_LIES=1
 export AJO_FAKE_DELETE_LIES
-receipt "$test_root/state.tsv" 'droplet\t111\n'
-run_cleanup "$test_root/state.tsv"
+receipt "$work/state.tsv" 'droplet\t111\n'
+run_cleanup "$work/state.tsv"
 unset AJO_FAKE_DELETE_LIES
 [ "$cleanup_status" -ne 0 ] ||
 	fail 'cleanup reported success while the resource still existed'
-grep -Fq 'still exists' "$test_root/err" ||
+grep -Fq 'still exists' "$work/err" ||
 	fail 'cleanup did not say the resource survived'
 ok 'cleanup fails loudly when a delete reports success and does nothing'
 
 reset_world
-run_cleanup "$test_root/does-not-exist.tsv"
+run_cleanup "$work/does-not-exist.tsv"
 [ "$cleanup_status" -ne 0 ] || fail 'cleanup accepted a missing state file'
 ok 'cleanup refuses a state file that is not there'
 
 reset_world
-: > "$test_root/empty.tsv"
-run_cleanup "$test_root/empty.tsv"
+: > "$work/empty.tsv"
+run_cleanup "$work/empty.tsv"
 [ "$cleanup_status" -eq 0 ] || fail 'cleanup failed on an empty state file'
 ok 'cleanup accepts an empty state file'
 
@@ -484,12 +450,12 @@ for absent_format in json text plain; do
 	reset_world
 	AJO_FAKE_ABSENT_FORMAT=$absent_format
 	export AJO_FAKE_ABSENT_FORMAT
-	receipt "$test_root/state.tsv" 'droplet\t111\nimage\t222\nssh-key\t333\ntag\tfixture.canary-1\n'
+	receipt "$work/state.tsv" 'droplet\t111\nimage\t222\nssh-key\t333\ntag\tfixture.canary-1\n'
 	exists droplet 111
 	exists image 222
 	exists ssh-key 333
 	exists tag fixture.canary-1
-	run_cleanup "$test_root/state.tsv"
+	run_cleanup "$work/state.tsv"
 	[ "$cleanup_status" -eq 0 ] ||
 		fail "cleanup could not confirm deletion from doctl $absent_format errors"
 	[ "$(grep -c ' delete ' "$calls")" -eq 4 ] ||
@@ -497,7 +463,7 @@ for absent_format in json text plain; do
 	for resource in droplet.111 image.222 ssh-key.333 tag.fixture.canary-1; do
 		[ ! -e "$world/$resource" ] || fail "cleanup left $resource behind"
 	done
-	run_cleanup "$test_root/state.tsv"
+	run_cleanup "$work/state.tsv"
 	[ "$cleanup_status" -eq 0 ] ||
 		fail "repeated cleanup rejected confirmed absence in $absent_format"
 	[ "$(grep -c ' delete ' "$calls")" -eq 4 ] ||
@@ -510,15 +476,15 @@ ok 'exact JSON and legacy 404s confirm all four resource types and repeated clea
 while IFS='|' read -r query_case query_error; do
 	reset_world
 	exists droplet 111
-	receipt "$test_root/state.tsv" 'droplet\t111\n'
-	printf '%s\n' "$query_error" > "$test_root/query-error"
-	AJO_FAKE_QUERY_ERROR_FILE=$test_root/query-error
+	receipt "$work/state.tsv" 'droplet\t111\n'
+	printf '%s\n' "$query_error" > "$work/query-error"
+	AJO_FAKE_QUERY_ERROR_FILE=$work/query-error
 	export AJO_FAKE_QUERY_ERROR_FILE
-	run_cleanup "$test_root/state.tsv"
+	run_cleanup "$work/state.tsv"
 	[ "$cleanup_status" -ne 0 ] || fail "cleanup accepted unconfirmed query: $query_case"
 	[ -f "$world/droplet.111" ] || fail "cleanup deleted after unconfirmed query: $query_case"
 	if grep -q ' delete ' "$calls"; then fail "cleanup attempted deletion after $query_case"; fi
-	grep -Fq 'cannot query' "$test_root/err" || fail "cleanup hid query failure: $query_case"
+	grep -Fq 'cannot query' "$work/err" || fail "cleanup hid query failure: $query_case"
 done <<'QUERY_ERRORS'
 json-auth|{"errors":[{"detail":"GET https://api.digitalocean.com/v2/droplets/111: 401 Unauthorized"}]}
 json-forbidden|{"errors":[{"detail":"GET https://api.digitalocean.com/v2/droplets/111: 403 Forbidden"}]}
@@ -555,11 +521,11 @@ ok 'malformed, ambiguous, unrelated and non-404 query errors preserve the resour
 reset_world
 record ff00ee11dd22cc33bb44aa5500000001 canary.ajo.dev 203.0.113.9
 exists droplet 111
-receipt "$test_root/state.tsv" 'droplet\t111\ndns-pending\tcanary.ajo.dev\t203.0.113.9\ndns\tff00ee11dd22cc33bb44aa5500000001\n'
+receipt "$work/state.tsv" 'droplet\t111\ndns-pending\tcanary.ajo.dev\t203.0.113.9\ndns\tff00ee11dd22cc33bb44aa5500000001\n'
 AJO_FAKE_ABSENT_FORMAT=json
 AJO_FAKE_DELETE_REPLY_LOST=1
 export AJO_FAKE_ABSENT_FORMAT AJO_FAKE_DELETE_REPLY_LOST
-run_cleanup "$test_root/state.tsv"
+run_cleanup "$work/state.tsv"
 [ "$cleanup_status" -eq 0 ] || fail 'cleanup could not confirm a lost DELETE reply through JSON'
 [ ! -e "$world/dnsrecord.ff00ee11dd22cc33bb44aa5500000001" ] &&
 	[ ! -e "$world/droplet.111" ] || fail 'cleanup left a recorded resource behind'
@@ -573,31 +539,31 @@ ok 'JSON confirmation resolves a lost DELETE reply once, preserving DNS-first or
 
 reset_world
 exists droplet 111
-receipt "$test_root/state.tsv" 'droplet\t111\n'
+receipt "$work/state.tsv" 'droplet\t111\n'
 export AJO_FAKE_QUERY_FAIL=1
-run_cleanup "$test_root/state.tsv"
+run_cleanup "$work/state.tsv"
 [ "$cleanup_status" -ne 0 ] || fail 'cleanup treated an authentication failure as confirmed absence'
 [ -e "$world/droplet.111" ] || fail 'cleanup mutated a resource after a failed query'
-grep -Fq 'cannot query' "$test_root/err" || fail 'cleanup did not explain its query failure'
+grep -Fq 'cannot query' "$work/err" || fail 'cleanup did not explain its query failure'
 ok 'query errors are not absence and do not authorize deletion'
 
 reset_world
 exists droplet 111
 record ff00ee11dd22cc33bb44aa5500000001 canary.ajo.dev 203.0.113.9
-receipt "$test_root/state.tsv" 'dns-pending\tcanary.ajo.dev\t203.0.113.9\ndns\tff00ee11dd22cc33bb44aa5500000001\ndroplet\t111\n'
+receipt "$work/state.tsv" 'dns-pending\tcanary.ajo.dev\t203.0.113.9\ndns\tff00ee11dd22cc33bb44aa5500000001\ndroplet\t111\n'
 export AJO_FAKE_DNS_QUERY_FAIL=1
-run_cleanup "$test_root/state.tsv"
+run_cleanup "$work/state.tsv"
 [ "$cleanup_status" -ne 0 ] || fail 'cleanup treated failed DNS lookup as absence'
 [ -e "$world/droplet.111" ] || fail 'cleanup released the host after an unverified DNS lookup'
-grep -Fq 'cannot query' "$test_root/err" || fail 'cleanup did not explain its DNS query failure'
+grep -Fq 'cannot query' "$work/err" || fail 'cleanup did not explain its DNS query failure'
 ok 'failed DNS verification prevents host deletion'
 
 reset_world
 exists droplet 111
 record ff00ee11dd22cc33bb44aa5500000001 canary.ajo.dev 203.0.113.9
-receipt "$test_root/state.tsv" 'dns-pending\tcanary.ajo.dev\t203.0.113.9\ndns\tff00ee11dd22cc33bb44aa5500000001\ndroplet\t111\n'
+receipt "$work/state.tsv" 'dns-pending\tcanary.ajo.dev\t203.0.113.9\ndns\tff00ee11dd22cc33bb44aa5500000001\ndroplet\t111\n'
 export AJO_FAKE_DNS_DELETE_FAIL=1
-run_cleanup "$test_root/state.tsv"
+run_cleanup "$work/state.tsv"
 [ "$cleanup_status" -ne 0 ] || fail 'cleanup ignored failed DNS deletion'
 [ -e "$world/droplet.111" ] || fail 'cleanup released the host while its DNS survived'
 ok 'failed DNS deletion preserves the referenced host'
@@ -613,8 +579,8 @@ named image 222 prod-2026
 named droplet 333 fixture-333
 named ssh-key 444 production-key
 exists tag other.canary-2
-receipt "$test_root/state.tsv" 'droplet\t111\nimage\t222\ndroplet\t333\nssh-key\t444\ntag\tother.canary-2\n'
-run_cleanup "$test_root/state.tsv"
+receipt "$work/state.tsv" 'droplet\t111\nimage\t222\ndroplet\t333\nssh-key\t444\ntag\tother.canary-2\n'
+run_cleanup "$work/state.tsv"
 [ "$cleanup_status" -ne 0 ] || fail 'cleanup reported success after refusing foreign resources'
 [ -e "$world/image.222" ] || fail 'CLEANUP DELETED AN IMAGE WHOSE NAME LACKS THE SESSION MARK'
 [ -e "$world/droplet.333" ] || fail 'CLEANUP DELETED A DROPLET WITHOUT THE SESSION TAG'
@@ -622,7 +588,7 @@ run_cleanup "$test_root/state.tsv"
 [ -e "$world/tag.other.canary-2" ] || fail 'CLEANUP DELETED A TAG THAT IS NOT THE SESSION TAG'
 [ ! -e "$world/droplet.111" ] || fail 'cleanup stopped instead of refusing only the foreign rows'
 for refused in 'image 222' 'droplet 333' 'ssh-key 444' 'tag other.canary-2'; do
-	grep -Fq "refusing $refused" "$test_root/err" || fail "cleanup did not refuse $refused"
+	grep -Fq "refusing $refused" "$work/err" || fail "cleanup did not refuse $refused"
 	if grep -Fq "compute ${refused% *} delete -f ${refused#* }" "$calls"; then
 		fail "cleanup attempted to delete $refused"
 	fi
@@ -631,8 +597,8 @@ ok 'cleanup refuses an image, Droplet, SSH key or tag without the session mark'
 
 reset_world
 exists droplet 111
-printf 'droplet\t111\n' > "$test_root/state.tsv"
-run_cleanup "$test_root/state.tsv"
+printf 'droplet\t111\n' > "$work/state.tsv"
+run_cleanup "$work/state.tsv"
 [ "$cleanup_status" -ne 0 ] || fail 'cleanup accepted a receipt without a session row'
 [ -e "$world/droplet.111" ] && [ ! -s "$calls" ] ||
 	fail 'cleanup reached the API for a receipt without a session row'
@@ -645,17 +611,17 @@ reset_world
 exists droplet 111
 exists droplet 900000003
 exists tag "$session"
-receipt "$test_root/state.tsv" "droplet\t111\ntag\t$session\n"
-run_cleanup "$test_root/state.tsv"
+receipt "$work/state.tsv" "droplet\t111\ntag\t$session\n"
+run_cleanup "$work/state.tsv"
 [ "$cleanup_status" -ne 0 ] || fail 'cleanup reported success while its tag still tagged a Droplet'
 [ -e "$world/tag.$session" ] || fail 'CLEANUP DELETED THE SESSION TAG WHILE IT STILL TAGGED A DROPLET'
 [ ! -e "$world/droplet.111" ] || fail 'cleanup left the recorded droplet behind'
-grep -Fq "refusing tag $session: it still tags 1 resources" "$test_root/err" ||
+grep -Fq "refusing tag $session: it still tags 1 resources" "$work/err" ||
 	fail 'cleanup did not say the tag still tags a resource'
 if grep -Fq 'compute tag delete' "$calls"; then fail 'cleanup attempted to delete a tag in use'; fi
-run_verify "$test_root/state.tsv"
+run_verify "$work/state.tsv"
 [ "$verify_status" -ne 0 ] || fail 'VERIFY PASSED AFTER CLEANUP WITH A STRAY TAGGED DROPLET'
-grep -Fq 'SURVIVED in droplets' "$test_root/err" || fail 'verify did not report the stray Droplet'
+grep -Fq 'SURVIVED in droplets' "$work/err" || fail 'verify did not report the stray Droplet'
 ok 'cleanup keeps a session tag that still tags a Droplet, so verify finds it'
 
 # A retry is a delete like the first one: it needs the same ownership proof. A
@@ -664,10 +630,10 @@ ok 'cleanup keeps a session tag that still tags a Droplet, so verify finds it'
 for delete_failure in untag blind; do
 	reset_world
 	exists droplet 111
-	receipt "$test_root/state.tsv" 'droplet\t111\n'
+	receipt "$work/state.tsv" 'droplet\t111\n'
 	AJO_FAKE_DELETE_FAIL=$delete_failure
 	export AJO_FAKE_DELETE_FAIL
-	run_cleanup "$test_root/state.tsv"
+	run_cleanup "$work/state.tsv"
 	unset AJO_FAKE_DELETE_FAIL
 	[ "$cleanup_status" -ne 0 ] || fail "cleanup reported success after a failed delete ($delete_failure)"
 	[ -e "$world/droplet.111" ] || fail "cleanup deleted the droplet after a failed delete ($delete_failure)"
@@ -679,13 +645,13 @@ ok 'a retry after a failed delete requires the session mark again'
 reset_world
 exists droplet 111
 record ff00ee11dd22cc33bb44aa5500000001 www.ajo.dev 203.0.113.9
-receipt "$test_root/state.tsv" 'dns-pending\tcanary.ajo.dev\t203.0.113.9\ndns\tff00ee11dd22cc33bb44aa5500000001\ndroplet\t111\n'
-run_cleanup "$test_root/state.tsv"
+receipt "$work/state.tsv" 'dns-pending\tcanary.ajo.dev\t203.0.113.9\ndns\tff00ee11dd22cc33bb44aa5500000001\ndroplet\t111\n'
+run_cleanup "$work/state.tsv"
 [ "$cleanup_status" -ne 0 ] || fail 'cleanup accepted a DNS record the receipt never declared'
 [ -e "$world/dnsrecord.ff00ee11dd22cc33bb44aa5500000001" ] ||
 	fail 'CLEANUP DELETED A DNS RECORD THE RECEIPT NEVER DECLARED'
 [ -e "$world/droplet.111" ] || fail 'cleanup released the host after refusing its DNS row'
-grep -Fq 'refusing dns ff00ee11dd22cc33bb44aa5500000001' "$test_root/err" ||
+grep -Fq 'refusing dns ff00ee11dd22cc33bb44aa5500000001' "$work/err" ||
 	fail 'cleanup did not refuse the undeclared DNS record'
 ok 'cleanup refuses a DNS record with an undeclared name and preserves hosts'
 
@@ -698,10 +664,10 @@ reset_world
 exists droplet 111
 record ff00ee11dd22cc33bb44aa5500000001 canary.ajo.dev 203.0.113.9
 record ee00dd11cc22bb33aa44ff5500000002 canary.ajo.dev 203.0.113.10
-receipt "$test_root/state.tsv" 'dns-pending\tcanary.ajo.dev\t203.0.113.9\ndroplet\t111\n'
-run_cleanup "$test_root/state.tsv"
+receipt "$work/state.tsv" 'dns-pending\tcanary.ajo.dev\t203.0.113.9\ndroplet\t111\n'
+run_cleanup "$work/state.tsv"
 [ "$cleanup_status" -eq 0 ] ||
-	fail "cleanup failed on a pending DNS row: $(cat "$test_root/err")"
+	fail "cleanup failed on a pending DNS row: $(cat "$work/err")"
 [ ! -e "$world/dnsrecord.ff00ee11dd22cc33bb44aa5500000001" ] ||
 	fail 'CLEANUP LEFT THE RECORD A PENDING ROW DECLARED'
 [ -e "$world/dnsrecord.ee00dd11cc22bb33aa44ff5500000002" ] ||
@@ -718,24 +684,24 @@ reset_world
 exists droplet 111
 record ff00ee11dd22cc33bb44aa5500000001 canary.ajo.dev 203.0.113.9
 record ff00ee11dd22cc33bb44aa5500000002 canary.ajo.dev 203.0.113.9
-receipt "$test_root/state.tsv" 'dns-pending\tcanary.ajo.dev\t203.0.113.9\ndroplet\t111\n'
-run_cleanup "$test_root/state.tsv"
+receipt "$work/state.tsv" 'dns-pending\tcanary.ajo.dev\t203.0.113.9\ndroplet\t111\n'
+run_cleanup "$work/state.tsv"
 [ "$cleanup_status" -ne 0 ] || fail 'cleanup accepted an ambiguous pending DNS row'
 [ -e "$world/dnsrecord.ff00ee11dd22cc33bb44aa5500000001" ] &&
 	[ -e "$world/dnsrecord.ff00ee11dd22cc33bb44aa5500000002" ] ||
 	fail 'cleanup deleted a record from an ambiguous match'
 [ -e "$world/droplet.111" ] || fail 'cleanup released the host after an ambiguous DNS match'
 if grep -q 'DELETE\| delete ' "$calls"; then fail 'cleanup deleted after an ambiguous DNS match'; fi
-grep -Fq 'more than one record' "$test_root/err" || fail 'cleanup did not name the ambiguity'
+grep -Fq 'more than one record' "$work/err" || fail 'cleanup did not name the ambiguity'
 ok 'two records matching a pending row stop cleanup with the host preserved'
 
 reset_world
 exists droplet 111
 record ff00ee11dd22cc33bb44aa5500000001 canary.ajo.dev 203.0.113.9
 record ff00ee11dd22cc33bb44aa5500000002 app.canary.ajo.dev 203.0.113.9
-receipt "$test_root/state.tsv" 'dns-pending\tcanary.ajo.dev\t203.0.113.9\ndns\tff00ee11dd22cc33bb44aa5500000001\ndns-pending\tapp.canary.ajo.dev\t203.0.113.9\ndns\tff00ee11dd22cc33bb44aa5500000002\ndroplet\t111\n'
-run_cleanup "$test_root/state.tsv"
-[ "$cleanup_status" -eq 0 ] || fail "cleanup failed on two DNS rows: $(cat "$test_root/err")"
+receipt "$work/state.tsv" 'dns-pending\tcanary.ajo.dev\t203.0.113.9\ndns\tff00ee11dd22cc33bb44aa5500000001\ndns-pending\tapp.canary.ajo.dev\t203.0.113.9\ndns\tff00ee11dd22cc33bb44aa5500000002\ndroplet\t111\n'
+run_cleanup "$work/state.tsv"
+[ "$cleanup_status" -eq 0 ] || fail "cleanup failed on two DNS rows: $(cat "$work/err")"
 [ "$(grep -c 'zones?name=' "$calls")" -eq 1 ] || fail 'cleanup resolved the zone more than once'
 ok 'cleanup resolves the zone once for every DNS row'
 
@@ -744,13 +710,13 @@ ok 'cleanup resolves the zone once for every DNS row'
 reset_world
 exists droplet 111
 record ff00ee11dd22cc33bb44aa5500000001 canary.ajo.dev 203.0.113.9
-receipt "$test_root/state.tsv" 'dns-pending\tcanary.ajo.dev\t203.0.113.9\ndns\tff00ee11dd22cc33bb44aa5500000001\ndroplet\t111\n'
+receipt "$work/state.tsv" 'dns-pending\tcanary.ajo.dev\t203.0.113.9\ndns\tff00ee11dd22cc33bb44aa5500000001\ndroplet\t111\n'
 AJO_DNS_API=http://127.0.0.1:1
 AJO_DNS_ZONE=example.com
 export AJO_DNS_API AJO_DNS_ZONE
-run_cleanup "$test_root/state.tsv"
+run_cleanup "$work/state.tsv"
 unset AJO_DNS_API AJO_DNS_ZONE
-[ "$cleanup_status" -eq 0 ] || fail "cleanup failed on a DNS receipt: $(cat "$test_root/err")"
+[ "$cleanup_status" -eq 0 ] || fail "cleanup failed on a DNS receipt: $(cat "$work/err")"
 grep -q '^curl ' "$calls" || fail 'nothing reached the fake Cloudflare API'
 if grep '^curl ' "$calls" | grep -Fqv ' https://api.cloudflare.com/client/v4/'; then
 	fail 'A CLOUDFLARE REQUEST LEFT FOR ANOTHER ORIGIN'
@@ -765,18 +731,18 @@ ok 'the Cloudflare token stays off argv and goes only to the literal origin and 
 
 reset_world
 named droplet 900000001 ajo-server
-receipt "$test_root/receipt.tsv"
-run_verify "$test_root/receipt.tsv"
-[ "$verify_status" -eq 0 ] || fail "verify failed on a clean account: $(cat "$test_root/err")"
+receipt "$work/receipt.tsv"
+run_verify "$work/receipt.tsv"
+[ "$verify_status" -eq 0 ] || fail "verify failed on a clean account: $(cat "$work/err")"
 ok 'verify passes when nothing of the session survives'
 
 reset_world
 named droplet 900000001 ajo-server
 named image 999 fixture.canary-7
-receipt "$test_root/receipt.tsv"
-run_verify "$test_root/receipt.tsv"
+receipt "$work/receipt.tsv"
+run_verify "$work/receipt.tsv"
 [ "$verify_status" -ne 0 ] || fail 'verify passed with a surviving canary image'
-grep -Fq 'SURVIVED in images' "$test_root/err" || fail 'verify did not name the survivor'
+grep -Fq 'SURVIVED in images' "$work/err" || fail 'verify did not name the survivor'
 ok 'verify fails when a resource matching the session mark survives'
 
 # A Droplet whose create reply was lost has no ID in the receipt, and its name
@@ -784,27 +750,27 @@ ok 'verify fails when a resource matching the session mark survives'
 reset_world
 named droplet 900000002 canary.ajo.dev
 tagged 900000002 "$session"
-receipt "$test_root/receipt.tsv"
-run_verify "$test_root/receipt.tsv"
+receipt "$work/receipt.tsv"
+run_verify "$work/receipt.tsv"
 [ "$verify_status" -ne 0 ] || fail 'VERIFY MISSED A TAGGED DROPLET WHOSE NAME LACKS THE MARK'
-grep -Fq 'SURVIVED in droplets' "$test_root/err" || fail 'verify did not name the tagged survivor'
+grep -Fq 'SURVIVED in droplets' "$work/err" || fail 'verify did not name the tagged survivor'
 ok 'verify finds a surviving Droplet by the session tag'
 
 # And a Droplet that carries the mark in its name without the tag.
 reset_world
 named droplet 900000002 fixture.canary-web
-receipt "$test_root/receipt.tsv"
-run_verify "$test_root/receipt.tsv"
+receipt "$work/receipt.tsv"
+run_verify "$work/receipt.tsv"
 [ "$verify_status" -ne 0 ] || fail 'VERIFY MISSED AN UNTAGGED DROPLET NAMED WITH THE MARK'
-grep -Fq 'SURVIVED in named droplets' "$test_root/err" || fail 'verify did not name the marked survivor'
+grep -Fq 'SURVIVED in named droplets' "$work/err" || fail 'verify did not name the marked survivor'
 ok 'verify finds a surviving Droplet by the session mark in its name'
 
 reset_world
 record ff00ee11dd22cc33bb44aa5500000001 canary.ajo.dev 203.0.113.9
-receipt "$test_root/receipt.tsv" 'dns-pending\tcanary.ajo.dev\t203.0.113.9\n'
-run_verify "$test_root/receipt.tsv"
+receipt "$work/receipt.tsv" 'dns-pending\tcanary.ajo.dev\t203.0.113.9\n'
+run_verify "$work/receipt.tsv"
 [ "$verify_status" -ne 0 ] || fail 'VERIFY MISSED A SURVIVING DNS RECORD'
-grep -Fq 'SURVIVED in dns: canary.ajo.dev' "$test_root/err" ||
+grep -Fq 'SURVIVED in dns: canary.ajo.dev' "$work/err" ||
 	fail 'verify did not name the surviving DNS record'
 ok 'verify finds a surviving DNS record by the name the receipt declared'
 
@@ -814,31 +780,31 @@ for dns_failure in AJO_FAKE_DNS_QUERY_FAIL:'cannot query the ajo.dev zone' \
 	AJO_FAKE_DNS_LIST_FAIL:'cannot list DNS records named canary.ajo.dev'
 do
 	reset_world
-	receipt "$test_root/receipt.tsv" 'dns-pending\tcanary.ajo.dev\t203.0.113.9\n'
+	receipt "$work/receipt.tsv" 'dns-pending\tcanary.ajo.dev\t203.0.113.9\n'
 	export "${dns_failure%%:*}=1"
-	run_verify "$test_root/receipt.tsv"
+	run_verify "$work/receipt.tsv"
 	unset "${dns_failure%%:*}"
 	[ "$verify_status" -ne 0 ] || fail "VERIFY PASSED WITH A FAILED DNS QUERY (${dns_failure%%:*})"
-	grep -Fq "${dns_failure#*:}" "$test_root/err" || fail "verify did not report: ${dns_failure#*:}"
+	grep -Fq "${dns_failure#*:}" "$work/err" || fail "verify did not report: ${dns_failure#*:}"
 done
 ok 'verify fails when the zone lookup or the DNS record listing fails'
 
 reset_world
 named droplet 900000001 ajo-server
-receipt "$test_root/receipt.tsv"
-printf 'droplet\t900000001\n' > "$test_root/protected.tsv"
-run_verify "$test_root/receipt.tsv" "$test_root/protected.tsv"
+receipt "$work/receipt.tsv"
+printf 'droplet\t900000001\n' > "$work/protected.tsv"
+run_verify "$work/receipt.tsv" "$work/protected.tsv"
 [ "$verify_status" -eq 0 ] || fail 'verify failed with the protected droplet present'
 ok 'verify accepts an account whose protected resources are intact'
 
 # The other half of clean. A canary that destroyed the live host would otherwise
 # report a beautifully empty account.
 reset_world
-receipt "$test_root/receipt.tsv"
-printf 'droplet\t900000001\n' > "$test_root/protected.tsv"
-run_verify "$test_root/receipt.tsv" "$test_root/protected.tsv"
+receipt "$work/receipt.tsv"
+printf 'droplet\t900000001\n' > "$work/protected.tsv"
+run_verify "$work/receipt.tsv" "$work/protected.tsv"
 [ "$verify_status" -ne 0 ] || fail 'verify passed while the protected droplet was gone'
-grep -Fq 'PROTECTED DROPLET' "$test_root/err" ||
+grep -Fq 'PROTECTED DROPLET' "$work/err" ||
 	fail 'verify did not name the missing protected droplet'
 ok 'verify fails when a protected resource was destroyed'
 
@@ -849,12 +815,12 @@ ok 'verify fails when a protected resource was destroyed'
 # recently. The droplet exists here so only the unterminated row can fail.
 reset_world
 named droplet 900000001 ajo-server
-receipt "$test_root/receipt.tsv"
-printf 'droplet\t900000001\nssh-key\t222' > "$test_root/protected.tsv"
-run_verify "$test_root/receipt.tsv" "$test_root/protected.tsv"
+receipt "$work/receipt.tsv"
+printf 'droplet\t900000001\nssh-key\t222' > "$work/protected.tsv"
+run_verify "$work/receipt.tsv" "$work/protected.tsv"
 [ "$verify_status" -ne 0 ] ||
 	fail 'VERIFY SKIPPED THE LAST PROTECTED ROW BECAUSE IT HAD NO TRAILING NEWLINE'
-grep -Fq 'PROTECTED SSH KEY' "$test_root/err" ||
+grep -Fq 'PROTECTED SSH KEY' "$work/err" ||
 	fail 'verify did not name the missing protected ssh key'
 ok 'verify reads the last protected row even with no trailing newline'
 
@@ -862,24 +828,24 @@ ok 'verify reads the last protected row even with no trailing newline'
 # still assigned.
 reset_world
 named reserved-ip 203.0.113.7 900000001
-receipt "$test_root/receipt.tsv"
-printf 'reserved-ip\t203.0.113.7\n' > "$test_root/protected.tsv"
-run_verify "$test_root/receipt.tsv" "$test_root/protected.tsv"
+receipt "$work/receipt.tsv"
+printf 'reserved-ip\t203.0.113.7\n' > "$work/protected.tsv"
+run_verify "$work/receipt.tsv" "$work/protected.tsv"
 [ "$verify_status" -eq 0 ] || fail 'verify failed with the protected reserved IP assigned'
 AJO_FAKE_LIST_FAIL=reserved-ip
 export AJO_FAKE_LIST_FAIL
-run_verify "$test_root/receipt.tsv" "$test_root/protected.tsv"
+run_verify "$work/receipt.tsv" "$work/protected.tsv"
 [ "$verify_status" -ne 0 ] || fail 'verify passed while the reserved-IP listing failed'
-if grep -Fq 'reserved ip 203.0.113.7 intact' "$test_root/out"; then
+if grep -Fq 'reserved ip 203.0.113.7 intact' "$work/out"; then
 	fail 'VERIFY TRUSTED PARTIAL OUTPUT FROM A FAILED RESERVED-IP LISTING'
 fi
-grep -Fq 'cannot list reserved IPs to check 203.0.113.7' "$test_root/err" ||
+grep -Fq 'cannot list reserved IPs to check 203.0.113.7' "$work/err" ||
 	fail 'verify did not report the failed reserved-IP listing'
 ok 'verify checks the reserved-IP listing status before parsing it'
 
 reset_world
-printf 'droplet\t111\n' > "$test_root/receipt.tsv"
-run_verify "$test_root/receipt.tsv"
+printf 'droplet\t111\n' > "$work/receipt.tsv"
+run_verify "$work/receipt.tsv"
 [ "$verify_status" -ne 0 ] || fail 'verify accepted a receipt without a session row'
 [ ! -s "$calls" ] || fail 'verify reached the API without a session row'
 ok 'verify refuses a receipt that does not start with a session row'
@@ -908,23 +874,23 @@ dns_subject=$canary_dir/dns.sh
 
 run_dns() {
 	set +e
-	CF_API_TOKEN=$token sh "$dns_subject" "$@" > "$test_root/out" 2> "$test_root/err"
+	CF_API_TOKEN=$token sh "$dns_subject" "$@" > "$work/out" 2> "$work/err"
 	dns_status=$?
 	set -e
 }
 
 reset_world
-: > "$test_root/dns-state.tsv"
+: > "$work/dns-state.tsv"
 for outside in \
 	'canary.example.com' \
 	'ajo.dev.evil.com' \
 	'www.example.org' \
 	'ajo.dev'
 do
-	run_dns add "$outside" 1.2.3.4 "$test_root/dns-state.tsv"
+	run_dns add "$outside" 1.2.3.4 "$work/dns-state.tsv"
 	[ "$dns_status" -ne 0 ] ||
 		fail "dns.sh accepted a name outside the zone: $outside"
-	grep -Fq 'refusing a name outside' "$test_root/err" ||
+	grep -Fq 'refusing a name outside' "$work/err" ||
 		fail "dns.sh rejected $outside for the wrong reason"
 done
 ok 'dns.sh refuses every name that is not inside its one zone'
@@ -932,20 +898,20 @@ ok 'dns.sh refuses every name that is not inside its one zone'
 # The refusal has to happen before the network, not after: a name that reaches an
 # API call has already left the guard behind. The call log says so directly now,
 # instead of being inferred from an empty state file.
-[ ! -s "$test_root/dns-state.tsv" ] ||
+[ ! -s "$work/dns-state.tsv" ] ||
 	fail 'dns.sh recorded something while refusing'
 grep -q '^curl ' "$calls" &&
 	fail 'dns.sh reached the API while refusing a name outside the zone'
 ok 'dns.sh reaches no API and records nothing when it refuses'
 
 for malformed in 'CANARY.ajo.dev' 'a b.ajo.dev' '-x.ajo.dev'; do
-	run_dns add "$malformed" 1.2.3.4 "$test_root/dns-state.tsv"
+	run_dns add "$malformed" 1.2.3.4 "$work/dns-state.tsv"
 	[ "$dns_status" -ne 0 ] ||
 		fail "dns.sh accepted a malformed name: $malformed"
 done
 ok 'dns.sh refuses a malformed name'
 
-run_dns add canary.ajo.dev 'not-an-address' "$test_root/dns-state.tsv"
+run_dns add canary.ajo.dev 'not-an-address' "$work/dns-state.tsv"
 [ "$dns_status" -ne 0 ] || fail 'dns.sh accepted a malformed address'
 ok 'dns.sh refuses a malformed address'
 
@@ -953,10 +919,10 @@ ok 'dns.sh refuses a malformed address'
 # into one would have no eraser.
 for sessionless in '' 'droplet\t111\n' 'session\tfixture.canary\n'; do
 	reset_world
-	printf '%b' "$sessionless" > "$test_root/dns-state.tsv"
-	run_dns add canary.ajo.dev 203.0.113.9 "$test_root/dns-state.tsv"
+	printf '%b' "$sessionless" > "$work/dns-state.tsv"
+	run_dns add canary.ajo.dev 203.0.113.9 "$work/dns-state.tsv"
 	[ "$dns_status" -ne 0 ] || fail 'dns.sh accepted a state file without a session row'
-	grep -Fq 'does not start with a session row' "$test_root/err" ||
+	grep -Fq 'does not start with a session row' "$work/err" ||
 		fail 'dns.sh refused a sessionless state file for the wrong reason'
 	if grep -q '^curl ' "$calls"; then fail 'dns.sh reached the API for a sessionless state file'; fi
 done
@@ -1011,14 +977,14 @@ ok 'cleanup.sh erases in dependency order: the holder before the held, tag last'
 # 203.0.113.0/24 is TEST-NET-3. Nothing here may look like an address the project
 # has ever used.
 reset_world
-dns_state=$test_root/dns-order.tsv
+dns_state=$work/dns-order.tsv
 receipt "$dns_state"
 rm -f -- "$dns_state.at-create"
 AJO_FAKE_WATCH=$dns_state
 export AJO_FAKE_WATCH
 run_dns add canary.ajo.dev 203.0.113.9 "$dns_state"
 [ "$dns_status" -eq 0 ] ||
-	fail "dns.sh failed against the fake API: $(cat "$test_root/err")"
+	fail "dns.sh failed against the fake API: $(cat "$work/err")"
 [ -f "$dns_state.at-create" ] ||
 	fail 'no record was created, so nothing here exercised the ordering'
 grep -Fqx "$(printf 'dns-pending\tcanary.ajo.dev\t203.0.113.9')" "$dns_state.at-create" ||
@@ -1045,7 +1011,7 @@ jq -e '.type == "A" and .name == "canary.ajo.dev" and
 	fail 'created DNS payload has the wrong address, type, TTL or proxy mode'
 run_cleanup "$dns_state"
 [ "$cleanup_status" -eq 0 ] ||
-	fail "cleanup failed on a state file dns.sh wrote: $(cat "$test_root/err")"
+	fail "cleanup failed on a state file dns.sh wrote: $(cat "$work/err")"
 [ ! -e "$world/dnsrecord.$created_id" ] ||
 	fail 'cleanup did not erase the record dns.sh created'
 ok 'the id dns.sh records is exactly the id cleanup.sh erases'
@@ -1054,12 +1020,12 @@ ok 'the id dns.sh records is exactly the id cleanup.sh erases'
 # receipt would then match two records. Either way nothing is created.
 reset_world
 record ee00dd11cc22bb33aa44ff5500000001 canary.ajo.dev 198.51.100.1
-receipt "$test_root/dns-taken.tsv"
-run_dns add canary.ajo.dev 203.0.113.9 "$test_root/dns-taken.tsv"
+receipt "$work/dns-taken.tsv"
+run_dns add canary.ajo.dev 203.0.113.9 "$work/dns-taken.tsv"
 [ "$dns_status" -ne 0 ] || fail 'dns.sh created a record over an existing name'
 if grep -q '^curl POST' "$calls"; then fail 'DNS.SH POSTED A RECORD WHOSE NAME ALREADY EXISTS'; fi
-if grep -q '^dns' "$test_root/dns-taken.tsv"; then fail 'dns.sh recorded a name it refused'; fi
-grep -Fq 'an A record with that name exists' "$test_root/err" ||
+if grep -q '^dns' "$work/dns-taken.tsv"; then fail 'dns.sh recorded a name it refused'; fi
+grep -Fq 'an A record with that name exists' "$work/err" ||
 	fail 'dns.sh refused an existing name for the wrong reason'
 ok 'dns.sh refuses to create a record whose name already exists'
 
@@ -1067,7 +1033,7 @@ ok 'dns.sh refuses to create a record whose name already exists'
 # record existing and the id being on disk there is nothing but this append. If
 # it fails, the run has to die saying the id out loud -- it is the only copy.
 reset_world
-dns_lost=$test_root/dns-lost.tsv
+dns_lost=$work/dns-lost.tsv
 receipt "$dns_lost"
 AJO_FAKE_WATCH=$dns_lost
 AJO_FAKE_LOSE_STATE=1
@@ -1082,7 +1048,7 @@ for entry in "$world"/dnsrecord.*; do
 	orphan=${entry##*/dnsrecord.}
 done
 [ -n "$orphan" ] || fail 'the fake never created the record'
-grep -Fq "$orphan" "$test_root/err" ||
+grep -Fq "$orphan" "$work/err" ||
 	fail 'dns.sh did not name the record it orphaned'
 ok 'dns.sh fails closed, and names the record, when the id cannot be recorded'
 
@@ -1091,7 +1057,7 @@ ok 'dns.sh fails closed, and names the record, when the id cannot be recorded'
 # is created, not after. Proving the row was written is not the same as
 # proving a row that fails stops anything.
 reset_world
-dns_early=$test_root/dns-early.tsv
+dns_early=$work/dns-early.tsv
 receipt "$dns_early"
 AJO_FAKE_WATCH=$dns_early
 AJO_FAKE_LOSE_STATE_EARLY=1
@@ -1114,8 +1080,8 @@ live_ids() {
 	grep -Eo '(^|[^0-9a-f])[0-9]{8,}' "$1" | grep -Eo '[0-9]{8,}' |
 		grep -Evqx '9000000[0-9]{2}'
 }
-printf 'droplet\t%s\n' "$((12345 * 10000 + 6789))" > "$test_root/leak.tsv"
-live_ids "$test_root/leak.tsv" || fail 'the ID scan missed an account-sized ID'
+printf 'droplet\t%s\n' "$((12345 * 10000 + 6789))" > "$work/leak.tsv"
+live_ids "$work/leak.tsv" || fail 'the ID scan missed an account-sized ID'
 for canary_script in cleanup.sh verify.sh dns.sh ../tests/canary.test.sh; do
 	if live_ids "$canary_dir/$canary_script"; then
 		fail "canary/$canary_script carries what looks like a live account id"

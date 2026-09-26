@@ -1,25 +1,7 @@
 #!/bin/sh
-set -eu
-export LC_ALL=C
-
-fail() {
-	printf '[ajo] [error] %s\n' "$*" >&2
-	exit 1
-}
-
-log() {
-	printf '[ajo] %s\n' "$*"
-}
-
-case $0 in
-	*/*) script_dir=${0%/*} ;;
-	*) script_dir=. ;;
-esac
-script_dir=$(CDPATH='' cd -- "$script_dir" && pwd -P) ||
-	fail 'cannot resolve test directory'
-repo_root=$(CDPATH='' cd -- "$script_dir/.." && pwd -P) ||
-	fail 'cannot resolve repository root'
-subject=$repo_root/src/measure.sh
+# shellcheck source=lib.sh
+. "$(dirname -- "$0")/lib.sh"
+subject=$root/src/measure.sh
 
 [ -f "$subject" ] || fail 'measure.sh is missing'
 for required_command in awk cat chmod cmp env grep ln mkdir mktemp rm sh; do
@@ -27,42 +9,14 @@ for required_command in awk cat chmod cmp env grep ln mkdir mktemp rm sh; do
 		fail "required command not found: $required_command"
 done
 
-umask 077
-test_root=$(mktemp -d /tmp/ajo-measure-contract.XXXXXX) ||
-	fail 'cannot create test directory'
-case $test_root in
-	/tmp/ajo-measure-contract.*) ;;
-	*) fail 'unexpected test directory' ;;
-esac
-
-cleanup() {
-	cleanup_status=$?
-	trap - EXIT HUP INT TERM
-	set +e
-	case ${test_root:-} in
-		/tmp/ajo-measure-contract.*)
-			rm -rf -- "$test_root" || cleanup_status=1
-			;;
-		*)
-			printf '[ajo] [error] refusing to remove an unexpected test directory\n' >&2
-			cleanup_status=1
-			;;
-	esac
-	exit "$cleanup_status"
-}
-trap cleanup EXIT
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
-
-fixture=$test_root/fixture
+fixture=$work/fixture
 proc_root=$fixture/proc
 etc_root=$fixture/etc
 root_path=$fixture/root
-fake_bin=$test_root/bin
-stdout_file=$test_root/stdout
-stderr_file=$test_root/stderr
-expected_file=$test_root/expected
+fake_bin=$work/bin
+stdout_file=$work/stdout
+stderr_file=$work/stderr
+expected_file=$work/expected
 real_awk=$(command -v awk)
 case $real_awk in
 	/*) ;;

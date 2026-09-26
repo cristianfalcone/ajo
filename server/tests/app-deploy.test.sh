@@ -1,32 +1,9 @@
 #!/bin/sh
 # Run the real supervisor against private host/Podman fixtures. Never starts a
 # container or reaches SSH, a registry, the host filesystem or a real cgroup.
-set -eu
-export LC_ALL=C
-case $0 in
-	*/*) test_parent=${0%/*} ;;
-	*) test_parent=. ;;
-esac
-test_dir=$(CDPATH='' cd -- "$test_parent" && pwd -P)
-subject=$test_dir/../src/guest/app-deploy.sh
-fail() { printf '[ajo] [error] app-deploy test: %s\n' "$*" >&2; exit 1; }
-umask 077
-test_root=$(mktemp -d /tmp/ajo-host-deploy-test.XXXXXX)
-# Invoked by the EXIT/signal trap, including failed assertions.
-# shellcheck disable=SC2329
-cleanup() {
-	cleanup_status=$?
-	trap - EXIT HUP INT TERM
-	case $test_root in
-		/tmp/ajo-host-deploy-test.*) rm -rf -- "$test_root" || cleanup_status=1 ;;
-		*) cleanup_status=1 ;;
-	esac
-	exit "$cleanup_status"
-}
-trap cleanup EXIT
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
+# shellcheck source=lib.sh
+. "$(dirname -- "$0")/lib.sh"
+subject=$root/src/guest/app-deploy.sh
 real_path=$PATH
 ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 OLD=1111111111111111111111111111111111111111111111111111111111111111
@@ -35,7 +12,7 @@ DIGEST=3333333333333333333333333333333333333333333333333333333333333333
 NOW=1789387200
 export ID OLD NEW DIGEST NOW
 
-cat > "$test_root/mock" <<'MOCK'
+cat > "$work/mock" <<'MOCK'
 #!/bin/sh
 set -eu
 command_name=${0##*/}
@@ -335,18 +312,18 @@ case $command_name in
 	*) bad "unknown mock $command_name" ;;
 esac
 MOCK
-chmod 0755 "$test_root/mock"
+chmod 0755 "$work/mock"
 
 new_case() {
-	world=$test_root/$1
+	world=$work/$1
 	mkdir -p "$world/bin" "$world/lib" "$world/tmp" "$world/etc" "$world/var/lib/ajo-ops/deploy/journals" \
 		"$world/var/lib/ajo-ops/deploy/results" "$world/var/lib/ajo-state/ports" \
 		"$world/var/lib/ajo-deploy"
 	for command_name in id date sleep timeout doas sync wget podman; do
-		ln -s "$test_root/mock" "$world/bin/$command_name"
+		ln -s "$work/mock" "$world/bin/$command_name"
 	done
 	for command_name in app-env app-domain app-boundary app-import port-claim app-launch app-resume app-vhost apps-projection images-projection; do
-		ln -s "$test_root/mock" "$world/lib/$command_name"
+		ln -s "$work/mock" "$world/lib/$command_name"
 	done
 	# All fixed state and executable roots are relocated in this private copy.
 	sed -e "s|/var/lib/|$world/var/lib/|g" -e "s|/etc/hostname|$world/etc/hostname|g" \

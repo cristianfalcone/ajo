@@ -1,27 +1,9 @@
 #!/bin/sh
-set -eu
-
-export LC_ALL=C
-
-log() {
-	printf '[ajo] %s\n' "$*"
-}
-
-fail() {
-	printf '[ajo] [error] %s\n' "$*" >&2
-	exit 1
-}
-
-case $0 in
-	*/*) script_dir=${0%/*} ;;
-	*) script_dir=. ;;
-esac
-script_dir=$(CDPATH='' cd -- "$script_dir" && pwd -P) ||
-	fail 'cannot resolve test directory'
-subject=$script_dir/../src/build.sh
-image_subject=$script_dir/../src/providers/digitalocean.sh
-repo_root=$(CDPATH='' cd -- "$script_dir/.." && pwd -P)
-guest_subject=$repo_root/src/guest/first-boot.sh
+# shellcheck source=lib.sh
+. "$(dirname -- "$0")/lib.sh"
+subject=$root/src/build.sh
+image_subject=$root/src/providers/digitalocean.sh
+guest_subject=$root/src/guest/first-boot.sh
 
 [ -f "$subject" ] || fail 'build.sh is missing'
 [ -f "$image_subject" ] || fail 'src/providers/digitalocean.sh is missing'
@@ -57,36 +39,8 @@ if ! grep -Fq 'MKE2FS_CONFIG="$mke2fs_config_path"' "$image_subject" ||
 	fail 'the sealed mke2fs configuration is not part of the build receipt'
 fi
 
-umask 077
-test_root=$(mktemp -d /tmp/ajo-build-interface.XXXXXX) ||
-	fail 'cannot create test directory'
-case $test_root in
-	/tmp/ajo-build-interface.*) ;;
-	*) fail 'unexpected test directory' ;;
-esac
-
-cleanup() {
-	cleanup_status=$?
-	trap - EXIT HUP INT TERM
-	set +e
-	case ${test_root:-} in
-		/tmp/ajo-build-interface.*)
-			rm -rf -- "$test_root" || cleanup_status=1
-			;;
-		*)
-			printf '[ajo] [error] refusing to remove an unexpected test directory\n' >&2
-			cleanup_status=1
-			;;
-	esac
-	exit "$cleanup_status"
-}
-trap cleanup EXIT
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
-
-fixture=$test_root/source
-outside=$test_root/outside
+fixture=$work/source
+outside=$work/outside
 mkdir -p "$fixture/src" "$outside"
 cp "$subject" "$fixture/src/build.sh"
 chmod 0755 "$fixture/src/build.sh"
@@ -108,8 +62,8 @@ printf 'provenance=%s\n' "$AJO_SOURCE_PROVENANCE"
 EOF
 chmod 0755 "$fixture/src/image.sh"
 
-stdout_file=$test_root/stdout
-stderr_file=$test_root/stderr
+stdout_file=$work/stdout
+stderr_file=$work/stderr
 
 run_build() {
 	set +e
@@ -252,9 +206,9 @@ printf '%s\n' "$configure_root_body" |
 	grep -Fq 'configure_root_initramfs' ||
 	fail 'sealed root configuration does not regenerate a quota-aware initramfs'
 
-guest_root=$test_root/guest
+guest_root=$work/guest
 mkdir -p \
-	"$test_root/work" \
+	"$work/work" \
 	"$guest_root/boot" \
 	"$guest_root/etc/apk/keys" \
 	"$guest_root/etc/conf.d" \
@@ -330,7 +284,7 @@ for prohibited_service in sshd nginx podman; do
 		"$guest_root/etc/runlevels/default/$prohibited_service"
 done
 
-deployment_ownership=$test_root/deployment-ownership.tsv
+deployment_ownership=$work/deployment-ownership.tsv
 : > "$deployment_ownership"
 
 real_chown=$(command -v chown) ||
@@ -434,7 +388,7 @@ chroot() {
 		[ "$#" -eq 3 ] &&
 			[ "$1" = "$AJO_TEST_GUEST_ROOT" ] &&
 			[ "$2" = /sbin/mkinitfs ] || return 1
-		printf '%s\n' "$3" > "$test_root/mkinitfs.kernel"
+		printf '%s\n' "$3" > "$work/mkinitfs.kernel"
 		return 0
 	fi
 	"$real_chroot" "$@"
@@ -487,9 +441,11 @@ run_image_function() {
 		. "$image_library"
 		# Consumed by the sourced image library, not by this file.
 		# shellcheck disable=SC2034
+		repo_root=$root
+		# shellcheck disable=SC2034
 		mount_dir=$guest_root
 		# shellcheck disable=SC2034
-		work_dir=$test_root/work
+		work_dir=$work/work
 		# shellcheck disable=SC2034
 		source_date_epoch=1234567890
 		"$image_function" "$@"
@@ -573,7 +529,7 @@ assert_owner "$guest_root/var/lib/ajo-state/bkp" 1000:1000
 assert_owner "$guest_root/var/lib/ajo-bkp" 1000:1000
 assert_mode "$guest_root/usr/local/libexec/ajo/apps-projection" 755
 assert_mode "$guest_root/usr/local/libexec/ajo/projection.sh" 644
-cmp -s "$repo_root/src/guest/projection.sh" "$guest_root/usr/local/libexec/ajo/projection.sh" ||
+cmp -s "$root/src/guest/projection.sh" "$guest_root/usr/local/libexec/ajo/projection.sh" ||
 	fail 'installed projection library differs from source'
 assert_mode "$guest_root/etc/crontabs/ajo-ops" 600
 assert_mode "$guest_root/root" 700
@@ -601,9 +557,9 @@ assert_mode "$guest_root/etc/doas.conf" 400
 # libcrypto3, libssl3) were already pinned when it entered the closure.
 grep -Fq 'usr/bin/acme-client' "$image_subject" ||
 	fail 'sealed image does not require the ACME client to be present'
-grep -Fqx 'acme-client' "$script_dir/../src/providers/digitalocean.conf" ||
+grep -Fqx 'acme-client' "$root/src/providers/digitalocean.conf" ||
 	fail 'the profile roots no longer declare the ACME client as a direct package'
-grep -Fq 'root	acme-client	' "$script_dir/../src/inputs.lock" ||
+grep -Fq 'root	acme-client	' "$root/src/inputs.lock" ||
 	fail 'inputs.lock no longer pins the ACME client'
 
 for growth_command in \
@@ -637,7 +593,7 @@ if ! grep -Fq '"filesystem_size_bytes	$filesystem_size_bytes"' \
 fi
 state_contract_library=$guest_root/usr/local/libexec/ajo/boot-record.sh
 [ -s "$state_contract_library" ] || fail 'installed boot record module is missing'
-state_fixture=$test_root/host.tsv
+state_fixture=$work/host.tsv
 (
 	# shellcheck source=/dev/null
 	. "$state_contract_library"
@@ -1110,7 +1066,7 @@ for deployment_helper in app-deploy app-import app-domain domain app-env; do
 		fail "deployment helper is not a regular file: $deployment_helper"
 	assert_requested_owner "$installed_helper" 0:0
 	assert_mode "$installed_helper" 755
-	cmp -s "$repo_root/src/guest/$deployment_helper.sh" "$installed_helper" ||
+	cmp -s "$root/src/guest/$deployment_helper.sh" "$installed_helper" ||
 		fail "installed deployment helper differs from source: $deployment_helper"
 done
 for deployment_directory in \
@@ -1217,13 +1173,13 @@ grep -Fq "'' | *[!0-9]* | 0*)" "$ops_agent" ||
 # Exercise startup recovery and the real request handler without the endless FIFO
 # loop. Only fixed fixture state and app-deploy paths are relocated; root update
 # still has to cross the exact production helper through the existing PATH fakes.
-ops_handle_library=$test_root/ops-handle.sh
-ops_fake_bin=$test_root/ops-bin
-ops_fake_calls=$test_root/ops-calls
-ops_published=$test_root/ops-published
-ops_expected=$test_root/ops-expected
-ops_private=$test_root/ops-private
-ops_state=$test_root/ops-state
+ops_handle_library=$work/ops-handle.sh
+ops_fake_bin=$work/ops-bin
+ops_fake_calls=$work/ops-calls
+ops_published=$work/ops-published
+ops_expected=$work/ops-expected
+ops_private=$work/ops-private
+ops_state=$work/ops-state
 ops_lock=$ops_private/deploy/lock
 mkdir -m 0700 "$ops_fake_bin" "$ops_private" "$ops_state"
 mkdir -m 0700 "$ops_private/deploy"
@@ -1323,7 +1279,7 @@ run_ops_update() {
 				"$1" "$2" "$3" "$4" "$5" > "$ops_published"
 		}
 		handle "$request_line"
-	) > "$test_root/ops-out" 2> "$test_root/ops-err"
+	) > "$work/ops-out" 2> "$work/ops-err"
 	ops_handle_status=$?
 	set -e
 	[ "$ops_handle_status" -eq "$expected_ops_status" ] ||
@@ -1554,7 +1510,7 @@ grep -Fq 'run backup-connect first' "$stderr_file" ||
 [ ! -s "$stdout_file" ] ||
 	fail 'a refused kit generation wrote to stdout'
 
-backup_connect_source=$script_dir/../packages/backup/runtime/connect.ajo.js
+backup_connect_source=$root/packages/backup/runtime/connect.ajo.js
 [ -f "$backup_connect_source" ] ||
 	fail 'the sealed backup connect source is missing'
 grep -Fq 'sealed.permissionId !== permissionId' "$backup_connect_source" ||
@@ -1566,7 +1522,7 @@ grep -Fq 'AJO_BKP_PIN_ACCOUNT' "$backup_connect_source" ||
 grep -Fq 'recovery pins are for a fresh host' "$backup_connect_source" ||
 	fail 'recovery pins do not refuse to shadow an existing sealed record'
 
-backup_coordinator_source=$script_dir/../packages/backup/runtime/coordinator.ajo.js
+backup_coordinator_source=$root/packages/backup/runtime/coordinator.ajo.js
 [ -f "$backup_coordinator_source" ] ||
 	fail 'the sealed backup coordinator source is missing'
 grep -Fq "const PRIVATE_ROOT = '/ajo/bkp'" "$backup_coordinator_source" ||
@@ -1576,8 +1532,8 @@ grep -Fq "const PRIVATE_ROOT = '/ajo/bkp'" "$backup_coordinator_source" ||
 grep -Fq 'const PRIVATE_SEED_PATH = `${PRIVATE_ROOT}/writer-seed.ed25519`' \
 	"$backup_coordinator_source" ||
 	fail 'the writer private seed is not confined to the private backup root'
-if grep -Fq '/var/lib/ajo-state/bkp/writer-seed.ed25519' "$image_subject" "$repo_root"/src/guest/*.sh ||
-	grep -Fq '/var/lib/ajo-state/backup/writer-seed.ed25519' "$image_subject" "$repo_root"/src/guest/*.sh
+if grep -Fq '/var/lib/ajo-state/bkp/writer-seed.ed25519' "$image_subject" "$root"/src/guest/*.sh ||
+	grep -Fq '/var/lib/ajo-state/backup/writer-seed.ed25519' "$image_subject" "$root"/src/guest/*.sh
 then
 	fail 'a baked helper publishes the writer private seed under shared state'
 fi
@@ -1703,7 +1659,7 @@ run_image_function inspect_operator_account \
 # The hostname validator reads privileged untrusted input and was widened from a
 # single label to an FQDN, so that one name can be what DNS knows, what nginx
 # serves and what the certificate is for. Widening that deserves its own table.
-hostname_fixture=$test_root/hostname-fixture
+hostname_fixture=$work/hostname-fixture
 (
 	# shellcheck source=/dev/null
 	. "$state_contract_library"
@@ -1739,7 +1695,7 @@ hostname_fixture=$test_root/hostname-fixture
 # The registry owns the host-name port. Keep ingress aligned with its first
 # allocation; the SSH client now delegates port handling to the host.
 render_app_port=$(awk -F= '$1 == "port_base" { print $2; exit }' \
-	"$repo_root/src/guest/port-claim.sh")
+	"$root/src/guest/port-claim.sh")
 case $render_app_port in
 	'' | *[!0-9]*) fail 'cannot read the base port from port-claim.sh' ;;
 esac
@@ -1766,24 +1722,24 @@ printf '%s\n' "$render_body" | grep -Fq 'root /var/www/acme' &&
 	fail 'the ACME challenge location uses root, which 404s the token'
 printf '%s\n' "$render_body" | grep -Fq "\$proxy_add_x_forwarded_for" &&
 	fail 'the admin proxy appends an attacker-supplied X-Forwarded-For value'
-grep -Fq "\$proxy_add_x_forwarded_for" "$image_subject" "$repo_root"/src/guest/*.sh &&
+grep -Fq "\$proxy_add_x_forwarded_for" "$image_subject" "$root"/src/guest/*.sh &&
 	fail 'an nginx proxy trusts an attacker-supplied X-Forwarded-For chain'
 
 # Exercise the real renderers with only privileged paths/commands relocated.
 # nginx parsing is a separate native gate; these cases verify generated scope.
-http_renderer=$test_root/http-renderer.sh
-printf '%s\n' 'domain_lock() { :; }' 'domain_recover() { :; }' 'domain_load() { :; }' > "$test_root/domain-render.stub"
-function_body render_ingress_site "$guest_subject" > "$test_root/http-renderer.source" ||
+http_renderer=$work/http-renderer.sh
+printf '%s\n' 'domain_lock() { :; }' 'domain_recover() { :; }' 'domain_load() { :; }' > "$work/domain-render.stub"
+function_body render_ingress_site "$guest_subject" > "$work/http-renderer.source" ||
 	fail 'cannot extract the HTTP ingress renderer'
 sed -e "s|/etc/nginx|$guest_root/etc/nginx|g" \
-	-e "s|/usr/local/libexec/ajo/domain|$test_root/domain-render.stub|g" \
-	-e "s|/run/nginx|$test_root/render-run|g" \
-	-e "s|/tmp/ajo-nginx-check|$test_root/render-check|g" \
+	-e "s|/usr/local/libexec/ajo/domain|$work/domain-render.stub|g" \
+	-e "s|/run/nginx|$work/render-run|g" \
+	-e "s|/tmp/ajo-nginx-check|$work/render-check|g" \
 	-e 's|/bin/busybox chown|render_chown|g' \
 	-e 's|/usr/sbin/nginx|render_nginx|g' \
-	"$test_root/http-renderer.source" > "$http_renderer"
-tls_renderer=$test_root/tls-renderer.sh
-function_body render_tls_block "$repo_root/src/guest/renew-cert.sh" > "$tls_renderer" ||
+	"$work/http-renderer.source" > "$http_renderer"
+tls_renderer=$work/tls-renderer.sh
+function_body render_tls_block "$root/src/guest/renew-cert.sh" > "$tls_renderer" ||
 	fail 'cannot extract the TLS ingress renderer'
 (
 	# These narrow stubs are called by the separately extracted HTTP function.
@@ -1792,7 +1748,7 @@ function_body render_tls_block "$repo_root/src/guest/renew-cert.sh" > "$tls_rend
 		[ "$#" -eq 2 ] || return 1
 		case "$1 $2" in
 			"0:0 $guest_root/etc/nginx/http.d/10-host.conf.ajo" | \
-			"nginx:nginx $test_root/render-run") return 0 ;;
+			"nginx:nginx $work/render-run") return 0 ;;
 			*) return 1 ;;
 		esac
 	}
@@ -1808,13 +1764,13 @@ function_body render_tls_block "$repo_root/src/guest/renew-cert.sh" > "$tls_rend
 		AJO_ACME_DIRECTORY=https://acme.invalid render_ingress_site >/dev/null
 	# shellcheck source=/dev/null
 	. "$tls_renderer"
-	renew_temp=$test_root/tls-admin.conf render_tls_block admin.test 8080
-	renew_temp=$test_root/tls-app.conf render_tls_block demo.admin.test 8081
+	renew_temp=$work/tls-admin.conf render_tls_block admin.test 8080
+	renew_temp=$work/tls-app.conf render_tls_block demo.admin.test 8081
 ) || fail 'real ingress rendering failed in the private fixture'
 
 # The include belongs to location /, not server/http context. An ordinary
 # App must never inherit the admin receiver's request policy.
-for rendered_site in "$guest_root/etc/nginx/http.d/10-host.conf" "$test_root/tls-admin.conf"; do
+for rendered_site in "$guest_root/etc/nginx/http.d/10-host.conf" "$work/tls-admin.conf"; do
 	awk '
 		$1 == "location" && $2 == "/" && $3 == "{" { root = 1 }
 		$1 == "include" && $2 ~ /\/ajo-admin-uploads[.]conf;$/ {
@@ -1826,19 +1782,19 @@ for rendered_site in "$guest_root/etc/nginx/http.d/10-host.conf" "$test_root/tls
 	grep -Fq 'proxy_buffering off;' "$rendered_site" ||
 		fail 'admin upload policy lost parent SSE buffering behavior'
 done
-! grep -Fq 'ajo-admin-uploads.conf' "$test_root/tls-app.conf" ||
+! grep -Fq 'ajo-admin-uploads.conf' "$work/tls-app.conf" ||
 	fail 'ordinary App TLS inherited the admin upload policy'
-grep -Fq 'proxy_pass http://127.0.0.1:8081;' "$test_root/tls-app.conf" ||
+grep -Fq 'proxy_pass http://127.0.0.1:8081;' "$work/tls-app.conf" ||
 	fail 'ordinary App TLS lost its claimed port'
-grep -Fq 'limit_conn ajo_per_ip 256;' "$test_root/tls-app.conf" ||
+grep -Fq 'limit_conn ajo_per_ip 256;' "$work/tls-app.conf" ||
 	fail 'ordinary App TLS lost its connection ceiling'
-grep -Fq 'limit_conn ajo_per_ip 32;' "$test_root/tls-admin.conf" ||
+grep -Fq 'limit_conn ajo_per_ip 32;' "$work/tls-admin.conf" ||
 	fail 'admin TLS lost its connection ceiling'
 rm "$guest_root/etc/nginx/http.d/10-host.conf"
 
 # Foreign-name cleanup parses the same fixed server_name directive renewal
 # writes. Exact registered aliases are covered by the executable domain fixture.
-renew_cert_body=$(cat "$repo_root/src/guest/renew-cert.sh") ||
+renew_cert_body=$(cat "$root/src/guest/renew-cert.sh") ||
 	fail 'cannot inspect the sealed image renewal wrapper'
 [ -n "$renew_cert_body" ] || fail 'sealed image renewal wrapper is empty'
 discard_body=$(function_body discard_foreign_tls "$guest_subject") ||
@@ -2661,7 +2617,7 @@ acme_renders=$(printf '%s\n' "$render_body" | grep -c 'render_acme_authority ')
 	fail "first boot renders $acme_renders ACME configurations, not one"
 grep -Fq 'renew-cert: takes no arguments' "$renew_source" ||
 	fail 'the renewal wrapper accepts an argument that could pick another authority'
-grep -Fq 'acme-client-staging.conf' "$image_subject" "$repo_root"/src/guest/*.sh &&
+grep -Fq 'acme-client-staging.conf' "$image_subject" "$root"/src/guest/*.sh &&
 	fail 'a second ACME configuration still exists to diverge from'
 
 # And the authority the image declares is the one it renders. These are two
@@ -2743,7 +2699,7 @@ grep -Fq 'Project quota inode' "$image_subject" ||
 
 initramfs_kernel=6.18.44-test-virt
 initramfs_modules=$guest_root/lib/modules/$initramfs_kernel/kernel/fs/quota
-initramfs_fixture=$test_root/initramfs-fixture
+initramfs_fixture=$work/initramfs-fixture
 initramfs_fixture_modules=$initramfs_fixture/lib/modules/$initramfs_kernel/kernel/fs/quota
 mkdir -p \
 	"$guest_root/etc/mkinitfs/features.d" \
@@ -2764,7 +2720,7 @@ then
 	fail "sealed image could not configure the quota-aware initramfs: $reason"
 fi
 AJO_TEST_MKINITFS=false
-grep -Fqx "$initramfs_kernel" "$test_root/mkinitfs.kernel" ||
+grep -Fqx "$initramfs_kernel" "$work/mkinitfs.kernel" ||
 	fail 'mkinitfs did not receive the installed kernel release'
 awk '
 	NR == 1 {
@@ -2785,11 +2741,11 @@ assert_mode "$guest_root/etc/mkinitfs/mkinitfs.conf" 644
 write_initramfs_fixture() {
 	(
 		CDPATH='' cd -- "$initramfs_fixture"
-		find . -print | sort > "$test_root/initramfs.paths"
-		cpio -o -H newc < "$test_root/initramfs.paths" \
-			> "$test_root/initramfs.cpio" 2> /dev/null
+		find . -print | sort > "$work/initramfs.paths"
+		cpio -o -H newc < "$work/initramfs.paths" \
+			> "$work/initramfs.cpio" 2> /dev/null
 	) || fail 'cannot create initramfs quota fixture'
-	gzip -9 -c "$test_root/initramfs.cpio" \
+	gzip -9 -c "$work/initramfs.cpio" \
 		> "$guest_root/boot/initramfs-virt" ||
 		fail 'cannot compress initramfs quota fixture'
 }
@@ -2797,8 +2753,8 @@ write_initramfs_fixture
 run_image_function inspect_initramfs_quota \
 	> "$stdout_file" 2> "$stderr_file" ||
 	fail 'sealed initramfs quota inspection rejected the valid fixture'
-rm -f "$test_root/work/initramfs.cpio" \
-	"$test_root/work/initramfs.list" "$test_root/work/initramfs.errors"
+rm -f "$work/work/initramfs.cpio" \
+	"$work/work/initramfs.list" "$work/work/initramfs.errors"
 for missing_quota_module in quota_tree quota_v2; do
 	rm -f "$initramfs_fixture_modules/$missing_quota_module.ko.gz"
 	write_initramfs_fixture
@@ -2813,31 +2769,31 @@ for missing_quota_module in quota_tree quota_v2; do
 		"sealed initramfs does not contain required project quota module: /lib/modules/$initramfs_kernel/kernel/fs/quota/$missing_quota_module.ko.gz" \
 		"$stderr_file" ||
 		fail "sealed root inspection emitted the wrong missing-$missing_quota_module error"
-	rm -f "$test_root/work/initramfs.cpio" \
-		"$test_root/work/initramfs.list" "$test_root/work/initramfs.errors"
+	rm -f "$work/work/initramfs.cpio" \
+		"$work/work/initramfs.list" "$work/work/initramfs.errors"
 	: > "$initramfs_fixture_modules/$missing_quota_module.ko.gz"
 done
 
 uploads_policy=$guest_root/etc/nginx/ajo-admin-uploads.conf
 assert_mode "$uploads_policy" 644
-cmp -s "$repo_root/src/guest/admin-uploads.conf" "$uploads_policy" ||
+cmp -s "$root/src/guest/admin-uploads.conf" "$uploads_policy" ||
 	fail 'installed admin upload policy differs from source'
 uploads_ownership=$(printf '0:0\t%s' "$uploads_policy")
 [ "$(grep -Fxc "$uploads_ownership" "$deployment_ownership")" -eq 1 ] ||
 	fail 'admin upload policy ownership was not explicitly installed'
-cp "$uploads_policy" "$test_root/uploads-policy.valid"
+cp "$uploads_policy" "$work/uploads-policy.valid"
 for policy_fault in mode content missing symlink; do
 	case $policy_fault in
 		mode) chmod 0666 "$uploads_policy"; expected_error='ownership or mode is invalid' ;;
 		content)
 			sed 's/client_max_body_size 512k;/client_max_body_size 1m;/' \
-				"$test_root/uploads-policy.valid" > "$uploads_policy"
+				"$work/uploads-policy.valid" > "$uploads_policy"
 			expected_error='differs from authenticated source'
 			;;
 		missing) rm "$uploads_policy"; expected_error='is unavailable' ;;
 		symlink)
 			rm "$uploads_policy"
-			ln -s "$test_root/uploads-policy.valid" "$uploads_policy"
+			ln -s "$work/uploads-policy.valid" "$uploads_policy"
 			expected_error='is unavailable'
 			;;
 	esac
@@ -2850,7 +2806,7 @@ for policy_fault in mode content missing symlink; do
 	grep -Fq "guest admin upload policy $expected_error" "$stderr_file" ||
 		fail "wrong admin upload policy $policy_fault error"
 	rm -f "$uploads_policy"
-	cp "$test_root/uploads-policy.valid" "$uploads_policy"
+	cp "$work/uploads-policy.valid" "$uploads_policy"
 	chmod 0644 "$uploads_policy"
 done
 
@@ -3189,7 +3145,7 @@ set +e
 (
 	# shellcheck disable=SC2329
 	cp() {
-		if [ "$1" = "$repo_root/src/guest/apps-projection.sh" ]; then
+		if [ "$1" = "$root/src/guest/apps-projection.sh" ]; then
 			printf '#!/bin/sh\nexit 0\n' > "$2"
 			return 1
 		fi
@@ -3203,7 +3159,7 @@ set -e
 grep -Fq 'cannot install guest source: apps-projection.sh' "$stderr_file" ||
 	fail 'guest copy failure was not propagated explicitly'
 # Program installation must stop at the failing operation even under an if caller.
-program_trace=$test_root/program-trace
+program_trace=$work/program-trace
 for program in app-vhost podman-run; do
 	case $program in
 		app-vhost) program_path=$guest_root/usr/local/libexec/ajo/app-vhost ;;
@@ -3257,7 +3213,7 @@ readback" ;; esac
 				expected_trace="$expected_trace
 complete"
 				[ "$program_status" -eq 0 ] && [ ! -s "$stderr_file" ] || fail 'guest program installation failed'
-				cmp -s "$repo_root/src/guest/$program.sh" "$program_path" || fail 'installed program differs from source'
+				cmp -s "$root/src/guest/$program.sh" "$program_path" || fail 'installed program differs from source'
 				assert_mode "$program_path" 755
 				;;
 			*)
@@ -3279,9 +3235,9 @@ done
 
 # The caller rejects both existing and dangling symlinks before any copy.
 program_path=$guest_root/usr/local/libexec/ajo/app-vhost
-program_outside=$test_root/program-outside
+program_outside=$work/program-outside
 printf 'untouched\n' > "$program_outside"
-for program_target in "$program_outside" "$test_root/program-missing"; do
+for program_target in "$program_outside" "$work/program-missing"; do
 	rm -f "$program_path"
 	ln -s "$program_target" "$program_path"
 	set +e
@@ -3290,6 +3246,6 @@ for program_target in "$program_outside" "$test_root/program-missing"; do
 	set -e
 	[ "$program_status" -eq 1 ] || fail 'guest program accepted a symlink destination'
 	grep -Fqx '[ajo] [error] guest app vhost helper path is a symlink' "$stderr_file" || fail 'guest program emitted the wrong symlink error'
-	[ "$(cat "$program_outside")" = untouched ] && [ ! -e "$test_root/program-missing" ] || fail 'guest program followed its destination symlink'
+	[ "$(cat "$program_outside")" = untouched ] && [ ! -e "$work/program-missing" ] || fail 'guest program followed its destination symlink'
 done
 log 'sealed image boot wiring tests passed'

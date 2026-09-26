@@ -1,25 +1,7 @@
 #!/bin/sh
-set -eu
-export LC_ALL=C
-
-fail() {
-	printf '[ajo] [error] %s\n' "$*" >&2
-	exit 1
-}
-
-log() {
-	printf '[ajo] %s\n' "$*"
-}
-
-case $0 in
-	*/*) script_dir=${0%/*} ;;
-	*) script_dir=. ;;
-esac
-script_dir=$(CDPATH='' cd -- "$script_dir" && pwd -P) ||
-	fail 'cannot resolve test directory'
-repo_root=$(CDPATH='' cd -- "$script_dir/.." && pwd -P) ||
-	fail 'cannot resolve repository root'
-subject=$repo_root/src/inputs.sh
+# shellcheck source=lib.sh
+. "$(dirname -- "$0")/lib.sh"
+subject=$root/src/inputs.sh
 
 [ -f "$subject" ] && [ ! -L "$subject" ] && [ -x "$subject" ] ||
 	fail 'inputs.sh is not an executable regular file'
@@ -31,40 +13,10 @@ do
 		fail "required command not found: $required_command"
 done
 
-umask 077
-test_root=$(mktemp -d /tmp/ajo-inputs-contract.XXXXXX) ||
-	fail 'cannot create test directory'
-case $test_root in
-	/tmp/ajo-inputs-contract.*) ;;
-	*) fail 'unexpected test directory' ;;
-esac
-
-cleanup() {
-	cleanup_status=$?
-	trap - EXIT HUP INT TERM
-	set +e
-	case ${test_root:-} in
-		/tmp/ajo-inputs-contract.*)
-			chmod -R u+rwX -- "$test_root" || cleanup_status=1
-			rm -rf -- "$test_root" || cleanup_status=1
-			;;
-		*)
-			printf '%s\n' \
-				'[ajo] [error] refusing to remove an unexpected test directory' >&2
-			cleanup_status=1
-			;;
-	esac
-	exit "$cleanup_status"
-}
-trap cleanup EXIT
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
-
 # Exercise the production lock validator; fixtures change the reviewed inputs.
-inputs_modules=$repo_root/src/inputs
+inputs_modules=$root/src/inputs
 inputs_library=$inputs_modules/common.sh
-agreement_report=$test_root/agreement-report
+agreement_report=$work/agreement-report
 lock_agreement() (
 	# shellcheck source=/dev/null
 	. "$inputs_library"
@@ -74,7 +26,7 @@ lock_agreement() (
 	. "$2"
 	lock_file=$3
 	input_target=digitalocean
-	cache_dir=$test_root
+	cache_dir=$work
 	validate_config
 	prepare_work_dir
 	prepare_expected_roots
@@ -83,8 +35,8 @@ lock_agreement() (
 
 : >"$agreement_report"
 set +e
-lock_agreement "$repo_root/src/inputs.conf" \
-	"$repo_root/src/providers/digitalocean.conf" "$repo_root/src/inputs.lock" \
+lock_agreement "$root/src/inputs.conf" \
+	"$root/src/providers/digitalocean.conf" "$root/src/inputs.lock" \
 	>"$agreement_report" 2>&1
 status=$?
 set -e
@@ -100,8 +52,8 @@ log 'lock agreement passed'
 # The mistake this exists to catch: the reviewed release moves and the lock is
 # not re-sealed. It is invisible today because everything derived from the
 # release is spelled out in the lock rather than recomputed from it.
-release_mutant=$test_root/release-mutant.conf
-cp "$repo_root/src/inputs.conf" "$release_mutant"
+release_mutant=$work/release-mutant.conf
+cp "$root/src/inputs.conf" "$release_mutant"
 cat >> "$release_mutant" <<'EOF'
 ALPINE_RELEASE='3.25.0'
 EOF
@@ -109,7 +61,7 @@ EOF
 : >"$agreement_report"
 set +e
 lock_agreement "$release_mutant" \
-	"$repo_root/src/providers/digitalocean.conf" "$repo_root/src/inputs.lock" \
+	"$root/src/providers/digitalocean.conf" "$root/src/inputs.lock" \
 	>"$agreement_report" 2>&1
 status=$?
 set -e
@@ -122,8 +74,8 @@ log 'stale release passed'
 # The other half of the same mistake: a package is added to the reviewed set
 # and the closure still predates it. The roots are provider data, so the
 # mutation lands on the provider configuration.
-roots_mutant=$test_root/roots-mutant.conf
-cp "$repo_root/src/providers/digitalocean.conf" "$roots_mutant"
+roots_mutant=$work/roots-mutant.conf
+cp "$root/src/providers/digitalocean.conf" "$roots_mutant"
 cat >> "$roots_mutant" <<'EOF'
 AJO_INPUT_ROOTS="$AJO_INPUT_ROOTS
 chrony"
@@ -131,8 +83,8 @@ EOF
 
 : >"$agreement_report"
 set +e
-lock_agreement "$repo_root/src/inputs.conf" "$roots_mutant" \
-	"$repo_root/src/inputs.lock" \
+lock_agreement "$root/src/inputs.conf" "$roots_mutant" \
+	"$root/src/inputs.lock" \
 	>"$agreement_report" 2>&1
 status=$?
 set -e
@@ -145,14 +97,14 @@ log 'unlocked root passed'
 # The subset relation has to bite from the lock side too: a reviewed root whose
 # package row is gone is not merely a smaller closure, it is an image that
 # cannot contain what was reviewed.
-closure_mutant=$test_root/closure-mutant.lock
+closure_mutant=$work/closure-mutant.lock
 awk -F '\t' '!($1 == "package" && $3 == "doas")' \
-	"$repo_root/src/inputs.lock" > "$closure_mutant"
+	"$root/src/inputs.lock" > "$closure_mutant"
 
 : >"$agreement_report"
 set +e
-lock_agreement "$repo_root/src/inputs.conf" \
-	"$repo_root/src/providers/digitalocean.conf" "$closure_mutant" \
+lock_agreement "$root/src/inputs.conf" \
+	"$root/src/providers/digitalocean.conf" "$closure_mutant" \
 	>"$agreement_report" 2>&1
 status=$?
 set -e
@@ -167,17 +119,17 @@ log 'incomplete closure passed'
 # the release row replaced by a second apk row, the release arm above never runs
 # and the three release-key fields become entirely unasserted — the failure is
 # silence, which is the worst shape for this particular check to take.
-trust_mutant=$test_root/trust-mutant.lock
+trust_mutant=$work/trust-mutant.lock
 awk -F '\t' '
 	$1 == "trust" && $2 == "apk" { apk = $0 }
 	$1 == "trust" && $2 == "release" { print apk; next }
 	{ print }
-' "$repo_root/src/inputs.lock" > "$trust_mutant"
+' "$root/src/inputs.lock" > "$trust_mutant"
 
 : >"$agreement_report"
 set +e
-lock_agreement "$repo_root/src/inputs.conf" \
-	"$repo_root/src/providers/digitalocean.conf" "$trust_mutant" \
+lock_agreement "$root/src/inputs.conf" \
+	"$root/src/providers/digitalocean.conf" "$trust_mutant" \
 	>"$agreement_report" 2>&1
 status=$?
 set -e
@@ -187,10 +139,10 @@ grep -Fqx '[ajo] [error] inputs lock is invalid' "$agreement_report" ||
 	fail 'substituted trust row: the missing release key was not reported'
 log 'substituted trust row passed'
 
-cache_target=$test_root/cache-target
-cache_link=$test_root/cache-link
-stdout_file=$test_root/stdout
-stderr_file=$test_root/stderr
+cache_target=$work/cache-target
+cache_link=$work/cache-link
+stdout_file=$work/stdout
+stderr_file=$work/stderr
 mkdir "$cache_target"
 ln -s "$cache_target" "$cache_link"
 
@@ -227,7 +179,7 @@ log 'root cache passed'
 # moment they are verified and the moment they are read, so the mode is part of
 # the integrity claim rather than hygiene. It is asserted through the CLI because
 # the root is inspected exactly once per invocation and never again.
-writable_cache=$test_root/writable-cache
+writable_cache=$work/writable-cache
 mkdir "$writable_cache"
 chmod 0777 "$writable_cache"
 
@@ -268,8 +220,8 @@ log 'root materialization passed'
 
 # Exercise verified cache and materialization behavior through the private modules.
 
-cas_cache=$test_root/cas-cache
-cas_work=$test_root/cas-work
+cas_cache=$work/cas-cache
+cas_work=$work/cas-work
 mkdir -p "$cas_cache" "$cas_work"
 
 run_inputs_function() {
@@ -348,7 +300,7 @@ expect_acceptance() {
 # snapshot left over from an earlier case would be re-verified rather than
 # re-taken, so each case that runs it gets its own.
 new_cas_work() {
-	cas_work=$test_root/cas-work-$1
+	cas_work=$work/cas-work-$1
 	mkdir -p "$cas_work/state"
 	printf '%s\t%s\t%s\t%s\t%s\n' base minirootfs input.tar.gz \
 		"$cas_sha" "$cas_size" > "$cas_work/state/blobs.tsv"
@@ -361,10 +313,10 @@ run_lock_validation() {
 		# shellcheck source=/dev/null
 		. "$inputs_library"
 		# shellcheck source=/dev/null
-		. "$repo_root/src/inputs.conf"
+		. "$root/src/inputs.conf"
 		# shellcheck source=/dev/null
-		. "$repo_root/src/providers/digitalocean.conf"
-		work_dir=$test_root/lock-validation-$validation_name
+		. "$root/src/providers/digitalocean.conf"
+		work_dir=$work/lock-validation-$validation_name
 		lock_file=$validation_lock
 		input_target=digitalocean
 		: "$lock_file"
@@ -376,16 +328,16 @@ run_lock_validation() {
 }
 
 expect_acceptance 'locked toolchain equality' \
-	run_lock_validation accepted "$repo_root/src/inputs.lock"
+	run_lock_validation accepted "$root/src/inputs.lock"
 [ ! -s "$stdout_file" ] ||
 	fail 'locked toolchain equality: unexpected stdout'
 log 'locked toolchain equality passed'
 
-toolchain_version_mutant=$test_root/toolchain-version-mutant.lock
+toolchain_version_mutant=$work/toolchain-version-mutant.lock
 awk -F '\t' 'BEGIN { OFS = "\t" }
 	$1 == "toolchain" { $3 = "3.0.5-r0" }
 	{ print }
-' "$repo_root/src/inputs.lock" > "$toolchain_version_mutant"
+' "$root/src/inputs.lock" > "$toolchain_version_mutant"
 expect_rejection 'resolved and toolchain apk-tools differ' \
 	'inputs lock is invalid' \
 	run_lock_validation divergent "$toolchain_version_mutant"
@@ -449,7 +401,7 @@ fake_apk_chroot() {
 	return 95
 }
 
-repository_toolchain_work=$test_root/repository-toolchain
+repository_toolchain_work=$work/repository-toolchain
 repository_index_source=$repository_toolchain_work/index
 mkdir -p \
 	"$repository_toolchain_work/staging/repositories/main" \
@@ -485,7 +437,7 @@ grep -Fqx '3.0.7-r0' "$stdout_file" ||
 	fail 'verified repository toolchain version: selected version is wrong'
 log 'verified repository toolchain version passed'
 
-matching_toolchain_work=$test_root/matching-toolchain
+matching_toolchain_work=$work/matching-toolchain
 matching_toolchain_root=$matching_toolchain_work/bootstrap
 mkdir -p "$matching_toolchain_work/state" \
 	"$matching_toolchain_root/sbin"
@@ -527,7 +479,7 @@ if grep -Fq ' add --upgrade ' "$matching_apk_calls"; then
 fi
 log 'matching bootstrap toolchain materializes unchanged'
 
-upgraded_toolchain_work=$test_root/upgraded-toolchain
+upgraded_toolchain_work=$work/upgraded-toolchain
 upgraded_toolchain_root=$upgraded_toolchain_work/bootstrap
 upgraded_toolchain_binary=$upgraded_toolchain_work/upgraded-apk
 upgraded_toolchain_file=apk-tools-3.0.7-r0.apk
@@ -597,7 +549,7 @@ expect_rejection 'materialized toolchain digest mismatch' \
 
 prepare_lock_toolchain_fixture() {
 	fixture_name=$1
-	lock_toolchain_work=$test_root/lock-toolchain-$fixture_name
+	lock_toolchain_work=$work/lock-toolchain-$fixture_name
 	lock_toolchain_root=$lock_toolchain_work/bootstrap
 	lock_toolchain_binary=$lock_toolchain_work/upgraded-apk
 	lock_toolchain_package=$lock_toolchain_work/apk-tools-3.0.7-r0.apk
@@ -710,7 +662,7 @@ log 'upgraded lock toolchain row records upgraded version and digest'
 expect_rejection 'unsigned apk-tools upgrade' \
 	'repository apk-tools package signature is invalid' \
 	run_lock_toolchain_upgrade unsigned
-unsigned_toolchain_calls=$test_root/lock-toolchain-unsigned/apk-calls
+unsigned_toolchain_calls=$work/lock-toolchain-unsigned/apk-calls
 if grep -Fq ' add --upgrade ' "$unsigned_toolchain_calls"; then
 	fail 'unsigned apk-tools upgrade: unverified package reached installation'
 fi
@@ -725,7 +677,7 @@ place_object() {
 		fail 'cannot seal a cache object fixture'
 }
 
-cas_source=$test_root/cas-source
+cas_source=$work/cas-source
 printf 'sealed alpine input\n' > "$cas_source"
 cas_sha=$(sha256sum "$cas_source")
 cas_sha=${cas_sha%% *}
@@ -748,7 +700,7 @@ log 'pinned cached input accepted'
 # Content addressing stated as its own failure: same name, same length, different
 # bytes. This is the one an attacker gets to choose, and a digest comparison
 # weakened to a size comparison would pass it without a word.
-cas_substituted=$test_root/cas-substituted
+cas_substituted=$work/cas-substituted
 printf 'SEALED ALPINE INPUT\n' > "$cas_substituted"
 [ "$(stat -c '%s' "$cas_substituted")" = "$cas_size" ] ||
 	fail 'substituted fixture is not the length of the sealed object'
@@ -760,14 +712,14 @@ expect_rejection 'substituted cached input' \
 # A download that died halfway leaves a file whose name is still correct. Size is
 # compared before the digest, so both of these must name size: a digest
 # diagnostic here would mean the cheap check no longer runs.
-cas_truncated=$test_root/cas-truncated
+cas_truncated=$work/cas-truncated
 head -c $((cas_size - 1)) "$cas_source" > "$cas_truncated"
 place_object "$cas_object" "$cas_truncated"
 expect_rejection 'truncated cached input' \
 	'cached input size does not match the lock: input.tar.gz' \
 	run_inputs_function verify_blob "$cas_object" "$cas_sha" "$cas_size"
 
-cas_empty=$test_root/cas-empty
+cas_empty=$work/cas-empty
 : > "$cas_empty"
 place_object "$cas_object" "$cas_empty"
 expect_rejection 'empty cached input' \
@@ -849,7 +801,7 @@ resolved_digest=$(sha256sum "$resolved_blob") ||
 # verify, because each matches its own row, so nothing earlier can tell that the
 # lock disagrees with itself; a resolver that took the first match would hand the
 # build whichever row happened to be written first.
-cas_rival=$test_root/cas-rival
+cas_rival=$work/cas-rival
 printf 'rival alpine input\n' > "$cas_rival"
 cas_rival_sha=$(sha256sum "$cas_rival")
 cas_rival_sha=${cas_rival_sha%% *}
@@ -872,7 +824,7 @@ expect_rejection 'ambiguous locked blob' \
 # matches the lock, a file that already matches is left untouched, and one that
 # does not is replaced -- the cache mirrors the current lock and holds no
 # authority of its own.
-cas_cache=$test_root/cas-store-cache
+cas_cache=$work/cas-store-cache
 mkdir "$cas_cache"
 expect_acceptance 'stored input' \
 	run_inputs_function store_blob "$cas_source" \
@@ -915,7 +867,7 @@ cmp -s "$cas_stored" "$cas_source" ||
 # The write path needs its own guard, because storing through a symlinked
 # family directory would put the file wherever the link points and the cache
 # the caller validated would never see it.
-cas_elsewhere=$test_root/cas-elsewhere
+cas_elsewhere=$work/cas-elsewhere
 mkdir "$cas_elsewhere"
 rm -rf -- "$cas_cache/release"
 ln -s "$cas_elsewhere" "$cas_cache/release"
@@ -933,7 +885,7 @@ expect_rejection 'store through a symbolic link' \
 # with the wrong digest, and nothing at all. The middle one is the reason this
 # function exists -- it is the corroboration, so a version that only checks the
 # filename corroborates nothing.
-cas_checksum=$test_root/cas-checksum
+cas_checksum=$work/cas-checksum
 printf '%s  %s\n' "$cas_sha" input.tar.gz > "$cas_checksum"
 expect_acceptance 'published checksum' \
 	run_inputs_function verify_published_checksum "$cas_checksum" sha256 \

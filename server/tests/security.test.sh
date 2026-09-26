@@ -2,22 +2,11 @@
 # Real APK transactions against an isolated usermode database and signed
 # fixture repositories. Only host paths, service restart and secdb refresh
 # are substituted; no packages or services on the test host are changed.
-set -eu
-export LC_ALL=C
-here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
-fail() { printf '[ajo] [error] %s\n' "$*" >&2; exit 1; }
-log() { printf '[ajo] %s\n' "$*"; }
+# shellcheck source=lib.sh
+. "$(dirname -- "$0")/lib.sh"
 for tool in apk openssl awk sed mktemp; do
 	command -v "$tool" >/dev/null || fail "required command not found: $tool"
 done
-work=$(mktemp -d /tmp/ajo-security-test.XXXXXX)
-identity=$(stat -c '%d:%i' "$work")
-cleanup() {
-	[ ! -L "$work" ] && [ "$(stat -c '%d:%i' "$work")" = "$identity" ] ||
-		{ printf '[ajo] [error] test workspace identity changed\n' >&2; return 1; }
-	rm -rf -- "$work"
-}
-trap cleanup EXIT
 mkdir -p "$work/repo" "$work/empty"
 openssl genrsa -out "$work/security-test-only.rsa" 2048 >/dev/null 2>&1
 openssl rsa -in "$work/security-test-only.rsa" -pubout \
@@ -50,7 +39,7 @@ export AJO_TEST_REPOSITORY="$work/repo/Packages.adb"
 real_apk=$(command -v apk)
 export AJO_TEST_APK="$real_apk"
 
-cp "$here/../src/guest/security-update.sh" "$work/original"
+cp "$root/src/guest/security-update.sh" "$work/original"
 [ -s "$work/original" ] || fail 'security updater is empty'
 # The mirror substitutions isolate the network while preserving APK signature
 # verification and the production command arguments, including world changes.

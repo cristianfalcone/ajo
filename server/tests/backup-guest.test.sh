@@ -1,18 +1,10 @@
 #!/bin/sh
 # Backup and containment guest scripts against stub su, podman, app-boundary
 # and a busybox that fakes only cgroupfs and ownership.
-set -eu
-export LC_ALL=C
-here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
-fail() { printf '[ajo] [error] backup-guest test: %s\n' "$*" >&2; exit 1; }
-umask 077
-work=$(mktemp -d /tmp/ajo-backup-guest-test.XXXXXX)
+# shellcheck source=lib.sh
+. "$(dirname -- "$0")/lib.sh"
 children=
-cleanup() {
-	for child in $children; do kill "$child" 2>/dev/null || true; done
-	case $work in /tmp/ajo-backup-guest-test.*) rm -rf -- "$work" ;; *) return 1 ;; esac
-}
-trap cleanup EXIT
+teardown() { for child in $children; do kill "$child" 2>/dev/null || true; done; }
 mkdir -p "$work/bin" "$work/lib" "$work/var/ajo-ops/deploy" "$work/var/ajo-data" \
 	"$work/var/ajo-backups" "$work/var/ajo-env" "$work/var/ajo-bkp" \
 	"$work/var/ajo-state/bkp" "$work/cgroup/ajo"
@@ -84,7 +76,7 @@ ln -s "$work/mock" "$work/lib/app-boundary"
 for script in backup-apps backup-connect backup-kit contain-apps; do
 	sed -e 's|/bin/busybox |busybox |g' -e 's|/usr/bin/podman|podman|' \
 		-e "s|/usr/local/libexec/ajo|$work/lib|g" -e "s|/var/lib/|$work/var/|g" \
-		-e "s|/sys/fs/cgroup|$work/cgroup|g" "$here/../src/guest/$script.sh" > "$work/$script"
+		-e "s|/sys/fs/cgroup|$work/cgroup|g" "$root/src/guest/$script.sh" > "$work/$script"
 done
 AJO_BACKUP_WORLD=$work
 PATH=$work/bin:$PATH

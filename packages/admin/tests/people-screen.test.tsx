@@ -13,7 +13,7 @@ afterEach(() => {
 // The one-time band copies with the same care as Tokens: a refused clipboard
 // says so, and hiding is final.
 test('the invitation token copies with a visible failure and hides for good', async () => {
-	const token = 'ajoinv_test_only_plaintext'
+	const token = 'ajoinv_fixture'
 	const writeText = vi.fn(async (_: string): Promise<void> => { throw new Error('denied') })
 	vi.stubGlobal('navigator', { clipboard: { writeText } })
 	vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ token }), { headers: { 'Content-Type': 'application/json' } })))

@@ -1,10 +1,7 @@
 #!/bin/sh
 # Exercise the authenticated source snapshot independently of image assembly.
-set -eu
-export LC_ALL=C
-here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
-root=$(CDPATH='' cd -- "$here/.." && pwd -P)
-fail() { printf '[ajo] [error] source: %s\n' "$*" >&2; exit 1; }
+# shellcheck source=lib.sh
+. "$(dirname -- "$0")/lib.sh"
 [ -f "$root/src/source.sh" ] || fail 'source inventory module is missing'
 # shellcheck source=../src/source.sh
 . "$root/src/source.sh"
@@ -13,14 +10,7 @@ rows=$(source_inventory "$root") || fail 'cannot inventory source'
 printf '%s\n' "$rows" | grep -Fq 'src/guest/first-boot.sh' || fail 'first boot is not authenticated'
 printf '[ajo] source inventory includes guest programs\n'
 
-test_root=$(mktemp -d /tmp/ajo-source-test.XXXXXX)
-test_identity=$(stat -c '%d:%i' "$test_root")
-cleanup() {
-	[ ! -L "$test_root" ] && [ "$(stat -c '%d:%i' "$test_root")" = "$test_identity" ] || return 1
-	rm -rf -- "$test_root"
-}
-trap cleanup EXIT
-fixture=$test_root/repo
+fixture=$work/repo
 mkdir "$fixture"
 cp -R "$root/src" "$fixture/src"
 printf 'not a build input\n' > "$fixture/private.txt"
@@ -37,7 +27,7 @@ snapshot() (
 	# shellcheck source=../src/providers/digitalocean.sh
 	. "$root/src/providers/digitalocean.sh"
 	repo_root=$fixture
-	work_dir=$test_root/$1
+	work_dir=$work/$1
 	mkdir "$work_dir"
 	source_records=$rows
 	source_inputs=$(source_content "$rows")
@@ -48,9 +38,9 @@ snapshot() (
 	copy_source_snapshot
 )
 snapshot valid || fail 'valid committed snapshot was rejected'
-snapshot_rows=$(source_inventory "$test_root/valid/source")
+snapshot_rows=$(source_inventory "$work/valid/source")
 [ "$(source_content "$snapshot_rows")" = "$(source_content "$rows")" ] || fail 'snapshot bytes differ'
-[ ! -e "$test_root/valid/source/private.txt" ] || fail 'snapshot included undeclared state'
+[ ! -e "$work/valid/source/private.txt" ] || fail 'snapshot included undeclared state'
 printf '[ajo] committed snapshot preserves every declared input and excludes private state\n'
 
 # shellcheck disable=SC2030,SC2031
@@ -77,57 +67,57 @@ baseline_identity=$(identity_for "$rows" git-verified)
 [ "$baseline_identity" = "$(identity_for "$snapshot_rows" git-verified)" ] || fail 'filesystem identities changed material identity'
 
 guest=$fixture/src/guest/first-boot.sh
-cp "$guest" "$test_root/first-boot.original"
+cp "$guest" "$work/first-boot.original"
 printf '\n# changed after inventory\n' >> "$guest"
 changed_rows=$(source_inventory "$fixture")
 [ "$changed_rows" != "$rows" ] || fail 'guest mutation did not change source identity'
 [ "$(identity_for "$changed_rows" git-verified)" != "$baseline_identity" ] || fail 'build identity ignored changed guest bytes'
-if snapshot stale > "$test_root/failure" 2>&1; then fail 'snapshot accepted a changed input'; fi
-grep -Fq 'source input changed before snapshotting' "$test_root/failure" || fail 'mutation failed for an unrelated reason'
+if snapshot stale > "$work/failure" 2>&1; then fail 'snapshot accepted a changed input'; fi
+grep -Fq 'source input changed before snapshotting' "$work/failure" || fail 'mutation failed for an unrelated reason'
 rows=$changed_rows
-if snapshot uncommitted > "$test_root/failure" 2>&1; then fail 'snapshot accepted bytes absent from the declared commit'; fi
-grep -Fq 'source snapshot differs from the declared commit' "$test_root/failure" || fail 'Git mismatch failed for an unrelated reason'
-cp "$test_root/first-boot.original" "$guest"
+if snapshot uncommitted > "$work/failure" 2>&1; then fail 'snapshot accepted bytes absent from the declared commit'; fi
+grep -Fq 'source snapshot differs from the declared commit' "$work/failure" || fail 'Git mismatch failed for an unrelated reason'
+cp "$work/first-boot.original" "$guest"
 rows=$(source_inventory "$fixture")
 printf '[ajo] source identity changes with guest bytes; stale and uncommitted snapshots are rejected\n'
 
 rm "$guest"
 if source_inventory "$fixture" > /dev/null; then fail 'missing guest input was accepted'; fi
-ln -s "$test_root/first-boot.original" "$guest"
+ln -s "$work/first-boot.original" "$guest"
 if source_inventory "$fixture" > /dev/null; then fail 'symlinked guest input was accepted'; fi
-if snapshot late-symlink > "$test_root/failure" 2>&1; then fail 'snapshot followed a symlink introduced after inventory'; fi
-grep -Fq 'source input identity changed' "$test_root/failure" || fail 'late symlink failed for an unrelated reason'
+if snapshot late-symlink > "$work/failure" 2>&1; then fail 'snapshot followed a symlink introduced after inventory'; fi
+grep -Fq 'source input identity changed' "$work/failure" || fail 'late symlink failed for an unrelated reason'
 rm "$guest"
-cp "$test_root/first-boot.original" "$guest"
+cp "$work/first-boot.original" "$guest"
 rows=$(source_inventory "$fixture")
 mv "$fixture/src/guest" "$fixture/guest-original"
 ln -s "$fixture/guest-original" "$fixture/src/guest"
 if source_inventory "$fixture" > /dev/null; then fail 'symlinked source directory was accepted'; fi
-if snapshot late-parent > "$test_root/failure" 2>&1; then fail 'snapshot followed a parent symlink introduced after inventory'; fi
-grep -Fq 'source input identity changed' "$test_root/failure" || fail 'late parent symlink failed for an unrelated reason'
+if snapshot late-parent > "$work/failure" 2>&1; then fail 'snapshot followed a parent symlink introduced after inventory'; fi
+grep -Fq 'source input identity changed' "$work/failure" || fail 'late parent symlink failed for an unrelated reason'
 rm "$fixture/src/guest"
 mv "$fixture/guest-original" "$fixture/src/guest"
 rows=$(source_inventory "$fixture")
 cp "$guest" "$fixture/replacement"
 mv "$fixture/replacement" "$guest"
-if snapshot replaced > "$test_root/failure" 2>&1; then fail 'snapshot accepted a replaced source inode'; fi
-grep -Fq 'source input identity changed' "$test_root/failure" || fail 'replaced source failed for an unrelated reason'
+if snapshot replaced > "$work/failure" 2>&1; then fail 'snapshot accepted a replaced source inode'; fi
+grep -Fq 'source input identity changed' "$work/failure" || fail 'replaced source failed for an unrelated reason'
 printf '[ajo] missing inputs and symlinked files/directories are rejected\n'
 
 manifest=$fixture/src/providers/digitalocean.sources
-cp "$manifest" "$test_root/manifest.original"
+cp "$manifest" "$work/manifest.original"
 printf 'src/../private.txt\n' > "$manifest"
 if source_inventory "$fixture" > /dev/null; then fail 'source traversal was accepted'; fi
-cp "$test_root/manifest.original" "$manifest"
+cp "$work/manifest.original" "$manifest"
 printf 'src/source.sh\n' >> "$manifest"
 if source_inventory "$fixture" > /dev/null; then fail 'duplicate source entry was accepted'; fi
-cp "$test_root/manifest.original" "$manifest"
+cp "$work/manifest.original" "$manifest"
 printf '[ajo] source traversal and duplicate entries are rejected\n'
 
 # Public dispatchers must reject indirect code outside the source tree before it runs.
-cat > "$test_root/external.sh" <<EOF
+cat > "$work/external.sh" <<EOF
 #!/bin/sh
-printf executed > "$test_root/executed"
+printf executed > "$work/executed"
 exit 0
 EOF
 for pair in image.sh:providers/digitalocean.sh image.sh:source.sh \
@@ -135,17 +125,17 @@ for pair in image.sh:providers/digitalocean.sh image.sh:source.sh \
 	release.sh:release/files.sh release.sh:release/trust.sh; do
 	entry=${pair%%:*}
 	module=$fixture/src/${pair#*:}
-	cp "$module" "$test_root/module.original"
+	cp "$module" "$work/module.original"
 	rm "$module"
-	ln -s "$test_root/external.sh" "$module"
-	case $entry in image.sh) set -- run "$test_root" ;; *) set -- --help ;; esac
+	ln -s "$work/external.sh" "$module"
+	case $entry in image.sh) set -- run "$work" ;; *) set -- --help ;; esac
 	status=0
-	sh "$fixture/src/$entry" "$@" > "$test_root/dispatch.log" 2>&1 || status=$?
-	[ ! -e "$test_root/executed" ] || fail "$entry executed a symlinked module"
+	sh "$fixture/src/$entry" "$@" > "$work/dispatch.log" 2>&1 || status=$?
+	[ ! -e "$work/executed" ] || fail "$entry executed a symlinked module"
 	[ "$status" -eq 1 ] || fail "$entry accepted a symlinked module"
-	grep -Fq 'invalid source module' "$test_root/dispatch.log" || fail "$entry rejected for an unrelated reason"
+	grep -Fq 'invalid source module' "$work/dispatch.log" || fail "$entry rejected for an unrelated reason"
 	rm "$module"
-	mv "$test_root/module.original" "$module"
+	mv "$work/module.original" "$module"
 done
 printf '[ajo] dispatchers reject symlinked code before module execution\n'
 
@@ -154,11 +144,11 @@ for pair in image.sh:providers inputs.sh:inputs release.sh:release; do
 	directory=$fixture/src/${pair#*:}
 	mv "$directory" "$fixture/modules.original"
 	ln -s "$fixture/modules.original" "$directory"
-	case $entry in image.sh) set -- run "$test_root" ;; *) set -- --help ;; esac
+	case $entry in image.sh) set -- run "$work" ;; *) set -- --help ;; esac
 	status=0
-	sh "$fixture/src/$entry" "$@" > "$test_root/dispatch.log" 2>&1 || status=$?
+	sh "$fixture/src/$entry" "$@" > "$work/dispatch.log" 2>&1 || status=$?
 	[ "$status" -eq 1 ] || fail "$entry accepted a symlinked module directory"
-	grep -Fq 'invalid source module' "$test_root/dispatch.log" || fail "$entry parent check failed for an unrelated reason"
+	grep -Fq 'invalid source module' "$work/dispatch.log" || fail "$entry parent check failed for an unrelated reason"
 	rm "$directory"
 	mv "$fixture/modules.original" "$directory"
 done

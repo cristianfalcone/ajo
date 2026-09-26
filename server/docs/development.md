@@ -92,13 +92,15 @@ signature, offline verification, image and boot gates as a new build.
 | --- | --- |
 | Documentation | Relative-link check and git diff --check |
 | Admin or package JavaScript | Relevant package tests, typecheck, admin build when its graph changes |
-| Host scripts or deployment | ./tests/test.sh check in the Alpine builder |
+| Host scripts or deployment | ./check.sh in the Alpine builder |
 | Image assembly, first boot or security isolation | Clean-source image build and the full QEMU smoke test |
 | Engine backup behavior | Package harness with the pinned engine/compiler and its declared prerequisites |
 
 The shell gate checks secrets, ash syntax, ShellCheck, executable contracts and
 documentation links. Its fixtures use local fake providers or isolated signed
-APK repositories; it neither boots images nor accesses cloud accounts.
+APK repositories; it neither boots images nor accesses cloud accounts. It runs
+every tests/*.test.sh; each sources tests/lib.sh for strict mode, messages and
+a private work directory removed on exit.
 
 Guest programs are real shell files and are linted individually. Source snapshot
 tests reject altered, missing and symlinked inputs. Input tests invoke the real
@@ -107,7 +109,7 @@ Keep new image inputs in src/providers/digitalocean.sources; undeclared files do
 not travel into the private build snapshot.
 
 ~~~sh
-./tests/test.sh check
+./check.sh
 doas ./src/build.sh digitalocean
 ./tests/smoke.sh <release-directory>
 ~~~

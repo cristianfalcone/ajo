@@ -3,21 +3,13 @@
 # Commands requiring a running host are narrowly mocked; no DNS or container runs.
 # The relocated sourced programs consume these shell globals.
 # shellcheck disable=SC2034
-set -eu
-export LC_ALL=C
-here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
-subject=$here/../src/guest
-work=$(mktemp -d /tmp/ajo-domains-test.XXXXXX)
-identity=$(stat -c '%d:%i' "$work")
-cleanup() {
+# shellcheck source=lib.sh
+. "$(dirname -- "$0")/lib.sh"
+subject=$root/src/guest
+teardown() {
 	[ -z "${holder-}" ] || kill "$holder" 2>/dev/null || true
 	[ -z "${contender-}" ] || kill "$contender" 2>/dev/null || true
-	[ ! -L "$work" ] && [ "$(stat -c '%d:%i' "$work")" = "$identity" ] || return 1
-	rm -rf -- "$work"
 }
-trap cleanup EXIT
-fail() { printf '[ajo] [error] domain test: %s\n' "$*" >&2; exit 1; }
-umask 077
 
 cat > "$work/mock" <<'MOCK'
 #!/bin/sh

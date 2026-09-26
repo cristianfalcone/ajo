@@ -21,6 +21,7 @@ ai
 
 .ajo/
 .tarballs/
+.tmp/
 .oci/base/ajo-engine
 .oci/base/ca-certificates.crt
 .oci/admin/artifact/

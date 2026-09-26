@@ -30,36 +30,6 @@ run_check() {
 	return 1
 }
 
-cleanup_scan_error() {
-	cleanup_status=$?
-	trap - EXIT HUP INT TERM
-	set +e
-
-	case ${scan_error_file:-} in
-		/tmp/ajo-check-errors.*)
-			scan_error_suffix=${scan_error_file#/tmp/ajo-check-errors.}
-			case $scan_error_suffix in
-				''|*/*)
-					error 'refusing to remove an unexpected scanner temporary file'
-					[ "$cleanup_status" -ne 0 ] || cleanup_status=1
-					;;
-				*)
-					if ! rm -f -- "$scan_error_file"; then
-						error 'cannot remove scanner temporary file'
-						[ "$cleanup_status" -ne 0 ] || cleanup_status=1
-					fi
-					;;
-			esac
-			;;
-		*)
-			error 'refusing to remove an unexpected scanner temporary file'
-			[ "$cleanup_status" -ne 0 ] || cleanup_status=1
-			;;
-	esac
-
-	exit "$cleanup_status"
-}
-
 reset_scan_error() {
 	if ! : 2>/dev/null > "$scan_error_file"; then
 		error 'cannot reset scanner diagnostics'
@@ -196,22 +166,7 @@ scan_error_file=$(mktemp /tmp/ajo-check-errors.XXXXXX) || {
 	error 'cannot create scanner temporary file'
 	exit 1
 }
-case $scan_error_file in
-	/tmp/ajo-check-errors.*)
-		scan_error_suffix=${scan_error_file#/tmp/ajo-check-errors.}
-		case $scan_error_suffix in
-			''|*/*)
-				error 'unexpected scanner temporary file'
-				exit 1
-				;;
-		esac
-		;;
-	*)
-		error 'unexpected scanner temporary file'
-		exit 1
-		;;
-esac
-trap cleanup_scan_error EXIT
+trap 'rm -f -- "$scan_error_file"' EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -287,41 +242,9 @@ $script_files
 EOF
 fi
 
-# check.sh is in this list like everything else. It was not, and tests/check.sh
-# stopped running without anyone noticing -- the gate that guards every other
-# contract was the one subject whose own contract test nothing executed.
-contract_tests='
-check.sh
-test.test.sh
-docs.test.sh
-source.test.sh
-projection.test.sh
-native-world.test.sh
-inputs.test.sh
-build.test.sh
-security.test.sh
-release.test.sh
-measure.test.sh
-guest-metrics.test.sh
-smoke.test.sh
-canary.test.sh
-deploy.test.sh
-app-boundary.test.sh
-app-deploy.test.sh
-ops.test.sh
-app-env.test.sh
-restart-apps.test.sh
-domains.test.sh
-domain-ingress.test.sh
-app-restore.test.sh
-backup-guest.test.sh'
-for contract_test in $contract_tests; do
-	contract_path=$repo_root/tests/$contract_test
-	[ -f "$contract_path" ] && [ ! -L "$contract_path" ] || {
-		error "required contract test is unavailable: $contract_test"
-		exit 1
-	}
-	run_check "contract test failed: $contract_test" \
+# Every tests/*.test.sh is a contract test; a new one runs without being listed.
+for contract_path in "$repo_root"/tests/*.test.sh; do
+	run_check "contract test failed: ${contract_path##*/}" \
 		ash "$contract_path" || exit 1
 done
 

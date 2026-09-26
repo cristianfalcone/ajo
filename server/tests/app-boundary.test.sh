@@ -2,41 +2,20 @@
 # Exercise actual boundary functions with filesystem/cgroup fixtures.
 # Real quota enforcement and process migration belong to QEMU smoke.
 # shellcheck disable=SC2016
-set -eu
-export LC_ALL=C
-case $0 in
-	*/*) test_parent=${0%/*} ;;
-	*) test_parent=. ;;
-esac
-test_dir=$(CDPATH='' cd -- "$test_parent" && pwd -P)
-subject=$test_dir/../src/guest/app-boundary.sh
-resource_config=$test_dir/../src/guest/resource-limits.conf
-fail() { printf '[ajo] [error] app-boundary test: %s\n' "$*" >&2; exit 1; }
-umask 077
-test_root=$(mktemp -d /tmp/ajo-boundary-test.XXXXXX)
-cleanup() {
-	cleanup_status=$?
-	trap - EXIT HUP INT TERM
-	case $test_root in
-		/tmp/ajo-boundary-test.*) rm -rf -- "$test_root" || cleanup_status=1 ;;
-		*) cleanup_status=1 ;;
-	esac
-	exit "$cleanup_status"
-}
-trap cleanup EXIT
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
+# shellcheck source=lib.sh
+. "$(dirname -- "$0")/lib.sh"
+subject=$root/src/guest/app-boundary.sh
+resource_config=$root/src/guest/resource-limits.conf
 
 # Only the extracted library redirects OS commands into private fixtures.
 awk '
 	/^valid_app\(\) / { copying = 1 }
 	/^verb=/ { exit }
 	copying { print }
-' "$subject" > "$test_root/functions.raw"
-sed 's|/bin/busybox|"$boundary_busybox"|g' "$test_root/functions.raw" \
-	> "$test_root/functions.sh"
-boundary_busybox=$test_root/busybox
+' "$subject" > "$work/functions.raw"
+sed 's|/bin/busybox|"$boundary_busybox"|g' "$work/functions.raw" \
+	> "$work/functions.sh"
+boundary_busybox=$work/busybox
 export boundary_busybox
 cat > "$boundary_busybox" <<'FAKE'
 #!/bin/sh
@@ -97,7 +76,7 @@ chmod 0755 "$boundary_busybox"
 # The generated production library invokes these per-case OS replacements.
 # shellcheck disable=SC2329
 new_case() {
-	test_case=$test_root/$1
+	test_case=$work/$1
 	import_root=$test_case/work
 	import_cgroup=$test_case/cgroup
 	import_lock=$test_case/lock
@@ -114,7 +93,7 @@ new_case() {
 	printf 'max\n' > "$import_cgroup/pids.max"
 	printf '0::/outside\n' > "$test_case/outside"
 	# shellcheck disable=SC1090,SC1091
-	. "$test_root/functions.sh"
+	. "$work/functions.sh"
 	# shellcheck disable=SC1090
 	. "$resource_config"
 	test_project_ready=0

@@ -1,16 +1,8 @@
 #!/bin/sh
 # Execute the boot entry point with a private operator/Podman boundary.
-set -eu
-export LC_ALL=C
-here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
-fail() { printf '[ajo] [error] restart-apps test: %s\n' "$*" >&2; exit 1; }
-umask 077
-work=$(mktemp -d /tmp/ajo-restart-test.XXXXXX)
-cleanup() {
-	[ -z "${child-}" ] || kill "$child" 2>/dev/null || true
-	case $work in /tmp/ajo-restart-test.*) rm -rf -- "$work" ;; *) return 1 ;; esac
-}
-trap cleanup EXIT
+# shellcheck source=lib.sh
+. "$(dirname -- "$0")/lib.sh"
+teardown() { [ -z "${child-}" ] || kill "$child" 2>/dev/null || true; }
 mkdir -p "$work/bin" "$work/lib" "$work/state"
 cat > "$work/mock" <<'MOCK'
 #!/bin/sh
@@ -54,7 +46,7 @@ chmod 0755 "$work/mock"
 for command in su podman; do ln -s "$work/mock" "$work/bin/$command"; done
 for command in app-deploy app-resume app-env; do ln -s "$work/mock" "$work/lib/$command"; done
 sed -e "s|/var/lib/ajo-ops/deploy|$work/state|g" -e "s|/usr/local/libexec/ajo|$work/lib|g" \
-	"$here/../src/guest/restart-apps.sh" > "$work/boot"
+	"$root/src/guest/restart-apps.sh" > "$work/boot"
 AJO_RESTART_WORLD=$work
 export AJO_RESTART_WORLD
 PATH=$work/bin:$PATH

@@ -1,12 +1,8 @@
 #!/bin/sh
 # Lifecycle origin-contract behavior against a private typed-operation world.
-set -eu
-export LC_ALL=C
-here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
-subject=$here/../src/guest/ops-agent.sh
-work=$(mktemp -d /tmp/ajo-ops-test.XXXXXX)
-trap 'rm -rf -- "$work"' EXIT
-fail() { echo "[ajo] [error] ops test: $*" >&2; exit 1; }
+# shellcheck source=lib.sh
+. "$(dirname -- "$0")/lib.sh"
+subject=$root/src/guest/ops-agent.sh
 OLD=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 
 cat > "$work/mock" <<'MOCK'
