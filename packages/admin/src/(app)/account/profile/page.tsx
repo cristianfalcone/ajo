@@ -3,6 +3,7 @@ import type { PageArgs } from 'ajo-kit'
 import { action } from 'ajo-kit/client'
 import Button from 'ajo-ui-playa/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from 'ajo-ui-playa/card'
+import Input from 'ajo-ui-playa/input'
 import { Skeleton } from 'ajo-ui-playa/skeleton'
 import type { ProfileData } from './handler'
 
@@ -26,9 +27,8 @@ const Profile: Stateful<PageArgs<ProfileData>> = function* (args) {
 					<form set:onsubmit={name.submit} class="flex flex-wrap items-end gap-4">
 						<label for="profile-name" class="grid w-full max-w-md gap-1.5 text-sm font-medium">
 							Name
-							<input id="profile-name" name="name" type="text" value={user.name} maxlength={128}
-								autocomplete="name" disabled={name.loading}
-								class="h-9 rounded-md border border-input bg-transparent px-3 text-sm outline-none focus-visible:ring-2" />
+							<Input id="profile-name" name="name" value={user.name} maxlength={128}
+								autocomplete="name" disabled={name.loading} />
 						</label>
 						<Button type="submit" size="sm" disabled={name.loading}>{name.loading ? 'Saving…' : 'Save name'}</Button>
 					</form>

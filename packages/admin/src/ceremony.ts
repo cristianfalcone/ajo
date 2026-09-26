@@ -1,13 +1,10 @@
-// Convert browser WebAuthn credentials to and from the server's wire format.
+// Run WebAuthn ceremonies in the browser against the server's wire format.
 
-const decode = (value: string): Uint8Array =>
-	Uint8Array.from(atob(value.replace(/-/g, '+').replace(/_/g, '/')), character => character.charCodeAt(0))
+import type { Host } from 'ajo'
+import { action } from 'ajo-kit/client'
+import { base64UrlDecode as decode, base64UrlEncode } from 'ajo-kit/platform'
 
-const encode = (value: ArrayBuffer): string =>
-	btoa(String.fromCharCode(...new Uint8Array(value)))
-		.replace(/\+/g, '-')
-		.replace(/\//g, '_')
-		.replace(/=+$/, '')
+const encode = (value: ArrayBuffer) => base64UrlEncode(new Uint8Array(value))
 
 type Registration = {
 	challenge: string
@@ -67,5 +64,39 @@ export async function assert(options: Authentication) {
 }
 
 /** True when the person closed or timed out the browser prompt — not an error worth alarming over. */
-export const dismissed = (error: unknown) =>
+const dismissed = (error: unknown) =>
 	error instanceof DOMException && (error.name === 'NotAllowedError' || error.name === 'AbortError')
+
+/**
+ * The page side of a passkey ceremony: the `challenge` action, the browser
+ * prompt, then the `verify` action. The server mints the challenge and judges
+ * the answer; `busy` also covers the prompt, which has no loading flag of its
+ * own, and `message` is the one error to show.
+ */
+export const passkey = <T>(host: Host<object, unknown>, prompt: (options: T) => Promise<unknown>) => {
+	const challenge = action<T>('challenge')
+	const verify = action<{ redirect?: string }>('verify')
+	let prompting = false
+	let failed = ''
+
+	return {
+		async run(body?: unknown) {
+			failed = ''
+			const options = await challenge.invoke(body)
+			if (!options) return
+			host.next(() => { prompting = true })
+			let credential: unknown
+			try {
+				credential = await prompt(options)
+			} catch (error) {
+				if (!dismissed(error)) failed = 'The passkey ceremony did not complete. Try again.'
+				return
+			} finally {
+				host.next(() => { prompting = false })
+			}
+			await verify.invoke(credential)
+		},
+		get busy() { return challenge.loading || verify.loading || prompting },
+		get message() { return failed || (challenge.error ?? verify.error)?.message },
+	}
+}

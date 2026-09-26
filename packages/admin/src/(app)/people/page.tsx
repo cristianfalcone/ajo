@@ -1,27 +1,25 @@
 // People: the accounts, the pending invitations, and the one-time token band.
 // The token lives only in this component's action state — the loader never
 // carries it — and hiding it is final: there is nothing to show again, only a
-// revoke and a fresh mint. Inputs are plain elements on purpose, same as the
-// claim screen: the input families carry budget these two fields do not
-// justify.
+// revoke and a fresh mint.
 
 import type { Stateful } from 'ajo'
 import type { PageArgs } from 'ajo-kit'
 import { action } from 'ajo-kit/client'
-import { Alert, AlertDescription, AlertTitle } from 'ajo-ui-playa/alert'
 import Button from 'ajo-ui-playa/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from 'ajo-ui-playa/card'
 import Chip from 'ajo-ui-playa/chip'
+import Input from 'ajo-ui-playa/input'
 import { Skeleton } from 'ajo-ui-playa/skeleton'
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from 'ajo-ui-playa/table'
 import { TypographyH2, TypographyInlineCode, TypographyMuted } from 'ajo-ui-playa/typography'
+import { OneTimeSecret } from '../../parts'
 import type { Crew, Pending, Person } from './handler'
 
 type Data = { accounts: Person[]; invitations: Pending[]; teams: Crew[] }
 
 const DASH = '—'
 const cell = 'font-mono text-xs'
-const input = 'h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm outline-none focus-visible:ring-2'
 
 const People: Stateful<PageArgs<Data>> = function* (args) {
 
@@ -77,12 +75,6 @@ const People: Stateful<PageArgs<Data>> = function* (args) {
 		form.reset()
 	}
 
-	const copy = () => {
-		if (mint.data?.token) void navigator.clipboard?.writeText(mint.data.token)
-	}
-
-	const hide = () => mint.reset()
-
 	for (args of this) {
 		// The empty navigation frame is a skeleton, not a flash of zero
 		// accounts pretending nobody exists. `!data` alone, deliberately:
@@ -126,14 +118,12 @@ const People: Stateful<PageArgs<Data>> = function* (args) {
 						<form set:onsubmit={submit} class="flex flex-wrap items-end gap-4">
 							<label class="grid min-w-56 flex-1 gap-1.5 text-sm font-medium" for="invite-name">
 								Name
-								<input
+								<Input
 									id="invite-name"
 									name="name"
-									type="text"
 									placeholder="Who is this for (optional)"
 									autocomplete="off"
 									disabled={mint.loading}
-									class={input}
 								/>
 							</label>
 							<fieldset class="flex items-center gap-4 text-sm" disabled={mint.loading}>
@@ -160,7 +150,7 @@ const People: Stateful<PageArgs<Data>> = function* (args) {
 											Create a team first, then invite the developer to it.
 										</TypographyMuted>
 									) : (
-										<select id="invite-team" name="team" class={input} disabled={mint.loading}>
+										<select id="invite-team" name="team" class="h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm outline-none focus-visible:ring-2" disabled={mint.loading}>
 											{(args.data?.teams ?? []).map(crew => (
 												<option key={`t${crew.id}`} value={String(crew.id)}>{crew.name}</option>
 											))}
@@ -180,27 +170,14 @@ const People: Stateful<PageArgs<Data>> = function* (args) {
 			)}
 
 			{mint.data?.token && (
-				<Alert variant="warning">
-					<span data-slot="alert-icon" class="i-lucide-ticket" />
-					<AlertTitle>Invitation token — shown exactly once</AlertTitle>
-					<AlertDescription>
-						<span class="my-2 block break-all rounded-md bg-background/60 px-3 py-2 font-mono text-xs">
-							{mint.data.token}
-						</span>
-						<span class="block">
-							Share the claim link: <TypographyInlineCode>/claim/{mint.data.token}</TypographyInlineCode>
-						</span>
-						<span class="mt-3 flex items-center gap-3">
-							<Button type="button" size="sm" set:onclick={copy}>Copy token</Button>
-							<Button type="button" size="sm" variant="outline" set:onclick={hide}>
-								I copied it — hide
-							</Button>
-							<TypographyMuted class="text-xs">
-								once hidden it cannot be shown again; revoke and mint another
-							</TypographyMuted>
-						</span>
-					</AlertDescription>
-				</Alert>
+				<OneTimeSecret key={mint.data.token} title="Invitation token — shown exactly once" value={mint.data.token} dismiss="I copied it — hide" hide={mint.reset}>
+					<span class="block">
+						Share the claim link: <TypographyInlineCode>/claim/{mint.data.token}</TypographyInlineCode>
+					</span>
+					<TypographyMuted class="mt-2 block text-xs">
+						once hidden it cannot be shown again; revoke and mint another
+					</TypographyMuted>
+				</OneTimeSecret>
 			)}
 
 			<Card>
@@ -296,14 +273,12 @@ const People: Stateful<PageArgs<Data>> = function* (args) {
 					<form set:onsubmit={gather} class="flex flex-wrap items-end gap-3">
 						<label class="grid min-w-56 gap-1.5 text-sm font-medium" for="team-name">
 							New team
-							<input
+							<Input
 								id="team-name"
 								name="team-name"
-								type="text"
 								placeholder="platform"
 								autocomplete="off"
 								disabled={found.loading}
-								class={input}
 							/>
 						</label>
 						<Button type="submit" size="sm" disabled={found.loading}>Create</Button>
@@ -362,15 +337,16 @@ const People: Stateful<PageArgs<Data>> = function* (args) {
 													)
 												})}
 												<form set:onsubmit={(event: Event) => void hold(event, crew.id)} class="inline-flex items-center gap-1.5">
-													<input
-														name="app"
-														type="text"
-														placeholder="app name"
-														autocomplete="off"
-														aria-label={`Add an App to ${crew.name}`}
-														disabled={claim.loading}
-														class="h-7 w-28 rounded-md border border-input bg-transparent px-2 font-mono text-xs outline-none focus-visible:ring-2"
-													/>
+													<span class="w-32">
+														<Input
+															name="app"
+															placeholder="app name"
+															autocomplete="off"
+															aria-label={`Add an App to ${crew.name}`}
+															disabled={claim.loading}
+															class="font-mono"
+														/>
+													</span>
 													<Button type="submit" size="sm" variant="outline" disabled={claim.loading}>Add app</Button>
 												</form>
 											</span>

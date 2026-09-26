@@ -1,64 +1,29 @@
 // Claiming an invitation: a name, an email, and the registration ceremony.
 // The invitation state comes from the loader — an invalid or spent token gets
-// prose, not a form — and the inputs are plain elements on purpose: the input
-// families carry budget this screen does not justify.
+// prose, not a form.
 
 import type { Stateful } from 'ajo'
 import type { PageArgs } from 'ajo-kit'
-import { action } from 'ajo-kit/client'
 import { Alert, AlertDescription, AlertTitle } from 'ajo-ui-playa/alert'
 import Button from 'ajo-ui-playa/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from 'ajo-ui-playa/card'
 import Chip from 'ajo-ui-playa/chip'
-import { dismissed, register } from '../../../ceremony'
+import Input from 'ajo-ui-playa/input'
+import { passkey, register } from '../../../ceremony'
 
 type Data = { invite: { role: string; name: string } | null }
-type Result = { redirect?: string }
-
-const input = 'h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm outline-none focus-visible:ring-2'
 
 const Claim: Stateful<PageArgs<Data>> = function* () {
 
-	const challenge = action<Record<string, unknown>>('challenge')
-	const verify = action<Result>('verify')
+	// The account exists once the challenge lands; the invitation stays
+	// presentable until a credential does, so trying again is honest.
+	const ceremony = passkey(this, register)
 
-	let prompting = false
-	let failed = ''
-
-	const run = async (event: Event) => {
+	const run = (event: Event) => {
 		event.preventDefault()
-
 		const form = new FormData(event.currentTarget as HTMLFormElement)
-
-		failed = ''
-		const options = await challenge.invoke({
-			name: form.get('name') ?? '',
-			email: form.get('email') ?? '',
-		})
-
-		if (!options) return
-
-		prompting = true
-		this.next()
-
-		let attestation: Awaited<ReturnType<typeof register>>
-		try {
-			attestation = await register(options as Parameters<typeof register>[0])
-		} catch (error) {
-			// The account already exists at this point; the invitation stays
-			// presentable until a credential lands, so trying again is the
-			// honest instruction.
-			if (!dismissed(error)) failed = 'The passkey ceremony did not complete. Try again.'
-			return
-		} finally {
-			prompting = false
-			this.next()
-		}
-
-		await verify.invoke(attestation)
+		void ceremony.run({ name: form.get('name') ?? '', email: form.get('email') ?? '' })
 	}
-
-	const busy = () => challenge.loading || verify.loading || prompting
 
 	for (const { data } of this) yield (
 		<main class="grid min-h-dvh place-items-center p-6">
@@ -77,50 +42,39 @@ const Claim: Stateful<PageArgs<Data>> = function* () {
 
 								<label class="grid gap-1.5 text-sm font-medium" for="name">
 									Name
-									<input
+									<Input
 										id="name"
 										name="name"
-										type="text"
 										placeholder={data.invite.name || 'Your name'}
 										value={data.invite.name}
 										autocomplete="name"
-										disabled={busy()}
-										class={input}
+										disabled={ceremony.busy}
 									/>
 								</label>
 
 								<label class="grid gap-1.5 text-sm font-medium" for="email">
 									Email
-									<input
+									<Input
 										id="email"
 										name="email"
 										type="email"
 										required
 										placeholder="you@example.com"
 										autocomplete="email"
-										disabled={busy()}
-										class={input}
+										disabled={ceremony.busy}
 									/>
 								</label>
 
-								{failed && (
+								{ceremony.message && (
 									<Alert variant="danger">
 										<span data-slot="alert-icon" class="i-lucide-triangle-alert" />
 										<AlertTitle>Not registered</AlertTitle>
-										<AlertDescription>{failed}</AlertDescription>
+										<AlertDescription>{ceremony.message}</AlertDescription>
 									</Alert>
 								)}
 
-								{(challenge.error || verify.error) && (
-									<Alert variant="danger">
-										<span data-slot="alert-icon" class="i-lucide-triangle-alert" />
-										<AlertTitle>Not registered</AlertTitle>
-										<AlertDescription>{(challenge.error ?? verify.error)?.message}</AlertDescription>
-									</Alert>
-								)}
-
-								<Button type="submit" class="w-full" disabled={busy()}>
-									{busy() ? 'Waiting for your passkey…' : 'Create account with a passkey'}
+								<Button type="submit" class="w-full" disabled={ceremony.busy}>
+									{ceremony.busy ? 'Waiting for your passkey…' : 'Create account with a passkey'}
 								</Button>
 
 							</form>

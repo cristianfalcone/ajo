@@ -1,7 +1,6 @@
 // Render host state and correlate operator requests with host results.
 
 import type { Stateful } from 'ajo'
-import { action } from 'ajo-kit/client'
 import { Alert, AlertDescription, AlertTitle } from 'ajo-ui-playa/alert'
 import Button from 'ajo-ui-playa/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from 'ajo-ui-playa/card'
@@ -14,6 +13,7 @@ import { groupApps } from '../group'
 import { bytesApprox, duration, mib, type Data, type HostRecord, type HostState } from '../host'
 import { sparkPath } from '../metrics'
 import { linkStateOf, urlOf } from '../ports'
+import { operation } from '../operation'
 
 const DASH = '—'
 
@@ -110,49 +110,21 @@ const Apps = ({ data }: { data: Data }) => {
 
 const Alerts: Stateful<{ view?: Data['alerts']; operable?: boolean; ops?: Data['ops'] }> = function* (args) {
 
-	const operate = action<{ id?: string }>('operate')
-	let pending: string | undefined
-	let outcome: { status: string; detail: string } | undefined
-	let failure: string | undefined
-	let delayed = false
-	let timer: ReturnType<typeof setTimeout> | undefined
-	this.signal.addEventListener('abort', () => clearTimeout(timer), { once: true })
+	// The host bounds execution to five minutes; allow its next push before
+	// reporting that completion could not be confirmed.
+	const ops = operation(this, { timeout: 310_000 })
 
 	// The one host-scoped verb: upgrade exactly the packages the security
 	// projection names, on the Owner's click. The button exists only where
 	// the operator's channel travels — a scoped viewer's card never has it.
-	const apply = async () => {
-		if (operate.loading || pending && !delayed) return
-		clearTimeout(timer)
-		pending = undefined
-		outcome = undefined
-		failure = undefined
-		delayed = false
-		this.next()
-		const sent = await operate.invoke({ verb: 'update', app: 'host' })
-		if (this.signal.aborted) return
-		if (sent?.id) {
-			pending = sent.id
-			// The host bounds execution to five minutes; allow its next push
-			// before reporting that completion could not be confirmed.
-			timer = setTimeout(() => this.next(() => { delayed = true }), 310_000)
-		} else if (!operate.error) {
-			failure = 'The host did not return a request id.'
-		}
-		this.next()
+	const apply = () => {
+		if (!ops.busy) void ops.submit({ verb: 'update', app: 'host' })
 	}
 
 	for (args of this) {
-		const { view, operable, ops } = args
-		if (pending && ops?.kind === 'ok' && ops.record.id === pending &&
-			ops.record.verb === 'update' && ops.record.app === 'host') {
-			outcome = ops.record
-			pending = undefined
-			delayed = false
-			clearTimeout(timer)
-		}
-		const applying = operate.loading || Boolean(pending) && !delayed
-		const error = operate.error?.message ?? failure
+		const { view, operable } = args
+		ops.settle(args.ops)
+		const { busy: applying, error, pending, delayed, done: outcome } = ops
 		if (!view) {
 			yield null
 			continue

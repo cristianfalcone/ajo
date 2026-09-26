@@ -4,9 +4,11 @@ import { action } from 'ajo-kit/client'
 import { Alert, AlertDescription, AlertTitle } from 'ajo-ui-playa/alert'
 import Button from 'ajo-ui-playa/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from 'ajo-ui-playa/card'
+import Input from 'ajo-ui-playa/input'
 import { Skeleton } from 'ajo-ui-playa/skeleton'
 import { TypographyMuted } from 'ajo-ui-playa/typography'
 import type { Domain, DomainsData } from '../../../../../domains'
+import { Removal } from '../../../../../operation'
 
 const outcomes: Record<string, string> = {
 	active: 'Domain connected.',
@@ -16,8 +18,6 @@ const outcomes: Record<string, string> = {
 	origin_mismatch: 'Update the App to support this domain, then verify again.',
 	origin_in_use: 'This is the App’s primary URL. Change its primary URL before removing this domain.',
 }
-
-const input = 'h-9 rounded-md border border-input bg-transparent px-3 text-sm outline-none focus-visible:ring-2'
 
 const Domains: Stateful<PageArgs<DomainsData>> = function* (args) {
 	const request = action('request')
@@ -56,7 +56,7 @@ const Domains: Stateful<PageArgs<DomainsData>> = function* (args) {
 							<input type="hidden" name="operation" value="add" />
 							<input type="hidden" name="app" value={data.target} />
 							<label class="grid min-w-44 flex-1 gap-1.5 text-sm font-medium" for="domain-name">Domain
-								<input id="domain-name" name="domain" required maxlength={253} autocomplete="off" placeholder="example.com" class={input} disabled={disabled} />
+								<Input id="domain-name" name="domain" required maxlength={253} autocomplete="off" placeholder="example.com" disabled={disabled} />
 							</label>
 							<Button type="submit" size="sm" disabled={disabled}>Add domain</Button>
 						</form>
@@ -103,18 +103,12 @@ const Domains: Stateful<PageArgs<DomainsData>> = function* (args) {
 						</CardContent>
 					</Card>
 				})}
-				{removing && <Alert variant="danger" key={`remove:${removing.name}`}>
-					<AlertTitle>Remove {removing.name}</AlertTitle>
-					<AlertDescription>
-						<span class="block">Visitors will no longer be able to use this domain. Other App domains remain available. Type the exact domain to confirm.</span>
-						<span class="mt-2 flex flex-wrap gap-2">
-							<input aria-label="Type the domain to confirm removal" class={input} set:oninput={event => this.next(() => { confirmation = (event.target as HTMLInputElement).value })} />
-							<Button type="button" size="sm" variant="danger" disabled={disabled || confirmation !== removing.name}
-								set:onclick={() => { if (removing) void request.invoke({ operation: 'remove', app: removing.app, domain: removing.name, confirm: confirmation }) }}>Confirm removal</Button>
-							<Button type="button" size="sm" variant="outline" set:onclick={cancel}>Cancel</Button>
-						</span>
-					</AlertDescription>
-				</Alert>}
+				{removing && <Removal name={removing.name} disabled={disabled || confirmation !== removing.name}
+					message="Visitors will no longer be able to use this domain. Other App domains remain available. Type the exact domain to confirm."
+					label="Type the domain to confirm removal"
+					input={event => this.next(() => { confirmation = (event.target as HTMLInputElement).value })}
+					remove={() => { if (removing) void request.invoke({ operation: 'remove', app: removing.app, domain: removing.name, confirm: confirmation }) }}
+					cancel={cancel} />}
 			</section>
 		)
 	}

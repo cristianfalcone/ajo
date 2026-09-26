@@ -1,72 +1,98 @@
+import type { Host } from 'ajo'
+import { action } from 'ajo-kit/client'
 import { Alert, AlertDescription, AlertTitle } from 'ajo-ui-playa/alert'
 import Button from 'ajo-ui-playa/button'
+import Input from 'ajo-ui-playa/input'
+import type { OpsRecord } from './ops'
 
-/** Presents the caller's correlated App operation state. */
-export const Feedback = ({ error, pending, done, app, waiting, confirmed, dismiss }: {
-	error?: { message: string }
-	pending?: string
-	done?: { verb: string; status: string; detail: string }
-	app?: string
-	waiting: string
-	confirmed: string
-	dismiss: () => void
-}) => (
+type Outcome = { verb: string; status: string; detail: string }
+
+/**
+ * Submits host operations and correlates the host's published result by
+ * request id. With a timeout, a request whose result never arrives stops
+ * blocking new submissions and reads as `delayed`.
+ */
+export const operation = (host: Host<object, unknown>, { timeout }: { timeout?: number } = {}) => {
+	const operate = action<{ id?: string }>('operate')
+	let timer: ReturnType<typeof setTimeout> | undefined
+	host.signal.addEventListener('abort', () => clearTimeout(timer), { once: true })
+
+	const view = {
+		pending: undefined as string | undefined,
+		done: undefined as Outcome | undefined,
+		failure: undefined as string | undefined,
+		delayed: false,
+		get busy() { return operate.loading || Boolean(view.pending) && !view.delayed },
+		get error() { return operate.error?.message ?? view.failure },
+		/** Sends one operation; true once the host accepted it with a request id. */
+		async submit(body: Record<string, string>) {
+			clearTimeout(timer)
+			view.pending = view.done = view.failure = undefined
+			view.delayed = false
+			host.next()
+			const sent = await operate.invoke(body)
+			if (host.signal.aborted) return false
+			if (sent?.id) {
+				view.pending = sent.id
+				if (timeout) timer = setTimeout(() => host.next(() => { view.delayed = true }), timeout)
+			} else if (!operate.error) {
+				view.failure = 'The host did not return a request id.'
+			}
+			host.next()
+			return Boolean(sent?.id)
+		},
+		/** Call on every render with the current ops projection. */
+		settle(ops: OpsRecord | undefined) {
+			if (!view.pending || ops?.kind !== 'ok' || ops.record.id !== view.pending) return
+			view.done = ops.record
+			view.pending = undefined
+			view.delayed = false
+			clearTimeout(timer)
+		},
+		dismiss() { host.next(() => { view.done = undefined }) },
+	}
+	return view
+}
+
+/** The lifecycle verbs a row offers: restart and stop while running, start (and remove) otherwise. */
+export const Lifecycle = ({ name, state, busy, run, remove }: {
+	name: string
+	state: string
+	busy: boolean
+	run: (verb: string, app: string) => void
+	remove?: (app: string) => void
+}) => state === 'running' ? (
 	<>
-		{error && (
-			<Alert variant="danger">
-				<span data-slot="alert-icon" class="i-lucide-triangle-alert" />
-				<AlertTitle>Not sent</AlertTitle>
-				<AlertDescription>{error.message}</AlertDescription>
-			</Alert>
-		)}
-		{pending && !done && (
-			<Alert variant="info">
-				<span data-slot="alert-icon" class="i-lucide-loader-circle animate-spin" />
-				<AlertTitle>Operation in flight</AlertTitle>
-				<AlertDescription>{waiting}</AlertDescription>
-			</Alert>
-		)}
-		{done && (
-			<Alert variant={done.status === 'ok' ? 'success' : 'danger'}>
-				<span data-slot="alert-icon" class={done.status === 'ok' ? 'i-lucide-check' : 'i-lucide-triangle-alert'} />
-				<AlertTitle>{done.verb} {app} · {done.status}</AlertTitle>
-				<AlertDescription>
-					<span>{done.status === 'ok' ? confirmed : `${done.detail || '—'} — nothing was retried on its own.`}</span>
-					<span class="mt-2 block">
-						<Button type="button" size="sm" variant="outline" set:onclick={dismiss}>Dismiss</Button>
-					</span>
-				</AlertDescription>
-			</Alert>
+		<Button type="button" size="sm" variant="outline" disabled={busy} set:onclick={() => run('restart', name)}>Restart</Button>
+		<Button type="button" size="sm" variant="outline" disabled={busy} set:onclick={() => run('stop', name)}>Stop</Button>
+	</>
+) : (
+	<>
+		<Button type="button" size="sm" variant="outline" disabled={busy} set:onclick={() => run('start', name)}>Start</Button>
+		{remove && (
+			<Button type="button" size="sm" variant="danger-ghost" class="edge" disabled={busy} set:onclick={() => remove(name)}>Remove</Button>
 		)}
 	</>
 )
 
-/** Presents an uncontrolled typed confirmation with caller-owned state. */
-export const Removal = ({ name, subject, disabled, input, remove, cancel }: {
+/** A typed confirmation with caller-owned state: the button waits for the exact name. */
+export const Removal = ({ name, message, label, disabled, input, remove, cancel }: {
 	name: string
-	subject: 'App' | 'environment'
+	message: string
+	label: string
 	disabled: boolean
 	input: (event: Event) => void
 	remove: () => void
 	cancel: () => void
 }) => (
-	<Alert variant="danger">
+	<Alert variant="danger" key={`remove:${name}`}>
 		<span data-slot="alert-icon" class="i-lucide-trash-2" />
 		<AlertTitle>Remove {name}</AlertTitle>
 		<AlertDescription>
-			<span>
-				The container is deleted from this host. Its data directory stays, and a later
-				deploy under the same name finds it again. Type the {subject} name to confirm.
-			</span>
+			<span>{message}</span>
 			<span class="mt-2 flex flex-wrap items-center gap-2">
-				<input
-					type="text"
-					class="h-8 w-44 rounded-md border border-input bg-transparent px-2 font-mono text-sm outline-none focus-visible:ring-2"
-					placeholder={name}
-					aria-label={`Type the ${subject} name to confirm removal`}
-					set:oninput={input}
-				/>
-				<Button type="button" size="sm" variant="danger" disabled={disabled} set:onclick={remove}>Remove</Button>
+				<span class="w-56"><Input class="font-mono" placeholder={name} aria-label={label} set:oninput={input} /></span>
+				<Button type="button" size="sm" variant="danger" disabled={disabled} set:onclick={remove}>Confirm removal</Button>
 				<Button type="button" size="sm" variant="outline" set:onclick={cancel}>Cancel</Button>
 			</span>
 		</AlertDescription>

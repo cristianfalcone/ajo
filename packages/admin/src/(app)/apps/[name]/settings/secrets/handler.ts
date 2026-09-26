@@ -1,13 +1,12 @@
 import type { Head, Request } from 'ajo-kit'
 import { Failure } from 'ajo-kit'
 import * as config from '../../../../../env'
-import { target } from '../handler'
 
 /** `locked` lists the listed names the platform protects: shown, never offered for editing. */
 export type SecretsData = { target: string; available: boolean; view: config.Read<config.View>; locked: string[]; attempt?: string; result?: config.Read<config.Result> }
 
 export const page = (req: Request): SecretsData => {
-	const app = target(req)
+	const app = req.params.name!
 	config.observe(app)
 	req.track?.(`app-config:${app}`)
 	const attempt = req.query?.id
@@ -18,11 +17,11 @@ export const page = (req: Request): SecretsData => {
 	return { target: app, available: config.available(), view, locked, ...(typeof attempt === 'string' && { attempt, result: config.result(attempt, app) }) }
 }
 
-export const head = (req: Request): Head => ({ title: `${target(req)} - Secrets` })
+export const head = (req: Request): Head => ({ title: `${req.params.name} - Secrets` })
 
 export const actions = {
 	save: (req: Request) => {
-		const app = target(req)
+		const app = req.params.name!
 		const body = req.body ?? {}
 		if (body.app !== undefined && body.app !== app) throw new Failure(400, 'Configuration change belongs to another App')
 		const current = config.view(app)
@@ -40,7 +39,6 @@ export const actions = {
 		if (resulting.size > 64) throw new Failure(400, 'Invalid configuration change')
 		const now = Math.floor(Date.now() / 1000)
 		const request: config.RequestData = { actor: String(req.user!.id), deadline: now + 120, id: body.id, remove, revision: body.revision, schema: 'ajo.env.request/v1', set, target: app }
-		target(req)
 		try { config.dispatch(request, now) }
 		catch (error) {
 			if (error instanceof TypeError || error instanceof RangeError) throw new Failure(400, 'Invalid configuration change')

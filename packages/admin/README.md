@@ -33,6 +33,8 @@ See [Security](../../docs/security.md).
 | [src/alerts.ts](src/alerts.ts) | Incident evaluation and transition state |
 | [src/mailer.ts](src/mailer.ts) | Private mail configuration and sending |
 | [src/host.ts](src/host.ts) | Host payload types, parsers and formatters |
+| [src/operation.tsx](src/operation.tsx), [src/parts.tsx](src/parts.tsx) | Shared screen pieces: operation tracking, lifecycle and removal controls, section links, one-time secrets and projection alerts |
+| [src/ceremony.ts](src/ceremony.ts) | Browser passkey ceremonies for sign-in and invitation claims |
 | [db/migrations](db/migrations) | Admin-owned schema changes |
 | [runtime](runtime) | Sealed account-backup entry |
 | [tests](tests) | Unit, rendering, protocol and engine tests |

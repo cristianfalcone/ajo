@@ -77,10 +77,30 @@ const create = async (user: number, body: unknown) => {
 }
 const count = async () => Number((await db().selectFrom('tokens').select(eb => eb.fn.countAll().as('total')).executeTakeFirstOrThrow()).total)
 
-const denied = async (work: Promise<unknown>) => {
-	const error = await work.then(() => null, error => error)
-	expect(error).toMatchObject({ status: expect.any(Number) })
-	expect([401, 403]).toContain(error.status)
+// The real kit router over the admin's own wares and handlers.
+const { create: server } = await import('ajo-kit/server')
+const blank = async () => ({ default: () => null })
+const handle = await server(() => '', {
+	routes: Object.fromEntries(['layout', 'page', 'apps/[name]/page', 'account/tokens/page', 'account/profile/page'].map(route => [`/src/(app)/${route}.tsx`, blank])),
+	handlers: {
+		'/src/(app)/handler.ts': () => import('../src/(app)/handler'),
+		'/src/(app)/apps/[name]/handler.ts': () => import('../src/(app)/apps/[name]/handler'),
+		'/src/(app)/account/tokens/handler.ts': () => import('../src/(app)/account/tokens/handler'),
+		'/src/(app)/account/profile/handler.ts': () => import('../src/(app)/account/profile/handler'),
+	},
+	wares: {
+		'/src/wares.ts': () => import('../src/wares'),
+		'/src/(app)/wares.ts': () => import('../src/(app)/wares'),
+	},
+})
+const fetch = async (method: string, target: string, headers: Record<string, string>, body?: unknown) => {
+	const [path, query] = target.split('?')
+	const response = await handle({
+		method, target, path, originalUrl: target, params: {}, query: query ? { [query]: '' } : {}, body,
+		headers: { accept: 'application/json', ...headers },
+		read: async () => new Uint8Array(),
+	} as unknown as Request)
+	return { status: response.statusCode, body: JSON.parse(String(response.body)) }
 }
 
 let owner: number
@@ -172,17 +192,23 @@ test('another App and an empty token name cannot create a credential', async () 
 	expect(await count()).toBe(0)
 })
 
-test('management requires a signed-in account', async () => {
+// The (app) group ware is the one guard for account pages and actions: the
+// handlers below it read the session user without guarding again.
+test('account pages and actions redirect a request without a session', async () => {
 	const existing = await create(owner, { name: 'Existing', app: 'demo' })
 	const initial = await count()
-	const req = request()
-	const context = { emit: vi.fn() }
-	await denied(tokens.page(req))
-	await denied(tokens.actions.create({ ...req, body: { name: 'Escalated', app: 'blog' } }, response(), context))
-	await denied(tokens.actions.revoke({ ...req, body: { id: auth.session.hash(existing.token) } }, response(), context))
-	expect(context.emit).not.toHaveBeenCalled()
+	const origin = { host: 'localhost:8080', origin: 'http://localhost:8080' }
+	const body = { name: 'Escalated', app: 'blog', id: auth.session.hash(existing.token) }
+	for (const [method, target] of [['GET', '/account/tokens'], ['GET', '/account/profile'], ['POST', '/account/tokens?/create'], ['POST', '/account/tokens?/revoke'], ['POST', '/account/profile?/name']] as const) {
+		expect(await fetch(method, target, origin, body)).toEqual({ status: 200, body: { redirect: '/login' } })
+	}
 	expect(await count()).toBe(initial)
 	expect(await auth.token.validate(existing.token)).not.toBeNull()
+	expect((await db().selectFrom('users').select('name').where('id', '=', owner).executeTakeFirstOrThrow()).name).toBe('Owner')
+
+	const cookie = (await browser(developer)).headers.cookie as string
+	const [, mine] = (await fetch('GET', '/account/tokens', { cookie })).body.data
+	expect(mine.apps).toEqual(['blog', 'demo'])
 })
 
 test('revocation requires a full owned id, emits after removal, and removes authentication', async () => {
@@ -231,49 +257,24 @@ test('the global Host payload reaches only the global grant; a scoped cookie get
 })
 
 test('page routes ignore bearers: no cookie redirects, a cookie keeps its own identity', async () => {
-	const { create: server } = await import('ajo-kit/server')
-	const page = async () => ({ default: () => null })
-	const handle = await server(() => '', {
-		routes: { '/src/(app)/layout.tsx': page, '/src/(app)/page.tsx': page, '/src/(app)/apps/[name]/page.tsx': page, '/src/(app)/account/tokens/page.tsx': page },
-		handlers: {
-			'/src/(app)/handler.ts': () => import('../src/(app)/handler'),
-			'/src/(app)/apps/[name]/handler.ts': () => import('../src/(app)/apps/[name]/handler'),
-			'/src/(app)/account/tokens/handler.ts': () => import('../src/(app)/account/tokens/handler'),
-		},
-		wares: {
-			'/src/wares.ts': () => import('../src/wares'),
-			'/src/(app)/wares.ts': () => import('../src/(app)/wares'),
-			'/src/(app)/account/wares.ts': () => import('../src/(app)/account/wares'),
-		},
-	})
 	const global = await auth.token.create(owner, 'Global', ['*'])
 	const cookie = (await browser(developer)).headers.cookie as string
-	const fetch = async (method: string, target: string, headers: Record<string, string>) => {
-		const [path, query] = target.split('?')
-		const response = await handle({
-			method, target, path, originalUrl: target, params: {}, query: query ? { [query]: '' } : {},
-			headers: { accept: 'application/json', authorization: `Bearer ${global}`, ...headers },
-			read: async () => new Uint8Array(),
-		} as unknown as Request)
-		return { status: response.statusCode, body: JSON.parse(String(response.body)) }
-	}
-
 	for (const target of ['/', '/apps/demo', '/apps/demo-other']) {
-		expect(await fetch('GET', target, {})).toEqual({ status: 200, body: { redirect: '/login' } })
+		expect(await fetch('GET', target, { authorization: `Bearer ${global}` })).toEqual({ status: 200, body: { redirect: '/login' } })
 	}
 	const initial = await count()
-	expect(await fetch('POST', '/account/tokens?/create', { host: 'localhost:8080', origin: 'http://localhost:8080' })).toEqual({ status: 200, body: { redirect: '/login' } })
+	expect(await fetch('POST', '/account/tokens?/create', { host: 'localhost:8080', origin: 'http://localhost:8080', authorization: `Bearer ${global}` }, { name: 'Escalated', app: 'blog' })).toEqual({ status: 200, body: { redirect: '/login' } })
 	expect(await count()).toBe(initial)
 
-	const shell = await fetch('GET', '/', { cookie })
+	const shell = await fetch('GET', '/', { cookie, authorization: `Bearer ${global}` })
 	expect(shell.status).toBe(200)
 	const [layout, data] = shell.body.data
 	expect(layout.user.name).toBe('Developer')
 	expect(data).not.toHaveProperty('host')
 	expect(shell.body.head.title).toBe('Host')
 	expect(data.apps.record.rows.map((app: { name: string }) => app.name)).not.toContain('demo-other')
-	expect((await fetch('GET', '/apps/demo', { cookie })).status).toBe(200)
-	expect((await fetch('GET', '/apps/demo-other', { cookie })).status).toBe(404)
+	expect((await fetch('GET', '/apps/demo', { cookie, authorization: `Bearer ${global}` })).status).toBe(200)
+	expect((await fetch('GET', '/apps/demo-other', { cookie, authorization: `Bearer ${global}` })).status).toBe(404)
 })
 
 test.each(['membership', 'claim', 'role', 'grant', 'team'] as const)('the next request loses bearer visibility after %s removal', async removal => {

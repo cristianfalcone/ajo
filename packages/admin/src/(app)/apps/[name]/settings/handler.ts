@@ -1,24 +1,12 @@
-import { Failure, type Request } from 'ajo-kit'
-import * as auth from 'ajo-kit-auth'
+import type { Request } from 'ajo-kit'
 import { parseCertsState } from '../../../../certs'
-import { domainApp } from '../../../../domains'
 import { CERTS, HOST, load } from '../../../../files'
 import { parseHostState, publicName } from '../../../../host'
-
-// Page routes carry only the session cookie; bearers authenticate `/api` alone.
-export const browser = (req: Request) => auth.authorize(req, 'config:manage')
-
-export const target = (req: Request) => {
-	browser(req)
-	const name = String(req.params.name ?? '')
-	if (!domainApp(name)) throw new Failure(404, 'No such App')
-	return name
-}
 
 export type SettingsData = { name: string; path: string; url?: string; serving?: boolean }
 
 export const settings = (req: Request): SettingsData => {
-	const name = target(req)
+	const name = req.params.name!
 	req.track?.('host')
 	const host = load(HOST, parseHostState)
 	const site = host.kind === 'ok' ? publicName(host.record.hostname) : undefined
@@ -30,4 +18,4 @@ export const settings = (req: Request): SettingsData => {
 }
 
 export const layout = settings
-export const head = (req: Request) => ({ title: `${target(req)} - Settings` })
+export const head = (req: Request) => ({ title: `${req.params.name} - Settings` })

@@ -7,6 +7,7 @@ import { Alert, AlertDescription, AlertTitle } from 'ajo-ui-playa/alert'
 import Button from 'ajo-ui-playa/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from 'ajo-ui-playa/card'
 import Chip from 'ajo-ui-playa/chip'
+import Input from 'ajo-ui-playa/input'
 import { Skeleton } from 'ajo-ui-playa/skeleton'
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from 'ajo-ui-playa/table'
 import { TypographyH2, TypographyMuted } from 'ajo-ui-playa/typography'
@@ -15,8 +16,6 @@ import type { Mail, Mount, Setting } from './handler'
 type Data = { panel: Setting[]; mounts: Mount[]; mail?: Mail }
 
 const cell = 'font-mono text-xs'
-
-const field = 'h-8 w-full max-w-sm rounded-md border border-input bg-transparent px-2 font-mono text-sm outline-none focus-visible:ring-2'
 
 // The mail channel: the one thing on this screen that IS editable, because
 // its home is the data leaf, not the image. The key crosses the wire only
@@ -32,8 +31,6 @@ const MailCard: Stateful<{ mail?: Mail }> = function* (args) {
 	let key = ''
 	let from = ''
 	let to = ''
-	let saved: Mail | undefined
-	let probed: { ok?: boolean; code?: string } | undefined
 
 	const input = (set: (value: string) => void) => (event: Event) => {
 		set((event.currentTarget as HTMLInputElement).value)
@@ -41,22 +38,13 @@ const MailCard: Stateful<{ mail?: Mail }> = function* (args) {
 	}
 
 	const submit = async () => {
-		probed = undefined
-		const result = await save.invoke({ key, from, to })
-		if (result?.mail) {
-			saved = result.mail
-			key = ''
-			this.next()
-		}
-	}
-
-	const test = async () => {
-		probed = await probe.invoke({})
-		this.next()
+		probe.reset()
+		if (await save.invoke({ key, from, to })) this.next(() => { key = '' })
 	}
 
 	for (args of this) {
-		const mail = saved ?? args.mail
+		const mail = save.data?.mail ?? args.mail
+		const probed = probe.data
 		const configured = mail?.label === 'resend'
 
 		yield (
@@ -93,19 +81,19 @@ const MailCard: Stateful<{ mail?: Mail }> = function* (args) {
 					)}
 					<div class="flex flex-col gap-2">
 						<label class="grid gap-1.5 text-sm font-medium">API key
-						<input type="password" class={field} value={key} autocomplete="off"
+						<Input type="password" class="max-w-sm font-mono" value={key} autocomplete="off"
 							placeholder={configured ? 'API key — blank keeps the configured one' : 'Resend API key (re_…)'}
 							aria-label="Provider API key"
 							set:oninput={input(value => { key = value })} />
 						</label>
 						<label class="grid gap-1.5 text-sm font-medium">Sender
-						<input type="text" class={field} value={from}
+						<Input class="max-w-sm font-mono" value={from}
 							placeholder={mail?.from ?? 'from — alerts@mail.example.dev'}
 							aria-label="Sender address"
 							set:oninput={input(value => { from = value })} />
 						</label>
 						<label class="grid gap-1.5 text-sm font-medium">Recipient
-						<input type="text" class={field} value={to}
+						<Input class="max-w-sm font-mono" value={to}
 							placeholder={mail?.to ?? 'to — you@example.com'}
 							aria-label="Recipient address"
 							set:oninput={input(value => { to = value })} />
@@ -114,7 +102,7 @@ const MailCard: Stateful<{ mail?: Mail }> = function* (args) {
 							<Button type="button" size="sm" disabled={save.loading || !from || !to}
 								set:onclick={submit}>Save</Button>
 							<Button type="button" size="sm" variant="outline" disabled={probe.loading}
-								set:onclick={test}>Send a test mail</Button>
+								set:onclick={() => void probe.invoke({})}>Send a test mail</Button>
 						</span>
 						<TypographyMuted class="text-xs">
 							Leave the API key blank to keep the current one. Enter email addresses without a display name.

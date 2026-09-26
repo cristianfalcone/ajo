@@ -1,20 +1,20 @@
 // The App detail screen: what the host reports about ONE App, and the log
-// conmon wrote for it. Tabs as a pill group — the playa tabs family is
-// not admitted to the budget, and buttons flipping generator state need
-// no positioner. Every absence renders as the words for that absence; the
-// log is the App's own output, shown verbatim and never interpreted.
+// conmon wrote for it. Every absence renders as the words for that absence;
+// the log is the App's own output, shown verbatim and never interpreted.
 
 import type { Stateful } from 'ajo'
-import { action } from 'ajo-kit/client'
 import { Alert, AlertDescription, AlertTitle } from 'ajo-ui-playa/alert'
 import Button from 'ajo-ui-playa/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from 'ajo-ui-playa/card'
 import Chip from 'ajo-ui-playa/chip'
+import Input from 'ajo-ui-playa/input'
 import { Skeleton } from 'ajo-ui-playa/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from 'ajo-ui-playa/table'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from 'ajo-ui-playa/tabs'
 import { TypographyH2, TypographyInlineCode, TypographyMuted } from 'ajo-ui-playa/typography'
 import type { PageArgs } from 'ajo-kit'
-import { Feedback, Removal } from '../../../operation'
+import { Lifecycle, Removal, operation } from '../../../operation'
+import { ProjectionAlert } from '../../../parts'
 import { baseOf, groupApps, type Track } from '../../../group'
 import { bytesApprox, duration } from '../../../host'
 import { linkStateOf, urlOf } from '../../../ports'
@@ -103,44 +103,8 @@ const LogPanel = ({ log, paused, query }: { log: LogView; paused: boolean; query
 // rewritten every five minutes. Read-only on purpose — no browser, no
 // upload, no delete; data leaves this host by backup.
 const DataPanel = ({ data }: { data: Detail }) => {
-	if (data.usage.kind === 'missing') return (
-		<Alert variant="warning">
-			<span data-slot="alert-icon" class="i-lucide-file-question" />
-			<AlertTitle>No data projection yet</AlertTitle>
-			<AlertDescription>
-				<span>
-					Nothing readable at <TypographyInlineCode>/ajo/state/data/data.tsv</TypographyInlineCode>. The host
-					writes it every five minutes; a host running an image from before this projection never will.
-				</span>
-			</AlertDescription>
-		</Alert>
-	)
-
-	// A valid schema with a malformed row is not a schema-version mismatch.
-	if (data.usage.kind === 'invalid') return (
-		<Alert variant="danger">
-			<span data-slot="alert-icon" class="i-lucide-triangle-alert" />
-			<AlertTitle>Unrecognized data projection</AlertTitle>
-			<AlertDescription>
-				<span>
-					{data.usage.schema === 'ajo.data.state/v1'
-						? <>The schema matched but the projection body did not parse — a row the reader does not recognize. The measurement is treated as absent.</>
-						: <>Expected <TypographyInlineCode>ajo.data.state/v1</TypographyInlineCode>, found{' '}
-							<TypographyInlineCode>{data.usage.schema || DASH}</TypographyInlineCode>. The measurement is treated
-							as absent.</>}
-				</span>
-			</AlertDescription>
-		</Alert>
-	)
-
-	if (data.usage.record.result === 'degraded') return (
-		<Alert variant="danger">
-			<span data-slot="alert-icon" class="i-lucide-triangle-alert" />
-			<AlertTitle>Data projection degraded</AlertTitle>
-			<AlertDescription>
-				<TypographyInlineCode>{data.usage.record.reason || DASH}</TypographyInlineCode>
-			</AlertDescription>
-		</Alert>
+	if (data.usage.kind !== 'ok' || data.usage.record.result === 'degraded') return (
+		<ProjectionAlert record={data.usage} noun="data" path="/ajo/state/data/data.tsv" schema="ajo.data.state/v1" every="every five minutes" />
 	)
 
 	const rows = data.usage.record.rows.filter(row => row.app === data.name)
@@ -209,41 +173,8 @@ const DeployPanel = ({ data, busy, run }: {
 	busy: boolean
 	run: (verb: string, app: string, arg?: string) => void
 }) => {
-	if (data.images.kind === 'missing') return (
-		<Alert variant="warning">
-			<span data-slot="alert-icon" class="i-lucide-file-question" />
-			<AlertTitle>No images projection yet</AlertTitle>
-			<AlertDescription>
-				<span>
-					Nothing readable at <TypographyInlineCode>/ajo/state/images/images.tsv</TypographyInlineCode>. The
-					host rewrites it once a minute; a host running an image from before this projection never will.
-				</span>
-			</AlertDescription>
-		</Alert>
-	)
-
-	if (data.images.kind === 'invalid') return (
-		<Alert variant="danger">
-			<span data-slot="alert-icon" class="i-lucide-triangle-alert" />
-			<AlertTitle>Unrecognized images projection</AlertTitle>
-			<AlertDescription>
-				<span>
-					Expected <TypographyInlineCode>ajo.images.state/v1</TypographyInlineCode>, found{' '}
-					<TypographyInlineCode>{data.images.schema || DASH}</TypographyInlineCode>. The inventory is treated
-					as absent.
-				</span>
-			</AlertDescription>
-		</Alert>
-	)
-
-	if (data.images.record.result === 'degraded') return (
-		<Alert variant="danger">
-			<span data-slot="alert-icon" class="i-lucide-triangle-alert" />
-			<AlertTitle>Images projection degraded</AlertTitle>
-			<AlertDescription>
-				<TypographyInlineCode>{data.images.record.reason || DASH}</TypographyInlineCode>
-			</AlertDescription>
-		</Alert>
+	if (data.images.kind !== 'ok' || data.images.record.result === 'degraded') return (
+		<ProjectionAlert record={data.images} noun="images" path="/ajo/state/images/images.tsv" schema="ajo.images.state/v1" every="once a minute" />
 	)
 
 	const row = rowOf(data)
@@ -318,8 +249,9 @@ const DeployPanel = ({ data, busy, run }: {
 				</CardHeader>
 				<CardContent class="flex flex-col gap-2">
 					<TypographyMuted class="leading-relaxed">
-						<TypographyInlineCode>kit deploy</TypographyInlineCode> sideloads the image over SSH — the
-						browser never transports one, and the host trusts no registry. A deploy over a running App
+						<TypographyInlineCode>kit deploy</TypographyInlineCode> sends the image in one of two ways: over
+						SSH with a key, or over HTTPS with an App token. The browser never transports one, and the host
+						trusts no registry. A deploy over a running App
 						records the way back first, replaces, and rolls back to the recorded version if the new one
 						never answers. Activate, above, is the same way back by hand: stop the App, pick a version.
 						The data directory survives every one of these.
@@ -422,22 +354,8 @@ const EnvironmentsPanel = ({ data, busy, run, remove }: {
 										<TableCell class={cell}>{expires === undefined ? DASH : stamp(expires)}</TableCell>
 										{data.operable && (
 											<TableCell class="text-right">
-												<span class="inline-flex flex-wrap gap-1.5" aria-label="App sections">
-													{environment.row.state === 'running' ? (
-														<>
-															<Button type="button" size="sm" variant="outline" disabled={busy}
-																set:onclick={() => run('restart', environment.name)}>Restart</Button>
-															<Button type="button" size="sm" variant="outline" disabled={busy}
-																set:onclick={() => run('stop', environment.name)}>Stop</Button>
-														</>
-													) : (
-														<>
-															<Button type="button" size="sm" variant="outline" disabled={busy}
-																set:onclick={() => run('start', environment.name)}>Start</Button>
-															<Button type="button" size="sm" variant="danger-ghost" class="edge" disabled={busy}
-																set:onclick={() => remove(environment.name)}>Remove</Button>
-														</>
-													)}
+												<span class="inline-flex flex-wrap gap-1.5">
+													<Lifecycle name={environment.name} state={environment.row.state} busy={busy} run={run} remove={remove} />
 												</span>
 											</TableCell>
 										)}
@@ -486,30 +404,21 @@ const Overview = ({ data }: { data: Detail }) => {
 }
 
 // Tabs, controls, and the follow switch: all client state in one generator.
-// The operate strips are the Host screen's pattern — the result prints where
-// the click happened, correlated by id, and nothing retries itself.
+// Operations print where the click happened, correlated by id, and nothing
+// retries itself.
 const Screen: Stateful<{ data: Detail }> = function* (args) {
 
-	const operate = action<{ id?: string }>('operate')
+	const ops = operation(this)
 
-	// Typed string, not the union: TS narrows a union let to its initializer
-	// inside the loop (the mutations live in closures it does not follow).
-	let tab: string = 'overview'
+	let tab = 'overview'
 	let follow = true
 	let frozen: LogView | undefined
 	let query = ''
-	let pending: string | undefined
-	let done: { verb: string; status: string; detail: string } | undefined
-	// remove is the one verb behind a typed confirmation, same contract as the
-	// Host screen: `confirming` names the environment whose strip is open,
-	// `typed` is what the operator entered, and the server enforces the match.
+	// remove is the one verb behind a typed confirmation: `confirming` names
+	// the environment whose strip is open, `typed` is what the operator
+	// entered, and the server enforces the match.
 	let confirming: string | undefined
 	let typed = ''
-
-	const show = (next: 'overview' | 'environments' | 'logs' | 'data' | 'deploy') => {
-		tab = next
-		this.next()
-	}
 
 	const toggleFollow = (log: LogView) => {
 		follow = !follow
@@ -517,51 +426,31 @@ const Screen: Stateful<{ data: Detail }> = function* (args) {
 		this.next()
 	}
 
-	const run = async (verb: string, app: string, arg?: string) => {
-		done = undefined
-		this.next()
-		const sent = await operate.invoke(arg === undefined ? { verb, app } : { verb, app, arg })
-		if (sent?.id) {
-			pending = sent.id
-			this.next()
-		}
-	}
+	const run = (verb: string, app: string, arg?: string) =>
+		void ops.submit(arg === undefined ? { verb, app } : { verb, app, arg })
 
 	const removeRun = async (app: string, confirm: string) => {
-		done = undefined
-		this.next()
-		const sent = await operate.invoke({ verb: 'remove', app, confirm })
-		if (sent?.id) {
-			pending = sent.id
+		if (await ops.submit({ verb: 'remove', app, confirm })) this.next(() => {
 			confirming = undefined
 			typed = ''
-			this.next()
-		}
+		})
 	}
 
-	const askRemove = (app: string) => {
+	const askRemove = (app: string) => this.next(() => {
 		confirming = app
 		typed = ''
-		done = undefined
-		this.next()
-	}
+		ops.done = undefined
+	})
 
-	const cancelRemove = () => {
+	const cancelRemove = () => this.next(() => {
 		confirming = undefined
 		typed = ''
-		this.next()
-	}
-
-	const dismiss = () => {
-		done = undefined
-		this.next()
-	}
+	})
 
 	for (args of this) {
 		const { data } = args
 		const row = rowOf(data)
 		const note = inventoryNote(data)
-		const busy = operate.loading || Boolean(pending)
 		const log = !follow && frozen ? frozen : data.log
 		// A per-render const, so the strip's closures hold a string the type
 		// system trusts and the click removes the environment it was opened for.
@@ -569,11 +458,9 @@ const Screen: Stateful<{ data: Detail }> = function* (args) {
 		// The Environments tab exists on the App page, not on an environment's
 		// own page: the group lives under the bare name.
 		const grouped = baseOf(data.name) === data.name
-
-		if (pending && data.ops.kind === 'ok' && data.ops.record.id === pending) {
-			done = { verb: data.ops.record.verb, status: data.ops.record.status, detail: data.ops.record.detail }
-			pending = undefined
-		}
+		if (!grouped && tab === 'environments') tab = 'overview'
+		ops.settle(data.ops)
+		const { busy, done } = ops
 
 		yield (
 			<div class="flex flex-col gap-4">
@@ -584,86 +471,82 @@ const Screen: Stateful<{ data: Detail }> = function* (args) {
 						<AlertDescription>{note}</AlertDescription>
 					</Alert>
 				)}
-				<Feedback
-					error={operate.error} pending={pending} done={done} app={data.name}
-					waiting="Waiting for the server to confirm the change."
-					confirmed="Change completed."
-					dismiss={dismiss}
-				/>
+				{ops.error && (
+					<Alert variant="danger">
+						<span data-slot="alert-icon" class="i-lucide-triangle-alert" />
+						<AlertTitle>Not sent</AlertTitle>
+						<AlertDescription>{ops.error}</AlertDescription>
+					</Alert>
+				)}
+				{ops.pending && (
+					<Alert variant="info">
+						<span data-slot="alert-icon" class="i-lucide-loader-circle animate-spin" />
+						<AlertTitle>Operation in flight</AlertTitle>
+						<AlertDescription>Waiting for the server to confirm the change.</AlertDescription>
+					</Alert>
+				)}
+				{done && (
+					<Alert variant={done.status === 'ok' ? 'success' : 'danger'}>
+						<span data-slot="alert-icon" class={done.status === 'ok' ? 'i-lucide-check' : 'i-lucide-triangle-alert'} />
+						<AlertTitle>{done.verb} {data.name} · {done.status}</AlertTitle>
+						<AlertDescription>
+							<span>{done.status === 'ok' ? 'Change completed.' : `${done.detail || DASH} — nothing was retried on its own.`}</span>
+							<span class="mt-2 block">
+								<Button type="button" size="sm" variant="outline" set:onclick={ops.dismiss}>Dismiss</Button>
+							</span>
+						</AlertDescription>
+					</Alert>
+				)}
 				{removing && (
 					<Removal
-						name={removing} subject="environment" disabled={busy || typed !== removing}
-						input={(event: Event) => {
-							typed = (event.currentTarget as HTMLInputElement).value
-							this.next()
-						}}
+						name={removing} disabled={busy || typed !== removing}
+						message="The container is deleted from this host. Its data directory stays, and a later deploy under the same name finds it again. Type the environment name to confirm."
+						label="Type the environment name to confirm removal"
+						input={(event: Event) => this.next(() => { typed = (event.currentTarget as HTMLInputElement).value })}
 						remove={() => removeRun(removing, typed)} cancel={cancelRemove}
 					/>
 				)}
 
-				<div class="flex flex-wrap items-center justify-between gap-2">
-					<span class="inline-flex flex-wrap gap-1.5" aria-label="App sections">
-						<Button type="button" size="sm" variant={tab === 'overview' ? 'secondary' : 'ghost'} aria-pressed={tab === 'overview'}
-							set:onclick={() => show('overview')}>Overview</Button>
-						{grouped && (
-							<Button type="button" size="sm" variant={tab === 'environments' ? 'secondary' : 'ghost'} aria-pressed={tab === 'environments'}
-								set:onclick={() => show('environments')}>Environments</Button>
-						)}
-						<Button type="button" size="sm" variant={tab === 'logs' ? 'secondary' : 'ghost'} aria-pressed={tab === 'logs'}
-							set:onclick={() => show('logs')}>Logs</Button>
-						<Button type="button" size="sm" variant={tab === 'data' ? 'secondary' : 'ghost'} aria-pressed={tab === 'data'}
-							set:onclick={() => show('data')}>Data</Button>
-						<Button type="button" size="sm" variant={tab === 'deploy' ? 'secondary' : 'ghost'} aria-pressed={tab === 'deploy'}
-							set:onclick={() => show('deploy')}>Versions</Button>
-						{data.manageSettings && <a href={`/apps/${data.name}/settings/domains`} class="inline-flex h-8 items-center rounded-md px-3 text-sm font-medium hover:bg-accent hover:text-accent-foreground">Settings</a>}
-					</span>
-					<span class="inline-flex flex-wrap items-center gap-1.5">
-						{tab === 'logs' && data.log.kind === 'ok' && (
-							<>
-								<input
-									type="search"
-									class="h-8 w-40 rounded-md border border-input bg-transparent px-2 font-mono text-sm outline-none focus-visible:ring-2"
-									placeholder="Search logs"
-									aria-label="Search the retained log lines"
-									set:oninput={(event: Event) => {
-										query = (event.currentTarget as HTMLInputElement).value
-										this.next()
-									}}
-								/>
-								<Button type="button" size="sm" variant="outline" set:onclick={() => toggleFollow(data.log)}>
-									{follow ? 'Pause' : 'Resume'}
-								</Button>
-							</>
-						)}
-						{data.operable && row && (row.state === 'running' ? (
-							<>
-								<Button type="button" size="sm" variant="outline" disabled={busy}
-									set:onclick={() => run('restart', data.name)}>Restart</Button>
-								<Button type="button" size="sm" variant="outline" disabled={busy}
-									set:onclick={() => run('stop', data.name)}>Stop</Button>
-							</>
-						) : (
-							<Button type="button" size="sm" variant="outline" disabled={busy}
-								set:onclick={() => run('start', data.name)}>Start</Button>
-						))}
-					</span>
-				</div>
+				<Tabs value={tab} onValueChange={(next: string) => this.next(() => { tab = next })} class="gap-4">
+					<div class="flex flex-wrap items-center justify-between gap-2">
+						<span class="inline-flex flex-wrap items-center gap-1.5">
+							<TabsList aria-label="App sections">
+								<TabsTrigger value="overview">Overview</TabsTrigger>
+								{grouped && <TabsTrigger value="environments">Environments</TabsTrigger>}
+								<TabsTrigger value="logs">Logs</TabsTrigger>
+								<TabsTrigger value="data">Data</TabsTrigger>
+								<TabsTrigger value="deploy">Versions</TabsTrigger>
+							</TabsList>
+							{data.manageSettings && <a href={`/apps/${data.name}/settings/domains`} class="inline-flex h-8 items-center rounded-md px-3 text-sm font-medium hover:bg-accent hover:text-accent-foreground">Settings</a>}
+						</span>
+						<span class="inline-flex flex-wrap items-center gap-1.5">
+							{tab === 'logs' && data.log.kind === 'ok' && (
+								<>
+									<span class="w-40">
+										<Input type="search" class="font-mono" placeholder="Search logs" aria-label="Search the retained log lines"
+											set:oninput={(event: Event) => this.next(() => { query = (event.currentTarget as HTMLInputElement).value })} />
+									</span>
+									<Button type="button" size="sm" variant="outline" set:onclick={() => toggleFollow(data.log)}>
+										{follow ? 'Pause' : 'Resume'}
+									</Button>
+								</>
+							)}
+							{data.operable && row && <Lifecycle name={data.name} state={row.state} busy={busy} run={run} />}
+						</span>
+					</div>
 
-				{!follow && tab === 'logs' && (
-					<TypographyMuted class="text-xs">
-						Paused. Resume to see new entries.
-					</TypographyMuted>
-				)}
+					{!follow && tab === 'logs' && (
+						<TypographyMuted class="text-xs">
+							Paused. Resume to see new entries.
+						</TypographyMuted>
+					)}
 
-				{tab === 'overview'
-					? <Overview data={data} />
-					: tab === 'environments' && grouped
-						? <EnvironmentsPanel data={data} busy={busy} run={run} remove={askRemove} />
-						: tab === 'logs'
-							? <LogPanel log={log} paused={!follow} query={query} />
-							: tab === 'data'
-								? <DataPanel data={data} />
-								: <DeployPanel data={data} busy={busy} run={run} />}
+					<TabsContent value="overview"><Overview data={data} /></TabsContent>
+					{grouped && <TabsContent value="environments"><EnvironmentsPanel data={data} busy={busy} run={run} remove={askRemove} /></TabsContent>}
+					<TabsContent value="logs"><LogPanel log={log} paused={!follow} query={query} /></TabsContent>
+					<TabsContent value="data"><DataPanel data={data} /></TabsContent>
+					<TabsContent value="deploy"><DeployPanel data={data} busy={busy} run={run} /></TabsContent>
+				</Tabs>
 			</div>
 		)
 	}

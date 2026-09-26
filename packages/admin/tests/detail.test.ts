@@ -1,10 +1,12 @@
+// @vitest-environment happy-dom
 // The App detail screen renders one name's truth: the row the projection
 // reports, the log conmon wrote, and the words for every absence. Same
 // discipline as the Host screen suite — most assertions guard against the
 // page becoming reassuring.
 
+import { render as mount } from 'ajo'
 import { render } from 'ajo/html'
-import { describe, expect, test } from 'vitest'
+import { afterEach, describe, expect, test, vi } from 'vitest'
 import Page from '../src/(app)/apps/[name]/page'
 import { parseAppsState } from '../src/apps'
 import { parseBackupState } from '../src/backup'
@@ -295,10 +297,12 @@ describe('what the screen refuses to say', () => {
 		expect(html).not.toContain('Operation in flight')
 	})
 
+	// The words on screen, not the class names (the tabs style themselves with calc(100%-1px)).
 	test('no percentage and no verdict anywhere', () => {
 		for (const html of [screen(), screen({ apps: apps([]) })]) {
-			expect(html).not.toMatch(/\d+(\.\d+)?%/)
-			expect(html).not.toContain('healthy')
+			const text = html.replace(/<[^>]*>/g, ' ')
+			expect(text).not.toMatch(/\d+(\.\d+)?%/)
+			expect(text).not.toContain('healthy')
 		}
 	})
 })
@@ -323,5 +327,80 @@ describe('environments on the App page', () => {
 		expect(html).toContain('an environment of')
 		expect(html).toContain('"/apps/demo"')
 		expect(html).toContain('>staging.demo<')
+	})
+})
+
+// The client side of the screen: Playa tabs, the typed removal strip and the
+// operation correlated by request id.
+describe('the interactive screen', () => {
+	const STOPPED = 'app\tstaging.demo\tlocalhost/demo:v2\texited\t2026-08-19 09:00:00 +0000 UTC\tExited (0)\t-\t100'
+	const draw = (over: Partial<Detail> = {}) => mount(Page({ params: { name: 'demo' }, loading: false, data: data(over) }), document.body)
+	const button = (label: string) => {
+		const found = [...document.querySelectorAll('button')].find(item => item.textContent?.trim() === label)
+		if (!found) throw new Error(`Missing button: ${label}`)
+		return found
+	}
+	const sent = () => vi.mocked(fetch).mock.calls.map(([url, init]) => [url, JSON.parse(String(init?.body))])
+
+	afterEach(() => {
+		mount(null, document.body)
+		vi.unstubAllGlobals()
+	})
+
+	test('the sections are tabs: a click or focus shows exactly one labelled panel', () => {
+		draw()
+		const tabs = [...document.querySelectorAll<HTMLButtonElement>('[role="tablist"] [role="tab"]')]
+		expect(tabs.map(tab => tab.textContent)).toEqual(['Overview', 'Environments', 'Logs', 'Data', 'Versions'])
+		expect(document.body.textContent).not.toContain('listening on 8080')
+
+		button('Logs').click()
+		expect(button('Logs').getAttribute('aria-selected')).toBe('true')
+		expect(document.body.textContent).toContain('listening on 8080')
+		expect(document.querySelectorAll('[role="tabpanel"]')).toHaveLength(1)
+
+		// Arrow keys move focus between tabs, and focus selects (automatic activation).
+		button('Data').focus()
+		expect(button('Data').getAttribute('aria-selected')).toBe('true')
+		expect(document.querySelector('[role="tabpanel"]')!.getAttribute('aria-labelledby')).toBe(button('Data').id)
+		expect(document.body.textContent).toContain('everything')
+		expect(document.body.textContent).not.toContain('listening on 8080')
+	})
+
+	test('the versions tab names both ways a version arrives', () => {
+		draw()
+		button('Versions').click()
+		expect(document.body.textContent).toMatch(/over\s+SSH with a key, or over HTTPS with an App token/)
+	})
+
+	test('an operation stays in flight until its own result arrives, then can be dismissed', async () => {
+		vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ id: 'mine' }), { headers: { 'Content-Type': 'application/json' } })))
+		draw({ operable: true })
+		button('Restart').click()
+		await vi.waitFor(() => expect(document.body.textContent).toContain('Operation in flight'))
+		expect(sent()).toEqual([['?/operate', { verb: 'restart', app: 'demo' }]])
+		expect(button('Stop').disabled).toBe(true)
+
+		const ops = (id: string): Detail['ops'] => ({ kind: 'ok', record: { generated: 1, id, verb: 'restart', app: 'demo', status: 'ok', detail: '' } })
+		draw({ operable: true, ops: ops('another') })
+		expect(document.body.textContent).toContain('Operation in flight')
+		draw({ operable: true, ops: ops('mine') })
+		expect(document.body.textContent).toContain('restart demo · ok')
+		expect(button('Stop').disabled).toBe(false)
+		button('Dismiss').click()
+		expect(document.body.textContent).not.toContain('restart demo · ok')
+	})
+
+	test('removing an environment waits for its exact typed name', async () => {
+		vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ id: 'removal' }), { headers: { 'Content-Type': 'application/json' } })))
+		draw({ operable: true, apps: apps([DEMO, STOPPED]) })
+		button('Environments').click()
+		button('Remove').click()
+		expect(button('Confirm removal').disabled).toBe(true)
+		const input = document.querySelector<HTMLInputElement>('[aria-label="Type the environment name to confirm removal"]')!
+		input.value = 'staging.demo'
+		input.dispatchEvent(new Event('input', { bubbles: true }))
+		button('Confirm removal').click()
+		await vi.waitFor(() => expect(document.querySelector('[aria-label="Type the environment name to confirm removal"]')).toBeNull())
+		expect(sent()).toEqual([['?/operate', { verb: 'remove', app: 'staging.demo', confirm: 'staging.demo' }]])
 	})
 })

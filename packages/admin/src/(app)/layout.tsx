@@ -1,8 +1,8 @@
 // The shell: one glass topbar over every authenticated screen. Three client
 // behaviors live here and nowhere else — the theme cycle, the freshness chip,
-// and sign-out — and none of them may use a clove or an anchored surface: the
-// budget bans both, so each is its own small generator over what the platform
-// gives away free.
+// and sign-out — and none of them may use an anchored surface: the budget
+// keeps positioners out, so each is its own small generator over what the
+// platform gives away free.
 
 import type { Stateful } from 'ajo'
 import type { LayoutArgs } from 'ajo-kit'
@@ -10,12 +10,13 @@ import { action } from 'ajo-kit/client'
 import { can } from 'ajo-kit-auth/ability'
 import Button from 'ajo-ui-playa/button'
 import Chip from 'ajo-ui-playa/chip'
+import { NavPills } from '../parts'
 import type { Shell } from './handler'
 
 // What does not correspond does not exist: a section the role cannot enter
 // never renders as a disabled item — it simply is not in the list.
-const SECTIONS: { href: string; label: string; icon: string; needs?: string }[] = [
-	{ href: '/', label: 'Apps', icon: 'i-lucide-box size-4' },
+const SECTIONS: { href: string; label: string; icon: string; prefix?: string; needs?: string }[] = [
+	{ href: '/', label: 'Apps', icon: 'i-lucide-box size-4', prefix: '/apps' },
 	{ href: '/people', label: 'People', icon: 'i-lucide-users size-4', needs: 'people:manage' },
 	{ href: '/config', label: 'Server settings', icon: 'i-lucide-settings size-4', needs: 'config:manage' },
 ]
@@ -44,29 +45,8 @@ const Shell: Stateful<LayoutArgs<Shell>> = function* (args) {
 				    same mx-auto max-w-6xl px-6 every <main> uses — one string,
 				    so header and content edges cannot drift apart. */}
 				<div class="mx-auto flex min-h-14 max-w-6xl flex-wrap items-center gap-x-3 gap-y-1 px-6 py-1.5 sm:flex-nowrap sm:py-0">
-				<nav class="flex flex-wrap items-center gap-1" aria-label="Sections">
-						{SECTIONS
-							.filter(section => !section.needs || can(data?.user?.abilities ?? [], section.needs))
-							.map(section => {
-								// The client's own location wins: it already points at the
-								// target the moment a link is clicked, while data.path only
-								// catches up when the payload lands — the lag the review saw.
-								// SSR has no location and uses the loader's truth.
-								const here = globalThis.location?.pathname ?? data?.path ?? '/'
-								const active = here === section.href || section.href === '/' && here.startsWith('/apps/')
-								return (
-									<a
-										key={section.href}
-										href={section.href}
-										aria-current={active ? 'page' : undefined}
-										class={`flex h-9 items-center gap-2 rounded-md px-3 text-sm font-medium ${active ? 'bg-accent text-accent-foreground' : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground'}`}
-									>
-										<span class={section.icon} aria-hidden="true" />
-										{section.label}
-									</a>
-								)
-							})}
-					</nav>
+					<NavPills label="Sections" path={data?.path ?? '/'}
+						items={SECTIONS.filter(section => !section.needs || can(data?.user?.abilities ?? [], section.needs))} />
 					<div class="flex-1" />
 					{/* One cluster, same gap-1 rhythm as the section nav: the
 					    container's own gap only separates the major groups. */}
@@ -138,7 +118,7 @@ const Fresh: Stateful<{ beat?: number; step?: number }> = function* ({ beat, ste
 Fresh.attrs = { class: 'flex items-center' }
 
 // system → light → dark, the same rule the pre-paint script in index.html
-// applies before first paint. No clove: one key, one class, one listener-free
+// applies before first paint: one key, one class, one listener-free
 // cycle.
 const Theme: Stateful = function* () {
 

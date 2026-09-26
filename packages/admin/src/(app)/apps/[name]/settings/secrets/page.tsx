@@ -4,11 +4,11 @@ import { action } from 'ajo-kit/client'
 import { Alert, AlertDescription, AlertTitle } from 'ajo-ui-playa/alert'
 import Button from 'ajo-ui-playa/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from 'ajo-ui-playa/card'
+import Input from 'ajo-ui-playa/input'
 import { Skeleton } from 'ajo-ui-playa/skeleton'
 import { TypographyMuted } from 'ajo-ui-playa/typography'
 import type { SecretsData } from './handler'
 
-const input='h-9 rounded-md border border-input bg-transparent px-3 font-mono text-sm outline-none focus-visible:ring-2'
 const fresh=()=>{const bytes=new Uint8Array(16);crypto.getRandomValues(bytes);return [...bytes].map(value=>value.toString(16).padStart(2,'0')).join('')}
 const copy=(state:string,detail:string,applied:boolean)=>{
  if(state==='running') return 'The host accepted this attempt and is still applying it. Completion is not confirmed.'
@@ -38,8 +38,8 @@ const Secrets:Stateful<PageArgs<SecretsData>> = function* (args){
    {save.error&&<Alert variant="danger"><AlertTitle>Request not confirmed</AlertTitle><AlertDescription>{save.error.message}{uncertain&&<a class="ml-2 underline" href={`/apps/${data.target}/settings/secrets?id=${uncertain}`}>Observe this attempt</a>}</AlertDescription></Alert>}
    <Card><CardHeader><CardTitle>Secret values</CardTitle><CardDescription>Leave a replacement blank to keep its current value. The App’s primary URL is configured during deployment.</CardDescription></CardHeader><CardContent>
     <form key={view?.revision} class="grid gap-4" set:onsubmit={event=>{event.preventDefault();void submit(data)}}>
-     {view?.names.map(name=><div key={name} class="grid items-end gap-3 sm:grid-cols-[1fr_2fr_auto]"><label class="grid min-w-0 gap-1 text-sm font-medium">Name<input class={input} value={name} disabled/></label>{data.locked.includes(name)?<TypographyMuted class="flex h-9 items-center sm:col-span-2">Set by the platform during deployment.</TypographyMuted>:<><label class="grid min-w-0 gap-1 text-sm font-medium">Replacement<input aria-label={`Replacement for ${name}`} type="password" autocomplete="new-password" class={input} disabled={disabled} ref={element=>element?values.set(name,element):values.delete(name)}/></label><label class="flex h-9 items-center gap-2 text-sm"><input type="checkbox" disabled={disabled} set:onchange={event=>{const checked=(event.currentTarget as HTMLInputElement).checked;checked?removals.add(name):removals.delete(name)}}/>Remove</label></>}{name==='APP_SECRET'&&<p class="text-sm text-warning sm:col-span-3">Replacing APP_SECRET can invalidate prior signed links and proofs.</p>}</div>)}
-     <div class="grid gap-3 sm:grid-cols-2"><label class="grid min-w-0 gap-1 text-sm font-medium">New name<input aria-label="New secret name" class={input} disabled={disabled} set:oninput={event=>addName=(event.currentTarget as HTMLInputElement).value}/></label><label class="grid min-w-0 gap-1 text-sm font-medium">New value<input aria-label="New secret value" type="password" autocomplete="new-password" class={input} disabled={disabled} ref={element=>addValue=element}/></label></div>
+     {view?.names.map(name=><div key={name} class="grid items-end gap-3 sm:grid-cols-[1fr_2fr_auto]"><label class="grid min-w-0 gap-1 text-sm font-medium">Name<Input class="font-mono" value={name} disabled/></label>{data.locked.includes(name)?<TypographyMuted class="flex h-9 items-center sm:col-span-2">Set by the platform during deployment.</TypographyMuted>:<><label class="grid min-w-0 gap-1 text-sm font-medium">Replacement<Input aria-label={`Replacement for ${name}`} type="password" autocomplete="new-password" class="font-mono" disabled={disabled} ref={element=>element?values.set(name,element):values.delete(name)}/></label><label class="flex h-9 items-center gap-2 text-sm"><input type="checkbox" disabled={disabled} set:onchange={event=>{const checked=(event.currentTarget as HTMLInputElement).checked;checked?removals.add(name):removals.delete(name)}}/>Remove</label></>}{name==='APP_SECRET'&&<p class="text-sm text-warning sm:col-span-3">Replacing APP_SECRET can invalidate prior signed links and proofs.</p>}</div>)}
+     <div class="grid gap-3 sm:grid-cols-2"><label class="grid min-w-0 gap-1 text-sm font-medium">New name<Input aria-label="New secret name" class="font-mono" disabled={disabled} set:oninput={event=>addName=(event.currentTarget as HTMLInputElement).value}/></label><label class="grid min-w-0 gap-1 text-sm font-medium">New value<Input aria-label="New secret value" type="password" autocomplete="new-password" class="font-mono" disabled={disabled} ref={element=>addValue=element}/></label></div>
      <Button type="submit" disabled={disabled}>Apply configuration</Button>
     </form>
    </CardContent></Card>

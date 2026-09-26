@@ -4,10 +4,10 @@ import { domainName, domainRequest } from '../../../../../domains'
 import type { DomainRequest, DomainsData, DomainsRecord } from '../../../../../domains'
 import { domainAvailable, domainReceipt, domains, requestDomain } from '../../../../../domain-ops'
 import { CERTS, load } from '../../../../../files'
-import { settings, target } from '../handler'
+import { settings } from '../handler'
 
 export const page = async (req: Request): Promise<DomainsData> => {
-	const app = target(req)
+	const app = req.params.name!
 	req.track?.('host')
 	const now = Math.floor(Date.now() / 1000)
 	let request: DomainRequest | undefined
@@ -36,11 +36,11 @@ export const page = async (req: Request): Promise<DomainsData> => {
 	}
 }
 
-export const head = async (req: Request) => ({ title: `${target(req)} - Domains` })
+export const head = async (req: Request) => ({ title: `${req.params.name} - Domains` })
 
 export const actions = {
 	request: async (req: Request) => {
-		const app = target(req)
+		const app = req.params.name!
 		const { operation, domain, confirm } = req.body ?? {}
 		if (req.body?.app !== undefined && req.body.app !== app) throw new Failure(400, 'Domain request belongs to another App')
 		if (typeof operation !== 'string' || !['add', 'check', 'remove'].includes(operation) || !domainName(domain))

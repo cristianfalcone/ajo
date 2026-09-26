@@ -4,7 +4,6 @@ import { maxLength, minLength, object, parse, pipe, string, trim } from 'ajo-kit
 import { parseAppsState } from '../../../apps'
 import { APPS, load } from '../../../files'
 import { APP, baseOf } from '../../../group'
-import { browser } from '../wares'
 
 const Create = object({
 	name: pipe(string(), trim(), minLength(1), maxLength(64)),
@@ -22,7 +21,7 @@ export async function head(): Promise<Head> {
 }
 
 export async function page(req: Request): Promise<Data> {
-	const user = browser(req)
+	const user = req.user!.id
 	req.track?.(`tokens:${user}`)
 	req.track?.('people')
 	req.track?.('host')
@@ -52,7 +51,7 @@ export async function page(req: Request): Promise<Data> {
 
 export const actions = {
 	create: async (req: Request, _res: Response, context: ActionContext) => {
-		const user = browser(req)
+		const user = req.user!.id
 		const input = parse(Create, req.body)
 		if (!APP.test(input.app)) throw new Failure(400, 'Use the App base name without an environment')
 		const subject = `app:${input.app}`
@@ -63,7 +62,7 @@ export const actions = {
 	},
 
 	revoke: async (req: Request, _res: Response, context: ActionContext) => {
-		const user = browser(req)
+		const user = req.user!.id
 		const { id } = parse(Revoke, req.body)
 		if (!/^[a-f0-9]{64}$/.test(id)) throw new Failure(400, 'Invalid token id')
 		if (!(await auth.token.revoke(user, id))) throw new Failure(404, 'No such token')

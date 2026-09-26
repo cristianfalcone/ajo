@@ -4,44 +4,18 @@
 import type { Stateful } from 'ajo'
 import type { PageArgs } from 'ajo-kit'
 import { action } from 'ajo-kit/client'
-import { Alert, AlertDescription, AlertTitle } from 'ajo-ui-playa/alert'
 import Button from 'ajo-ui-playa/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from 'ajo-ui-playa/card'
+import Input from 'ajo-ui-playa/input'
 import { Skeleton } from 'ajo-ui-playa/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from 'ajo-ui-playa/table'
 import { TypographyH2, TypographyMuted } from 'ajo-ui-playa/typography'
+import { OneTimeSecret } from '../../../parts'
 import type { Data } from './handler'
-
-const input = 'h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm outline-none focus-visible:ring-2'
 
 const Tokens: Stateful<PageArgs<Data>> = function* (args) {
 	const create = action<{ token: string }>('create')
 	const revoke = action('revoke')
-	let copied = false
-	let copying = false
-	let problem = ''
-
-	const copy = async () => {
-		if (!create.data?.token || copying) return
-		copying = true
-		problem = ''
-		this.next()
-		try {
-			await navigator.clipboard.writeText(create.data.token)
-			copied = true
-		} catch {
-			problem = 'Copy failed. Select and copy the token below.'
-		} finally {
-			copying = false
-			this.next()
-		}
-	}
-
-	const hide = () => {
-		copied = false
-		problem = ''
-		create.reset()
-	}
 
 	for (args of this) {
 		if (!args.data) {
@@ -73,13 +47,13 @@ const Tokens: Stateful<PageArgs<Data>> = function* (args) {
 						<form set:onsubmit={create.submit} class="flex flex-wrap items-end gap-4">
 							<label class="grid min-w-44 flex-1 gap-1.5 text-sm font-medium" for="token-name">
 								Name
-								<input id="token-name" name="name" type="text" required maxlength={64}
-									autocomplete="off" placeholder="CI deployment" class={input} disabled={create.loading} />
+								<Input id="token-name" name="name" required maxlength={64}
+									autocomplete="off" placeholder="CI deployment" disabled={create.loading} />
 							</label>
 							<label class="grid min-w-44 flex-1 gap-1.5 text-sm font-medium" for="token-app">
 								App
-								<input id="token-app" name="app" type="text" required maxlength={32}
-									list="token-apps" autocomplete="off" placeholder="blog" class={input} disabled={create.loading} />
+								<Input id="token-app" name="app" required maxlength={32}
+									list="token-apps" autocomplete="off" placeholder="blog" disabled={create.loading} />
 								<datalist id="token-apps">
 									{args.data.apps.map(app => <option key={app} value={app} />)}
 								</datalist>
@@ -94,22 +68,9 @@ const Tokens: Stateful<PageArgs<Data>> = function* (args) {
 				</Card>
 
 				{create.data?.token && (
-					<Alert variant="warning">
-						<AlertTitle>Token shown once</AlertTitle>
-						<AlertDescription>
-							<span class="my-2 block break-all rounded-md bg-background/60 px-3 py-2 font-mono text-xs">
-								{create.data.token}
-							</span>
-							<span class="block">Copy it now. After hiding it or leaving this page, create a new token if you need another copy.</span>
-							<span class="mt-3 flex flex-wrap items-center gap-3">
-								<Button type="button" size="sm" set:onclick={copy} disabled={copying}>
-									{copied ? 'Copied' : 'Copy token'}
-								</Button>
-								<Button type="button" size="sm" variant="outline" set:onclick={hide} disabled={copying}>Hide token</Button>
-							</span>
-							{problem && <span class="mt-2 block" role="alert">{problem}</span>}
-						</AlertDescription>
-					</Alert>
+					<OneTimeSecret key={create.data.token} title="Token shown once" value={create.data.token} dismiss="Hide token" hide={create.reset}>
+						<span class="block">Copy it now. After hiding it or leaving this page, create a new token if you need another copy.</span>
+					</OneTimeSecret>
 				)}
 
 				<Card>

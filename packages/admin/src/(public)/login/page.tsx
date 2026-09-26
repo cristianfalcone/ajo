@@ -4,49 +4,14 @@
 // challenge is minted there and the assertion is judged there.
 
 import type { Stateful } from 'ajo'
-import { action } from 'ajo-kit/client'
 import { Alert, AlertDescription, AlertTitle } from 'ajo-ui-playa/alert'
 import Button from 'ajo-ui-playa/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from 'ajo-ui-playa/card'
-import { assert, dismissed } from '../../ceremony'
-
-type Result = { redirect?: string }
+import { assert, passkey } from '../../ceremony'
 
 const Login: Stateful = function* () {
 
-	const challenge = action<Record<string, unknown>>('challenge')
-	const verify = action<Result>('verify')
-
-	// The browser prompt has no loading flag of its own: between the challenge
-	// landing and the person answering the authenticator, this is what keeps
-	// the button honest.
-	let prompting = false
-	let failed = ''
-
-	const run = async () => {
-		failed = ''
-		const options = await challenge.invoke()
-
-		if (!options) return
-
-		prompting = true
-		this.next()
-
-		let assertion: Awaited<ReturnType<typeof assert>>
-		try {
-			assertion = await assert(options as Parameters<typeof assert>[0])
-		} catch (error) {
-			if (!dismissed(error)) failed = 'The passkey ceremony did not complete. Try again.'
-			return
-		} finally {
-			prompting = false
-			this.next()
-		}
-
-		await verify.invoke(assertion)
-	}
-
-	const busy = () => challenge.loading || verify.loading || prompting
+	const ceremony = passkey(this, assert)
 
 	while (true) yield (
 		<main class="grid min-h-dvh place-items-center p-6">
@@ -59,24 +24,16 @@ const Login: Stateful = function* () {
 				</CardHeader>
 				<CardContent class="grid gap-4">
 
-					{failed && (
+					{ceremony.message && (
 						<Alert variant="danger">
 							<span data-slot="alert-icon" class="i-lucide-triangle-alert" />
 							<AlertTitle>Not signed in</AlertTitle>
-							<AlertDescription>{failed}</AlertDescription>
+							<AlertDescription>{ceremony.message}</AlertDescription>
 						</Alert>
 					)}
 
-					{(challenge.error || verify.error) && (
-						<Alert variant="danger">
-							<span data-slot="alert-icon" class="i-lucide-triangle-alert" />
-							<AlertTitle>Not signed in</AlertTitle>
-							<AlertDescription>{(challenge.error ?? verify.error)?.message}</AlertDescription>
-						</Alert>
-					)}
-
-					<Button type="button" class="w-full" disabled={busy()} set:onclick={run}>
-						{busy() ? 'Waiting for your passkey…' : 'Sign in with a passkey'}
+					<Button type="button" class="w-full" disabled={ceremony.busy} set:onclick={() => void ceremony.run()}>
+						{ceremony.busy ? 'Waiting for your passkey…' : 'Sign in with a passkey'}
 					</Button>
 
 				</CardContent>

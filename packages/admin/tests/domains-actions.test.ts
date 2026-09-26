@@ -33,7 +33,6 @@ await import('../src/wares')
 const operations = await import('../src/domain-ops')
 const auth = await import('ajo-kit-auth')
 const handler = await import('../src/(app)/apps/[name]/settings/domains/handler')
-const { default: wares } = await import('../src/(app)/apps/[name]/settings/domains/wares')
 const host = await import('ajo-admin-host')
 const res = () => ({ setHeader: vi.fn() }) as unknown as Response
 const base = (): Request => ({ path: '/apps/blog/settings/domains', originalUrl: '/apps/blog/settings/domains', method: 'POST', headers: {}, body: {}, query: {}, params: { name: 'blog' }, track: vi.fn() }) as unknown as Request
@@ -71,17 +70,55 @@ test('owner loader tracks host and joins only exact registered certificate names
 	expect(JSON.stringify(data)).not.toContain('APP_URL')
 })
 
-test('every domain entry point refuses anonymous and team identities before host I/O', async () => {
-	for (const req of [base(), await browser(developer)]) {
-		vi.clearAllMocks()
-		await expect(handler.page(req)).rejects.toHaveProperty('status')
-		await expect(handler.head(req)).rejects.toHaveProperty('status')
-		await expect(handler.actions.request({ ...req, body: { operation: 'add', app: 'blog', domain: 'blog.test' } })).rejects.toHaveProperty('status')
-		expect(() => wares[0]!(req, res(), vi.fn())).toThrow()
-		expect(host.readText).not.toHaveBeenCalled()
-		expect(host.stat).not.toHaveBeenCalled()
-		expect(host.writePipe).not.toHaveBeenCalled()
+// One ware guards the whole settings branch through the real kit router: the
+// Domains and Secrets pages, their layout and their actions.
+test('the settings ware refuses developers and non-production names before host I/O', async () => {
+	const { create: server } = await import('ajo-kit/server')
+	const blank = async () => ({ default: () => null })
+	const settings = '/src/(app)/apps/[name]/settings'
+	const handle = await server(() => '', {
+		routes: { [`${settings}/layout.tsx`]: blank, [`${settings}/domains/page.tsx`]: blank, [`${settings}/secrets/page.tsx`]: blank },
+		handlers: {
+			[`${settings}/handler.ts`]: () => import('../src/(app)/apps/[name]/settings/handler'),
+			[`${settings}/domains/handler.ts`]: () => import('../src/(app)/apps/[name]/settings/domains/handler'),
+			[`${settings}/secrets/handler.ts`]: () => import('../src/(app)/apps/[name]/settings/secrets/handler'),
+		},
+		wares: {
+			'/src/wares.ts': () => import('../src/wares'),
+			'/src/(app)/wares.ts': () => import('../src/(app)/wares'),
+			[`${settings}/wares.ts`]: () => import('../src/(app)/apps/[name]/settings/wares'),
+		},
+	})
+	const cookie = async (user: number) => (await browser(user)).headers.cookie as string
+	const fetch = async (method: string, target: string, user: number, body?: unknown) => {
+		const [path, query] = target.split('?')
+		const response = await handle({
+			method, target, path, originalUrl: target, params: {}, query: query ? { [query]: '' } : {}, body,
+			headers: { accept: 'application/json', host: 'localhost:8080', origin: 'http://localhost:8080', cookie: await cookie(user) },
+			read: async () => new Uint8Array(),
+		} as unknown as Request)
+		return { status: response.statusCode, cache: response.getHeader('cache-control'), body: JSON.parse(String(response.body)) }
 	}
+	const requests = (app: string) => [
+		['GET', `/apps/${app}/settings/domains`, undefined],
+		['GET', `/apps/${app}/settings/secrets`, undefined],
+		['POST', `/apps/${app}/settings/domains?/request`, { operation: 'add', domain: 'blog.test' }],
+		['POST', `/apps/${app}/settings/secrets?/save`, { id: 'a'.repeat(32), revision: 'b'.repeat(32), set: [], remove: [] }],
+	] as const
+	for (const [user, app, status] of [[developer, 'blog', 403], [owner, 'admin', 404], [owner, 'staging.blog', 404]] as const) {
+		for (const [method, target, body] of requests(app)) {
+			vi.clearAllMocks()
+			expect((await fetch(method, target, user, body)).status, `${method} ${target}`).toBe(status)
+			expect(host.readText).not.toHaveBeenCalled()
+			expect(host.stat).not.toHaveBeenCalled()
+			expect(host.writePipe).not.toHaveBeenCalled()
+		}
+	}
+	// Secret names and receipts are never cached: the kit sends no-store on every page response.
+	const served = await fetch('GET', '/apps/blog/settings/domains', owner)
+	expect(served.status).toBe(200)
+	expect(served.cache).toBe('no-store')
+	expect(served.body.data.map((entry: { name?: string; target?: string }) => entry.name ?? entry.target)).toEqual(['blog', 'blog'])
 })
 
 test('cookie mutation requires real CSRF proof before the domain action', async () => {

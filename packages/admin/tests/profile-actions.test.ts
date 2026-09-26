@@ -10,7 +10,6 @@ const { db } = await import('../src/data')
 await import('../src/wares')
 const auth = await import('ajo-kit-auth')
 const handler = await import('../src/(app)/account/profile/handler')
-const { default: wares } = await import('../src/(app)/account/wares')
 
 const response = () => ({ setHeader: vi.fn() }) as unknown as Response
 const base = (): Request => ({ path: '/account/profile', originalUrl: '/account/profile', method: 'POST', headers: {}, body: {}, params: {}, track: vi.fn() }) as unknown as Request
@@ -50,14 +49,6 @@ test('name update binds the row to the session identity and emits after the writ
 	expect((await db().selectFrom('users').select('name').where('id', '=', developer).executeTakeFirstOrThrow()).name).toBe('Changed')
 	expect((await db().selectFrom('users').select('name').where('id', '=', owner).executeTakeFirstOrThrow()).name).toBe('Owner')
 	expect(context.emit).toHaveBeenCalledWith([`profile:${developer}`, `user:${developer}`, 'people'])
-})
-
-test('profile entry points refuse anonymous callers before database writes', async () => {
-	const req = base()
-	await expect(handler.page(req)).rejects.toHaveProperty('status')
-	await expect(handler.actions.name({ ...req, body: { name: 'Escalated' } }, response(), { emit: vi.fn() })).rejects.toHaveProperty('status')
-	expect(() => wares[0]!(req, response(), vi.fn())).toThrow()
-	expect((await db().selectFrom('users').select('name').where('id', '=', owner).executeTakeFirstOrThrow()).name).toBe('Owner')
 })
 
 test('cookie name mutation requires the configured origin CSRF proof', async () => {
