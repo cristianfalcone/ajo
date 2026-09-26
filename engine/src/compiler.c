@@ -13,8 +13,8 @@
 #include "sha256.h"
 #include "modules.h"
 #include "validate.h"
+#include "tool.h"
 #define AJO_DESCRIPTOR_LIMIT (1024 * 1024)
-typedef struct { char **items; size_t count; } Strings;
 typedef struct {
 	char *name, *file, *output;
 	char hash[65];
@@ -34,28 +34,6 @@ typedef struct { const char *name; } Feature;
 #define AJO_FEATURE_ENTRY(identifier, name, supported) {name},
 static const Feature features[] = { AJO_ARTIFACT_FEATURES(AJO_FEATURE_ENTRY) };
 #undef AJO_FEATURE_ENTRY
-static int fail(const char *format, const char *detail)
-{
-	fputs("[ajo] [error] ", stderr); fprintf(stderr, format, detail); fputc('\n', stderr); return -1;
-}
-/* Resolves name strictly beneath root: the root itself is refused, so a
-   client directory can never publish the server modules beside it. */
-static char *resolve_path(const char *root, const char *name, int directory, int no_link)
-{
-	struct stat info; size_t root_length = strlen(root), length; char *joined, *resolved;
-	if (!ajo_validate_relative_path(name)) return NULL;
-	length = root_length + strlen(name) + 2; joined = malloc(length); if (!joined) return NULL;
-	snprintf(joined, length, "%s/%s", root, name);
-	if ((no_link ? lstat(joined, &info) : stat(joined, &info)) < 0 || (no_link && S_ISLNK(info.st_mode))) {
-		free(joined); return NULL;
-	}
-	resolved = realpath(joined, NULL); free(joined); if (!resolved) return NULL;
-	if (!ajo_fs_within(root, root_length, resolved) || !strcmp(resolved, root) ||
-		stat(resolved, &info) < 0 || (directory ? !S_ISDIR(info.st_mode) : !S_ISREG(info.st_mode))) {
-		free(resolved); return NULL;
-	}
-	return resolved;
-}
 static int runtime_known(const char *name)
 {
 #define AJO_KNOWN(module_name, init, ...) if (!strcmp(name, module_name)) return 1;
@@ -84,26 +62,12 @@ static void strings_sort(Strings *strings)
 	if (strings->count > 1)
 		qsort(strings->items, strings->count, sizeof(*strings->items), ajo_string_compare);
 }
-static int strings_has(const Strings *strings, const char *text)
-{
-	size_t index;
-	for (index = 0; index < strings->count; index++)
-		if (!strcmp(strings->items[index], text)) return 1;
-	return 0;
-}
 static int strings_merge(JSContext *ctx, Strings *target, const Strings *source)
 {
 	size_t index;
 	for (index = 0; index < source->count; index++)
 		if (strings_add(ctx, target, source->items[index])) return -1;
 	return 0;
-}
-static void strings_free(Strings *strings)
-{
-	size_t index;
-	for (index = 0; index < strings->count; index++) free(strings->items[index]);
-	free(strings->items);
-	memset(strings, 0, sizeof(*strings));
 }
 static Module *find_module(Build *build, const char *name)
 {
@@ -296,12 +260,6 @@ static JSModuleDef *record_module(JSContext *ctx, const char *name, void *opaque
 	if (!strncmp(name, "runtime:", 8)) { definition = runtime_stub(ctx, name); return !definition || record_capability(ctx, build, name) ? NULL : definition; }
 	module = find_module(build, name); if (!module) return JS_ThrowReferenceError(ctx, "module '%s' is not listed in descriptor", name), NULL;
 	return compile_module(ctx, module);
-}
-static void dump_exception(JSContext *ctx, const char *path)
-{
-	JSValue exception = JS_GetException(ctx); const char *text = JS_ToCString(ctx, exception);
-	fprintf(stderr, "[ajo] [error] %s: %s\n", path, text ? text : "JavaScript exception");
-	JS_FreeCString(ctx, text); JS_FreeValue(ctx, exception);
 }
 static int visit_bytecode(JSContext *ctx, const char *opcode, JSAtom atom,
 	int atom_kind, void *opaque)
@@ -575,16 +533,6 @@ static int write_manifest(const char *path, Build *build, const Scan *scan)
 #undef PUT
 	if (!failed) { return 0; }
 	fprintf(stderr, "[ajo] [error] cannot write %s\n", path); unlink(path); return -1;
-}
-static void remove_tree(const char *path)
-{
-	DIR *directory = opendir(path); struct dirent *entry; char *child; size_t length; struct stat info;
-	if (!directory) { unlink(path); return; }
-	while ((entry = readdir(directory))) if (strcmp(entry->d_name, ".") && strcmp(entry->d_name, "..")) {
-		length = strlen(path) + strlen(entry->d_name) + 2; child = malloc(length); if (!child) continue; snprintf(child, length, "%s/%s", path, entry->d_name);
-		if (!lstat(child, &info) && S_ISDIR(info.st_mode) && !S_ISLNK(info.st_mode)) remove_tree(child); else unlink(child); free(child);
-	}
-	closedir(directory); rmdir(path);
 }
 static void free_build(Build *build)
 {

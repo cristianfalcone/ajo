@@ -75,9 +75,10 @@ sh scripts/builder.sh run "$BUILDER" sh -ec '
 `build.sh` applies the patch stack with zero fuzz and fails on any hunk that
 does not match exactly. Its profiles are `release`, `compiler`, `engine`,
 `test262`, `all` (default, all four) and `static`, the upstream static `qjs`
-for size comparison, built only on request. `engine` builds its precompiler but
-not the standalone app compiler. Use `all` for a fresh matching pair and all
-gate tools. The shipped runtime is `STATE/work/bin/ajo-engine-stripped`.
+for size comparison, built only on request. `engine` compiles the prelude with
+the release profile's `qjsc` but does not build the standalone app compiler.
+Use `all` for a fresh matching pair and all gate tools. The shipped runtime is
+`STATE/work/bin/ajo-engine-stripped`.
 
 Inside Flatpak, invoke the same command on the host, using absolute paths
 visible there. For example, after setting `BUILDER` as above:

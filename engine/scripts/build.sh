@@ -63,12 +63,8 @@ fi
 if [ "$PROFILE" = engine ] || [ "$PROFILE" = all ]; then
 	echo "[ajo] compiling runtime prelude"
 	mkdir -p "$WORK/gen"
-	cc -std=c11 -O3 -DNDEBUG -Wall -Wextra -Werror -fvisibility=hidden \
-		-I "$WORK/src" "$REPO/src/precompiler.c" \
-		"$WORK/build-release/libqjs.a" "$WORK/build-release/libqjs-libc.a" \
-		-lm -lpthread -o "$WORK/bin/ajo-engine-precompiler"
-	"$WORK/bin/ajo-engine-precompiler" "$REPO/runtime/prelude.js" \
-		"$WORK/gen/prelude.c"
+	"$WORK/build-release/qjsc" -C -N ajo_prelude_bytecode \
+		-o "$WORK/gen/prelude.c" "$REPO/runtime/prelude.js"
 fi
 
 if [ "$PROFILE" = engine ] || [ "$PROFILE" = test262 ] || \

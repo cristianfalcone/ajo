@@ -66,7 +66,7 @@ static int ajo_run_prelude(JSRuntime *runtime, JSContext *ctx)
 {
 	JSValue value;
 	value = JS_ReadObject(ctx, ajo_prelude_bytecode,
-		ajo_prelude_bytecode_len, JS_READ_OBJ_BYTECODE);
+		ajo_prelude_bytecode_size, JS_READ_OBJ_BYTECODE);
 	if (JS_IsException(value)) { goto exception; }
 	value = JS_EvalFunction(ctx, value); /* Consumes the bytecode value. */
 	if (JS_IsException(value)) { goto exception; }

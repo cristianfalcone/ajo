@@ -1,5 +1,4 @@
 #define _GNU_SOURCE 1
-#include <dirent.h>
 #include <errno.h>
 #include <limits.h>
 #include <stdint.h>
@@ -13,6 +12,7 @@
 #include "sha256.h"
 #include "test262-artifact.h"
 #include "validate.h"
+#include "tool.h"
 
 /* Reuse NG's frontmatter tokenization and option semantics verbatim. */
 #pragma GCC diagnostic push
@@ -26,11 +26,6 @@
 #define AJO_MANIFEST_HEADER "#ajo-test262-should-pass/v1 pin="
 #define AJO_EXCLUSION_HEADER "#ajo-test262-exclusions/v1"
 #define AJO_STAGE_SCHEMA "ajo-test262-stage/v1"
-
-typedef struct {
-	char **items;
-	size_t count;
-} AjoStrings;
 
 typedef struct {
 	char *path;
@@ -47,8 +42,8 @@ typedef struct {
 } AjoExclusion;
 
 typedef struct {
-	AjoStrings includes;
-	AjoStrings features;
+	Strings includes;
+	Strings features;
 	int no_strict;
 	int raw;
 	int asynchronous;
@@ -63,7 +58,7 @@ typedef struct {
 	uint8_t *bytes;
 	size_t length;
 	JSModuleDef *module;
-	AjoStrings dynamic_imports;
+	Strings dynamic_imports;
 	int dynamic_unknown;
 } AjoUnit;
 
@@ -83,33 +78,22 @@ typedef struct {
 	int failed;
 } AjoWriter;
 
-static int ajo_fail(const char *format, ...)
-{
-	va_list arguments;
-	fputs("[ajo] [error] ", stderr);
-	va_start(arguments, format);
-	vfprintf(stderr, format, arguments);
-	va_end(arguments);
-	fputc('\n', stderr);
-	return -1;
-}
-
 static char *ajo_copy(const char *text)
 {
 	char *copy = strdup(text);
-	if (!copy) ajo_fail("out of memory");
+	if (!copy) fail("out of memory");
 	return copy;
 }
 
-static int ajo_strings_add(AjoStrings *strings, const char *text)
+static int ajo_strings_add(Strings *strings, const char *text)
 {
 	char **items;
 	if (!*text || strlen(text) > AJO_TEST262_STRING_LIMIT)
-		return ajo_fail("metadata item is empty or too long");
+		return fail("metadata item is empty or too long");
 	if (strings->count == AJO_TEST262_ITEM_LIMIT)
-		return ajo_fail("too many metadata items");
+		return fail("too many metadata items");
 	items = realloc(strings->items, (strings->count + 1) * sizeof(*items));
-	if (!items) return ajo_fail("out of memory");
+	if (!items) return fail("out of memory");
 	strings->items = items;
 	items[strings->count] = ajo_copy(text);
 	if (!items[strings->count]) return -1;
@@ -117,23 +101,7 @@ static int ajo_strings_add(AjoStrings *strings, const char *text)
 	return 0;
 }
 
-static int ajo_strings_has(const AjoStrings *strings, const char *text)
-{
-	size_t index;
-	for (index = 0; index < strings->count; index++)
-		if (!strcmp(strings->items[index], text)) return 1;
-	return 0;
-}
-
-static void ajo_strings_free(AjoStrings *strings)
-{
-	size_t index;
-	for (index = 0; index < strings->count; index++) free(strings->items[index]);
-	free(strings->items);
-	memset(strings, 0, sizeof(*strings));
-}
-
-static char *ajo_strings_join(const AjoStrings *strings)
+static char *ajo_strings_join(const Strings *strings)
 {
 	size_t index, length = strings->count ? 1 : 2;
 	char *joined, *next;
@@ -152,47 +120,12 @@ static char *ajo_strings_join(const AjoStrings *strings)
 	return joined;
 }
 
-static char *ajo_file_path(const char *root, const char *name)
+/* Reads a regular file strictly beneath root; the caller frees the bytes. */
+static char *ajo_read(const char *root, const char *name, size_t *length)
 {
-	char *joined, *resolved;
-	size_t root_length = strlen(root), length;
-	struct stat info;
-	if (!ajo_validate_relative_path(name)) return NULL;
-	length = root_length + strlen(name) + 2;
-	joined = malloc(length);
-	if (!joined) return NULL;
-	snprintf(joined, length, "%s/%s", root, name);
-	resolved = realpath(joined, NULL);
-	free(joined);
-	if (!resolved || !ajo_fs_within(root, root_length, resolved) ||
-		stat(resolved, &info) < 0 || !S_ISREG(info.st_mode)) {
-		free(resolved);
-		return NULL;
-	}
-	return resolved;
-}
-
-static char *ajo_read_file(const char *path, size_t *length)
-{
-	FILE *file = fopen(path, "rb");
-	char *bytes = NULL;
-	long size;
-	if (!file || fseek(file, 0, SEEK_END) || (size = ftell(file)) < 0 ||
-		(unsigned long)size > AJO_TEST262_ARTIFACT_LIMIT ||
-		fseek(file, 0, SEEK_SET)) goto done;
-	bytes = malloc((size_t)size + 1);
-	if (!bytes || fread(bytes, 1, (size_t)size, file) != (size_t)size) {
-		free(bytes);
-		bytes = NULL;
-		goto done;
-	}
-	bytes[size] = 0;
-	*length = (size_t)size;
-done:
-	if (file && fclose(file)) {
-		free(bytes);
-		bytes = NULL;
-	}
+	char *path = resolve_path(root, name, 0, 0), *bytes;
+	bytes = path ? (char *)js_load_file(NULL, length, path) : NULL;
+	free(path);
 	return bytes;
 }
 
@@ -206,7 +139,7 @@ static char *ajo_scalar(char *description, const char *tag)
 	return strdup_len(value, strcspn(value, " \t\r\n"));
 }
 
-static int ajo_options(char *description, const char *tag, AjoStrings *strings)
+static int ajo_options(char *description, const char *tag, Strings *strings)
 {
 	char *cursor, *option;
 	int state;
@@ -222,8 +155,8 @@ static int ajo_options(char *description, const char *tag, AjoStrings *strings)
 
 static void ajo_metadata_free(AjoMetadata *metadata)
 {
-	ajo_strings_free(&metadata->includes);
-	ajo_strings_free(&metadata->features);
+	strings_free(&metadata->includes);
+	strings_free(&metadata->features);
 	free(metadata->phase);
 	free(metadata->type);
 	memset(metadata, 0, sizeof(*metadata));
@@ -231,11 +164,11 @@ static void ajo_metadata_free(AjoMetadata *metadata)
 
 static int ajo_metadata(const char *path, const char *source, AjoMetadata *metadata)
 {
-	AjoStrings flags = {0}, declared = {0};
+	Strings flags = {0}, declared = {0};
 	char *description = extract_desc(source), *negative;
 	size_t index;
 	int result = -1;
-	if (!description) return ajo_fail("%s has no test262 frontmatter", path);
+	if (!description) return fail("%s has no test262 frontmatter", path);
 	if (ajo_strings_add(&metadata->includes, "sta.js") ||
 		ajo_strings_add(&metadata->includes, "assert.js") ||
 		ajo_options(description, "includes:", &declared) ||
@@ -258,7 +191,7 @@ static int ajo_metadata(const char *path, const char *source, AjoMetadata *metad
 		metadata->type = ajo_scalar(negative, "type:");
 		if (!metadata->phase || !*metadata->phase || !metadata->type ||
 			!*metadata->type) {
-			ajo_fail("%s has incomplete negative metadata", path);
+			fail("%s has incomplete negative metadata", path);
 			goto done;
 		}
 	} else {
@@ -268,8 +201,8 @@ static int ajo_metadata(const char *path, const char *source, AjoMetadata *metad
 	}
 	result = 0;
 done:
-	ajo_strings_free(&declared);
-	ajo_strings_free(&flags);
+	strings_free(&declared);
+	strings_free(&flags);
 	free(description);
 	if (result) ajo_metadata_free(metadata);
 	return result;
@@ -319,7 +252,7 @@ static int ajo_load_rows(const char *path, char pin[41], AjoRow **output,
 	int result = -1;
 	*output = NULL;
 	*count = 0;
-	if (!file) return ajo_fail("cannot read manifest %s", path);
+	if (!file) return fail("cannot read manifest %s", path);
 	while ((got = getline(&line, &capacity, file)) >= 0) {
 		line_number++;
 		if (got && line[got - 1] == '\n') line[--got] = 0;
@@ -334,7 +267,7 @@ static int ajo_load_rows(const char *path, char pin[41], AjoRow **output,
 		if (!*line || ajo_split(line, fields, 6)) goto invalid;
 		for (index = 0; index < 6; index++) if (!*fields[index]) goto invalid;
 		rows = realloc(rows, (length + 1) * sizeof(*rows));
-		if (!rows) { ajo_fail("out of memory"); goto done; }
+		if (!rows) { fail("out of memory"); goto done; }
 		memset(&rows[length], 0, sizeof(rows[length]));
 		rows[length] = (AjoRow){
 			.path = ajo_copy(fields[0]), .mode = ajo_copy(fields[1]),
@@ -347,15 +280,15 @@ static int ajo_load_rows(const char *path, char pin[41], AjoRow **output,
 		for (index = 0; index < length; index++)
 			if (!strcmp(rows[index].path, rows[length].path) &&
 				!strcmp(rows[index].mode, rows[length].mode)) {
-				ajo_fail("duplicate manifest execution %s (%s)",
+				fail("duplicate manifest execution %s (%s)",
 					rows[length].path, rows[length].mode);
 				goto done;
 			}
 		length++;
 	}
-	if (ferror(file)) { ajo_fail("cannot read manifest %s", path); goto done; }
+	if (ferror(file)) { fail("cannot read manifest %s", path); goto done; }
 	if (!line_number || !length) {
-		ajo_fail("manifest %s has no executions", path);
+		fail("manifest %s has no executions", path);
 		goto done;
 	}
 	*output = rows;
@@ -365,10 +298,10 @@ static int ajo_load_rows(const char *path, char pin[41], AjoRow **output,
 	result = 0;
 	goto done;
 invalid:
-	ajo_fail("manifest %s has invalid line %zu", path, line_number);
+	fail("manifest %s has invalid line %zu", path, line_number);
 done:
 	free(line);
-	if (file && fclose(file) && !result) result = ajo_fail("cannot close manifest %s", path);
+	if (file && fclose(file) && !result) result = fail("cannot close manifest %s", path);
 	ajo_rows_free(rows, length);
 	return result;
 }
@@ -394,7 +327,7 @@ static int ajo_load_exclusions(const char *path, AjoExclusion **output,
 	int result = -1;
 	*output = NULL;
 	*count = 0;
-	if (!file) return ajo_fail("cannot read exclusions %s", path);
+	if (!file) return fail("cannot read exclusions %s", path);
 	while ((got = getline(&line, &capacity, file)) >= 0) {
 		line_number++;
 		if (got && line[got - 1] == '\n') line[--got] = 0;
@@ -409,7 +342,7 @@ static int ajo_load_exclusions(const char *path, AjoExclusion **output,
 			goto invalid;
 		for (index = 0; index < 3; index++) if (!*fields[index]) goto invalid;
 		items = realloc(items, (length + 1) * sizeof(*items));
-		if (!items) { ajo_fail("out of memory"); goto done; }
+		if (!items) { fail("out of memory"); goto done; }
 		items[length] = (AjoExclusion){
 			.kind = ajo_copy(fields[0]), .name = ajo_copy(fields[1]),
 		};
@@ -417,14 +350,14 @@ static int ajo_load_exclusions(const char *path, AjoExclusion **output,
 		for (index = 0; index < length; index++)
 			if (!strcmp(items[index].kind, items[length].kind) &&
 				!strcmp(items[index].name, items[length].name)) {
-				ajo_fail("duplicate exclusion %s '%s'", items[length].kind,
+				fail("duplicate exclusion %s '%s'", items[length].kind,
 					items[length].name);
 				goto done;
 			}
 		length++;
 	}
-	if (ferror(file)) { ajo_fail("cannot read exclusions %s", path); goto done; }
-	if (!line_number) { ajo_fail("exclusions %s is empty", path); goto done; }
+	if (ferror(file)) { fail("cannot read exclusions %s", path); goto done; }
+	if (!line_number) { fail("exclusions %s is empty", path); goto done; }
 	*output = items;
 	*count = length;
 	items = NULL;
@@ -432,10 +365,10 @@ static int ajo_load_exclusions(const char *path, AjoExclusion **output,
 	result = 0;
 	goto done;
 invalid:
-	ajo_fail("exclusions %s has invalid line %zu", path, line_number);
+	fail("exclusions %s has invalid line %zu", path, line_number);
 done:
 	free(line);
-	if (file && fclose(file) && !result) result = ajo_fail("cannot close exclusions %s", path);
+	if (file && fclose(file) && !result) result = fail("cannot close exclusions %s", path);
 	ajo_exclusions_free(items, length);
 	return result;
 }
@@ -454,10 +387,10 @@ static int ajo_excluded(const AjoRow *row, const AjoMetadata *metadata,
 	for (index = 0; index < count; index++) {
 		if (!strcmp(items[index].kind, "path") &&
 			ajo_path_excluded(row->path, items[index].name))
-			return ajo_fail("manifest admits excluded path %s", row->path);
+			return fail("manifest admits excluded path %s", row->path);
 		if (!strcmp(items[index].kind, "feature") &&
-			ajo_strings_has(&metadata->features, items[index].name))
-			return ajo_fail("manifest admits excluded feature %s through %s",
+			strings_has(&metadata->features, items[index].name))
+			return fail("manifest admits excluded feature %s through %s",
 				items[index].name, row->path);
 	}
 	return 0;
@@ -471,19 +404,19 @@ static int ajo_validate_row(const AjoRow *row, const AjoMetadata *metadata,
 	int valid = 0;
 	if (!features || !includes) goto done;
 	if (!ajo_validate_relative_path(row->path) || strncmp(row->path, "test/", 5))
-		ajo_fail("manifest path is invalid: %s", row->path);
+		fail("manifest path is invalid: %s", row->path);
 	else if (metadata->no_strict || metadata->raw)
-		ajo_fail("manifest admits noStrict/raw execution %s", row->path);
+		fail("manifest admits noStrict/raw execution %s", row->path);
 	else if (metadata->module ? strcmp(row->mode, "module") : strcmp(row->mode, "strict"))
-		ajo_fail("manifest mode disagrees with metadata for %s", row->path);
+		fail("manifest mode disagrees with metadata for %s", row->path);
 	else if (strcmp(metadata->phase, "positive") && strcmp(metadata->phase, "runtime"))
-		ajo_fail("manifest admits compiler-phase negative %s", row->path);
+		fail("manifest admits compiler-phase negative %s", row->path);
 	else if (strcmp(row->phase, metadata->phase) || strcmp(row->type, metadata->type))
-		ajo_fail("manifest negative metadata disagrees for %s", row->path);
+		fail("manifest negative metadata disagrees for %s", row->path);
 	else if (strcmp(row->features, features))
-		ajo_fail("manifest feature metadata disagrees for %s", row->path);
+		fail("manifest feature metadata disagrees for %s", row->path);
 	else if (strcmp(row->includes, includes))
-		ajo_fail("manifest include metadata disagrees for %s", row->path);
+		fail("manifest include metadata disagrees for %s", row->path);
 	else if (ajo_excluded(row, metadata, exclusions, exclusion_count)) {}
 	else valid = 1;
 done:
@@ -492,7 +425,7 @@ done:
 	return valid ? 0 : -1;
 }
 
-static int ajo_record_atom(JSContext *ctx, AjoStrings *strings, JSAtom atom)
+static int ajo_record_atom(JSContext *ctx, Strings *strings, JSAtom atom)
 {
 	const char *text;
 	size_t length;
@@ -597,16 +530,10 @@ static JSModuleDef *ajo_compile_module(AjoCompile *compile, const char *name)
 	/* The context owns the compiled module; units cache borrowed pointers. */
 	AjoUnit *unit = ajo_unit(compile, name);
 	JSValue value;
-	char *path, *source;
+	char *source;
 	size_t length;
 	if (unit) return unit->module;
-	path = ajo_file_path(compile->root, name);
-	if (!path) {
-		JS_ThrowReferenceError(compile->ctx, "cannot read module '%s'", name);
-		return NULL;
-	}
-	source = ajo_read_file(path, &length);
-	free(path);
+	source = ajo_read(compile->root, name, &length);
 	if (!source) {
 		JS_ThrowReferenceError(compile->ctx, "cannot read module '%s'", name);
 		return NULL;
@@ -652,7 +579,7 @@ static int ajo_serialize_value(AjoCompile *compile, AjoUnit *unit,
 	unit->bytes = JS_WriteObject(compile->ctx, &unit->length, value,
 		JS_WRITE_OBJ_BYTECODE);
 	if (!unit->bytes || unit->length > AJO_TEST262_ARTIFACT_LIMIT)
-		return ajo_fail("cannot serialize test unit %s", unit->name);
+		return fail("cannot serialize test unit %s", unit->name);
 	return 0;
 }
 
@@ -684,17 +611,17 @@ static int ajo_compile_dynamic_modules(AjoCompile *compile)
 	for (index = 0; index < compile->count; index++) {
 		unit = &compile->units[index];
 		if (unit->dynamic_unknown)
-			return ajo_fail("%s uses a non-constant dynamic import", unit->name);
+			return fail("%s uses a non-constant dynamic import", unit->name);
 		for (import = 0; import < unit->dynamic_imports.count; import++) {
 			normalized = ajo_module_name(compile, unit->name,
 				unit->dynamic_imports.items[import]);
 			if (!normalized)
-				return ajo_fail("cannot resolve dynamic import '%s' from %s",
+				return fail("cannot resolve dynamic import '%s' from %s",
 					unit->dynamic_imports.items[import], unit->name);
 			if (!ajo_compile_module(compile, normalized)) {
 				free(normalized);
 				return JS_HasException(compile->ctx) ? -1 :
-					ajo_fail("cannot compile dynamic module from %s", unit->name);
+					fail("cannot compile dynamic module from %s", unit->name);
 			}
 			{
 				AjoUnit *dynamic = ajo_unit(compile, normalized);
@@ -702,7 +629,7 @@ static int ajo_compile_dynamic_modules(AjoCompile *compile)
 				if (JS_ResolveModule(compile->ctx, module_value) < 0) {
 					free(normalized);
 					return JS_HasException(compile->ctx) ? -1 :
-						ajo_fail("cannot resolve dynamic module from %s", unit->name);
+						fail("cannot resolve dynamic module from %s", unit->name);
 				}
 			}
 			free(normalized);
@@ -730,14 +657,9 @@ static int ajo_compile_graph(AjoCompile *compile, const char *entry)
 	unit = ajo_unit_add(compile, entry, AJO_TEST262_UNIT_MODULE);
 	if (!unit) return -1;
 	{
-		char *path = ajo_file_path(compile->root, entry);
-		char *source;
 		size_t length;
-		if (!path || !(source = ajo_read_file(path, &length))) {
-			free(path);
-			return ajo_fail("cannot read test %s", entry);
-		}
-		free(path);
+		char *source = ajo_read(compile->root, entry, &length);
+		if (!source) return fail("cannot read test %s", entry);
 		JS_SetSourceEvidenceFunc(compile->ctx, ajo_source_evidence, unit);
 		entry_value = JS_Eval(compile->ctx, source, length, entry,
 			JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
@@ -749,7 +671,7 @@ static int ajo_compile_graph(AjoCompile *compile, const char *entry)
 	if (JS_ResolveModule(compile->ctx, entry_value) < 0) {
 		JS_FreeValue(compile->ctx, entry_value);
 		return JS_HasException(compile->ctx) ? -1 :
-			ajo_fail("cannot resolve module graph for %s", entry);
+			fail("cannot resolve module graph for %s", entry);
 	}
 	if (ajo_compile_dynamic_modules(compile) || ajo_serialize_modules(compile)) {
 		JS_FreeValue(compile->ctx, entry_value);
@@ -765,21 +687,11 @@ static void ajo_compile_free(AjoCompile *compile)
 	for (index = 0; index < compile->count; index++) {
 		free(compile->units[index].name);
 		if (compile->ctx) js_free(compile->ctx, compile->units[index].bytes);
-		ajo_strings_free(&compile->units[index].dynamic_imports);
+		strings_free(&compile->units[index].dynamic_imports);
 	}
 	free(compile->units);
 	free(compile->root);
 	memset(compile, 0, sizeof(*compile));
-}
-
-static void ajo_dump_exception(JSContext *ctx, const char *path)
-{
-	/* Consumes and reports the context's pending exception. */
-	JSValue exception = JS_GetException(ctx);
-	const char *text = JS_ToCString(ctx, exception);
-	ajo_fail("%s: %s", path, text ? text : "JavaScript exception");
-	JS_FreeCString(ctx, text);
-	JS_FreeValue(ctx, exception);
 }
 
 static void ajo_writer_bytes(AjoWriter *writer, const void *bytes, size_t length)
@@ -817,9 +729,9 @@ static int ajo_write_artifact(const char *directory, const char *pin,
 	char temp[PATH_MAX], target[PATH_MAX], hash[65];
 	size_t index;
 	if (snprintf(temp, sizeof(temp), "%s/artifact.%ld.tmp", directory,
-		(long)getpid()) >= (int)sizeof(temp)) return ajo_fail("artifact path is too long");
+		(long)getpid()) >= (int)sizeof(temp)) return fail("artifact path is too long");
 	writer.file = fopen(temp, "wb");
-	if (!writer.file) return ajo_fail("cannot create artifact for %s", row->path);
+	if (!writer.file) return fail("cannot create artifact for %s", row->path);
 	ajo_sha256_init(&writer.sha);
 	ajo_writer_bytes(&writer, AJO_TEST262_ARTIFACT_MAGIC,
 		AJO_TEST262_ARTIFACT_MAGIC_SIZE);
@@ -845,18 +757,18 @@ static int ajo_write_artifact(const char *directory, const char *pin,
 	writer.file = NULL;
 	if (writer.failed) {
 		unlink(temp);
-		return ajo_fail("cannot write artifact for %s", row->path);
+		return fail("cannot write artifact for %s", row->path);
 	}
 	ajo_sha256_final_hex(&writer.sha, hash);
 	if (snprintf(output, 70, "%s.t262", hash) != 69 ||
 		snprintf(target, sizeof(target), "%s/%s", directory, output) >=
 			(int)sizeof(target)) {
 		unlink(temp);
-		return ajo_fail("artifact path is too long");
+		return fail("artifact path is too long");
 	}
 	if (rename(temp, target)) {
 		unlink(temp);
-		return ajo_fail("cannot publish artifact for %s: %s", row->path,
+		return fail("cannot publish artifact for %s: %s", row->path,
 			strerror(errno));
 	}
 	return 0;
@@ -868,16 +780,16 @@ static int ajo_compile_row(const char *root, const char *pin, const AjoRow *row,
 	JSRuntime *runtime = NULL;
 	JSContext *ctx = NULL;
 	AjoCompile compile = {0};
-	char *path = NULL, *source = NULL, *include_path = NULL, *include_source = NULL;
+	char *source = NULL, *include_source = NULL;
 	size_t source_length, include_length, index;
 	int result = -1;
 	runtime = JS_NewRuntime();
 	ctx = runtime ? JS_NewContext(runtime) : NULL;
-	if (!ctx) { ajo_fail("cannot create compiler context"); goto done; }
+	if (!ctx) { fail("cannot create compiler context"); goto done; }
 	compile.ctx = ctx;
 	compile.root = realpath(root, NULL);
 	compile.entry = row->path;
-	if (!compile.root) { ajo_fail("cannot resolve test262 root %s", root); goto done; }
+	if (!compile.root) { fail("cannot resolve test262 root %s", root); goto done; }
 	JS_SetModuleLoaderFunc2(runtime, NULL, ajo_module_loader,
 		js_module_check_attributes, &compile);
 	for (index = 0; index < metadata->includes.count; index++) {
@@ -885,73 +797,43 @@ static int ajo_compile_row(const char *root, const char *pin, const AjoRow *row,
 		char *name = malloc(length);
 		if (!name) goto done;
 		snprintf(name, length, "harness/%s", metadata->includes.items[index]);
-		include_path = ajo_file_path(compile.root, name);
-		include_source = include_path ? ajo_read_file(include_path, &include_length) : NULL;
+		include_source = ajo_read(compile.root, name, &include_length);
 		if (!include_source || ajo_compile_script(&compile, name, include_source,
 			include_length, 0, AJO_TEST262_UNIT_HARNESS)) {
-			if (JS_HasException(ctx)) ajo_dump_exception(ctx, name);
-			else ajo_fail("cannot compile harness include %s", name);
+			if (JS_HasException(ctx)) dump_exception(ctx, name);
+			else fail("cannot compile harness include %s", name);
 			free(name);
 			goto done;
 		}
 		free(name);
-		free(include_path); include_path = NULL;
 		free(include_source); include_source = NULL;
 	}
-	path = ajo_file_path(compile.root, row->path);
-	source = path ? ajo_read_file(path, &source_length) : NULL;
-	if (!source) { ajo_fail("cannot read test %s", row->path); goto done; }
+	source = ajo_read(compile.root, row->path, &source_length);
+	if (!source) { fail("cannot read test %s", row->path); goto done; }
 	if (!strcmp(row->mode, "module")) {
 		free(source); source = NULL;
 		if (ajo_compile_graph(&compile, row->path)) {
-			if (JS_HasException(ctx)) ajo_dump_exception(ctx, row->path);
+			if (JS_HasException(ctx)) dump_exception(ctx, row->path);
 			goto done;
 		}
 	} else if (ajo_compile_script(&compile, row->path, source, source_length, 1,
 		AJO_TEST262_UNIT_SCRIPT)) {
-		if (JS_HasException(ctx)) ajo_dump_exception(ctx, row->path);
+		if (JS_HasException(ctx)) dump_exception(ctx, row->path);
 		goto done;
 	} else if (ajo_compile_dynamic_modules(&compile) ||
 		ajo_serialize_modules(&compile)) {
-		if (JS_HasException(ctx)) ajo_dump_exception(ctx, row->path);
+		if (JS_HasException(ctx)) dump_exception(ctx, row->path);
 		goto done;
 	}
 	if (ajo_write_artifact(artifacts, pin, row, metadata, &compile, output)) goto done;
 	result = 0;
 done:
-	free(path);
 	free(source);
-	free(include_path);
 	free(include_source);
 	ajo_compile_free(&compile);
 	if (ctx) JS_FreeContext(ctx);
 	if (runtime) JS_FreeRuntime(runtime);
 	return result;
-}
-
-static int ajo_remove_tree(const char *path)
-{
-	DIR *directory = opendir(path);
-	struct dirent *entry;
-	char *child;
-	struct stat info;
-	size_t length;
-	int failed = 0;
-	if (!directory) return unlink(path);
-	while ((entry = readdir(directory))) {
-		if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
-		length = strlen(path) + strlen(entry->d_name) + 2;
-		child = malloc(length);
-		if (!child) { failed = 1; break; }
-		snprintf(child, length, "%s/%s", path, entry->d_name);
-		if (lstat(child, &info) || (S_ISDIR(info.st_mode) ?
-			ajo_remove_tree(child) : unlink(child))) failed = 1;
-		free(child);
-		if (failed) break;
-	}
-	if (closedir(directory)) failed = 1;
-	if (!failed && rmdir(path)) failed = 1;
-	return failed ? -1 : 0;
 }
 
 static int ajo_compile_manifest(const char *root, const char *manifest,
@@ -965,7 +847,7 @@ static int ajo_compile_manifest(const char *root, const char *manifest,
 	struct stat info;
 	int created = 0, result = -1;
 	if (stat(output, &info) == 0 || errno != ENOENT)
-		return ajo_fail("staging output already exists: %s", output);
+		return fail("staging output already exists: %s", output);
 	if (ajo_load_rows(manifest, pin, &rows, &row_count) ||
 		ajo_load_exclusions(exclusion_path, &exclusions, &exclusion_count)) goto done;
 	temporary = malloc(strlen(output) + 32);
@@ -976,29 +858,27 @@ static int ajo_compile_manifest(const char *root, const char *manifest,
 	sprintf(artifacts, "%s/artifacts", temporary);
 	sprintf(stage_path, "%s/stage.tsv", temporary);
 	if (mkdir(temporary, 0700)) {
-		ajo_fail("cannot create staging output %s", temporary);
+		fail("cannot create staging output %s", temporary);
 		goto done;
 	}
 	created = 1;
 	if (mkdir(artifacts, 0700)) {
-		ajo_fail("cannot create artifact directory %s", artifacts);
+		fail("cannot create artifact directory %s", artifacts);
 		goto done;
 	}
 	stage = fopen(stage_path, "wb");
 	if (!stage || fprintf(stage, AJO_STAGE_SCHEMA
 		"\tpath\tmode\tartifact\n") < 0) {
-		ajo_fail("cannot create stage manifest %s", stage_path);
+		fail("cannot create stage manifest %s", stage_path);
 		goto done;
 	}
 	for (index = 0; index < row_count; index++) {
 		AjoMetadata metadata = {0};
 		char artifact[70];
-		char *path = ajo_file_path(root, rows[index].path);
-		char *source;
 		size_t source_length;
-		if (!path || !(source = ajo_read_file(path, &source_length))) {
-			free(path);
-			ajo_fail("manifest test is missing: %s", rows[index].path);
+		char *source = ajo_read(root, rows[index].path, &source_length);
+		if (!source) {
+			fail("manifest test is missing: %s", rows[index].path);
 			goto done;
 		}
 		if (ajo_metadata(rows[index].path, source, &metadata) ||
@@ -1009,21 +889,19 @@ static int ajo_compile_manifest(const char *root, const char *manifest,
 				rows[index].path, rows[index].mode, artifact) < 0) {
 			ajo_metadata_free(&metadata);
 			free(source);
-			free(path);
 			goto done;
 		}
 		ajo_metadata_free(&metadata);
 		free(source);
-		free(path);
 	}
 	if (fclose(stage)) {
 		stage = NULL;
-		ajo_fail("cannot close stage manifest %s", stage_path);
+		fail("cannot close stage manifest %s", stage_path);
 		goto done;
 	}
 	stage = NULL;
 	if (rename(temporary, output)) {
-		ajo_fail("cannot publish staging output %s: %s", output, strerror(errno));
+		fail("cannot publish staging output %s: %s", output, strerror(errno));
 		goto done;
 	}
 	created = 0;
@@ -1032,8 +910,8 @@ static int ajo_compile_manifest(const char *root, const char *manifest,
 	result = 0;
 done:
 	if (stage && fclose(stage)) result = -1;
-	if (created && ajo_remove_tree(temporary))
-		ajo_fail("cannot clean incomplete staging output %s", temporary);
+	if (created && remove_tree(temporary))
+		fail("cannot clean incomplete staging output %s", temporary);
 	free(stage_path);
 	free(artifacts);
 	free(temporary);
@@ -1065,15 +943,14 @@ static int ajo_check_negative(const char *root, const char *test)
 	JSContext *ctx = NULL;
 	AjoCompile compile = {0};
 	AjoMetadata metadata = {0};
-	char *path = NULL, *source = NULL;
+	char *source;
 	size_t length;
 	JSValue value = JS_UNDEFINED;
 	int expected = 0, result = -1;
-	path = ajo_file_path(root, test);
-	source = path ? ajo_read_file(path, &length) : NULL;
+	source = ajo_read(root, test, &length);
 	if (!source || ajo_metadata(test, source, &metadata)) goto done;
 	if (strcmp(metadata.phase, "parse") && strcmp(metadata.phase, "resolution")) {
-		ajo_fail("compiler negative fixture %s is not parse/resolution", test);
+		fail("compiler negative fixture %s is not parse/resolution", test);
 		goto done;
 	}
 	runtime = JS_NewRuntime();
@@ -1094,7 +971,7 @@ static int ajo_check_negative(const char *root, const char *test)
 	else if (JS_IsException(value)) expected = compile.loader_failed;
 	else expected = JS_ResolveModule(ctx, value) < 0;
 	if (!expected || !ajo_exception_type(ctx, metadata.type)) {
-		ajo_fail("compiler negative did not fail at %s with %s: %s",
+		fail("compiler negative did not fail at %s with %s: %s",
 			metadata.phase, metadata.type, test);
 		goto done;
 	}
@@ -1102,7 +979,6 @@ static int ajo_check_negative(const char *root, const char *test)
 		metadata.phase, metadata.type);
 	result = 0;
 done:
-	free(path);
 	free(source);
 	ajo_metadata_free(&metadata);
 	ajo_compile_free(&compile);
@@ -1114,15 +990,14 @@ done:
 static int ajo_inspect(const char *root, const char *test)
 {
 	AjoMetadata metadata = {0};
-	char *path = ajo_file_path(root, test), *source = NULL;
-	char *features = NULL, *includes = NULL;
+	char *features = NULL, *includes = NULL, *source;
 	size_t length;
 	int result = -1;
-	if (!path || !(source = ajo_read_file(path, &length)) ||
+	if (!(source = ajo_read(root, test, &length)) ||
 		ajo_metadata(test, source, &metadata)) goto done;
 	if (metadata.no_strict || metadata.raw ||
 		(strcmp(metadata.phase, "positive") && strcmp(metadata.phase, "runtime"))) {
-		ajo_fail("%s is outside the parserless execution lane", test);
+		fail("%s is outside the parserless execution lane", test);
 		goto done;
 	}
 	features = ajo_strings_join(&metadata.features);
@@ -1136,7 +1011,6 @@ done:
 	free(includes);
 	free(features);
 	free(source);
-	free(path);
 	ajo_metadata_free(&metadata);
 	return result;
 }
