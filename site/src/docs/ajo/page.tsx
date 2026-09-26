@@ -10,8 +10,7 @@ export default () => (
     <p>
       Ajo is a small library for building user interfaces with JSX and JavaScript generators. A component is either a
       plain function or a generator function, and Ajo updates the page in place, reusing the DOM nodes that are already
-      there. This page sets up a project, configures JSX and renders a first pair of components. It describes
-      version 0.1.35 of the <code>ajo</code> package.
+      there. This page sets up a project, configures JSX and renders a first pair of components.
     </p>
 
     <H2 id="install">Install the package</H2>

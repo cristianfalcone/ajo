@@ -107,6 +107,19 @@ test('the landing and chapters render before JavaScript', () => {
   }
 })
 
+test('versions, statuses and chapter facts come from the platform registry', async () => {
+  const Docs = await page('/docs')
+  const landing = render(<Home />)
+  const intro = render(<Docs />)
+  for (const tech of technologies) {
+    assert.doesNotMatch(tech.status, /\d+\.\d+\.\d+/, `${tech.slug} status names no release`)
+    const main = packages.find(item => item.name === tech.packages[0])!
+    assert.ok(intro.includes(`<td><code>${main.name}</code></td><td>${main.version}</td><td>${tech.status}</td>`), tech.slug)
+    for (const [term, text] of tech.features.slice(0, 3)) assert.ok(landing.includes(`<dt>${term}</dt><dd>${text}</dd>`), term)
+  }
+  assert.ok(landing.includes(technologies[3].example.title), 'the server chapter shows the server example')
+})
+
 test('code is highlighted without losing or reordering a character', () => {
   const samples: [Language, string][] = [
     ['tsx', `const A: Stateful<{ n: number }> = function* () {\n  let x = 1 // note\n  for (const { n } of this) yield <b class="k" set:onclick={() => this.next(() => x += n)}>{x} {'<'}</b>\n}`],

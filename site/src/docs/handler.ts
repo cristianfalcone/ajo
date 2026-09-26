@@ -5,10 +5,11 @@ import type { Head, Request, Response } from 'ajo-kit'
 import { send } from 'ajo-kit/server'
 import { locate, sections, type Entry } from './nav'
 import { metadata } from '../head'
+import { technologies } from '../platform'
 
 export const layout = (req: Request) => ({ path: req.path })
 
-const layers = new Set(['Ajo', 'Ajo Kit', 'Ajo Engine', 'Ajo Server'])
+const layers = new Set(technologies.map(tech => tech.name))
 
 export const head = (req: Request): Head => {
   const here = locate(req.path)

@@ -41,8 +41,8 @@ export default () => (
 
     <H2 id="package">package.json</H2>
     <p>
-      The package must be an ES module. Pin exact versions; <code>ajo-kit</code> 0.3.2 declares <code>ajo</code>
-      ^0.1.35 and <code>vite</code> ^8.0.16 as peer dependencies.
+      The package must be an ES module. Pin exact versions; <code>ajo-kit</code> declares <code>ajo</code> and{' '}
+      <code>vite</code> as peer dependencies.
     </p>
     <Code lang="json" title="package.json" code={`{
   "name": "notes",

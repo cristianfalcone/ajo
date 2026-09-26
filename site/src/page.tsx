@@ -16,11 +16,7 @@ export default () => (
   <div class="landing">
     <Hero />
     <Map />
-    <Chapter tech={ajo} facts={[
-      ['In-place reconciliation', 'Keys, memo and skip give you control; the rest of the DOM is updated where it stands.'],
-      ['Server rendering', 'ajo/html renders the same components to a string, or chunk by chunk through a callback.'],
-      ['Cloves', 'Shared behavior is a plain function of the component host. No hook rules.'],
-    ]}>
+    <Chapter tech={ajo}>
       <figure class="demo">
         <div class="demo-stage" aria-label="A live Ajo component">
           <Lanterns attr:class="demo-lanterns" />
@@ -29,11 +25,7 @@ export default () => (
         <figcaption class="demo-note">This component is the one rendered above, imported from the site’s own source. Its browser runtime, ajo 0.1.35, is 4.5 KB minified.</figcaption>
       </figure>
     </Chapter>
-    <Chapter tech={kit} facts={[
-      ['Loaders and actions', 'handler.ts sits next to page.tsx and owns reads, writes and metadata.'],
-      ['SQLite and migrations', 'Kysely queries, qualified migrations and transactional writes.'],
-      ['Live routes', 'Loaders track topics; actions emit them; open pages receive fresh data over SSE.'],
-    ]}>
+    <Chapter tech={kit}>
       <Tabs defaultValue="handler" class="code-tabs">
         <TabsList aria-label="A route and its data">
           <TabsTrigger value="handler">handler.ts</TabsTrigger>
@@ -45,11 +37,7 @@ export default () => (
         <TabsContent value="tree"><Code code={routeTree} lang="text" title="Routes follow files" /></TabsContent>
       </Tabs>
     </Chapter>
-    <Chapter tech={engine} facts={[
-      ['No parser in production', 'The runtime loads precompiled bytecode; it has no eval, REPL or Node module loader.'],
-      ['Declared authority', 'Capabilities, filesystem roots and FIFOs are named in the manifest and checked.'],
-      ['Fail closed', 'Missing files, hash or pin mismatches and absent environment stop startup.'],
-    ]}>
+    <Chapter tech={engine}>
       <ol class="pipeline">
         <li>
           <span class="pipeline-step">kit build</span>
@@ -68,12 +56,8 @@ export default () => (
         </li>
       </ol>
     </Chapter>
-    <Chapter tech={server} facts={[
-      ['A reviewed host image', 'Alpine from a locked package set, nginx with TLS, rootless Podman and resource limits.'],
-      ['An administration App', 'Passkeys, live host data, typed operations, App secrets and custom domains.'],
-      ['Named versions', 'Each arrival gets a named version; if the new one does not answer, the host attempts to restore the previous image.'],
-    ]}>
-      <Code code={deploy} lang="sh" title="From the App directory, on a named branch" />
+    <Chapter tech={server}>
+      <Code code={server.example.code} lang={server.example.lang} title={server.example.title} />
     </Chapter>
     <Ecosystem />
     <Shore />
@@ -136,9 +120,9 @@ const Map = () => (
   </div>
 )
 
-type ChapterArgs = { tech: Technology; facts: [string, string][]; children?: unknown }
+type ChapterArgs = { tech: Technology; children?: unknown }
 
-const Chapter: Stateless<ChapterArgs> = ({ tech, facts, children }) => (
+const Chapter: Stateless<ChapterArgs> = ({ tech, children }) => (
   <section class={`chapter chapter-${tech.slug}`} id={tech.slug} aria-labelledby={`${tech.slug}-title`}>
     <div class="wrap chapter-grid">
       <div class="chapter-art">
@@ -149,7 +133,7 @@ const Chapter: Stateless<ChapterArgs> = ({ tech, facts, children }) => (
         <h2 id={`${tech.slug}-title`}>{tech.title}</h2>
         <p class="chapter-summary">{tech.summary}</p>
         <dl class="facts">
-          {facts.map(([term, text]) => (
+          {tech.features.slice(0, 3).map(([term, text]) => (
             <div key={term}><dt>{term}</dt><dd>{text}</dd></div>
           ))}
         </dl>
@@ -252,11 +236,3 @@ const routeTree = `src/
     [id]/page.tsx         /notes/:id
   (account)/login/page.tsx  /login (a group adds no segment)
   wares.ts                middleware for the whole tree`
-
-const deploy = `pnpm add -D ajo-kit-server@0.1.1
-
-# Seal first: kit deploy builds the Containerfile, not the App.
-pnpm exec kit build --compiler /path/to/ajo-engine-compiler
-
-pnpm exec kit deploy https://panel.example.com \\
-  --token /private/deployment-token --name journal`

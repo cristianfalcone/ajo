@@ -1,4 +1,5 @@
 import { Art } from '../components/art'
+import { packages, technologies } from '../platform'
 import { Cards, H2, Note, Table } from './ui'
 
 export default () => (
@@ -16,12 +17,11 @@ export default () => (
     <H2 id="layers">Four layers</H2>
     <Table
       head={['Layer', 'What it does', 'Packages']}
-      rows={[
-        [<a href="/docs/ajo">Ajo</a>, 'Renders components. Stateful components are generators; this.next() renders them again.', <code>ajo</code>],
-        [<a href="/docs/kit">Ajo Kit</a>, 'Turns components into an application: file routes, server loaders and actions, SQLite, live updates.', <code>ajo-kit</code>],
-        [<a href="/docs/engine">Ajo Engine</a>, 'Runs a Kit application as sealed, precompiled bytecode with declared capabilities.', <code>ajo-engine</code>],
-        [<a href="/docs/server">Ajo Server</a>, 'Hosts Apps in rootless containers on an Alpine Linux image, with an administration App.', <code>ajo-kit-server</code>],
-      ]}
+      rows={technologies.map(tech => [
+        <a href={tech.docs}>{tech.name}</a>,
+        tech.line,
+        tech.packages.map((name, index) => [index > 0 && ', ', <code key={name}>{name}</code>]),
+      ])}
     />
     <p>
       The layers are designed to fit together, but each boundary is explicit. Node runs development, builds and
@@ -32,12 +32,10 @@ export default () => (
     <p>These are early releases. The documentation describes what exists today, including its limits.</p>
     <Table
       head={['Package', 'Version', 'Status']}
-      rows={[
-        [<code>ajo</code>, '0.1.35', 'Published UI library.'],
-        [<code>ajo-kit</code>, '0.3.2', 'Pre-1.0. The API is still being refined.'],
-        [<code>ajo-engine</code>, '0.1.0', 'Pre-release. Verified on Linux x64 (Alpine musl, Freedesktop glibc).'],
-        [<code>ajo-kit-server</code>, '0.1.1', 'Experimental host tooling. DigitalOcean is the current image target.'],
-      ]}
+      rows={technologies.map(tech => {
+        const main = packages.find(item => item.name === tech.packages[0])!
+        return [<code>{main.name}</code>, main.version, tech.status]
+      })}
     />
     <Note kind="caution" title="Production">
       <p>
