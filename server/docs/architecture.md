@@ -13,7 +13,6 @@ artifacts run under ajo-engine in rootless containers.
 | [src/inputs.sh](../src/inputs.sh) | Signed inputs, package lock, cache verification and root materialization |
 | [src/providers/digitalocean.sh](../src/providers/digitalocean.sh) | Image assembly, guest installation and root inspection |
 | [src/guest](../src/guest) | Installed host programs and configuration |
-| [src/release.sh](../src/release.sh) | Release signing and trust-chain verification |
 | [src/measure.sh](../src/measure.sh) | Read-only host measurements |
 | [packages/admin](../packages/admin/README.md) | Administration App |
 | [packages/admin-host](../packages/admin-host/README.md) | Admin host capability adapter |
@@ -57,9 +56,6 @@ share the command's validated context; sourcing them does not start an operation
 | [inputs/cache.sh](../src/inputs/cache.sh) | Verified blobs, signatures and base extraction |
 | [inputs/root.sh](../src/inputs/root.sh) | Offline package materialization and installed-state verification |
 | [inputs/lock.sh](../src/inputs/lock.sh) | Networked resolution and lock publication |
-| [release/files.sh](../src/release/files.sh) | Stable snapshots, path policy and create-only publication |
-| [release/trust.sh](../src/release/trust.sh) | Trust grammar, generations, key transitions and history |
-| [release/envelope.sh](../src/release/envelope.sh) | Release envelopes, artifact binding and signature operations |
 
 ### Guest programs
 

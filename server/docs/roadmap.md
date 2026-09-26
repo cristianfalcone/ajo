@@ -25,7 +25,7 @@ dependencies below do not authorize implementation, publication or cloud changes
 | App deployment | SSH or App-scoped HTTPS deployment, named versions, readiness, rollback and interrupted-result observation; production, staging and previews derived from branches. See [deployment](../packages/ajo-kit-server/README.md). |
 | Administration | Passkeys, invitations, scoped team access, App controls, logs, live projections, mail alerts and security-update feedback. See [admin](../packages/admin/README.md). |
 | Backup mechanisms | Local App archives, encrypted coordinator units, remote readback, generation retention, restore proofs and recovery-kit primitives. See [backup](../packages/backup/README.md). |
-| Release mechanisms | Signing, trust generations, key transitions and verification exist in [release tooling](../src/release.sh); durable release identities and distribution are not established. |
+| Release mechanisms | No signing mechanism: the builder's checksums and manifest are integrity data, not a signature. Published, signed HostImages are future work. |
 
 Do not reopen staging/previews, basic access control, alerting, the backup
 coordinator or retention as unimplemented features. Their remaining product and
@@ -37,7 +37,7 @@ operational gaps are narrower than their original design phases.
 | --- | --- | --- |
 | Deployment for external developers and CI | Partial | Revocable, scoped deployment tokens work end to end without the operator's SSH key; failed uploads/deployments cannot escape scope or report success. See the sequence below. |
 | Operational backup and recovery | Partial | A packaged coordinator is deployed with real Apps; a complete host-loss drill verifies data, identities and recovery from the off-host kit. Measure the protection window and restore time. |
-| Release for other operators | Partial | Durable signing identity and recovery procedure, distributed verified artifacts, and an independent consumer reproducing the supported install/deploy path. Test keys are not release identities. |
+| Release for other operators | Planned | Signed HostImages published as releases (a simple `ssh-keygen -Y` signature), a durable signing identity and recovery procedure, and an independent consumer reproducing the supported install/deploy path. |
 | Host provisioning | Planned | A supported, repeatable path to import an image and provision a host; automate the currently manual provider/DNS steps only within an explicit scope. |
 | Safe host replacement | Planned | Restore a candidate host, validate it, switch traffic safely and exercise rollback without losing or duplicating writes. Requires complete recovery evidence first. App image rollback does not roll back data or migrations. |
 | Per-App secret management | Implemented and deployed | Owner administration and its host protocol passed source, browser, native engine and canonical gates, including real-Podman replacement, rollback, interrupted recovery and reboot. The accepted admin artifact is deployed publicly; running image identities, readiness and private environment metadata were verified. |

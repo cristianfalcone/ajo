@@ -104,7 +104,7 @@ a private work directory removed on exit.
 
 Guest programs are real shell files and are linted individually. Source snapshot
 tests reject altered, missing and symlinked inputs. Input tests invoke the real
-lock validator, and release tests exercise the public signing/trust commands.
+lock validator.
 Keep new image inputs in src/providers/digitalocean.sources; undeclared files do
 not travel into the private build snapshot.
 

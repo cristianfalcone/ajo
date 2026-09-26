@@ -121,8 +121,7 @@ printf executed > "$work/executed"
 exit 0
 EOF
 for pair in image.sh:providers/digitalocean.sh image.sh:source.sh \
-	inputs.sh:inputs/common.sh inputs.sh:inputs/cache.sh \
-	release.sh:release/files.sh release.sh:release/trust.sh; do
+	inputs.sh:inputs/common.sh inputs.sh:inputs/cache.sh; do
 	entry=${pair%%:*}
 	module=$fixture/src/${pair#*:}
 	cp "$module" "$work/module.original"
@@ -139,7 +138,7 @@ for pair in image.sh:providers/digitalocean.sh image.sh:source.sh \
 done
 printf '[ajo] dispatchers reject symlinked code before module execution\n'
 
-for pair in image.sh:providers inputs.sh:inputs release.sh:release; do
+for pair in image.sh:providers inputs.sh:inputs; do
 	entry=${pair%%:*}
 	directory=$fixture/src/${pair#*:}
 	mv "$directory" "$fixture/modules.original"
