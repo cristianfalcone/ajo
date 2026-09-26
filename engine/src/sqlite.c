@@ -344,12 +344,13 @@ static JSValue ajo_statement_iterate(JSContext *ctx, JSValueConst this_value, in
 	iterator->statement = statement; iterator->statement_value = JS_DupValue(ctx, this_value); statement->iterator = iterator; return object;
 }
 static JSValue ajo_statement_finalize(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv) {
-	AjoSqliteStatement *statement = JS_GetOpaque2(ctx, this_value, ajo_sqlite_statement_class); AjoSqliteDatabase *database; int code;
+	AjoSqliteStatement *statement = JS_GetOpaque2(ctx, this_value, ajo_sqlite_statement_class); AjoSqliteDatabase *database; JSValue result; int code;
 	(void)argc; (void)argv; if (!statement) { return JS_EXCEPTION; }
 	if (!statement->handle) { return JS_UNDEFINED; }
 	database = statement->database; code = ajo_statement_native_finalize(statement);
-	JS_FreeValue(ctx, statement->database_value); statement->database_value = JS_UNDEFINED;
-	return code == SQLITE_OK ? JS_UNDEFINED : ajo_sqlite_error(ctx, database->handle, code);
+	/* Releasing database_value can run the database finalizer, so the error is read first. */
+	result = code == SQLITE_OK ? JS_UNDEFINED : ajo_sqlite_error(ctx, database->handle, code);
+	JS_FreeValue(ctx, statement->database_value); statement->database_value = JS_UNDEFINED; return result;
 }
 static JSValue ajo_database_close(JSContext *ctx, JSValueConst this_value, int argc, JSValueConst *argv) {
 	AjoSqliteDatabase *database = JS_GetOpaque2(ctx, this_value, ajo_sqlite_database_class); int code, failed = 0;

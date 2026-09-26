@@ -28,6 +28,7 @@ typedef struct {
 static int ajo_psa_initialized;
 
 static void ajo_verify_bytes_free(JSContext *ctx, AjoVerifyBytes *bytes) {
+	if (bytes->owned) { ajo_wipe(bytes->owned, bytes->length); }
 	free(bytes->owned); JS_FreeValue(ctx, bytes->value); bytes->value = JS_UNDEFINED;
 }
 static int ajo_base64url_value(unsigned char byte) {
@@ -48,6 +49,8 @@ static int ajo_verify_base64url(JSContext *ctx, const char *name, const char *te
 	if (value) { goto invalid; }
 	bytes->data = bytes->owned; bytes->length = target; return 0;
 invalid:
+	/* The decoded length is not committed yet, so the whole allocation is wiped. */
+	if (bytes->owned) { ajo_wipe(bytes->owned, size * 3 / 4 + 1); }
 	free(bytes->owned); bytes->owned = NULL; JS_ThrowTypeError(ctx, "key.%s must be canonical unpadded base64url", name); return -1;
 }
 static int ajo_verify_property(JSContext *ctx, JSValueConst key, const char *name, AjoVerifyBytes *bytes) {
@@ -351,6 +354,5 @@ JSValue ajo_sign_message(JSContext *ctx, JSValueConst this_value, int argc,
 	result = JS_NewUint8ArrayCopy(ctx, signature, sizeof(signature));
 done:
 	ajo_wipe(signature, sizeof(signature));
-	if (seed.owned) { ajo_wipe(seed.owned, seed.length); }
 	ajo_verify_bytes_free(ctx, &seed); ajo_verify_bytes_free(ctx, &public_key); return result;
 }

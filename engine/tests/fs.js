@@ -5,6 +5,8 @@ import {
 	writeBytesAtomic, writeBytesCreate
 } from 'runtime:fs'
 import open from 'runtime:sqlite'
+import { ageEncryptFile } from 'runtime:crypto'
+import { files } from 'runtime:http'
 
 const [root, outside, oversized, textHash, binaryHash, oversizedHash, byteLimitText] = app.argv
 const byteLimit = Number(byteLimitText)
@@ -239,6 +241,24 @@ console.log('pages-integrity',
 	rejectsExactly(() => applyPages(otherBase, singleDelta, mismatch),
 		'page delta parent hash mismatch'),
 	rejects(() => stat(mismatch), 'cannot resolve filesystem path'),
+)
+
+// Opening a FIFO without O_NONBLOCK would block the whole loop until a writer
+// appears; every input open instead reaches its regular-file check.
+const fifo = `${root}/fifo`
+const recipient = 'age1zvkyg2lqzraa2lnjvqej32nkuu0ues2s82hzrye869xeexvn73equnujwj'
+console.log('fifo',
+	files(root)({ method: 'GET', path: '/fifo', headers: {} }) === null,
+	rejectsExactly(() => diffPages(fifo, pageSame, `${root}/fifo.delta`),
+		'old database must be a regular SQLite database'),
+	rejectsExactly(() => diffPages(pageBase, fifo, `${root}/fifo.delta`),
+		'new database must be a regular SQLite database'),
+	rejectsExactly(() => applyPages(fifo, sameDelta, `${root}/fifo-applied.db`),
+		'old database must be a regular SQLite database'),
+	rejectsExactly(() => applyPages(pageBase, fifo, `${root}/fifo-applied.db`),
+		'page delta must be a regular file with a complete header'),
+	rejectsExactly(() => ageEncryptFile(recipient, fifo, `${root}/fifo.age`),
+		'age input path must name a regular file'),
 )
 
 await new Promise((resolve, reject) => {

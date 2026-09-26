@@ -49,7 +49,9 @@ static int ajo_crypto_bytes(JSContext *ctx, JSValueConst value, const char *name
 	if (JS_GetTypedArrayType(value) != JS_TYPED_ARRAY_UINT8) { JS_ThrowTypeError(ctx, "%s must be a Uint8Array or string", name); return -1; }
 	bytes->data = JS_GetUint8Array(ctx, &bytes->length, value); return bytes->data ? 0 : -1;
 }
-static void ajo_crypto_bytes_free(JSContext *ctx, AjoCryptoBytes *bytes) { (void)ctx; free(bytes->owned); }
+static void ajo_crypto_bytes_free(JSContext *ctx, AjoCryptoBytes *bytes) {
+	(void)ctx; if (bytes->owned) { ajo_wipe(bytes->owned, bytes->length); } free(bytes->owned);
+}
 static int ajo_crypto_algorithm(JSContext *ctx, JSValueConst value) {
 	const char *name; size_t length; int valid;
 	if (!JS_IsString(value)) { JS_ThrowTypeError(ctx, "hash algorithm must be sha256"); return -1; }

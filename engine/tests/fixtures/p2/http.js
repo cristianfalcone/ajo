@@ -15,6 +15,9 @@ if (refused.some(result => !result)) {
 }
 console.log('static-confine', refused.every(Boolean))
 
+// The app names chunked framing in both spellings; the host alone frames the response.
+const chunked = { 'Transfer-Encoding': 'chunked', 'transfer-encoding': 'chunked' }
+
 const server = serve({ port: 8123, host: '127.0.0.1' }, async request => {
 	if (request.path === '/echo') {
 		const body = await request.body(65536)
@@ -65,6 +68,13 @@ const server = serve({ port: 8123, host: '127.0.0.1' }, async request => {
 		} } }
 	}
 	if (request.path === '/head-me') return { body: 'hello head' }
+	if (request.path === '/chunked') return { headers: chunked, body: '0\r\n\r\n' }
+	if (request.path === '/chunked-204') return { status: 204, headers: chunked }
+	if (request.path === '/chunked-304') return { status: 304, headers: chunked }
+	if (request.path === '/chunked-events') return { headers: chunked, sse(writer) {
+		writer.send('data: framed\n\n')
+		writer.close()
+	} }
 	if (request.path === '/events') return { sse(writer) {
 		let event = 0
 		const timer = setInterval(() => {

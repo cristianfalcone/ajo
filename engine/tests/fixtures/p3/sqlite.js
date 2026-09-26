@@ -209,4 +209,19 @@ if (app.argv[0] === 'verify') {
 		returned.done === true && returned.value === undefined,
 		returnedNext.done === true && returnedNext.value === undefined)
 	edge.close()
+	// The statement holds the last database reference, and finalize reports the
+	// deferred foreign key failure of the autocommit it ends.
+	let owner = open(app.data + '/finalize.db')
+	owner.exec('PRAGMA foreign_keys=ON; CREATE TABLE p(id INTEGER PRIMARY KEY); CREATE TABLE c(id INTEGER PRIMARY KEY, p INTEGER REFERENCES p(id) DEFERRABLE INITIALLY DEFERRED)')
+	const orphan = owner.prepare('INSERT INTO c(p) VALUES (9) RETURNING id')
+	owner = null
+	// A live iterator keeps the statement mid-run; a dropped one would reset it first.
+	const pending = orphan.iterate()
+	const inserted = pending.next()
+	let deferred = false
+	try { orphan.finalize() } catch (error) {
+		deferred = error.code === 19 && error.extendedCode === 787 &&
+			error.message === 'FOREIGN KEY constraint failed'
+	}
+	console.log('22', inserted.done === false, deferred)
 }

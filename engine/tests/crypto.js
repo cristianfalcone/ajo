@@ -133,3 +133,15 @@ const surrogateHash = '05087813392efc16fe8ff448920c6328e53af865df39419436659d9ff
 const surrogateDigest = sha256('a\uD800b').toHex()
 console.log('20', surrogateDigest.length > 0 && surrogateHash.length > 0 &&
 	surrogateDigest === surrogateHash)
+
+// String secrets are copied natively and wiped on release; outputs are unchanged.
+const jefeHmac = '5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843'
+const encodedSeed = 'nWGxne_9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2A'
+let truncated = false
+try { sign({ ...vectorPrivate, d: encodedSeed.slice(0, -1) }, message) } catch (error) {
+	truncated = error instanceof TypeError && error.message === 'key.d must be canonical unpadded base64url'
+}
+console.log('21', hmacSha256('Jefe', 'what do ya want for nothing?').toHex() === jefeHmac,
+	createHmac('sha256', 'Jefe').update('what do ya want ').update('for nothing?').digest().toHex() === jefeHmac,
+	sign({ ...vectorPrivate, d: encodedSeed }, new Uint8Array(0)).toHex() === expectedSignature,
+	truncated)

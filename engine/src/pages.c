@@ -218,8 +218,8 @@ JSValue ajo_diff_pages(JSContext *ctx, JSValueConst this_value, int argc,
 	if (ajo_fs_path_value(ctx, argv[0], "old database path", &old_path) < 0 ||
 		ajo_fs_path_value(ctx, argv[1], "new database path", &new_path) < 0 ||
 		ajo_fs_path_value(ctx, argv[2], "delta path", &delta_path) < 0) { goto done; }
-	old_fd = ajo_fs_open_authorized(ctx, old_path, O_RDONLY);
-	new_fd = ajo_fs_open_authorized(ctx, new_path, O_RDONLY);
+	old_fd = ajo_fs_open_authorized(ctx, old_path, O_RDONLY | O_NONBLOCK);
+	new_fd = ajo_fs_open_authorized(ctx, new_path, O_RDONLY | O_NONBLOCK);
 	if (old_fd < 0 || new_fd < 0 ||
 		ajo_pages_database(ctx, old_fd, "old database", &old_database) < 0 ||
 		ajo_pages_database(ctx, new_fd, "new database", &new_database) < 0) { goto done; }
@@ -288,8 +288,8 @@ JSValue ajo_apply_pages(JSContext *ctx, JSValueConst this_value, int argc,
 	if (ajo_fs_path_value(ctx, argv[0], "old database path", &old_path) < 0 ||
 		ajo_fs_path_value(ctx, argv[1], "delta path", &delta_path) < 0 ||
 		ajo_fs_path_value(ctx, argv[2], "output database path", &output_path) < 0) { goto done; }
-	old_fd = ajo_fs_open_authorized(ctx, old_path, O_RDONLY);
-	delta_fd = ajo_fs_open_authorized(ctx, delta_path, O_RDONLY);
+	old_fd = ajo_fs_open_authorized(ctx, old_path, O_RDONLY | O_NONBLOCK);
+	delta_fd = ajo_fs_open_authorized(ctx, delta_path, O_RDONLY | O_NONBLOCK);
 	if (old_fd < 0 || delta_fd < 0 ||
 		ajo_pages_database(ctx, old_fd, "old database", &old_database) < 0) { goto done; }
 	if (fstat(delta_fd, &delta_metadata) < 0) {

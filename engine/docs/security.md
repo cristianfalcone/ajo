@@ -26,7 +26,9 @@ ajo-server and remain necessary.
   every request/redirect hop. Non-global destinations are refused; framing and
   hop-by-hop request headers are transport-owned. TLS verifies peers using
   the configured CA store. Deadlines use native timers.
-- **HTTP and lifecycle:** bounded request/response handling, connection budgets,
+- **HTTP and lifecycle:** bounded request/response handling (head size and
+  header count), host-owned response framing (only the host writes
+  `Content-Length`, `Transfer-Encoding` and `Connection`), connection budgets,
   descriptor-exhaustion handling and stale-event protection. SSE has its own
   lifetime. Unhandled rejections fail the process; shutdown is deadline-bounded.
 - **IPC:** exact declared FIFO path, nonblocking/no-follow open, FIFO check and

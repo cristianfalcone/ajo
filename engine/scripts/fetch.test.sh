@@ -17,8 +17,9 @@ ip address add "$PUBLIC/32" dev lo || { echo '[ajo] [error] cannot assign isolat
 TEMP=$(mktemp -d /tmp/ajo-fetch.XXXXXX)
 TLS_PID=
 CHUNK_PID=
+PROXY_PID=
 cleanup() {
-	for PID in "$TLS_PID" "$CHUNK_PID"; do
+	for PID in "$TLS_PID" "$CHUNK_PID" "$PROXY_PID"; do
 		if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then
 			if kill "$PID" 2>/dev/null; then if wait "$PID" 2>/dev/null; then :; fi; fi
 		fi
@@ -95,7 +96,7 @@ check "$TEMP/bad.out" "$TEMP/bad.expected" "$TEMP/bad.err" 'untrusted TLS'
 printf 'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n6\r\nhello \r\n5\r\nworld\r\n0\r\n\r\n' > "$TEMP/chunk.response"
 if nc -h 2>&1 | grep -q -- '-p PORT'; then NC_PORT=1; else NC_PORT=0; fi
 (
-	for _ in 1 2; do
+	for _ in 1 2 3; do
 		if [ "$NC_PORT" -eq 1 ]; then nc -l -p 18946 < "$TEMP/chunk.response"
 		else nc -l 18946 < "$TEMP/chunk.response"
 		fi
@@ -106,6 +107,17 @@ sleep 0.1
 timeout 15 "$WORK/bin/ajo-engine" "$TRANSPORT" chunked > "$TEMP/chunk.out" 2> "$TEMP/chunk.err" || fail 'chunked run failed'
 printf 'chunked hello world\n' > "$TEMP/chunk.expected"
 check "$TEMP/chunk.out" "$TEMP/chunk.expected" "$TEMP/chunk.err" 'chunked response'
+timeout 15 "$WORK/bin/ajo-engine" "$TRANSPORT" proxy > "$TEMP/proxy.out" 2> "$TEMP/proxy.err" & PROXY_PID=$!
+wait_port 18947
+printf 'GET / HTTP/1.1\r\nHost: a\r\n\r\n' | nc -w 5 "$PUBLIC" 18947 > "$TEMP/proxy.raw" || fail 'proxy request failed'
+if ! wait "$PROXY_PID"; then fail 'proxy run failed'; fi
+PROXY_PID=
+printf 'proxy listening\n' > "$TEMP/proxy.expected"
+check "$TEMP/proxy.out" "$TEMP/proxy.expected" "$TEMP/proxy.err" 'proxy'
+# The upstream's chunked framing is not replayed onto the unchunked body.
+printf 'HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 11\r\n\r\nhello world' > "$TEMP/proxy.raw-expected"
+[ -s "$TEMP/proxy.raw" ] || fail 'proxy response was empty'
+cmp -s "$TEMP/proxy.raw-expected" "$TEMP/proxy.raw" || fail 'proxy response framing deviated'
 if ! wait "$CHUNK_PID"; then fail 'chunked server failed'; fi
 CHUNK_PID=
 echo '[ajo] fetch tests passed'

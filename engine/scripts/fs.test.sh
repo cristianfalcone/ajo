@@ -43,6 +43,7 @@ printf '\000\001\376\377' > "$TEMP/created.expected"
 printf '%s\n' 'outside' > "$OUTSIDE/secret.txt"
 dd if=/dev/zero of="$ROOT/oversized.txt" bs=1024 count=$((BYTE_LIMIT / 1024 + 1)) 2>/dev/null
 ln -s "$OUTSIDE" "$ROOT/link"
+mkfifo "$ROOT/fifo"
 ln -s "$ROOT/input.txt" "$ROOT/remove-link"
 for NAME in zeta alpha Beta; do
 	: > "$ROOT/listing/$NAME"
@@ -75,7 +76,8 @@ TEXT_HASH=$(sha256sum "$ROOT/input.txt" | awk '{ print $1 }')
 BINARY_HASH=$(sha256sum "$ROOT/binary.dat" | awk '{ print $1 }')
 OVERSIZED_HASH=$(sha256sum "$ROOT/oversized.txt" | awk '{ print $1 }')
 [ -n "$TEXT_HASH" ] && [ -n "$BINARY_HASH" ] && [ -n "$OVERSIZED_HASH" ] || fail 'fixture hashes were empty'
-if ! "$WORK/bin/ajo-engine" "$ARTIFACT" "$ROOT" "$OUTSIDE" \
+# The engine holds SIGTERM for its loop, so a blocked open is only cut by KILL.
+if ! timeout -s KILL 60 "$WORK/bin/ajo-engine" "$ARTIFACT" "$ROOT" "$OUTSIDE" \
 	"$ROOT/oversized.txt" "$TEXT_HASH" "$BINARY_HASH" "$OVERSIZED_HASH" \
 	"$BYTE_LIMIT" > "$TEMP/stdout" 2> "$TEMP/stderr"; then
 	cat "$TEMP/stderr" >&2
@@ -103,6 +105,7 @@ printf '%s\n' \
 	'pages-single true true true' \
 	'pages-size true true true true' \
 	'pages-integrity true true true true true' \
+	'fifo true true true true true true' \
 	'watch true true' > "$TEMP/expected"
 [ -s "$TEMP/stdout" ] && [ -s "$TEMP/expected" ] || fail 'fixture output was empty'
 cmp -s "$TEMP/expected" "$TEMP/stdout" || fail 'fixture stdout mismatch'

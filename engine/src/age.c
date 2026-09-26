@@ -453,7 +453,7 @@ JSValue ajo_age_encrypt_file(JSContext *ctx, JSValueConst this_value, int argc,
 		JS_ThrowTypeError(ctx, "age recipient must be a canonical X25519 recipient"); goto done;
 	}
 	if (ajo_age_selftest(ctx) < 0) { goto done; }
-	input = ajo_fs_open_authorized(ctx, input_path, O_RDONLY); if (input < 0) { goto done; }
+	input = ajo_fs_open_authorized(ctx, input_path, O_RDONLY | O_NONBLOCK); if (input < 0) { goto done; }
 	if (fstat(input, &before) < 0) {
 		JS_ThrowInternalError(ctx, "cannot inspect age input: %s", strerror(errno)); goto done;
 	}

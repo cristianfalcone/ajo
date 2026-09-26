@@ -116,7 +116,7 @@ static JSValue ajo_static_request(JSContext *ctx, JSValueConst this_value, int a
 	candidate = malloc(strlen(root) + strlen(relative) + 2); if (!candidate) goto memory; sprintf(candidate, "%s/%s", root, relative);
 	resolved = realpath(candidate, NULL); if (!resolved) goto done; root_length = strlen(root);
 	if (!ajo_fs_within(root, root_length, resolved)) goto done;
-	fd = ajo_fs_open_static_authorized(ctx, resolved, O_RDONLY); if (fd < 0) goto exception;
+	fd = ajo_fs_open_static_authorized(ctx, resolved, O_RDONLY | O_NONBLOCK); if (fd < 0) goto exception;
 	opened = ajo_static_fd_path(fd); if (!opened || !ajo_fs_within(root, root_length, opened)) goto done;
 	free(resolved); resolved = opened; opened = NULL;
 	if (fstat(fd, &status) || !S_ISREG(status.st_mode) || status.st_size < 0) goto done;

@@ -19,6 +19,7 @@
 #include "loop.h"
 #include "modules.h"
 #define AJO_HTTP_HEAD_CAP 16384
+#define AJO_HTTP_HEADER_CAP 100
 #define AJO_HTTP_CHUNK_LINE_CAP 8192
 #define AJO_HTTP_DRAIN_CAP (1024 * 1024)
 #define AJO_HTTP_SSE_CAP (256 * 1024)
@@ -372,7 +373,7 @@ static int ajo_response(AjoHttpConnection *connection, JSValueConst response) { 
 			int reserved, is_connection;
 			if (!name) goto failed;
 			value = JS_GetProperty(ctx, headers, properties[index].atom);
-			is_connection = !strcasecmp(name, "connection"); reserved = !strcasecmp(name, "content-length") || is_connection || (stream &&
+			is_connection = !strcasecmp(name, "connection"); reserved = !strcasecmp(name, "content-length") || !strcasecmp(name, "transfer-encoding") || is_connection || (stream &&
 				(!strcasecmp(name, "content-type") || !strcasecmp(name, "cache-control") || !strcasecmp(name, "x-accel-buffering")));
 			if (!ajo_token(name) || JS_IsException(value) || ajo_header_line(connection, &output, name, value,
 				!reserved, is_connection) < 0) { JS_FreeValue(ctx, value); JS_FreeCString(ctx, name); goto failed; }
@@ -442,7 +443,7 @@ static JSValue ajo_headers_object(JSContext *ctx, AjoHeader *headers, size_t cou
 	if (JS_IsException(object)) return object;
 	for (index = 0; index < count; index++) {
 		JSValue value; uint32_t repeated = 0, at = 0;
-		for (scan = 0; scan < index; scan++) if (!strcmp(headers[index].name, headers[scan].name)) repeated++;
+		for (scan = 0; scan < index; scan++) if (!strcmp(headers[index].name, headers[scan].name)) { repeated = 1; break; }
 		if (repeated) continue;
 		for (scan = index; scan < count; scan++) if (!strcmp(headers[index].name, headers[scan].name)) at++;
 		if (at == 1) value = JS_NewString(ctx, headers[index].value);
@@ -491,6 +492,7 @@ static int ajo_parse_head(AjoHttpConnection *connection) {
 		for (space = cursor; *space; space++) { if (*space >= 'A' && *space <= 'Z') *space += 'a' - 'A'; if (!ajo_token_char((unsigned char)*space)) goto malformed; }
 		while (*colon == ' ' || *colon == '\t') { colon++; } space = colon + strlen(colon); while (space > colon && (space[-1] == ' ' || space[-1] == '\t')) { *--space = 0; }
 		for (space = colon; *space; space++) if (((unsigned char)*space < 32 && *space != '\t') || *space == 127) goto malformed;
+		if (count == AJO_HTTP_HEADER_CAP) { free(headers); return ajo_hard_error(connection, 431); }
 		{ AjoHeader *grown = realloc(headers, (count + 1) * sizeof(*headers)); if (!grown) { goto memory; } headers = grown; headers[count++] = (AjoHeader){cursor, colon}; }
 		if (!strcmp(cursor, "content-length")) { if (content_length++ || ajo_decimal(colon, &connection->body_expected) < 0) goto malformed; }
 		else if (!strcmp(cursor, "transfer-encoding")) { if (transfer++ || strcasecmp(colon, "chunked")) goto malformed; }

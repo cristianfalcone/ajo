@@ -120,6 +120,36 @@ printf 'GET /echo HTTP/1.1\r\n\r\n' | nc -w 5 127.0.0.1 8123 > "$TEMP/raw" || fa
 head -1 "$TEMP/raw" | grep -q '^HTTP/1.1 400 ' || fail 'request without Host was not refused'
 printf 'GET /echo HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n' | nc -w 5 127.0.0.1 8123 > "$TEMP/raw" || fail 'raw dual-Host request failed'
 head -1 "$TEMP/raw" | grep -q '^HTTP/1.1 400 ' || fail 'request with two Host headers was not refused'
+HEADER_CAP=$(awk '
+	/^#define AJO_HTTP_HEADER_CAP / {
+		if (++matches != 1 || NF != 3 || $3 !~ /^[0-9]+$/) { exit 1 }
+		print $3
+	}
+	END { if (matches != 1) { exit 1 } }
+' "$REPO/src/http.c") || fail 'cannot read the header count cap'
+[ -n "$HEADER_CAP" ] || fail 'header count cap was empty'
+# Host and Connection count toward the cap; the rest are filler lines.
+headers() { INDEX=3; while [ "$INDEX" -le "$1" ]; do printf 'X-Filler-%s: 1\r\n' "$INDEX"; INDEX=$((INDEX + 1)); done; }
+{ printf 'GET /echo HTTP/1.1\r\nHost: a\r\nConnection: close\r\n'; headers "$HEADER_CAP"; printf '\r\n'; } |
+	nc -w 5 127.0.0.1 8123 > "$TEMP/raw" || fail 'raw request at the header cap failed'
+head -1 "$TEMP/raw" | grep -q '^HTTP/1.1 200 ' || fail 'request at the header cap was not served'
+{ printf 'GET /echo HTTP/1.1\r\nHost: a\r\nConnection: close\r\n'; headers $((HEADER_CAP + 1)); printf '\r\n'; } |
+	nc -w 5 127.0.0.1 8123 > "$TEMP/raw" || fail 'raw request above the header cap failed'
+head -1 "$TEMP/raw" | grep -q '^HTTP/1.1 431 ' || fail 'request above the header cap was not refused with 431'
+# The app's Transfer-Encoding never reaches the wire: each response carries
+# only the host's framing (Content-Length, none, or a close-delimited stream).
+framed() {
+	printf '%s %s HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n' "$1" "$2" | nc -w 5 127.0.0.1 8123 > "$TEMP/raw" ||
+		fail "raw $1 $2 request failed"
+	printf '%b' "$3" > "$TEMP/raw-expected"
+	[ -s "$TEMP/raw" ] && [ -s "$TEMP/raw-expected" ] || fail "raw $1 $2 response was empty"
+	cmp -s "$TEMP/raw-expected" "$TEMP/raw" || fail "$1 $2 response framing deviated"
+}
+framed GET /chunked 'HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 5\r\n\r\n0\r\n\r\n'
+framed HEAD /chunked 'HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 5\r\n\r\n'
+framed GET /chunked-204 'HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n'
+framed GET /chunked-304 'HTTP/1.1 304 Not Modified\r\nConnection: close\r\n\r\n'
+framed GET /chunked-events 'HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nX-Accel-Buffering: no\r\n\r\ndata: framed\n\n'
 request -sS -N -D "$TEMP/head" -o "$TEMP/body" "$URL/events" || fail 'SSE request failed'
 printf 'data: 1\n\ndata: 2\n\ndata: 3\n\n' > "$TEMP/expected"
 equal "$(wc -c < "$TEMP/body" | tr -d ' ')" 27 'SSE body length'; cmp -s "$TEMP/body" "$TEMP/expected" || fail 'SSE event body'
