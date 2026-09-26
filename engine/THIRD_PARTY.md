@@ -34,4 +34,5 @@ attributions are informational and do not add restrictions. The GCC arithmetic
 header's explicit permission covers its compiled contribution.
 
 The compiler contains only the first four table entries; the runtime contains
-all entries. Package-specific copies omit components absent from that binary.
+all entries. The ajo-engine package ships this file; the ajo-engine-compiler
+package ships a copy that omits the components absent from its binary.

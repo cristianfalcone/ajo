@@ -133,8 +133,11 @@ def pack(release, build, output):
         contents = {"bin/" + name: files[name], "PIN": files["PIN"], "LICENSE": files["LICENSE"]}
         for notice in COMMON + (ENGINE if name == "ajo-engine" else ()):
             contents["licenses/" + notice] = files["licenses/" + notice]
-        for item in ("package.json", "README.md", "THIRD_PARTY.md"):
+        for item in ("package.json", "README.md"):
             contents[item] = (package / item).read_bytes()
+        # The runtime links every component, so it ships the release's full notice.
+        contents["THIRD_PARTY.md"] = (files["THIRD_PARTY.md"] if name == "ajo-engine"
+                                      else (package / "THIRD_PARTY.md").read_bytes())
         provenance = {"schema": 1, "package": name, "version": metadata["version"], "pin": pin,
                       "source": source, "releaseSha256": digest(release.read_bytes()),
                       "binarySha256": digest(files[name]),

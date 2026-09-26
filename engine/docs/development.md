@@ -13,9 +13,10 @@ permit the user and network namespaces used by `bwrap`. The host's Alpine
 release and package set do not become build inputs.
 
 [`scripts/builder.lock`](../scripts/builder.lock) pins the Alpine 3.24.1
-minirootfs and all 94 APK inputs by filename/version, SHA-256, byte size and
-exact Alpine download URL. test262 uses the Git commit in the header line of
-`scripts/test262.should-pass.tsv`. Prior measurements apply only to their
+minirootfs and all 94 APK inputs. After its `ajo.builder.inputs/v1` header
+line, each row is `name sha256 size url`, tab-separated: the file name with its
+version, its SHA-256, its byte size and its exact Alpine download URL. test262
+uses the Git commit in the header line of `scripts/test262.should-pass.tsv`. Prior measurements apply only to their
 recorded inputs; rebuilding with a different lock requires fresh verification.
 
 The builder has three operations:
@@ -145,10 +146,11 @@ publisher identity or proof of reproducible builds. A successful arbitrary
 builder command alone does not establish native gate coverage: retain the full
 build and gate logs with the receipt used for release review.
 
-`tests/npm.py` exercises release rejection and the static-ELF boundary;
-`check.sh` runs it. Real npm/pnpm install tests and native execution on each
-claimed platform remain release checks. Do not count an OS/CPU override as an
-execution test on that platform. The package's public README owns the verified
+`tests/npm.py` exercises release rejection, the static-ELF boundary and each
+package's third-party notice, with `npm pack` faked; `check.sh` runs it. Real
+npm/pnpm install tests and native execution on each claimed platform remain
+release checks. Do not count an OS/CPU override as an execution test on that
+platform. The package's public README owns the verified
 platform matrix. The own-code and linked-component inventory is in
 [THIRD_PARTY.md](../THIRD_PARTY.md); do not infer licenses from aggregate APK
 metadata when changing a dependency or link recipe.
@@ -196,7 +198,7 @@ prepared dedicated environment.
 | Check | Scope |
 |---|---|
 | `tests/builder.py` | Input rejection, state ownership, tree identity and receipt behavior with isolated fixtures; real sandbox acceptance is separate |
-| `tests/npm.py` | Release member, checksum, pin and static-ELF rejection for the npm packer |
+| `tests/npm.py` | Release member, checksum, pin and static-ELF rejection for the npm packer, and the notice each package ships |
 | `surface.test.sh` | The recorded pin matches the runtime-module/export registry |
 | `*.test.sh` suites | All registered app-facing host suites, including the expected-output fixtures, manifest tampering, HTTP, bindings and lifecycle |
 | `upstream.sh` | Patched upstream release runner against `tests.conf`, then the full-parser test262 run against the recorded environment-specific error snapshot |
@@ -232,8 +234,12 @@ applicable. Never call a focused probe or a skipped check a complete gate.
   cannot implement the requirement; review upstream rebase cost.
 - Keep behavior changes separate from mechanical moves. Prefer fewer concepts
   and concrete owners to generic frameworks or compatibility scaffolding.
-- Native host code is C11 with explicit resource/JSValue ownership. Shell is
-  BusyBox ash (`ash -n`, ShellCheck in `dash` mode), with LF and executable modes.
+- Native host code is C11 with explicit resource/JSValue ownership.
+- Shell is BusyBox ash (`ash -n`, ShellCheck in `dash` mode), with LF and
+  executable modes: no arrays, `[[ ]]`, process substitution, `source`,
+  `function` or `eval`. Propagate failures explicitly (`cmd | other || fail`
+  checks only the last command), quote expansions unless splitting is intended,
+  and report errors as `[ajo] [error] ` on stderr with a non-zero exit.
 - Test observable behavior and exact failure reasons. Mutation-check new
   assertions in isolated copies, never by modifying an active shared worktree.
 - Rebuild affected targets before tests. Runtime, compiler, artifact or profile

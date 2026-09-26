@@ -33,6 +33,9 @@ registry runs them from ordinary modules.
   client/            hashed static assets (when the descriptor names them)
 ```
 
+The directory is one unit: deploy all of it, manifest included. A missing or
+altered listed file stops the runtime.
+
 Bytecode is QuickJS-NG's, version-bound: the manifest's `engine` value must
 equal the runtime's pin (`AJO_ENGINE_PIN`, e.g. `quickjs-ng-0.16.1-bc27-2`)
 or the runtime refuses startup. A pin change requires resealing. Vendor tags,
@@ -67,12 +70,25 @@ partitions the guardable feature families into `required`, `absent` and
 `uncertain` (dynamic access like `globalThis[x]` makes a family uncertain:
 honesty over optimism). It prints each uncertainty reason to stderr and,
 with `--scan <file>`, writes the per-module evidence to that file, never into
-the sealed directory. The compiler records requirements even when the
-production profile does not support them; it can successfully seal an artifact
-that cannot run on that profile. The runtime checks that the three lists cover
-each family exactly once and rejects unsupported required features before
-opening bytecode chunks. `dynamic-code` is never admitted into the parserless
-runtime.
+the sealed directory.
+
+| Family | Required when the code uses | Runtime profile |
+|---|---|---|
+| `array-from-async` | `Array.fromAsync` | supported |
+| `atomics-shared-array-buffer` | `Atomics` or `SharedArrayBuffer` | supported |
+| `disposable-stack` | `DisposableStack`, `AsyncDisposableStack` or `using` | supported |
+| `disposal-symbols` | `Symbol.dispose`, `Symbol.asyncDispose` or `using` | supported |
+| `dynamic-code` | `eval` or the `Function` constructor | never |
+| `iterator-helpers` | the `Iterator` or `AsyncIterator` global | supported |
+| `weakref-finalization-registry` | `WeakRef` or `FinalizationRegistry` | unsupported |
+
+The compiler records requirements even when the production profile does not
+support them; it can successfully seal an artifact that cannot run on that
+profile. The runtime checks that the three lists cover each family exactly once
+and rejects unsupported required features before opening bytecode chunks.
+`dynamic-code` is never admitted into the parserless runtime. An `uncertain`
+family is recorded, not rejected at load: the scan could not prove the code
+avoids it, which is not evidence that it is unused.
 
 ## Fail-closed loading
 
@@ -82,10 +98,17 @@ capability, a required feature outside the profile, an invalid/unavailable
 declared filesystem root, a missing required environment variable, an
 `AJO_DATA` that does not name a directory, or no `AJO_DATA` when
 `data.required` is set. Bytecode chunks are re-hashed at their execution read.
+Each refusal names its reason on stderr, for example:
+
+```
+[ajo] [error] artifact engine mismatch: expected quickjs-ng-0.16.1-bc27-2
+[ajo] [error] artifact requires a data root through AJO_DATA
+```
 
 IPC declarations are shape/path-validated at startup; FIFO existence, type
 and reader availability are checked when `writePipe` is called. A temporarily
-absent pipe does not itself prevent artifact startup.
+absent pipe does not itself prevent artifact startup; the write fails and the
+caller can retry.
 
 Validation precedes entry evaluation, but initialization can still fail after
 app effects begin; this is not a transaction over arbitrary startup effects.

@@ -5,25 +5,9 @@ this file records unfinished work and the conditions for reopening decisions.
 Historical experiments and deployments are evidence, not a claim about a host
 that is running today. No release date or external mutation is implied.
 
-Repository consolidation and the portable locked Alpine builder were accepted
-on 2026-09-12/13. Their scoped build, regression, conformance and consumer checks
-are complete. The [development guide](development.md) owns current commands and
-verification coverage; future work is listed below.
-
-## Implemented foundation
-
-- Parserless runtime and matching compiler; precompiled prelude; sealed
-  artifacts with capability and feature evidence.
-- Native HTTP/SSE/static, fetch/TLS, filesystem/IPC, SQLite and crypto; ajo-kit
-  integration and engine-only ajo-server admin/backup workloads.
-- Local runtime/compiler release bundle and consumer staging; module-surface
-  pin discipline. Distribution to anonymous consumers is a separate decision.
-- Source-audit hardening, server connection budgets and descriptor handling,
-  reduced epoll updates, combined static-response sends and fetch body-ownership
-  transfer. These are implemented, not remaining optimization tasks.
-
-The initial delivery phases and later measurement queue have historical
-closeouts. A completed investigation may have correctly resulted in no code.
+The runtime and compiler are implemented and published on npm as the native
+pair `ajo-engine` and `ajo-engine-compiler`. The [development guide](development.md)
+owns current commands and verification coverage; future work is listed below.
 
 ## Follow-on work
 
@@ -37,7 +21,6 @@ closeouts. A completed investigation may have correctly resulted in no code.
 | SQLite statement reuse in the kit driver | Measured candidate; needs its own cross-repo slice | App-workload benefit, bounded ownership, exclusive handles, iterator/finalize correctness and unchanged transaction behavior |
 | Ed25519 verification latency | Measured candidate; prioritize when authentication traffic makes loop stalls material | Compare a faster verifier or native-pool execution; retain strict vectors, key ownership and bounded work; prove target benefit |
 | Shared inotify instance per process | Conditional on the deployed UID/watch-density model | Confirm instance pressure, then preserve dispatch, teardown and watch-loss behavior with fewer descriptors |
-| Engine distribution channel | Owner decision at the first external consumer | Choose a channel for the reviewed matching bundle, document provenance and the full consumer workflow; publication requires separate authorization |
 | Build-host toolchain experiments | Deferred candidate, not a Bun-runtime migration | Compare ordinary ESM output against real kit artifacts, resolution, source maps and engine acceptance before adoption |
 | Parserless test262 admission | New language/app need or vendor change | Metadata-exact admission, written exclusions and zero unexpected outcomes; no mocks or broad skip rules |
 | Real upstream-tag update rehearsal | A selected upstream update | Keep vendor-verbatim, rebase narrow patches until `build.sh` applies them with zero fuzz, and run pin/reseal, conformance, sanitizer, consumer and target gates |

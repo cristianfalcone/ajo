@@ -1,18 +1,36 @@
 #!/usr/bin/env python3
 """Behavior checks for the native release-to-npm boundary; no native execution."""
+import contextlib
 import importlib.util
 import io
+import json
 from pathlib import Path
+import re
 import struct
 import tarfile
 import tempfile
+import types
 import unittest
+from unittest import mock
 
 SPEC = importlib.util.spec_from_file_location("pack_native", Path(__file__).resolve().parents[1] / "scripts/npm.py")
 PACK = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(PACK)
 PIN = "test-bytecode-contract"
 PREFIX = "ajo-engine-" + PIN + "/"
+
+
+def elf(segment=1, tag=0):
+    data = bytearray(136)
+    data[:7] = b"\x7fELF\x02\x01\x01"
+    struct.pack_into("<HH", data, 16, 3, 62)
+    struct.pack_into("<Q", data, 32, 64)
+    struct.pack_into("<HH", data, 54, 56, 1)
+    struct.pack_into("<I", data, 64, segment)
+    struct.pack_into("<Q", data, 72, 120)
+    struct.pack_into("<Q", data, 96, 16)
+    struct.pack_into("<q", data, 120, tag)
+    return data
 
 
 class Release(unittest.TestCase):
@@ -96,34 +114,60 @@ class Release(unittest.TestCase):
 
 
 class Native(unittest.TestCase):
-    def image(self, segment=1, tag=0):
-        data = bytearray(136)
-        data[:7] = b"\x7fELF\x02\x01\x01"
-        struct.pack_into("<HH", data, 16, 3, 62)
-        struct.pack_into("<Q", data, 32, 64)
-        struct.pack_into("<HH", data, 54, 56, 1)
-        struct.pack_into("<I", data, 64, segment)
-        struct.pack_into("<Q", data, 72, 120)
-        struct.pack_into("<Q", data, 96, 16)
-        struct.pack_into("<q", data, 120, tag)
-        return data
-
     def test_static_pie_admitted(self):
-        PACK.static_pie(self.image(), "tool")
+        PACK.static_pie(elf(), "tool")
 
     def test_dynamic_loader_rejected(self):
         with self.assertRaisesRegex(ValueError, "^binary requires an ELF interpreter: tool$"):
-            PACK.static_pie(self.image(3), "tool")
+            PACK.static_pie(elf(3), "tool")
 
     def test_shared_library_rejected(self):
         with self.assertRaisesRegex(ValueError, "^binary requires a shared library: tool$"):
-            PACK.static_pie(self.image(2, 1), "tool")
+            PACK.static_pie(elf(2, 1), "tool")
 
     def test_wrong_architecture_rejected(self):
-        image = self.image()
+        image = elf()
         struct.pack_into("<H", image, 18, 183)
         with self.assertRaisesRegex(ValueError, "^not a Linux x64 static PIE: tool$"):
             PACK.static_pie(image, "tool")
+
+
+class Packages(unittest.TestCase):
+    """Packs a release built from the checkout's notices, with npm pack faked."""
+
+    def test_notices_per_package(self):
+        pin = re.search(r'^#define AJO_ENGINE_PIN "([^"]+)"', (PACK.REPO / "src/artifact.h").read_text(), re.M)[1]
+        members = {name: (PACK.REPO / name).read_bytes() for name in
+                   ["LICENSE", "THIRD_PARTY.md"] + ["licenses/" + notice for notice in PACK.COMMON + PACK.ENGINE]}
+        members.update({name: bytes(elf()) + pin.encode() + b"\0" for name in PACK.NAMES})
+        members["PIN"] = (pin + "\n").encode()
+        members["SHA256SUMS"] = "".join(PACK.digest(value) + "  " + name + "\n" for name, value in members.items()).encode()
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            release = directory / "release.tar.gz"
+            with tarfile.open(release, "w:gz") as archive:
+                for name, value in members.items():
+                    item = tarfile.TarInfo("ajo-engine-" + pin + "/" + name)
+                    item.size = len(value)
+                    archive.addfile(item, io.BytesIO(value))
+
+            def npm(command, cwd, **options):
+                name = json.loads((cwd / "package.json").read_text())["name"]
+                tarball = Path(command[-1]) / (name + ".tgz")
+                with tarfile.open(tarball, "w:gz") as archive:
+                    for path in sorted(cwd.rglob("*")):
+                        if path.is_file():
+                            archive.add(path, "package/" + path.relative_to(cwd).as_posix())
+                return types.SimpleNamespace(stdout=json.dumps({name: {"filename": tarball.name, "integrity": "test"}}))
+
+            with mock.patch.object(PACK, "receipt", return_value={}), \
+                    mock.patch.object(PACK.subprocess, "run", npm), contextlib.redirect_stdout(io.StringIO()):
+                PACK.pack(release, directory / "receipt", directory / "npm")
+            runtime = (directory / "npm/ajo-engine/THIRD_PARTY.md").read_bytes()
+            compiler = (directory / "npm/ajo-engine-compiler/THIRD_PARTY.md").read_bytes()
+            self.assertTrue(runtime and compiler)
+            self.assertEqual(runtime, members["THIRD_PARTY.md"])
+            self.assertEqual(compiler, (PACK.REPO / "packages/ajo-engine-compiler/THIRD_PARTY.md").read_bytes())
 
 
 if __name__ == "__main__":

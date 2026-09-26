@@ -8,11 +8,13 @@ Two deliverables from one tree:
 
 - `ajo-engine` — the production runtime: parserless QuickJS-NG core, an epoll
   host reactor, and the narrow capability surface ajo-kit apps need
-  (HTTP/SSE/static, SQLite, crypto, fetch). A static musl binary shipped as a
-  digest-pinned OCI base image.
+  (HTTP/SSE/static, SQLite, crypto, fetch).
 - `ajo-engine-compiler` — the build-host toolchain: compiles an ajo-kit app
-  into a sealed, precompiled bytecode artifact the runtime loads. A static musl
-  executable usable on the verified Linux x64 platforms.
+  into a sealed, precompiled bytecode artifact the runtime loads.
+
+Both are static musl executables for Linux x64, delivered as the npm packages
+`ajo-engine` and `ajo-engine-compiler`. ajo-server builds its OCI base image
+from the same runtime.
 
 Node is a development/build/test host, not an alternative production runtime.
 This is not a general-purpose Node replacement. Production executes sealed
