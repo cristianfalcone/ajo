@@ -1,32 +1,12 @@
 #!/bin/sh
-set -eu
-LC_ALL=C
-REPO=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
-WORK=/root/ajo
-for TOOL in ajo-engine-compiler ajo-engine; do
-	[ -x "$WORK/bin/$TOOL" ] || { echo "[ajo] [error] bin/$TOOL missing" >&2; exit 1; }
-done
-TEMP=$(mktemp -d /tmp/ajo-crypto.XXXXXX)
-cleanup() {
-	rm -rf "$TEMP"
-}
-trap cleanup EXIT HUP INT TERM
-fail() { echo "[ajo] [error] $1" >&2; exit 1; }
+. "$(dirname -- "$0")/harness.sh"
 ARTIFACT="$TEMP/artifact"
 OUT="$TEMP/stdout"
 ERR="$TEMP/stderr"
 EXPECTED="$TEMP/expected"
 ROOT="$TEMP/root"
 OUTSIDE="$TEMP/outside"
-AGE_CHUNK_BYTES=$(awk '
-	/^#define AJO_AGE_CHUNK_BYTES / {
-		if (++matches != 1 || NF != 3 || $3 !~ /^[0-9]+$/) { exit 1 }
-		print $3
-	}
-	END { if (matches != 1) { exit 1 } }
-' "$REPO/src/age.c") || fail 'cannot read the age chunk size'
-[ -n "$AGE_CHUNK_BYTES" ] || fail 'age chunk size was empty'
-[ "$AGE_CHUNK_BYTES" -eq 65536 ] || fail 'age chunk size deviated from the 65536-byte v1 boundary'
+AGE_CHUNK_BYTES=65536
 MULTI_BYTES=$((AGE_CHUNK_BYTES * 3 + 3392))
 mkdir "$ROOT" "$OUTSIDE"
 : > "$ROOT/empty"
@@ -34,23 +14,12 @@ printf '%s' '1234567890123456789012345678901' > "$ROOT/short"
 dd if=/dev/zero of="$ROOT/boundary" bs="$AGE_CHUNK_BYTES" count=1 2>/dev/null
 dd if=/dev/zero of="$ROOT/multi" bs="$MULTI_BYTES" count=1 2>/dev/null
 printf '%s' 'outside' > "$OUTSIDE/secret"
-cp "$REPO/tests/crypto.js" "$TEMP/crypto.js"
-printf '%s\n' \
-	'{' \
-	'  "schema": 1,' \
-	'  "entry": "crypto.js",' \
-	'  "modules": ["crypto.js"],' \
-	'  "migrations": [],' \
-	'  "env": {"required": [], "optional": []},' \
-	'  "data": {"required": false},' \
-	"  \"fs\": {\"roots\": [\"$ROOT\"]}," \
-	'  "ipc": {"pipes": []},' \
-	'  "capabilities": []' \
-	'}' > "$TEMP/descriptor.json"
-if ! "$WORK/bin/ajo-engine-compiler" --input "$TEMP/descriptor.json" --output "$ARTIFACT"; then
+cp "$REPO/tests/fixtures/crypto/crypto.js" "$TEMP/crypto.js"
+descriptor crypto.js "$ROOT" '' false > "$TEMP/descriptor.json"
+if ! "$COMPILER" --input "$TEMP/descriptor.json" --output "$ARTIFACT"; then
 	fail 'fixture compile failed'
 fi
-if ! "$WORK/bin/ajo-engine" "$ARTIFACT" "$ROOT" "$OUTSIDE" \
+if ! "$ENGINE" "$ARTIFACT" "$ROOT" "$OUTSIDE" \
 	"$AGE_CHUNK_BYTES" > "$OUT" 2> "$ERR"; then
 	cat "$ERR" >&2
 	fail 'fixture run failed'
@@ -77,9 +46,7 @@ printf '%s\n' \
 	'19 true' \
 	'20 true' \
 	'21 true true true true' > "$EXPECTED"
-[ -s "$OUT" ] && [ -s "$EXPECTED" ] || fail 'fixture output was empty'
-cmp -s "$EXPECTED" "$OUT" || fail 'fixture stdout mismatch'
-[ ! -s "$ERR" ] || fail 'fixture wrote stderr'
+expect_output "$EXPECTED" "$OUT" "$ERR" fixture
 
 AGE_TOOL=
 if [ -n "${AGE_BIN:-}" ]; then

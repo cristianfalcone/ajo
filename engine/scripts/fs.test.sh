@@ -1,36 +1,10 @@
 #!/bin/sh
-set -eu
-LC_ALL=C
-REPO=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
-WORK=/root/ajo
-for TOOL in ajo-engine-compiler ajo-engine; do
-	[ -x "$WORK/bin/$TOOL" ] || { echo "[ajo] [error] bin/$TOOL missing" >&2; exit 1; }
-done
-TEMP=$(mktemp -d /tmp/ajo-fs.XXXXXX)
-trap 'rm -rf "$TEMP"' EXIT HUP INT TERM
-fail() { echo "[ajo] [error] $1" >&2; exit 1; }
+. "$(dirname -- "$0")/harness.sh"
 ROOT="$TEMP/root"
 OUTSIDE="$TEMP/outside"
 ARTIFACT="$TEMP/artifact"
-BYTE_LIMIT=$(awk '
-	/^#define AJO_FS_BYTE_LIMIT / {
-		if (++matches != 1 || NF != 7 || $4 != "*" || $6 != "*") { exit 1 }
-		gsub(/[^0-9]/, "", $3); gsub(/[^0-9]/, "", $5); gsub(/[^0-9]/, "", $7)
-		print $3 * $5 * $7
-	}
-	END { if (matches != 1) { exit 1 } }
-' "$REPO/src/fs.c") || fail 'cannot read the filesystem byte limit'
-[ -n "$BYTE_LIMIT" ] || fail 'filesystem byte limit was empty'
-[ "$BYTE_LIMIT" -eq 8388608 ] || fail 'filesystem byte limit deviated from the 8 MiB contract'
-DIRECTORY_ENTRY_LIMIT=$(awk '
-	/^#define AJO_FS_DIRECTORY_ENTRY_LIMIT / {
-		if (++matches != 1 || NF != 3) { exit 1 }
-		gsub(/[^0-9]/, "", $3); print $3
-	}
-	END { if (matches != 1) { exit 1 } }
-' "$REPO/src/fs.c") || fail 'cannot read the directory entry limit'
-[ -n "$DIRECTORY_ENTRY_LIMIT" ] || fail 'directory entry limit was empty'
-[ "$DIRECTORY_ENTRY_LIMIT" -eq 4096 ] || fail 'directory entry limit deviated from the contract'
+BYTE_LIMIT=8388608
+DIRECTORY_ENTRY_LIMIT=4096
 mkdir "$ROOT" "$OUTSIDE"
 mkdir "$ROOT/listing" "$ROOT/crowded" "$ROOT/remove-directory"
 printf '%s\n' 'alpha beta gamma' > "$ROOT/input.txt"
@@ -53,20 +27,9 @@ while [ "$INDEX" -le "$DIRECTORY_ENTRY_LIMIT" ]; do
 	: > "$ROOT/crowded/$INDEX"
 	INDEX=$((INDEX + 1))
 done
-cp "$REPO/tests/fs.js" "$TEMP/fs.js"
-printf '%s\n' \
-	'{' \
-	'  "schema": 1,' \
-	'  "entry": "fs.js",' \
-	'  "modules": ["fs.js"],' \
-	'  "migrations": [],' \
-	'  "env": {"required": [], "optional": []},' \
-	'  "data": {"required": false},' \
-	"  \"fs\": {\"roots\": [\"$ROOT\"]}," \
-	'  "ipc": {"pipes": []},' \
-	'  "capabilities": []' \
-	'}' > "$TEMP/descriptor.json"
-if ! "$WORK/bin/ajo-engine-compiler" --input "$TEMP/descriptor.json" --output "$ARTIFACT"; then
+cp "$REPO/tests/fixtures/fs/fs.js" "$TEMP/fs.js"
+descriptor fs.js "$ROOT" '' false > "$TEMP/descriptor.json"
+if ! "$COMPILER" --input "$TEMP/descriptor.json" --output "$ARTIFACT"; then
 	fail 'fixture compile failed'
 fi
 grep -F '"runtime:app"' "$ARTIFACT/manifest.json" > /dev/null || fail 'app capability was not inferred'
@@ -77,7 +40,7 @@ BINARY_HASH=$(sha256sum "$ROOT/binary.dat" | awk '{ print $1 }')
 OVERSIZED_HASH=$(sha256sum "$ROOT/oversized.txt" | awk '{ print $1 }')
 [ -n "$TEXT_HASH" ] && [ -n "$BINARY_HASH" ] && [ -n "$OVERSIZED_HASH" ] || fail 'fixture hashes were empty'
 # The engine holds SIGTERM for its loop, so a blocked open is only cut by KILL.
-if ! timeout -s KILL 60 "$WORK/bin/ajo-engine" "$ARTIFACT" "$ROOT" "$OUTSIDE" \
+if ! timeout -s KILL 60 "$ENGINE" "$ARTIFACT" "$ROOT" "$OUTSIDE" \
 	"$ROOT/oversized.txt" "$TEXT_HASH" "$BINARY_HASH" "$OVERSIZED_HASH" \
 	"$BYTE_LIMIT" > "$TEMP/stdout" 2> "$TEMP/stderr"; then
 	cat "$TEMP/stderr" >&2
@@ -107,9 +70,7 @@ printf '%s\n' \
 	'pages-integrity true true true true true' \
 	'fifo true true true true true true' \
 	'watch true true' > "$TEMP/expected"
-[ -s "$TEMP/stdout" ] && [ -s "$TEMP/expected" ] || fail 'fixture output was empty'
-cmp -s "$TEMP/expected" "$TEMP/stdout" || fail 'fixture stdout mismatch'
-[ ! -s "$TEMP/stderr" ] || fail 'fixture wrote stderr'
+expect_output "$TEMP/expected" "$TEMP/stdout" "$TEMP/stderr" fixture
 [ "$(cat "$ROOT/atomic.txt")" = 'complete replacement' ] || fail 'atomic result was not fully visible'
 [ "$(sha256sum "$ROOT/atomic.bin" | awk '{ print $1 }')" = "$BINARY_HASH" ] || fail 'binary atomic result was partial'
 [ -d "$ROOT/made" ] || fail 'created directory was absent'

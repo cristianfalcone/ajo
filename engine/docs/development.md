@@ -45,7 +45,8 @@ not required. `build.sh` replaces `/root/ajo/src`; never put unrelated files in
 `STATE/work`. The whole checkout is visible at `/source`, including ignored
 files; read-only mounting does not hide them. The wrapper provides isolated
 loopback networking for the HTTP/fetch suites and sets `AJO_FETCH_NETNS=1`
-only after creating the outer network namespace.
+only after creating the outer network namespace; the fetch suite refuses to run
+without it.
 
 Commands acquire an exclusive `STATE/active` directory so concurrent runs cannot
 overwrite the workspace. Normal exit releases it; a forced kill can leave the
@@ -198,12 +199,19 @@ prepared dedicated environment.
 |---|---|
 | `tests/builder.py` | Input rejection, state ownership, tree identity and receipt behavior with isolated fixtures; real sandbox acceptance is separate |
 | `surface.test.sh` | The recorded pin matches the runtime-module/export registry |
-| `regress.sh` | All registered app-facing host suites, including manifest tampering, HTTP, bindings and lifecycle |
+| `regress.sh` | All registered app-facing host suites, including the expected-output fixtures, manifest tampering, HTTP, bindings and lifecycle |
 | `gate1.sh` | Patched upstream release runner against `tests.conf` |
 | `gate2.sh` | Full-parser test262 against the recorded environment-specific error snapshot |
 | `gate2a.sh` | Exact admitted test262 executions sealed and run by the parserless profile; includes manifest tests |
 | Target measurements | Rebuilt baseline/candidate size, RSS, latency and density on the intended workload |
 | Consumer acceptance | Fresh ajo-kit demo and ajo-server admin/backup artifacts through their own harnesses |
+
+The suites source `scripts/harness.sh` for the built pair, a private temporary
+directory, child cleanup and the shared assertions. Fixtures live in
+`tests/fixtures/<subject>/`. `fixtures.test.sh` compiles each `<name>.js` that
+has a `<name>.out`, runs it with the variables in an optional `<name>.env`, and
+requires exactly that stdout and an empty stderr. The other suites own fixtures
+that need a descriptor, arguments or a peer process.
 
 Gates 2 and 2A share the manifest-pin and clean-checkout validation in
 `scripts/test262.sh`. Gate 2A also runs its identity rejection tests before the

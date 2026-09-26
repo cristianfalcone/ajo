@@ -154,11 +154,16 @@ if (app.argv[0] === 'verify') {
 	}
 	backupSource.exec('CREATE TEMP TABLE scratch(value INTEGER); INSERT INTO scratch VALUES(41)')
 	const tempUsable = backupSource.prepare('SELECT value FROM scratch').get().value === 41
+	// A library built with TEMP_STORE=0 ignores temp_store and spills temp
+	// tables and indexes to files outside every declared root.
+	const tempInMemory = backupSource.prepare('SELECT sqlite_compileoption_used(\'TEMP_STORE=0\') AS used').get().used === 0
+	backupSource.exec('CREATE TEMP TABLE spill AS WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 20000) SELECT i AS id, randomblob(200) AS value FROM n; CREATE INDEX temp.spill_value ON spill(value)')
+	const tempSpilled = backupSource.prepare('SELECT count(*) AS count FROM (SELECT DISTINCT value FROM spill)').get().count === 20000
 	backupSource.close()
 	console.log('12', outsideOpenRejected, symlinkOpenRejected, attachRejected, outsideBackupRejected)
 	console.log('13', vacuumRejected, vacuumAllowed)
 	console.log('14', policyAllowed)
-	console.log('15', tempStore, tempStoreDenied, tempUsable)
+	console.log('15', tempStore, tempStoreDenied, tempUsable, tempInMemory, tempSpilled)
 	const edge = open(':memory:')
 	edge.exec('CREATE TABLE edge(id INTEGER PRIMARY KEY, name TEXT UNIQUE)')
 	edge.prepare('INSERT INTO edge VALUES(1, \'one\')').run()
@@ -224,4 +229,7 @@ if (app.argv[0] === 'verify') {
 			error.message === 'FOREIGN KEY constraint failed'
 	}
 	console.log('22', inserted.done === false, deferred)
+	const version = open(':memory:')
+	console.log('23', version.prepare('SELECT sqlite_version() AS version').get().version.startsWith('3.53.'))
+	version.close()
 }

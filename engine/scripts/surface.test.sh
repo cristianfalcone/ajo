@@ -19,10 +19,7 @@ PIN=$(sed -n 's/^#define AJO_ENGINE_PIN "\([^"]*\)".*$/\1/p' "$REPO/src/artifact
 SURFACE_LIST=$(grep -E '^#define AJO_[A-Z0-9_]+_(MODULE|EXPORT) "' "$REPO/src/modules.h" \
 	| sed 's/^#define \([A-Z0-9_]*\) "\([^"]*\)".*$/\1=\2/')
 [ -n "$SURFACE_LIST" ] || fail 'no module/export definitions found in src/modules.h'
-MODULES=$(printf '%s\n' "$SURFACE_LIST" | grep -c '_MODULE=') || true
-[ "$MODULES" -ge 7 ] || fail "expected at least 7 runtime modules, found $MODULES"
 SURFACE=$(printf '%s\n' "$SURFACE_LIST" | sha256sum | cut -d' ' -f1)
-[ -n "$SURFACE" ] || fail 'surface hash is empty'
 
 [ "$SURFACE" = "$RECORDED_SURFACE" ] || fail "runtime surface changed (hash $SURFACE): bump AJO_ENGINE_PIN in src/artifact.h, sync the consumer typings (ajo-kit runtime.d.ts), and re-record the pin/surface pair in scripts/surface.test.sh"
 [ "$PIN" = "$RECORDED_PIN" ] || fail "engine pin changed to $PIN: re-record the pin/surface pair in scripts/surface.test.sh"

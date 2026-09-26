@@ -143,6 +143,6 @@ rejectFromNode({ constructor: 'Date.toLocaleTimeString', locale: null,
 reject({ constructor: 'Date.toLocaleString', locale: null,
 	options: { timeZone: 'America/New_York' }, input: dates[0] }, 'RangeError', "timeZone='America/New_York'")
 
-const output = new URL('./intl-fixtures.json', import.meta.url)
-await writeFile(output, `${JSON.stringify(fixtures, null, '\t')}\n`)
+const output = new URL('./intl-fixtures.js', import.meta.url)
+await writeFile(output, `export default ${JSON.stringify(fixtures, null, '\t')}\n`)
 console.log(`[ajo] wrote ${fixtures.cases.length} Intl cases and ${fixtures.errors.length} errors`)

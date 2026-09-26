@@ -9,4 +9,4 @@ catch (error) {
 	if (code !== 'ECONNECT') throw error
 }
 if (code !== 'ECONNECT') throw new Error('closed port accepted')
-console.log('schema2', value, typeof app.root === 'string')
+console.log('app', value, typeof app.root === 'string')
