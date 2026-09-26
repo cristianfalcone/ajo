@@ -1,4 +1,5 @@
-import { chromium } from './node_modules/playwright/index.mjs'
+import { fileURLToPath } from 'node:url'
+import { chromium } from 'playwright'
 const base = 'http://localhost:5190'
 const font = f => `${base}/node_modules/@fontsource-variable/${f}`
 const html = `<!doctype html><html><head><style>
@@ -28,5 +29,5 @@ await page.goto(base + '/robots.txt')
 await page.setContent(html, { waitUntil: 'networkidle' })
 await page.evaluate(() => document.fonts.ready)
 await page.waitForTimeout(400)
-await page.screenshot({ path: './public/og.jpg', type: 'jpeg', quality: 90 })
+await page.screenshot({ path: fileURLToPath(new URL('../../public/og.jpg', import.meta.url)), type: 'jpeg', quality: 90 })
 await browser.close()

@@ -4,7 +4,7 @@ actors   claimed in order; each is a polygon, a stroke (polyline, radius), a dis
          (center, radius) or boxes [(x, y, half size)]. The ground keeps the rest.
 sky      above this line, every stray halo pixel joins its nearest actor.
 reveal   moving actors over opaque paint: the paint behind them is filled in.
-remove   actors painted but not wanted: filled in, and left out of the poster.
+remove   actors painted but not wanted: filled in, never published and left out of the poster.
 fade     layers that fade along their field (a string, with distance).
 ring     a wheel rim the spokes meet: mended from the rim a fraction of a turn away.
 static   actors that never move (they glow or twinkle): the ground keeps its paint under them.

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import test from 'node:test'
 import type { Stateless } from 'ajo'
 import { render } from 'ajo/html'
@@ -28,17 +28,25 @@ test('every documentation entry has a page, a unique route and a place in the si
   assert.deepEqual(new Set(listed), routes)
 })
 
-test('living paintings have the same layers by night and by day, and their posters keep the same size', async () => {
+test('living paintings have the same layers by night and by day, publish nothing else, and their posters keep the same size', async () => {
   const { sizes, daily } = await import('../src/components/art')
   const hero = ['hero-sea', 'hero-headland', 'hero-pier', 'hero-bottle', 'hero-kite', 'hero-dune', 'hero-grass-left', 'hero-grass-right']
   const read = (name: string) => JSON.parse(readFileSync(new URL(`public/art/${name}/layout.json`, root), 'utf8'))
+  const drawn = new Set<string>()
+  const draws = (scene: Scene, name?: string) => scene.layers.forEach(layer => drawn.add(`${layer.asset ?? name}/${layer.image}`))
+  for (const scene of (await import('../src/living/scenes/hero')).default) draws(scene)
+  for (const name of ['ajo', 'kit', 'engine', 'server']) draws((await import(`../src/living/scenes/${name}.ts`)).default, name)
   for (const name of ['ajo', 'kit', 'engine', 'server', ...hero, 'hero-gull']) {
+    // a scene draws every published layer; the ground, the painting's remainder, is always cut
+    for (const layer of Object.keys(read(name).layers)) assert.ok(layer === 'ground' || drawn.has(`${name}/${layer}`), `no scene draws ${name}/${layer}`)
     const versions = name === 'hero-gull' ? [name] : [name, `${name}-day`]
     for (const version of versions) {
       const layout = read(version)
       if (name !== 'hero-gull') assert.deepEqual(sizes[name], layout.size, version)
       assert.deepEqual(Object.keys(layout.layers).sort(), Object.keys(read(name).layers).sort(), `${version} has the night's layers`)
       for (const layer of Object.keys(layout.layers)) assert.ok(existsSync(new URL(`public/art/${version}/${layer}.webp`, root)), `${version}/${layer}`)
+      const listed = ['layout.json', ...Object.keys(layout.layers).flatMap(layer => [`${layer}.webp`, `${layer}-field.webp`])]
+      for (const file of readdirSync(new URL(`public/art/${version}/`, root))) assert.ok(listed.includes(file), `${version}/${file} is not in its layout`)
     }
   }
   for (const name of daily) assert.ok(existsSync(new URL(`public/art/${name}-day.webp`, root)), `${name} has a day poster`)
