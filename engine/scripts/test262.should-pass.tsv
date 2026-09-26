@@ -1,62 +1,62 @@
-ajo-test262-should-pass/v1	path	mode	phase	type	features	includes	source_pin
-ajo-test262-should-pass/v1	test/built-ins/Array/proto.js	strict	positive	-	-	sta.js,assert.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/built-ins/Array/prototype/map/15.4.4.19-8-c-ii-1.js	strict	positive	-	-	sta.js,assert.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/built-ins/Array/fromAsync/async-iterable-input.js	strict	positive	-	Array.fromAsync	sta.js,assert.js,compareArray.js,asyncHelpers.js,doneprintHandle.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/built-ins/ArrayBuffer/init-zero.js	strict	positive	-	DataView	sta.js,assert.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/built-ins/ArrayBuffer/negative-length-throws.js	strict	positive	-	-	sta.js,assert.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/built-ins/AsyncDisposableStack/constructor.js	strict	positive	-	explicit-resource-management	sta.js,assert.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/built-ins/Atomics/add/expected-return-value.js	strict	positive	-	Atomics,SharedArrayBuffer,TypedArray	sta.js,assert.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/built-ins/BigInt/proto.js	strict	positive	-	BigInt	sta.js,assert.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/built-ins/BigInt/asIntN/bigint-tobigint.js	strict	positive	-	BigInt	sta.js,assert.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/built-ins/DataView/negative-byteoffset-throws.js	strict	positive	-	-	sta.js,assert.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/built-ins/DataView/prototype/getInt8/return-values-custom-offset.js	strict	positive	-	DataView.prototype.setUint8	sta.js,assert.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/built-ins/Date/year-zero.js	strict	positive	-	-	sta.js,assert.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/built-ins/Date/prototype/toISOString/15.9.5.43-0-4.js	strict	positive	-	-	sta.js,assert.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/built-ins/DisposableStack/constructor.js	strict	positive	-	explicit-resource-management	sta.js,assert.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/built-ins/Error/the-initial-value-of-errorprototypemessage-is-the-empty-string.js	strict	positive	-	-	sta.js,assert.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/built-ins/Error/prototype/toString/invalid-receiver.js	strict	positive	-	-	sta.js,assert.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/built-ins/Function/prototype/call/15.3.4.4-2-s.js	strict	positive	-	-	sta.js,assert.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/built-ins/JSON/prop-desc.js	strict	positive	-	-	sta.js,assert.js,propertyHelper.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/built-ins/JSON/stringify/space-string.js	strict	positive	-	-	sta.js,assert.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/built-ins/Iterator/prototype/map/callable.js	strict	positive	-	iterator-helpers	sta.js,assert.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/built-ins/Map/prototype/set/append-new-values.js	strict	positive	-	Symbol	sta.js,assert.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/built-ins/Map/prototype/set/replaces-a-value.js	strict	positive	-	-	sta.js,assert.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/built-ins/Math/abs/absolute-value.js	strict	positive	-	-	sta.js,assert.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/built-ins/Math/clz32/nan.js	strict	positive	-	-	sta.js,assert.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/built-ins/Object/create/15.2.3.5-2-1.js	strict	positive	-	-	sta.js,assert.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/built-ins/Object/defineProperty/15.2.3.6-4-1.js	strict	positive	-	-	sta.js,assert.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/built-ins/Promise/resolve/resolve-thenable.js	strict	positive	-	-	sta.js,assert.js,doneprintHandle.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/built-ins/Proxy/proxy.js	strict	positive	-	-	sta.js,assert.js,propertyHelper.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/built-ins/Proxy/create-target-is-not-callable.js	strict	positive	-	Proxy	sta.js,assert.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/built-ins/Reflect/get/get.js	strict	positive	-	Reflect	sta.js,assert.js,propertyHelper.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/built-ins/Reflect/set/symbol-property.js	strict	positive	-	Reflect,Reflect.set,Symbol	sta.js,assert.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/built-ins/RegExp/prototype/exec/S15.10.6.2_A3_T2.js	strict	positive	-	-	sta.js,assert.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/built-ins/RegExp/prototype/exec/S15.10.6.2_A4_T8.js	strict	positive	-	-	sta.js,assert.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/built-ins/Set/prototype/add/will-not-add-duplicate-entry.js	strict	positive	-	-	sta.js,assert.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/built-ins/Set/prototype/add/will-not-add-duplicate-entry-normalizes-zero.js	strict	positive	-	-	sta.js,assert.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/built-ins/SharedArrayBuffer/init-zero.js	strict	positive	-	SharedArrayBuffer,DataView	sta.js,assert.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/built-ins/String/prototype/includes/String.prototype.includes_SuccessNoLocation.js	strict	positive	-	String.prototype.includes	sta.js,assert.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/built-ins/String/prototype/includes/this-is-undefined-throws.js	strict	positive	-	String.prototype.includes	sta.js,assert.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/built-ins/Symbol/auto-boxing-strict.js	strict	positive	-	Symbol	sta.js,assert.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/built-ins/Symbol/for/create-value.js	strict	positive	-	Symbol	sta.js,assert.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/built-ins/TypedArray/prototype.js	strict	positive	-	TypedArray	sta.js,assert.js,propertyHelper.js,testTypedArray.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/built-ins/TypedArray/prototype/map/callbackfn-return-affects-returned-object.js	strict	positive	-	TypedArray	sta.js,assert.js,testTypedArray.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/built-ins/WeakMap/prototype-of-weakmap.js	strict	positive	-	-	sta.js,assert.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/built-ins/WeakMap/iterable-with-symbol-keys.js	strict	positive	-	Symbol,WeakMap,symbols-as-weakmap-keys	sta.js,assert.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/built-ins/WeakSet/prototype-of-weakset.js	strict	positive	-	-	sta.js,assert.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/built-ins/WeakSet/empty-iterable.js	strict	positive	-	-	sta.js,assert.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/language/expressions/class/accessor-name-static-computed-in.js	strict	positive	-	-	sta.js,assert.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/language/expressions/generators/named-yield-spread-arr-single.js	strict	positive	-	generators	sta.js,assert.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/language/expressions/async-function/try-return-finally-return.js	strict	positive	-	-	sta.js,assert.js,doneprintHandle.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/language/expressions/async-generator/expression-await-as-yield-operand.js	strict	positive	-	async-iteration	sta.js,assert.js,doneprintHandle.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/language/expressions/dynamic-import/namespace/default-property-not-set-own.js	strict	positive	-	dynamic-import	sta.js,assert.js,doneprintHandle.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/language/statements/for-of/set-contract.js	strict	positive	-	Set	sta.js,assert.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/language/destructuring/binding/syntax/recursive-array-and-object-patterns.js	strict	positive	-	destructuring-binding	sta.js,assert.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/language/expressions/object/dstr/object-rest-proxy-gopd-not-called-on-excluded-keys.js	strict	positive	-	object-rest,destructuring-binding,Proxy,Symbol	sta.js,assert.js,compareArray.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/language/expressions/optional-chaining/runtime-semantics-evaluation.js	strict	positive	-	optional-chaining	sta.js,assert.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/language/statements/const/global-use-before-initialization-in-prior-statement.js	strict	runtime	ReferenceError	-	sta.js,assert.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/language/statements/let/global-use-before-initialization-in-prior-statement.js	strict	runtime	ReferenceError	-	sta.js,assert.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/language/module-code/instn-star-binding.js	module	positive	-	-	sta.js,assert.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/language/module-code/namespace/internals/get-str-update.js	module	positive	-	-	sta.js,assert.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/language/module-code/top-level-await/await-expr-func-expression.js	module	positive	-	top-level-await	sta.js,assert.js,doneprintHandle.js	5ef1e5723be95296f36afb0386676fed0205869c
-ajo-test262-should-pass/v1	test/language/module-code/top-level-await/module-import-rejection.js	module	runtime	TypeError	top-level-await	sta.js,assert.js	5ef1e5723be95296f36afb0386676fed0205869c
+#ajo-test262-should-pass/v1 pin=5ef1e5723be95296f36afb0386676fed0205869c
+test/built-ins/Array/proto.js	strict	positive	-	-	sta.js,assert.js
+test/built-ins/Array/prototype/map/15.4.4.19-8-c-ii-1.js	strict	positive	-	-	sta.js,assert.js
+test/built-ins/Array/fromAsync/async-iterable-input.js	strict	positive	-	Array.fromAsync	sta.js,assert.js,compareArray.js,asyncHelpers.js,doneprintHandle.js
+test/built-ins/ArrayBuffer/init-zero.js	strict	positive	-	DataView	sta.js,assert.js
+test/built-ins/ArrayBuffer/negative-length-throws.js	strict	positive	-	-	sta.js,assert.js
+test/built-ins/AsyncDisposableStack/constructor.js	strict	positive	-	explicit-resource-management	sta.js,assert.js
+test/built-ins/Atomics/add/expected-return-value.js	strict	positive	-	Atomics,SharedArrayBuffer,TypedArray	sta.js,assert.js
+test/built-ins/BigInt/proto.js	strict	positive	-	BigInt	sta.js,assert.js
+test/built-ins/BigInt/asIntN/bigint-tobigint.js	strict	positive	-	BigInt	sta.js,assert.js
+test/built-ins/DataView/negative-byteoffset-throws.js	strict	positive	-	-	sta.js,assert.js
+test/built-ins/DataView/prototype/getInt8/return-values-custom-offset.js	strict	positive	-	DataView.prototype.setUint8	sta.js,assert.js
+test/built-ins/Date/year-zero.js	strict	positive	-	-	sta.js,assert.js
+test/built-ins/Date/prototype/toISOString/15.9.5.43-0-4.js	strict	positive	-	-	sta.js,assert.js
+test/built-ins/DisposableStack/constructor.js	strict	positive	-	explicit-resource-management	sta.js,assert.js
+test/built-ins/Error/the-initial-value-of-errorprototypemessage-is-the-empty-string.js	strict	positive	-	-	sta.js,assert.js
+test/built-ins/Error/prototype/toString/invalid-receiver.js	strict	positive	-	-	sta.js,assert.js
+test/built-ins/Function/prototype/call/15.3.4.4-2-s.js	strict	positive	-	-	sta.js,assert.js
+test/built-ins/JSON/prop-desc.js	strict	positive	-	-	sta.js,assert.js,propertyHelper.js
+test/built-ins/JSON/stringify/space-string.js	strict	positive	-	-	sta.js,assert.js
+test/built-ins/Iterator/prototype/map/callable.js	strict	positive	-	iterator-helpers	sta.js,assert.js
+test/built-ins/Map/prototype/set/append-new-values.js	strict	positive	-	Symbol	sta.js,assert.js
+test/built-ins/Map/prototype/set/replaces-a-value.js	strict	positive	-	-	sta.js,assert.js
+test/built-ins/Math/abs/absolute-value.js	strict	positive	-	-	sta.js,assert.js
+test/built-ins/Math/clz32/nan.js	strict	positive	-	-	sta.js,assert.js
+test/built-ins/Object/create/15.2.3.5-2-1.js	strict	positive	-	-	sta.js,assert.js
+test/built-ins/Object/defineProperty/15.2.3.6-4-1.js	strict	positive	-	-	sta.js,assert.js
+test/built-ins/Promise/resolve/resolve-thenable.js	strict	positive	-	-	sta.js,assert.js,doneprintHandle.js
+test/built-ins/Proxy/proxy.js	strict	positive	-	-	sta.js,assert.js,propertyHelper.js
+test/built-ins/Proxy/create-target-is-not-callable.js	strict	positive	-	Proxy	sta.js,assert.js
+test/built-ins/Reflect/get/get.js	strict	positive	-	Reflect	sta.js,assert.js,propertyHelper.js
+test/built-ins/Reflect/set/symbol-property.js	strict	positive	-	Reflect,Reflect.set,Symbol	sta.js,assert.js
+test/built-ins/RegExp/prototype/exec/S15.10.6.2_A3_T2.js	strict	positive	-	-	sta.js,assert.js
+test/built-ins/RegExp/prototype/exec/S15.10.6.2_A4_T8.js	strict	positive	-	-	sta.js,assert.js
+test/built-ins/Set/prototype/add/will-not-add-duplicate-entry.js	strict	positive	-	-	sta.js,assert.js
+test/built-ins/Set/prototype/add/will-not-add-duplicate-entry-normalizes-zero.js	strict	positive	-	-	sta.js,assert.js
+test/built-ins/SharedArrayBuffer/init-zero.js	strict	positive	-	SharedArrayBuffer,DataView	sta.js,assert.js
+test/built-ins/String/prototype/includes/String.prototype.includes_SuccessNoLocation.js	strict	positive	-	String.prototype.includes	sta.js,assert.js
+test/built-ins/String/prototype/includes/this-is-undefined-throws.js	strict	positive	-	String.prototype.includes	sta.js,assert.js
+test/built-ins/Symbol/auto-boxing-strict.js	strict	positive	-	Symbol	sta.js,assert.js
+test/built-ins/Symbol/for/create-value.js	strict	positive	-	Symbol	sta.js,assert.js
+test/built-ins/TypedArray/prototype.js	strict	positive	-	TypedArray	sta.js,assert.js,propertyHelper.js,testTypedArray.js
+test/built-ins/TypedArray/prototype/map/callbackfn-return-affects-returned-object.js	strict	positive	-	TypedArray	sta.js,assert.js,testTypedArray.js
+test/built-ins/WeakMap/prototype-of-weakmap.js	strict	positive	-	-	sta.js,assert.js
+test/built-ins/WeakMap/iterable-with-symbol-keys.js	strict	positive	-	Symbol,WeakMap,symbols-as-weakmap-keys	sta.js,assert.js
+test/built-ins/WeakSet/prototype-of-weakset.js	strict	positive	-	-	sta.js,assert.js
+test/built-ins/WeakSet/empty-iterable.js	strict	positive	-	-	sta.js,assert.js
+test/language/expressions/class/accessor-name-static-computed-in.js	strict	positive	-	-	sta.js,assert.js
+test/language/expressions/generators/named-yield-spread-arr-single.js	strict	positive	-	generators	sta.js,assert.js
+test/language/expressions/async-function/try-return-finally-return.js	strict	positive	-	-	sta.js,assert.js,doneprintHandle.js
+test/language/expressions/async-generator/expression-await-as-yield-operand.js	strict	positive	-	async-iteration	sta.js,assert.js,doneprintHandle.js
+test/language/expressions/dynamic-import/namespace/default-property-not-set-own.js	strict	positive	-	dynamic-import	sta.js,assert.js,doneprintHandle.js
+test/language/statements/for-of/set-contract.js	strict	positive	-	Set	sta.js,assert.js
+test/language/destructuring/binding/syntax/recursive-array-and-object-patterns.js	strict	positive	-	destructuring-binding	sta.js,assert.js
+test/language/expressions/object/dstr/object-rest-proxy-gopd-not-called-on-excluded-keys.js	strict	positive	-	object-rest,destructuring-binding,Proxy,Symbol	sta.js,assert.js,compareArray.js
+test/language/expressions/optional-chaining/runtime-semantics-evaluation.js	strict	positive	-	optional-chaining	sta.js,assert.js
+test/language/statements/const/global-use-before-initialization-in-prior-statement.js	strict	runtime	ReferenceError	-	sta.js,assert.js
+test/language/statements/let/global-use-before-initialization-in-prior-statement.js	strict	runtime	ReferenceError	-	sta.js,assert.js
+test/language/module-code/instn-star-binding.js	module	positive	-	-	sta.js,assert.js
+test/language/module-code/namespace/internals/get-str-update.js	module	positive	-	-	sta.js,assert.js
+test/language/module-code/top-level-await/await-expr-func-expression.js	module	positive	-	top-level-await	sta.js,assert.js,doneprintHandle.js
+test/language/module-code/top-level-await/module-import-rejection.js	module	runtime	TypeError	top-level-await	sta.js,assert.js

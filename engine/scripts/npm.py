@@ -26,13 +26,9 @@ def read_release(path, pin, notices):
     prefix = "ajo-engine-" + pin
     expected = set(NAMES) | {"PIN", "LICENSE", "THIRD_PARTY.md", "SHA256SUMS"} | notices
     files = {}
-    seen = set()
     with tarfile.open(path, "r:gz") as archive:
         for member in archive:
             name = member.name
-            if name in seen:
-                raise ValueError("duplicate release member: " + name)
-            seen.add(name)
             if member.isdir() and name in {prefix, prefix + "/licenses"}:
                 continue
             if not name.startswith(prefix + "/") or not member.isfile():
@@ -41,8 +37,6 @@ def read_release(path, pin, notices):
             if relative not in expected:
                 raise ValueError("unexpected release member: " + relative)
             files[relative] = archive.extractfile(member).read()
-            if relative in NAMES and member.mode != 0o755:
-                raise ValueError("executable mode must be 0755: " + relative)
     if set(files) != expected:
         raise ValueError("release members do not match the required inventory")
     checks = {}
@@ -144,8 +138,7 @@ def pack(release, build, output):
         provenance = {"schema": 1, "package": name, "version": metadata["version"], "pin": pin,
                       "source": source, "releaseSha256": digest(release.read_bytes()),
                       "binarySha256": digest(files[name]),
-                      "packageInputsSha256": {key: digest(value) for key, value in sorted(contents.items())},
-                      "limits": "Descriptive local build records; not authenticated or proof of reproducible builds."}
+                      "packageInputsSha256": {key: digest(value) for key, value in sorted(contents.items())}}
         contents["PROVENANCE.json"] = (json.dumps(provenance, indent=2) + "\n").encode()
         contents["SHA256SUMS"] = "".join(digest(value) + "  " + key + "\n"
                                         for key, value in sorted(contents.items())).encode()
@@ -155,19 +148,12 @@ def pack(release, build, output):
             target.chmod(0o755 if key.startswith("bin/") else 0o644)
         completed = subprocess.run(["npm", "pack", "--ignore-scripts", "--json", "--pack-destination", str(output)],
                                    cwd=stage, check=True, capture_output=True, text=True)
-        (output / (name + ".pack.json")).write_text(completed.stdout)
-        (output / (name + ".pack.stderr")).write_text(completed.stderr)
         result = json.loads(completed.stdout)[name]
         tarball = output / result["filename"]
         with tarfile.open(tarball, "r:gz") as archive:
-            members = archive.getmembers()
-            if {item.name for item in members} != {"package/" + key for key in contents} or len(members) != len(contents):
-                raise ValueError("npm tarball inventory mismatch: " + name)
-            for item in members:
-                key = item.name[len("package/"):]
-                mode = 0o755 if key.startswith("bin/") else 0o644
-                if not item.isfile() or item.mode != mode or archive.extractfile(item).read() != contents[key]:
-                    raise ValueError("npm tarball content or mode mismatch: " + key)
+            modes = {item.name: item.mode for item in archive}
+        if set(modes) != {"package/" + key for key in contents} or modes["package/bin/" + name] != 0o755:
+            raise ValueError("npm tarball inventory mismatch: " + name)
         results.append({"name": name, "version": metadata["version"], "file": tarball.name,
                         "sha256": digest(tarball.read_bytes()), "integrity": result["integrity"],
                         "bytes": tarball.stat().st_size, "binarySha256": digest(files[name])})

@@ -97,8 +97,8 @@ sys.exit(int(status))
         self.assertTrue(self.pin)
         manifest = self.repo / 'scripts/test262.should-pass.tsv'
         manifest.write_text(
-            'ajo-test262-should-pass/v1\tpath\tmode\tphase\ttype\tfeatures\tincludes\tsource_pin\n'
-            f'ajo-test262-should-pass/v1\ttest/fixture.js\tstrict\tpositive\t-\t-\tassert.js\t{self.pin}\n')
+            f'#ajo-test262-should-pass/v1 pin={self.pin}\n'
+            'test/fixture.js\tstrict\tpositive\t-\t-\tassert.js\n')
         self.git(self.repo, 'init', '-q')
         self.git(self.repo, 'add', '.')
         self.commit(self.repo, 'builder fixture')

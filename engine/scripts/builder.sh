@@ -50,9 +50,7 @@ END { if (NR < 3) exit 1 }
 ' "$LOCK" || fail 'invalid input lock'
 LOCK_HASH=$(sha256sum "$LOCK")
 LOCK_HASH=${LOCK_HASH%% *}
-PIN=$(awk -F '\t' 'NR == 2 { print $8; exit }' "$REPO/scripts/test262.should-pass.tsv")
-[ "${#PIN}" = 40 ] || fail 'invalid test262 pin'
-case "$PIN" in *[!0-9a-f]*) fail 'invalid test262 pin' ;; esac
+PIN=$(sh "$REPO/scripts/test262.sh" "$REPO/scripts/test262.should-pass.tsv")
 if [ "$ACTION" = fetch ]; then
 	[ ! -e "$STATE" ] && [ ! -L "$STATE" ] || fail 'fetch requires a new STATE'
 	mkdir -p "$(dirname -- "$STATE")"
@@ -115,7 +113,7 @@ while IFS="$(printf '\t')" read -r name hash size url; do
 	[ "$name" != 'ajo.builder.inputs/v1' ] || continue
 	verify_file "$name" "$hash" "$size"
 done < "$LOCK"
-sh "$REPO/scripts/test262.sh" "$STATE/test262" "$REPO/scripts/test262.should-pass.tsv" >/dev/null
+sh "$REPO/scripts/test262.sh" "$REPO/scripts/test262.should-pass.tsv" "$STATE/test262" >/dev/null
 if [ "$ACTION" = prepare ]; then
 	for entry in rootfs work receipts rootfs.sha256 prepared; do
 		[ ! -e "$STATE/$entry" ] && [ ! -L "$STATE/$entry" ] || fail "prepare requires a new $entry; use a new STATE"

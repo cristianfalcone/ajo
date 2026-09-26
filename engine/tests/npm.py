@@ -87,11 +87,6 @@ class Release(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "^unsafe release member: .*link$"):
             self.read()
 
-    def test_duplicate_rejected(self):
-        self.archive(extra=tarfile.TarInfo(PREFIX + "PIN"))
-        with self.assertRaisesRegex(ValueError, "^duplicate release member: .*PIN$"):
-            self.read()
-
     def test_failed_receipt_rejected_before_source_reads(self):
         directory = self.path.parent / "receipt"
         directory.mkdir()

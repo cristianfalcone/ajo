@@ -23,8 +23,8 @@
 #undef main
 #pragma GCC diagnostic pop
 
-#define AJO_MANIFEST_SCHEMA "ajo-test262-should-pass/v1"
-#define AJO_EXCLUSION_SCHEMA "ajo-test262-exclusions/v1"
+#define AJO_MANIFEST_HEADER "#ajo-test262-should-pass/v1 pin="
+#define AJO_EXCLUSION_HEADER "#ajo-test262-exclusions/v1"
 #define AJO_STAGE_SCHEMA "ajo-test262-stage/v1"
 
 typedef struct {
@@ -39,15 +39,11 @@ typedef struct {
 	char *type;
 	char *features;
 	char *includes;
-	char *pin;
 } AjoRow;
 
 typedef struct {
 	char *kind;
 	char *name;
-	char *reason;
-	char *owner;
-	char *revisit;
 } AjoExclusion;
 
 typedef struct {
@@ -302,7 +298,6 @@ static void ajo_row_free(AjoRow *row)
 	free(row->type);
 	free(row->features);
 	free(row->includes);
-	free(row->pin);
 	memset(row, 0, sizeof(*row));
 }
 
@@ -313,12 +308,12 @@ static void ajo_rows_free(AjoRow *rows, size_t count)
 	free(rows);
 }
 
-static int ajo_load_rows(const char *path, AjoRow **output, size_t *count)
+static int ajo_load_rows(const char *path, char pin[41], AjoRow **output,
+	size_t *count)
 {
-	static const char header[] = AJO_MANIFEST_SCHEMA
-		"\tpath\tmode\tphase\ttype\tfeatures\tincludes\tsource_pin";
+	static const char header[] = AJO_MANIFEST_HEADER;
 	FILE *file = fopen(path, "rb");
-	char *line = NULL, *fields[8];
+	char *line = NULL, *fields[6];
 	size_t capacity = 0, length = 0, line_number = 0, index;
 	ssize_t got;
 	AjoRow *rows = NULL;
@@ -331,24 +326,25 @@ static int ajo_load_rows(const char *path, AjoRow **output, size_t *count)
 		if (got && line[got - 1] == '\n') line[--got] = 0;
 		if (got && line[got - 1] == '\r') goto invalid;
 		if (line_number == 1) {
-			if (strcmp(line, header)) goto invalid;
+			const char *value = line + sizeof(header) - 1;
+			if (strncmp(line, header, sizeof(header) - 1) || strlen(value) != 40 ||
+				strspn(value, "0123456789abcdef") != 40) goto invalid;
+			memcpy(pin, value, 41);
 			continue;
 		}
-		if (!*line || ajo_split(line, fields, 8) ||
-			strcmp(fields[0], AJO_MANIFEST_SCHEMA)) goto invalid;
-		for (index = 0; index < 8; index++) if (!*fields[index]) goto invalid;
+		if (!*line || ajo_split(line, fields, 6)) goto invalid;
+		for (index = 0; index < 6; index++) if (!*fields[index]) goto invalid;
 		rows = realloc(rows, (length + 1) * sizeof(*rows));
 		if (!rows) { ajo_fail("out of memory"); goto done; }
 		memset(&rows[length], 0, sizeof(rows[length]));
 		rows[length] = (AjoRow){
-			.path = ajo_copy(fields[1]), .mode = ajo_copy(fields[2]),
-			.phase = ajo_copy(fields[3]), .type = ajo_copy(fields[4]),
-			.features = ajo_copy(fields[5]), .includes = ajo_copy(fields[6]),
-			.pin = ajo_copy(fields[7]),
+			.path = ajo_copy(fields[0]), .mode = ajo_copy(fields[1]),
+			.phase = ajo_copy(fields[2]), .type = ajo_copy(fields[3]),
+			.features = ajo_copy(fields[4]), .includes = ajo_copy(fields[5]),
 		};
 		if (!rows[length].path || !rows[length].mode || !rows[length].phase ||
 			!rows[length].type || !rows[length].features ||
-			!rows[length].includes || !rows[length].pin) goto done;
+			!rows[length].includes) goto done;
 		for (index = 0; index < length; index++)
 			if (!strcmp(rows[index].path, rows[length].path) &&
 				!strcmp(rows[index].mode, rows[length].mode)) {
@@ -384,9 +380,6 @@ static void ajo_exclusions_free(AjoExclusion *items, size_t count)
 	for (index = 0; index < count; index++) {
 		free(items[index].kind);
 		free(items[index].name);
-		free(items[index].reason);
-		free(items[index].owner);
-		free(items[index].revisit);
 	}
 	free(items);
 }
@@ -394,10 +387,8 @@ static void ajo_exclusions_free(AjoExclusion *items, size_t count)
 static int ajo_load_exclusions(const char *path, AjoExclusion **output,
 	size_t *count)
 {
-	static const char header[] = AJO_EXCLUSION_SCHEMA
-		"\tkind\tname\treason\towner\trevisit";
 	FILE *file = fopen(path, "rb");
-	char *line = NULL, *fields[6];
+	char *line = NULL, *fields[3];
 	size_t capacity = 0, length = 0, line_number = 0, index;
 	ssize_t got;
 	AjoExclusion *items = NULL;
@@ -410,23 +401,20 @@ static int ajo_load_exclusions(const char *path, AjoExclusion **output,
 		if (got && line[got - 1] == '\n') line[--got] = 0;
 		if (got && line[got - 1] == '\r') goto invalid;
 		if (line_number == 1) {
-			if (strcmp(line, header)) goto invalid;
+			if (strcmp(line, AJO_EXCLUSION_HEADER)) goto invalid;
 			continue;
 		}
-		if (!*line || ajo_split(line, fields, 6) ||
-			strcmp(fields[0], AJO_EXCLUSION_SCHEMA) ||
-			(strcmp(fields[1], "path") && strcmp(fields[1], "feature")))
+		/* kind, name and a written reason; the reason is for readers only. */
+		if (!*line || ajo_split(line, fields, 3) ||
+			(strcmp(fields[0], "path") && strcmp(fields[0], "feature")))
 			goto invalid;
-		for (index = 0; index < 6; index++) if (!*fields[index]) goto invalid;
+		for (index = 0; index < 3; index++) if (!*fields[index]) goto invalid;
 		items = realloc(items, (length + 1) * sizeof(*items));
 		if (!items) { ajo_fail("out of memory"); goto done; }
 		items[length] = (AjoExclusion){
-			.kind = ajo_copy(fields[1]), .name = ajo_copy(fields[2]),
-			.reason = ajo_copy(fields[3]), .owner = ajo_copy(fields[4]),
-			.revisit = ajo_copy(fields[5]),
+			.kind = ajo_copy(fields[0]), .name = ajo_copy(fields[1]),
 		};
-		if (!items[length].kind || !items[length].name || !items[length].reason ||
-			!items[length].owner || !items[length].revisit) goto done;
+		if (!items[length].kind || !items[length].name) goto done;
 		for (index = 0; index < length; index++)
 			if (!strcmp(items[index].kind, items[length].kind) &&
 				!strcmp(items[index].name, items[length].name)) {
@@ -477,7 +465,7 @@ static int ajo_excluded(const AjoRow *row, const AjoMetadata *metadata,
 }
 
 static int ajo_validate_row(const AjoRow *row, const AjoMetadata *metadata,
-	const AjoExclusion *exclusions, size_t exclusion_count, const char *pin)
+	const AjoExclusion *exclusions, size_t exclusion_count)
 {
 	char *features = ajo_strings_join(&metadata->features);
 	char *includes = ajo_strings_join(&metadata->includes);
@@ -485,8 +473,6 @@ static int ajo_validate_row(const AjoRow *row, const AjoMetadata *metadata,
 	if (!features || !includes) goto done;
 	if (!ajo_validate_relative_path(row->path) || strncmp(row->path, "test/", 5))
 		ajo_fail("manifest path is invalid: %s", row->path);
-	else if (strcmp(row->pin, pin))
-		ajo_fail("manifest source pin differs at %s", row->path);
 	else if (metadata->no_strict || metadata->raw)
 		ajo_fail("manifest admits noStrict/raw execution %s", row->path);
 	else if (metadata->module ? strcmp(row->mode, "module") : strcmp(row->mode, "strict"))
@@ -824,8 +810,9 @@ static void ajo_writer_string(AjoWriter *writer, const char *text)
 	ajo_writer_bytes(writer, text, length);
 }
 
-static int ajo_write_artifact(const char *directory, const AjoRow *row,
-	const AjoMetadata *metadata, const AjoCompile *compile, char output[70])
+static int ajo_write_artifact(const char *directory, const char *pin,
+	const AjoRow *row, const AjoMetadata *metadata, const AjoCompile *compile,
+	char output[70])
 {
 	AjoWriter writer = {0};
 	char temp[PATH_MAX], target[PATH_MAX], hash[65];
@@ -848,7 +835,7 @@ static int ajo_write_artifact(const char *directory, const AjoRow *row,
 	ajo_writer_u32(&writer, (uint32_t)compile->count);
 	ajo_writer_string(&writer, row->path);
 	ajo_writer_string(&writer, row->type);
-	ajo_writer_string(&writer, row->pin);
+	ajo_writer_string(&writer, pin);
 	for (index = 0; index < compile->count; index++) {
 		const AjoUnit *unit = &compile->units[index];
 		if (unit->length > UINT32_MAX) { writer.failed = 1; break; }
@@ -883,7 +870,7 @@ static int ajo_write_artifact(const char *directory, const AjoRow *row,
 	return 0;
 }
 
-static int ajo_compile_row(const char *root, const AjoRow *row,
+static int ajo_compile_row(const char *root, const char *pin, const AjoRow *row,
 	const AjoMetadata *metadata, const char *artifacts, char output[70])
 {
 	JSRuntime *runtime = NULL;
@@ -937,7 +924,7 @@ static int ajo_compile_row(const char *root, const AjoRow *row,
 		if (JS_HasException(ctx)) ajo_dump_exception(ctx, row->path);
 		goto done;
 	}
-	if (ajo_write_artifact(artifacts, row, metadata, &compile, output)) goto done;
+	if (ajo_write_artifact(artifacts, pin, row, metadata, &compile, output)) goto done;
 	result = 0;
 done:
 	free(path);
@@ -981,13 +968,13 @@ static int ajo_compile_manifest(const char *root, const char *manifest,
 	AjoRow *rows = NULL;
 	AjoExclusion *exclusions = NULL;
 	size_t row_count = 0, exclusion_count = 0, index;
-	char *temporary = NULL, *artifacts = NULL, *stage_path = NULL;
+	char pin[41], *temporary = NULL, *artifacts = NULL, *stage_path = NULL;
 	FILE *stage = NULL;
 	struct stat info;
 	int created = 0, result = -1;
 	if (stat(output, &info) == 0 || errno != ENOENT)
 		return ajo_fail("staging output already exists: %s", output);
-	if (ajo_load_rows(manifest, &rows, &row_count) ||
+	if (ajo_load_rows(manifest, pin, &rows, &row_count) ||
 		ajo_load_exclusions(exclusion_path, &exclusions, &exclusion_count)) goto done;
 	temporary = malloc(strlen(output) + 32);
 	artifacts = malloc(strlen(output) + 48);
@@ -1024,8 +1011,8 @@ static int ajo_compile_manifest(const char *root, const char *manifest,
 		}
 		if (ajo_metadata(rows[index].path, source, &metadata) ||
 			ajo_validate_row(&rows[index], &metadata, exclusions,
-				exclusion_count, rows[0].pin) ||
-			ajo_compile_row(root, &rows[index], &metadata, artifacts, artifact) ||
+				exclusion_count) ||
+			ajo_compile_row(root, pin, &rows[index], &metadata, artifacts, artifact) ||
 			fprintf(stage, AJO_STAGE_SCHEMA "\t%s\t%s\t%s\n",
 				rows[index].path, rows[index].mode, artifact) < 0) {
 			ajo_metadata_free(&metadata);
@@ -1132,7 +1119,7 @@ done:
 	return result;
 }
 
-static int ajo_inspect(const char *root, const char *test, const char *pin)
+static int ajo_inspect(const char *root, const char *test)
 {
 	AjoMetadata metadata = {0};
 	char *path = ajo_file_path(root, test), *source = NULL;
@@ -1149,9 +1136,9 @@ static int ajo_inspect(const char *root, const char *test, const char *pin)
 	features = ajo_strings_join(&metadata.features);
 	includes = ajo_strings_join(&metadata.includes);
 	if (!features || !includes) goto done;
-	printf(AJO_MANIFEST_SCHEMA "\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+	printf("%s\t%s\t%s\t%s\t%s\t%s\n",
 		test, metadata.module ? "module" : "strict", metadata.phase,
-		metadata.type, features, includes, pin);
+		metadata.type, features, includes);
 	result = 0;
 done:
 	free(includes);
@@ -1168,11 +1155,11 @@ int main(int argc, char **argv)
 		return ajo_compile_manifest(argv[2], argv[3], argv[4], argv[5]) != 0;
 	if (argc == 4 && !strcmp(argv[1], "--check-negative"))
 		return ajo_check_negative(argv[2], argv[3]) != 0;
-	if (argc == 5 && !strcmp(argv[1], "--inspect"))
-		return ajo_inspect(argv[2], argv[3], argv[4]) != 0;
+	if (argc == 4 && !strcmp(argv[1], "--inspect"))
+		return ajo_inspect(argv[2], argv[3]) != 0;
 	fprintf(stderr, "usage: ajo-test262-compile --compile <test262-root> "
 		"<manifest> <exclusions> <new-stage-dir>\n"
 		"       ajo-test262-compile --check-negative <test262-root> <test>\n"
-		"       ajo-test262-compile --inspect <test262-root> <test> <source-pin>\n");
+		"       ajo-test262-compile --inspect <test262-root> <test>\n");
 	return 2;
 }

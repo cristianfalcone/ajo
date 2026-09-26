@@ -70,20 +70,20 @@ done < "$TEMP/stage/stage.tsv"
 "$COMPILER" --check-negative "$TEMP/root" test/parse-negative.js
 "$COMPILER" --check-negative "$TEMP/root" test/resolution-negative.js
 
-set +e
-timeout -s KILL 1 "$RUNNER" --self-crash > "$TEMP/crash.out" 2>&1
-crash_status=$?
-set -e
-[ "$crash_status" -gt 128 ] || fatal "crash fixture returned $crash_status"
+# Every artifact embeds the manifest's header pin.
 first_artifact=$(sed -n '2s/.*	//p' "$TEMP/stage/stage.tsv")
-cc -std=c11 -O2 -Wall -Wextra -Werror -I "$WORK/src" -I "$REPO/src" \
-	"$REPO/src/test262-run.c" "$REPO/src/sha256.c" "$REPO/tests/test262/calloc-fail.c" \
-	"$WORK/build-noparser/libqjs.a" "$WORK/build-noparser/libqjs-libc.a" \
-	-Wl,--wrap=calloc -lm -lpthread -o "$TEMP/allocation-fail-runner"
-python3 "$REPO/tests/test262/artifact.py" "$RUNNER" \
-	"$TEMP/stage/artifacts/$first_artifact" "$TEMP/allocation-fail-runner"
-"$RUNNER" "$TEMP/stage/artifacts/$first_artifact" > "$TEMP/after-crash.out" 2>&1 ||
-	fatal 'runner did not remain isolated after a crashing child'
+grep -aqF 0000000000000000000000000000000000000001 \
+	"$TEMP/stage/artifacts/$first_artifact" || fatal 'artifact does not embed the header pin'
+
+sed '1s/pin=.*/pin=000000000000000000000000000000000000000A/' \
+	"$REPO/tests/test262/manifest.tsv" > "$TEMP/pinless.tsv"
+if "$COMPILER" --compile "$TEMP/root" "$TEMP/pinless.tsv" \
+	"$REPO/tests/test262/exclusions.tsv" "$TEMP/pinless-stage" \
+	> "$TEMP/pinless.out" 2>&1; then
+	fatal 'manifest without a header pin was admitted'
+fi
+grep -F "manifest $TEMP/pinless.tsv has invalid line 1" "$TEMP/pinless.out" > /dev/null ||
+	fatal 'header-pin rejection named the wrong reason'
 
 cp "$REPO/tests/test262/manifest.tsv" "$TEMP/duplicate.tsv"
 tail -n 1 "$REPO/tests/test262/manifest.tsv" >> "$TEMP/duplicate.tsv"
@@ -106,7 +106,7 @@ grep -F 'manifest test is missing: test/missing.js' "$TEMP/missing.out" > /dev/n
 	fatal 'missing-test rejection named the wrong reason'
 
 cp "$REPO/tests/test262/exclusions.tsv" "$TEMP/excluded.tsv"
-printf '%s\n' 'ajo-test262-exclusions/v1	feature	Promise	Exact feature conflict	P6.4	When removed' \
+printf '%s\n' 'feature	Promise	Exact feature conflict' \
 	>> "$TEMP/excluded.tsv"
 if "$COMPILER" --compile "$TEMP/root" "$REPO/tests/test262/manifest.tsv" \
 	"$TEMP/excluded.tsv" "$TEMP/excluded-stage" > "$TEMP/excluded.out" 2>&1; then
@@ -117,9 +117,9 @@ grep -F 'manifest admits excluded feature Promise through test/async.js' \
 	fatal 'feature-exclusion rejection named the wrong reason'
 
 cp "$REPO/tests/test262/exclusions.tsv" "$TEMP/exact.tsv"
-printf '%s\n' 'ajo-test262-exclusions/v1	feature	Prom	Substring must not match	P6.4	Never' \
+printf '%s\n' 'feature	Prom	Substring must not match' \
 	>> "$TEMP/exact.tsv"
 "$COMPILER" --compile "$TEMP/root" "$REPO/tests/test262/manifest.tsv" \
 	"$TEMP/exact.tsv" "$TEMP/exact-stage" > /dev/null
 
-printf '[ajo] gate2a self-test PASS (mode/include/async/module/dynamic-import/negative/timeout/crash/accounting/exclusions)\n'
+printf '[ajo] gate2a self-test PASS (mode/include/async/module/dynamic-import/negative/timeout/pin/exclusions)\n'

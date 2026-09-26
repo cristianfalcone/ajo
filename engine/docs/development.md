@@ -14,7 +14,7 @@ release and package set do not become build inputs.
 
 [`scripts/builder.lock`](../scripts/builder.lock) pins the Alpine 3.24.1
 minirootfs and all 94 APK inputs by filename/version, SHA-256, byte size and
-exact Alpine download URL. test262 uses the Git commit recorded in
+exact Alpine download URL. test262 uses the Git commit in the header line of
 `scripts/test262.should-pass.tsv`. Prior measurements apply only to their
 recorded inputs; rebuilding with a different lock requires fresh verification.
 
@@ -65,23 +65,19 @@ BUILDER="$(dirname "$PWD")/ajo-builder"
 sh scripts/builder.sh fetch "$BUILDER"
 sh scripts/builder.sh prepare "$BUILDER"
 sh scripts/builder.sh run "$BUILDER" sh -ec '
-  python3 tests/builder.py
   sh scripts/build.sh all
-  sh scripts/regress.sh
-  sh scripts/gate1.sh
-  sh scripts/gate2.sh
-  sh scripts/gate2a.sh
+  sh scripts/check.sh
   sh scripts/release.sh
 '
 ```
 
-`regress.sh` includes the surface check. `build.sh` applies the patch stack
-with zero fuzz and fails on any hunk that does not match exactly. Its profiles
-are `release`, `compiler`, `engine`, `test262`, `all` (default, all four) and
-`static`, the upstream static `qjs` for size comparison, built only on request.
-`engine` builds its precompiler but not the standalone app compiler. Use `all`
-for a fresh matching pair and all gate tools. The shipped runtime is
-`STATE/work/bin/ajo-engine-stripped`.
+`check.sh` runs the first six checks under "What each check proves", in order.
+`build.sh` applies the patch stack with zero fuzz and fails on any hunk that
+does not match exactly. Its profiles are `release`, `compiler`, `engine`,
+`test262`, `all` (default, all four) and `static`, the upstream static `qjs`
+for size comparison, built only on request. `engine` builds its precompiler but
+not the standalone app compiler. Use `all` for a fresh matching pair and all
+gate tools. The shipped runtime is `STATE/work/bin/ajo-engine-stripped`.
 
 Inside Flatpak, invoke the same command on the host, using absolute paths
 visible there. For example, after setting `BUILDER` as above:
@@ -136,8 +132,9 @@ the output directory must be new. The pack command checks the current scoped
 source fingerprint/commit and builder lock, reads only the expected regular
 release members, checks every hash, and rejects a dynamic loader, a shared
 library dependency or a different CPU architecture. It then uses `npm pack
---ignore-scripts` and inspects every member, mode and byte in each resulting
-`.tgz`. It does not rebuild, reserve a name or publish anything.
+--ignore-scripts` and checks that each resulting `.tgz` holds exactly the staged
+files, with an executable `bin/` entry. It does not rebuild, reserve a name or
+publish anything.
 
 Each package contains one executable, PIN, checksums, metadata, README, the ISC
 license, applicable third-party notices and `PROVENANCE.json`. The recorded
@@ -147,8 +144,8 @@ publisher identity or proof of reproducible builds. A successful arbitrary
 builder command alone does not establish native gate coverage: retain the full
 build and gate logs with the receipt used for release review.
 
-`tests/npm.py` exercises release rejection and the static-ELF boundary; run it
-inside the builder. Real npm/pnpm install tests and native execution on each
+`tests/npm.py` exercises release rejection and the static-ELF boundary;
+`check.sh` runs it. Real npm/pnpm install tests and native execution on each
 claimed platform remain release checks. Do not count an OS/CPU override as an
 execution test on that platform. The package's public README owns the verified
 platform matrix. The own-code and linked-component inventory is in
@@ -198,10 +195,10 @@ prepared dedicated environment.
 | Check | Scope |
 |---|---|
 | `tests/builder.py` | Input rejection, state ownership, tree identity and receipt behavior with isolated fixtures; real sandbox acceptance is separate |
+| `tests/npm.py` | Release member, checksum, pin and static-ELF rejection for the npm packer |
 | `surface.test.sh` | The recorded pin matches the runtime-module/export registry |
-| `regress.sh` | All registered app-facing host suites, including the expected-output fixtures, manifest tampering, HTTP, bindings and lifecycle |
-| `gate1.sh` | Patched upstream release runner against `tests.conf` |
-| `gate2.sh` | Full-parser test262 against the recorded environment-specific error snapshot |
+| `*.test.sh` suites | All registered app-facing host suites, including the expected-output fixtures, manifest tampering, HTTP, bindings and lifecycle |
+| `upstream.sh` | Patched upstream release runner against `tests.conf`, then the full-parser test262 run against the recorded environment-specific error snapshot |
 | `gate2a.sh` | Exact admitted test262 executions sealed and run by the parserless profile; includes manifest tests |
 | Target measurements | Rebuilt baseline/candidate size, RSS, latency and density on the intended workload |
 | Consumer acceptance | Fresh ajo-kit demo and ajo-server admin/backup artifacts through their own harnesses |
@@ -213,11 +210,13 @@ has a `<name>.out`, runs it with the variables in an optional `<name>.env`, and
 requires exactly that stdout and an empty stderr. The other suites own fixtures
 that need a descriptor, arguments or a peer process.
 
-Gates 2 and 2A share the manifest-pin and clean-checkout validation in
-`scripts/test262.sh`. Gate 2A also runs its identity rejection tests before the
-compiler/runner self-tests. Full-parser results do not establish parserless
-conformance. The exact admission and exclusion ledgers are versioned under
-`scripts/`.
+`upstream.sh`, `gate2a.sh` and the builder share the manifest-pin and
+clean-checkout validation in `scripts/test262.sh`. Gate 2A also runs its
+identity rejection tests before the compiler/runner self-tests. Full-parser
+results do not establish parserless conformance. The exact admission and
+exclusion ledgers are versioned under `scripts/`: a header line (the admission
+ledger's carries the test262 pin), then one tab-separated row per admitted
+execution or exclusion, with the exclusion reason last.
 
 These commands do **not** automatically run ASan/UBSan, all CMake tests,
 consumer acceptance or performance gates. Record those separately when

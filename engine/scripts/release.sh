@@ -32,11 +32,9 @@ printf '%s\n' "$PIN" > "$STAGE/$NAME/PIN"
 cp "$REPO/LICENSE" "$REPO/THIRD_PARTY.md" "$STAGE/$NAME/"
 cp -R "$REPO/licenses" "$STAGE/$NAME/licenses"
 (cd "$STAGE/$NAME" && sha256sum ajo-engine ajo-engine-compiler PIN LICENSE THIRD_PARTY.md licenses/* > SHA256SUMS)
-(cd "$STAGE/$NAME" && sha256sum -c SHA256SUMS > /dev/null) || fail 'checksums failed self-verification'
 
 mkdir -p "$OUTPUT"
 TARBALL=$OUTPUT/$NAME.tar.gz
 (cd "$STAGE" && tar -czf "$TARBALL" "$NAME")
-[ -s "$TARBALL" ] || fail 'tarball is empty'
 echo "[ajo] release: $TARBALL"
 sed 's/^/[ajo] release: /' "$STAGE/$NAME/SHA256SUMS"

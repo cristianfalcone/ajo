@@ -1,44 +1,44 @@
-ajo-test262-exclusions/v1	kind	name	reason	owner	revisit
-ajo-test262-exclusions/v1	path	test/intl402/	The frozen en-US UTC prelude is deliberately not ECMA-402	D13	Never without replacing D13
-ajo-test262-exclusions/v1	path	test/annexB/	Production inputs are compiled ESM and Annex B sloppy executions are outside the profile	D2	If the product admits sloppy scripts
-ajo-test262-exclusions/v1	path	test/language/statements/with/	With is a sloppy-source construct and ajo has no source parser	D2	If the product admits sloppy scripts
-ajo-test262-exclusions/v1	feature	flag:noStrict	NoStrict executions are outside the ESM production profile	D2	If the product admits sloppy scripts
-ajo-test262-exclusions/v1	feature	flag:raw	Raw executions omit the standard harness and are outside the production profile	D2	If the product admits raw test inputs
-ajo-test262-exclusions/v1	feature	phase:parse	Parsing is an ajoc and full-NG compiler responsibility	D2	Never in the parserless runtime lane
-ajo-test262-exclusions/v1	feature	phase:resolution	Resolution negatives stay in the compiler lane and do not count as parserless executions	P6.4	Never in the parserless execution total
-ajo-test262-exclusions/v1	feature	dynamic-code	Eval and Function-family source compilation are absent by design	D2	Never without replacing D2
-ajo-test262-exclusions/v1	feature	cross-realm	The product exposes no realm creation hook	P6.4	If a product realm API is admitted
-ajo-test262-exclusions/v1	feature	host-agents	The product exposes no test262 agent or shared-worker host hooks	P6.4	If product worker semantics are admitted
-ajo-test262-exclusions/v1	feature	host-gc-required	The product exposes no host GC hook	P6.4	If a product GC hook is admitted
-ajo-test262-exclusions/v1	feature	WeakRef	The ajo context does not install WeakRef	D20	If the production context installs WeakRef
-ajo-test262-exclusions/v1	feature	FinalizationRegistry	The ajo context does not install FinalizationRegistry	D20	If the production context installs FinalizationRegistry
-ajo-test262-exclusions/v1	feature	decorators	Future syntax is skipped by the pinned NG profile	P6.4	When the product intentionally admits decorators
-ajo-test262-exclusions/v1	feature	ShadowRealm	Future surface is skipped by the pinned NG profile	P6.4	When the product intentionally admits ShadowRealm
-ajo-test262-exclusions/v1	feature	Temporal	Future surface is skipped by the pinned NG profile	P6.4	When the product intentionally admits Temporal
-ajo-test262-exclusions/v1	feature	import-defer	Future module surface is skipped by the pinned NG profile	P6.4	When the product intentionally admits import defer
-ajo-test262-exclusions/v1	feature	source-phase-imports	Future module surface is skipped by the pinned NG profile	P6.4	When the product intentionally admits source phase imports
-ajo-test262-exclusions/v1	feature	source-phase-imports-module-source	Future module surface is skipped by the pinned NG profile	P6.4	When the product intentionally admits module-source imports
-ajo-test262-exclusions/v1	path	test/built-ins/Function/prototype/call/S15.3.4.4_A2_T2.js	This ordinary Function.prototype test constructs its subject from source text	D2	If rewritten upstream without dynamic source compilation
-ajo-test262-exclusions/v1	path	test/language/expressions/dynamic-import/returns-promise.js	Its fnGlobalObject harness include constructs a function from source text	D2	If the harness stops requiring dynamic source compilation
-ajo-test262-exclusions/v1	path	test/built-ins/AsyncFromSyncIteratorPrototype/next/iterator-result-poisoned-wrapper.js	A poisoned resolved value does not reject next and close the delegated iterator as required	P6.4	After the NG engine bug is repaired
-ajo-test262-exclusions/v1	path	test/built-ins/AsyncFromSyncIteratorPrototype/next/next-result-poisoned-wrapper.js	A poisoned next result does not reject next and call the delegated return method exactly once	P6.4	After the NG engine bug is repaired
-ajo-test262-exclusions/v1	path	test/built-ins/AsyncFromSyncIteratorPrototype/next/yield-iterator-next-rejected-promise-close.js	A rejected yielded promise does not reject next and run delegated-generator finally cleanup	P6.4	After the NG engine bug is repaired
-ajo-test262-exclusions/v1	path	test/built-ins/AsyncFromSyncIteratorPrototype/next/yield-next-rejected-promise-close.js	A rejected yielded promise does not reject next and call the delegated return method exactly once	P6.4	After the NG engine bug is repaired
-ajo-test262-exclusions/v1	path	test/built-ins/AsyncFromSyncIteratorPrototype/throw/iterator-result-rejected-promise-close.js	A rejected throw result does not reject and close the delegated iterator exactly once	P6.4	After the NG engine bug is repaired
-ajo-test262-exclusions/v1	path	test/built-ins/AsyncFromSyncIteratorPrototype/throw/throw-result-poisoned-wrapper.js	A poisoned throw result does not reject and close the delegated iterator exactly once	P6.4	After the NG engine bug is repaired
-ajo-test262-exclusions/v1	path	test/language/destructuring/binding/keyed-destructuring-property-reference-target-evaluation-order-with-bindings.js	The test is explicitly noStrict and uses with, outside the parserless production profile	D2	If the product admits sloppy scripts
-ajo-test262-exclusions/v1	path	test/language/expressions/assignment/destructuring/iterator-destructuring-property-reference-target-evaluation-order.js	Target-key ToPropertyKey runs before iterator step and done instead of after both	P6.4	After the NG engine bug is repaired
-ajo-test262-exclusions/v1	path	test/language/expressions/assignment/destructuring/keyed-destructuring-property-reference-target-evaluation-order-with-bindings.js	The test is explicitly noStrict and uses with, outside the parserless production profile	D2	If the product admits sloppy scripts
-ajo-test262-exclusions/v1	path	test/language/expressions/assignment/destructuring/keyed-destructuring-property-reference-target-evaluation-order.js	Target-key ToPropertyKey runs before the source get instead of after it	P6.4	After the NG engine bug is repaired
-ajo-test262-exclusions/v1	path	test/language/expressions/assignment/target-member-computed-reference.js	Computed member ToPropertyKey runs before the assignment right-hand side	P6.4	After the NG engine bug is repaired
-ajo-test262-exclusions/v1	path	test/language/expressions/assignment/target-super-computed-reference.js	Computed super-member ToPropertyKey runs before the assignment right-hand side	P6.4	After the NG engine bug is repaired
-ajo-test262-exclusions/v1	path	test/language/expressions/in/private-field-invalid-assignment-target.js	This is a parse-negative and belongs to the full-compiler lane	P6.4	Never in the parserless execution total
-ajo-test262-exclusions/v1	path	test/language/expressions/object/computed-property-name-topropertykey-before-value-evaluation.js	Object-literal ToPropertyKey runs after the value expression and stores bad instead of ok	P6.4	After the NG engine bug is repaired
-ajo-test262-exclusions/v1	path	test/language/module-code/ambiguous-export-bindings/import-and-export-propagates-binding.js	NG throws an ambiguous-export SyntaxError where import-and-export propagation is unambiguous	P6.4	After the NG engine bug is repaired
-ajo-test262-exclusions/v1	path	test/language/module-code/ambiguous-export-bindings/namespace-unambiguous-if-export-star-as-from-and-import-star-as-and-export.js	NG throws an ambiguous-export SyntaxError for the unambiguous namespace binding	P6.4	After the NG engine bug is repaired
-ajo-test262-exclusions/v1	path	test/language/module-code/ambiguous-export-bindings/namespace-unambiguous-if-export-star-as-from.js	NG throws an ambiguous-export SyntaxError for the unambiguous namespace binding	P6.4	After the NG engine bug is repaired
-ajo-test262-exclusions/v1	path	test/language/module-code/ambiguous-export-bindings/namespace-unambiguous-if-import-star-as-and-export.js	NG throws an ambiguous-export SyntaxError for the unambiguous namespace binding	P6.4	After the NG engine bug is repaired
-ajo-test262-exclusions/v1	path	test/language/module-code/top-level-await/module-graphs-does-not-hang.js	In-scope module evaluation promise remains pending after the job queue drains	P6.4	After the NG engine bug is repaired
-ajo-test262-exclusions/v1	path	test/language/module-code/top-level-await/rejection-order.js	In-scope rejection-order test leaves the module promise pending and never reaches $DONE	P6.4	After the NG engine bug is repaired
-ajo-test262-exclusions/v1	path	test/language/statements/class/elements/syntax/valid/grammar-field-named-get-followed-by-generator-asi.js	The full NG compiler rejects valid field get followed by generator ASI with invalid property name	P6.4	After the NG parser bug is repaired
-ajo-test262-exclusions/v1	path	test/language/statements/class/elements/syntax/valid/grammar-field-named-set-followed-by-generator-asi.js	The full NG compiler rejects valid field set followed by generator ASI with invalid property name	P6.4	After the NG parser bug is repaired
+#ajo-test262-exclusions/v1
+path	test/intl402/	The frozen en-US UTC prelude is deliberately not ECMA-402
+path	test/annexB/	Production inputs are compiled ESM and Annex B sloppy executions are outside the profile
+path	test/language/statements/with/	With is a sloppy-source construct and ajo has no source parser
+feature	flag:noStrict	NoStrict executions are outside the ESM production profile
+feature	flag:raw	Raw executions omit the standard harness and are outside the production profile
+feature	phase:parse	Parsing is an ajoc and full-NG compiler responsibility
+feature	phase:resolution	Resolution negatives stay in the compiler lane and do not count as parserless executions
+feature	dynamic-code	Eval and Function-family source compilation are absent by design
+feature	cross-realm	The product exposes no realm creation hook
+feature	host-agents	The product exposes no test262 agent or shared-worker host hooks
+feature	host-gc-required	The product exposes no host GC hook
+feature	WeakRef	The ajo context does not install WeakRef
+feature	FinalizationRegistry	The ajo context does not install FinalizationRegistry
+feature	decorators	Future syntax is skipped by the pinned NG profile
+feature	ShadowRealm	Future surface is skipped by the pinned NG profile
+feature	Temporal	Future surface is skipped by the pinned NG profile
+feature	import-defer	Future module surface is skipped by the pinned NG profile
+feature	source-phase-imports	Future module surface is skipped by the pinned NG profile
+feature	source-phase-imports-module-source	Future module surface is skipped by the pinned NG profile
+path	test/built-ins/Function/prototype/call/S15.3.4.4_A2_T2.js	This ordinary Function.prototype test constructs its subject from source text
+path	test/language/expressions/dynamic-import/returns-promise.js	Its fnGlobalObject harness include constructs a function from source text
+path	test/built-ins/AsyncFromSyncIteratorPrototype/next/iterator-result-poisoned-wrapper.js	A poisoned resolved value does not reject next and close the delegated iterator as required
+path	test/built-ins/AsyncFromSyncIteratorPrototype/next/next-result-poisoned-wrapper.js	A poisoned next result does not reject next and call the delegated return method exactly once
+path	test/built-ins/AsyncFromSyncIteratorPrototype/next/yield-iterator-next-rejected-promise-close.js	A rejected yielded promise does not reject next and run delegated-generator finally cleanup
+path	test/built-ins/AsyncFromSyncIteratorPrototype/next/yield-next-rejected-promise-close.js	A rejected yielded promise does not reject next and call the delegated return method exactly once
+path	test/built-ins/AsyncFromSyncIteratorPrototype/throw/iterator-result-rejected-promise-close.js	A rejected throw result does not reject and close the delegated iterator exactly once
+path	test/built-ins/AsyncFromSyncIteratorPrototype/throw/throw-result-poisoned-wrapper.js	A poisoned throw result does not reject and close the delegated iterator exactly once
+path	test/language/destructuring/binding/keyed-destructuring-property-reference-target-evaluation-order-with-bindings.js	The test is explicitly noStrict and uses with, outside the parserless production profile
+path	test/language/expressions/assignment/destructuring/iterator-destructuring-property-reference-target-evaluation-order.js	Target-key ToPropertyKey runs before iterator step and done instead of after both
+path	test/language/expressions/assignment/destructuring/keyed-destructuring-property-reference-target-evaluation-order-with-bindings.js	The test is explicitly noStrict and uses with, outside the parserless production profile
+path	test/language/expressions/assignment/destructuring/keyed-destructuring-property-reference-target-evaluation-order.js	Target-key ToPropertyKey runs before the source get instead of after it
+path	test/language/expressions/assignment/target-member-computed-reference.js	Computed member ToPropertyKey runs before the assignment right-hand side
+path	test/language/expressions/assignment/target-super-computed-reference.js	Computed super-member ToPropertyKey runs before the assignment right-hand side
+path	test/language/expressions/in/private-field-invalid-assignment-target.js	This is a parse-negative and belongs to the full-compiler lane
+path	test/language/expressions/object/computed-property-name-topropertykey-before-value-evaluation.js	Object-literal ToPropertyKey runs after the value expression and stores bad instead of ok
+path	test/language/module-code/ambiguous-export-bindings/import-and-export-propagates-binding.js	NG throws an ambiguous-export SyntaxError where import-and-export propagation is unambiguous
+path	test/language/module-code/ambiguous-export-bindings/namespace-unambiguous-if-export-star-as-from-and-import-star-as-and-export.js	NG throws an ambiguous-export SyntaxError for the unambiguous namespace binding
+path	test/language/module-code/ambiguous-export-bindings/namespace-unambiguous-if-export-star-as-from.js	NG throws an ambiguous-export SyntaxError for the unambiguous namespace binding
+path	test/language/module-code/ambiguous-export-bindings/namespace-unambiguous-if-import-star-as-and-export.js	NG throws an ambiguous-export SyntaxError for the unambiguous namespace binding
+path	test/language/module-code/top-level-await/module-graphs-does-not-hang.js	In-scope module evaluation promise remains pending after the job queue drains
+path	test/language/module-code/top-level-await/rejection-order.js	In-scope rejection-order test leaves the module promise pending and never reaches $DONE
+path	test/language/statements/class/elements/syntax/valid/grammar-field-named-get-followed-by-generator-asi.js	The full NG compiler rejects valid field get followed by generator ASI with invalid property name
+path	test/language/statements/class/elements/syntax/valid/grammar-field-named-set-followed-by-generator-asi.js	The full NG compiler rejects valid field set followed by generator ASI with invalid property name

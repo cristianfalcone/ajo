@@ -1,5 +1,4 @@
 #define _GNU_SOURCE 1
-#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -458,10 +457,6 @@ int main(int argc, char **argv)
 {
 	AjoTest262Artifact artifact = {0};
 	int status;
-	if (argc == 2 && !strcmp(argv[1], "--self-crash")) {
-		raise(SIGSEGV);
-		return 2;
-	}
 	if (argc != 2) {
 		fprintf(stderr, "usage: ajo-test262-run <content-addressed-artifact>\n");
 		return 2;
