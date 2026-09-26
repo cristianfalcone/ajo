@@ -1,5 +1,5 @@
 import { gull, type Perch } from '../gull'
-import { breeze, place, type Point, type Pose, type Scene, type Space } from '../stage'
+import { breeze, cycle, moved, place, type Point, type Pose, type Scene, type Space } from '../stage'
 
 /**
  * The home page's sea, by night or by day: every layer of the ecosystem in one view.
@@ -9,7 +9,7 @@ import { breeze, place, type Point, type Pose, type Scene, type Space } from '..
  */
 const period = 16
 const phase = () => Math.random() * 2 * Math.PI
-const cycle = (cycles: number, time: number, offset = 0) => 2 * Math.PI * cycles * time / period + offset
+const wave = cycle(period)
 
 /** One wind for the whole scene; gusts cross it from left to right at `speed` px/s. */
 const wind: Scene['wind'] = [[0.5, 0.83, phase()], [0.3, 1.71, phase()], [0.2, 2.93, phase()], [0.12, 4.37, phase()]]
@@ -24,20 +24,13 @@ const kite = (time: number, amount: number, space: Space): Pose => {
   const [x] = space.at('hero-kite', knot)
   const lift = gustAt(time, x)
   const offset: Point = [
-    k * (40 * Math.sin(cycle(0.61, time, seeds[0])) + 16 * Math.sin(cycle(1.37, time, seeds[1]))),
-    k * (22 * Math.sin(cycle(1.22, time, seeds[0])) - 46 * lift),
+    k * (40 * Math.sin(wave(0.61, time, seeds[0])) + 16 * Math.sin(wave(1.37, time, seeds[1]))),
+    k * (22 * Math.sin(wave(1.22, time, seeds[0])) - 46 * lift),
   ]
-  const bank = amount * (0.05 * Math.cos(cycle(0.61, time, seeds[0])) + 0.012 * Math.sin(cycle(7.3, time)) - 0.025 * lift)
+  const bank = amount * (0.05 * Math.cos(wave(0.61, time, seeds[0])) + 0.012 * Math.sin(wave(7.3, time)) - 0.025 * lift)
   return { pivot: space.at('hero-kite', knot), offset, angle: bank }
 }
 const seeds = [phase(), phase(), phase(), phase()]
-
-/** How far a point on the kite has moved, in scene units. */
-const moved = (point: Point, time: number, amount: number, space: Space): Point => {
-  const at = space.at('hero-kite', point)
-  const [x, y] = place(kite(time, amount, space), at)
-  return [x - at[0], y - at[1]]
-}
 
 // The lamp turns once every 11 seconds.
 const turn = (time: number) => 2 * Math.PI * time / 11
@@ -45,16 +38,12 @@ const turn = (time: number) => 2 * Math.PI * time / 11
 // Where the gull likes to sit, on the pier (feet points), and how tall its frame is there.
 const perch = (point: Point): Perch => ({ asset: 'hero-pier', point, height: 130 })
 const perches = [perch([221, 472]), perch([313, 453]), perch([578, 466]), perch([436, 181]), perch([862, 101]), perch([1370, 179]), perch([1472, 87])]
-const bird = gull(perches, { eye: [0.131, -0.395], size: 0.12 })
-
-// The strip's cell is 160 × 200 with the eye at (128.7, 108.8); one scene unit per strip pixel.
-const cell = { size: [160, 200] as Point, eye: [128.71, 108.84] as Point }
+const bird = gull(perches, { asset: 'hero-gull', size: 0.12 })
 
 const back: Scene = {
   period,
   span: Infinity,
   wind,
-  boxes: { 'hero-gull': () => [0, 0, ...cell.size] },
   constant: ['hero-gull'],
   layers: [
     {
@@ -98,8 +87,8 @@ const back: Scene = {
         const k = space.scale('hero-bottle') * amount
         return {
           pivot: space.at('hero-bottle', [402, 646]),
-          offset: [k * 40 * Math.sin(cycle(0.29, time, seeds[2])), k * (9 * Math.sin(cycle(3.1, time, seeds[3])) + 4 * Math.sin(cycle(5.3, time)))],
-          angle: amount * (0.05 * Math.sin(cycle(3.1, time, seeds[3] + 1.2)) + 0.02 * Math.sin(cycle(1.9, time))),
+          offset: [k * 40 * Math.sin(wave(0.29, time, seeds[2])), k * (9 * Math.sin(wave(3.1, time, seeds[3])) + 4 * Math.sin(wave(5.3, time)))],
+          angle: amount * (0.05 * Math.sin(wave(3.1, time, seeds[3] + 1.2)) + 0.02 * Math.sin(wave(1.9, time))),
         }
       },
     },
@@ -107,19 +96,23 @@ const back: Scene = {
       asset: 'hero-kite',
       image: 'tail',
       field: 'tail-field',
-      pose: (time, amount, space) => ({ pivot: space.at('hero-kite', knot), offset: moved(knot, time, amount, space), angle: 0 }),
-      swing: { pivot: knot, angle: (time, amount, space) => (-0.08 * gustAt(time, space.at('hero-kite', knot)[0] + 40) - 0.03 * Math.cos(cycle(0.61, time, seeds[0]))) * amount },
+      pose: (time, amount, space) => {
+        const at = space.at('hero-kite', knot)
+        return { pivot: at, offset: moved(kite(time, amount, space), at), angle: 0 }
+      },
+      swing: { pivot: knot, angle: (time, amount, space) => (-0.08 * gustAt(time, space.at('hero-kite', knot)[0] + 40) - 0.03 * Math.cos(wave(0.61, time, seeds[0]))) * amount },
       flutter: { amplitude: 9, wavelengths: 1.1, cycles: 12.7, growth: 1.4, axis: [0.9, -0.44] },
     },
     { asset: 'hero-kite', image: 'kite', pose: kite },
     {
       asset: 'hero-gull',
       image: 'gull',
-      sprite: { frames: 8, frame: (time, _amount, space) => bird(time, space).frame },
+      sprite: { frame: (time, _amount, space) => bird(time, space).frame },
+      // the strip is not on the page, so one scene unit is one of its pixels; every frame is aligned by the eye
       pose: (time, _amount, space) => {
-        const { at, height, facing, pitch } = bird(time, space)
-        const scale = height / cell.size[1]
-        return { pivot: cell.eye, offset: [at[0] - cell.eye[0], at[1] - cell.eye[1]], angle: pitch * facing, scale: [scale * facing, scale] }
+        const { at, height, facing, pitch } = bird(time, space), { size, eye } = space.layout('hero-gull')
+        const scale = height / size[1]
+        return { pivot: eye!, offset: [at[0] - eye![0], at[1] - eye![1]], angle: pitch * facing, scale: [scale * facing, scale] }
       },
       opacity: (time, amount, space) => bird(time, space).visible ? amount : 0,
     },
@@ -140,10 +133,7 @@ const front: Scene = {
       // from the dune right in front of us, where it is thick and out of focus, up to the kite's knot
       thread: {
         from: (_time, _amount, space) => [space.at('hero-kite', knot)[0] - 0.06 * space.size[0], space.size[1] * 1.04],
-        to: (time, amount, space) => {
-          const [x, y] = space.at('hero-kite', knot), [dx, dy] = moved(knot, time, amount, space)
-          return [x + dx, y + dy]
-        },
+        to: (time, amount, space) => place(kite(time, amount, space), space.at('hero-kite', knot)),
         sag: 0.045,
         width: [3.2, 0.32],
         blur: [4.5, 0.35],

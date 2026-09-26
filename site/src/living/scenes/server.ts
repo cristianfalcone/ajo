@@ -17,7 +17,6 @@ const facing = (time: number) => 0.5 + 0.5 * Math.cos(2 * Math.PI * turns * time
 const toward = (rest: number, value: number, amount: number) => rest + (value - rest) * amount
 
 export default {
-  size: [880, 857],
   period,
   wind: [[0.55, 1, 1.1], [0.3, 2, 0.2], [0.15, 3, 2.6]],
   layers: [

@@ -1,4 +1,4 @@
-import type { Point, Space } from './stage'
+import { bezier, type Point, type Space } from './stage'
 
 /** A place a gull can land: a point of an asset where its feet rest, and the height of a frame there, in the asset's art pixels. */
 export type Perch = { asset: string; point: Point; height: number }
@@ -22,8 +22,8 @@ type Options = {
   speed?: number
   /** Height of a frame for a gull flying near the viewer, as a fraction of the scene's height. */
   size?: number
-  /** The eye relative to the feet in the sitting frame, in frame heights (facing right). */
-  eye: Point
+  /** The strip's asset: its layout says where the feet rest relative to the eye in the sitting frame. */
+  asset: string
 }
 
 /** A small, fast, seedable random number generator (mulberry32). */
@@ -32,11 +32,6 @@ const random = (seed: number) => () => {
   let t = Math.imul(seed ^ (seed >>> 15), 1 | seed)
   t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
   return ((t ^ (t >>> 14)) >>> 0) / 4294967296
-}
-
-const bezier = ([a, b, c, d]: Point[], t: number): Point => {
-  const u = 1 - t
-  return [0, 1].map(i => u * u * u * a[i] + 3 * u * u * t * b[i] + 3 * u * t * t * c[i] + t * t * t * d[i]) as Point
 }
 
 const smooth = (t: number) => t * t * (3 - 2 * t)
@@ -48,7 +43,7 @@ const smooth = (t: number) => t * t * (3 - 2 * t)
  * moment always looks the same while nothing ever repeats; positions are
  * resolved against the current space, so a resized page keeps it on course.
  */
-export function gull(perches: Perch[], { seed = Math.random() * 2 ** 32, speed = 0.19, size = 0.075, eye }: Options) {
+export function gull(perches: Perch[], { seed = Math.random() * 2 ** 32, speed = 0.19, size = 0.075, asset }: Options) {
 
   const next = random(seed)
   const between = (low: number, high: number) => low + (high - low) * next()
@@ -91,8 +86,9 @@ export function gull(perches: Perch[], { seed = Math.random() * 2 ** 32, speed =
     const [width, height] = space.size
     if (!('perch' in where)) return [where.side < 0 ? -0.08 * width : 1.08 * width, where.height * height]
     const [x, y] = space.at(where.perch.asset, where.perch.point)
-    const unit = depth(space, where)
-    return [x + eye[0] * unit * facing, y + eye[1] * unit]
+    // the feet are given in the strip's pixels; here the frame is `depth` tall
+    const { size: [, cell], feet } = space.layout(asset), unit = depth(space, where) / cell
+    return [x - feet![0] * unit * facing, y - feet![1] * unit]
   }
 
   /** How tall a frame is at a place, in scene units: on a perch it follows its asset's size on the page. */

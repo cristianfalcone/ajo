@@ -1,5 +1,6 @@
 import type { Host } from 'ajo'
-import { dom } from 'ajo-cloves'
+import { dom, media, resize, visibility } from 'ajo-cloves'
+import { daylight } from '../cloves'
 import type { Rect, Scene, Stage, Variant } from './stage'
 
 /** Living paintings, loaded only when one is about to move. */
@@ -17,6 +18,37 @@ export const alive = (name: string): name is Name => name in scenes
 
 type Draw = (time: number, amount: number) => void
 
+/**
+ * A living painting on a host: it loads near the screen, follows the theme,
+ * and moves while `moving` holds, the page is visible and the host is on
+ * screen, unless the reader prefers reduced motion. `ready` turns true once
+ * WebGL has taken over from the posters; call `sync()` on every render.
+ */
+export const living = (host: Host, options: { canvases: () => (HTMLCanvasElement | null)[]; name: Name; moving: () => boolean }) => {
+
+  const still = media(host, { query: () => '(prefers-reduced-motion: reduce)' })
+  const page = visibility(host)
+  const seen = inView(host)
+  const light = daylight(host)
+  const art = painting(host, { canvases: options.canvases, name: options.name, day: () => light.day })
+  const time = clock(host, {
+    span: () => art.span,
+    active: () => art.ready && !still.matches && page.visible && seen.visible && options.moving(),
+    frame: art.draw,
+  })
+
+  return {
+    get ready() { return art.ready },
+    get day() { return light.day },
+    sync() {
+      still.sync()
+      if (seen.visible && !still.matches) art.load()
+      art.sync()
+      time.sync()
+    },
+  }
+}
+
 /** How long the light takes to turn from night to day, in milliseconds (as long as the sky's own turn in CSS). */
 const dawn = 2200
 
@@ -27,7 +59,7 @@ const dawn = 2200
  * data-asset> inside the host, so the page's CSS owns the composition. It
  * follows `day`, cross-fading from one version to the other when it changes.
  */
-export const painting = (host: Host, options: { canvases: () => (HTMLCanvasElement | null)[]; name: () => Name; day: () => boolean }) => {
+const painting = (host: Host, options: { canvases: () => (HTMLCanvasElement | null)[]; name: Name; day: () => boolean }) => {
 
   let stages: Stage[] = []
   let started = false
@@ -42,12 +74,18 @@ export const painting = (host: Host, options: { canvases: () => (HTMLCanvasEleme
   const mix = (t = progress()) => t < 1 ? fade.from + (fade.to - fade.from) * t * t * (3 - 2 * t) : fade.to
 
   // Posters exist for both versions and CSS shows one; the visible one places the asset.
-  const locate = (canvas: HTMLCanvasElement) => (asset: string): Rect | null => {
-    const poster = [...host.querySelectorAll<HTMLImageElement>(`img[data-asset="${asset}"]`)].find(img => img.getClientRects().length)
-    if (!poster) return null
-    const [box, origin] = [poster.getBoundingClientRect(), canvas.getBoundingClientRect()]
-    return [box.x - origin.x, box.y - origin.y, box.width, box.height]
+  // Their boxes are read once, and again after a resize or when the light turns.
+  const boxes = new Map<string, Rect | null>()
+  const locate = (canvas: HTMLCanvasElement, index: number) => (asset: string): Rect | null => {
+    const key = `${index} ${asset}`
+    if (!boxes.has(key)) {
+      const poster = [...host.querySelectorAll<HTMLImageElement>(`img[data-asset="${asset}"]`)].find(img => img.getClientRects().length)
+      const [box, origin] = [poster?.getBoundingClientRect(), canvas.getBoundingClientRect()]
+      boxes.set(key, box ? [box.x - origin.x, box.y - origin.y, box.width, box.height] : null)
+    }
+    return boxes.get(key)!
   }
+  const size = resize(host, { target: () => host, onResize: () => boxes.clear() })
 
   // A still painting redraws itself through a fade; a moving one is redrawn by its clock anyway.
   const tick = () => {
@@ -56,7 +94,11 @@ export const painting = (host: Host, options: { canvases: () => (HTMLCanvasEleme
     request = progress() < 1 ? requestAnimationFrame(tick) : 0
   }
 
-  if (dom(host)) host.signal.addEventListener('abort', () => cancelAnimationFrame(request))
+  if (dom(host)) {
+    host.signal.addEventListener('abort', () => cancelAnimationFrame(request))
+    // the posters are sized by the viewport as well as by the host
+    addEventListener('resize', () => boxes.clear(), { signal: host.signal })
+  }
 
   const view = {
     ready: false,
@@ -66,14 +108,14 @@ export const painting = (host: Host, options: { canvases: () => (HTMLCanvasEleme
       const canvases = options.canvases()
       if (started || !dom(host) || canvases.some(canvas => !canvas)) return
       started = true
-      const name = options.name()
+      const { name } = options
       const variant: Variant = options.day() ? 'day' : 'night'
       fade = { from: +options.day(), to: +options.day(), start: 0 }
       Promise.all([import('./stage'), scenes[name]()])
         .then(async ([{ stage }, { default: exported }]) => {
           const list: Scene[] = [exported].flat()
           const results = await Promise.all(list.map((scene, index) =>
-            stage(canvases[index]!, scene, { asset: name, locate: locate(canvases[index]!), variant }, host.signal)))
+            stage(canvases[index]!, scene, { asset: name, locate: locate(canvases[index]!, index), variant }, host.signal)))
           if (results.some(result => !result)) return
           stages = results as Stage[]
           view.span = list[0].span ?? list[0].period
@@ -84,11 +126,13 @@ export const painting = (host: Host, options: { canvases: () => (HTMLCanvasEleme
     },
     /** Follows the theme once the painting is up; call on every render. */
     sync() {
+      size.sync()
       const to = +options.day()
       if (!view.ready || to === fade.to) return
       Promise.all(stages.map(stage => stage.load(to ? 'day' : 'night'))).then(() => {
         if (+options.day() !== to || to === fade.to) return
         fade = { from: mix(), to, start: performance.now() }
+        boxes.clear()
         seen = -1
         request ||= requestAnimationFrame(tick)
       }, error => error?.name === 'AbortError' || console.error(error))
@@ -113,7 +157,7 @@ export const painting = (host: Host, options: { canvases: () => (HTMLCanvasEleme
  * gathers pace as it wakes and slows to a stop as it settles (a flywheel coasts,
  * the wind drops) instead of jumping or rewinding. Time wraps at the span.
  */
-export const clock = (host: Host, options: { active: () => boolean; span: () => number; frame: Draw }) => {
+const clock = (host: Host, options: { active: () => boolean; span: () => number; frame: Draw }) => {
 
   let time = 0
   let amount = 0
@@ -143,7 +187,7 @@ export const clock = (host: Host, options: { active: () => boolean; span: () => 
 }
 
 /** Whether the host is on (or near) the screen. */
-export const inView = (host: Host, options: { margin?: string } = {}) => {
+const inView = (host: Host, options: { margin?: string } = {}) => {
 
   const view = { visible: false }
 

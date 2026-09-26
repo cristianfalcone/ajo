@@ -37,7 +37,7 @@ type Args = { name: string; alt?: string; class?: string; eager?: boolean }
  * versions renders both, CSS shows the one for the theme, and since both load
  * lazily the hidden one is not fetched until the theme turns.
  */
-export const Art: Stateless<Args & { asset?: boolean; covered?: boolean }> = ({ name, alt = '', class: css = 'art', eager, asset, covered }) => {
+export const Art: Stateless<Args & { asset?: boolean }> = ({ name, alt = '', class: css = 'art', eager, asset }) => {
   const [width, height] = sizes[name] ?? [900, 900]
   const both = daily.has(name)
   const image = (hour: 'night' | 'day') => (
@@ -52,7 +52,6 @@ export const Art: Stateless<Args & { asset?: boolean; covered?: boolean }> = ({ 
       fetchpriority={eager ? 'high' : undefined}
       data-asset={asset ? name : undefined}
       data-hour={both ? hour : undefined}
-      data-covered={covered ? 'true' : undefined}
     />
   )
   return both ? <>{image('night')}{image('day')}</> : image('night')

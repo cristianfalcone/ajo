@@ -1,4 +1,4 @@
-import { breeze, place, type Point, type Pose, type Scene } from '../stage'
+import { bezier, breeze, cycle, moved, type Point, type Pose, type Scene } from '../stage'
 
 /**
  * The pier at night. Lanterns burn with a flame's unsteady light, and each
@@ -11,8 +11,7 @@ import { breeze, place, type Point, type Pose, type Scene } from '../stage'
 const period = 16
 const wind: Scene['wind'] = [[0.5, 1, 0.8], [0.3, 2, 2.2], [0.2, 3, 4.4]]
 const gust = breeze(wind, period)
-const tau = 2 * Math.PI
-const cycle = (cycles: number, time: number, phase = 0) => tau * cycles * time / period + phase
+const wave = cycle(period)
 
 const hoist: Point = [744.9, 78.1]   // where the pennant is tied to its pole
 const hull: Point = [682.8, 368.8]   // the boat's center at the waterline
@@ -21,15 +20,11 @@ const perch: Point = [106.1, 230.6]  // the gull's eye, on its post
 
 const boat = (time: number, amount: number): Pose => ({
   pivot: hull,
-  offset: [0, 1.3 * Math.sin(cycle(3, time)) * amount],
-  angle: 0.012 * Math.sin(cycle(3, time, 0.9)) * amount,
+  offset: [0, 1.3 * Math.sin(wave(3, time)) * amount],
+  angle: 0.012 * Math.sin(wave(3, time, 0.9)) * amount,
 })
 
 // The gull's flight, in seconds of the loop.
-const bezier = (points: Point[], t: number): Point => {
-  const [a, b, c, d] = points, u = 1 - t
-  return [0, 1].map(i => u * u * u * a[i] + 3 * u * u * t * b[i] + 3 * u * t * t * c[i] + t * t * t * d[i]) as Point
-}
 const clamp = (t: number) => Math.min(1, Math.max(0, t))
 
 const away: Point[] = [perch, [130, 110], [420, 10], [940, 24]]
@@ -59,7 +54,6 @@ const flight = (time: number): { at: Point; frame: number; pitch: number } => {
 }
 
 export default {
-  size: [880, 522],
   period,
   wind,
   layers: [
@@ -73,7 +67,7 @@ export default {
     {
       image: 'rope',
       field: 'rope-field',
-      follow: (time, amount) => { const [x, y] = place(boat(time, amount), bow); return [x - bow[0], y - bow[1]] },
+      follow: (time, amount) => moved(boat(time, amount), bow),
     },
     { image: 'boat', pose: boat },
     {
@@ -84,7 +78,7 @@ export default {
     },
     {
       image: 'gull',
-      sprite: { frames: 9, frame: (time, amount) => amount > 0.4 ? flight(time).frame : 0 },
+      sprite: { frame: (time, amount) => amount > 0.4 ? flight(time).frame : 0 },
       pose: (time, amount) => {
         const { at, pitch } = flight(time)
         return { pivot: perch, offset: [(at[0] - perch[0]) * amount, (at[1] - perch[1]) * amount], angle: pitch * amount }

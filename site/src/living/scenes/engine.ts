@@ -27,7 +27,6 @@ const completion = (time: number) => {
 const sheen = { strength: 0.32, cycles: 2, width: 55, axis: [0.8, -0.6] as Point }
 
 export default {
-  size: [880, 778],
   period,
   wind: [],
   layers: [

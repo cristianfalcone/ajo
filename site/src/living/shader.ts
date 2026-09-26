@@ -57,7 +57,6 @@ uniform vec3 u_beamTurn;    // sideways (sin of the lamp's angle), toward the vi
 const int THREAD = 24;
 uniform vec4 u_thread[THREAD]; // points along a string: x, y, half width, blur
 uniform int u_threadCount;
-uniform vec4 u_threadBox;      // its bounds, to skip everything else quickly
 uniform vec3 u_threadColor;
 
 uniform vec4 u_stars[4];    // x, y, radius, phase
@@ -136,7 +135,6 @@ vec4 beam(vec2 p, float k) {
 // A string seen in depth: thick and out of focus where it is close, fine and
 // sharp far away. Each segment blends its ends' width and blur.
 vec4 thread(vec2 p) {
-  if (any(lessThan(p, u_threadBox.xy)) || any(greaterThan(p, u_threadBox.zw))) return vec4(0.0);
   float cover = 0.0;
   for (int i = 0; i < THREAD - 1; i++) {
     if (i + 1 >= u_threadCount) break;

@@ -1,7 +1,6 @@
 import type { Stateful } from 'ajo'
-import { dom, media, visibility } from 'ajo-cloves'
-import { daylight } from '../cloves'
-import { clock, inView, painting, type Name } from '../living/cloves'
+import { dom } from 'ajo-cloves'
+import { living, type Name } from '../living/cloves'
 import { Art, sizes } from './art'
 
 type Args = {
@@ -36,16 +35,7 @@ const Painting: Stateful<Omit<Args, 'class'>, 'span'> = function* ({ name, mode 
   let canvas: HTMLCanvasElement | null = null
   let pointed = false
 
-  const still = media(this, { query: () => '(prefers-reduced-motion: reduce)' })
-  const page = visibility(this)
-  const seen = inView(this)
-  const light = daylight(this)
-  const art = painting(this, { canvases: () => [canvas], name: () => name, day: () => light.day })
-  const time = clock(this, {
-    span: () => art.span,
-    active: () => art.ready && !still.matches && page.visible && (mode === 'loop' ? seen.visible : pointed),
-    frame: art.draw,
-  })
+  const art = living(this, { canvases: () => [canvas], name, moving: () => mode === 'loop' || pointed })
 
   // A painting inside a link wakes when the whole link is pointed at.
   if (mode === 'hover' && dom(this)) queueMicrotask(() => {
@@ -57,13 +47,10 @@ const Painting: Stateful<Omit<Args, 'class'>, 'span'> = function* ({ name, mode 
   })
 
   for (const { alt = '', eager } of this) {
-    still.sync()
-    if (seen.visible && !still.matches) art.load()
     art.sync()
-    time.sync()
     yield (
       <>
-        <Art name={name} alt={alt} eager={eager} class="" asset covered={art.ready} />
+        <Art name={name} alt={alt} eager={eager} class="" asset />
         <canvas ref={el => canvas = el} aria-hidden="true" data-ready={art.ready ? 'true' : undefined} />
       </>
     )

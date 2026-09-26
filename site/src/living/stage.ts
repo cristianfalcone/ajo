@@ -22,6 +22,8 @@ export type Space = {
   scale: (asset: string) => number
   /** A rectangle of an asset's painting, given in its art pixels, in scene units. */
   rect: (asset: string, rect: Rect) => Rect
+  /** What the art pipeline wrote about an asset: its size, its layers' rectangles and a strip's frames and anchors. */
+  layout: (asset: string) => Layout
 }
 
 /** A time function; `amount` is 0 at rest and 1 when fully alive. Results are in scene units. */
@@ -58,8 +60,8 @@ export type Layer = {
   sheen?: { strength: number; cycles: number; width: number; axis: Point }
   /** Water in field.g swaying sideways, which bends the reflections in it. */
   wobble?: { amplitude: number; wavelength: number; cycles: number }
-  /** A strip of `frames` equal frames; `frame` picks one. */
-  sprite?: { frames: number; frame: Motion<number> }
+  /** A strip of equal frames (the layout says how many); `frame` picks one. */
+  sprite?: { frame: Motion<number> }
   twinkle?: { stars: [x: number, y: number, radius: number, phase: number][]; size: number; cycles: number }
   /**
    * A string drawn by the shader from `from` (near the viewer) to `to`, sagging
@@ -70,9 +72,11 @@ export type Layer = {
   beam?: { origin: Point; reach: number; spread: number; glare: number; turn: Motion<number> }
 }
 
+/**
+ * A single painting (no layer names an asset) is drawn in its own art pixels;
+ * a composition in the CSS pixels of its canvas.
+ */
 export type Scene = {
-  /** Size in scene units for a single painting; a composition takes its canvas's CSS size. */
-  size?: Point
   /**
    * Seconds per cycle for every rate in the scene. A closed loop completes whole
    * cycles in it; an endless scene uses 1, so its rates are in cycles per second.
@@ -83,15 +87,24 @@ export type Scene = {
   /** Wind harmonics shared by every part of the scene: [amplitude, cycles per period, phase]. */
   wind: [number, number, number][]
   layers: Layer[]
-  /** Boxes for assets that are not on the page (a bird that only exists in motion). */
-  boxes?: Record<string, (size: Point) => Rect>
   /** Assets that look the same by day and by night, so they have no day version. */
   constant?: string[]
 }
 
+/** The angle of a motion that makes `cycles` whole cycles per period, at a moment. */
+export const cycle = (period: number) => (cycles: number, time: number, phase = 0) => 2 * Math.PI * cycles * time / period + phase
+
 /** The scene's wind as a function of time: the same sum of harmonics the shader evaluates. */
-export const breeze = (wind: Scene['wind'], period: number) => (time: number) =>
-  wind.reduce((sum, [amplitude, cycles, phase]) => sum + amplitude * Math.sin(2 * Math.PI * cycles * time / period + phase), 0)
+export const breeze = (wind: Scene['wind'], period: number) => {
+  const angle = cycle(period)
+  return (time: number) => wind.reduce((sum, [amplitude, cycles, phase]) => sum + amplitude * Math.sin(angle(cycles, time, phase)), 0)
+}
+
+/** A point on a cubic Bézier curve. */
+export const bezier = ([a, b, c, d]: Point[], t: number): Point => {
+  const u = 1 - t
+  return [0, 1].map(i => u * u * u * a[i] + 3 * u * u * t * b[i] + 3 * u * t * t * c[i] + t * t * t * d[i]) as Point
+}
 
 type Matrix = [number, number, number, number]  // column-major 2 × 2: a b (first column), c d
 
@@ -115,11 +128,57 @@ export const place = (pose: Pose, [x, y]: Point): Point => {
   return [pose.pivot[0] + pose.offset[0] + a * dx + c * dy, pose.pivot[1] + pose.offset[1] + b * dx + d * dy]
 }
 
+/** How far a point goes under a pose. */
+export const moved = (pose: Pose, point: Point): Point => {
+  const [x, y] = place(pose, point)
+  return [x - point[0], y - point[1]]
+}
+
+/** Left, top, right and bottom edges. */
+export type Bounds = [number, number, number, number]
+
+/**
+ * Where a layer can paint at a moment, in scene units: its rectangles (both
+ * versions) grown by the farthest its paint is carried (a string's pull, a
+ * hanging part's flutter and swing, a star's twinkle), then posed. Sway,
+ * wobble and swash move paint only where the field lies at the destination,
+ * so they stay inside the rectangles.
+ */
+export function extent(layer: Layer, asset: string, rects: Rect[], time: number, amount: number, space: Space): Bounds {
+  const k = space.scale(asset)
+  let [left, top, right, bottom] = [Infinity, Infinity, -Infinity, -Infinity]
+  for (const [x, y, w, h] of rects) [left, top, right, bottom] = [Math.min(left, x), Math.min(top, y), Math.max(right, x + w), Math.max(bottom, y + h)]
+  let reach = Math.hypot(...layer.follow?.(time, amount, space) ?? [0, 0])
+  if (layer.swing) {
+    // two passes of a flutter wave up to 1.35 amplitudes each, then the turn about the root
+    const flutter = 2.7 * (layer.flutter?.amplitude ?? 0) * k * amount
+    const [px, py] = space.at(asset, layer.swing.pivot)
+    const arm = Math.hypot(Math.max(px - left, right - px), Math.max(py - top, bottom - py)) + flutter
+    reach += flutter + Math.abs(layer.swing.angle(time, amount, space)) * arm
+  }
+  if (layer.twinkle) {
+    const size = layer.twinkle.size * amount
+    reach += Math.max(...layer.twinkle.stars.map(([, , radius]) => radius)) * k * size / (1 - size)
+  }
+  [left, top, right, bottom] = [left - reach, top - reach, right + reach, bottom + reach]
+  const pose = layer.pose?.(time, amount, space)
+  if (!pose) return [left, top, right, bottom]
+  const corners = ([[left, top], [right, top], [left, bottom], [right, bottom]] as Point[]).map(corner => place(pose, corner))
+  const [xs, ys] = [corners.map(([x]) => x), corners.map(([, y]) => y)]
+  return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]
+}
+
+// Scratch space for uniforms, filled anew for every layer.
+const matrix = new Float32Array(9)
+const stars = new Float32Array(16)
+const points = new Float32Array(24 * 4)
+
 /** Column-major 3 × 3 inverse of a pose, mapping destination pixels back to their source. */
 const inverse = (pose: Pose) => {
   const [a, b, c, d] = invert(linear(pose))
   const [px, py] = [pose.pivot[0] + pose.offset[0], pose.pivot[1] + pose.offset[1]]
-  return new Float32Array([a, b, 0, c, d, 0, pose.pivot[0] - (a * px + c * py), pose.pivot[1] - (b * px + d * py), 1])
+  matrix.set([a, b, 0, c, d, 0, pose.pivot[0] - (a * px + c * py), pose.pivot[1] - (b * px + d * py), 1])
+  return matrix
 }
 
 const identity = new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1])
@@ -156,7 +215,15 @@ function compile(gl: WebGL2RenderingContext) {
   return program
 }
 
-type Layout = { size: Point; layers: Record<string, Rect> }
+export type Layout = {
+  size: Point
+  layers: Record<string, Rect>
+  /** Frames in each sprite strip. */
+  frames?: Record<string, number>
+  /** A strip's anchors, in its pixels: the eye every frame is aligned by, and where the feet rest relative to it. */
+  eye?: Point
+  feet?: Point
+}
 
 /** Every painting has a night and a day version, cut alike; a stage cross-fades between them. */
 export type Variant = 'night' | 'day'
@@ -217,6 +284,7 @@ export async function stage(canvas: HTMLCanvasElement, scene: Scene, { asset: ma
 
   gl.useProgram(program)
   gl.enable(gl.BLEND)
+  gl.enable(gl.SCISSOR_TEST)
   gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
   gl.uniform1i(at('u_image'), 0)
   gl.uniform1i(at('u_field'), 1)
@@ -227,15 +295,17 @@ export async function stage(canvas: HTMLCanvasElement, scene: Scene, { asset: ma
   scene.wind.forEach(([amplitude, cycles, phase], i) => wind.set([amplitude, cycles, phase, 0], i * 4))
   gl.uniform4fv(at('u_wind'), wind)
 
+  const composed = scene.layers.some(layer => layer.asset)
   /** Where every asset is this frame, in scene units. Both versions share the painting's frame. */
   const measure = (): Space => {
     const layouts = (versions.night ?? versions.day)!.layouts
-    const size: Point = scene.size ?? [canvas.clientWidth, canvas.clientHeight]
+    const size: Point = composed ? [canvas.clientWidth, canvas.clientHeight] : layouts.get(main)!.size
     const units = size[0] / (canvas.clientWidth || 1)
     const boxes = new Map<string, Rect>()
+    // an asset that is not on the page (a bird that only exists in motion) has one scene unit per pixel
     for (const [name, layout] of layouts) {
       const found = locate(name)
-      boxes.set(name, found ? found.map(value => value * units) as Rect : scene.boxes?.[name]?.(size) ?? [0, 0, layout.size[0], layout.size[1]])
+      boxes.set(name, found ? found.map(value => value * units) as Rect : [0, 0, ...layout.size])
     }
     const rect = (name: string, [x, y, w, h]: Rect): Rect => {
       const [bx, by, bw, bh] = boxes.get(name)!, [lw, lh] = layouts.get(name)!.size
@@ -246,6 +316,7 @@ export async function stage(canvas: HTMLCanvasElement, scene: Scene, { asset: ma
       rect,
       at: (name, [x, y]) => rect(name, [x, y, 0, 0]).slice(0, 2) as Point,
       scale: name => boxes.get(name)![2] / layouts.get(name)!.size[0],
+      layout: name => layouts.get(name)!,
     }
   }
 
@@ -259,9 +330,19 @@ export async function stage(canvas: HTMLCanvasElement, scene: Scene, { asset: ma
       if (!width || !height) return
       if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height }
       gl.viewport(0, 0, width, height)
+      gl.scissor(0, 0, width, height)
       gl.clearColor(0, 0, 0, 0)
       gl.clear(gl.COLOR_BUFFER_BIT)
       const space = measure()
+      /** Shades only the device pixels within bounds in scene units; false when none of them is on the canvas. */
+      const clip = ([left, top, right, bottom]: Bounds) => {
+        const [sx, sy] = [width / space.size[0], height / space.size[1]]
+        const [x0, x1] = [Math.max(0, Math.floor(left * sx)), Math.min(width, Math.ceil(right * sx))]
+        const [y0, y1] = [Math.max(0, Math.floor(top * sy)), Math.min(height, Math.ceil(bottom * sy))]
+        if (x1 <= x0 || y1 <= y0) return false
+        gl.scissor(x0, height - y1, x1 - x0, y1 - y0)
+        return true
+      }
       gl.uniform2fv(at('u_size'), space.size)
       gl.uniform2f(at('u_resolution'), width, height)
       gl.uniform1f(at('u_time'), time)
@@ -289,11 +370,11 @@ export async function stage(canvas: HTMLCanvasElement, scene: Scene, { asset: ma
         const pulse = layer.light?.pulse
         gl.uniform3f(at('u_pulse'), ...(pulse ? point(pulse.center) : [0, 0] as Point), (pulse?.wavelength ?? 0) * k)
         gl.uniform3f(at('u_wobble'), (layer.wobble?.amplitude ?? 0) * k, (layer.wobble?.wavelength ?? 1) * k, layer.wobble?.cycles ?? 0)
-        gl.uniform2f(at('u_frames'), layer.sprite?.frames ?? 1, layer.sprite?.frame(time, amount, space) ?? 0)
+        gl.uniform2f(at('u_frames'), space.layout(asset).frames?.[layer.image] ?? 1, layer.sprite?.frame(time, amount, space) ?? 0)
         gl.uniform4f(at('u_sheen'), layer.sheen?.strength ?? 0, layer.sheen?.cycles ?? 0, (layer.sheen?.width ?? 1) * k, 0)
         gl.uniform2fv(at('u_sheenAxis'), layer.sheen?.axis ?? [1, 0])
         const opacity = layer.opacity?.(time, amount, space) ?? 1
-        const stars = new Float32Array(16)
+        stars.fill(0)
         layer.twinkle?.stars.forEach(([sx, sy, radius, phase], i) => stars.set([...point([sx, sy]), radius * k, phase], i * 4))
         gl.uniform4fv(at('u_stars'), stars)
         gl.uniform2f(at('u_twinkle'), layer.twinkle?.size ?? 0, layer.twinkle?.cycles ?? 0)
@@ -301,8 +382,7 @@ export async function stage(canvas: HTMLCanvasElement, scene: Scene, { asset: ma
         if (thread) {
           const [a, b] = [thread.from(time, amount, space), thread.to(time, amount, space)]
           const length = Math.hypot(b[0] - a[0], b[1] - a[1])
-          const points = new Float32Array(24 * 4)
-          const box = [Infinity, Infinity, -Infinity, -Infinity]
+          const box: Bounds = [Infinity, Infinity, -Infinity, -Infinity]
           for (let i = 0; i < 24; i++) {
             const t = i / 23, near = (1 - t) ** 2
             // it bows away from the line, toward the ground, most in the middle (a catenary is close to a parabola)
@@ -318,12 +398,11 @@ export async function stage(canvas: HTMLCanvasElement, scene: Scene, { asset: ma
           }
           gl.uniform4fv(at('u_thread'), points)
           gl.uniform1i(at('u_threadCount'), 24)
-          gl.uniform4fv(at('u_threadBox'), box)
           gl.uniform3fv(at('u_threadColor'), thread.color)
           // a string is the same at any hour
           gl.uniform4f(at('u_beam'), 0, 0, 0, 0)
           gl.uniform1f(at('u_opacity'), opacity)
-          gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
+          if (clip(box)) gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
           return
         }
         gl.uniform1i(at('u_threadCount'), 0)
@@ -336,8 +415,9 @@ export async function stage(canvas: HTMLCanvasElement, scene: Scene, { asset: ma
         bind(1, night.textures[index].field)
         bind(2, day.textures[index].image)
         bind(3, day.textures[index].field)
-        gl.uniform4fv(at('u_rect'), bounds(night))
-        gl.uniform4fv(at('u_dayRect'), bounds(day))
+        const rects = [bounds(night), bounds(day)]
+        gl.uniform4fv(at('u_rect'), rects[0])
+        gl.uniform4fv(at('u_dayRect'), rects[1])
         gl.uniform1f(at('u_mix'), view.mix)
         // lamps, glows and beams belong to the night, and go out as the day comes
         const dark = 1 - view.mix
@@ -351,7 +431,8 @@ export async function stage(canvas: HTMLCanvasElement, scene: Scene, { asset: ma
           gl.uniform3f(at('u_beamTurn'), Math.sin(turn), Math.cos(turn), beam.glare * k * Math.sqrt(dark))
         } else gl.uniform4f(at('u_beam'), 0, 0, 0, 0)
         gl.uniform1f(at('u_opacity'), opacity * (beam ? dark : 1))
-        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
+        // a beam lights the air across the whole scene
+        if (clip(beam ? [0, 0, ...space.size] : extent(layer, asset, rects, time, amount, space))) gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
       })
     },
   }

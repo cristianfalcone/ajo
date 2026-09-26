@@ -1,7 +1,6 @@
 import type { Stateful } from 'ajo'
-import { dom, media, visibility } from 'ajo-cloves'
-import { daylight } from '../cloves'
-import { clock, inView, painting } from '../living/cloves'
+import { dom } from 'ajo-cloves'
+import { living } from '../living/cloves'
 import { Art, sizes } from './art'
 
 /** The painted pieces of the scene, back to front; the page's CSS places each one. */
@@ -39,37 +38,25 @@ const Seaside: Stateful<{}, 'div'> = function* () {
     Promise.race([Promise.all(images), late]).then(() => this.next(() => shown = true))
   })
 
-  const still = media(this, { query: () => '(prefers-reduced-motion: reduce)' })
-  const page = visibility(this)
-  const seen = inView(this)
-  const light = daylight(this)
-  const art = painting(this, { canvases: () => [back, front], name: () => 'hero', day: () => light.day })
-  const time = clock(this, {
-    span: () => art.span,
-    active: () => art.ready && !still.matches && page.visible && seen.visible,
-    frame: art.draw,
-  })
+  const art = living(this, { canvases: () => [back, front], name: 'hero', moving: () => true })
 
   while (true) {
-    still.sync()
-    if (seen.visible && !still.matches) art.load()
     art.sync()
-    time.sync()
     // the sky turns only when the theme does, not when the page opens
     if (dom(this)) {
-      if (hour !== undefined && hour !== light.day) turn = light.day ? 'day' : 'night'
-      hour = light.day
+      if (hour !== undefined && hour !== art.day) turn = art.day ? 'day' : 'night'
+      hour = art.day
     }
     const ready = art.ready ? 'true' : undefined
     yield (
       <>
-        <div class="seaside-far" data-covered={ready} data-shown={shown ? 'true' : undefined} data-turn={turn}>
+        <div class="seaside-far" data-shown={shown ? 'true' : undefined} data-turn={turn}>
           {sky('moon')}
           {sky('sun')}
           {far.map(poster)}
           <canvas ref={el => back = el} data-ready={ready} />
         </div>
-        <div class="seaside-near" data-covered={ready} data-shown={shown ? 'true' : undefined}>
+        <div class="seaside-near" data-shown={shown ? 'true' : undefined}>
           {near.map(poster)}
           <canvas ref={el => front = el} data-ready={ready} />
         </div>

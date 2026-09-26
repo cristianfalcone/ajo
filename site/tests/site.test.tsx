@@ -10,6 +10,7 @@ import { technologies, packages } from '../src/platform'
 import { metadata } from '../src/head'
 import Home from '../src/page'
 import Technology from '../src/technology/[name]/page'
+import type { Layout, Point, Scene, Space } from '../src/living/stage'
 
 const root = new URL('../', import.meta.url)
 const routes = new Set(['/', ...technologies.map(tech => `/technology/${tech.slug}`), ...docs.map(doc => doc.href)])
@@ -42,6 +43,40 @@ test('living paintings have the same layers by night and by day, and their poste
   }
   for (const name of daily) assert.ok(existsSync(new URL(`public/art/${name}-day.webp`, root)), `${name} has a day poster`)
   for (const name of ['hero-moon', 'hero-sun']) assert.ok(existsSync(new URL(`public/art/${name}.webp`, root)), name)
+})
+
+test('each layer of a chapter painting shades only where its paint can go', async () => {
+  const { extent, place } = await import('../src/living/stage')
+  const read = (name: string): Layout => JSON.parse(readFileSync(new URL(`public/art/${name}/layout.json`, root), 'utf8'))
+  const turn = ([x, y]: Point, [px, py]: Point, angle: number): Point =>
+    [px + Math.cos(angle) * (x - px) - Math.sin(angle) * (y - py), py + Math.sin(angle) * (x - px) + Math.cos(angle) * (y - py)]
+  const clip = (value: number, limit: number) => Math.min(limit, Math.max(0, value))
+  for (const name of ['ajo', 'kit', 'engine', 'server']) {
+    const scene: Scene = (await import(`../src/living/scenes/${name}.ts`)).default
+    const night = read(name), day = read(`${name}-day`), [width, height] = night.size
+    // a single painting is drawn in its own art pixels
+    const space: Space = { size: night.size, at: (_, point) => point, scale: () => 1, rect: (_, rect) => rect, layout: () => night }
+    let shaded = 0, frames = 0
+    for (let time = 0; time < scene.period; time += 0.25, frames++) {
+      for (const layer of scene.layers) {
+        const rects = [night.layers[layer.image], day.layers[layer.image]]
+        const [left, top, right, bottom] = extent(layer, name, rects, time, 1, space)
+        // the painted corners, swung, pulled by their string and posed, as the shader moves them
+        const pose = layer.pose?.(time, 1, space), [fx, fy] = layer.follow?.(time, 1, space) ?? [0, 0]
+        for (const [x, y, w, h] of rects) {
+          for (const corner of [[x, y], [x + w, y], [x, y + h], [x + w, y + h]] as Point[]) {
+            const [sx, sy] = layer.swing ? turn(corner, layer.swing.pivot, layer.swing.angle(time, 1, space)) : corner
+            const [cx, cy] = pose ? place(pose, [sx + fx, sy + fy]) : [sx + fx, sy + fy]
+            assert.ok(cx >= left && cx <= right && cy >= top && cy <= bottom, `${name} ${layer.image} leaves its bounds at ${time} s`)
+          }
+        }
+        shaded += (clip(right, width) - clip(left, width)) * (clip(bottom, height) - clip(top, height))
+      }
+    }
+    // each layer used to shade the whole canvas
+    const canvases = shaded / frames / (width * height)
+    assert.ok(canvases < 1.5, `${name} shades ${canvases.toFixed(2)} canvases a frame for ${scene.layers.length} layers`)
+  }
 })
 
 test('stylesheets are linked from the client entry, so the first paint is styled', () => {

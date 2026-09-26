@@ -60,9 +60,7 @@
 .js .seaside > div:not([data-shown]) { opacity: 0; }
 .seaside-far, .seaside-near { position: absolute; inset: 0; }
 .seaside-near { z-index: 2; }
-.seaside canvas { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; }
-.seaside canvas[data-ready] { opacity: 1; }
-.seaside [data-covered] > img[data-asset] { visibility: hidden; }
+.seaside canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 .seaside img { position: absolute; display: block; width: auto; max-width: none; }
 
 .seaside .hero-sea { left: 0; top: var(--horizon); width: 100%; height: calc(100% - var(--horizon)); }
@@ -532,6 +530,8 @@
 /* Living paintings: the frame keeps the painting's proportions; poster and canvas fill it exactly. */
 .living { position: relative; display: block; }
 .living-paint, .living-paint > * { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
-.living-paint > canvas { opacity: 0; pointer-events: none; }
-.living-paint > canvas[data-ready] { opacity: 1; }
-.living-paint > img[data-covered] { visibility: hidden; }
+.living-paint > canvas { pointer-events: none; }
+
+/* A living canvas shows once its first frame matches the posters beside it, which then hide under it. */
+:is(.living-paint, .seaside) canvas:not([data-ready]) { opacity: 0; }
+:has(> canvas[data-ready]) > img[data-asset] { visibility: hidden; }
