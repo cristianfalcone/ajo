@@ -233,6 +233,8 @@ async function extract(ref) {
 	const git = (...args) => execFileSync('git', ['-C', root, ...args], { maxBuffer: 1 << 30 })
 	const commit = git('rev-parse', '--verify', `${ref}^{commit}`).toString().trim()
 
+	// A fresh extraction, so files from an earlier ref never linger.
+	await fs.rm(base, { recursive: true, force: true })
 	await fs.mkdir(base, { recursive: true })
 	execFileSync('tar', ['-x', '-C', base], { input: git('archive', commit) })
 
