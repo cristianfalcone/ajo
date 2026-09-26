@@ -757,6 +757,65 @@ assert_project_quota() {
 	' || die "$quota_label backup project quota is not applied and readable"
 }
 
+# app-restore on the guest's BusyBox. The listing refuses a hard link followed
+# by a member of its name. A hard link that reaches a sibling leaf through a
+# climbing symlink must leave the sibling's bytes and link count alone: to a
+# file of the restoring account the extraction makes it and the link check
+# refuses it; to a file of an App's user the kernel refuses it, unless that
+# file is world-writable, when the owner check refuses it. Directories the
+# archive makes read-only restore, and the leaf goes to the App's user.
+assert_restore_confined() {
+	confine_label=$1
+	confine_fixtures=
+	for confine_fixture in link-escape link-chain read-only; do
+		confine_encoded=$(base64 -w 0 < "$smoke_dir/app-restore/$confine_fixture.tar.gz") ||
+			die "$confine_label cannot encode the restore fixture $confine_fixture"
+		confine_fixtures="$confine_fixtures $confine_fixture:$confine_encoded"
+	done
+	# Remote shell body: expansions belong to the guest.
+	# shellcheck disable=SC2016
+	confine_result=$(guest_run '
+		set -eu
+		data=/var/lib/ajo-data
+		restore=/usr/local/libexec/ajo/app-restore
+		{ [ ! -e "$data/demo" ] && [ ! -e "$data/other" ]; } || exit 1
+		work=$(mktemp -d)
+		trap "rm -rf -- \"$work\"; podman unshare rm -rf -- \"$data/other\" \"$data/demo\"" EXIT
+		for fixture in '"$confine_fixtures"'; do
+			printf "%s" "${fixture#*:}" | base64 -d > "$work/${fixture%%:*}.tar.gz"
+			sha256sum "$work/${fixture%%:*}.tar.gz" > "$work/${fixture%%:*}.tar.gz.sha256"
+		done
+		mkdir -m 0755 "$data/other"
+		printf "sibling\n" > "$data/other/x"
+		chmod 0644 "$data/other/x"
+		confined() {
+			if "$restore" demo "$work/$1.tar.gz" 2> "$work/err"; then
+				exit 1
+			fi
+			grep -Fqx "app-restore: $2" "$work/err" || exit 1
+			[ "$(cat "$data/other/x")" = sibling ] || exit 1
+			[ "$(stat -c %h "$data/other/x")" = 1 ] || exit 1
+			[ -z "$(ls -A "$data" | grep -E "^[.]?demo([.]|$)")" ] || exit 1
+		}
+		confined link-escape "the archive lists a member twice"
+		confined link-chain "the archive links outside the App leaf"
+		podman unshare chown -R 1000:1000 "$data/other"
+		confined link-chain "the archive did not extract"
+		podman unshare chmod 0666 "$data/other/x"
+		confined link-chain "the archive links to a file of another account"
+		"$restore" demo "$work/read-only.tar.gz" > /dev/null
+		[ "$(podman unshare stat -c "%u:%g %a" "$data/demo" "$data/demo/cache" "$data/demo/sealed")" = "1000:0 755
+1000:1000 555
+1000:1000 0" ] || exit 1
+		[ "$(podman unshare cat "$data/demo/sealed/entry")" = sealed ] || exit 1
+		printf AJO-RESTORE-CONFINED
+	')
+	case $confine_result in
+		*AJO-RESTORE-CONFINED*) ;;
+		*) die "$confine_label restore was not confined to the App leaf: $confine_result" ;;
+	esac
+}
+
 # And the other half of B4: root stays shut, and the only method the server will
 # entertain is a key. The refusal line ssh prints carries the method list the
 # server itself advertised, which is why this asks for a denial rather than
@@ -977,6 +1036,7 @@ assert_ingress_contract() {
 	assert_owner_can_log_in "$ingress_label"
 	assert_storage_floor "$ingress_label"
 	assert_project_quota "$ingress_label"
+	assert_restore_confined "$ingress_label"
 	assert_ssh_offers_keys_only "$ingress_label"
 	assert_ops_agent_answers "$ingress_label"
 	assert_renewal_is_scheduled "$ingress_label"
@@ -1842,7 +1902,7 @@ built_image_size_bytes=$(
 ) || die 'release manifest has no valid built virtual size'
 
 require_commands \
-	awk bunzip2 cmp cp grep kill mktemp openssl php qemu-img qemu-system-x86_64 \
+	awk base64 bunzip2 cmp cp grep kill mktemp openssl php qemu-img qemu-system-x86_64 \
 	rm sleep sort ssh ssh-keygen stat tail timeout wget
 
 trap cleanup EXIT

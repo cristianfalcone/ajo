@@ -2555,17 +2555,6 @@ grep -Fqx '17 3 * * * /usr/local/libexec/ajo/backup-apps' \
 	"$guest_root/etc/crontabs/root" ||
 	fail 'the root crontab does not schedule the backup sweep'
 restore_source=$guest_root/usr/local/libexec/ajo/app-restore
-grep -Fq 'does not match its checksum' "$restore_source" ||
-	fail 'the restore would accept an archive its checksum disowns'
-grep -Fq 'no checksum sidecar beside the archive' "$restore_source" ||
-	fail 'the restore would accept an archive with nothing to verify against'
-grep -Fq 'member outside the App leaf' "$restore_source" ||
-	fail 'a foreign archive member could overwrite another App'
-grep -Fq 'pre-restore' "$restore_source" ||
-	fail 'the restore would destroy the current leaf instead of setting it aside'
-# shellcheck disable=SC2016
-grep -Fq '/usr/local/libexec/ajo/app-resume "$app"' "$restore_source" ||
-	fail 'restore can restart an App without a seeded launcher'
 awk '/eval/ { found = 1 } END { exit found ? 0 : 1 }' "$backup_source" &&
 	fail 'the backup sweep contains an eval' || :
 awk '/eval/ { found = 1 } END { exit found ? 0 : 1 }' "$restore_source" &&

@@ -38,17 +38,23 @@ reason	$1"
 [ -d "$data_root" ] || degrade data_root_missing
 
 # du prints what it could total even when a subtree refused it; the nonzero
-# exit is what downgrades coverage. A du that printed nothing measurable is
-# absence, spelled `-`, never 0.
+# exit is what downgrades coverage, so each producer's own status is kept
+# apart from its parsing. A du that printed nothing measurable is absence,
+# spelled `-`, never 0.
 measure() {
 	measured_coverage=complete
-	measured_kib=$(du -sk -- "$1" 2>/dev/null | awk 'NR == 1 { print $1 }') ||
-		measured_coverage=partial
+	measured_kib=$(du -sk -- "$1" 2>/dev/null) || measured_coverage=partial
+	measured_kib=${measured_kib%%[!0-9]*}
 	case $measured_kib in
-		'' | *[!0-9]*) measured_kib=- ; measured_coverage=partial ;;
+		'') measured_kib=- ; measured_coverage=partial ;;
 	esac
-	measured_items=$(find "$1" -mindepth 1 2>/dev/null | wc -l) ||
-		measured_coverage=partial
+	# Counted as it streams, never held: find's status rides a last line.
+	measured_items=$({
+		find "$1" -mindepth 1 2>/dev/null
+		printf '%s\n' "$?"
+	} | awk '{ n++; s = $0 } END { print n - 1, s }')
+	[ "${measured_items#* }" = 0 ] || measured_coverage=partial
+	measured_items=${measured_items% *}
 	case $measured_items in
 		'' | *[!0-9]*) measured_items=- ; measured_coverage=partial ;;
 	esac

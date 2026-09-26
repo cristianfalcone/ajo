@@ -86,3 +86,32 @@ for family in apps data images; do
 	done
 done
 printf '[ajo] apps/data/images producers publish ready and degraded records through the shared writer\n'
+
+# A measuring producer that fails downgrades coverage even when it printed a total.
+mkdir -p "$world/data/demo/sub"
+printf 'kept\n' > "$world/data/demo/file"
+printf 'kept\n' > "$world/data/demo/sub/file"
+PATH="$world/bin:$PATH" sh "$world/data.sh" || fail 'data producer failed on a healthy leaf'
+counted=$(awk -F '\t' '$1 == "data" && $2 == "demo" { print $3, $5, $7 }' "$world/state/data/data.tsv")
+[ "$counted" = "$(printf '. 3 complete\nfile 0 complete\nsub 1 complete')" ] ||
+	fail "a healthy leaf was counted as: $counted"
+cat > "$world/du" <<'DU'
+#!/bin/sh
+for path do :; done
+printf '4\t%s\n' "$path"
+exit 1
+DU
+cat > "$world/find" <<'FIND'
+#!/bin/sh
+case $* in *-maxdepth*) exec /bin/busybox find "$@" ;; esac
+exit 1
+FIND
+for producer in du find; do
+	cp "$world/$producer" "$world/bin/$producer"
+	chmod 0755 "$world/bin/$producer"
+	PATH="$world/bin:$PATH" sh "$world/data.sh" || fail "data producer failed beside a failing $producer"
+	coverage=$(awk -F '\t' '$1 == "data" && $2 == "demo" && $3 == "." { print $7 }' "$world/state/data/data.tsv")
+	[ "$coverage" = partial ] || fail "a failing $producer left the leaf coverage $coverage"
+	rm -f "$world/bin/$producer"
+done
+printf '[ajo] data counts a healthy leaf and turns partial when du or find fails\n'

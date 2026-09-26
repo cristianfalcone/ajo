@@ -37,6 +37,7 @@ case $cmd in
 	podman)
 		case "$1 $2 $3" in
 			'images --format {{.Tag}}')
+				[ "${AJO_BARRIER_ROLE-}" != listing-fails ] || exit 125
 				: > "$world/sweep-paused"
 				IFS= read -r release < "$world/release-sweep"
 				printf 'v1\n' ;;
@@ -139,3 +140,24 @@ renewer=
 printf 'PASS: retirement and complete renewal serialize under ingress\n'
 [ -z "$sweeper" ] || { wait "$sweeper" || fail 'retirement failed'; sweeper=; }
 [ ! -f "$world/etc/nginx/http.d/30-app-preview.demo.conf" ] || fail 'retired route remains'
+
+# A failed image listing proves nothing about age: the preview keeps its data,
+# logs, route and port claim, and the sweep reports the failure.
+"$world/lib/app-vhost" preview.demo 8082 > /dev/null
+mkdir -p "$world/var/lib/ajo-data/preview.demo" "$world/var/lib/ajo-logs/preview.demo"
+printf 'live\n' > "$world/var/lib/ajo-data/preview.demo/db"
+previews=$world/var/lib/ajo-state/previews/previews.tsv
+printf 'schema\tajo.previews.state/v1\ngenerated\t1\nresult\tready\nreason\t\npreview\tpreview.demo\t1\t604801\n' > "$previews"
+cp "$previews" "$world/previews.before"
+if AJO_BARRIER_ROLE=listing-fails "$world/lib/preview-sweep" > "$world/sweep.out" 2> "$world/sweep.err"; then
+	fail 'a failed image listing ended the sweep successfully'
+fi
+[ "$(cat "$world/var/lib/ajo-data/preview.demo/db")" = live ] || fail 'a failed listing deleted preview data'
+[ -d "$world/var/lib/ajo-logs/preview.demo" ] || fail 'a failed listing deleted preview logs'
+[ -f "$world/etc/nginx/http.d/30-app-preview.demo.conf" ] || fail 'a failed listing removed the preview route'
+grep -Fqx "port$(printf '\t')preview.demo$(printf '\t')8082" "$world/var/lib/ajo-state/ports/ports.tsv" ||
+	fail 'a failed listing dropped the port claim'
+! grep -Eq '^listing-fails (rm|port-release)$' "$world/calls" || fail 'a failed listing began retirement'
+cmp -s "$previews" "$world/previews.before" ||
+	fail 'a failed listing replaced the last previews projection'
+printf 'PASS: a failed image listing retires nothing and keeps the last projection\n'

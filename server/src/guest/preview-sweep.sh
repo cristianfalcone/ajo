@@ -47,6 +47,9 @@ operator() {
 
 rows=
 sweep_failed=
+# A preview whose listing failed has no row to publish, so nothing is: the
+# last projection keeps its expiry and goes stale where the admin alerts.
+listing_failed=
 [ -f "$ports_path" ] || exit 0
 for preview_name in $(/bin/busybox awk -F '\t' \
 	'$1 == "port" && $2 ~ /\./ && $2 !~ /^staging\./ { print $2 }' \
@@ -54,7 +57,16 @@ for preview_name in $(/bin/busybox awk -F '\t' \
 	case $preview_name in
 		'' | *[!a-z0-9.-]* | [-.]* | *[-.] | *..* | *.-* | *-.*) continue ;;
 	esac
-	last=$(operator "podman images --format '{{.Tag}}' 'localhost/$preview_name'" 2>/dev/null |
+	# Only a listing that succeeded can prove a preview expired: a failed one
+	# must never retire, since retirement deletes the preview's data.
+	tags=$(operator "podman images --format '{{.Tag}}' 'localhost/$preview_name'" 2>/dev/null) || {
+		printf '[ajo] [error] preview-sweep: cannot list the images of %s\n' \
+			"$preview_name" >&2
+		sweep_failed=yes
+		listing_failed=yes
+		continue
+	}
+	last=$(printf '%s\n' "$tags" |
 		/bin/busybox awk '/^v[1-9][0-9]*$/ { n = substr($0, 2) + 0; if (n > max) max = n } END { print max + 0 }')
 	expires=$((last + ttl))
 	if [ "$now" -lt "$expires" ] && [ "$last" -gt 0 ]; then
@@ -91,21 +103,22 @@ for preview_name in $(/bin/busybox awk -F '\t' \
 		"/var/lib/ajo-logs/$preview_name"
 done
 
-[ -d "$state_dir" ] || exit 0
-sweep_temp=$(/bin/busybox mktemp "$state_dir/.previews.XXXXXX") || exit 1
-# Any failed publication step enters the cleanup arm.
-# shellcheck disable=SC2015
-{
-	/bin/busybox printf 'schema\tajo.previews.state/v1\n'
-	/bin/busybox printf 'generated\t%s\n' "$now"
-	/bin/busybox printf 'result\tready\n'
-	/bin/busybox printf 'reason\t\n'
-	/bin/busybox printf '%s' "$rows"
-} > "$sweep_temp" &&
-	/bin/busybox chmod 0644 "$sweep_temp" &&
-	/bin/busybox mv -f "$sweep_temp" "$state_dir/previews.tsv" || {
-	/bin/busybox rm -f -- "$sweep_temp"
-	printf '[ajo] [warning] preview-sweep: could not publish the projection\n' >&2
-}
+if [ -d "$state_dir" ] && [ -z "$listing_failed" ]; then
+	sweep_temp=$(/bin/busybox mktemp "$state_dir/.previews.XXXXXX") || exit 1
+	# Any failed publication step enters the cleanup arm.
+	# shellcheck disable=SC2015
+	{
+		/bin/busybox printf 'schema\tajo.previews.state/v1\n'
+		/bin/busybox printf 'generated\t%s\n' "$now"
+		/bin/busybox printf 'result\tready\n'
+		/bin/busybox printf 'reason\t\n'
+		/bin/busybox printf '%s' "$rows"
+	} > "$sweep_temp" &&
+		/bin/busybox chmod 0644 "$sweep_temp" &&
+		/bin/busybox mv -f "$sweep_temp" "$state_dir/previews.tsv" || {
+		/bin/busybox rm -f -- "$sweep_temp"
+		printf '[ajo] [warning] preview-sweep: could not publish the projection\n' >&2
+	}
+fi
 [ -z "$sweep_failed" ] || exit 1
 exit 0
