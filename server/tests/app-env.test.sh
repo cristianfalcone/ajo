@@ -273,14 +273,21 @@ invoke prepare "$ID" demo deploy
 failure 'an unlabeled existing container was accepted'
 cmp -s "$env" "$world/original.env" || fail 'unlabeled refusal changed the environment'
 
-# A private record that does not parse is corruption, never a fresh start.
-new_case corrupt_record
-invoke project demo; success 'corrupt record setup projection failed'
-printf 'not a record\n' > "$metadata"
-invoke prepare "$ID" demo deploy
-failure 'a corrupt private record was accepted'
-invoke revision demo
-failure 'a corrupt private record labeled a launch'
+# A private record is exactly what env_state writes, in a private file. Any
+# other one is corruption, never a fresh start.
+for record in unreadable public '.revision = "short"' '.present = "true"' '. + {extra:true}'; do
+	new_case "record-$(printf '%s' "$record" | cksum | cut -d ' ' -f 1)"
+	invoke project demo; success 'corrupt record setup projection failed'
+	case $record in
+		unreadable) printf 'not a record\n' > "$metadata" ;;
+		public) chmod 0644 "$metadata" ;;
+		*) jq -c "$record" "$metadata" > "$world/record"; mv "$world/record" "$metadata" ;;
+	esac
+	invoke prepare "$ID" demo deploy
+	failure 'a corrupt private record was accepted'
+	invoke revision demo
+	failure 'a corrupt private record labeled a launch'
+done
 
 new_case restore_barrier
 invoke project demo; changes; request
@@ -306,6 +313,28 @@ cmp -s "$env" "$world/external.env" || fail 'failed install overwrote external e
 invoke project demo
 success 'external change view unavailable'
 jq -e '.applied == false and .names == ["EXTERNAL"]' "$view" >/dev/null || fail 'external edit appears applied'
+
+# A snapshot is used only while its bytes hash to its unchanged record: neither
+# a changed rollback snapshot nor a changed applied pair is ever restored.
+new_case tampered_before
+invoke project demo; changes; request
+invoke prepare "$ID" demo config; success 'prepare failed'
+invoke install "$ID" demo config; success 'install failed'
+cp "$env" "$world/candidate.env"
+printf 'TAMPERED=1\n' >> "$staged/before.env"
+invoke restore "$ID" demo
+failure 'a changed rollback snapshot was restored'
+cmp -s "$env" "$world/candidate.env" || fail 'a changed rollback snapshot reached the live file'
+new_case tampered_applied
+invoke project demo; invoke revision demo; cp "$world/out" "$world/label"; : > "$world/container"
+invoke prepare "$ID" demo deploy; success 'matching applied pair rejected'
+invoke verify "$ID" demo; success 'matching deployment verification failed'
+invoke applied "$ID" demo; success 'verified deployment did not retain its applied snapshot'
+invoke discard "$ID" demo; success 'matching snapshot cleanup failed'
+printf 'SSH_EDIT=desired\n' >> "$env"
+printf 'TAMPERED=1\n' >> "$world/var/lib/ajo-ops/config/private/demo.applied.env"
+invoke prepare "$ID" demo deploy
+failure 'a changed applied snapshot became the rollback target'
 
 # A deployment keeps desired SSH edits separate from the one configuration
 # proven to belong to the running container, so rollback restores the real pair.

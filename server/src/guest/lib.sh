@@ -1,7 +1,7 @@
 #!/bin/sh
-# Names, ports, projections, proxy blocks and certificate blocks shared by the
-# guest programs. Sourcing does no I/O.
-# nginx variables in the proxy block are literal text.
+# Names, ports, projections, proxy blocks, certificate blocks and the deployment
+# journal shared by the guest programs. Sourcing does no I/O.
+# nginx variables in the proxy block and jq programs are literal text.
 # shellcheck disable=SC2016
 
 # App names are lowercase labels of letters, digits and inner hyphens joined by
@@ -39,6 +39,40 @@ port_of() {
 		$1 == "port" && $2 == app { port = $3; count++ }
 		END { if (count != 1 || port !~ /^80[89][0-9]$/) exit 1; print port }
 	' /var/lib/ajo-state/ports/ports.tsv
+}
+
+# deploy_journal <file> <jq filter>: the filter's output for one deployment
+# journal of the current format, which app-deploy writes and recovery, the
+# domain barrier and retirement read back. The whole record is checked first,
+# as a regular file of at most 8 KiB: exact keys, grammars (the target is
+# app_admissible), bounds and the relations between mode, phase and state.
+# Anything else is corruption.
+deploy_journal() {
+	[ -f "$1" ] && [ ! -L "$1" ] && [ "$(stat -c %s "$1")" -le 8192 ] || return 1
+	jq -ers 'def whole: type == "number" and floor == . and . >= 0 and . < 1000000000000;
+		select(length == 1) | .[0] | select(type == "object" and
+		keys == ["cleaned","deadline","detail","environment","finished","generated","id","mode",
+			"ops","phase","previous","previous_ops","schema","sha256","size","state","target","version"] and
+		.schema == "ajo.deploy.journal/v4" and
+		(.id | type == "string" and test("^[0-9a-f]{32}$")) and
+		(.target | type == "string" and
+			test("^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?([.][a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?)?$")) and
+		(.mode == "upload" or .mode == "ssh" or .mode == "config" or .mode == "activate") and
+		(.size | whole) and (.deadline | whole) and (.generated | whole and . > 0) and (.finished | whole) and
+		(if .mode == "config" or .mode == "activate" then
+			.size == 0 and .sha256 == "" and .ops == "" and (.version == "") == (.mode == "config")
+		else .size > 0 and (.sha256 | type == "string" and test("^[0-9a-f]{64}$")) end) and
+		(.mode != "upload" or (.ops == "" and .size <= 134217728 and .deadline > 0)) and
+		(.version | type == "string" and test("^(v[1-9][0-9]{0,11})?$")) and
+		(.previous | type == "string" and test("^((sha256:)?[0-9a-f]{64})?$")) and
+		(.ops == "" or .ops == "--ops") and (.previous_ops == "" or .previous_ops == "--ops") and
+		(.phase == "prepared" or .phase == "replacing" or .phase == "ready" or .phase == "terminal") and
+		(.state == "running" or .state == "succeeded" or .state == "failed" or .state == "refused" or .state == "interrupted") and
+		(.detail | type == "string" and test("^[a-z][a-z0-9_]{0,79}$")) and
+		(.environment | type == "boolean") and (.cleaned | type == "boolean") and
+		(if .state == "running" then .phase != "terminal" and .finished == 0 and (.cleaned | not)
+		else .phase == "terminal" and .finished > 0 end) and
+		(.phase == "prepared" or .phase == "terminal" or .environment)) | '"$2" "$1"
 }
 
 # publish <path> <schema> <result> <reason> [<rows>]: replace a public

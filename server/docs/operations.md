@@ -126,8 +126,8 @@ deployment. Container rollback preserves the current App data and migrations.
 
 Every launch labels its container with the configuration revision it runs. The
 host refuses to replace or reconfigure a container without that label, and it
-understands only the current deployment journal schema: an older or unreadable
-journal stops further work. Do not edit deployment journals by hand.
+understands only the current deployment journal format: an older, unreadable or
+inconsistent journal stops further work. Do not edit deployment journals by hand.
 
 Starting or restarting checks runtime compatibility when the App has verified
 custom domains; an incompatible start or restart is stopped. Activating a stored

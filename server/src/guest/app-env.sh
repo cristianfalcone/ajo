@@ -80,13 +80,24 @@ env_state() {
 		'{revision:$revision,digest:$digest,present:$present}' > "$4"
 }
 
-# One read per record; a record that does not parse is corruption.
+# One read per record: a private file holding exactly what env_state writes.
+# Anything else is corruption.
 env_read() {
-	env_fields=$(jq -r '[.revision, .digest, .present] | @tsv' "$1") || return 1
+	env_private "$1" || return 1
+	env_fields=$(jq -ers 'select(length == 1) | .[0] | select(type == "object" and
+		keys == ["digest","present","revision"] and (.present | type == "boolean") and
+		(.revision | type == "string" and test("^[0-9a-f]{32}$")) and
+		(.digest | type == "string" and test("^[0-9a-f]{64}$"))) |
+		[.revision, .digest, .present] | @tsv' "$1") || return 1
 	IFS=$(printf '\t') read -r env_record_revision env_record_digest env_record_present <<AJO_ENV_RECORD || return 1
 $env_fields
 AJO_ENV_RECORD
-	case $env_record_present in true | false) ;; *) return 1 ;; esac
+}
+
+# A snapshot <side> is used only while its bytes still hash to its record.
+env_intact() {
+	env_read "$env_work/$1.json" && env_private "$env_work/$1.env" || return 1
+	env_sum=$(sha256sum "$env_work/$1.env") && [ "${env_sum%% *}" = "$env_record_digest" ]
 }
 
 env_atomic() {
@@ -136,9 +147,8 @@ env_prior() {
 				# The label proves the App is managed, but only its applied
 				# snapshot knows the environment it runs.
 				env_copy "$env_applied_env" "$env_work/before.env" &&
-					cp "$env_applied_state" "$env_work/before.json" &&
-					env_read "$env_work/before.json" &&
-					[ "$env_record_revision" = "$env_observed" ]
+					env_copy "$env_applied_state" "$env_work/before.json" &&
+					env_intact before && [ "$env_record_revision" = "$env_observed" ]
 				return
 			fi
 			;;
@@ -149,7 +159,7 @@ env_prior() {
 
 # Whether the live file holds <side>'s bytes, or is absent when <side> was.
 env_matches() {
-	env_read "$env_work/$1.json" || return 1
+	env_intact "$1" || return 1
 	if [ "$env_record_present" = true ]; then
 		env_private "$env_file" && cmp -s "$env_file" "$env_work/$1.env"
 	else [ ! -e "$env_file" ] && [ ! -L "$env_file" ]; fi
@@ -157,7 +167,7 @@ env_matches() {
 
 # Snapshot bytes are copied, not consumed: recovery may repeat after reboot.
 env_apply() {
-	env_read "$env_work/$1.json" || return 1
+	env_intact "$1" || return 1
 	if [ "$env_record_present" = true ]; then
 		env_atomic "$env_work/$1.env" "$env_file" 0600 || return 1
 	else

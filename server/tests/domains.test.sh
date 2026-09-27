@@ -189,24 +189,45 @@ alias_hash=$(printf alias.test | sha256sum); alias_hash=${alias_hash%% *}
 product_file=40-domain-$product_hash.conf
 alias_file=40-domain-$alias_hash.conf
 
-# Domain mutation waits for settled deployments of the current journal schema.
-# Recovery has run before this barrier, but the root reader must still reject a
-# pending, unknown or unreadable record introduced during the lock handoff.
+# Domain mutation waits for settled, cleaned deployments in whole journals of
+# the current format. Recovery has run before this barrier, but the root reader
+# must still reject a pending, earlier, inconsistent or unreadable record.
 deploy_journal=$world/var/lib/ajo-ops/deploy/journals/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.json
-jq -n '{schema:"ajo.deploy.journal/v3",id:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",mode:"config",target:"demo",size:0,
+jq -n '{schema:"ajo.deploy.journal/v4",id:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",mode:"config",target:"demo",size:0,
 	sha256:"",deadline:1,version:"",previous:"",ops:"",previous_ops:"",environment:true,cleaned:true,
 	phase:"terminal",state:"succeeded",detail:"ready",generated:1,finished:1}' > "$deploy_journal"
 "$world/lib/app-domain" recover || fail 'a settled journal blocked domain recovery'
 cp "$deploy_journal" "$world/journal-before"
-for mutation in '.schema = "ajo.deploy.journal/v2"' '.schema = "ajo.deploy.journal/v4"' '.phase = "replacing" | .state = "running"' unreadable; do
+for mutation in '.phase = "replacing" | .state = "running" | .finished = 0 | .cleaned = false' \
+	'.schema = "ajo.deploy.journal/v3" | . + {legacy:false,held:""}' '.schema = "ajo.deploy.journal/v5"' \
+	'del(.state)' '.state = "running"' '.phase = "replacing"' '.cleaned = false' unreadable; do
 	if [ "$mutation" = unreadable ]; then printf 'not a journal\n' > "$deploy_journal"
 	else jq "$mutation" "$world/journal-before" > "$deploy_journal"; fi
-	if "$world/lib/app-domain" recover 2>/dev/null; then fail 'an unknown, pending or unreadable journal passed the domain barrier'; fi
+	if "$world/lib/app-domain" recover 2>/dev/null; then fail "an unsettled or invalid journal passed the domain barrier: $mutation"; fi
 done
 rm "$deploy_journal"
-# The registry is a private record: one that does not parse is corruption.
-printf 'not a registry\n' > "$registry"
-if "$world/lib/app-domain" project 2>/dev/null; then fail 'a corrupt domain registry was projected'; fi
+# The registry is a private record checked whole, as a 0600 regular file of at
+# most 128 KiB below a 0700 root. Any other one stops ingress.
+jq -n --arg proof "$(printf '%064d' 0)" '{schema:"ajo.domains/v1",host:"panel.test",entries:[{app:"demo",
+	name:"product.test",proof:$proof,expires:1,verified:false,active:false,detail:"txt_required"}]}' > "$work/registry.json"
+cp "$work/registry.json" "$registry"
+"$world/lib/app-domain" project || fail 'a valid domain registry was refused'
+for mutation in unreadable symlink public root oversized '.entries += [.entries[0] | .app = "other"]' \
+	'.entries[0].active = true' '.entries = [.entries[0] + (range(9) | {name:("n" + tostring + ".test")})]' \
+	'.entries[0].name = "product"' '.entries[0].app = "admin"' '.entries[0].verified = "false"' \
+	'.entries[0].proof = "short"' '. + {extra:true}'; do
+	rm -f "$registry"
+	case $mutation in
+		unreadable) printf 'not a registry\n' > "$registry" ;;
+		symlink) ln -s "$work/registry.json" "$registry" ;;
+		public) cp "$work/registry.json" "$registry"; chmod 0644 "$registry" ;;
+		root) cp "$work/registry.json" "$registry"; chmod 0755 "${registry%/*}" ;;
+		oversized) { cat "$work/registry.json"; printf '%131072s\n' ''; } > "$registry" ;;
+		*) jq "$mutation" "$work/registry.json" > "$registry" ;;
+	esac
+	if "$world/lib/app-domain" project 2>/dev/null; then fail "an invalid domain registry was projected: $mutation"; fi
+	chmod 0700 "${registry%/*}"
+done
 rm "$registry"
 
 # Runtime verification accepts every closed launcher identity, but performs no
@@ -489,8 +510,23 @@ request blocked remove demo product.test && fail 'new mutation bypassed incomple
 rm "$world/nginx-fail"
 undo=$world/var/lib/ajo-domains/transaction/meta.json
 cp "$undo" "$work/undo.json"
-printf 'not an undo record\n' > "$undo"
-"$world/lib/app-domain" recover 2>/dev/null && fail 'a corrupt undo record was recovered'
+# Only a whole undo or commit record of add, check or remove continues. Any
+# other one stops recovery before it restores, publishes or retires anything.
+for mutation in unreadable symlink public oversized '.phase = "garbage"' '.op = "migrate"' \
+	'.files += ["legacy"]' '.files += [.files[0]]' '.id = "../escape"' '. + {extra:true}'; do
+	rm -f "$undo"
+	case $mutation in
+		unreadable) printf 'not an undo record\n' > "$undo" ;;
+		symlink) ln -s "$work/undo.json" "$undo" ;;
+		public) cp "$work/undo.json" "$undo"; chmod 0644 "$undo" ;;
+		oversized) { cat "$work/undo.json"; printf '%2048s\n' ''; } > "$undo" ;;
+		*) jq -c "$mutation" "$work/undo.json" > "$undo" ;;
+	esac
+	"$world/lib/app-domain" recover 2>/dev/null && fail "an invalid undo record was recovered: $mutation"
+	[ -d "$world/var/lib/ajo-domains/transaction" ] && [ ! -e "$world/var/lib/ajo-ops/domains/results/interrupted.json" ] ||
+		fail "an invalid undo record finished its transaction: $mutation"
+done
+rm "$undo"
 cp "$work/undo.json" "$undo"
 "$world/lib/app-domain" recover || fail 'interrupted transaction was not recovered'
 result interrupted interrupted recovered

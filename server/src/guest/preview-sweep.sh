@@ -24,8 +24,9 @@ domain_lock || exit 1
 for journal in /var/lib/ajo-ops/deploy/journals/*.json; do
 	[ -e "$journal" ] || continue
 	# A crashed replacement must be reconciled by the operator agent before
-	# retirement can delete its rollback data. Parse errors also stop the sweep.
-	jq -e '.state != "running"' "$journal" >/dev/null || exit 1
+	# retirement can delete its rollback data. A journal that fails the current
+	# format check also stops the sweep.
+	deploy_journal "$journal" '.state != "running"' >/dev/null || exit 1
 done
 
 ports_path=/var/lib/ajo-state/ports/ports.tsv

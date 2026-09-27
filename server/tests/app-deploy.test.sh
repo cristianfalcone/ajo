@@ -378,10 +378,10 @@ seed() {
 		--arg state "$seed_state" --arg previous "$seed_previous" --arg sha "$DIGEST" \
 		--argjson generated "$NOW" --argjson finished "$seed_finished" \
 		--argjson deadline "$seed_deadline" \
-		'{schema:"ajo.deploy.journal/v3",id:$id,mode:$mode,target:"demo",size:524288,
+		'{schema:"ajo.deploy.journal/v4",id:$id,mode:$mode,target:"demo",size:524288,
 		sha256:$sha,deadline:$deadline,version:"v1789387200",previous:$previous,
 		ops:"",previous_ops:"",phase:$phase,state:$state,detail:"accepted",generated:$generated,
-		finished:$finished,environment:false,cleaned:($state != "running")}' \
+		finished:$finished,environment:($phase == "replacing" or $phase == "ready"),cleaned:($state != "running")}' \
 		> "$world/var/lib/ajo-ops/deploy/journals/$seed_id.json"
 	printf '%s\n' "$seed_phase" > "$world/durable-phase"
 }
@@ -646,6 +646,7 @@ for phase in prepared replacing ready; do
 	new_case "recover-$phase"
 	seed "$ID" upload "$phase" running "$OLD"
 	printf '%s\n' "$NEW" > "$world/container"
+	printf 'candidate\n' > "$world/environment"; printf 'before\n' > "$world/before-environment"
 	invoke recover
 	success 'journal recovery failed'
 	! grep -q '^app-import ' "$world/calls" || fail 'recovery reexecuted candidate'
@@ -948,21 +949,33 @@ invoke recover
 success 'ready applied snapshot commit did not recover'
 state_is succeeded ready
 
-# Only the current journal schema is understood: an older or unknown one, or
-# one that does not parse, stops recovery before anything changes.
-for journal_fault in '{"schema":"ajo.deploy.journal/v2"}' '{"schema":"ajo.deploy.journal/v4"}' 'not a journal'; do
+# Recovery trusts only a whole journal of the current format. An earlier v3
+# journal still holding a legacy container, a terminal state in a replacing
+# phase, a missing, retyped or extra field, an unknown schema or a record that
+# does not parse stops it before any rollback, receipt or snapshot cleanup.
+for journal_fault in \
+	'.schema = "ajo.deploy.journal/v3" | .phase = "terminal" | .state = "succeeded" | .detail = "ready" |
+		.finished = 1789387200 | . + {legacy:true,held:("demo.ajo-legacy-" + .id)}' \
+	'.state = "failed" | .detail = "previous_restored" | .finished = 1789387200' \
+	'.phase = "terminal"' '.environment = false' 'del(.previous_ops)' '.size = "524288"' '. + {held:""}' \
+	'.target = "a.b.demo"' \
+	'.schema = "ajo.deploy.journal/v5"' unreadable
+do
 	new_case "journal-$(printf '%s' "$journal_fault" | cksum | cut -d ' ' -f 1)"
 	seed "$ID" upload replacing running "$OLD"
 	printf '%s\n' "$NEW" > "$world/container"
-	case $journal_fault in
-		'{'*) amend "$ID" "$journal_fault" ;;
-		*) printf '%s\n' "$journal_fault" > "$journal" ;;
-	esac
+	printf 'candidate\n' > "$world/environment"; printf 'before\n' > "$world/before-environment"
+	if [ "$journal_fault" = unreadable ]; then printf 'not a journal\n' > "$journal"
+	else jq "$journal_fault" "$journal" > "$world/seeded" && mv "$world/seeded" "$journal"; fi
+	cp "$journal" "$world/invalid.json"
 	invoke recover
-	failure 'an unknown or corrupt journal was recovered'
+	failure 'an earlier, inconsistent or corrupt journal was recovered'
 	grep -q 'invalid deployment journal' "$world/err" || fail 'journal corruption did not stop recovery'
-	! grep -Eq '^(app-launch |podman rm )' "$world/calls" || fail 'an unknown journal drove a rollback'
-	[ "$(cat "$world/container")" = "$NEW" ] || fail 'an unknown journal changed the App'
+	! grep -Eq '^(app-env (restore|applied|discard|publish)|app-launch |podman rm )' "$world/calls" ||
+		fail 'an invalid journal drove recovery'
+	cmp -s "$journal" "$world/invalid.json" && [ ! -e "$receipt" ] || fail 'an invalid journal was rewritten or published'
+	[ "$(cat "$world/container")" = "$NEW" ] && [ -f "$world/before-environment" ] ||
+		fail 'an invalid journal changed the App or discarded its rollback'
 done
 
 printf '[ajo] app-deploy host contract tests passed\n'

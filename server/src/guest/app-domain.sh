@@ -81,12 +81,11 @@ domain_deploy_lock=/var/lib/ajo-ops/deploy/lock
 	[ "$(/bin/busybox stat -c %u:%g:%a "$domain_deploy_lock")" = 1000:1000:600 ] || exit 1
 exec 9>> "$domain_deploy_lock" || exit 1
 /bin/busybox flock 9 || exit 1
-# Only the current journal schema is understood, and a journal that does not
-# parse stops the operation.
+# Every deployment must be settled and cleaned up in a journal of the current
+# format; any other journal stops the operation.
 for domain_deploy_journal in /var/lib/ajo-ops/deploy/journals/*.json; do
 	[ -e "$domain_deploy_journal" ] || continue
-	[ -f "$domain_deploy_journal" ] && [ ! -L "$domain_deploy_journal" ] &&
-		jq -e '.schema == "ajo.deploy.journal/v3" and .state != "running"' "$domain_deploy_journal" >/dev/null || exit 1
+	deploy_journal "$domain_deploy_journal" '.phase == "terminal" and .cleaned' >/dev/null || exit 1
 done
 domain_lock && domain_recover live && domain_load && domain_current || exit 1
 [ "$request_op" != recover ] || { domain_project; exit $?; }

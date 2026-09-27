@@ -165,3 +165,27 @@ grep -Fqx "port$(printf '\t')preview.demo$(printf '\t')8082" "$work/var/lib/ajo-
 cmp -s "$previews" "$work/previews.before" ||
 	fail 'a failed listing replaced the last previews projection'
 printf 'PASS: a failed image listing retires nothing and keeps the last projection\n'
+
+# Retirement reads deployment journals whole: a settled journal lets it list
+# images, while an earlier or inconsistent one stops it before any listing.
+journal=$work/var/lib/ajo-ops/deploy/journals/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.json
+jq -n '{schema:"ajo.deploy.journal/v4",id:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",mode:"config",target:"demo",size:0,
+	sha256:"",deadline:1,version:"",previous:"",ops:"",previous_ops:"",environment:true,cleaned:true,
+	phase:"terminal",state:"succeeded",detail:"ready",generated:1,finished:1}' > "$work/journal.json"
+for mutation in . '.schema = "ajo.deploy.journal/v3" | . + {legacy:true,held:("demo.ajo-legacy-" + .id)}' \
+	'.phase = "replacing"' 'del(.state)' '.target = ".."' '.target = "-demo"' '.target = "a.b.demo"'; do
+	jq "$mutation" "$work/journal.json" > "$journal"
+	: > "$work/calls"
+	if AJO_BARRIER_ROLE=listing-fails "$work/lib/preview-sweep" > "$work/sweep.out" 2> "$work/sweep.err"; then
+		fail 'a failed image listing ended the sweep successfully'
+	fi
+	listed=no
+	! grep -q '^listing-fails podman' "$work/calls" || listed=yes
+	case $mutation:$listed in
+		.:yes) ;;
+		.:no) fail 'a settled journal stopped retirement' ;;
+		*:yes) fail "an earlier or inconsistent journal let retirement proceed: $mutation" ;;
+	esac
+done
+rm "$journal"
+printf 'PASS: retirement stops on a journal it cannot read whole\n'

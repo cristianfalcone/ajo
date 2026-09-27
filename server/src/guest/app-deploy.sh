@@ -48,7 +48,7 @@ save() {
 		--arg phase "$phase" --arg state "$state" --arg detail "$detail" \
 		--argjson generated "$stamp" --argjson finished "$finished" --argjson environment "$environment" \
 		--argjson cleaned "$cleaned" \
-		'{schema:"ajo.deploy.journal/v3",id:$id,mode:$mode,target:$target,size:$size,
+		'{schema:"ajo.deploy.journal/v4",id:$id,mode:$mode,target:$target,size:$size,
 		sha256:$sha256,deadline:$deadline,version:$version,previous:$previous,ops:$ops,
 		previous_ops:$previous_ops,phase:$phase,state:$state,detail:$detail,
 		generated:$generated,finished:$finished,environment:$environment,cleaned:$cleaned}' > "$new" ||
@@ -74,18 +74,17 @@ report() {
 	fi
 }
 
-# One read per journal. Only the current schema is understood, and a journal
-# that does not parse is corruption. The unit separator keeps empty fields,
-# which a tab, being IFS white space, would merge.
+# One read per journal, which lib.sh checks whole. The unit separator keeps
+# empty fields, which a tab, being IFS white space, would merge.
 read_journal() {
-	fields=$(jq -r 'select(.schema == "ajo.deploy.journal/v3") | [.id, .mode, .target, .size, .sha256,
+	fields=$(deploy_journal "$1" '[.id, .mode, .target, .size, .sha256,
 		.deadline, .version, .previous, .ops, .previous_ops, .phase, .state, .detail, .finished,
-		.environment, .cleaned] | join("\u001f")' "$1") && [ -n "$fields" ] || return 1
+		.environment, .cleaned] | join("\u001f")') || return 1
 	IFS=$(printf '\037') read -r id mode app size digest deadline version previous ops previous_ops \
 		phase state detail finished environment cleaned <<AJO_JOURNAL || return 1
 $fields
 AJO_JOURNAL
-	[ "$1" = "$journals/$id.json" ] && app_admissible "$app"
+	[ "$1" = "$journals/$id.json" ]
 }
 
 answers() {

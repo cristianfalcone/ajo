@@ -31,15 +31,35 @@ domain_lock() {
 	/bin/busybox chmod 0600 "$domain_ingress_lock" && /bin/busybox flock 8
 }
 
-# The registry is root's private record: one that does not parse is
-# corruption. Admission checks names and bounds; rendering drops shadowing names.
+# The registry is root's private record, read once and checked whole: its
+# shape, grammars and booleans, at most 152 globally unique names and eight per
+# App, and no active name without a completed proof. Anything else is
+# corruption and stops ingress. Rendering also drops names that shadow the host.
 domain_load() {
 	domain_hostname=$(/bin/busybox cat /etc/hostname) && [ -n "$domain_hostname" ] || return 1
+	[ -d "$domain_root" ] && [ ! -L "$domain_root" ] &&
+		[ "$(/bin/busybox stat -c %u:%g:%a "$domain_root")" = 0:0:700 ] || return 1
 	if [ ! -e "$domain_registry" ] && [ ! -L "$domain_registry" ]; then
 		domain_state=$(jq -cn --arg host "$domain_hostname" '{schema:"ajo.domains/v1",host:$host,entries:[]}')
 		return $?
 	fi
-	domain_state=$(jq -ce 'select(.schema == "ajo.domains/v1")' "$domain_registry")
+	[ -f "$domain_registry" ] && [ ! -L "$domain_registry" ] &&
+		[ "$(/bin/busybox stat -c %u:%g:%a "$domain_registry")" = 0:0:600 ] &&
+		[ "$(/bin/busybox stat -c %s "$domain_registry")" -le 131072 ] || return 1
+	domain_state=$(jq -ces '
+		def hostname: type == "string" and length <= 253 and test("^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$") and
+			(split(".") | all(length >= 1 and length <= 63 and (startswith("-") | not) and (endswith("-") | not)));
+		def epoch: type == "number" and floor == . and . >= 1 and . < 1000000000000;
+		select(length == 1) | .[0] | select(type == "object" and keys == ["entries","host","schema"] and
+		.schema == "ajo.domains/v1" and (.host | hostname) and
+		(.entries | type == "array" and length <= 152 and all(.[];
+			type == "object" and keys == ["active","app","detail","expires","name","proof","verified"] and
+			(.app | type == "string" and test("^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$") and
+				. != "admin" and . != "host" and . != "ops" and . != "backup" and . != "bkp") and
+			(.name | hostname and contains(".")) and (.proof | type == "string" and test("^[a-f0-9]{64}$")) and
+			(.expires | epoch) and (.verified | type == "boolean") and (.active | type == "boolean") and
+			(.detail | type == "string" and test("^[a-z0-9_]{1,64}$")) and (.verified or (.active | not))) and
+			(group_by(.app) | all(length <= 8)) and (map(.name) | length == (unique | length))))' "$domain_registry")
 }
 
 domain_current() {
@@ -382,10 +402,21 @@ domain_recover() {
 	[ -e "$domain_transaction" ] || { [ ! -L "$domain_transaction" ]; return; }
 	[ -d "$domain_transaction" ] && [ ! -L "$domain_transaction" ] &&
 		[ "$(/bin/busybox stat -c %u:%g:%a "$domain_transaction")" = 0:0:700 ] || return 1
-	# One read of the undo record; one that does not parse is corruption. The
-	# App and name still pass their grammar, since they build restored paths.
-	domain_meta=$(jq -r 'select(.schema == "ajo.domain.undo/v2") |
-		[.id, .op, .app, .name, .phase, (.files | join(" "))] | @tsv' "$domain_transaction/meta.json") || return 1
+	# One read of the undo record, checked whole: only an undo or a commit of
+	# add, check or remove continues. The App and name still pass their shell
+	# grammar, since they build restored paths; the ID names the receipt.
+	domain_undo=$domain_transaction/meta.json
+	[ -f "$domain_undo" ] && [ ! -L "$domain_undo" ] &&
+		[ "$(/bin/busybox stat -c %u:%g:%a "$domain_undo")" = 0:0:600 ] &&
+		[ "$(/bin/busybox stat -c %s "$domain_undo")" -le 2048 ] || return 1
+	domain_meta=$(jq -ers 'select(length == 1) | .[0] | select(type == "object" and
+		keys == ["app","files","id","name","op","phase","schema"] and .schema == "ajo.domain.undo/v2" and
+		(.id | type == "string" and test("^[A-Za-z0-9-]{1,64}$")) and
+		(.app | type == "string" and test("^[a-z0-9-]{1,32}$")) and (.name | type == "string" and test("^[a-z0-9.-]{1,253}$")) and
+		(.op == "add" or .op == "check" or .op == "remove") and (.phase == "undo" or .phase == "committed") and
+		(.files | type == "array" and length == (unique | length) and
+			all(.[]; . == "state" or . == "http" or . == "tls" or . == "acme" or . == "cert" or . == "key" or . == "origins"))) |
+		[.id, .op, .app, .name, .phase, (.files | join(" "))] | @tsv' "$domain_undo") || return 1
 	IFS=$(printf '\t') read -r domain_jid domain_jop domain_japp domain_jname domain_phase domain_files <<AJO_DOMAIN_UNDO || return 1
 $domain_meta
 AJO_DOMAIN_UNDO
