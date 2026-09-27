@@ -35,25 +35,6 @@ case ${1-}:$# in
 		jq -er '.origins[0]' "$domain_origins_root/$2/origins.json"
 		exit $?
 		;;
-	verify:2 | verify:3)
-		# Launcher identities also include admin, staging and dotted previews.
-		app_name "$2" || exit 2
-		[ "$#" -eq 2 ] || [ "$3" = --wait ] || exit 2
-		# Callers serialize replacement; this read-only check takes only the
-		# ingress lock, preserving the deployment-to-ingress lock order.
-		domain_lock && [ ! -e "$domain_transaction" ] && domain_load && domain_current || exit 1
-		domain_runtime_required "$2" || exit 0
-		# Registry-backed aliases are limited to ordinary App identities.
-		domain_app "$2" || exit 1
-		if [ "$#" -eq 2 ]; then domain_runtime_compatible "$2"; exit $?; fi
-		domain_verify_attempt=0
-		while [ "$domain_verify_attempt" -lt 10 ]; do
-			domain_runtime_compatible "$2" && exit 0
-			domain_verify_attempt=$((domain_verify_attempt + 1))
-			[ "$domain_verify_attempt" -lt 10 ] && /bin/busybox sleep 2
-		done
-		exit 1
-		;;
 	reconcile:1)
 		# Called with the deployment lock held by the waiting parent.
 		domain_lock && domain_recover live && domain_load && domain_project
@@ -70,7 +51,7 @@ case ${1-}:$# in
 		[ "${#request_id}" -le 64 ] && domain_app "$request_app" && domain_name "$request_name" || exit 2
 		case $request_op in add | check | remove) ;; *) exit 2 ;; esac
 		;;
-	*) printf 'app-domain: request <id> <add|check|remove> <app> <domain>, recover, project, or verify <app>\n' >&2; exit 2 ;;
+	*) printf 'app-domain: request <id> <add|check|remove> <app> <domain>, origins <app>, reconcile, project or recover\n' >&2; exit 2 ;;
 esac
 
 # Reconcile deployments before taking their lock: the operator recovery owns
@@ -189,9 +170,6 @@ case $request_op in
 			failed origin_mismatch
 		fi
 		"$domain_lib/app-vhost" "$request_app" "$domain_port" "$request_name" >/dev/null 2>&1 || failed http_failed
-		# nginx reload is asynchronous; keep the exact marker/Host check while
-		# allowing its new worker a short bounded handoff.
-		domain_probe_retry "$request_name" 5 || failed update_required
 		# Other names can fail independently. A fresh random nonce binds this
 		# exact name's ACME outcome to this run, without a clock/mtime race.
 		domain_random=$(/bin/busybox od -An -N32 -tx1 /dev/urandom) || failed entropy_failed

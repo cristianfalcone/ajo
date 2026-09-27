@@ -144,15 +144,11 @@ commit finish. Each custom HTTP block is named by the domain digest. Boot and su
 mutations reconcile interrupted work. Verified ownership survives App replacement;
 renewal uses the persistent port registry, so an absent container does not withdraw
 TLS. Public active state also checks the running origin configuration, routing
-and material. Activation probes the exact alias through ingress for the runtime's
-`X-Ajo-Origins: v1` acknowledgement. When any verified alias exists, deployment
-checks that capability through the generated host before accepting the candidate;
-failure follows the existing deployment rollback. Start and restart also wait for
-this check, and stored-version activation runs as a deployment. An incompatible
-start or restart is stopped; failed activation follows the deployment rollback.
-The acknowledgement identifies runtime support, not cryptographic
-attestation or continuous monitoring. Changes made outside the supported host
-flows can leave recorded state stale.
+and material. Activation stores the origin manifest, compares that root-written
+file with the expected document and the running container's `APP_URL`,
+`AJO_ORIGINS_FILE` and read-only mount, then renders the alias route. The host
+does not probe the runtime; Host admission belongs to the runtime. Changes made
+outside the supported host flows can leave recorded state stale.
 
 The separate `ajo.domain.request/v1` FIFO schema accepts add, check and remove.
 Per-ID results and pending TXT challenges cross only the read-only `--ops` mount

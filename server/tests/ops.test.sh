@@ -1,5 +1,5 @@
 #!/bin/sh
-# Lifecycle origin-contract behavior against a private typed-operation world.
+# Lifecycle operations against a private typed-operation world.
 # shellcheck source=lib.sh
 . "$(dirname -- "$0")/lib.sh"
 subject=$root/src/guest/ops-agent.sh
@@ -22,13 +22,7 @@ case $cmd in
   app-launch)
     printf '%s\n' "$2" > "$w/image"; : > "$w/container"; : > "$w/running"; exit 0 ;;
   app-domain)
-    case $1 in
-      recover|project) exit 0 ;;
-      verify)
-        if [ -f "$w/all-fails" ]; then exit 1; fi
-        if [ -f "$w/candidate-fails" ] && grep -q '^localhost/demo:' "$w/image"; then exit 1; fi
-        exit 0 ;;
-    esac ;;
+    case $1 in recover|project) exit 0 ;; *) exit 97 ;; esac ;;
   podman)
     case "$1 $2" in
       'container exists') [ -f "$w/container" ] ;;
@@ -43,14 +37,8 @@ case $cmd in
       'rm demo')
         [ ! -f "$w/running" ] || exit 1
         rm -f "$w/container" "$w/image" ;;
-      'stop demo')
-        : > "$w/stop-attempted"
-        [ ! -f "$w/stop-fails" ] || exit 1
-        rm -f "$w/running" ;;
-      'update --restart=always') exit 0 ;;
-      'update --restart=no')
-        : > "$w/restart-no-attempted"
-        [ ! -f "$w/restart-no-fails" ] ;;
+      'stop demo') : > "$w/stop-attempted"; rm -f "$w/running" ;;
+      'update --restart=always' | 'update --restart=no') exit 0 ;;
       *) echo "unexpected podman $*" >&2; exit 2 ;;
     esac ;;
   *) echo "unexpected $cmd $*" >&2; exit 2 ;;
@@ -84,25 +72,28 @@ expect() {
   grep -Fxq "detail	$3" "$world/var/lib/ajo-state/ops/last.tsv" || { cat "$world/var/lib/ajo-state/ops/last.tsv" >&2; fail "$2 detail"; }
 }
 
-new_case start-compatible
+# Start and restart resume the prepared launcher and answer from its status
+# alone; the running App's Host admission is the runtime's, not a host probe.
+new_case start
 run_request s1 start
-expect ok start-compatible ''
-grep -q '^app-domain verify demo --wait$' "$world/calls" || fail 'start bypassed verify'
+expect ok start ''
+grep -qx 'app-resume demo' "$world/calls" || fail 'start did not resume'
+[ "$(grep '^app-domain ' "$world/calls")" = 'app-domain project' ] || fail 'start probed the runtime'
 
-new_case restart-compatible
+new_case restart
 run_request r1 restart
-expect ok restart-compatible ''
+expect ok restart ''
 [ -f "$world/stop-attempted" ] || fail 'restart did not stop first'
+[ "$(grep '^app-domain ' "$world/calls")" = 'app-domain project' ] || fail 'restart probed the runtime'
 
-# Alias-free platform and environment identities must cross lifecycle unchanged;
-# app-domain owns the no-op decision when no verified aliases exist.
+# Platform and environment identities cross lifecycle unchanged.
 for app in admin staging.demo preview.demo; do
-  new_case "alias-free-$app"
-  AJO_REQUEST=$(printf 'ajo.ops.request/v1\talias-free\tstart\t%s' "$app")
+  new_case "identity-$app"
+  AJO_REQUEST=$(printf 'ajo.ops.request/v1\tidentity\tstart\t%s' "$app")
   export AJO_REQUEST
   PATH=$world/bin:$PATH "$world/agent"
-  expect ok "alias-free-$app" ''
-  grep -q "^app-domain verify $app --wait$" "$world/calls" || fail "alias-free $app bypassed verify seam"
+  expect ok "identity-$app" ''
+  grep -qx "app-resume $app" "$world/calls" || fail "$app did not resume"
 done
 
 # Admission refuses what no deploy can create before podman sees it: a second
@@ -116,12 +107,6 @@ for app in a.staging.demo "$long" "staging.$long" "demo.ajo-legacy-$(printf '%.3
   expect refused "inadmissible $app" app_invalid
   ! grep -q '^podman ' "$world/calls" || fail "inadmissible $app reached podman"
 done
-
-new_case start-incompatible
-: > "$world/all-fails"; : > "$world/restart-no-fails"
-run_request s2 start
-expect failed start-incompatible 'exit_1 update_required_stop_failed'
-[ -f "$world/restart-no-attempted" ] && [ -f "$world/stop-attempted" ] || fail 'incompatible start did not attempt both shutdown steps'
 
 # Activation crosses into app-deploy's journal with only the validated App and
 # version; the agent maps its one-line outcome and never launches on its own.

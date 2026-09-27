@@ -129,12 +129,12 @@ host refuses to replace or reconfigure a container without that label, and it
 understands only the current deployment journal format: an older, unreadable or
 inconsistent journal stops further work. Do not edit deployment journals by hand.
 
-Starting or restarting checks runtime compatibility when the App has verified
-custom domains; an incompatible start or restart is stopped. Activating a stored
-version of a stopped App is a journaled deployment: it passes the same readiness,
-domain and configuration checks, records the applied revision, and a failure
-restores the previous immutable image with that container's own operations
-capability. The host refuses to activate an App that holds the operations or
+Starting or restarting resumes the App's prepared launcher; neither checks
+custom domains, because Host admission belongs to the runtime. Activating a stored
+version of a stopped App is a journaled deployment: it first settles pending
+domain work, passes the same readiness and configuration checks as a deployment,
+records the applied revision, and a failure restores the previous immutable
+image with that container's own operations capability. The host refuses to activate an App that holds the operations or
 backup capability; deploy an operations App over SSH. The backup coordinator is
 not deployed through this path. Inspect the correlated result before retrying. Neither operation
 rolls back App data or database migrations.
@@ -205,9 +205,9 @@ at `/ajo/origin/origins.json`; do not place it in the App image or edit it manua
 Keep the existing canonical `APP_URL`. If none is configured, launch uses the
 automatic address. Then choose **Verify domain**, or submit a fresh request ID
 with `check` instead of `add`. Only a confirmed result and active projection
-establish activation. `update_required` means the runtime did not acknowledge
-multi-origin support; rebuild and redeploy before retrying. Missing DNS, failed
-issuance or an unconfirmed reload do not establish success.
+establish activation. `origin_mismatch` means the running container lacks the
+configured `APP_URL` or the mounted manifest; redeploy before retrying. Missing
+DNS, failed issuance or an unconfirmed reload do not establish success.
 
 Remove a custom address by typing it in the confirmation, or submitting `remove`
 with a fresh request ID. Other addresses, data, images and environment values

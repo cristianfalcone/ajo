@@ -134,11 +134,8 @@ case $command_name in
 		;;
 	app-domain)
 		closed_lock
-		case $* in
-			reconcile) ;;
-			'verify demo') [ ! -e "$world/origin-contract-missing" ] ;;
-			*) bad 'unexpected domain helper verb' ;;
-		esac
+		# Deployment only settles domain work; it never probes the candidate.
+		[ "$*" = reconcile ] || bad 'unexpected domain helper verb'
 		;;
 	app-boundary)
 		closed_lock
@@ -575,22 +572,14 @@ for fault in import-fails load-fails; do
 	[ "$(cat "$world/container")" = "$OLD" ] || fail 'parser failure changed old App'
 done
 
-for fault in launch-fails not-ready rm-fails-once origin-contract-missing vhost-fails; do
+for fault in launch-fails not-ready rm-fails-once vhost-fails; do
 	new_case "$fault"
 	existing; : > "$world/$fault"
-	if [ "$fault" = origin-contract-missing ]; then
-		printf 'demo\tproduct.test\n' > "$world/aliases"
-		cp "$world/aliases" "$world/aliases-before"
-	fi
 	upload
 	failure 'failed replacement reported success'
 	state_is failed previous_restored
 	[ "$(cat "$world/container")" = "$OLD" ] || fail 'old immutable image not restored'
 	grep -q "^app-launch demo $OLD" "$world/calls" || fail 'rollback did not use recorded ID'
-	if [ "$fault" = origin-contract-missing ]; then
-		grep -q '^app-domain verify demo$' "$world/calls" || fail 'candidate bypassed origin contract gate'
-		cmp "$world/aliases-before" "$world/aliases" || fail 'failed candidate changed registered aliases'
-	fi
 	if [ "$fault" = vhost-fails ]; then
 		grep -q '^app-vhost demo 8081$' "$world/calls" || fail 'candidate bypassed its ingress step'
 		! grep -qx ready "$world/durable-phases" || fail 'ready recorded before ingress was live'

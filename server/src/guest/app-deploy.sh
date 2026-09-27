@@ -437,9 +437,7 @@ env_install "$id" "$app" "$env_kind" || failed_replacement
 if [ -n "$previous" ] && ! timeout 60 podman rm -f "$app" 9>&-; then failed_replacement; fi
 candidate=localhost/$app:$version
 [ "$mode" != config ] || candidate=$previous
-if ! launch "$candidate" "$ops" || ! answers 30 ||
-	! doas "$lib/app-domain" verify "$app" 9>&- >/dev/null ||
-	! env_verify "$id" "$app"; then
+if ! launch "$candidate" "$ops" || ! answers 30 || ! env_verify "$id" "$app"; then
 	failed_replacement
 fi
 if [ "$mode" = config ]; then

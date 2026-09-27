@@ -14,7 +14,6 @@ const outcomes: Record<string, string> = {
 	active: 'Domain connected.',
 	removed: 'Domain removed.',
 	app_domains_full: 'This App already has eight custom domains. Remove one before adding another.',
-	update_required: 'Deploy this App with the current runtime, then verify the domain again.',
 	origin_mismatch: 'Update the App to support this domain, then verify again.',
 	origin_in_use: 'This is the App’s primary URL. Change its primary URL before removing this domain.',
 }

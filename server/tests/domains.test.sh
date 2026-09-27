@@ -113,12 +113,6 @@ case $cmd in
 		[ ! -f "$world/nginx-fail" ] || exit 1
 		printf '%s\n' "$*" >> "$world/nginx"
 		;;
-	wget)
-		closed
-		printf '%s\n' "$*" >> "$world/wget"
-		printf '  HTTP/1.1 200 OK\n'
-		[ -f "$world/legacy-runtime" ] || printf '  X-Ajo-Origins: v1\n'
-		;;
 	acme-client)
 		while [ "$#" -gt 1 ]; do shift; done
 		[ ! -f "$world/no-material" ] || exit 2
@@ -161,14 +155,14 @@ mkdir -p "$world/bin" "$world/lib" "$world/apps" "$world/run" "$world/var/lib/aj
 	"$world/var/lib/ajo-state/domains" "$world/var/lib/ajo-state/ports" "$world/var/lib/ajo-state/certs" \
 	"$world/var/lib/ajo-origins" "$world/var/lib/ajo-env" "$world/etc/nginx/http.d" "$world/etc/nginx/ajo-guards" "$world/etc/ssl/ajo"
 chmod 0755 "$world/var/lib/ajo-ops/domains/results" "$world/var/lib/ajo-state/domains" "$world/var/lib/ajo-origins"
-for command in busybox podman nginx acme-client wget; do ln -s "$work/mock" "$world/bin/$command"; done
+for command in busybox podman nginx acme-client; do ln -s "$work/mock" "$world/bin/$command"; done
 ln -s "$work/mock" "$world/lib/app-deploy"
 # Programs source lib.sh by that name; the others drop their extension.
 for program in lib.sh domain app-domain app-vhost renew-cert; do
 	sed -e "s|/var/lib/|$world/var/lib/|g" -e "s|/etc/|$world/etc/|g" \
 		-e "s|/run/ajo-|$world/run/ajo-|g" -e "s|/usr/local/libexec/ajo|$world/lib|g" \
 		-e "s|/bin/busybox|$world/bin/busybox|g" -e "s|/usr/sbin/nginx|$world/bin/nginx|g" \
-		-e "s|/usr/bin/acme-client|$world/bin/acme-client|g" -e "s|/usr/bin/wget|$world/bin/wget|g" \
+		-e "s|/usr/bin/acme-client|$world/bin/acme-client|g" \
 		"$subject/${program%.sh}.sh" > "$world/lib/$program"
 	chmod 0755 "$world/lib/$program"
 done
@@ -229,19 +223,6 @@ for mutation in unreadable symlink public root oversized '.entries += [.entries[
 	chmod 0700 "${registry%/*}"
 done
 rm "$registry"
-
-# Runtime verification accepts every closed launcher identity, but performs no
-# network probe unless that identity owns a verified custom alias.
-for app in admin staging.demo preview.demo; do
-	: > "$world/wget"
-	"$world/lib/app-domain" verify "$app" || fail "alias-free launcher $app rejected"
-	[ ! -s "$world/wget" ] || fail "alias-free launcher $app was probed"
-done
-for app in '-bad' 'bad.' 'bad..preview' 'UPPER' 'bad/name'; do
-	status=0
-	"$world/lib/app-domain" verify "$app" >/dev/null 2>&1 || status=$?
-	[ "$status" -eq 2 ] || fail "invalid launcher identity admitted by verify"
-done
 
 for name in panel.test demo.panel.test; do
 	request "reserved-${name%%.*}" add demo "$name" && fail 'reserved domain admitted'
@@ -329,12 +310,6 @@ for fault in sync rename snapshot state origins; do
 		*) result "fault-$fault" interrupted recovered ;;
 	esac
 done
-: > "$world/legacy-runtime"
-request legacy-runtime check demo product.test && fail 'legacy artifact claimed alias support'
-result legacy-runtime failed update_required
-cmp "$origins" "$work/origins-before.json" || fail 'runtime probe failure changed mounted origins'
-[ ! -e "$world/etc/nginx/http.d/$product_file" ] || fail 'runtime probe failure retained custom ingress'
-rm "$world/legacy-runtime"
 : > "$world/no-material"
 request no-material check demo product.test && fail 'missing TLS material reported active'
 result no-material failed tls_failed
@@ -366,19 +341,6 @@ grep -Fq 'cert	failing.panel.test	failed	acme_status_1' "$world/var/lib/ajo-stat
 result activate succeeded check
 jq -e '.entries[0].active and .entries[0].verified' "$registry" >/dev/null || fail 'activation not durable'
 grep -Fq 'domain	demo	product.test	true	active' "$projection" || fail 'active projection absent'
-
-# A verified alias keeps the compatibility gate even while inactive. The gate
-# probes only the generated route so a missing alias vhost cannot block repair.
-jq '(.entries[] | select(.app == "demo" and .name == "product.test")).active = false' "$registry" > "$world/inactive"
-mv "$world/inactive" "$registry"
-: > "$world/wget"
-"$world/lib/app-domain" verify demo || fail 'current runtime rejected for verified inactive alias'
-grep -Fq -- '--header=Host: demo.panel.test' "$world/wget" || fail 'compatibility gate did not use generated Host'
-: > "$world/legacy-runtime"
-"$world/lib/app-domain" verify demo && fail 'legacy runtime passed verified inactive alias gate'
-rm "$world/legacy-runtime"
-jq '(.entries[] | select(.app == "demo" and .name == "product.test")).active = true' "$registry" > "$world/active"
-mv "$world/active" "$registry"
 
 rm "$world/apps/demo"
 request stopped-canonical remove demo product.test && fail 'stopped App retired its configured canonical alias'

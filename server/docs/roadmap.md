@@ -131,8 +131,9 @@ authenticated forms, cross-alias rejection and unknown Host rejection. The real
 site also serves pages and assets through its custom and generated addresses in
 the VM. These checks use local DNS and synthetic certificates, not public ACME.
 
-Starting, restarting and activating stored App versions now enforce the same
-runtime-compatibility contract. The lifecycle regression suite and complete
+Starting and restarting resume the prepared launcher, and activating a stored
+App version is a journaled deployment; Host admission belongs to the runtime,
+not to a host probe. The lifecycle regression suite and complete
 Alpine host gate pass, including immutable-image rollback and reporting failed
 cleanup honestly. The coordinated releases `ajo-kit@0.3.2`, `ajo-kit-auth@0.6.1`
 and `ajo-kit-server@0.1.1` are published; anonymous registry downloads match the

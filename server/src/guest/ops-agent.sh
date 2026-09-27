@@ -232,24 +232,12 @@ handle() {
 						lifecycle_status=$?
 					;;
 			esac
-			# Start and restart share one resume-then-verify step. An App whose
-			# runtime does not acknowledge its domains is lowered and stopped.
+			# Start and restart share one resume step.
 			case $lifecycle_status:$verb in
 				0:start | 0:restart)
 					command_output=$(timeout 120 \
 						/usr/local/libexec/ajo/app-resume "$app" 2>&1) ||
 						lifecycle_status=$?
-					if [ "$lifecycle_status" -eq 0 ] &&
-						! timeout 30 doas /usr/local/libexec/ajo/app-domain \
-							verify "$app" --wait 9>&- >/dev/null 2>&1
-					then
-						lifecycle_status=1
-						command_output=update_required
-						shutdown_status=0
-						timeout 60 podman update --restart=no "$app" >/dev/null 2>&1 || shutdown_status=$?
-						timeout 60 podman stop "$app" >/dev/null 2>&1 || shutdown_status=$?
-						if [ "$shutdown_status" -ne 0 ]; then command_output=update_required_stop_failed; fi
-					fi
 					;;
 			esac
 			if [ "$lifecycle_status" -ne 0 ]; then

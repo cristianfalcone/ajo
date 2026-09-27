@@ -181,63 +181,6 @@ domain_origin() {
 		'. == $expected and (.origins | index($origin) != null and index($canonical) != null)' "$domain_origin_file" >/dev/null
 }
 
-# The running artifact must actually admit this Host. Inspecting injected env
-# and mounts alone cannot distinguish an older runtime that ignores the file.
-domain_probe() {
-	domain_probe_file=$(/bin/busybox mktemp "$domain_root/.probe.XXXXXX") || return 1
-	domain_probe_status=0
-	(ulimit -f 32; /bin/busybox timeout -k 2 8 /usr/bin/wget --server-response --max-redirect=0 \
-		--tries=1 --timeout=5 --header="Host: $1" -O /dev/null http://127.0.0.1/ 8>&- 9>&-) \
-		> "$domain_probe_file" 2>&1 || domain_probe_status=$?
-	domain_probe_ok=1
-	if { [ "$domain_probe_status" = 0 ] || [ "$domain_probe_status" = 8 ]; } &&
-		[ "$(/bin/busybox stat -c %s "$domain_probe_file")" -le 16384 ]; then
-		/bin/busybox awk -v origin="https://$1" '
-			/^  HTTP\/1[.][01] [0-9][0-9][0-9]([ \r]|$)/ { responses++; status = $2 + 0 }
-			/^  [^ :]+:/ {
-				field = tolower($1); value = $0
-				sub(/^[ \t]*[^:]+:[ \t]*/, "", value); sub(/[ \t\r]+$/, "", value)
-				if (field == "x-ajo-origins:") { markers++; if (value != "v1") bad = 1 }
-				if (field == "location:") { locations++; location = value }
-			}
-			END {
-				if (bad || responses != 1 || markers != 1) exit 1
-				if (status >= 200 && status < 300) exit 0
-				if (status < 300 || status >= 400 || locations != 1 || location == "") exit 1
-				if (location == origin || index(location, origin "/") == 1 || index(location, origin "?") == 1 || index(location, origin "#") == 1) exit 0
-				if (location ~ /^\/\// || location ~ /[\\[:cntrl:]]/ || location ~ /^[^\/?#]*:/) exit 1
-				exit 0
-			}
-		' "$domain_probe_file" && domain_probe_ok=0
-	fi
-	/bin/busybox rm -f -- "$domain_probe_file" || return 1
-	return "$domain_probe_ok"
-}
-
-# Every verified alias requires the runtime origin contract. This marker is
-# a bounded capability acknowledgement; Host routing and ownership remain host
-# enforced.
-domain_probe_retry() {
-	domain_probe_attempt=0
-	while [ "$domain_probe_attempt" -lt "$2" ]; do
-		domain_probe "$1" && return 0
-		domain_probe_attempt=$((domain_probe_attempt + 1))
-		[ "$domain_probe_attempt" -lt "$2" ] && /bin/busybox sleep 1
-	done
-	return 1
-}
-
-domain_runtime_required() {
-	printf '%s' "$domain_state" | jq -e --arg app "$1" 'any(.entries[]; .app == $app and .verified)' >/dev/null
-}
-
-domain_runtime_compatible() {
-	# The engine emits the marker only after loading the complete managed
-	# manifest. Probe the generated route once; alias admission itself is checked
-	# when each alias is activated.
-	domain_probe "$1.$domain_hostname"
-}
-
 # The verified names ingress renders.
 domain_served() {
 	domain_current || return 0
