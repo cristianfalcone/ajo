@@ -1,6 +1,6 @@
 {
 	"name": "ajo",
-	"version": "0.1.35",
+	"version": "0.2.0",
 	"description": "ajo is a JavaScript view library for building user interfaces",
 	"type": "module",
 	"types": "./types.d.ts",
