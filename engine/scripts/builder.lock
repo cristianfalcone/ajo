@@ -1,5 +1,5 @@
 ajo.builder.inputs/v1
-alpine-minirootfs-3.24.1-x86_64.tar.gz	41f73e3cf5fa919b8aa5ca6b30dc48f0da2720776d7423e2a7748211456fe081	3698422	https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/x86_64/alpine-minirootfs-3.24.1-x86_64.tar.gz
+alpine-minirootfs-3.24.2-x86_64.tar.gz	c5ca053cfe1d85c5b96dff8b9bc57045f7f184a30ffb6b65776409ca90388677	3701382	https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/x86_64/alpine-minirootfs-3.24.2-x86_64.tar.gz
 acl-libs-2.3.2-r1.apk	3f02851d586c25d97ba8b5b845615aacc209ae7eaeb6f7843eca76d85da2249d	14335	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/acl-libs-2.3.2-r1.apk
 age-1.3.1-r6.apk	9e360d891d504924cc0996aa3fa7eabb7d93fc5d80c813139a4d2b3f7ad88b5b	5631453	https://dl-cdn.alpinelinux.org/alpine/v3.24/community/x86_64/age-1.3.1-r6.apk
 argon2-dev-20190702-r5.apk	260d12b21a56159a3706d0f837dee4e0b9ed40a0c6481ecdf88ce74561ba61d9	6079	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/argon2-dev-20190702-r5.apk
@@ -11,7 +11,7 @@ build-base-0.5-r4.apk	3ac72e74e96150995e8d797b6c33fc3b46d69e3667c47bd0ff25ce89f9
 busybox-1.37.0-r31.apk	0e626fa97cf937fda7bba4ed4dde8e2f2dbb5083ac34e02180cec0c4eba9351b	504769	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/busybox-1.37.0-r31.apk
 busybox-binsh-1.37.0-r31.apk	93f803ae5db6b729c0f66f4afba6e907ccc17d7d5f8b8c3d25bdb4636de2c48a	1571	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/busybox-binsh-1.37.0-r31.apk
 c-ares-1.34.8-r0.apk	123fdeadc5ec884b897787f98d865492bf70402697b251cd1f3591a00b8c9d73	110689	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/c-ares-1.34.8-r0.apk
-ca-certificates-bundle-20260611-r0.apk	cd7752154d0fa628a5f7360218e9e8e83edf31f7fa26f58ee42d26b507bd0372	107328	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/ca-certificates-bundle-20260611-r0.apk
+ca-certificates-bundle-20260909-r0.apk	a35f8cf2366d90294d0bb089af565fd17f3fa03721e61bcc7f02ed3d8334e7ea	108542	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/ca-certificates-bundle-20260909-r0.apk
 cmake-4.2.3-r0.apk	960e712886a5453c2c2573364ecc98c28fc7e081270396c5d9a69756caa102c8	23946975	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/cmake-4.2.3-r0.apk
 coreutils-9.11-r0.apk	18710a17a606d2454491d7e5b6114776c2ea861633234efdaee5b85fad5f2434	568079	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/coreutils-9.11-r0.apk
 coreutils-env-9.11-r0.apk	dac9a6bc36a5287d7c00b1076294edc73bb162fbff0e4802c0021c1db6ca7981	17662	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/coreutils-env-9.11-r0.apk
@@ -41,7 +41,7 @@ libcap2-2.78-r0.apk	42886a7b4bcde26347c712925c8dc7db202b6029ef9b8c7ee81577ab7bdd
 libcrypto3-3.5.8-r0.apk	161223a16f042b8e469e9441291e071464fd91d4f4bbe6f496ee8d0abd4e0701	1978546	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libcrypto3-3.5.8-r0.apk
 libcurl-8.22.0-r0.apk	40b2a8e15a8d24bc95a5f42aaeb018313a1ff457cee71d8e15aaf1328da765e8	358307	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libcurl-8.22.0-r0.apk
 libelf-0.195-r0.apk	78c5a1993342ab1bdcdce30639fd0937e8000f6d0d85cea171f573d31decd036	43475	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libelf-0.195-r0.apk
-libexpat-2.8.4-r0.apk	34fa41e3994d9a844f50a7c01cb40bb2e272fa7f506b96e92a2b4a20b23a81bc	61243	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libexpat-2.8.4-r0.apk
+libexpat-2.8.5-r0.apk	2e56946bc495cbed9eb1ad70859a79cba9db6420016453e065a0628848b32c7e	61355	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libexpat-2.8.5-r0.apk
 libffi-3.5.2-r1.apk	6da1a19313a40c56cac756fb11e2c4d5267831e1c22fc8323f24c943c94da6e0	18348	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libffi-3.5.2-r1.apk
 libgcc-15.2.0-r5.apk	393dcd32629f06d7d85409c272d142d0c082772d10b87ef55ee82f47de3be637	80348	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libgcc-15.2.0-r5.apk
 libgcc-static-15.2.0-r5.apk	563244a562f5c48b921f7f0b4a571e373cfcba65175fe2d4f752c5f975738bcd	2249602	https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libgcc-static-15.2.0-r5.apk

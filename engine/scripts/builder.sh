@@ -9,7 +9,7 @@ unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
 	GIT_REPLACE_REF_BASE GIT_NO_REPLACE_OBJECTS GIT_IMPLICIT_WORK_TREE GIT_PREFIX
 REPO=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
 LOCK=$REPO/scripts/builder.lock
-BASE=alpine-minirootfs-3.24.1-x86_64.tar.gz
+BASE=alpine-minirootfs-3.24.2-x86_64.tar.gz
 PATH_IN_BUILDER=/usr/lib/ninja-build/bin:/usr/sbin:/usr/bin:/sbin:/bin
 fail() { printf '[ajo] [error] builder: %s\n' "$*" >&2; exit 1; }
 usage() {
@@ -109,7 +109,7 @@ if [ "$ACTION" = prepare ]; then
 		--proc /proc --dev /dev --tmpfs /tmp --clearenv \
 		--setenv PATH "$PATH_IN_BUILDER" --setenv LC_ALL C \
 		/bin/sh -ec 'apk add --no-network --repositories-file /dev/null --no-cache "$@"; apk info --repositories-file /dev/null -v > /builder-packages.unsorted; sort /builder-packages.unsorted > /builder-packages; rm /builder-packages.unsorted; cc --version > /builder-compiler' sh "$@" || fail 'offline provisioning failed'
-	[ "$(cat "$STATE/rootfs/etc/alpine-release")" = 3.24.1 ] || fail 'provisioned Alpine release differs'
+	[ "$(cat "$STATE/rootfs/etc/alpine-release")" = 3.24.2 ] || fail 'provisioned Alpine release differs'
 	printf '%s\n' "$PIN" > "$STATE/test262-pin"
 	printf '%s\n' "$LOCK_HASH" > "$STATE/prepared"
 	printf '[ajo] builder prepared: %s\n' "$STATE"

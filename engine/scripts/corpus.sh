@@ -31,8 +31,8 @@ fatal() {
 # shellcheck source=scripts/footprint.sh
 . "$REPO/scripts/footprint.sh"
 
-[ "$(cat /etc/alpine-release 2>/dev/null)" = 3.24.1 ] ||
-	fatal 'corpus measurement requires Alpine 3.24.1'
+[ "$(cat /etc/alpine-release 2>/dev/null)" = 3.24.2 ] ||
+	fatal 'corpus measurement requires Alpine 3.24.2'
 [ -n "$OUTPUT" ] || fatal 'usage: corpus.sh <new-output-directory>'
 [ ! -e "$OUTPUT" ] || fatal 'output already exists'
 [ -x "$COMPILER" ] || fatal 'build the compiler first'

@@ -77,7 +77,9 @@ sys.exit(int(status))
         package = source[2].split('\t')
         self.package = package[0]
         rows = [source[0]]
-        for row, content in ((base, self.rootfs_archive()), (package, b'package fixture\n')):
+        release = base[0].removeprefix('alpine-minirootfs-').removesuffix('-x86_64.tar.gz')
+        for row, content in ((base, self.rootfs_archive(release)),
+                             (package, b'package fixture\n')):
             (self.inputs / row[0]).write_bytes(content)
             rows.append('\t'.join((row[0], hashlib.sha256(content).hexdigest(),
                                    str(len(content)), row[3])))
@@ -104,10 +106,10 @@ sys.exit(int(status))
         self.commit(self.repo, 'builder fixture')
 
     @staticmethod
-    def rootfs_archive():
+    def rootfs_archive(release):
         stream = io.BytesIO()
         with tarfile.open(fileobj=stream, mode='w:gz') as archive:
-            for name, content in (('etc/alpine-release', b'3.24.1\n'),
+            for name, content in (('etc/alpine-release', f'{release}\n'.encode()),
                                   ('builder-packages', b'fixture-package-1\n'),
                                   ('builder-compiler', b'fixture-compiler-1\n')):
                 item = tarfile.TarInfo(name)

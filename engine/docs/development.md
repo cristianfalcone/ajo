@@ -6,13 +6,13 @@ agent notes and research are supplemental and are not needed to navigate a clone
 
 ## Builder contract
 
-Build and runtime tests target Alpine 3.24.1 / musl on Linux x86_64.
+Build and runtime tests target Alpine 3.24.2 / musl on Linux x86_64.
 The provided builder runs on a Linux x86_64 host with `bwrap`, `python3`,
 `git`, `curl`, `tar`, `sha256sum` and standard shell utilities. The kernel must
 permit the user and network namespaces used by `bwrap`. The host's Alpine
 release and package set do not become build inputs.
 
-[`scripts/builder.lock`](../scripts/builder.lock) pins the Alpine 3.24.1
+[`scripts/builder.lock`](../scripts/builder.lock) pins the Alpine 3.24.2
 minirootfs and all 94 APK inputs. After its `ajo.builder.inputs/v1` header
 line, each row is `name sha256 size url`, tab-separated: the file name with its
 version, its SHA-256, its byte size and its exact Alpine download URL. test262

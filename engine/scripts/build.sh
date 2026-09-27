@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build the vendor engine in the canonical Alpine 3.24.1 builder.
+# Build the vendor engine in the canonical Alpine 3.24.2 builder.
 # Usage: scripts/build.sh [release|static|compiler|engine|test262|all]
 # Copies vendor + patches to the builder's native fs, applies the patch stack,
 # then builds the requested profile(s). Outputs stay in /root/ajo. `static` is
