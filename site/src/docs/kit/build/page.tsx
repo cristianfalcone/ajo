@@ -29,11 +29,7 @@ compiler.json         the descriptor for ajo-engine-compiler`} />
       <li>a Node builtin, such as <code>node:fs</code>;</li>
       <li>any other import that is neither relative nor a <code>runtime:*</code> engine module;</li>
       <li>a dynamic <code>import()</code> whose argument is not a string literal;</li>
-      <li>a CSS or TypeScript import that survived the server build;</li>
-      <li>
-        <code>Intl</code> APIs other than <code>Intl.DateTimeFormat</code> and <code>Intl.RelativeTimeFormat</code>, or a
-        read of <code>navigator.{'language'}</code>.
-      </li>
+      <li>a CSS or TypeScript import that survived the server build.</li>
     </ul>
     <p>
       Without options, <code>kit build</code> ends by printing the command that seals the staging tree; with{' '}
@@ -63,8 +59,8 @@ compiler.json         the descriptor for ajo-engine-compiler`} />
     { "name": "project/0001_notes", "module": "server/migrations/migration-0007-7hM6PtWW.js" }
   ],
   "env": {
-    "required": ["NODE_ENV", "APP_URL", "MAIL_FROM", "MAIL_TOKEN", "MAIL_URL"],
-    "optional": ["APP_SECRET", "DATABASE_PATH", "TRUST_PROXY", "AJO_TIMING", "HOST", "PORT", "AJO_ORIGINS_FILE"]
+    "required": ["NODE_ENV", "APP_URL", "APP_SECRET", "MAIL_FROM", "MAIL_TOKEN", "MAIL_URL"],
+    "optional": ["DATABASE_PATH", "TRUST_PROXY", "AJO_TIMING", "HOST", "PORT", "AJO_ORIGINS_FILE"]
   },
   "data": { "required": true },
   "fs": { "roots": ["/ajo/data", "/ajo/origin"] },
@@ -77,24 +73,25 @@ compiler.json         the descriptor for ajo-engine-compiler`} />
         [<code>modules</code>, 'Every emitted server module, the entry first.'],
         [<code>client</code>, <>The client asset directory, always <code>client</code>.</>],
         [<code>migrations</code>, 'Compiled migrations with their qualified names, in name order. Duplicate names fail the build.'],
-        [<code>env</code>, <>Kit’s base variables followed by the sorted names you declare. The base lists are <code>NODE_ENV</code> and <code>APP_URL</code> (required) and <code>APP_SECRET</code>, <code>DATABASE_PATH</code>, <code>TRUST_PROXY</code>, <code>AJO_TIMING</code>, <code>HOST</code> and <code>PORT</code> (optional).</>],
+        [<code>env</code>, <>Kit’s base variables followed by the sorted names you declare. The base lists are <code>NODE_ENV</code> and <code>APP_URL</code> (required) and <code>DATABASE_PATH</code>, <code>TRUST_PROXY</code>, <code>AJO_TIMING</code>, <code>HOST</code> and <code>PORT</code> (optional).</>],
         [<code>data.required</code>, <>True when the server imports <code>ajo-kit/database</code>, the root middleware exports <code>bootstrap</code>, or there are migrations. The engine then refuses to start without <code>AJO_DATA</code>.</>],
         [<><code>fs.roots</code>, <code>ipc.pipes</code></>, 'The declared filesystem roots and named pipes, sorted.'],
-        [<code>capabilities</code>, <><code>runtime:net</code> when the graph includes the HTTP transport of <code>ajo-kit-mail</code>; otherwise empty.</>],
+        [<code>capabilities</code>, <><code>runtime:net</code> when the application or a plugin declares <code>net</code>; otherwise empty.</>],
       ]}
     />
 
     <H2 id="engine-config">Declaring engine authority</H2>
     <p>
-      Beyond Kit’s base variables, everything the descriptor declares about the environment, filesystem roots and
-      pipes comes from <code>package.json#kit.engine</code>, in the application and in its plugins. Every field is
-      optional, and an absent block declares nothing.
+      Beyond Kit’s base variables, everything the descriptor declares about the environment, filesystem roots, pipes
+      and network access comes from <code>package.json#kit.engine</code>, in the application and in its plugins. Every
+      field is optional, and an absent block declares nothing.
     </p>
     <Code lang="json" title="package.json" code={`{
   "kit": {
     "engine": {
       "env": { "required": ["MAIL_FROM", "MAIL_URL", "MAIL_TOKEN"] },
-      "fs": { "roots": ["/ajo/data"] }
+      "fs": { "roots": ["/ajo/data"] },
+      "net": true
     }
   }
 }`} />
@@ -105,14 +102,16 @@ compiler.json         the descriptor for ajo-engine-compiler`} />
         [<code>env.optional</code>, 'Variables the application reads when they are set.'],
         [<code>fs.roots</code>, <>Directories the engine’s filesystem and SQLite access may use. Declare <code>/ajo/data</code> for a database on disk.</>],
         [<code>ipc.pipes</code>, 'Named pipes (FIFOs) the application may write to.'],
+        [<code>net</code>, <><code>true</code> grants <code>runtime:net</code>, which server code needs to call <code>fetch</code> on the engine. <code>ajo-kit-mail</code> declares it for its HTTP transport.</>],
       ]}
     />
     <p>The build validates this block and fails with the name of the offending entry when:</p>
     <ul>
       <li>
-        it contains a key other than <code>env</code>, <code>fs</code> and <code>ipc</code>, or other than{' '}
-        <code>required</code>/<code>optional</code>, <code>roots</code> and <code>pipes</code> inside them;
+        it contains a key other than <code>env</code>, <code>fs</code>, <code>ipc</code> and <code>net</code>, or other
+        than <code>required</code>/<code>optional</code>, <code>roots</code> and <code>pipes</code> inside them;
       </li>
+      <li><code>net</code> is not a boolean;</li>
       <li>a value is not an array of non-empty strings, or repeats an entry;</li>
       <li>
         a variable name does not match <code>{'^[A-Z_][A-Z0-9_]*$'}</code>, repeats one of Kit’s base variables, or
@@ -139,15 +138,18 @@ compiler.json         the descriptor for ajo-engine-compiler`} />
     <Table
       head={['Field', 'Effect']}
       rows={[
-        [<code>alias</code>, <>Adds an <code>@kit/&lt;alias&gt;</code> import alias for the package.</>],
         [<code>serverOnly</code>, 'Blocks the package from the client module graph.'],
         [<code>migrations</code>, <>A folder of migrations, stored as <code>plugin/&lt;package&gt;/&lt;name&gt;</code>. See <a href="/docs/kit/database#sources">sources and identities</a>.</>],
         [<code>commands</code>, <>A module exporting <code>register(cli)</code>, which adds subcommands to <code>kit</code>.</>],
-        [<code>engine</code>, <>An <code>env</code>, <code>fs</code> and <code>ipc</code> block with the same shape and rules as the application’s.</>],
+        [<code>engine</code>, <>An <code>env</code>, <code>fs</code>, <code>ipc</code> and <code>net</code> block with the same shape and rules as the application’s.</>],
       ]}
     />
     <Code lang="json" title="node_modules/ajo-kit-auth/package.json (excerpt)" code={`{
-  "kit": { "alias": "auth", "serverOnly": true, "migrations": "./dist/migrations/" }
+  "kit": {
+    "serverOnly": true,
+    "migrations": "./dist/migrations/",
+    "engine": { "env": { "required": ["APP_SECRET"] } }
+  }
 }`} />
     <Code lang="json" title="node_modules/ajo-kit-server/package.json (excerpt)" code={`{
   "kit": {
@@ -161,8 +163,9 @@ compiler.json         the descriptor for ajo-engine-compiler`} />
 }`} />
     <p>
       Each plugin’s <code>engine</code> block is validated on its own, and errors carry the plugin’s name. The build then
-      combines every declaration with the application’s. Shared entries appear once, and a variable that any contributor
-      requires is required in the descriptor even if another lists it as optional.
+      combines every declaration with the application’s. Shared entries appear once, a variable that any contributor
+      requires is required in the descriptor even if another lists it as optional, and <code>net</code> holds when any
+      contributor declares it.
     </p>
     <p>
       That is how <code>ajo-kit-server</code> adds <code>kit deploy</code> and the managed origin file. When the combined
@@ -178,21 +181,20 @@ import { kit } from 'ajo-kit/vite'
 import unocss from 'unocss/vite'
 
 export default defineConfig({
-  // The client entry owns a virtual route graph; keep it in Vite's plugin pipeline.
-  optimizeDeps: { exclude: ['ajo-kit/client'] },
   plugins: [...kit({ css: ['virtual:uno.css'], guard: [/\\/src\\/database/] }), unocss()],
 })`} />
     <p>
-      <code>kit(options?)</code> returns an array of plugins: the route and handler registries, the <code>@kit</code>{' '}
-      aliases, the server-only guard, CSS entries and hot updates for pages and layouts.
+      <code>kit(options?)</code> returns an array of plugins: the route and handler registries, the{' '}
+      <code>/src/client</code> alias, the server-only guard, CSS entries and hot updates for pages and layouts. It also
+      keeps the client entry, which imports the generated route graph, out of Vite’s dependency optimizer, so a
+      configuration needs no <code>optimizeDeps</code> entry for it. <code>ajo-kit/vite</code> exports{' '}
+      <code>kit</code> and its <code>Options</code> type.
     </p>
     <Table
-      head={['Export', 'Purpose']}
+      head={['Option', 'Purpose']}
       rows={[
         [<code>options.guard</code>, <>Extra patterns for modules that must never reach the browser. Each is a <code>RegExp</code>, a substring, or a function of the module id. They add to the defaults, which cover every <code>handler</code> and <code>wares</code> file and every <code>serverOnly</code> plugin.</>],
-        [<code>options.css</code>, 'Style entries imported by the client before the application hydrates.'],
-        [<code>jsx</code>, <><code>{"{ jsx: 'automatic', jsxImportSource: 'ajo' }"}</code>, for configurations that pass JSX options through Vite’s <code>esbuild</code> setting.</>],
-        [<code>defaults</code>, <>The CLI’s paths: <code>./database.sqlite</code>, <code>db/migrations</code> and <code>db/seeds</code>.</>],
+        [<code>options.css</code>, 'Style entries imported by the client entry before the application hydrates, in development and in the build, so the first paint is styled.'],
       ]}
     />
     <p>
@@ -213,10 +215,9 @@ const port = await listen(app, 4173, { strict: true })`} />
     <Table
       head={['Export', 'Behavior']}
       rows={[
-        [<code>dev(options?)</code>, <>Creates the development server: Vite in middleware mode plus Kit’s server, rendering <code>./index.html</code> (or a built-in template when it is missing). Reloads server routes when a handler, middleware, page or layout file changes. <code>options.hmr</code> is passed to Vite.</>],
-        [<code>listen(app, port = 5173, {'{ strict }'})</code>, <>Starts an HTTP server and resolves the port it bound. When the port is taken it tries the next one, unless <code>strict</code> is set, in which case it rejects.</>],
-        [<code>build()</code>, <>Runs the engine build in the current directory and resolves <code>{'{ descriptor, findings, staging }'}</code>.</>],
-        [<code>compile(html)</code>, <>Returns a function that fills the <code>{'<!-- ssr:name -->'}</code> slots of an HTML template; missing slots become empty.</>],
+        [<code>dev(options?)</code>, <>Returns a Node request listener: Vite’s middleware first, then Kit’s server, rendering <code>./index.html</code> (or a built-in template when it is missing). Reloads server routes when a handler, middleware, page or layout file changes, and reloads the browser when a page or layout is added or removed. <code>options.hmr</code> is passed to Vite.</>],
+        [<code>listen(listener, port = 5173, {'{ strict }'})</code>, <>Serves a request listener over HTTP and resolves the port it bound. When the port is taken it tries the next one, unless <code>strict</code> is set, in which case it rejects.</>],
+        [<code>build()</code>, <>Runs the engine build in the current directory and writes <code>.ajo/</code>, descriptor included.</>],
       ]}
     />
     <p>
@@ -231,11 +232,11 @@ const port = await listen(app, 4173, { strict: true })`} />
       rows={[
         [<code>NODE_ENV</code>, <>Required. Must be <code>production</code>; Kit refuses any other value on the engine.</>],
         [<code>APP_URL</code>, <>Required. The public origin as an absolute http or https URL; <code>origin(req)</code> builds canonical links from it.</>],
-        [<code>APP_SECRET</code>, <>Required when the server includes <code>ajo-kit-auth</code>. Use a random value of at least 32 characters; production refuses a missing, short or placeholder value.</>],
+        [<code>APP_SECRET</code>, <>Required when the application depends on <code>ajo-kit-auth</code>, which declares it. Use a random value of at least 32 characters; production refuses a short or placeholder value.</>],
         [<><code>AJO_DATA</code>, <code>DATABASE_PATH</code></>, <>The data directory and a database file relative to it; see <a href="/docs/kit/database#data-on-disk">Data on disk</a>.</>],
         [<><code>HOST</code>, <code>PORT</code></>, <>The listen address: a hostname or numeric IP, <code>0.0.0.0</code> by default, and a port from 1 to 65535, <code>8080</code> by default.</>],
-        [<code>TRUST_PROXY</code>, <><code>1</code> or <code>true</code> to trust <code>X-Forwarded-For</code> and <code>X-Forwarded-Proto</code> from your proxy.</>],
-        [<code>AJO_TIMING</code>, <>Any value other than empty, <code>0</code>, <code>false</code> or <code>off</code> adds <code>Server-Timing</code> and <code>X-Ajo-Bytes</code> headers and route timing logs.</>],
+        [<code>TRUST_PROXY</code>, <><code>1</code> or <code>true</code> to trust the last entry of <code>X-Forwarded-For</code> and <code>X-Forwarded-Proto</code>, the one your proxy appended.</>],
+        [<code>AJO_TIMING</code>, <>Any value other than empty, <code>0</code>, <code>false</code> or <code>off</code> adds a <code>Server-Timing</code> header and route timing logs.</>],
         [<code>AJO_ORIGINS_FILE</code>, <>Set by the host for <a href="/docs/server/host#origins">managed origins</a>; it must be <code>/ajo/origin/origins.json</code>.</>],
       ]}
     />

@@ -35,15 +35,13 @@ export default defineConfig({ presets: [playa()] })`} />
       <li>
         <p>
           Register the UnoCSS Vite plugin next to Kit’s, and let Kit load the generated stylesheet. With{' '}
-          <code>css</code>, Kit includes <code>virtual:uno.css</code> in the page before hydration. This is the starter’s
-          configuration:
+          <code>css</code>, Kit includes <code>virtual:uno.css</code> in the page before hydration:
         </p>
         <Code lang="ts" title="vite.config.ts" code={`import { defineConfig } from 'vite'
 import { kit } from 'ajo-kit/vite'
 import unocss from 'unocss/vite'
 
 export default defineConfig({
-  optimizeDeps: { exclude: ['ajo-kit/client'] },
   plugins: [...kit({ css: ['virtual:uno.css'] }), unocss()],
 })`} />
       </li>

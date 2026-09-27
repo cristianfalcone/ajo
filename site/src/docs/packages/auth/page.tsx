@@ -37,8 +37,7 @@ export default () => (
           Include the auth tables in your database type. <code>Auth</code> describes every table the package owns;
           extend it with your own. The rest of this module follows the <a href="/docs/kit/database">Database</a> guide.
         </p>
-        <Code lang="ts" title="src/database.ts" code={`import { connect, db as database, type Generated } from 'ajo-kit/database'
-import { env } from 'ajo-kit/platform'
+        <Code lang="ts" title="src/database.ts" code={`import { db as database, type Generated } from 'ajo-kit/database'
 import type { Auth } from 'ajo-kit-auth'
 
 interface Notes {
@@ -52,21 +51,17 @@ export interface Database extends Auth {
   notes: Notes
 }
 
-connect(env('DATABASE_PATH') ?? './database.sqlite')
-
 export const db = () => database<Database>()`} />
       </li>
       <li>
         <p>
-          Give the package its database accessor with <code>configure()</code> and register the two root middlewares.{' '}
-          <code>wares.session()</code> resolves <code>req.user</code>; <code>wares.csrf</code> rejects unsafe
-          cookie-authenticated requests without proof.
+          Register the two root middlewares. <code>wares.session()</code> resolves <code>req.user</code>;{' '}
+          <code>wares.csrf</code> rejects unsafe cookie-authenticated requests from other origins. The package queries the
+          application’s shared connection, <code>db()</code> from <code>ajo-kit/database</code>, so there is nothing to
+          configure.
         </p>
         <Code lang="ts" title="src/wares.ts" code={`import type { Middleware } from 'ajo-kit'
-import { configure, wares } from 'ajo-kit-auth'
-import { db } from './database'
-
-configure(() => db())
+import { wares } from 'ajo-kit-auth'
 
 export default [wares.session(), wares.csrf] satisfies Middleware[]`} />
       </li>
@@ -97,9 +92,10 @@ export async function seed(db: Kysely<any>) {
       </li>
       <li>
         <p>
-          Set <code>APP_SECRET</code>. It signs CSRF tokens and verification links. Development runs without it on a
-          built-in placeholder; in production (<code>NODE_ENV=production</code>) every operation that needs the secret
-          throws when it is missing, shorter than 32 characters, or a sample placeholder.
+          Set <code>APP_SECRET</code>. It signs email verification links. Development runs without it on a built-in
+          placeholder. The package declares it required in <code>kit.engine</code>, so the engine refuses to start
+          without it, and in production (<code>NODE_ENV=production</code>) every operation that needs the secret throws
+          when it is shorter than 32 characters or a sample placeholder.
         </p>
         <Code lang="text" title=".env" code={`APP_URL=http://localhost:5173
 APP_SECRET=<32+ random characters from your secret manager>`} />
@@ -116,14 +112,12 @@ APP_SECRET=<32+ random characters from your secret manager>`} />
     <Table
       head={['Export', 'Contents']}
       rows={[
-        [<code>configure</code>, 'Sets the Kysely accessor. Call it once at boot.'],
-        [<code>wares</code>, <><code>session(lookup?)</code> and <code>csrf</code> middleware.</>],
-        [<code>session</code>, <><code>create</code>, <code>validate</code>, <code>touch</code>, <code>remove</code>, <code>prune</code></>],
+        [<code>wares</code>, <><code>session()</code> and <code>csrf</code> middleware.</>],
+        [<code>session</code>, <><code>create</code>, <code>validate</code>, <code>remove</code>, <code>prune</code></>],
         [<code>cookie</code>, <><code>read</code>, <code>write</code>, <code>clear</code></>],
-        [<code>csrf</code>, <><code>set</code>, <code>verify</code></>],
-        ['Guards', <><code>auth</code>, <code>authorize</code>, <code>admit</code>, <code>ability</code>, <code>protect</code>, <code>guest</code>, <code>confirmed</code>, <code>verified</code>, <code>when</code>, <code>redirect</code>; also under the <code>guard</code> namespace.</>],
+        ['Guards', <><code>authorize</code>, <code>admit</code>, <code>ability</code>, <code>protect</code>, <code>guest</code>, <code>confirmed</code>, <code>when</code>, <code>redirect</code></>],
         [<code>password</code>, <>Argon2id <code>hash</code> and <code>verify</code>.</>],
-        [<code>token</code>, <><code>create</code>, <code>validate</code>, <code>list</code>, <code>revoke</code>, <code>purge</code>, <code>prune</code></>],
+        [<code>token</code>, <><code>create</code>, <code>validate</code>, <code>list</code>, <code>revoke</code>, <code>purge</code></>],
         [<code>account</code>, <><code>grants</code>, <code>abilities</code>, <code>scoped</code></>],
         [<code>team</code>, 'Teams, memberships and subject claims.'],
         [<code>invite</code>, <><code>create</code>, <code>get</code>, <code>accept</code>, <code>revoke</code>, <code>list</code></>],
@@ -158,8 +152,7 @@ export const actions = {
   default: async (req: Request, res: Response) => {
     const input = parse(Login, req.body)
     const key = \`login:\${ip(req)}:\${input.email}\`
-    if (!limit.check(key)) throw new Failure(429, 'Too many attempts. Try again in a minute.')
-    limit.hit(key)
+    if (!limit.hit(key)) throw new Failure(429, 'Too many attempts. Try again in a minute.')
 
     const user = await db().selectFrom('users').select(['id', 'password'])
       .where('email', '=', input.email).executeTakeFirst()
@@ -200,8 +193,8 @@ export const actions = {
     <p>
       After <code>wares.session()</code>, <code>req.user</code> holds the account’s <code>id</code>, <code>name</code>,{' '}
       <code>email</code> and <code>verified</code> fields with its role names and merged <code>abilities</code>, and{' '}
-      <code>req.session</code> holds the stored (hashed) session id. Pass your own resolver, <code>wares.session(lookup)</code>, to
-      load a different user shape; it receives the user id and returns the user or <code>null</code>.
+      <code>req.session</code> holds the stored (hashed) session id. The user is loaded fresh from the database on every
+      request.
     </p>
 
     <H2 id="csrf">CSRF protection</H2>
@@ -215,10 +208,11 @@ export const actions = {
       </li>
     </ul>
     <p>
-      <code>csrf.verify(req)</code> accepts either proof. The first is a same-origin check: the <code>Origin</code> or{' '}
-      <code>Referer</code> header must match the current request origin. The second is a signed double-submit token bound
-      to the session: <code>csrf.set(req, res)</code> writes a readable <code>XSRF-TOKEN</code> cookie and returns the
-      token, and the client sends it back in an <code>X-XSRF-TOKEN</code> header. <code>csrf.set</code> requires a session.
+      The proof is the browser’s own: the <code>Origin</code> header must be exactly the current request origin. When
+      it is present it decides alone; <code>Referer</code> is consulted only when <code>Origin</code> is absent. A request
+      with neither header is refused, and <code>Origin: null</code> never matches. Browsers send <code>Origin</code> with
+      form posts and <code>fetch</code> calls, so forms and <code>action()</code> calls from your own pages pass without
+      extra code.
     </p>
     <p>
       On a managed App with several origins, proof must match the origin of the current request. A form on one alias does
@@ -233,23 +227,20 @@ export const actions = {
     <Table
       head={['Guard', 'Kind', 'Behavior']}
       rows={[
-        [<code>auth()</code>, 'middleware', <>401 when there is no <code>req.user</code>.</>],
-        [<code>protect(to = '/login')</code>, 'middleware', 'Redirects guests.'],
+        [<code>protect(to = '/login')</code>, 'middleware', <>Requires a user: 401 for guests under <code>/api/*</code>, a redirect to <code>to</code> elsewhere.</>],
         [<code>guest(to = '/dashboard')</code>, 'middleware', 'Redirects signed-in users away from guest-only pages.'],
         [<code>authorize(req, ...abilities)</code>, 'function', <>Global check. 401 without a user. With abilities, 403 for any subject-scoped token, then 403 <code>Missing ability: …</code> when the account or the token lacks one. Without abilities it checks authentication only.</>],
         [<code>ability(...abilities)</code>, 'middleware', <>The middleware form of <code>authorize()</code>.</>],
         [<code>admit(req, subject, ...abilities)</code>, 'async function', <>Subject check. 401 without a user; 403 when a scoped token names another subject. Global abilities count, plus the user’s team grants for that subject; a token must also carry each ability.</>],
-        [<code>confirmed(window?)</code>, 'middleware', <>401 without a user or credential. Redirects to <code>/confirm?redirect=…</code> unless the credential was confirmed within <code>window</code> ms (default 180,000).</>],
-        [<code>verified()</code>, 'middleware', <>401 without a user. Unverified accounts get 403 <code>Email verification required</code> for AJAX requests, otherwise a redirect to <code>/verify</code>.</>],
+        [<code>confirmed()</code>, 'middleware', <>401 without a user or credential. Redirects to <code>/confirm?redirect=…</code> unless the credential was confirmed in the last three minutes.</>],
         [<code>when(condition, middleware, otherwise?)</code>, 'middleware', <>Runs <code>middleware</code> when <code>condition(req, res)</code> is true, else <code>otherwise</code> or <code>next()</code>.</>],
         [<code>redirect(target)</code>, 'middleware', <>302 with <code>Location</code>; AJAX requests get 200 JSON <code>{'{ redirect }'}</code> with <code>Cache-Control: no-store</code>. <code>target</code> may be a function of the request.</>],
       ]}
     />
     <p>
       A branch-level <code>wares.ts</code> protects every route beneath it, and loaders still call{' '}
-      <code>authorize(req)</code> so their data never depends on the redirect alone. <code>confirmed()</code> and{' '}
-      <code>verified()</code> redirect to <code>/confirm</code> and <code>/verify</code>; your application provides those
-      pages.
+      <code>authorize(req)</code> so their data never depends on the redirect alone. <code>confirmed()</code> redirects to{' '}
+      <code>/confirm</code>; your application provides that page.
     </p>
     <Code lang="ts" title="src/notes/wares.ts" code={`import { protect } from 'ajo-kit-auth'
 
@@ -323,9 +314,8 @@ export default {
       <li>
         <strong>Management.</strong> <code>token.list(user)</code> returns full ids, names, subjects, abilities and
         usage and expiry metadata, never secrets. <code>token.revoke(user, id)</code> deletes one of the user’s tokens by its
-        full id and returns whether it did. <code>token.purge(user)</code> deletes all of them, and{' '}
-        <code>token.prune()</code> deletes expired tokens. <code>token.validate(plain)</code> resolves an identity; it is not
-        an authorization check.
+        full id and returns whether it did. <code>token.purge(user)</code> deletes all of them.{' '}
+        <code>token.validate(plain)</code> resolves an identity; it is not an authorization check.
       </li>
     </ul>
     <Note kind="caution" title="Delegation">
@@ -357,10 +347,9 @@ await team.claim(id, 'notebook:42')       // idempotent
 // Later, in a handler for that notebook:
 await admit(req, 'notebook:42', 'notes:write')`} />
     <p>
-      The <code>team</code> namespace also has <code>rename</code>, <code>remove</code>, <code>get</code>,{' '}
-      <code>list</code> (with member and claim counts), <code>leave</code>, <code>members</code>, <code>release</code>,{' '}
-      <code>claims</code>, <code>holders(subject)</code>, <code>of(user)</code> and <code>subjects(user)</code>, which lists
-      every subject a user reaches and suits scoping list views. Removing a team revokes its pending invitations.
+      The <code>team</code> namespace also has <code>remove</code>, <code>get</code>, <code>list</code> (with member and
+      claim counts), <code>leave</code>, <code>members</code>, <code>release</code>, <code>claims</code> and{' '}
+      <code>subjects(user)</code>, which lists every subject a user reaches and suits scoping list views. Removing a team revokes its pending invitations.
     </p>
 
     <H2 id="invitations">Invitations</H2>
@@ -390,7 +379,10 @@ const account = await invite.accept(plain, { passwordHash: await password.hash(n
         account without credentials can revisit the invitation to finish a passkey ceremony until it gains a password or a
         passkey.
       </li>
-      <li><code>list()</code> returns pending invitations with stored ids; <code>revoke(id)</code> takes one of those ids.</li>
+      <li>
+        <code>list()</code> returns pending invitations with stored ids; <code>revoke(id)</code> takes one of those ids. It
+        also closes an accepted invitation whose account has not finished enrolling a credential.
+      </li>
     </ul>
 
     <H2 id="passkeys">Passkeys</H2>
@@ -435,16 +427,24 @@ export const actions = {
     </p>
     <ul>
       <li>
-        Challenges are single-use database rows that expire after five minutes, enforced when they are redeemed.{' '}
-        <code>passkey.prune()</code> only reclaims rows.
+        Challenges are single-use database rows that expire after five minutes. Issuing a challenge deletes the expired
+        rows, so unanswered ceremonies do not accumulate.
       </li>
       <li>
         Client data must come from one of the configured <code>origins</code> exactly, and not from a cross-origin frame.
       </li>
       <li>
-        Backup eligibility cannot change in either direction, and a credential registered with user verification cannot
-        later sign in on presence alone. The signature counter is recorded but not enforced, because synced passkeys report
-        zero.
+        Both ceremonies require user verification, such as a PIN, a biometric or a device unlock. A registration or
+        assertion that proves only presence is refused, so a key that cannot verify its user never signs in; its owner
+        enrolls one that can.
+      </li>
+      <li>
+        An account’s first passkey is stored atomically: when two registrations for an account without credentials race,
+        the first to finish wins and the other is refused.
+      </li>
+      <li>
+        Backup eligibility cannot change in either direction. The signature counter is recorded but not enforced,
+        because synced passkeys report zero.
       </li>
       <li>
         Failed ceremonies throw <code>passkey.Malformed</code>. Treat every failure the same way, as the example does.
@@ -462,17 +462,23 @@ export const actions = {
 
     <H2 id="limits">Rate limits and confirmation</H2>
     <p>
-      <code>limit</code> counts attempts per key in fixed windows: <code>check(key, max = 5)</code>,{' '}
-      <code>hit(key, window = 60_000)</code>, <code>remaining(key, max = 5)</code> and <code>clear(key)</code>.{' '}
-      <code>confirm</code> records that the current credential re-entered its password: call <code>confirm.stamp(req)</code>{' '}
-      after checking it, and <code>confirm.check(req, window = 180_000)</code> or the <code>confirmed()</code> guard
-      before a sensitive operation. Stamps are scoped to the current session or bearer token;{' '}
-      <code>clear</code>, <code>clearSession</code>, <code>clearToken</code> and <code>clearUser</code> remove them.
+      <code>limit.hit(key, max = 5, window = 60_000)</code> records one attempt and returns <code>true</code> while the
+      key has made at most <code>max</code> attempts in its window; refused attempts count too. Combine keys with{' '}
+      <code>hit(a) && hit(b)</code>, and call <code>limit.clear(key)</code> after a success, such as a sign-in. The
+      limiter holds at most 10,000 keys: when every stored key is still inside its window, a new key is refused until
+      entries expire, while existing keys keep their counts.
+    </p>
+    <p>
+      <code>confirm</code> records that the current credential re-entered its password: call{' '}
+      <code>confirm.stamp(req)</code> after checking it, and <code>confirm.check(req)</code> or the{' '}
+      <code>confirmed()</code> guard before a sensitive operation. A stamp lasts three minutes and is scoped to the
+      current session or bearer token; <code>clear</code>, <code>clearSession</code>, <code>clearToken</code> and{' '}
+      <code>clearUser</code> remove stamps when a credential is revoked, the password changes or the account is deleted.
     </p>
     <Note kind="caution" title="Process-local state">
       <p>
-        Both limiters and confirmation stamps live in process memory. They reset on restart and are not shared between
-        processes; a multi-process deployment needs a shared limiter.
+        Rate limit counters and confirmation stamps live in process memory. They reset on restart and are not shared
+        between processes; a multi-process deployment needs a shared limiter.
       </p>
     </Note>
 
@@ -510,23 +516,23 @@ export const actions = {
     </p>
     <Code lang="ts" code={`import { origin } from 'ajo-kit'
 import { verify } from 'ajo-kit-auth'
-import { send } from 'ajo-kit-mail'
+import { deliver } from 'ajo-kit-mail'
 
 // Inside an action, after authorize(req):
 const { id, email } = req.user!
-await send({
+const outcome = await deliver({
   to: email,
   kind: 'verify',
   subject: 'Verify your email',
   text: \`Confirm this address: \${verify.url(id, email, origin(req))}\`,
-})`} />
+})
+if (!outcome.ok) throw outcome.error`} />
 
     <H2 id="types">Types</H2>
-    <Code lang="ts" code={`import type { Ability, Auth, Invite, New, Session, Team, Token, User } from 'ajo-kit-auth'`} />
+    <Code lang="ts" code={`import type { Ability, Auth, User } from 'ajo-kit-auth'`} />
     <p>
-      <code>Auth</code> is the schema fragment the migrations create. <code>User</code>, <code>Session</code>,{' '}
-      <code>Token</code>, <code>Team</code> and <code>Invite</code> are selected rows, <code>New</code> is an insertable
-      user, and <code>Ability</code> is a string. To type the extra fields on <code>req.user</code>, augment Kit’s{' '}
+      <code>Auth</code> is the schema fragment the migrations create, <code>User</code> is a selected user row, and{' '}
+      <code>Ability</code> is a string. To type the extra fields on <code>req.user</code>, augment Kit’s{' '}
       <code>User</code> interface:
     </p>
     <Code lang="ts" title="src/user.d.ts" code={`import type { User as Account } from 'ajo-kit-auth'

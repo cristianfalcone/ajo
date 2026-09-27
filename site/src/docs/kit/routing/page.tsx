@@ -1,4 +1,4 @@
-import { Cards, Code, H2, H3, Note, Source, Table } from '../../ui'
+import { Cards, Code, H2, H3, Source, Table } from '../../ui'
 
 export default () => (
   <>
@@ -32,7 +32,8 @@ export default () => (
     <H2 id="segments">Dynamic segments and groups</H2>
     <p>
       A directory named in brackets, such as <code>[id]</code>, matches one path segment and exposes it as a parameter.
-      Loaders and actions read it from <code>req.params</code>, already URL-decoded.
+      Loaders and actions read it from <code>req.params</code>, and pages and layouts from their <code>params</code>{' '}
+      argument, already URL-decoded in both.
     </p>
     <p>
       A catch-all is written exactly <code>[...]</code>, with no name. It matches everything after its parent path:
@@ -44,20 +45,11 @@ export default () => (
       can hold a <code>layout.tsx</code>, a <code>handler.ts</code> or a <code>wares.ts</code>. Groups give several
       routes a shared layout or shared middleware without a shared path prefix.
     </p>
-    <Note kind="caution" title="Overlapping routes">
-      <p>
-        Routes are matched in the order Kit discovers them, not ranked by specificity. Avoid a static directory beside a
-        dynamic one that matches the same URL, such as <code>notes/new</code> next to <code>notes/[id]</code>.
-      </p>
-    </Note>
-    <Note title="Parameters in components">
-      <p>
-        In ajo-kit 0.3.2 the <code>params</code> argument of pages and layouts is filled by the client router during
-        navigation. The server render, and the first client render that continues from it, receive an empty object, and
-        the client names a catch-all parameter <code>wild</code> where the server uses <code>*</code>. Read parameters in
-        the loader from <code>req.params</code> and return what the component needs as data.
-      </p>
-    </Note>
+    <p>
+      When several routes match a URL, the most specific wins, segment by segment: a static name, then a{' '}
+      <code>[param]</code>, then a <code>[...]</code> catch-all. So <code>notes/new</code> and <code>notes/[id]</code> can
+      sit side by side, and <code>/notes/new</code> always reaches the first. Pages and API handlers follow the same order.
+    </p>
 
     <H2 id="layouts">Nested layouts</H2>
     <p>
@@ -96,10 +88,10 @@ export default ({ data, children }: LayoutArgs<Data>) => (
     <Table
       head={['Argument', 'Type', 'Meaning']}
       rows={[
-        [<code>params</code>, <code>Record&lt;string, string&gt;</code>, <>Route parameters from the client router. See the note in <a href="#segments">Dynamic segments</a>.</>],
+        [<code>params</code>, <code>Record&lt;string, string&gt;</code>, <>The decoded route parameters, with a catch-all as <code>*</code>. The same on the server, on the first client render and after navigation.</>],
         [<code>data</code>, <code>T | undefined</code>, <>This level’s loader result; <code>{'{}'}</code> when it has no loader. <code>undefined</code> while a navigation is pending and after an error.</>],
         [<code>loading</code>, <code>boolean</code>, <>True only for the <a href="#pending">pending boundary</a>, while a navigation waits for data.</>],
-        [<code>error</code>, <code>Failure | undefined</code>, <>Set when the route failed. See <a href="#errors">Errors</a>.</>],
+        [<code>error</code>, <code>Issue | undefined</code>, <>Set when the route failed. See <a href="#errors">Errors</a>.</>],
         [<code>children</code>, <code>Children</code>, 'Layouts only: the next layout, or the page.'],
       ]}
     />
@@ -116,8 +108,8 @@ export default ({ data, children }: LayoutArgs<Data>) => (
       <li>was already handled by a listener that called <code>preventDefault()</code>.</li>
     </ul>
     <p>
-      Every other same-origin link becomes a client navigation, including links to static files or <code>/api</code>{' '}
-      endpoints. Give those <code>target="_self"</code> so the browser loads them itself.
+      Every other same-origin link becomes a client navigation. A link whose path matches no page, such as a static file
+      or an <code>/api</code> endpoint, is loaded from the server instead.
     </p>
     <p>
       To navigate from code, call <code>navigate()</code>. It pushes a history entry and runs the router; it has no
@@ -136,8 +128,8 @@ navigate('/notes/42')`} />
     <H3 id="scroll">Scroll, fragments and focus</H3>
     <p>
       When a navigation finishes, Kit scrolls to the element whose <code>id</code> matches the URL’s fragment, or to the
-      top when there is no fragment or no such element. The scroll is smooth unless the user prefers reduced motion. It
-      happens after every navigation, back and forward included; earlier scroll positions are not restored. A link to
+      top when there is no fragment or no such element. The scroll is smooth unless the user prefers reduced motion. Back
+      and forward leave the scroll position to the browser, which restores where the reader was. A link to
       another route with a fragment, such as <code>/docs/kit/loaders#head</code>, loads the route and then scrolls to the
       heading. A fragment-only link stays with the browser and loads nothing.
     </p>
@@ -212,7 +204,7 @@ export default Root`} />
     <p>
       On a document request the server renders the root layout with <code>error</code>, leaves the page empty, and
       responds with the error’s status. On a client navigation the matched route’s layouts and page all receive
-      {' '}<code>error</code>; for a URL that matches nothing, only the root layout does. The root layout sees the error in
+      {' '}<code>error</code>. The root layout sees the error in
       every case, so give the application a <code>src/layout.tsx</code> that handles it, as in the layout above, and
       don’t render <code>children</code> while it is set.
     </p>
@@ -230,16 +222,13 @@ const Problem: Stateless<Args> = ({ error }) => (
 
 export default Problem`} />
     <p>
-      After a server-rendered error, the client continues with <code>error</code> as a plain object holding
-      {' '}<code>status</code> and <code>message</code>, not a <code>Failure</code> instance. Compare <code>error.status</code>{' '}
-      rather than using <code>instanceof</code>.
+      <code>error</code> is a plain <code>Issue</code> object with <code>status</code>, <code>message</code> and, for{' '}
+      <code>Invalid</code>, <code>fields</code>, not a <code>Failure</code> instance. The server render, the first client
+      render and a navigation receive the same object, so compare <code>error.status</code> rather than using{' '}
+      <code>instanceof</code>. In production the message of a status of 500 and above is always{' '}
+      <code>Internal Server Error</code>, in the server HTML, in route JSON and in the page state alike. An unexpected
+      error is logged on the server with its original message.
     </p>
-    <Note kind="caution" title="Server errors">
-      <p>
-        Show a fixed message for statuses of 500 and above. Production masks those messages in JSON responses and in
-        the page state, but the server render passes the original error to your layout.
-      </p>
-    </Note>
 
     <H2 id="reconciliation">What persists between routes</H2>
     <p>

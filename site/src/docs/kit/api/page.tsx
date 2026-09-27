@@ -109,7 +109,7 @@ export default {
     <H2 id="send">Writing a response</H2>
     <p>
       <code>send(res, code = 200, data = '', headers = {'{}'})</code> from <code>ajo-kit/server</code> applies the
-      headers you pass, serializes <code>data</code>, sets <code>Content-Length</code> and ends the response.
+      headers you pass, serializes <code>data</code> and ends the response. The host writes <code>Content-Length</code>.
     </p>
     <Table
       head={['data', 'Body', 'Default Content-Type']}
@@ -128,8 +128,10 @@ export default {
     <H2 id="request">The request</H2>
     <p>
       Handlers receive the same host-neutral request as loaders and actions, under <code>kit dev</code> and on the
-      engine; <a href="/docs/kit/loaders#request">Loaders</a> lists its fields, and{' '}
-      <a href="/docs/kit/actions#body">Actions</a> describes how the JSON body is read and limited.
+      engine; <a href="/docs/kit/loaders#request">Loaders</a> lists its fields. A JSON body, or one without a{' '}
+      <code>Content-Type</code>, is parsed into <code>req.body</code> with the same size limit as for{' '}
+      <a href="/docs/kit/actions#body">actions</a>. Any other body is left unparsed: read it with{' '}
+      <code>req.read(limit)</code>, which fails with <code>413</code> past <code>limit</code> bytes.
     </p>
 
     <H2 id="helpers">Request helpers</H2>
@@ -139,12 +141,11 @@ export default {
       rows={[
         [<code>ajax(req)</code>, <>True when the <code>Accept</code> header includes <code>application/json</code>.</>],
         [<code>api(req)</code>, <>True when the path starts with <code>/api/</code>.</>],
-        [<code>ip(req)</code>, <>The client address from the connection. With <code>TRUST_PROXY=1</code> or <code>true</code>, the first valid <code>X-Forwarded-For</code> entry instead. Loopback becomes <code>localhost</code>; an unavailable address is <code>unknown</code>.</>],
-        [<code>origin(req)</code>, <>The canonical application origin: <code>APP_URL</code>’s origin when set. Without it, development uses the <code>Host</code> header, and production fails closed for non-local hosts. <code>X-Forwarded-Proto</code> counts only with <code>TRUST_PROXY</code>. Use it for links that leave the request, such as email.</>],
+        [<code>ip(req)</code>, <>The client address from the connection. With <code>TRUST_PROXY=1</code> or <code>true</code>, the last <code>X-Forwarded-For</code> entry instead, the one your proxy appended, when it is a valid address. Loopback becomes <code>localhost</code>; an unavailable address is <code>unknown</code>.</>],
+        [<code>origin(req)</code>, <>The canonical application origin: <code>APP_URL</code>’s origin when set. Without it, development uses the <code>Host</code> header, and production fails closed for non-local hosts. <code>X-Forwarded-Proto</code> counts only with <code>TRUST_PROXY</code>, and only its last entry. Use it for links that leave the request, such as email.</>],
         [<code>requestOrigin(req)</code>, <>The origin of this exact request, after checking its <code>Host</code> against the canonical origin or the host’s managed origin list. A host outside that list fails with <code>421</code>. Use it when a form or redirect must stay on the address the visitor used.</>],
         [<code>locale</code>, <>The fixed server rendering locale, <code>'en-US'</code>.</>],
         [<code>date(iso, options?)</code>, <>Formats an ISO timestamp in that locale, by default as <code>Sep 25, 2026</code>.</>],
-        [<code>normalize(error)</code>, <>Turns any thrown value into a <code>Failure</code>, keeping a <code>status</code> or <code>statusCode</code> from 400 to 599 and using 500 otherwise.</>],
       ]}
     />
     <p>
@@ -169,10 +170,7 @@ export default {
       because page loads, actions and API handlers under that directory all pass through the same chain.
     </p>
     <Code lang="ts" title="src/wares.ts" code={`import type { Middleware } from 'ajo-kit'
-import { configure, wares } from 'ajo-kit-auth'
-import { db } from './database'
-
-configure(() => db())
+import { wares } from 'ajo-kit-auth'
 
 export default [wares.session(), wares.csrf] satisfies Middleware[]`} />
     <Code lang="ts" title="src/notes/wares.ts" code={`import { Denied, type Middleware } from 'ajo-kit'
@@ -194,7 +192,7 @@ export default signedIn`} />
       </li>
       <li>
         On a page load, middleware runs before the loaders and before a cached route can be confirmed. On actions and
-        API calls it runs after the JSON body is parsed.
+        API calls it runs after the body is parsed.
       </li>
       <li>
         Live connections run the route’s middleware again before every update, so a revoked session stops receiving
@@ -202,7 +200,7 @@ export default signedIn`} />
       </li>
     </ul>
     <p>
-      The authentication package provides ready-made guards such as <code>protect()</code> and <code>auth()</code>;
+      The authentication package provides ready-made guards such as <code>protect()</code> and <code>guest()</code>;
       prefer them to hand-written checks. <a href="/docs/packages/auth">Authentication</a> describes them, including
       bearer tokens for <code>/api/*</code> and CSRF protection for cookie requests.
     </p>
@@ -221,19 +219,12 @@ export const bootstrap: Bootstrap<Database> = async ({ db }) => {
 }
 
 export default [] satisfies Middleware[]`} />
-    <Code lang="ts" code={`type Bootstrap<Database = any> = (context: {
-  db: Kysely<Database>
-  config: Readonly<{ database: string; host: string; port: number }>
-}) => Promise<void>`} />
+    <Code lang="ts" code={`type Bootstrap<Database = any> = (context: { db: Kysely<Database> }) => Promise<void>`} />
     <H3 id="bootstrap-order">When it runs</H3>
     <ul>
       <li>
         The engine validates its environment, runs the artifact’s compiled migrations, awaits <code>bootstrap</code>,
         then creates the request handler and opens the listener.
-      </li>
-      <li>
-        <code>config</code> carries the configured <code>DATABASE_PATH</code> (default <code>./database.sqlite</code>),{' '}
-        <code>HOST</code> (default <code>0.0.0.0</code>) and <code>PORT</code> (default <code>8080</code>).
       </li>
       <li>
         It runs on every start, so it must be safe to repeat. A rejection is fatal: the engine closes the database and

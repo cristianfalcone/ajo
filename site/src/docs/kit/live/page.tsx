@@ -58,10 +58,11 @@ export const actions = {
 
     <H2 id="stream">The live stream</H2>
     <p>
-      After the first render and each client navigation, the browser opens an <code>EventSource</code> on the page’s
-      own URL. The server
-      runs the route’s middleware and loaders as for any page load. If the loaders tracked no topic, it answers{' '}
-      <code>204</code> and no stream stays open, so pages without live data cost nothing.
+      When the route’s loaders tracked at least one topic, the browser opens an <code>EventSource</code> on the page’s
+      own URL, after the first render or the navigation that reached it. Navigating to a route that tracks nothing closes
+      the stream, so pages without live data cost nothing. The server runs the route’s middleware and loaders as for any
+      page load; if they no longer track a topic, it answers <code>204</code> and no stream stays open. When a dropped
+      stream reconnects, the client loads the route’s data again, which costs a <code>304</code> when nothing changed.
     </p>
     <p>
       When a topic is emitted, Kit waits a few milliseconds to batch further emits, then revalidates every open stream
@@ -79,19 +80,20 @@ export const actions = {
     </ol>
     <Code lang="json" title="One live message" code={`{
   "data": [
-    { "title": "Notes" },
     {},
     { "notes": [{ "id": 8, "title": "Groceries", "created": "2026-09-25 14:02:11" }] }
   ],
+  "head": { "title": "Notes" },
   "hash": "1k3v0qz",
   "topics": ["notes"],
   "versions": { "notes": 4 },
   "scope": "anon"
 }`} />
     <p>
-      <code>data</code> holds the merged head followed by one entry per layout and the page. The client replaces the
-      active route’s data with it, applies the head and renders again. Every 30 seconds the stream also carries a
-      comment as a heartbeat.
+      A live message has the same shape as the route JSON of a <a href="/docs/kit/loaders#payloads">navigation</a>:{' '}
+      <code>data</code> holds one entry per layout and then the page, and <code>head</code> the merged head. The client
+      replaces the active route’s data with it, applies the head and renders again. Every 30 seconds the stream also
+      carries a comment as a heartbeat.
     </p>
     <H3 id="payloads">Full payloads, not patches</H3>
     <p>
@@ -185,8 +187,9 @@ export const actions = {
       <p>
         Anonymous visitors are counted by <code>ip(req)</code>, which uses the connection address unless{' '}
         <code>TRUST_PROXY</code> is set. Behind a reverse proxy without it, every anonymous visitor shares the proxy’s
-        address and its 8 streams. Set <code>TRUST_PROXY</code> only when a proxy you control sets{' '}
-        <code>X-Forwarded-For</code>. Live responses also carry <code>X-Accel-Buffering: no</code> for proxies that honor it.
+        address and its 8 streams. Set <code>TRUST_PROXY</code> only when one proxy you control appends the client
+        address to <code>X-Forwarded-For</code>: Kit counts the last entry, the one that proxy wrote. On the engine, live
+        responses also carry <code>X-Accel-Buffering: no</code> for proxies that honor it.
       </p>
     </Note>
 

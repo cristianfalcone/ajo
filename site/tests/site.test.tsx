@@ -88,14 +88,6 @@ test('each layer of a chapter painting shades only where its paint can go', asyn
   }
 })
 
-test('stylesheets are linked from the client entry, so the first paint is styled', () => {
-  const config = readFileSync(new URL('vite.config.ts', root), 'utf8')
-  for (const name of ['base', 'site', 'code', 'landing', 'docs']) {
-    assert.ok(existsSync(new URL(`src/styles/${name}.css`, root)), name)
-    assert.ok(config.includes(`'${name}'`), `${name}.css is passed to kit({ css })`)
-  }
-})
-
 test('pagination follows reading order', () => {
   assert.equal(locate('/docs')?.previous, undefined)
   assert.equal(locate('/docs/start')?.previous?.href, '/docs')
@@ -145,7 +137,7 @@ test('each documented fact is written on one owner page, and commands have one s
     [/ajo\.origins\/v1/, '/docs/server/host'],
     [/quickjs-ng-\d/, '/docs/engine/artifact'],
     [/Source text is stripped/, '/docs/engine/artifact'],
-    [/X-XSRF-TOKEN/, '/docs/packages/auth'],
+    [/Origin: null/, '/docs/packages/auth'],
     [/FROM scratch/, '/docs/server/deploy'],
     [/"moduleResolution"/, '/docs/start'],
     [/On an element\s*On a stateful component/, '/docs/ajo/api'],

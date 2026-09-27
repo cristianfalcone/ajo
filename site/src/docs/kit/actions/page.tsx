@@ -60,9 +60,12 @@ export const actions = {
     <H3 id="body">The request body</H3>
     <p>
       Actions and API handlers parse the body into <code>req.body</code> as JSON when its <code>Content-Type</code> is
-      JSON or absent. Other content types are not parsed and leave <code>req.body</code> empty. The limit is 100 KiB: a
-      larger body fails with <code>413</code> “Content Too Large”, and malformed JSON with <code>422</code> “Invalid
-      content”. Page <code>GET</code> requests never parse a body.
+      JSON or absent. An action also reads an <code>application/x-www-form-urlencoded</code> body, the one a form posted
+      without JavaScript sends, into flat string fields; a repeated name keeps its last value. Other content types are
+      not parsed and leave <code>req.body</code> empty, and an API handler reads them itself with{' '}
+      <code>req.read(limit)</code>. The limit is 100 KiB: a larger body fails with <code>413</code> “Content Too
+      Large”, and malformed JSON with <code>422</code> “Invalid content”. Page <code>GET</code> requests never parse a
+      body.
     </p>
 
     <H2 id="context">The action context</H2>
@@ -239,21 +242,10 @@ export default Status`} />
       {' '}<code>default</code>.
     </p>
     <p>
-      Two things differ on that path. Kit parses only JSON bodies, so a native submission arrives with an empty
-      {' '}<code>req.body</code>. And a thrown error renders the error page with its status instead of messages beside the
-      fields. An action that must work without JavaScript can read the URL-encoded fields itself:
-    </p>
-    <Code lang="ts" title="src/input.ts" code={`import type { Request } from 'ajo-kit'
-
-/** The submitted fields: parsed JSON from action(), or a native URL-encoded form post. */
-export async function input(req: Request): Promise<Record<string, unknown>> {
-  if (!req.headers['content-type']?.includes('application/x-www-form-urlencoded')) return req.body ?? {}
-  const bytes = await req.read(16 * 1024)
-  return Object.fromEntries(new URLSearchParams(new TextDecoder().decode(bytes)))
-}`} />
-    <p>
-      Then validate with <code>parse(Note, await input(req))</code>. Repeated fields keep only their last value in this
-      sketch.
+      The native submission reaches <code>req.body</code> as <a href="#body">flat string fields</a>, so the same{' '}
+      <code>parse()</code> call validates both paths as long as the schema accepts strings: a number such as a note’s{' '}
+      <code>id</code> arrives as text, and a repeated name keeps only its last value. One thing differs: a thrown error
+      renders the error page with its status instead of messages beside the fields.
     </p>
 
     <H2 id="csrf">CSRF and sessions</H2>

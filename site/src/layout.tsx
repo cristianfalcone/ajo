@@ -1,11 +1,3 @@
-// Also linked from the client entry by kit({ css }) in vite.config.ts, which styles the built
-// page's first paint. ajo-kit 0.3.2 skips that injection in development for packages installed
-// from npm (their module ids carry a ?v= query), so the layout imports them too; the build keeps one copy.
-import './styles/base.css'
-import './styles/site.css'
-import './styles/code.css'
-import './styles/landing.css'
-import './styles/docs.css'
 import type { Children, Stateful } from 'ajo'
 import type { LayoutArgs } from 'ajo-kit'
 import { Logo } from './components/logo'

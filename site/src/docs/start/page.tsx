@@ -49,15 +49,11 @@ export default () => (
 pnpm add -D vite@8.0.16 typescript@6.0.3 @types/node@25.9.3`} />
       </li>
       <li>
-        <p>
-          Register the Kit plugin with Vite. The client entry imports the generated route graph, so it stays in
-          Vite’s plugin pipeline instead of the dependency optimizer.
-        </p>
+        <p>Register the Kit plugin with Vite.</p>
         <Code lang="ts" title="vite.config.ts" code={`import { defineConfig } from 'vite'
 import { kit } from 'ajo-kit/vite'
 
 export default defineConfig({
-  optimizeDeps: { exclude: ['ajo-kit/client'] },
   plugins: [...kit()],
 })`} />
       </li>

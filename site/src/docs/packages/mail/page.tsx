@@ -46,10 +46,9 @@ configure({
     <Code lang="ts" title="src/wares.ts" code={`import './mail'`} />
     <p>
       <code>configure()</code> is plain assignment: it opens no socket and starts no timer, so it is safe to run again on
-      every development reload. It throws a <code>Refused</code> error with code <code>invalid-config</code> for a missing
-      transport or an invalid <code>concurrency</code>, <code>label</code> or <code>observe</code>, and for a development
-      transport such as <code>capture()</code> when <code>NODE_ENV</code> is <code>production</code>. <code>timeout</code>{' '}
-      and <code>limit</code> are checked each time a message is sealed.
+      every development reload. It throws a <code>Refused</code> error with code <code>invalid-config</code> only for a
+      development transport such as <code>capture()</code> when <code>NODE_ENV</code> is <code>production</code>. The
+      sender and <code>timeout</code> are checked each time a message is sealed.
     </p>
     <Table
       head={['Option', 'Default', 'Meaning']}
@@ -58,10 +57,6 @@ configure({
         [<code>from</code>, 'required', <>Default sender: a bare address, or <code>{'{ address, name }'}</code>.</>],
         [<code>replyTo</code>, '', 'Default reply address.'],
         [<code>timeout</code>, '10,000', 'Milliseconds allowed for one attempt.'],
-        [<code>limit</code>, '262,144', 'Maximum bytes of text plus HTML. This is also the hard maximum.'],
-        [<code>concurrency</code>, '4', 'Maximum sends in flight. It is backpressure, not throughput.'],
-        [<code>label</code>, <>transport label</>, <>Name reported in delivery events; falls back to <code>mail</code>.</>],
-        [<code>observe</code>, '', 'Synchronous observer for delivery events.'],
       ]}
     />
     <Note kind="caution" title="Senders with a name">
@@ -72,28 +67,18 @@ configure({
       </p>
     </Note>
     <p>
-      <code>configure()</code> also installs itself into <code>ajo-kit</code>’s mail seam. Code that already imports{' '}
-      <code>send</code> from <code>ajo-kit/mail</code> now goes through the same validation, deadline and transport
-      without being edited. Without any configuration, that seam throws in production and, in development, logs only the
-      recipient and subject.
-    </p>
-    <Code lang="ts" code={`import { send } from 'ajo-kit/mail'
-
-await send({ to: 'ana@example.com', subject: 'Welcome', text: 'Welcome to Ajo Notes.' })`} />
-    <p>
       The package is marked server-only, so Kit blocks importing it from client code. Keep your own{' '}
       <code>src/mail.ts</code> on the server too, for example by adding it to the <code>guard</code> patterns of{' '}
       <code>kit()</code> in <code>vite.config.ts</code>.
     </p>
 
-    <H2 id="sending">Send or deliver</H2>
-    <p>Two functions send one message. They differ only in how they report failure.</p>
-    <Code lang="ts" code={`import { deliver, send } from 'ajo-kit-mail'
+    <H2 id="sending">Deliver a message</H2>
+    <p>
+      <code>deliver()</code> is the one way to send. It never throws: it resolves to an <code>Outcome</code> to branch
+      on. Without a configured transport, every delivery is refused with <code>no-transport</code>.
+    </p>
+    <Code lang="ts" code={`import { deliver } from 'ajo-kit-mail'
 
-// Resolves to the message id, or throws Refused or Undelivered.
-const id = await send({ to: 'ana@example.com', subject: 'Your notes', text: summary })
-
-// Never throws. Returns an Outcome to branch on.
 const outcome = await deliver({
   to: { address: 'ana@example.com', name: 'Ana' },
   subject: 'Reset your password',
@@ -105,7 +90,7 @@ const outcome = await deliver({
 
 if (!outcome.ok && outcome.kind === 'undelivered' && outcome.retryable) scheduleRetry()`} />
     <Code lang="ts" title="Outcome" code={`type Outcome =
-  | { ok: true; id: string; transport: string }
+  | { ok: true; id: string }
   | { ok: false; kind: 'refused'; code: RefusalCode; error: Refused }
   | { ok: false; kind: 'undelivered'; code: DeliveryCode; retryable: boolean; error: Undelivered }`} />
     <p>
@@ -129,6 +114,10 @@ export const actions = {
     return { message: 'Your notes were sent.' }
   },
 }`} />
+    <p>
+      Code that should fail the request with the package’s own error throws it: <code>if (!outcome.ok) throw
+      outcome.error</code>.
+    </p>
 
     <H2 id="messages">Messages</H2>
     <Table
@@ -139,7 +128,7 @@ export const actions = {
         [<code>text</code>, 'string', <>Plain-text body. <code>text</code> or <code>html</code> must be non-empty.</>],
         [<code>html</code>, 'string', 'Optional HTML body.'],
         [<><code>from</code>, <code>replyTo</code></>, 'address', 'Override the configured values for this message.'],
-        [<code>kind</code>, 'string', <>Label for events such as <code>reset</code>, <code>verify</code> or <code>invite</code>. Default <code>mail</code>; a lowercase letter followed by up to 31 lowercase letters, digits or hyphens.</>],
+        [<code>kind</code>, 'string', <>Label for logs such as <code>reset</code>, <code>verify</code> or <code>invite</code>. Default <code>mail</code>; a lowercase letter followed by up to 31 lowercase letters, digits or hyphens.</>],
         [<code>key</code>, 'string', <>Idempotency key forwarded to providers that accept one; up to 128 characters from <code>A-Z a-z 0-9 . _ : -</code>. It is never deduplicated locally.</>],
         [<code>expires</code>, <><code>Date</code> or number</>, 'Hard deadline. Pass the expiry of the credential the message carries.'],
       ]}
@@ -153,14 +142,11 @@ export const actions = {
         Control characters are rejected in addresses, names, subject, kind and key. That is the boundary that stops header
         injection. Bodies may contain line breaks.
       </li>
-      <li>
-        Text and HTML together may not exceed <code>limit</code>: 256 KiB by default, which is also the maximum.
-      </li>
+      <li>Text and HTML together may not exceed 256 KiB.</li>
       <li>
         The deadline is the earlier of <code>timeout</code> from now and <code>expires</code>. A message whose deadline
         has already passed is refused as <code>expired</code>; otherwise the transport receives an{' '}
-        <code>AbortSignal</code> that fires at the deadline. Sends waiting for a concurrency slot fail as{' '}
-        <code>busy</code> when their deadline arrives.
+        <code>AbortSignal</code> that fires at the deadline.
       </li>
     </ul>
 
@@ -187,16 +173,18 @@ const transport = http({
       </li>
       <li>The message <code>key</code> becomes the <code>Idempotency-Key</code> header.</li>
       <li>
-        Success bodies are parsed as JSON up to 64 KiB; a larger body fails as a retryable <code>connection</code> error.
-        Failure bodies are cancelled unread, and only the status is classified: 429 is <code>throttled</code>, 5xx is{' '}
+        A success body is read only when <code>id</code> is set, parsed as JSON up to 64 KiB on the engine; a larger body
+        fails as a retryable <code>connection</code> error, and an empty one is still a success. Failure bodies are
+        cancelled unread, and only the status is classified: 429 is <code>throttled</code>, 5xx is{' '}
         <code>unavailable</code>, 401 and 403 are <code>auth</code>, 408 is <code>timeout</code>, other 4xx are{' '}
         <code>rejected</code>.
       </li>
     </ul>
     <p>
       The starter reads the endpoint, token and sender from the environment and declares them in{' '}
-      <code>kit.engine.env.required</code>, so a production build states what it needs. See{' '}
-      <a href="/docs/kit/build">Build and configuration</a>.
+      <code>kit.engine.env.required</code>, so a production build states what it needs. The package itself declares{' '}
+      <code>kit.engine.net</code>, so an App that depends on it may call <code>fetch</code> on the engine. See{' '}
+      <a href="/docs/kit/build#engine-config">Build and configuration</a>.
     </p>
 
     <H3 id="smtp">smtp()</H3>
@@ -224,18 +212,14 @@ const transport = smtp({ host: 'smtp.example.com', user: 'apikey', pass: process
       <code>keep</code>, and with <code>log: true</code> it prints only the id, kind and recipient domain.{' '}
       <code>configure()</code> refuses it in production.
     </p>
-    <Code lang="ts" title="tests/mail.test.ts" code={`import { configure, deliver, send } from 'ajo-kit-mail'
+    <Code lang="ts" title="tests/mail.test.ts" code={`import { configure, deliver } from 'ajo-kit-mail'
 import { capture } from 'ajo-kit-mail/capture'
 
 const mailbox = capture()
 configure({ transport: mailbox, from: 'notes@example.com' })
 
-await send({ to: 'ana@example.com', subject: 'Reset', text: 'Open https://notes.example.com/reset/abc' })
-mailbox.link(/\\/reset\\//) // first matching URL in the last text body
-
-mailbox.fail('throttled', 2) // the next two deliveries fail
-const outcome = await deliver({ to: 'ana@example.com', subject: 'Reset', text: 'Again' })
-// outcome: { ok: false, kind: 'undelivered', code: 'throttled', retryable: true, … }`} />
+await deliver({ to: 'ana@example.com', subject: 'Reset', text: 'Open https://notes.example.com/reset/abc' })
+mailbox.link(/\\/reset\\//) // first matching URL in the last text body`} />
     <p>
       The capture also exposes <code>messages</code>, <code>last()</code> and <code>clear()</code>.
     </p>
@@ -261,46 +245,28 @@ const transport: Transport = async mail => {
   }
 }`} />
     <p>
-      A transport may also carry a <code>label</code> for events, <code>dev: true</code> to be refused in production, and{' '}
-      <code>verify(signal)</code> for <code>probe()</code>. The package exports <code>seal</code>, <code>domain</code> and{' '}
-      <code>encode</code> (RFC 2047 encoded words) for transports that build their own headers.
+      A transport may also carry <code>dev: true</code> to be refused in production. <code>classify()</code> returns an{' '}
+      <code>Undelivered</code> unchanged, so a thrown <code>{"new Undelivered('throttled', 'status 429')"}</code> keeps its
+      hint.
     </p>
 
     <H2 id="errors">Errors</H2>
     <p>
-      Both error classes extend Kit’s <code>Failure</code>, so a <code>send()</code> that throws inside an action becomes
-      an HTTP error. Neither ever echoes an address, a subject, a body or provider prose.
+      Both error classes extend Kit’s <code>Failure</code>, so an <code>outcome.error</code> thrown inside an action
+      becomes an HTTP error. Neither ever echoes an address, a subject, a body or provider prose.
     </p>
     <Table
       head={['Error', 'Status', 'Codes']}
       rows={[
         [<code>Refused</code>, '500', <><code>no-transport</code>, <code>invalid-config</code>, <code>invalid-sender</code>. These are configuration mistakes and are also logged as <code>[mail] refused: code</code>.</>],
         [<code>Refused</code>, '422', <><code>invalid-recipient</code>, <code>invalid-subject</code>, <code>invalid-name</code>, <code>invalid-kind</code>, <code>invalid-key</code>, <code>empty-body</code>, <code>too-large</code>, <code>expired</code></>],
-        [<code>Undelivered</code>, '502', <>Retryable: <code>timeout</code>, <code>busy</code>, <code>connection</code>, <code>throttled</code>, <code>unavailable</code>. Final: <code>tls</code>, <code>auth</code>, <code>rejected</code>, <code>unknown</code>.</>],
+        [<code>Undelivered</code>, '502', <>Retryable: <code>timeout</code>, <code>connection</code>, <code>throttled</code>, <code>unavailable</code>. Final: <code>tls</code>, <code>auth</code>, <code>rejected</code>, <code>unknown</code>.</>],
       ]}
     />
     <p>
       A refusal means nothing was sent and no provider was contacted. <code>Undelivered</code> means the transport
       accepted the envelope and the attempt failed; it may carry a protocol status <code>hint</code> such as{' '}
       <code>smtp 451</code> or <code>status 429</code>.
-    </p>
-
-    <H2 id="observability">Observability</H2>
-    <Code lang="ts" code={`configure({
-  transport,
-  from: 'notes@example.com',
-  observe: delivery => console.log('[mail]', delivery.kind, delivery.outcome, delivery.code ?? '', \`\${delivery.ms}ms\`),
-})`} />
-    <p>
-      Each delivery produces one event: <code>id</code>, <code>kind</code>, <code>transport</code>, <code>outcome</code>{' '}
-      (<code>sent</code>, <code>refused</code> or <code>undelivered</code>), optional <code>code</code> and{' '}
-      <code>retryable</code>, the recipient’s <code>domain</code> once the message validated, and the elapsed <code>ms</code>. Events are body-free by
-      construction, and an observer that throws never changes delivery.
-    </p>
-    <p>
-      <code>probe(timeout?)</code> runs the transport’s credential check without sending and resolves to{' '}
-      <code>{'{ ok: true }'}</code> or <code>{'{ ok: false, error }'}</code>. Of the shipped transports only{' '}
-      <code>smtp()</code> has a check; the others report <code>ok</code>.
     </p>
 
     <Cards items={[

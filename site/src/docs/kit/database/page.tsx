@@ -11,11 +11,10 @@ export default () => (
 
     <H2 id="connect">Connect</H2>
     <p>
-      Describe your tables once, connect at module load, and export a typed accessor. This mirrors the official
-      starter’s <code>src/database.ts</code>.
+      Describe your tables once and export a typed accessor. This mirrors the official starter’s{' '}
+      <code>src/database.ts</code>.
     </p>
-    <Code lang="ts" title="src/database.ts" code={`import { connect, db as database, type Generated, type Selectable } from 'ajo-kit/database'
-import { env } from 'ajo-kit/platform'
+    <Code lang="ts" title="src/database.ts" code={`import { db as database, type Generated, type Selectable } from 'ajo-kit/database'
 
 interface Notes {
   id: Generated<number>
@@ -31,19 +30,18 @@ export interface Database {
 
 export type Note = Pick<Selectable<Notes>, 'id' | 'title' | 'created'>
 
-connect(env('DATABASE_PATH') ?? './database.sqlite')
-
 export const db = () => database<Database>()`} />
     <p>
-      <code>Generated</code> marks columns the database fills in, so inserts may omit them. <code>env()</code> reads the
-      environment on both hosts. This module must never reach the browser, so add it to the client guard in{' '}
+      <code>Generated</code> marks columns the database fills in, so inserts may omit them. The first query opens the
+      shared connection at <code>DATABASE_PATH</code>, or <code>./database.sqlite</code> when it is unset. This module
+      must never reach the browser, so add it to the client guard in{' '}
       <code>vite.config.ts</code>:
     </p>
     <Code lang="ts" code={`plugins: [...kit({ guard: [/\\/src\\/database/] })]`} />
     <Table
       head={['Export', 'Purpose']}
       rows={[
-        [<code>connect(path = './database.sqlite')</code>, 'Opens the shared connection. Connecting again to the same path does nothing; a different path throws.'],
+        [<code>connect(path?)</code>, <>Opens the shared connection at <code>path</code>, by default <code>DATABASE_PATH</code> or <code>./database.sqlite</code>. Call it only to choose another file. Connecting again to the same path does nothing; a different path throws.</>],
         [<code>db&lt;T&gt;()</code>, <>Returns the shared <code>Kysely&lt;T&gt;</code> instance, opening the default path on first use if nothing is connected.</>],
         [<code>close()</code>, 'Destroys the Kysely instance and closes SQLite.'],
         [<code>sql</code>, <>Kysely’s tag for raw SQL fragments, such as <code>{'sql`CURRENT_TIMESTAMP`'}</code>.</>],
@@ -225,8 +223,8 @@ export async function seed(db: Kysely<Database>) {
 }`} />
     <p>
       Seeds run on Node only and are not part of the production build. Import application types with{' '}
-      <code>import type</code>, as above: a value import would run the <code>connect()</code> call in{' '}
-      <code>src/database.ts</code>, which throws when it names a different file than <code>-d</code>.
+      <code>import type</code>, as above, and query through the <code>db</code> argument, which is connected to the
+      file that <code>-d</code> names.
     </p>
 
     <H2 id="data-on-disk">Data on disk in production</H2>
@@ -255,9 +253,9 @@ AJO_DATA=/ajo/data DATABASE_PATH=notes.sqlite \\
         The data path must sit inside a declared root. Setting <code>AJO_DATA</code> alone grants nothing.
       </li>
       <li>
-        On the engine, <code>DATABASE_PATH</code> resolves beneath <code>AJO_DATA</code>. Absolute paths and{' '}
-        <code>..</code> segments are rejected, and a file database without a data root fails. <code>:memory:</code>{' '}
-        is accepted as is.
+        On the engine, <code>DATABASE_PATH</code> resolves beneath <code>AJO_DATA</code>: empty and <code>.</code>{' '}
+        segments are dropped, <code>..</code> segments and paths outside the declared roots are refused, and a file
+        database without a data root fails. <code>:memory:</code> is accepted as is.
       </li>
       <li>
         When the build uses the database, the artifact requires a data root, and the engine refuses to start without
@@ -270,8 +268,7 @@ AJO_DATA=/ajo/data DATABASE_PATH=notes.sqlite \\
       <li>
         When the application uses the database, the engine connects to <code>DATABASE_PATH</code> (default{' '}
         <code>./database.sqlite</code>) at startup and runs the compiled migrations before it runs the <a href="/docs/kit/api#bootstrap">bootstrap hook</a> or accepts a
-        request. Read the same variable in your own <code>connect()</code> call, because connecting to a different path
-        throws.
+        request. Application queries through <code>db()</code> share that connection.
       </li>
     </ul>
     <p>

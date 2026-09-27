@@ -134,7 +134,6 @@ export default ({ data }: PageArgs<Data>) => !data ? null : (
   meta?: (
     | { name: string; content: string }
     | { property: string; content: string }
-    | { httpEquiv: string; content: string }
   )[]
   link?: { rel: string; href: string; [key: string]: string | undefined }[]
 }`} />
@@ -142,15 +141,17 @@ export default ({ data }: PageArgs<Data>) => !data ? null : (
     <ul>
       <li>the last non-empty <code>title</code> wins;</li>
       <li>
-        <code>meta</code> entries are keyed by <code>name</code>, <code>property</code> or <code>httpEquiv</code>, and
-        {' '}<code>link</code> entries by <code>rel</code>. A later entry with the same key replaces the earlier one in place;
+        <code>meta</code> entries are keyed by <code>name</code> or <code>property</code>, and <code>link</code> entries
+        by <code>rel</code>. A later entry with the same key replaces the earlier one in place, so a head holds one link
+        per <code>rel</code> value;
       </li>
       <li>entries with new keys accumulate.</li>
     </ul>
     <p>
       In <code>head()</code>, <code>parent()</code> returns the data that the same level’s loader produced: the
       {' '}<code>layout()</code> result for a layout’s head, the <code>page()</code> result for the page’s head. A title can
-      reuse what the loader already read, as the note’s head does above.
+      reuse what the loader already read, as the note’s head does above. A directory with both a layout and a page runs
+      its <code>head()</code> once, as the page’s.
     </p>
     <Code lang="ts" title="src/handler.ts" code={`import type { Head, Request } from 'ajo-kit'
 
@@ -166,17 +167,11 @@ export function head(): Head {
   }
 }`} />
     <p>
-      For a note, the merged head has the note’s title and description and keeps the icon. On the server, Kit renders it
-      into the <code>ssr:head</code> slot. On client navigation it sets <code>document.title</code> and updates or inserts
-      the meta and link tags the new head names.
+      For a note, the merged head has the note’s title and description and keeps the icon. On the server, Kit renders it,
+      escaped, between two comments at the <code>ssr:head</code> slot. Client navigation replaces only the tags between
+      those comments, so a tag the new route doesn’t name is removed, and tags written in <code>index.html</code> around
+      the slot, such as the viewport, stylesheets or a fallback title, are never touched.
     </p>
-    <Note kind="caution">
-      <p>
-        Client navigation does not remove tags that the new route doesn’t name, so give every key you use a default in
-        the root layout’s <code>head()</code>. And because links are keyed by <code>rel</code> alone, a head holds one link
-        per <code>rel</code> value.
-      </p>
-    </Note>
 
     <H2 id="errors">Throwing errors</H2>
     <p>
@@ -194,17 +189,17 @@ export function head(): Head {
       ]}
     />
     <p>
-      All are exported from <code>ajo-kit</code> and extend <code>Failure</code>. Anything else is converted by
-      {' '}<code>normalize()</code>: an error with a numeric <code>status</code> or <code>statusCode</code> between 400 and 599
-      keeps it, and everything else becomes a 500 that the server logs. The route then renders with <code>error</code>{' '}
+      All are exported from <code>ajo-kit</code> and extend <code>Failure</code>. Kit converts anything else: an error
+      with a numeric <code>status</code> or <code>statusCode</code> between 400 and 599 keeps it, and everything else
+      becomes a 500 that the server logs. The route then renders with <code>error</code>{' '}
       instead of <code>data</code>, as described in <a href="/docs/kit/routing#errors">Routing</a>; under{' '}
       <code>/api/</code> the error becomes a <a href="/docs/kit/api#errors">JSON body</a>.
     </p>
     <Note kind="caution" title="What reaches the client">
       <p>
         Messages below 500 reach the browser as written, so write them for people and never put secrets or internal
-        details in them. In production, messages of 500 and above are replaced with “Internal Server Error” in JSON
-        responses and in the page state. The development server adds the stack trace.
+        details in them. In production, messages of 500 and above are replaced with “Internal Server Error” in the
+        server render, in JSON responses and in the page state alike. The development server adds the stack trace.
       </p>
     </Note>
     <p>
@@ -225,7 +220,7 @@ export function head(): Head {
         [<code>params</code>, 'Decoded route parameters, as strings.'],
         [<code>query</code>, 'The parsed query string. A repeated key becomes an array of strings.'],
         [<code>headers</code>, 'Request headers, with lower-case names.'],
-        [<code>body</code>, <>In actions and API handlers, the parsed JSON body, or <code>{'{}'}</code> when there is none. <a href="/docs/kit/actions#body">Actions</a> describes how it is read.</>],
+        [<code>body</code>, <>In actions and API handlers, the parsed JSON body; in actions also the fields of a form posted without JavaScript. <code>{'{}'}</code> when there is none. <a href="/docs/kit/actions#body">Actions</a> describes how it is read.</>],
         [<code>read(limit)</code>, <>Reads the raw body as bytes and fails with <code>413</code> past <code>limit</code> bytes.</>],
         [<code>remoteAddress</code>, <>The peer address. <code>ip(req)</code> resolves the client address, trusting forwarded headers only when <code>TRUST_PROXY</code> is set.</>],
         [<><code>user</code>, <code>session</code>, <code>token</code></>, <>Set by authentication middleware such as <a href="/docs/packages/auth">ajo-kit-auth</a>.</>],
@@ -259,9 +254,9 @@ export function head(): Head {
     </p>
     <Note kind="caution" title="Return plain JSON">
       <p>
-        The state embedded in the first document uses a serializer that can carry values such as <code>Date</code>, but
-        navigation, action and live responses are plain JSON. A <code>Date</code> would become a string after the first
-        navigation, so return strings and numbers.
+        The state embedded in the first document, navigation, action and live responses all carry loader data as JSON.
+        Return strings, numbers, booleans, arrays and plain objects: a <code>Date</code>, for example, arrives as its ISO
+        string everywhere.
       </p>
     </Note>
 

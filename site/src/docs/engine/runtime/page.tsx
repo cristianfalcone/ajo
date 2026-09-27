@@ -174,8 +174,9 @@ export const onShutdown = callback => app.onShutdown(callback)`} />
       <code>Intl</code> is not ECMA-402. <code>DateTimeFormat</code> and <code>RelativeTimeFormat</code> format in
       en-US and UTC only, alongside the <code>Date</code> locale methods. An unsupported locale, option, time zone or
       unit throws instead of approximating; even a <code>timeZone</code> option is rejected, and relative units stop at
-      days. Kit’s build rejects server code that uses other <code>Intl</code> members or <code>navigator.{'language'}</code>.
-      A journal App formats its dates within those bounds:
+      days. <code>Intl</code> has no other formatters and there is no <code>navigator</code> global, so server code that
+      reaches for either fails when it runs on the engine; Kit’s build does not check for it. A journal App formats its
+      dates within those bounds:
     </p>
     <Code lang="ts" code={`const format = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
 format.format(Date.UTC(2026, 8, 25)) // 'Sep 25, 2026'`} />
