@@ -1,5 +1,5 @@
 import app from 'runtime:app'
-import { applyPages, readBytes, removeFile, sha256File, stat, writeBytesAtomic } from 'runtime:fs'
+import { applyPages, readBytes, removeFile, sha256File, stat, writeAtomic } from 'runtime:fs'
 import open from 'runtime:sqlite'
 import { canonicalizeSqliteImage } from './sqlite.js'
 
@@ -43,7 +43,7 @@ try {
 		if (!(image instanceof Uint8Array) || image.length !== normalized.size) {
 			throw new Error('restore proof could not read the complete SQLite image')
 		}
-		writeBytesAtomic(target, canonicalizeSqliteImage(image))
+		writeAtomic(target, canonicalizeSqliteImage(image))
 		console.log(`ajo.bkp.restore-proof/v1\nsha256\t${sha256File(target)}`)
 	} else if (command === 'apply' && arguments_.length === 6) {
 		const parent = path(arguments_[0])

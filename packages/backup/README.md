@@ -49,9 +49,12 @@ beside the host's local App-data archives.
 
 ## Configuration
 
-The coordinator requires AJO_BKP_RECIPIENT. Its descriptor lists optional
-cadence, generation and retention settings. The connection entry requires
-AJO_BKP_CLIENT_ID and AJO_BKP_CLIENT_SECRET.
+The coordinator requires AJO_BKP_RECIPIENT and reads the optional
+AJO_BKP_CADENCE_SECONDS, AJO_BKP_GENERATION_SECONDS and
+AJO_BKP_RETAIN_GENERATIONS settings. The connection entry requires
+AJO_BKP_CLIENT_ID and AJO_BKP_CLIENT_SECRET; on a fresh host recovering from
+total loss it also reads the recovery kit's AJO_BKP_PIN_ACCOUNT and
+AJO_BKP_PIN_ROOT, both or neither. Descriptors list only required variables.
 
 On the host, `backup-connect localhost/bkp:v<n>` runs the one-shot /connect
 artifact from the local coordinator image and never pulls. Configuration comes
