@@ -6,10 +6,12 @@ installation scripts, downloaders or runtime npm dependencies.
 Install the matching pair in an Ajo application:
 
 ```sh
-npm install --save-dev --save-exact ajo-engine@0.1.0 ajo-engine-compiler@0.1.0
+npm install --save-dev --save-exact ajo-engine@0.2.0 ajo-engine-compiler@0.2.0
 ```
 
-Build the application with ajo-kit, then seal and run its descriptor:
+This pair seals manifest schema 4 and accepts only the descriptor that ajo-kit
+0.4.0 or later writes. Build the application with ajo-kit, then seal and run its
+descriptor:
 
 ```sh
 npx --no-install ajo-engine-compiler --input .ajo/compiler.json --output .ajo/artifact

@@ -8,7 +8,7 @@ installation scripts, downloaders or runtime npm dependencies.
 Install the matching pair in an Ajo application:
 
 ```sh
-npm install --save-dev --save-exact ajo-engine@0.1.0 ajo-engine-compiler@0.1.0
+npm install --save-dev --save-exact ajo-engine@0.2.0 ajo-engine-compiler@0.2.0
 ```
 
 The [ajo-engine README](https://github.com/cristianfalcone/ajo-js/blob/main/packages/ajo-engine/README.md)

@@ -1,6 +1,6 @@
 {
   "name": "ajo-engine",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Native runtime for sealed Ajo applications",
   "license": "ISC",
   "author": "Cristian Falcone",

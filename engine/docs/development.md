@@ -126,7 +126,7 @@ host to prepare the exact tarballs (the npm JSON interface is versioned):
 python3 scripts/npm.py \
   "$BUILDER/work/dist/ajo-engine-quickjs-ng-0.16.1-bc27-2.tar.gz" \
   "$BUILDER/receipts/run.RECEIPT" \
-  "$PWD/dist/npm-0.1.0"
+  "$PWD/dist/npm-0.2.0"
 ```
 
 Replace `run.RECEIPT` with the successful builder receipt printed by the run;
