@@ -22,7 +22,7 @@ export default ({ data }: PageArgs<{ slug: Slug }>) => {
             <p class="lead">{tech.summary}</p>
             <div class="actions">
               <a class="button button-gold" href={tech.docs}>Read the docs</a>
-              <a class="button button-ghost" href={tech.source}>Source on GitHub</a>
+              {tech.source && <a class="button button-ghost" href={tech.source}>Source on GitHub</a>}
             </div>
           </div>
           <Living name={tech.art} alt={tech.alt} eager mode="loop" class="tech-art" />

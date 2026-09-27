@@ -20,7 +20,8 @@ export type Technology = {
   /** What this layer is today, in the words of its own repository. */
   status: string
   docs: string
-  source: string
+  /** The public source repository; absent while the layer's source is private. */
+  source?: string
   /** What the layer gives you, each backed by its documentation; the first three headline its landing chapter. */
   features: [title: string, text: string, href: string][]
   example: { title: string; lang: 'tsx' | 'ts' | 'sh' | 'json'; code: string }
@@ -100,7 +101,7 @@ export async function head(req: Request) {
     art: 'engine', alt: 'A brass clockwork mechanism sealing a scroll inside a glass bottle on the shore.',
     packages: ['ajo-engine', 'ajo-engine-compiler'],
     status: 'Pre-release. The native packages are verified on Linux x64 (Alpine musl and Freedesktop glibc).',
-    docs: '/docs/engine', source: repositories.engine,
+    docs: '/docs/engine',
     features: [
       ['Parserless production', 'The runtime executes precompiled QuickJS-NG bytecode. It has no parser, eval, REPL or Node module loader.', '/docs/engine'],
       ['Declared authority', 'Runtime modules, filesystem roots and FIFOs must be declared; a module grant never bypasses a filesystem check.', '/docs/engine/runtime'],
@@ -126,7 +127,7 @@ NODE_ENV=production HOST=127.0.0.1 PORT=8080 APP_URL=http://localhost:8080 \\
     art: 'server', alt: 'A small lighthouse whose tower is made of server racks, keeping watch over the sea.',
     packages: ['ajo-kit-server'],
     status: 'Experimental. DigitalOcean is the current image target; there is no supported release service yet.',
-    docs: '/docs/server', source: repositories.server,
+    docs: '/docs/server',
     features: [
       ['A reviewed image', 'An Alpine host built without network access from a reviewed package lock, with nginx, TLS and rootless Podman.', '/docs/server'],
       ['An administration App', 'Passkeys, live host data, typed operations and alerts, itself an Ajo Kit App running on the engine.', '/docs/server'],
