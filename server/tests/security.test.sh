@@ -51,6 +51,7 @@ sed \
 	-e 's@https://dl-cdn.alpinelinux.org/alpine/$branch/main@$AJO_TEST_REPOSITORY@g' \
 	-e 's@https://dl-cdn.alpinelinux.org/alpine/$branch/community@$AJO_TEST_REPOSITORY@g' \
 	-e 's@/usr/local/libexec/ajo/security-check@security_recheck@g' \
+	-e "s@/usr/local/libexec/ajo/lib.sh@$root/src/guest/lib.sh@" \
 	"$work/original" > "$work/body"
 cat > "$work/prelude" <<'PRELUDE'
 apk() {
@@ -182,4 +183,42 @@ sed 's/^result.ready$/ready/' "$work/clear" > "$AJO_TEST_STATE"
 run_update
 assert_failed 'missing result field name' failed_validation
 log 'malformed projection field names fail closed'
+
+# security-check publishes a finding only with a fixed version in APK form: the
+# secdb is unsigned, and the version becomes an argv element of the update.
+# Only the secdb fetch and host paths are substituted.
+# shellcheck disable=SC2016
+sed \
+	-e "s@^state_path=.*@state_path=$work/check.tsv@" \
+	-e "s@^installed_db=.*@installed_db=$AJO_TEST_ROOT/lib/apk/db/installed@" \
+	-e "s@/etc/alpine-release@$work/alpine-release@g" \
+	-e "s@/usr/local/libexec/ajo/lib.sh@$root/src/guest/lib.sh@" \
+	-e 's@/usr/bin/wget@secdb_fetch@' \
+	"$root/src/guest/security-check.sh" > "$work/check.body"
+cat > "$work/check.prelude" <<'PRELUDE'
+secdb_fetch() {
+	# wget -q -T 30 -t 2 -O <file> <url>
+	case $8 in
+		*/main.json) cp "$AJO_TEST_SECDB" "$7" ;;
+		*) printf '{"packages":[]}\n' > "$7" ;;
+	esac
+}
+PRELUDE
+cat "$work/check.prelude" "$work/check.body" > "$work/check"
+secdb() {
+	printf '{"packages":[{"pkg":{"name":"fixture","secfixes":{"%s":["CVE-2026-test"],"0":["CVE-2026-none"]}}}]}\n' \
+		"$1" > "$work/secdb.json"
+}
+export AJO_TEST_SECDB="$work/secdb.json"
+reset_root
+secdb 1.0-r1
+sh "$work/check" > "$work/out" 2> "$work/err" || { cat "$work/err" >&2; fail 'security check failed'; }
+grep -Fqx "$(printf 'finding\tfixture\t1.0-r0\t1.0-r1\tCVE-2026-test')" "$work/check.tsv" ||
+	fail 'security check did not publish the applicable fix'
+grep -Fqx "$(printf 'result\tready')" "$work/check.tsv" || fail 'security check did not publish ready'
+secdb '1.0-r1;touch'
+if sh "$work/check" > "$work/out" 2> "$work/err"; then fail 'a malformed fixed version was accepted'; fi
+grep -Fqx "$(printf 'result\tdegraded')" "$work/check.tsv" || fail 'a malformed fixed version was not degraded'
+! grep -q '^finding' "$work/check.tsv" || fail 'a malformed fixed version was published'
+log 'security check publishes only APK-form fixed versions'
 log 'security updater real-APK tests passed'

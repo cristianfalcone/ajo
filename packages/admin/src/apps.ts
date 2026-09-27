@@ -25,7 +25,7 @@ export type AppsRecord = Projection<AppsState>
 /** The schema line the projection writes. A different value is a different contract. */
 export const APPS_SCHEMA = 'ajo.apps.state/v2'
 
-// The podman grammar apps-projection.sh enforces: hand-made containers are listed too.
+// The podman grammar projections.sh enforces: hand-made containers are listed too.
 const NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/
 const counted = /^(0|[1-9][0-9]*)$/
 

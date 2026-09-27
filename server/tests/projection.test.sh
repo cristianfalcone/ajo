@@ -29,7 +29,7 @@ for residue in "$work"/.ajo.*; do
 done
 printf '[ajo] failed publication preserves the old record without residue\n'
 
-# Run every real producer with only external collection and filesystem paths substituted.
+# Run the real producers with only external collection and filesystem paths substituted.
 mkdir "$work/bin" "$work/data" "$work/state"
 cat > "$work/bin/podman" <<'PODMAN'
 #!/bin/sh
@@ -45,23 +45,28 @@ shift
 exec "$@"
 TIMEOUT
 chmod 0755 "$work/bin/timeout"
-for family in apps data images; do
-	mkdir "$work/state/$family"
+relocate() {
 	sed \
-		-e "s|/var/lib/ajo-state/$family|$work/state/$family|g" \
+		-e "s|/var/lib/ajo-state|$work/state|g" \
 		-e "s|/var/lib/ajo-data|$work/data|g" \
 		-e "s|. /usr/local/libexec/ajo/lib.sh|. \"$root/src/guest/lib.sh\"|" \
-		"$root/src/guest/$family-projection.sh" > "$work/$family.sh"
-	PATH="$work/bin:$PATH" sh "$work/$family.sh" || fail "$family producer failed"
+		"$root/src/guest/$1.sh" > "$work/$1.sh"
+}
+relocate projections
+mkdir "$work/state/apps" "$work/state/data" "$work/state/images"
+PATH="$work/bin:$PATH" sh "$work/projections.sh" apps images || fail 'the apps and images producers failed'
+PATH="$work/bin:$PATH" sh "$work/projections.sh" data || fail 'the data producer failed'
+grep -Fq "app${tab}demo${tab}" "$work/state/apps/apps.tsv" || fail 'an App is missing from its projection'
+for family in apps data images; do
 	projection=$work/state/$family/$family.tsv
-	if [ "$family" = apps ]; then
-		grep -Fq "app$(printf '\t')demo$(printf '\t')" "$projection" || fail 'an App is missing from its projection'
-	fi
-	grep -Fqx "result$(printf '\t')ready" "$projection" || fail "$family did not publish ready"
+	grep -Fqx "result${tab}ready" "$projection" || fail "$family did not publish ready"
 	[ "$(stat -c '%a' "$projection")" = 644 ] || fail "$family published wrong permissions"
-	if [ "$family" = data ]; then rmdir "$work/data"; fi
-	AJO_PROJECTION_FAIL=1 PATH="$work/bin:$PATH" sh "$work/$family.sh" || fail "$family degraded collection failed"
-	grep -Fqx "result$(printf '\t')degraded" "$projection" || fail "$family retained stale ready state"
+done
+rmdir "$work/data"
+AJO_PROJECTION_FAIL=1 PATH="$work/bin:$PATH" sh "$work/projections.sh" apps images data ||
+	fail 'degraded collection failed'
+for family in apps data images; do
+	grep -Fqx "result${tab}degraded" "$work/state/$family/$family.tsv" || fail "$family retained stale ready state"
 	for residue in "$work/state/$family"/.ajo.*; do
 		[ ! -e "$residue" ] || fail "$family left a temporary record"
 	done
@@ -72,10 +77,18 @@ printf '[ajo] apps/data/images producers publish ready and degraded records thro
 mkdir -p "$work/data/demo/sub"
 printf 'kept\n' > "$work/data/demo/file"
 printf 'kept\n' > "$work/data/demo/sub/file"
-PATH="$work/bin:$PATH" sh "$work/data.sh" || fail 'data producer failed on a healthy leaf'
+PATH="$work/bin:$PATH" sh "$work/projections.sh" data || fail 'data producer failed on a healthy leaf'
 counted=$(awk -F '\t' '$1 == "data" && $2 == "demo" { print $3, $5, $7 }' "$work/state/data/data.tsv")
 [ "$counted" = "$(printf '. 3 complete\nfile 0 complete\nsub 1 complete')" ] ||
 	fail "a healthy leaf was counted as: $counted"
+# The App owns its leaf and its dates: an epoch or pre-1970 mtime is published
+# as absence, which the admin admits, instead of a value that rejects the file.
+touch -d @0 "$work/data/demo/file"
+touch -d '1960-01-01 00:00:00' "$work/data/demo"
+PATH="$work/bin:$PATH" sh "$work/projections.sh" data || fail 'data producer failed on tenant-set dates'
+dated=$(awk -F '\t' '$1 == "data" && $2 == "demo" && $3 != "sub" { print $3, $6 }' "$work/state/data/data.tsv")
+[ "$dated" = "$(printf '. -\nfile -')" ] || fail "tenant-set dates were published as: $dated"
+touch "$work/data/demo" "$work/data/demo/file"
 cat > "$work/du" <<'DU'
 #!/bin/sh
 for path do :; done
@@ -90,9 +103,28 @@ FIND
 for producer in du find; do
 	cp "$work/$producer" "$work/bin/$producer"
 	chmod 0755 "$work/bin/$producer"
-	PATH="$work/bin:$PATH" sh "$work/data.sh" || fail "data producer failed beside a failing $producer"
+	PATH="$work/bin:$PATH" sh "$work/projections.sh" data || fail "data producer failed beside a failing $producer"
 	coverage=$(awk -F '\t' '$1 == "data" && $2 == "demo" && $3 == "." { print $7 }' "$work/state/data/data.tsv")
 	[ "$coverage" = partial ] || fail "a failing $producer left the leaf coverage $coverage"
 	rm -f "$work/bin/$producer"
 done
 printf '[ajo] data counts a healthy leaf and turns partial when du or find fails\n'
+
+# The port registry: the lowest free port on first claim, the same port for
+# life until a release frees it.
+relocate port
+mkdir "$work/state/ports"
+port() { sh "$work/port.sh" "$@"; }
+[ "$(port claim admin)" = 8080 ] || fail 'the first claim did not take the base port'
+[ "$(port claim preview.demo)" = 8081 ] || fail 'a new claim did not take the next free port'
+[ "$(port claim demo)" = 8082 ] || fail 'a third claim did not take the next free port'
+[ "$(port claim preview.demo)" = 8081 ] || fail 'a repeated claim changed the port'
+port release preview.demo || fail 'a preview could not release its claim'
+[ "$(port claim other)" = 8081 ] || fail 'a released port was not reused'
+port claim staging.demo > /dev/null
+if port rename demo 2>/dev/null; then fail 'an unknown verb was accepted'; fi
+[ "$(awk -F '\t' '$1 == "port" { print $2, $3 }' "$work/state/ports/ports.tsv")" = \
+	"$(printf 'admin 8080\ndemo 8082\nother 8081\nstaging.demo 8083')" ] ||
+	fail 'the registry rows differ'
+grep -Fqx "schema${tab}ajo.ports.state/v1" "$work/state/ports/ports.tsv" || fail 'the registry lost its schema'
+printf '[ajo] the port registry claims stable ports and releases on request\n'

@@ -17,7 +17,7 @@ case $cmd in
   doas) exec "$@" ;;
   app-deploy)
     [ "$1" = activate ] && [ -f "$w/deploy-out" ] && cat "$w/deploy-out"; exit 0 ;;
-  apps-projection|images-projection) exit 0 ;;
+  projections) exit 0 ;;
   app-launch)
     if [ "$1" = --resume ]; then : > "$w/running"; exit 0; fi
     printf '%s\n' "$2" > "$w/image"; : > "$w/container"; : > "$w/running"; exit 0 ;;
@@ -53,7 +53,7 @@ new_case() {
   : > "$world/container"; : > "$world/running"; printf '%s\n' "$OLD" > "$world/image"
   printf 'localhost/demo:v1\n' > "$world/image-name"; : > "$world/calls"
   for c in podman timeout doas flock; do ln -s "$work/mock" "$world/bin/$c"; done
-  for c in app-deploy app-domain app-launch apps-projection images-projection; do ln -s "$work/mock" "$world/lib/$c"; done
+  for c in app-deploy app-domain app-launch projections; do ln -s "$work/mock" "$world/lib/$c"; done
   awk '/^# Reconcile durable work before accepting/{exit} {print}' "$subject" |
     sed -e "s|/var/lib/|$world/var/lib/|g" -e "s|/usr/local/libexec/ajo|$world/lib|g" > "$world/agent"
   cp "$root/src/guest/lib.sh" "$world/lib/lib.sh"

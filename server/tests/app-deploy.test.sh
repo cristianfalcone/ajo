@@ -148,8 +148,9 @@ case $command_name in
 			*) bad 'unexpected boundary verb' ;;
 		esac
 		;;
-	port-claim)
+	port)
 		closed_lock
+		[ "$1" = claim ] || bad 'unexpected port verb'
 		printf '%s\n' "$(cat "$world/port")"
 		;;
 	app-import)
@@ -217,7 +218,7 @@ case $command_name in
 		[ ! -e "$world/vhost-fails" ] || exit 1
 		printf 'PRIVATE_PREVIEW_FIXTURE\n'
 		;;
-	apps-projection | images-projection) closed_lock ;;
+	projections) closed_lock ;;
 	podman)
 		closed_lock
 		case "$1 $2" in
@@ -320,7 +321,7 @@ new_case() {
 	for command_name in id date sleep timeout doas sync wget podman; do
 		ln -s "$work/mock" "$world/bin/$command_name"
 	done
-	for command_name in app-domain app-boundary app-import port-claim app-launch app-vhost apps-projection images-projection; do
+	for command_name in app-domain app-boundary app-import port app-launch app-vhost projections; do
 		ln -s "$work/mock" "$world/lib/$command_name"
 	done
 	ln -s "$work/mock" "$world/env/app-env"
@@ -423,7 +424,7 @@ for name in a.staging.demo "$long" "staging.$long"; do
 	done
 done
 [ -z "$(ls -A "$world/var/lib/ajo-ops/deploy/journals")" ] || fail 'inadmissible request wrote a journal'
-! grep -Eq '^(podman|port-claim) ' "$world/calls" || fail 'inadmissible request reached Podman or port-claim'
+! grep -Eq '^(podman|port claim) ' "$world/calls" || fail 'inadmissible request reached Podman or the port claim'
 
 new_case expired
 invoke upload "$ID" demo 524288 "$DIGEST" "$((NOW - 1))"
@@ -872,7 +873,7 @@ state_is succeeded ready
 [ "$(cat "$world/container")" = "$OLD" ] || fail 'configuration changed immutable image'
 [ "$(cat "$world/environment")" = candidate ] || fail 'candidate environment missing'
 [ "$(cat "$world/launched-ops")" = '' ] || fail 'config acquired an operations capability'
-! grep -Eq '^(app-import |port-claim |app-vhost |podman (load|tag|rmi|images|unshare))' "$world/calls" || fail 'config used archive/deploy preparation'
+! grep -Eq '^(app-import |port claim |app-vhost |podman (load|tag|rmi|images|unshare))' "$world/calls" || fail 'config used archive/deploy preparation'
 [ ! -e "$world/before-environment" ] || fail 'confirmed operation retained secret copy'
 invoke config "$ID" demo
 success 'config replay failed after payload deletion'

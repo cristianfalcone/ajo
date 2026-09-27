@@ -310,11 +310,9 @@ chown() {
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/security-check" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/security-update" | \
 				"$AJO_TEST_GUEST_ROOT/etc/periodic/daily/ajo-security-check" | \
-				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/apps-projection" | \
+				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/projections" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/lib.sh" | \
-				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/data-projection" | \
-				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/images-projection" | \
-				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/port-claim" | \
+				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/port" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/app-vhost" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/app-launch" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/backup-connect" | \
@@ -324,7 +322,6 @@ chown() {
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/contain-apps" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/backup-apps" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/app-restore" | \
-				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/port-release" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/preview-sweep" | \
 				"$AJO_TEST_GUEST_ROOT/etc/periodic/daily/ajo-preview-sweep" | \
 				"$AJO_TEST_GUEST_ROOT/etc/crontabs/root" | \
@@ -479,7 +476,7 @@ assert_mode "$guest_root/var/lib/ajo-bkp" 700
 assert_mode "$guest_root/var/lib/ajo-logs" 755
 assert_owner "$guest_root/var/lib/ajo-state/bkp" 1000:1000
 assert_owner "$guest_root/var/lib/ajo-bkp" 1000:1000
-assert_mode "$guest_root/usr/local/libexec/ajo/apps-projection" 755
+assert_mode "$guest_root/usr/local/libexec/ajo/projections" 755
 guest_library=$guest_root/usr/local/libexec/ajo/lib.sh
 assert_mode "$guest_library" 644
 cmp -s "$root/src/guest/lib.sh" "$guest_library" ||
@@ -606,24 +603,16 @@ if [ -e "$prohibited_link" ] || [ -L "$prohibited_link" ]; then
 	fail 'sealed image enabled prohibited service: podman'
 fi
 
-# crond runs the projections as ajo-ops.
-grep -Fqx '* * * * * /usr/local/libexec/ajo/apps-projection' \
-	"$guest_root/etc/crontabs/ajo-ops" ||
-	fail 'the operator crontab does not schedule the apps projection'
-data_projection=$guest_root/usr/local/libexec/ajo/data-projection
-[ -f "$data_projection" ] && [ -x "$data_projection" ] ||
-	fail 'sealed image data projection is missing or not executable'
+# crond runs the projections as ajo-ops: apps and images every minute in
+# one run, data every five minutes.
 assert_mode "$guest_root/var/lib/ajo-state/data" 755
-grep -Fqx '*/5 * * * * /usr/local/libexec/ajo/data-projection' \
+assert_mode "$guest_root/var/lib/ajo-state/images" 755
+grep -Fqx '* * * * * /usr/local/libexec/ajo/projections apps images' \
+	"$guest_root/etc/crontabs/ajo-ops" ||
+	fail 'the operator crontab does not schedule the apps and images projections'
+grep -Fqx '*/5 * * * * /usr/local/libexec/ajo/projections data' \
 	"$guest_root/etc/crontabs/ajo-ops" ||
 	fail 'the operator crontab does not schedule the data projection'
-images_projection=$guest_root/usr/local/libexec/ajo/images-projection
-[ -f "$images_projection" ] && [ -x "$images_projection" ] ||
-	fail 'sealed image images projection is missing or not executable'
-assert_mode "$guest_root/var/lib/ajo-state/images" 755
-grep -Fqx '* * * * * /usr/local/libexec/ajo/images-projection' \
-	"$guest_root/etc/crontabs/ajo-ops" ||
-	fail 'the operator crontab does not schedule the images projection'
 
 ops_agent=$guest_root/usr/local/libexec/ajo/ops-agent
 [ -f "$ops_agent" ] && [ -x "$ops_agent" ] ||
@@ -930,7 +919,7 @@ grep -Fq 'run backup-connect first' "$stderr_file" ||
 assert_mode "$guest_root/var/lib/ajo-env" 700
 assert_mode "$guest_root/var/lib/ajo-state/ports" 755
 for installed_program in \
-	usr/local/libexec/ajo/port-claim \
+	usr/local/libexec/ajo/port \
 	usr/local/libexec/ajo/app-vhost \
 	etc/init.d/ajo-ops-agent
 do
@@ -1152,7 +1141,6 @@ grep -Fqx '17 3 * * * /usr/local/libexec/ajo/backup-apps' \
 
 assert_mode "$guest_root/var/lib/ajo-state/previews" 755
 assert_mode "$guest_root/etc/nginx/ajo-guards" 700
-assert_mode "$guest_root/usr/local/libexec/ajo/port-release" 755
 assert_mode "$guest_root/usr/local/libexec/ajo/preview-sweep" 755
 assert_mode "$guest_root/etc/periodic/daily/ajo-preview-sweep" 755
 grep -Fq '/usr/local/libexec/ajo/preview-sweep' \
@@ -1595,18 +1583,18 @@ set +e
 (
 	# shellcheck disable=SC2329
 	cp() {
-		if [ "$1" = "$root/src/guest/apps-projection.sh" ]; then
+		if [ "$1" = "$root/src/guest/app-vhost.sh" ]; then
 			printf '#!/bin/sh\nexit 0\n' > "$2"
 			return 1
 		fi
 		command cp "$@"
 	}
-	if run_image_function configure_apps_projection; then exit 0; else exit "$?"; fi
+	if run_image_function configure_app_vhost; then exit 0; else exit "$?"; fi
 ) > "$stdout_file" 2> "$stderr_file"
 copy_status=$?
 set -e
 [ "$copy_status" -eq 1 ] || fail 'conditional guest installation accepted a failed copy'
-grep -Fq 'cannot install guest source: apps-projection.sh' "$stderr_file" ||
+grep -Fq 'cannot install guest source: app-vhost.sh' "$stderr_file" ||
 	fail 'guest copy failure was not propagated explicitly'
 # Program installation must stop at the failing operation even under an if caller.
 program_trace=$work/program-trace

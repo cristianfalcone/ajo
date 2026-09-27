@@ -96,7 +96,7 @@ for preview_name in $(/bin/busybox awk -F '\t' \
 	# tolerated: another name's failed renewal is that name's alert, not
 	# this retirement's failure.
 	/usr/local/libexec/ajo/renew-cert >/dev/null 2>&1 || true
-	operator "/usr/local/libexec/ajo/port-release '$preview_name'" || {
+	operator "/usr/local/libexec/ajo/port release '$preview_name'" || {
 		printf '[ajo] [error] preview-sweep: could not release the claim for %s\n' \
 			"$preview_name" >&2
 		sweep_failed=yes

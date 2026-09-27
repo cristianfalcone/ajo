@@ -14,8 +14,11 @@
 # an oxymoron.
 set -u
 
-state_dir=/var/lib/ajo-state/security
+state_path=/var/lib/ajo-state/security/security.tsv
 installed_db=/lib/apk/db/installed
+
+# shellcheck source=lib.sh
+. /usr/local/libexec/ajo/lib.sh
 
 work=
 # Invoked by the exit trap.
@@ -25,39 +28,35 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Any failed publication step enters the cleanup arm.
-# shellcheck disable=SC2015
-publish() {
-	publish_result=$1
-	publish_reason=$2
-	publish_rows=${3:-}
-	[ -d "$state_dir" ] || {
-		printf '[ajo] [warning] security-check: no projection directory\n' >&2
-		return 1
-	}
-	publish_temp=$(/bin/busybox mktemp "$state_dir/.security.XXXXXX") || {
-		printf '[ajo] [warning] security-check: cannot stage the projection\n' >&2
-		return 1
-	}
-	{
-		/bin/busybox printf 'schema\tajo.security.state/v1\n'
-		/bin/busybox printf 'generated\t%s\n' "$(/bin/busybox date +%s)"
-		/bin/busybox printf 'result\t%s\n' "$publish_result"
-		/bin/busybox printf 'reason\t%s\n' "$publish_reason"
-		[ -z "$publish_rows" ] || /bin/busybox cat "$publish_rows"
-	} > "$publish_temp" &&
-		/bin/busybox chmod 0644 "$publish_temp" &&
-		/bin/busybox mv -f "$publish_temp" "$state_dir/security.tsv" || {
-		/bin/busybox rm -f -- "$publish_temp"
-		printf '[ajo] [warning] security-check: cannot publish the projection\n' >&2
-		return 1
-	}
+project() {
+	publish "$state_path" ajo.security.state/v1 "$@" && return 0
+	printf '[ajo] [warning] security-check: cannot publish the projection\n' >&2
+	return 1
 }
 
 fail_closed() {
 	printf '[ajo] [error] security-check: %s\n' "$2" >&2
-	publish degraded "$1" || true
+	project degraded "$1" || true
 	exit 1
+}
+
+# An APK version: <base>-r<revision>, the base starting alphanumeric and made
+# of alphanumerics, dots, underscores and hyphens. The secdb is unsigned input;
+# a fixed version reaches the published projection, and from it one argv
+# element of the update transaction, only in this shape.
+valid_version() {
+	case $1 in
+		'' | [!A-Za-z0-9]* | *[!A-Za-z0-9._-]*) return 1 ;;
+	esac
+	version_base=${1%-r*}
+	version_revision=${1##*-r}
+	[ "$version_base" != "$1" ] || return 1
+	case $version_base in
+		'' | *[._-]) return 1 ;;
+	esac
+	case $version_revision in
+		'' | *[!0-9]*) return 1 ;;
+	esac
 }
 
 release=$(/bin/busybox cat /etc/alpine-release 2>/dev/null) || release=
@@ -81,16 +80,10 @@ done
 
 # What this host runs, keyed by ORIGIN: secfixes are recorded against the
 # source package, and a subpackage inherits its origin's fate.
-/bin/busybox awk '
-	/^P:/ { pkg = substr($0, 3) }
-	/^V:/ { ver = substr($0, 3) }
-	/^o:/ { org = substr($0, 3) }
-	/^$/ {
-		if (pkg != "" && ver != "") print (org != "" ? org : pkg) "\t" ver
-		pkg = ""; ver = ""; org = ""
-	}
-	END { if (pkg != "" && ver != "") print (org != "" ? org : pkg) "\t" ver }
-' "$installed_db" | LC_ALL=C /bin/busybox sort -u > "$work/installed.tsv" ||
+installed_packages "$installed_db" > "$work/packages.tsv" ||
+	fail_closed manifest_unreadable 'cannot read the installed database'
+/bin/busybox awk -F '\t' '{ print $3 "\t" $2 }' "$work/packages.tsv" |
+	LC_ALL=C /bin/busybox sort -u > "$work/installed.tsv" ||
 	fail_closed manifest_unreadable 'cannot read the installed database'
 [ -s "$work/installed.tsv" ] ||
 	fail_closed manifest_unreadable 'the installed database yielded nothing'
@@ -138,6 +131,8 @@ done
 
 : > "$work/findings.tsv"
 while IFS='	' read -r hit_name hit_installed hit_fixed hit_cve; do
+	valid_version "$hit_fixed" ||
+		fail_closed source_unparseable "invalid fixed version for $hit_name"
 	relation=$(/sbin/apk version -t "$hit_installed" "$hit_fixed" 2>/dev/null) ||
 		relation=
 	[ "$relation" = '<' ] || continue
@@ -153,5 +148,7 @@ if [ "$finding_count" -gt 0 ]; then
 else
 	printf '[ajo] security-check: no known vulnerabilities against %s\n' "$secdb_branch"
 fi
-publish ready '' "$work/findings.sorted.tsv" || exit 1
+findings=$(/bin/busybox cat "$work/findings.sorted.tsv") ||
+	fail_closed source_unparseable 'cannot read the findings'
+project ready '' "$findings" || exit 1
 exit 0

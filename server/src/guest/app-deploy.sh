@@ -373,7 +373,7 @@ if [ "$mode" = config ] || [ "$mode" = activate ]; then
 		*) refuse target_running ;;
 	esac
 	port=$(port_of "$app") || refuse port_unavailable
-else port=$("$lib/port-claim" "$app" 9>&-) || refuse port_unavailable; fi
+else port=$("$lib/port" claim "$app" 9>&-) || refuse port_unavailable; fi
 case $port in 80[8-9][0-9]) ;; *) refuse port_invalid ;; esac
 if [ "$port" = 8080 ]; then
 	[ "$mode" = ssh ] || [ "$mode" = activate ] || refuse target_protected
@@ -460,12 +460,11 @@ phase=ready
 save || fail 'cannot record readiness'
 ready=yes
 if [ "$mode" = config ] || [ "$mode" = activate ]; then
-	"$lib/apps-projection" 9>&- || true
+	"$lib/projections" apps 9>&- || true
 	finish succeeded ready
 fi
 prunable=$(podman images --format '{{.Tag}}' "localhost/$app" 9>&-) || prunable=
 prunable=$(printf '%s\n' "$prunable" | awk '/^v[1-9][0-9]*$/ { print substr($0, 2) }' | sort -rn | awk 'NR > 3 { print "v" $0 }')
 for tag in $prunable; do podman rmi "localhost/$app:$tag" 9>&- || true; done
-"$lib/apps-projection" 9>&- || true
-"$lib/images-projection" 9>&- || true
+"$lib/projections" apps images 9>&- || true
 finish succeeded ready

@@ -265,8 +265,7 @@ handle() {
 	fi
 	# The state just changed; the projection says so now rather than at the
 	# next cron minute. Best-effort: the cron rewrite is the reliability net.
-	/usr/local/libexec/ajo/apps-projection || true
-	/usr/local/libexec/ajo/images-projection || true
+	/usr/local/libexec/ajo/projections apps images || true
 	doas /usr/local/libexec/ajo/app-domain project >/dev/null 2>&1 || true
 	return 0
 }

@@ -1,6 +1,7 @@
 #!/bin/sh
 # Names, ports, projections, proxy blocks, certificate blocks, the deployment
-# journal and boundary entry shared by the guest programs. Sourcing does no I/O.
+# journal, boundary entry and the APK installed database shared by the guest
+# programs. Sourcing does no I/O.
 # nginx variables in the proxy block and jq programs are literal text.
 # shellcheck disable=SC2016
 
@@ -33,7 +34,7 @@ valid_host() {
 	done
 }
 
-# The loopback port port-claim assigned to an App.
+# The loopback port `port claim` assigned to an App.
 port_of() {
 	awk -F '\t' -v app="$1" '
 		$1 == "port" && $2 == app { port = $3; count++ }
@@ -89,6 +90,24 @@ publish() {
 	fi
 	rm -f -- "$publish_temp"
 	return 1
+}
+
+# installed_packages <db>: one `package<TAB>version<TAB>origin` line per record
+# of the APK installed database; a package without an origin is its own. A
+# record without a name or version fails the read.
+installed_packages() {
+	awk '
+		function emit() {
+			if (pkg == "" || ver == "") bad = 1
+			else print pkg "\t" ver "\t" (org == "" ? pkg : org)
+			pkg = ""; ver = ""; org = ""
+		}
+		/^P:/ { pkg = substr($0, 3) }
+		/^V:/ { ver = substr($0, 3) }
+		/^o:/ { org = substr($0, 3) }
+		/^$/ { if (pkg != "" || ver != "") emit() }
+		END { if (pkg != "" || ver != "") emit(); exit bad }
+	' "$1"
 }
 
 # The proxied locations of a server block for the App on <port>. The block sets

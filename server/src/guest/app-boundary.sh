@@ -5,12 +5,14 @@
 # app-boundary floor deploy|backup|import
 # app-boundary prepare <app> <launcher-pid>
 # app-boundary verify <app>
-# app-boundary import <worker-pid>
-# app-boundary import-finish <supervisor-pid>
+# app-boundary import|backup <worker-pid>
+# app-boundary import-finish|backup-finish <supervisor-pid>
 #
 # Root assigns the App's durable project quota, prepares a bounded delegated
 # parent and places only the synchronous one-shot operator launcher inside it.
-# crun then creates the tenant leaf before exec. This helper also publishes a
+# crun then creates the tenant leaf before exec. The OCI importer and the backup
+# worker each run in one root-owned worker leaf with its named limit set, which
+# their supervisor drains from outside. This helper also publishes a
 # mounted-filesystem free-block and free-inode admission check before deploy
 # and backup writes. Every quota and cgroup value written is read back before
 # success. Its only callers are root and the root-equivalent operator: App
@@ -31,6 +33,8 @@ backup_root=/var/lib/ajo-backups
 import_root=/var/lib/ajo-deploy
 import_cgroup=/sys/fs/cgroup/ajo-import
 import_lock=/run/ajo-import.lock
+backup_cgroup=/sys/fs/cgroup/ajo-backup
+backup_lock=/run/ajo-backup.lock
 
 [ "$(/bin/busybox id -u)" = 0 ] || {
 	printf '[ajo] [error] app-boundary: root is required\n' >&2
@@ -578,89 +582,115 @@ verify_membership() {
 	' "/proc/$membership_pid/cgroup"
 }
 
-lock_import() {
-	# Never unlink this inode: import and finish serialize their empty check
-	# and mutation even when two operator helpers arrive concurrently.
-	if [ ! -e "$import_lock" ] && [ ! -L "$import_lock" ]; then
-		(umask 077; /bin/busybox touch "$import_lock") || return 1
+# worker_set import|backup: the leaf, lock, membership path and limits of one
+# worker.
+worker_set() {
+	worker_name=$1
+	case $worker_name in
+		import)
+			worker_cgroup=$import_cgroup
+			worker_lock=$import_lock
+			worker_memory=$AJO_IMPORT_MEMORY_MAX
+			worker_cpu=$AJO_IMPORT_CPU_MAX
+			worker_pids=$AJO_IMPORT_PIDS_MAX
+			;;
+		backup)
+			worker_cgroup=$backup_cgroup
+			worker_lock=$backup_lock
+			worker_memory=$AJO_BACKUP_MEMORY_MAX
+			worker_cpu=$AJO_BACKUP_CPU_MAX
+			worker_pids=$AJO_BACKUP_PIDS_MAX
+			;;
+		*) return 1 ;;
+	esac
+	worker_member=/ajo-$worker_name
+}
+
+lock_worker() {
+	# Never unlink this inode: joining and draining serialize their empty
+	# check and mutation even when two helpers arrive concurrently.
+	if [ ! -e "$worker_lock" ] && [ ! -L "$worker_lock" ]; then
+		(umask 077; /bin/busybox touch "$worker_lock") || return 1
 	fi
-	[ -f "$import_lock" ] && [ ! -L "$import_lock" ] || return 1
-	[ "$(/bin/busybox stat -c '%u:%g:%a' "$import_lock")" = '0:0:600' ] ||
+	[ -f "$worker_lock" ] && [ ! -L "$worker_lock" ] || return 1
+	[ "$(/bin/busybox stat -c '%u:%g:%a' "$worker_lock")" = '0:0:600' ] ||
 		return 1
-	exec 9>"$import_lock" || return 1
+	exec 9>"$worker_lock" || return 1
 	/bin/busybox flock -n 9
 }
 
-verify_import_leaf() {
-	[ -d "$import_cgroup" ] && [ ! -L "$import_cgroup" ] || return 1
-	[ "$(/bin/busybox stat -c '%u:%g:%a' "$import_cgroup")" = '0:0:755' ] ||
+verify_worker_leaf() {
+	[ -d "$worker_cgroup" ] && [ ! -L "$worker_cgroup" ] || return 1
+	[ "$(/bin/busybox stat -c '%u:%g:%a' "$worker_cgroup")" = '0:0:755' ] ||
 		return 1
-	for import_control in cgroup.type cgroup.procs cgroup.threads \
+	for worker_control in cgroup.type cgroup.procs cgroup.threads \
 		cgroup.subtree_control cgroup.kill memory.max cpu.max pids.max
 	do
-		[ -f "$import_cgroup/$import_control" ] &&
-			[ ! -L "$import_cgroup/$import_control" ] || return 1
+		[ -f "$worker_cgroup/$worker_control" ] &&
+			[ ! -L "$worker_cgroup/$worker_control" ] || return 1
 		[ "$(/bin/busybox stat -c '%u:%g' \
-			"$import_cgroup/$import_control")" = '0:0' ] || return 1
+			"$worker_cgroup/$worker_control")" = '0:0' ] || return 1
 	done
-	[ "$(/bin/busybox cat "$import_cgroup/cgroup.type")" = domain ] ||
+	[ "$(/bin/busybox cat "$worker_cgroup/cgroup.type")" = domain ] ||
 		return 1
-	[ -z "$(/bin/busybox cat "$import_cgroup/cgroup.subtree_control")" ] ||
+	[ -z "$(/bin/busybox cat "$worker_cgroup/cgroup.subtree_control")" ] ||
 		return 1
-	import_children=$(/bin/busybox find "$import_cgroup" -mindepth 1 \
+	worker_children=$(/bin/busybox find "$worker_cgroup" -mindepth 1 \
 		-maxdepth 1 \( -type d -o -type l \) -print) || return 1
-	[ -z "$import_children" ]
+	[ -z "$worker_children" ]
 }
 
-prepare_import() {
-	import_pid=$1
-	lock_import || return 1
-	verify_import_quota || return 1
-	enable_controllers || return 1
-	if [ ! -e "$import_cgroup" ] && [ ! -L "$import_cgroup" ]; then
-		/bin/busybox mkdir "$import_cgroup" || return 1
-		/bin/busybox chmod 0755 "$import_cgroup" || return 1
+prepare_worker() {
+	worker_set "$1" || return 1
+	worker_pid=$2
+	lock_worker || return 1
+	if [ "$worker_name" = import ]; then
+		verify_import_quota || return 1
 	fi
-	verify_import_leaf || return 1
+	enable_controllers || return 1
+	if [ ! -e "$worker_cgroup" ] && [ ! -L "$worker_cgroup" ]; then
+		/bin/busybox mkdir "$worker_cgroup" || return 1
+		/bin/busybox chmod 0755 "$worker_cgroup" || return 1
+	fi
+	verify_worker_leaf || return 1
 	# Only root writes this leaf's processes; one check before any change.
-	parent_process_free "$import_cgroup" || return 1
-	write_limit "$import_cgroup/memory.max" "$AJO_IMPORT_MEMORY_MAX" count ||
-		return 1
-	write_limit "$import_cgroup/cpu.max" "$AJO_IMPORT_CPU_MAX" cpu || return 1
-	write_limit "$import_cgroup/pids.max" "$AJO_IMPORT_PIDS_MAX" count ||
-		return 1
-	printf '%s\n' "$import_pid" > "$import_cgroup/cgroup.procs" || return 1
-	verify_membership "$import_pid" /ajo-import
+	parent_process_free "$worker_cgroup" || return 1
+	write_limit "$worker_cgroup/memory.max" "$worker_memory" count || return 1
+	write_limit "$worker_cgroup/cpu.max" "$worker_cpu" cpu || return 1
+	write_limit "$worker_cgroup/pids.max" "$worker_pids" count || return 1
+	printf '%s\n' "$worker_pid" > "$worker_cgroup/cgroup.procs" || return 1
+	verify_membership "$worker_pid" "$worker_member"
 }
 
-verify_outside_import() {
+verify_outside_worker() {
 	outside_pid=$1
-	/bin/busybox awk -F: '
+	/bin/busybox awk -F: -v leaf="$worker_member" '
 		$1 == "0" && $2 == "" && NF == 3 && $3 ~ /^\// {
 			found++
-			outside = $3 != "/ajo-import" && $3 !~ /^\/ajo-import\//
+			outside = $3 != leaf && index($3, leaf "/") != 1
 		}
 		END { exit found == 1 && outside ? 0 : 1 }
 	' "/proc/$outside_pid/cgroup"
 }
 
-finish_import() {
-	import_supervisor=$1
-	lock_import || return 1
-	if [ ! -e "$import_cgroup" ] && [ ! -L "$import_cgroup" ]; then
+finish_worker() {
+	worker_set "$1" || return 1
+	worker_supervisor=$2
+	lock_worker || return 1
+	if [ ! -e "$worker_cgroup" ] && [ ! -L "$worker_cgroup" ]; then
 		return 0
 	fi
-	verify_import_leaf || return 1
+	verify_worker_leaf || return 1
 	# The supervisor must survive group-wide cleanup to observe its result.
-	verify_outside_import "$import_supervisor" || return 1
-	printf '1\n' > "$import_cgroup/cgroup.kill" || return 1
-	import_wait=0
-	while [ "$import_wait" -lt 50 ]; do
-		parent_process_free "$import_cgroup" && return 0
+	verify_outside_worker "$worker_supervisor" || return 1
+	printf '1\n' > "$worker_cgroup/cgroup.kill" || return 1
+	worker_wait=0
+	while [ "$worker_wait" -lt 50 ]; do
+		parent_process_free "$worker_cgroup" && return 0
 		/bin/busybox sleep 0.1 || return 1
-		import_wait=$((import_wait + 1))
+		worker_wait=$((worker_wait + 1))
 	done
-	parent_process_free "$import_cgroup"
+	parent_process_free "$worker_cgroup"
 }
 
 prepare_parent() {
@@ -773,7 +803,7 @@ stop_app() {
 	[ "$container_running" = false ]
 }
 
-verb=${1:?usage: app-boundary initialize | floor deploy|backup|import | prepare <app> <launcher-pid> | verify <app> | import <worker-pid> | import-finish <supervisor-pid>}
+verb=${1:?usage: app-boundary initialize | floor deploy|backup|import | prepare <app> <launcher-pid> | verify <app> | import|backup <worker-pid> | import-finish|backup-finish <supervisor-pid>}
 case $verb in
 	initialize)
 		[ "$#" -eq 1 ] || exit 1
@@ -811,17 +841,17 @@ case $verb in
 			exit 1
 		fi
 		;;
-	import)
+	import | backup)
 		[ "$#" -eq 2 ] || exit 1
-		prepare_import "$2" || {
-			printf '[ajo] [error] app-boundary: import preparation failed\n' >&2
+		prepare_worker "$1" "$2" || {
+			printf '[ajo] [error] app-boundary: %s preparation failed\n' "$1" >&2
 			exit 1
 		}
 		;;
-	import-finish)
+	import-finish | backup-finish)
 		[ "$#" -eq 2 ] || exit 1
-		finish_import "$2" || {
-			printf '[ajo] [error] app-boundary: import cleanup failed\n' >&2
+		finish_worker "${1%-finish}" "$2" || {
+			printf '[ajo] [error] app-boundary: %s cleanup failed\n' "${1%-finish}" >&2
 			exit 1
 		}
 		;;

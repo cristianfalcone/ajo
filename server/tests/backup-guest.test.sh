@@ -1,7 +1,7 @@
 #!/bin/sh
 # Backup, containment and launch guest scripts against stub su, doas, podman,
-# the root helpers and a busybox that fakes cgroupfs and ownership and records
-# the bounds each backup worker runs under.
+# the root helpers and a busybox that fakes the freezer and ownership. The stub
+# app-boundary keeps the backup worker leaf and records which workers run in it.
 # shellcheck source=lib.sh
 . "$(dirname -- "$0")/lib.sh"
 children=
@@ -9,36 +9,22 @@ teardown() { for child in $children; do kill "$child" 2>/dev/null || true; done;
 mkdir -p "$work/bin" "$work/lib" "$work/var/ajo-ops/deploy" "$work/var/ajo-data" \
 	"$work/var/ajo-backups" "$work/var/ajo-env" "$work/var/ajo-bkp" \
 	"$work/var/ajo-state/bkp" "$work/var/ajo-state/contain" "$work/var/ajo-state/backup" \
-	"$work/cgroup/ajo"
+	"$work/cgroup/ajo" "$work/cgroup/ajo-backup"
+: > "$work/cgroup/ajo-backup/cgroup.procs"
 cat > "$work/mock" <<'MOCK'
 #!/bin/sh
 set -eu
 world=$AJO_BACKUP_WORLD
 # alive <pid>: a live process of this world; a zombie has no environment.
-alive() { tr '\0' '\n' < "/proc/$1/environ" 2>/dev/null | grep -Fqx "AJO_BACKUP_WORLD=$world"; }
-# members <cgroup.procs>: the fixture kernel lists the live processes a cgroup
-# holds, after killing them all once its cgroup.kill was written.
-members() {
-	if [ "$(cat "${1%/*}/cgroup.kill")" = 1 ]; then
-		for member in $(cat "$1"); do
-			if alive "$member"; then kill -KILL "$member"; fi
-		done
-		: > "${1%/*}/cgroup.kill"
-	fi
-	for member in $(cat "$1"); do
-		if alive "$member"; then printf '%s\n' "$member"; fi
-	done
-}
-# worker <label>: records the memory and CPU limits of the archive cgroup this
-# process runs in and the timeout that started it (busybox timeout execs its
-# command in place), or that it runs unconstrained.
+alive() { { tr '\0' '\n' < "/proc/$1/environ"; } 2>/dev/null | grep -Fqx "AJO_BACKUP_WORLD=$world"; }
+leaf=$world/cgroup/ajo-backup/cgroup.procs
+# worker <label>: records whether this process runs in the backup leaf and the
+# timeout that started it (busybox timeout execs its command in place).
 worker() {
 	bound=unconstrained
-	for procs in "$world"/cgroup/ajo/.backup-*/cgroup.procs; do
-		if grep -qx "$$" "$procs" 2>/dev/null; then
-			bound="$(cat "${procs%/*}/memory.max") $(cat "${procs%/*}/cpu.max") $(awk -v pid="$$" '$1 == pid { print $2, $3, $4 }' "$world/timeouts")"
-		fi
-	done
+	if grep -qx "$$" "$leaf"; then
+		bound="backup $(awk -v pid="$$" '$1 == pid { print $2, $3, $4 }' "$world/timeouts")"
+	fi
 	printf '%s %s\n' "$1" "$bound" >> "$world/workers"
 }
 case ${0##*/} in
@@ -46,17 +32,8 @@ case ${0##*/} in
 		case $1 in
 			su) shift; exec su "$@" ;;
 			chown) exit 0 ;;
-			# The fixture kernel gives a new cgroup its process list and kill switch.
-			mkdir)
-				/bin/busybox "$@"
-				for group do :; done
-				case $group in "$world"/cgroup/ajo/?*) : > "$group/cgroup.procs"; : > "$group/cgroup.kill" ;; esac
-				exit 0
-				;;
-			rmdir) case $2 in "$world"/cgroup/*) exec /bin/busybox rm -rf -- "$2" ;; esac ;;
 			cat)
 				case ${2-} in
-					*/cgroup.procs) members "$2"; exit 0 ;;
 					# A thaw that reads back while a worker's descendant lives is recorded.
 					*/cgroup.freeze)
 						if [ "$(cat "$2")" = 0 ] && [ -s "$world/leftover" ] && alive "$(cat "$world/leftover")"; then
@@ -104,6 +81,23 @@ case ${0##*/} in
 				exit 0
 				;;
 			verify) ! grep -Fqx "$2" "$world/drift" 2>/dev/null ;;
+			# The worker joins the leaf itself, as the direct parent of the helper.
+			backup)
+				[ "$#" -eq 2 ] && [ "$2" = "$PPID" ] || exit 97
+				[ ! -e "$world/join-fails" ] || exit 1
+				printf '%s\n' "$2" >> "$leaf"
+				;;
+			# The supervisor drains the leaf from outside: every member is killed
+			# before the helper reports it empty.
+			backup-finish)
+				[ "$#" -eq 2 ] && [ "$2" = "$PPID" ] || exit 97
+				! grep -qx "$2" "$leaf" || exit 97
+				[ ! -e "$world/drain-fails" ] || exit 1
+				for member in $(cat "$leaf"); do
+					if alive "$member"; then kill -KILL "$member"; fi
+				done
+				: > "$leaf"
+				;;
 			prepare) [ "$2" = demo ] || [ "$2" = admin ] ;;
 			*) exit 97 ;;
 		esac
@@ -125,13 +119,13 @@ case ${0##*/} in
 				for app do :; done
 				worker "tar $app"
 				[ ! -e "$world/tar-fails" ] || { : > "$2"; exit 1; }
+				# The leaf's pids.max refuses a fork past the cap.
+				[ ! -e "$world/pids-exhausted" ] || { printf "tar: can't fork\n" >&2; : > "$2"; exit 1; }
 				# A worker may leave a descendant behind in its cgroup.
 				if [ -e "$world/leave-worker" ]; then
 					sleep 5 > /dev/null 2>&1 &
 					printf '%s\n' "$!" > "$world/leftover"
-					for procs in "$world"/cgroup/ajo/.backup-*/cgroup.procs; do
-						if grep -qx "$$" "$procs"; then printf '\n%s\n' "$!" >> "$procs"; fi
-					done
+					if grep -qx "$$" "$leaf"; then printf '%s\n' "$!" >> "$leaf"; fi
 				fi
 				freeze=$world/cgroup/ajo/$app/cgroup.freeze
 				start=$(cat "$freeze")
@@ -417,7 +411,6 @@ kit_refused 'a drive record without its schema'
 
 # backup-apps: each App's running state is read under the deployment lock,
 # and only one capture runs at a time.
-printf 'memory cpu\n' > "$work/cgroup/cgroup.controllers"
 for app in a b; do
 	mkdir -p "$work/var/ajo-data/$app" "$work/cgroup/ajo/$app"
 	printf '%s\n' "$app" > "$work/var/ajo-data/$app/data.db"
@@ -441,15 +434,15 @@ for partial in "$work"/var/ajo-backups/a/.partial.*; do
 	[ ! -e "$partial" ] && [ ! -L "$partial" ] || fail "a stale partial survived: $partial"
 done
 [ -f "$work/outside" ] || fail 'partial cleanup followed a symlink'
-# Every worker, the measure and the copy, runs in the archive cgroup under its
-# memory and CPU ceilings, started by the five-minute timeout with a five-second
-# kill grace.
-for worker in "du $work/var/ajo-data/a" "find $work/var/ajo-data/a" 'tar a' \
-	"du $work/var/ajo-data/b" "find $work/var/ajo-data/b" 'tar b'
-do
-	grep -Fqx "$worker 67108864 50000 100000 -k 5 300" "$work/workers" ||
+# Every worker, the measure and the copy, runs in app-boundary's backup leaf,
+# under its memory, CPU and process ceilings, started by the five-minute timeout
+# with a five-second kill grace.
+for worker in "du $work/var/ajo-data/a" 'tar a' "du $work/var/ajo-data/b" 'tar b'; do
+	grep -Fqx "$worker backup -k 5 300" "$work/workers" ||
 		fail "a backup worker ran outside its bounds: $(grep -F "$worker " "$work/workers")"
 done
+[ "$(grep -c '' "$work/workers")" -eq 4 ] || fail 'a backup worker other than the measure and the copy ran'
+[ ! -s "$work/cgroup/ajo-backup/cgroup.procs" ] || fail 'the backup leaf was not drained'
 
 rm -f "$work/first-listing" "$work/tars"
 printf '%s a\n%s b\n' "$(hex a)" "$(hex b)" > "$work/containers"
@@ -526,8 +519,8 @@ grep -Fqx admin/database.sqlite "$work/admin-members" || fail 'the admin archive
 if grep -q '^admin/uploads' "$work/admin-members"; then fail 'the admin archive holds the uploads spool'; fi
 rm -rf "$work/var/ajo-data/admin"
 
-# A leaf past 512 MiB of apparent bytes, sparse holes included, or past 50,000
-# entries fails before tar; the other leaves are still archived.
+# A leaf past 512 MiB of apparent bytes, sparse holes included, fails before
+# tar; the other leaves are still archived.
 over_budget() {
 	: > "$work/workers"
 	if sh "$work/backup-apps" 2>/dev/null; then fail "backup-apps accepted $2"; fi
@@ -540,9 +533,6 @@ over_budget() {
 mkdir "$work/var/ajo-data/big"
 truncate -s 600M "$work/var/ajo-data/big/blob"
 over_budget big 'a leaf past 512 MiB'
-mkdir "$work/var/ajo-data/many"
-(cd "$work/var/ajo-data/many" && seq 50000 | xargs touch)
-over_budget many 'a leaf past 50,000 entries'
 
 # Not knowing which Apps run fails the sweep before anything is archived.
 : > "$work/workers"
@@ -552,24 +542,58 @@ rm -f "$work/listing-fails"
 [ "$(field "$backup_state" reason)" = operator_listing_failed ] || fail 'a failed listing was not published'
 if grep -q '^tar ' "$work/workers"; then fail 'backup-apps archived without knowing which Apps run'; fi
 
-# floor_reached <passes> <reason>: a host reserve reached after that many checks
-# stops the sweep before tar.
+# floor_reached <passes>: a host reserve reached after that many leaves stops
+# the sweep before the next leaf writes.
 floor_reached() {
 	printf '%s\n' "$1" > "$work/floor-passes"
 	: > "$work/workers"
-	if sh "$work/backup-apps" 2>/dev/null; then fail "backup-apps passed a reserve reached after $1 checks"; fi
+	if sh "$work/backup-apps" 2>/dev/null; then fail "backup-apps passed a reserve reached after $1 leaves"; fi
 	rm -f "$work/floor-passes"
-	[ "$(field "$backup_state" reason)" = "$2" ] || fail "a reserve reached after $1 checks was not published as $2"
-	if grep -q '^tar ' "$work/workers"; then fail "backup-apps archived past a reserve reached after $1 checks"; fi
+	[ "$(field "$backup_state" reason)" = leaf_backup_failed ] ||
+		fail "a reserve reached after $1 leaves was not published"
+	[ "$(grep -c '^tar ' "$work/workers")" -eq "$1" ] ||
+		fail "backup-apps archived past a reserve reached after $1 leaves"
 }
-floor_reached 0 host_floor_low
-floor_reached 1 leaf_backup_failed
+floor_reached 0
+floor_reached 1
 
 # A descendant a worker leaves in its cgroup is stopped before the App thaws.
 : > "$work/leave-worker"
 sh "$work/backup-apps" || fail 'backup-apps failed beside a lingering worker'
 rm -f "$work/leave-worker"
 [ ! -e "$work/thawed-early" ] || fail "an App thawed while its backup worker still ran: $(cat "$work/thawed-early")"
+
+# leaf_fails <flag> <label>: the running App's leaf fails closed, thawed and
+# without an archive, and the sweep publishes the failure.
+leaf_fails() {
+	: > "$work/$1"
+	rm -f "$work"/var/ajo-backups/b/b-*.tar.gz
+	if sh "$work/backup-apps" 2>/dev/null; then fail "$2 reported success"; fi
+	rm -f "$work/$1"
+	[ "$(awk -F '\t' '$1 == "backup" && $2 == "b" { print $6 }' "$backup_state")" = failed ] ||
+		fail "$2 did not fail its leaf"
+	[ "$(field "$backup_state" reason)" = leaf_backup_failed ] || fail "$2 was not published"
+	[ "$(cat "$work/cgroup/ajo/b/cgroup.freeze")" = 0 ] || fail "$2 left the App frozen"
+	for archive in "$work"/var/ajo-backups/b/b-*.tar.gz "$work"/var/ajo-backups/b/.partial.*; do
+		[ ! -e "$archive" ] || fail "$2 left an archive: $archive"
+	done
+}
+printf '%s b\n' "$(hex b)" > "$work/containers"
+: > "$work/workers"
+leaf_fails join-fails 'a worker the backup leaf refused'
+if grep -q '^tar ' "$work/workers"; then fail 'a worker ran outside the backup leaf'; fi
+leaf_fails pids-exhausted 'a worker past the pids cap'
+
+# A worker that cannot be drained keeps its App frozen: the sweep stops
+# instead of thawing an App under a live copy.
+printf '%s a\n' "$(hex a)" > "$work/containers"
+: > "$work/drain-fails"
+if sh "$work/backup-apps" 2>/dev/null; then fail 'an undrained worker reported success'; fi
+rm -f "$work/drain-fails"
+[ "$(field "$backup_state" reason)" = worker_drain_failed ] || fail 'an undrained worker was not published'
+[ "$(cat "$work/cgroup/ajo/a/cgroup.freeze")" = 1 ] || fail 'an App thawed while its worker could still run'
+printf '0\n' > "$work/cgroup/ajo/a/cgroup.freeze"
+: > "$work/cgroup/ajo-backup/cgroup.procs"
 
 # A lock that cannot even be opened still publishes its reason.
 rm -f "$work/var/ajo-ops/deploy/lock"

@@ -1223,26 +1223,37 @@ configure_app_data_root() {
 	set_guest_directory_mode "$app_logs_dir" 0755
 }
 
-configure_apps_projection() {
-	# The apps projection is the read half of the admin channel: what podman
-	# runs, published where every tenant can read it -- the same pattern as
-	# the host.tsv projection, one directory deeper. It runs as ajo-ops from
-	# the operator crontab, because rootless podman state belongs to the
-	# operator and root cannot see it; BusyBox crond runs /etc/crontabs/<user>
-	# as that user, which makes it the only root-to-operator crossing this
-	# image needs -- no su, no doas rule in that direction.
-	apps_state_dir=$mount_dir/var/lib/ajo-state/apps
-	mkdir -p "$apps_state_dir" ||
-		die 'cannot create the guest apps projection directory'
-	chown 1000:1000 "$apps_state_dir" ||
-		die 'cannot own the guest apps projection directory'
-	set_guest_directory_mode "$apps_state_dir" 0755
+configure_projections() {
+	# The projections are the read half of the admin channel: what podman
+	# runs and stores and what App data uses, published where every tenant can
+	# read it -- the same pattern as the host.tsv projection, one directory
+	# deeper. They run as ajo-ops from the operator crontab, because rootless
+	# podman state belongs to the operator and root cannot see it; BusyBox
+	# crond runs /etc/crontabs/<user> as that user, which makes it the only
+	# root-to-operator crossing this image needs -- no su, no doas rule in that
+	# direction. The data projection rides the same identity: ajo-ops walks
+	# the App data leaves through the group grant deploy.sh gives backups.
+	projection_root=$mount_dir/var/lib/ajo-state
+	mkdir -p "$projection_root" ||
+		die 'cannot create the guest projection root'
+	set_guest_directory_mode "$projection_root" 0755
+	for projection_name in apps images data; do
+		projection_dir=$projection_root/$projection_name
+		if [ -e "$projection_dir" ] || [ -L "$projection_dir" ]; then
+			die "guest $projection_name projection directory path is already in use"
+		fi
+		mkdir -m 0755 "$projection_dir" ||
+			die "cannot create the guest $projection_name projection directory"
+		chown 1000:1000 "$projection_dir" ||
+			die "cannot own the guest $projection_name projection directory"
+		set_guest_directory_mode "$projection_dir" 0755
+	done
 
-	apps_projection_path=$mount_dir/usr/local/libexec/ajo/apps-projection
-	[ ! -L "$apps_projection_path" ] ||
-		die 'guest apps projection path is a symlink'
-	install_guest_program apps-projection.sh "$apps_projection_path" \
-		'guest apps projection executable'
+	projections_path=$mount_dir/usr/local/libexec/ajo/projections
+	[ ! -L "$projections_path" ] ||
+		die 'guest projections path is a symlink'
+	install_guest_program projections.sh "$projections_path" \
+		'guest projections executable'
 
 	crontabs_dir=$mount_dir/etc/crontabs
 	[ -d "$crontabs_dir" ] && [ ! -L "$crontabs_dir" ] ||
@@ -1251,73 +1262,20 @@ configure_apps_projection() {
 	[ ! -L "$operator_crontab" ] ||
 		die 'guest operator crontab path is a symlink'
 	printf '%s\n' \
-		'# BusyBox crond runs this file as ajo-ops: the apps projection must' \
-		'# see the operator rootless podman state, which root cannot. The data' \
-		'# projection rides the same identity for the group-read walk grant.' \
-		'* * * * * /usr/local/libexec/ajo/apps-projection' \
-		'* * * * * /usr/local/libexec/ajo/images-projection' \
-		'*/5 * * * * /usr/local/libexec/ajo/data-projection' \
+		'# BusyBox crond runs this file as ajo-ops: the projections must see' \
+		'# the operator rootless podman state, which root cannot.' \
+		'* * * * * /usr/local/libexec/ajo/projections apps images' \
+		'*/5 * * * * /usr/local/libexec/ajo/projections data' \
 		> "$operator_crontab" ||
 		die 'cannot write the guest operator crontab'
 	chown 0:0 "$operator_crontab" ||
 		die 'cannot own the guest operator crontab'
 	set_guest_file_mode "$operator_crontab" 0600
-	grep -Fqx '* * * * * /usr/local/libexec/ajo/apps-projection' \
-		"$operator_crontab" ||
-		die 'guest operator crontab does not schedule the apps projection'
-	grep -Fqx '*/5 * * * * /usr/local/libexec/ajo/data-projection' \
-		"$operator_crontab" ||
-		die 'guest operator crontab does not schedule the data projection'
-	grep -Fqx '* * * * * /usr/local/libexec/ajo/images-projection' \
-		"$operator_crontab" ||
-		die 'guest operator crontab does not schedule the images projection'
-}
-
-configure_data_projection() {
-	# What is eating the disk, as a projection: du over each App's data leaf,
-	# published where every tenant can read it. It answers the one question
-	# the App detail's Data tab exists for, and nothing else -- no browser,
-	# no upload, no delete; data leaves this host by backup. ajo-ops can walk
-	# the leaves because deploy.sh makes them 0750 with the operator group,
-	# exactly the walk-in-to-carry-a-backup grant this reuses.
-	data_state_dir=$mount_dir/var/lib/ajo-state/data
-	if [ -e "$data_state_dir" ] || [ -L "$data_state_dir" ]; then
-		die 'guest data projection directory path is already in use'
-	fi
-	mkdir -m 0755 "$data_state_dir" ||
-		die 'cannot create the guest data projection directory'
-	chown 1000:1000 "$data_state_dir" ||
-		die 'cannot own the guest data projection directory'
-	set_guest_directory_mode "$data_state_dir" 0755
-
-	data_projection_path=$mount_dir/usr/local/libexec/ajo/data-projection
-	[ ! -L "$data_projection_path" ] ||
-		die 'guest data projection path is a symlink'
-	install_guest_program data-projection.sh "$data_projection_path" \
-		'guest data projection executable'
-}
-
-configure_images_projection() {
-	# Publish the operator's image inventory for deployment and rollback controls.
-	images_state_dir=$mount_dir/var/lib/ajo-state/images
-	if [ -e "$images_state_dir" ] || [ -L "$images_state_dir" ]; then
-		die 'guest images projection directory path is already in use'
-	fi
-	mkdir -m 0755 "$images_state_dir" ||
-		die 'cannot create the guest images projection directory'
-	chown 1000:1000 "$images_state_dir" ||
-		die 'cannot own the guest images projection directory'
-	set_guest_directory_mode "$images_state_dir" 0755
-
-	images_projection_path=$mount_dir/usr/local/libexec/ajo/images-projection
-	[ ! -L "$images_projection_path" ] ||
-		die 'guest images projection path is a symlink'
-	install_guest_program images-projection.sh "$images_projection_path" \
-		'guest images projection executable'
 }
 
 configure_port_registry() {
-	# Each App name keeps the loopback port assigned on its first deployment.
+	# Each App name keeps the loopback port assigned on its first deployment;
+	# only a retired preview releases its claim.
 	ports_state_dir=$mount_dir/var/lib/ajo-state/ports
 	if [ -e "$ports_state_dir" ] || [ -L "$ports_state_dir" ]; then
 		die 'guest port registry directory path is already in use'
@@ -1328,11 +1286,11 @@ configure_port_registry() {
 		die 'cannot own the guest port registry directory'
 	set_guest_directory_mode "$ports_state_dir" 0755
 
-	port_claim_path=$mount_dir/usr/local/libexec/ajo/port-claim
-	[ ! -L "$port_claim_path" ] ||
-		die 'guest port claim helper path is a symlink'
-	install_guest_program port-claim.sh "$port_claim_path" \
-		'guest port claim helper'
+	port_path=$mount_dir/usr/local/libexec/ajo/port
+	[ ! -L "$port_path" ] ||
+		die 'guest port registry helper path is a symlink'
+	install_guest_program port.sh "$port_path" \
+		'guest port registry helper'
 }
 
 configure_app_vhost() {
@@ -1985,12 +1943,6 @@ configure_preview_lifecycle() {
 		die 'cannot create the guest preview guards directory'
 	set_guest_directory_mode "$guards_dir" 0700
 
-	port_release_path=$mount_dir/usr/local/libexec/ajo/port-release
-	[ ! -L "$port_release_path" ] ||
-		die 'guest port release helper path is a symlink'
-	install_guest_program port-release.sh "$port_release_path" \
-		'guest port release helper'
-
 	preview_sweep_path=$mount_dir/usr/local/libexec/ajo/preview-sweep
 	[ ! -L "$preview_sweep_path" ] ||
 		die 'guest preview sweep path is a symlink'
@@ -2409,9 +2361,7 @@ configure_boot_access() {
 		die 'guest ajo-ops shadow record is not unique'
 
 	configure_rootless_runtime
-	configure_apps_projection
-	configure_data_projection
-	configure_images_projection
+	configure_projections
 	configure_port_registry
 	configure_security_check
 	configure_resource_boundaries

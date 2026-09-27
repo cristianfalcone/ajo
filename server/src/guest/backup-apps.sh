@@ -27,29 +27,24 @@ data_root=/var/lib/ajo-data
 backup_root=/var/lib/ajo-backups
 backup_state_dir=/var/lib/ajo-state/backup
 cgroup_base=/sys/fs/cgroup/ajo
-archive_cgroup=$cgroup_base/.backup-$$
 boundary=/usr/local/libexec/ajo/app-boundary
 deploy_lock=/var/lib/ajo-ops/deploy/lock
 keep=2
 
-# These refusal budgets bound backup measurement and duplication work. They do
-# not claim to limit what a running tenant can write. Apparent bytes
-# deliberately include sparse holes.
+# This refusal budget bounds backup measurement and duplication work; the App's
+# inode quota bounds its entries. It does not claim to limit what a running
+# tenant can write. Apparent bytes deliberately include sparse holes: the
+# project quota counts allocated blocks, so a sparse terabyte fits it.
 max_apparent_bytes=536870912
-max_entries=50000
 
-# The archive worker gets at most half of the canonical host's one CPU, 64 MiB
-# of memory, and five minutes. tar/gzip streams normal leaves well below the
-# memory ceiling; the CPU share keeps nginx and the Apps schedulable.
-archive_memory_max=67108864
-archive_cpu_max="50000 100000"
+# Each worker runs for at most five minutes, inside app-boundary's backup leaf.
 operation_timeout=300
 
 rows_file=
 apparent_file=
-entries_file=
 archive_temp=
 frozen_app=
+worker_live=
 
 # shellcheck source=lib.sh
 . /usr/local/libexec/ajo/lib.sh
@@ -82,107 +77,59 @@ thaw() {
 		[ "$(/bin/busybox cat "$freeze_file" 2>/dev/null)" = 0 ]
 }
 
-prepare_archive_cgroup() {
-	/bin/busybox grep -qw memory /sys/fs/cgroup/cgroup.controllers 2>/dev/null ||
-		return 1
-	/bin/busybox grep -qw cpu /sys/fs/cgroup/cgroup.controllers 2>/dev/null ||
-		return 1
-	printf '%s\n' '+memory +cpu' > /sys/fs/cgroup/cgroup.subtree_control \
-		2>/dev/null || return 1
-	/bin/busybox mkdir -p "$cgroup_base" || return 1
-	printf '%s\n' '+memory +cpu' > "$cgroup_base/cgroup.subtree_control" \
-		2>/dev/null || return 1
-	/bin/busybox mkdir "$archive_cgroup" || return 1
-	printf '%s\n' "$archive_memory_max" > "$archive_cgroup/memory.max" \
-		2>/dev/null || return 1
-	printf '%s\n' "$archive_cpu_max" > "$archive_cgroup/cpu.max" \
-		2>/dev/null || return 1
-	[ "$(/bin/busybox cat "$archive_cgroup/memory.max" 2>/dev/null)" = \
-		"$archive_memory_max" ] || return 1
-	[ "$(/bin/busybox cat "$archive_cgroup/cpu.max" 2>/dev/null)" = \
-		"$archive_cpu_max" ]
-}
-
-# Stop anything the timeout left behind before the App thaws. cgroup.kill is
-# the atomic path on this kernel; the PID loop is a fail-closed fallback for a
-# kernel that exposes the controllers but not that file.
-stop_workers() {
-	[ -d "$archive_cgroup" ] || return 0
-	worker_pids=$(/bin/busybox cat "$archive_cgroup/cgroup.procs" 2>/dev/null) ||
-		return 1
-	[ -n "$worker_pids" ] || return 0
-	if [ -f "$archive_cgroup/cgroup.kill" ]; then
-		printf '1\n' > "$archive_cgroup/cgroup.kill" 2>/dev/null || return 1
-	else
-		for worker_pid in $worker_pids; do
-			case $worker_pid in '' | *[!0-9]*) return 1 ;; esac
-			/bin/busybox kill -KILL "$worker_pid" 2>/dev/null || {
-				[ ! -d "/proc/$worker_pid" ] || return 1
-			}
-		done
-	fi
-	worker_wait=0
-	while [ "$worker_wait" -lt 5 ]; do
-		worker_pids=$(/bin/busybox cat "$archive_cgroup/cgroup.procs" \
-			2>/dev/null) || return 1
-		[ -n "$worker_pids" ] || return 0
-		worker_wait=$((worker_wait + 1))
-		/bin/busybox sleep 1
-	done
-	return 1
-}
-
-# The wrapper moves itself before exec, so su, podman-unshare, tar and every
-# descendant inherit the constrained cgroup without a launch race.
-run_constrained() {
-	/bin/busybox timeout -k 5 "$operation_timeout" /bin/busybox ash -c '
-		cgroup_path=$1
-		shift
-		printf "%s" "$$" > "$cgroup_path/cgroup.procs" || exit 125
-		exec "$@"
-	' ajo-backup "$archive_cgroup" "$@" 9>&-
-}
-
+# Every worker runs in app-boundary's backup leaf, under its memory, CPU and
+# process ceilings. The wrapper joins the leaf before exec, so su,
+# podman-unshare, tar and every descendant inherit it without a launch race.
+# The leaf is drained right after, still under the deployment lock that
+# serializes its use: a worker that may still run must never see its App thaw,
+# so a drain that fails stops the sweep and leaves the App frozen.
 run_bounded() {
-	if run_constrained "$@"; then
+	worker_live=yes
+	if /bin/busybox timeout -k 5 "$operation_timeout" /bin/busybox ash -c \
+		'"$0" backup "$$" || exit 125; exec "$@"' "$boundary" "$@" 9>&-
+	then
 		operation_status=0
 	else
 		operation_status=$?
 	fi
-	stop_workers || return 125
+	if ! drain; then
+		printf '[ajo] [error] backup-apps: cannot stop the backup worker\n' >&2
+		outcome failed worker_drain_failed
+		exit 1
+	fi
 	return "$operation_status"
 }
 
+drain() {
+	"$boundary" backup-finish "$$" 9>&- || return 1
+	worker_live=
+}
+
 release_freeze() {
-	[ "$frozen_app" = "$1" ] || return 0
-	thaw "$1" || return 1
+	[ -n "$frozen_app" ] || return 0
+	thaw "$frozen_app" || return 1
 	frozen_app=
 }
 
 # EXIT owns thaw. HUP/INT/TERM only choose the status and converge here. A
 # timeout kills the child, while a signal can interrupt the sweep itself; both
-# stop the cgroup worker before the freezer is released.
+# drain the backup worker before the freezer is released, and a drain that
+# fails keeps the App frozen.
 cleanup() {
 	cleanup_status=$?
 	trap - EXIT HUP INT TERM
 	set +e
-	if ! stop_workers; then
+	if [ -n "$worker_live" ] && ! drain; then
 		printf '[ajo] [error] backup-apps: cannot stop the backup worker\n' >&2
 		cleanup_status=1
-	fi
-	if [ -n "$frozen_app" ] && ! thaw "$frozen_app"; then
+	elif ! release_freeze; then
 		printf '[ajo] [error] backup-apps: %s did not thaw during cleanup\n' \
 			"$frozen_app" >&2
 		cleanup_status=1
 	fi
 	[ -z "$rows_file" ] || /bin/busybox rm -f -- "$rows_file"
 	[ -z "$apparent_file" ] || /bin/busybox rm -f -- "$apparent_file"
-	[ -z "$entries_file" ] || /bin/busybox rm -f -- "$entries_file"
 	[ -z "$archive_temp" ] || /bin/busybox rm -f -- "$archive_temp"
-	if [ -d "$archive_cgroup" ] && ! /bin/busybox rmdir "$archive_cgroup"; then
-		printf '[ajo] [error] backup-apps: cannot remove the backup cgroup\n' >&2
-		cleanup_status=1
-	fi
 	exit "$cleanup_status"
 }
 
@@ -193,7 +140,6 @@ trap 'exit 143' TERM
 
 rows_file=$(/bin/busybox mktemp) || exit 1
 apparent_file=$(/bin/busybox mktemp) || exit 1
-entries_file=$(/bin/busybox mktemp) || exit 1
 
 # Every holder of the deployment lock (deploys, lifecycle verbs, preview
 # retirement, an overlapping sweep) excludes the others. `command` keeps a
@@ -225,50 +171,24 @@ for partial_dir in "$backup_root"/*; do
 done
 exec 9>&-
 
-if ! "$boundary" floor backup; then
-	printf '[ajo] [error] backup-apps: host storage reserve is unavailable\n' >&2
-	outcome failed host_floor_low
-	exit 1
-fi
-
-# One du line of apparent bytes; sparse holes count.
+# apparent <path>: its apparent bytes, sparse holes included, from one du line.
+# The worker runs in this shell, never a subshell: the leaf's drain names it.
 apparent() {
-	: > "$apparent_file"
 	run_bounded /bin/busybox du -sxb "$1" > "$apparent_file" || return 1
-	/bin/busybox awk '
-		NR == 1 && $1 ~ /^[0-9]+$/ { value = $1 }
-		END { if (NR != 1 || value == "") exit 1; print value }
-	' "$apparent_file"
+	read -r apparent_value _ < "$apparent_file"
 }
 
 # The budget measures what the tar archives: the leaf without its spool.
 measure_leaf() {
-	: > "$entries_file"
-	apparent_bytes=$(apparent "$leaf") || return 1
+	apparent "$leaf" || return 1
+	apparent_bytes=$apparent_value
 	if [ -n "$spool" ]; then
-		spool_bytes=$(apparent "$spool") || return 1
-		apparent_bytes=$((apparent_bytes - spool_bytes))
+		apparent "$spool" || return 1
+		apparent_bytes=$((apparent_bytes - apparent_value))
 	fi
-	# One byte per entry, batched through find's `+` form: hostile path lengths
-	# and newlines never become output, and even a huge tree cannot amplify the
-	# counting scratch beyond its own entry count. An empty spool matches no path.
-	if ! run_bounded /bin/busybox find "$leaf" -xdev -path "$spool" -prune -o -exec \
-		/bin/busybox ash -c 'for entry do printf x; done' ajo-count '{}' + \
-		> "$entries_file"
-	then
-		return 1
-	fi
-	entries=$(/bin/busybox stat -c %s "$entries_file") || return 1
-	case $apparent_bytes in '' | *[!0-9]*) return 1 ;; esac
-	case $entries in '' | *[!0-9]*) return 1 ;; esac
 }
 
 [ -d "$data_root" ] || { outcome failed no_data_root; exit 1; }
-if ! prepare_archive_cgroup; then
-	printf '[ajo] [error] backup-apps: cannot constrain the backup worker\n' >&2
-	outcome failed worker_cgroup_failed
-	exit 1
-fi
 
 # One App at a time under the deployment lock: every other holder waits only
 # while this leaf is captured, so the App cannot change between the running
@@ -313,12 +233,10 @@ backup_leaf() {
 		thaw_leaf
 		return 1
 	fi
-	if [ "$apparent_bytes" -gt "$max_apparent_bytes" ] ||
-		[ "$entries" -gt "$max_entries" ]
-	then
-		printf '[ajo] [error] backup-apps: %s exceeds its backup budget (apparent_bytes=%s/%s entries=%s/%s)\n' \
-			"$app" "$apparent_bytes" "$max_apparent_bytes" \
-			"$entries" "$max_entries" >&2
+	# A measure that is not a number fails this test too: over budget.
+	if ! [ "$apparent_bytes" -le "$max_apparent_bytes" ] 2>/dev/null; then
+		printf '[ajo] [error] backup-apps: %s exceeds its backup budget (apparent_bytes=%s/%s)\n' \
+			"$app" "$apparent_bytes" "$max_apparent_bytes" >&2
 		thaw_leaf
 		return 1
 	fi
@@ -338,12 +256,10 @@ backup_leaf() {
 	then
 		return 1
 	fi
-	digest=$(/bin/busybox sha256sum "$archive_temp") || digest=
+	digest=$(/bin/busybox sha256sum "$archive_temp") || return 1
 	digest=${digest%% *}
-	case $digest in '' | *[!0-9a-f]*) digest=- ;; esac
-	bytes=$(/bin/busybox stat -c %s "$archive_temp" 2>/dev/null) || bytes=
-	if [ "$digest" = - ] || [ -z "$bytes" ] ||
-		! /bin/busybox mv -f -- "$archive_temp" "$archive" ||
+	bytes=$(/bin/busybox stat -c %s "$archive_temp") || return 1
+	if ! /bin/busybox mv -f -- "$archive_temp" "$archive" ||
 		! printf '%s  %s\n' "$digest" "${archive##*/}" > "$archive.sha256" ||
 		! /bin/busybox chown 1000:1000 "$archive.sha256"
 	then
@@ -370,7 +286,7 @@ backup_leaf() {
 
 # A thaw that did not land is an outage: stop the sweep and say so.
 thaw_leaf() {
-	release_freeze "$app" && return 0
+	release_freeze && return 0
 	printf '[ajo] [error] backup-apps: %s did not thaw\n' "$app" >&2
 	row "$app" "$taken" 0 - failed
 	outcome failed thaw_failed
@@ -402,12 +318,6 @@ for leaf in "$data_root"/*; do
 	fi
 	exec 9>&-
 done
-if ! stop_workers || ! /bin/busybox rmdir "$archive_cgroup"; then
-	printf '[ajo] [error] backup-apps: cannot retire the backup worker cgroup\n' >&2
-	outcome failed worker_cleanup_failed
-	exit 1
-fi
-archive_cgroup=
 if [ -n "$sweep_failed" ]; then
 	outcome failed leaf_backup_failed
 	exit 1

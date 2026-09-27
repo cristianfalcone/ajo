@@ -85,7 +85,7 @@ describe('what the parser refuses', () => {
 	})
 
 	// One dot at most, every segment a valid label — the same shape
-	// port-claim enforces where names are born.
+	// `port claim` enforces where names are born.
 	test('a dotted name is one environment deep, with clean segments', () => {
 		invalid(projection(['port\ta.b.blog\t8081']))
 		invalid(projection(['port\t.blog\t8081']))

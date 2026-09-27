@@ -38,7 +38,7 @@ case $cmd in
 			'rm -f preview.demo') : ;;
 			*) exit 97 ;;
 		esac ;;
-	port-release) [ "$*" = preview.demo ] ;;
+	port) [ "$*" = 'release preview.demo' ] ;;
 	acme-client)
 		for name do :; done
 		printf 'public challenge\n' > "$world/http-01-token"
@@ -68,7 +68,7 @@ mkdir -p "$work/bin" "$work/lib" "$work/run" "$work/var/lib/ajo-domains" \
 	"$work/var/lib/ajo-state/previews" "$work/etc/nginx/http.d" "$work/etc/nginx/ajo-guards" "$work/etc/ssl/ajo"
 chmod 0755 "$work/var/lib/ajo-ops/domains/results" "$work/var/lib/ajo-state/domains"
 for cmd in busybox podman nginx acme-client; do ln -s "$work/mock" "$work/bin/$cmd"; done
-ln -s "$work/mock" "$work/lib/port-release"
+ln -s "$work/mock" "$work/lib/port"
 PATH=$work/bin:$PATH; export PATH
 # Programs source lib.sh by that name; the others drop their extension.
 for program in lib.sh domain app-domain app-vhost renew-cert preview-sweep; do
@@ -161,7 +161,7 @@ fi
 [ -f "$work/etc/nginx/http.d/30-app-preview.demo.conf" ] || fail 'a failed listing removed the preview route'
 grep -Fqx "port$(printf '\t')preview.demo$(printf '\t')8082" "$work/var/lib/ajo-state/ports/ports.tsv" ||
 	fail 'a failed listing dropped the port claim'
-! grep -Eq '^listing-fails (rm|port-release)$' "$work/calls" || fail 'a failed listing began retirement'
+! grep -Eq '^listing-fails (rm|port)$' "$work/calls" || fail 'a failed listing began retirement'
 cmp -s "$previews" "$work/previews.before" ||
 	fail 'a failed listing replaced the last previews projection'
 printf 'PASS: a failed image listing retires nothing and keeps the last projection\n'

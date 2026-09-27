@@ -12,6 +12,8 @@ export LC_ALL PATH
 state_path=/var/lib/ajo-state/security/security.tsv
 installed_db=/lib/apk/db/installed
 tab=$(printf '\t')
+# shellcheck source=lib.sh
+. /usr/local/libexec/ajo/lib.sh
 work=
 changed=false
 
@@ -33,102 +35,27 @@ cleanup() {
 }
 trap cleanup EXIT
 
-valid_package() {
-	case $1 in
-		'' | -* | *[!a-z0-9._+-]*) return 1 ;;
-		*) return 0 ;;
-	esac
-}
-valid_version() {
-	version_value=$1
-	case $version_value in
-		'' | [!A-Za-z0-9]* | *[!A-Za-z0-9._-]*) return 1 ;;
-	esac
-	version_base=${version_value%-r*}
-	version_revision=${version_value##*-r}
-	[ "$version_base" != "$version_value" ] || return 1
-	case $version_base in
-		'' | [!A-Za-z0-9]* | *[!A-Za-z0-9._-]* | *[._-]) return 1 ;;
-	esac
-	case $version_revision in
-		'' | *[!0-9]*) return 1 ;;
-		*) return 0 ;;
-	esac
-}
 compare() {
 	comparison=$(apk version -t "$1" "$2") ||
 		fail 'cannot compare package versions'
 	case $comparison in '<' | '=' | '>') ;; *) fail 'invalid version comparison' ;; esac
 }
 read_installed() {
-	/bin/busybox awk '
-		function emit() {
-			if (pkg == "" || ver == "") { bad = 1; return }
-			print pkg "\t" ver "\t" (org == "" ? pkg : org)
-			pkg = ""; ver = ""; org = ""
-		}
-		/^P:/ { pkg = substr($0, 3) }
-		/^V:/ { ver = substr($0, 3) }
-		/^o:/ { org = substr($0, 3) }
-		/^$/ { if (pkg != "" || ver != "") emit() }
-		END {
-			if (pkg != "" || ver != "") emit()
-			exit bad ? 1 : 0
-		}
-	' "$installed_db" > "$1" || fail 'cannot read the installed database'
+	installed_packages "$installed_db" > "$1" || fail 'cannot read the installed database'
 	[ -s "$1" ] || fail 'the installed database yielded nothing'
 }
 
-[ -e "$state_path" ] || fail "security projection is missing: $state_path"
-[ -f "$state_path" ] && [ ! -L "$state_path" ] ||
-	fail "security projection is not a regular file: $state_path"
-[ -r "$state_path" ] || fail "security projection is unreadable: $state_path"
-exec 3< "$state_path" || fail "security projection is unreadable: $state_path"
-IFS= read -r projection_schema <&3 || fail 'security projection has no schema row'
-expected_schema=$(printf 'schema\tajo.security.state/v1')
-[ "$projection_schema" = "$expected_schema" ] || fail 'security projection schema is invalid'
+[ -f "$state_path" ] || fail "security projection is missing: $state_path"
 work=$(/bin/busybox mktemp -d /tmp/ajo-security-update.XXXXXX) ||
 	fail 'cannot create a workspace'
-: > "$work/findings"
-line_number=1
-while IFS= read -r projection_row <&3 || [ -n "$projection_row" ]; do
-	line_number=$((line_number + 1))
-	case $line_number in
-		2)
-			case $projection_row in
-				generated"$tab"*) generated=${projection_row#*"$tab"} ;;
-				*) fail 'security projection row 2 is not generated' ;;
-			esac
-			case $generated in '' | *[!0-9]*) fail 'security projection generated value is invalid' ;; esac
-			[ "$generated" -gt 0 ] || fail 'security projection generated value is invalid'
-			;;
-		3)
-			case $projection_row in
-				result"$tab"*) projection_result=${projection_row#*"$tab"} ;;
-				*) fail 'security projection row 3 is not result' ;;
-			esac
-			[ "$projection_result" = ready ] || fail 'security projection result is not ready'
-			;;
-		4)
-			[ "$projection_row" = "reason$tab" ] || fail 'security projection reason row is invalid'
-			;;
-		*)
-			# Preserve empty TSV fields instead of collapsing IFS whitespace.
-			/bin/busybox printf '%s\n' "$projection_row" |
-				/bin/busybox awk -F '\t' 'NF != 5 || $1 != "finding" || $2 == "" || $3 == "" || $4 == "" || $5 == "" { exit 1 }' ||
-				fail "security projection finding row $line_number is malformed"
-			IFS="$tab" read -r _kind origin installed fixed _advisory <<EOF
-$projection_row
-EOF
-			valid_package "$origin" || fail 'security projection has an invalid package'
-			valid_version "$fixed" || fail 'security projection has an invalid fixed version'
-			/bin/busybox printf '%s\t%s\n' "$origin" "$fixed" >> "$work/findings" ||
-				fail 'cannot stage the fix set'
-			;;
-	esac
-done
-exec 3<&-
-[ "$line_number" -ge 4 ] || fail 'security projection is truncated'
+# security-check validated each fixed version before it published this
+# root-owned projection; only a ready record of this schema is acted on.
+/bin/busybox awk -F '\t' '
+	NR == 1 && $0 != "schema\tajo.security.state/v1" { exit 1 }
+	NR == 3 && $0 != "result\tready" { exit 1 }
+	$1 == "finding" { print $2 "\t" $4 }
+	END { if (NR < 4) exit 1 }
+' "$state_path" > "$work/findings" || fail 'security projection is not a ready record'
 if [ ! -s "$work/findings" ]; then
 	printf 'no_findings\n'
 	exit 0
@@ -159,9 +86,6 @@ while IFS="$tab" read -r package installed origin; do
 		fi
 	done < "$work/findings"
 	[ -n "$fixed" ] || continue
-	if ! valid_package "$package" || ! valid_version "$installed"; then
-		fail 'invalid installed package metadata'
-	fi
 	compare "$installed" "$fixed"
 	if [ "$comparison" = '<' ]; then
 		applied_count=$((applied_count + 1))

@@ -35,7 +35,7 @@ const Name = object({
 const Subject = object({
 	team: identifier,
 	// The subject an admin claims here is always an App: the bare base name,
-	// the same grammar port-claim mints, one label with interior hyphens.
+	// the same grammar `port claim` mints, one label with interior hyphens.
 	app: pipe(string(), trim(), maxLength(32)),
 })
 

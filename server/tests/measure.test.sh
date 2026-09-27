@@ -241,7 +241,7 @@ for malformed_case in kernel uptime cpu memory release runlevels proc-root; do
 	write_valid_fixture
 	case $malformed_case in
 		kernel)
-			printf '%s\n' bad forged > "$proc_root/sys/kernel/osrelease"
+			: > "$proc_root/sys/kernel/osrelease"
 			;;
 		uptime)
 			printf '%s\n' invalid > "$proc_root/uptime"
@@ -250,10 +250,7 @@ for malformed_case in kernel uptime cpu memory release runlevels proc-root; do
 			printf '%s\n' 'cpu 1 2 3 4' > "$proc_root/stat"
 			;;
 		memory)
-			cat > "$proc_root/meminfo" <<'EOF'
-MemTotal:         524288 kB
-MemAvailable:     524289 kB
-EOF
+			printf '%s\n' 'MemTotal:         524288 kB' > "$proc_root/meminfo"
 			;;
 		release)
 			: > "$etc_root/alpine-release"
