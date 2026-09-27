@@ -50,69 +50,58 @@ the host's own certificate has no App owner. A custom certificate or incident
 requires an active registry row whose domain and visible App match exactly.
 Pending registrations, prefixes and guessed suffixes grant no certificate access.
 
-Domain configuration requires a browser session with global `config:manage`
-and CSRF protection. Like every page route, it ignores Bearer credentials;
-`apps:deploy` grants no domain configuration authority. Authorized loaders read
-only the selected, tuple-bound private receipt; TXT challenges never enter shared
+Domain and App secret configuration require an Owner browser session with
+global `config:manage` and CSRF protection. Like every page route, they ignore
+Bearer credentials; `apps:deploy` grants neither. Authorized loaders read only
+the selected, tuple-bound private receipt; TXT challenges never enter shared
 projections or App-scoped payloads. The host retains registry/TLS authority and
-checks the operator env-file and running container origin. The admin neither
-reads nor changes environment values.
+checks the operator env-file and running container origin. Secret values are
+absent from loader data, receipts, URLs, logs, the admin database and
+projections; password fields are cleared before dispatch is awaited.
 
-The credential contract is integrated through published packages. The bearer
-upload receiver requires a canonical App scope even for an Owner. Each upload
-is bound to its originating account and token, and PUT refreshes authentication
-and current permission after awaiting its bounded body. A separate token for
-the same account cannot inspect, append to or cancel that upload.
-
-The receiver reserves the declared size, bounds per-account/global retention
-and concurrent readers, and keeps a free-space reserve. Exclusive private
-chunks are synchronized before their offsets commit. Recovery reconciles
-metadata with stored files; deletion does not release its reservation until
-file cleanup succeeds. Account/token deletion cannot cascade away file ownership
-metadata. Unknown spool entries fail closed and are preserved. Expiry is checked
-on requests; cleanup is not a scheduled deadline. See the
-[upload contract](../packages/admin/README.md#upload-receiver) for exact limits.
+The bearer upload receiver requires a canonical App scope even for an Owner.
+Each upload is bound to its originating account and token, and PUT refreshes
+authentication and current permission after awaiting its bounded body. A
+separate token for the same account cannot inspect, append to or cancel that
+upload. The receiver bounds reservations, retention, concurrent readers and a
+free-space reserve; its [upload contract](../packages/admin/README.md#upload-receiver)
+owns the numbers. Chunks are exclusive, private and synchronized before their
+offsets commit. Deletion does not release a reservation until file cleanup
+succeeds, account or token deletion cannot cascade away file ownership
+metadata, and unknown spool entries fail closed and are preserved.
 
 The CLI reads an App-scoped credential from a bounded private file outside its
 Podman build context. It sends it only in the Authorization header to the chosen
-HTTPS origin, verifies TLS and refuses redirects. An ambiguous reservation is
-not recreated automatically. Once deployment submission is attempted, an
-unconfirmed result preserves its upload and recovery ID; `--resume` observes the
-same receipt without submitting host work. Only a validated terminal receipt
-permits source cleanup or a success report.
+HTTPS origin, verifies TLS and refuses redirects. Once deployment submission is
+attempted, an unconfirmed result preserves its upload and recovery ID. Only a
+validated terminal receipt permits source cleanup or a success report.
 
-Submission refuses protected targets and full receipt quotas before it reads the source, then verifies the stored upload's SHA-256; a verified upload still requires OCI validation and deployment.
-Submission freezes its target, length, digest and deadline in a durable intent
-before writing a closed typed FIFO request. The same originating credential and
-current App grant are required on explicit retries, with authentication reloaded
-immediately before dispatch. Submitted and running intents pin their source;
-maintenance releases that pin only after persisting a valid terminal host result.
-Account or credential deletion does not erase an unresolved intent.
+Submission refuses protected targets and full receipt quotas before it reads the
+source, verifies the stored upload's SHA-256 and freezes its target, length,
+digest and deadline in a durable intent before writing a closed typed FIFO
+request. Explicit retries require the same originating credential and current
+App grant, with authentication reloaded immediately before dispatch. Submitted
+and running intents pin their source until a valid terminal host result is
+persisted; account or credential deletion does not erase an unresolved intent.
 
-The host copies only fixed, generated chunk paths through the rootless mapping,
-checks their ownership, type, length and complete digest, then loads them in an
-isolated image store. An SSH archive takes the same path after the same 128 MiB
-bound. Either way the host accepts one linux/amd64 image running as 1000:1000
-and exports that immutable image with only the requested target/version reference.
-Only that normalized archive enters the shared store. Import never runs the
-image entrypoint. Normalization and shared loading execute inside a root-owned
-cgroup capped at 256 MiB, half a CPU and 128 processes; their private workspace
-has a 512 MiB / 16,384-inode project quota. The external supervisor drains the
-cgroup before cleanup or further work.
+The host copies only fixed, generated chunk paths through the rootless mapping
+and checks their ownership, type, length and complete digest; an SSH archive
+takes the same path. Either way the host accepts one linux/amd64 image running
+as 1000:1000 and exports it with only the requested target/version reference
+into the shared store. Import never runs the image entrypoint. Normalization and
+shared loading run inside a root-owned cgroup with a private quota-bound
+workspace, and the supervisor drains the cgroup before cleanup or further work.
 
 App-scoped deployment cannot replace admin, the host-port App or an App holding
 operations/backup mounts. The operator's trusted SSH path retains its platform
-capabilities. Both paths use the same image checks, journal, replacement and
-readiness logic.
-A capability applies only to the image it was asserted for: rollback relaunches
-the previous image with the operations capability its own container held, and
-stored-version activation refuses an App holding operations or backup mounts.
-The backup capability is not asserted or restored by this path.
-Request receipts stay outside shared App projections: only the operations
-mount reads their one read-only leaf, never the journals, snapshots or private
-configuration beside it. The
-[roadmap](roadmap.md#deployment-for-external-developers) records local integrated
-deployment acceptance and the remaining deployed consumer verification.
+capabilities; both paths use the same image checks, journal, replacement and
+readiness logic. A capability applies only to the image it was asserted for:
+rollback relaunches the previous image with the operations capability its own
+container held, stored-version activation refuses an App holding operations
+or backup mounts, and no deployment path asserts the backup capability. Request
+receipts stay outside shared App projections: only the operations mount reads
+their one read-only leaf, never the journals, snapshots or private
+configuration beside it.
 
 ## Build and boot invariants
 
@@ -168,8 +157,3 @@ production support commitment.
 The [roadmap](roadmap.md#planned-work) distinguishes implemented
 mechanisms from product evidence that remains open. Local tests do not close
 those operational requirements.
-
-
-## App secret non-disclosure
-
-App configuration requires Owner `config:manage`, a browser session, and CSRF. Bearer credentials never authenticate it. Secret values are absent from loader data, receipts, URLs, logs, the admin database, and projections; password fields are cleared before awaiting dispatch.

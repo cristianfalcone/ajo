@@ -685,7 +685,7 @@ done
 grep -Fqx 'permit nopass ajo-ops as root' "$guest_root/etc/doas.conf" ||
 	fail 'sealed image operator doas rule is invalid'
 
-# The refusal half of floor row B6, baked because it names no hostname.
+# Ingress budgets and the default refusal are baked; they name no hostname.
 grep -Fqx 'worker_rlimit_nofile 2048;' "$guest_root/etc/nginx/nginx.conf" ||
 	fail 'nginx has no explicit worker FD budget'
 grep -Eq '^[[:space:]]*worker_connections 1024;$' \
@@ -929,7 +929,7 @@ grep -Fqx "$(printf 'status\tfailed')" "$ops_published" ||
 grep -Fqx "$(printf 'detail\toutcome_missing')" "$ops_published" ||
 	fail 'an empty security update outcome was not refused by name'
 
-# Domain requests cross the root boundary before the legacy deployment lock.
+# Domain requests cross the root boundary before the deployment lock.
 request_line=$(printf 'ajo.domain.request/v1\tdomain-add\tadd\tdemo\tproduct.test')
 run_ops_update "$request_line"
 assert_ops_calls 'app-deploy recover startup' 'doas /usr/local/libexec/ajo/app-domain recover' \

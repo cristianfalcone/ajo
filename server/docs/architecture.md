@@ -18,7 +18,7 @@ artifacts run under ajo-engine in rootless containers.
 | [packages/admin](../packages/admin/README.md) | Administration App |
 | [packages/admin-host](../packages/admin-host/README.md) | Admin host capability adapter |
 | [packages/ajo-kit-server](../packages/ajo-kit-server/README.md) | App deployment |
-| [packages/backup](../packages/backup/README.md) | Encrypted backup workload |
+| [packages/backup](../packages/backup/README.md) | The bkp coordinator |
 | [.oci](../.oci) | Engine base and App container build contexts |
 | [canary](../canary) | Receipt-based cleanup and verification for live test sessions |
 | [tests](../tests) | Shell contracts and the image boot harness |
@@ -117,67 +117,36 @@ limits, maintain system configuration or apply security fixes. Rootless does
 not make the admin unprivileged: its platform mounts and operations capability
 are broader than a normal tenant's.
 
-## Custom domain ownership
+## Domains and App secrets
 
 [app-domain.sh](../src/guest/app-domain.sh) owns up to eight exact custom domains
-per production App, in addition to its generated `https://<app>.<host>` address.
-The private root registry is `/var/lib/ajo-domains/state.json`; it admits at most
-152 globally unique registrations. A one-hour TXT challenge under `_ajo.<domain>`
-establishes ownership before routing or issuance. The complete first TXT string
-must contain `ajo-domain=<challenge>`; splitting the proof across strings is not
-supported. DNS owner comparison ignores case; proof comparison is exact. The
-entire host/generated namespace, previews and platform workloads are reserved.
+per production App beside its generated `https://<app>.<host>` address, in the
+private root registry `/var/lib/ajo-domains/state.json` (at most 152
+registrations per host). A one-hour TXT challenge under `_ajo.<domain>` proves
+ownership before routing or issuance. The launcher mounts the App's root-owned
+origin directory read-only at `/ajo/origin` and sets
+`AJO_ORIGINS_FILE=/ajo/origin/origins.json`; the bounded `ajo.origins/v1`
+manifest lists the generated address and verified aliases, the canonical
+`APP_URL` included. The runtime admits the request Host against that manifest,
+browser writes must match the current address, forwarded headers do not widen
+it, and cookies and passkey scope stay with `APP_URL`. Activation checks the
+root-written manifest against the expected document and the running
+container's `APP_URL`, `AJO_ORIGINS_FILE` and read-only mount, then renders the
+alias route; the host does not probe the runtime. Domain writes hold the deployment lock before the ingress
+lock and keep an undo record until reload and durable commit; boot and the next
+mutation reconcile interrupted work. Verified ownership survives App
+replacement, and renewal uses the port registry, so an absent container does
+not withdraw TLS.
 
-Every address retains its URL. The launcher preserves an operator-configured
-`APP_URL`, using the generated address only when no value is configured. It
-mounts the App's root-owned origin directory read-only at `/ajo/origin` and sets
-`AJO_ORIGINS_FILE=/ajo/origin/origins.json`. The bounded `ajo.origins/v1` manifest
-contains the generated address and verified aliases, including the canonical
-`APP_URL`. The deployment plugin declares this runtime capability; ordinary kit
-Apps without that plugin do not acquire a filesystem dependency on it.
-
-The runtime admits the direct Host against this manifest before serving routes
-or assets. Browser writes must match the current address, so admitting two aliases
-does not allow cross-alias CSRF. Forwarded headers do not expand the allowlist.
-The canonical helper remains based on `APP_URL`; cookies and passkey relying-party
-scope are not broadened by adding a domain.
-
-Domain writes hold the deployment lock before the ingress lock. A fixed undo
-record retains the registry, that domain's HTTP block, origin manifest, shared
-TLS/ACME configuration and certificate/key until validation, reload and durable
-commit finish. Each custom HTTP block is named by the domain digest. Boot and subsequent
-mutations reconcile interrupted work. Verified ownership survives App replacement;
-renewal uses the persistent port registry, so an absent container does not withdraw
-TLS. Public active state also checks the running origin configuration, routing
-and material. Activation stores the origin manifest, compares that root-written
-file with the expected document and the running container's `APP_URL`,
-`AJO_ORIGINS_FILE` and read-only mount, then renders the alias route. The host
-does not probe the runtime; Host admission belongs to the runtime. Changes made
-outside the supported host flows can leave recorded state stale.
-
-The separate `ajo.domain.request/v1` FIFO schema accepts add, check and remove.
-Per-ID receipts and pending TXT challenges cross only the read-only `--ops`
-receipts leaf at `/ajo/ops/results`. The shared `ajo.domains.state/v1` projection maps App to
-domain and active/detail without challenges. Removal retains sibling aliases and
-refuses the persisted or running canonical origin even when the App is stopped.
-No domain operation edits environment values, creates provider DNS records or
-adds an automatic www alias.
-
-The [Domains tab](../packages/admin/README.md#production-domains) is within each
-App's settings beside Secrets. It requires a browser session and global
-`config:manage`, with CSRF protection; like every page route, it ignores Bearer
-credentials. Reads, writes and private receipt lookup bind the exact
-route App. App-scoped certificate rows and incidents admit a custom name only
-through an active exact association. A domain link requires both active host
-state and its exact successful certificate row.
-
-Domains and App Secrets share the host operations boundary: session-authorized
-admin actions submit immutable requests; host-owned state and correlated receipts
-are the source of truth; public projections contain only names and status. Values
-and TXT challenges stay out of public state. Domains bind one exact App, origin,
-route and certificate. Secrets replace the App environment without exposing
-values. The [roadmap](roadmap.md) owns acceptance status and remaining deployment
-coverage.
+Domains and App secrets share the host operations boundary: session-authorized
+admin actions submit immutable requests, host-owned state and correlated
+receipts are the source of truth, and public projections contain only names and
+status. A Secrets submission is a patch: one exclusive mode-0600 request under
+`/ajo/ops/config/requests` names the values to set and the names to remove, and
+names it omits are kept. The FIFO carries only the schema, attempt ID and
+target; host journals apply or recover the change. [Security](security.md)
+states who may configure either, the [admin](../packages/admin/README.md) owns
+their screens and [Operations](operations.md) the operator steps.
 
 ## App runtime and code ownership
 
@@ -189,39 +158,29 @@ admin-host resolves to runtime:app, runtime:fs and runtime:ipc in engine builds,
 and to a Node adapter for development/tests. Its separate package supports
 conditional exports; it is bundled into the admin, not deployed separately.
 
-The admin virtual host streams `/api/uploads` request bodies through nginx with
-a 512 KiB body limit. HTTP and TLS share the same location fragment; ordinary
-App virtual hosts keep their own ingress policy.
-
-The admin upload receiver owns SQLite reservations and immutable chunks under
-its existing data root. A request authenticates an App-scoped bearer, reserves
-the complete size and writes bounded chunks. Recovery and deletion retain ownership
-metadata until files are reconciled. A separate deploy endpoint verifies the
-ordered SHA-256 of the stored chunks, then records the immutable intent and sends
-a typed FIFO request; it never receives a Podman socket. Pending intents pin their source until a validated
-private host receipt establishes a terminal result.
-
-The operator-owned app-deploy supervisor shares one replacement path with SSH:
-a private durable journal, global mutation lock, versioning, HTTP readiness and
-immutable-image rollback. app-import copies the mapped admin chunks or the SSH
-archive into a project-quota workspace, verifies their digest and normalizes a
-single OCI image in a separate Podman store. Both normalization and
-shared-store loading cross a root-owned import cgroup before parsing; the
-supervisor drains descendants before continuing. Receipts are mounted only for
-operations-capable Apps and never enter the ordinary shared state projection.
-This preserves the existing trusted-owner model; it does not establish hostile
-multitenancy.
-
-Backup is a separate workload. It needs access to all App databases and a
-private signing/spool directory. Keeping those capabilities outside the HTTP
-admin also lets capture continue when the admin is redeployed.
+Token deployments reach the admin's
+[upload receiver](../packages/admin/README.md#upload-receiver), which stores
+bounded chunks under its data root and, after verifying their SHA-256, records
+an immutable intent and sends a typed FIFO request; it never receives a Podman
+socket. The operator-owned app-deploy supervisor shares one replacement path
+with SSH: a private durable journal, global mutation lock, versioning, HTTP
+readiness and immutable-image rollback. app-import copies the mapped admin
+chunks or the SSH archive into a project-quota workspace, verifies their digest
+and normalizes a single OCI image in a separate Podman store; normalization and
+shared-store loading run inside a root-owned import cgroup that the supervisor
+drains before continuing. This preserves the trusted-owner model; it does not
+establish hostile multitenancy.
 
 ## Backup layers
 
+Backup is a separate workload. The bkp coordinator needs access to all App
+databases and a private signing/spool directory; keeping those capabilities
+outside the HTTP admin also lets capture continue when the admin is redeployed.
+
 | Layer | Purpose | Evidence it provides |
 | --- | --- | --- |
-| Host backup-apps/app-restore | Local App-data recovery | Verified local archives and restore path |
-| Backup coordinator | SQLite snapshots/deltas, encryption and remote upload | Remote readback of immutable units |
+| Host backup-apps/app-restore | Local App-data archives and restoration for every App, the admin included | Verified local archives and restore path |
+| bkp coordinator | SQLite snapshots/deltas, encryption and remote upload | Remote readback of immutable units |
 
 A local archive is not off-host protection. Remote readback is not proof of a
 successful restore. The [roadmap](roadmap.md#backup-completion) records the
@@ -229,19 +188,3 @@ remaining end-to-end recovery and operational acceptance work.
 
 See [Security](security.md) for the privilege model and
 [Operations](operations.md) for actual operator commands.
-
-
-## App secret replacement
-
-The App Secrets route requires an Owner browser session with global
-`config:manage` and CSRF protection. Like every page route, it ignores Bearer
-credentials. `APP_URL` remains part
-of the Domains and deployment workflow.
-
-A submission replaces the complete desired App environment. The admin creates
-one exclusive mode-0600 canonical request under
-`/ajo/ops/config/requests`; names omitted from that request are removed. The
-operations FIFO carries only the schema, attempt ID and target. Host-owned
-journals apply or recover the replacement and publish its receipt. Read-only
-views and selected receipts contain names, revision and status,
-never values or digests. Route SSE tracks `app-config:<target>`.

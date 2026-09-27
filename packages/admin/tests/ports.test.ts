@@ -151,8 +151,7 @@ describe('the public-name rule the URLs ride', () => {
 describe('the link goes live only when the name serves', () => {
 	// The certs projection is the host's own word for the last mile: vhost
 	// rendered, certificate issued. Until it speaks for a name, the URL is
-	// words, not a door — the deploy window used to hand out links to
-	// nothing (live 2026-08-10).
+	// words, not a door.
 	const certsOf = (rows: { name: string; status: 'ok' | 'failed'; detail: string }[]): CertsRecord => ({
 		kind: 'ok',
 		record: { generated: 1754500000, result: 'ready', reason: '', rows },

@@ -45,6 +45,27 @@ Container contexts live under [.oci](../.oci). Staged binaries, certificates
 and App bytecode are generated inputs and are ignored by Git.
 See [Operations](operations.md) before assembling or deploying those contexts.
 
+### Deployment plugin
+
+In [ajo-kit-server](../packages/ajo-kit-server), `src/commands.ts` owns CLI
+planning and branch selection, `src/upload.ts` the HTTPS upload and receipt
+flow, and `deploy.sh` the SSH transport. The host's `src/guest/app-deploy.sh`
+and `src/guest/app-launch.sh` own replacement, readiness and runtime hardening;
+the client does not duplicate their runtime flags.
+
+~~~sh
+pnpm --filter ajo-kit-server typecheck
+pnpm --filter ajo-kit-server test
+~~~
+
+Pack it with pnpm. The prepack build compiles `src/` into `dist/`, and the root
+packing adapter ([.pnpmfile.cjs](../.pnpmfile.cjs)) points the packed
+`kit.commands` at `dist/commands.js`, so the tarball needs no TypeScript loading
+from `node_modules`. Workspace command registration keeps using source, checked
+for Node-compatible erasable syntax. The tarball contains the compiled CLI and
+`deploy.sh`; it does not include a HostImage, the admin, the engine or the
+compiler.
+
 ## Alpine builder
 
 Provision the tools required by the build's preflight on a dedicated disposable

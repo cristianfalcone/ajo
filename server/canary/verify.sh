@@ -1,23 +1,10 @@
 #!/bin/sh
-# Read-only. Proves a canary session left nothing behind, and that it took
-# nothing away.
-#
-#   sh verify.sh <receipt> [protected-file]
-#
-# This is a SEPARATE pass from cleanup.sh on purpose: a delete that silently did
-# nothing is indistinguishable from a delete that worked, unless something looks
-# afterwards.
-#
-# The assertion that matters is "nothing of this session survives", not "my ID
-# is gone": a retried create can leave a second resource whose ID never reached
-# the receipt. Droplets are found by the session tag and by the session mark in
-# their names, other resources by the mark in their listing, and DNS by every
-# name the receipt declared.
-#
-# The protected file is the other half: a canary that deleted a production
-# Droplet would also report a clean account. Its rows are `kind<TAB>id` and
-# every one of them must still exist. Keep that file with the account
-# snapshots, not here.
+# sh verify.sh <receipt> [protected-file]
+# Read-only, independent of cleanup.sh: nothing of the receipt's session survives,
+# and every protected resource still exists.
+# Survivors are found by session, not by recorded ID: Droplets by the session tag
+# and mark, other resources by the mark, DNS by every name the receipt declared.
+# Protected rows are `kind<TAB>id`; the file stays in private operator state.
 set -u
 
 receipt=${1:?usage: verify.sh <receipt> [protected-file]}
@@ -99,10 +86,7 @@ if [ -n "$protected" ]; then
 		exit 1
 	fi
 	printf '[ajo] everything below had to survive the canary:\n'
-	# The `|| [ -n "$protected_kind" ]` is not decoration: without it a last row
-	# written with no trailing newline is read into the variables and then
-	# silently dropped. What gets dropped here is a production resource, and the
-	# canary that destroyed it is reported as clean.
+	# A last row without a trailing newline is still checked.
 	while IFS='	' read -r protected_kind protected_id ||
 		[ -n "$protected_kind" ]
 	do
@@ -121,8 +105,7 @@ if [ -n "$protected" ]; then
 				fi
 				;;
 			reserved-ip)
-				# An unassigned reserved IP starts billing, so losing the
-				# assignment costs money even though the address survives.
+				# An unassigned reserved IP bills, so its assignment must survive too.
 				if ! reserved=$(doctl compute reserved-ip list --format IP,DropletID --no-header 2>/dev/null); then
 					err "cannot list reserved IPs to check $protected_id"
 				elif printf '%s\n' "$reserved" |

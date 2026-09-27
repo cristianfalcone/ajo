@@ -79,8 +79,8 @@ const People: Stateful<PageArgs<Data>> = function* (args) {
 		// The empty navigation frame is a skeleton, not a flash of zero
 		// accounts pretending nobody exists. `!data` alone, deliberately:
 		// hydration and navigation both pass frames where loading already
-		// reads false while no payload has landed — seen live 2026-08-06 —
-		// and an absent payload is never a report the host made.
+		// reads false while no payload has landed, and an absent payload is
+		// never a report the host made.
 		if (!args.data) {
 			yield (
 				<main class="mx-auto flex max-w-6xl flex-col gap-6 px-6 py-8" aria-busy="true">

@@ -19,23 +19,12 @@ boot_settle_seconds=2
 metadata_hostname=ajo-server
 metadata_authorized_key_count=1
 metadata_requests_union=
-# Floor row B6 needs the harness to speak HTTP to the guest, which it never had
-# to before: every other assertion reads the serial console. Loopback only, so
-# nothing outside this machine can reach a booted test guest.
+# Guest forwards bind loopback only, so nothing outside this machine reaches a
+# booted test guest. HTTP ingress:
 ingress_port=18080
-# A command channel to the running guest. Every other assertion reads the serial
-# console after the fact, which is enough for what a boot prints and useless for
-# what it would do: the renewal wrapper has only ever been checked as source
-# text, and a wrapper is exactly the kind of thing reading cannot judge.
-#
-# The key is the same Owner key the IMDS fixture hands the guest, so using it is
-# also the first demonstration that key-only SSH access actually works, rather
-# than that sshd_config contains the right directives.
+# SSH commands on the running guest, with the Owner key the IMDS fixture supplies:
 command_port=18022
-# The third forward, and the only one that carries TLS. Nothing answers on it for
-# most of the suite: :443 is the baked refusal until a certificate exists, so this
-# is idle except for the one assertion that drives the renewal wrapper's success
-# branch and then asks what the guest actually serves.
+# TLS, refused by the baked default server until a certificate exists:
 tls_port=18443
 boot_live_hook=
 # Declared here because the assertion that reads it on failure runs whether or
@@ -473,12 +462,9 @@ assert_access_result() {
 	fi
 }
 
-# Floor row B6: a tenant must not reach IMDS. The rule lives in the kernel and
-# this harness only reads the serial console, so the console line is the
-# observable. It must appear on EVERY boot that reached access-ready, ready or
-# degraded after access: Owner access means Apps can exist, and the seal is
-# re-applied each time. It drops only uid 1000, because ajo-first-boot re-reads
-# IMDS as root on every boot; a host-wide version once bricked the second boot.
+# A tenant must not reach IMDS. Every boot that reached access-ready prints the
+# seal on the console, right after access. It drops only uid 1000, because first
+# boot re-reads IMDS as root on every boot.
 assert_metadata_sealed() {
 	seal_label=$1
 	seal_log=$2
@@ -515,9 +501,8 @@ assert_metadata_sealed() {
 	fi
 }
 
-# The other half of B6: a boot that degraded before access-ready never installed
-# Owner access, so it has no tenant and nothing to seal. A boot that reached
-# access-ready is judged by assert_metadata_sealed instead.
+# A boot that degraded before access-ready has no Owner access, no tenant and
+# nothing to seal.
 assert_metadata_not_sealed() {
 	unsealed_label=$1
 	unsealed_log=$2
@@ -529,17 +514,9 @@ assert_metadata_not_sealed() {
 	fi
 }
 
-# Floor row B6: an unknown Host and a direct-IP request must not select an App.
-#
-# The three cases go over :80 deliberately. With a 443 default server in place, a
-# request to https://<ip>/ fails in the TLS layer on SNI before nginx ever looks
-# at the Host header -- so a test that only checked "443 by IP fails" would pass
-# for the wrong reason, and would keep passing if someone deleted the default
-# server entirely.
-#
-# 444 closes the connection with no response line at all, so the client reports a
-# transport failure rather than a status. That difference IS the assertion: the
-# named vhost answers, everything else says nothing.
+# An unknown Host and a direct-IP request must not select an App. The cases go
+# over :80, where nginx judges the Host header (on :443 SNI refuses first); 444
+# answers with no status line, so only the named vhost produces a response.
 ingress_request() {
 	request_host=$1
 	request_output=$2
@@ -808,10 +785,8 @@ assert_restore_confined() {
 	esac
 }
 
-# And the other half of B4: root stays shut, and the only method the server will
-# entertain is a key. The refusal line ssh prints carries the method list the
-# server itself advertised, which is why this asks for a denial rather than
-# merely failing to log in -- a client that never tries proves nothing.
+# Root stays shut and the server offers only key authentication; the denial line
+# carries the method list the server advertised.
 assert_ssh_offers_keys_only() {
 	refusal_label=$1
 	root_attempt=$(guest_ssh -i "$owner_key" root@127.0.0.1 'printf AJO-ROOT')
@@ -1090,8 +1065,7 @@ assert_foreign_tls_discarded() {
 		*"$metadata_hostname.key"*) ;;
 		*) die "$discard_label discarded its own private key: $remaining" ;;
 	esac
-	# The tenant case the 2026-08-10 live reboot proved: material named
-	# strictly UNDER this host is not foreign and must survive the boot.
+	# Material named strictly under this host belongs to a tenant and survives.
 	case $remaining in
 		*"demo.$metadata_hostname.pem"*) ;;
 		*) die "$discard_label discarded a tenant certificate: $remaining" ;;
@@ -1377,26 +1351,16 @@ EOF
 			;;
 	esac
 
-	# And the baked refusal is still the default server. ssl_reject_handshake has
-	# been asserted as text since the day it was written; this is the first thing
-	# that has ever made it refuse anything.
+	# The baked refusal is still the default server for unknown names.
 	tls_probe unknown.example
 	[ "$tls_probe_status" -ne 0 ] ||
 		die "$served_label completed a TLS handshake for an unknown name"
 }
 
-# The renewal wrapper has three outcomes and only two of them had ever run. The
-# failure branch is asserted above; the branch that reports a change writes the
-# TLS server block, and that block had been produced exactly once, on a live host,
-# with nothing looking at it afterwards. An error_page that maps to a location
-# nginx does not have surfaces first on a host that already holds a certificate,
-# which is the worst possible place to find it.
-#
-# What this proves is the wrapper's success branch and the block it writes. It
-# proves NOTHING about renewal: acme-client is moved aside and a stand-in installs
-# material this harness minted, so no authority is contacted and the account key,
-# the order, the challenge and the renewal window are all untouched. Floor row
-# L16R stays deferred and nothing here arms it.
+# The renewal wrapper's success branch writes a TLS server block that nginx must
+# load and serve. A stand-in replaces acme-client with material this harness
+# minted, so this proves the wrapper and its block, not renewal: no authority,
+# account key, order, challenge or renewal window is exercised.
 assert_renewal_success_branch() {
 	success_label=$1
 	success_sites_before=$(guest_run 'doas ls /etc/nginx/http.d/ | tr "\n" " "')
@@ -1545,70 +1509,11 @@ assert_preview_guard() {
 		die "$guard_label left its preview site behind: $guard_sites_before -> $guard_sites_after"
 }
 
-# Two of the six guest budgets ai/ledger.md parked when the baseline stopped
-# booting an image. The trigger it wrote -- "a guest can be measured again" --
-# fired when this file started booting one; the other four stay off, for reasons
-# that are not "later":
-#
-# openrc_runlevel_link_count and openrc_enabled_service_count are already armed
-# offline and harder. tests/build.test.sh names all seventeen runlevel links by
-# runlevel and by target and pins the total at exactly seventeen, against the
-# built root. Every name in that set is distinct, so the enabled count is the
-# same set counted differently. A le budget on a booted guest could only weaken
-# an equality that already holds without booting anything.
-#
-# openrc_started_service_count is that same set minus the two shutdown-runlevel
-# services. Reading it needs either OpenRC's runtime state directory, whose path
-# nothing in this repository pins, or seventeen privileged invocations on the one
-# boot that has to stay quiet. Its parked limit of 12 is stale either way: it was
-# measured on an image with 14 enabled services and this one enables 17, so the
-# honest ceiling is 15.
-#
-# This one is declined by argument and not by evidence, and it should be read as
-# unarmed rather than covered. sshd, nginx and podman are named on the console,
-# but only for clone A's first boot -- the boot the budgets are measured on has
-# no service assertion at all.
-#
-# package_installed_bytes is a function of a closure inputs.lock pins by digest,
-# and the only thing it can do to a host is take disk -- which filesystem_used_kib
-# already bounds hard, offline, in tests/baseline-contract.tsv. It could not move
-# without one of those two moving first.
-#
-# The rows below are in the shape tests/baseline-contract.tsv declares its own
-# budgets in: name, type, unit, enforcement, comparator, limit. Spaces rather
-# than tabs because this is a string and not a file; the vocabulary is the
-# contract's, and so is the hard/monitor split.
-#
-# process_rss_sum_kib keeps the number the ledger parked, and the headroom is
-# worth stating rather than glossing. 73728 was calibrated against a guest that
-# measured 62752 with podman started and a container running -- a 1.17x ceiling.
-# This guest starts no podman and runs no App and measures 18228, so the ceiling
-# it actually sits under here is 4x. That is much looser than the 1.10x below,
-# and deliberately so.
-#
-# Tightening it to fit an idle guest would make it fire the first time anything
-# real is deployed, and the failure it exists to catch is not an idle host
-# drifting by a megabyte -- it is a platform idling at the price of a tenant on a
-# 512 MiB host. 72 MiB is where that starts. The number is reported on every run,
-# so the day this headroom stops being defensible it will be visible rather than
-# inferred.
-#
-# filesystem_reserved_kib is lowered from the 131072 the ledger parked, which sat
-# 8% above a measurement of 121136 KiB -- enough to catch a large regression and
-# not enough to refuse the thing that mattered, because that measurement was
-# taken while the image still used ext4's default 5% reserve. The builder now
-# writes the root with mkfs.ext4 -m 1.
-#
-# This image measures 37332 KiB, so 40960 is a 1.10x ceiling and still refuses
-# the 5% default by nearly three times. That margin is thin on purpose and it is
-# safe because the number is deterministic, not noisy: clone B is the one clone
-# never resized, so the filesystem is exactly the size the builder wrote and only
-# a deliberate change to that size or to the mkfs options can move the reserve.
-# When one of those happens this budget fires, and re-deriving it is the right
-# response rather than an inconvenience.
-#
-# Both are reported on every run, so the numbers stay visible rather than merely
-# judged.
+# Booted-guest budgets, reported on every run; rows are name, type, unit,
+# enforcement, comparator and limit. Platform RSS stays under 72 MiB, a tenant's
+# share of a 512 MiB host. The root reserve follows the builder's mkfs.ext4 -m 1
+# on clone B, which is never resized, so a change to the image size or mkfs
+# options must re-derive it. Service counts are pinned offline by build.test.sh.
 guest_budgets='process_rss_sum_kib uint KiB hard le 73728
 filesystem_reserved_kib uint KiB hard le 40960'
 

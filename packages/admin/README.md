@@ -25,15 +25,22 @@ See [Security](../../docs/security.md).
 | [src/wares.ts](src/wares.ts) | Authentication configuration and account bootstrap |
 | [src/(app)/handler.ts](src/(app)/handler.ts) | Host sampling, projections and live payloads |
 | [src/(app)/operate.ts](src/(app)/operate.ts) | Validated and authorized host operation requests |
-| [src/files.ts](src/files.ts) | Host paths under `/ajo` (`AJO_ROOT` relocates them for development and tests), reads and directory watches |
+| [src/scope.ts](src/scope.ts) | What a scoped developer's payloads may carry |
+| [src/files.ts](src/files.ts), [src/path.ts](src/path.ts) | Host paths under `/ajo` (`AJO_ROOT` relocates them for development and tests), reads, directory watches and path joins |
 | [src/projection.ts](src/projection.ts) | Shared projection header, result, reason and row rules |
-| [src/ops.ts](src/ops.ts) | FIFO submission and result parsing |
+| [src/apps.ts](src/apps.ts), [src/group.ts](src/group.ts), [src/images.ts](src/images.ts), [src/ports.ts](src/ports.ts), [src/previews.ts](src/previews.ts) | Apps, their environments, images, ports, URLs and previews from host projections |
+| [src/certs.ts](src/certs.ts), [src/contain.ts](src/contain.ts), [src/backup.ts](src/backup.ts), [src/security.ts](src/security.ts), [src/usage.ts](src/usage.ts) | Certificate, containment, local backup, security and data-usage projections |
+| [src/logs.ts](src/logs.ts), [src/metrics.ts](src/metrics.ts) | Bounded log windows and metric history |
+| [src/hostops.ts](src/hostops.ts), [src/ops.ts](src/ops.ts) | FIFO requests, per-request private receipts and lifecycle results |
+| [src/env.ts](src/env.ts) | App configuration requests, views and receipts |
 | [src/domains.ts](src/domains.ts), [src/domain-ops.ts](src/domain-ops.ts) | Closed domain contracts and private host adapter |
 | [src/uploads.ts](src/uploads.ts) | Scoped binary upload reservations, chunks and recovery |
+| [src/deployments.ts](src/deployments.ts), [src/receipts.ts](src/receipts.ts) | Deployment submission and observation, stored intents and their host results |
+| [src/data.ts](src/data.ts) | Admin tables over the kit's database handle |
 | [src/alerts.ts](src/alerts.ts) | Incident evaluation and transition state |
 | [src/mailer.ts](src/mailer.ts) | Private mail configuration and sending |
 | [src/host.ts](src/host.ts) | Host payload types, parsers and formatters |
-| [src/operation.tsx](src/operation.tsx), [src/parts.tsx](src/parts.tsx) | Shared screen pieces: operation tracking, lifecycle and removal controls, section links, one-time secrets and projection alerts |
+| [src/layout.tsx](src/layout.tsx), [src/operation.tsx](src/operation.tsx), [src/parts.tsx](src/parts.tsx) | The frame and shared screen pieces: operation tracking, lifecycle and removal controls, section links, one-time secrets and projection alerts |
 | [src/ceremony.ts](src/ceremony.ts) | Browser passkey ceremonies for sign-in and invitation claims |
 | [db/migrations](db/migrations) | Admin-owned schema changes |
 | [tests](tests) | Unit, rendering, protocol and engine tests |
@@ -58,23 +65,20 @@ Management requires a browser session; like every page route, it ignores bearer
 credentials, which authenticate only `/api`. Existing lifecycle actions still require
 `apps:operate`.
 
-The admin pins published `ajo-kit` 0.3.2, `ajo-kit-auth` 0.6.1 and
-`ajo-kit-mail` 0.3.0. Their registry integrities match the inspected release
-artifacts, and the workspace installs them with strict peer checks. Apply
-package and project migrations before starting the updated admin.
+The admin consumes published `ajo-kit`, `ajo-kit-auth` and `ajo-kit-mail` at
+the exact versions its package.json pins. Apply package and project migrations
+before starting the updated admin.
 
 ## Production domains
 
 `/apps/<app>/settings/domains` is the Domains tab beside Secrets in App settings.
-It requires a browser session with the global `config:manage` grant (the Owner
-role). Bearer credentials never authenticate it, and unsafe
-requests use the existing CSRF middleware. Every read and operation is bound to
-the App named in the route. Deployment tokens cannot configure domains.
+It requires an Owner browser session, as [Security](../../docs/security.md#admin-credentials-and-app-visibility)
+states. Every read and operation is bound to the App named in the route.
 
 Each App retains its automatic `https://<app>.<host>` address. Add up to eight
 exact lowercase custom domains alongside it; each address keeps its own URL.
-The host namespace, staging and previews are reserved, and `www` is a separate
-registration. The host issues a one-hour TXT challenge at `_ajo.<domain>`, with
+The host namespace, staging, previews and platform workloads are reserved, and
+`www` is a separate registration. The host issues a one-hour TXT challenge at `_ajo.<domain>`, with
 the complete `ajo-domain=<proof>` value in one string. **Get TXT** returns the
 current challenge or asks the host to renew an expired one. Point the domain to
 the host, publish the record and choose **Verify domain**. Routing and an exact
@@ -83,10 +87,12 @@ links the domain.
 
 The host supplies the App's allowed origins. Adding an alias does not rewrite
 `APP_URL`; its existing canonical value remains available for links generated by
-the App. A runtime without the current platform origin contract must be rebuilt
-and redeployed before activation. Forms use the address currently open in the
-browser. Sessions and passkeys still follow their cookie and relying-party
-scope; adding an unrelated domain does not transfer sign-in to it.
+the App. Activation checks that the running container has the configured
+`APP_URL`, `AJO_ORIGINS_FILE` and the read-only origin mount before it routes
+the alias; the host does not probe the App, because Host admission belongs to
+the runtime. Forms use the address currently open in the browser. Sessions and
+passkeys still follow their cookie and relying-party scope; adding an unrelated
+domain does not transfer sign-in to it.
 
 Removal requires typing the exact domain and preserves the other addresses.
 A domain used as the App's configured canonical `APP_URL` cannot be removed until
@@ -103,6 +109,24 @@ read-only mounts are `/ajo/state/domains/domains.tsv` and the receipts leaf
 `/ajo/ops/results`; the latter is required alongside the operations FIFO. The challenge never enters
 the public projection. App-scoped certificate views admit a custom name only
 through an active exact domain/App association.
+
+## Per-App secret replacement
+
+`/apps/<app>/settings/secrets` is the Secrets tab in App settings. Like Domains,
+it requires an Owner browser session.
+
+A submission is a patch: it names the values to set and the names to remove.
+A blank replacement keeps its value, and names the submission does not mention
+are kept. Values are write-only in the admin and remain in mode-0600 host
+custody; views, receipts and SSE never return them. Protected platform names
+the host lists, such as `APP_URL`, are shown read-only; `APP_URL` is not changed
+when adding aliases.
+
+The admin writes one exclusive mode-0600 request and sends only its schema,
+attempt ID and target through the host FIFO. It waits for the receipt of that
+attempt and reports an absent receipt as unconfirmed. Public views,
+receipts and SSE refresh contain names, revision and status without values or
+digests; the live topic is `app-config:<target>`.
 
 ## Upload receiver
 
@@ -189,18 +213,17 @@ cleanup. A lost or never accepted request may require operator reconciliation.
 
 The host serializes deployments, lifecycle changes and preview retirement. Its
 private importer verifies the copied bytes and normalizes one linux/amd64 image
-with `USER 1000:1000` before shared-store loading. Parsing runs with a 512 MiB / 16,384 inode
-workspace, 256 MiB memory, half a CPU and 128 processes. The host journals phases before
+with `USER 1000:1000` before shared-store loading, inside the import cgroup and
+workspace quota that [resource-limits.conf](../../src/guest/resource-limits.conf)
+sets. The host journals phases before
 replacement, keeps the previous immutable image for rollback, checks HTTP readiness
 and retains the newest three version tags. Rollback restores an image, never data
 or migrations; a failed rollback requires an operator.
 
 The [deployment plugin](../ajo-kit-server/README.md) provides `kit deploy --token`
-and receipt observation with `--resume`. Local integrated deployment, admin bundle
-and packaged CLI contract tests pass. Native deployment, a simulated external
-consumer and anonymous npm installation passed their recorded acceptance; the
-first human developer's environment remains a separate checkpoint.
-See the [roadmap](../../docs/roadmap.md#deployment-for-external-developers).
+and receipt observation with `--resume`. The
+[roadmap](../../docs/roadmap.md#deployment-for-external-developers) owns the
+remaining acceptance.
 
 ## Develop and build
 
@@ -249,26 +272,3 @@ backup-apps and restored by app-restore like any App; the coordinator owns
 off-host backups. Use [Operations](../../docs/operations.md) for commands and
 [the backup package](../backup/README.md) for the coordinator. Test restoration
 in a separate data directory rather than overwriting live data.
-
-
-## Per-App secret replacement
-
-Owners with a current browser session and the global `config:manage` grant can
-open `/apps/<app>/settings/secrets`, the Secrets tab in App settings. Unsafe submissions use CSRF protection. Bearer
-credentials never authenticate it.
-
-Each submission is the complete desired name/value set. Names omitted from the
-submission are removed. Values are write-only in the admin and remain in
-mode-0600 host custody; views, receipts and SSE never return them. `APP_URL`
-remains an operator-owned canonical setting and is not changed when adding aliases.
-Protected platform names the host lists, such as `APP_URL`, are shown read-only.
-
-The admin writes one exclusive mode-0600 request and sends only its schema,
-attempt ID and target through the host FIFO. It waits for the receipt of that
-attempt and reports an absent receipt as unconfirmed. Public views,
-receipts and SSE refresh contain names, revision and status without values or
-digests; the live topic is `app-config:<target>`.
-
-This is an implemented administration workflow. The
-[roadmap](../../docs/roadmap.md) owns current image, deployment, recovery and
-live-provider acceptance.

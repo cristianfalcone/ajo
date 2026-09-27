@@ -52,11 +52,10 @@ type LinkState = 'ready' | 'arriving' | 'unknown'
 
 /**
  * Whether the derived URL serves yet. The claim makes the URL derivable the
- * moment deploy starts, but vhost and certificate land later — a window the
- * screen used to paper over with a clickable link to nothing (live
- * 2026-08-10). The certs projection is the host's own word for that last
- * mile: a name it has issued for serves; a name it has never issued for
- * does not, and says so as `arriving`. A failed row still links when older
+ * moment deploy starts, but vhost and certificate land later, and a link must
+ * not point at nothing meanwhile. The certs projection is the host's own word
+ * for that last mile: a name it has issued for serves; a name it has never
+ * issued for does not, and says so as `arriving`. A failed row still links when older
  * material exists (renewal failing is the alert system's story, not the
  * link's) — only `no_material` means there is nothing behind the name.
  * Without a readable projection there is no word either way: `unknown`

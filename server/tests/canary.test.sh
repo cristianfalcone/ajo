@@ -1,20 +1,8 @@
 #!/bin/sh
-# Contract suite for the canary tooling. Runs against a fake doctl and a fake
-# curl, so it never touches an account, never touches a zone, and never costs
-# anything.
-#
-# The property under test is the one the safety floor cares about: the eraser can
-# only reach resources the state file names and its session marks as its own. A
-# live host is safe not because the script is careful with names, but because
-# the only path from a name to a delete is a DNS name the receipt declared before
-# creating it, and that path deletes one exact match or nothing.
-#
-# That property has a creating half, and it is an ORDERING: a resource that came
-# into existence before the state file could name it is a resource nothing can
-# erase, which is the one-session cleanup broken at the only moment it matters.
-# Order is not visible in the files afterwards -- both orders leave the same two
-# lines on disk -- so the fakes log every call and snapshot the state file at the
-# instant of the create, and the assertions read that.
+# Canary contracts against a fake doctl and curl; no account or zone is touched.
+# Cleanup reaches only resources the receipt names and its session marks.
+# Every resource is recorded before it exists; the fakes log each call and
+# snapshot the receipt at create time, where that order is observable.
 # shellcheck source=lib.sh
 . "$(dirname -- "$0")/lib.sh"
 canary_dir=$root/canary
@@ -36,11 +24,8 @@ argv=$work/argv
 headers=$work/headers
 mkdir -p "$fake_bin" "$world"
 
-# A fake doctl backed by files. Existing resources are files under $world named
-# <kind>.<id> holding the resource name, with a Droplet's tags in
-# tags.droplet.<id>; a delete removes one, and deleting a tag untags every
-# Droplet, as DigitalOcean does. Every invocation is appended to $calls, so a
-# test can assert not only what happened but what was ATTEMPTED.
+# A fake doctl over files: <kind>.<id> holds a name, tags.droplet.<id> a Droplet's
+# tags; deleting a tag untags every Droplet. Every call is logged to $calls.
 cat > "$fake_bin/doctl" <<'FAKE'
 #!/bin/sh
 printf '%s\n' "$*" >> "$AJO_FAKE_CALLS"
@@ -116,8 +101,7 @@ case $verb in
 		if [ "${AJO_FAKE_DELETE_LIES:-0}" = 1 ]; then
 			exit 0
 		fi
-		# A delete that fails while the resource changes under it: the operator
-		# removes the session tag, or the account stops answering.
+		# A delete that fails while the tag is removed or the account stops answering.
 		case ${AJO_FAKE_DELETE_FAIL:-} in
 			untag) rm -f -- "$world/tags.$kind.$target"; exit 1 ;;
 			blind) : > "$world/.blind"; exit 1 ;;
@@ -147,9 +131,7 @@ case $verb in
 		done
 		# A producer that fails after partial output.
 		[ "${AJO_FAKE_LIST_FAIL:-}" != "$kind" ] || exit 1
-		# An empty list is a successful list. Without this the loop leaves the
-		# failed [ -e ] as the exit status and every empty resource type looks
-		# like an API error.
+		# An empty list is a successful list, not an API error.
 		exit 0
 		;;
 	*) exit 1 ;;
@@ -168,12 +150,8 @@ printf 'sync %s\n' "$*" >> "$AJO_FAKE_CALLS"
 FAKE
 chmod 0755 "$fake_bin/sync"
 
-# The Cloudflare half, same shape: the world is files holding each record's
-# JSON, every invocation is logged, nothing leaves the machine. Its argv and the
-# headers it reads from stdin are kept apart, so a test can prove where the token
-# travelled. It also copies the state file at the moment a record is created,
-# because that is the only place the ordering is observable -- after the call
-# returns, "recorded then created" and "created then recorded" look identical.
+# A fake curl over record files. Argv and stdin headers are logged apart, and the
+# receipt is copied at each record create, where recording order is observable.
 cat > "$fake_bin/curl" <<'FAKE'
 #!/bin/sh
 printf '%s\n' "$*" >> "$AJO_FAKE_ARGV"
@@ -208,10 +186,7 @@ fi
 
 case $url in
 	*'zones?name='*)
-		# Losing the state file here rather than at the POST is what makes the
-		# guard on the pending row observable: dns.sh resolves the zone before it
-		# writes that row, so this fires while the row is still ahead of it
-		# and no record exists yet.
+		# Fires before the pending row exists, while no record exists yet.
 		if [ "${AJO_FAKE_LOSE_STATE_EARLY:-0}" = 1 ] &&
 			[ -n "${AJO_FAKE_WATCH:-}" ]
 		then
@@ -231,8 +206,7 @@ case $method in
 		if [ -n "${AJO_FAKE_WATCH:-}" ] && [ -f "${AJO_FAKE_WATCH:-}" ]; then
 			cp -- "$AJO_FAKE_WATCH" "$AJO_FAKE_WATCH.at-create"
 		fi
-		# Losing the state file exactly here is the failure the ordering exists
-		# for: the record is about to be real and its id has nowhere to go.
+		# The record is about to exist and its id has nowhere to go.
 		if [ "${AJO_FAKE_LOSE_STATE:-0}" = 1 ]; then
 			rm -f -- "$AJO_FAKE_WATCH"
 			mkdir -p -- "$AJO_FAKE_WATCH"
@@ -382,8 +356,7 @@ run_cleanup "$work/state.tsv"
 if grep -q '^curl ' "$calls"; then fail 'cleanup queried Cloudflare for a receipt without DNS'; fi
 ok 'cleanup deletes every recorded resource'
 
-# The floor property. A live host is in the world but not in the state file, and
-# no invocation may so much as mention it.
+# A live host outside the receipt is never mentioned by any call.
 reset_world
 exists droplet 111
 exists droplet 900000001
@@ -411,8 +384,7 @@ run_cleanup "$work/state.tsv"
 [ "$cleanup_status" -eq 0 ] || fail 'a second cleanup run failed'
 ok 'cleanup can be run twice'
 
-# A delete that returns success and changes nothing is the failure mode the
-# whole design exists to catch, so it must not be reported as a clean teardown.
+# A delete that succeeds and changes nothing is not a clean teardown.
 reset_world
 exists droplet 111
 AJO_FAKE_DELETE_LIES=1
@@ -437,8 +409,7 @@ run_cleanup "$work/empty.tsv"
 [ "$cleanup_status" -eq 0 ] || fail 'cleanup failed on an empty state file'
 ok 'cleanup accepts an empty state file'
 
-# A regular file, deliberately: the eraser has to be re-runnable from a cold
-# shell tomorrow, and a pipe or a device cannot be read twice.
+# The receipt must be a regular file, so a later cleanup can reread it.
 reset_world
 run_cleanup /dev/null
 [ "$cleanup_status" -ne 0 ] || fail 'cleanup accepted a state file it cannot re-read'
@@ -568,10 +539,8 @@ run_cleanup "$work/state.tsv"
 [ -e "$world/droplet.111" ] || fail 'cleanup released the host while its DNS survived'
 ok 'failed DNS deletion preserves the referenced host'
 
-# Whatever order the receipt lists, cleanup erases in dependency order: the
-# DNS record before the Droplet holding its address, the Droplet before the
-# image it holds, and the session tag, the handle that finds everything else,
-# last.
+# Cleanup erases in dependency order whatever the receipt order: DNS, then the
+# Droplet, then its image, and the session tag last.
 reset_world
 record ff00ee11dd22cc33bb44aa5500000001 canary.ajo.dev 203.0.113.9
 exists droplet 111
@@ -588,9 +557,8 @@ ok 'cleanup erases in dependency order: DNS first, the holder before the held, t
 
 # --- cleanup.sh: ownership ----------------------------------------------------
 
-# A receipt names its session first, and every resource must carry that
-# session's mark on the same GET that proves it exists. A mistyped or foreign ID
-# is refused and never deleted; the rows that are the session's still go.
+# Every deletion needs the session mark on the GET that proves existence; a
+# foreign ID is refused and never deleted, while the session's rows still go.
 reset_world
 exists droplet 111
 named image 222 prod-2026
@@ -622,9 +590,7 @@ run_cleanup "$work/state.tsv"
 	fail 'cleanup reached the API for a receipt without a session row'
 ok 'cleanup refuses a receipt that does not start with its session row'
 
-# Deleting a tag untags every resource, and the session tag is how verify.sh
-# finds a Droplet whose create reply was lost. While the tag still tags one,
-# cleanup keeps it and fails, and verify reports the stray.
+# The session tag stays while it still tags a Droplet, so verify.sh can find it.
 reset_world
 exists droplet 111
 exists droplet 900000003
@@ -642,9 +608,7 @@ run_verify "$work/state.tsv"
 grep -Fq 'SURVIVED in droplets' "$work/err" || fail 'verify did not report the stray Droplet'
 ok 'cleanup keeps a session tag that still tags a Droplet, so verify finds it'
 
-# A retry is a delete like the first one: it needs the same ownership proof. A
-# resource that lost the session mark, or a GET that failed, after a failed
-# DELETE stops the row instead of repeating it.
+# A retry needs the same ownership proof; losing the mark or the GET stops the row.
 for delete_failure in untag blind; do
 	reset_world
 	exists droplet 111
@@ -675,9 +639,8 @@ ok 'cleanup refuses a DNS record with an undeclared name and preserves hosts'
 
 # --- cleanup.sh: pending DNS --------------------------------------------------
 
-# A crash after the POST leaves only the pending row. The record is found by
-# exact name and address and deleted before any Droplet; a record with the same
-# name and another address is not this session's.
+# A crash after the POST leaves only the pending row: the record with that exact
+# name and address goes before any Droplet; another address is not this session's.
 reset_world
 exists droplet 111
 record ff00ee11dd22cc33bb44aa5500000001 canary.ajo.dev 203.0.113.9
@@ -763,8 +726,7 @@ run_verify "$work/receipt.tsv"
 grep -Fq 'SURVIVED in images' "$work/err" || fail 'verify did not name the survivor'
 ok 'verify fails when a resource matching the session mark survives'
 
-# A Droplet whose create reply was lost has no ID in the receipt, and its name
-# need not carry the mark; the session tag still finds it.
+# The session tag finds a Droplet whose create reply was lost and whose name lacks the mark.
 reset_world
 named droplet 900000002 canary.ajo.dev
 tagged 900000002 "$session"
@@ -815,8 +777,7 @@ run_verify "$work/receipt.tsv" "$work/protected.tsv"
 [ "$verify_status" -eq 0 ] || fail 'verify failed with the protected droplet present'
 ok 'verify accepts an account whose protected resources are intact'
 
-# The other half of clean. A canary that destroyed the live host would otherwise
-# report a beautifully empty account.
+# Every protected resource must survive the canary.
 reset_world
 receipt "$work/receipt.tsv"
 printf 'droplet\t900000001\n' > "$work/protected.tsv"
@@ -826,11 +787,7 @@ grep -Fq 'PROTECTED DROPLET' "$work/err" ||
 	fail 'verify did not name the missing protected droplet'
 ok 'verify fails when a protected resource was destroyed'
 
-# A file whose last line has no trailing newline is what an editor, a heredoc or
-# a `printf` without the final \n produces. Read without the `|| [ -n ... ]`
-# guard, that row is read into the variables and then dropped -- and it is the
-# LAST row, so the resource nobody checked is whichever one was added most
-# recently. The droplet exists here so only the unterminated row can fail.
+# A protected file whose last row lacks a trailing newline still checks that row.
 reset_world
 named droplet 900000001 ajo-server
 receipt "$work/receipt.tsv"
@@ -870,10 +827,7 @@ ok 'verify refuses a receipt that does not start with a session row'
 
 # --- dns.sh: the zone guard ------------------------------------------------
 
-# The token in use can see a second zone carrying live records. A scoped
-# credential is the better control and this does not replace it -- but the tool
-# must also be structurally unable to address another zone, so that a bug cannot
-# do what the credential permits.
+# The tool cannot address a zone other than ajo.dev, whatever the token can see.
 dns_subject=$canary_dir/dns.sh
 [ -f "$dns_subject" ] && [ ! -L "$dns_subject" ] || fail 'canary/dns.sh is missing'
 
@@ -900,9 +854,7 @@ do
 done
 ok 'dns.sh refuses every name that is not inside its one zone'
 
-# The refusal has to happen before the network, not after: a name that reaches an
-# API call has already left the guard behind. The call log says so directly now,
-# instead of being inferred from an empty state file.
+# The refusal happens before any network call.
 [ ! -s "$work/dns-state.tsv" ] ||
 	fail 'dns.sh recorded something while refusing'
 grep -q '^curl ' "$calls" &&
@@ -935,13 +887,8 @@ ok 'dns.sh refuses a state file that does not start with a session row'
 
 # --- dns.sh: recorded before it exists --------------------------------------
 
-# The creating half of the floor row. cleanup.sh can only reach ids that are in
-# the state file, so a create that lands before the state file can name it is a
-# resource with no eraser -- and DNS is the worst kind, because the address it
-# points at gets recycled to somebody else.
-#
-# 203.0.113.0/24 is TEST-NET-3. Nothing here may look like an address the project
-# has ever used.
+# A DNS record is recorded before it exists, so cleanup can always reach it.
+# Addresses come from TEST-NET-3 (203.0.113.0/24).
 reset_world
 dns_state=$work/dns-order.tsv
 receipt "$dns_state"
@@ -963,9 +910,7 @@ awk -v state="$dns_state" '
 ' "$calls" || fail 'DNS.SH POSTED BEFORE FLUSHING THE PENDING ROW'
 ok 'dns.sh writes and flushes the pending row before the record exists'
 
-# And the id it writes has to be the id the eraser consumes. A row the eraser
-# cannot parse is indistinguishable from no row at all, and every other case here
-# would still be green.
+# The recorded id is the id cleanup.sh parses.
 [ "$(grep -c '^dns	' "$dns_state")" = 1 ] ||
 	fail 'dns.sh did not record exactly one dns row'
 created_id=$(awk -F'\t' '$1 == "dns" { print $2 }' "$dns_state")
@@ -995,9 +940,7 @@ grep -Fq 'an A record with that name exists' "$work/err" ||
 	fail 'dns.sh refused an existing name for the wrong reason'
 ok 'dns.sh refuses to create a record whose name already exists'
 
-# The window the ordering cannot close: Cloudflare mints the id, so between the
-# record existing and the id being on disk there is nothing but this append. If
-# it fails, the run has to die saying the id out loud -- it is the only copy.
+# If the id cannot be appended after the create, the run dies naming it.
 reset_world
 dns_lost=$work/dns-lost.tsv
 receipt "$dns_lost"
@@ -1018,10 +961,7 @@ grep -Fq "$orphan" "$work/err" ||
 	fail 'dns.sh did not name the record it orphaned'
 ok 'dns.sh fails closed, and names the record, when the id cannot be recorded'
 
-# The window the ordering CAN close, and the reason the pending row comes first:
-# a state file that will not accept a write has to stop the run before anything
-# is created, not after. Proving the row was written is not the same as
-# proving a row that fails stops anything.
+# A receipt that refuses the pending row stops the run before anything is created.
 reset_world
 dns_early=$work/dns-early.tsv
 receipt "$dns_early"
@@ -1036,11 +976,8 @@ grep -q '^curl POST' "$calls" &&
 	fail 'DNS.SH CREATED A RECORD THE STATE FILE HAD ALREADY REFUSED TO NAME'
 ok 'dns.sh refuses to create anything once the state file stops accepting writes'
 
-# Live account identifiers belong in the ignored snapshots, not in a tracked
-# file. A hardcoded id here is both an inventory leak and a loaded gun, and
-# dns.sh is where an address would land most naturally of the three. An account
-# ID is a run of eight or more digits outside a hex record ID; this suite's
-# fixture IDs are 9000000NN.
+# No live account id in the canary files: an id is eight or more digits outside a
+# hex record id; this suite's fixture ids are 9000000NN.
 live_ids() {
 	[ -f "$1" ] || fail "cannot scan $1"
 	grep -Eo '(^|[^0-9a-f])[0-9]{8,}' "$1" | grep -Eo '[0-9]{8,}' |

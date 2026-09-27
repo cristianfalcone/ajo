@@ -565,9 +565,8 @@ describe('the letters', () => {
 
 // The watchdog's memory crosses deploys through the data leaf: a replaced
 // container revives the incidents it already announced, so a standing
-// condition mails its opening exactly once — not once per redeploy. The
-// canary proved the failure mode: the daily CVE incident re-mailed on every
-// admin deploy because the fresh process started from the empty state.
+// condition mails its opening exactly once, not once per redeploy from an
+// empty state.
 describe('state revival', () => {
 	const FINDING = 'finding\tpodman\t5.8.3-r0\t5.8.6-r0\tCVE-2026-19730'
 	const security = (rows: string[]) => {

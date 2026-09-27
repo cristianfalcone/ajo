@@ -217,11 +217,9 @@ printf 'key\n' > "$work/key with spaces"
 )
 ok 'relative archive and key paths retain local argument boundaries'
 
-# The read grant lands on the App's GID -- and a scratch image has no
-# /etc/passwd, so `USER 1000` alone runs the process with gid 0, outside the
-# group the directory grants (measured, podman 5.8: gid 1000 reads conmon's
-# 0640 file, gid 0 cannot; live 2026-08-10 as the Logs tab's "no log file").
-# The base image every tenant inherits from must pin BOTH halves.
+# The log read grant lands on the App's GID, and a scratch image has no
+# /etc/passwd, so `USER 1000` alone runs with gid 0, outside that grant. The
+# base image every tenant inherits from pins both halves.
 grep -Fqx 'USER 1000:1000' "$root/.oci/base/Containerfile" ||
 	fail 'the base image does not pin USER 1000:1000, so the log grant misses its gid'
 ok 'the base image runs tenants as 1000:1000 so the log grant lands'

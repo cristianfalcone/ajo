@@ -149,8 +149,7 @@ describe('the overview', () => {
 		expect(screen({ ports: registry(['port\tdemo\t8081']) })).not.toContain('https://')
 	})
 
-	// The deploy window used to hand out links to nothing (live 2026-08-10):
-	// the claim makes the URL derivable at once, but the name serves only
+	// The claim makes the URL derivable at once, but the name serves only
 	// when the certs projection says so. Until then: words, not a door.
 	test('a name the host has not issued for shows its URL without a link', () => {
 		const html = screen({

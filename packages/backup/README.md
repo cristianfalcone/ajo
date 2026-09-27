@@ -1,7 +1,10 @@
 # Backup
 
-A private ajo-engine workload for SQLite capture, encryption and remote
-verification. It is deployed separately from the admin.
+The bkp coordinator: a private ajo-engine workload for SQLite capture,
+encryption and remote verification, separate from the admin. It is not packaged
+or deployed by any host path yet, and restore is proven only by the
+[harness](harness.sh); the [roadmap](../../docs/roadmap.md#backup-completion)
+owns that remaining work.
 
 ## Entries and modules
 
@@ -28,8 +31,9 @@ claim full static coverage of every runtime entry.
 
 The coordinator mounts all App data plus its private /ajo/bkp tree. That private
 tree holds the spool, signing material and remote connection state; it must not
-be exposed through the shared state mount. The admin reads the coordinator's
-projection at /ajo/state/bkp/last.tsv.
+be exposed through the shared state mount. The coordinator writes its projection
+to `/ajo/state/bkp/last.tsv`; backup-kit reads it on the host at
+`/var/lib/ajo-state/bkp/last.tsv`.
 
 SQLite connections read source databases, but the data mount is writable so
 SQLite can create required WAL sidecars. Filesystem statistics and watches wake
@@ -40,8 +44,8 @@ for the configured recipient, signed and stored with verifiable descriptors.
 Remote protection advances only after readback verification.
 
 Transport verification and successful restoration are distinct evidence.
-Local App-data archives, the admin's included, are a separate backup
-facility; see [Operations](../../docs/operations.md).
+[Architecture](../../docs/architecture.md#backup-layers) places the coordinator
+beside the host's local App-data archives.
 
 ## Configuration
 
@@ -49,11 +53,12 @@ The coordinator requires AJO_BKP_RECIPIENT. Its descriptor lists optional
 cadence, generation and retention settings. The connection entry requires
 AJO_BKP_CLIENT_ID and AJO_BKP_CLIENT_SECRET.
 
-On the host, `backup-connect localhost/bkp:<version>` runs the one-shot /connect
+On the host, `backup-connect localhost/bkp:v<n>` runs the one-shot /connect
 artifact from the local coordinator image and never pulls. Configuration comes
 from the host-owned bkp.env file, not command arguments. Authorization codes are
 shown only in the owner's SSH session; the sealed connection belongs under the
-private backup mount.
+private backup mount. [Operations](../../docs/operations.md#backup-and-recovery)
+has the ceremony and recovery-kit steps.
 
 The adapter requests Google's drive.file scope. This is per-file access, not
 access to every personal Drive file and not a generic filesystem permission on
@@ -62,12 +67,7 @@ and [device authorization documentation](https://developers.google.com/identity/
 when configuring the OAuth client. Do not store client credentials or refresh
 tokens in this repository.
 
-Recorded Drive access/recovery and seven-day refresh probes, plus canonical-VM
-memory and writer-durability experiments, are complete for their tested scope.
-The [roadmap](../../docs/roadmap.md#recorded-backup-evidence) preserves those results
-and separates them from [remaining backup work](../../docs/roadmap.md#backup-completion):
-supported coordinator packaging, the full deployed-system recovery drill and
-operator recovery controls. A local fake Drive cannot close live end-to-end acceptance.
+A local fake Drive cannot close live end-to-end acceptance.
 
 ## Tests
 
@@ -81,9 +81,11 @@ SQLite fixtures and a local fake Drive. Its restore tooling lives under tests:
 [verify-chain.mjs](tests/verify-chain.mjs) verifies a generation's signed chain
 and [restore-proof.ajo.js](tests/restore-proof.ajo.js) applies and checks each
 delta. Run it on the disposable Alpine builder with AJO_BKP_ENGINE and
-AJO_BKP_COMPILER set to the pinned binaries.
-It requires Node, PHP, age, sqlite3 and namespace tools in addition to the shell tools checked by
-its preflight. AJO_HARNESS_KEEP=1 retains its test directory for diagnosis.
+AJO_BKP_COMPILER set to the pinned binaries. It requires PHP, age, sqlite3 and
+namespace tools in addition to the shell tools checked by its preflight, and
+Node 25 or newer, as this package's `engines` declares: verify-chain.mjs
+reaches `Uint8Array.fromBase64` through descriptor.js, and Node 24 lacks it.
+AJO_HARNESS_KEEP=1 retains its test directory for diagnosis.
 
 The harness never authorizes a real account. AJO_BKP_TEST_DRIVE_ORIGIN accepts
 only 127.0.0.1 or 192.0.3.1 with a port. The latter is bound locally inside the

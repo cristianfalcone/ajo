@@ -116,8 +116,8 @@ const MailCard: Stateful<{ mail?: Mail }> = function* (args) {
 }
 
 // `!data` alone: an absent payload is a loading frame (hydration and
-// navigation both pass them with loading already false — live 2026-08-06),
-// never a report of absence.
+// navigation both pass them with loading already false), never a report of
+// absence.
 export default ({ data }: PageArgs<Data>) => !data ? (
 	<main class="mx-auto flex max-w-6xl flex-col gap-6 px-6 py-8" aria-busy="true">
 		<div class="flex flex-col gap-2">

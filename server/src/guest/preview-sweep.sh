@@ -81,11 +81,10 @@ for preview_name in $(/bin/busybox awk -F '\t' \
 	# Expired, or nothing minted at all: retire everything the name held.
 	printf '[ajo] preview-sweep: retiring %s\n' "$preview_name"
 	operator "podman rm -f '$preview_name'" >/dev/null 2>&1 || true
-	# Untag, NEVER force: -f cascades into removing every container that
-	# shares the underlying image id -- measured in the drill, where one
-	# rmi -f took staging and production down with the preview. Without -f
-	# a shared id merely loses this preview's tags; a refusal leaves a
-	# dangling image the images projection already reports.
+	# Untag, never force: -f also removes every container that shares the
+	# image id, staging and production included. Without -f a shared id only
+	# loses this preview's tags; a refusal leaves a dangling image the images
+	# projection already reports.
 	operator "podman images --format '{{.Repository}}:{{.Tag}}' 'localhost/$preview_name' | while IFS= read -r ref; do podman rmi \"\$ref\" >/dev/null 2>&1 || true; done" || true
 	/bin/busybox rm -f "/etc/nginx/http.d/30-app-$preview_name.conf" \
 		"/etc/nginx/ajo-guards/$preview_name.$host_name.conf" \

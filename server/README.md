@@ -17,12 +17,19 @@ service or automated host replacement.
 | Build a host, deploy Apps and operate it | [Operations](docs/operations.md) |
 | Understand privileges and security limits | [Security](docs/security.md) |
 
+## Quick start
+
+1. Install the workspace and run its checks as [Development](docs/development.md) describes.
+2. Build a HostImage on a disposable Alpine builder and provision a host: [Operations](docs/operations.md#build-and-provision-a-host).
+3. Deploy the admin over SSH with the operations capability: [Operations](docs/operations.md#configure-the-admin).
+4. Deploy other Apps with `kit deploy`, by App token over HTTPS or by SSH key: [ajo-kit-server](packages/ajo-kit-server/README.md).
+
 ## What is included
 
 - A network-isolated image build from a reviewed Alpine package lock.
 - First boot, SSH access, nginx/TLS, rootless Podman and resource limits.
 - An administration App with passkeys, live host data, typed operations and alerts.
-- SSH deployment with named versions and rollback.
+- SSH and App-token deployment with named versions and rollback.
 - Local App-data backups and a separate encrypted SQLite backup coordinator.
 
 The HostImage and App artifacts are separate builds. The image does not include
@@ -38,44 +45,15 @@ build tools and JavaScript tests; it is not installed as an App runtime.
 | [admin](packages/admin/README.md) | Host administration UI and server handlers |
 | [admin-host](packages/admin-host/README.md) | Admin access to engine capabilities and its development adapter |
 | [ajo-kit-server](packages/ajo-kit-server/README.md) | The kit deploy command, token transport and SSH helper |
-| [backup](packages/backup/README.md) | SQLite capture, encryption, remote verification and restore tooling |
+| [backup](packages/backup/README.md) | The bkp coordinator: SQLite capture, encryption and remote verification |
 
 The `ajo-kit-server` CLI plugin is distributed through npm; the other workspace
 packages are private. The admin consumes published ajo-kit dependencies;
 sibling source checkouts are not required.
 
-## Development commands
-
-With the Node version declared by the packages and the pnpm version declared
-in [package.json](package.json):
-
-~~~sh
-pnpm install --frozen-lockfile
-pnpm dev
-pnpm typecheck
-pnpm test
-pnpm build
-~~~
-
-The last command prepares the App bundle and compiler descriptor. Producing
-bytecode uses the pinned ajo-engine-compiler, installed on Linux x64; see
-[Development](docs/development.md).
-
-Linux image, shell and boot checks run on a dedicated disposable Alpine builder:
-
-~~~sh
-./check.sh
-doas ./src/build.sh
-./tests/smoke.sh <release-directory>
-~~~
-
-The build requires a clean committed source tree and a populated, verified
-input cache. [Development](docs/development.md) describes those prerequisites.
-
 ## Release limits
 
 A successful test run is evidence for that test's scope, not a production
-readiness claim. The [roadmap](docs/roadmap.md#planned-work) owns remaining release
-and product work, with [completed backup evidence](docs/roadmap.md#recorded-backup-evidence)
-separated from full-system acceptance. Existing deployments and local artifacts
-are not a public release channel.
+readiness claim. The [roadmap](docs/roadmap.md) owns remaining release and
+product work. Existing deployments and local artifacts are not a public release
+channel.

@@ -25,8 +25,9 @@ Import the image as a DigitalOcean custom image and create a Droplet with:
 
 Create DNS A records for the host and `*.<host>`, both pointing to its public IP.
 For `panel.example.com`, this means `panel.example.com` and
-`*.panel.example.com`. Every deployed App then gets `<app>.panel.example.com`;
-nginx creates its exact route and the host obtains its certificate automatically.
+`*.panel.example.com`. Every deployed App then gets `<app>.panel.example.com`,
+and nginx creates its exact route at deployment. Certificates come from the
+daily renew-cert run or a custom-domain check, not from the deployment itself.
 Unknown names remain unavailable. Provider provisioning and DNS setup are manual;
 the product has no general provisioning command. Image import interfaces differ:
 decompress the qcow2 when an upload interface does not accept bzip2.
@@ -60,17 +61,19 @@ test -z "$(find packages/admin/dist/ajo -type f ! -perm -0004 -print -quit)"
 ~~~
 
 The admin's container context is [.oci/admin](../.oci/admin). It expects the
-compiled App in artifact/. The base context expects ajo-engine and its CA
-bundle; copy the engine from the pinned package:
+compiled App in artifact/. The base context expects ajo-engine from the pinned
+package and a CA bundle the operator has verified:
 
 ~~~sh
 install -m 755 node_modules/ajo-engine/bin/ajo-engine .oci/base/ajo-engine
+install -m 644 /absolute/path/to/verified/ca-certificates.crt .oci/base/ca-certificates.crt
 ~~~
 
 The contexts are explicit generated inputs. Build the base image as
 localhost/ajo-base:latest, then build the admin from .oci/admin and save it as
-an OCI archive. The generic kit deploy command expects an App Containerfile;
-it does not assemble the admin's internal staging directories.
+an OCI archive. Other Apps follow the image steps in the
+[deployment plugin](../packages/ajo-kit-server/README.md#prepare-the-app-image);
+kit deploy does not assemble the admin's internal staging directories.
 
 ## Configure the admin
 
@@ -107,23 +110,15 @@ alerts cannot leave the host; it does not disable on-screen incidents.
 
 ## Deploy other Apps
 
-Install the [deployment plugin](../packages/ajo-kit-server/README.md) in the App:
-
-~~~sh
-kit deploy https://panel.example.com --token /path/to/deployment-token
-~~~
-
-Use an App-scoped token from the admin and keep its private file outside the
-build context. An operator can instead use `--key` with an SSH target such as
-`ajo-ops@panel.example.com`; the two credentials are mutually exclusive.
-
-The git branch selects production, staging or a preview. Both transports pass
-one archive to the host's deployment supervisor. The supervisor journals its
-identity and previous image before replacement, assigns a named version and
-checks HTTP readiness. A failed replacement attempts to restore the previous
-image and the last environment revision proven to run with it. After a confirmed
-rollback, correct or reapply the desired environment edit and submit a new
-deployment. Container rollback preserves the current App data and migrations.
+Apps deploy with the [deployment plugin](../packages/ajo-kit-server/README.md),
+by App-scoped token over HTTPS or by the operator's SSH key; its README owns the
+commands, credentials and branch targets. Both transports pass one archive to
+the host's deployment supervisor. The supervisor journals its identity and
+previous image before replacement, assigns a named version and checks HTTP
+readiness. A failed replacement attempts to restore the previous image and the
+last environment revision proven to run with it. After a confirmed rollback,
+correct or reapply the desired environment edit and submit a new deployment.
+Container rollback preserves the current App data and migrations.
 
 Every launch labels its container with the configuration revision it runs. The
 host refuses to replace or reconfigure a container without that label, and it
@@ -141,31 +136,27 @@ deploy an operations App over SSH. The backup coordinator is not deployed
 through this path. Inspect the correlated result before retrying. Neither
 operation rolls back App data or database migrations.
 
-The admin also implements a separate, App-scoped upload and deployment API.
-A verified upload is submitted through `POST /api/uploads/:id/deploy`; its ID
-identifies every explicit retry and result. Submission requires the originating
-token and its current authority. A 202 response means submitted or running;
-only a terminal receipt confirms the host outcome. See the
-[admin contract](../packages/admin/README.md#upload-receiver) and the
-[remaining acceptance work](roadmap.md#deployment-for-external-developers).
-
-Pending deployments retain their source beyond upload expiry. If the host
-receipt remains unavailable, inspect the private journal and operations service
-before retrying or removing anything. The host reconciles journals when its
-operations agent starts and before the next mutation; interrupted candidates
-are not automatically executed again. SSH, typed deployment, lifecycle actions
-and preview retirement share the deployment lock.
+Token deployments go through the admin's
+[upload and deployment API](../packages/admin/README.md#upload-receiver); only
+a terminal receipt confirms the host outcome. Pending deployments retain their
+source beyond upload expiry. If the host receipt remains unavailable, inspect
+the private journal and operations service before retrying or removing
+anything. The host reconciles journals when its operations agent starts and
+before the next mutation; interrupted candidates are not automatically executed
+again. SSH, typed deployment, lifecycle actions and preview retirement share
+the deployment lock.
 
 Avoid editing container flags independently. app-launch, with its `--resume`
 mode, owns containment, mounts, environment and lifecycle. The port registry
 owns routing ports; the admin normally claims the host-name port first.
 
-## Replace App secrets
+## Change App secrets
 
-Open the App's **Settings → Secrets** tab as Owner with a current browser session. Enter the
-complete desired name/value set and submit it once; names omitted from that set
-are removed. `APP_URL` remains the operator-owned canonical address, changed
-through normal deployment, not through Secrets or when adding an alias.
+Open the App's Secrets tab in its settings as Owner. Enter new values for the
+names to change or add and mark the names to remove, then submit once. A blank
+replacement keeps its value, and names you do not touch are kept. `APP_URL`
+remains the operator-owned canonical address, changed through normal
+deployment, not through Secrets or when adding an alias.
 
 Wait for the result correlated to that submission. A submitted or unconfirmed
 result is not completion and must be inspected before retrying. When the host
@@ -176,18 +167,15 @@ The host records desired and applied revisions around replacement. If an
 operation is interrupted, inspect its correlated receipt and journal plus the
 current desired/applied state. Recovery preserves a known-ready container or
 finishes the new ready container before publishing one applied revision; do not
-edit the journal or receipt by hand. The
-[roadmap](roadmap.md) owns current acceptance coverage and remaining deployment
-work.
+edit the journal or receipt by hand.
 
 ## Custom production domains (host integration)
 
 Every App has a generated address through the host wildcard DNS record. The host
 also supports up to eight exact custom names per production App. Open the App's
-**Settings → Domains** tab with an Owner browser session. Each alias retains its
-URL; no canonical redirect is imposed. The screen requires `config:manage` and
-CSRF; Bearer credentials never authenticate it. The [roadmap](roadmap.md) owns acceptance
-status. Over the trusted operator SSH session, an explicit request is:
+Domains tab in its settings as Owner. Each alias retains its URL; no canonical
+redirect is imposed. Over the trusted operator SSH session, an explicit request
+is:
 
 ~~~sh
 doas /usr/local/libexec/ajo/app-domain request <unique-id> add <app> <domain>
@@ -271,13 +259,25 @@ the image's reviewed inputs.lock.
 
 ## Backup and recovery
 
-There are two distinct facilities:
+[Architecture](architecture.md#backup-layers) lists the two backup layers.
+backup-apps and app-restore archive and restore every App's data leaf, the
+admin's included, without its transient uploads spool.
 
-- backup-apps and app-restore provide local App-data archives and restoration
-  for every App, the admin included. The archive leaves out the admin's
-  transient uploads spool.
-- The separate [backup package](../packages/backup/README.md) captures encrypted
-  SQLite units and verifies uploads to a configured remote destination.
+The bkp coordinator is not packaged or deployed by any host path yet. To
+authorize its off-host target, the owner, as ajo-ops over SSH:
+
+1. loads a coordinator image as `localhost/bkp:v<n>` and removes any other
+   `localhost/bkp` tag that was not loaded over SSH;
+2. writes `/var/lib/ajo-env/bkp.env`, mode 0600, with `AJO_BKP_CLIENT_ID`,
+   `AJO_BKP_CLIENT_SECRET` and `AJO_BKP_RECIPIENT`;
+3. runs `/usr/local/libexec/ajo/backup-connect localhost/bkp:v<n>`, which uses
+   only the local image, shows the device code on this terminal and seals the
+   connection under the private backup mount.
+
+`/usr/local/libexec/ajo/backup-kit` prints the offline recovery kit. Send it to
+the terminal, a pipe or a private file you own (mode 0600, one link); it refuses
+any other redirect, and a recipient that differs from the one the coordinator
+uses.
 
 Use a separate data directory for a restore drill; do not overwrite the live
 database merely to test a backup. Preserve the App's origin and secret
@@ -293,12 +293,15 @@ The operator tooling requires doctl; Cloudflare operations also require curl
 and jq. Network/authentication errors are failures, not proof that a resource
 is absent.
 
-[canary/cleanup.sh](../canary/cleanup.sh) consumes a receipt containing exact
-resource IDs. Review that receipt and the protected inventory first. Remove
-DNS before releasing its address, then verify absence through successful
-provider queries. Keep a record of partial failures and retry only those
-recorded resources.
+[canary/cleanup.sh](../canary/cleanup.sh) consumes a receipt that starts with a
+`session` row naming the session tag, followed by exact resource IDs and
+pending DNS names. Review that receipt and the protected inventory first.
+Cleanup deletes only resources that carry the session's mark, removes DNS
+before releasing its address and verifies absence through successful provider
+queries. Keep a record of partial failures and retry only those recorded
+resources.
 
-[canary/verify.sh](../canary/verify.sh) is an independent account check. Provider
-credentials, resource IDs and live receipts belong in private operator state,
-not public documentation.
+[canary/verify.sh](../canary/verify.sh) takes the same receipt and independently
+checks the account for anything of that session, and optionally that a
+protected inventory survived. Provider credentials, resource IDs and live
+receipts belong in private operator state, not public documentation.
