@@ -71,9 +71,9 @@ install -m 644 /absolute/path/to/verified/ca-certificates.crt .oci/base/ca-certi
 
 The contexts are explicit generated inputs. Build the base image as
 localhost/ajo-base:latest, then build the admin from .oci/admin and save it as
-an OCI archive. Other Apps follow the image steps in the
-[deployment plugin](../packages/ajo-kit-server/README.md#prepare-the-app-image);
-kit deploy does not assemble the admin's internal staging directories.
+an OCI archive. Other Apps are packaged by kit deploy, as the
+[deployment plugin](../packages/ajo-kit-server/README.md#prepare-the-app-image)
+describes; it does not assemble the admin's internal staging directories.
 
 ## Configure the admin
 

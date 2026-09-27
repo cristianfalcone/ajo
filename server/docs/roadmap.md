@@ -84,7 +84,7 @@ completed for their tested scope. None of these replaces the deployed-system dri
 | Hosted Git and server-side builds | A concrete workflow needs them. Preserve explicit deployment: pushing source alone must not deploy. Reassess the pinned, secret-free/offline App-build proposal when taking this work on. |
 | Additional provider support | A second concrete provider must demonstrate the same host contract before introducing a provider abstraction. |
 | Independent build verification | Another party builds or consumes an image. Define the reproducibility/equivalence check against the current manifest contract; do not assume byte-identical qcow2 packaging. |
-| Development-platform matrix | A second development environment or external consumer needs support. Verify actual Podman/SSH behavior on Windows, macOS and Linux; do not infer support from one workstation. |
+| Development-platform matrix | A second development environment or external consumer needs support. Verify actual SSH behavior on Windows, macOS and Linux; do not infer support from one workstation. |
 | Durable App control store and reconciliation | Operating real Apps makes manual state management painful. Define the smallest required model; do not reinstate the old generic control-plane design automatically. |
 | Operator hardware-backed access and recovery | Revisit before storing irreplaceable data. Host SSH CA management becomes relevant with a third host or hosted Git. |
 | Cloned-host identity handling | Explicitly supporting booted-disk clones requires its own identity/recovery design and proof. Fresh images remain the provisioning path; booted clones are not currently safe substitutes. |

@@ -70,11 +70,13 @@ offsets commit. Deletion does not release a reservation until file cleanup
 succeeds, account or token deletion cannot cascade away file ownership
 metadata, and unknown spool entries fail closed and are preserved.
 
-The CLI reads an App-scoped credential from a bounded private file outside its
-Podman build context. It sends it only in the Authorization header to the chosen
-HTTPS origin, verifies TLS and refuses redirects. Once deployment submission is
-attempted, an unconfirmed result preserves its upload and recovery ID. Only a
-validated terminal receipt permits source cleanup or a success report.
+The CLI reads an App-scoped credential from a bounded private file. The OCI
+archive it writes takes files only from `dist/ajo` and the installed engine
+package, so no other project file or credential enters the image. It sends the
+credential only in the Authorization header to the chosen HTTPS origin,
+verifies TLS and refuses redirects. Once deployment submission is attempted, an
+unconfirmed result preserves its upload and recovery ID. Only a validated
+terminal receipt permits source cleanup or a success report.
 
 Submission refuses protected targets and full receipt quotas before it reads the
 source, verifies the stored upload's SHA-256 and freezes its target, length,

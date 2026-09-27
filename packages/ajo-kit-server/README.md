@@ -15,8 +15,8 @@ pnpm add -D ajo-kit-server@0.2.0
 pnpm exec kit deploy --help
 ~~~
 
-Run these commands from the App root, where `package.json`, `Containerfile`
-and the installed plugin's `node_modules` entry live. The App must already
+Run these commands from the App root, where `package.json` and the installed
+plugin's `node_modules` entry live. The App must already
 consume `ajo` and `ajo-kit`, with Vite available for kit's CLI. Include
 devDependencies when installing the build environment. No plugin configuration
 is needed: kit discovers it from the App's installed packages.
@@ -31,26 +31,23 @@ updating the plugin and use a host release that provides this mount. Running
 that artifact directly on the engine requires providing the same directory
 mount; ordinary `kit dev` does not.
 
-Use Node 22.18 or newer, Git with a named branch, and a working Podman build
-and save installation.
+Use Node 22.18 or newer and Git with a named branch.
 
 ~~~sh
 pnpm exec kit deploy https://panel.example.com --token /path/to/deployment-token
 pnpm exec kit deploy ajo-ops@panel.example.com --key /path/to/ssh-key
 ~~~
 
-Both modes build the App's Containerfile with Podman and save an OCI archive.
-Choose one credential: an App-scoped token for the admin HTTPS API, or an SSH
-identity for the bundled `deploy.sh`. Token mode uses Node and Podman. SSH mode
-also needs SSH and a POSIX shell; Windows users run SSH deployment from a Linux
-environment.
+Both modes package the sealed App as an OCI archive in Node. Choose one
+credential: an App-scoped token for the admin HTTPS API, or an SSH identity for
+the bundled `deploy.sh`. Token mode needs only Node. SSH mode also needs SSH and
+a POSIX shell; Windows users run SSH deployment from a Linux environment.
 
 ## Prepare the App image
 
-`kit deploy` runs Podman build and save; it does not run `kit build` or
-compile the App. On a Linux x64 build host, install the engine and compiler as
-one exact-pinned pair, commit the lockfile from that installation, and build
-the production artifact:
+`kit deploy` does not run `kit build` or compile the App. On a Linux x64 build
+host, install the engine and compiler as one exact-pinned pair, commit the
+lockfile from that installation, and build the production artifact:
 
 ~~~sh
 pnpm add -D --save-exact ajo-engine@0.2.0 ajo-engine-compiler@0.2.0
@@ -58,52 +55,33 @@ pnpm exec kit build --compiler "$PWD/node_modules/.bin/ajo-engine-compiler"
 ~~~
 
 The compiler writes `dist/ajo` and creates its parent directory on the first
-run. A workspace App builds from the enclosing `pnpm-workspace.yaml` root, so
-its COPY paths are relative to that workspace. A standalone App builds from its
-own directory.
+run. `kit deploy` then writes the image itself, with no Podman or
+Containerfile: a `FROM scratch` image with one layer that holds
 
-For a standalone App, stage the matching engine and its license notices under
-`runtime/`. An App that makes outbound HTTPS requests, such as mail, also needs
-a CA bundle the operator has verified:
+- the engine from the App's `node_modules/ajo-engine` at `/bin/ajo-engine`,
+  mode 755, and its notices (`LICENSE`, `THIRD_PARTY.md`, `licenses/`) under
+  `/usr/share/licenses/ajo-engine`;
+- all of `dist/ajo`, its manifest included, at `/app`, with files mode 644 and
+  directories mode 755;
+- an empty directory owned by 1000:1000 for each filesystem root the sealed
+  manifest declares, where the host mounts `/ajo/data` and `/ajo/origin`;
+- when the sealed manifest holds `runtime:net`, the bundled Mozilla CA store
+  of the Node.js release that runs `kit deploy` at
+  `/etc/ssl/certs/ca-certificates.crt`, the file the engine reads for
+  outbound TLS.
 
-~~~sh
-mkdir -p runtime/notices/licenses
-cp node_modules/ajo-engine/bin/ajo-engine runtime/ajo-engine
-cp node_modules/ajo-engine/LICENSE node_modules/ajo-engine/THIRD_PARTY.md runtime/notices/
-cp -R node_modules/ajo-engine/licenses/. runtime/notices/licenses/
-cp /absolute/path/to/verified/ca-certificates.crt runtime/ca-certificates.crt
-chmod 755 runtime/ajo-engine
-chmod 644 runtime/ca-certificates.crt
-chmod -R a+rX dist/ajo
-~~~
-
-A minimal `Containerfile` is:
-
-~~~dockerfile
-FROM scratch
-COPY runtime/ajo-engine /bin/ajo-engine
-COPY runtime/notices /usr/share/licenses/ajo-engine
-COPY runtime/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
-COPY dist/ajo /app
-USER 1000:1000
-ENV NODE_ENV=production
-EXPOSE 8080
-ENTRYPOINT ["/bin/ajo-engine"]
-CMD ["/app"]
-~~~
+Everything but the root directories belongs to root, so the App cannot rewrite
+its own code: a root the image already holds, such as `/app` or `/bin`, stops
+the deploy, while a root below one, such as `/app/data`, is added. The image runs `/bin/ajo-engine /app` as `USER 1000:1000` with
+`NODE_ENV=production`, and with `AJO_DATA=/ajo/data` when `/ajo/data` is a
+declared root. The same input gives the same bytes. Only regular files and
+directories are packaged: a symbolic link, or a name starting with `.wh.` (an
+OCI layer whiteout), stops the deploy before anything is sent.
 
 Every image keeps these conditions:
 
 - The engine and compiler are the same exact-pinned version, installed from
   the committed lockfile.
-- The engine is mode 755, and `chmod -R a+rX` only makes App files readable by
-  the container user; do not widen write permissions.
-- `USER 1000:1000` names both halves: a scratch image has no /etc/passwd, so
-  `USER 1000` alone runs with group 0, outside the group the host grants on the
-  App's log.
-- The build copies local files only; no image step fetches tools or packages.
-- `runtime/` and all of `dist/ajo`, including its manifest, are in the build
-  context. Credentials stay outside it.
 - The notices stay under `/usr/share/licenses/ajo-engine` in any redistributed
   image.
 
@@ -117,11 +95,10 @@ deployment does not change them or grant host administration access.
 
 Create an App-scoped deployment credential in the admin's Tokens tab
 (`/account/tokens`) and store its one-time value in a private file outside the
-build context. `--token` takes that file's path, not the credential itself. On
-POSIX systems restrict the file to its owner, for example with
+App's repository. `--token` takes that file's path, not the credential itself.
+On POSIX systems restrict the file to its owner, for example with
 `chmod 600 /path/to/deployment-token`. The CLI refuses group/other access on
-POSIX and refuses a token inside the build context, including a parent
-workspace, before invoking Podman.
+POSIX before packaging the App.
 
 The destination is the admin's HTTPS origin, optionally with a port, without a
 path, query, fragment or embedded credentials. Certificate verification is
