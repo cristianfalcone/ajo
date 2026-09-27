@@ -685,7 +685,7 @@ new_case ssh
 printf 'trusted SSH fixture\n' > "$world/tmp/ajo-ssh-deploy-$ID.oci"
 invoke ssh "$ID" demo --ops
 success 'trusted SSH path failed'
-[ "$(grep '^app-import ' "$world/calls" | cut -d ' ' -f 2,3)" = "$(printf 'normalize ssh\nload')" ] ||
+[ "$(grep '^app-import ' "$world/calls" | cut -d ' ' -f 2-3)" = "$(printf 'normalize ssh\nload')" ] ||
 	fail 'SSH archive bypassed the image import'
 grep -qx 'app-boundary floor import' "$world/calls" || fail 'SSH import skipped the import storage reserve'
 [ "$(cat "$world/container")" = "$NEW" ] || fail 'SSH candidate is not the imported image'
