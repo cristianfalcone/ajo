@@ -66,9 +66,9 @@ pnpm add -D --save-exact ajo-engine@0.1.0 ajo-engine-compiler@0.1.0`} />
   }
 }`} />
     <p>
-      The descriptor is the handoff contract between Kit and the compiler: the module graph, the client assets, the
-      compiled migrations and the App’s declared authority. <a href="/docs/engine/artifact">The artifact</a> explains
-      what the compiler does with it.
+      The descriptor is the handoff contract between Kit and the compiler: the module graph, the client assets and
+      the App’s declared authority. <a href="/docs/engine/artifact">The artifact</a> explains what the compiler does
+      with it.
     </p>
 
     <H3 id="keep-source">Debug seals</H3>
@@ -114,7 +114,7 @@ pnpm add -D --save-exact ajo-engine@0.1.0 ajo-engine-compiler@0.1.0`} />
     </ul>
 
     <Cards items={[
-      ['/docs/engine/artifact', 'The artifact', 'Manifest fields, feature evidence and fail-closed loading.'],
+      ['/docs/engine/artifact', 'The artifact', 'Manifest fields, the feature scan and fail-closed loading.'],
       ['/docs/kit/build', 'Build and configuration', 'The Kit side: descriptor configuration and plugins.'],
       ['/docs/server/deploy', 'Deploy an App', 'Package the artifact in an image and deploy it.'],
     ]} />

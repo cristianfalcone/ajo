@@ -38,11 +38,11 @@ export default () => (
       rows={[
         [
           'Artifacts',
-          'The exact schema and engine pin, declared capabilities, bounded metadata, feature evidence and verified files. Bytecode chunks are hashed again at the read used for execution. A missing required variable or data root stops startup.',
+          'The exact schema and engine pin, declared capabilities, bounded metadata, feature states and verified files. Bytecode chunks are hashed again at the read used for execution; client assets are hash-checked at startup only. A missing required variable or data root stops startup.',
         ],
         [
           'Filesystem',
-          <>Declared roots are validated at startup, and every native path-taking operation enforces its own authority. Confinement uses <code>openat2</code>, with a validated realpath fallback. Static serving may also read the App’s own artifact directory, without making it a general filesystem or SQLite root.</>,
+          <>Declared roots are validated and opened once at startup, and every native path-taking operation enforces its own authority. Confinement uses <code>openat2</code>, with a realpath fallback that also checks the opened object. Static serving may also read the App’s own artifact directory, without making it a general filesystem or SQLite root. <code>files()</code> proves its root once, each request opens beneath it, and it serves any regular file beneath an authorized root, listed in the manifest or not.</>,
         ],
         [
           'SQLite',
@@ -54,7 +54,7 @@ export default () => (
         ],
         [
           'HTTP and lifecycle',
-          'Bounded request and response handling, connection budgets, handling of descriptor exhaustion and protection against stale events. Server-sent events have their own lifetime. Unhandled rejections end the process, and shutdown is deadline-bounded.',
+          <>Bounded request and response handling, including head size and header count, and host-owned response framing: only the host writes <code>Content-Length</code>, <code>Transfer-Encoding</code> and <code>Connection</code>. Connection budgets, handling of descriptor exhaustion and protection against stale events. Server-sent events have their own lifetime. Unhandled rejections end the process, and shutdown is deadline-bounded.</>,
         ],
         [
           'IPC',

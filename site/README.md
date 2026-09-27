@@ -13,7 +13,7 @@ pnpm dev
 
 The default development URL is `http://localhost:5173`. Use `pnpm exec kit dev -p 5187` for another port. After changing Vite configuration or modules imported by route handlers, restart `kit dev` to refresh its server module snapshot. Route files themselves reload during development.
 
-The root layout imports the stylesheets and exports `pending`, so client navigation keeps the previous page until the next route's data arrives and then reconciles the DOM in place. Vite's dependency optimizer excludes `ajo-kit/client` because the published client entry has virtual route imports. No sibling repository or source alias is used.
+`vite.config.ts` lists the stylesheets for `kit({ css })`, so the first paint is styled in development and in the build. The root layout exports `pending`, so client navigation keeps the previous page until the next route's data arrives and then reconciles the DOM in place. No sibling repository or source alias is used.
 
 ## Verify
 
@@ -32,7 +32,7 @@ pnpm build
 `pnpm build` prepares `.ajo/compiler.json`, the closed server graph and client assets. It does not run a production Node server. Sealing, running and packaging follow the public guides, which this repository applies as written:
 
 - [Seal and run](https://ajo.dev/docs/engine/run): install the native pair in a separate toolchain directory on a verified Linux x64 host (it is deliberately not a dependency of this website), then `pnpm exec kit build --compiler /path/to/ajo-toolchain/node_modules/.bin/ajo-engine-compiler`. `pnpm artifact` is the same build when `ajo-engine-compiler` is on PATH.
-- [Deploy an App](https://ajo.dev/docs/server/deploy): copy the engine and its notices into `runtime/`; the `Containerfile` and the `.containerignore` allowlist at the root of this repository are the ones that guide shows.
+- [Deploy an App](https://ajo.dev/docs/server/deploy): copy the engine and its notices into `runtime/` and make `dist/ajo` readable (`chmod -R a+rX dist/ajo`); the `Containerfile` and the `.containerignore` allowlist at the root of this repository are the ones that guide shows.
 
 Values specific to this site:
 

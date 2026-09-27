@@ -92,7 +92,7 @@ export const Draft: Stateful = function* () {
         [<><code>false</code>, <code>null</code> or <code>undefined</code></>, 'The attribute is left out.'],
         [<><code>key</code>, <code>memo</code>, <code>skip</code>, <code>ref</code> and every <code>set:</code> name</>, <>Not rendered. Event handlers, <code>set:value</code> and <code>set:innerHTML</code> leave no trace in the HTML.</>],
         ['An attribute name with whitespace, quotes, /, >, = or control characters', 'Dropped.'],
-        [<>A tag name that does not match <code>{'^[A-Za-z][\\w:.-]*$'}</code></>, <>Replaced with <code>defaults.tag</code> from <code>ajo</code>.</>],
+        [<>A tag name that does not match <code>{'^[A-Za-z][\\w:.-]*$'}</code></>, <>Rendered as a <code>div</code>.</>],
         [<>Void elements, such as <code>input</code>, <code>img</code> and <code>br</code></>, 'No closing tag; children are ignored.'],
         ['A plain object that was not created by JSX', <>Rendered as escaped text, such as <code>[object Object]</code>, never as an element.</>],
         [<>Children of an element with <code>skip</code></>, 'Rendered. In the browser, Ajo then leaves them as they are.'],
@@ -138,8 +138,8 @@ render(<Journal notes={notes} />, document.getElementById('root')!)`} />
     <H2 id="kit">With Ajo Kit</H2>
     <p>
       Ajo Kit does all of this for every route. It runs the route’s loaders on the server, renders the page and its
-      layouts with <code>ajo/html</code>, writes the route data into the document, and renders the same route in the
-      browser over the server HTML. <a href="/docs/kit/routing">Routing</a> and <a href="/docs/kit/loaders">Loaders</a> show
+      layouts with <code>ajo/html</code> and writes the route data into the document. In the browser it renders the same
+      route from that embedded data, without fetching it again, over the server HTML. <a href="/docs/kit/routing">Routing</a> and <a href="/docs/kit/loaders">Loaders</a> show
       how routes and their data are defined.
     </p>
 

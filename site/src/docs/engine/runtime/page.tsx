@@ -17,9 +17,9 @@ export default () => (
 
     <H2 id="modules">Runtime modules</H2>
     <p>
-      The export registry lives in the engine’s <code>src/modules.h</code>; Kit’s <code>runtime.d.ts</code> holds the
-      matching type declarations. An import succeeds only when the module appears in the artifact’s{' '}
-      <code>capabilities</code>. Otherwise it fails with an undeclared-capability error.
+      The export registry lives in the engine’s <code>src/modules.h</code>, and this table follows it. Kit declares
+      types only for the exports it imports itself. An import succeeds only when the module appears in the
+      artifact’s <code>capabilities</code>. Otherwise it fails with an undeclared-capability error.
     </p>
     <Table
       head={['Module', 'Exports', 'Use']}
@@ -43,11 +43,11 @@ export default () => (
           <code>runtime:crypto</code>,
           <>
             <code>randomBytes</code>, <code>randomUUID</code>, <code>sha256</code>, <code>hmacSha256</code>,
-            {' '}<code>createHash</code>, <code>createHmac</code>, <code>timingSafeEqual</code>,
+            {' '}<code>createHash</code>, <code>timingSafeEqual</code>,
             {' '}<code>argon2Hash</code>, <code>argon2Verify</code>, <code>generateKeyPair</code>, <code>sign</code>,
             {' '}<code>verify</code>, <code>validatePublicKey</code>, <code>ageEncryptFile</code>
           </>,
-          'Hashing, HMAC, Argon2id, Ed25519 signatures and age encryption.',
+          'Hashing, HMAC, Argon2id, Ed25519 keys and signatures, ES256 and RS256 verification, and age encryption.',
         ],
         [
           <code>runtime:app</code>,
@@ -57,11 +57,10 @@ export default () => (
         [
           <code>runtime:fs</code>,
           <>
-            <code>readText</code>, <code>readRange</code>, <code>readBytes</code>, <code>sha256File</code>,
-            {' '}<code>stat</code>, <code>statfs</code>, <code>listDirectory</code>, <code>makeDirectory</code>,
-            {' '}<code>removeFile</code>, <code>watchDirectory</code>, <code>writeAtomic</code>,
-            {' '}<code>writeBytesAtomic</code>, <code>writeBytesCreate</code>, <code>diffPages</code>,
-            {' '}<code>applyPages</code>
+            <code>readText</code>, <code>readBytes</code>, <code>sha256File</code>, <code>stat</code>,
+            {' '}<code>statfs</code>, <code>listDirectory</code>, <code>makeDirectory</code>, <code>removeFile</code>,
+            {' '}<code>watchDirectory</code>, <code>writeAtomic</code>, <code>writeBytesCreate</code>,
+            {' '}<code>diffPages</code>, <code>applyPages</code>
           </>,
           'Confined file operations, directory watches and SQLite page deltas.',
         ],
@@ -102,9 +101,9 @@ export default () => (
       head={['Operation', 'Limit']}
       rows={[
         [<code>readText</code>, '1 MiB by default, 8 MiB at most.'],
-        [<><code>readRange</code>, <code>readBytes</code></>, 'At most 8 MiB per call.'],
+        [<code>readBytes</code>, 'At most 8 MiB per call.'],
         [<code>listDirectory</code>, 'Throws past 4096 entries.'],
-        [<><code>writeAtomic</code>, <code>writeBytesAtomic</code></>, 'Temporary file and rename in the same directory; mode 0600.'],
+        [<code>writeAtomic</code>, 'A string or Uint8Array of at most 8 MiB. Temporary file and rename in the same directory; mode 0600.'],
         [<code>writeBytesCreate</code>, 'Fails if the destination exists.'],
         [<code>makeDirectory</code>, 'One directory, mode 0700; the parent must exist.'],
         [<code>sign</code>, 'Messages up to 8 MiB.'],
@@ -155,7 +154,7 @@ export const onShutdown = callback => app.onShutdown(callback)`} />
         [<><code>Headers</code>, <code>Response</code></>, <>Responses come from <code>fetch</code>, with <code>text()</code>, <code>json()</code> and <code>arrayBuffer()</code>.</>],
         [<><code>AbortController</code>, <code>AbortSignal</code></>, <>Including <code>AbortSignal.timeout()</code>.</>],
         [<><code>URL</code>, <code>URLSearchParams</code></>, 'URL parsing and query strings.'],
-        [<><code>TextEncoder</code>, <code>TextDecoder</code></>, 'UTF-8 only. The decoder has no fatal mode and no streaming decode.'],
+        [<><code>TextEncoder</code>, <code>TextDecoder</code></>, <>UTF-8 only. <code>{"new TextDecoder('utf-8', { fatal: true })"}</code> throws on malformed input instead of replacing it; there is no streaming decode.</>],
         [<code>Intl</code>, <>A frozen en-US and UTC subset: <code>DateTimeFormat</code> and <code>RelativeTimeFormat</code>.</>],
         [<>Timers</>, <><code>setTimeout</code>, <code>setInterval</code>, <code>clearTimeout</code>, <code>clearInterval</code>.</>],
         [<code>performance</code>, <><code>performance.now()</code>, a monotonic clock.</>],
@@ -207,13 +206,13 @@ format.format(Date.UTC(2026, 8, 25)) // 'Sep 25, 2026'`} />
     <p>
       The runtime is parserless: <code>eval</code> and the <code>Function</code> constructor are never admitted,
       and <code>WeakRef</code> and <code>FinalizationRegistry</code> are outside the current profile. The compiler
-      records these uses in the artifact’s <a href="/docs/engine/artifact#evidence">feature evidence</a>, and the
+      records these uses in the artifact’s <a href="/docs/engine/artifact#features">feature scan</a>, and the
       runtime refuses an artifact that requires them. The profile is not all of ECMAScript plus browser APIs;
       unsupported surfaces stay explicit rather than approximated.
     </p>
 
     <Cards items={[
-      ['/docs/engine/artifact', 'The artifact', 'Capabilities, roots and evidence in the manifest.'],
+      ['/docs/engine/artifact', 'The artifact', 'Capabilities, roots and the feature scan in the manifest.'],
       ['/docs/engine/security', 'Security model', 'What each interface enforces, and its residuals.'],
       ['/docs/kit/database', 'Database', 'Kit’s SQLite layer on top of runtime:sqlite.'],
     ]} />

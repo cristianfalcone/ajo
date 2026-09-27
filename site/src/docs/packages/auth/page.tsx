@@ -95,7 +95,7 @@ export async function seed(db: Kysely<any>) {
           Set <code>APP_SECRET</code>. It signs email verification links. Development runs without it on a built-in
           placeholder. The package declares it required in <code>kit.engine</code>, so the engine refuses to start
           without it, and in production (<code>NODE_ENV=production</code>) every operation that needs the secret throws
-          when it is shorter than 32 characters or a sample placeholder.
+          when it is missing, shorter than 32 characters or a sample placeholder.
         </p>
         <Code lang="text" title=".env" code={`APP_URL=http://localhost:5173
 APP_SECRET=<32+ random characters from your secret manager>`} />

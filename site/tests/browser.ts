@@ -183,7 +183,8 @@ try {
 
   const phone = await open(390, 844, 'light')
   await check('phones get a menu, no horizontal scroll and a closing sheet', async () => {
-    for (const path of ['/', '/docs/start', '/technology/server']) {
+    // The deploy guide has the longest inline commands, which must wrap on a phone.
+    for (const path of ['/', '/docs/start', '/docs/server/deploy', '/technology/server']) {
       await phone.goto(base + path, { waitUntil: 'networkidle' })
       await ready(phone)
       assert.ok(await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `overflow on ${path}`)

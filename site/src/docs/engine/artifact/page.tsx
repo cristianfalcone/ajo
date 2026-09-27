@@ -10,36 +10,22 @@ export default () => (
       application code runs.
     </p>
 
-    <H2 id="modes">Two ways in</H2>
-    <p>The compiler has two modes:</p>
-    <Code lang="text" code={`ajo-engine-compiler [--keep-source] <entry.js> <outdir>
-ajo-engine-compiler [--keep-source] --input <descriptor.json> --output <outdir>`} />
-    <Table
-      head={['Mode', 'Input', 'Module grants']}
-      rows={[
-        [
-          'Direct',
-          'One ESM entry and its static import graph.',
-          'Every known runtime module. A development and test convenience.',
-        ],
-        [
-          'Descriptor',
-          <>The staging tree from <code>kit build</code>: <code>.ajo/compiler.json</code>, schema 1.</>,
-          <>The explicit capability declarations, plus the <code>runtime:*</code> imports the compiler discovers.</>,
-        ],
-      ]}
-    />
+    <H2 id="input">The descriptor</H2>
+    <p>The compiler has one input, the descriptor that <code>kit build</code> stages:</p>
+    <Code lang="text" code={`ajo-engine-compiler [--keep-source] [--scan <file>] --input <descriptor.json> --output <outdir>`} />
     <p>
-      The descriptor is the build handoff: a closed module graph with the client assets, the compiled migrations and
-      the App’s declared authority. Kit writes it on every build, and <code>kit build --compiler</code> runs the
-      compiler on it. In both modes, filesystem roots and FIFO declarations are separate authority checks. A broad
-      module grant does not bypass them.
+      The descriptor, <code>.ajo/compiler.json</code> with schema 1, is the build handoff: a closed module graph, the
+      client asset directory and the App’s declared authority. Kit writes it on every build,
+      and <code>kit build --compiler</code> runs the compiler on it. The artifact’s capabilities are the declared
+      grants plus every <code>runtime:*</code> import the compiler discovers. Filesystem roots and FIFO declarations
+      are separate authority checks, so a module grant does not bypass them. Migrations are not part of the
+      descriptor: Kit’s bundled registry runs them from ordinary modules.
     </p>
     <p>A Kit App declares that authority in <code>package.json</code>:</p>
     <Code lang="json" title="package.json" code={`{
   "kit": {
     "engine": {
-      "env": { "required": ["MAIL_URL"], "optional": [] },
+      "env": { "required": ["MAIL_URL"] },
       "fs": { "roots": ["/ajo/data"] },
       "ipc": { "pipes": [] }
     }
@@ -54,37 +40,35 @@ ajo-engine-compiler [--keep-source] --input <descriptor.json> --output <outdir>`
     <Code lang="text" code={`dist/ajo/
   manifest.json    the contract described below
   chunk-<n>.bin    one precompiled bytecode chunk per module
-  client/          hashed static assets, when the descriptor names them
-  scan.json        the per-module feature-evidence sidecar`} />
+  client/          hashed static assets, when the descriptor names them`} />
     <p>
       Treat the directory as one unit. Copy all of it, including the manifest, into the image; a missing or altered
-      file stops the runtime.
+      listed file stops the runtime.
     </p>
 
     <H2 id="manifest">manifest.json</H2>
-    <p>The current manifest is schema 3.</p>
+    <p>The current manifest is schema 4.</p>
     <Table
       head={['Field', 'Meaning']}
       rows={[
-        [<code>schema</code>, <><code>3</code>.</>],
+        [<code>schema</code>, <><code>4</code>.</>],
         [<code>engine</code>, 'The exact engine pin the bytecode was written for.'],
         [<code>entry</code>, 'The module evaluated first.'],
         [<code>chunks[]</code>, <><code>{'{ name, file, sha256 }'}</code> for every module, with the hash of its chunk file.</>],
-        [<code>capabilities[]</code>, <>Declared module grants plus discovered <code>runtime:*</code> imports; every known module in direct mode.</>],
-        [<code>client</code>, <><code>null</code>, or <code>{'{ root, assets: [{ file, size, sha256 }] }'}</code>.</>],
-        [<code>env</code>, <><code>{'{ required: [], optional: [] }'}</code>, the App’s declared environment.</>],
+        [<code>capabilities[]</code>, <>Declared module grants plus discovered <code>runtime:*</code> imports.</>],
+        [<code>client</code>, <><code>null</code>, or <code>{'{ assets: [{ file, sha256 }] }'}</code> with every file under <code>client/</code>.</>],
+        [<code>env</code>, <><code>{'{ required: [] }'}</code>, the variables that must be set and non-empty at startup.</>],
         [<code>data</code>, <><code>{'{ required: bool }'}</code>, whether the App needs a writable data root.</>],
         [<code>fs</code>, <><code>{'{ roots: [] }'}</code>, the only paths <code>runtime:fs</code> will ever resolve.</>],
         [<code>ipc</code>, <><code>{'{ pipes: [] }'}</code>, the only FIFOs <code>writePipe</code> will open.</>],
-        [<code>migrations[]</code>, <><code>{'{ name, module }'}</code>, the compiled migration registry, in order.</>],
-        [<code>evidence</code>, 'The aggregate feature scan, described below.'],
+        [<code>features</code>, <><code>{'{ required, absent, uncertain }'}</code>, the feature scan described below.</>],
       ]}
     />
 
     <H3 id="pin">Engine pin and resealing</H3>
     <p>
       Bytecode belongs to one QuickJS-NG build. The manifest’s <code>engine</code> value must equal the runtime’s
-      pin, for example <code>quickjs-ng-0.16.1-bc27</code>, or the runtime refuses to start. When you move to a
+      pin, for example <code>quickjs-ng-0.16.1-bc27-2</code>, or the runtime refuses to start. When you move to a
       runtime with a different pin, seal the App again with the matching compiler. A new upstream tag, a
       bytecode-affecting configuration change, or a module or export added to, removed from or renamed in the runtime
       surface requires a pin update; fixes within an existing surface do not automatically change it. A pin change
@@ -98,13 +82,13 @@ ajo-engine-compiler [--keep-source] --input <descriptor.json> --output <outdir>`
       debug seal. The format does not forbid such a seal, so keep that option out of production packaging.
     </p>
 
-    <H2 id="evidence">Feature evidence</H2>
+    <H2 id="features">Feature scan</H2>
     <p>
       The compiler scans every module’s opcodes, globals and imports and sorts each guardable feature family into
       one of three states: <code>required</code>, <code>absent</code> or <code>uncertain</code>. Dynamic access such
       as <code>globalThis[name]</code> makes a family uncertain: the scan prefers honesty to optimism. The manifest
-      carries the aggregate; <code>scan.json</code> carries the per-module detail and is pinned by its hash
-      in <code>evidence.sidecar</code>.
+      carries the three lists. The compiler prints the reason for each uncertainty on standard error,
+      and <code>--scan &lt;file&gt;</code> writes the per-module detail to that file, never into the sealed directory.
     </p>
     <p>These are the families the current compiler records, and whether the current runtime profile supports them:</p>
     <Table
@@ -122,7 +106,8 @@ ajo-engine-compiler [--keep-source] --input <descriptor.json> --output <outdir>`
     <p>
       The compiler records requirements even when the production profile cannot meet them, so it can successfully
       seal an artifact that will not run. The runtime rejects an artifact that requires an unsupported family before
-      it opens any bytecode chunk. <code>dynamic-code</code> is never admitted into the parserless runtime.
+      it opens any bytecode chunk, and checks that the three lists name each family exactly once.{' '}
+      <code>dynamic-code</code> is never admitted into the parserless runtime.
     </p>
     <Note kind="caution" title="Uncertain is not absent">
       <p>
@@ -135,21 +120,22 @@ ajo-engine-compiler [--keep-source] --input <descriptor.json> --output <outdir>`
     <p><code>ajo-engine &lt;artifact&gt;</code> refuses to start when it finds any of these:</p>
     <ul>
       <li>a missing file, or a file whose hash does not match the manifest;</li>
-      <li>a schema other than 3, or an engine pin other than its own;</li>
+      <li>a schema other than 4, or an engine pin other than its own;</li>
       <li>a capability the runtime cannot provide;</li>
       <li>a required feature family outside the runtime profile;</li>
       <li>an invalid or unavailable declared filesystem root;</li>
       <li>a missing required environment variable;</li>
+      <li>an <code>AJO_DATA</code> that does not name a directory;</li>
       <li>
-        no usable data root in <code>AJO_DATA</code> when <code>data.required</code> is set.
+        no <code>AJO_DATA</code> when <code>data.required</code> is set.
       </li>
     </ul>
     <p>
       Bytecode chunks are hashed again at the read used for execution, not only at startup. Each refusal is printed on
       standard error with the reason:
     </p>
-    <Code lang="text" code={`[ajo] [error] artifact engine mismatch: expected quickjs-ng-0.16.1-bc27
-[ajo] [error] artifact requires a valid data root through AJO_DATA`} />
+    <Code lang="text" code={`[ajo] [error] artifact engine mismatch: expected quickjs-ng-0.16.1-bc27-2
+[ajo] [error] artifact requires a data root through AJO_DATA`} />
 
     <H3 id="ipc">IPC timing</H3>
     <p>

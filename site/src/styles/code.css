@@ -77,6 +77,11 @@
   white-space: nowrap;
 }
 
+/* On a phone a long snippet wraps anywhere rather than widen the page. */
+@media (max-width: 640px) {
+  :not(pre) > code { white-space: normal; overflow-wrap: anywhere; }
+}
+
 /* Tabs from ajo-ui, styled as brass tabs above the code. */
 .code-tabs [role='tablist'] {
   display: flex;

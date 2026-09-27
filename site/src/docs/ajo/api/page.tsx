@@ -17,31 +17,12 @@ export default () => (
           <code>{'render(h: Children, el: ParentNode, child?: ChildNode | null, ref?: ChildNode | null): void'}</code>,
           <>Reconciles the children of <code>el</code> with <code>h</code>, from <code>child</code> (default: <code>el.firstChild</code>) up to, but not including, <code>ref</code> (default: the end). Nodes outside that range are not touched.</>,
         ],
-        [
-          <code>defaults</code>,
-          <code>{'{ tag: string }'}</code>,
-          <>The host tag for stateful components without <code>is</code>, in the browser and on the server, where it also replaces an invalid tag name. Starts as <code>'div'</code>.</>,
-        ],
       ]}
     />
     <p>
       <code>render(null, el)</code> empties <code>el</code> and ends the stateful components that were inside it.
       Calling <code>render</code> again on the same container updates it in place.
     </p>
-    <H3 id="default-tag">Changing the default host tag</H3>
-    <p>
-      The browser and server renderers read the same <code>defaults</code>, so set it once, before rendering. To make
-      the types follow, augment the <code>Defaults</code> interface; <code>Stateful</code> then types <code>this</code> with the new
-      element by default.
-    </p>
-    <Code lang="ts" title="src/defaults.ts" code={`import { defaults } from 'ajo'
-
-defaults.tag = 'section'
-
-declare module 'ajo' {
-  interface Defaults { tag: 'section' }
-}`} />
-
     <H2 id="context">ajo/context</H2>
     <Table
       head={['Export', 'Signature', 'Description']}
@@ -150,7 +131,7 @@ jsx('button', { class: 'save', children: 'Save' }) // the same as <button class=
       head={['Type', 'Definition']}
       rows={[
         [<code>{'Stateless<TArgs = {}>'}</code>, <code>{'(args: TArgs) => Children'}</code>],
-        [<code>{'Stateful<TArgs = {}, TTag = DefaultTag>'}</code>, <>A function with <code>{'this: Host<ElementType<TTag>, TArgs>'}</code> that takes <code>TArgs</code> and returns <code>{'Iterator<Children>'}</code>, plus <code>is</code> and <code>attrs</code>.</>],
+        [<code>{"Stateful<TArgs = {}, TTag = 'div'>"}</code>, <>A function with <code>{'this: Host<ElementType<TTag>, TArgs>'}</code> that takes <code>TArgs</code> and returns <code>{'Iterator<Children>'}</code>, plus <code>is</code> and <code>attrs</code>.</>],
         [<code>{'Component<TArgs = {}>'}</code>, <code>{'Stateless<TArgs> | Stateful<TArgs>'}</code>],
         [<code>{'Host<TElement = HTMLElement, TArgs = Args>'}</code>, <>The element type combined with the host members above. Written for <a href="/docs/ajo/cloves#host-type">cloves</a>.</>],
         [<code>{'WithChildren<T = {}>'}</code>, <><code>T</code> with an optional <code>children</code>.</>],
@@ -168,7 +149,6 @@ jsx('button', { class: 'save', children: 'Save' }) // the same as <button class=
         [<code>ElementChildrenAttribute</code>, <code>{'{ children: Children }'}</code>],
         [<><code>HTMLIntrinsicElements</code>, <code>IntrinsicElements</code></>, <>The JSX element table: for every <code>Tag</code>, its <code>set:</code> properties, special attributes, common attributes and any other attribute.</>],
         [<code>{'ManagedAttributes<C, P>'}</code>, <>Selects <code>StatefulArgs</code> for generator components and <code>P</code> for the rest. Used as <code>JSX.LibraryManagedAttributes</code>.</>],
-        [<><code>Defaults</code>, <code>DefaultTag</code></>, <>An interface to augment, and the tag it yields: <code>Defaults['tag']</code> when set, <code>'div'</code> otherwise.</>],
       ]}
     />
     <p>

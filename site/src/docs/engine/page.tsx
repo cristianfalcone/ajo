@@ -61,8 +61,9 @@ export default () => (
         planned. Node remains the development, build and test host; it is not an alternative production runtime.
       </li>
       <li>
-        <strong>No source evaluation.</strong> The production binary has no JavaScript parser, no <code>eval</code>,
-        no REPL. It executes sealed bytecode, never JavaScript or TypeScript source.
+        <strong>No source evaluation.</strong> The production binary has no JavaScript parser and no REPL. It executes
+        sealed bytecode, never JavaScript or TypeScript source, and calling <code>eval</code> or{' '}
+        <code>new Function</code> throws.
       </li>
       <li>
         <strong>No Node module loader and no native add-ons.</strong> Modules come only from the artifact and from
@@ -118,7 +119,7 @@ export default () => (
         ['HTTP', 'An HTTP/1.1 server with bounded bodies and connection budgets, server-sent events and static files.'],
         ['Outbound requests', 'A bounded HTTP(S) client with TLS verification, used by the global fetch; only global destinations.'],
         ['SQLite', 'Connections, prepared statements and consistent online backup.'],
-        ['Cryptography', 'SHA-256, HMAC, Argon2id, Ed25519 signatures and age file encryption.'],
+        ['Cryptography', 'SHA-256, HMAC, Argon2id, Ed25519 keys and signatures, ES256 and RS256 verification, and age file encryption.'],
         ['Filesystem', 'Operations confined to the roots the artifact declares.'],
         ['IPC', 'Atomic writes to exact, declared FIFOs. There is no process execution.'],
       ]}

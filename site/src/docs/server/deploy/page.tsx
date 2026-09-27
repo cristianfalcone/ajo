@@ -26,9 +26,10 @@ pnpm exec kit deploy --help`} />
 
     <H3 id="plugin">What the plugin adds to the build</H3>
     <p>
-      The plugin’s own <a href="/docs/kit/build#plugins">engine metadata</a> adds the <code>/ajo/origin</code> root and
-      the optional <code>AJO_ORIGINS_FILE</code> variable to the App’s descriptor, so the App reads the origins manifest
-      the host mounts there; <a href="/docs/server/host#origins">Origins and CSRF</a> describes it.
+      The plugin’s own <a href="/docs/kit/build#plugins">engine metadata</a> adds the <code>/ajo/origin</code> root to
+      the App’s descriptor and declares the optional <code>AJO_ORIGINS_FILE</code> variable, so the build includes
+      Kit’s reader for the origins manifest the host mounts there; <a href="/docs/server/host#origins">Origins and
+      CSRF</a> describes it.
     </p>
 
     <H2 id="prerequisites">Prerequisites</H2>
@@ -48,39 +49,52 @@ pnpm exec kit deploy --help`} />
 
     <H2 id="image">Prepare the image</H2>
     <p>
-      <code>kit deploy</code> runs Podman build and save. It does not run <code>kit build</code> or compile the App,
-      so <a href="/docs/engine/run#seal">seal the production artifact</a> first, with an engine and compiler from the
-      same verified release.
+      <code>kit deploy</code> runs Podman build and save. It does not run <code>kit build</code> or compile the App.
+      On a Linux x64 build host, install the engine and compiler as one exact-pinned pair, commit the lockfile from
+      that installation, and <a href="/docs/engine/run#seal">seal the production artifact</a>:
     </p>
+    <Code lang="sh" code={`pnpm add -D --save-exact ajo-engine@0.1.0 ajo-engine-compiler@0.1.0
+pnpm exec kit build --compiler "$PWD/node_modules/.bin/ajo-engine-compiler"`} />
     <p>
       The compiler writes <code>dist/ajo</code>, and the <code>Containerfile</code> must include that artifact and the
       matching engine. A standalone App builds from its own directory. An App inside a workspace builds from the root
       that holds <code>pnpm-workspace.yaml</code>, so its <code>COPY</code> paths are relative to that root.
     </p>
     <p>
-      For a standalone App, place the engine and its ISC and third-party notices, which must accompany a redistributed
-      image, next to the artifact:
+      For a standalone App, stage the engine and its ISC and third-party notices, which must accompany a redistributed
+      image, under <code>runtime/</code>, and make the artifact readable by the container user. With the pair in
+      a <a href="/docs/engine/run#toolchain">separate toolchain directory</a>, copy from its <code>node_modules</code>{' '}
+      instead:
     </p>
     <Code lang="sh" code={`mkdir -p runtime/notices/licenses
-cp /path/to/ajo-toolchain/node_modules/ajo-engine/bin/ajo-engine runtime/ajo-engine
-cp /path/to/ajo-toolchain/node_modules/ajo-engine/LICENSE /path/to/ajo-toolchain/node_modules/ajo-engine/THIRD_PARTY.md runtime/notices/
-cp -R /path/to/ajo-toolchain/node_modules/ajo-engine/licenses/. runtime/notices/licenses/
-chmod 755 runtime/ajo-engine`} />
+cp node_modules/ajo-engine/bin/ajo-engine runtime/ajo-engine
+cp node_modules/ajo-engine/LICENSE node_modules/ajo-engine/THIRD_PARTY.md runtime/notices/
+cp -R node_modules/ajo-engine/licenses/. runtime/notices/licenses/
+chmod 755 runtime/ajo-engine
+chmod -R a+rX dist/ajo`} />
     <Code lang="text" title="Containerfile" code={`FROM scratch
 COPY runtime/ajo-engine /bin/ajo-engine
 COPY runtime/notices /usr/share/licenses/ajo-engine
-COPY --chown=1000:1000 dist/ajo /app
+COPY dist/ajo /app
 USER 1000:1000
 ENV NODE_ENV=production
-ENV HOST=0.0.0.0
-ENV PORT=8080
 EXPOSE 8080
 ENTRYPOINT ["/bin/ajo-engine"]
 CMD ["/app"]`} />
-    <p>
-      The <code>Containerfile</code> gives the artifact to the container user, runs as that user and sets the listen
-      address explicitly. An allowlist keeps everything else, credentials included, out of the build context:
-    </p>
+    <p>Every image keeps these conditions:</p>
+    <ul>
+      <li>
+        The engine is mode 755, and <code>chmod -R a+rX</code> only makes App files readable by the container user; do
+        not widen write permissions.
+      </li>
+      <li>
+        <code>USER 1000:1000</code> names both halves. A scratch image has no <code>/etc/passwd</code>,
+        so <code>USER 1000</code> alone runs with group 0, outside the group the host grants on the App’s log.
+      </li>
+      <li>The build copies local files only; no image step fetches tools or packages.</li>
+      <li>The notices stay under <code>/usr/share/licenses/ajo-engine</code> in any redistributed image.</li>
+    </ul>
+    <p>An allowlist keeps everything else, credentials included, out of the build context:</p>
     <Code lang="text" title=".containerignore" code={`*
 !Containerfile
 !runtime/
@@ -100,8 +114,9 @@ dist/*
         data directory at <code>/ajo/data</code>. See <a href="/docs/kit/database#data-on-disk">Data on disk</a>.
       </li>
       <li>
-        <strong>Outbound HTTPS</strong>, for example mail delivery. The engine verifies TLS peers, so copy a verified
-        CA bundle to <code>/etc/ssl/certs/ca-certificates.crt</code> and add it to the allowlist.
+        <strong>Outbound HTTPS</strong>, for example mail delivery. The engine verifies TLS peers, so stage a CA bundle
+        the operator has verified as <code>runtime/ca-certificates.crt</code> (mode 644), add it to the allowlist and
+        copy it with <code>COPY runtime/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt</code>.
       </li>
     </ul>
 
@@ -240,18 +255,21 @@ dist/*
     <p>An operator can deploy with an SSH identity instead of a token. The two credentials are mutually exclusive.</p>
     <Code lang="sh" code={`pnpm exec kit deploy ajo-ops@panel.example.com --key /path/to/ssh-key`} />
     <p>
-      The host’s SSH identity must already be trusted; the script never accepts a new host key. The OCI archive is
-      loaded directly, so no remote image registry is involved. The SSH path is the operator’s trusted path and
-      keeps the platform capabilities that token deployment lacks. <code>--resume</code> works only with a token.
+      The host’s SSH identity must already be trusted; the script never accepts a new host key. No remote image
+      registry is involved: the host imports the OCI archive like a token upload, with the same image checks (one
+      linux/amd64 image running as <code>USER 1000:1000</code>) and the same 128 MiB bound. The SSH path is the
+      operator’s trusted path and keeps the platform capabilities that token deployment lacks. <code>--resume</code>{' '}
+      works only with a token.
     </p>
 
     <H3 id="helper">The direct helper</H3>
     <p>The package ships the SSH transport as <code>deploy.sh</code>, which can also be run by hand:</p>
-    <Code lang="sh" code={`sh deploy.sh <archive.oci> <ssh-key> <user@host> <app-name> [--ops | --env <label>]`} />
+    <Code lang="sh" code={`sh deploy.sh <archive.oci> <ssh-key> <user@host> <unit> [--ops]`} />
     <p>
-      <code>--ops</code> grants the typed host-operations capability and is intended for the administration App. It
-      cannot be combined with an environment, and <code>kit deploy</code> does not expose it. Give it only to trusted
-      platform applications.
+      The unit is the App name, or an environment label and the App name joined by a dot, such
+      as <code>staging.notes</code>; the host validates it. <code>--ops</code> grants the typed host-operations
+      capability and is intended for the administration App. The host refuses it for an environment,
+      and <code>kit deploy</code> does not expose it. Give it only to trusted platform applications.
     </p>
 
     <Cards items={[

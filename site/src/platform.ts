@@ -105,7 +105,7 @@ export async function head(req: Request) {
       ['Parserless production', 'The runtime executes precompiled QuickJS-NG bytecode. It has no parser, eval, REPL or Node module loader.', '/docs/engine'],
       ['Declared authority', 'Runtime modules, filesystem roots and FIFOs must be declared; a module grant never bypasses a filesystem check.', '/docs/engine/runtime'],
       ['Fail-closed startup', 'Missing or mismatched files, an unknown pin or missing required environment stop the App before it runs.', '/docs/engine/artifact'],
-      ['A sealed artifact', 'A manifest records the engine pin, every chunk’s SHA-256, client assets, migrations and authority.', '/docs/engine/artifact'],
+      ['A sealed artifact', 'A manifest records the engine pin, every chunk’s SHA-256, client assets, declared authority and the feature scan.', '/docs/engine/artifact'],
       ['What Kit needs', 'HTTP with SSE and static files, bounded fetch, SQLite with backups, and crypto including Argon2id.', '/docs/engine/runtime'],
       ['Honest limits', 'Hashes prove consistency, not publisher authenticity. The security model lists what remains open.', '/docs/engine/security'],
     ],

@@ -40,9 +40,9 @@ compiler.json         the descriptor for ajo-engine-compiler`} />
     <H2 id="descriptor">The descriptor</H2>
     <p>
       <code>.ajo/compiler.json</code> is the handoff between Kit and the compiler. It uses schema 1 and lists the staged
-      modules, the compiled migrations and client assets, and the application’s declared authority. This abridged
-      example comes from the official starter, which uses
-      authentication, HTTP mail and the Ajo Server plugin:
+      modules, the client assets and the application’s declared authority. The migration modules are part of the
+      graph, and the generated entry runs them from its own registry. This abridged example comes from the official
+      starter, which uses authentication, HTTP mail and the Ajo Server plugin:
     </p>
     <Code lang="json" title=".ajo/compiler.json (abridged)" code={`{
   "schema": 1,
@@ -54,13 +54,8 @@ compiler.json         the descriptor for ajo-engine-compiler`} />
     "server/migrations/migration-0007-7hM6PtWW.js"
   ],
   "client": "client",
-  "migrations": [
-    { "name": "plugin/ajo-kit-auth/0001_initial", "module": "server/migrations/migration-0001-Bx9cAYx6.js" },
-    { "name": "project/0001_notes", "module": "server/migrations/migration-0007-7hM6PtWW.js" }
-  ],
   "env": {
-    "required": ["NODE_ENV", "APP_URL", "APP_SECRET", "MAIL_FROM", "MAIL_TOKEN", "MAIL_URL"],
-    "optional": ["DATABASE_PATH", "TRUST_PROXY", "AJO_TIMING", "HOST", "PORT", "AJO_ORIGINS_FILE"]
+    "required": ["NODE_ENV", "APP_URL", "APP_SECRET", "MAIL_FROM", "MAIL_TOKEN", "MAIL_URL"]
   },
   "data": { "required": true },
   "fs": { "roots": ["/ajo/data", "/ajo/origin"] },
@@ -72,8 +67,7 @@ compiler.json         the descriptor for ajo-engine-compiler`} />
       rows={[
         [<code>modules</code>, 'Every emitted server module, the entry first.'],
         [<code>client</code>, <>The client asset directory, always <code>client</code>.</>],
-        [<code>migrations</code>, 'Compiled migrations with their qualified names, in name order. Duplicate names fail the build.'],
-        [<code>env</code>, <>Kit’s base variables followed by the sorted names you declare. The base lists are <code>NODE_ENV</code> and <code>APP_URL</code> (required) and <code>DATABASE_PATH</code>, <code>TRUST_PROXY</code>, <code>AJO_TIMING</code>, <code>HOST</code> and <code>PORT</code> (optional).</>],
+        [<code>env.required</code>, <>Kit’s required variables, <code>NODE_ENV</code> and <code>APP_URL</code>, followed by the sorted names the application and its plugins require. Optional variables stay a build input and are not listed: the engine reads any variable that is set.</>],
         [<code>data.required</code>, <>True when the server imports <code>ajo-kit/database</code>, the root middleware exports <code>bootstrap</code>, or there are migrations. The engine then refuses to start without <code>AJO_DATA</code>.</>],
         [<><code>fs.roots</code>, <code>ipc.pipes</code></>, 'The declared filesystem roots and named pipes, sorted.'],
         [<code>capabilities</code>, <><code>runtime:net</code> when the application or a plugin declares <code>net</code>; otherwise empty.</>],
@@ -99,7 +93,7 @@ compiler.json         the descriptor for ajo-engine-compiler`} />
       head={['Field', 'Meaning']}
       rows={[
         [<code>env.required</code>, 'Variables that must be set and non-empty, or the engine refuses to start.'],
-        [<code>env.optional</code>, 'Variables the application reads when they are set.'],
+        [<code>env.optional</code>, <>Variables the application reads when they are set. Kit’s own are <code>DATABASE_PATH</code>, <code>TRUST_PROXY</code>, <code>AJO_TIMING</code>, <code>HOST</code> and <code>PORT</code>. The build uses the list, but the descriptor does not carry it.</>],
         [<code>fs.roots</code>, <>Directories the engine’s filesystem and SQLite access may use. Declare <code>/ajo/data</code> for a database on disk.</>],
         [<code>ipc.pipes</code>, 'Named pipes (FIFOs) the application may write to.'],
         [<code>net</code>, <><code>true</code> grants <code>runtime:net</code>, which server code needs to call <code>fetch</code> on the engine. <code>ajo-kit-mail</code> declares it for its HTTP transport.</>],
@@ -232,12 +226,12 @@ const port = await listen(app, 4173, { strict: true })`} />
       rows={[
         [<code>NODE_ENV</code>, <>Required. Must be <code>production</code>; Kit refuses any other value on the engine.</>],
         [<code>APP_URL</code>, <>Required. The public origin as an absolute http or https URL; <code>origin(req)</code> builds canonical links from it.</>],
-        [<code>APP_SECRET</code>, <>Required when the application depends on <code>ajo-kit-auth</code>, which declares it. Use a random value of at least 32 characters; production refuses a short or placeholder value.</>],
+        [<code>APP_SECRET</code>, <>Required when the application depends on <code>ajo-kit-auth</code>, which declares it. Use a random value of at least 32 characters; production refuses a missing, short or placeholder value.</>],
         [<><code>AJO_DATA</code>, <code>DATABASE_PATH</code></>, <>The data directory and a database file relative to it; see <a href="/docs/kit/database#data-on-disk">Data on disk</a>.</>],
         [<><code>HOST</code>, <code>PORT</code></>, <>The listen address: a hostname or numeric IP, <code>0.0.0.0</code> by default, and a port from 1 to 65535, <code>8080</code> by default.</>],
         [<code>TRUST_PROXY</code>, <><code>1</code> or <code>true</code> to trust the last entry of <code>X-Forwarded-For</code> and <code>X-Forwarded-Proto</code>, the one your proxy appended.</>],
         [<code>AJO_TIMING</code>, <>Any value other than empty, <code>0</code>, <code>false</code> or <code>off</code> adds a <code>Server-Timing</code> header and route timing logs.</>],
-        [<code>AJO_ORIGINS_FILE</code>, <>Set by the host for <a href="/docs/server/host#origins">managed origins</a>; it must be <code>/ajo/origin/origins.json</code>.</>],
+        [<code>AJO_ORIGINS_FILE</code>, <>Set by the host for <a href="/docs/server/host#origins">managed origins</a>. When it is set, Kit reads the manifest at <code>/ajo/origin/origins.json</code> on every request, and a missing or invalid manifest refuses the request.</>],
       ]}
     />
     <p>

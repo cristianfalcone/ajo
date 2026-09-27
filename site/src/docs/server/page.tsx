@@ -81,7 +81,7 @@ export default () => (
       <li>
         <p>
           Build the image on a disposable Alpine builder and run its smoke test. The release directory holds the
-          compressed qcow2 image, a manifest, the input lock and checksum files. Verify the checksums after
+          compressed qcow2 image, a manifest, the input lock and one SHA-256 checksum file. Verify the checksums after
           transferring it; the manifest describes the build, it is not a signature from a release service.
         </p>
       </li>
@@ -95,8 +95,9 @@ export default () => (
         <p>
           Create DNS A records for the host and for its wildcard, both pointing to the public IP: for example{' '}
           <code>panel.example.com</code> and <code>*.panel.example.com</code>. Each App then gets its own name such
-          as <code>notes.panel.example.com</code>, with an exact route and a certificate the host obtains itself.
-          Unknown names stay unavailable.
+          as <code>notes.panel.example.com</code>, with an exact route created at deployment. Its certificate comes
+          from the host’s daily renewal run or a custom-domain check, not from the deployment itself. Unknown names
+          stay unavailable.
         </p>
       </li>
       <li>

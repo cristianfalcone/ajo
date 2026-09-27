@@ -56,7 +56,7 @@ export const sections: Section[] = [
     pages: [
       { href: '/docs/engine', title: 'Overview', description: 'What the engine is, what it is not, and the verified platforms.' },
       { href: '/docs/engine/run', title: 'Seal and run', description: 'Install the native pair, seal a Kit build and run it.' },
-      { href: '/docs/engine/artifact', title: 'The artifact', description: 'The sealed directory, its manifest, feature evidence and fail-closed loading.' },
+      { href: '/docs/engine/artifact', title: 'The artifact', description: 'The sealed directory, its manifest, the feature scan and fail-closed loading.' },
       { href: '/docs/engine/runtime', title: 'Runtime surface', description: 'The runtime modules, web globals and the limits of each.' },
       { href: '/docs/engine/security', title: 'Security model', description: 'What the engine enforces, and the residuals it documents.' },
     ],

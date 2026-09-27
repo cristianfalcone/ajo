@@ -41,7 +41,7 @@ export default () => (
         <li>
           <span class="pipeline-step">kit build</span>
           <span class="pipeline-out">.ajo/compiler.json</span>
-          <p>A closed server graph, client assets, compiled migrations and the App’s declared authority.</p>
+          <p>A closed server graph, the client assets and the App’s declared authority.</p>
         </li>
         <li>
           <span class="pipeline-step">ajo-engine-compiler</span>

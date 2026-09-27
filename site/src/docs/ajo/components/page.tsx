@@ -168,8 +168,7 @@ Notebook.is = 'section'                  // host tag, default div
 Notebook.attrs = { class: 'notebook' }   // default host attributes`} />
     <p>
       <code>{'<Notebook title="Travel" />'}</code> renders <code>{'<section class="notebook"><h2>Travel (latest 20)</h2></section>'}</code>.
-      Without <code>is</code>, the host uses <code>defaults.tag</code>, which is <code>div</code>; the <a href="/docs/ajo/api#default-tag">API reference</a> shows
-      how to change it.
+      Without <code>is</code>, the host is a <code>div</code>.
     </p>
 
     <H3 id="host-or-args">What goes to the host</H3>

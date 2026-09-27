@@ -20,7 +20,7 @@ export default () => (
     <Table
       head={['Import', 'Contains']}
       rows={[
-        [<code>ajo</code>, <><code>render</code>, <code>defaults</code> and the TypeScript types.</>],
+        [<code>ajo</code>, <><code>render</code> and the TypeScript types.</>],
         [<code>ajo/context</code>, <><code>context</code> and <code>current</code>, for values shared down a tree.</>],
         [<code>ajo/html</code>, <><code>render</code>, which turns components into HTML on a server.</>],
         [<code>ajo/jsx-runtime</code>, <>The automatic JSX runtime. <code>ajo/jsx-dev-runtime</code> exports the same functions.</>],

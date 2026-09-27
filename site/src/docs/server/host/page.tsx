@@ -14,7 +14,7 @@ export default () => (
       rows={[
         [
           'HostImage build',
-          'Authenticates its inputs against a reviewed Alpine base and package lock, assembles the root in isolated mount and network namespaces from a private snapshot of declared source files, and inspects it before publishing a release.',
+          'Authenticates its inputs against a reviewed Alpine base and package lock, assembles the root in isolated mount and network namespaces from a private snapshot of the committed source, and inspects it before publishing a release. It refuses a checkout with uncommitted changes.',
         ],
         [
           'First boot',
@@ -22,7 +22,7 @@ export default () => (
         ],
         [
           'Deployment supervisor',
-          'Imports an archive, from SSH or from a verified upload, gives the version a stable tag and launches it. It journals each replacement, checks readiness and attempts rollback.',
+          'Imports an archive through one path, whether it arrived over SSH or as a verified upload, gives the version a stable tag and launches it. It journals each replacement, checks readiness and attempts rollback.',
         ],
         [
           'Launcher',
@@ -70,7 +70,8 @@ export default () => (
       <li>
         <p>
           Open the <strong>Domains</strong> tab in the App’s <strong>Settings</strong>. It requires the Owner role, meaning a browser session
-          with the global <code>config:manage</code> grant; Bearer credentials are refused, even beside a cookie, so a
+          with the global <code>config:manage</code> grant. Like every page route, it reads the session cookie alone and
+          ignores a Bearer header; bearers authenticate only the <code>/api</code> upload and deploy routes, so a
           deployment token cannot configure domains. Add the domain.
         </p>
       </li>
@@ -97,8 +98,8 @@ export default () => (
         <p>
           Choose <strong>Verify domain</strong>. Only a confirmed result and an active projection establish
           activation; missing DNS, failed certificate issuance or an unconfirmed reload do not.{' '}
-          <code>update_required</code> means the running App did not acknowledge multi-origin support: rebuild,
-          redeploy and verify again.
+          <code>origin_mismatch</code> means the running container lacks the configured <code>APP_URL</code> or the
+          mounted manifest: redeploy and verify again.
         </p>
       </li>
     </Steps>
@@ -110,7 +111,7 @@ export default () => (
       an <code>ajo.origins/v1</code> manifest of one to nine unique HTTPS origins: the generated address and every
       verified alias, including the canonical <code>APP_URL</code>, which must then be an exact HTTPS origin without
       path, port or credentials. The App admits the direct Host header against this list before it serves routes or
-      assets, and its responses carry <code>X-Ajo-Origins: v1</code>.
+      assets.
     </p>
     <p>
       <code>ajo-kit-server</code> declares the <code>/ajo/origin</code> root and the variable, so its Apps read the
@@ -127,8 +128,9 @@ export default () => (
         unrelated domain.
       </li>
       <li>
-        The acknowledgement the host checks during activation identifies runtime support. It is not cryptographic
-        attestation or continuous monitoring.
+        Activation checks the root-written manifest and the running container’s <code>APP_URL</code>,{' '}
+        <code>AJO_ORIGINS_FILE</code> and read-only mount. The host does not probe the App; Host admission belongs to
+        the runtime.
       </li>
     </ul>
 
@@ -141,12 +143,15 @@ export default () => (
 
     <H2 id="secrets">App secrets</H2>
     <p>
-      The <strong>Secrets</strong> tab in the App’s <strong>Settings</strong> replaces its environment. It has the same requirements as
-      Domains: an Owner with a current browser session and <code>config:manage</code>, CSRF protection, and no
-      Bearer credentials.
+      The <strong>Secrets</strong> tab in the App’s <strong>Settings</strong> changes its environment. It has the same requirements as
+      Domains: an Owner with a current browser session and <code>config:manage</code>, and CSRF protection. Bearer
+      headers are ignored.
     </p>
     <ul>
-      <li>Each submission is the complete desired set of names and values. Names omitted from it are removed.</li>
+      <li>
+        Each submission is a patch: it names the values to set and the names to remove. A blank replacement keeps its
+        value, and names the submission does not mention are kept.
+      </li>
       <li>
         Values are write-only. They stay in host custody in a mode-0600 file; views, receipts and live updates show
         names, revision and status, never values or digests.
@@ -166,19 +171,13 @@ export default () => (
     </p>
 
     <H2 id="backups">Backup layers</H2>
-    <p>There are three separate facilities, and each proves something different.</p>
+    <p>There are two separate facilities, and each proves something different.</p>
     <Table
       head={['Layer', 'Purpose', 'Evidence it provides', 'What it does not prove']}
       rows={[
         [
-          'Admin backup artifact',
-          'Export and verify the admin’s accounts database.',
-          'Integrity, hash and table counts on the copy.',
-          'Anything about other Apps’ data. The copy stays on the host until you transfer it and verify it there.',
-        ],
-        [
           'Host App-data archives',
-          'Local archives of App data, and restoration from them.',
+          'Local archives of every App’s data, the admin’s included, without its transient uploads spool, and restoration from them.',
           'Verified local archives and a restore path.',
           'Protection against losing the host.',
         ],
@@ -246,7 +245,7 @@ export default () => (
     <H2 id="operations">Operator commands</H2>
     <p>
       Building the image, configuring and deploying the administration App, domain requests over SSH, diagnosing an
-      operation, applying security fixes and exporting backups all have exact commands. They are deliberately not
+      operation, applying security fixes and connecting the backup coordinator all have exact commands. They are deliberately not
       reproduced here: most run with root-equivalent authority, and the operations guide keeps each one next to its
       preconditions and failure handling. Follow it directly:
     </p>

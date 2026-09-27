@@ -227,7 +227,7 @@ mailbox.link(/\\/reset\\//) // first matching URL in the last text body`} />
     <H2 id="custom">Custom transports</H2>
     <p>
       A transport is an async function that receives a <code>Sealed</code> envelope and may return{' '}
-      <code>{'{ id }'}</code>. Only <code>seal()</code> constructs a <code>Sealed</code> value, so a transport can never
+      <code>{'{ id }'}</code>. The package seals every message before any transport sees it, so a transport can never
       receive unvalidated input. Honour <code>mail.signal</code>, and pass failures through <code>classify()</code> so
       they keep the same sanitization:
     </p>
