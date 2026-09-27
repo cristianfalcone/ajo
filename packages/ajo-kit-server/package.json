@@ -45,7 +45,7 @@
   "bugs": {
     "url": "https://github.com/cristianfalcone/ajo-server/issues"
   },
-  "homepage": "https://github.com/cristianfalcone/ajo-server/tree/master/packages/ajo-kit-server#readme",
+  "homepage": "https://ajo.dev/docs/server/deploy",
   "publishConfig": {
     "access": "public"
   },

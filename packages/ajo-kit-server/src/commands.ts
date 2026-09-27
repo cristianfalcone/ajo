@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
-import { uploader } from './upload.ts'
+import { appPattern, uploader } from './upload.ts'
 
 // Share OCI construction between SSH transport and App-scoped HTTPS uploads.
 
@@ -77,14 +77,6 @@ function buildSteps(name: string, archive: string, where: Context): Step[] {
 	]
 }
 
-export function plan(target: string, name: string, key: string, archive: string, where: Context = buildContext(), environment?: string): Step[] {
-	const unit = environment ? environment + '.' + name : name
-	return [
-		...buildSteps(name, archive, where),
-		{ title: 'deploy ' + unit + ' to ' + target, cmd: 'sh', args: [script, archive, key, target, name, ...(environment ? ['--env', environment] : [])] },
-	]
-}
-
 function execute(step: Step) {
 	const result = spawnSync(step.cmd, step.args, { stdio: 'inherit' })
 	if (result.error) throw new Error(`${step.cmd}: ${result.error.message}`)
@@ -99,7 +91,7 @@ export async function deploy(target: string, opts: DeployOptions, run: (step: St
 	if (!opts.token && process.platform === 'win32') throw new Error('SSH deployment needs podman, ssh and a POSIX shell: run it from WSL')
 
 	const name = opts.name || appName()
-	if (!/^[a-z][a-z0-9-]*$/.test(name)) throw new Error('App name must be lowercase alphanumeric with dashes: ' + name)
+	if (!appPattern.test(name)) throw new Error('App name must be at most 32 lowercase letters, digits and dashes, starting with a letter and ending with a letter or digit: ' + name)
 
 	if (opts.token && ['admin', 'host'].includes(name)) throw new Error('This App requires an operator deployment with --key')
 
@@ -126,7 +118,8 @@ export async function deploy(target: string, opts: DeployOptions, run: (step: St
 	const workdir = mkdtempSync(join(tmpdir(), 'ajo-deploy-'))
 	try {
 		const archive = join(workdir, name + '.oci')
-		const steps = remote ? buildSteps(name, archive, where) : plan(target, name, opts.key!, archive, where, environment)
+		const steps = buildSteps(name, archive, where)
+		if (!remote) steps.push({ title: 'deploy ' + unit + ' to ' + target, cmd: 'sh', args: [script, archive, opts.key!, target, unit] })
 		for (const step of steps) {
 			console.log('\x1b[33m○\x1b[0m ' + step.title)
 			run(step)
@@ -138,39 +131,28 @@ export async function deploy(target: string, opts: DeployOptions, run: (step: St
 	}
 }
 
-// MRI coerces numeric-looking option values before this plugin sees them. Recover
-// only these two opaque strings from argv; never reconstruct an ID from Number.
-function literal(flag: '--token' | '--resume', value: unknown): string | undefined {
-	if (value === undefined) return undefined
-	const invalid = () => new Error(flag + ' requires one explicit string value')
-	if (typeof value !== 'string' && typeof value !== 'number') throw invalid()
-	const matches: string[] = []
-	const args = process.argv.slice(2)
-	for (let index = 0; index < args.length; index++) {
-		const arg = args[index]
-		if (arg === '--') break
-		if (arg.startsWith(flag + '=')) matches.push(arg.slice(flag.length + 1))
-		else if (arg === flag && args[index + 1] !== undefined && args[index + 1] !== '--') matches.push(args[++index])
+/**
+ * sade passes each option as a string because its default is one (mri keeps the
+ * raw text, so numeric-looking IDs and file names stay exact). A repeated flag
+ * arrives as an array and a bare flag as '': both are refused.
+ */
+function text(flag: '--token' | '--resume', value: unknown): string | undefined {
+	if (typeof value !== 'string' || (value === '' && process.argv.some(arg => arg === flag || arg.startsWith(flag + '=')))) {
+		throw new Error(flag + ' requires one explicit value')
 	}
-	if (matches.length > 1) throw invalid()
-	if (typeof value === 'string') {
-		if (!value) throw invalid()
-		return value
-	}
-	if (matches.length !== 1 || matches[0] === '') throw invalid()
-	return matches[0]
+	return value || undefined
 }
 
 export function register(cli: any) {
 	cli.command('deploy <target>')
 		.describe('Build this App into an OCI archive and ship it to an ajo-server host')
 		.option('-k, --key', 'SSH identity file for the host')
-		.option('--token', 'Plaintext App-scoped bearer token file for an HTTPS admin origin')
-		.option('--resume', 'Observe this deployment ID with --token; do not build or submit')
+		.option('--token', 'Plaintext App-scoped bearer token file for an HTTPS admin origin', '')
+		.option('--resume', 'Observe this deployment ID with --token; do not build or submit', '')
 		.option('-n, --name', 'App name (default: package.json name)')
 		.action(async (target: string, opts: DeployOptions) => {
 			try {
-				await deploy(target, { ...opts, token: literal('--token', opts.token), resume: literal('--resume', opts.resume) })
+				await deploy(target, { ...opts, token: text('--token', opts.token), resume: text('--resume', opts.resume) })
 			} catch (error) {
 				console.error(`\x1b[31m✗\x1b[0m ${error instanceof Error ? error.message : error}`)
 				process.exitCode = 1

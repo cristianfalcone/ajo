@@ -111,6 +111,7 @@ test('real API routing receives binary chunks and exact retries into a stored-on
 	expect(created.body.expiry - created.body.created).toBe(15 * 60 * 1000)
 	expect(created.body).not.toHaveProperty('user')
 	expect(created.body).not.toHaveProperty('token')
+	expect(created.body).not.toHaveProperty('limits')
 	expect(JSON.stringify(created.body)).not.toContain(root)
 	expect(created.headers.get('cache-control')).toBe('no-store')
 	const id = created.body.id

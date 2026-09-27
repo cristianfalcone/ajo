@@ -49,7 +49,7 @@ export const reload = async (req: Request, res: Response, row: Pick<Upload, 'use
 	await authorize(req, row)
 }
 
-const metadata = (row: Upload) => ({ id: row.id, target: row.target, size: row.size, sha256: row.sha256, offset: row.offset, state: row.state, created: row.created, expiry: row.expiry, limits })
+const metadata = (row: Upload) => ({ id: row.id, target: row.target, size: row.size, sha256: row.sha256, offset: row.offset, state: row.state, created: row.created, expiry: row.expiry })
 
 const leaves = () => {
 	const names = listDirectory(directory())

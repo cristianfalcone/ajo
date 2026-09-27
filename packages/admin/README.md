@@ -114,7 +114,7 @@ Every upload belongs to both the account and the credential that created it.
 
 | Request | Contract |
 | --- | --- |
-| `POST /api/uploads` | JSON `{target, size, sha256}` reserves space; returns 201 with an opaque `id`, `offset: 0`, expiry and limits. SHA-256 is lowercase hex. |
+| `POST /api/uploads` | JSON `{target, size, sha256}` reserves space; returns 201 with an opaque `id`, `offset: 0` and expiry. SHA-256 is lowercase hex. |
 | `PUT /api/uploads/:id` | `application/octet-stream`, no content encoding, and decimal `Upload-Offset`; sends exactly the next 512 KiB chunk, or the shorter final chunk. |
 | `DELETE /api/uploads/:id` | Removes the stored chunks and releases the reservation; returns 204. |
 

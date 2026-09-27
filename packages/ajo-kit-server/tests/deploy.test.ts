@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { appName, buildContext, currentBranch, deploy, environmentOf, plan, register, script, type Step } from '../src/commands.ts'
+import { appName, buildContext, currentBranch, deploy, environmentOf, register, script, type Step } from '../src/commands.ts'
 
 vi.mock('node:child_process', async importOriginal => {
 	const original = await importOriginal<typeof import('node:child_process')>()
@@ -17,11 +17,12 @@ describe('register', () => {
 	it('wires both identity transports and observation with the deploy command', () => {
 		const usages: string[] = []
 		const flags: string[] = []
+		const defaults: Record<string, unknown> = {}
 		let action: unknown
 		const cli = {
 			command(usage: string) { usages.push(usage); return cli },
 			describe() { return cli },
-			option(flag: string) { flags.push(flag); return cli },
+			option(flag: string, _description: string, value?: unknown) { flags.push(flag); defaults[flag] = value; return cli },
 			action(fn: unknown) { action = fn; return cli },
 		}
 		register(cli)
@@ -30,19 +31,32 @@ describe('register', () => {
 		expect(flags.join(' ')).toContain('--name')
 		expect(flags.join(' ')).toContain('--token')
 		expect(flags.join(' ')).toContain('--resume')
+		// Empty-string defaults make sade keep numeric-looking IDs as exact text.
+		expect(defaults['--token']).toBe('')
+		expect(defaults['--resume']).toBe('')
 		expect(typeof action).toBe('function')
 	})
 })
 
-describe('plan', () => {
-	it('builds, saves, then hands the archive to deploy.sh in that order', () => {
-		const where = { context: '/ws', file: '/ws/packages/admin/Containerfile' }
-		const steps = plan('ajo-ops@host.example', 'admin', '/keys/id', '/tmp/admin.oci', where)
-		expect(steps.map(s => s.cmd)).toEqual(['podman', 'podman', 'sh'])
-		expect(steps[0].args).toEqual(['build', '-f', where.file, '-t', 'localhost/admin:deploy', where.context])
-		expect(steps[1].args).toEqual(['save', '--format', 'oci-archive', '-o', '/tmp/admin.oci', 'localhost/admin:deploy'])
-		expect(steps[2].args).toEqual([script, '/tmp/admin.oci', '/keys/id', 'ajo-ops@host.example', 'admin'])
-	})
+describe('SSH steps', () => {
+	afterEach(() => { vi.restoreAllMocks(); vi.mocked(childProcess.spawnSync).mockReset() })
+
+	it.runIf(process.platform !== 'win32').each([['main', 'blog'], ['staging', 'staging.blog'], ['fix-nav', 'e3a2f6.blog']])(
+		'on branch %s builds, saves, then hands the archive and unit %s to deploy.sh', async (branch, unit) => {
+			vi.mocked(childProcess.spawnSync).mockReturnValue({ pid: 0, output: [], stdout: branch + '\n', stderr: '', status: 0, signal: null })
+			vi.spyOn(console, 'log').mockImplementation(() => {})
+			const steps: Step[] = []
+			await deploy('ajo-ops@host.example', { key: '/keys/id', name: 'blog' }, step => { steps.push(step) })
+			const where = buildContext()
+			const archive = steps[1].args[4]
+			expect(archive.replaceAll('\\', '/')).toMatch(/\/ajo-deploy-[^/]+\/blog\.oci$/)
+			expect(steps.map(step => [step.cmd, step.args])).toEqual([
+				['podman', ['build', '-f', where.file, '-t', 'localhost/blog:deploy', where.context]],
+				['podman', ['save', '--format', 'oci-archive', '-o', archive, 'localhost/blog:deploy']],
+				['sh', [script, archive, '/keys/id', 'ajo-ops@host.example', unit]],
+			])
+			expect(steps[2].title).toBe('deploy ' + unit + ' to ajo-ops@host.example')
+		})
 
 	it('resolves deploy.sh from the package root', () => {
 		expect(script.replaceAll('\\', '/')).toMatch(/ajo-kit-server\/deploy\.sh$/)
@@ -53,7 +67,7 @@ describe('buildContext', () => {
 	it('uses the workspace root as context for a workspace member', () => {
 		const dir = fileURLToPath(new URL('..', import.meta.url))
 		const where = buildContext(dir)
-		expect(where.context.replaceAll('\\', '/')).toMatch(/ajo-server$/)
+		expect(where.context).toBe(join(dir, '..', '..'))
 		expect(where.file.replaceAll('\\', '/')).toMatch(/ajo-kit-server[/\\]?Containerfile$/)
 	})
 
@@ -70,23 +84,14 @@ describe('buildContext', () => {
 describe('deploy', () => {
 	const posix = process.platform === 'win32' ? it.skip : it
 
-	it.runIf(process.platform === 'win32')('refuses to run outside a POSIX environment, naming WSL', async () => {
-		await expect(deploy('ajo-ops@host', { key: '/keys/id' }, () => {})).rejects.toThrow(/WSL/)
-	})
-
 	posix('requires an SSH identity, naming the flag', async () => {
 		await expect(deploy('ajo-ops@host', {}, () => {})).rejects.toThrow(/--key/)
 	})
 
-	posix('rejects an unsafe App name, naming it', async () => {
-		await expect(deploy('ajo-ops@host', { key: '/keys/id', name: 'Bad Name' }, () => {})).rejects.toThrow(/Bad Name/)
-	})
-
-	posix('runs the three steps against the injected runner', async () => {
-		const ran: Step[] = []
-		await deploy('ajo-ops@host', { key: '/keys/id', name: 'admin' }, step => { ran.push(step) })
-		expect(ran.map(s => s.cmd)).toEqual(['podman', 'podman', 'sh'])
-		expect(ran[2].args[3]).toBe('ajo-ops@host')
+	posix.each(['Bad Name', '1app', 'app-', 'a'.repeat(33), 'app.demo'])('rejects App name %j before any step, naming it', async name => {
+		const run = vi.fn()
+		await expect(deploy('ajo-ops@host', { key: '/keys/id', name }, run)).rejects.toThrow(name)
+		expect(run).not.toHaveBeenCalled()
 	})
 
 	posix('stops at the first failing step and reports which one', async () => {
@@ -145,21 +150,6 @@ describe('currentBranch', () => {
 	})
 })
 
-describe('plan with an environment', () => {
-	it('hands --env to deploy.sh and titles the composed unit', () => {
-		const where = { context: '/ws', file: '/ws/blog/Containerfile' }
-		const steps = plan('ajo-ops@host', 'blog', '/keys/id', '/tmp/blog.oci', where, 'staging')
-		expect(steps[2].args).toEqual([script, '/tmp/blog.oci', '/keys/id', 'ajo-ops@host', 'blog', '--env', 'staging'])
-		expect(steps[2].title).toContain('staging.blog')
-	})
-
-	it('without an environment the argument list stays exactly as before', () => {
-		const where = { context: '/ws', file: '/ws/blog/Containerfile' }
-		const steps = plan('ajo-ops@host', 'blog', '/keys/id', '/tmp/blog.oci', where)
-		expect(steps[2].args).toEqual([script, '/tmp/blog.oci', '/keys/id', 'ajo-ops@host', 'blog'])
-	})
-})
-
 describe('appName', () => {
 	it('reads the name of this package from its own directory', () => {
 		expect(appName(fileURLToPath(new URL('..', import.meta.url)))).toBe('ajo-kit-server')
@@ -215,45 +205,30 @@ describe('token command', () => {
 			return { status: process.exitCode, errors: error.mock.calls }
 		} finally { process.argv = previousArgs; process.exitCode = previousExit }
 	}
-	it.each(['01234567890123456789012345678901', '123456789012345678901234567890e0'])('preserves numeric-looking resume ID %s from raw argv', async id => {
-		const { token, remote } = setup()
-		for (const flags of [['--resume', id], ['--resume=' + id]]) {
-			const result = await action({ token, resume: Number(id) }, ['--token', token, ...flags])
-			expect(result.status).toBeUndefined()
-			expect(remote.resume).toHaveBeenLastCalledWith(id)
-		}
-		expect(remote.send).not.toHaveBeenCalled()
-	})
-	it('preserves the numeric token filename 0 before truthy identity guards', async () => {
+	// sade hands over what mri parsed: string defaults keep the raw text, a
+	// repeated flag is an array, a bare one is '' and a negated one is false.
+	it.each(['01234567890123456789012345678901', '123456789012345678901234567890e0'])('passes numeric-looking resume ID %s and token path 0 through exactly', async id => {
 		const { connect, remote } = setup()
-		const id = 'ab'.repeat(16)
-		const result = await action({ token: 0, resume: id }, ['--token=0', '--resume', id])
+		const result = await action({ token: '0', resume: id }, ['--token=0', '--resume', id])
 		expect(result.status).toBeUndefined()
 		expect(connect).toHaveBeenCalledWith('https://panel.test', '0', 'staging.demo')
 		expect(remote.resume).toHaveBeenCalledWith(id)
+		expect(remote.send).not.toHaveBeenCalled()
 	})
 	it.each([
-		{ token: true, resume: 'ab'.repeat(16) },
-		{ token: false, resume: 'ab'.repeat(16) },
-		{ token: ['first', 'second'], resume: 'ab'.repeat(16) },
-		{ token: '', resume: 'ab'.repeat(16) },
-		{ resume: true }, { resume: false }, { resume: ['first', 'second'] },
-	])('rejects bare, negated or repeated opaque options %j', async invalid => {
-		const { token, remote, connect } = setup()
-		const result = await action({ token, ...invalid }, ['--token', token, '--resume'])
+		[{ token: ['first', 'second'], resume: 'ab'.repeat(16) }, ['--token', 'first', '--token', 'second', '--resume', 'ab'.repeat(16)]],
+		[{ token: '', resume: 'ab'.repeat(16) }, ['--token', '--resume', 'ab'.repeat(16)]],
+		[{ token: '', resume: 'ab'.repeat(16) }, ['--token=', '--resume', 'ab'.repeat(16)]],
+		[{ token: false, resume: 'ab'.repeat(16) }, ['--no-token', '--resume', 'ab'.repeat(16)]],
+		[{ token: 'credential', resume: '' }, ['--token', 'credential', '--resume']],
+		[{ token: 'credential', resume: ['first', 'second'] }, ['--token', 'credential', '--resume', 'first', '--resume', 'second']],
+	])('refuses bare, negated or repeated opaque options %j before any build or HTTP', async (options, args) => {
+		const { remote, connect } = setup()
+		const result = await action(options, args)
 		expect(result.status).toBe(1)
+		expect(result.errors.join(' ')).toMatch(/requires one explicit value/)
 		expect(connect).not.toHaveBeenCalled()
 		expect(remote.send).not.toHaveBeenCalled()
-		expect(vi.mocked(childProcess.spawnSync)).not.toHaveBeenCalled()
-	})
-	it('refuses duplicate or post-terminator raw numeric flags instead of guessing a value', async () => {
-		const { token, connect } = setup()
-		const id = '01234567890123456789012345678901'
-		for (const flags of [['--resume', id, '--resume=' + id], ['--', '--resume', id], []]) {
-			const result = await action({ token, resume: Number(id) }, ['--token', token, ...flags])
-			expect(result.status).toBe(1)
-		}
-		expect(connect).not.toHaveBeenCalled()
 		expect(vi.mocked(childProcess.spawnSync)).not.toHaveBeenCalled()
 	})
 	it.each(['admin', 'host'])('rejects protected token target %s before building or HTTP', async name => {

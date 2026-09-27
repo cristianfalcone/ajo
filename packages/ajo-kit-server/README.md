@@ -108,7 +108,8 @@ admin or an App with privileged host mounts.
 
 The client hashes the archive, reserves an upload, sends ordered 512 KiB chunks
 and submits deployment; the admin verifies the full digest before recording it,
-and a mismatch fails with nothing submitted. An archive can be at most 128 MiB.
+and a mismatch fails with nothing submitted. The admin refuses an archive over
+128 MiB before any chunk is sent.
 The client prints the deployment ID before submission and reports success only
 after the host's terminal receipt confirms it. Failed
 readiness and a successful rollback still produce a deployment failure.
@@ -170,12 +171,14 @@ running as USER 1000:1000.
 ## Direct helper
 
 ~~~sh
-sh deploy.sh <archive.oci> <ssh-key> <user@host> <app-name> [--ops | --env <label>]
+sh deploy.sh <archive.oci> <ssh-key> <user@host> <unit> [--ops]
 ~~~
 
---ops grants the typed host-operations capability and is intended for the admin.
-It cannot be combined with an environment. The generic kit deploy command
-does not expose --ops; use the helper for the internal admin deployment.
+The unit is the App name or an environment label and the App name joined by a
+dot, such as `staging.blog`; the host validates it. --ops grants the typed
+host-operations capability and is intended for the admin. The host refuses it
+for an environment. The generic kit deploy command does not expose --ops; use
+the helper for the internal admin deployment.
 
 ## Repository development
 

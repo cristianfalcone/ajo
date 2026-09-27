@@ -26,15 +26,6 @@ printf 'ssh %s\n' "$*" >> "$AJO_FAKE_OPTIONS"
 for arg in "$@"; do remote=$arg; done
 printf '%s\n' "$remote" >> "$AJO_FAKE_CALLS"
 case $remote in
-	true)
-		case ${AJO_FAKE_CONNECT:-ok} in
-			hostkey) printf 'Host key verification failed.\n' >&2; exit 255 ;;
-			key) printf 'Permission denied (publickey).\n' >&2; exit 255 ;;
-			network) printf 'Connection timed out.\n' >&2; exit 255 ;;
-		esac
-		exit 0 ;;
-	'command -v podman >/dev/null 2>&1') exit "${AJO_FAKE_PODMAN:-0}" ;;
-	'test -x /usr/local/libexec/ajo/app-deploy') exit "${AJO_FAKE_HELPER:-0}" ;;
 	'doas /usr/local/libexec/ajo/app-boundary floor deploy') exit "${AJO_FAKE_FLOOR:-0}" ;;
 	'/usr/local/libexec/ajo/app-deploy ssh '*)
 		printf 'app-deploy: %s\n' "${AJO_FAKE_RESULT:-succeeded ready v100}"
@@ -60,7 +51,6 @@ cat > "$fake_bin/od" <<'FAKE'
 case ${AJO_FAKE_RANDOM:-ok} in
 	failed) exit 1 ;;
 	short) printf ' aa bb cc\n'; exit 0 ;;
-	invalid) printf 'zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\n'; exit 0 ;;
 esac
 exec "$AJO_REAL_OD" "$@"
 FAKE
@@ -95,24 +85,21 @@ first_id=$(identity)
 cleaned
 grep -Fqx "/usr/local/libexec/ajo/app-deploy ssh '$first_id' 'admin'" "$calls" || fail 'transport did not invoke the bound host helper'
 [ "$(grep -c '^scp ' "$calls")" -eq 1 ] || fail 'transport did not copy exactly once'
-[ "$(wc -l < "$calls")" -eq 7 ] || fail 'transport issued unexpected remote work'
+[ "$(wc -l < "$calls")" -eq 4 ] || fail 'transport issued unexpected remote work'
 grep -Fq 'app-deploy: succeeded ready v100' "$work/out" || fail 'transport swallowed the host outcome'
 ok 'one random transfer and one host helper call preserve the host outcome'
 
 expected=$work/expected
 cat > "$expected" <<EXPECTED
-true
-command -v podman >/dev/null 2>&1
-test -x /usr/local/libexec/ajo/app-deploy
 doas /usr/local/libexec/ajo/app-boundary floor deploy
 scp $archive ajo-ops@host:/tmp/ajo-ssh-deploy-$first_id.oci
 /usr/local/libexec/ajo/app-deploy ssh '$first_id' 'admin'
 rm -f -- '/tmp/ajo-ssh-deploy-$first_id.oci'
 EXPECTED
-cmp "$calls" "$expected" || fail 'identity, host capabilities or floor were not checked before copying'
-ok 'identity, dependency and published floor checks precede every transfer'
+cmp "$calls" "$expected" || fail 'the storage floor was not checked before copying'
+ok 'one storage floor probe precedes every transfer'
 if grep -E 'StrictHostKeyChecking|UserKnownHostsFile|ssh .* -p |scp .* -P ' "$options"; then fail 'transport overrode SSH trust or configured ports'; fi
-[ "$(grep -c -- '-o BatchMode=yes -o ConnectTimeout=15' "$options")" -eq 7 ] || fail 'transport omitted bounded noninteractive SSH options'
+[ "$(grep -c -- '-o BatchMode=yes -o ConnectTimeout=15' "$options")" -eq 4 ] || fail 'transport omitted bounded noninteractive SSH options'
 ok 'SSH keeps configured trust and uses bounded noninteractive connections'
 
 run_deploy "$archive" "$key" ajo-ops@host admin --ops
@@ -123,12 +110,12 @@ grep -Fqx "/usr/local/libexec/ajo/app-deploy ssh '$next_id' 'admin' --ops" "$cal
 cleaned
 ok 'operator capability is explicit and each deployment gets a distinct identity'
 
-run_deploy "$archive" "$key" ajo-ops@host blog --env staging
+run_deploy "$archive" "$key" ajo-ops@host staging.blog
 [ "$deploy_status" -eq 0 ] || fail 'environment transport failed'
 next_id=$(identity)
-grep -Fqx "/usr/local/libexec/ajo/app-deploy ssh '$next_id' 'staging.blog'" "$calls" || fail 'environment was not composed once for the helper'
+grep -Fqx "/usr/local/libexec/ajo/app-deploy ssh '$next_id' 'staging.blog'" "$calls" || fail 'environment unit did not reach the helper unchanged'
 cleaned
-ok 'environment is one validated composed target at the helper boundary'
+ok 'an environment is the dotted unit the host validates'
 
 AJO_FAKE_COPY=1 export AJO_FAKE_COPY
 run_deploy "$archive" "$key" ajo-ops@host admin
@@ -146,14 +133,14 @@ cleaned
 if grep -Fq '/usr/local/libexec/ajo/app-deploy ssh ' "$calls"; then fail 'termination dispatched host work'; fi
 ok 'termination after a partial transfer cleans the exact file'
 
-for failure in failed short invalid; do
+for failure in failed short; do
 	AJO_FAKE_RANDOM=$failure export AJO_FAKE_RANDOM
 	run_deploy "$archive" "$key" ajo-ops@host admin
 	unset AJO_FAKE_RANDOM
 	[ "$deploy_status" -ne 0 ] || fail 'invalid randomness produced a deployment identity'
 	if grep -Eq '^scp |^rm |/app-deploy ssh ' "$calls"; then fail 'invalid randomness reached transfer or mutation'; fi
 done
-ok 'failed, short and invalid random output cannot name a transfer'
+ok 'failed and short random output cannot name a transfer'
 
 for failure in 1 42 255; do
 	AJO_FAKE_DEPLOY=$failure AJO_FAKE_RESULT='failed readiness_failed v100'
@@ -175,72 +162,34 @@ unset AJO_FAKE_DEPLOY AJO_FAKE_CLEANUP
 [ "$deploy_status" -eq 42 ] || fail 'cleanup failure masked the host failure'
 ok 'cleanup errors are visible and do not replace the host exit status'
 
-for failure in hostkey key network; do
-	AJO_FAKE_CONNECT=$failure export AJO_FAKE_CONNECT
+for failure in 1 255; do
+	AJO_FAKE_FLOOR=$failure export AJO_FAKE_FLOOR
 	run_deploy "$archive" "$key" ajo-ops@host admin
-	unset AJO_FAKE_CONNECT
-	[ "$deploy_status" -ne 0 ] || fail 'unreachable host reported success'
-	[ "$(cat "$calls")" = true ] || fail 'unreachable host caused more remote work'
-	grep -Fq 'cannot reach' "$work/err" || fail 'SSH failure was misclassified'
-	case $failure in
-		hostkey) grep -Fq 'host key is not trusted' "$work/err" || fail 'missing host trust explanation' ;;
-		key) grep -Fq 'the key does not open' "$work/err" || fail 'missing rejected identity explanation' ;;
-	esac
+	unset AJO_FAKE_FLOOR
+	[ "$deploy_status" -ne 0 ] || fail "floor or SSH failure $failure reported success"
+	[ "$(cat "$calls")" = 'doas /usr/local/libexec/ajo/app-boundary floor deploy' ] ||
+		fail "floor or SSH failure $failure copied or mutated state"
+	grep -Fq 'refused the deploy' "$work/err" || fail 'floor or SSH failure was not reported'
 done
-ok 'reachability and identity failures stop before dependency checks or copying'
+ok 'a storage refusal or SSH failure stops before transfer'
 
-for failure in podman helper floor; do
-	case $failure in
-		podman) AJO_FAKE_PODMAN=1 export AJO_FAKE_PODMAN ;;
-		helper) AJO_FAKE_HELPER=1 export AJO_FAKE_HELPER ;;
-		floor) AJO_FAKE_FLOOR=1 export AJO_FAKE_FLOOR ;;
-	esac
-	run_deploy "$archive" "$key" ajo-ops@host admin
-	unset AJO_FAKE_PODMAN AJO_FAKE_HELPER AJO_FAKE_FLOOR
-	[ "$deploy_status" -ne 0 ] || fail "host $failure refusal reported success"
-	if grep -Eq '^scp |^rm |/app-deploy ssh ' "$calls"; then fail "host $failure refusal copied or mutated state"; fi
+for bad_unit in '' Admin admin_app -admin "admin'x" 'admin;id' 'admin x'; do
+	run_deploy "$archive" "$key" ajo-ops@host "$bad_unit"
+	[ "$deploy_status" -ne 0 ] && [ ! -s "$calls" ] || fail 'unsafe unit reached SSH'
 done
-ok 'missing host prerequisites and storage refusal stop before transfer'
-
-AJO_FAKE_PODMAN=255 export AJO_FAKE_PODMAN
-run_deploy "$archive" "$key" ajo-ops@host admin
-unset AJO_FAKE_PODMAN
-[ "$deploy_status" -ne 0 ] || fail 'lost SSH connection reported success'
-grep -Fq 'SSH connection to' "$work/err" || fail 'post-connect transport error was called a missing dependency'
-if grep -Fq 'has no podman' "$work/err"; then fail 'connection loss was reported as missing podman'; fi
-if grep -Eq '^scp |^rm ' "$calls"; then fail 'connection loss caused transfer or cleanup'; fi
-ok 'connection loss during capability checks is not mistaken for a missing dependency'
-
-for bad_name in '' Admin admin_app -admin admin- a.b abcdefghijklmnopqrstuvwxyz1234567; do
-	run_deploy "$archive" "$key" ajo-ops@host "$bad_name"
-	[ "$deploy_status" -ne 0 ] && [ ! -s "$calls" ] || fail 'invalid App name reached SSH'
-done
-for bad_target in host @host user@ user@@host user@-host -user@host 'user@host;id' 'user@host:2222' 'user@host path'; do
+for bad_target in -user@host -oProxyCommand=id; do
 	run_deploy "$archive" "$key" "$bad_target" admin
-	[ "$deploy_status" -ne 0 ] && [ ! -s "$calls" ] || fail 'invalid SSH target reached SSH'
+	[ "$deploy_status" -ne 0 ] && [ ! -s "$calls" ] || fail 'option-shaped SSH target reached SSH'
 done
-ok 'App and explicit user@host grammar are validated before any network call'
+ok 'unsafe units and option-shaped targets are refused before any network call'
 
-run_deploy "$archive" "$key" ajo-ops@host admin --ops-please
-[ "$deploy_status" -ne 0 ] && [ ! -s "$calls" ] || fail 'unknown flag reached SSH'
-grep -Fq 'unknown argument' "$work/err" || fail 'unknown argument was not named'
-run_deploy "$archive" "$key" ajo-ops@host admin 9090
-[ "$deploy_status" -ne 0 ] && [ ! -s "$calls" ] || fail 'caller-selected port reached SSH'
-grep -Fq 'port comes from the host registry' "$work/err" || fail 'port refusal lost its explanation'
-run_deploy "$archive" "$key" ajo-ops@host admin --ops --ops
-[ "$deploy_status" -ne 0 ] && [ ! -s "$calls" ] || fail 'duplicate ops flag reached SSH'
-run_deploy "$archive" "$key" ajo-ops@host blog --env staging --env preview
-[ "$deploy_status" -ne 0 ] && [ ! -s "$calls" ] || fail 'duplicate environment reached SSH'
-run_deploy "$archive" "$key" ajo-ops@host blog --env
-[ "$deploy_status" -ne 0 ] && [ ! -s "$calls" ] || fail 'missing environment reached SSH'
-for bad_environment in '' Staging _stage -stage stage- a.b abcdefghijklmnopqrstuvwxyz1234567; do
-	run_deploy "$archive" "$key" ajo-ops@host blog --env "$bad_environment"
-	[ "$deploy_status" -ne 0 ] && [ ! -s "$calls" ] || fail 'invalid environment reached SSH'
+for extra in --ops-please 9090 '--ops --ops' '--env staging'; do
+	# shellcheck disable=SC2086 # split the extra arguments on purpose
+	run_deploy "$archive" "$key" ajo-ops@host blog $extra
+	[ "$deploy_status" -ne 0 ] && [ ! -s "$calls" ] || fail "extra arguments reached SSH: $extra"
+	grep -Fq 'usage: deploy.sh' "$work/err" || fail "extra arguments were not refused with the usage: $extra"
 done
-run_deploy "$archive" "$key" ajo-ops@host blog --env staging --ops
-[ "$deploy_status" -ne 0 ] && [ ! -s "$calls" ] || fail 'environment carried the ops capability'
-grep -Fq 'never carries --ops' "$work/err" || fail 'ops/environment refusal lost its explanation'
-ok 'only one ops or environment option is accepted and caller ports are refused'
+ok 'only one optional --ops follows the unit'
 
 for missing in archive key; do
 	if [ "$missing" = archive ]; then run_deploy "$work/missing" "$key" ajo-ops@host admin

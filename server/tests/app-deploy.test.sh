@@ -712,6 +712,14 @@ failure 'oversized SSH archive accepted'
 grep -q 'over 128 MiB' "$world/err" || fail 'oversized SSH archive refused for the wrong reason'
 [ ! -e "$journal" ] || fail 'oversized SSH archive was journaled'
 no_replace
+# The operator capability never reaches an environment, even from a hand-run helper.
+new_case ssh_environment_ops
+printf 'trusted SSH fixture\n' > "$world/tmp/ajo-ssh-deploy-$ID.oci"
+invoke ssh "$ID" staging.demo --ops
+failure 'an environment received the operator capability'
+grep -q 'never carries --ops' "$world/err" || fail 'environment capability refused for the wrong reason'
+[ ! -e "$journal" ] || fail 'environment capability request was journaled'
+no_replace
 
 # A capability is asserted for one image. Rollback relaunches the previous
 # image with the capability its own container held, never the candidate's.

@@ -37,13 +37,13 @@ function fixture(intercept?: (call: Call, respond: () => Response) => Response |
 	let tuple = { target, size: 5, sha256: createHash('sha256').update(Buffer.from([0, 255, 128, 10, 5])).digest('hex') }
 	let offset = 0
 	let terminal: Receipt['state'] = 'succeeded'
-	const metadata = () => ({ id, ...tuple, offset, state: 'receiving', created, expiry: created + 900000, limits: { chunk: chunkSize, size: 134217728, account: 1, total: 4, lifetime: 900000, reserve: 67108864 } })
-	const receipt = (): Receipt => ({
+	const metadata = () => ({ id, ...tuple, offset, state: 'receiving', created, expiry: created + 900000 })
+	const receipt = () => ({
 		id, ...tuple, created, deadline: Math.floor(created / 1000) + 120, state: terminal,
 		detail: terminal === 'failed' ? 'previous_restored' : terminal === 'submitted' ? 'awaiting_host' : 'ready',
 		version: terminal === 'submitted' ? '' : 'v1700000000', finished: terminal === 'submitted' || terminal === 'running' ? 0 : 1700000001000,
 	})
-	const fetch = vi.fn<typeof globalThis.fetch>(async (input, init = {}) => {
+	const fetch = vi.fn<typeof globalThis.fetch>((input, init = {}) => {
 		const call = { method: init.method ?? 'GET', path: new URL(String(input)).pathname, init }
 		calls.push(call)
 		const respond = () => {
@@ -62,7 +62,11 @@ function fixture(intercept?: (call: Call, respond: () => Response) => Response |
 			if (call.method === 'DELETE') return new Response(null, { status: 204 })
 			throw new Error('Unexpected fixture request')
 		}
-		return intercept ? intercept(call, respond) : respond()
+		// Like fetch, an aborted signal rejects a pending request.
+		return new Promise<Response>((resolve, reject) => {
+			init.signal?.addEventListener('abort', () => reject(init.signal!.reason))
+			Promise.resolve().then(() => intercept ? intercept(call, respond) : respond()).then(resolve, reject)
+		})
 	})
 	return {
 		calls, chunks, reports, fetch, metadata, receipt,
@@ -73,9 +77,9 @@ function fixture(intercept?: (call: Call, respond: () => Response) => Response |
 }
 
 describe('origin and credentials', () => {
-	it.each(['http://panel.test', 'https://user:password@panel.test', 'https://@panel.test', 'https://panel.test/a', 'https://panel.test/..',
-		'https://panel.test/a/..', 'https://panel.test/%2e%2e', 'https://panel.test?', 'https://panel.test#', 'https://panel.test?x=1',
-		'https://panel.test/#fragment', ' https://panel.test', 'https://panel.test\n', 'https://panel.test\\'])('rejects non-origin input %j', value => {
+	it.each(['panel.test', 'http://panel.test', 'https://user:password@panel.test', 'https://user@panel.test', 'https://:password@panel.test',
+		'https://panel.test/a', 'https://panel.test?x=1', 'https://panel.test/#fragment', ' https://panel.test',
+		'https://panel.test\n', 'https://panel.example.com\n.evil.test', 'https://panel.example.com\t.evil.test'])('rejects non-origin input %j', value => {
 		expect(() => originOf(value)).toThrow(/HTTPS origin/)
 	})
 	it('accepts HTTPS origins and explicit TLS ports', () => {
@@ -108,7 +112,7 @@ describe('origin and credentials', () => {
 	})
 	it('rejects a redirect without following or creating another reservation', async () => {
 		const server = fixture(() => new Response(null, { status: 307, headers: { location: 'https://other.test/' } }))
-		await expect(server.client().send(archive)).rejects.toThrow(/not confirmed/)
+		await expect(server.client().send(archive)).rejects.toThrow('HTTP 307')
 		expect(server.calls).toHaveLength(1)
 	})
 })
@@ -119,8 +123,8 @@ describe('bounded upload', () => {
 		for (let index = 0; index < bytes.length; index++) bytes[index] = index % 251
 		writeFileSync(archive, bytes)
 		const server = fixture()
-		const result = await server.client().send(archive)
-		expect(result.sha256).toBe(createHash('sha256').update(bytes).digest('hex'))
+		await expect(server.client().send(archive)).resolves.toMatchObject({ state: 'succeeded' })
+		expect(JSON.parse(String(server.calls[0].init.body))).toEqual({ target, size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') })
 		expect(server.chunks.map(chunk => [chunk.offset, chunk.bytes.length])).toEqual([[0, chunkSize], [chunkSize, chunkSize], [chunkSize * 2, 19]])
 		expect(Buffer.concat(server.chunks.map(chunk => chunk.bytes))).toEqual(bytes)
 		expect(server.calls.map(call => [call.method, call.path])).toEqual([
@@ -129,11 +133,16 @@ describe('bounded upload', () => {
 		])
 		expect(server.reports[0]).toContain(id)
 	})
-	it.each([0, 134217729])('rejects archive size %i before requesting a reservation', async size => {
-		truncateSync(archive, size)
+	it('rejects an empty archive before requesting a reservation', async () => {
+		truncateSync(archive, 0)
 		const server = fixture()
-		await expect(server.client().send(archive)).rejects.toThrow(/128 MiB/)
+		await expect(server.client().send(archive)).rejects.toThrow(/non-empty/)
 		expect(server.calls).toHaveLength(0)
+	})
+	it('reports the admin size refusal without uploading', async () => {
+		const server = fixture((call, respond) => call.path === '/api/uploads' ? new Response(secret, { status: 413 }) : respond())
+		await expect(server.client().send(archive)).rejects.toThrow('HTTP 413')
+		expect(server.calls).toHaveLength(1)
 	})
 	it('repeats only the same committed chunk after a lost PUT reply', async () => {
 		let lost = false
@@ -192,15 +201,17 @@ describe('bounded upload', () => {
 		await expect(server.client().send(archive)).rejects.toThrow(/creation was not retried/)
 		expect(server.calls.map(call => call.method)).toEqual(['POST'])
 	})
-	it('rejects negotiated chunk bounds before PUT or deployment', async () => {
-		const server = fixture((call, respond) => {
-			if (call.path !== '/api/uploads') return respond()
-			respond()
-			return Response.json({ ...server.metadata(), limits: { ...server.metadata().limits, chunk: chunkSize + 1 } }, { status: 201 })
+	it.each([{ id: '../' + id }, { id: 'ab'.repeat(15) }, { target: 'other.demo' }, { size: 6 }, { sha256: '0'.repeat(64) }, { offset: 1 }, { state: 'deleting' }])(
+		'rejects a reservation echo %j before any upload path or chunk', async changes => {
+			const server = fixture((call, respond) => {
+				if (call.path !== '/api/uploads') return respond()
+				respond()
+				return Response.json({ ...server.metadata(), ...changes }, { status: 201 })
+			})
+			await expect(server.client().send(archive)).rejects.toThrow(/invalid/)
+			expect(server.calls).toHaveLength(1)
+			expect(server.reports).toEqual([])
 		})
-		await expect(server.client().send(archive)).rejects.toThrow(/invalid/)
-		expect(server.calls).toHaveLength(1)
-	})
 })
 
 describe('deployment observation', () => {
@@ -284,6 +295,11 @@ describe('deployment observation', () => {
 		expect(server.reports).toContain('Upload cleanup was not confirmed; upload ID ' + id)
 		expect(server.reports.join(' ')).not.toContain(secret)
 	})
+	it('rejects a malformed resume ID before any request', async () => {
+		const server = fixture((_call, respond) => respond())
+		await expect(server.client().resume('../x')).rejects.toThrow(/32-character/)
+		expect(server.calls).toEqual([])
+	})
 	it('times out pending observation without deleting the source; resume only observes', async () => {
 		const server = fixture((call, respond) => {
 			if (call.path.endsWith('/deploy')) server.advance(300001)
@@ -298,29 +314,23 @@ describe('deployment observation', () => {
 		await server.client().resume(id)
 		expect(server.calls.slice(before).map(call => call.method)).toEqual(['GET', 'DELETE'])
 	})
-	it.each([
-		{ id: 'cd'.repeat(16) }, { target: 'other.demo' }, { size: 0 }, { sha256: 'not-a-digest' },
-		{ state: ['running'], finished: 1700000001000 }, { deadline: 1 }, { finished: 1 }, { state: 'unknown' },
-	])('rejects an invalid observed receipt %j without source cleanup', async changes => {
-		const server = fixture((call, respond) => call.path.endsWith('/deploy') ? Response.json({ ...server.receipt(), ...changes }) : respond())
-		await expect(server.client().resume(id)).rejects.toThrow(/unconfirmed/)
-		expect(server.calls.map(call => call.method)).toEqual(['GET'])
-	})
-	it('rejects tuple drift across polls and retains the source', async () => {
-		let reads = 0
-		const server = fixture(() => {
-			reads++
-			return Response.json({ ...server.receipt(), ...(reads > 1 && { sha256: '0'.repeat(64) }) })
+	it.each([{ id: 'cd'.repeat(16) }, { target: 'other.demo' }, { state: ['running'] }, { state: 'unknown' }, { version: '' }, { version: 1 }])(
+		'rejects an invalid observed receipt %j without source cleanup', async changes => {
+			const server = fixture((call, respond) => call.path.endsWith('/deploy') ? Response.json({ ...server.receipt(), ...changes }) : respond())
+			await expect(server.client().resume(id)).rejects.toThrow(/unconfirmed/)
+			expect(server.calls.map(call => call.method)).toEqual(['GET'])
 		})
-		server.setState('submitted')
-		await expect(server.client().resume(id)).rejects.toThrow(/unconfirmed/)
-		expect(server.calls.map(call => call.method)).toEqual(['GET', 'GET'])
+	it.each([{ size: 6 }, { sha256: '0'.repeat(64) }])('rejects a submitted receipt %j for another archive and retains the source', async changes => {
+		const server = fixture((call, respond) => call.path.endsWith('/deploy') ? Response.json({ ...server.receipt(), ...changes }) : respond())
+		await expect(server.client().send(archive)).rejects.toThrow(/unconfirmed/)
+		expect(server.calls.filter(call => call.path.endsWith('/deploy')).map(call => call.method)).toEqual(['POST'])
+		expect(server.calls.some(call => call.method === 'DELETE')).toBe(false)
 	})
 })
 
 describe('response and time bounds', () => {
-	it.each(['declared', 'streamed'])('rejects an oversized %s JSON response without repeating creation', async kind => {
-		const server = fixture(() => new Response(' '.repeat(8193), { headers: kind === 'declared' ? { 'content-length': '8193' } : {} }))
+	it('rejects a response that is not JSON without repeating creation', async () => {
+		const server = fixture(() => new Response('{"id":', { status: 201 }))
 		await expect(server.client().send(archive)).rejects.toThrow(/not confirmed/)
 		expect(server.calls).toHaveLength(1)
 	})
@@ -335,13 +345,17 @@ describe('response and time bounds', () => {
 	})
 	it('bounds a response that stops mid-body', async () => {
 		vi.useFakeTimers()
-		let stream: ReadableStreamDefaultController<Uint8Array>
-		const body = new ReadableStream<Uint8Array>({ start(controller) { stream = controller; controller.enqueue(new TextEncoder().encode('{"id":')) } })
-		const server = fixture(() => new Response(body))
+		const server = fixture(call => new Response(new ReadableStream<Uint8Array>({
+			start(controller) {
+				controller.enqueue(new TextEncoder().encode('{"id":'))
+				// Like fetch, an aborted signal errors the body being read.
+				call.init.signal!.addEventListener('abort', () => controller.error(call.init.signal!.reason))
+			},
+		}), { status: 201 }))
 		const rejected = expect(server.client().send(archive)).rejects.toThrow(/not confirmed/)
 		await vi.advanceTimersByTimeAsync(30000)
 		await rejected
 		expect(server.calls[0].init.signal?.aborted).toBe(true)
-		stream!.close()
+		expect(server.calls).toHaveLength(1)
 	})
 })

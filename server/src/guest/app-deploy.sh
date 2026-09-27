@@ -217,6 +217,7 @@ case $mode in
 	ssh)
 		[ "$#" -eq 3 ] || { [ "$#" -eq 4 ] && [ "$4" = --ops ]; } || fail 'invalid SSH arity'
 		ops=${4-}; deadline=0
+		case $app in *.*) [ -z "$ops" ] || fail 'an environment never carries --ops' ;; esac
 		archive=/tmp/ajo-ssh-deploy-$id.oci
 		[ -f "$archive" ] && [ ! -L "$archive" ] || fail 'SSH archive is unavailable'
 		# The same bound as an upload, before anything reads the archive.
