@@ -16,10 +16,10 @@ export default () => (
 
     <H2 id="install">Install</H2>
     <Code lang="sh" code={`pnpm add ajo@0.1.35 ajo-ui-playa@0.1.2
-pnpm add -D unocss@66.7.2`} />
+pnpm add -D unocss@66.10.5`} />
     <p>
       <code>ajo ^0.1.35</code> and <code>unocss</code> are peers, and the UnoCSS peer is exact: this release is verified
-      against UnoCSS 66.7.2 with Vite 8.0.16. UnoCSS is build tooling, not a browser dependency. <code>ajo-ui</code>{' '}
+      against UnoCSS 66.10.5 with Vite 8.3.1. UnoCSS is build tooling, not a browser dependency. <code>ajo-ui</code>{' '}
       arrives as a dependency of Playa; a themed application does not declare or import it.
     </p>
 

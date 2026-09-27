@@ -29,12 +29,12 @@
     "@fontsource-variable/dm-sans": "5.3.0",
     "@fontsource-variable/fraunces": "5.3.0",
     "@fontsource-variable/jetbrains-mono": "5.3.0",
-    "@types/node": "25.9.3",
+    "@types/node": "26.6.3",
     "ajo-kit-server": "0.1.1",
-    "playwright": "1.61.0",
-    "tsx": "4.22.4",
+    "playwright": "1.63.0",
+    "tsx": "4.23.15",
     "typescript": "6.0.3",
-    "vite": "8.0.16"
+    "vite": "8.3.1"
   },
   "license": "ISC"
 }
