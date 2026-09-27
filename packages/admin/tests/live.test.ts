@@ -28,12 +28,14 @@ const { emit } = await import('ajo-kit/server')
 await import('../src/(app)/handler')
 
 const emitted = () => (emit as unknown as ReturnType<typeof vi.fn>).mock.calls.length
+// Counted before the first test: vitest clears mock calls before each test.
+const primed = emitted()
 
 describe('the live channel', () => {
 	// The sampler runs its first tick at module load — before any visitor —
 	// so the rings are already filling and an emit has already happened.
 	test('the sampler primes its rings and emits at startup', () => {
-		expect(emitted()).toBeGreaterThan(0)
+		expect(primed).toBeGreaterThan(0)
 	})
 
 	test('a publish into the apps directory becomes an emit on the host topic', async () => {
