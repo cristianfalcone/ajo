@@ -93,9 +93,12 @@ and resource containment. Replacement records the previous image before
 stopping it and attempts to restore that version if the new App does not
 answer. A failed rollback is recorded and may require operator intervention.
 
-The admin is normally the first deployment and receives the host-name port.
-Other Apps and environments use the port registry. The same registry drives
-launch, routing and health checks.
+The port registry gives port 8080, which the host name's own vhost proxies to,
+to the admin alone, whenever it is deployed. Every other App and environment
+claims the lowest free port from 8081 and receives its own vhost at
+`<app>.<host>` as the last readiness step of its deployment. A registry that
+breaks this rule fails the claim. The same registry drives launch, routing and
+health checks.
 
 ## State and operations
 

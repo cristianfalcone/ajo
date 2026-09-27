@@ -185,7 +185,8 @@ the deployment lock.
 
 Avoid editing container flags independently. app-launch, with its `--resume`
 mode, owns containment, mounts, environment and lifecycle. The port registry
-owns routing ports; the admin normally claims the host-name port first.
+owns routing ports: the host name's port 8080 belongs to the admin alone, and
+every other App claims from 8081.
 
 ## Change App secrets
 

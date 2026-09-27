@@ -110,21 +110,36 @@ for producer in du find; do
 done
 printf '[ajo] data counts a healthy leaf and turns partial when du or find fails\n'
 
-# The port registry: the lowest free port on first claim, the same port for
+# The port registry: 8080 belongs to the admin alone, whenever it arrives;
+# every other name takes the lowest free port from 8081, the same port for
 # life until a release frees it.
 relocate port
 mkdir "$work/state/ports"
+registry=$work/state/ports/ports.tsv
 port() { sh "$work/port.sh" "$@"; }
-[ "$(port claim admin)" = 8080 ] || fail 'the first claim did not take the base port'
-[ "$(port claim preview.demo)" = 8081 ] || fail 'a new claim did not take the next free port'
-[ "$(port claim demo)" = 8082 ] || fail 'a third claim did not take the next free port'
-[ "$(port claim preview.demo)" = 8081 ] || fail 'a repeated claim changed the port'
+[ "$(port claim demo)" = 8081 ] || fail 'a first non-admin claim took the host port'
+[ "$(port claim admin)" = 8080 ] || fail 'the admin did not take the host port'
+[ "$(port claim preview.demo)" = 8082 ] || fail 'a new claim did not take the next free port'
+[ "$(port claim preview.demo)" = 8082 ] || fail 'a repeated claim changed the port'
 port release preview.demo || fail 'a preview could not release its claim'
-[ "$(port claim other)" = 8081 ] || fail 'a released port was not reused'
+[ "$(port claim other)" = 8082 ] || fail 'a released port was not reused'
 port claim staging.demo > /dev/null
 if port rename demo 2>/dev/null; then fail 'an unknown verb was accepted'; fi
-[ "$(awk -F '\t' '$1 == "port" { print $2, $3 }' "$work/state/ports/ports.tsv")" = \
-	"$(printf 'admin 8080\ndemo 8082\nother 8081\nstaging.demo 8083')" ] ||
+[ "$(awk -F '\t' '$1 == "port" { print $2, $3 }' "$registry")" = \
+	"$(printf 'demo 8081\nadmin 8080\nother 8082\nstaging.demo 8083')" ] ||
 	fail 'the registry rows differ'
-grep -Fqx "schema${tab}ajo.ports.state/v1" "$work/state/ports/ports.tsv" || fail 'the registry lost its schema'
-printf '[ajo] the port registry claims stable ports and releases on request\n'
+grep -Fqx "schema${tab}ajo.ports.state/v1" "$registry" || fail 'the registry lost its schema'
+# A registry that breaks the rule is refused unchanged, and a full range never
+# falls back to the host port.
+refused() {
+	publish "$registry" ajo.ports.state/v1 ready '' "$2" || fail 'cannot seed a stale registry'
+	cp "$registry" "$work/stale"
+	if port claim "$1" > /dev/null 2>&1; then fail "$3"; fi
+	cmp -s "$registry" "$work/stale" || fail 'a refused claim changed the registry'
+}
+refused admin "port${tab}admin${tab}8081" 'the admin kept a port off the host port'
+refused admin "port${tab}demo${tab}8080" 'the admin claimed around an App on the host port'
+refused demo "port${tab}demo${tab}8080" 'an App kept the host port'
+refused demo "$(awk 'BEGIN { for (port = 8081; port <= 8099; port++) printf "port\tapp%d\t%d\n", port, port }')" \
+	'a full range fell back to the host port'
+printf '[ajo] the port registry keeps 8080 for the admin, claims stable ports and releases on request\n'

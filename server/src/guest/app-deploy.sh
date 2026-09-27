@@ -332,7 +332,7 @@ else
 		[ "$deadline" -gt "$(now)" ] || refuse deadline_expired
 		[ "$deadline" -le "$(($(now) + 120))" ] || refuse deadline_invalid
 		case ${app##*.} in admin | host) refuse target_protected ;; esac
-		# Claiming the first available port must never promote a bearer App to host.
+		# Token uploads need an installed admin: exactly one claim holds the host port.
 		awk -F '\t' '$1 == "port" && $3 == "8080" { found++ } END { exit found == 1 ? 0 : 1 }' \
 			/var/lib/ajo-state/ports/ports.tsv || refuse host_port_unassigned
 	fi
@@ -444,9 +444,10 @@ if [ "$mode" = config ]; then
 	[ "${actual#sha256:}" = "${previous#sha256:}" ] || failed_replacement
 fi
 # Ingress is the last readiness step, so ready means the route is live and a
-# preview's fresh guard has revoked its previous link. SSH can see the new link;
-# typed callers receive only the private receipt.
-if [ "$port" != 8080 ]; then
+# preview's fresh guard has revoked its previous link. The host's baked vhost
+# serves the admin; every other App gets its own here. SSH can see the new
+# link; typed callers receive only the private receipt.
+if [ "$app" != admin ]; then
 	case $mode in
 		upload) doas "$lib/app-vhost" "$app" "$port" 9>&- >/dev/null || failed_replacement ;;
 		ssh) doas "$lib/app-vhost" "$app" "$port" 9>&- || failed_replacement ;;

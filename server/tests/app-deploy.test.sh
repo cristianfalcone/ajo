@@ -692,6 +692,20 @@ grep -qx 'app-boundary floor import' "$world/calls" || fail 'SSH import skipped 
 [ "$(cat "$world/launched-ops")" = --ops ] || fail 'SSH capability assertion lost'
 [ ! -e "$world/tmp/ajo-ssh-deploy-$ID.oci" ] || fail 'SSH staging archive survived'
 grep -q PRIVATE_PREVIEW "$world/out" || fail 'SSH preview output lost'
+# The first App over SSH on a fresh host, through the real port registry,
+# claims past the admin's host port and gets its own vhost.
+new_case first_ssh_app
+rm "$world/lib/port" "$world/var/lib/ajo-state/ports/ports.tsv"
+sed -e "s|/var/lib/|$world/var/lib/|g" -e "s|/usr/local/libexec/ajo|$world/lib|g" \
+	"$root/src/guest/port.sh" > "$world/lib/port"
+chmod 0755 "$world/lib/port"
+printf 'trusted SSH fixture\n' > "$world/tmp/ajo-ssh-deploy-$ID.oci"
+invoke ssh "$ID" demo
+success 'the first SSH App failed'
+state_is succeeded ready
+[ "$(awk -F '\t' '$1 == "port" { print $2, $3 }' "$world/var/lib/ajo-state/ports/ports.tsv")" = 'demo 8081' ] ||
+	fail 'the first SSH App did not claim past the host port'
+grep -qx 'app-vhost demo 8081' "$world/calls" || fail 'the first SSH App has no vhost'
 # An image the normalizer refuses (not linux/amd64, or not USER 1000:1000)
 # never loads or launches.
 new_case ssh_image_refused

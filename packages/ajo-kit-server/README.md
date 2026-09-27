@@ -147,8 +147,9 @@ and dashes. Use the same base name covered by the token. A scoped npm
 package name needs an explicit simple `--name`.
 
 A detached HEAD is rejected. The derivation is printed before building.
-The host port registry supplies each App's loopback port; the first App
-normally serves the host's own name.
+The host's own name always serves the admin. Every other App, including the
+first one deployed, is served at `<app>.<host>`, and its staging or preview
+deployment at `<label>.<app>.<host>`.
 
 Previews are private by default. The operator supplies their access link;
 opening the URL without its preview grant returns 403. Each deployment rotates
