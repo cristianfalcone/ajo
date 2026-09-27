@@ -236,10 +236,9 @@ rm -f "$work/listing-fails"
 
 # app-launch: every App runs without capabilities or privilege gain on a
 # read-only root, published on loopback at its claimed port, with read-only
-# state and receipts; only --ops mounts the operations tree and only --bkp the
-# backup windows. Each of these is an option podman parses before the image,
-# which comes last. Root places the launcher in the App's boundary before
-# podman runs and verifies it after.
+# state and receipts; only --ops mounts the operations tree. Each of these is
+# an option podman parses before the image, which comes last. Root places the
+# launcher in the App's boundary before podman runs and verifies it after.
 mkdir -p "$work/var/ajo-state/ports"
 claim_port() { printf 'schema\tajo.ports.state/v1\nport\tdemo\t8081\nport\tadmin\t8082\n' > "$work/var/ajo-state/ports/ports.tsv"; }
 claim_port
@@ -275,7 +274,7 @@ mounts() {
 	sort > "$work/mounts-expected"
 	cmp -s "$work/mounts" "$work/mounts-expected" || fail "$1 mounted: $(cat "$work/mounts")"
 }
-for capability in plain --ops --bkp; do
+for capability in plain --ops; do
 	case $capability in plain) launch ;; *) launch "$capability" ;; esac
 	for hardening in '--cap-drop ALL' '--security-opt no-new-privileges' --read-only \
 		'--cgroups no-conmon' '--cgroup-parent /ajo/demo' '--restart always'
@@ -311,13 +310,6 @@ type=bind,src=$work/var/ajo-ops/config/requests,dst=/ajo/ops/config/requests
 type=bind,src=$work/var/ajo-ops/config/views,dst=/ajo/ops/config/views,ro=true
 type=bind,src=$work/var/ajo-ops/config/results,dst=/ajo/ops/config/results,ro=true
 type=bind,src=$work/var/ajo-logs,dst=/ajo/logs,ro=true
-EOF
-			;;
-		--bkp)
-			mounts 'app-launch --bkp' <<EOF
-type=bind,src=$work/var/ajo-data,dst=/ajo/data
-type=bind,src=$work/var/ajo-bkp,dst=/ajo/bkp
-type=bind,src=$work/var/ajo-state/bkp,dst=/ajo/state/bkp
 EOF
 			;;
 	esac

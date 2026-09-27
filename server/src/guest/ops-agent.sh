@@ -236,7 +236,7 @@ handle() {
 			case $lifecycle_status:$verb in
 				0:start | 0:restart)
 					command_output=$(timeout 120 \
-						/usr/local/libexec/ajo/app-resume "$app" 2>&1) ||
+						/usr/local/libexec/ajo/app-launch --resume "$app" 2>&1) ||
 						lifecycle_status=$?
 					;;
 			esac

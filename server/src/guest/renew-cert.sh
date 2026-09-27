@@ -20,14 +20,11 @@ domain_lock || exit 1
 	[ "$(/bin/busybox readlink /proc/self/fd/9 2>/dev/null || true)" = /var/lib/ajo-ops/deploy/lock ] || exit 1
 domain_load && domain_current || exit 1
 
-# A caller may request a private, nonce-bound receipt of this exact run. Daily
-# renewal needs no receipt. This is independent of wall-clock resolution.
+# app-domain may pass the nonce it minted to request a private receipt of
+# this exact run. Daily renewal needs no receipt. This is independent of
+# wall-clock resolution.
 renew_attempt=${AJO_DOMAIN_ATTEMPT-}
 unset AJO_DOMAIN_ATTEMPT
-if [ -n "$renew_attempt" ]; then
-	case $renew_attempt in *[!a-f0-9]*) exit 2 ;; esac
-	[ "${#renew_attempt}" -eq 64 ] || exit 2
-fi
 
 renew_name=$(/bin/busybox cat /etc/hostname) && [ -n "$renew_name" ] || {
 	printf '[ajo] [error] renew-cert: the host has no name\n' >&2

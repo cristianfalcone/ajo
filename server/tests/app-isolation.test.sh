@@ -1,5 +1,5 @@
 #!/bin/sh
-# app-boundary prepare and verify, and app-resume over them, against a fixture
+# app-boundary prepare and verify, and app-launch --resume over them, against a fixture
 # kernel: cgroupfs is a directory tree whose mkdir creates the control files,
 # /proc/<pid>/cgroup follows the cgroup.procs file naming the PID, root owns
 # every file until chown hands it over, and podman keeps one container. Real
@@ -18,12 +18,8 @@ owner() {
 	key=$(/bin/busybox stat -c %d:%i "$1")
 	awk -v key="$key" '$1 == key { owner = $2 } END { print owner == "" ? "0:0" : owner }' "$world/owners"
 }
-# process <pid> <ppid> <uid> [<file>]: a process status as the kernel reports it.
-process() {
-	mkdir -p "$world/proc/$1"
-	printf 'Name:\tfixture\nPid:\t%s\nPPid:\t%s\nUid:\t%s\t%s\t%s\t%s\n' \
-		"$1" "$2" "$3" "$3" "$3" "$3" > "$world/proc/$1/${4:-status}"
-}
+# process <pid>: a live process.
+process() { mkdir -p "$world/proc/$1"; }
 # membership <pid>: the cgroup whose cgroup.procs names the PID, / when none does.
 # Intentional splitting: fixture paths hold no whitespace.
 membership() {
@@ -85,10 +81,7 @@ case $tool in
 				membership "${pid##*/}" > "$path"
 				;;
 		esac
-		if /bin/busybox awk "$@"; then status=0; else status=$?; fi
-		# A PID reused once root has read it takes its next identity.
-		case $path in "$world"/proc/*/status) [ ! -e "${path%status}next" ] || mv "${path%status}next" "$path" ;; esac
-		exit "$status"
+		exec /bin/busybox awk "$@"
 		;;
 	su)
 		[ "$1 $2 $3 $4" = '-s /bin/ash ajo-ops -c' ] || exit 97
@@ -118,14 +111,10 @@ case $tool in
 			END { for (project in kib) printf "#%s,ok,ok,0,0,%s,0,0,0,%s,0\n", project, kib[project], inodes[project] }
 		' "$world/quotas"
 		;;
-	# Root runs the helper in place of this process. The kernel knows the caller
-	# as the operator or, in a reuse case, as the root process its PID passes to
-	# once root has read it.
+	# Root runs the helper in place of this process; its caller is alive.
 	doas)
 		printf '%s %s\n' "$2" "$3" >> "$world/calls"
-		process "$PPID" 1 1000
-		[ ! -e "$world/reuse" ] || process "$PPID" 1 0 next
-		process "$$" "$PPID" 0
+		process "$PPID"
 		exec "$@"
 		;;
 	# start records the caller's cgroup, seeds the payload leaf under the App
@@ -137,7 +126,7 @@ case $tool in
 				leaf=$cgroupfs/ajo/$2/libpod-$(hex a)
 				mkdir -p "$leaf"
 				control "$leaf"
-				process 5000001 1 100000
+				process 5000001
 				[ -e "$world/payload-outside" ] || printf '5000001\n' >> "$leaf/cgroup.procs"
 				printf '%s 5000001 true\n' "$(hex a)" > "$world/container"
 				;;
@@ -179,7 +168,7 @@ world() {
 	: > "$w/projects"
 	: > "$w/quotas"
 	: > "$w/calls"
-	for script in app-boundary app-resume lib; do
+	for script in app-boundary app-launch lib; do
 		sed -e "s|/bin/busybox|$work/bin/busybox|g" -e "s|/bin/chattr|$work/bin/chattr|g" \
 			-e "s|/bin/lsattr|$work/bin/lsattr|g" -e "s|/usr/sbin/|$work/bin/|g" \
 			-e "s|/usr/local/libexec/ajo/|$w/lib/|g" -e "s|/etc/|$w/etc/|g" \
@@ -201,16 +190,16 @@ world() {
 }
 # calls <expected> <label>: the doas and podman calls made so far, ;-joined.
 calls() { [ "$(tr '\n' ';' < "$w/calls")" = "$1" ] || fail "$2: $(tr '\n' ';' < "$w/calls")"; }
-# drift <label>: app-resume reports failure rather than a running App.
-drift() { if sh "$w/lib/app-resume" demo 2>/dev/null; then fail "app-resume accepted $1"; fi; }
+# drift <label>: a resume reports failure rather than a running App.
+drift() { if sh "$w/lib/app-launch" --resume demo 2>/dev/null; then fail "app-launch --resume accepted $1"; fi; }
 launcher=0::/ajo/demo/.launcher
 
 # Root prepares the bounded, delegated parent and places the launcher in it,
 # the launcher checks its own membership, podman starts from there and root
 # verifies the running payload.
 world resume
-sh "$w/lib/app-resume" demo || fail 'app-resume refused a clean start'
-calls "prepare demo;start demo $launcher;verify demo;" 'app-resume did not prepare, start from the launcher and verify'
+sh "$w/lib/app-launch" --resume demo || fail 'app-launch --resume refused a clean start'
+calls "prepare demo;start demo $launcher;verify demo;" 'app-launch --resume did not prepare, start from the launcher and verify'
 [ "$(cat "$cgroup/demo/memory.max") $(cat "$cgroup/demo/cpu.max") $(cat "$cgroup/demo/pids.max")" = \
 	'268435456 50000 100000 128' ] || fail 'the App parent did not receive its limits'
 grep -qx 5000001 "$cgroup/demo/libpod-$(hex a)/cgroup.procs" || fail 'the payload was not placed in its leaf'
@@ -226,28 +215,29 @@ for limit in memory.max cpu.max pids.max; do
 	calls 'prepare demo;' "a $limit root does not own reached podman"
 	cmp -s "$cgroup/demo/$limit" "$work/limit" || fail "prepare wrote a $limit root does not own"
 	world "verify-$limit"
-	sh "$w/lib/app-resume" demo || fail 'app-resume refused a clean start'
+	sh "$w/lib/app-launch" --resume demo || fail 'app-launch --resume refused a clean start'
 	: > "$w/calls"
 	busybox chown 100000:100000 "$cgroup/demo/$limit"
 	if doas "$w/lib/app-boundary" verify demo 2>/dev/null; then fail "verify accepted a $limit root does not own"; fi
 	calls 'verify demo;stop demo;' "verify did not stop an App whose $limit root does not own"
 done
 
-# A launcher PID that is not the operator process asking root is refused
-# before any quota or cgroup changes.
-world pid
-mkdir "$w/proc/5000002"
-printf 'Pid:\t5000002\nPPid:\t1\nUid:\t1000\t1000\t1000\t1000\n' > "$w/proc/5000002/status"
-if doas "$w/lib/app-boundary" prepare demo 5000002 2>/dev/null; then fail 'prepare placed another operator process'; fi
-[ ! -e "$cgroup/demo" ] && [ ! -s "$w/projects" ] || fail 'prepare changed the host for a launcher that did not ask'
-
-# A launcher whose PID passes to another process while root prepares is never
-# placed: root reads the identity again before the move.
-world reuse
-: > "$w/reuse"
-drift 'a launcher PID reused during preparation'
-calls 'prepare demo;' 'a reused launcher PID reached podman'
-[ ! -s "$cgroup/demo/.launcher/cgroup.procs" ] || fail 'a reused launcher PID was placed'
+# A kernel that would delegate a limit is refused: prepare stops the resume
+# before podman without handing the limit over, and verify stops a running App.
+for limit in memory.max cpu.max pids.max; do
+	world "delegate-prepare-$limit"
+	printf 'cgroup.procs\ncgroup.threads\ncgroup.subtree_control\n%s\n' "$limit" > "$w/sys/kernel/cgroup/delegate"
+	drift "a kernel delegating $limit"
+	calls 'prepare demo;' "a kernel delegating $limit reached podman"
+	[ "$(busybox stat -c %u:%g "$cgroup/demo/$limit")" = 0:0 ] ||
+		fail "prepare handed $limit to the operator"
+	world "delegate-verify-$limit"
+	sh "$w/lib/app-launch" --resume demo || fail 'app-launch --resume refused a clean start'
+	: > "$w/calls"
+	printf 'cgroup.procs\ncgroup.threads\ncgroup.subtree_control\n%s\n' "$limit" > "$w/sys/kernel/cgroup/delegate"
+	if doas "$w/lib/app-boundary" verify demo 2>/dev/null; then fail "verify accepted a kernel delegating $limit"; fi
+	calls 'verify demo;stop demo;' "verify did not stop an App on a kernel delegating $limit"
+done
 
 # The App parent holds only the launcher and the payload leaf: an unknown child
 # stops the resume before podman, a leaf of another container stops the App.

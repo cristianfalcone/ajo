@@ -6,7 +6,6 @@ src/guest/app-env.sh
 src/guest/app-import.sh
 src/guest/app-launch.sh
 src/guest/app-restore.sh
-src/guest/app-resume.sh
 src/guest/app-vhost.sh
 src/guest/apps-projection.sh
 src/guest/backup-apps.sh

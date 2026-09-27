@@ -13,7 +13,9 @@
 # crun then creates the tenant leaf before exec. This helper also publishes a
 # mounted-filesystem free-block and free-inode admission check before deploy
 # and backup writes. Every quota and cgroup value written is read back before
-# success.
+# success. Its only callers are root and the root-equivalent operator: App
+# names are checked once at the verb, and a launcher or supervisor PID is
+# trusted as given, then proven by its cgroup membership.
 # shellcheck disable=SC1091
 set -eu
 LC_ALL=C
@@ -41,48 +43,6 @@ import_lock=/run/ajo-import.lock
 }
 # shellcheck source=/etc/ajo-resource-limits.conf
 . "$config"
-
-for unsigned_value in \
-	"$AJO_APP_MEMORY_MAX" \
-	"$AJO_APP_PIDS_MAX" \
-	"$AJO_APP_PROJECT_ID_BASE" \
-	"$AJO_APP_QUOTA_KIB" \
-	"$AJO_APP_QUOTA_INODES" \
-	"$AJO_BACKUP_PROJECT_ID" \
-	"$AJO_BACKUP_QUOTA_KIB" \
-	"$AJO_BACKUP_QUOTA_INODES" \
-	"$AJO_IMPORT_PROJECT_ID" \
-	"$AJO_IMPORT_QUOTA_KIB" \
-	"$AJO_IMPORT_QUOTA_INODES" \
-	"$AJO_IMPORT_MEMORY_MAX" \
-	"$AJO_IMPORT_PIDS_MAX" \
-	"$AJO_HOST_FREE_KIB_FLOOR" \
-	"$AJO_HOST_FREE_INODE_FLOOR" \
-	"$AJO_DEPLOY_WRITE_KIB_HEADROOM" \
-	"$AJO_DEPLOY_WRITE_INODE_HEADROOM" \
-	"$AJO_BACKUP_WRITE_KIB_HEADROOM" \
-	"$AJO_BACKUP_WRITE_INODE_HEADROOM"
-do
-	case $unsigned_value in
-		'' | *[!0-9]* | 0)
-			printf '[ajo] [error] app-boundary: invalid resource limit configuration\n' >&2
-			exit 1
-			;;
-	esac
-done
-for cpu_value in "$AJO_APP_CPU_MAX" "$AJO_IMPORT_CPU_MAX"; do
-	printf '%s\n' "$cpu_value" | /bin/busybox awk '
-		NF == 2 && $1 ~ /^[1-9][0-9]*$/ && $2 ~ /^[1-9][0-9]*$/ { valid = 1 }
-		END { exit valid ? 0 : 1 }
-	' || {
-		printf '[ajo] [error] app-boundary: invalid CPU limit configuration\n' >&2
-		exit 1
-	}
-done
-[ "$AJO_IMPORT_PROJECT_ID" -ne "$AJO_BACKUP_PROJECT_ID" ] || exit 1
-[ "$AJO_IMPORT_PROJECT_ID" -lt "$((AJO_APP_PROJECT_ID_BASE + 8080))" ] ||
-	[ "$AJO_IMPORT_PROJECT_ID" -gt "$((AJO_APP_PROJECT_ID_BASE + 8099))" ] ||
-	exit 1
 
 # shellcheck source=lib.sh
 . /usr/local/libexec/ajo/lib.sh
@@ -181,19 +141,12 @@ verify_project_tree() {
 		shift
 		for project_path do
 			attributes=$(/bin/lsattr -pd "$project_path") || exit 1
-			# The first two fields are the decimal project and attribute set.
+			# The first two fields are the decimal project and attribute set;
+			# directories also carry inheritance.
 			set -- $attributes
 			[ "$1" = "$expected" ] || exit 1
-		done
-	' ash "$expected_project" {} + || return 1
-	/bin/busybox find "$project_root" -xdev -type d -exec /bin/ash -c '
-		expected=$1
-		shift
-		for project_path do
-			attributes=$(/bin/lsattr -pd "$project_path") || exit 1
-			set -- $attributes
-			[ "$1" = "$expected" ] || exit 1
-			case $2 in *P*) ;; *) exit 1 ;; esac
+			[ ! -d "$project_path" ] || [ -L "$project_path" ] ||
+				case $2 in *P*) ;; *) exit 1 ;; esac
 		done
 	' ash "$expected_project" {} +
 }
@@ -254,7 +207,6 @@ normalize_project_tree() {
 
 app_project_id() {
 	project_app=$1
-	app_name "$project_app" || return 1
 	claimed_port=$(read_claimed_port "$project_app") || return 1
 	case $claimed_port in 80[8-9][0-9]) ;; *) return 1 ;; esac
 	project_id=$((AJO_APP_PROJECT_ID_BASE + claimed_port))
@@ -265,7 +217,6 @@ app_project_id() {
 
 prepare_app_quota() {
 	quota_app=$1
-	app_name "$quota_app" || return 1
 	[ -d "$data_root" ] && [ ! -L "$data_root" ] || return 1
 	[ "$(/bin/busybox stat -c '%u:%g:%a' "$data_root")" = '1000:1000:755' ] ||
 		return 1
@@ -276,7 +227,6 @@ prepare_app_quota() {
 
 verify_app_quota() {
 	quota_app=$1
-	app_name "$quota_app" || return 1
 	quota_project=$(app_project_id "$quota_app") || return 1
 	verify_project_root "$data_root/$quota_app" "$quota_project" || return 1
 	verify_project_limit "$quota_project" "$AJO_APP_QUOTA_KIB" \
@@ -426,24 +376,16 @@ parent_process_free() {
 	[ -z "$parent_processes" ]
 }
 
+# Enable the three controllers down to the App base; controllers_ready is the
+# one check that they landed.
 enable_controllers() {
 	[ -d /sys/fs/cgroup ] && [ ! -L /sys/fs/cgroup ] || return 1
-	for controller in memory cpu pids; do
-		/bin/busybox grep -qw "$controller" /sys/fs/cgroup/cgroup.controllers ||
-			return 1
-	done
 	printf '%s\n' '+memory +cpu +pids' \
 		> /sys/fs/cgroup/cgroup.subtree_control || return 1
-	for controller in memory cpu pids; do
-		/bin/busybox grep -qw "$controller" \
-			/sys/fs/cgroup/cgroup.subtree_control || return 1
-	done
 	/bin/busybox mkdir -p "$cgroup_base" || return 1
 	[ -d "$cgroup_base" ] && [ ! -L "$cgroup_base" ] || return 1
 	/bin/busybox chown 0:0 "$cgroup_base" || return 1
 	/bin/busybox chmod 0755 "$cgroup_base" || return 1
-	[ "$(/bin/busybox stat -c '%u:%g:%a' "$cgroup_base")" = '0:0:755' ] ||
-		return 1
 	parent_process_free "$cgroup_base" || return 1
 	printf '%s\n' '+memory +cpu +pids' > "$cgroup_base/cgroup.subtree_control" ||
 		return 1
@@ -587,30 +529,31 @@ read_delegate_names() {
 	' "$delegate_source"
 }
 
-verify_delegation() {
+# delegate <parent> chown|verify: hand the kernel's delegatable files and the
+# parent to the operator, or verify they are handed over. The limits are never
+# delegated, and no other file of the parent may belong to the operator.
+delegate() {
 	delegation_parent=$1
-	[ "$(/bin/busybox stat -c '%u:%g' "$delegation_parent")" = \
-		'1000:1000' ] || return 1
 	delegate_names=$(read_delegate_names) || return 1
-	required_procs=
-	required_threads=
-	required_subtree=
+	required=0
 	delegated_set=' '
 	for delegate_name in $delegate_names; do
 		case $delegate_name in
 			memory.max | cpu.max | pids.max) return 1 ;;
-			cgroup.procs) required_procs=yes ;;
-			cgroup.threads) required_threads=yes ;;
-			cgroup.subtree_control) required_subtree=yes ;;
+			cgroup.procs | cgroup.threads | cgroup.subtree_control) required=$((required + 1)) ;;
 		esac
 		delegate_path=$delegation_parent/$delegate_name
 		[ -f "$delegate_path" ] && [ ! -L "$delegate_path" ] || return 1
+		[ "$2" = verify ] || /bin/busybox chown 1000:1000 "$delegate_path" || return 1
 		[ "$(/bin/busybox stat -c '%u:%g' "$delegate_path")" = \
 			'1000:1000' ] || return 1
 		delegated_set=$delegated_set$delegate_name' '
 	done
-	[ -n "$required_procs" ] && [ -n "$required_threads" ] &&
-		[ -n "$required_subtree" ] || return 1
+	# read_delegate_names refuses duplicates, so three means all three.
+	[ "$required" -eq 3 ] || return 1
+	[ "$2" = verify ] || /bin/busybox chown 1000:1000 "$delegation_parent" || return 1
+	[ "$(/bin/busybox stat -c '%u:%g' "$delegation_parent")" = \
+		'1000:1000' ] || return 1
 	parent_files=$(/bin/busybox find "$delegation_parent" -mindepth 1 \
 		-maxdepth 1 -type f -print) || return 1
 	# Intentional splitting: cgroup control filenames cannot contain whitespace.
@@ -623,93 +566,6 @@ verify_delegation() {
 			*) return 1 ;;
 		esac
 	done
-}
-
-delegate_parent() {
-	delegation_parent=$1
-	delegate_names=$(read_delegate_names) || return 1
-	required_procs=
-	required_threads=
-	required_subtree=
-	for delegate_name in $delegate_names; do
-		case $delegate_name in
-			memory.max | cpu.max | pids.max) return 1 ;;
-			cgroup.procs) required_procs=yes ;;
-			cgroup.threads) required_threads=yes ;;
-			cgroup.subtree_control) required_subtree=yes ;;
-		esac
-		delegate_path=$delegation_parent/$delegate_name
-		[ -f "$delegate_path" ] && [ ! -L "$delegate_path" ] || return 1
-		/bin/busybox chown 1000:1000 "$delegate_path" || return 1
-	done
-	[ -n "$required_procs" ] && [ -n "$required_threads" ] &&
-		[ -n "$required_subtree" ] || return 1
-	/bin/busybox chown 1000:1000 "$delegation_parent" || return 1
-	verify_delegation "$delegation_parent"
-}
-
-read_process_identity() {
-	identity_pid=$1
-	case $identity_pid in '' | *[!0-9]* | 0) return 1 ;; esac
-	[ -f "/proc/$identity_pid/status" ] || return 1
-	/bin/busybox awk '
-		/^Pid:/ {
-			if (NF != 2 || $2 !~ /^[1-9][0-9]*$/) exit 1
-			pid = $2
-			pid_count++
-		}
-		/^PPid:/ {
-			if (NF != 2 || $2 !~ /^[0-9]+$/) exit 1
-			ppid = $2
-			ppid_count++
-		}
-		/^Uid:/ {
-			if (NF != 5 || $2 !~ /^[0-9]+$/ || $3 !~ /^[0-9]+$/ ||
-				$4 !~ /^[0-9]+$/ || $5 !~ /^[0-9]+$/) exit 1
-			ruid = $2
-			euid = $3
-			suid = $4
-			fsuid = $5
-			uid_count++
-		}
-		END {
-			if (pid_count == 1 && ppid_count == 1 && uid_count == 1)
-				print pid, ppid, ruid, euid, suid, fsuid
-			else
-				exit 1
-		}
-	' "/proc/$identity_pid/status"
-}
-
-validate_launcher_pid() {
-	requested_launcher=$1
-	case $requested_launcher in '' | *[!0-9]* | 0) return 1 ;; esac
-	walk_pid=$$
-	ancestry_depth=0
-	while [ "$ancestry_depth" -lt 64 ]; do
-		process_identity=$(read_process_identity "$walk_pid") || return 1
-		# Intentional splitting: the parser emits exactly six decimal fields.
-		# shellcheck disable=SC2086
-		set -- $process_identity
-		[ "$#" -eq 6 ] && [ "$1" = "$walk_pid" ] || return 1
-		parent_pid=$2
-		process_ruid=$3
-		process_euid=$4
-		process_suid=$5
-		process_fsuid=$6
-		if [ "$process_euid" -eq 1000 ]; then
-			[ "$walk_pid" = "$requested_launcher" ] &&
-				[ "$process_ruid" -eq 1000 ] &&
-				[ "$process_suid" -eq 1000 ] &&
-				[ "$process_fsuid" -eq 1000 ]
-			return
-		fi
-		[ "$process_euid" -eq 0 ] || return 1
-		case $parent_pid in '' | *[!0-9]* | 0) return 1 ;; esac
-		walk_pid=$parent_pid
-		ancestry_depth=$((ancestry_depth + 1))
-	done
-	return 1
 }
 
 verify_membership() {
@@ -758,7 +614,6 @@ verify_import_leaf() {
 
 prepare_import() {
 	import_pid=$1
-	validate_launcher_pid "$import_pid" || return 1
 	lock_import || return 1
 	verify_import_quota || return 1
 	enable_controllers || return 1
@@ -767,14 +622,13 @@ prepare_import() {
 		/bin/busybox chmod 0755 "$import_cgroup" || return 1
 	fi
 	verify_import_leaf || return 1
+	# Only root writes this leaf's processes; one check before any change.
 	parent_process_free "$import_cgroup" || return 1
 	write_limit "$import_cgroup/memory.max" "$AJO_IMPORT_MEMORY_MAX" count ||
 		return 1
 	write_limit "$import_cgroup/cpu.max" "$AJO_IMPORT_CPU_MAX" cpu || return 1
 	write_limit "$import_cgroup/pids.max" "$AJO_IMPORT_PIDS_MAX" count ||
 		return 1
-	validate_launcher_pid "$import_pid" || return 1
-	parent_process_free "$import_cgroup" || return 1
 	printf '%s\n' "$import_pid" > "$import_cgroup/cgroup.procs" || return 1
 	verify_membership "$import_pid" /ajo-import
 }
@@ -792,15 +646,12 @@ verify_outside_import() {
 
 finish_import() {
 	import_supervisor=$1
-	validate_launcher_pid "$import_supervisor" || return 1
-	# The supervisor must survive group-wide cleanup to observe its result.
-	verify_outside_import "$import_supervisor" || return 1
 	lock_import || return 1
 	if [ ! -e "$import_cgroup" ] && [ ! -L "$import_cgroup" ]; then
 		return 0
 	fi
 	verify_import_leaf || return 1
-	validate_launcher_pid "$import_supervisor" || return 1
+	# The supervisor must survive group-wide cleanup to observe its result.
 	verify_outside_import "$import_supervisor" || return 1
 	printf '1\n' > "$import_cgroup/cgroup.kill" || return 1
 	import_wait=0
@@ -827,7 +678,6 @@ prepare_parent() {
 	[ -f "$app_cgroup/cgroup.type" ] && [ ! -L "$app_cgroup/cgroup.type" ] ||
 		return 1
 	verify_known_topology "$app_cgroup" || return 1
-	parent_process_free "$app_cgroup" || return 1
 	write_limit "$app_cgroup/memory.max" "$AJO_APP_MEMORY_MAX" count ||
 		return 1
 	write_limit "$app_cgroup/cpu.max" "$AJO_APP_CPU_MAX" cpu || return 1
@@ -846,31 +696,26 @@ prepare_parent() {
 		/bin/busybox grep -qw "$controller" \
 			"$app_cgroup/cgroup.subtree_control" || return 1
 	done
-	parent_process_free "$app_cgroup" || return 1
-	delegate_parent "$app_cgroup" || return 1
-	verify_parent_limits "$app_cgroup" || return 1
-	parent_process_free "$app_cgroup"
+	delegate "$app_cgroup" chown || return 1
+	verify_parent_limits "$app_cgroup"
 }
 
 prepare_app() {
 	prepare_app_name=$1
 	launcher_pid=$2
-	app_name "$prepare_app_name" || return 1
-	validate_launcher_pid "$launcher_pid" || return 1
 	prepare_app_quota "$prepare_app_name" || return 1
 	enable_controllers || return 1
 	prepare_parent "$prepare_app_name" || return 1
-	validate_launcher_pid "$launcher_pid" || return 1
+	# The App parent holds no process of its own; only the launcher enters,
+	# through its child.
+	parent_process_free "$cgroup_base/$prepare_app_name" || return 1
 	launcher_cgroup=$cgroup_base/$prepare_app_name/.launcher
 	printf '%s\n' "$launcher_pid" > "$launcher_cgroup/cgroup.procs" || return 1
-	verify_membership "$launcher_pid" "/ajo/$prepare_app_name/.launcher" ||
-		return 1
-	parent_process_free "$cgroup_base/$prepare_app_name"
+	verify_membership "$launcher_pid" "/ajo/$prepare_app_name/.launcher"
 }
 
 verify_app() {
 	verify_app_name=$1
-	app_name "$verify_app_name" || return 1
 	container_record=$(/bin/busybox su -s /bin/ash ajo-ops -c \
 		"podman inspect --format '{{.Id}} {{.State.Pid}} {{.State.Running}}' '$verify_app_name'" \
 		2>/dev/null) || return 1
@@ -895,7 +740,7 @@ verify_app() {
 		/bin/busybox grep -qw "$controller" \
 			"$app_cgroup/cgroup.subtree_control" || return 1
 	done
-	verify_delegation "$app_cgroup" || return 1
+	delegate "$app_cgroup" verify || return 1
 	verify_exact_topology "$app_cgroup" "$container_id" || return 1
 	verify_membership "$container_pid" \
 		"/ajo/$verify_app_name/libpod-$container_id"
@@ -903,7 +748,6 @@ verify_app() {
 
 stop_app() {
 	stop_app_name=$1
-	app_name "$stop_app_name" || return 1
 	container_running=$(/bin/busybox su -s /bin/ash ajo-ops -c \
 		"podman inspect --format '{{.State.Running}}' '$stop_app_name'" \
 		2>/dev/null) || return 1

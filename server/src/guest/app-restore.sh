@@ -280,7 +280,7 @@ podman unshare mv -- "$leaf" "$data_root/$app" 9>&- || {
 	exit 1
 }
 if [ -n "$was_running" ]; then
-	if ! /usr/local/libexec/ajo/app-resume "$app" >/dev/null 9>&-; then
+	if ! /usr/local/libexec/ajo/app-launch --resume "$app" >/dev/null 9>&-; then
 		printf 'app-restore: restored, but %s did not start\n' "$app" >&2
 		exit 1
 	fi

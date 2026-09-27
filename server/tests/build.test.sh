@@ -317,7 +317,6 @@ chown() {
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/port-claim" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/app-vhost" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/app-launch" | \
-				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/app-resume" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/backup-connect" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/backup-kit" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/app-boundary" | \
@@ -893,32 +892,6 @@ done
 
 [ -f "$guest_root/usr/local/libexec/ajo/app-launch" ] && [ -x "$guest_root/usr/local/libexec/ajo/app-launch" ] ||
 	fail 'sealed image app launcher is missing or not executable'
-app_launcher=$work/app-launch
-sed -e "s|/usr/local/libexec/ajo/lib.sh|$guest_library|" \
-	-e "s|/usr/local/libexec/ajo/app-env|$guest_root/usr/local/libexec/ajo/app-env|" \
-	"$guest_root/usr/local/libexec/ajo/app-launch" > "$app_launcher"
-chmod 0755 "$app_launcher"
-
-set +e
-"$app_launcher" demo localhost/demo:v1 --ops --bkp \
-	> "$stdout_file" 2> "$stderr_file"
-bkp_combined_status=$?
-set -e
-[ "$bkp_combined_status" -eq 1 ] ||
-	fail 'the launcher accepts --bkp together with --ops'
-grep -Fqx 'app-launch: takes one optional capability flag' "$stderr_file" ||
-	fail 'the launcher does not name its one capability flag'
-
-set +e
-"$app_launcher" demo localhost/demo:v1 --bkp=write-data \
-	> "$stdout_file" 2> "$stderr_file"
-bkp_malformed_status=$?
-set -e
-[ "$bkp_malformed_status" -eq 1 ] ||
-	fail 'the launcher accepts a malformed --bkp capability'
-grep -Fqx 'app-launch: invalid optional flag' "$stderr_file" ||
-	fail 'the launcher rejects a malformed backup capability for the wrong reason'
-
 backup_connect=$guest_root/usr/local/libexec/ajo/backup-connect
 [ -f "$backup_connect" ] && [ -x "$backup_connect" ] ||
 	fail 'sealed image backup connect ceremony is missing or not executable'
@@ -1141,7 +1114,6 @@ assert_mode "$guest_root/etc/local.d/restart-apps.start" 755
 resource_config=$guest_root/etc/ajo-resource-limits.conf
 assert_mode "$resource_config" 644
 assert_mode "$guest_root/usr/local/libexec/ajo/app-boundary" 755
-assert_mode "$guest_root/usr/local/libexec/ajo/app-resume" 755
 assert_mode "$guest_root/var/lib/ajo-state/storage" 755
 for resource_contract in \
 	'AJO_APP_MEMORY_MAX=268435456' \

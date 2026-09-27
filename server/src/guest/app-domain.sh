@@ -27,9 +27,8 @@ failed() {
 
 case ${1-}:$# in
 	origins:2)
-		# Launcher names include staging and private previews. Each directory
-		# stays below the fixed root and contains only public allowed origins.
-		app_name "$2" || exit 2
+		# app-launch passes its admitted name, including staging and private
+		# previews. Each directory contains only public allowed origins.
 		domain_lock && [ ! -e "$domain_transaction" ] && domain_load && domain_current &&
 			domain_origins_store "$2" || exit 1
 		jq -er '.origins[0]' "$domain_origins_root/$2/origins.json"

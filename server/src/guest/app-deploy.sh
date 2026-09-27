@@ -224,7 +224,9 @@ case $mode in
 		ops=${4-}; deadline=0
 		archive=/tmp/ajo-ssh-deploy-$id.oci
 		[ -f "$archive" ] && [ ! -L "$archive" ] || fail 'SSH archive is unavailable'
-		size=$(stat -c %s "$archive"); number "$size" || fail 'invalid archive size'
+		# The same bound as an upload, before anything reads the archive.
+		size=$(stat -c %s "$archive")
+		number "$size" && [ "$size" -le 134217728 ] || fail 'the SSH archive is empty or over 128 MiB'
 		digest=$(sha256sum "$archive"); digest=${digest%% *}
 		;;
 	activate)
@@ -327,16 +329,18 @@ failed_replacement() {
 if [ "$mode" = config ]; then
 	case $app in *.* | admin | host | ops | backup | bkp) refuse target_protected ;; esac
 	doas "$lib/app-boundary" floor deploy 9>&- || refuse storage_reserve
-elif [ "$mode" = upload ]; then
-	[ "$deadline" -gt "$(now)" ] || refuse deadline_expired
-	[ "$deadline" -le "$(($(now) + 120))" ] || refuse deadline_invalid
-	case ${app##*.} in admin | host) refuse target_protected ;; esac
-	# Claiming the first available port must never promote a bearer App to host.
-	awk -F '\t' '$1 == "port" && $3 == "8080" { found++ } END { exit found == 1 ? 0 : 1 }' \
-		/var/lib/ajo-state/ports/ports.tsv || refuse host_port_unassigned
-	doas "$lib/app-boundary" floor import 9>&- || refuse storage_reserve
-else
+elif [ "$mode" = activate ]; then
 	doas "$lib/app-boundary" floor deploy 9>&- || refuse storage_reserve
+else
+	if [ "$mode" = upload ]; then
+		[ "$deadline" -gt "$(now)" ] || refuse deadline_expired
+		[ "$deadline" -le "$(($(now) + 120))" ] || refuse deadline_invalid
+		case ${app##*.} in admin | host) refuse target_protected ;; esac
+		# Claiming the first available port must never promote a bearer App to host.
+		awk -F '\t' '$1 == "port" && $3 == "8080" { found++ } END { exit found == 1 ? 0 : 1 }' \
+			/var/lib/ajo-state/ports/ports.tsv || refuse host_port_unassigned
+	fi
+	doas "$lib/app-boundary" floor import 9>&- || refuse storage_reserve
 fi
 exists=0
 podman container exists "$app" 9>&- || exists=$?
@@ -391,35 +395,34 @@ env_prepare "$id" "$app" "$env_kind" || refuse configuration_invalid
 environment=true
 [ "$mode" != config ] || deadline=$env_deadline
 if ! save || ! report; then fail 'cannot record previous image'; fi
-if [ "$mode" = upload ]; then
-	# The importer is a child; its supervisor remains outside the bounded group.
+if [ "$mode" = upload ] || [ "$mode" = ssh ]; then
+	# One import path for both sources. The importer is a child; its
+	# supervisor remains outside the bounded group.
 	if [ -e "$workspace" ] || [ -L "$workspace" ]; then
 		[ -d "$workspace" ] && [ ! -L "$workspace" ] || refuse workspace_invalid
 		timeout -k 5 30 podman unshare rm -rf -- "$workspace" 9>&- || refuse workspace_unavailable
 	fi
 	imported=yes
 	import_status=0
-	timeout -k 5 120 "$lib/app-import" normalize "$id" "$app" "$size" "$digest" "$version" 9>&- || import_status=$?
+	timeout -k 5 120 "$lib/app-import" normalize "$mode" "$id" "$app" "$size" "$digest" "$version" 9>&- || import_status=$?
 	doas "$lib/app-boundary" import-finish "$$" 9>&- || fail 'cannot drain importer processes'
 	imported=
-	[ "$import_status" -eq 0 ] || finish failed import_failed
+	case $import_status in
+		0) ;;
+		3) finish failed import_invalid ;;
+		*) finish failed import_failed ;;
+	esac
 	image=$(cat "$workspace/image")
 	hex "${image#sha256:}" 64 || finish failed import_invalid
 	[ -f "$workspace/normalized.oci" ] && [ ! -L "$workspace/normalized.oci" ] || finish failed import_invalid
 	imported=yes
 	import_status=0
-	timeout -k 5 120 "$lib/app-import" load "$id" "$app" "$size" "$digest" "$version" 9>&- || import_status=$?
+	timeout -k 5 120 "$lib/app-import" load 9>&- || import_status=$?
 	doas "$lib/app-boundary" import-finish "$$" 9>&- || fail 'cannot drain image loader'
 	imported=
 	[ "$import_status" -eq 0 ] || finish failed image_load_failed
 	loaded=$(podman image inspect --format '{{.Id}}' "localhost/$app:$version" 9>&-) || finish failed image_load_failed
 	[ "${loaded#sha256:}" = "${image#sha256:}" ] || finish failed image_mismatch
-elif [ "$mode" = ssh ]; then
-	loaded=$(timeout -k 5 120 podman load --input "$archive" 9>&-) || finish failed image_load_failed
-	loaded=$(printf '%s\n' "$loaded" | tail -n 1); image=${loaded##*: }
-	case $image in '' | -* | *[!A-Za-z0-9._/:@-]*) finish failed image_unknown ;; esac
-	podman tag "$image" "localhost/$app:$version" 9>&- || finish failed image_tag_failed
-	podman rmi "$image" 9>&- || finish failed image_tag_failed
 fi
 if [ "$mode" != config ]; then
 	# The fixed data parent already belongs to the provider; only the App leaf is new.

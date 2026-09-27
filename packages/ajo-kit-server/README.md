@@ -163,7 +163,9 @@ restore that image and still reports deployment failure. Successful deployment
 retains the newest three named versions.
 
 SSH host identity must already be trusted. The script does not accept a new
-host key. Loading an OCI archive avoids requiring a remote image registry.
+host key. Loading an OCI archive avoids requiring a remote image registry. The
+host imports it like a token upload: at most 128 MiB, one linux/amd64 image
+running as USER 1000:1000.
 
 ## Direct helper
 

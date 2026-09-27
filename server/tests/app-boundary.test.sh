@@ -100,12 +100,6 @@ new_case() {
 	. "$resource_config"
 	test_project_ready=0
 	test_quota_ready=0
-	test_validation_calls=0
-	validate_launcher_pid() {
-		printf 'validate\n' >> "$test_case/calls"
-		test_validation_calls=$((test_validation_calls + 1))
-		[ "$1" = 123 ] && [ "$test_validation_calls" -ne "${test_bad_validation:-0}" ]
-	}
 	verify_project_root() { return "$test_project_ready"; }
 	verify_project_limit() {
 		printf 'quota %s %s %s\n' "$1" "$2" "$3" >> "$test_case/calls"
@@ -133,23 +127,10 @@ new_case() {
 (
 	new_case ready
 	prepare_import 123 || fail 'valid import was refused'
-	[ "$test_validation_calls" -eq 2 ] || fail 'worker identity was not rechecked'
 	grep -qx 'quota 300000 524288 16384' "$test_case/calls" ||
 		fail 'import quota identity or limits changed'
 	[ "$(cat "$import_cgroup/cgroup.procs")" = 123 ] ||
 		fail 'worker was not placed after limits'
-)
-(
-	new_case bad_caller
-	test_bad_validation=1
-	if prepare_import 123; then fail 'invalid caller accepted'; fi
-	[ ! -e "$import_lock" ] || fail 'invalid caller mutated boundary'
-)
-(
-	new_case changed_caller
-	test_bad_validation=2
-	if prepare_import 123; then fail 'changed caller accepted'; fi
-	[ ! -s "$import_cgroup/cgroup.procs" ] || fail 'changed caller was migrated'
 )
 (
 	new_case quota_failure
@@ -225,7 +206,6 @@ new_case() {
 	finish_import 123 || fail 'external supervisor cleanup failed'
 	[ "$(cat "$import_cgroup/cgroup.kill")" = 1 ] || fail 'fixed group not killed'
 	[ ! -s "$import_cgroup/cgroup.procs" ] || fail 'cleanup did not wait for empty'
-	[ "$test_validation_calls" -eq 2 ] || fail 'cleanup caller not rechecked'
 )
 (
 	new_case inside_cleanup
@@ -255,7 +235,7 @@ new_case() {
 		fail 'import floor omits simultaneous private workspace'
 	check_floor deploy || fail 'ample deploy floor refused'
 	[ "$(cat "$test_case/storage")" = 'ready  deploy 1572864 74576' ] ||
-		fail 'SSH deployment floor changed'
+		fail 'deployment floor changed'
 	test_free_kib=2097151
 	export test_free_kib
 	if check_floor import; then fail 'low import blocks accepted'; fi

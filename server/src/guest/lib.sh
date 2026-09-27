@@ -1,6 +1,6 @@
 #!/bin/sh
-# Names, ports, projections, proxy blocks, certificate blocks and the deployment
-# journal shared by the guest programs. Sourcing does no I/O.
+# Names, ports, projections, proxy blocks, certificate blocks, the deployment
+# journal and boundary entry shared by the guest programs. Sourcing does no I/O.
 # nginx variables in the proxy block and jq programs are literal text.
 # shellcheck disable=SC2016
 
@@ -124,6 +124,19 @@ acme_domain() {
 	printf '\tdomain full chain certificate "/etc/ssl/ajo/%s.pem"\n' "$1"
 	printf '\tchallengedir "/var/www/acme"\n'
 	printf '\tsign with %s\n}\n' "$2"
+}
+
+# enter_boundary <cgroup> <app-boundary verb> [<app>]: root moves this process
+# into a bounded cgroup, and the process finds itself there before it lets
+# podman or a parser run.
+enter_boundary() {
+	boundary_cgroup=$1
+	shift
+	doas /usr/local/libexec/ajo/app-boundary "$@" "$$" &&
+		/bin/busybox awk -F: -v expected="$boundary_cgroup" '
+			$1 == "0" && $2 == "" && $3 == expected { found++ }
+			END { exit found == 1 ? 0 : 1 }
+		' /proc/self/cgroup
 }
 
 # Running operator containers as `<full id> <name>` lines. Rootless podman state

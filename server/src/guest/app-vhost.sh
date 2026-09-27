@@ -16,20 +16,10 @@ domain_lock || exit 1
 [ ! -e "$domain_transaction" ] ||
 	[ "$(/bin/busybox readlink /proc/self/fd/9 2>/dev/null || true)" = /var/lib/ajo-ops/deploy/lock ] || exit 1
 
+# Callers pass an admitted App and its claimed port: app-deploy, and
+# app-domain for an alias it checks against the registry.
 app=${1:?usage: app-vhost <app> <port>}
 port=${2:?usage: app-vhost <app> <port>}
-
-app_name "$app" || {
-	printf 'app-vhost: invalid app name\n' >&2
-	exit 1
-}
-case $port in
-	80[8-9][0-9]) ;;
-	*)
-		printf 'app-vhost: port outside the claimed range\n' >&2
-		exit 1
-		;;
-esac
 
 host_name=$(/bin/busybox cat /etc/hostname) && [ -n "$host_name" ] || {
 	printf 'app-vhost: the host has no name\n' >&2

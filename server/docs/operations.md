@@ -154,9 +154,9 @@ operations agent starts and before the next mutation; interrupted candidates
 are not automatically executed again. SSH, typed deployment, lifecycle actions
 and preview retirement share the deployment lock.
 
-Avoid editing container flags independently. app-launch and app-resume own
-containment, mounts, environment and lifecycle. The port registry owns routing
-ports; the admin normally claims the host-name port first.
+Avoid editing container flags independently. app-launch, with its `--resume`
+mode, owns containment, mounts, environment and lifecycle. The port registry
+owns routing ports; the admin normally claims the host-name port first.
 
 ## Replace App secrets
 

@@ -2,8 +2,8 @@
 # port-release <name>: removes a PREVIEW's claim from the registry. The
 # separate, explicit decision port-claim's header promised: a name keeps its
 # port for life -- except a preview, whose claim lives exactly as long as
-# its name. Production and undotted names are refused; staging is refused;
-# the registry republishes whole under the same lock port-claim takes.
+# its name. The only caller, preview-sweep, names retired previews; the
+# registry republishes whole under the same lock port-claim takes.
 set -eu
 LC_ALL=C
 export LC_ALL
@@ -13,25 +13,6 @@ state_path=$state_dir/ports.tsv
 lock_path=$state_dir/.lock
 
 app=${1:?usage: port-release <preview-name>}
-case $app in
-	'' | *[!a-z0-9.-]* | [-.]* | *[-.] | *..* | *.-* | *-.*)
-		printf 'port-release: invalid name\n' >&2
-		exit 1
-		;;
-esac
-case $app in
-	*.*) ;;
-	*)
-		printf 'port-release: only a preview releases its claim\n' >&2
-		exit 1
-		;;
-esac
-case $app in
-	staging.*)
-		printf 'port-release: staging keeps its port for life\n' >&2
-		exit 1
-		;;
-esac
 [ -d "$state_dir" ] || exit 1
 [ -f "$state_path" ] || exit 0
 

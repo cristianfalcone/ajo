@@ -155,18 +155,27 @@ case $command_name in
 	app-import)
 		closed_lock
 		persisted prepared
-		[ "$#" -eq 6 ] && [ "$2" = "$ID" ] && [ "$3" = demo ] &&
-			[ "$4" = 524288 ] && [ "$5" = "$DIGEST" ] &&
-			[ "$6" = "v$NOW" ] || bad 'import tuple changed'
 		: > "$world/import-alive"
 		case $1 in
 			normalize)
+				# Both sources bind the journaled size and digest of what they copy.
+				[ "$#" -eq 7 ] && [ "$2" = "$(jq -r .mode "$journal")" ] && [ "$3" = "$ID" ] &&
+					[ "$4" = demo ] && [ "$7" = "v$NOW" ] || bad 'import tuple changed'
+				if [ "$2" = ssh ]; then
+					archive=$world/tmp/ajo-ssh-deploy-$ID.oci
+					[ "$5" = "$(stat -c %s "$archive")" ] &&
+						[ "$6" = "$(sha256sum "$archive" | cut -d ' ' -f 1)" ] || bad 'SSH archive tuple changed'
+				else
+					[ "$5" = 524288 ] && [ "$6" = "$DIGEST" ] || bad 'upload tuple changed'
+				fi
 				mkdir -p "$work"
 				printf '%s\n' "$NEW" > "$work/image"
 				printf 'normalized fixture\n' > "$work/normalized.oci"
 				[ ! -e "$world/import-fails" ] || exit 1
+				[ ! -e "$world/image-refused" ] || exit 3
 				;;
 			load)
+				[ "$#" -eq 1 ] || bad 'load takes no tuple'
 				[ -f "$work/normalized.oci" ] || bad 'load precedes normalization'
 				[ ! -e "$world/load-fails" ] || exit 1
 				printf '%s\n' "$NEW" > "$world/loaded"
@@ -248,16 +257,6 @@ case $command_name in
 					*) bad 'unexpected image inspection' ;;
 				esac
 				;;
-			'load --input')
-				persisted prepared
-				[ ! -e "$world/load-fails" ] || exit 1
-				printf '%s\n' "$NEW" > "$world/loaded"
-				printf 'Loaded image: localhost/source:latest\n'
-				;;
-			'tag '*)
-				[ "$2" = localhost/source:latest ] &&
-					[ "$3" = "localhost/demo:v$NOW" ] || bad 'SSH tag changed'
-				;;
 			'rm -f')
 				[ "$3" = demo ] || bad 'foreign container removed'
 				persisted replacing; rm -f "$world/container"
@@ -284,7 +283,7 @@ case $command_name in
 			'images --format') printf 'v%s\nv104\nv103\nv102\nv101\nv100\n' "$NOW" ;;
 			'rmi '*)
 				case $2 in
-					localhost/source:latest | localhost/demo:v102 | localhost/demo:v101 | localhost/demo:v100) ;;
+					localhost/demo:v102 | localhost/demo:v101 | localhost/demo:v100) ;;
 					*) bad 'retention removed a retained or foreign tag' ;;
 				esac
 				;;
@@ -679,13 +678,39 @@ new_case competing_lock
 	wait "$waiter" || { cat "$world/err" >&2; fail 'waiting deploy failed after unlock'; }
 )
 
+# An SSH archive takes the upload's import path: the bounded normalizer checks
+# the image, then the loader moves it into the shared store.
 new_case ssh
 printf 'trusted SSH fixture\n' > "$world/tmp/ajo-ssh-deploy-$ID.oci"
 invoke ssh "$ID" demo --ops
 success 'trusted SSH path failed'
+[ "$(grep '^app-import ' "$world/calls" | cut -d ' ' -f 2,3)" = "$(printf 'normalize ssh\nload')" ] ||
+	fail 'SSH archive bypassed the image import'
+grep -qx 'app-boundary floor import' "$world/calls" || fail 'SSH import skipped the import storage reserve'
+[ "$(cat "$world/container")" = "$NEW" ] || fail 'SSH candidate is not the imported image'
 [ "$(cat "$world/launched-ops")" = --ops ] || fail 'SSH capability assertion lost'
 [ ! -e "$world/tmp/ajo-ssh-deploy-$ID.oci" ] || fail 'SSH staging archive survived'
 grep -q PRIVATE_PREVIEW "$world/out" || fail 'SSH preview output lost'
+# An image the normalizer refuses (not linux/amd64, or not USER 1000:1000)
+# never loads or launches.
+new_case ssh_image_refused
+existing; : > "$world/image-refused"
+printf 'root image fixture\n' > "$world/tmp/ajo-ssh-deploy-$ID.oci"
+invoke ssh "$ID" demo
+failure 'refused SSH image deployed'
+state_is failed import_invalid
+[ "$(grep -c '^app-import ' "$world/calls")" -eq 1 ] || fail 'refused SSH image reached the loader'
+! grep -Eq '^(app-launch |podman rm )' "$world/calls" || fail 'refused SSH image replaced the App'
+[ "$(cat "$world/container")" = "$OLD" ] || fail 'refused SSH image changed the running App'
+[ ! -e "$world/tmp/ajo-ssh-deploy-$ID.oci" ] || fail 'refused SSH archive survived'
+# Over the upload bound, an SSH archive is refused before anything reads it.
+new_case ssh_oversize
+truncate -s 134217729 "$world/tmp/ajo-ssh-deploy-$ID.oci"
+invoke ssh "$ID" demo
+failure 'oversized SSH archive accepted'
+grep -q 'over 128 MiB' "$world/err" || fail 'oversized SSH archive refused for the wrong reason'
+[ ! -e "$journal" ] || fail 'oversized SSH archive was journaled'
+no_replace
 
 # A capability is asserted for one image. Rollback relaunches the previous
 # image with the capability its own container held, never the candidate's.

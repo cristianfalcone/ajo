@@ -91,8 +91,9 @@ Account or credential deletion does not erase an unresolved intent.
 
 The host copies only fixed, generated chunk paths through the rootless mapping,
 checks their ownership, type, length and complete digest, then loads them in an
-isolated image store. It accepts one linux/amd64 image running as 1000:1000 and
-exports that immutable image with only the requested target/version reference.
+isolated image store. An SSH archive takes the same path after the same 128 MiB
+bound. Either way the host accepts one linux/amd64 image running as 1000:1000
+and exports that immutable image with only the requested target/version reference.
 Only that normalized archive enters the shared store. Import never runs the
 image entrypoint. Normalization and shared loading execute inside a root-owned
 cgroup capped at 256 MiB, half a CPU and 128 processes; their private workspace
@@ -101,7 +102,8 @@ cgroup before cleanup or further work.
 
 App-scoped deployment cannot replace admin, the host-port App or an App holding
 operations/backup mounts. The operator's trusted SSH path retains its platform
-capabilities. Both paths use the same journal, replacement and readiness logic.
+capabilities. Both paths use the same image checks, journal, replacement and
+readiness logic.
 A capability applies only to the image it was asserted for: rollback relaunches
 the previous image with the operations capability its own container held, and
 stored-version activation refuses an App holding operations or backup mounts.

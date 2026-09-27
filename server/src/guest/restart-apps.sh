@@ -17,7 +17,7 @@ flock 9
 restart_apps=$(podman ps -a --filter restart-policy=always --format '{{.Names}}' 9>&-)
 for restart_app in $restart_apps; do
 	app_name "$restart_app" || exit 1
-	if ! /usr/local/libexec/ajo/app-resume "$restart_app" 9>&- >/dev/null; then
+	if ! /usr/local/libexec/ajo/app-launch --resume "$restart_app" 9>&- >/dev/null; then
 		printf '[ajo] [error] restart-apps: cannot resume %s inside its boundary\n' "$restart_app" >&2
 		exit 1
 	fi

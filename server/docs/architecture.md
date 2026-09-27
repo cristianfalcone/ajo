@@ -72,10 +72,10 @@ Guest programs source [lib.sh](../src/guest/lib.sh) for the App name grammar
 and admission rules, the host name grammar, claimed ports, projection
 publication, proxy and certificate blocks and the operator container listing.
 Names are admitted where they enter (the FIFO, app-deploy, the metadata hostname
-and a requested domain), and every helper checks the grammar again before a name
-becomes a path or a mount. /etc/hostname is read as written: only first boot
-writes it, after validation. Publishers keep their single-writer locks and
-collection-specific schemas.
+and a requested domain). The helpers take already admitted arguments from their
+fixed callers, and app-boundary checks the name once per verb. /etc/hostname is
+read as written: only first boot writes it, after validation. Publishers keep
+their single-writer locks and collection-specific schemas.
 
 ## Boot and deployment
 
@@ -84,12 +84,12 @@ metadata leaves. It creates host identity, grows the filesystem, configures
 ingress and publishes its result. Identity persists across reboots; access
 stays closed when a required boot step fails.
 
-The deployment supervisor imports an archive transferred over SSH or normalized
-from a verified upload, gives the version a stable tag and launches it through
-app-launch. The launcher owns mounts, environment, ports and resource containment.
-Replacement records the previous image before stopping it and attempts to restore
-that version if the new App does not answer. A failed rollback is recorded and
-may require operator intervention.
+The deployment supervisor normalizes an archive transferred over SSH or a
+verified upload through one import path, gives the version a stable tag and
+launches it through app-launch. The launcher owns mounts, environment, ports
+and resource containment. Replacement records the previous image before
+stopping it and attempts to restore that version if the new App does not
+answer. A failed rollback is recorded and may require operator intervention.
 
 The admin is normally the first deployment and receives the host-name port.
 Other Apps and environments use the port registry. The same registry drives
@@ -198,13 +198,14 @@ private host receipt establishes a terminal result.
 
 The operator-owned app-deploy supervisor shares one replacement path with SSH:
 a private durable journal, global mutation lock, versioning, HTTP readiness and
-immutable-image rollback. app-import copies the mapped admin chunks into a
-project-quota workspace, verifies their digest and normalizes a single OCI image
-in a separate Podman store. Both normalization and shared-store loading cross a
-root-owned import cgroup before parsing; the supervisor drains descendants before
-continuing. Private receipts are mounted only for operations-capable Apps and
-never enter the ordinary shared state projection. This preserves the existing
-trusted-owner model; it does not establish hostile multitenancy.
+immutable-image rollback. app-import copies the mapped admin chunks or the SSH
+archive into a project-quota workspace, verifies their digest and normalizes a
+single OCI image in a separate Podman store. Both normalization and
+shared-store loading cross a root-owned import cgroup before parsing; the
+supervisor drains descendants before continuing. Private receipts are mounted
+only for operations-capable Apps and never enter the ordinary shared state
+projection. This preserves the existing trusted-owner model; it does not
+establish hostile multitenancy.
 
 Backup is a separate workload. It needs access to all App databases and a
 private signing/spool directory. Keeping those capabilities outside the HTTP

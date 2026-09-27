@@ -14,20 +14,8 @@ lock_path=$state_dir/.lock
 port_base=8080
 port_top=8099
 
+# The only caller, app-deploy, admits the name before it claims.
 app=${1:?usage: port-claim <app>}
-# App names have one optional environment label; the port registry enforces the grammar.
-case $app in
-	'' | *[!a-z0-9.-]* | [-.]* | *[-.] | *..* | *.-* | *-.*)
-		printf 'port-claim: invalid app name\n' >&2
-		exit 1
-		;;
-esac
-case ${app#*.} in
-	*.*)
-		printf 'port-claim: at most one dot -- an environment of an environment is not a name\n' >&2
-		exit 1
-		;;
-esac
 [ -d "$state_dir" ] || exit 1
 
 # One writer at a time; readers see only whole files (publish is a rename).

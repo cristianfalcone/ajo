@@ -26,18 +26,19 @@ case $cmd in
 		[ "$*" = "ps -a --filter restart-policy=always --format {{.Names}}" ] || exit 97
 		printf 'demo\nother\n'
 		;;
-	app-resume)
+	app-launch)
 		[ "$(readlink /proc/self/fd/9 2>/dev/null || true)" != "$world/state/lock" ] || exit 97
 		[ -f "$world/recovered" ] || exit 97
-		case $1 in demo | other) ;; *) exit 97 ;; esac
-		printf '%s\n' "$1" >> "$world/resumed"
+		[ "$1" = --resume ] || exit 97
+		case $2 in demo | other) ;; *) exit 97 ;; esac
+		printf '%s\n' "$2" >> "$world/resumed"
 		;;
 	*) exit 97 ;;
 esac
 MOCK
 chmod 0755 "$work/mock"
 for command in su podman; do ln -s "$work/mock" "$work/bin/$command"; done
-for command in app-deploy app-resume; do ln -s "$work/mock" "$work/lib/$command"; done
+for command in app-deploy app-launch; do ln -s "$work/mock" "$work/lib/$command"; done
 # The sourced environment functions: projection runs under the held lock.
 cat > "$work/lib/app-env" <<'ENV'
 env_open() { :; }

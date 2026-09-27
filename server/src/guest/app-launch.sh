@@ -1,65 +1,64 @@
 #!/bin/sh
 # BusyBox awk/sh and generated configuration own the literal dollar expressions.
 # shellcheck disable=SC2016
-# app-launch <app> <image-ref> [--ops | --bkp]
+# app-launch <app> <image-ref> [--ops]
+# app-launch --resume <app>
 #
 # Runs as the operator (rootless podman state is theirs). Every flag here is
 # a decision with a test somewhere: loopback publish (a bare -p is the open
 # internet), the read-only state mount, the App's own data leaf, the pinned
 # k8s-file log with its size cap, the hardening set, and 8080 -- the exact
-# port the baked vhost proxies to. --ops adds the typed-channel capability;
-# --bkp replaces the tenant mounts with the backup coordinator's three
-# windows. Both are caller assertions, never defaults.
+# port the baked vhost proxies to. --ops adds the typed-channel capability,
+# a caller assertion, never a default. --resume starts the existing container:
+# creation-time settings stay in its stored OCI config, but its fresh runtime
+# init still needs a caller inside the delegated App subtree.
 set -eu
 LC_ALL=C
 export LC_ALL
+cd /
 
 # shellcheck source=lib.sh
 . /usr/local/libexec/ajo/lib.sh
+
+fail() { printf '[ajo] [error] app-launch: %s\n' "$*" >&2; exit 1; }
+# Root places this one-shot launcher inside the bounded App parent before
+# podman can execute tenant code. The explicit OCI parent independently makes
+# a missing seed fail closed when crun tries to place the blocked init process.
+enter() {
+	enter_boundary "/ajo/$app/.launcher" prepare "$app" ||
+		fail "cannot enter the launch boundary for $app"
+}
+
+if [ "${1-}" = --resume ]; then
+	app=${2:?usage: app-launch --resume <app>}
+	app_name "$app" || fail 'refusing an invalid app name'
+	enter
+	podman start "$app" >/dev/null || fail "podman could not start $app"
+	# A resumed container that does not verify is stopped by the boundary.
+	doas /usr/local/libexec/ajo/app-boundary verify "$app" ||
+		fail "launch boundary did not verify for $app"
+	exit 0
+fi
+
+app=${1:?usage: app-launch <app> <image-ref> [--ops]}
+image=${2:?usage: app-launch <app> <image-ref> [--ops]}
+app_name "$app" || fail 'refusing an invalid app name'
+case $image in
+	'' | *[!A-Za-z0-9:/._@-]*) fail 'refusing an invalid image reference' ;;
+esac
+
 # shellcheck source=app-env.sh
 . /usr/local/libexec/ajo/app-env
 
-app=${1:?usage: app-launch <app> <image-ref> [--ops | --bkp]}
-image=${2:?usage: app-launch <app> <image-ref> [--ops | --bkp]}
-
-app_name "$app" || { printf 'app-launch: refusing an invalid app name\n' >&2; exit 1; }
-case $image in
-	'' | *[!A-Za-z0-9:/._@-]*)
-		printf 'app-launch: refusing an invalid image reference\n' >&2
-		exit 1
-		;;
-esac
-
-if [ "$#" -gt 3 ]; then
-	printf 'app-launch: takes one optional capability flag\n' >&2
-	exit 1
-fi
-
-ops=false
-bkp=false
-case ${3-} in
-	'') ;;
-	--ops) ops=true ;;
-	--bkp) bkp=true ;;
-	*) printf 'app-launch: invalid optional flag\n' >&2; exit 1 ;;
-esac
-
 ops_mount=
-bkp_mount=
 state_mount='--mount type=bind,src=/var/lib/ajo-state,dst=/ajo/state,ro=true '
 data_mount="--mount type=bind,src=/var/lib/ajo-data/$app,dst=/ajo/data "
-if [ "$ops" = true ]; then
+if [ "${3-}" = --ops ]; then
 	# Only this leaf is writable by the mapped App uid. Private host state
 	# and rollback copies are never part of an operations mount.
 	podman unshare chown 1000:1000 /var/lib/ajo-ops/config/requests
 	podman unshare chmod 0700 /var/lib/ajo-ops/config/requests
 	ops_mount="--mount type=bind,src=/var/lib/ajo-ops/requests,dst=/ajo/ops/requests --mount type=bind,src=/var/lib/ajo-ops/deploy/results,dst=/ajo/ops/deploy,ro=true --mount type=bind,src=/var/lib/ajo-ops/domains/results,dst=/ajo/ops/domains,ro=true --mount type=bind,src=/var/lib/ajo-ops/config/requests,dst=/ajo/ops/config/requests --mount type=bind,src=/var/lib/ajo-ops/config/views,dst=/ajo/ops/config/views,ro=true --mount type=bind,src=/var/lib/ajo-ops/config/results,dst=/ajo/ops/config/results,ro=true --mount type=bind,src=/var/lib/ajo-logs,dst=/ajo/logs,ro=true "
-elif [ "$bkp" = true ]; then
-	# The whole data tree, writable: a SQLite reader materializes the WAL
-	# index sidecars, and a cleanly closed database has none to read.
-	bkp_mount='--mount type=bind,src=/var/lib/ajo-data,dst=/ajo/data --mount type=bind,src=/var/lib/ajo-bkp,dst=/ajo/bkp --mount type=bind,src=/var/lib/ajo-state/bkp,dst=/ajo/state/bkp '
-	state_mount=
-	data_mount=
 fi
 
 # An App's secrets arrive as an env file the HOST owns: /var/lib/ajo-env/
@@ -71,15 +70,11 @@ env_file=/var/lib/ajo-env/$app.env
 env_flag=
 if [ -e "$env_file" ] || [ -L "$env_file" ]; then
 	if [ -L "$env_file" ] || [ ! -f "$env_file" ]; then
-		printf 'app-launch: the env file for %s is not a regular file\n' "$app" >&2
-		exit 1
+		fail "the env file for $app is not a regular file"
 	fi
 	case $(/bin/busybox stat -c %u:%g:%a:%h "$env_file") in
 		1000:1000:600:1) ;;
-		*)
-			printf 'app-launch: the env file for %s must be mode 0600\n' "$app" >&2
-			exit 1
-			;;
+		*) fail "the env file for $app must be mode 0600" ;;
 	esac
 	env_flag="--env-file $env_file "
 fi
@@ -87,8 +82,7 @@ fi
 # The label ties the container to the recorded environment revision it runs.
 revision_flag=
 if ! env_open || ! revision=$(env_revision "$app"); then
-	printf 'app-launch: cannot read the private configuration revision for %s\n' "$app" >&2
-	exit 1
+	fail "cannot read the private configuration revision for $app"
 fi
 if [ -n "$revision" ]; then
 	case $revision in *[!0-9a-f]*) exit 1 ;; esac
@@ -101,19 +95,15 @@ fi
 # overwrites X-Forwarded-For with its socket peer, so no network client can
 # supply the address ajo-kit trusts. A direct SSH tunnel is the trusted
 # operator boundary.
-origin_mount=
-platform_env=
-if [ "$bkp" = false ]; then
-	origin_default=$(doas /usr/local/libexec/ajo/app-domain origins "$app") || exit 1
-	origin_mount="--mount type=bind,src=/var/lib/ajo-origins/$app,dst=/ajo/origin,ro=true "
-	platform_env='--env AJO_ORIGINS_FILE=/ajo/origin/origins.json '
-	origin_configured=0
-	if [ -n "$env_flag" ]; then
-		origin_configured=$(/bin/busybox awk 'index($0, "APP_URL=") == 1 { count++ } END { if (count > 1) exit 1; print count + 0 }' "$env_file") || exit 1
-	fi
-	if [ "$origin_configured" = 0 ]; then
-		platform_env="${platform_env}--env APP_URL=$origin_default "
-	fi
+origin_default=$(doas /usr/local/libexec/ajo/app-domain origins "$app") || exit 1
+origin_mount="--mount type=bind,src=/var/lib/ajo-origins/$app,dst=/ajo/origin,ro=true "
+platform_env='--env AJO_ORIGINS_FILE=/ajo/origin/origins.json '
+origin_configured=0
+if [ -n "$env_flag" ]; then
+	origin_configured=$(/bin/busybox awk 'index($0, "APP_URL=") == 1 { count++ } END { if (count > 1) exit 1; print count + 0 }' "$env_file") || exit 1
+fi
+if [ "$origin_configured" = 0 ]; then
+	platform_env="${platform_env}--env APP_URL=$origin_default "
 fi
 case $app in
 	admin) platform_env="${platform_env}--env TRUST_PROXY=true " ;;
@@ -124,29 +114,12 @@ esac
 # container someone else's port. Inside the container every App listens on
 # 8080; the claimed port is the host-side face of it. No claim, no launch:
 # deploy claims before it ever calls here.
-port=$(port_of "$app" 2>/dev/null) || {
-	printf 'app-launch: no claimed port for %s\n' "$app" >&2
-	exit 1
-}
+port=$(port_of "$app" 2>/dev/null) || fail "no claimed port for $app"
 
-# Root places this one-shot launcher inside the bounded App parent before
-# podman can execute tenant code. The explicit OCI parent independently makes
-# a missing seed fail closed when crun tries to place the blocked init process.
-if ! doas /usr/local/libexec/ajo/app-boundary prepare "$app" "$$"; then
-	printf 'app-launch: cannot prepare the launch boundary for %s\n' "$app" >&2
-	exit 1
-fi
-if ! /bin/busybox awk -F: -v expected="/ajo/$app/.launcher" '
-	$1 == "0" && $2 == "" && $3 == expected { found++ }
-	END { exit found == 1 ? 0 : 1 }
-' /proc/self/cgroup; then
-	printf 'app-launch: launcher membership did not land for %s\n' "$app" >&2
-	exit 1
-fi
-
+enter
 # shellcheck disable=SC2086
-if container_id=$(podman run -d --name "$app" \
-	$env_flag$revision_flag$platform_env$origin_mount$ops_mount$bkp_mount$state_mount$data_mount--log-driver k8s-file \
+container_id=$(podman run -d --name "$app" \
+	$env_flag$revision_flag$platform_env$origin_mount$ops_mount$state_mount$data_mount--log-driver k8s-file \
 	--log-opt "path=/var/lib/ajo-logs/$app/ctr.log" \
 	--log-opt max-size=4mb \
 	--cap-drop=ALL --security-opt=no-new-privileges \
@@ -154,26 +127,16 @@ if container_id=$(podman run -d --name "$app" \
 	--cgroups=no-conmon --cgroup-parent="/ajo/$app" \
 	--restart=always \
 	-p "127.0.0.1:$port:8080" \
-	"$image")
-then
-	:
-else
-	printf 'app-launch: podman could not create %s\n' "$app" >&2
-	exit 1
-fi
+	"$image") || fail "podman could not create $app"
 if ! doas /usr/local/libexec/ajo/app-boundary verify "$app"; then
 	if podman container exists "$app" 2>/dev/null &&
 		! podman rm -f "$app" >/dev/null 2>&1
 	then
-		printf 'app-launch: verification failed and %s could not be removed\n' \
-			"$app" >&2
-		exit 1
+		fail "verification failed and $app could not be removed"
 	fi
 	if podman container exists "$app" 2>/dev/null; then
-		printf 'app-launch: verification failed and %s still exists\n' "$app" >&2
-		exit 1
+		fail "verification failed and $app still exists"
 	fi
-	printf 'app-launch: launch boundary did not verify for %s; removed\n' "$app" >&2
-	exit 1
+	fail "launch boundary did not verify for $app; removed"
 fi
 printf '%s\n' "$container_id"

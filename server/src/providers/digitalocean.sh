@@ -1383,12 +1383,6 @@ configure_app_launcher() {
 		die 'guest app launcher path is a symlink'
 	install_guest_program app-launch.sh "$launcher_path" \
 		'guest app launcher executable'
-
-	resume_path=$mount_dir/usr/local/libexec/ajo/app-resume
-	[ ! -L "$resume_path" ] ||
-		die 'guest App resume path is a symlink'
-	install_guest_program app-resume.sh "$resume_path" \
-		'guest App resume executable'
 }
 
 configure_backup_connect() {

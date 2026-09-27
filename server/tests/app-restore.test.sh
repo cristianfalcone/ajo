@@ -56,15 +56,15 @@ case $cmd in
 				printf 'stop\n' >> "$world/calls" ;;
 			*) exit 97 ;;
 		esac ;;
-	app-resume)
-		[ "$*" = demo ] || exit 97
+	app-launch)
+		[ "$*" = '--resume demo' ] || exit 97
 		printf 'resume\n' >> "$world/calls" ;;
 	*) exit 97 ;;
 esac
 MOCK
 chmod 0755 "$work/mock"
 for command in flock doas podman; do ln -s "$work/mock" "$work/bin/$command"; done
-for command in app-boundary app-resume; do ln -s "$work/mock" "$work/lib/$command"; done
+for command in app-boundary app-launch; do ln -s "$work/mock" "$work/lib/$command"; done
 # Every BusyBox the restore names runs through this, which replaces the
 # archive at its path, as another writer of that path could, right after the
 # restore has copied it.
