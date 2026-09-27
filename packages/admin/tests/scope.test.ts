@@ -114,8 +114,8 @@ writeFileSync(images, [
 
 const state = at('state/host.tsv')
 writeFileSync(state, [
-	'schema\tajo.hostimage.state/v1', 'result\tready', 'host_key_type\ted25519',
-	'host_key_fingerprint\tSHA256:scope-test', 'dmi_vendor\tTest', 'hostname\tcanary.ajo.dev',
+	'schema\tajo.hostimage.state/v2', 'result\tready', 'host_key_type\ted25519',
+	'host_key_fingerprint\tSHA256:scope-test', 'hostname\tcanary.ajo.dev',
 	'authorized_key_count\t1', 'growth_occurred\tno', 'filesystem_size_bytes\t1048576', 'reason\t', '',
 ].join('\n'))
 process.env.AJO_ROOT = dir

@@ -2155,13 +2155,11 @@ set_sshd_directive() {
 
 configure_first_boot_identity() {
 	first_boot_dir=$mount_dir/usr/local/libexec/ajo
-	receipt_dir=$mount_dir/var/lib/ajo
 	state_dir=$mount_dir/var/lib/ajo-state
-	mkdir -p "$first_boot_dir" "$receipt_dir" "$state_dir" ||
+	mkdir -p "$first_boot_dir" "$state_dir" ||
 		die 'cannot create guest first-boot directories'
 	set_guest_directory_mode "$mount_dir/usr/local/libexec" 0755
 	set_guest_directory_mode "$first_boot_dir" 0755
-	set_guest_directory_mode "$receipt_dir" 0700
 	set_guest_directory_mode "$state_dir" 0755
 
 	first_boot_path=$first_boot_dir/first-boot
@@ -2173,13 +2171,6 @@ configure_first_boot_identity() {
 	chown 0:0 "$guest_library" || die 'cannot own the guest library'
 	set_guest_file_mode "$guest_library" 0644
 	"$BUSYBOX" ash -n "$guest_library" || die 'guest library has invalid ash syntax'
-	boot_record_path=$first_boot_dir/boot-record.sh
-	[ ! -L "$boot_record_path" ] || die 'guest boot record module is a symlink'
-	cp "$repo_root/src/guest/boot-record.sh" "$boot_record_path" ||
-		die 'cannot install guest source: boot-record.sh'
-	chown 0:0 "$boot_record_path" || die 'cannot own guest boot record module'
-	set_guest_file_mode "$boot_record_path" 0644
-	"$BUSYBOX" ash -n "$boot_record_path" || die 'guest boot record module has invalid ash syntax'
 	[ ! -L "$first_boot_path" ] ||
 		die 'guest first-boot executable path is a symlink'
 	cp "$repo_root/src/guest/first-boot.sh" "$first_boot_path" || \
@@ -2912,7 +2903,6 @@ inspect_guest_directories() {
 	inspect_guest_directory "$mount_dir/etc/doas.d" 0755 0:0
 	inspect_guest_directory "$mount_dir/usr/local/libexec" 0755 0:0
 	inspect_guest_directory "$mount_dir/usr/local/libexec/ajo" 0755 0:0
-	inspect_guest_directory "$mount_dir/var/lib/ajo" 0700 0:0
 	inspect_guest_directory "$mount_dir/var/lib/ajo-domains" 0700 0:0
 	inspect_guest_directory "$mount_dir/var/lib/ajo-origins" 0755 0:0
 	inspect_guest_directory "$mount_dir/var/lib/ajo-ops/domains" 0700 1000:1000

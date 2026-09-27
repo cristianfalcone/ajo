@@ -12,7 +12,6 @@ src/guest/apps-projection.sh
 src/guest/backup-apps.sh
 src/guest/backup-connect.sh
 src/guest/backup-kit.sh
-src/guest/boot-record.sh
 src/guest/contain-apps.sh
 src/guest/data-projection.sh
 src/guest/domain.sh

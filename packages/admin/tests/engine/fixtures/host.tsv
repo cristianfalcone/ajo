@@ -1,8 +1,7 @@
-schema	ajo.hostimage.state/v1
+schema	ajo.hostimage.state/v2
 result	ready
 host_key_type	ssh-ed25519
 host_key_fingerprint	SHA256:ENGINE_FUNCTION_HOST_KEY_TEST_ONLY
-dmi_vendor	ajo-builder
 hostname	engine-function.ajo.test
 authorized_key_count	2
 growth_occurred	no

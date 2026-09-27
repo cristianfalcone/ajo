@@ -16,7 +16,6 @@ qemu_wait_status=
 boot_duration_ms=
 boot_timeout_ms=60000
 boot_settle_seconds=2
-metadata_instance_id=123456789
 metadata_hostname=ajo-server
 metadata_authorized_key_count=1
 metadata_requests_union=
@@ -349,32 +348,30 @@ read_console_result() {
 					next
 				seen++
 				line = substr(line, position)
-				if (line !~ /^\[ajo\] result=[^ ]* machine_id=[^ ]* host_key_fingerprint=[^ ]* instance_id=[^ ]* hostname=[^ ]* authorized_key_count=[^ ]*$/) {
+				if (line !~ /^\[ajo\] result=[^ ]* machine_id=[^ ]* host_key_fingerprint=[^ ]* hostname=[^ ]* authorized_key_count=[^ ]*$/) {
 					invalid = 1
 					next
 				}
-				if (split(line, field, " ") != 7) {
+				if (split(line, field, " ") != 6) {
 					invalid = 1
 					next
 				}
 				result = field[2]
 				machine = field[3]
 				fingerprint = field[4]
-				instance = field[5]
-				hostname = field[6]
-				key_count = field[7]
+				hostname = field[5]
+				key_count = field[6]
 				sub(/^result=/, "", result)
 				sub(/^machine_id=/, "", machine)
 				sub(/^host_key_fingerprint=/, "", fingerprint)
-				sub(/^instance_id=/, "", instance)
 				sub(/^hostname=/, "", hostname)
 				sub(/^authorized_key_count=/, "", key_count)
 			}
 			END {
 				if (seen != 1 || invalid)
 					exit 1
-				printf "%s|%s|%s|%s|%s|%s\n",
-					result, machine, fingerprint, instance, hostname, key_count
+				printf "%s|%s|%s|%s|%s\n",
+					result, machine, fingerprint, hostname, key_count
 			}
 		' "$result_log"
 	); then
@@ -385,8 +382,6 @@ read_console_result() {
 	console_machine_id_value=${console_fields%%|*}
 	console_fields=${console_fields#*|}
 	console_fingerprint_value=${console_fields%%|*}
-	console_fields=${console_fields#*|}
-	console_instance_id_value=${console_fields%%|*}
 	console_fields=${console_fields#*|}
 	console_hostname_value=${console_fields%%|*}
 	console_authorized_key_count_value=${console_fields#*|}
@@ -433,9 +428,6 @@ read_host_ready() {
 assert_access_result() {
 	result_label=$1
 	result_log=$2
-	if [ "$console_instance_id_value" != "$metadata_instance_id" ]; then
-		die "$result_label reported an unexpected instance id"
-	fi
 	if [ "$console_hostname_value" != "$metadata_hostname" ]; then
 		die "$result_label reported an unexpected applied hostname"
 	fi
@@ -448,7 +440,7 @@ assert_access_result() {
 	# " * Establish Ajo host identity and Owner access ..." on the same line as
 	# the module's first output, and the console line also carries a trailing CR.
 	if ! grep -Fq -- \
-		"[ajo] access-ready instance_id=$metadata_instance_id hostname=$metadata_hostname authorized_key_count=$metadata_authorized_key_count" \
+		"[ajo] access-ready hostname=$metadata_hostname authorized_key_count=$metadata_authorized_key_count" \
 		"$result_log"
 	then
 		die "$result_label did not report access-ready"
@@ -501,7 +493,7 @@ assert_metadata_sealed() {
 		die "$seal_label did not seal the metadata route"
 	fi
 	# The seal is the first step after access, so no later step (growth,
-	# boundaries, ready receipt, ingress) can degrade the host with it open.
+	# boundaries, ready state, ingress) can degrade the host with it open.
 	if ! awk '
 		{
 			line = $0
@@ -940,7 +932,6 @@ boot_clone() {
 	boot_image=$2
 	boot_serial_log=$3
 	boot_qemu_log=$4
-	boot_dmi_serial=$5
 	failure_clone=$boot_label
 	serial_log=$boot_serial_log
 	boot_duration_ms=
@@ -969,7 +960,6 @@ boot_clone() {
 		-cpu host \
 		-m 512 \
 		-smp 1 \
-		-smbios "type=1,serial=$boot_dmi_serial" \
 		-drive "file=$boot_image,format=qcow2,if=virtio" \
 		-netdev "user,id=n0,net=169.254.0.0/16,host=169.254.0.2,dhcpstart=169.254.0.20,guestfwd=tcp:169.254.169.254:80-cmd:php $metadata_responder,hostfwd=tcp:127.0.0.1:$ingress_port-169.254.0.20:80,hostfwd=tcp:127.0.0.1:$command_port-169.254.0.20:22,hostfwd=tcp:127.0.0.1:$tls_port-169.254.0.20:443" \
 		-device virtio-net-pci,netdev=n0 \
@@ -1012,7 +1002,7 @@ boot_clone() {
 
 	# The only assertions that need the guest alive. Everything else reads the
 	# serial log after the fact, so this hook exists rather than a second boot:
-	# a boot costs about six seconds and there are already eight of them.
+	# a boot costs about six seconds and there are already seven of them.
 	if [ -n "${boot_live_hook:-}" ]; then
 		"$boot_live_hook" "$boot_label"
 	fi
@@ -1806,9 +1796,8 @@ EOF
 run_fault_boot() {
 	fault_label=$1
 	fault_slug=$2
-	fault_dmi_serial=$3
-	fault_imds_mode=$4
-	fault_expected_reason=$5
+	fault_imds_mode=$3
+	fault_expected_reason=$4
 	case $fault_slug in
 		''|*[!a-z0-9-]*) die "$fault_label has an unsafe clone name" ;;
 	esac
@@ -1825,8 +1814,7 @@ run_fault_boot() {
 		"$fault_label" \
 		"$fault_image" \
 		"$fault_serial_log" \
-		"$fault_qemu_log" \
-		"$fault_dmi_serial"
+		"$fault_qemu_log"
 	read_console_result "$fault_serial_log"
 	assert_degraded_result \
 		"$fault_label" \
@@ -1972,14 +1960,13 @@ then
 fi
 
 # Armed for one boot only. One guest is enough to prove Host selection, and every
-# HTTP round trip is wall clock on a suite that already boots eight times.
+# HTTP round trip is wall clock on a suite that already boots seven times.
 boot_live_hook=assert_ingress_contract
 boot_clone \
 	'clone A first boot' \
 	"$clone_a_image" \
 	"$clone_a_first_log" \
-	"$clone_a_first_qemu_log" \
-	"$metadata_instance_id"
+	"$clone_a_first_qemu_log"
 boot_live_hook=
 clone_a_boot_duration_ms=$boot_duration_ms
 
@@ -2028,6 +2015,10 @@ assert_ready_result \
 	"$clone_a_first_log"
 assert_access_result 'clone A first boot' "$clone_a_first_log"
 assert_metadata_sealed 'clone A first boot' "$clone_a_first_log"
+assert_identity_shape \
+	'clone A first boot' \
+	"$clone_a_first_machine_id" \
+	"$clone_a_first_fingerprint"
 if [ "$clone_a_first_growth_occurred" != yes ]; then
 	die 'clone A first boot did not report one verified filesystem growth'
 fi
@@ -2049,8 +2040,7 @@ boot_clone \
 	'clone B first boot' \
 	"$clone_b_image" \
 	"$clone_b_first_log" \
-	"$clone_b_first_qemu_log" \
-	"$metadata_instance_id"
+	"$clone_b_first_qemu_log"
 boot_live_hook=
 read_console_result "$clone_b_first_log"
 clone_b_first_result=$console_result_value
@@ -2075,8 +2065,7 @@ boot_clone \
 	'clone A second boot' \
 	"$clone_a_image" \
 	"$clone_a_second_log" \
-	"$clone_a_second_qemu_log" \
-	"$metadata_instance_id"
+	"$clone_a_second_qemu_log"
 boot_live_hook=
 read_console_result "$clone_a_second_log"
 clone_a_second_result=$console_result_value
@@ -2161,67 +2150,38 @@ if [ "$clone_a_first_fingerprint" != "$clone_a_second_fingerprint" ]; then
 fi
 
 expected_requests='GET /metadata/v1/hostname
-GET /metadata/v1/id
 GET /metadata/v1/public-keys'
-expected_id_request='GET /metadata/v1/id'
-expected_three_id_requests='GET /metadata/v1/id
-GET /metadata/v1/id
-GET /metadata/v1/id'
+expected_three_hostname_requests='GET /metadata/v1/hostname
+GET /metadata/v1/hostname
+GET /metadata/v1/hostname'
 expected_public_key_retries='GET /metadata/v1/hostname
-GET /metadata/v1/id
 GET /metadata/v1/public-keys
 GET /metadata/v1/public-keys
 GET /metadata/v1/public-keys'
 
 run_fault_boot \
-	'FC-1 DMI mismatch' \
-	'fc-1-dmi-mismatch' \
-	987654321 \
-	normal \
-	instance_id_dmi_mismatch
-if [ "$console_instance_id_value" != "$metadata_instance_id" ]; then
-	die 'FC-1 DMI mismatch did not report the parsed IMDS instance id'
-fi
-if [ "$console_authorized_key_count_value" != 0 ]; then
-	die 'FC-1 DMI mismatch reported an installed Owner key'
-fi
-assert_identity_shape \
-	'FC-1 DMI mismatch' \
-	"$console_machine_id_value" \
-	"$console_fingerprint_value"
-assert_boot_requests \
-	'FC-1 DMI mismatch' \
-	"$fault_request_audit" \
-	"$expected_id_request"
-
-run_fault_boot \
-	'M6 slow IMDS id' \
-	'm6-slow-imds-id' \
-	"$metadata_instance_id" \
+	'M6 slow IMDS hostname' \
+	'm6-slow-imds-hostname' \
 	slow \
-	imds_id_fetch_exhausted
-if [ "$console_instance_id_value" != unavailable ]; then
-	die 'M6 slow IMDS id did not report instance_id=unavailable'
-fi
+	imds_hostname_fetch_exhausted
 assert_boot_request_count \
-	'M6 slow IMDS id' \
+	'M6 slow IMDS hostname' \
 	"$fault_request_audit" \
 	3
 assert_boot_requests_sorted \
-	'M6 slow IMDS id' \
+	'M6 slow IMDS hostname' \
 	"$fault_request_audit" \
-	"$expected_three_id_requests"
+	"$expected_three_hostname_requests"
 
 run_fault_boot \
 	'M3 missing public keys' \
 	'm3-missing-public-keys' \
-	"$metadata_instance_id" \
 	missing \
 	imds_public_keys_fetch_exhausted
 assert_boot_request_count \
 	'M3 missing public keys' \
 	"$fault_request_audit" \
-	5
+	4
 assert_boot_requests_sorted \
 	'M3 missing public keys' \
 	"$fault_request_audit" \
@@ -2234,13 +2194,12 @@ assert_boot_requests \
 run_fault_boot \
 	'M4 malformed public keys' \
 	'm4-malformed-public-keys' \
-	"$metadata_instance_id" \
 	malformed \
 	imds_public_keys_invalid
 assert_boot_request_count \
 	'M4 malformed public keys' \
 	"$fault_request_audit" \
-	3
+	2
 assert_boot_requests_sorted \
 	'M4 malformed public keys' \
 	"$fault_request_audit" \
@@ -2249,20 +2208,19 @@ assert_boot_requests_sorted \
 run_fault_boot \
 	'M2 empty public keys' \
 	'm2-empty-public-keys' \
-	"$metadata_instance_id" \
 	empty \
 	imds_public_keys_empty
 assert_boot_request_count \
 	'M2 empty public keys' \
 	"$fault_request_audit" \
-	3
+	2
 assert_boot_requests_sorted \
 	'M2 empty public keys' \
 	"$fault_request_audit" \
 	"$expected_requests"
 
-# The metadata contract is closed. Across all eight boots the guest must have
-# requested the three allowlisted leaves and nothing else -- above all never
+# The metadata contract is closed. Across all seven boots the guest must have
+# requested the two allowlisted leaves and nothing else -- above all never
 # user-data, which the legacy path fetched and executed as root. The fixture
 # records every request before deciding whether to serve it, so a request for a
 # path outside the contract is recorded even though it is refused.
@@ -2280,7 +2238,7 @@ if [ "$observed_requests" != "$expected_requests" ]; then
 	done <<EOF
 $observed_requests
 EOF
-	die 'metadata request set does not match the three allowlisted leaves'
+	die 'metadata request set does not match the two allowlisted leaves'
 fi
 
 log 'smoke identity passed'

@@ -20,8 +20,8 @@ writeFileSync(at('state/apps/apps.tsv'), [
 	'',
 ].join('\n'))
 writeFileSync(at('state/host.tsv'), [
-	'schema\tajo.hostimage.state/v1', 'result\tready', 'host_key_type\ted25519',
-	'host_key_fingerprint\tSHA256:private-host-fingerprint', 'dmi_vendor\tPrivate vendor',
+	'schema\tajo.hostimage.state/v2', 'result\tready', 'host_key_type\ted25519',
+	'host_key_fingerprint\tSHA256:private-host-fingerprint',
 	'hostname\tprivate-host.example.test', 'authorized_key_count\t1', 'growth_occurred\tyes',
 	'filesystem_size_bytes\t1048576', 'reason\t', '',
 ].join('\n'))
@@ -215,7 +215,7 @@ test('the global Host payload reaches only the global grant; a scoped cookie get
 	expect(Object.keys(scoped).sort()).toEqual(['alerts', 'apps', 'certs', 'operable', 'ops', 'ports', 'site'])
 	expect(scoped.site).toBe('private-host.example.test')
 	expect(scoped.apps.kind === 'ok' && scoped.apps.record.rows.map(app => app.name)).toEqual(['demo', 'staging.demo', 'abc123.demo', 'blog', 'staging.blog'])
-	expect(JSON.stringify(scoped)).not.toMatch(/private-host-fingerprint|Private vendor|1048576/)
+	expect(JSON.stringify(scoped)).not.toMatch(/private-host-fingerprint|1048576/)
 	expect(await host.head(req)).toEqual({ title: 'Host' })
 
 	const view = await detail.page({ ...req, params: { name: 'staging.demo' } })

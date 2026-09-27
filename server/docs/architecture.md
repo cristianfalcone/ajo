@@ -67,8 +67,6 @@ Start with [first-boot.sh](../src/guest/first-boot.sh) for host identity, metada
 and storage growth; [app-boundary.sh](../src/guest/app-boundary.sh) for containment;
 and [ops-agent.sh](../src/guest/ops-agent.sh) for typed operations. Launch, TLS,
 security, backup and projection programs are adjacent files.
-The boot public-state codecs live in [boot-record.sh](../src/guest/boot-record.sh),
-which the boot program and its contract tests both source directly.
 
 Guest programs source [lib.sh](../src/guest/lib.sh) for the App name grammar
 and admission rules, the host name grammar, claimed ports, projection

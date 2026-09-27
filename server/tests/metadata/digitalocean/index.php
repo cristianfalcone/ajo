@@ -80,7 +80,6 @@ if ($method !== 'GET') {
 }
 
 $leaves = [
-    '/metadata/v1/id',
     '/metadata/v1/hostname',
     '/metadata/v1/public-keys',
 ];
@@ -90,10 +89,6 @@ if (!in_array($path, $leaves, true)) {
 
 if ($mode === 'slow') {
     sleep(4);
-}
-
-if ($path === '/metadata/v1/id') {
-    respond(200, 'OK', '123456789');
 }
 
 if ($path === '/metadata/v1/hostname') {

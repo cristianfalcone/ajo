@@ -8,11 +8,10 @@ import { parseHostState, type Data, type HostRecord } from '../src/host'
 import { parsePortsState } from '../src/ports'
 
 const record = (result: string, reason: string) => [
-	'schema\tajo.hostimage.state/v1',
+	'schema\tajo.hostimage.state/v2',
 	`result\t${result}`,
 	'host_key_type\tssh-ed25519',
 	'host_key_fingerprint\tSHA256:0Q6bTLrCkKPGVJDLj4C1MoWMSC0kLmqYX1Amof2fdKs',
-	'dmi_vendor\tDigitalOcean',
 	'hostname\tajo-server',
 	'authorized_key_count\t1',
 	'growth_occurred\tno',

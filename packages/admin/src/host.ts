@@ -43,12 +43,11 @@ export type Data = {
 type Watchdog = Pick<import('./alerts').AlertsView, 'ran' | 'incidents'> &
 	Partial<Pick<import('./alerts').AlertsView, 'channel' | 'sent'>>
 
-/** The nine fields of an `ajo.hostimage.state/v1` projection. */
+/** The eight fields of an `ajo.hostimage.state/v2` projection. */
 export type HostState = {
 	result: string
 	host_key_type: string
 	host_key_fingerprint: string
-	dmi_vendor: string
 	hostname: string
 	authorized_key_count: string
 	growth_occurred: string
@@ -60,14 +59,13 @@ export type HostState = {
 export type HostRecord = Projection<HostState>
 
 /** The schema line the host writes. A different value is a different contract. */
-const SCHEMA = 'ajo.hostimage.state/v1'
+const SCHEMA = 'ajo.hostimage.state/v2'
 
 // The field set is the contract; the order is the writer's business.
 export const FIELDS: (keyof HostState)[] = [
 	'result',
 	'host_key_type',
 	'host_key_fingerprint',
-	'dmi_vendor',
 	'hostname',
 	'authorized_key_count',
 	'growth_occurred',
@@ -90,7 +88,7 @@ const split = (line: string) => {
  * Parses the projection by field name, failing closed. Any deviation in the
  * schema line, the field set (a missing, repeated or extra field) or the
  * documented value shapes yields `invalid`, including a `machine_id` or
- * `instance_id` line, which a v1 file does not contain and which this screen
+ * `instance_id` line, which the file never contains and which this screen
  * must never be able to render.
  */
 export const parseHostState = (text: string): HostRecord => {
@@ -120,8 +118,8 @@ export const parseHostState = (text: string): HostRecord => {
 	const size = record.filesystem_size_bytes
 	if (size !== 'unavailable' && !positive.test(size)) return reject()
 
-	// The same postcondition `validate_receipt` enforces in its END block: a host
-	// cannot claim it is ready while admitting it never observed its own storage.
+	// First boot publishes ready only after it measured its storage, so a ready
+	// record without that measurement is not one the host wrote.
 	if (record.result === 'ready' && (record.growth_occurred === 'unavailable' || size === 'unavailable')) return reject()
 
 	return { kind: 'ok', record: { ...record } as HostState }

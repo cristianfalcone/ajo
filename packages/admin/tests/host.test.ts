@@ -1,5 +1,5 @@
-// The parser is the contract between this App and `write_state_content` in
-// src/providers/digitalocean.sh at the workspace root. Every assertion here names the drift it
+// The parser is the contract between this App and `write_state` in
+// src/guest/first-boot.sh at the workspace root. Every assertion here names the drift it
 // exists to catch, because a projection that changes shape silently is exactly
 // how this screen would start printing confident wrong numbers.
 
@@ -16,11 +16,10 @@ import {
 } from '../src/host'
 
 const GOLDEN = [
-	'schema\tajo.hostimage.state/v1',
+	'schema\tajo.hostimage.state/v2',
 	'result\tready',
 	'host_key_type\tssh-ed25519',
 	'host_key_fingerprint\tSHA256:0Q6bTLrCkKPGVJDLj4C1MoWMSC0kLmqYX1Amof2fdKs',
-	'dmi_vendor\tDigitalOcean',
 	'hostname\tajo-server',
 	'authorized_key_count\t1',
 	'growth_occurred\tno',
@@ -33,14 +32,13 @@ const edit = (field: string, value: string) =>
 	GOLDEN.split('\n').map(line => line.startsWith(`${field}\t`) ? `${field}\t${value}` : line).join('\n')
 
 describe('the boot record projection', () => {
-	test('the golden fixture parses whole, with exactly the nine written fields', () => {
+	test('the golden fixture parses whole, with exactly the eight written fields', () => {
 		const parsed = parseHostState(GOLDEN)
 		expect(parsed.kind).toBe('ok')
 		if (parsed.kind !== 'ok') return
 
 		expect(Object.keys(parsed.record).sort()).toEqual([
 			'authorized_key_count',
-			'dmi_vendor',
 			'filesystem_size_bytes',
 			'growth_occurred',
 			'host_key_fingerprint',
@@ -53,15 +51,15 @@ describe('the boot record projection', () => {
 		expect(parsed.record.reason).toBe('')
 	})
 
-	// Turns red when someone points the App at the private Receipt, or when the
-	// schema takes a major bump without this reader being reviewed.
+	// Turns red when the schema takes a bump without this reader being reviewed,
+	// or when a host that still writes the previous version passes as current.
 	test('a different schema line is refused, and the found value is reported', () => {
-		const parsed = parseHostState(GOLDEN.replace('ajo.hostimage.state/v1', 'ajo.firstboot.receipt/v3'))
-		expect(parsed).toEqual({ kind: 'invalid', schema: 'ajo.firstboot.receipt/v3' })
+		const parsed = parseHostState(GOLDEN.replace('ajo.hostimage.state/v2', 'ajo.hostimage.state/v1'))
+		expect(parsed).toEqual({ kind: 'invalid', schema: 'ajo.hostimage.state/v1' })
 	})
 
 	// Turns red when the projection grows or loses a field without a version bump.
-	test('nine lines and eleven lines are both refused', () => {
+	test('eight lines and ten lines are both refused', () => {
 		const short = GOLDEN.split('\n').filter(line => !line.startsWith('reason\t')).join('\n')
 		const long = GOLDEN.replace('reason\t', 'reason\t\nextra\tvalue')
 		expect(parseHostState(short).kind).toBe('invalid')
@@ -85,7 +83,7 @@ describe('the boot record projection', () => {
 		}
 	})
 
-	// The same postcondition validate_receipt's END block enforces on the host.
+	// First boot publishes ready only after it measured its storage.
 	test('a ready host cannot admit it never observed its own storage', () => {
 		expect(parseHostState(edit('growth_occurred', 'unavailable')).kind).toBe('invalid')
 		expect(parseHostState(edit('filesystem_size_bytes', 'unavailable')).kind).toBe('invalid')
@@ -118,7 +116,7 @@ describe('the boot record projection', () => {
 	})
 
 	test('a repeated field is refused even when the line count holds', () => {
-		expect(parseHostState(GOLDEN.replace('dmi_vendor\tDigitalOcean', 'hostname\tspoofed')).kind).toBe('invalid')
+		expect(parseHostState(GOLDEN.replace('host_key_type\tssh-ed25519', 'hostname\tspoofed')).kind).toBe('invalid')
 	})
 })
 

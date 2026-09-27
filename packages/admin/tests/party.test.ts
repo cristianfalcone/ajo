@@ -6,11 +6,10 @@ import { expect, test } from 'vitest'
 import { partyOf } from '../src/wares'
 
 const state = (hostname: string) => [
-	'schema\tajo.hostimage.state/v1',
+	'schema\tajo.hostimage.state/v2',
 	'result\tready',
 	'host_key_type\tssh-ed25519',
 	'host_key_fingerprint\tSHA256:abc',
-	'dmi_vendor\tDigitalOcean',
 	`hostname\t${hostname}`,
 	'authorized_key_count\t1',
 	'growth_occurred\tno',

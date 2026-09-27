@@ -312,7 +312,6 @@ chown() {
 				"$AJO_TEST_GUEST_ROOT/etc/periodic/daily/ajo-security-check" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/apps-projection" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/lib.sh" | \
-				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/boot-record.sh" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/data-projection" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/images-projection" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/port-claim" | \
@@ -473,7 +472,6 @@ assert_mode "$guest_root/etc/runlevels" 755
 assert_mode "$guest_root/etc/doas.d" 755
 assert_mode "$guest_root/usr/local/libexec" 755
 assert_mode "$guest_root/usr/local/libexec/ajo" 755
-assert_mode "$guest_root/var/lib/ajo" 700
 assert_mode "$guest_root/var/lib/ajo-state" 755
 assert_mode "$guest_root/var/lib/ajo-state/apps" 755
 assert_mode "$guest_root/var/lib/ajo-state/bkp" 755
@@ -507,69 +505,6 @@ assert_mode "$guest_root/etc/iptables/rules-save" 644
 assert_mode "$guest_root/etc/rc.conf" 644
 assert_mode "$guest_root/etc/local.d/mount-rshared.start" 755
 assert_mode "$guest_root/etc/doas.conf" 400
-state_contract_library=$guest_root/usr/local/libexec/ajo/boot-record.sh
-[ -s "$state_contract_library" ] || fail 'installed boot record module is missing'
-state_fixture=$work/host.tsv
-(
-	# shellcheck source=/dev/null
-	. "$state_contract_library"
-	receipt_result=ready
-	host_key_fingerprint=SHA256:test
-	dmi_vendor=DigitalOcean
-	applied_hostname=app.example
-	authorized_key_count=2
-	growth_occurred=yes
-	filesystem_size_bytes=1048576
-	receipt_reason=
-	: "$receipt_result" "$host_key_fingerprint" "$dmi_vendor" \
-		"$applied_hostname" "$authorized_key_count" "$growth_occurred" \
-		"$filesystem_size_bytes" "$receipt_reason"
-	write_state_content > "$state_fixture"
-	validate_state "$state_fixture"
-) || fail 'sealed image host-state contract rejected a valid projection'
-awk '
-	NR == 1 { valid = $0 == "schema\tajo.hostimage.state/v1" }
-	NR == 2 { valid = valid && $0 == "result\tready" }
-	NR == 3 { valid = valid && $0 == "host_key_type\tssh-ed25519" }
-	NR == 4 {
-		valid = valid && $0 == "host_key_fingerprint\tSHA256:test"
-	}
-	NR == 5 { valid = valid && $0 == "dmi_vendor\tDigitalOcean" }
-	NR == 6 { valid = valid && $0 == "hostname\tapp.example" }
-	NR == 7 { valid = valid && $0 == "authorized_key_count\t2" }
-	NR == 8 { valid = valid && $0 == "growth_occurred\tyes" }
-	NR == 9 {
-		valid = valid && $0 == "filesystem_size_bytes\t1048576"
-	}
-	NR == 10 { valid = valid && $0 == "reason\t" }
-	END { exit NR == 10 && valid ? 0 : 1 }
-' "$state_fixture" ||
-	fail 'sealed image host-state projection does not match its ten-line schema'
-if grep -Eq '^(machine_id|instance_id)	' "$state_fixture"; then
-	fail 'sealed image host-state projection contains private identity'
-fi
-set +e
-(
-	# shellcheck source=/dev/null
-	. "$state_contract_library"
-	receipt_result=ready
-	host_key_fingerprint=SHA256:test
-	dmi_vendor=DigitalOcean
-	applied_hostname=app.example
-	authorized_key_count=2
-	growth_occurred=unavailable
-	filesystem_size_bytes=unavailable
-	receipt_reason=
-	: "$receipt_result" "$host_key_fingerprint" "$dmi_vendor" \
-		"$applied_hostname" "$authorized_key_count" "$growth_occurred" \
-		"$filesystem_size_bytes" "$receipt_reason"
-	write_state_content > "$state_fixture"
-	validate_state "$state_fixture"
-)
-state_validation_status=$?
-set -e
-[ "$state_validation_status" -eq 1 ] ||
-	fail 'sealed image host-state validator accepted unavailable ready storage'
 grep -Fqx 'iface eth0 inet dhcp' "$guest_root/etc/network/interfaces" ||
 	fail 'sealed image omitted eth0 DHCP'
 grep -Fqx 'ajo-server' "$guest_root/etc/hostname" ||

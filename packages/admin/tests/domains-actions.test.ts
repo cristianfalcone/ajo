@@ -18,7 +18,7 @@ const at = (path: string) => { mkdirSync(dirname(join(dir, path)), { recursive: 
 fixture.wire = at('ops/requests')
 mkdirSync(at('ops/domains'))
 writeFileSync(fixture.wire, '')
-writeFileSync(at('state/host.tsv'), ['schema\tajo.hostimage.state/v1', 'result\tready', 'host_key_type\ted25519', 'host_key_fingerprint\tSHA256:test', 'dmi_vendor\tTest', 'hostname\tcanary.example.test', 'authorized_key_count\t1', 'growth_occurred\tno', 'filesystem_size_bytes\t1048576', 'reason\t'].join('\n'))
+writeFileSync(at('state/host.tsv'), ['schema\tajo.hostimage.state/v2', 'result\tready', 'host_key_type\ted25519', 'host_key_fingerprint\tSHA256:test', 'hostname\tcanary.example.test', 'authorized_key_count\t1', 'growth_occurred\tno', 'filesystem_size_bytes\t1048576', 'reason\t'].join('\n'))
 writeFileSync(at('state/apps/apps.tsv'), ['schema\tajo.apps.state/v2', 'generated\t1800000000', 'result\tready', 'reason\t', ...['blog', 'staging.blog', 'abc.blog', 'admin', 'shop'].map(name => `app\t${name}\tlocalhost/${name}:v1\trunning\t2026-09-15\tUp\t51200\t900`)].join('\n'))
 writeFileSync(at('state/domains/domains.tsv'), ['schema\tajo.domains.state/v1', 'generated\t1800000000', 'result\tready', 'reason\t', 'domain\tblog\tblog.test\tfalse\ttxt_required'].join('\n'))
 writeFileSync(at('state/certs/certs.tsv'), ['schema\tajo.certs.state/v1', 'generated\t1800000000', 'result\tready', 'reason\t', ...['blog.test', 'shop.test', 'canary.example.test'].map(name => `cert\t${name}\tok\tcurrent`)].join('\n'))
