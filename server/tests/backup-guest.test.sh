@@ -1,6 +1,7 @@
 #!/bin/sh
 # Backup, containment and launch guest scripts against stub su, doas, podman,
-# the root helpers and a busybox that fakes only cgroupfs and ownership.
+# the root helpers and a busybox that fakes cgroupfs and ownership and records
+# the bounds each backup worker runs under.
 # shellcheck source=lib.sh
 . "$(dirname -- "$0")/lib.sh"
 children=
@@ -13,13 +14,60 @@ cat > "$work/mock" <<'MOCK'
 #!/bin/sh
 set -eu
 world=$AJO_BACKUP_WORLD
+# alive <pid>: a live process of this world; a zombie has no environment.
+alive() { tr '\0' '\n' < "/proc/$1/environ" 2>/dev/null | grep -Fqx "AJO_BACKUP_WORLD=$world"; }
+# members <cgroup.procs>: the fixture kernel lists the live processes a cgroup
+# holds, after killing them all once its cgroup.kill was written.
+members() {
+	if [ "$(cat "${1%/*}/cgroup.kill")" = 1 ]; then
+		for member in $(cat "$1"); do
+			if alive "$member"; then kill -KILL "$member"; fi
+		done
+		: > "${1%/*}/cgroup.kill"
+	fi
+	for member in $(cat "$1"); do
+		if alive "$member"; then printf '%s\n' "$member"; fi
+	done
+}
+# worker <label>: records the memory and CPU limits of the archive cgroup this
+# process runs in and the timeout that started it (busybox timeout execs its
+# command in place), or that it runs unconstrained.
+worker() {
+	bound=unconstrained
+	for procs in "$world"/cgroup/ajo/.backup-*/cgroup.procs; do
+		if grep -qx "$$" "$procs" 2>/dev/null; then
+			bound="$(cat "${procs%/*}/memory.max") $(cat "${procs%/*}/cpu.max") $(awk -v pid="$$" '$1 == pid { print $2, $3, $4 }' "$world/timeouts")"
+		fi
+	done
+	printf '%s %s\n' "$1" "$bound" >> "$world/workers"
+}
 case ${0##*/} in
 	busybox)
 		case $1 in
 			su) shift; exec su "$@" ;;
 			chown) exit 0 ;;
+			# The fixture kernel gives a new cgroup its process list and kill switch.
+			mkdir)
+				/bin/busybox "$@"
+				for group do :; done
+				case $group in "$world"/cgroup/ajo/?*) : > "$group/cgroup.procs"; : > "$group/cgroup.kill" ;; esac
+				exit 0
+				;;
 			rmdir) case $2 in "$world"/cgroup/*) exec /bin/busybox rm -rf -- "$2" ;; esac ;;
-			cat) case ${2-} in */cgroup.procs) exit 0 ;; esac ;;
+			cat)
+				case ${2-} in
+					*/cgroup.procs) members "$2"; exit 0 ;;
+					# A thaw that reads back while a worker's descendant lives is recorded.
+					*/cgroup.freeze)
+						if [ "$(cat "$2")" = 0 ] && [ -s "$world/leftover" ] && alive "$(cat "$world/leftover")"; then
+							printf '%s\n' "$2" >> "$world/thawed-early"
+						fi
+						;;
+				esac
+				;;
+			timeout) printf '%s %s %s %s\n' "$$" "$2" "$3" "$4" >> "$world/timeouts" ;;
+			du) worker "du $3" ;;
+			find) worker "find $2" ;;
 			rm) [ ! -e "$world/retention-fails" ] || case $* in *.sha256*) exit 1 ;; esac ;;
 			# Env files belong to the App user unless the test hands one to
 			# root; the mode and links stay real.
@@ -47,6 +95,12 @@ case ${0##*/} in
 				# Counts the checks made while the deployment lock is held.
 				flock -n "$world/var/ajo-ops/deploy/lock" true 2>/dev/null ||
 					printf x >> "$world/locked-floors"
+				# A case lets a number of checks pass before the reserve is reached.
+				if [ -e "$world/floor-passes" ]; then
+					passes=$(cat "$world/floor-passes")
+					[ "$passes" -gt 0 ] || exit 1
+					printf '%s\n' "$((passes - 1))" > "$world/floor-passes"
+				fi
 				exit 0
 				;;
 			verify) ! grep -Fqx "$2" "$world/drift" 2>/dev/null ;;
@@ -68,8 +122,17 @@ case ${0##*/} in
 			'stop --time 5 '*) printf '%s\n' "$*" >> "$world/stopped" ;;
 			'unshare tar '*)
 				shift 2
-				[ ! -e "$world/tar-fails" ] || { : > "$2"; exit 1; }
 				for app do :; done
+				worker "tar $app"
+				[ ! -e "$world/tar-fails" ] || { : > "$2"; exit 1; }
+				# A worker may leave a descendant behind in its cgroup.
+				if [ -e "$world/leave-worker" ]; then
+					sleep 5 > /dev/null 2>&1 &
+					printf '%s\n' "$!" > "$world/leftover"
+					for procs in "$world"/cgroup/ajo/.backup-*/cgroup.procs; do
+						if grep -qx "$$" "$procs"; then printf '\n%s\n' "$!" >> "$procs"; fi
+					done
+				fi
 				freeze=$world/cgroup/ajo/$app/cgroup.freeze
 				start=$(cat "$freeze")
 				/bin/busybox tar "$@"
@@ -80,10 +143,33 @@ case ${0##*/} in
 			'unshare chown 1000:1000 '* | 'unshare chmod 0700 '*) ;;
 			'run '*)
 				printf '%s\n' "$@" > "$world/run-argv"
-				case "$2 $3 $4" in
-					'-d --name demo' | '-d --name admin')
-						printf 'run %s\n' "$4" >> "$world/boundary"
-						printf 'cid-%s\n' "$4"
+				shift
+				# Options come before the image, each recorded with the value it
+				# takes. Podman hands whatever follows the image to the container,
+				# so an option there would never apply: it is refused.
+				: > "$world/run-options"
+				while [ "$#" -gt 0 ]; do
+					case $1 in
+						--*=*) printf '%s %s\n' "${1%%=*}" "${1#*=}" >> "$world/run-options"; shift ;;
+						-d | --rm | --read-only) printf '%s\n' "$1" >> "$world/run-options"; shift ;;
+						--name | --env | --env-file | --label | --mount | --log-driver | --log-opt | \
+							--tmpfs | --security-opt | --entrypoint | -p)
+							[ "$#" -ge 2 ] || exit 125
+							printf '%s %s\n' "$1" "$2" >> "$world/run-options"
+							shift 2
+							;;
+						-*) exit 97 ;;
+						*) break ;;
+					esac
+				done
+				[ "$#" -ge 1 ] || exit 125
+				for argument do case $argument in -*) exit 125 ;; esac; done
+				printf '%s\n' "$@" > "$world/run-image"
+				case $(head -n 2 "$world/run-options" | tr '\n' ' ') in
+					'-d --name demo ' | '-d --name admin ')
+						name=$(sed -n 's/^--name //p' "$world/run-options")
+						printf 'run %s\n' "$name" >> "$world/boundary"
+						printf 'cid-%s\n' "$name"
 						;;
 				esac
 				;;
@@ -151,8 +237,9 @@ rm -f "$work/listing-fails"
 # app-launch: every App runs without capabilities or privilege gain on a
 # read-only root, published on loopback at its claimed port, with read-only
 # state and receipts; only --ops mounts the operations tree and only --bkp the
-# backup windows. Root places the launcher in the App's boundary before podman
-# runs and verifies it after.
+# backup windows. Each of these is an option podman parses before the image,
+# which comes last. Root places the launcher in the App's boundary before
+# podman runs and verifies it after.
 mkdir -p "$work/var/ajo-state/ports"
 claim_port() { printf 'schema\tajo.ports.state/v1\nport\tdemo\t8081\nport\tadmin\t8082\n' > "$work/var/ajo-state/ports/ports.tsv"; }
 claim_port
@@ -166,9 +253,12 @@ launch() {
 	[ "$(cat "$work/launch-out")" = "cid-$launched" ] || fail "app-launch $launched $* did not print the container ID"
 	[ "$(tr '\n' ' ' < "$work/boundary")" = "prepare $launched $launcher run $launched verify $launched " ] ||
 		fail "app-launch $launched $* did not prepare, run and verify in order: $(cat "$work/boundary")"
+	[ "$(cat "$work/run-image")" = "localhost/$launched:v1" ] ||
+		fail "app-launch $launched $* did not end podman run with its image: $(cat "$work/run-image")"
 }
-# after <flag> <value>: the last run passed <value> as the argument of <flag>.
-after() { grep -A1 -Fx -- "$1" "$work/run-argv" | grep -Fqx -- "$2"; }
+# option <option> [<value>]: the last run passed the option, with that value,
+# before its image.
+option() { grep -Fqx -- "$*" "$work/run-options"; }
 # refused <label>: app-launch exits non-zero before podman runs anything.
 refused() {
 	rm -f "$work/run-argv"
@@ -181,26 +271,25 @@ refused() {
 }
 # mounts <label>: the last run mounted exactly the sources and modes on stdin.
 mounts() {
-	grep -A1 -Fx -- --mount "$work/run-argv" | grep -v -e '^--mount$' -e '^--$' | sort > "$work/mounts"
+	sed -n 's/^--mount //p' "$work/run-options" | sort > "$work/mounts"
 	sort > "$work/mounts-expected"
 	cmp -s "$work/mounts" "$work/mounts-expected" || fail "$1 mounted: $(cat "$work/mounts")"
 }
 for capability in plain --ops --bkp; do
 	case $capability in plain) launch ;; *) launch "$capability" ;; esac
-	for flag in --cap-drop=ALL --security-opt=no-new-privileges --read-only \
-		--cgroups=no-conmon --cgroup-parent=/ajo/demo --restart=always
+	for hardening in '--cap-drop ALL' '--security-opt no-new-privileges' --read-only \
+		'--cgroups no-conmon' '--cgroup-parent /ajo/demo' '--restart always'
 	do
-		grep -Fqx -- "$flag" "$work/run-argv" || fail "app-launch $capability ran without $flag"
+		option "$hardening" || fail "app-launch $capability ran without $hardening"
 	done
-	[ "$(grep -A1 -Fx -- -p "$work/run-argv" | grep -v -e '^-p$' -e '^--$')" = 127.0.0.1:8081:8080 ] ||
+	[ "$(sed -n 's/^-p //p' "$work/run-options")" = 127.0.0.1:8081:8080 ] ||
 		fail "app-launch $capability did not publish the claimed port on loopback only"
 	if grep -Fq -- keep-id "$work/run-argv"; then fail "app-launch $capability mapped the App onto the operator"; fi
 	if grep -Fq -- TRUST_PROXY "$work/run-argv"; then fail "app-launch $capability trusted a proxy for an App"; fi
 	if grep -Fq -- --env-file "$work/run-argv"; then fail "app-launch $capability passed an env file that does not exist"; fi
-	after --log-driver k8s-file || fail "app-launch $capability did not pin the k8s-file log driver"
+	option --log-driver k8s-file || fail "app-launch $capability did not pin the k8s-file log driver"
 	for log_option in "path=$work/var/ajo-logs/demo/ctr.log" max-size=4mb; do
-		grep -Fqx -- "$log_option" "$work/run-argv" ||
-			fail "app-launch $capability logged without $log_option"
+		option --log-opt "$log_option" || fail "app-launch $capability logged without $log_option"
 	done
 	case $capability in
 		plain)
@@ -258,17 +347,17 @@ rm "$work/env-link"
 # default origin.
 printf 'APP_URL=https://shop.test\n' > "$work/var/ajo-env/demo.env"
 launch
-after --env-file "$work/var/ajo-env/demo.env" || fail 'app-launch did not hand the private env file to podman'
+option --env-file "$work/var/ajo-env/demo.env" || fail 'app-launch did not hand the private env file to podman'
 if grep -Fq -- APP_URL= "$work/run-argv"; then fail 'app-launch overrode the APP_URL the env file sets'; fi
 rm "$work/var/ajo-env/demo.env"
 launch
-after --env APP_URL=https://demo.test || fail 'app-launch did not default APP_URL to the App origin'
+option --env APP_URL=https://demo.test || fail 'app-launch did not default APP_URL to the App origin'
 # Only the sealed admin trusts its loopback proxy for client addresses.
 launched='admin'
 printf '0::/ajo/admin/.launcher\n' > "$work/launcher.cgroup"
 launch
-after --env TRUST_PROXY=true || fail 'the admin launch does not trust its loopback proxy'
-after -p 127.0.0.1:8082:8080 || fail 'the admin launch did not publish its claimed port on loopback'
+option --env TRUST_PROXY=true || fail 'the admin launch does not trust its loopback proxy'
+option -p 127.0.0.1:8082:8080 || fail 'the admin launch did not publish its claimed port on loopback'
 launched=demo
 printf '0::/ajo/demo/.launcher\n' > "$work/launcher.cgroup"
 # A container whose boundary does not verify is removed and never reported.
@@ -288,16 +377,15 @@ for image in localhost/app:1 localhost/bkp:latest localhost/bkp:v0 localhost/bkp
 done
 [ ! -e "$work/run-argv" ] || fail 'a refused image reached podman'
 sh "$work/backup-connect" localhost/bkp:v1700000000 || fail 'backup-connect refused the coordinator image'
-grep -Fqx -- --pull=never "$work/run-argv" || fail 'backup-connect may pull a missing tag'
-grep -A1 -Fx -- --name "$work/run-argv" | grep -Fqx ajo_bkp_connect ||
-	fail 'the ceremony is not named for the containment skip'
-for flag in --read-only --cap-drop=ALL no-new-privileges; do
-	grep -Fqx -- "$flag" "$work/run-argv" || fail "backup-connect ran without $flag"
+option --pull never || fail 'backup-connect may pull a missing tag'
+option --name ajo_bkp_connect || fail 'the ceremony is not named for the containment skip'
+for hardening in --read-only '--cap-drop ALL' '--security-opt no-new-privileges'; do
+	option "$hardening" || fail "backup-connect ran without $hardening"
 done
 mounts backup-connect <<EOF
 type=bind,src=$work/var/ajo-bkp,dst=/ajo/bkp
 EOF
-[ "$(tail -n 2 "$work/run-argv" | tr '\n' ' ')" = 'localhost/bkp:v1700000000 /connect ' ] ||
+[ "$(tr '\n' ' ' < "$work/run-image")" = 'localhost/bkp:v1700000000 /connect ' ] ||
 	fail 'backup-connect did not run the named image'
 
 # backup-kit: one snapshot per source, the recipient bound to the coordinator,
@@ -344,6 +432,7 @@ for app in a b; do
 	printf '0\n' > "$work/cgroup/ajo/$app/cgroup.freeze"
 done
 backup_state=$work/var/ajo-state/backup/last.tsv
+: > "$work/timeouts"
 mkdir -p "$work/var/ajo-backups/a" "$work/slow"
 printf 'outside\n' > "$work/outside"
 : > "$work/var/ajo-backups/a/.partial.4242.tar.gz"
@@ -360,6 +449,15 @@ for partial in "$work"/var/ajo-backups/a/.partial.*; do
 	[ ! -e "$partial" ] && [ ! -L "$partial" ] || fail "a stale partial survived: $partial"
 done
 [ -f "$work/outside" ] || fail 'partial cleanup followed a symlink'
+# Every worker, the measure and the copy, runs in the archive cgroup under its
+# memory and CPU ceilings, started by the five-minute timeout with a five-second
+# kill grace.
+for worker in "du $work/var/ajo-data/a" "find $work/var/ajo-data/a" 'tar a' \
+	"du $work/var/ajo-data/b" "find $work/var/ajo-data/b" 'tar b'
+do
+	grep -Fqx "$worker 67108864 50000 100000 -k 5 300" "$work/workers" ||
+		fail "a backup worker ran outside its bounds: $(grep -F "$worker " "$work/workers")"
+done
 
 rm -f "$work/first-listing" "$work/tars"
 printf '%s a\n%s b\n' "$(hex a)" "$(hex b)" > "$work/containers"
@@ -435,6 +533,51 @@ tar -tzf "$admin_archive" > "$work/admin-members"
 grep -Fqx admin/database.sqlite "$work/admin-members" || fail 'the admin archive lost its database'
 if grep -q '^admin/uploads' "$work/admin-members"; then fail 'the admin archive holds the uploads spool'; fi
 rm -rf "$work/var/ajo-data/admin"
+
+# A leaf past 512 MiB of apparent bytes, sparse holes included, or past 50,000
+# entries fails before tar; the other leaves are still archived.
+over_budget() {
+	: > "$work/workers"
+	if sh "$work/backup-apps" 2>/dev/null; then fail "backup-apps accepted $2"; fi
+	[ "$(awk -F '\t' -v app="$1" '$1 == "backup" && $2 == app { print $6 }' "$backup_state")" = failed ] ||
+		fail "$2 did not fail its leaf"
+	if grep -q "^tar $1 " "$work/workers"; then fail "$2 was archived"; fi
+	grep -q '^tar b ' "$work/workers" || fail "$2 stopped the other leaves"
+	rm -rf "$work/var/ajo-data/$1"
+}
+mkdir "$work/var/ajo-data/big"
+truncate -s 600M "$work/var/ajo-data/big/blob"
+over_budget big 'a leaf past 512 MiB'
+mkdir "$work/var/ajo-data/many"
+(cd "$work/var/ajo-data/many" && seq 50000 | xargs touch)
+over_budget many 'a leaf past 50,000 entries'
+
+# Not knowing which Apps run fails the sweep before anything is archived.
+: > "$work/workers"
+: > "$work/listing-fails"
+if sh "$work/backup-apps" 2>/dev/null; then fail 'backup-apps accepted a failed container listing'; fi
+rm -f "$work/listing-fails"
+[ "$(field "$backup_state" reason)" = operator_listing_failed ] || fail 'a failed listing was not published'
+if grep -q '^tar ' "$work/workers"; then fail 'backup-apps archived without knowing which Apps run'; fi
+
+# floor_reached <passes> <reason>: a host reserve reached after that many checks
+# stops the sweep before tar.
+floor_reached() {
+	printf '%s\n' "$1" > "$work/floor-passes"
+	: > "$work/workers"
+	if sh "$work/backup-apps" 2>/dev/null; then fail "backup-apps passed a reserve reached after $1 checks"; fi
+	rm -f "$work/floor-passes"
+	[ "$(field "$backup_state" reason)" = "$2" ] || fail "a reserve reached after $1 checks was not published as $2"
+	if grep -q '^tar ' "$work/workers"; then fail "backup-apps archived past a reserve reached after $1 checks"; fi
+}
+floor_reached 0 host_floor_low
+floor_reached 1 leaf_backup_failed
+
+# A descendant a worker leaves in its cgroup is stopped before the App thaws.
+: > "$work/leave-worker"
+sh "$work/backup-apps" || fail 'backup-apps failed beside a lingering worker'
+rm -f "$work/leave-worker"
+[ ! -e "$work/thawed-early" ] || fail "an App thawed while its backup worker still ran: $(cat "$work/thawed-early")"
 
 # A lock that cannot even be opened still publishes its reason.
 rm -f "$work/var/ajo-ops/deploy/lock"
