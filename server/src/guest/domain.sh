@@ -1,5 +1,6 @@
 #!/bin/sh
-# Private host-domain records and ingress coordination. Sourcing does no I/O.
+# Private host-domain records and ingress coordination. Sourcing does no I/O;
+# callers source lib.sh first.
 # AWK programs own their literal field expressions.
 # Migration request variables intentionally stay inside its subshell.
 # shellcheck disable=SC2034,SC2016,SC2030,SC2031
@@ -13,21 +14,8 @@ domain_origins_root=/var/lib/ajo-origins
 domain_ingress_lock=/run/ajo-ingress.lock
 domain_lib=/usr/local/libexec/ajo
 
-domain_host() {
-	[ "${#1}" -le 253 ] && printf '%s\n' "$1" | /bin/busybox awk '
-		NR != 1 { bad = 1 }
-		NR == 1 {
-			if ($0 !~ /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/) bad = 1
-			n = split($0, labels, ".")
-			for (i = 1; i <= n; i++)
-				if (length(labels[i]) < 1 || length(labels[i]) > 63 || labels[i] ~ /^-/ || labels[i] ~ /-$/) bad = 1
-		}
-		END { exit bad || NR != 1 }
-	'
-}
-
 domain_name() {
-	case $1 in *.*) domain_host "$1" ;; *) return 1 ;; esac
+	case $1 in *.*) valid_host "$1" ;; *) return 1 ;; esac
 }
 
 domain_app() {
@@ -44,8 +32,7 @@ domain_lock() {
 }
 
 domain_load() {
-	domain_hostname=$(/bin/busybox cat /etc/hostname) || return 1
-	domain_host "$domain_hostname" || return 1
+	domain_hostname=$(/bin/busybox cat /etc/hostname) && [ -n "$domain_hostname" ] || return 1
 	[ -d "$domain_root" ] && [ ! -L "$domain_root" ] &&
 		[ "$(/bin/busybox stat -c %u:%g:%a "$domain_root")" = 0:0:700 ] || return 1
 	if [ ! -e "$domain_registry" ] && [ ! -L "$domain_registry" ]; then
@@ -98,13 +85,9 @@ domain_operator() {
 	/bin/busybox timeout -k 5 30 /bin/busybox su -s /bin/ash ajo-ops -c "$1" 8>&- 9>&-
 }
 
+# Custom domains attach only to ordinary Apps, never to the host port.
 domain_port_of() {
-	domain_app "$1" || return 1
-	domain_port=$(/bin/busybox awk -F '\t' -v app="$1" '
-		$1 == "port" && $2 == app { port = $3; count++ }
-		END { if (count != 1) exit 1; print port }
-	' /var/lib/ajo-state/ports/ports.tsv) || return 1
-	case $domain_port in 808[1-9] | 809[0-9]) ;; *) return 1 ;; esac
+	domain_app "$1" && domain_port=$(port_of "$1") && [ "$domain_port" != 8080 ]
 }
 
 domain_target() {
@@ -127,7 +110,6 @@ domain_actual_origin() {
 domain_origins_document() {
 	domain_generated=https://$1.$domain_hostname
 	[ "$1" != admin ] || domain_generated=https://$domain_hostname
-	domain_host "${domain_generated#https://}" || return 1
 	printf '%s' "$domain_state" | jq -c --arg app "$1" --arg generated "$domain_generated" \
 		'{schema:"ajo.origins/v1",origins:([$generated] + [.entries[] | select(.app == $app and .verified) | "https://" + .name])}'
 }
@@ -337,30 +319,24 @@ domain_migrate() {
 }
 
 domain_project() {
-	[ -d "${domain_projection%/*}" ] && [ ! -L "${domain_projection%/*}" ] || return 1
 	domain_items=$(printf '%s' "$domain_state" | jq -r '.entries[] | [.app,.name,.active,.detail] | @tsv') || return 1
-	domain_view=$(/bin/busybox mktemp "${domain_projection%/*}/.domains.XXXXXX") || return 1
-	{
-		printf 'schema\tajo.domains.state/v1\ngenerated\t%s\nresult\tready\nreason\t\n' "$(/bin/busybox date +%s)"
-		if domain_current; then
-			while IFS="$(printf '\t')" read -r domain_unit domain_name_value domain_active domain_detail; do
-				[ -n "$domain_unit" ] || continue
-				if [ "$domain_active" = true ] && { ! domain_target "$domain_unit" || ! domain_origin "$domain_unit" "$domain_name_value"; }; then
-					domain_active=false
-					domain_detail=origin_mismatch
-				elif [ "$domain_active" = true ] && ! domain_routed "$domain_unit" "$domain_name_value" "$domain_port"; then
-					domain_active=false
-					domain_detail=ingress_unconfirmed
-				fi
-				printf 'domain\t%s\t%s\t%s\t%s\n' "$domain_unit" "$domain_name_value" "$domain_active" "$domain_detail"
-			done <<AJO_DOMAIN_VIEW
+	domain_view=$(
+		domain_current || exit 0
+		while IFS="$(printf '\t')" read -r domain_unit domain_name_value domain_active domain_detail; do
+			[ -n "$domain_unit" ] || continue
+			if [ "$domain_active" = true ] && { ! domain_target "$domain_unit" || ! domain_origin "$domain_unit" "$domain_name_value"; }; then
+				domain_active=false
+				domain_detail=origin_mismatch
+			elif [ "$domain_active" = true ] && ! domain_routed "$domain_unit" "$domain_name_value" "$domain_port"; then
+				domain_active=false
+				domain_detail=ingress_unconfirmed
+			fi
+			printf 'domain\t%s\t%s\t%s\t%s\n' "$domain_unit" "$domain_name_value" "$domain_active" "$domain_detail"
+		done <<AJO_DOMAIN_VIEW
 $domain_items
 AJO_DOMAIN_VIEW
-		fi
-	} > "$domain_view" && /bin/busybox chmod 0644 "$domain_view" &&
-		/bin/busybox mv -f -- "$domain_view" "$domain_projection" && return 0
-	/bin/busybox rm -f -- "$domain_view"
-	return 1
+	)
+	publish "$domain_projection" ajo.domains.state/v1 ready '' "$domain_view"
 }
 
 # The only undo targets: no path supplied by an App or a receipt is interpreted.

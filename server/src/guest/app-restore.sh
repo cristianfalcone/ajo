@@ -26,12 +26,12 @@ archive=${2:?usage: app-restore <app> <archive.tar.gz>}
 	exit 1
 }
 
-case $app in
-	'' | *[!a-z0-9.-]* | [-.]* | *[-.] | *..* | *.-* | *-.*)
-		printf 'app-restore: refusing an invalid app name\n' >&2
-		exit 1
-		;;
-esac
+# shellcheck source=lib.sh
+. /usr/local/libexec/ajo/lib.sh
+app_name "$app" || {
+	printf 'app-restore: refusing an invalid app name\n' >&2
+	exit 1
+}
 # The path crosses into shell commands below: hold it to characters that
 # cannot escape them.
 case $archive in

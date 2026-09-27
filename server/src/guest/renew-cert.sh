@@ -11,6 +11,8 @@ renew_config=/etc/acme-client.conf
 }
 
 umask 077
+# shellcheck source=lib.sh
+. /usr/local/libexec/ajo/lib.sh
 # shellcheck source=domain.sh
 . /usr/local/libexec/ajo/domain
 domain_lock || exit 1
@@ -27,13 +29,10 @@ if [ -n "$renew_attempt" ]; then
 	[ "${#renew_attempt}" -eq 64 ] || exit 2
 fi
 
-renew_name=$(/bin/busybox cat /etc/hostname 2>/dev/null) || renew_name=
-case $renew_name in
-	'' | *[!a-z0-9.-]* | [-.]* | *[-.])
-		printf '[ajo] [error] renew-cert: refusing an invalid host name\n' >&2
-		exit 1
-		;;
-esac
+renew_name=$(/bin/busybox cat /etc/hostname) && [ -n "$renew_name" ] || {
+	printf '[ajo] [error] renew-cert: the host has no name\n' >&2
+	exit 1
+}
 [ -f "$renew_config" ] || {
 	printf '[ajo] [error] renew-cert: no configuration at %s\n' "$renew_config" >&2
 	exit 1
@@ -61,13 +60,11 @@ for app_site in /etc/nginx/http.d/30-app-*.conf; do
 			"$app_site" >&2
 		exit 1
 	fi
-	case $site_label in
-		'' | *[!a-z0-9.-]* | [-.]* | *[-.] | *..* | *.-* | *-.*)
-			printf '[ajo] [error] renew-cert: %s carries an invalid app label\n' \
-				"$app_site" >&2
-			exit 1
-			;;
-	esac
+	app_name "$site_label" || {
+		printf '[ajo] [error] renew-cert: %s carries an invalid app label\n' \
+			"$app_site" >&2
+		exit 1
+	}
 	site_port=$(/bin/busybox awk \
 		'$1 == "proxy_pass" { gsub(";", "", $2); sub(/.*:/, "", $2); print $2; exit }' \
 		"$app_site") || site_port=
@@ -119,13 +116,7 @@ renew_config_temp=$renew_config.ajo
 {
 	printf '%s\n' "$authority_block"
 	for domain_name in $renew_name$app_names; do
-		printf '\n'
-		printf 'domain %s {\n' "$domain_name"
-		printf '	domain key "/etc/ssl/ajo/%s.key"\n' "$domain_name"
-		printf '	domain full chain certificate "/etc/ssl/ajo/%s.pem"\n' "$domain_name"
-		printf '	challengedir "/var/www/acme"\n'
-		printf '	sign with %s\n' "$authority_name"
-		printf '}\n'
+		acme_domain "$domain_name" "$authority_name"
 	done
 } > "$renew_config_temp" || {
 	/bin/busybox rm -f -- "$renew_config_temp"
@@ -163,8 +154,8 @@ domain_block() {
 # FAILING, which precedes any expiry by the whole renewal window.
 certs_rows=
 record_cert() {
-	certs_rows="${certs_rows}cert	$1	$2	$3
-"
+	certs_rows="${certs_rows:+$certs_rows
+}cert	$1	$2	$3"
 }
 renew_failed=
 renew_reload=
@@ -217,28 +208,14 @@ done
 
 # Publish what this run knew, name by name, the moment the attempts are
 # done: a site-install failure below must not cost the projection its
-# truth. mktemp + mv is the same create-then-rename every projection uses.
-# A publish failure is a warning, not a failure of the renewal itself --
-# the file then ages, and aging is exactly what the admin alerts on.
-certs_state_dir=/var/lib/ajo-state/certs
-if [ -d "$certs_state_dir" ]; then
-	certs_temp=$(/bin/busybox mktemp "$certs_state_dir/.certs.XXXXXX") || certs_temp=
-	if [ -n "$certs_temp" ] && {
-		/bin/busybox printf 'schema\tajo.certs.state/v1\ngenerated\t%s\nresult\tready\nreason\t\n%s' \
-			"$(/bin/busybox date +%s)" "$certs_rows" > "$certs_temp" &&
-		/bin/busybox chmod 0644 "$certs_temp" &&
-		/bin/busybox mv -f "$certs_temp" "$certs_state_dir/certs.tsv"
-	}; then
-		:
-	else
-		[ -z "$certs_temp" ] || /bin/busybox rm -f -- "$certs_temp"
-		printf '[ajo] [warning] renew-cert: could not publish the certs projection\n' >&2
-	fi
-fi
+# truth. A publish failure is a warning, not a failure of the renewal
+# itself -- the file then ages, and aging is exactly what the admin alerts on.
+publish /var/lib/ajo-state/certs/certs.tsv ajo.certs.state/v1 ready '' "$certs_rows" ||
+	printf '[ajo] [warning] renew-cert: could not publish the certs projection\n' >&2
 
 if [ -n "$renew_attempt" ]; then
 	renew_receipt=$(/bin/busybox mktemp "$domain_root/.renewal.XXXXXX") || exit 1
-	if ! printf 'attempt\t%s\n%s' "$renew_attempt" "$certs_rows" > "$renew_receipt" ||
+	if ! printf 'attempt\t%s\n%s\n' "$renew_attempt" "$certs_rows" > "$renew_receipt" ||
 		! /bin/busybox chmod 0600 "$renew_receipt" ||
 		! /bin/busybox mv -f "$renew_receipt" "$domain_root/renewal.tsv"; then
 		/bin/busybox rm -f -- "$renew_receipt"
@@ -266,43 +243,25 @@ render_tls_block() {
 	# ceiling would read as an outage. Both stop a single address from
 	# holding the shared ingress.
 	block_connections=256
-	block_uploads=
-	if [ "$block_port" = 8080 ]; then
-		block_connections=32
-		block_uploads='		include /etc/nginx/ajo-admin-uploads.conf;'
-	fi
-	/bin/busybox printf '%s\n' \
-		"server {" \
-		"	listen 443 ssl;" \
-		"	listen [::]:443 ssl;" \
-		"	server_name $block_name;" \
-		"	if (\$ssl_server_name != \$host) { return 421; }" \
-		"	limit_conn ajo_per_ip $block_connections;" \
-		"	set \$ajo_app_cookie \$http_cookie;" \
-		"	include /etc/nginx/ajo-guards/$block_name.conf*;" \
-		"	ssl_certificate /etc/ssl/ajo/$block_name.pem;" \
-		"	ssl_certificate_key /etc/ssl/ajo/$block_name.key;" \
-		"	ssl_protocols TLSv1.2 TLSv1.3;" \
-		"	ssl_prefer_server_ciphers off;" \
-		"	ssl_session_timeout 1d;" \
-		"	location / {" \
-		"		proxy_pass http://127.0.0.1:$block_port;" \
-		"		proxy_http_version 1.1;" \
-		"		proxy_buffering off;" \
-		"		proxy_set_header Host \$host;" \
-		"		proxy_set_header Cookie \$ajo_app_cookie;" \
-		"		proxy_set_header X-Forwarded-For \$remote_addr;" \
-		"		proxy_set_header X-Forwarded-Proto \$scheme;" \
-		"		proxy_connect_timeout 5s;" \
-		"		proxy_read_timeout 30s;" \
-		"		proxy_intercept_errors on;" \
-		"		error_page 502 504 = @absent;" \
-		"$block_uploads" \
-		"	}" \
-		"	location @absent {" \
-		"		return 503;" \
-		"	}" \
-		"}" >> "$renew_temp"
+	[ "$block_port" != 8080 ] || block_connections=32
+	{
+		printf '%s\n' \
+			"server {" \
+			"	listen 443 ssl;" \
+			"	listen [::]:443 ssl;" \
+			"	server_name $block_name;" \
+			"	if (\$ssl_server_name != \$host) { return 421; }" \
+			"	limit_conn ajo_per_ip $block_connections;" \
+			"	set \$ajo_app_cookie \$http_cookie;" \
+			"	include /etc/nginx/ajo-guards/$block_name.conf*;" \
+			"	ssl_certificate /etc/ssl/ajo/$block_name.pem;" \
+			"	ssl_certificate_key /etc/ssl/ajo/$block_name.key;" \
+			"	ssl_protocols TLSv1.2 TLSv1.3;" \
+			"	ssl_prefer_server_ciphers off;" \
+			"	ssl_session_timeout 1d;"
+		proxy_location "$block_port"
+		printf '}\n'
+	} >> "$renew_temp"
 }
 if [ -s "$renew_cert" ] && [ -s "$renew_key" ]; then
 	render_tls_block "$renew_name" 8080

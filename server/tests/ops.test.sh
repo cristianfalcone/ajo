@@ -68,6 +68,7 @@ new_case() {
   for c in app-deploy app-domain app-launch app-resume apps-projection images-projection; do ln -s "$work/mock" "$world/lib/$c"; done
   awk '/^# Reconcile durable work before accepting/{exit} {print}' "$subject" |
     sed -e "s|/var/lib/|$world/var/lib/|g" -e "s|/usr/local/libexec/ajo|$world/lib|g" > "$world/agent"
+  cp "$root/src/guest/lib.sh" "$world/lib/lib.sh"
   # The generated harness reads its request only when invoked.
   # shellcheck disable=SC2016
   printf '\nhandle "$AJO_REQUEST"\n' >> "$world/agent"
@@ -102,6 +103,18 @@ for app in admin staging.demo preview.demo; do
   PATH=$world/bin:$PATH "$world/agent"
   expect ok "alias-free-$app" ''
   grep -q "^app-domain verify $app --wait$" "$world/calls" || fail "alias-free $app bypassed verify seam"
+done
+
+# Admission refuses what no deploy can create before podman sees it: a second
+# environment label, a label over 32 characters and the legacy hold names.
+long=$(printf 'a%.0s' $(seq 1 33))
+for app in a.staging.demo "$long" "staging.$long" "demo.ajo-legacy-$(printf '%.32s' "$OLD")" Demo; do
+  new_case "inadmissible-${#app}"
+  AJO_REQUEST=$(printf 'ajo.ops.request/v1\tinadmissible\tstart\t%s' "$app")
+  export AJO_REQUEST
+  PATH=$world/bin:$PATH "$world/agent"
+  expect refused "inadmissible $app" app_invalid
+  ! grep -q '^podman ' "$world/calls" || fail "inadmissible $app reached podman"
 done
 
 new_case start-incompatible

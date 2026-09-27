@@ -16,24 +16,12 @@ environment=false
 cleaned=false
 journal_schema=ajo.deploy.journal/v3
 
+# shellcheck source=lib.sh
+. "$lib/lib.sh"
+
 fail() { printf 'app-deploy: %s\n' "$*" >&2; exit 1; }
-hold_name() {
-	case $1 in
-		*.ajo-legacy-*) hold_suffix=${1##*.ajo-legacy-} ;;
-		*) return 1 ;;
-	esac
-	[ "${#hold_suffix}" -eq 32 ] || return 1
-	case $hold_suffix in *[!0-9a-f]*) return 1 ;; esac
-}
 number() { case $1 in '' | *[!0-9]* | 0*) return 1 ;; esac; [ "${#1}" -le 12 ]; }
 hex() { case $1 in '' | *[!0-9a-f]*) return 1 ;; esac; [ "${#1}" -eq "$2" ]; }
-name() {
-	case $1 in '' | *[!a-z0-9.-]* | [-.]* | *[-.] | *..* | *.-* | *-.*) return 1 ;; esac
-	hold_name "$1" && return 1
-	case ${1#*.} in *.*) return 1 ;; esac
-	name_first=${1%%.*}; name_last=${1##*.}
-	[ "${#name_first}" -le 32 ] && [ "${#name_last}" -le 32 ]
-}
 now() { date -u +%s; }
 [ "$(id -u)" = 1000 ] || fail 'requires the operator uid'
 for directory in "$base" "$journals" "$results"; do
@@ -73,7 +61,7 @@ save() {
 	fi
 }
 
-publish() {
+report() {
 	if [ "$mode" = config ]; then "$lib/app-env" publish "$id" "$app"; return; fi
 	[ "$mode" = upload ] || return 0
 	new=$(mktemp "$results/.new.XXXXXX") || return 1
@@ -139,12 +127,11 @@ read_journal() {
 	ops=$(jq -r .ops "$journal"); phase=$(jq -r .phase "$journal")
 	state=$(jq -r .state "$journal"); detail=$(jq -r .detail "$journal")
 	finished=$(jq -r .finished "$journal")
-	[ "$journal" = "$journals/$id.json" ] && name "$app"
+	[ "$journal" = "$journals/$id.json" ] && app_admissible "$app"
 }
 
 answers() {
-	answer_host=$(cat /etc/hostname) || return 1
-	case $answer_host in '' | *[!a-z0-9.-]* | [-.]* | *[-.]) return 1 ;; esac
+	answer_host=$(cat /etc/hostname) && [ -n "$answer_host" ] || return 1
 	[ "$app" = admin ] || answer_host=$app.$answer_host
 	attempt=0
 	while [ "$attempt" -lt "$1" ]; do
@@ -159,11 +146,6 @@ launch() {
 	# the candidate, observed on the previous container's own mounts for rollback.
 	# shellcheck disable=SC2086
 	timeout 120 "$lib/app-launch" "$app" "$1" $2 9>&-
-}
-port_for_app() {
-	port=$(awk -F '\t' -v app="$app" '$1 == "port" && $2 == app { print $3 }' \
-		/var/lib/ajo-state/ports/ports.tsv) || return 1
-	case $port in 80[8-9][0-9]) return 0 ;; *) return 1 ;; esac
 }
 rollback_legacy() {
 	app_exists=0; held_exists=0; resume_legacy=
@@ -197,7 +179,7 @@ rollback_legacy() {
 		detail=rollback_legacy_start_failed
 		return 1
 	fi
-	if ! port_for_app || ! answers 15; then detail=rollback_failed; return 1; fi
+	if ! port=$(port_of "$app") || ! answers 15; then detail=rollback_failed; return 1; fi
 	held=
 	detail=legacy_restored
 }
@@ -222,7 +204,7 @@ rollback() {
 		return 1
 	fi
 	if [ -n "$previous" ]; then
-		if ! port_for_app || ! launch "$previous" "$previous_ops" || ! answers 15; then
+		if ! port=$(port_of "$app") || ! launch "$previous" "$previous_ops" || ! answers 15; then
 			detail=rollback_failed
 			return 1
 		fi
@@ -245,7 +227,7 @@ terminal() {
 	# A failed receipt publication cannot undo an already durable terminal state.
 	active=
 	if [ "$environment" = true ]; then "$lib/app-env" project "$app" || return 1; fi
-	publish && retire
+	report && retire
 }
 retire() {
 	# A verified legacy bootstrap keeps the opaque previous container only until
@@ -286,7 +268,7 @@ recover() {
 			esac
 		else
 			if [ "$environment" = true ] && [ "$cleaned" = false ]; then "$lib/app-env" project "$app" || return 1; fi
-			publish && retire || return 1
+			report && retire || return 1
 		fi
 		retention=3600
 		[ "$mode" != config ] || retention=86400
@@ -305,7 +287,7 @@ recover() {
 recover || fail 'cannot reconcile deployment journals'
 [ "${1-}" != recover ] || { [ "$#" -eq 1 ]; exit; }
 mode=${1-}; id=${2-}; app=${3-}
-if ! hex "$id" 32 || ! name "$app"; then fail 'invalid request identity'; fi
+if ! hex "$id" 32 || ! app_admissible "$app"; then fail 'invalid request identity'; fi
 ops=; previous=; previous_ops=; version=; phase=prepared; state=running; detail=accepted; finished=0
 legacy=false; held=
 environment=false; cleaned=false; journal_schema=ajo.deploy.journal/v3
@@ -318,7 +300,7 @@ case $mode in
 			requested_app=$app
 			read_journal "$journals/$id.json" || fail 'cannot read existing request'
 			[ "$mode" = config ] && [ "$app" = "$requested_app" ] || fail 'request identity was already bound'
-			if ! publish || ! retire; then fail 'cannot publish existing result'; fi
+			if ! report || ! retire; then fail 'cannot publish existing result'; fi
 			[ "$state" = succeeded ]; exit
 		fi
 		;;
@@ -355,7 +337,7 @@ if [ -e "$journals/$id.json" ]; then
 	requested=$(bound)
 	read_journal "$journals/$id.json" || fail 'cannot read existing request'
 	[ "$requested" = "$(bound)" ] || fail 'request identity was already bound'
-	publish || fail 'cannot publish existing result'
+	report || fail 'cannot publish existing result'
 	printf 'app-deploy: %s %s %s\n' "$state" "$detail" "$version"
 	[ "$state" = succeeded ]
 	exit
@@ -372,7 +354,7 @@ capacity=256
 [ "$mode" != ssh ] && [ "$mode" != activate ] || capacity=32
 [ "$mode" != config ] || capacity=128
 [ "$count" -lt "$capacity" ] || fail 'deployment journal capacity exhausted'
-if ! save || ! publish; then fail 'cannot record deployment intent'; fi
+if ! save || ! report; then fail 'cannot record deployment intent'; fi
 active=yes
 imported=
 replace_started=
@@ -478,7 +460,7 @@ if [ "$mode" = config ] || [ "$mode" = activate ]; then
 		config:*) refuse target_stopped ;;
 		*) refuse target_running ;;
 	esac
-	port_for_app || refuse port_unavailable
+	port=$(port_of "$app") || refuse port_unavailable
 else port=$("$lib/port-claim" "$app" 9>&-) || refuse port_unavailable; fi
 case $port in 80[8-9][0-9]) ;; *) refuse port_invalid ;; esac
 if [ "$port" = 8080 ]; then
@@ -503,7 +485,7 @@ legacy=$("$lib/app-env" legacy "$id" "$app") || refuse configuration_invalid
 [ "$legacy" = true ] || [ "$legacy" = false ] || refuse configuration_invalid
 [ "$legacy" != true ] || held="$app.ajo-legacy-$id"
 if [ "$mode" = config ]; then deadline=$("$lib/app-env" deadline "$id" "$app") || refuse configuration_invalid; fi
-if ! save || ! publish; then fail 'cannot record previous image'; fi
+if ! save || ! report; then fail 'cannot record previous image'; fi
 if [ "$mode" = upload ]; then
 	# The importer is a child; its supervisor remains outside the bounded group.
 	if [ -e "$workspace" ] || [ -L "$workspace" ]; then
@@ -544,7 +526,7 @@ if [ "$mode" != config ]; then
 fi
 "$lib/app-env" check "$id" "$app" || refuse configuration_changed
 phase=replacing
-if ! save || ! publish; then fail 'cannot record replacement boundary'; fi
+if ! save || ! report; then fail 'cannot record replacement boundary'; fi
 replace_started=yes
 "$lib/app-env" install "$id" "$app" || failed_replacement
 if [ -n "$previous" ]; then

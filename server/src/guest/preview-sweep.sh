@@ -10,6 +10,8 @@
 set -u
 LC_ALL=C
 export LC_ALL
+# shellcheck source=lib.sh
+. /usr/local/libexec/ajo/lib.sh
 # shellcheck source=domain.sh
 . /usr/local/libexec/ajo/domain
 
@@ -30,7 +32,10 @@ ports_path=/var/lib/ajo-state/ports/ports.tsv
 state_dir=/var/lib/ajo-state/previews
 ttl=604800
 
-host_name=$(/bin/busybox cat /etc/hostname 2>/dev/null) || host_name=
+host_name=$(/bin/busybox cat /etc/hostname) && [ -n "$host_name" ] || {
+	printf '[ajo] [error] preview-sweep: the host has no name\n' >&2
+	exit 1
+}
 
 now=$(/bin/busybox date -u +%s)
 case $now in
@@ -54,9 +59,7 @@ listing_failed=
 for preview_name in $(/bin/busybox awk -F '\t' \
 	'$1 == "port" && $2 ~ /\./ && $2 !~ /^staging\./ { print $2 }' \
 	"$ports_path"); do
-	case $preview_name in
-		'' | *[!a-z0-9.-]* | [-.]* | *[-.] | *..* | *.-* | *-.*) continue ;;
-	esac
+	app_name "$preview_name" || continue
 	# Only a listing that succeeded can prove a preview expired: a failed one
 	# must never retire, since retirement deletes the preview's data.
 	tags=$(operator "podman images --format '{{.Tag}}' 'localhost/$preview_name'" 2>/dev/null) || {
@@ -70,8 +73,8 @@ for preview_name in $(/bin/busybox awk -F '\t' \
 		/bin/busybox awk '/^v[1-9][0-9]*$/ { n = substr($0, 2) + 0; if (n > max) max = n } END { print max + 0 }')
 	expires=$((last + ttl))
 	if [ "$now" -lt "$expires" ] && [ "$last" -gt 0 ]; then
-		rows="${rows}preview	$preview_name	$last	$expires
-"
+		rows="${rows:+$rows
+}preview	$preview_name	$last	$expires"
 		continue
 	fi
 	# Expired, or nothing minted at all: retire everything the name held.
@@ -83,12 +86,10 @@ for preview_name in $(/bin/busybox awk -F '\t' \
 	# a shared id merely loses this preview's tags; a refusal leaves a
 	# dangling image the images projection already reports.
 	operator "podman images --format '{{.Repository}}:{{.Tag}}' 'localhost/$preview_name' | while IFS= read -r ref; do podman rmi \"\$ref\" >/dev/null 2>&1 || true; done" || true
-	/bin/busybox rm -f "/etc/nginx/http.d/30-app-$preview_name.conf"
-	[ -z "$host_name" ] || {
-		/bin/busybox rm -f "/etc/nginx/ajo-guards/$preview_name.$host_name.conf"
-		/bin/busybox rm -f "/etc/ssl/ajo/$preview_name.$host_name.pem" \
-			"/etc/ssl/ajo/$preview_name.$host_name.key"
-	}
+	/bin/busybox rm -f "/etc/nginx/http.d/30-app-$preview_name.conf" \
+		"/etc/nginx/ajo-guards/$preview_name.$host_name.conf" \
+		"/etc/ssl/ajo/$preview_name.$host_name.pem" \
+		"/etc/ssl/ajo/$preview_name.$host_name.key"
 	# renew-cert rebuilds the ACME config and the TLS site from the vhosts
 	# that remain, and reloads nginx behind its own validation. Its exit is
 	# tolerated: another name's failed renewal is that name's alert, not
@@ -103,22 +104,9 @@ for preview_name in $(/bin/busybox awk -F '\t' \
 		"/var/lib/ajo-logs/$preview_name"
 done
 
-if [ -d "$state_dir" ] && [ -z "$listing_failed" ]; then
-	sweep_temp=$(/bin/busybox mktemp "$state_dir/.previews.XXXXXX") || exit 1
-	# Any failed publication step enters the cleanup arm.
-	# shellcheck disable=SC2015
-	{
-		/bin/busybox printf 'schema\tajo.previews.state/v1\n'
-		/bin/busybox printf 'generated\t%s\n' "$now"
-		/bin/busybox printf 'result\tready\n'
-		/bin/busybox printf 'reason\t\n'
-		/bin/busybox printf '%s' "$rows"
-	} > "$sweep_temp" &&
-		/bin/busybox chmod 0644 "$sweep_temp" &&
-		/bin/busybox mv -f "$sweep_temp" "$state_dir/previews.tsv" || {
-		/bin/busybox rm -f -- "$sweep_temp"
-		printf '[ajo] [warning] preview-sweep: could not publish the projection\n' >&2
-	}
+if [ -z "$listing_failed" ] &&
+	! publish "$state_dir/previews.tsv" ajo.previews.state/v1 ready '' "$rows"; then
+	printf '[ajo] [warning] preview-sweep: could not publish the projection\n' >&2
 fi
 [ -z "$sweep_failed" ] || exit 1
 exit 0

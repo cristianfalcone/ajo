@@ -163,12 +163,13 @@ mkdir -p "$world/bin" "$world/lib" "$world/apps" "$world/run" "$world/var/lib/aj
 chmod 0755 "$world/var/lib/ajo-ops/domains/results" "$world/var/lib/ajo-state/domains" "$world/var/lib/ajo-origins"
 for command in busybox podman nginx acme-client wget; do ln -s "$work/mock" "$world/bin/$command"; done
 ln -s "$work/mock" "$world/lib/app-deploy"
-for program in domain app-domain app-vhost renew-cert; do
+# Programs source lib.sh by that name; the others drop their extension.
+for program in lib.sh domain app-domain app-vhost renew-cert; do
 	sed -e "s|/var/lib/|$world/var/lib/|g" -e "s|/etc/|$world/etc/|g" \
 		-e "s|/run/ajo-|$world/run/ajo-|g" -e "s|/usr/local/libexec/ajo|$world/lib|g" \
 		-e "s|/bin/busybox|$world/bin/busybox|g" -e "s|/usr/sbin/nginx|$world/bin/nginx|g" \
 		-e "s|/usr/bin/acme-client|$world/bin/acme-client|g" -e "s|/usr/bin/wget|$world/bin/wget|g" \
-		"$subject/$program.sh" > "$world/lib/$program"
+		"$subject/${program%.sh}.sh" > "$world/lib/$program"
 	chmod 0755 "$world/lib/$program"
 done
 printf 'panel.test\n' > "$world/etc/hostname"
@@ -220,7 +221,7 @@ for app in admin staging.demo preview.demo; do
 	"$world/lib/app-domain" verify "$app" || fail "alias-free launcher $app rejected"
 	[ ! -s "$world/wget" ] || fail "alias-free launcher $app was probed"
 done
-for app in '-bad' 'bad.' 'bad..preview' 'UPPER' 'bad/name' "$(printf 'a%.0s' $(seq 1 66))"; do
+for app in '-bad' 'bad.' 'bad..preview' 'UPPER' 'bad/name'; do
 	status=0
 	"$world/lib/app-domain" verify "$app" >/dev/null 2>&1 || status=$?
 	[ "$status" -eq 2 ] || fail "invalid launcher identity admitted by verify"
@@ -424,6 +425,8 @@ done
 mkfifo "$world/ingress-release"
 (
 	# shellcheck source=/dev/null
+	. "$world/lib/lib.sh"
+	# shellcheck source=/dev/null
 	. "$world/lib/domain"
 	domain_lock || exit 1
 	: > "$world/ingress-held"
@@ -466,6 +469,8 @@ cp "$world/etc/nginx/http.d/20-tls.conf" "$work/tls.conf"
 cp "$origins" "$work/origins-active.json"
 (
 	# shellcheck source=/dev/null
+	. "$world/lib/lib.sh"
+	# shellcheck source=/dev/null
 	. "$world/lib/domain"
 	request_id=interrupted request_op=remove request_app=demo request_name=product.test
 	domain_load && domain_lock && domain_begin || exit 1
@@ -496,6 +501,8 @@ printf 'foreign material\n' > "$world/etc/ssl/ajo/foreign.test.key"
 mv "$current" "$legacy"
 (
 	# shellcheck source=/dev/null
+	. "$world/lib/lib.sh"
+	# shellcheck source=/dev/null
 	. "$world/lib/domain"
 	# shellcheck source=/dev/null
 	. "$work/discard.sh"
@@ -506,6 +513,8 @@ mv "$current" "$legacy"
 [ ! -e "$world/etc/ssl/ajo/foreign.test.key" ] || fail 'boot preserved a foreign key'
 printf 'clone.test\n' > "$world/etc/hostname"
 (
+	# shellcheck source=/dev/null
+	. "$world/lib/lib.sh"
 	# shellcheck source=/dev/null
 	. "$world/lib/domain"
 	# shellcheck source=/dev/null

@@ -84,29 +84,17 @@ done
 	[ "$AJO_IMPORT_PROJECT_ID" -gt "$((AJO_APP_PROJECT_ID_BASE + 8099))" ] ||
 	exit 1
 
-valid_app() {
-	case $1 in
-		'' | *[!a-z0-9.-]* | [-.]* | *[-.] | *..* | *.-* | *-.*) return 1 ;;
-	esac
-	case ${1#*.} in *.*) return 1 ;; esac
-}
+# shellcheck source=lib.sh
+. /usr/local/libexec/ajo/lib.sh
 
+# The port becomes the App's project ID, so root reads the operator's registry
+# whole: a port claimed twice would share one quota.
 read_claimed_port() {
 	claimed_app=$1
-	valid_app "$claimed_app" || return 1
 	[ -f "$port_state" ] && [ ! -L "$port_state" ] || return 1
 	[ "$(/bin/busybox stat -c '%u:%g:%a' "$port_state")" = '1000:1000:644' ] ||
 		return 1
 	/bin/busybox awk -F '\t' -v expected="$claimed_app" '
-		function valid_name(name, rest) {
-			if (name == "" || name ~ /[^a-z0-9.-]/ ||
-			    name ~ /^[-.]/ || name ~ /[-.]$/ || name ~ /\.\./ ||
-			    name ~ /\.-/ || name ~ /-\./)
-				return 0
-			rest = name
-			sub(/^[^.]*\./, "", rest)
-			return rest !~ /\./
-		}
 		NR == 1 {
 			if (NF != 2 || $1 != "schema" || $2 != "ajo.ports.state/v1")
 				exit 1
@@ -128,7 +116,7 @@ read_claimed_port() {
 			next
 		}
 		{
-			if (NF != 3 || $1 != "port" || !valid_name($2) ||
+			if (NF != 3 || $1 != "port" ||
 			    $3 !~ /^80(8[0-9]|9[0-9])$/ || seen_name[$2]++ || seen_port[$3]++)
 				exit 1
 			if ($2 == expected) {
@@ -266,7 +254,7 @@ normalize_project_tree() {
 
 app_project_id() {
 	project_app=$1
-	valid_app "$project_app" || return 1
+	app_name "$project_app" || return 1
 	claimed_port=$(read_claimed_port "$project_app") || return 1
 	case $claimed_port in 80[8-9][0-9]) ;; *) return 1 ;; esac
 	project_id=$((AJO_APP_PROJECT_ID_BASE + claimed_port))
@@ -277,7 +265,7 @@ app_project_id() {
 
 prepare_app_quota() {
 	quota_app=$1
-	valid_app "$quota_app" || return 1
+	app_name "$quota_app" || return 1
 	[ -d "$data_root" ] && [ ! -L "$data_root" ] || return 1
 	[ "$(/bin/busybox stat -c '%u:%g:%a' "$data_root")" = '1000:1000:755' ] ||
 		return 1
@@ -288,7 +276,7 @@ prepare_app_quota() {
 
 verify_app_quota() {
 	quota_app=$1
-	valid_app "$quota_app" || return 1
+	app_name "$quota_app" || return 1
 	quota_project=$(app_project_id "$quota_app") || return 1
 	verify_project_root "$data_root/$quota_app" "$quota_project" || return 1
 	verify_project_limit "$quota_project" "$AJO_APP_QUOTA_KIB" \
@@ -867,7 +855,7 @@ prepare_parent() {
 prepare_app() {
 	prepare_app_name=$1
 	launcher_pid=$2
-	valid_app "$prepare_app_name" || return 1
+	app_name "$prepare_app_name" || return 1
 	validate_launcher_pid "$launcher_pid" || return 1
 	prepare_app_quota "$prepare_app_name" || return 1
 	enable_controllers || return 1
@@ -882,7 +870,7 @@ prepare_app() {
 
 verify_app() {
 	verify_app_name=$1
-	valid_app "$verify_app_name" || return 1
+	app_name "$verify_app_name" || return 1
 	container_record=$(/bin/busybox su -s /bin/ash ajo-ops -c \
 		"podman inspect --format '{{.Id}} {{.State.Pid}} {{.State.Running}}' '$verify_app_name'" \
 		2>/dev/null) || return 1
@@ -915,7 +903,7 @@ verify_app() {
 
 stop_app() {
 	stop_app_name=$1
-	valid_app "$stop_app_name" || return 1
+	app_name "$stop_app_name" || return 1
 	container_running=$(/bin/busybox su -s /bin/ash ajo-ops -c \
 		"podman inspect --format '{{.State.Running}}' '$stop_app_name'" \
 		2>/dev/null) || return 1
@@ -969,7 +957,7 @@ case $verb in
 		check_floor "$2" || exit 1
 		;;
 	prepare)
-		if [ "$#" -ne 3 ] || ! valid_app "$2"; then
+		if [ "$#" -ne 3 ] || ! app_name "$2"; then
 			printf '[ajo] [error] app-boundary: invalid App preparation request\n' >&2
 			exit 1
 		fi
@@ -994,7 +982,7 @@ case $verb in
 		}
 		;;
 	verify)
-		if [ "$#" -ne 2 ] || ! valid_app "$2"; then
+		if [ "$#" -ne 2 ] || ! app_name "$2"; then
 			printf '[ajo] [error] app-boundary: invalid App verification request\n' >&2
 			exit 1
 		fi

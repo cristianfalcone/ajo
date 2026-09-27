@@ -18,20 +18,11 @@ entry_cap=64
 exec 9> "$lock_path"
 flock -n 9 || exit 0
 
-generated=$(date -u +%s)
-case $generated in
-	[1-9][0-9]*) ;;
-	*) exit 1 ;;
-esac
-
-# shellcheck source=projection.sh
-. /usr/local/libexec/ajo/projection.sh
+# shellcheck source=lib.sh
+. /usr/local/libexec/ajo/lib.sh
 
 degrade() {
-	publish "$state_path" "schema	ajo.data.state/v1
-generated	$generated
-result	degraded
-reason	$1"
+	publish "$state_path" ajo.data.state/v1 degraded "$1"
 	exit 0
 }
 
@@ -86,9 +77,7 @@ for app_dir in "$data_root"/*/; do
 	app=${app##*/}
 	# The deploy name pattern. A leaf that matches nothing a deploy could
 	# have created is not an App and gets no row.
-	case $app in
-		'' | *[!a-z0-9.-]* | [-.]* | *[-.] | *..* | *.-* | *-.*) continue ;;
-	esac
+	app_name "$app" || continue
 
 	measure "$app_dir"
 	app_bytes=$measured_bytes
@@ -142,13 +131,4 @@ $append_row"
 	[ -z "$entry_rows" ] || append "$entry_rows"
 done
 
-header="schema	ajo.data.state/v1
-generated	$generated
-result	ready
-reason	"
-if [ -n "$rows" ]; then
-	publish "$state_path" "$header
-$rows"
-else
-	publish "$state_path" "$header"
-fi
+publish "$state_path" ajo.data.state/v1 ready '' "$rows"

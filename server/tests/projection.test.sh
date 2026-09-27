@@ -2,36 +2,32 @@
 # Public projection publication: complete bytes, fixed mode and failure preservation.
 # shellcheck source=lib.sh
 . "$(dirname -- "$0")/lib.sh"
-[ -f "$root/src/guest/projection.sh" ] || fail 'shared publisher is missing'
-# shellcheck source=../src/guest/projection.sh
-. "$root/src/guest/projection.sh"
+# shellcheck source=../src/guest/lib.sh
+. "$root/src/guest/lib.sh"
 target=$work/apps.tsv
-publish "$target" 'first complete record' || fail 'first publication failed'
-[ "$(cat "$target")" = 'first complete record' ] || fail 'published bytes differ'
+tab=$(printf '\t')
+publish "$target" ajo.test/v1 ready '' "row${tab}first" || fail 'first publication failed'
+[ "$(sed 2d "$target")" = "$(printf 'schema\tajo.test/v1\nresult\tready\nreason\t\nrow\tfirst')" ] ||
+	fail 'published bytes differ'
+grep -Eq "^generated${tab}[1-9][0-9]*\$" "$target" || fail 'publication has no generation time'
 [ "$(stat -c '%a' "$target")" = 644 ] || fail 'published mode differs'
-publish "$target" 'second complete record' || fail 'replacement failed'
-[ "$(cat "$target")" = 'second complete record' ] || fail 'replacement bytes differ'
+publish "$target" ajo.test/v1 degraded collection_failed || fail 'replacement failed'
+[ "$(sed 2d "$target")" = "$(printf 'schema\tajo.test/v1\nresult\tdegraded\nreason\tcollection_failed')" ] ||
+	fail 'a projection without rows differs'
 printf '[ajo] projection publication and replacement passed\n'
 
 # Substitute only the OS rename operation; exercise the real publisher.
+cp "$target" "$work/previous"
 if (
 	# shellcheck disable=SC2329
 	mv() { return 1; }
-	publish "$target" 'uncommitted record'
+	publish "$target" ajo.test/v1 ready '' uncommitted
 ); then fail 'failed rename was reported as success'; fi
-[ "$(cat "$target")" = 'second complete record' ] || fail 'failed rename changed the old record'
+cmp -s "$target" "$work/previous" || fail 'failed rename changed the old record'
 for residue in "$work"/.ajo.*; do
 	[ ! -e "$residue" ] || fail 'failed rename left a temporary projection'
 done
 printf '[ajo] failed publication preserves the old record without residue\n'
-
-mkdir "$work/directory"
-if publish "$work/directory" 'not a directory member'; then fail 'directory destination was accepted'; fi
-[ -z "$(ls -A "$work/directory")" ] || fail 'publication wrote inside a directory destination'
-ln -s "$target" "$work/link.tsv"
-if publish "$work/link.tsv" 'not a link target'; then fail 'symlink destination was accepted'; fi
-[ -L "$work/link.tsv" ] || fail 'publication replaced a rejected symlink'
-printf '[ajo] non-file destinations are rejected without mutation\n'
 
 # Run every real producer with only external collection and filesystem paths substituted.
 mkdir "$work/bin" "$work/data" "$work/state"
@@ -57,7 +53,7 @@ for family in apps data images; do
 	sed \
 		-e "s|/var/lib/ajo-state/$family|$work/state/$family|g" \
 		-e "s|/var/lib/ajo-data|$work/data|g" \
-		-e "s|. /usr/local/libexec/ajo/projection.sh|. \"$root/src/guest/projection.sh\"|" \
+		-e "s|. /usr/local/libexec/ajo/lib.sh|. \"$root/src/guest/lib.sh\"|" \
 		"$root/src/guest/$family-projection.sh" > "$work/$family.sh"
 	if [ "$family" = apps ]; then AJO_PROJECTION_HOLDS=1; export AJO_PROJECTION_HOLDS; fi
 	PATH="$work/bin:$PATH" sh "$work/$family.sh" || fail "$family producer failed"

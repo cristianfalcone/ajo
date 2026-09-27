@@ -78,6 +78,7 @@ chmod 0755 "$work/bb"
 sed -e "s|/var/lib/|$work/var/lib/|g" -e "s|/etc/|$work/etc/|g" \
 	-e "s|/usr/local/libexec/ajo|$work/lib|g" -e "s|/bin/busybox|$work/bb|g" \
 	"$root/src/guest/app-restore.sh" > "$work/app-restore"
+cp "$root/src/guest/lib.sh" "$work/lib/lib.sh"
 chmod 0755 "$work/app-restore"
 AJO_RESTORE_WORLD=$work
 export AJO_RESTORE_WORLD

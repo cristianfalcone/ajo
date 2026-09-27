@@ -56,6 +56,8 @@ grow_stdout_path=
 grow_stderr_path=
 grow_failure_reason=storage_growth_failed
 
+# shellcheck source=lib.sh
+. /usr/local/libexec/ajo/lib.sh || exit 1
 # shellcheck source=boot-record.sh
 . /usr/local/libexec/ajo/boot-record.sh || exit 1
 
@@ -182,20 +184,6 @@ read_instance_identifier() {
 	' "$identifier_path"
 }
 
-
-validate_hostname_file() {
-	validated_hostname_file=$1
-	validated_hostname_size=$(
-		/bin/busybox stat -c '%s' -- "$validated_hostname_file"
-	) || return 1
-	if [ "$validated_hostname_size" -lt 1 ] ||
-		[ "$validated_hostname_size" -gt "$IMDS_HOSTNAME_MAX_BYTES" ]
-	then
-		return 1
-	fi
-	read_valid_hostname "$validated_hostname_file" >/dev/null
-}
-
 validate_authorized_keys() {
 	validated_keys_path=$1
 	if [ ! -f "$validated_keys_path" ] || [ -L "$validated_keys_path" ]; then
@@ -292,18 +280,14 @@ render_acme_authority() {
 	acme_url=$2
 	acme_target=$3
 	acme_temp=$acme_target.ajo
-	if ! printf '%s\n' \
-		"authority $acme_authority {" \
-		"	api url \"$acme_url\"" \
-		"	account key \"/etc/acme/$acme_authority.pem\"" \
-		"}" \
-		"" \
-		"domain $applied_hostname {" \
-		"	domain key \"/etc/ssl/ajo/$applied_hostname.key\"" \
-		"	domain full chain certificate \"/etc/ssl/ajo/$applied_hostname.pem\"" \
-		"	challengedir \"/var/www/acme\"" \
-		"	sign with $acme_authority" \
-		"}" > "$acme_temp"
+	if ! {
+		printf '%s\n' \
+			"authority $acme_authority {" \
+			"	api url \"$acme_url\"" \
+			"	account key \"/etc/acme/$acme_authority.pem\"" \
+			"}"
+		acme_domain "$applied_hostname" "$acme_authority"
+	} > "$acme_temp"
 	then
 		/bin/busybox rm -f -- "$acme_temp"
 		return 1
@@ -370,38 +354,21 @@ render_ingress_site() {
 	domain_lock && domain_recover boot && domain_load || return 1
 	# Render the metadata-selected hostname and its public ACME challenge path.
 	# An absent App returns 503; unknown hosts remain rejected by the default vhost.
-	case $applied_hostname in
-		'' | unavailable) return 1 ;;
-		*[!a-z0-9.-]* | -* | *- | .* | *.) return 1 ;;
-	esac
-
 	ingress_site_temp=/etc/nginx/http.d/10-host.conf.ajo
-	if ! printf '%s\n' \
-		"server {" \
-		"	listen 80;" \
-		"	listen [::]:80;" \
-		"	server_name $applied_hostname;" \
-		"	limit_conn ajo_per_ip 32;" \
-		"	location /.well-known/acme-challenge/ {" \
-		"		alias /var/www/acme/;" \
-		"	}" \
-		"	location / {" \
-		"		proxy_pass http://127.0.0.1:8080;" \
-		"		proxy_http_version 1.1;" \
-		"		proxy_buffering off;" \
-		"		proxy_set_header Host \$host;" \
-		"		proxy_set_header X-Forwarded-For \$remote_addr;" \
-		"		proxy_set_header X-Forwarded-Proto \$scheme;" \
-		"		proxy_connect_timeout 5s;" \
-		"		proxy_read_timeout 30s;" \
-		"		proxy_intercept_errors on;" \
-		"		error_page 502 504 = @absent;" \
-		"		include /etc/nginx/ajo-admin-uploads.conf;" \
-		"	}" \
-		"	location @absent {" \
-		"		return 503;" \
-		"	}" \
-		"}" > "$ingress_site_temp"
+	if ! {
+		printf '%s\n' \
+			"server {" \
+			"	listen 80;" \
+			"	listen [::]:80;" \
+			"	server_name $applied_hostname;" \
+			"	limit_conn ajo_per_ip 32;" \
+			"	set \$ajo_app_cookie \$http_cookie;" \
+			"	location /.well-known/acme-challenge/ {" \
+			"		alias /var/www/acme/;" \
+			"	}"
+		proxy_location 8080
+		printf '}\n'
+	} > "$ingress_site_temp"
 	then
 		/bin/busybox rm -f -- "$ingress_site_temp"
 		return 1
@@ -1568,12 +1535,6 @@ atomic_write() {
 				return 1
 			}
 			;;
-		hostname)
-			validate_hostname_file "$atomic_temp" || {
-				discard_atomic_temps
-				return 1
-			}
-			;;
 		authorized_keys)
 			validate_authorized_keys "$atomic_temp" >/dev/null || {
 				discard_atomic_temps
@@ -1613,7 +1574,6 @@ atomic_write() {
 	[ "$published_digest" = "$atomic_digest" ] || return 1
 	case $atomic_kind in
 		machine_id) validate_machine_id "$atomic_target" ;;
-		hostname) validate_hostname_file "$atomic_target" ;;
 		authorized_keys) validate_authorized_keys "$atomic_target" >/dev/null ;;
 		receipt) validate_receipt "$atomic_target" ;;
 		state) validate_state "$atomic_target" ;;
@@ -1773,13 +1733,8 @@ fi
 host_key_fingerprint=$(host_fingerprint "$host_public_path") ||
 	degrade host_key_fingerprint_invalid
 
-if [ ! -f "$hostname_path" ] || [ -L "$hostname_path" ] ||
-	! validate_hostname_file "$hostname_path"
-then
+applied_hostname=$(/bin/busybox cat "$hostname_path") && [ -n "$applied_hostname" ] ||
 	degrade existing_hostname_invalid
-fi
-applied_hostname=$(read_valid_hostname "$hostname_path") ||
-	degrade existing_hostname_read_failed
 
 if ! prepare_metadata_work; then
 	degrade metadata_staging_failed
@@ -1831,7 +1786,9 @@ else
 	fi
 	degrade imds_hostname_fetch_exhausted
 fi
-if metadata_hostname=$(read_valid_hostname "$metadata_hostname_path"); then
+if metadata_hostname=$(/bin/busybox cat "$metadata_hostname_path") &&
+	valid_host "$metadata_hostname"
+then
 	applied_hostname=$metadata_hostname
 	if ! atomic_write hostname; then
 		degrade hostname_install_failed

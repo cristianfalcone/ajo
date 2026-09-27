@@ -1224,14 +1224,6 @@ configure_app_data_root() {
 }
 
 configure_apps_projection() {
-	projection_library=$mount_dir/usr/local/libexec/ajo/projection.sh
-	[ ! -L "$projection_library" ] || die 'guest projection library is a symlink'
-	cp "$repo_root/src/guest/projection.sh" "$projection_library" ||
-		die 'cannot install the guest projection library'
-	chown 0:0 "$projection_library" || die 'cannot own the guest projection library'
-	set_guest_file_mode "$projection_library" 0644
-	"$BUSYBOX" ash -n "$projection_library" || die 'guest projection library has invalid ash syntax'
-
 	# The apps projection is the read half of the admin channel: what podman
 	# runs, published where every tenant can read it -- the same pattern as
 	# the host.tsv projection, one directory deeper. It runs as ajo-ops from
@@ -2173,6 +2165,14 @@ configure_first_boot_identity() {
 	set_guest_directory_mode "$state_dir" 0755
 
 	first_boot_path=$first_boot_dir/first-boot
+	# Names, ports, projections and proxy blocks shared by every guest program.
+	guest_library=$first_boot_dir/lib.sh
+	[ ! -L "$guest_library" ] || die 'guest library is a symlink'
+	cp "$repo_root/src/guest/lib.sh" "$guest_library" ||
+		die 'cannot install guest source: lib.sh'
+	chown 0:0 "$guest_library" || die 'cannot own the guest library'
+	set_guest_file_mode "$guest_library" 0644
+	"$BUSYBOX" ash -n "$guest_library" || die 'guest library has invalid ash syntax'
 	boot_record_path=$first_boot_dir/boot-record.sh
 	[ ! -L "$boot_record_path" ] || die 'guest boot record module is a symlink'
 	cp "$repo_root/src/guest/boot-record.sh" "$boot_record_path" ||

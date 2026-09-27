@@ -5,14 +5,13 @@ cd /
 exec su -s /bin/ash ajo-ops <<'RESUME'
 set -eu
 umask 077
+. /usr/local/libexec/ajo/lib.sh
 exec 9> /var/lib/ajo-ops/deploy/lock
 flock 9
 /usr/local/libexec/ajo/app-deploy recover
 restart_apps=$(podman ps -a --filter restart-policy=always --format '{{.Names}}' 9>&-)
 for restart_app in $restart_apps; do
-	case $restart_app in
-		'' | *[!a-z0-9.-]* | [-.]* | *[-.] | *..* | *.-* | *-.*) exit 1 ;;
-	esac
+	app_name "$restart_app" || exit 1
 	if ! /usr/local/libexec/ajo/app-resume "$restart_app" 9>&- >/dev/null; then
 		printf '[ajo] [error] restart-apps: cannot resume %s inside its boundary\n' "$restart_app" >&2
 		exit 1

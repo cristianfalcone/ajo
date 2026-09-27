@@ -24,6 +24,8 @@ tab=$(printf '\t')
 
 [ -d "$ops_dir" ] || exit 1
 [ -d "$state_dir" ] || exit 1
+# shellcheck source=lib.sh
+. /usr/local/libexec/ajo/lib.sh
 
 # Created at first start, reused across restarts. 0666 is deliberate and
 # bounded: the directory is 0700 ajo-ops, so no other host uid reaches the
@@ -36,7 +38,7 @@ if [ ! -p "$fifo" ]; then
 		exit 1
 fi
 
-publish() {
+answer() {
 	result_temp=$(mktemp "$state_dir/.ajo.ops.XXXXXX") || return 1
 	if ! printf 'schema\tajo.ops.result/v1\ngenerated\t%s\nid\t%s\nverb\t%s\napp\t%s\nstatus\t%s\ndetail\t%s\n' \
 		"$(date -u +%s)" "$1" "$2" "$3" "$4" "$5" > "$result_temp" ||
@@ -93,60 +95,52 @@ handle() {
 	fi
 
 	[ "$schema" = 'ajo.ops.request/v1' ] || {
-		publish - - - refused schema_unknown
+		answer - - - refused schema_unknown
 		return 0
 	}
 	case $id in
 		'' | *[!A-Za-z0-9-]*)
-			publish - - - refused id_invalid
+			answer - - - refused id_invalid
 			return 0
 			;;
 	esac
 	[ "${#id}" -le 64 ] || {
-		publish - - - refused id_invalid
+		answer - - - refused id_invalid
 		return 0
 	}
 	case $verb in
 		start | stop | restart | remove | activate | update) ;;
 		*)
-			publish "$id" - - refused verb_unknown
+			answer "$id" - - refused verb_unknown
 			return 0
 			;;
 	esac
-	hold_name() {
-		case $1 in *.ajo-legacy-*) hold_suffix=${1##*.ajo-legacy-} ;; *) return 1 ;; esac
-		[ "${#hold_suffix}" -eq 32 ] || return 1
-		case $hold_suffix in *[!0-9a-f]*) return 1 ;; esac
+	app_admissible "$app" || {
+		answer "$id" "$verb" - refused app_invalid
+		return 0
 	}
-	hold_name "$app" && { publish "$id" "$verb" - refused app_invalid; return 0; }
-	case $app in
-		'' | *[!a-z0-9.-]* | [-.]* | *[-.] | *..* | *.-* | *-.*)
-			publish "$id" "$verb" - refused app_invalid
-			return 0
-			;;
-	esac
 	# Arity is part of the verb: activate is the one verb that carries an
 	# argument -- a minted version tag, held to exactly that shape (v + a
 	# no-leading-zero number) before it reaches app-deploy.
 	if [ "$verb" = activate ]; then
 		[ "$#" -eq 5 ] || {
-			publish "$id" "$verb" "$app" refused arg_missing
+			answer "$id" "$verb" "$app" refused arg_missing
 			return 0
 		}
 		arg_body=${arg#v}
 		case $arg_body in
 			'' | *[!0-9]* | 0*)
-				publish "$id" "$verb" "$app" refused arg_invalid
+				answer "$id" "$verb" "$app" refused arg_invalid
 				return 0
 				;;
 		esac
 		[ "$arg" != "$arg_body" ] || {
-			publish "$id" "$verb" "$app" refused arg_invalid
+			answer "$id" "$verb" "$app" refused arg_invalid
 			return 0
 		}
 	else
 		[ "$#" -eq 4 ] || {
-			publish "$id" "$verb" "$app" refused extra_fields
+			answer "$id" "$verb" "$app" refused extra_fields
 			return 0
 		}
 	fi
@@ -156,7 +150,7 @@ handle() {
 	/usr/local/libexec/ajo/app-deploy recover || return 1
 	if [ "$verb" = update ]; then
 		[ "$app" = host ] || {
-			publish "$id" "$verb" "$app" refused host_only
+			answer "$id" "$verb" "$app" refused host_only
 			return 0
 		}
 		# Package fetches ride the network. Bound the whole root operation to
@@ -167,13 +161,13 @@ handle() {
 		command_detail=$(printf '%s\n' "$command_output" | tail -n 1)
 		case $command_detail in
 			'' | *[!a-z0-9_.-]*)
-				publish "$id" "$verb" "$app" failed outcome_missing
+				answer "$id" "$verb" "$app" failed outcome_missing
 				;;
 			*)
 				if [ "$update_status" -eq 0 ]; then
-					publish "$id" "$verb" "$app" ok "$command_detail"
+					answer "$id" "$verb" "$app" ok "$command_detail"
 				else
-					publish "$id" "$verb" "$app" failed "$command_detail"
+					answer "$id" "$verb" "$app" failed "$command_detail"
 				fi
 				;;
 		esac
@@ -181,7 +175,7 @@ handle() {
 	fi
 
 	podman container exists "$app" 2>/dev/null || {
-		publish "$id" "$verb" "$app" refused container_unknown
+		answer "$id" "$verb" "$app" refused container_unknown
 		return 0
 	}
 
@@ -199,10 +193,10 @@ handle() {
 		set -- $(printf '%s\n' "$command_output" | tail -n 1)
 		set +f
 		case $* in
-			"app-deploy: succeeded ready $arg") publish "$id" "$verb" "$app" ok "$arg" ;;
-			'app-deploy: refused '?*) publish "$id" "$verb" "$app" refused "$3" ;;
-			'app-deploy: failed '?* | 'app-deploy: interrupted '?*) publish "$id" "$verb" "$app" failed "$3" ;;
-			*) publish "$id" "$verb" "$app" failed outcome_missing ;;
+			"app-deploy: succeeded ready $arg") answer "$id" "$verb" "$app" ok "$arg" ;;
+			'app-deploy: refused '?*) answer "$id" "$verb" "$app" refused "$3" ;;
+			'app-deploy: failed '?* | 'app-deploy: interrupted '?*) answer "$id" "$verb" "$app" failed "$3" ;;
+			*) answer "$id" "$verb" "$app" failed outcome_missing ;;
 		esac
 	else
 		# The restart policy is the durable record of the operator's intent
@@ -223,7 +217,7 @@ handle() {
 		fi
 		if [ "$start_intent_status" -ne 0 ]; then
 			command_detail=$(printf '%s' "$command_output" | tail -n 1 | tr -d '\t' | cut -c 1-160)
-			publish "$id" "$verb" "$app" failed "intent_exit_${start_intent_status} ${command_detail}"
+			answer "$id" "$verb" "$app" failed "intent_exit_${start_intent_status} ${command_detail}"
 		else
 			lifecycle_status=0
 			case $verb in
@@ -260,7 +254,7 @@ handle() {
 			esac
 			if [ "$lifecycle_status" -ne 0 ]; then
 				command_detail=$(printf '%s' "$command_output" | tail -n 1 | tr -d '\t' | cut -c 1-160)
-				publish "$id" "$verb" "$app" failed "exit_${lifecycle_status} ${command_detail}"
+				answer "$id" "$verb" "$app" failed "exit_${lifecycle_status} ${command_detail}"
 			else
 				intent_status=0
 				if [ "$verb" = stop ]; then
@@ -274,9 +268,9 @@ handle() {
 				fi
 				if [ "$intent_status" -ne 0 ]; then
 					command_detail=$(printf '%s' "$command_output" | tail -n 1 | tr -d '\t' | cut -c 1-160)
-					publish "$id" "$verb" "$app" failed "intent_exit_${intent_status} ${command_detail}"
+					answer "$id" "$verb" "$app" failed "intent_exit_${intent_status} ${command_detail}"
 				else
-					publish "$id" "$verb" "$app" ok ''
+					answer "$id" "$verb" "$app" ok ''
 				fi
 			fi
 		fi

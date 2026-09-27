@@ -16,9 +16,8 @@
 # stay the operator's to carry off the machine. Env files
 # (/var/lib/ajo-env) live outside the leaves and are never archived:
 # secrets return by the operator's hand, not from a backup.
-# Embedded awk/ash bodies expand in their own processes; cleanup is trap-owned,
-# and the root-owned runtime config deliberately is not in the source tree.
-# shellcheck disable=SC1091,SC2015,SC2016,SC2329
+# Embedded awk/ash bodies expand in their own processes; cleanup is trap-owned.
+# shellcheck disable=SC2015,SC2016,SC2329
 set -eu
 LC_ALL=C
 export LC_ALL
@@ -52,23 +51,13 @@ entries_file=
 archive_temp=
 frozen_app=
 
-# Rename-published like every projection; last-wins, readers never see a
-# torn file. Root writes it, the admin reads it through /ajo/state.
-publish() {
-	/bin/busybox mkdir -p "$backup_state_dir" || return 1
-	backup_temp=$backup_state_dir/.last.tsv.$$
-	{
-		printf 'schema\tajo.backup.state/v1\n'
-		printf 'generated\t%s\n' "$(/bin/busybox date +%s)"
-		printf 'result\t%s\n' "$1"
-		printf 'reason\t%s\n' "$2"
-		/bin/busybox cat "$rows_file"
-	} > "$backup_temp" &&
-		/bin/busybox chmod 0644 "$backup_temp" &&
-		/bin/busybox mv -f -- "$backup_temp" "$backup_state_dir/last.tsv" || {
-		/bin/busybox rm -f -- "$backup_temp"
-		return 1
-	}
+# shellcheck source=lib.sh
+. /usr/local/libexec/ajo/lib.sh
+
+# Every run publishes its outcome; root writes it, the admin reads it through /ajo/state.
+outcome() {
+	outcome_rows=$(/bin/busybox cat "$rows_file") || return 1
+	publish "$backup_state_dir/last.tsv" ajo.backup.state/v1 "$1" "$2" "$outcome_rows"
 }
 
 row() {
@@ -212,7 +201,7 @@ entries_file=$(/bin/busybox mktemp) || exit 1
 lock_deploy() {
 	command exec 9> "$deploy_lock" && /bin/busybox flock 9 && return 0
 	printf '[ajo] [error] backup-apps: cannot take the deployment lock\n' >&2
-	publish failed deploy_lock_failed
+	outcome failed deploy_lock_failed
 	exit 1
 }
 
@@ -230,7 +219,7 @@ for partial_dir in "$backup_root"/*; do
 		printf '[ajo] [error] backup-apps: cannot remove the stale partial %s\n' \
 			"$partial" >&2
 		exec 9>&-
-		publish failed partial_cleanup_failed
+		outcome failed partial_cleanup_failed
 		exit 1
 	done
 done
@@ -238,7 +227,7 @@ exec 9>&-
 
 if ! "$boundary" floor backup; then
 	printf '[ajo] [error] backup-apps: host storage reserve is unavailable\n' >&2
-	publish failed host_floor_low
+	outcome failed host_floor_low
 	exit 1
 fi
 
@@ -274,10 +263,10 @@ measure_leaf() {
 	case $entries in '' | *[!0-9]*) return 1 ;; esac
 }
 
-[ -d "$data_root" ] || { publish failed no_data_root; exit 1; }
+[ -d "$data_root" ] || { outcome failed no_data_root; exit 1; }
 if ! prepare_archive_cgroup; then
 	printf '[ajo] [error] backup-apps: cannot constrain the backup worker\n' >&2
-	publish failed worker_cgroup_failed
+	outcome failed worker_cgroup_failed
 	exit 1
 fi
 
@@ -297,13 +286,12 @@ backup_leaf() {
 	# operator. A failed listing is a failed SWEEP: a running App would be
 	# tarred live because nothing said to freeze it -- never an empty list
 	# mistaken for an idle host.
-	running=$(/bin/busybox su -s /bin/ash ajo-ops -c \
-		"podman ps --format '{{.Names}}'" 9>&- 2>/dev/null) || {
+	running=$(operator_containers 2>/dev/null) || {
 		printf '[ajo] [error] backup-apps: cannot list containers through the operator\n' >&2
-		publish failed operator_listing_failed
+		outcome failed operator_listing_failed
 		exit 1
 	}
-	if printf '%s\n' "$running" | /bin/busybox grep -Fqx "$app"; then
+	if printf '%s\n' "$running" | /bin/busybox awk -v app="$app" '$2 == app { found = 1 } END { exit !found }'; then
 		if ! freeze "$app"; then
 			# Running but not freezable means the synchronous launch boundary
 			# drifted. This leaf waits rather than get a torn copy.
@@ -385,7 +373,7 @@ thaw_leaf() {
 	release_freeze "$app" && return 0
 	printf '[ajo] [error] backup-apps: %s did not thaw\n' "$app" >&2
 	row "$app" "$taken" 0 - failed
-	publish failed thaw_failed
+	outcome failed thaw_failed
 	exit 1
 }
 
@@ -393,9 +381,7 @@ sweep_failed=
 for leaf in "$data_root"/*; do
 	[ -d "$leaf" ] || continue
 	app=${leaf##*/}
-	case $app in
-		'' | *[!a-z0-9.-]* | [-.]* | *[-.] | *..* | *.-* | *-.*) continue ;;
-	esac
+	app_name "$app" || continue
 	lock_deploy
 	# Measured under the lock, right before this leaf writes: another holder
 	# may have written while this sweep waited.
@@ -418,13 +404,13 @@ for leaf in "$data_root"/*; do
 done
 if ! stop_workers || ! /bin/busybox rmdir "$archive_cgroup"; then
 	printf '[ajo] [error] backup-apps: cannot retire the backup worker cgroup\n' >&2
-	publish failed worker_cleanup_failed
+	outcome failed worker_cleanup_failed
 	exit 1
 fi
 archive_cgroup=
 if [ -n "$sweep_failed" ]; then
-	publish failed leaf_backup_failed
+	outcome failed leaf_backup_failed
 	exit 1
 fi
-publish ok '' || exit 1
+outcome ok '' || exit 1
 exit 0

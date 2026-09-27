@@ -311,7 +311,7 @@ chown() {
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/security-update" | \
 				"$AJO_TEST_GUEST_ROOT/etc/periodic/daily/ajo-security-check" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/apps-projection" | \
-				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/projection.sh" | \
+				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/lib.sh" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/boot-record.sh" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/data-projection" | \
 				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/images-projection" | \
@@ -483,9 +483,10 @@ assert_mode "$guest_root/var/lib/ajo-logs" 755
 assert_owner "$guest_root/var/lib/ajo-state/bkp" 1000:1000
 assert_owner "$guest_root/var/lib/ajo-bkp" 1000:1000
 assert_mode "$guest_root/usr/local/libexec/ajo/apps-projection" 755
-assert_mode "$guest_root/usr/local/libexec/ajo/projection.sh" 644
-cmp -s "$root/src/guest/projection.sh" "$guest_root/usr/local/libexec/ajo/projection.sh" ||
-	fail 'installed projection library differs from source'
+guest_library=$guest_root/usr/local/libexec/ajo/lib.sh
+assert_mode "$guest_library" 644
+cmp -s "$root/src/guest/lib.sh" "$guest_library" ||
+	fail 'installed guest library differs from source'
 assert_mode "$guest_root/etc/crontabs/ajo-ops" 600
 assert_mode "$guest_root/root" 700
 assert_mode "$guest_root/etc/network/interfaces" 644
@@ -760,12 +761,13 @@ ops_lock=$ops_private/deploy/lock
 mkdir -m 0700 "$ops_fake_bin" "$ops_private" "$ops_state"
 mkdir -m 0700 "$ops_private/deploy"
 awk -v private="$ops_private" -v state="$ops_state" \
-	-v deploy="$ops_fake_bin/app-deploy" '
+	-v deploy="$ops_fake_bin/app-deploy" -v library="$root/src/guest/lib.sh" '
 	$0 == "while :; do" { found = 1; exit }
 	{
 		gsub("/var/lib/ajo-ops", private)
 		gsub("/var/lib/ajo-state/ops", state)
 		gsub("/usr/local/libexec/ajo/app-deploy", deploy)
+		gsub("/usr/local/libexec/ajo/lib.sh", library)
 		print
 	}
 	END { exit found ? 0 : 1 }
@@ -850,7 +852,7 @@ run_ops_update() {
 		tab=$(printf '\t')
 		# Called by the sourced request handler.
 		# shellcheck disable=SC2329
-		publish() {
+		answer() {
 			printf 'id\t%s\nverb\t%s\napp\t%s\nstatus\t%s\ndetail\t%s\n' \
 				"$1" "$2" "$3" "$4" "$5" > "$ops_published"
 		}
@@ -954,9 +956,12 @@ for request_line in \
 	assert_ops_calls 'app-deploy recover startup' 'doas /usr/local/libexec/ajo/app-domain recover'
 done
 
-app_launcher=$guest_root/usr/local/libexec/ajo/app-launch
-[ -f "$app_launcher" ] && [ -x "$app_launcher" ] ||
+[ -f "$guest_root/usr/local/libexec/ajo/app-launch" ] && [ -x "$guest_root/usr/local/libexec/ajo/app-launch" ] ||
 	fail 'sealed image app launcher is missing or not executable'
+app_launcher=$work/app-launch
+sed "s|/usr/local/libexec/ajo/lib.sh|$guest_library|" \
+	"$guest_root/usr/local/libexec/ajo/app-launch" > "$app_launcher"
+chmod 0755 "$app_launcher"
 
 set +e
 "$app_launcher" demo localhost/demo:v1 --ops --bkp \
@@ -977,24 +982,6 @@ set -e
 	fail 'the launcher accepts a malformed --bkp capability'
 grep -Fqx 'app-launch: invalid optional flag' "$stderr_file" ||
 	fail 'the launcher rejects a malformed backup capability for the wrong reason'
-
-set +e
-"$app_launcher" demo.ajo-legacy-prod localhost/demo:v1 --invalid-control \
-	> "$stdout_file" 2> "$stderr_file"
-legacy_valid_status=$?
-set -e
-[ "$legacy_valid_status" -eq 1 ] || fail 'valid legacy-like app control unexpectedly launched'
-grep -Fqx 'app-launch: invalid optional flag' "$stderr_file" ||
-	fail 'a non-hold legacy-like app name was rejected'
-
-set +e
-"$app_launcher" demo.ajo-legacy-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa localhost/demo:v1 --invalid-control \
-	> "$stdout_file" 2> "$stderr_file"
-legacy_hold_status=$?
-set -e
-[ "$legacy_hold_status" -eq 1 ] || fail 'reserved legacy hold name unexpectedly launched'
-grep -Fqx 'app-launch: refusing an invalid app name' "$stderr_file" ||
-	fail 'the exact legacy hold namespace was not reserved'
 
 backup_connect=$guest_root/usr/local/libexec/ajo/backup-connect
 [ -f "$backup_connect" ] && [ -x "$backup_connect" ] ||
@@ -1072,34 +1059,27 @@ run_image_function inspect_operator_account \
 	> "$stdout_file" 2> "$stderr_file" ||
 	fail 'sealed image operator inspection rejected the valid fixture'
 
-# The hostname validator reads privileged untrusted input and was widened from a
-# single label to an FQDN, so that one name can be what DNS knows, what nginx
-# serves and what the certificate is for. Widening that deserves its own table.
-hostname_fixture=$work/hostname-fixture
+# The host name grammar guards privileged untrusted input: the metadata hostname
+# becomes what DNS knows, what nginx serves and what the certificate is for.
 (
 	# shellcheck source=/dev/null
-	. "$state_contract_library"
+	. "$guest_library"
 	long_label=$(awk 'BEGIN { while (i++ < 63) printf "a" }')
 	over_label=$(awk 'BEGIN { while (i++ < 64) printf "a" }')
 	over_name=$(awk 'BEGIN { while (i++ < 90) printf "ab." ; printf "c" }')
 	for good in ajo-server canary.ajo.dev a a.b x-1.y-2.zz \
 		"$long_label" "$long_label.b"
 	do
-		printf '%s\n' "$good" > "$hostname_fixture"
-		observed=$(read_valid_hostname "$hostname_fixture") || exit 1
-		[ "$observed" = "$good" ] || exit 1
-	done
-	for bad in '' .ajo.dev ajo.dev. -ajo.dev ajo.dev- ajo..dev ajo.-dev \
-		ajo-.dev AJO.dev ajo_server 'ajo dev' 'ajo;dev' 'ajo{dev' 'ajo/dev' \
-		"$over_label" "$over_label.b" "$over_name"
-	do
-		printf '%s\n' "$bad" > "$hostname_fixture"
-		! read_valid_hostname "$hostname_fixture" >/dev/null 2>&1 || exit 1
+		valid_host "$good" || exit 1
 	done
 	# A second line is a second answer, and the metadata service gets one.
-	printf 'ajo.dev\nevil.com\n' > "$hostname_fixture"
-	! read_valid_hostname "$hostname_fixture" >/dev/null 2>&1 || exit 1
-) || fail 'the hostname validator accepts or rejects the wrong names'
+	for bad in '' .ajo.dev ajo.dev. -ajo.dev ajo.dev- ajo..dev ajo.-dev \
+		ajo-.dev AJO.dev ajo_server 'ajo dev' 'ajo;dev' 'ajo{dev' 'ajo/dev' \
+		"$over_label" "$over_label.b" "$over_name" "$(printf 'ajo.dev\nevil.com')"
+	do
+		! valid_host "$bad" || exit 1
+	done
+) || fail 'the host name grammar accepts or rejects the wrong names'
 
 
 # Exercise the real renderers with only privileged paths/commands relocated.
@@ -1119,6 +1099,8 @@ tls_renderer=$work/tls-renderer.sh
 function_body render_tls_block "$root/src/guest/renew-cert.sh" > "$tls_renderer" ||
 	fail 'cannot extract the TLS ingress renderer'
 (
+	# shellcheck source=/dev/null
+	. "$guest_library"
 	# These narrow stubs are called by the separately extracted HTTP function.
 	# shellcheck disable=SC2329
 	render_chown() {

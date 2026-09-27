@@ -14,25 +14,13 @@ set -eu
 LC_ALL=C
 export LC_ALL
 
-hold_name() {
-	case $1 in
-		*.ajo-legacy-*) hold_suffix=${1##*.ajo-legacy-} ;;
-		*) return 1 ;;
-	esac
-	[ "${#hold_suffix}" -eq 32 ] || return 1
-	case $hold_suffix in *[!0-9a-f]*) return 1 ;; esac
-}
+# shellcheck source=lib.sh
+. /usr/local/libexec/ajo/lib.sh
 
 app=${1:?usage: app-launch <app> <image-ref> [--ops | --bkp] [--unverified]}
 image=${2:?usage: app-launch <app> <image-ref> [--ops | --bkp] [--unverified]}
 
-hold_name "$app" && { printf 'app-launch: refusing an invalid app name\n' >&2; exit 1; }
-case $app in
-	'' | *[!a-z0-9.-]* | [-.]* | *[-.] | *..* | *.-* | *-.*)
-		printf 'app-launch: refusing an invalid app name\n' >&2
-		exit 1
-		;;
-esac
+app_name "$app" || { printf 'app-launch: refusing an invalid app name\n' >&2; exit 1; }
 case $image in
 	'' | *[!A-Za-z0-9:/._@-]*)
 		printf 'app-launch: refusing an invalid image reference\n' >&2
@@ -148,16 +136,10 @@ esac
 # container someone else's port. Inside the container every App listens on
 # 8080; the claimed port is the host-side face of it. No claim, no launch:
 # deploy claims before it ever calls here.
-port=$(awk -F '\t' -v app="$app" \
-	'$1 == "port" && $2 == app { print $3 }' \
-	/var/lib/ajo-state/ports/ports.tsv 2>/dev/null) || port=
-case $port in
-	80[8-9][0-9]) ;;
-	*)
-		printf 'app-launch: no claimed port for %s\n' "$app" >&2
-		exit 1
-		;;
-esac
+port=$(port_of "$app" 2>/dev/null) || {
+	printf 'app-launch: no claimed port for %s\n' "$app" >&2
+	exit 1
+}
 
 # Root places this one-shot launcher inside the bounded App parent before
 # podman can execute tenant code. The explicit OCI parent independently makes

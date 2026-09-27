@@ -9,7 +9,7 @@ resource_config=$root/src/guest/resource-limits.conf
 
 # Only the extracted library redirects OS commands into private fixtures.
 awk '
-	/^valid_app\(\) / { copying = 1 }
+	/^read_claimed_port\(\) / { copying = 1 }
 	/^verb=/ { exit }
 	copying { print }
 ' "$subject" > "$work/functions.raw"
@@ -92,6 +92,8 @@ new_case() {
 	printf 'max 100000\n' > "$import_cgroup/cpu.max"
 	printf 'max\n' > "$import_cgroup/pids.max"
 	printf '0::/outside\n' > "$test_case/outside"
+	# shellcheck source=../src/guest/lib.sh
+	. "$root/src/guest/lib.sh"
 	# shellcheck disable=SC1090,SC1091
 	. "$work/functions.sh"
 	# shellcheck disable=SC1090

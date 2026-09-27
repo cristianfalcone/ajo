@@ -70,12 +70,13 @@ chmod 0755 "$work/var/lib/ajo-ops/domains/results" "$work/var/lib/ajo-state/doma
 for cmd in busybox podman nginx acme-client; do ln -s "$work/mock" "$work/bin/$cmd"; done
 ln -s "$work/mock" "$work/lib/port-release"
 PATH=$work/bin:$PATH; export PATH
-for program in domain app-domain app-vhost renew-cert preview-sweep; do
+# Programs source lib.sh by that name; the others drop their extension.
+for program in lib.sh domain app-domain app-vhost renew-cert preview-sweep; do
 	sed -e "s|/var/lib/|$work/var/lib/|g" -e "s|/etc/|$work/etc/|g" \
 		-e "s|/run/ajo-|$work/run/ajo-|g" -e "s|/usr/local/libexec/ajo|$work/lib|g" \
 		-e "s|/bin/busybox|$work/bin/busybox|g" -e "s|/usr/sbin/nginx|$work/bin/nginx|g" \
 		-e "s|/usr/bin/acme-client|$work/bin/acme-client|g" \
-		"$subject/$program.sh" > "$work/lib/$program"
+		"$subject/${program%.sh}.sh" > "$work/lib/$program"
 	chmod 0755 "$work/lib/$program"
 done
 printf 'panel.test\n' > "$work/etc/hostname"

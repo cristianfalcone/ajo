@@ -11,23 +11,11 @@ snapshots=/var/lib/ajo-ops/deploy/env
 journals=/var/lib/ajo-ops/deploy/journals
 environments=/var/lib/ajo-env
 
+# shellcheck source=lib.sh
+. /usr/local/libexec/ajo/lib.sh
+
 fail() { printf 'app-env: invalid or unavailable private configuration\n' >&2; exit 1; }
-hold_name() {
-	case $1 in
-		*.ajo-legacy-*) hold_suffix=${1##*.ajo-legacy-} ;;
-		*) return 1 ;;
-	esac
-	[ "${#hold_suffix}" -eq 32 ] || return 1
-	case $hold_suffix in *[!0-9a-f]*) return 1 ;; esac
-}
 hex() { case $1 in '' | *[!0-9a-f]*) return 1 ;; esac; [ "${#1}" -eq 32 ]; }
-name() {
-	case $1 in '' | *[!a-z0-9.-]* | [-.]* | *[-.] | *..* | *.-* | *-.*) return 1 ;; esac
-	hold_name "$1" && return 1
-	case ${1#*.} in *.*) return 1 ;; esac
-	first=${1%%.*}; last=${1##*.}
-	[ "${#first}" -le 32 ] && [ "${#last}" -le 32 ]
-}
 private() {
 	[ -f "$1" ] && [ ! -L "$1" ] &&
 		[ "$(stat -c %u:%g:%a:%h "$1")" = 1000:1000:600:1 ] &&
@@ -190,13 +178,13 @@ verb=${1-}
 case $verb in
 	sweep) [ "$#" -eq 1 ] || fail; app=; id= ;;
 	revision | project)
-		if [ "$#" -ne 2 ] || ! name "$2"; then fail; fi
+		if [ "$#" -ne 2 ] || ! app_name "$2"; then fail; fi
 		app=$2; id=
 		;;
 	prepare | check | install | restore | verify | restored | applied | publish | discard | deadline | legacy)
 		if [ "$verb" = prepare ]; then [ "$#" -eq 4 ] || fail; else [ "$#" -eq 3 ] || fail; fi
 		id=$2; app=$3
-		if ! hex "$id" || ! name "$app"; then fail; fi
+		if ! hex "$id" || ! app_name "$app"; then fail; fi
 		;;
 	*) fail ;;
 esac

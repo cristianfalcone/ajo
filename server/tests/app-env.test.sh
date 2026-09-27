@@ -57,11 +57,13 @@ MOCK
 chmod 0755 "$work/mock"
 new_case() {
 	world=$work/$1
-	mkdir -p "$world/bin" "$world/var/lib/ajo-ops/deploy/journals" "$world/var/lib/ajo-ops/deploy/env" \
+	mkdir -p "$world/bin" "$world/lib" "$world/var/lib/ajo-ops/deploy/journals" "$world/var/lib/ajo-ops/deploy/env" \
 		"$world/var/lib/ajo-env" "$world/var/lib/ajo-ops/config/private" \
 		"$world/var/lib/ajo-ops/config/requests" "$world/var/lib/ajo-ops/config/views" "$world/var/lib/ajo-ops/config/results"
 	for command in id date stat sync jq podman; do ln -s "$work/mock" "$world/bin/$command"; done
-	sed "s|/var/lib/ajo-|$world/var/lib/ajo-|g" "$subject" > "$world/helper"
+	sed -e "s|/var/lib/ajo-|$world/var/lib/ajo-|g" -e "s|/usr/local/libexec/ajo|$world/lib|g" \
+		"$subject" > "$world/helper"
+	cp "$root/src/guest/lib.sh" "$world/lib/lib.sh"
 	chmod 0755 "$world/helper"
 	AJO_ENV_WORLD=$world
 	export AJO_ENV_WORLD

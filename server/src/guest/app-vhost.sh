@@ -7,6 +7,8 @@
 set -eu
 LC_ALL=C
 export LC_ALL
+# shellcheck source=lib.sh
+. /usr/local/libexec/ajo/lib.sh
 # shellcheck source=domain.sh
 . /usr/local/libexec/ajo/domain
 umask 077
@@ -17,12 +19,10 @@ domain_lock || exit 1
 app=${1:?usage: app-vhost <app> <port>}
 port=${2:?usage: app-vhost <app> <port>}
 
-case $app in
-	'' | *[!a-z0-9.-]* | [-.]* | *[-.] | *..* | *.-* | *-.*)
-		printf 'app-vhost: invalid app name\n' >&2
-		exit 1
-		;;
-esac
+app_name "$app" || {
+	printf 'app-vhost: invalid app name\n' >&2
+	exit 1
+}
 case $port in
 	80[8-9][0-9]) ;;
 	*)
@@ -31,14 +31,11 @@ case $port in
 		;;
 esac
 
-host_name=$(/bin/busybox cat /etc/hostname 2>/dev/null) || host_name=
-case $host_name in
-	'' | *[!a-z0-9.-]* | [-.]* | *[-.])
-		printf 'app-vhost: the host has no valid name\n' >&2
-		exit 1
-		;;
-esac
-app_name=$app.$host_name
+host_name=$(/bin/busybox cat /etc/hostname) && [ -n "$host_name" ] || {
+	printf 'app-vhost: the host has no name\n' >&2
+	exit 1
+}
+server_name=$app.$host_name
 vhost_path=/etc/nginx/http.d/30-app-$app.conf
 case $# in
 	2) ;;
@@ -47,8 +44,8 @@ case $# in
 		printf '%s' "$domain_state" | jq -e --arg app "$app" --arg name "$3" \
 			'.entries[] | select(.app == $app and .name == $name and .verified)' >/dev/null || exit 1
 		domain_target "$app" && [ "$domain_port" = "$port" ] && domain_origin "$app" "$3" || exit 1
-		app_name=$3
-		vhost_path=$(domain_vhost "$app_name") || exit 1
+		server_name=$3
+		vhost_path=$(domain_vhost "$server_name") || exit 1
 		;;
 	*) exit 2 ;;
 esac
@@ -58,10 +55,10 @@ esac
 # request. The guard file holds the secret, 0600 under root's own tree --
 # a tenant reading a sibling's secret would be a private preview that is
 # not -- and every deploy mints a fresh link: rotation is the revocation.
-guard_path=/etc/nginx/ajo-guards/$app_name.conf
+guard_path=/etc/nginx/ajo-guards/$server_name.conf
 # Staged and previous copies stay outside the `<name>.conf*` include glob.
-guard_new=/etc/nginx/ajo-guards/.$app_name.new
-guard_old=/etc/nginx/ajo-guards/.$app_name.old
+guard_new=/etc/nginx/ajo-guards/.$server_name.new
+guard_old=/etc/nginx/ajo-guards/.$server_name.old
 preview=
 case $app in
 	staging.*) ;;
@@ -108,34 +105,21 @@ fi
 vhost_new=$vhost_path.ajo
 vhost_old=$vhost_path.old
 
-printf '%s\n' \
-	"server {" \
-	"	listen 80;" \
-	"	listen [::]:80;" \
-	"	server_name $app_name;" \
-	"	limit_conn ajo_per_ip 256;" \
-	"	set \$ajo_app_cookie \$http_cookie;" \
-	"	include /etc/nginx/ajo-guards/$app_name.conf*;" \
-	"	location /.well-known/acme-challenge/ {" \
-	"		alias /var/www/acme/;" \
-	"	}" \
-	"	location / {" \
-	"		proxy_pass http://127.0.0.1:$port;" \
-	"		proxy_http_version 1.1;" \
-	"		proxy_buffering off;" \
-	"		proxy_set_header Host \$host;" \
-	"		proxy_set_header Cookie \$ajo_app_cookie;" \
-	"		proxy_set_header X-Forwarded-For \$remote_addr;" \
-	"		proxy_set_header X-Forwarded-Proto \$scheme;" \
-	"		proxy_connect_timeout 5s;" \
-	"		proxy_read_timeout 30s;" \
-	"		proxy_intercept_errors on;" \
-	"		error_page 502 504 = @absent;" \
-	"	}" \
-	"	location @absent {" \
-	"		return 503;" \
-	"	}" \
-	"}" > "$vhost_new" || {
+{
+	printf '%s\n' \
+		"server {" \
+		"	listen 80;" \
+		"	listen [::]:80;" \
+		"	server_name $server_name;" \
+		"	limit_conn ajo_per_ip 256;" \
+		"	set \$ajo_app_cookie \$http_cookie;" \
+		"	include /etc/nginx/ajo-guards/$server_name.conf*;" \
+		"	location /.well-known/acme-challenge/ {" \
+		"		alias /var/www/acme/;" \
+		"	}"
+	proxy_location "$port"
+	printf '}\n'
+} > "$vhost_new" || {
 	rm -f -- "$vhost_new" "$guard_new"
 	printf 'app-vhost: cannot write the candidate\n' >&2
 	exit 1
@@ -167,11 +151,11 @@ mv -f -- "$vhost_new" "$vhost_path" || restore 'cannot publish the block'
 nginx -t 8>&- 9>&- >/dev/null 2>&1 || restore 'the rendered block does not validate'
 nginx -s reload 8>&- 9>&- || restore 'nginx did not reload'
 rm -f -- "$vhost_old" "$guard_old"
-printf 'app-vhost: %s -> 127.0.0.1:%s\n' "$app_name" "$port"
+printf 'app-vhost: %s -> 127.0.0.1:%s\n' "$server_name" "$port"
 # The link crosses stdout exactly once, on its way to the person deploying:
 # nothing on the host keeps it outside the 0600 guard file.
 [ -z "$preview" ] ||
-	printf 'preview-link: https://%s/?preview=%s\n' "$app_name" "$secret"
+	printf 'preview-link: https://%s/?preview=%s\n' "$server_name" "$secret"
 
 # Publish an origin change immediately after a deployment replaces its App.
 domain_load && domain_project || true

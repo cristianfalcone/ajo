@@ -4,6 +4,8 @@ set -u
 umask 077
 LC_ALL=C
 export LC_ALL
+# shellcheck source=lib.sh
+. /usr/local/libexec/ajo/lib.sh
 # shellcheck source=domain.sh
 . /usr/local/libexec/ajo/domain
 
@@ -27,8 +29,7 @@ case ${1-}:$# in
 	origins:2)
 		# Launcher names include staging and private previews. Each directory
 		# stays below the fixed root and contains only public allowed origins.
-		case $2 in '' | *[!a-z0-9.-]* | [-.]* | *[-.] | *..* | *.-* | *-.*) exit 2 ;; esac
-		[ "${#2}" -le 65 ] || exit 2
+		app_name "$2" || exit 2
 		domain_lock && [ ! -e "$domain_transaction" ] && domain_load && domain_current &&
 			domain_origins_store "$2" || exit 1
 		jq -er '.origins[0]' "$domain_origins_root/$2/origins.json"
@@ -36,8 +37,7 @@ case ${1-}:$# in
 		;;
 	verify:2 | verify:3)
 		# Launcher identities also include admin, staging and dotted previews.
-		case $2 in '' | *[!a-z0-9.-]* | [-.]* | *[-.] | *..* | *.-* | *-.*) exit 2 ;; esac
-		[ "${#2}" -le 65 ] || exit 2
+		app_name "$2" || exit 2
 		[ "$#" -eq 2 ] || [ "$3" = --wait ] || exit 2
 		# Callers serialize replacement; this read-only check takes only the
 		# ingress lock, preserving the deployment-to-ingress lock order.

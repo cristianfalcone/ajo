@@ -67,13 +67,17 @@ Start with [first-boot.sh](../src/guest/first-boot.sh) for host identity, metada
 and storage growth; [app-boundary.sh](../src/guest/app-boundary.sh) for containment;
 and [ops-agent.sh](../src/guest/ops-agent.sh) for typed operations. Launch, TLS,
 security, backup and projection programs are adjacent files.
-The boot hostname and public-state codecs live in [boot-record.sh](../src/guest/boot-record.sh),
+The boot public-state codecs live in [boot-record.sh](../src/guest/boot-record.sh),
 which the boot program and its contract tests both source directly.
 
-The apps/data/images publishers share [projection.sh](../src/guest/projection.sh).
-Its publish function takes a destination and complete record, preserves the old
-record on failure and removes only its own temporary. Callers retain their
-single-writer locks and collection-specific schemas.
+Guest programs source [lib.sh](../src/guest/lib.sh) for the App name grammar
+and admission rules, the host name grammar, claimed ports, projection
+publication, proxy and certificate blocks and the operator container listing.
+Names are admitted where they enter (the FIFO, app-deploy, the metadata hostname
+and a requested domain), and every helper checks the grammar again before a name
+becomes a path or a mount. /etc/hostname is read as written: only first boot
+writes it, after validation. Publishers keep their single-writer locks and
+collection-specific schemas.
 
 ## Boot and deployment
 

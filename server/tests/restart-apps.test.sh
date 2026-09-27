@@ -47,6 +47,7 @@ for command in su podman; do ln -s "$work/mock" "$work/bin/$command"; done
 for command in app-deploy app-resume app-env; do ln -s "$work/mock" "$work/lib/$command"; done
 sed -e "s|/var/lib/ajo-ops/deploy|$work/state|g" -e "s|/usr/local/libexec/ajo|$work/lib|g" \
 	"$root/src/guest/restart-apps.sh" > "$work/boot"
+cp "$root/src/guest/lib.sh" "$work/lib/lib.sh"
 AJO_RESTART_WORLD=$work
 export AJO_RESTART_WORLD
 PATH=$work/bin:$PATH

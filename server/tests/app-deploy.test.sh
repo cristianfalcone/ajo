@@ -330,6 +330,7 @@ new_case() {
 		-e "s|/usr/local/libexec/ajo|$world/lib|g" \
 		-e "s|/tmp/ajo-ssh-deploy-|$world/tmp/ajo-ssh-deploy-|g" \
 		"$subject" > "$world/app-deploy"
+	sed -e "s|/var/lib/|$world/var/lib/|g" "$root/src/guest/lib.sh" > "$world/lib/lib.sh"
 	chmod 0755 "$world/app-deploy"
 	printf 'panel.test\n' > "$world/etc/hostname"
 	printf '8081\n' > "$world/port"
@@ -410,6 +411,19 @@ cp "$journal" "$world/bound.json"
 invoke upload "$ID" other 524288 "$DIGEST" "$((NOW + 120))"
 failure 'foreign replay tuple accepted'
 cmp -s "$journal" "$world/bound.json" || fail 'foreign replay rewrote binding'
+
+new_case inadmissible
+long=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+for name in "demo.ajo-legacy-$ID" a.staging.demo "$long" "staging.$long"; do
+	for mode in upload config; do
+		if [ "$mode" = upload ]; then invoke upload "$ID" "$name" 524288 "$DIGEST" "$((NOW + 120))"
+		else invoke config "$ID" "$name"; fi
+		failure "inadmissible $mode request for $name accepted"
+		grep -q 'invalid request identity' "$world/err" || fail "inadmissible $mode request for $name was not refused by identity"
+	done
+done
+[ -z "$(ls -A "$world/var/lib/ajo-ops/deploy/journals")" ] || fail 'inadmissible request wrote a journal'
+! grep -Eq '^(podman|port-claim) ' "$world/calls" || fail 'inadmissible request reached Podman or port-claim'
 
 new_case expired
 invoke upload "$ID" demo 524288 "$DIGEST" "$((NOW - 1))"

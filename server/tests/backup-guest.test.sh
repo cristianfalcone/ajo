@@ -7,7 +7,8 @@ children=
 teardown() { for child in $children; do kill "$child" 2>/dev/null || true; done; }
 mkdir -p "$work/bin" "$work/lib" "$work/var/ajo-ops/deploy" "$work/var/ajo-data" \
 	"$work/var/ajo-backups" "$work/var/ajo-env" "$work/var/ajo-bkp" \
-	"$work/var/ajo-state/bkp" "$work/cgroup/ajo"
+	"$work/var/ajo-state/bkp" "$work/var/ajo-state/contain" "$work/var/ajo-state/backup" \
+	"$work/cgroup/ajo"
 cat > "$work/mock" <<'MOCK'
 #!/bin/sh
 set -eu
@@ -58,17 +59,14 @@ case ${0##*/} in
 		case $* in
 			'ps --no-trunc --format {{.ID}} {{.Names}}')
 				[ ! -e "$world/listing-fails" ] || exit 125
-				cat "$world/containers"
-				;;
-			'stop --time 5 '*) printf '%s\n' "$*" >> "$world/stopped" ;;
-			'ps --format {{.Names}}')
 				printf x >> "$world/listings"
 				if [ "$(wc -c < "$world/listings")" -eq 1 ] && [ -f "$world/first-listing" ]; then
 					cat "$world/first-listing"
 				else
-					cat "$world/running"
+					cat "$world/containers"
 				fi
 				;;
+			'stop --time 5 '*) printf '%s\n' "$*" >> "$world/stopped" ;;
 			'unshare tar '*)
 				shift 2
 				[ ! -e "$world/tar-fails" ] || { : > "$2"; exit 1; }
@@ -101,12 +99,13 @@ MOCK
 chmod 0755 "$work/mock"
 for command in busybox su doas podman; do ln -s "$work/mock" "$work/bin/$command"; done
 for command in app-boundary app-env app-domain; do ln -s "$work/mock" "$work/lib/$command"; done
-for script in backup-apps backup-connect backup-kit contain-apps app-launch; do
+for script in backup-apps backup-connect backup-kit contain-apps app-launch lib.sh; do
 	sed -e 's|/bin/busybox |busybox |g' -e 's|/usr/bin/podman|podman|' \
 		-e "s|/usr/local/libexec/ajo|$work/lib|g" -e "s|/var/lib/|$work/var/|g" \
 		-e "s|/sys/fs/cgroup|$work/cgroup|g" -e "s|/proc/self/cgroup|$work/launcher.cgroup|" \
-		"$root/src/guest/$script.sh" > "$work/$script"
+		"$root/src/guest/${script%.sh}.sh" > "$work/$script"
 done
+mv "$work/lib.sh" "$work/lib/lib.sh"
 AJO_BACKUP_WORLD=$work
 PATH=$work/bin:$PATH
 export AJO_BACKUP_WORLD PATH
@@ -346,7 +345,8 @@ printf 'outside\n' > "$work/outside"
 : > "$work/var/ajo-backups/a/.partial.4242.tar.gz"
 ln -s "$work/outside" "$work/var/ajo-backups/a/.partial.4343.tar.gz"
 : > "$work/first-listing"
-printf 'b\n' > "$work/running"
+: > "$work/listings"
+printf '%s b\n' "$(hex b)" > "$work/containers"
 sh "$work/backup-apps" || fail 'backup-apps failed'
 [ "$(cat "$work/locked-floors")" = xx ] || fail 'a leaf checked the host reserve outside the deployment lock'
 [ "$(field "$backup_state" result)" = ok ] || fail 'backup-apps did not publish success'
@@ -358,7 +358,7 @@ done
 [ -f "$work/outside" ] || fail 'partial cleanup followed a symlink'
 
 rm -f "$work/first-listing" "$work/tars"
-printf 'a\nb\n' > "$work/running"
+printf '%s a\n%s b\n' "$(hex a)" "$(hex b)" > "$work/containers"
 exec 8> "$work/var/ajo-ops/deploy/lock"
 flock 8
 sh "$work/backup-apps" 8>&- &
