@@ -133,7 +133,8 @@ def pack(release, build, output):
         contents = {"bin/" + name: files[name], "PIN": files["PIN"], "LICENSE": files["LICENSE"]}
         for notice in COMMON + (ENGINE if name == "ajo-engine" else ()):
             contents["licenses/" + notice] = files["licenses/" + notice]
-        for item in ("package.json", "README.md"):
+        # Only the runtime carries an agent guide: App authors write for it, not for the compiler.
+        for item in ("package.json", "README.md") + (("LLMs.md",) if name == "ajo-engine" else ()):
             contents[item] = (package / item).read_bytes()
         # The runtime links every component, so it ships the release's full notice.
         contents["THIRD_PARTY.md"] = (files["THIRD_PARTY.md"] if name == "ajo-engine"

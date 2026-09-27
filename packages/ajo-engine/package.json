@@ -22,6 +22,7 @@
   },
   "files": [
     "bin/ajo-engine",
+    "LLMs.md",
     "PIN",
     "SHA256SUMS",
     "PROVENANCE.json",

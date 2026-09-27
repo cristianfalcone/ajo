@@ -152,12 +152,16 @@ class Packages(unittest.TestCase):
                     archive.addfile(item, io.BytesIO(value))
 
             def npm(command, cwd, **options):
-                name = json.loads((cwd / "package.json").read_text())["name"]
+                # Like npm pack: the `files` entries plus the files npm always includes.
+                metadata = json.loads((cwd / "package.json").read_text())
+                name = metadata["name"]
+                listed = set(metadata["files"]) | {"package.json", "README.md", "LICENSE"}
                 tarball = Path(command[-1]) / (name + ".tgz")
                 with tarfile.open(tarball, "w:gz") as archive:
                     for path in sorted(cwd.rglob("*")):
-                        if path.is_file():
-                            archive.add(path, "package/" + path.relative_to(cwd).as_posix())
+                        relative = path.relative_to(cwd).as_posix()
+                        if path.is_file() and (relative in listed or relative.split("/")[0] in listed):
+                            archive.add(path, "package/" + relative)
                 return types.SimpleNamespace(stdout=json.dumps({name: {"filename": tarball.name, "integrity": "test"}}))
 
             with mock.patch.object(PACK, "receipt", return_value={}), \
@@ -168,6 +172,13 @@ class Packages(unittest.TestCase):
             self.assertTrue(runtime and compiler)
             self.assertEqual(runtime, members["THIRD_PARTY.md"])
             self.assertEqual(compiler, (PACK.REPO / "packages/ajo-engine-compiler/THIRD_PARTY.md").read_bytes())
+            with tarfile.open(directory / "npm/ajo-engine.tgz") as archive:
+                guide = archive.extractfile("package/LLMs.md").read()
+            with tarfile.open(directory / "npm/ajo-engine-compiler.tgz") as archive:
+                self.assertNotIn("package/LLMs.md", archive.getnames())
+            expected = (PACK.REPO / "packages/ajo-engine/LLMs.md").read_bytes()
+            self.assertTrue(guide and expected)
+            self.assertEqual(guide, expected)
 
 
 if __name__ == "__main__":

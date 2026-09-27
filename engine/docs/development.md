@@ -139,19 +139,20 @@ files, with an executable `bin/` entry. It does not rebuild, reserve a name or
 publish anything.
 
 Each package contains one executable, PIN, checksums, metadata, README, the ISC
-license, applicable third-party notices and `PROVENANCE.json`. The recorded
+license, applicable third-party notices and `PROVENANCE.json`; `ajo-engine` also
+ships `LLMs.md`, the rules for App authors and their agents. The recorded
 source status may be dirty during local review; the receipt describes that
 state explicitly. Source/lock/archive hashes are local provenance, not a signed
 publisher identity or proof of reproducible builds. A successful arbitrary
 builder command alone does not establish native gate coverage: retain the full
 build and gate logs with the receipt used for release review.
 
-`tests/npm.py` exercises release rejection, the static-ELF boundary and each
-package's third-party notice, with `npm pack` faked; `check.sh` runs it. Real
-npm/pnpm install tests and native execution on each claimed platform remain
-release checks. Do not count an OS/CPU override as an execution test on that
-platform. The package's public README owns the verified
-platform matrix. The own-code and linked-component inventory is in
+`tests/npm.py` exercises release rejection, the static-ELF boundary, each
+package's third-party notice and the `LLMs.md` only the runtime ships, with
+`npm pack` faked; `check.sh` runs it. Real npm/pnpm install tests and native
+execution on each claimed platform remain release checks. Do not count an
+OS/CPU override as an execution test on that platform. The package's public
+README owns the verified platform matrix. The own-code and linked-component inventory is in
 [THIRD_PARTY.md](../THIRD_PARTY.md); do not infer licenses from aggregate APK
 metadata when changing a dependency or link recipe.
 
@@ -198,7 +199,7 @@ prepared dedicated environment.
 | Check | Scope |
 |---|---|
 | `tests/builder.py` | Input rejection, state ownership, tree identity and receipt behavior with isolated fixtures; real sandbox acceptance is separate |
-| `tests/npm.py` | Release member, checksum, pin and static-ELF rejection for the npm packer, and the notice each package ships |
+| `tests/npm.py` | Release member, checksum, pin and static-ELF rejection for the npm packer, and the notice and guide each package ships |
 | `surface.test.sh` | The recorded pin matches the runtime-module/export registry |
 | `*.test.sh` suites | All registered app-facing host suites, including the expected-output fixtures, manifest tampering, HTTP, bindings and lifecycle |
 | `upstream.sh` | Patched upstream release runner against `tests.conf`, then the full-parser test262 run against the recorded environment-specific error snapshot |
