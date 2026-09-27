@@ -10,8 +10,10 @@ esac
 script_dir=$(CDPATH='' cd -- "$script_dir" && pwd -P) ||
 	{ printf '[ajo] [error] cannot resolve inputs command directory\n' >&2; exit 1; }
 inputs_modules=$script_dir/inputs
-for module in common cache format root lock; do
-	source_module=$inputs_modules/$module.sh
+for source_module in "$script_dir/lib.sh" "$inputs_modules"/common.sh \
+	"$inputs_modules"/cache.sh "$inputs_modules"/format.sh \
+	"$inputs_modules"/root.sh "$inputs_modules"/lock.sh
+do
 	if [ ! -f "$source_module" ] || [ -L "$source_module" ] ||
 		[ "$(readlink -f "$source_module")" != "$source_module" ]; then
 		printf '[ajo] [error] invalid source module: %s\n' "$source_module" >&2
@@ -30,19 +32,8 @@ fi
 [ "$#" -ge 1 ] || usage_error
 action=$1
 shift
-input_target=
 case $action in
-	lock)
-		[ "$#" -ge 1 ] && [ "$1" = digitalocean ] || usage_error
-		input_target=$1
-		shift
-		;;
-	verify) ;;
-	materialize)
-		[ "$#" -ge 1 ] && [ "$1" = digitalocean ] || usage_error
-		input_target=$1
-		shift
-		;;
+	lock|verify|materialize) ;;
 	*) usage_error ;;
 esac
 
@@ -74,25 +65,12 @@ done
 # shellcheck source=/dev/null
 . "$config_file"
 
-# `verify` takes no target argument: the lock declares whose pins these are,
-# and the provider configuration it names must exist next to its module.
-if [ -z "$input_target" ]; then
-	input_target=$(awk -F '\t' '
-		NR == 2 {
-			if ($1 != "target" || NF != 6 ||
-			    $2 !~ /^[a-z][a-z0-9-]*$/)
-				exit 1
-			print $2
-			found = 1
-			exit
-		}
-		END { exit found ? 0 : 1 }
-	' "$lock_file") ||
-		die 'inputs lock does not declare a target'
-fi
-profile_config=$script_dir/providers/$input_target.conf
+# DigitalOcean is the one image profile; the lock records it as its target.
+# shellcheck disable=SC2034
+input_target=digitalocean
+profile_config=$script_dir/providers/digitalocean.conf
 [ -f "$profile_config" ] && [ ! -L "$profile_config" ] ||
-	die "provider input configuration is unavailable: src/providers/$input_target.conf"
+	die 'provider input configuration is unavailable: src/providers/digitalocean.conf'
 # shellcheck source=/dev/null
 . "$profile_config"
 
@@ -107,29 +85,10 @@ case $action in
 		;;
 esac
 
-require_command id
-require_command pwd
-require_command stat
-require_command awk
+require awk cat chmod chroot cmp cp gpg grep id mkdir mktemp mv rm \
+	sha256sum sha512sum sort stat tar wc
 validate_cache_dir
 [ "$action" != materialize ] || validate_materialization_root
-
-require_command cat
-require_command chmod
-require_command chroot
-require_command cmp
-require_command cp
-require_command gpg
-require_command grep
-require_command mktemp
-require_command mkdir
-require_command mv
-require_command rm
-require_command sha256sum
-require_command sha512sum
-require_command sort
-require_command tar
-require_command wc
 validate_config
 prepare_work_dir
 prepare_expected_roots
@@ -158,7 +117,7 @@ case $action in
 		fi
 		;;
 	lock)
-		require_command wget
+		require wget
 		wget --version 2>/dev/null |
 			grep -Fq 'GNU Wget' ||
 			die 'GNU Wget is required to lock Alpine inputs'

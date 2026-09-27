@@ -311,35 +311,9 @@ validate_toolchain() {
 
 validate_installed_inventory() {
 	materialized_root=$1
-	installed_unsorted=$work_dir/installed.unsorted.tsv
-	if ! awk '
-		BEGIN {
-			RS = ""
-			FS = "\n"
-			OFS = "\t"
-		}
-		{
-			name = version = arch = ""
-			for (line = 1; line <= NF; line++) {
-				if ($line ~ /^P:/)
-					name = substr($line, 3)
-				else if ($line ~ /^V:/)
-					version = substr($line, 3)
-				else if ($line ~ /^A:/)
-					arch = substr($line, 3)
-			}
-			if (!name || !version || !arch)
-				invalid = 1
-			else
-				print name, version, arch
-		}
-		END { exit invalid }
-	' "$materialized_root/lib/apk/db/installed" > "$installed_unsorted"
-	then
+	apk_packages "$materialized_root/lib/apk/db/installed" \
+		> "$work_dir/installed.tsv" ||
 		die 'cannot inspect installed APK inventory'
-	fi
-	LC_ALL=C sort "$installed_unsorted" > "$work_dir/installed.tsv" ||
-		die 'cannot sort installed APK inventory'
 	awk -F '\t' -v arch="$ALPINE_ARCH" '
 		BEGIN { OFS = "\t" }
 		{

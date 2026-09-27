@@ -65,7 +65,7 @@ Linux image, shell and boot checks run on a dedicated disposable Alpine builder:
 
 ~~~sh
 ./check.sh
-doas ./src/build.sh digitalocean
+doas ./src/build.sh
 ./tests/smoke.sh <release-directory>
 ~~~
 

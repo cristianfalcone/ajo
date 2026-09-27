@@ -1,119 +1,37 @@
 #!/bin/sh
-# Build the sealed DigitalOcean HostImage from authenticated source and inputs.
+# Build the sealed DigitalOcean HostImage from the committed source. This file
+# sources nothing from the checkout: it captures the commit's src into a
+# private workspace and runs only that captured copy.
 set -eu
 
 LC_ALL=C
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export LC_ALL PATH
 
-PROGNAME=build
-
-prefix_stream() {
-	prefix=$1
-	line=
-
-	while IFS= read -r line || [ -n "$line" ]; do
-		printf '%s%s\n' "$prefix" "$line"
-	done
-}
-
-log() {
-	printf '%s\n' "$@" | prefix_stream '[ajo] '
-}
+script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+repo_root=${script_dir%/*}
 
 error() {
-	printf '%s\n' "$@" | prefix_stream '[ajo] [error] ' >&2
-}
-
-usage_text() {
-	cat <<EOF
-Usage: $PROGNAME [provider]
-
-Build an Alpine Linux image for one provider profile.
-Requires a prepared Alpine Linux builder.
-
-Providers:
-  digitalocean  sealed HostImage profile (default, and the only one)
-
-Example:
-  $PROGNAME digitalocean
-EOF
-}
-
-usage() {
-	status=$1
-
-	if [ "$status" -eq 0 ]; then
-		usage_text | prefix_stream '[ajo] '
-	else
-		usage_text | prefix_stream '[ajo] [error] ' >&2
-	fi
-	exit "$status"
+	printf '[ajo] [error] %s\n' "$1" >&2
 }
 
 die() {
-	error "$@"
+	error "$1"
 	exit 1
 }
 
-parse_args() {
-	[ "$#" -le 1 ] || {
-		error 'expected at most one provider argument'
-		usage 2
-	}
-
-	case "${1:-digitalocean}" in
-		-h|--help|help)
-			usage 0
-			;;
-		digitalocean)
-			;;
-		*)
-			error 'unknown provider: expected digitalocean'
-			usage 2
-			;;
-	esac
+usage() {
+	for usage_line in \
+		'Usage: build.sh' \
+		'' \
+		'Build the sealed DigitalOcean HostImage from the committed source into' \
+		'the current directory. Requires a prepared Alpine Linux builder.'
+	do
+		printf '%s%s\n' "$1" "$usage_line"
+	done
 }
 
-validate_object_id() {
-	case ${#1} in
-		40|64) ;;
-		*) return 1 ;;
-	esac
-	case $1 in
-		*[!0-9a-f]*) return 1 ;;
-	esac
-}
-
-validate_uint() {
-	case $1 in
-		0|[1-9][0-9]*) ;;
-		*) return 1 ;;
-	esac
-}
-
-resolve_script_dir() {
-	case $0 in
-		*/*) script_path=$0 ;;
-		*)
-			script_path=$(command -v "$0") ||
-				die 'cannot resolve build command path'
-			;;
-	esac
-	script_path=$(realpath "$script_path") ||
-		die 'cannot resolve build command path'
-	[ -f "$script_path" ] && [ ! -L "$script_path" ] ||
-		die 'build command path is invalid'
-	script_dir=${script_path%/*}
-	[ -n "$script_dir" ] || script_dir=.
-	script_dir=$(CDPATH='' cd -- "$script_dir" && pwd -P) ||
-		die 'cannot resolve build command directory'
-	# The script lives in src/; the source tree that provenance speaks for is
-	# the directory above it.
-	source_root=$(CDPATH='' cd -- "$script_dir/.." && pwd -P) ||
-		die 'cannot resolve the source root'
-}
-
+# Git on the checkout with no system, global or hook configuration.
 source_git() {
 	env -i \
 		HOME=/nonexistent \
@@ -123,81 +41,98 @@ source_git() {
 		GIT_CONFIG_GLOBAL=/dev/null \
 		GIT_NO_REPLACE_OBJECTS=1 \
 		git \
-		-c "safe.directory=$source_root" \
+		-c "safe.directory=$repo_root" \
 		-c core.hooksPath=/dev/null \
 		-c core.fsmonitor=false \
-		-C "$source_root" "$@"
+		-C "$repo_root" "$@"
 }
 
-resolve_source_provenance() {
-	repo_root=
-	command -v git >/dev/null 2>&1 ||
-		die 'Git is required to authenticate HostImage source'
-	repo_root=$(source_git rev-parse --show-toplevel \
-		2>/dev/null || :)
+case $#:${1:-} in
+	0:) ;;
+	1:-h | 1:--help)
+		usage '[ajo] '
+		exit 0
+		;;
+	*)
+		error 'build.sh takes no arguments'
+		usage '[ajo] [error] ' >&2
+		exit 2
+		;;
+esac
 
-	if [ "$repo_root" = "$source_root" ]; then
-		source_status=$(source_git status \
-			--porcelain=v1 --untracked-files=all \
-			--ignore-submodules=all -- 2>/dev/null) ||
-			die 'cannot inspect source state'
-		[ -z "$source_status" ] ||
-			die 'source must be fully committed before building a HostImage'
-		AJO_SOURCE_COMMIT=$(source_git rev-parse \
-			--verify 'HEAD^{commit}') ||
-			die 'cannot resolve source commit'
-		AJO_SOURCE_TREE=$(source_git rev-parse \
-			--verify 'HEAD^{tree}') ||
-			die 'cannot resolve source tree'
-		SOURCE_DATE_EPOCH=$(source_git show -s \
-			--format=%ct "$AJO_SOURCE_COMMIT") ||
-			die 'cannot resolve source commit timestamp'
-		AJO_SOURCE_PROVENANCE=git-verified
-	else
-		AJO_SOURCE_COMMIT=${AJO_SOURCE_COMMIT:-}
-		AJO_SOURCE_TREE=${AJO_SOURCE_TREE:-}
-		SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-}
-		[ -n "$AJO_SOURCE_COMMIT" ] &&
-			[ -n "$AJO_SOURCE_TREE" ] &&
-			[ -n "$SOURCE_DATE_EPOCH" ] ||
-			die 'source provenance is unavailable'
-		AJO_SOURCE_PROVENANCE=archive-declared
-	fi
+# Resolve HEAD once; every later phase builds exactly this commit.
+command -v git >/dev/null 2>&1 || die 'required command is unavailable: git'
+[ "$(source_git rev-parse --show-toplevel 2>/dev/null)" = "$repo_root" ] ||
+	die 'HostImage source must be a Git checkout'
+source_status=$(source_git status --porcelain=v1 --untracked-files=all \
+	--ignore-submodules=all) || die 'cannot inspect source state'
+[ -z "$source_status" ] ||
+	die 'source must be fully committed before building a HostImage'
+source_commit=$(source_git rev-parse --verify 'HEAD^{commit}') ||
+	die 'cannot resolve source commit'
+source_tree=$(source_git rev-parse --verify "$source_commit^{tree}") ||
+	die 'cannot resolve source tree'
+source_date_epoch=$(source_git show -s --format=%ct "$source_commit") ||
+	die 'cannot resolve source commit timestamp'
+source_entries=$(source_git ls-tree -r "$source_commit" -- src) ||
+	die 'cannot list the committed source'
+output_parent=$(pwd -P) || die 'cannot resolve image output directory'
 
-	validate_object_id "$AJO_SOURCE_COMMIT" ||
-		die 'source commit is invalid'
-	validate_object_id "$AJO_SOURCE_TREE" ||
-		die 'source tree is invalid'
-	validate_uint "$SOURCE_DATE_EPOCH" ||
-		die 'source commit timestamp is invalid'
-	export AJO_SOURCE_COMMIT AJO_SOURCE_TREE SOURCE_DATE_EPOCH
-	export AJO_SOURCE_PROVENANCE
-}
+# The captured workspace belongs to this process until image.sh takes it over;
+# every later phase inherits this umask.
+umask 077
+work_dir=$(mktemp -d /tmp/ajo-image.XXXXXX) ||
+	die 'cannot create the private image workspace'
+trap 'rm -rf -- "$work_dir"' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
-build_digitalocean() {
-	resolve_source_provenance
-	output_parent=$(pwd -P) ||
-		die 'cannot resolve image output directory'
-	input_cache=${AJO_INPUT_CACHE:-/var/cache/ajo-inputs}
-	image_module=$script_dir/image.sh
-	[ -f "$image_module" ] && [ ! -L "$image_module" ] &&
-		[ -x "$image_module" ] ||
-		die 'DigitalOcean HostImage module is unavailable'
-	log 'building the sealed DigitalOcean HostImage'
-	env -i \
-		HOME=/nonexistent \
-		LC_ALL=C \
-		PATH="$PATH" \
-		TZ=UTC \
-		AJO_INPUT_CACHE="$input_cache" \
-		AJO_SOURCE_COMMIT="$AJO_SOURCE_COMMIT" \
-		AJO_SOURCE_TREE="$AJO_SOURCE_TREE" \
-		AJO_SOURCE_PROVENANCE="$AJO_SOURCE_PROVENANCE" \
-		SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" \
-		"$image_module" run "$output_parent"
-}
+# Write each committed blob as stored: no worktree bytes, attributes or
+# filters. Only plainly named regular files cross, so a committed symlink
+# cannot point the build at builder files. Each path keeps its exact bytes:
+# git puts a tab before it and quotes a tab, newline or non-ASCII byte in it,
+# but not a space, so a trailing space reaches the name check instead of
+# shadowing another file.
+tab=$(printf '\t')
+while IFS=$tab read -r entry_meta entry_path; do
+	case $entry_meta in
+		'100644 blob '*) entry_access=0644 ;;
+		'100755 blob '*) entry_access=0755 ;;
+		*) die 'committed source contains a symlink or submodule' ;;
+	esac
+	entry_object=${entry_meta##* }
+	case /$entry_path/ in
+		*[!A-Za-z0-9._/-]* | *//* | */./* | */../*)
+			die "committed source path is unsupported: $entry_path"
+			;;
+	esac
+	entry_file=$work_dir/source/$entry_path
+	# A malformed tree can list one name twice; the later blob must not
+	# replace the one a path-based read of the commit shows.
+	[ ! -e "$entry_file" ] ||
+		die "committed source path is duplicated: $entry_path"
+	mkdir -p -- "${entry_file%/*}" ||
+		die "cannot create the source directory for $entry_path"
+	source_git cat-file blob "$entry_object" > "$entry_file" ||
+		die "cannot capture committed source: $entry_path"
+	chmod "$entry_access" "$entry_file" ||
+		die "cannot set the mode of $entry_path"
+done <<EOF
+$source_entries
+EOF
+[ -f "$work_dir/source/src/image.sh" ] && [ -x "$work_dir/source/src/image.sh" ] ||
+	die 'committed source has no executable src/image.sh'
 
-resolve_script_dir
-parse_args "$@"
-
-build_digitalocean
+printf '[ajo] %s\n' 'building the sealed DigitalOcean HostImage'
+exec env -i \
+	HOME=/nonexistent \
+	LC_ALL=C \
+	PATH="$PATH" \
+	TZ=UTC \
+	AJO_INPUT_CACHE="${AJO_INPUT_CACHE:-/var/cache/ajo-inputs}" \
+	AJO_SOURCE_COMMIT="$source_commit" \
+	AJO_SOURCE_TREE="$source_tree" \
+	AJO_WORK_DIR="$work_dir" \
+	SOURCE_DATE_EPOCH="$source_date_epoch" \
+	"$work_dir/source/src/image.sh" run "$output_parent"

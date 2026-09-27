@@ -201,7 +201,7 @@ log 'writable cache passed'
 : >"$stdout_file"
 : >"$stderr_file"
 set +e
-"$subject" materialize digitalocean \
+"$subject" materialize \
 	--cache "$cache_target" \
 	--root / \
 	>"$stdout_file" 2>"$stderr_file"
@@ -920,3 +920,32 @@ expect_rejection 'published checksum with a trailing field' \
 	'published sha256 checksum is invalid' \
 	run_inputs_function verify_published_checksum "$cas_checksum" sha256 \
 	"$cas_sha" input.tar.gz
+
+# The command refuses a symlinked module, or module directory, before sourcing
+# any of them.
+guard_fixture=$work/guard
+mkdir -p "$guard_fixture"
+cp -R "$root/src" "$guard_fixture/src"
+cat > "$work/external.sh" <<GUARD
+#!/bin/sh
+printf executed > "$work/executed"
+GUARD
+for guarded in lib.sh inputs/common.sh inputs/cache.sh inputs; do
+	guarded_path=$guard_fixture/src/$guarded
+	mv "$guarded_path" "$work/guarded.original"
+	case $guarded in
+		inputs) ln -s "$work/guarded.original" "$guarded_path" ;;
+		*) ln -s "$work/external.sh" "$guarded_path" ;;
+	esac
+	set +e
+	sh "$guard_fixture/src/inputs.sh" --help >"$stdout_file" 2>"$stderr_file"
+	status=$?
+	set -e
+	[ ! -e "$work/executed" ] || fail "inputs.sh executed a symlinked $guarded"
+	[ "$status" -eq 1 ] || fail "inputs.sh accepted a symlinked $guarded"
+	grep -Fq 'invalid source module' "$stderr_file" ||
+		fail "inputs.sh rejected a symlinked $guarded for the wrong reason"
+	rm "$guarded_path"
+	mv "$work/guarded.original" "$guarded_path"
+done
+log 'symlinked input modules rejected'

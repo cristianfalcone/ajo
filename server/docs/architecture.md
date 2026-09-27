@@ -8,10 +8,11 @@ artifacts run under ajo-engine in rootless containers.
 
 | Location | Owns |
 | --- | --- |
-| [src/build.sh](../src/build.sh) | Build entry, source provenance and environment |
-| [src/image.sh](../src/image.sh) | Private namespace dispatcher |
+| [src/build.sh](../src/build.sh) | Build entry and source commit |
+| [src/image.sh](../src/image.sh) | Private build phases and namespaces |
+| [src/lib.sh](../src/lib.sh) | Shared build helpers: messages, hashes, builder tools, APK inventory |
 | [src/inputs.sh](../src/inputs.sh) | Signed inputs, package lock, cache verification and root materialization |
-| [src/providers/digitalocean.sh](../src/providers/digitalocean.sh) | Image assembly, guest installation and root inspection |
+| [src/providers/digitalocean.sh](../src/providers/digitalocean.sh) | Image assembly, install tables and root inspection |
 | [src/guest](../src/guest) | Installed host programs and configuration |
 | [src/measure.sh](../src/measure.sh) | Read-only host measurements |
 | [packages/admin](../packages/admin/README.md) | Administration App |
@@ -30,19 +31,22 @@ The reviewed base and trust roots are in [inputs.conf](../src/inputs.conf).
 closure and toolchain. Package counts and versions should be read from that
 lock or a built manifest, not copied into prose.
 
-The build verifies its cache, takes a private source snapshot, assembles the
-root in isolated mount/network namespaces, inspects it and publishes a release
-directory. Its identity includes source, input and builder identities.
+build.sh loads nothing from the checkout. It refuses a dirty checkout, resolves
+HEAD once to a commit and writes that commit's src blobs, as stored and without
+attributes or filters, into a private workspace, refusing any entry that is not
+a regular file. Everything else runs from that copy: image.sh checks the
+builder, enters private mount and network namespaces, hashes the builder
+packages and tools, verifies the input cache, assembles the root, inspects it
+and publishes a release directory. The build identity binds the commit, its
+tree and the builder identity.
 
-The explicit [source inventory](../src/providers/digitalocean.sources) includes
-itself, the dispatcher, builder, input modules and guest files. [source.sh](../src/source.sh)
-validates canonical paths and computes an ordered path/digest inventory. The
-builder binds its aggregate digest into the build identity and manifest, copies
-only declared files and verifies the copy against the declared Git commit.
-Guest programs are installed from that private snapshot, not a live checkout.
-Transient file identities are checked during inventory and before/after copying
-to reject replacement; they are excluded from the deterministic build digest.
-Entrypoints reject symlinked bootstrap modules before sourcing any of them.
+The guest is installed from two tables in the builder, one of directories and
+one of src/guest files, each with its mode and owner. Every destination refuses
+a symlink, including one on a parent, so no install is redirected outside the
+image. The final inspection checks that the image carries no host keys or
+machine identity, no usable password or baked authorized_keys, the one doas
+rule, the locked package set, the quota modules in its initramfs and no
+metadata seal before first boot.
 
 ### Build-tool modules
 
@@ -51,7 +55,7 @@ share the command's validated context; sourcing them does not start an operation
 
 | Module | Responsibility |
 | --- | --- |
-| [inputs/common.sh](../src/inputs/common.sh) | Input context, configuration checks, diagnostics and lifecycle |
+| [inputs/common.sh](../src/inputs/common.sh) | Input context, configuration checks and lifecycle |
 | [inputs/format.sh](../src/inputs/format.sh) | Canonical lock parsing and serialization |
 | [inputs/cache.sh](../src/inputs/cache.sh) | Verified blobs, signatures and base extraction |
 | [inputs/root.sh](../src/inputs/root.sh) | Offline package materialization and installed-state verification |

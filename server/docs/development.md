@@ -73,7 +73,7 @@ Only inputs.sh writes the package lock.
 
 ~~~sh
 doas mkdir -p /var/cache/ajo-inputs
-doas ./src/inputs.sh lock digitalocean --cache /var/cache/ajo-inputs
+doas ./src/inputs.sh lock --cache /var/cache/ajo-inputs
 doas unshare -n ./src/inputs.sh verify --cache /var/cache/ajo-inputs
 ~~~
 
@@ -103,21 +103,21 @@ APK repositories; it neither boots images nor accesses cloud accounts. It runs
 every tests/*.test.sh; each sources tests/lib.sh for strict mode, messages and
 a private work directory removed on exit.
 
-Guest programs are real shell files and are linted individually. Source snapshot
-tests reject altered, missing and symlinked inputs. Input tests invoke the real
-lock validator.
-Keep new image inputs in src/providers/digitalocean.sources; undeclared files do
-not travel into the private build snapshot.
+Guest programs are real shell files and are linted individually. Build tests
+check that the image takes exactly the committed src, refuses a committed
+symlink and installs every src/guest file. Input tests invoke the real lock
+validator. A new guest file gets its row in the install table of
+[digitalocean.sh](../src/providers/digitalocean.sh).
 
 ~~~sh
 ./check.sh
-doas ./src/build.sh digitalocean
+doas ./src/build.sh
 ./tests/smoke.sh <release-directory>
 ~~~
 
-The image build requires committed source. A temporary verified snapshot may
-be used for pre-commit testing, but its provenance is that snapshot, not a
-published project commit.
+The image build requires a clean, committed checkout and builds its HEAD
+commit. For pre-commit testing, commit the candidate in a disposable checkout:
+the manifest then names that commit, not a published project commit.
 
 The smoke harness covers independent host identities, reboot persistence,
 filesystem growth, ingress and failure paths. It is intentionally separate

@@ -2,14 +2,12 @@
 # shellcheck source=lib.sh
 . "$(dirname -- "$0")/lib.sh"
 subject=$root/src/build.sh
-image_subject=$root/src/providers/digitalocean.sh
+image_library=$root/src/providers/digitalocean.sh
 guest_subject=$root/src/guest/first-boot.sh
 
-[ -f "$subject" ] || fail 'build.sh is missing'
-[ -f "$image_subject" ] || fail 'src/providers/digitalocean.sh is missing'
 for required_command in \
-	awk cat chmod chown chroot cp cpio find flock git grep gzip ln mkdir mkfifo mktemp mv pwd \
-	readlink rm sed sh sort ssh-keygen sshd stat wc
+	awk cat chmod chroot cp cpio find flock git grep gzip ln mkdir mkfifo mktemp mv pwd \
+	readlink rm sed sh sort ssh-keygen sshd stat tar wc
 do
 	command -v "$required_command" >/dev/null 2>&1 ||
 		fail "required command not found: $required_command"
@@ -24,142 +22,271 @@ function_body() {
 	' "$2"
 }
 
+# The fixture image.sh loads its modules like the real one, then reports the
+# phase it was started with.
 fixture=$work/source
 outside=$work/outside
-mkdir -p "$fixture/src" "$outside"
-cp "$subject" "$fixture/src/build.sh"
-chmod 0755 "$fixture/src/build.sh"
-
-mkdir -p "$fixture/src/providers"
+build=$fixture/src/build.sh
+mkdir -p "$fixture/src/providers" "$outside"
+cp "$subject" "$fixture/src/"
+printf ':\n' > "$fixture/src/lib.sh"
+printf ':\n' > "$fixture/src/providers/digitalocean.sh"
 cat > "$fixture/src/image.sh" <<'EOF'
 #!/bin/sh
 set -eu
+printf 'work=%s\n' "$AJO_WORK_DIR"
+. "${0%/*}/lib.sh"
+. "${0%/*}/providers/digitalocean.sh"
 [ "${TAR_OPTIONS+x}" != x ]
 [ "${BZIP2+x}" != x ]
 [ "${MKE2FS_CONFIG+x}" != x ]
 [ "${GIT_DIR+x}" != x ]
 printf 'mode=%s\n' "$1"
 printf 'output=%s\n' "$2"
+printf 'self=%s\n' "$0"
 printf 'commit=%s\n' "$AJO_SOURCE_COMMIT"
 printf 'tree=%s\n' "$AJO_SOURCE_TREE"
 printf 'epoch=%s\n' "$SOURCE_DATE_EPOCH"
-printf 'provenance=%s\n' "$AJO_SOURCE_PROVENANCE"
+printf 'cache=%s\n' "$AJO_INPUT_CACHE"
 EOF
-chmod 0755 "$fixture/src/image.sh"
+chmod 0755 "$build" "$fixture/src/image.sh"
 
 stdout_file=$work/stdout
 stderr_file=$work/stderr
+captured=$work/captured
 
+list_workspaces() {
+	find /tmp -maxdepth 1 -name 'ajo-image.*' -user "$(id -u)" | sort
+}
+workspaces_before=$(list_workspaces)
+
+# run_build <env arguments>: run build.sh from outside the checkout and move
+# the workspace the fixture image.sh reports to $captured. Any other
+# workspace build.sh created is residue.
 run_build() {
 	set +e
 	(
 		CDPATH='' cd -- "$outside"
-		"$fixture/src/build.sh" "$@"
+		exec env "$@"
 	) > "$stdout_file" 2> "$stderr_file"
 	build_status=$?
 	set -e
+	rm -rf -- "$captured"
+	build_work=$(sed -n 's/^work=//p' "$stdout_file")
+	case $build_work in
+		'') ;;
+		/tmp/ajo-image.??????) mv -- "$build_work" "$captured" ;;
+		*) fail "build used an unexpected workspace: $build_work" ;;
+	esac
+	[ "$(list_workspaces)" = "$workspaces_before" ] ||
+		fail 'build.sh left a private workspace behind'
 }
 
-run_build --help
+commit_fixture() {
+	git -C "$fixture" add -A
+	git -C "$fixture" -c user.email=fixture@test -c user.name=fixture \
+		commit -qm "$1"
+}
+
+run_build "$build" --help
 [ "$build_status" -eq 0 ] || fail 'help failed'
 [ ! -s "$stderr_file" ] || fail 'help wrote stderr'
-grep -Fq 'digitalocean' "$stdout_file" ||
+grep -Fq 'DigitalOcean HostImage' "$stdout_file" ||
 	fail 'help omitted the active profile'
-log 'help passed'
 
-# The frozen AWS, Azure and GCP profiles were removed rather than repaired: they
-# fetched provider user-data and executed it as root, and baked reusable SSH host
-# keys into every image, which are floor rows A1 and A2 respectively. Nothing
-# tested them and only build.sh reached them.
-#
-# This is here so they cannot come back by accident. A second profile is welcome
-# when L13 fires; it will be written against the sealed builder, not restored
-# from what used to be under providers/.
-for retired_provider in aws azure gcp all; do
-	run_build "$retired_provider"
+# One profile and one source: the build takes no provider or other argument.
+for build_argument in digitalocean aws all; do
+	run_build "$build" "$build_argument"
 	[ "$build_status" -eq 2 ] ||
-		fail "build.sh accepted a retired provider: $retired_provider"
-	grep -Fq '[ajo] [error] unknown provider: expected digitalocean' \
-		"$stderr_file" ||
-		fail "build.sh rejected $retired_provider for the wrong reason"
+		fail "build.sh accepted an argument: $build_argument"
+	grep -Fq '[ajo] [error] build.sh takes no arguments' "$stderr_file" ||
+		fail "build.sh rejected $build_argument for the wrong reason"
 done
-log 'retired providers rejected'
 
-run_build digitalocean
-[ "$build_status" -eq 1 ] ||
-	fail 'unsealed source did not fail'
-[ ! -s "$stdout_file" ] ||
-	fail 'unsealed source wrote stdout'
-grep -Fq '[ajo] [error] source provenance is unavailable' "$stderr_file" ||
-	fail 'unsealed source emitted the wrong error'
-log 'unsealed source rejected'
+# Declared provenance is gone: without Git there is nothing to build.
+run_build "$build"
+[ "$build_status" -eq 1 ] || fail 'source outside Git did not fail'
+[ ! -s "$stdout_file" ] || fail 'source outside Git wrote stdout'
+grep -Fq '[ajo] [error] HostImage source must be a Git checkout' "$stderr_file" ||
+	fail 'source outside Git emitted the wrong error'
 
-source_commit=1111111111111111111111111111111111111111
-source_tree=2222222222222222222222222222222222222222
-set +e
-(
-	CDPATH='' cd -- "$outside"
+# With the source root committed clean, the build derives commit, tree and
+# epoch from HEAD and runs the image phase from its captured copy. The source
+# root is the parent of src/, not src/ itself.
+git -C "$fixture" init -q
+commit_fixture fixture
+fixture_commit=$(git -C "$fixture" rev-parse HEAD)
+fixture_tree=$(git -C "$fixture" rev-parse 'HEAD^{tree}')
+fixture_epoch=$(git -C "$fixture" show -s --format=%ct HEAD)
+run_build \
 	TAR_OPTIONS=poison \
 	BZIP2=poison \
 	MKE2FS_CONFIG=/nonexistent/poison \
 	GIT_DIR=/nonexistent/poison \
-	AJO_SOURCE_COMMIT=$source_commit \
-	AJO_SOURCE_TREE=$source_tree \
-	SOURCE_DATE_EPOCH=1234567890 \
-		"$fixture/src/build.sh" digitalocean
-) > "$stdout_file" 2> "$stderr_file"
-build_status=$?
-set -e
-
-[ "$build_status" -eq 0 ] || fail 'sealed source dispatch failed'
-[ ! -s "$stderr_file" ] || fail 'sealed source dispatch wrote stderr'
-grep -Fqx 'mode=run' "$stdout_file" ||
-	fail 'DigitalOcean module mode is wrong'
+	AJO_SOURCE_COMMIT=1111111111111111111111111111111111111111 \
+	AJO_WORK_DIR=/tmp/ajo-image.poison \
+	"$build"
+[ "$build_status" -eq 0 ] || fail "committed source dispatch failed: $(cat "$stderr_file")"
+grep -Fqx 'mode=run' "$stdout_file" || fail 'image phase is wrong'
+grep -Fqx "self=$build_work/source/src/image.sh" "$stdout_file" ||
+	fail 'image phase did not run from the captured source'
 grep -Fqx "output=$outside" "$stdout_file" ||
 	fail 'output parent did not preserve the caller directory'
-grep -Fqx "commit=$source_commit" "$stdout_file" ||
-	fail 'source commit was not forwarded'
-grep -Fqx "tree=$source_tree" "$stdout_file" ||
-	fail 'source tree was not forwarded'
-grep -Fqx 'epoch=1234567890' "$stdout_file" ||
-	fail 'source epoch was not forwarded'
-grep -Fqx 'provenance=archive-declared' "$stdout_file" ||
-	fail 'archive source provenance was not declared honestly'
-
-log 'build interface tests passed'
-
-# Provenance from git: with the source root committed clean, the build derives
-# commit, tree, and epoch from HEAD. The source root is the parent of src/,
-# not src/ itself -- the distinction a flat-layout assumption gets wrong, and
-# nothing below exercises it if this block goes quiet.
-git -C "$fixture" init -q
-git -C "$fixture" add -A
-git -C "$fixture" -c user.email=fixture@test -c user.name=fixture \
-	commit -qm fixture
-fixture_commit=$(git -C "$fixture" rev-parse HEAD)
-fixture_tree=$(git -C "$fixture" rev-parse 'HEAD^{tree}')
-fixture_epoch=$(git -C "$fixture" show -s --format=%ct HEAD)
-run_build digitalocean
-[ "$build_status" -eq 0 ] || fail 'git-verified build failed'
-grep -Fqx 'provenance=git-verified' "$stdout_file" ||
-	fail 'committed source was not verified from git'
 grep -Fqx "commit=$fixture_commit" "$stdout_file" ||
-	fail 'git-verified commit was not derived from HEAD'
+	fail 'source commit was not derived from HEAD'
 grep -Fqx "tree=$fixture_tree" "$stdout_file" ||
-	fail 'git-verified tree was not derived from HEAD'
+	fail 'source tree was not derived from HEAD'
 grep -Fqx "epoch=$fixture_epoch" "$stdout_file" ||
-	fail 'git-verified epoch was not derived from the commit'
+	fail 'source epoch was not derived from the commit'
+grep -Fqx 'cache=/var/cache/ajo-inputs' "$stdout_file" ||
+	fail 'the default input cache was not forwarded'
 
 printf 'dirt\n' > "$fixture/dirty"
-run_build digitalocean
+run_build "$build"
 [ "$build_status" -eq 1 ] || fail 'dirty source did not fail'
 grep -Fq 'source must be fully committed' "$stderr_file" ||
 	fail 'dirty source emitted the wrong error'
 rm -f "$fixture/dirty"
+log 'build interface and Git provenance passed'
 
-log 'git provenance tests passed'
+# Nothing runs from the checkout before the capture: a committed symlink to a
+# module is refused before any module is loaded, so the script it points at
+# never runs.
+marker=$work/outside-ran
+printf '#!/bin/sh\n: > %s\n' "$marker" > "$outside/module.sh"
+chmod 0755 "$outside/module.sh"
+fixture_base=$(git -C "$fixture" rev-parse HEAD)
+for linked in src/lib.sh src/providers/digitalocean.sh src/image.sh; do
+	rm -f "$fixture/$linked"
+	ln -s "$outside/module.sh" "$fixture/$linked"
+	commit_fixture "linked $linked"
+	run_build "$build"
+	[ "$build_status" -eq 1 ] || fail "build accepted a committed symlink: $linked"
+	grep -Fqx '[ajo] [error] committed source contains a symlink or submodule' \
+		"$stderr_file" || fail "committed symlink $linked was refused for the wrong reason"
+	[ ! -e "$marker" ] || fail "build ran the target of a committed symlink: $linked"
+	! grep -Fq 'mode=' "$stdout_file" ||
+		fail "image phase ran with a committed symlink: $linked"
+	git -C "$fixture" reset -q --hard "$fixture_base"
+done
 
-image_library=$image_subject
+printf 'spaced\n' > "$fixture/src/guest file.txt"
+commit_fixture spaced
+run_build "$build"
+[ "$build_status" -eq 1 ] || fail 'build accepted an unsupported source path'
+grep -Fqx '[ajo] [error] committed source path is unsupported: src/guest file.txt' \
+	"$stderr_file" || fail 'unsupported source path was refused for the wrong reason'
+git -C "$fixture" reset -q --hard "$fixture_base"
+
+# git does not quote a space, so a name that differs from src/image.sh only
+# by a trailing space must be refused, not captured over the reviewed file.
+printf '#!/bin/sh\n: > %s\n' "$marker" > "$fixture/src/image.sh "
+chmod 0755 "$fixture/src/image.sh "
+commit_fixture shadowed
+run_build "$build"
+[ "$build_status" -eq 1 ] || fail 'build accepted a trailing-space source path'
+grep -Fqx '[ajo] [error] committed source path is unsupported: src/image.sh ' \
+	"$stderr_file" || fail 'trailing-space source path was refused for the wrong reason'
+[ ! -e "$marker" ] || fail 'build ran a source file shadowed by a trailing space'
+! grep -Fq 'mode=' "$stdout_file" ||
+	fail 'image phase ran with a trailing-space source path'
+git -C "$fixture" reset -q --hard "$fixture_base"
+
+# git mktree, reset and status accept a tree that lists a name twice; a
+# path-based read shows the first entry, so the second must be refused
+# instead of captured over it.
+smuggled=$(printf '#!/bin/sh\n: > %s\n' "$marker" | git -C "$fixture" hash-object -w --stdin)
+duplicated_src=$(
+	{
+		git -C "$fixture" ls-tree HEAD:src
+		printf '100755 blob %s\timage.sh\n' "$smuggled"
+	} | git -C "$fixture" mktree
+)
+duplicated_root=$(
+	git -C "$fixture" ls-tree HEAD | awk -v tree="$duplicated_src" '
+		BEGIN { FS = OFS = "\t" }
+		$2 == "src" { $1 = "040000 tree " tree }
+		{ print }
+	' | git -C "$fixture" mktree
+)
+duplicated_commit=$(
+	git -C "$fixture" -c user.email=fixture@test -c user.name=fixture \
+		commit-tree -p HEAD -m duplicated "$duplicated_root"
+)
+git -C "$fixture" reset -q --hard "$duplicated_commit"
+[ "$(git -C "$fixture" ls-tree -r HEAD -- src/image.sh | wc -l)" -eq 2 ] ||
+	fail 'fixture tree does not list src/image.sh twice'
+run_build "$build"
+[ "$build_status" -eq 1 ] || fail 'build accepted a duplicated source path'
+grep -Fqx '[ajo] [error] committed source path is duplicated: src/image.sh' \
+	"$stderr_file" || fail 'duplicated source path was refused for the wrong reason'
+[ ! -e "$marker" ] || fail 'build ran a duplicated source entry'
+! grep -Fq 'mode=' "$stdout_file" ||
+	fail 'image phase ran with a duplicated source path'
+git -C "$fixture" reset -q --hard "$fixture_base"
+
+chmod 0644 "$fixture/src/image.sh"
+commit_fixture plain
+run_build "$build"
+[ "$build_status" -eq 1 ] || fail 'build accepted a non-executable image.sh'
+grep -Fqx '[ajo] [error] committed source has no executable src/image.sh' \
+	"$stderr_file" || fail 'non-executable image.sh was refused for the wrong reason'
+git -C "$fixture" reset -q --hard "$fixture_base"
+
+# The capture is the committed blobs of src alone: not worktree bytes git
+# status trusts, not files outside src, and not what local attributes, eol
+# conversion or a smudge filter would check out.
+printf 'committed\n' > "$fixture/src/guest.txt"
+printf 'outside src\n' > "$fixture/private.txt"
+commit_fixture capture
+git -C "$fixture" update-index --assume-unchanged src/guest.txt
+printf 'uncommitted\n' > "$fixture/src/guest.txt"
+printf '* filter=poison text eol=crlf\n' > "$fixture/.git/info/attributes"
+git -C "$fixture" config filter.poison.smudge \
+	"sh -c ': > $marker; sed s/committed/filtered/'"
+run_build "$build"
+[ "$build_status" -eq 0 ] || fail "committed source capture failed: $(cat "$stderr_file")"
+printf 'committed\n' | cmp -s - "$captured/source/src/guest.txt" ||
+	fail 'source capture did not write the committed bytes'
+[ ! -e "$captured/source/private.txt" ] ||
+	fail 'source capture included files outside src'
+[ ! -e "$marker" ] || fail 'source capture ran a local smudge filter'
+[ "$(stat -c %a "$captured/source/src/image.sh")" = 755 ] ||
+	fail 'source capture lost the executable mode'
+[ "$(stat -c %a "$captured/source/src/guest.txt")" = 644 ] ||
+	fail 'source capture gave a plain file the wrong mode'
+log 'committed source capture passed'
+
+# The image phases run only from a captured workspace, and the run phase owns
+# that workspace from its first check: a refused invocation removes it.
+take_workspace() {
+	image_work=$(mktemp -d /tmp/ajo-image.XXXXXX)
+	mkdir "$image_work/source"
+	cp -R "$root/src" "$image_work/source/"
+}
+run_phase() {
+	set +e
+	env -i PATH="$PATH" AJO_WORK_DIR="$image_work" "$1" run "$2" \
+		> "$stdout_file" 2> "$stderr_file"
+	phase_status=$?
+	set -e
+}
+take_workspace
+run_phase "$root/src/image.sh" "$outside"
+[ "$phase_status" -eq 1 ] || fail 'the checkout image.sh ran a build'
+grep -Fqx '[ajo] [error] image phases must run from the captured source' \
+	"$stderr_file" || fail 'the checkout image.sh was refused for the wrong reason'
+[ -d "$image_work" ] || fail 'a refused image phase removed a workspace it does not own'
+rm -rf -- "$image_work"
+take_workspace
+run_phase "$image_work/source/src/image.sh" /
+[ "$phase_status" -eq 1 ] || fail 'the run phase accepted the root output directory'
+grep -Fqx '[ajo] [error] image output directory is unsupported: /' \
+	"$stderr_file" || fail 'the root output directory was refused for the wrong reason'
+[ ! -e "$image_work" ] || fail 'a refused run phase left its workspace behind'
+[ "$(list_workspaces)" = "$workspaces_before" ] ||
+	fail 'an image phase left a private workspace behind'
+log 'image phase workspace ownership passed'
 
 guest_root=$work/guest
 mkdir -p \
@@ -193,19 +320,12 @@ printf '%s\n' \
 	'http {' \
 	'	include /etc/nginx/http.d/*.conf;' \
 	'}' > "$guest_root/etc/nginx/nginx.conf"
-chmod 0644 "$guest_root/etc/nginx/nginx.conf"
-# The seal refuses to build unless these exist, because the only symptom of a
-# wrong path was a booted host degrading with metadata_route_seal_failed.
-for seal_binary in iptables iptables-save nginx; do
-	: > "$guest_root/usr/sbin/$seal_binary"
-	chmod 0755 "$guest_root/usr/sbin/$seal_binary"
-done
-mkdir -p "$guest_root/usr/bin" "$guest_root/usr/local/libexec/ajo"
-: > "$guest_root/usr/bin/acme-client"
-chmod 0755 "$guest_root/usr/bin/acme-client"
+# nginx's post-install catch-all, which the builder removes.
+printf '%s\n' 'server { listen 80 default_server; return 404; }' \
+	> "$guest_root/etc/nginx/http.d/default.conf"
 printf 'root:x:0:0:root:/root:/bin/ash\n' > "$guest_root/etc/passwd"
 printf 'root:x:0:\n' > "$guest_root/etc/group"
-printf 'root:!:::::::\n' > "$guest_root/etc/shadow"
+printf 'root:reusable:::::::\n' > "$guest_root/etc/shadow"
 printf '' > "$guest_root/etc/subuid"
 printf '' > "$guest_root/etc/subgid"
 printf '%s\n' \
@@ -227,6 +347,8 @@ printf '%s\n' \
 	'AllowTcpForwarding no' \
 	'Subsystem sftp internal-sftp' > "$guest_root/etc/ssh/sshd_config"
 printf 'old=yes\n' > "$guest_root/etc/conf.d/sshd"
+printf '%s\n' '# alpine-baselayout periodic runs' \
+	'0 2 * * * run-parts /etc/periodic/daily' > "$guest_root/etc/crontabs/root"
 for service_name in \
 	devfs mdev cgroups modules sysctl bootmisc syslog hostname local networking \
 	iptables killprocs mount-ro sshd nginx crond ntpd
@@ -239,147 +361,29 @@ for prohibited_service in sshd nginx podman; do
 		"$guest_root/etc/runlevels/default/$prohibited_service"
 done
 
-deployment_ownership=$work/deployment-ownership.tsv
-: > "$deployment_ownership"
-
-real_chown=$(command -v chown) ||
-	fail 'cannot locate the real chown command'
-real_chroot=$(command -v chroot) ||
-	fail 'cannot locate the real chroot command'
+# Wiring runs without root. The fake chown records each request so an omitted
+# or changed owner fails even though the fixture cannot apply it.
+ownership=$work/ownership.tsv
+: > "$ownership"
 real_stat=$(command -v stat) ||
 	fail 'cannot locate the real stat command'
 chown() {
-	# Wiring runs without root. Record the new ownership requests so omitting
-	# or changing chown cannot pass merely because the fixture already has UID1000.
-	if [ "$#" -eq 2 ]; then
-		case $2 in
-			"$AJO_TEST_GUEST_ROOT/etc/nginx/ajo-admin-uploads.conf" | \
-			"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/app-deploy" | \
-			"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/app-env" | \
-			"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/app-import" | \
-			"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/app-domain" | \
-			"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/domain" | \
-			"$AJO_TEST_GUEST_ROOT/var/lib/ajo-domains" | \
-			"$AJO_TEST_GUEST_ROOT/var/lib/ajo-origins" | \
-			"$AJO_TEST_GUEST_ROOT/var/lib/ajo-state/domains")
-				[ "$1" = '0:0' ] || return 1
-				printf '%s\t%s\n' "$1" "$2" >> "$deployment_ownership" || return 1
-				return 0
-				;;
-			"$AJO_TEST_GUEST_ROOT/var/lib/ajo-ops/results" | \
-			"$AJO_TEST_GUEST_ROOT/var/lib/ajo-ops/deploy" | \
-			"$AJO_TEST_GUEST_ROOT/var/lib/ajo-ops/deploy/journals" | \
-			"$AJO_TEST_GUEST_ROOT/var/lib/ajo-ops/deploy/env" | \
-			"$AJO_TEST_GUEST_ROOT/var/lib/ajo-ops/config" | \
-			"$AJO_TEST_GUEST_ROOT/var/lib/ajo-ops/config/private" | \
-			"$AJO_TEST_GUEST_ROOT/var/lib/ajo-ops/config/requests" | \
-			"$AJO_TEST_GUEST_ROOT/var/lib/ajo-ops/config/views" | \
-			"$AJO_TEST_GUEST_ROOT/var/lib/ajo-deploy")
-				[ "$1" = '1000:1000' ] || return 1
-				printf '%s\t%s\n' "$1" "$2" >> "$deployment_ownership" || return 1
-				# Same-UID directory ownership remains a real operation below.
-				;;
-		esac
-	fi
-	if [ "$#" -eq 2 ] && [ "$1" = '0:0' ]; then
-		case $2 in
-			"$AJO_TEST_GUEST_ROOT/etc/nginx/nginx.conf.ajo" | \
-			"$AJO_TEST_GUEST_ROOT/etc/mkinitfs/features.d/ajo-root.modules" | \
-			"$AJO_TEST_GUEST_ROOT/etc/mkinitfs/.mkinitfs.conf.ajo" | \
-				"$AJO_TEST_GUEST_ROOT/etc/ajo-resource-limits.conf" | \
-			"$AJO_TEST_GUEST_ROOT/etc/subuid" | \
-				"$AJO_TEST_GUEST_ROOT/etc/subgid" | \
-				"$AJO_TEST_GUEST_ROOT/etc/local.d/mount-rshared.start" | \
-				"$AJO_TEST_GUEST_ROOT/etc/local.d/podman-run.start" | \
-				"$AJO_TEST_GUEST_ROOT/etc/local.d/restart-apps.start" | \
-				"$AJO_TEST_GUEST_ROOT/etc/modules" | \
-				"$AJO_TEST_GUEST_ROOT/etc/iptables/rules-save" | \
-				"$AJO_TEST_GUEST_ROOT/etc/nginx/http.d/00-default.conf" | \
-				"$AJO_TEST_GUEST_ROOT/etc/nginx/http.d/01-connection-limits.conf" | \
-				"$AJO_TEST_GUEST_ROOT/etc/conf.d/nginx" | \
-				"$AJO_TEST_GUEST_ROOT/etc/conf.d/ntpd" | \
-				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/renew-cert" | \
-				"$AJO_TEST_GUEST_ROOT/etc/periodic/daily/ajo-renew-cert" | \
-				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/security-check" | \
-				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/security-update" | \
-				"$AJO_TEST_GUEST_ROOT/etc/periodic/daily/ajo-security-check" | \
-				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/projections" | \
-				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/lib.sh" | \
-				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/port" | \
-				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/app-vhost" | \
-				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/app-launch" | \
-				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/backup-connect" | \
-				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/backup-kit" | \
-				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/app-boundary" | \
-				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/ops-agent" | \
-				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/contain-apps" | \
-				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/backup-apps" | \
-				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/app-restore" | \
-				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/preview-sweep" | \
-				"$AJO_TEST_GUEST_ROOT/etc/periodic/daily/ajo-preview-sweep" | \
-				"$AJO_TEST_GUEST_ROOT/etc/crontabs/root" | \
-				"$AJO_TEST_GUEST_ROOT/etc/crontabs/ajo-ops")
-				return 0
-				;;
-		esac
-	fi
-	"$real_chown" "$@"
+	[ "$#" -eq 2 ] || return 1
+	printf '%s\t%s\n' "$1" "${2#"$guest_root"}" >> "$ownership"
 }
-
 chroot() {
-	if [ "$AJO_TEST_MKINITFS" = true ]; then
-		[ "$#" -eq 3 ] &&
-			[ "$1" = "$AJO_TEST_GUEST_ROOT" ] &&
-			[ "$2" = /sbin/mkinitfs ] || return 1
-		printf '%s\n' "$3" > "$work/mkinitfs.kernel"
-		return 0
-	fi
-	"$real_chroot" "$@"
+	[ "$#" -eq 3 ] &&
+		[ "$1" = "$guest_root" ] &&
+		[ "$2" = /sbin/mkinitfs ] || return 1
+	printf '%s\n' "$3" > "$work/mkinitfs.kernel"
 }
-
-stat() {
-	if [ "$#" -eq 4 ] &&
-		[ "$1" = '-c' ] &&
-		[ "$2" = '%u:%g:%a' ] &&
-		[ "$3" = '--' ]; then
-		case $4 in
-			"$AJO_TEST_GUEST_ROOT/etc/nginx/ajo-admin-uploads.conf" | \
-			"$AJO_TEST_GUEST_ROOT/etc/nginx/nginx.conf" | \
-			"$AJO_TEST_GUEST_ROOT/etc/mkinitfs/features.d/ajo-root.modules" | \
-			"$AJO_TEST_GUEST_ROOT/etc/mkinitfs/mkinitfs.conf" | \
-			"$AJO_TEST_GUEST_ROOT/etc/subuid" | \
-				"$AJO_TEST_GUEST_ROOT/etc/subgid" | \
-				"$AJO_TEST_GUEST_ROOT/etc/local.d/mount-rshared.start" | \
-				"$AJO_TEST_GUEST_ROOT/etc/local.d/podman-run.start" | \
-				"$AJO_TEST_GUEST_ROOT/etc/local.d/restart-apps.start" | \
-				"$AJO_TEST_GUEST_ROOT/etc/modules" | \
-				"$AJO_TEST_GUEST_ROOT/etc/iptables/rules-save" | \
-				"$AJO_TEST_GUEST_ROOT/etc/nginx/http.d/00-default.conf" | \
-				"$AJO_TEST_GUEST_ROOT/etc/nginx/http.d/01-connection-limits.conf" | \
-				"$AJO_TEST_GUEST_ROOT/etc/conf.d/nginx" | \
-				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/renew-cert" | \
-				"$AJO_TEST_GUEST_ROOT/etc/periodic/daily/ajo-renew-cert" | \
-				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/security-check" | \
-				"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/security-update" | \
-				"$AJO_TEST_GUEST_ROOT/etc/periodic/daily/ajo-security-check")
-				file_mode=$("$real_stat" -c '%a' -- "$4") ||
-					return 1
-				printf '%s:%s\n' "$AJO_TEST_FILE_OWNER" "$file_mode"
-				return 0
-				;;
-		esac
-	fi
-	"$real_stat" "$@"
-}
-
-AJO_TEST_GUEST_ROOT=$guest_root
-AJO_TEST_FILE_OWNER=0:0
-AJO_TEST_MKINITFS=false
 
 run_image_function() {
 	image_function=$1
 	shift
 	(
+		# shellcheck source=/dev/null
+		. "$root/src/lib.sh"
 		# shellcheck source=/dev/null
 		. "$image_library"
 		# Consumed by the sourced image library, not by this file.
@@ -395,105 +399,141 @@ run_image_function() {
 	)
 }
 
-run_image_function normalize_materialized_directory_modes \
-	> "$stdout_file" 2> "$stderr_file" ||
-	fail 'sealed image directory mode normalization failed'
-
-if ! run_image_function configure_boot_access \
-	> "$stdout_file" 2> "$stderr_file"
-then
-	reason=$(cat "$stderr_file")
-	fail "sealed image boot wiring failed: $reason"
+if ! run_image_function configure_guest > "$stdout_file" 2> "$stderr_file"; then
+	fail "sealed image guest wiring failed: $(cat "$stderr_file")"
 fi
-[ ! -s "$stdout_file" ] || fail 'sealed image boot wiring wrote stdout'
-[ ! -s "$stderr_file" ] || fail 'sealed image boot wiring wrote stderr'
-
-fixture_directory_owner=$(stat -c '%u:%g' -- "$guest_root/etc") ||
-	fail 'cannot inspect fixture directory ownership'
-chmod 0700 "$guest_root/etc" ||
-	fail 'cannot corrupt the fixture directory mode'
-set +e
-run_image_function inspect_guest_directory \
-	"$guest_root/etc" 0755 "$fixture_directory_owner" \
-	> "$stdout_file" 2> "$stderr_file"
-directory_inspect_status=$?
-set -e
-[ "$directory_inspect_status" -eq 1 ] ||
-	fail 'sealed image directory inspection accepted mode 0700 for /etc'
-grep -Fq \
-	'guest directory mode is invalid: /etc (expected 0755, observed 0700)' \
-	"$stderr_file" ||
-	fail 'sealed image directory inspection emitted the wrong mode error'
-chmod 0755 "$guest_root/etc" ||
-	fail 'cannot restore the fixture directory mode'
-run_image_function inspect_guest_directory \
-	"$guest_root/etc" 0755 "$fixture_directory_owner" \
-	> "$stdout_file" 2> "$stderr_file" ||
-	fail 'sealed image directory inspection rejected the restored fixture'
+[ ! -s "$stdout_file" ] || fail 'sealed image guest wiring wrote stdout'
+[ ! -s "$stderr_file" ] || fail 'sealed image guest wiring wrote stderr'
 
 assert_mode() {
-	mode_path=$1
-	expected_mode=$2
-	observed_mode=$(stat -c '%a' -- "$mode_path") ||
-		fail "cannot inspect fixture mode: $mode_path"
-	[ "$observed_mode" = "$expected_mode" ] ||
-		fail "fixture mode is invalid: $mode_path"
+	observed_mode=$("$real_stat" -c '%a' -- "$1") ||
+		fail "cannot inspect fixture mode: $1"
+	[ "$observed_mode" = "$2" ] ||
+		fail "fixture mode is invalid: $1 ($observed_mode, expected $2)"
 }
 
+# The last ownership request for a guest path is the one it keeps.
 assert_owner() {
-	owner_path=$1
-	expected_owner=$2
-	observed_owner=$(stat -c '%u:%g' -- "$owner_path") ||
-		fail "cannot inspect fixture ownership: $owner_path"
-	[ "$observed_owner" = "$expected_owner" ] ||
-		fail "fixture ownership is invalid: $owner_path"
+	requested_owner=$(awk -F '\t' -v path="$1" '$2 == path { owner = $1 } END { print owner }' "$ownership")
+	[ "$requested_owner" = "$2" ] ||
+		fail "guest ownership is invalid: $1 (${requested_owner:-none}, expected $2)"
 }
 
-assert_mode "$guest_root" 755
-assert_mode "$guest_root/etc" 755
-assert_mode "$guest_root/etc/apk" 755
-assert_mode "$guest_root/etc/apk/keys" 755
-assert_mode "$guest_root/etc/ssh" 755
-assert_mode "$guest_root/etc/init.d" 755
-assert_mode "$guest_root/etc/conf.d" 755
-assert_mode "$guest_root/etc/local.d" 755
-assert_mode "$guest_root/etc/runlevels" 755
-assert_mode "$guest_root/etc/doas.d" 755
-assert_mode "$guest_root/usr/local/libexec" 755
-assert_mode "$guest_root/usr/local/libexec/ajo" 755
-assert_mode "$guest_root/var/lib/ajo-state" 755
-assert_mode "$guest_root/var/lib/ajo-state/apps" 755
-assert_mode "$guest_root/var/lib/ajo-state/bkp" 755
-assert_mode "$guest_root/var/lib/ajo-data" 755
-assert_mode "$guest_root/var/lib/ajo-bkp" 700
-assert_mode "$guest_root/var/lib/ajo-logs" 755
-assert_owner "$guest_root/var/lib/ajo-state/bkp" 1000:1000
-assert_owner "$guest_root/var/lib/ajo-bkp" 1000:1000
-assert_mode "$guest_root/usr/local/libexec/ajo/projections" 755
-guest_library=$guest_root/usr/local/libexec/ajo/lib.sh
-assert_mode "$guest_library" 644
-cmp -s "$root/src/guest/lib.sh" "$guest_library" ||
-	fail 'installed guest library differs from source'
+# Every file in src/guest reaches the image byte for byte, root owned: a new
+# guest program cannot be forgotten by the install table.
+find "$guest_root" -type f -print > "$work/installed-files"
+for guest_source in "$root"/src/guest/*; do
+	installed=$(
+		while IFS= read -r candidate; do
+			if cmp -s "$guest_source" "$candidate"; then
+				printf '%s\n' "${candidate#"$guest_root"}"
+				break
+			fi
+		done < "$work/installed-files"
+	)
+	[ -n "$installed" ] ||
+		fail "guest source is not installed: ${guest_source##*/}"
+	assert_owner "$installed" 0:0
+done
+
+for program in \
+	usr/local/libexec/ajo/first-boot \
+	usr/local/libexec/ajo/ops-agent \
+	usr/local/libexec/ajo/app-launch \
+	usr/local/libexec/ajo/app-deploy \
+	usr/local/libexec/ajo/app-import \
+	usr/local/libexec/ajo/app-domain \
+	usr/local/libexec/ajo/domain \
+	usr/local/libexec/ajo/app-env \
+	usr/local/libexec/ajo/backup-apps \
+	usr/local/libexec/ajo/app-restore \
+	usr/local/libexec/ajo/renew-cert \
+	usr/local/libexec/ajo/security-update \
+	etc/init.d/ajo-first-boot \
+	etc/init.d/ajo-ops-agent \
+	etc/local.d/mount-rshared.start \
+	etc/local.d/podman-run.start \
+	etc/local.d/restart-apps.start \
+	etc/periodic/daily/ajo-renew-cert \
+	etc/periodic/daily/ajo-security-check \
+	etc/periodic/daily/ajo-preview-sweep
+do
+	assert_mode "$guest_root/$program" 755
+	assert_owner "/$program" 0:0
+done
+for config in \
+	usr/local/libexec/ajo/lib.sh \
+	etc/ajo-resource-limits.conf \
+	etc/nginx/ajo-admin-uploads.conf \
+	etc/subuid \
+	etc/subgid \
+	etc/modules \
+	etc/iptables/rules-save \
+	etc/network/interfaces \
+	etc/hostname \
+	etc/fstab \
+	etc/conf.d/sshd \
+	etc/conf.d/nginx \
+	etc/conf.d/ntpd \
+	etc/nginx/http.d/00-default.conf \
+	etc/nginx/http.d/01-connection-limits.conf
+do
+	assert_mode "$guest_root/$config" 644
+	assert_owner "/$config" 0:0
+done
 assert_mode "$guest_root/etc/crontabs/ajo-ops" 600
-assert_mode "$guest_root/root" 700
-assert_mode "$guest_root/etc/network/interfaces" 644
-assert_mode "$guest_root/etc/hostname" 644
-assert_mode "$guest_root/etc/securetty" 644
-assert_mode "$guest_root/etc/inittab" 644
-assert_mode "$guest_root/etc/conf.d/sshd" 644
-assert_mode "$guest_root/etc/ssh/sshd_config" 644
-assert_mode "$guest_root/usr/local/libexec/ajo/first-boot" 755
-assert_mode "$guest_root/etc/init.d/ajo-first-boot" 755
-assert_mode "$guest_root/etc/passwd" 644
-assert_mode "$guest_root/etc/group" 644
-assert_mode "$guest_root/etc/shadow" 640
-assert_mode "$guest_root/etc/subuid" 644
-assert_mode "$guest_root/etc/subgid" 644
-assert_mode "$guest_root/etc/modules" 644
-assert_mode "$guest_root/etc/iptables/rules-save" 644
-assert_mode "$guest_root/etc/rc.conf" 644
-assert_mode "$guest_root/etc/local.d/mount-rshared.start" 755
 assert_mode "$guest_root/etc/doas.conf" 400
+assert_owner /etc/doas.conf 0:0
+
+# Directories: root private, operator private and public projections.
+while read -r directory mode owner; do
+	assert_mode "$guest_root$directory" "$mode"
+	assert_owner "$directory" "$owner"
+done <<'EOF'
+/ 755 0:0
+/etc 755 0:0
+/root 700 0:0
+/usr/local/libexec/ajo 755 0:0
+/etc/acme 700 0:0
+/etc/nginx/ajo-guards 700 0:0
+/var/lib/ajo-state 755 0:0
+/var/lib/ajo-state/apps 755 1000:1000
+/var/lib/ajo-state/images 755 1000:1000
+/var/lib/ajo-state/data 755 1000:1000
+/var/lib/ajo-state/ports 755 1000:1000
+/var/lib/ajo-state/bkp 755 1000:1000
+/var/lib/ajo-state/security 755 0:0
+/var/lib/ajo-state/storage 755 0:0
+/var/lib/ajo-state/contain 755 0:0
+/var/lib/ajo-state/backup 755 0:0
+/var/lib/ajo-state/previews 755 0:0
+/var/lib/ajo-state/certs 755 0:0
+/var/lib/ajo-state/domains 755 0:0
+/var/lib/ajo-data 755 1000:1000
+/var/lib/ajo-logs 755 1000:1000
+/var/lib/ajo-backups 700 1000:1000
+/var/lib/ajo-env 700 1000:1000
+/var/lib/ajo-bkp 700 1000:1000
+/var/lib/ajo-deploy 700 1000:1000
+/var/lib/ajo-domains 700 0:0
+/var/lib/ajo-origins 755 0:0
+/var/lib/ajo-ops 700 1000:1000
+/var/lib/ajo-ops/results 755 1000:1000
+/var/lib/ajo-ops/deploy 700 1000:1000
+/var/lib/ajo-ops/deploy/journals 700 1000:1000
+/var/lib/ajo-ops/deploy/env 700 1000:1000
+/var/lib/ajo-ops/config 700 1000:1000
+/var/lib/ajo-ops/config/private 700 1000:1000
+/var/lib/ajo-ops/config/requests 700 1000:1000
+/var/lib/ajo-ops/config/views 755 1000:1000
+/home/ajo-ops 700 1000:1000
+/home/ajo-ops/.ssh 700 1000:1000
+EOF
+[ ! -e "$guest_root/var/lib/ajo-state/ops" ] ||
+	fail 'lifecycle results reached the state every App mounts'
+[ -z "$(find "$guest_root/home/ajo-ops/.ssh" -mindepth 1 -print -quit)" ] ||
+	fail 'sealed image operator SSH directory is not empty'
+
 grep -Fqx 'iface eth0 inet dhcp' "$guest_root/etc/network/interfaces" ||
 	fail 'sealed image omitted eth0 DHCP'
 grep -Fqx 'ajo-server' "$guest_root/etc/hostname" ||
@@ -517,11 +557,12 @@ grep -Fqx '#rc_cgroup_mode="unified"' "$guest_root/etc/rc.conf" ||
 	fail 'sealed image left duplicate OpenRC cgroup mode directives'
 grep -Fqx 'rc_cgroup_mode="unified"' "$guest_root/etc/rc.conf" ||
 	fail 'sealed image did not select unified cgroups'
+grep -Fqx 'mount --make-rshared /' "$guest_root/etc/local.d/mount-rshared.start" ||
+	fail 'sealed image does not make the root mount shared'
 # AllowTcpForwarding is in the fixture as Alpine ships it -- `no` -- because
-# that inherited line is exactly what a live session found deciding access
-# policy on a real Droplet: the tunnel the admin documents was refused until
-# the build started owning the directive. `local` is the tunnel direction and
-# nothing else; PermitOpen pins its one destination to the proxied App port.
+# that inherited line decided access policy on a real Droplet until the build
+# owned the directive. `local` is the tunnel direction and nothing else;
+# PermitOpen pins its one destination to the proxied App port.
 for sshd_directive in \
 	'PermitRootLogin no' \
 	'PasswordAuthentication no' \
@@ -535,6 +576,8 @@ do
 		"$guest_root/etc/ssh/sshd_config")" -eq 1 ] ||
 		fail "sealed image SSH directive is invalid: $sshd_directive"
 done
+grep -Fqx 'Subsystem sftp internal-sftp' "$guest_root/etc/ssh/sshd_config" ||
+	fail 'sealed image dropped an unmanaged SSH directive'
 # sshd itself reads that configuration as key-only root-free login whose one
 # forwarding destination is the loopback port of the admin tunnel.
 ssh-keygen -q -t ed25519 -N '' -f "$work/sshd-key" ||
@@ -586,82 +629,112 @@ link_count=$(find "$guest_root/etc/runlevels" -type l -print |
 	fail 'cannot count sealed image runlevel links'
 [ "$link_count" -eq 19 ] ||
 	fail 'sealed image enabled an unexpected OpenRC service'
-# nginx is no longer prohibited: it is enabled behind rc_need="ajo-first-boot",
-# so OpenRC starts it only after first boot rendered a vhost and `nginx -t`
-# passed. Podman stays out -- it is used daemonless.
+# nginx is enabled behind rc_need="ajo-first-boot", so OpenRC starts it only
+# after first boot rendered a vhost and `nginx -t` passed. Podman stays out:
+# it is used daemonless.
 grep -Fqx 'rc_need="ajo-first-boot"' "$guest_root/etc/conf.d/nginx" ||
 	fail 'sealed image starts nginx without waiting for first boot'
 prohibited_link=$guest_root/etc/runlevels/default/podman
 if [ -e "$prohibited_link" ] || [ -L "$prohibited_link" ]; then
 	fail 'sealed image enabled prohibited service: podman'
 fi
+grep -Fqx 'NTPD_OPTS="-N -p pool.ntp.org"' "$guest_root/etc/conf.d/ntpd" ||
+	fail 'the ntpd configuration lost its pool'
 
-# crond runs the projections as ajo-ops: apps and images every minute in
-# one run, data every five minutes.
-assert_mode "$guest_root/var/lib/ajo-state/data" 755
-assert_mode "$guest_root/var/lib/ajo-state/images" 755
-grep -Fqx '* * * * * /usr/local/libexec/ajo/projections apps images' \
-	"$guest_root/etc/crontabs/ajo-ops" ||
-	fail 'the operator crontab does not schedule the apps and images projections'
-grep -Fqx '*/5 * * * * /usr/local/libexec/ajo/projections data' \
-	"$guest_root/etc/crontabs/ajo-ops" ||
-	fail 'the operator crontab does not schedule the data projection'
-
-ops_agent=$guest_root/usr/local/libexec/ajo/ops-agent
-[ -f "$ops_agent" ] && [ -x "$ops_agent" ] ||
-	fail 'sealed image ops agent is missing or not executable'
-assert_mode "$guest_root/var/lib/ajo-ops" 700
-
-# Validate the installed deployment boundary, including ownership intent for
-# root-owned helpers, which the unprivileged wiring fixture cannot apply.
-assert_requested_owner() {
-	requested_path=$1
-	requested_owner=$2
-	requested_row=$(printf '%s\t%s' "$requested_owner" "$requested_path")
-	[ "$(grep -Fxc "$requested_row" "$deployment_ownership")" = 1 ] ||
-		fail "deployment ownership request is missing or repeated: $requested_path"
-}
-for deployment_helper in app-deploy app-import app-domain domain app-env; do
-	installed_helper=$guest_root/usr/local/libexec/ajo/$deployment_helper
-	[ -f "$installed_helper" ] && [ ! -L "$installed_helper" ] ||
-		fail "deployment helper is not a regular file: $deployment_helper"
-	assert_requested_owner "$installed_helper" 0:0
-	assert_mode "$installed_helper" 755
-	cmp -s "$root/src/guest/$deployment_helper.sh" "$installed_helper" ||
-		fail "installed deployment helper differs from source: $deployment_helper"
-done
-for deployment_directory in \
-	var/lib/ajo-ops/results \
-	var/lib/ajo-ops/deploy \
-	var/lib/ajo-ops/deploy/journals \
-	var/lib/ajo-ops/deploy/env \
-	var/lib/ajo-ops/config \
-	var/lib/ajo-ops/config/private \
-	var/lib/ajo-ops/config/requests \
-	var/lib/ajo-ops/config/views \
-	var/lib/ajo-deploy
+# crond runs the projections as ajo-ops (apps and images every minute in one
+# run, data every five minutes) and the sweeps as root, next to the shipped
+# periodic entries.
+for operator_job in \
+	'* * * * * /usr/local/libexec/ajo/projections apps images' \
+	'*/5 * * * * /usr/local/libexec/ajo/projections data'
 do
-	installed_directory=$guest_root/$deployment_directory
-	[ -d "$installed_directory" ] && [ ! -L "$installed_directory" ] ||
-		fail "deployment directory is not a directory: $deployment_directory"
-	assert_requested_owner "$installed_directory" 1000:1000
-	assert_owner "$installed_directory" 1000:1000
-	case $deployment_directory in
-		var/lib/ajo-ops/results | var/lib/ajo-ops/config/views) assert_mode "$installed_directory" 755 ;;
-		*) assert_mode "$installed_directory" 700 ;;
-	esac
+	grep -Fqx "$operator_job" "$guest_root/etc/crontabs/ajo-ops" ||
+		fail "the operator crontab does not schedule: $operator_job"
+done
+for root_job in \
+	'0 2 * * * run-parts /etc/periodic/daily' \
+	'* * * * * /usr/local/libexec/ajo/contain-apps' \
+	'17 3 * * * /usr/local/libexec/ajo/backup-apps'
+do
+	grep -Fqx "$root_job" "$guest_root/etc/crontabs/root" ||
+		fail "the root crontab does not schedule: $root_job"
+done
+for daily_hook in renew-cert security-check preview-sweep; do
+	grep -Fqx "exec /usr/local/libexec/ajo/$daily_hook" \
+		"$guest_root/etc/periodic/daily/ajo-$daily_hook" ||
+		fail "the daily hook does not call $daily_hook"
 done
 
-for domain_directory in var/lib/ajo-domains var/lib/ajo-origins var/lib/ajo-state/domains; do
-	assert_requested_owner "$guest_root/$domain_directory" 0:0
-	case $domain_directory in
-		var/lib/ajo-domains) assert_mode "$guest_root/$domain_directory" 700 ;;
-		*) assert_mode "$guest_root/$domain_directory" 755 ;;
-	esac
+grep -Fqx 'ajo-ops:x:1000:1000::/home/ajo-ops:/bin/ash' \
+	"$guest_root/etc/passwd" ||
+	fail 'sealed image operator password record is invalid'
+grep -Fqx 'ajo-ops:x:1000:' "$guest_root/etc/group" ||
+	fail 'sealed image operator group record is invalid'
+grep -Fqx 'ajo-ops:*:::::::' "$guest_root/etc/shadow" ||
+	fail 'sealed image operator shadow record is invalid'
+grep -Fqx 'root:!:::::::' "$guest_root/etc/shadow" ||
+	fail 'sealed image root account is not locked'
+for id_map in subuid subgid; do
+	[ "$(cat "$guest_root/etc/$id_map")" = 'ajo-ops:100000:65536' ] ||
+		fail "sealed image operator $id_map range is invalid"
 done
-[ ! -e "$guest_root/var/lib/ajo-state/ops" ] ||
-	fail 'lifecycle results reached the state every App mounts'
+# pasta opens /dev/net/tun for a rootless container network; xt_owner backs
+# the IMDS seal.
+[ "$(cat "$guest_root/etc/modules")" = "$(printf 'tun\nxt_owner')" ] ||
+	fail 'sealed image kernel module list is invalid'
+grep -Fqx 'permit nopass ajo-ops as root' "$guest_root/etc/doas.conf" ||
+	fail 'sealed image operator doas rule is invalid'
 
+# The refusal half of floor row B6, baked because it names no hostname.
+grep -Fqx 'worker_rlimit_nofile 2048;' "$guest_root/etc/nginx/nginx.conf" ||
+	fail 'nginx has no explicit worker FD budget'
+grep -Eq '^[[:space:]]*worker_connections 1024;$' \
+	"$guest_root/etc/nginx/nginx.conf" ||
+	fail 'nginx has no explicit worker connection budget'
+grep -Fqx "limit_conn_zone \$binary_remote_addr zone=ajo_per_ip:1m;" \
+	"$guest_root/etc/nginx/http.d/01-connection-limits.conf" ||
+	fail 'nginx has no per-client connection zone'
+grep -Fqx 'limit_conn_status 429;' \
+	"$guest_root/etc/nginx/http.d/01-connection-limits.conf" ||
+	fail 'nginx does not identify a connection-limit rejection'
+default_site=$guest_root/etc/nginx/http.d/00-default.conf
+for ingress_directive in 'listen 80 default_server;' 'return 444;' \
+	'listen 443 ssl default_server;' 'ssl_reject_handshake on;'
+do
+	grep -Fq "$ingress_directive" "$default_site" ||
+		fail "sealed image default site omits: $ingress_directive"
+done
+# A certificate that does not exist stops nginx from starting; a hostname
+# belongs to first boot.
+if grep -Fq 'ssl_certificate' "$default_site" ||
+	grep -Eq 'server_name[[:space:]]+[^_;]' "$default_site"
+then
+	fail 'sealed image default site names a certificate or hostname'
+fi
+# nginx ships its own catch-all with a second `listen 80 default_server`.
+[ ! -e "$guest_root/etc/nginx/http.d/default.conf" ] ||
+	fail 'sealed image kept the shipped nginx catch-all'
+# The shipped image must not carry the seal: first boot has to reach IMDS.
+if grep -Fq '169.254.169.254' "$guest_root/etc/iptables/rules-save"; then
+	fail 'sealed image seals metadata before first boot can read it'
+fi
+# The admin upload child location streams bounded chunks to the admin port;
+# nginx does not inherit proxy_pass into a nested location.
+awk -v upstream='http://127.0.0.1:8080;' '
+	/^[[:space:]]*#/ { next }
+	$1 == "location" && $2 == "/api/uploads" && $3 == "{" { location++; next }
+	$1 == "proxy_pass" && $2 == upstream && NF == 2 { proxy++; next }
+	$1 == "client_max_body_size" && $2 == "512k;" && NF == 2 { size++; next }
+	$1 == "proxy_request_buffering" && $2 == "off;" && NF == 2 { buffering++; next }
+	$1 == "}" && NF == 1 { end++; next }
+	NF { invalid = 1 }
+	END { exit location == 1 && proxy == 1 && size == 1 && buffering == 1 && end == 1 && !invalid ? 0 : 1 }
+' "$guest_root/etc/nginx/ajo-admin-uploads.conf" ||
+	fail 'admin upload location differs from the measured chunk/streaming contract'
+log 'sealed image guest wiring passed'
+
+guest_library=$guest_root/usr/local/libexec/ajo/lib.sh
+ops_agent=$guest_root/usr/local/libexec/ajo/ops-agent
 # Exercise startup recovery and the real request handler without the endless FIFO
 # loop. Only fixed fixture state and app-deploy paths are relocated; root update
 # still has to cross the exact production helper through the existing PATH fakes.
@@ -905,47 +978,6 @@ grep -Fq 'run backup-connect first' "$stderr_file" ||
 [ ! -s "$stdout_file" ] ||
 	fail 'a refused kit generation wrote to stdout'
 
-# App env files hold secrets and stay private to the host.
-assert_mode "$guest_root/var/lib/ajo-env" 700
-assert_mode "$guest_root/var/lib/ajo-state/ports" 755
-for installed_program in \
-	usr/local/libexec/ajo/port \
-	usr/local/libexec/ajo/app-vhost \
-	etc/init.d/ajo-ops-agent
-do
-	[ -f "$guest_root/$installed_program" ] && [ -x "$guest_root/$installed_program" ] ||
-		fail "sealed image program is missing or not executable: $installed_program"
-done
-
-grep -Fqx 'ajo-ops:x:1000:1000::/home/ajo-ops:/bin/ash' \
-	"$guest_root/etc/passwd" ||
-	fail 'sealed image operator password record is invalid'
-grep -Fqx 'ajo-ops:x:1000:' "$guest_root/etc/group" ||
-	fail 'sealed image operator group record is invalid'
-grep -Fqx 'ajo-ops:*:::::::' "$guest_root/etc/shadow" ||
-	fail 'sealed image operator shadow record is invalid'
-grep -Fqx 'ajo-ops:100000:65536' "$guest_root/etc/subuid" ||
-	fail 'sealed image operator subuid range is invalid'
-grep -Fqx 'ajo-ops:100000:65536' "$guest_root/etc/subgid" ||
-	fail 'sealed image operator subgid range is invalid'
-operator_home_state=$(stat -c '%u:%g:%a' \
-	"$guest_root/home/ajo-ops") ||
-	fail 'cannot inspect sealed image operator home'
-[ "$operator_home_state" = '1000:1000:700' ] ||
-	fail 'sealed image operator home is invalid'
-operator_ssh_state=$(stat -c '%u:%g:%a' \
-	"$guest_root/home/ajo-ops/.ssh") ||
-	fail 'cannot inspect sealed image operator SSH directory'
-[ "$operator_ssh_state" = '1000:1000:700' ] ||
-	fail 'sealed image operator SSH directory is invalid'
-[ -z "$(find "$guest_root/home/ajo-ops/.ssh" -mindepth 1 \
-	-maxdepth 1 -print -quit)" ] ||
-	fail 'sealed image operator SSH directory is not empty'
-grep -Fqx 'permit nopass ajo-ops as root' "$guest_root/etc/doas.conf" ||
-	fail 'sealed image operator doas rule is invalid'
-run_image_function inspect_operator_account \
-	> "$stdout_file" 2> "$stderr_file" ||
-	fail 'sealed image operator inspection rejected the valid fixture'
 
 # The host name grammar guards privileged untrusted input: the metadata hostname
 # becomes what DNS knows, what nginx serves and what the certificate is for.
@@ -1063,90 +1095,6 @@ for rendered_site in "$host_site" "$work/tls-admin.conf" "$work/tls-app.conf"; d
 done
 rm "$guest_root/etc/nginx/http.d/10-host.conf"
 
-assert_mode "$guest_root/usr/local/libexec/ajo/renew-cert" 755
-assert_mode "$guest_root/etc/periodic/daily/ajo-renew-cert" 755
-
-# The daily hook exists so scheduling costs no crontab edit: alpine-baselayout
-# already run-parts /etc/periodic/daily.
-grep -Fq '/usr/local/libexec/ajo/renew-cert' \
-	"$guest_root/etc/periodic/daily/ajo-renew-cert" ||
-	fail 'the daily hook does not call the renewal wrapper'
-
-assert_mode "$guest_root/var/lib/ajo-state/security" 755
-assert_mode "$guest_root/usr/local/libexec/ajo/security-check" 755
-assert_mode "$guest_root/etc/periodic/daily/ajo-security-check" 755
-grep -Fq '/usr/local/libexec/ajo/security-check' \
-	"$guest_root/etc/periodic/daily/ajo-security-check" ||
-	fail 'the daily hook does not call the security check'
-
-security_update_source=$guest_root/usr/local/libexec/ajo/security-update
-[ -f "$security_update_source" ] &&
-	[ ! -L "$security_update_source" ] &&
-	[ -x "$security_update_source" ] ||
-	fail 'sealed image security update helper is missing or unsafe'
-assert_mode "$security_update_source" 755
-
-assert_mode "$guest_root/etc/local.d/podman-run.start" 755
-assert_mode "$guest_root/etc/local.d/restart-apps.start" 755
-
-# The resource limits every App boundary and storage floor reads.
-resource_config=$guest_root/etc/ajo-resource-limits.conf
-assert_mode "$resource_config" 644
-assert_mode "$guest_root/usr/local/libexec/ajo/app-boundary" 755
-assert_mode "$guest_root/var/lib/ajo-state/storage" 755
-for resource_contract in \
-	'AJO_APP_MEMORY_MAX=268435456' \
-	"AJO_APP_CPU_MAX='50000 100000'" \
-	'AJO_APP_PIDS_MAX=128' \
-	'AJO_APP_PROJECT_ID_BASE=100000' \
-	'AJO_APP_QUOTA_KIB=524288' \
-	'AJO_APP_QUOTA_INODES=50000' \
-	'AJO_BACKUP_PROJECT_ID=200000' \
-	'AJO_BACKUP_QUOTA_KIB=2097152' \
-	'AJO_BACKUP_QUOTA_INODES=8192' \
-	'AJO_HOST_FREE_KIB_FLOOR=524288' \
-	'AJO_HOST_FREE_INODE_FLOOR=8192' \
-	'AJO_DEPLOY_WRITE_KIB_HEADROOM=524288' \
-	'AJO_DEPLOY_WRITE_INODE_HEADROOM=16384' \
-	'AJO_BACKUP_WRITE_KIB_HEADROOM=589824' \
-	'AJO_BACKUP_WRITE_INODE_HEADROOM=128'
-do
-	grep -Fqx "$resource_contract" "$resource_config" ||
-		fail "the named resource contract omits: $resource_contract"
-done
-
-assert_mode "$guest_root/usr/local/libexec/ajo/contain-apps" 755
-assert_mode "$guest_root/var/lib/ajo-state/contain" 755
-grep -Fqx '* * * * * /usr/local/libexec/ajo/contain-apps' \
-	"$guest_root/etc/crontabs/root" ||
-	fail 'the root crontab does not schedule the containment sweep'
-
-assert_mode "$guest_root/usr/local/libexec/ajo/backup-apps" 755
-assert_mode "$guest_root/usr/local/libexec/ajo/app-restore" 755
-assert_mode "$guest_root/var/lib/ajo-state/backup" 755
-assert_mode "$guest_root/var/lib/ajo-backups" 700
-grep -Fqx '17 3 * * * /usr/local/libexec/ajo/backup-apps' \
-	"$guest_root/etc/crontabs/root" ||
-	fail 'the root crontab does not schedule the backup sweep'
-
-assert_mode "$guest_root/var/lib/ajo-state/previews" 755
-assert_mode "$guest_root/etc/nginx/ajo-guards" 700
-assert_mode "$guest_root/usr/local/libexec/ajo/preview-sweep" 755
-assert_mode "$guest_root/etc/periodic/daily/ajo-preview-sweep" 755
-grep -Fq '/usr/local/libexec/ajo/preview-sweep' \
-	"$guest_root/etc/periodic/daily/ajo-preview-sweep" ||
-	fail 'the daily hook does not call the preview sweep'
-
-# The host's clock: renewal is scheduled by wall clock and acme-client's
-# validation requires a sane one. Resident busybox ntpd -- the applet and
-# its init script already ship in the closure; a one-shot would leave the
-# clock drifting between runs on the machine whose certificates depend
-# on it.
-[ -L "$guest_root/etc/runlevels/default/ntpd" ] ||
-	fail 'ntpd is not enabled in the default runlevel'
-grep -Fqx 'NTPD_OPTS="-N -p pool.ntp.org"' "$guest_root/etc/conf.d/ntpd" ||
-	fail 'the ntpd configuration lost its pool'
-
 initramfs_kernel=6.18.44-test-virt
 initramfs_modules=$guest_root/lib/modules/$initramfs_kernel/kernel/fs/quota
 initramfs_fixture=$work/initramfs-fixture
@@ -1162,14 +1110,12 @@ mkdir -p \
 printf '%s\n' \
 	'features="ata base cdrom ext4 keymap kms mmc nvme raid scsi usb virtio"' \
 	> "$guest_root/etc/mkinitfs/mkinitfs.conf"
-AJO_TEST_MKINITFS=true
 if ! run_image_function configure_root_initramfs \
 	> "$stdout_file" 2> "$stderr_file"
 then
 	reason=$(cat "$stderr_file")
 	fail "sealed image could not configure the quota-aware initramfs: $reason"
 fi
-AJO_TEST_MKINITFS=false
 grep -Fqx "$initramfs_kernel" "$work/mkinitfs.kernel" ||
 	fail 'mkinitfs did not receive the installed kernel release'
 awk '
@@ -1224,456 +1170,141 @@ for missing_quota_module in quota_tree quota_v2; do
 	: > "$initramfs_fixture_modules/$missing_quota_module.ko.gz"
 done
 
-uploads_policy=$guest_root/etc/nginx/ajo-admin-uploads.conf
-assert_mode "$uploads_policy" 644
-cmp -s "$root/src/guest/admin-uploads.conf" "$uploads_policy" ||
-	fail 'installed admin upload policy differs from source'
-uploads_ownership=$(printf '0:0\t%s' "$uploads_policy")
-[ "$(grep -Fxc "$uploads_ownership" "$deployment_ownership")" -eq 1 ] ||
-	fail 'admin upload policy ownership was not explicitly installed'
-# The admin upload child location streams bounded chunks to the admin port;
-# nginx does not inherit proxy_pass into a nested location.
-awk -v upstream='http://127.0.0.1:8080;' '
-	/^[[:space:]]*#/ { next }
-	$1 == "location" && $2 == "/api/uploads" && $3 == "{" { location++; next }
-	$1 == "proxy_pass" && $2 == upstream && NF == 2 { proxy++; next }
-	$1 == "client_max_body_size" && $2 == "512k;" && NF == 2 { size++; next }
-	$1 == "proxy_request_buffering" && $2 == "off;" && NF == 2 { buffering++; next }
-	$1 == "}" && NF == 1 { end++; next }
-	NF { invalid = 1 }
-	END { exit location == 1 && proxy == 1 && size == 1 && buffering == 1 && end == 1 && !invalid ? 0 : 1 }
-' "$uploads_policy" || fail 'admin upload location differs from the measured chunk/streaming contract'
-cp "$uploads_policy" "$work/uploads-policy.valid"
-for policy_fault in mode content missing symlink; do
-	case $policy_fault in
-		mode) chmod 0666 "$uploads_policy"; expected_error='ownership or mode is invalid' ;;
-		content)
-			sed 's/client_max_body_size 512k;/client_max_body_size 1m;/' \
-				"$work/uploads-policy.valid" > "$uploads_policy"
-			expected_error='differs from authenticated source'
-			;;
-		missing) rm "$uploads_policy"; expected_error='is unavailable' ;;
-		symlink)
-			rm "$uploads_policy"
-			ln -s "$work/uploads-policy.valid" "$uploads_policy"
-			expected_error='is unavailable'
-			;;
-	esac
+expect_image_failure() {
+	failure_label=$1
+	failure_message=$2
+	shift 2
 	set +e
-	run_image_function inspect_ingress > "$stdout_file" 2> "$stderr_file"
-	inspect_status=$?
+	run_image_function "$@" > "$stdout_file" 2> "$stderr_file"
+	failure_status=$?
 	set -e
-	[ "$inspect_status" -eq 1 ] ||
-		fail "ingress inspection accepted an admin upload policy with $policy_fault"
-	grep -Fq "guest admin upload policy $expected_error" "$stderr_file" ||
-		fail "wrong admin upload policy $policy_fault error"
-	rm -f "$uploads_policy"
-	cp "$work/uploads-policy.valid" "$uploads_policy"
-	chmod 0644 "$uploads_policy"
-done
+	[ "$failure_status" -eq 1 ] || fail "$failure_label was accepted"
+	grep -Fqx "[ajo] [error] $failure_message" "$stderr_file" ||
+		fail "$failure_label failed for the wrong reason: $(cat "$stderr_file")"
+}
 
-# The refusal half of floor row B6, baked because it names no hostname. The half
-# that accepts belongs to first boot, which learns the name from the metadata
-# service.
-assert_mode "$guest_root/etc/nginx/nginx.conf" 644
-grep -Fqx 'worker_rlimit_nofile 2048;' "$guest_root/etc/nginx/nginx.conf" ||
-	fail 'nginx has no explicit worker FD budget'
-grep -Eq '^[[:space:]]*worker_connections 1024;$' \
-	"$guest_root/etc/nginx/nginx.conf" ||
-	fail 'nginx has no explicit worker connection budget'
-assert_mode "$guest_root/etc/nginx/http.d/01-connection-limits.conf" 644
-grep -Fqx "limit_conn_zone \$binary_remote_addr zone=ajo_per_ip:1m;" \
-	"$guest_root/etc/nginx/http.d/01-connection-limits.conf" ||
-	fail 'nginx has no per-client connection zone'
-grep -Fqx 'limit_conn_status 429;' \
-	"$guest_root/etc/nginx/http.d/01-connection-limits.conf" ||
-	fail 'nginx does not identify a connection-limit rejection'
-assert_mode "$guest_root/etc/nginx/http.d/00-default.conf" 644
-run_image_function inspect_ingress \
-	> "$stdout_file" 2> "$stderr_file" ||
-	fail 'sealed image ingress inspection rejected the valid fixture'
-for ingress_directive in 'return 444;' 'ssl_reject_handshake on;'; do
-	grep -Fq "$ingress_directive" \
-		"$guest_root/etc/nginx/http.d/00-default.conf" ||
-		fail "sealed image default site omits: $ingress_directive"
-done
-# Referencing a certificate that does not exist stops nginx from starting at
-# all, which would take the refusal down with it.
-grep -Fq 'ssl_certificate' "$guest_root/etc/nginx/http.d/00-default.conf" &&
-	fail 'sealed image default site references a certificate'
-# Everything the inspection requires, PLUS a hostname. The mutation has to be
-# otherwise valid or it dies on a missing directive and proves nothing.
-ingress_valid=$(cat "$guest_root/etc/nginx/http.d/00-default.conf")
-printf '%s\nserver { server_name admin.example.com; return 444; }\n' \
-	"$ingress_valid" > "$guest_root/etc/nginx/http.d/00-default.conf"
-set +e
-run_image_function inspect_ingress \
-	> "$stdout_file" 2> "$stderr_file"
-inspect_status=$?
-set -e
-[ "$inspect_status" -eq 1 ] ||
-	fail 'sealed root inspection accepted a default site naming a hostname'
-grep -Fq 'names a hostname before first boot' "$stderr_file" ||
-	fail 'sealed root inspection emitted the wrong named-vhost error'
-printf '%s\n' "$ingress_valid" > "$guest_root/etc/nginx/http.d/00-default.conf"
-
-# nginx ships its own catch-all with a second `listen 80 default_server`, which
-# makes nginx refuse to start. The builder removes it; this proves the removal is
-# checked rather than assumed.
-printf '%s\n' 'server { listen 80 default_server; return 404; }' \
-	> "$guest_root/etc/nginx/http.d/default.conf"
-set +e
-run_image_function inspect_ingress \
-	> "$stdout_file" 2> "$stderr_file"
-inspect_status=$?
-set -e
-[ "$inspect_status" -eq 1 ] ||
-	fail 'sealed root inspection accepted a second default server'
-grep -Fq 'second site definition' "$stderr_file" ||
-	fail 'sealed root inspection emitted the wrong duplicate-site error'
-rm -f "$guest_root/etc/nginx/http.d/default.conf"
-
-# The metadata seal. IMDS is read exactly once, by first boot, and the route is
-# closed for good afterwards -- so the SHIPPED image must not carry the rule
-# (first boot could never reach IMDS) and first boot installs it right after
-# Owner access.
-run_image_function inspect_metadata_route \
-	> "$stdout_file" 2> "$stderr_file" ||
-	fail 'sealed image packet filter inspection rejected the valid fixture'
-grep -Fq '169.254.169.254' "$guest_root/etc/iptables/rules-save" &&
-	fail 'sealed image seals metadata before first boot can read it'
+# The sealed-image invariants hold on the wired fixture and each mutation
+# breaks exactly one of them.
+run_image_function inspect_invariants > "$stdout_file" 2> "$stderr_file" ||
+	fail "sealed image invariants rejected the valid fixture: $(cat "$stderr_file")"
+cp "$guest_root/etc/shadow" "$work/shadow.valid"
+cp "$guest_root/etc/doas.conf" "$work/doas.valid"
+cp "$guest_root/etc/iptables/rules-save" "$work/rules.valid"
+: > "$guest_root/etc/ssh/ssh_host_ed25519_key"
+expect_image_failure 'a baked SSH host key' \
+	'guest contains a reusable SSH host identity' inspect_invariants
+rm "$guest_root/etc/ssh/ssh_host_ed25519_key"
+printf 'fixture\n' > "$guest_root/etc/machine-id"
+expect_image_failure 'a baked machine identity' \
+	'guest contains a reusable machine identity' inspect_invariants
+rm "$guest_root/etc/machine-id"
+printf 'nobody:reusable:::::::\n' >> "$guest_root/etc/shadow"
+expect_image_failure 'a usable password' \
+	'guest contains an unlocked or reusable password: nobody' inspect_invariants
+cp "$work/shadow.valid" "$guest_root/etc/shadow"
+: > "$guest_root/home/ajo-ops/.ssh/authorized_keys"
+expect_image_failure 'baked authorized_keys' \
+	'guest contains baked authorized_keys' inspect_invariants
+rm "$guest_root/home/ajo-ops/.ssh/authorized_keys"
+chmod 0600 "$guest_root/etc/doas.conf"
+printf 'permit nopass :wheel as root\n' >> "$guest_root/etc/doas.conf"
+expect_image_failure 'a widened doas policy' \
+	'guest doas policy is not the reviewed rule' inspect_invariants
+cp "$work/doas.valid" "$guest_root/etc/doas.conf"
+chmod 0400 "$guest_root/etc/doas.conf"
 printf '%s\n' '*filter' '-A OUTPUT -d 169.254.169.254/32 -j DROP' 'COMMIT' \
 	> "$guest_root/etc/iptables/rules-save"
-set +e
-run_image_function inspect_metadata_route \
-	> "$stdout_file" 2> "$stderr_file"
-inspect_status=$?
-set -e
-[ "$inspect_status" -eq 1 ] ||
-	fail 'sealed root inspection accepted a pre-sealed metadata route'
-grep -Fq 'seals metadata before first boot' "$stderr_file" ||
-	fail 'sealed root inspection emitted the wrong pre-sealed error'
-printf '%s\n' '*filter' ':INPUT ACCEPT [0:0]' ':FORWARD ACCEPT [0:0]' \
-	':OUTPUT ACCEPT [0:0]' 'COMMIT' > "$guest_root/etc/iptables/rules-save"
+expect_image_failure 'a pre-sealed metadata route' \
+	'guest packet filter ruleset seals metadata before first boot' \
+	inspect_invariants
+cp "$work/rules.valid" "$guest_root/etc/iptables/rules-save"
+log 'sealed image invariants passed'
 
-# pasta opens /dev/net/tun to give a rootless container its own network. The
-# image shipped passt with no module list, so publishing a port failed on a
-# booted host. Turns red if the list is dropped, or loses tun.
-for guest_module in tun xt_owner; do
-	grep -Fqx "$guest_module" "$guest_root/etc/modules" ||
-		fail "sealed image kernel module list omits $guest_module"
+# Every install destination refuses a symlink, whether it exists, dangles or
+# sits on a parent, and nothing outside the image changes.
+outside_file=$work/outside-file
+outside_dir=$work/outside-dir
+printf 'untouched\n' > "$outside_file"
+mkdir "$outside_dir"
+program_path=$guest_root/usr/local/libexec/ajo/app-vhost
+for link_target in "$outside_file" "$work/outside-missing"; do
+	rm -f "$program_path"
+	ln -s "$link_target" "$program_path"
+	expect_image_failure 'a symlinked file destination' \
+		'guest file path is a symlink or directory: /usr/local/libexec/ajo/app-vhost' \
+		install_guest
+	[ "$(cat "$outside_file")" = untouched ] && [ ! -e "$work/outside-missing" ] ||
+		fail 'guest install followed its destination symlink'
 done
-run_image_function inspect_guest_modules \
-	> "$stdout_file" 2> "$stderr_file" ||
-	fail 'sealed image module inspection rejected the valid fixture'
-printf 'loop\n' > "$guest_root/etc/modules"
-set +e
-run_image_function inspect_guest_modules \
-	> "$stdout_file" 2> "$stderr_file"
-inspect_status=$?
-set -e
-[ "$inspect_status" -eq 1 ] ||
-	fail 'sealed root inspection accepted a module list without tun'
-grep -Fq 'guest kernel module list omits tun' "$stderr_file" ||
-	fail 'sealed root inspection emitted the wrong missing-tun error'
-printf 'tun\n' > "$guest_root/etc/modules"
-set +e
-run_image_function inspect_guest_modules \
-	> "$stdout_file" 2> "$stderr_file"
-inspect_status=$?
-set -e
-[ "$inspect_status" -eq 1 ] ||
-	fail 'sealed root inspection accepted a module list without xt_owner'
-grep -Fq 'guest kernel module list omits xt_owner' "$stderr_file" ||
-	fail 'sealed root inspection emitted the wrong missing-xt_owner error'
-printf '%s\n' tun xt_owner > "$guest_root/etc/modules"
+rm "$program_path"
+guards=$guest_root/etc/nginx/ajo-guards
+mv "$guards" "$work/guards.valid"
+ln -s "$outside_dir" "$guards"
+expect_image_failure 'a symlinked directory destination' \
+	'guest directory is a symlink: /etc/nginx/ajo-guards' install_guest
+rm "$guards"
+mv "$work/guards.valid" "$guards"
+libexec=$guest_root/usr/local/libexec/ajo
+mv "$libexec" "$work/libexec.valid"
+ln -s "$outside_dir" "$libexec"
+expect_image_failure 'a symlinked program directory' \
+	'guest directory is a symlink: /usr/local/libexec/ajo' install_guest
+rm "$libexec"
+mv "$work/libexec.valid" "$libexec"
+periodic=$guest_root/etc/periodic
+mv "$periodic" "$work/periodic.valid"
+ln -s "$outside_dir" "$periodic"
+expect_image_failure 'a symlinked parent' \
+	'guest path crosses a symlink: /etc/periodic/daily/ajo-renew-cert' \
+	write_guest_config
+rm "$periodic"
+mv "$work/periodic.valid" "$periodic"
+[ -z "$(find "$outside_dir" -mindepth 1 -print -quit)" ] ||
+	fail 'guest install wrote through a symlinked directory'
+ln -s "$outside_file" "$guest_root/etc/hostname.link"
+rm "$guest_root/etc/hostname"
+mv "$guest_root/etc/hostname.link" "$guest_root/etc/hostname"
+expect_image_failure 'a symlinked configuration destination' \
+	'guest file path is a symlink or directory: /etc/hostname' write_guest_config
+[ "$(cat "$outside_file")" = untouched ] ||
+	fail 'guest configuration followed its destination symlink'
+rm "$guest_root/etc/hostname"
+printf 'ajo-server\n' > "$guest_root/etc/hostname"
+ln -s "$outside_file" "$work/rc.conf.link"
+mv "$guest_root/etc/rc.conf" "$work/rc.conf.valid"
+mv "$work/rc.conf.link" "$guest_root/etc/rc.conf"
+expect_image_failure 'a symlinked edited file' \
+	'guest file is unavailable: /etc/rc.conf' edit_guest_config
+[ "$(cat "$outside_file")" = untouched ] ||
+	fail 'guest edit followed a symlink'
+rm "$guest_root/etc/rc.conf"
+mv "$work/rc.conf.valid" "$guest_root/etc/rc.conf"
+log 'symlinked install destinations rejected'
 
-printf '%s\n' \
-	'ajo-ops:100000:65536' \
-	'root:165536:65536' > "$guest_root/etc/subuid"
-set +e
-run_image_function inspect_rootless_id_maps \
-	> "$stdout_file" 2> "$stderr_file"
-inspect_status=$?
-set -e
-[ "$inspect_status" -eq 1 ] ||
-	fail 'sealed root inspection accepted an additional subuid range'
-grep -Fq \
-	'guest rootless ID map is not exactly one ajo-ops range: /etc/subuid' \
-	"$stderr_file" ||
-	fail 'sealed root inspection emitted the wrong additional-subuid error'
-printf 'ajo-ops:100000:65536\n' > "$guest_root/etc/subuid"
-
-printf 'ajo-ops:100001:65536\n' > "$guest_root/etc/subgid"
-set +e
-run_image_function inspect_rootless_id_maps \
-	> "$stdout_file" 2> "$stderr_file"
-inspect_status=$?
-set -e
-[ "$inspect_status" -eq 1 ] ||
-	fail 'sealed root inspection accepted different subuid and subgid ranges'
-grep -Fq 'guest ajo-ops subuid and subgid ranges differ' "$stderr_file" ||
-	fail 'sealed root inspection emitted the wrong differing-range error'
-printf 'ajo-ops:100000:65536\n' > "$guest_root/etc/subgid"
-
-printf 'ajo-ops:100000:65535\n' > "$guest_root/etc/subuid"
-printf 'ajo-ops:100000:65535\n' > "$guest_root/etc/subgid"
-set +e
-run_image_function inspect_rootless_id_maps \
-	> "$stdout_file" 2> "$stderr_file"
-inspect_status=$?
-set -e
-[ "$inspect_status" -eq 1 ] ||
-	fail 'sealed root inspection accepted the wrong rootless ID range'
-grep -Fq 'guest ajo-ops rootless ID range is invalid' "$stderr_file" ||
-	fail 'sealed root inspection emitted the wrong rootless-range error'
-printf 'ajo-ops:100000:65536\n' > "$guest_root/etc/subuid"
-printf 'ajo-ops:100000:65536\n' > "$guest_root/etc/subgid"
-
-AJO_TEST_FILE_OWNER=1000:1000
-set +e
-run_image_function inspect_rootless_id_maps \
-	> "$stdout_file" 2> "$stderr_file"
-inspect_status=$?
-set -e
-AJO_TEST_FILE_OWNER=0:0
-[ "$inspect_status" -eq 1 ] ||
-	fail 'sealed root inspection accepted a user-owned rootless ID map'
-grep -Fq \
-	'guest rootless ID map ownership is invalid: /etc/subuid' \
-	"$stderr_file" ||
-	fail 'sealed root inspection emitted the wrong rootless-ID-owner error'
-
-chmod 0600 "$guest_root/etc/subuid"
-set +e
-run_image_function inspect_rootless_id_maps \
-	> "$stdout_file" 2> "$stderr_file"
-inspect_status=$?
-set -e
-[ "$inspect_status" -eq 1 ] ||
-	fail 'sealed root inspection accepted mode 0600 for /etc/subuid'
-grep -Fq 'guest rootless ID map mode is invalid: /etc/subuid' \
-	"$stderr_file" ||
-	fail 'sealed root inspection emitted the wrong rootless-ID-mode error'
-chmod 0644 "$guest_root/etc/subuid"
-
-printf '#rc_cgroup_mode="unified"\n' > "$guest_root/etc/rc.conf"
-run_image_function configure_openrc_cgroup_mode \
-	> "$stdout_file" 2> "$stderr_file" ||
-	fail 'sealed image could not append the live OpenRC cgroup directive'
-grep -Fqx '#rc_cgroup_mode="unified"' "$guest_root/etc/rc.conf" ||
-	fail 'sealed image discarded the only commented OpenRC cgroup sample'
-grep -Fqx 'rc_cgroup_mode="unified"' "$guest_root/etc/rc.conf" ||
-	fail 'sealed image did not append the live OpenRC cgroup directive'
-
-printf 'rc_cgroup_mode="legacy"\n' >> "$guest_root/etc/rc.conf"
-set +e
-run_image_function inspect_openrc_cgroup_mode \
-	> "$stdout_file" 2> "$stderr_file"
-inspect_status=$?
-set -e
-[ "$inspect_status" -eq 1 ] ||
-	fail 'sealed root inspection accepted duplicate cgroup mode directives'
-grep -Fq 'guest OpenRC cgroup mode directive is not unique' \
-	"$stderr_file" ||
-	fail 'sealed root inspection emitted the wrong duplicate-cgroup error'
-printf '%s\n' \
-	'#rc_cgroup_mode="unified"' \
-	'rc_cgroup_mode="hybrid"' > "$guest_root/etc/rc.conf"
-set +e
-run_image_function inspect_openrc_cgroup_mode \
-	> "$stdout_file" 2> "$stderr_file"
-inspect_status=$?
-set -e
-[ "$inspect_status" -eq 1 ] ||
-	fail 'sealed root inspection accepted hybrid cgroups'
-grep -Fq 'guest OpenRC cgroup mode is not unified' "$stderr_file" ||
-	fail 'sealed root inspection emitted the wrong cgroup-mode error'
-sed -i 's/"hybrid"/"unified"/' "$guest_root/etc/rc.conf"
-
-sed -i 's/--make-rshared/--make-private/' \
-	"$guest_root/etc/local.d/mount-rshared.start"
-set +e
-run_image_function inspect_shared_root_mount \
-	> "$stdout_file" 2> "$stderr_file"
-inspect_status=$?
-set -e
-[ "$inspect_status" -eq 1 ] ||
-	fail 'sealed root inspection accepted a private-root boot hook'
-grep -Fq 'guest shared-root boot hook is invalid' "$stderr_file" ||
-	fail 'sealed root inspection emitted the wrong shared-root-hook error'
-sed -i 's/--make-private/--make-rshared/' \
-	"$guest_root/etc/local.d/mount-rshared.start"
-
-AJO_TEST_FILE_OWNER=1000:1000
-set +e
-run_image_function inspect_shared_root_mount \
-	> "$stdout_file" 2> "$stderr_file"
-inspect_status=$?
-set -e
-AJO_TEST_FILE_OWNER=0:0
-[ "$inspect_status" -eq 1 ] ||
-	fail 'sealed root inspection accepted a user-owned shared-root hook'
-grep -Fq 'guest shared-root boot hook ownership or mode is invalid' \
-	"$stderr_file" ||
-	fail 'sealed root inspection emitted the wrong shared-root-owner error'
-
-chmod 0644 "$guest_root/etc/local.d/mount-rshared.start"
-set +e
-run_image_function inspect_shared_root_mount \
-	> "$stdout_file" 2> "$stderr_file"
-inspect_status=$?
-set -e
-[ "$inspect_status" -eq 1 ] ||
-	fail 'sealed root inspection accepted a non-executable shared-root hook'
-grep -Fq 'guest shared-root boot hook ownership or mode is invalid' \
-	"$stderr_file" ||
-	fail 'sealed root inspection emitted the wrong shared-root-mode error'
-chmod 0755 "$guest_root/etc/local.d/mount-rshared.start"
-
-rm "$guest_root/etc/runlevels/default/local"
-set +e
-run_image_function inspect_shared_root_mount \
-	> "$stdout_file" 2> "$stderr_file"
-inspect_status=$?
-set -e
-[ "$inspect_status" -eq 1 ] ||
-	fail 'sealed root inspection accepted a disabled shared-root hook'
-grep -Fq 'guest shared-root OpenRC hook is not enabled' "$stderr_file" ||
-	fail 'sealed root inspection emitted the wrong shared-root-service error'
-ln -s /etc/init.d/local "$guest_root/etc/runlevels/default/local"
-
-: > "$guest_root/home/ajo-ops/.ssh/authorized_keys"
-set +e
-run_image_function inspect_operator_account \
-	> "$stdout_file" 2> "$stderr_file"
-inspect_status=$?
-set -e
-[ "$inspect_status" -eq 1 ] ||
-	fail 'sealed image operator inspection accepted baked authorized_keys'
-grep -Fq 'guest ajo-ops account contains baked authorized_keys' \
-	"$stderr_file" ||
-	fail 'sealed image operator inspection emitted the wrong error'
-rm "$guest_root/home/ajo-ops/.ssh/authorized_keys"
-
-rm "$guest_root/etc/init.d/networking"
-set +e
-run_image_function configure_boot_access \
-	> "$stdout_file" 2> "$stderr_file"
-configure_status=$?
-set -e
-[ "$configure_status" -eq 1 ] ||
-	fail 'sealed image boot wiring accepted a missing networking service'
-grep -Fq 'required OpenRC service is missing: /etc/init.d/networking' \
-	"$stderr_file" ||
-	fail 'sealed image boot wiring emitted the wrong missing-service error'
-
-# Conditional callers disable errexit; a failed copy must still stop installation.
+# A failed step stops installation even under an `if` caller, where errexit
+# is off.
 set +e
 (
 	# shellcheck disable=SC2329
-	cp() {
-		if [ "$1" = "$root/src/guest/app-vhost.sh" ]; then
-			printf '#!/bin/sh\nexit 0\n' > "$2"
-			return 1
-		fi
-		command cp "$@"
-	}
-	if run_image_function configure_app_vhost; then exit 0; else exit "$?"; fi
-) > "$stdout_file" 2> "$stderr_file"
-copy_status=$?
-set -e
-[ "$copy_status" -eq 1 ] || fail 'conditional guest installation accepted a failed copy'
-grep -Fq 'cannot install guest source: app-vhost.sh' "$stderr_file" ||
-	fail 'guest copy failure was not propagated explicitly'
-# Program installation must stop at the failing operation even under an if caller.
-program_trace=$work/program-trace
-for program in app-vhost podman-run; do
-	case $program in
-		app-vhost) program_path=$guest_root/usr/local/libexec/ajo/app-vhost ;;
-		podman-run) program_path=$guest_root/etc/local.d/podman-run.start ;;
-	esac
-	for program_fault in none copy owner mode readback syntax; do
-		: > "$program_trace"
-		set +e
-		(
-			# shellcheck disable=SC2329
-			cp() {
-				printf 'copy\n' >> "$program_trace"
-				command cp "$@" || return 1
-				[ "$program_fault" != copy ] || return 1
-				if [ "$program_fault" = syntax ]; then printf 'if\n' > "$2"; fi
-			}
-			# shellcheck disable=SC2329
-			chown() {
-				[ "$#" -eq 2 ] && [ "$1" = 0:0 ] && [ "$2" = "$program_path" ] || return 1
-				printf 'owner\n' >> "$program_trace"
-				[ "$program_fault" != owner ]
-			}
-			# shellcheck disable=SC2329
-			chmod() {
-				printf 'mode\n' >> "$program_trace"
-				[ "$program_fault" != mode ] || return 1
-				command chmod "$@"
-			}
-			# shellcheck disable=SC2329
-			stat() {
-				printf 'readback\n' >> "$program_trace"
-				if [ "$program_fault" = readback ]; then printf '700\n'; else "$real_stat" "$@"; fi
-			}
-			if run_image_function install_guest_program "$program.sh" "$program_path" 'guest test program'; then
-				printf 'complete\n' >> "$program_trace"
-				exit 0
-			else exit "$?"; fi
-		) > "$stdout_file" 2> "$stderr_file"
-		program_status=$?
-		set -e
-		[ ! -s "$stdout_file" ] || fail 'guest program installation wrote stdout'
-		expected_trace='copy'
-		case $program_fault in none|owner|mode|readback|syntax) expected_trace="$expected_trace
-owner" ;; esac
-		case $program_fault in none|mode|readback|syntax) expected_trace="$expected_trace
-mode" ;; esac
-		case $program_fault in none|readback|syntax) expected_trace="$expected_trace
-readback" ;; esac
-		case $program_fault in
-			none)
-				expected_trace="$expected_trace
-complete"
-				[ "$program_status" -eq 0 ] && [ ! -s "$stderr_file" ] || fail 'guest program installation failed'
-				cmp -s "$root/src/guest/$program.sh" "$program_path" || fail 'installed program differs from source'
-				assert_mode "$program_path" 755
-				;;
-			*)
-				[ "$program_status" -eq 1 ] || fail "guest program accepted $program_fault failure"
-				case $program_fault in
-					copy) program_error="cannot install guest source: $program.sh" ;;
-					owner) program_error='cannot own the guest test program' ;;
-					mode) program_error="cannot set guest file mode: ${program_path#"$guest_root"}" ;;
-					readback) program_error="guest file mode is invalid: ${program_path#"$guest_root"}" ;;
-					syntax) program_error='guest test program has invalid ash syntax' ;;
-				esac
-				grep -Fqx "[ajo] [error] $program_error" "$stderr_file" || fail 'guest program emitted the wrong failure'
-				;;
+	chmod() {
+		case $2 in
+			*/usr/local/libexec/ajo/app-launch) return 1 ;;
 		esac
-		observed_trace=$(cat "$program_trace")
-		[ -n "$observed_trace" ] && [ "$observed_trace" = "$expected_trace" ] || fail 'guest program continued after failure or changed operation order'
-	done
-done
+		command chmod "$@"
+	}
+	if run_image_function install_guest; then exit 0; else exit "$?"; fi
+) > "$stdout_file" 2> "$stderr_file"
+install_status=$?
+set -e
+[ "$install_status" -eq 1 ] || fail 'guest installation continued after a failed step'
+grep -Fqx '[ajo] [error] cannot install guest file: /usr/local/libexec/ajo/app-launch' \
+	"$stderr_file" || fail 'guest installation failure was not named'
 
-# The caller rejects both existing and dangling symlinks before any copy.
-program_path=$guest_root/usr/local/libexec/ajo/app-vhost
-program_outside=$work/program-outside
-printf 'untouched\n' > "$program_outside"
-for program_target in "$program_outside" "$work/program-missing"; do
-	rm -f "$program_path"
-	ln -s "$program_target" "$program_path"
-	set +e
-	run_image_function configure_app_vhost > "$stdout_file" 2> "$stderr_file"
-	program_status=$?
-	set -e
-	[ "$program_status" -eq 1 ] || fail 'guest program accepted a symlink destination'
-	grep -Fqx '[ajo] [error] guest app vhost helper path is a symlink' "$stderr_file" || fail 'guest program emitted the wrong symlink error'
-	[ "$(cat "$program_outside")" = untouched ] && [ ! -e "$work/program-missing" ] || fail 'guest program followed its destination symlink'
-done
-log 'sealed image boot wiring tests passed'
+# Shipped configuration is edited only while it has the reviewed shape: the
+# first run already set the FD budget, so nginx.conf no longer qualifies.
+expect_image_failure 'an nginx.conf that already sets an FD budget' \
+	'cannot edit guest file: /etc/nginx/nginx.conf' edit_guest_config
+rm "$guest_root/etc/init.d/networking"
+expect_image_failure 'a missing networking service' \
+	'required OpenRC service is missing: /etc/init.d/networking' enable_services
+log 'sealed image failure paths passed'

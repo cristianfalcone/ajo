@@ -18,45 +18,15 @@ materialization_root=
 materialization_root_identity=
 verified_dir=
 
-prefix_stream() {
-	prefix=$1
-	line=
-
-	while IFS= read -r line || [ -n "$line" ]; do
-		printf '%s%s\n' "$prefix" "$line"
-	done
-}
-
-log() {
-	printf '%s\n' "$@" | prefix_stream '[ajo] '
-}
-
-error() {
-	printf '%s\n' "$@" | prefix_stream '[ajo] [error] ' >&2
-}
-
-die() {
-	error "$@"
-	exit 1
-}
-
-die_with_log() {
-	failure_message=$1
-	failure_log=$2
-	if [ -f "$failure_log" ] && [ ! -L "$failure_log" ]; then
-		while IFS= read -r failure_line || [ -n "$failure_line" ]; do
-			error "$failure_line"
-		done < "$failure_log"
-	fi
-	die "$failure_message"
-}
+# shellcheck source=../lib.sh
+. "${inputs_modules%/*}/lib.sh"
 
 show_usage() {
 	prefix=$1
 	printf '%s%s\n' \
-		"$prefix" 'usage: ./src/inputs.sh lock digitalocean --cache DIR' \
+		"$prefix" 'usage: ./src/inputs.sh lock --cache DIR' \
 		"$prefix" '       ./src/inputs.sh verify --cache DIR' \
-		"$prefix" '       ./src/inputs.sh materialize digitalocean --cache DIR --root DIR' \
+		"$prefix" '       ./src/inputs.sh materialize --cache DIR --root DIR' \
 		"$prefix" '       ./src/inputs.sh --help'
 }
 
@@ -110,11 +80,6 @@ cleanup() {
 	esac
 	work_dir=
 	exit "$cleanup_status"
-}
-
-require_command() {
-	command -v "$1" >/dev/null 2>&1 ||
-		die "required command is unavailable: $1"
 }
 
 validate_cache_dir() {

@@ -8,13 +8,14 @@ Host provisioning and App deployment are separate operations. Review
 On a prepared disposable Alpine builder with a verified input cache:
 
 ~~~sh
-doas ./src/build.sh digitalocean
+doas ./src/build.sh
 ./tests/smoke.sh <release-directory>
 ~~~
 
-The release contains image.qcow2.bz2, manifest.tsv, inputs.lock and SHA-256/SHA-512
-checksum files. Verify the checksums after transferring it. The manifest describes
-that build; it does not mean the artifact is signed by a supported release service.
+The release contains image.qcow2.bz2, manifest.tsv, inputs.lock and their SHA-256
+checksums in checksums.sha256. Verify the checksums after transferring it. The
+manifest describes that build; it does not mean the artifact is signed by a
+supported release service.
 
 Import the image as a DigitalOcean custom image and create a Droplet with:
 

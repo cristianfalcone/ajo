@@ -1,15 +1,6 @@
 #!/bin/sh
 # Private inputs module; shares the command's validated context.
 # shellcheck disable=SC2154
-sha256_file() {
-	file_sha=$(sha256sum "$1") ||
-		die 'cannot hash an input blob'
-	file_sha=${file_sha%% *}
-	is_sha256 "$file_sha" ||
-		die 'hash command returned an invalid digest'
-	printf '%s\n' "$file_sha"
-}
-
 file_size() {
 	stat -c '%s' "$1" ||
 		die 'cannot inspect an input blob'
@@ -138,18 +129,6 @@ locked_blob_path() {
 	[ -f "$verified_lookup" ] && [ ! -L "$verified_lookup" ] ||
 		die 'verified input snapshot is unavailable'
 	printf '%s\n' "$verified_lookup"
-}
-
-sha512_file() {
-	file_sha512=$(sha512sum "$1") ||
-		die 'cannot calculate SHA-512 for an input blob'
-	file_sha512=${file_sha512%% *}
-	[ "${#file_sha512}" -eq 128 ] ||
-		die 'SHA-512 command returned an invalid digest'
-	case $file_sha512 in
-		*[!0-9a-f]*) die 'SHA-512 command returned an invalid digest' ;;
-	esac
-	printf '%s\n' "$file_sha512"
 }
 
 verify_published_checksum() {
