@@ -9,8 +9,8 @@ export default () => (
 
     <p>
       <code>ajo-cloves</code> is a catalog of ready-made cloves: plain functions that attach one behavior to a stateful
-      Ajo component and return a live view of it. Controlled state, dismissal, keyboard movement, focus return, media
-      queries and storage each come as a separate function, so a component takes only what it needs. The catalog is also
+      Ajo component and return a live view of it. Controlled state, dismissal, keyboard movement, timers, media queries
+      and storage each come as a separate function, so a component takes only what it needs. The catalog is also
       the behavior layer under <a href="/docs/packages/ui">ajo-ui</a>.
     </p>
     <p>
@@ -94,33 +94,24 @@ export default Details`} />
     <Table
       head={['Export', 'Purpose', 'Options and view']}
       rows={[
-        [<code>controlled</code>, 'Controlled or uncontrolled value state.', <>Options <code>fallback</code>, <code>onChange</code>. View <code>value</code>, <code>controlled</code>, <code>sync(arg)</code>, <code>set</code>, <code>accept</code>, <code>init</code>. <code>sync(undefined)</code> means uncontrolled; any other value, <code>null</code> included, binds.</>],
-        [<code>dismiss</code>, 'Escape and optional outside-pointer dismissal.', <><code>active</code>, <code>inside</code>, <code>escape</code> (<code>'host'</code>, <code>'document'</code> or <code>false</code>; default host), <code>outside</code> (default false), <code>prevent</code>, <code>onDismiss</code>.</>],
-        [<code>hover</code>, 'Hover intent across named zones.', <><code>openDelay</code>, <code>closeDelay</code> (ms, default 0), <code>onChange</code>. View <code>open</code>, <code>hold</code>, <code>release</code>, <code>sync</code>, <code>cancel</code>.</>],
-        [<code>timer</code>, 'One-shot timeout with pause and resume.', <>No options. View <code>start(ms, fn)</code>, <code>stop</code>, <code>pause</code>, <code>resume</code>, <code>running</code>, <code>remaining</code>.</>],
-        [<code>roving</code>, 'Arrow, Home and End movement over a live item list.', <><code>items</code>, <code>orientation</code>, <code>dir</code>, <code>loop</code>, <code>current</code>, <code>onMove</code>. View <code>handle(event)</code>, <code>move(step, event)</code>.</>],
-        [<code>typeahead</code>, 'Printable-key buffer with prefix matching.', <><code>items</code>, <code>text</code>, <code>delay</code>, <code>onMatch</code>. View <code>handle(event)</code>, <code>reset</code>.</>],
-        [<code>selection</code>, 'Single or multiple selection of string values.', <><code>multiple</code>, <code>required</code>, <code>fallback</code>, <code>onChange</code>. View <code>values</code>, <code>has</code>, <code>toggle</code>, <code>set</code>, <code>sync</code>.</>],
-        [<code>restore</code>, 'Capture focus and return it later.', <>No options. View <code>capture(element?)</code>, <code>restore</code>.</>],
-        [<code>move</code>, 'Pointer-drag sessions with deltas and cancellation.', <><code>onStart</code>, <code>onMove</code>, <code>onEnd</code> receive <code>x</code>, <code>y</code>, <code>dx</code>, <code>dy</code>, <code>canceled</code>. View <code>start(event)</code>, <code>active</code>.</>],
-        [<code>grid</code>, 'Two-dimensional key movement for grids and calendars.', <><code>rtl</code>, <code>onMove</code> with a <code>GridMove</code>. View <code>handle(event)</code>.</>],
-        [<code>spin</code>, 'Spinbutton stepping keys.', <><code>onMove</code> with a <code>SpinMove</code>. View <code>handle(event)</code>.</>],
-        [<code>label</code>, 'Ids and ARIA wiring for one form field.', <><code>prefix</code>. Returns a <code>LabelView</code> of attr bags.</>],
-        [<code>hotkey</code>, 'A global single-chord keyboard shortcut.', <><code>keys</code>, <code>onPress</code>, <code>active</code>, <code>prevent</code> (default true).</>],
-        [<code>announce</code>, 'Polite or assertive screen-reader announcements.', <>No options. View <code>polite(message)</code>, <code>assertive(message)</code>.</>],
+        [<code>controlled</code>, 'Controlled or uncontrolled value state.', <>Options <code>fallback</code>, <code>onChange</code>. View <code>value</code>, <code>controlled</code>, <code>sync(arg)</code>, <code>set</code> (notifies <code>onChange</code> before the value updates), <code>init</code> (seeds an uncontrolled value without notifying). <code>sync(undefined)</code> means uncontrolled; any other value, <code>null</code> included, binds.</>],
+        [<code>dismiss</code>, 'Escape anywhere in the host’s document, unless a handler already prevented it, and optional outside-pointer dismissal.', <><code>active</code>, <code>inside</code>, <code>escape</code> (boolean, default true), <code>outside</code> (default false), <code>prevent</code>, <code>onDismiss</code>.</>],
+        [<code>hover</code>, 'Hover intent across named zones with open and close delays.', <>Required <code>openDelay</code>, <code>closeDelay</code> (ms) and <code>onChange</code>. View <code>hold</code>, <code>release</code>, <code>sync</code>, <code>cancel</code>.</>],
+        [<code>timer</code>, 'One-shot timeout cleared with the host.', <>No options. View <code>start(ms, fn)</code>, which replaces a pending task, <code>stop</code>, <code>running</code>.</>],
+        [<code>roving</code>, 'Arrow, Home and End movement over a live item list; without a current item, arrows start at the first or last item.', <><code>items</code>, <code>orientation</code> (<code>horizontal</code> or <code>vertical</code>), <code>dir</code>, <code>loop</code>, <code>current</code>, <code>onMove</code>. View <code>handle(event)</code>.</>],
+        [<code>typeahead</code>, <>Printable-key buffer matched against <code>data-label</code> or text content; resets after 600 ms.</>, <><code>items</code>, <code>onMatch</code>. View <code>handle(event)</code>.</>],
+        [<code>selection</code>, 'Single or multiple selection of string values.', <><code>multiple</code>, <code>required</code>, <code>fallback</code>, <code>onChange</code>. View <code>has</code>, <code>toggle</code>, <code>sync</code>.</>],
+        [<code>move</code>, 'Pointer-drag sessions with deltas and cancellation.', <><code>onStart</code>, <code>onMove</code>, <code>onEnd</code> receive <code>dx</code>, <code>dy</code>, <code>canceled</code>. View <code>start(event)</code>.</>],
+        [<code>hotkey</code>, 'A global single-chord keyboard shortcut; a match is always prevented.', <><code>keys</code>, <code>active</code>, <code>onPress</code>.</>],
+        [<code>announce</code>, <>Polite screen-reader announcements through one <code>role=status</code> region that lives with the document.</>, <>No options. View <code>polite(message)</code>.</>],
       ]}
     />
-    <p>
-      <code>set</code> and <code>accept</code> on <code>controlled</code> both update the value; <code>set</code> notifies{' '}
-      <code>onChange</code> first and <code>accept</code> after, and <code>init</code> seeds an uncontrolled value without
-      notifying. The <code>GridMove</code>, <code>SpinMove</code> and <code>LabelView</code> types are exported too.
-    </p>
 
     <H3 id="positioning">Positioning</H3>
     <Table
       head={['Export', 'Purpose', 'Options and view']}
       rows={[
-        [<code>indicator</code>, <>Writes a marked child’s box to its container as <code>--indicator-x</code>, <code>-y</code>, <code>-w</code> and <code>-h</code>, with <code>data-indicator="true"</code> while a mark exists.</>, <><code>target</code>, <code>of</code>, <code>on</code>. View <code>sync</code>.</>],
+        [<code>indicator</code>, <>Writes a marked child’s box to its container as <code>--indicator-x</code>, <code>-y</code>, <code>-w</code> and <code>-h</code>, with <code>data-indicator="true"</code> while a mark exists.</>, <><code>target</code>, <code>of</code>. View <code>sync</code>.</>],
       ]}
     />
     <p>
@@ -132,9 +123,8 @@ export default Details`} />
     <Table
       head={['Export', 'Purpose', 'Options and view']}
       rows={[
-        [<code>media</code>, 'A media-query match, shared per query string.', <><code>query</code>, <code>fallback</code>. View <code>matches</code>, <code>sync</code>.</>],
-        [<code>scheme</code>, 'The operating system’s dark-scheme preference.', <>No options. View <code>dark</code>.</>],
-        [<code>storage</code>, <>A <code>localStorage</code> or <code>sessionStorage</code> string that follows other tabs.</>, <><code>key</code>, <code>fallback</code>, <code>area</code> (<code>'local'</code> or <code>'session'</code>). View <code>value</code>, <code>set</code>, <code>remove</code>.</>],
+        [<code>media</code>, <>A media-query match, subscribed at setup. Dark mode is <code>(prefers-color-scheme: dark)</code>.</>, <><code>query</code>. View <code>matches</code>, <code>sync</code> (needed only when the query changes).</>],
+        [<code>storage</code>, <>A <code>localStorage</code> string that follows other tabs. Compare its value with known literals.</>, <><code>key</code> (a string), <code>fallback</code>. View <code>value</code>, <code>set</code>.</>],
         [<code>scrolling</code>, 'Frame-coalesced scroll tracking for a live element.', <><code>target</code>, <code>onScroll</code>, <code>onEnd</code>. View <code>sync</code>.</>],
         [<code>resize</code>, <>Shared <code>ResizeObserver</code> notifications for a live element.</>, <><code>target</code>, <code>onResize</code>. View <code>sync</code>.</>],
         [<code>overflow</code>, <>Stamps <code>data-overflow-x</code> and <code>data-overflow-y</code> (<code>start</code>, <code>end</code> or <code>both</code>) while content overflows.</>, <><code>target</code>. View <code>sync</code>.</>],
@@ -150,16 +140,13 @@ export default Details`} />
     <Table
       head={['Export', 'Purpose']}
       rows={[
-        [<code>Host</code>, <>The Ajo host type, <code>Host&lt;TElement, TArgs&gt;</code>, for clove authors.</>],
         [<code>browser()</code>, <>True when both <code>window</code> and <code>document</code> exist.</>],
         [<code>dom(value)</code>, <>True for a real element, false for an <code>ajo/html</code> protocol-only host.</>],
         [<code>listen(host, type, handler, opts?)</code>, 'Adds a host listener that stops with the host or an optional caller signal; inert under SSR.'],
-        [<code>statefulRootAttrs(attrs)</code>, <>Maps plain attributes onto a stateful host, prefixing DOM attributes with <code>attr:</code>.</>],
         [<><code>callHandler</code>, <code>callRef</code></>, 'Call a consumer’s optional event handler or callback ref.'],
         [<code>clamp(value, min, max)</code>, 'Clamps a number to an inclusive range.'],
-        [<code>remember(cache, key, value, limit?)</code>, 'Stores a value in an insertion-ordered map of at most 32 keys by default.'],
+        [<code>remember(cache, key, value)</code>, 'Stores a value in an insertion-ordered map of at most 32 keys.'],
         [<code>id(prefix)</code>, 'A monotonic id per prefix.'],
-        [<code>shared(key, start, fn, signal)</code>, 'Starts one source for all subscribers with the same key and stops it after the last one aborts.'],
         [<code>frame(fn)</code>, <>Coalesces calls into one run on the next animation frame; the scheduler has <code>cancel()</code>.</>],
       ]}
     />
@@ -173,39 +160,22 @@ export default Details`} />
       reconciliation reuses an element.
     </p>
     <p>
-      In the catalog, <code>label</code> returns bags for every part of a form field:
+      <a href="/docs/packages/ui">ajo-ui</a>’s <code>Field</code> works this way: its context carries <code>controlAttrs</code>,{' '}
+      <code>buttonAttrs</code> and <code>groupAttrs</code>, and a custom control inside a <code>Field</code> spreads one
+      of them to get its <code>id</code>, <code>aria-describedby</code> and, when invalid, <code>aria-invalid</code> and{' '}
+      <code>aria-errormessage</code>.
     </p>
-    <Code lang="tsx" title="src/notes/title-field.tsx" code={`import type { Stateful } from 'ajo'
-import { label } from 'ajo-cloves'
+    <Code lang="tsx" title="src/notes/title-field.tsx" code={`import { Field, FieldContext, FieldError, FieldLabel } from 'ajo-ui/field'
 
-type Args = { hint?: string; error?: string }
+const TitleInput = () => <input name="title" {...FieldContext()?.controlAttrs} />
 
-const TitleField: Stateful<Args> = function* () {
-
-  const field = label(this, { prefix: () => 'title' })
-
-  for (const { hint, error } of this) {
-    field.reset()                 // a new render pass
-    field.sync(Boolean(error))    // invalid state and error wiring
-    field.describe(Boolean(hint)) // whether a description renders
-
-    yield (
-      <>
-        <label {...field.labelAttrs}>Title</label>
-        <input name="title" {...field.controlAttrs} />
-        {hint && <p {...field.descriptionAttrs}>{hint}</p>}
-        {error && <p {...field.errorAttrs}>{error}</p>}
-      </>
-    )
-  }
-}
-
-export default TitleField`} />
-    <p>
-      <code>controlAttrs</code> carries the input’s <code>id</code>, <code>aria-describedby</code> and, when invalid,{' '}
-      <code>aria-invalid</code> and <code>aria-errormessage</code>. <code>buttonAttrs</code> and <code>groupAttrs</code>{' '}
-      serve button-like controls and grouped fields.
-    </p>
+export default ({ error }: { error?: string }) => (
+  <Field name="title" invalid={Boolean(error)}>
+    <FieldLabel>Title</FieldLabel>
+    <TitleInput />
+    <FieldError>{error}</FieldError>
+  </Field>
+)`} />
 
     <H2 id="runtime">Runtime behavior</H2>
     <ul>
@@ -218,8 +188,7 @@ export default TitleField`} />
         Views such as <code>timer</code> and <code>storage</code> also become inert once their host has ended.
       </li>
       <li>
-        Sensors that read the same source share it. Two components watching the same media query or storage events use one
-        listener, which stops with its last subscriber.
+        Sensors subscribe per host: each view adds its own listener and removes it when its host ends.
       </li>
       <li>
         DOM behavior follows native browser behavior and accessible interaction patterns. Cloves compute movement and
@@ -229,11 +198,10 @@ export default TitleField`} />
     <Note kind="note" title="During server rendering">
       <p>
         Under <code>ajo/html</code> the host has no DOM, and every clove returns a view of the same shape without touching
-        the document. <code>scheme().dark</code> is <code>false</code>, <code>media().matches</code> is its{' '}
-        <code>fallback</code> (default <code>false</code>), <code>storage().value</code> is its <code>fallback</code>, and{' '}
-        <code>visibility().visible</code> is <code>true</code>. Listeners from <code>dismiss</code>, <code>hotkey</code> and{' '}
-        <code>listen</code> are not attached. Components can call cloves unconditionally and render the fallback state on
-        the server.
+        the document. <code>media().matches</code> is <code>false</code>, <code>storage().value</code> is its{' '}
+        <code>fallback</code>, and <code>visibility().visible</code> is <code>true</code>. Listeners from{' '}
+        <code>dismiss</code>, <code>hotkey</code> and <code>listen</code> are not attached. Components can call cloves
+        unconditionally and render the fallback state on the server.
       </p>
     </Note>
 
@@ -241,19 +209,19 @@ export default TitleField`} />
 
     <H3 id="theme">A theme toggle</H3>
     <p>
-      <code>scheme</code> follows the system preference and <code>storage</code> remembers an explicit choice, in every
-      open tab. The component writes to the document only in a browser. This site’s own toggle uses the same two cloves.
+      <code>media</code> follows the system preference and <code>storage</code> remembers an explicit choice, in every
+      open tab. The component writes to the document only in a browser.
     </p>
     <Code lang="tsx" title="src/theme-toggle.tsx" code={`import type { Stateful } from 'ajo'
-import { browser, scheme, storage } from 'ajo-cloves'
+import { browser, media, storage } from 'ajo-cloves'
 
 const ThemeToggle: Stateful = function* () {
 
-  const system = scheme(this)
-  const saved = storage(this, { key: () => 'theme', fallback: 'system' })
+  const system = media(this, { query: () => '(prefers-color-scheme: dark)' })
+  const saved = storage(this, { key: 'theme', fallback: 'system' })
 
   while (true) {
-    const dark = saved.value === 'dark' || (saved.value === 'system' && system.dark)
+    const dark = saved.value === 'dark' || (saved.value !== 'light' && system.matches)
 
     if (browser()) document.documentElement.dataset.theme = dark ? 'dark' : 'light'
 
@@ -275,8 +243,8 @@ export default ThemeToggle`} />
     <p>
       <code>hotkey</code> listens on the window for one chord: modifiers <code>mod</code>, <code>ctrl</code>,{' '}
       <code>meta</code>, <code>alt</code> and <code>shift</code> joined with <code>+</code> to one key. <code>mod</code>{' '}
-      matches Ctrl or Meta, but not both at once. A match calls <code>preventDefault()</code> unless{' '}
-      <code>prevent: false</code>, and <code>active</code> can switch the shortcut off.
+      matches Ctrl or Meta, but not both at once. A match always calls <code>preventDefault()</code>, and{' '}
+      <code>active</code> can switch the shortcut off.
     </p>
     <Code lang="tsx" title="src/notes/quick-note.tsx" code={`import type { Stateful } from 'ajo'
 import { hotkey } from 'ajo-cloves'

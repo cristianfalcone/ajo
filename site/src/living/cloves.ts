@@ -39,7 +39,6 @@ export const living = (host: Host, options: { canvases: () => (HTMLCanvasElement
     get ready() { return art.ready },
     get day() { return light.day },
     sync() {
-      still.sync()
       if (seen.visible && !still.matches) art.load()
       art.sync()
       time.sync()

@@ -1,5 +1,5 @@
 import type { Stateful } from 'ajo'
-import { frame } from 'ajo-cloves'
+import { dom, frame } from 'ajo-cloves'
 
 type Heading = { id: string; text: string; level: number }
 
@@ -14,7 +14,7 @@ const Contents: Stateful<{ path: string }, 'nav'> = function* () {
   let seen: string | undefined
   let elements: HTMLElement[] = []
 
-  const browser = typeof document !== 'undefined' && this.nodeType === 1
+  const browser = dom(this)
 
   const spy = frame(() => {
     let id = elements[0]?.id ?? ''

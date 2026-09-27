@@ -159,6 +159,28 @@ try {
     await page.evaluate(() => localStorage.removeItem('theme'))
   })
 
+  await check('a theme chosen in another tab leaves the toggle matching this page', async () => {
+    const tab = await open(1440, 900, 'light')
+    const other = await tab.context().newPage()
+    for (const each of [tab, other]) {
+      await each.goto(base + '/', { waitUntil: 'networkidle' })
+      await ready(each)
+    }
+    const state = () => tab.evaluate(() => ({
+      dark: document.documentElement.classList.contains('dark'),
+      pressed: document.querySelector('.theme-toggle')?.getAttribute('aria-pressed'),
+    }))
+    const wall = await tab.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--wall-1'))
+    await other.click('.theme-toggle')
+    await tab.waitForTimeout(300)
+    assert.deepEqual(await state(), { dark: false, pressed: 'false' }, 'the storage event leaves the toggle as the page shows')
+    await tab.click('.theme-toggle')
+    // one click turns the visible theme: the wall starts its turn toward night
+    await tab.waitForFunction(from => getComputedStyle(document.documentElement).getPropertyValue('--wall-1') !== from, wall, { timeout: 8000 })
+    assert.deepEqual(await state(), { dark: true, pressed: 'true' })
+    await tab.context().close()
+  })
+
   const phone = await open(390, 844, 'light')
   await check('phones get a menu, no horizontal scroll and a closing sheet', async () => {
     for (const path of ['/', '/docs/start', '/technology/server']) {

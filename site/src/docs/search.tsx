@@ -76,7 +76,7 @@ const Search: Stateful<{}, 'div'> = function* () {
           <DialogTitle class="visually-hidden">Search the documentation</DialogTitle>
           <DialogDescription class="visually-hidden">Type to search every page. Use the arrow keys to move and Enter to open.</DialogDescription>
           <Command filter={null} search={query} onSearchChange={value => this.next(() => query = value)} class="search-command">
-            <CommandInput placeholder="Search guides and APIs…" wrapperClass="search-field" iconClass="search-field-icon" />
+            <CommandInput placeholder="Search guides and APIs…" />
             <CommandList class="search-results">
               {results.map(entry => (
                 <CommandItem key={entry.href} value={entry.href} onSelect={() => { toggle(false); navigate(entry.href) }} class="search-result">

@@ -20,17 +20,17 @@ export default () => (
     <Code lang="sh" code={`pnpm add ajo@0.1.35 ajo-ui@0.1.2`} />
     <p>
       <code>ajo-ui</code> requires <code>ajo ^0.1.35</code>. It ships compiled ES modules and <code>.d.ts</code>{' '}
-      declarations for the root and every family. Positioned families use <code>@floating-ui/dom</code> internally, pinned
-      as a regular dependency; applications do not import it.
+      declarations for every family and <code>ajo-ui/utils</code>. Positioned families use{' '}
+      <code>@floating-ui/dom</code> internally, pinned as a regular dependency; applications do not import it.
     </p>
 
     <H2 id="imports">Imports</H2>
-    <p>Import a family from its own subpath, or everything from the package root:</p>
+    <p>Import each family from its own subpath; the package has no root entry:</p>
     <Code lang="tsx" code={`import { Popover, PopoverContent, PopoverTrigger } from 'ajo-ui/popover'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from 'ajo-ui'`} />
+import { Tabs, TabsContent, TabsList, TabsTrigger } from 'ajo-ui/tabs'`} />
     <p>
-      Both forms are side-effect-free and tree-shakeable: importing one family through the root keeps the same modules as
-      its subpath. Helpers for building your own components live at <code>ajo-ui/utils</code>.
+      Family subpaths are side-effect-free and tree-shakeable. Helpers for building your own components live at{' '}
+      <code>ajo-ui/utils</code>.
     </p>
 
     <H2 id="families">Families</H2>
@@ -50,7 +50,15 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from 'ajo-ui'`} />
       <code>TabsTrigger</code> and <code>TabsContent</code>, together with their argument types. Positioned families take
       two positioning arguments: <code>placement</code> (<code>top</code>, <code>right</code>, <code>bottom</code> or{' '}
       <code>left</code>, optionally with <code>-start</code> or <code>-end</code>, or <code>auto</code>) and{' '}
-      <code>gap</code> in CSS pixels.
+      <code>gap</code> in CSS pixels, typed as <code>PopupPlacement</code> and <code>PopupPosition</code> by those
+      families’ subpaths.
+    </p>
+    <p>
+      <code>Field</code> connects one label, description and error message to the control composed inside it through{' '}
+      <code>FieldLabel</code>, <code>FieldDescription</code> and <code>FieldError</code>. Checkbox, Switch, Slider,
+      InputOTP, the input group, Select and the InputDate family take the field’s id and ARIA wiring themselves, and
+      CheckboxGroup and RadioGroup become the labelled group. A custom control spreads <code>controlAttrs</code>,{' '}
+      <code>buttonAttrs</code> or <code>groupAttrs</code> from <code>FieldContext()</code>.
     </p>
 
     <H2 id="tabs">Tabs</H2>
@@ -111,9 +119,9 @@ export default ({ onDelete }: { onDelete: () => void }) => (
     <p>
       <code>DialogContent</code> renders a native <code>&lt;dialog&gt;</code> opened with <code>showModal()</code>, or
       with <code>show()</code> when <code>modal={'{false}'}</code>. It is labelled by <code>DialogTitle</code> and
-      described by <code>DialogDescription</code>. Escape and a click on the backdrop close it; call{' '}
-      <code>preventDefault()</code> in <code>onEscapeKeyDown</code> or <code>onPointerDownOutside</code> to keep it open.
-      On close, focus returns to the trigger. A handler you pass to <code>DialogClose</code> or <code>DialogTrigger</code>{' '}
+      described by <code>DialogDescription</code>. Escape and a click on the backdrop close it. To keep it open, call{' '}
+      <code>preventDefault()</code> on the Escape keydown in <code>set:onkeydown</code>, or in{' '}
+      <code>onPointerDownOutside</code>. On close, focus returns to the trigger. A handler you pass to <code>DialogClose</code> or <code>DialogTrigger</code>{' '}
       runs first and can prevent the default action the same way.
     </p>
 
@@ -121,9 +129,21 @@ export default ({ onDelete }: { onDelete: () => void }) => (
     <p>
       Every part renders a <code>data-slot</code> attribute, the stable vocabulary for selectors, tests and themes:{' '}
       <code>tabs-list</code>, <code>tabs-trigger</code>, <code>dialog-content</code>, <code>command-item</code> and so on.
-      Parts also accept <code>class</code>, and some families take class maps or state callbacks, such as{' '}
-      <code>classNames</code> and <code>dayClassName</code> on Calendar.
+      One rule themes them:
     </p>
+    <ul>
+      <li>Every part takes <code>class</code> for the element it renders.</li>
+      <li>
+        Nodes you do not compose, such as <code>[data-slot="command-input-icon"]</code> or{' '}
+        <code>[data-slot="menu-item-indicator"]</code>, are styled through their <code>data-slot</code> and state
+        attributes.
+      </li>
+      <li>
+        Calendar, the InputDate family and DataTable render parts of other families, so each also takes one{' '}
+        <code>classNames</code> map keyed by part name. Calendar day state is on its day button as <code>data-*</code>{' '}
+        attributes.
+      </li>
+    </ul>
     <Code lang="css" title="src/styles/editor.css" code={`[data-slot="tabs-list"] { display: flex; gap: 0.25rem; }
 [data-slot="tabs-trigger"][data-state="active"] { border-bottom: 2px solid currentColor; }
 
@@ -141,8 +161,7 @@ export default ({ onDelete }: { onDelete: () => void }) => (
       rows={[
         [<><code>open</code>, <code>closed</code></>, 'Disclosure and popup families'],
         [<><code>active</code>, <code>inactive</code></>, 'Tabs'],
-        [<><code>checked</code>, <code>indeterminate</code>, <code>unchecked</code></>, 'Checkbox'],
-        [<><code>checked</code>, <code>unchecked</code></>, 'Binary native choice controls'],
+        [<><code>checked</code>, <code>indeterminate</code>, <code>unchecked</code></>, 'Checkbox and Switch'],
         [<><code>on</code>, <code>off</code></>, 'Toggles'],
         [<><code>complete</code>, <code>incomplete</code></>, 'Input OTP'],
         [<><code>loading</code>, <code>complete</code>, <code>indeterminate</code></>, 'Progress'],
@@ -184,8 +203,10 @@ export default ({ onDelete }: { onDelete: () => void }) => (
     <H2 id="localization">Localization and direction</H2>
     <p>
       Every visible or assistive-technology string has an English default and an argument to replace it, for example{' '}
-      <code>resultsLabel</code> on Command, <code>closeLabel</code> on Drawer, and <code>nextMonthLabel</code> or{' '}
-      <code>previousMonthLabel</code> on Calendar.
+      <code>resultsLabel</code> on Command, <code>removeLabel</code> on Select, and <code>nextMonthLabel</code> or{' '}
+      <code>previousMonthLabel</code> on Calendar. Calendar and the InputDate family take a BCP 47 <code>locale</code>;
+      without one they use <code>&lt;html lang&gt;</code>, then <code>en-US</code>, never the machine locale, so server
+      and browser render the same text.
     </p>
     <p>
       <code>DirectionProvider</code> from <code>ajo-ui/direction</code> sets the inherited text direction and an HTML{' '}
@@ -199,24 +220,18 @@ export default ({ onDelete }: { onDelete: () => void }) => (
 </DirectionProvider>`} />
 
     <H2 id="utils">Component utilities</H2>
-    <p><code>ajo-ui/utils</code> holds helpers and types for custom components, themes and adapters:</p>
+    <p><code>ajo-ui/utils</code> holds the helpers for custom components, themes and adapters:</p>
     <Table
-      head={['Area', 'Exports']}
+      head={['Export', 'Role']}
       rows={[
-        ['Popup composition', <><code>PopupPlacement</code>, <code>PopupPosition</code>, <code>triggerAttrs</code>, <code>popupStyle</code></>],
-        ['Component adapters', <><code>OmitArg</code>, <code>FixedArgs</code>, <code>withSlot</code></>],
-        ['Checked state', <><code>CheckedState</code>, <code>ariaChecked</code>, <code>syncCheckedState</code></>],
-        ['Values and filtering', <><code>bool</code>, <code>flag</code>, <code>text</code>, <code>strings</code>, <code>matchesTokens</code>, <code>defaultResultsLabel</code>, <code>resolveFilter</code>, <code>toNumber</code>, <code>emptyChildren</code></>],
-        ['Classes and styles', <><code>clx</code>, <code>stlx</code>, <code>StyleValue</code>, <code>StyleObject</code>, <code>StyleInput</code></>],
+        [<code>OmitArg</code>, 'Removes named arguments while keeping Ajo’s open argument index.'],
+        [<code>FixedArgs</code>, 'Marks arguments an adapter supplies itself as unavailable to callers.'],
+        [<code>part</code>, <>Builds a part from a tag or component: a default <code>data-slot</code> the caller may override, fixed attributes and a merged <code>class</code>.</>],
+        [<code>clx</code>, <>Joins string class names, skipping booleans and empty values; <code>undefined</code> when none remain.</>],
+        [<code>bool</code>, <>Parses boolean-ish attribute input (<code>true</code>, <code>''</code>, <code>'true'</code>).</>],
+        [<code>stlx</code>, 'Joins declaration strings and property objects into an inline style.'],
       ]}
     />
-    <p>
-      <code>OmitArg</code> removes named arguments while keeping Ajo’s open argument index, and <code>FixedArgs</code>{' '}
-      marks arguments an adapter supplies itself. <code>withSlot</code> re-exports a part with a fixed{' '}
-      <code>data-slot</code>. <code>flag(value)</code> returns <code>"true"</code> or <code>undefined</code>, the boolean
-      state convention above. <code>clx</code> joins conditional class names, and <code>stlx</code> builds an inline style
-      string from strings, objects and arrays.
-    </p>
 
     <Note kind="note" title="On this website">
       <p>

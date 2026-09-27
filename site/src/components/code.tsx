@@ -1,4 +1,5 @@
 import type { Stateful } from 'ajo'
+import { timer } from 'ajo-cloves'
 import { highlight, type Language } from './highlight'
 import { Check, Copy } from './icons'
 
@@ -13,16 +14,14 @@ type Args = {
 const Code: Stateful<Args, 'figure'> = function* () {
 
   let copied: string | null = null
-  let timer: ReturnType<typeof setTimeout> | undefined
 
-  this.signal.addEventListener('abort', () => clearTimeout(timer))
+  const reset = timer(this)
 
   const copy = async (code: string) => {
     try {
       await navigator.clipboard.writeText(code)
-      clearTimeout(timer)
       this.next(() => copied = code)
-      timer = setTimeout(() => this.next(() => copied = null), 1800)
+      reset.start(1800, () => this.next(() => copied = null))
     } catch {
       this.next(() => copied = null)
     }

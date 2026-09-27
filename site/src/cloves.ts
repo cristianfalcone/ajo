@@ -1,5 +1,5 @@
 import type { Host } from 'ajo'
-import { dom, frame, scheme } from 'ajo-cloves'
+import { dom, frame, media } from 'ajo-cloves'
 
 /**
  * What lies under a sticky bar: whether the page has scrolled, and whether a
@@ -42,7 +42,7 @@ export const backdrop = (host: Host, options: { target: () => HTMLElement | null
  */
 export const daylight = (host: Host) => {
 
-  const system = scheme(host)
+  const dark = media(host, { query: () => '(prefers-color-scheme: dark)' })
   const root = dom(host) ? document.documentElement : null
   const chosen = () => root?.classList.contains('light') ? 'light' : root?.classList.contains('dark') ? 'dark' : undefined
   let theme = chosen()
@@ -56,6 +56,6 @@ export const daylight = (host: Host) => {
   }
 
   return {
-    get day() { return theme ? theme === 'light' : !system.dark },
+    get day() { return theme ? theme === 'light' : !dark.matches },
   }
 }

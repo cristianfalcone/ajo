@@ -56,7 +56,7 @@ export default defineConfig({
 
     <H2 id="usage">Use the components</H2>
     <p>Import each family from its subpath. Family imports are side-effect-free and tree-shakeable.</p>
-    <Code lang="tsx" title="src/notes/note-card.tsx" code={`import Button from 'ajo-ui-playa/button'
+    <Code lang="tsx" title="src/notes/note-card.tsx" code={`import { Button } from 'ajo-ui-playa/button'
 import { Card, CardAction, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from 'ajo-ui-playa/card'
 
 type Args = { title: string; text: string; created: string }
