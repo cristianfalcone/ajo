@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdir, readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { chromium, type Page } from 'playwright'
+import { llms } from '../src/docs/llms'
 import { docs } from '../src/docs/nav'
 import { technologies } from '../src/platform'
 
@@ -47,6 +48,13 @@ try {
       assert.equal(await page.locator('link[rel="canonical"]').getAttribute('href'), 'https://ajo.dev' + (path === '/' ? '/' : path))
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `overflow on ${path}`)
     }
+  })
+
+  await check('llms.txt is served as text from the documentation registry', async () => {
+    const response = await fetch(base + '/llms.txt')
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.get('content-type'), 'text/plain; charset=utf-8')
+    assert.equal(await response.text(), llms)
   })
 
   await check('unknown routes answer 404 with a way back', async () => {

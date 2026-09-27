@@ -1,6 +1,10 @@
 import type { Head } from 'ajo-kit'
 
-const origin = 'https://ajo.dev'
+/** The public site's origin. */
+export const origin = 'https://ajo.dev'
+
+/** What Ajo is, in one sentence: the home page description and the llms.txt summary. */
+export const summary = 'A UI library built on JavaScript generators, and a small platform around it: Ajo Kit for routes and data, Ajo Engine for sealed applications and Ajo Server for your own host.'
 
 /** Shared metadata for server responses and client route changes. */
 export function metadata(title: string, description: string, path: string): Head {

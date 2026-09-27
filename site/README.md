@@ -23,9 +23,9 @@ pnpm test
 pnpm build
 ```
 
-`pnpm test` renders every route on the server and checks the documentation registry against its page files and the sitemap, unique heading ids, every internal link and `#fragment`, lossless syntax highlighting, search ranking and canonical metadata. A small loader hook (`tests/register.mjs`) lets Node import Vite's `?raw` modules.
+`pnpm test` renders every route on the server and checks the documentation registry against its page files, the sitemap and `llms.txt`, unique heading ids, every internal link and `#fragment`, lossless syntax highlighting, search ranking and canonical metadata. A small loader hook (`tests/register.mjs`) lets Node import Vite's `?raw` modules.
 
-`pnpm test:browser` checks a running server at `http://127.0.0.1:5173` with Playwright: every route, 404s, DOM persistence across client navigation, keyboard search, the live landing component, the persisted theme, the phone menu, overflow and the skip link. Set `AJO_SITE_URL` for another origin and `AJO_SITE_EVIDENCE` for a result directory. Point `AJO_BROWSER_CDP` at a Chrome DevTools endpoint, or `AJO_BROWSER_STATE` at a private JSON file with a Playwright `wsEndpoint`, to use an existing browser; neither is part of the project.
+`pnpm test:browser` checks a running server at `http://127.0.0.1:5173` with Playwright: every route, `/llms.txt`, 404s, DOM persistence across client navigation, keyboard search, the live landing component, the persisted theme, the phone menu, overflow and the skip link. Set `AJO_SITE_URL` for another origin and `AJO_SITE_EVIDENCE` for a result directory. Point `AJO_BROWSER_CDP` at a Chrome DevTools endpoint, or `AJO_BROWSER_STATE` at a private JSON file with a Playwright `wsEndpoint`, to use an existing browser; neither is part of the project.
 
 ## Build, seal and deploy
 
@@ -43,7 +43,7 @@ Values specific to this site:
 
 ## Content and artwork
 
-`src/platform.ts` owns the four technologies and the package list. `src/docs/nav.ts` is the single registry of documentation pages: the sidebar, titles, metadata, pagination and search derive from it, and each entry's content lives in `src/docs/<path>/page.tsx`. `GET /api/docs` builds the search index by rendering those same pages with `ajo/html`. New pages need a matching `public/sitemap.xml` entry; the test checks it.
+`src/platform.ts` owns the four technologies and the package list. `src/docs/nav.ts` is the single registry of documentation pages: the sidebar, titles, metadata, pagination, search and `/llms.txt` derive from it, and each entry's content lives in `src/docs/<path>/page.tsx`. `GET /api/docs` builds the search index by rendering those same pages with `ajo/html`. `/llms.txt` lists every page in the [llmstxt.org](https://llmstxt.org/) shape (a summary, then one link list per section); `src/docs/llms.ts` writes it, and a small plugin in `vite.config.ts` serves it in development and emits it with the client build. New pages need a matching `public/sitemap.xml` entry; the test checks it.
 
 Reference documentation:
 

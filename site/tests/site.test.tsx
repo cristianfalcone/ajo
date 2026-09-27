@@ -4,6 +4,7 @@ import test from 'node:test'
 import type { Stateless } from 'ajo'
 import { render } from 'ajo/html'
 import { docs, locate, sections } from '../src/docs/nav'
+import { llms } from '../src/docs/llms'
 import { excerpt, rank } from '../src/docs/search'
 import { highlight, type Language } from '../src/components/highlight'
 import { technologies, packages } from '../src/platform'
@@ -29,6 +30,17 @@ test('every documentation entry has a page, a unique route and a place in the si
   const sitemap = readFileSync(new URL('public/sitemap.xml', root), 'utf8')
   const listed = [...sitemap.matchAll(/<loc>https:\/\/ajo\.dev([^<]*)<\/loc>/g)].map(match => match[1])
   assert.deepEqual(new Set(listed), routes)
+})
+
+test('llms.txt is the documentation registry in the llmstxt.org shape', () => {
+  const lines = llms.split('\n')
+  assert.equal(lines[0], '# Ajo')
+  assert.match(lines[2], /^> \S/)
+  assert.equal(lines.filter(line => line.startsWith('# ')).length, 1)
+  assert.deepEqual(lines.filter(line => line.startsWith('## ')), sections.map(section => `## ${section.title}`))
+  const listed = lines.filter(line => line.startsWith('- ')).map(line => /^- \[([^\]]+)\]\(https:\/\/ajo\.dev(\/[^)]*)\): (.+)$/.exec(line)?.slice(1))
+  assert.deepEqual(listed, docs.map(doc => [doc.title, doc.href, doc.description]))
+  assert.doesNotMatch(llms, unpublished)
 })
 
 test('living paintings have the same layers by night and by day, publish nothing else, and their posters keep the same size', async () => {
