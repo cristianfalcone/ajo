@@ -2,8 +2,9 @@ import { Failure, type Request } from 'ajo-kit'
 import { parseCertsState } from '../../../../../certs'
 import { domainName, domainRequest } from '../../../../../domains'
 import type { DomainRequest, DomainsData, DomainsRecord } from '../../../../../domains'
-import { domainAvailable, domainReceipt, domains, requestDomain } from '../../../../../domain-ops'
+import { domainReceipt, domains, requestDomain } from '../../../../../domain-ops'
 import { CERTS, load } from '../../../../../files'
+import { mounted } from '../../../../../hostops'
 import { settings } from '../handler'
 
 export const page = async (req: Request): Promise<DomainsData> => {
@@ -30,9 +31,9 @@ export const page = async (req: Request): Promise<DomainsData> => {
 		defaultServing: defaults.serving ?? false,
 		domains: record,
 		certs: certs.kind === 'ok' ? certs.record.rows.filter(cert => names.has(cert.name)) : [],
-		operable: domainAvailable(),
+		operable: mounted(),
 		now,
-		...(request && { request, receipt: domainReceipt(request, now) }),
+		...(request && { request, receipt: domainReceipt(request) }),
 	}
 }
 

@@ -60,7 +60,7 @@ new_case() {
 	world=$work/$1
 	mkdir -p "$world/bin" "$world/lib" "$world/var/lib/ajo-ops/deploy/journals" "$world/var/lib/ajo-ops/deploy/env" \
 		"$world/var/lib/ajo-env" "$world/var/lib/ajo-ops/config/private" \
-		"$world/var/lib/ajo-ops/config/requests" "$world/var/lib/ajo-ops/config/views" "$world/var/lib/ajo-ops/config/results"
+		"$world/var/lib/ajo-ops/config/requests" "$world/var/lib/ajo-ops/config/views"
 	for command in id date stat sync jq podman; do ln -s "$work/mock" "$world/bin/$command"; done
 	sed -e "s|/var/lib/ajo-|$world/var/lib/ajo-|g" "$subject" > "$world/lib/app-env"
 	# One call per process, as each lifecycle program makes them.

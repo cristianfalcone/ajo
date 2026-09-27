@@ -1,6 +1,7 @@
 // Client-safe domain contracts. Filesystem access belongs to domain-ops.ts.
 import type { CertRow } from './certs'
 import { APP, reserved } from './group'
+import type { Read, Receipt } from './hostops'
 import { table, type Projection, type Table } from './projection'
 
 /** One production App's exact host-owned domain registration. */
@@ -9,15 +10,8 @@ export type DomainsRecord = Projection<Table<Domain>>
 export type DomainOperation = 'add' | 'check' | 'remove'
 /** Immutable identity of a submitted host operation. */
 export type DomainRequest = { id: string; operation: DomainOperation; app: string; domain: string }
-export type DomainReceipt = DomainRequest & {
-	schema: 'ajo.domain.result/v1'
-	state: 'pending' | 'succeeded' | 'failed' | 'refused' | 'interrupted'
-	detail: string
-	challenge: string
-	expires: number
-	generated: number
-}
-export type ReceiptRecord = { kind: 'missing' | 'invalid' } | { kind: 'ok'; record: DomainReceipt }
+/** The host's receipt for one domain request; a pending add carries its TXT challenge. */
+export type DomainReceipt = Receipt & { operation: DomainOperation; domain: string }
 /** Owner-only route data; no environment values are projected. */
 export type DomainsData = {
 	target: string
@@ -28,12 +22,11 @@ export type DomainsData = {
 	operable: boolean
 	now: number
 	request?: DomainRequest
-	receipt?: ReceiptRecord
+	receipt?: Read<DomainReceipt>
 }
 
 export const DOMAINS_SCHEMA = 'ajo.domains.state/v1'
 const DETAIL = /^[a-z0-9_]{1,64}$/
-const KEYS = ['app', 'challenge', 'detail', 'domain', 'expires', 'generated', 'id', 'operation', 'schema', 'state']
 
 /** Only a production base name can own a domain. */
 export const domainApp = (value: unknown): value is string => typeof value === 'string' &&
@@ -66,30 +59,4 @@ export const parseDomainsState = (text: string): DomainsRecord => {
 	return parsed.kind === 'ok' && (text.length > 65_536 || !Number.isSafeInteger(parsed.record.generated) || parsed.record.rows.length > 152)
 		? { kind: 'invalid', schema: DOMAINS_SCHEMA }
 		: parsed
-}
-
-/** Read one recent, complete private result bound to its requested identity. */
-export const parseDomainReceipt = (text: string, request: DomainRequest, now: number): ReceiptRecord => {
-	const invalid: ReceiptRecord = { kind: 'invalid' }
-	if (text.length > 2048 || !domainRequest(request) || !Number.isSafeInteger(now) || now <= 0) return invalid
-	let value: unknown
-	try { value = JSON.parse(text) } catch { return invalid }
-	if (!value || typeof value !== 'object' || Array.isArray(value) || !domainRequest(value)) return invalid
-	const row = value as Record<string, unknown>
-	if (Object.keys(row).sort().join(',') !== KEYS.join(',') ||
-		// Values have closed alphabets below, so additional JSON property tokens
-		// can only be duplicate keys, including escaped spellings of a key.
-		(text.match(/"(?:[^"\\]|\\.)*"\s*:/g)?.length ?? 0) !== KEYS.length ||
-		row.schema !== 'ajo.domain.result/v1' ||
-		['id', 'operation', 'app', 'domain'].some(key => row[key] !== request[key as keyof DomainRequest]) ||
-		typeof row.state !== 'string' || !['pending', 'succeeded', 'failed', 'refused', 'interrupted'].includes(row.state) ||
-		typeof row.detail !== 'string' || !DETAIL.test(row.detail) ||
-		typeof row.generated !== 'number' || !Number.isSafeInteger(row.generated) || row.generated <= 0 ||
-		row.generated > now + 5 || row.generated < now - 86400 ||
-		typeof row.expires !== 'number' || !Number.isSafeInteger(row.expires)) return invalid
-	if (row.state === 'pending') {
-		if (row.operation !== 'add' || typeof row.challenge !== 'string' || !/^[a-f0-9]{64}$/.test(row.challenge) ||
-			row.expires <= 0 || row.expires > row.generated + 3600) return invalid
-	} else if (row.challenge !== '' || row.expires !== 0) return invalid
-	return { kind: 'ok', record: row as DomainReceipt }
 }

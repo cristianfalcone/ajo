@@ -1,7 +1,7 @@
 #!/bin/sh
-# Names, ports, projections, proxy blocks, certificate blocks, the deployment
-# journal, boundary entry and the APK installed database shared by the guest
-# programs. Sourcing does no I/O.
+# Names, ports, projections, request receipts, proxy blocks, certificate
+# blocks, the deployment journal, boundary entry and the APK installed
+# database shared by the guest programs. Sourcing does no I/O.
 # nginx variables in the proxy block and jq programs are literal text.
 # shellcheck disable=SC2016
 
@@ -74,6 +74,71 @@ deploy_journal() {
 		(if .state == "running" then .phase != "terminal" and .finished == 0 and (.cleaned | not)
 		else .phase == "terminal" and .finished > 0 end) and
 		(.phase == "prepared" or .phase == "terminal" or .environment)) | '"$2" "$1"
+}
+
+# The private outcomes of typed requests, one JSON receipt per request ID. The
+# operator owns this leaf and only the --ops mount reads it.
+receipts=/var/lib/ajo-ops/results
+
+# receipt <kind> <id> <target> <state> <detail> <generated> [<fields>]: publish
+# one request's outcome as <kind>.<id>.json by one rename. <fields> is a JSON
+# object with the kind's own fields. Lifecycle and domain receipts are retired
+# here; deployment and configuration receipts leave with their journal. Runs as
+# the operator; root reaches it through su.
+receipt() {
+	case $2 in '' | *[!A-Za-z0-9-]*) return 1 ;; esac
+	[ "${#2}" -le 64 ] || return 1
+	receipt_fields=${7-}
+	[ -n "$receipt_fields" ] || receipt_fields='{}'
+	receipt_json=$(jq -cn --arg id "$2" --arg kind "$1" --arg target "$3" --arg state "$4" \
+		--arg detail "$5" --argjson generated "$6" --argjson fields "$receipt_fields" \
+		'{schema:"ajo.receipt/v1",id:$id,kind:$kind,target:$target,state:$state,detail:$detail,
+		generated:$generated} + $fields') || return 1
+	case $1 in
+		ops) receipts_retire ops 3600 || return 1 ;;
+		domain) receipts_retire domain 86400 || return 1 ;;
+	esac
+	receipt_new=$(mktemp "$receipts/.new.XXXXXX") || return 1
+	if printf '%s\n' "$receipt_json" > "$receipt_new" && chmod 0644 "$receipt_new" &&
+		sync -f "$receipt_new" && mv -f -- "$receipt_new" "$receipts/$1.$2.json" && sync -f "$receipts"
+	then
+		return 0
+	fi
+	rm -f -- "$receipt_new"
+	return 1
+}
+
+# receipts_retire <kind> <seconds>: remove this kind's receipts older than
+# <seconds> and all but the newest 127, so the next one keeps the kind at 128.
+# Only regular files named by the ID grammar are listed or removed; links are
+# neither followed nor touched.
+receipts_retire() {
+	retire_now=$(date -u +%s) || return 1
+	retire_rows=
+	for retire_path in "$receipts/$1".*.json; do
+		retire_id=${retire_path#"$receipts/$1."}
+		case ${retire_id%.json} in '' | *[!A-Za-z0-9-]*) continue ;; esac
+		[ -f "$retire_path" ] && [ ! -L "$retire_path" ] || continue
+		retire_time=$(stat -c %Y "$retire_path") || return 1
+		retire_rows="$retire_rows$retire_time $retire_path
+"
+	done
+	[ -n "$retire_rows" ] || return 0
+	retire_sorted=$(sort -rn <<AJO_RETIRE
+$retire_rows
+AJO_RETIRE
+) || return 1
+	retire_old=$(awk -v now="$retire_now" -v age="$2" \
+		'NF == 2 && (++kept > 127 || now - $1 > age) { print $2 }' <<AJO_RETIRE
+$retire_sorted
+AJO_RETIRE
+) || return 1
+	[ -n "$retire_old" ] || return 0
+	while IFS= read -r retire_path; do
+		rm -f -- "$retire_path" || return 1
+	done <<AJO_RETIRE
+$retire_old
+AJO_RETIRE
 }
 
 # publish <path> <schema> <result> <reason> [<rows>]: replace a public

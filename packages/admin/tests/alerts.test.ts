@@ -85,11 +85,43 @@ describe('App transitions', () => {
 			reading({ apps: projection([app('demo', 'running')]) }),
 			reading({
 				apps: projection([app('demo', 'exited')]),
-				ops: { generated: NOW / 1000 - 10, verb: 'stop', app: 'demo', status: 'ok' },
+				ops: [{ generated: NOW / 1000 - 10, operation: 'stop', target: 'demo', state: 'succeeded' }],
 			}),
 		])
 
 		expect(steps[1].opened).toEqual([])
+	})
+
+	// Each operation keeps its own receipt, so a later one elsewhere cannot
+	// hide the stop that explains this App.
+	test('a later operation on another App does not hide a deliberate stop', () => {
+		const steps = run([
+			reading({ apps: projection([app('demo', 'running'), app('other', 'running')]) }),
+			reading({
+				apps: projection([app('demo', 'exited'), app('other', 'running')]),
+				ops: [
+					{ generated: NOW / 1000 - 2, operation: 'restart', target: 'other', state: 'succeeded' },
+					{ generated: NOW / 1000 - 10, operation: 'stop', target: 'demo', state: 'succeeded' },
+				],
+			}),
+		])
+
+		expect(steps[1].opened).toEqual([])
+	})
+
+	test('a start after a deliberate stop makes a later crash an outage', () => {
+		const steps = run([
+			reading({ apps: projection([app('demo', 'running')]) }),
+			reading({
+				apps: projection([app('demo', 'exited')]),
+				ops: [
+					{ generated: NOW / 1000 - 5, operation: 'start', target: 'demo', state: 'succeeded' },
+					{ generated: NOW / 1000 - 10, operation: 'stop', target: 'demo', state: 'succeeded' },
+				],
+			}),
+		])
+
+		expect(steps[1].opened.map(incident => incident.key)).toEqual(['app:demo'])
 	})
 
 	test('an old stop result does not excuse a fresh outage', () => {
@@ -97,7 +129,7 @@ describe('App transitions', () => {
 			reading({ apps: projection([app('demo', 'running')]) }),
 			reading({
 				apps: projection([app('demo', 'exited')]),
-				ops: { generated: NOW / 1000 - 3600, verb: 'stop', app: 'demo', status: 'ok' },
+				ops: [{ generated: NOW / 1000 - 3600, operation: 'stop', target: 'demo', state: 'succeeded' }],
 			}),
 		])
 
@@ -120,7 +152,7 @@ describe('App transitions', () => {
 			reading({ apps: projection([app('demo', 'exited')]) }),
 			reading({
 				apps: projection([]),
-				ops: { generated: NOW / 1000 - 5, verb: 'remove', app: 'demo', status: 'ok' },
+				ops: [{ generated: NOW / 1000 - 5, operation: 'remove', target: 'demo', state: 'succeeded' }],
 			}),
 		])
 

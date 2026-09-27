@@ -19,19 +19,20 @@ export type Incident = {
 	since: number
 }
 
-/** The last typed-operation result, reduced to what suppression needs. */
+/** A lifecycle receipt, reduced to what suppression needs. */
 type OpsSignal = {
 	generated: number
-	verb: string
-	app: string
-	status: string
+	operation?: string
+	target: string
+	state: string
 }
 
 /** Everything one evaluation looks at. The handler assembles it; tests build it inline. */
 export type Reading = {
 	now: number
 	apps: AppsRecord
-	ops?: OpsSignal
+	/** Lifecycle receipts, newest first. */
+	ops?: OpsSignal[]
 	/** Free/total bytes of the filesystem holding the data leaf. */
 	disk?: { free: number; total: number }
 	/** kB, as /proc/meminfo reports them. */
@@ -122,13 +123,13 @@ const DAILY_STALE_SECONDS = 26 * 3600
 
 const megabytes = (bytes: number) => Math.round(bytes / (1024 * 1024))
 
+// Only the App's newest succeeded operation explains its state: a start after
+// the stop means the stop no longer does.
 const deliberate = (reading: Reading, app: string) => {
-	const ops = reading.ops
-	return ops !== undefined &&
-		ops.app === app &&
-		ops.status === 'ok' &&
-		(ops.verb === 'stop' || ops.verb === 'remove') &&
-		reading.now / 1000 - ops.generated < DELIBERATE_SECONDS
+	const last = reading.ops?.find(ops => ops.target === app && ops.state === 'succeeded')
+	return last !== undefined &&
+		(last.operation === 'stop' || last.operation === 'remove') &&
+		reading.now / 1000 - last.generated < DELIBERATE_SECONDS
 }
 
 export const evaluate = (reading: Reading, previous: AlertState): Evaluation => {

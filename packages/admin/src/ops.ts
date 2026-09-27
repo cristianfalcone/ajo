@@ -1,102 +1,60 @@
-// Submit validated FIFO requests and parse the separately published host result.
-// The mounted FIFO grants access; server authorization controls its use.
+// Submit typed lifecycle and deployment requests, and read the lifecycle
+// receipts the host answers with. The mounted FIFO grants access; server
+// authorization controls its use.
 
-import { randomBase64Url, sha256Hex } from 'ajo-kit/platform'
-import { stat, writePipe } from 'ajo-admin-host'
+import { listDirectory } from 'ajo-admin-host'
+import { Failure } from 'ajo-kit'
 import type { Deployment } from './data'
-import { FIFO } from './files'
+import { RECEIPTS } from './files'
 import { TARGET } from './group'
-import type { Projection } from './projection'
+import * as hostops from './hostops'
 
 export const VERBS = ['start', 'stop', 'restart', 'remove', 'activate', 'update'] as const
-
-export type OpsRecord = Projection<{
-	generated: number
-	id: string
-	verb: string
-	app: string
-	status: 'ok' | 'refused' | 'failed'
-	detail: string
-}>
-
-/** True when the deploy handed this container the request FIFO. */
-export const available = () => {
-	try { stat(FIFO); return true }
-	catch { return false }
-}
 
 // The minted version shape, the same pattern the agent holds it to: v plus
 // a no-leading-zero number.
 const TAG = /^v[1-9][0-9]*$/
+const NAME = /^ops\.([A-Za-z0-9-]{1,64})\.json$/
 
 /**
- * Writes one typed request and returns its id. Throws with a reason when the
- * arguments are provably invalid, the capability is absent, or the agent is
- * not listening (ENXIO: a FIFO with no reader refuses a non-blocking open —
- * exactly the honest failure, and better than blocking a loader forever).
- *
- * `arg` exists for exactly one verb: activate carries the version tag to
- * switch to; every other verb refuses one — a silently dropped argument
- * would leave the caller believing it took effect.
+ * Writes one typed request and returns its id. A provably invalid request is
+ * a 400. `arg` exists for exactly one verb: activate carries the version tag
+ * to switch to, and every other verb refuses one, because a silently dropped
+ * argument would leave the caller believing it took effect.
  */
 export function request(verb: string, app: string, arg?: string): string {
-	if (!(VERBS as readonly string[]).includes(verb)) throw new Error(`unknown verb: ${verb}`)
-	if (!TARGET.test(app)) throw new Error(`invalid app name`)
+	if (!(VERBS as readonly string[]).includes(verb)) throw new Failure(400, `unknown verb: ${verb}`)
+	if (!TARGET.test(app)) throw new Failure(400, 'invalid app name')
 	// update is the one host-scoped verb: its target is the literal `host`,
-	// never an App — the agent enforces the same equality on its side.
-	if (verb === 'update' && app !== 'host') throw new Error('update targets the host')
+	// never an App; the agent enforces the same equality on its side.
+	if (verb === 'update' && app !== 'host') throw new Failure(400, 'update targets the host')
 	if (verb === 'activate') {
-		if (arg === undefined || !TAG.test(arg)) throw new Error('invalid version tag')
+		if (arg === undefined || !TAG.test(arg)) throw new Failure(400, 'invalid version tag')
 	} else if (arg !== undefined) {
-		throw new Error(`${verb} takes no argument`)
+		throw new Failure(400, `${verb} takes no argument`)
 	}
-	if (!available()) throw new Error('the operations capability is not mounted')
 
-	const id = sha256Hex(randomBase64Url(32)).slice(0, 16)
-	const line = arg === undefined
+	const id = hostops.id()
+	hostops.send(arg === undefined
 		? `ajo.ops.request/v1\t${id}\t${verb}\t${app}\n`
-		: `ajo.ops.request/v1\t${id}\t${verb}\t${app}\t${arg}\n`
-
-	// Both faces perform one non-blocking write, well under PIPE_BUF. A FIFO
-	// with no reader therefore fails honestly with ENXIO instead of hanging.
-	writePipe(FIFO, line)
-
+		: `ajo.ops.request/v1\t${id}\t${verb}\t${app}\t${arg}\n`)
 	return id
 }
 
-/** Parses the ops result projection, fail-closed like every other parser. */
-export function parseOpsResult(text: string): OpsRecord {
-	const rows = new Map<string, string>()
-
-	for (const line of text.split('\n')) {
-		if (!line) continue
-		const tab = line.indexOf('\t')
-		if (tab === -1) return { kind: 'invalid', schema: '' }
-		rows.set(line.slice(0, tab), line.slice(tab + 1))
+/** Every lifecycle receipt the host retains, newest first. Unreadable ones are skipped. */
+export function receipts(): hostops.Receipt[] {
+	let names: string[]
+	try { names = listDirectory(RECEIPTS) } catch { return [] }
+	const found: hostops.Receipt[] = []
+	for (const name of names) {
+		const id = NAME.exec(name)?.[1]
+		const read = id === undefined ? undefined : hostops.receipt('ops', id)
+		if (read?.kind === 'ok' && typeof read.record.operation === 'string') found.push(read.record)
 	}
-
-	if (rows.get('schema') !== 'ajo.ops.result/v1') {
-		return { kind: 'invalid', schema: rows.get('schema') ?? '' }
-	}
-
-	const generated = Number(rows.get('generated'))
-	const id = rows.get('id') ?? ''
-	const verb = rows.get('verb') ?? ''
-	const app = rows.get('app') ?? ''
-	const status = rows.get('status') ?? ''
-	const detail = rows.get('detail') ?? ''
-
-	if (!Number.isInteger(generated) || generated <= 0) return { kind: 'invalid', schema: 'ajo.ops.result/v1' }
-	if (status !== 'ok' && status !== 'refused' && status !== 'failed') {
-		return { kind: 'invalid', schema: 'ajo.ops.result/v1' }
-	}
-
-	return { kind: 'ok', record: { generated, id, verb, app, status, detail } }
+	return found.sort((a, b) => b.generated - a.generated)
 }
-
 
 /** Sends one immutable deployment tuple, as stored by a validated reservation, with its stable upload identity. */
 export function deploy(row: Pick<Deployment, 'id' | 'target' | 'size' | 'sha256' | 'deadline'>): void {
-	if (!available()) throw new Error('The operations capability is not mounted')
-	writePipe(FIFO, `ajo.deploy.request/v1\t${row.id}\t${row.target}\t${row.size}\t${row.sha256}\t${row.deadline}\n`)
+	hostops.send(`ajo.deploy.request/v1\t${row.id}\t${row.target}\t${row.size}\t${row.sha256}\t${row.deadline}\n`)
 }

@@ -1369,15 +1369,15 @@ configure_ops_agent() {
 		die 'cannot own the guest ops directory'
 	set_guest_directory_mode "$ops_dir" 0700
 
-	# Receipt leaves are readable through an explicit admin mount; their parent
+	# The receipts leaf is readable through an explicit admin mount; its parent
 	# remains private. Journals and the import workspace never enter that mount.
-	for deploy_directory in deploy deploy/journals deploy/results deploy/env; do
+	for deploy_directory in results deploy deploy/journals deploy/env; do
 		deploy_path=$ops_dir/$deploy_directory
 		mkdir -m 0700 "$deploy_path" || die 'cannot create private deployment state'
 		chown 1000:1000 "$deploy_path" || die 'cannot own private deployment state'
 		set_guest_directory_mode "$deploy_path" 0700
 	done
-	set_guest_directory_mode "$ops_dir/deploy/results" 0755
+	set_guest_directory_mode "$ops_dir/results" 0755
 	deploy_workspace=$mount_dir/var/lib/ajo-deploy
 	[ ! -e "$deploy_workspace" ] && [ ! -L "$deploy_workspace" ] ||
 		die 'guest deployment workspace path is already in use'
@@ -1396,42 +1396,29 @@ configure_ops_agent() {
 
 	# Configuration values, request bodies and undo files stay outside App data
 	# and admin backup. Only the request leaf is writable through --ops.
-	for config_directory in config config/private config/requests config/views config/results; do
+	for config_directory in config config/private config/requests config/views; do
 		config_path=$ops_dir/$config_directory
 		mkdir -m 0700 "$config_path" || die 'cannot create private App configuration'
 		chown 1000:1000 "$config_path" || die 'cannot own private App configuration'
 		set_guest_directory_mode "$config_path" 0700
 	done
 	set_guest_directory_mode "$ops_dir/config/views" 0755
-	set_guest_directory_mode "$ops_dir/config/results" 0755
 
-	# Domain ownership never enters an App mount. Only correlated results cross
-	# the existing operations capability; their parent remains operator-private.
-	for domain_directory in /var/lib/ajo-domains /var/lib/ajo-ops/domains /var/lib/ajo-ops/domains/results /var/lib/ajo-state/domains; do
+	# Domain ownership never enters an App mount; only receipts cross the
+	# operations capability.
+	for domain_directory in /var/lib/ajo-domains /var/lib/ajo-state/domains; do
 		domain_path=$mount_dir$domain_directory
 		[ ! -e "$domain_path" ] && [ ! -L "$domain_path" ] || die 'guest domain state path is already in use'
 		mkdir -m 0700 "$domain_path" || die 'cannot create guest domain state'
 		chown 0:0 "$domain_path" || die 'cannot own guest domain state'
 		set_guest_directory_mode "$domain_path" 0700
 	done
-	chown 1000:1000 "$mount_dir/var/lib/ajo-ops/domains" || die 'cannot own private domain results parent'
-	set_guest_directory_mode "$mount_dir/var/lib/ajo-ops/domains/results" 0755
 	set_guest_directory_mode "$mount_dir/var/lib/ajo-state/domains" 0755
 
 	origins_dir=$mount_dir/var/lib/ajo-origins
 	[ ! -e "$origins_dir" ] && [ ! -L "$origins_dir" ] || die 'guest origin state path is already in use'
 	if ! mkdir -m 0755 "$origins_dir" || ! chown 0:0 "$origins_dir"; then die 'cannot create guest origin state'; fi
 	set_guest_directory_mode "$origins_dir" 0755
-
-	ops_state_dir=$mount_dir/var/lib/ajo-state/ops
-	if [ -e "$ops_state_dir" ] || [ -L "$ops_state_dir" ]; then
-		die 'guest ops results directory path is already in use'
-	fi
-	mkdir -m 0755 "$ops_state_dir" ||
-		die 'cannot create the guest ops results directory'
-	chown 1000:1000 "$ops_state_dir" ||
-		die 'cannot own the guest ops results directory'
-	set_guest_directory_mode "$ops_state_dir" 0755
 
 	ops_agent_path=$mount_dir/usr/local/libexec/ajo/ops-agent
 	[ ! -L "$ops_agent_path" ] ||
@@ -2849,8 +2836,7 @@ inspect_guest_directories() {
 	inspect_guest_directory "$mount_dir/usr/local/libexec/ajo" 0755 0:0
 	inspect_guest_directory "$mount_dir/var/lib/ajo-domains" 0700 0:0
 	inspect_guest_directory "$mount_dir/var/lib/ajo-origins" 0755 0:0
-	inspect_guest_directory "$mount_dir/var/lib/ajo-ops/domains" 0700 1000:1000
-	inspect_guest_directory "$mount_dir/var/lib/ajo-ops/domains/results" 0755 0:0
+	inspect_guest_directory "$mount_dir/var/lib/ajo-ops/results" 0755 1000:1000
 	inspect_guest_directory "$mount_dir/var/lib/ajo-state/domains" 0755 0:0
 	inspect_guest_directory "$mount_dir/var/lib/ajo-state" 0755 0:0
 	inspect_guest_directory "$mount_dir/var/lib/ajo-state/apps" 0755 1000:1000

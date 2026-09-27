@@ -11,7 +11,6 @@ const state = (path: string) => join(root, 'state', path)
 
 export const HOST = state('host.tsv')
 export const APPS = state('apps/apps.tsv')
-export const OPS = state('ops/last.tsv')
 export const USAGE = state('data/data.tsv')
 export const IMAGES = state('images/images.tsv')
 export const PORTS = state('ports/ports.tsv')
@@ -22,10 +21,9 @@ export const SECURITY = state('security/security.tsv')
 export const PREVIEWS = state('previews/previews.tsv')
 export const DOMAINS = state('domains/domains.tsv')
 export const LOGS = join(root, 'logs')
-/** The request FIFO and the private result directories the host answers in. */
+/** The request FIFO, the receipts leaf the host answers in and the configuration spool. */
 export const FIFO = join(root, 'ops', 'requests')
-export const DOMAIN_RESULTS = join(root, 'ops', 'domains')
-export const DEPLOY_RESULTS = join(root, 'ops', 'deploy')
+export const RECEIPTS = join(root, 'ops', 'results')
 export const CONFIG = join(root, 'ops', 'config')
 /** The App's persistent data leaf, the directory the engine resolves as AJO_DATA. */
 export const DATA = env('AJO_DATA') ?? join(root, 'data')

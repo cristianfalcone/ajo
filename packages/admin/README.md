@@ -99,8 +99,8 @@ exact operation/App/domain tuple. The authorized loader reads that private
 receipt on host/SSE updates, including after reload. No result is inferred from
 submission, no operation is retried automatically, and missing or invalid
 receipts leave completion unconfirmed. Receipts expire after 24 hours. The
-read-only mounts are `/ajo/state/domains/domains.tsv` and `/ajo/ops/domains`;
-the latter is required alongside the operations FIFO. The challenge never enters
+read-only mounts are `/ajo/state/domains/domains.tsv` and the receipts leaf
+`/ajo/ops/results`; the latter is required alongside the operations FIFO. The challenge never enters
 the public projection. App-scoped certificate views admit a custom name only
 through an active exact domain/App association.
 
@@ -174,8 +174,9 @@ is admission time, not a promise that deployment has completed by then.
 
 A receipt contains id, target, size, sha256, created, deadline, state, detail,
 version and finished. `deadline` is UNIX seconds; `created` and `finished` are
-milliseconds, with finished 0 until terminal. Private TSV host receipts bind all
-immutable fields and are available only through the operations mount. No host
+milliseconds, with finished 0 until terminal. Private host receipts are bound to
+the deployment by file name, ID and target, and are available only through the
+operations mount. No host
 paths, credentials or preview-link secrets enter the public JSON.
 
 Migration `0006_deployments` stores intents independently of upload/account/token deletion.
@@ -183,7 +184,7 @@ The admin retains terminal results for one hour and admits at most 16 retained
 intents per account and 256 globally. Pending intents are never expired by inference.
 Their source rejects mutation and deletion. Upload maintenance reads and validates
 host receipts to settle pins, including after credential revocation, without
-resubmitting work. Missing results remain unconfirmed; IO/parser failures prevent
+resubmitting work. Missing receipts remain unconfirmed; IO/parser failures prevent
 cleanup. A lost or never accepted request may require operator reconciliation.
 
 The host serializes deployments, lifecycle changes and preview retirement. Its
@@ -239,8 +240,8 @@ every active incident.
 
 ## Operations and backup
 
-A submitted action is not completed work. The UI waits for a matching
-ops-result id, shows errors and reports an unconfirmed timeout instead of
+A submitted action is not completed work. The UI waits for the receipt with
+its request id, shows errors and reports an unconfirmed timeout instead of
 silently retrying. Security updates may require a host reboot.
 
 The admin's data leaf, accounts database included, is archived by the host's
@@ -263,8 +264,8 @@ remains an operator-owned canonical setting and is not changed when adding alias
 Protected platform names the host lists, such as `APP_URL`, are shown read-only.
 
 The admin writes one exclusive mode-0600 request and sends only its schema,
-attempt ID and target through the host FIFO. It waits for the result correlated
-to that attempt and reports an absent result as unconfirmed. Public views,
+attempt ID and target through the host FIFO. It waits for the receipt of that
+attempt and reports an absent receipt as unconfirmed. Public views,
 receipts and SSE refresh contain names, revision and status without values or
 digests; the live topic is `app-config:<target>`.
 

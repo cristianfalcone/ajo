@@ -162,8 +162,8 @@ const Alerts: Stateful<{ view?: Data['alerts']; operable?: boolean; ops?: Data['
 				{operable && (error || pending || outcome) && (
 					<div role="status" aria-live="polite" class="text-sm">
 						{error ?? (outcome
-							? outcome.status !== 'ok'
-								? 'Security update ' + outcome.status + ': ' + outcome.detail +
+							? outcome.state !== 'succeeded'
+								? 'Security update ' + outcome.state + ': ' + outcome.detail +
 									(outcome.detail.endsWith('_reboot_recommended') ? '. Restart the host to finish applying installed fixes.' : '')
 								: outcome.detail === 'no_findings'
 									? 'No security fixes are currently needed.'

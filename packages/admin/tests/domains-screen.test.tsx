@@ -65,7 +65,7 @@ test('only an exact certificate with an active host row enables the domain link'
 
 test('pending private receipt renders exact TXT, expiry and honest expiration or absence', () => {
 	const request = { id: 'a'.repeat(32), operation: 'add' as const, app: 'blog', domain: 'blog.test' }
-	const receipt = { ...request, schema: 'ajo.domain.result/v1' as const, state: 'pending' as const, detail: 'txt_required', challenge: 'b'.repeat(64), expires: data.now + 3600, generated: data.now }
+	const receipt = { id: request.id, kind: 'domain' as const, operation: request.operation, target: request.app, domain: request.domain, state: 'pending', detail: 'txt_required', challenge: 'b'.repeat(64), expires: data.now + 3600, generated: data.now }
 	const current: DomainsData = { ...data, request, receipt: { kind: 'ok', record: receipt } }
 	const output = html(<Screen params={{}} loading={false} data={current} />)
 	expect(output).toContain('_ajo.blog.test')

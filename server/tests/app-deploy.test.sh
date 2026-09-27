@@ -67,7 +67,7 @@ case $command_name in
 					jq -e '.phase == "ready"' "$2" >/dev/null
 				then rm -f "$world/fail-ready-save"; exit 1; fi
 				;;
-			"$base/results/.new."*)
+			"$world/var/lib/ajo-ops/results/.new."*)
 				[ ! -e "$world/fail-receipt" ] || exit 1
 				if [ -e "$world/fail-terminal-receipt" ] &&
 					jq -e '.phase == "terminal"' "$journal" >/dev/null
@@ -122,9 +122,6 @@ case $command_name in
 			applied) [ "$(cat "$world/environment")" = candidate ] && [ -f "$world/container" ] && [ ! -e "$world/env-applied-fails" ] ;;
 			restored) [ "$(cat "$world/environment")" = before ] && [ ! -e "$world/env-restored-fails" ] ;;
 			project) : ;;
-			publish)
-				if [ -e "$world/fail-config-receipt" ] && jq -e '.phase == "terminal"' "$journal" >/dev/null; then exit 1; fi
-				;;
 			discard)
 				jq -e '.phase == "terminal"' "$journal" >/dev/null || bad 'private snapshot discarded before terminal'
 				rm -f "$world/before-environment"
@@ -309,14 +306,13 @@ env_verify() { env_mock verify "$@"; }
 env_restored() { env_mock restored "$@"; }
 env_applied() { env_mock applied "$@"; }
 env_project() { env_mock project "$@"; }
-env_publish() { env_mock publish "$@"; }
 env_discard() { env_mock discard "$@"; }
 ENV
 
 new_case() {
 	world=$work/$1
 	mkdir -p "$world/bin" "$world/lib" "$world/env" "$world/tmp" "$world/etc" "$world/var/lib/ajo-ops/deploy/journals" \
-		"$world/var/lib/ajo-ops/deploy/results" "$world/var/lib/ajo-state/ports" \
+		"$world/var/lib/ajo-ops/results" "$world/var/lib/ajo-state/ports" \
 		"$world/var/lib/ajo-deploy"
 	for command_name in id date sleep timeout doas sync wget podman; do
 		ln -s "$work/mock" "$world/bin/$command_name"
@@ -343,7 +339,7 @@ new_case() {
 	AJO_TEST_WORLD=$world
 	export AJO_TEST_WORLD
 	journal=$world/var/lib/ajo-ops/deploy/journals/$ID.json
-	receipt=$world/var/lib/ajo-ops/deploy/results/$ID.tsv
+	receipt=$world/var/lib/ajo-ops/results/deploy.$ID.json
 }
 invoke() {
 	invoke_status=0
@@ -397,6 +393,10 @@ state_is succeeded ready
 [ "$(cat "$world/container")" = "$NEW" ] || fail 'candidate not running'
 [ "$(stat -c %a "$journal")" = 600 ] && [ "$(stat -c %a "$receipt")" = 644 ] ||
 	fail 'journal/receipt modes changed'
+jq -e --arg id "$ID" --arg version "v$NOW" --argjson now "$NOW" 'keys == ["detail","generated","id","kind",
+	"schema","state","target","version"] and .schema == "ajo.receipt/v1" and .kind == "deploy" and .id == $id and
+	.target == "demo" and .state == "succeeded" and .detail == "ready" and .version == $version and
+	.generated == $now' "$receipt" >/dev/null || fail 'the upload receipt does not carry its settled outcome'
 [ "$(grep -c '^app-import ' "$world/calls")" -eq 2 ] || fail 'both parsers were not delegated'
 ! grep -q PRIVATE_PREVIEW "$world/out" || fail 'upload response disclosed preview material'
 if ! grep -q '^podman rmi localhost/demo:v102$' "$world/calls" ||
@@ -602,7 +602,7 @@ for display in localhost/staging.demo:v100 "sha256:$OLD"; do
 	ID=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 	export ID
 	journal=$world/var/lib/ajo-ops/deploy/journals/$ID.json
-	receipt=$world/var/lib/ajo-ops/deploy/results/$ID.tsv
+	receipt=$world/var/lib/ajo-ops/results/deploy.$ID.json
 	upload
 	success 'a rolled-back image prevented the next deployment'
 	state_is succeeded ready
@@ -844,7 +844,7 @@ for age in 3599 3600; do
 	done
 	upload
 	old_journal=$world/var/lib/ajo-ops/deploy/journals/$old_id.json
-	old_receipt=$world/var/lib/ajo-ops/deploy/results/$old_id.tsv
+	old_receipt=$world/var/lib/ajo-ops/results/deploy.$old_id.json
 	if [ "$age" -eq 3600 ]; then
 		success 'the exact one-hour boundary did not release upload capacity'
 		state_is succeeded ready
@@ -860,7 +860,7 @@ for age in 3599 3600; do
 	while [ "$index" -le 256 ]; do
 		retained_id=$(printf '%032x' "$index")
 		[ -f "$world/var/lib/ajo-ops/deploy/journals/$retained_id.json" ] &&
-			[ -f "$world/var/lib/ajo-ops/deploy/results/$retained_id.tsv" ] || fail 'retention removed a recent result'
+			[ -f "$world/var/lib/ajo-ops/results/deploy.$retained_id.json" ] || fail 'retention removed a recent result'
 		index=$((index + 1))
 	done
 done
@@ -873,6 +873,9 @@ state_is succeeded ready
 [ "$(cat "$world/container")" = "$OLD" ] || fail 'configuration changed immutable image'
 [ "$(cat "$world/environment")" = candidate ] || fail 'candidate environment missing'
 [ "$(cat "$world/launched-ops")" = '' ] || fail 'config acquired an operations capability'
+jq -e --arg id "$ID" 'keys == ["detail","generated","id","kind","schema","state","target"] and
+	.kind == "config" and .id == $id and .target == "demo" and .state == "succeeded" and .detail == "ready"' \
+	"$world/var/lib/ajo-ops/results/config.$ID.json" >/dev/null || fail 'the configuration receipt changed shape'
 ! grep -Eq '^(app-import |port claim |app-vhost |podman (load|tag|rmi|images|unshare))' "$world/calls" || fail 'config used archive/deploy preparation'
 [ ! -e "$world/before-environment" ] || fail 'confirmed operation retained secret copy'
 invoke config "$ID" demo
@@ -942,13 +945,13 @@ for fault in env-restore-fails rollback-fails old-not-ready env-restored-fails; 
 done
 
 new_case config_unpublished_terminal
-existing; : > "$world/fail-config-receipt"
+existing; : > "$world/fail-terminal-receipt"
 invoke config "$ID" demo
 failure 'unpublished config terminal reported confirmed'
 state_is succeeded ready
 [ -f "$world/before-environment" ] || fail 'unpublished terminal lost cleanup ownership'
 [ "$(cat "$world/environment")" = candidate ] || fail 'unpublished terminal guessed rollback'
-rm "$world/fail-config-receipt"
+rm "$world/fail-terminal-receipt"
 invoke config "$ID" demo
 success 'terminal config could not be republished'
 [ "$(grep -c '^app-launch ' "$world/calls")" = 1 ] || fail 'receipt repair relaunched candidate'
@@ -986,7 +989,7 @@ do
 	invoke recover
 	failure 'an earlier, inconsistent or corrupt journal was recovered'
 	grep -q 'invalid deployment journal' "$world/err" || fail 'journal corruption did not stop recovery'
-	! grep -Eq '^(app-env (restore|applied|discard|publish)|app-launch |podman rm )' "$world/calls" ||
+	! grep -Eq '^(app-env (restore|applied|discard)|app-launch |podman rm )' "$world/calls" ||
 		fail 'an invalid journal drove recovery'
 	cmp -s "$journal" "$world/invalid.json" && [ ! -e "$receipt" ] || fail 'an invalid journal was rewritten or published'
 	[ "$(cat "$world/container")" = "$NEW" ] && [ -f "$world/before-environment" ] ||

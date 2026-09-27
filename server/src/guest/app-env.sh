@@ -345,17 +345,6 @@ env_verify() { env_at "$2" "$1"; env_running candidate; }
 env_restored() { env_at "$2" "$1"; env_running before && env_snapshot before; }
 env_applied() { env_at "$2" "$1"; env_running candidate && env_snapshot candidate; }
 
-# Values are deliberately absent from this receipt. A separate private view
-# is refreshed after a verified replacement or on an explicit Owner read.
-env_publish() {
-	env_result=$env_config/results/.$1.json
-	jq -n --arg id "$1" --arg app "$2" --slurpfile journal "$env_journals/$1.json" \
-		'{schema:"ajo.env.result/v1",id:$id,target:$app,state:$journal[0].state,
-		detail:$journal[0].detail,generated:$journal[0].generated,finished:$journal[0].finished}' \
-		> "$env_result" 2>/dev/null &&
-		env_atomic "$env_result" "$env_config/results/$1.json" 0644 && rm -f -- "$env_result"
-}
-
 # Remove only this immutable request ID, never enumerate other App payloads.
 env_discard() {
 	env_at "$2" "$1"

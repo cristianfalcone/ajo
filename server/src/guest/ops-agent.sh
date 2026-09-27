@@ -1,29 +1,25 @@
 #!/bin/sh
-# The typed operations agent. One FIFO in, one projection out, a closed verb
-# set in between. One request is one TSV line:
+# The typed operations agent. One FIFO in, one receipt per request out, a
+# closed verb set in between. One request is one TSV line:
 #
 #     ajo.ops.request/v1 <tab> id <tab> verb <tab> app [<tab> argument]
 #
-# Everything that is not exactly that -- wrong schema, malformed id, a verb
-# outside the set, or an app that is neither a container here nor the `host`
-# target reserved for update -- publishes `refused` with its reason and
-# executes nothing. No argument this shell received is passed to podman
-# without matching a strict pattern first, and the result is published by
-# rename so no reader ever sees half of one. Start and restart cross through
-# the same closed root boundary app-launch uses; podman state itself remains
-# the operator's.
+# A line without a well-formed id has no receipt to answer in and is dropped.
+# Anything else that is not exactly that -- a verb outside the set, or an app
+# that is neither a container here nor the `host` target reserved for update
+# -- is refused with its reason in the request's receipt and executes nothing.
+# No argument this shell received is passed to podman without matching a
+# strict pattern first. Start and restart cross through the same closed root
+# boundary app-launch uses; podman state itself remains the operator's.
 set -u
 LC_ALL=C
 export LC_ALL
 
 ops_dir=/var/lib/ajo-ops
 fifo=$ops_dir/requests
-state_dir=/var/lib/ajo-state/ops
-result_path=$state_dir/last.tsv
 tab=$(printf '\t')
 
 [ -d "$ops_dir" ] || exit 1
-[ -d "$state_dir" ] || exit 1
 # shellcheck source=lib.sh
 . /usr/local/libexec/ajo/lib.sh
 
@@ -38,16 +34,10 @@ if [ ! -p "$fifo" ]; then
 		exit 1
 fi
 
+# answer <state> <detail>: the lifecycle receipt of the request being handled.
 answer() {
-	result_temp=$(mktemp "$state_dir/.ajo.ops.XXXXXX") || return 1
-	if ! printf 'schema\tajo.ops.result/v1\ngenerated\t%s\nid\t%s\nverb\t%s\napp\t%s\nstatus\t%s\ndetail\t%s\n' \
-		"$(date -u +%s)" "$1" "$2" "$3" "$4" "$5" > "$result_temp" ||
-		! chmod 0644 "$result_temp"
-	then
-		rm -f -- "$result_temp"
-		return 1
-	fi
-	mv -f -- "$result_temp" "$result_path"
+	answer_fields=$(jq -cn --arg operation "$verb" '{operation:$operation}') &&
+		receipt ops "$id" "$app" "$1" "$2" "$(date -u +%s)" "$answer_fields"
 }
 
 # A lifecycle operation retains the lock in its synchronous handler, while
@@ -94,29 +84,18 @@ handle() {
 		return 0
 	fi
 
-	[ "$schema" = 'ajo.ops.request/v1' ] || {
-		answer - - - refused schema_unknown
-		return 0
-	}
-	case $id in
-		'' | *[!A-Za-z0-9-]*)
-			answer - - - refused id_invalid
-			return 0
-			;;
-	esac
-	[ "${#id}" -le 64 ] || {
-		answer - - - refused id_invalid
-		return 0
-	}
+	[ "$schema" = 'ajo.ops.request/v1' ] || return 0
+	case $id in '' | *[!A-Za-z0-9-]*) return 0 ;; esac
+	[ "${#id}" -le 64 ] || return 0
 	case $verb in
 		start | stop | restart | remove | activate | update) ;;
 		*)
-			answer "$id" - - refused verb_unknown
+			answer refused verb_unknown
 			return 0
 			;;
 	esac
 	app_admissible "$app" || {
-		answer "$id" "$verb" - refused app_invalid
+		answer refused app_invalid
 		return 0
 	}
 	# Arity is part of the verb: activate is the one verb that carries an
@@ -124,23 +103,23 @@ handle() {
 	# no-leading-zero number) before it reaches app-deploy.
 	if [ "$verb" = activate ]; then
 		[ "$#" -eq 5 ] || {
-			answer "$id" "$verb" "$app" refused arg_missing
+			answer refused arg_missing
 			return 0
 		}
 		arg_body=${arg#v}
 		case $arg_body in
 			'' | *[!0-9]* | 0*)
-				answer "$id" "$verb" "$app" refused arg_invalid
+				answer refused arg_invalid
 				return 0
 				;;
 		esac
 		[ "$arg" != "$arg_body" ] || {
-			answer "$id" "$verb" "$app" refused arg_invalid
+			answer refused arg_invalid
 			return 0
 		}
 	else
 		[ "$#" -eq 4 ] || {
-			answer "$id" "$verb" "$app" refused extra_fields
+			answer refused extra_fields
 			return 0
 		}
 	fi
@@ -150,7 +129,7 @@ handle() {
 	/usr/local/libexec/ajo/app-deploy recover || return 1
 	if [ "$verb" = update ]; then
 		[ "$app" = host ] || {
-			answer "$id" "$verb" "$app" refused host_only
+			answer refused host_only
 			return 0
 		}
 		# Package fetches ride the network. Bound the whole root operation to
@@ -161,13 +140,13 @@ handle() {
 		command_detail=$(printf '%s\n' "$command_output" | tail -n 1)
 		case $command_detail in
 			'' | *[!a-z0-9_.-]*)
-				answer "$id" "$verb" "$app" failed outcome_missing
+				answer failed outcome_missing
 				;;
 			*)
 				if [ "$update_status" -eq 0 ]; then
-					answer "$id" "$verb" "$app" ok "$command_detail"
+					answer succeeded "$command_detail"
 				else
-					answer "$id" "$verb" "$app" failed "$command_detail"
+					answer failed "$command_detail"
 				fi
 				;;
 		esac
@@ -175,7 +154,7 @@ handle() {
 	fi
 
 	podman container exists "$app" 2>/dev/null || {
-		answer "$id" "$verb" "$app" refused container_unknown
+		answer refused container_unknown
 		return 0
 	}
 
@@ -193,10 +172,10 @@ handle() {
 		set -- $(printf '%s\n' "$command_output" | tail -n 1)
 		set +f
 		case $* in
-			"app-deploy: succeeded ready $arg") answer "$id" "$verb" "$app" ok "$arg" ;;
-			'app-deploy: refused '?*) answer "$id" "$verb" "$app" refused "$3" ;;
-			'app-deploy: failed '?* | 'app-deploy: interrupted '?*) answer "$id" "$verb" "$app" failed "$3" ;;
-			*) answer "$id" "$verb" "$app" failed outcome_missing ;;
+			"app-deploy: succeeded ready $arg") answer succeeded "$arg" ;;
+			'app-deploy: refused '?*) answer refused "$3" ;;
+			'app-deploy: failed '?* | 'app-deploy: interrupted '?*) answer failed "$3" ;;
+			*) answer failed outcome_missing ;;
 		esac
 	else
 		# The restart policy is the durable record of the operator's intent
@@ -217,7 +196,7 @@ handle() {
 		fi
 		if [ "$start_intent_status" -ne 0 ]; then
 			command_detail=$(printf '%s' "$command_output" | tail -n 1 | tr -d '\t' | cut -c 1-160)
-			answer "$id" "$verb" "$app" failed "intent_exit_${start_intent_status} ${command_detail}"
+			answer failed "intent_exit_${start_intent_status} ${command_detail}"
 		else
 			lifecycle_status=0
 			case $verb in
@@ -242,7 +221,7 @@ handle() {
 			esac
 			if [ "$lifecycle_status" -ne 0 ]; then
 				command_detail=$(printf '%s' "$command_output" | tail -n 1 | tr -d '\t' | cut -c 1-160)
-				answer "$id" "$verb" "$app" failed "exit_${lifecycle_status} ${command_detail}"
+				answer failed "exit_${lifecycle_status} ${command_detail}"
 			else
 				intent_status=0
 				if [ "$verb" = stop ]; then
@@ -256,9 +235,9 @@ handle() {
 				fi
 				if [ "$intent_status" -ne 0 ]; then
 					command_detail=$(printf '%s' "$command_output" | tail -n 1 | tr -d '\t' | cut -c 1-160)
-					answer "$id" "$verb" "$app" failed "intent_exit_${intent_status} ${command_detail}"
+					answer failed "intent_exit_${intent_status} ${command_detail}"
 				else
-					answer "$id" "$verb" "$app" ok ''
+					answer succeeded ''
 				fi
 			fi
 		fi

@@ -101,11 +101,14 @@ Host tools publish versioned TSV projections under /var/lib/ajo-state.
 Apps consume read-only mounts of those projections; they do not receive a
 Podman socket or arbitrary host command execution.
 
-The admin's optional operations mount carries a FIFO. Lifecycle requests use a
-closed set of verbs: start, stop, restart, remove, activate and update, with a
-shared result carrying the request ID. Typed upload deployment uses the separate
-ajo.deploy.request/v1 schema and private per-ID receipts. HTTP acceptance only
-means the request was submitted; the caller must observe its eventual outcome.
+The admin's optional operations mount carries a FIFO and one read-only receipts
+leaf. Lifecycle requests use a closed set of verbs: start, stop, restart,
+remove, activate and update. Upload deployment, App configuration and domains
+use their own request schemas. Every request with a well-formed ID gets its own
+JSON receipt, `<kind>.<id>.json` with kind ops, deploy, config or domain, bound
+to the request by that name, its kind, ID and target. HTTP acceptance only
+means the request was written to the FIFO; the caller observes the outcome in
+its receipt.
 
 Most host operations run as ajo-ops. Narrow root helpers establish resource
 limits, maintain system configuration or apply security fixes. Rootless does
@@ -151,8 +154,8 @@ does not probe the runtime; Host admission belongs to the runtime. Changes made
 outside the supported host flows can leave recorded state stale.
 
 The separate `ajo.domain.request/v1` FIFO schema accepts add, check and remove.
-Per-ID results and pending TXT challenges cross only the read-only `--ops` mount
-at `/ajo/ops/domains`. The shared `ajo.domains.state/v1` projection maps App to
+Per-ID receipts and pending TXT challenges cross only the read-only `--ops`
+receipts leaf at `/ajo/ops/results`. The shared `ajo.domains.state/v1` projection maps App to
 domain and active/detail without challenges. Removal retains sibling aliases and
 refuses the persisted or running canonical origin even when the App is stopped.
 No domain operation edits environment values, creates provider DNS records or
@@ -202,10 +205,10 @@ immutable-image rollback. app-import copies the mapped admin chunks or the SSH
 archive into a project-quota workspace, verifies their digest and normalizes a
 single OCI image in a separate Podman store. Both normalization and
 shared-store loading cross a root-owned import cgroup before parsing; the
-supervisor drains descendants before continuing. Private receipts are mounted
-only for operations-capable Apps and never enter the ordinary shared state
-projection. This preserves the existing trusted-owner model; it does not
-establish hostile multitenancy.
+supervisor drains descendants before continuing. Receipts are mounted only for
+operations-capable Apps and never enter the ordinary shared state projection.
+This preserves the existing trusted-owner model; it does not establish hostile
+multitenancy.
 
 Backup is a separate workload. It needs access to all App databases and a
 private signing/spool directory. Keeping those capabilities outside the HTTP
@@ -237,6 +240,6 @@ A submission replaces the complete desired App environment. The admin creates
 one exclusive mode-0600 canonical request under
 `/ajo/ops/config/requests`; names omitted from that request are removed. The
 operations FIFO carries only the schema, attempt ID and target. Host-owned
-journals apply or recover the replacement and publish a correlated terminal
-result. Read-only views and selected receipts contain names, revision and status,
+journals apply or recover the replacement and publish its receipt. Read-only
+views and selected receipts contain names, revision and status,
 never values or digests. Route SSE tracks `app-config:<target>`.

@@ -31,7 +31,7 @@ const Domains: Stateful<PageArgs<DomainsData>> = function* (args) {
 			continue
 		}
 		const receipt = data.receipt?.kind === 'ok' ? data.receipt.record : undefined
-		const pending = receipt?.state === 'pending' && receipt.expires > data.now
+		const pending = receipt?.state === 'pending' && (receipt.expires ?? 0) > data.now
 		const rows = data.domains.kind === 'ok' ? data.domains.record.rows : []
 		if (removing && !rows.some(row => row.app === removing!.app && row.name === removing!.name)) { removing = undefined; confirmation = '' }
 		const disabled = request.loading || !data.operable
@@ -73,7 +73,7 @@ const Domains: Stateful<PageArgs<DomainsData>> = function* (args) {
 									<span class="mt-2 block">Publish this DNS TXT record:</span>
 									<code class="block break-all">_ajo.{receipt.domain}</code>
 									<code class="block break-all">ajo-domain={receipt.challenge}</code>
-									<span class="block">Expires: {new Date(receipt.expires * 1000).toISOString()}. Keep the complete value in one TXT string.</span>
+									<span class="block">Expires: {new Date(receipt.expires! * 1000).toISOString()}. Keep the complete value in one TXT string.</span>
 								</> : <span class="block">The TXT challenge has expired. Use Get TXT to request a fresh challenge.</span>)}
 								{receipt.state !== 'pending' && receipt.state !== 'succeeded' && <details class="mt-2"><summary class="cursor-pointer">Details</summary><span>{receipt.state} · {receipt.detail}</span></details>}
 								</>

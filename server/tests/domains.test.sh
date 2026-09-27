@@ -77,7 +77,8 @@ case $cmd in
 	su)
 		closed
 		[ "$1 $2 $3 $4" = '-s /bin/ash ajo-ops -c' ]
-		exec /bin/ash -c "$5"
+		shift 4
+		exec /bin/ash -c "$@"
 		;;
 	podman)
 		closed
@@ -151,10 +152,10 @@ export AJO_DOMAIN_WORLD=$world
 PATH=$world/bin:$PATH
 export PATH
 mkdir -p "$world/bin" "$world/lib" "$world/apps" "$world/run" "$world/var/lib/ajo-domains" \
-	"$world/var/lib/ajo-ops/deploy/journals" "$world/var/lib/ajo-ops/domains/results" \
+	"$world/var/lib/ajo-ops/deploy/journals" "$world/var/lib/ajo-ops/results" \
 	"$world/var/lib/ajo-state/domains" "$world/var/lib/ajo-state/ports" "$world/var/lib/ajo-state/certs" \
 	"$world/var/lib/ajo-origins" "$world/var/lib/ajo-env" "$world/etc/nginx/http.d" "$world/etc/nginx/ajo-guards" "$world/etc/ssl/ajo"
-chmod 0755 "$world/var/lib/ajo-ops/domains/results" "$world/var/lib/ajo-state/domains" "$world/var/lib/ajo-origins"
+chmod 0755 "$world/var/lib/ajo-ops/results" "$world/var/lib/ajo-state/domains" "$world/var/lib/ajo-origins"
 for command in busybox podman nginx acme-client; do ln -s "$work/mock" "$world/bin/$command"; done
 ln -s "$work/mock" "$world/lib/app-deploy"
 # Programs source lib.sh by that name; the others drop their extension.
@@ -175,7 +176,7 @@ printf 'APP_URL=https://other.test\n' > "$world/apps/other"
 printf 'APP_URL=https://product.test\nUNRELATED=private_fixture_value\n' > "$world/var/lib/ajo-env/demo.env"
 chmod 0600 "$world/var/lib/ajo-env/demo.env"
 request() { "$world/lib/app-domain" request "$@" > "$world/stdout" 2> "$world/stderr"; }
-result() { jq -er --arg state "$2" --arg detail "$3" '.state == $state and .detail == $detail' "$world/var/lib/ajo-ops/domains/results/$1.json" >/dev/null || { jq -r '[.state,.detail] | join("/")' "$world/var/lib/ajo-ops/domains/results/$1.json" >&2; cat "$world/stderr" >&2; fail "wrong receipt $1"; }; }
+result() { jq -er --arg state "$2" --arg detail "$3" '.state == $state and .detail == $detail' "$world/var/lib/ajo-ops/results/domain.$1.json" >/dev/null || { jq -r '[.state,.detail] | join("/")' "$world/var/lib/ajo-ops/results/domain.$1.json" >&2; cat "$world/stderr" >&2; fail "wrong receipt $1"; }; }
 registry=$world/var/lib/ajo-domains/state.json
 projection=$world/var/lib/ajo-state/domains/domains.tsv
 product_hash=$(printf product.test | sha256sum); product_hash=${product_hash%% *}
@@ -241,13 +242,31 @@ rm "$world/protected"
 request add1 add demo product.test || fail 'valid production domain refused'
 result add1 pending txt_required
 [ "$(stat -c %a "$registry")" = 600 ] || fail 'registry is not private'
-[ "$(stat -c %a "$world/var/lib/ajo-ops/domains/results/add1.json")" = 644 ] || fail 'receipt cannot cross the private mount'
+[ "$(stat -c %a "$world/var/lib/ajo-ops/results/domain.add1.json")" = 644 ] || fail 'receipt cannot cross the private mount'
 proof=$(jq -r '.entries[0].proof' "$registry")
 [ "${#proof}" -eq 64 ] || fail 'challenge size changed'
+# The receipt is bound to its request: kind, ID, operation, App and domain. Only
+# a pending add carries the challenge out of the registry.
+jq -e --arg proof "$proof" 'keys == ["challenge","detail","domain","expires","generated","id","kind",
+	"operation","schema","state","target"] and .schema == "ajo.receipt/v1" and .kind == "domain" and
+	.id == "add1" and .operation == "add" and .target == "demo" and .domain == "product.test" and
+	.challenge == $proof and .expires > .generated' "$world/var/lib/ajo-ops/results/domain.add1.json" >/dev/null ||
+	fail 'the pending receipt lost its binding or challenge'
+jq -e 'has("challenge") or has("expires") | not' "$world/var/lib/ajo-ops/results/domain.protected.json" >/dev/null ||
+	fail 'a refused receipt carried a challenge'
 ! grep -Fq "$proof" "$projection" || fail 'challenge entered public state'
 [ ! -e "$world/etc/nginx/http.d/$product_file" ] || fail 'pending proof enabled ingress'
 request add1 add demo product.test || fail 'same-ID retry refused'
 request add1 add demo another.test && fail 'same-ID tuple changed'
+# The receipt is operator-owned: root trusts only a regular file there, never a
+# link to a receipt whose tuple matches.
+jq '.id = "linked" | .domain = "alias.test"' "$world/var/lib/ajo-ops/results/domain.add1.json" > "$work/linked.json"
+ln -s "$work/linked.json" "$world/var/lib/ajo-ops/results/domain.linked.json"
+cp "$registry" "$work/registry-linked.json"
+request linked add demo alias.test && fail 'a linked receipt answered the request'
+cmp -s "$registry" "$work/registry-linked.json" || fail 'a request with a linked receipt changed the registry'
+[ -L "$world/var/lib/ajo-ops/results/domain.linked.json" ] || fail 'a linked receipt was replaced'
+rm "$world/var/lib/ajo-ops/results/domain.linked.json"
 request duplicate add other product.test && fail 'domain shared across Apps'
 result duplicate refused domain_claimed
 request second add demo another.test || fail 'second App alias refused'
@@ -468,7 +487,7 @@ cp "$origins" "$work/origins-active.json"
 "$world/lib/app-domain" recover && fail 'unconfirmed undo reload succeeded'
 [ -f "$world/var/lib/ajo-domains/transaction/meta.json" ] || fail 'unconfirmed undo lost durable record'
 request blocked remove demo product.test && fail 'new mutation bypassed incomplete undo'
-[ ! -e "$world/var/lib/ajo-ops/domains/results/blocked.json" ] || fail 'uncertain undo fabricated a new result'
+[ ! -e "$world/var/lib/ajo-ops/results/domain.blocked.json" ] || fail 'uncertain undo fabricated a new result'
 rm "$world/nginx-fail"
 undo=$world/var/lib/ajo-domains/transaction/meta.json
 cp "$undo" "$work/undo.json"
@@ -485,7 +504,7 @@ for mutation in unreadable symlink public oversized '.phase = "garbage"' '.op = 
 		*) jq -c "$mutation" "$work/undo.json" > "$undo" ;;
 	esac
 	"$world/lib/app-domain" recover 2>/dev/null && fail "an invalid undo record was recovered: $mutation"
-	[ -d "$world/var/lib/ajo-domains/transaction" ] && [ ! -e "$world/var/lib/ajo-ops/domains/results/interrupted.json" ] ||
+	[ -d "$world/var/lib/ajo-domains/transaction" ] && [ ! -e "$world/var/lib/ajo-ops/results/domain.interrupted.json" ] ||
 		fail "an invalid undo record finished its transaction: $mutation"
 done
 rm "$undo"
@@ -536,7 +555,7 @@ result retire succeeded remove
 jq -e '.entries | length == 0' "$registry" >/dev/null || fail 'retired name remains claimed'
 [ ! -e "$world/etc/nginx/http.d/$product_file" ] && [ ! -e "$world/etc/ssl/ajo/product.test.key" ] || fail 'retired ingress/material remains'
 ! grep -Fq 'server_name product.test;' "$world/etc/nginx/http.d/20-tls.conf" || fail 'retired TLS still serves'
-! grep -Fq private_fixture_value "$projection" "$world/stdout" "$world/stderr" "$world/var/lib/ajo-ops/domains/results/"*.json || fail 'unrelated environment value escaped'
+! grep -Fq private_fixture_value "$projection" "$world/stdout" "$world/stderr" "$world/var/lib/ajo-ops/results/"*.json || fail 'unrelated environment value escaped'
 jq -e '.origins == ["https://demo.panel.test"]' "$origins" >/dev/null || fail 'custom retirement removed the generated origin'
 [ -s "$world/etc/nginx/http.d/30-app-demo.conf" ] || fail 'custom retirement removed the generated route'
 printf '[ajo] domain admission, routing, origin, rollback and retirement passed\n'

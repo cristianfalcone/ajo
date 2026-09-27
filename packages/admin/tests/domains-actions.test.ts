@@ -16,7 +16,7 @@ vi.mock('ajo-admin-host', async importOriginal => {
 const dir = mkdtempSync(join(tmpdir(), 'admin-domains-'))
 const at = (path: string) => { mkdirSync(dirname(join(dir, path)), { recursive: true }); return join(dir, path) }
 fixture.wire = at('ops/requests')
-mkdirSync(at('ops/domains'))
+mkdirSync(at('ops/results'))
 writeFileSync(fixture.wire, '')
 writeFileSync(at('state/host.tsv'), ['schema\tajo.hostimage.state/v2', 'result\tready', 'host_key_type\ted25519', 'host_key_fingerprint\tSHA256:test', 'hostname\tcanary.example.test', 'authorized_key_count\t1', 'growth_occurred\tno', 'filesystem_size_bytes\t1048576', 'reason\t'].join('\n'))
 writeFileSync(at('state/apps/apps.tsv'), ['schema\tajo.apps.state/v2', 'generated\t1800000000', 'result\tready', 'reason\t', ...['blog', 'staging.blog', 'abc.blog', 'admin', 'shop'].map(name => `app\t${name}\tlocalhost/${name}:v1\trunning\t2026-09-15\tUp\t51200\t900`)].join('\n'))
@@ -134,14 +134,24 @@ test('submission writes one bounded tuple and redirects without claiming complet
 	const waiting = await handler.page(req)
 	expect(waiting.receipt).toEqual({ kind: 'missing' })
 	const now = Math.floor(Date.now() / 1000)
-	const receipt = { schema: 'ajo.domain.result/v1', id, operation: 'add', app: 'blog', domain: 'blog.test', state: 'pending', detail: 'txt_required', challenge: 'b'.repeat(64), generated: now, expires: now + 3600 }
-	writeFileSync(join(dir, 'ops', 'domains', `${id}.json`), JSON.stringify(receipt))
+	const receipt = { schema: 'ajo.receipt/v1', id, kind: 'domain', target: 'blog', state: 'pending', detail: 'txt_required', generated: now, operation: 'add', domain: 'blog.test', challenge: 'b'.repeat(64), expires: now + 3600 }
+	const path = join(dir, 'ops', 'results', `domain.${id}.json`)
+	writeFileSync(path, JSON.stringify(receipt))
 	expect((await handler.page(req)).receipt).toEqual({ kind: 'ok', record: receipt })
+	// The receipt is bound to the whole request: another App is refused before
+	// the read, another domain or operation reads as invalid.
 	for (const key of ['app', 'domain', 'operation']) {
 		const value = key === 'app' ? 'shop' : key === 'domain' ? 'other.test' : 'check'
 		if (key === 'app') await expect(handler.page({ ...req, query: { ...req.query, [key]: value } })).rejects.toMatchObject({ status: 400 })
 		else expect((await handler.page({ ...req, query: { ...req.query, [key]: value } })).receipt).toEqual({ kind: 'invalid' })
 	}
+	for (const bad of [{ ...receipt, target: 'shop' }, { ...receipt, kind: 'ops' }, { ...receipt, challenge: undefined }, { ...receipt, state: 'running' }]) {
+		writeFileSync(path, JSON.stringify(bad))
+		expect((await handler.page(req)).receipt).toEqual({ kind: 'invalid' })
+	}
+	const settled = { schema: 'ajo.receipt/v1', id, kind: 'domain', target: 'blog', state: 'succeeded', detail: 'already_registered', generated: now, operation: 'add', domain: 'blog.test' }
+	writeFileSync(path, JSON.stringify(settled))
+	expect((await handler.page(req)).receipt).toEqual({ kind: 'ok', record: settled })
 })
 
 
@@ -156,7 +166,7 @@ test.each([
 		operation: 'add',
 		app: 'blog',
 		domain: 'blog.test',
-	}, Math.floor(Date.now() / 1000))).toEqual(expected)
+	})).toEqual(expected)
 })
 
 test('receipt paths and result sizes are bounded without listing private results', async () => {
@@ -166,7 +176,7 @@ test('receipt paths and result sizes are bounded without listing private results
 		await expect(handler.page({ ...req, query: { id, app: 'blog', domain: 'blog.test', operation: 'add' } })).rejects.toMatchObject({ status: 400 })
 		expect(host.readText).not.toHaveBeenCalled()
 	}
-	writeFileSync(join(dir, 'ops', 'domains', 'oversized.json'), 'x'.repeat(2049))
+	writeFileSync(join(dir, 'ops', 'results', 'domain.oversized.json'), 'x'.repeat(4097))
 	const invalid = await handler.page({ ...req, query: { id: 'oversized', app: 'blog', domain: 'blog.test', operation: 'add' } })
 	expect(invalid.receipt).toEqual({ kind: 'invalid' })
 })

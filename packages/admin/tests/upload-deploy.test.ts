@@ -53,7 +53,7 @@ async function launch(fresh: boolean) {
 beforeEach(async () => {
 	root = mkdtempSync(join(tmpdir(), 'admin-deploy-'))
 	wire = join(root, 'ops', 'requests')
-	results = join(root, 'ops', 'deploy')
+	results = join(root, 'ops', 'results')
 	mkdirSync(results, { recursive: true })
 	writeFileSync(wire, '')
 	process.env.AJO_ROOT = root
@@ -107,14 +107,12 @@ const ready = async (token: string, target = 'demo') => {
 }
 const chunk = (id: string) => join(root, 'uploads', `${id}-0`)
 
-async function receipt(id: string, changes: Record<string, string> = {}, transform: (text: string) => string = text => text) {
+async function receipt(id: string, changes: Record<string, unknown> = {}, transform: (text: string) => string = text => text) {
 	const row = await db.selectFrom('deployments').selectAll().where('id', '=', id).executeTakeFirstOrThrow()
-	const now = String(Math.floor(Date.now() / 1000))
-	const fields = { schema: 'ajo.deploy.result/v1', id, target: row.target, size: String(row.size), sha256: row.sha256, deadline: String(row.deadline), generated: now, state: 'running', detail: 'working', version: '', finished: '0', ...changes }
-	const text = Object.entries(fields).map(([key, item]) => `${key}\t${item}\n`).join('')
-	writeFileSync(join(results, `${id}.tsv`), transform(text))
+	const fields = { schema: 'ajo.receipt/v1', id, kind: 'deploy', target: row.target, state: 'running', detail: 'working', generated: Math.floor(Date.now() / 1000), version: '', ...changes }
+	writeFileSync(join(results, `deploy.${id}.json`), transform(JSON.stringify(fields)))
 }
-const success = (id: string) => receipt(id, { state: 'succeeded', detail: 'ready', version: 'v1789379400', finished: String(Math.floor(Date.now() / 1000)) })
+const success = (id: string) => receipt(id, { state: 'succeeded', detail: 'ready', version: 'v1789379400' })
 
 test('complete source creates a durable bound intent and sends the exact six-field stable tuple', async () => {
 	const { token, user } = await principal()
@@ -308,13 +306,13 @@ test('running and terminal receipts persist; success survives source cleanup and
 	await receipt(id)
 	expect((await status(token, id)).body.state).toBe('running')
 	expect((await cancel(token, id)).status).toBe(409)
-	await success(id)
+	const settled = Math.floor(Date.now() / 1000)
+	await receipt(id, { state: 'succeeded', detail: 'ready', version: 'v1789379400', generated: settled })
 	const outcome = await status(token, id)
-	expect(outcome.body).toMatchObject({ state: 'succeeded', version: 'v1789379400', detail: 'ready', finished: expect.any(Number) })
-	expect(outcome.body.finished).toBe(Math.floor(Date.now() / 1000) * 1000)
+	expect(outcome.body).toMatchObject({ state: 'succeeded', version: 'v1789379400', detail: 'ready', finished: settled * 1000 })
 	expect((await cancel(token, id)).status).toBe(204)
 	expect(await sources()).toEqual([])
-	await receipt(id, { generated: '1', state: 'running' })
+	await receipt(id, { generated: 1, state: 'running' })
 	expect((await status(token, id)).body).toEqual(outcome.body)
 	expect((await submit(token, id)).status).toBe(200)
 	expect(wires()).toHaveLength(1)
@@ -325,7 +323,7 @@ test.each(['failed', 'refused', 'interrupted'])('terminal %s is honest and never
 	const { token } = await principal()
 	const id = await ready(token)
 	await submit(token, id)
-	await receipt(id, { state, detail: 'stopped', finished: String(Math.floor(Date.now() / 1000)) })
+	await receipt(id, { state, detail: 'stopped' })
 	expect((await status(token, id)).body.state).toBe(state)
 	expect((await submit(token, id)).body.state).toBe(state)
 	expect(wires()).toHaveLength(1)
@@ -333,10 +331,9 @@ test.each(['failed', 'refused', 'interrupted'])('terminal %s is honest and never
 })
 
 test.each([
-	['id', 'f'.repeat(32)], ['target', 'blog'], ['size', '6'], ['sha256', 'f'.repeat(64)], ['deadline', '1'],
-	['generated', '1'], ['generated', '9999999999999'], ['generated', '1.5'], ['state', 'submitted'], ['detail', 'raw shell output'],
-	['detail', 'Uppercase'], ['version', 'latest'], ['version', 'v01'], ['version', 'v1234567890123'], ['finished', '1'],
-])('receipt field %s=%s fails closed without changing intent', async (key, item) => {
+	['id', 'f'.repeat(32)], ['kind', 'config'], ['target', 'blog'], ['generated', '1'], ['generated', 0], ['generated', 1.5],
+	['state', 'submitted'], ['state', 'pending'], ['detail', 7],
+] as const)('receipt field %s=%s fails closed without changing intent', async (key, item) => {
 	const { token } = await principal()
 	const id = await ready(token)
 	await submit(token, id)
@@ -347,52 +344,21 @@ test.each([
 	expect(wires()).toHaveLength(1)
 })
 
-test.each(['size', 'deadline'] as const)('receipt %s requires the frozen canonical decimal representation', async field => {
-	const { token } = await principal()
-	const id = await ready(token)
-	await submit(token, id)
-	const value = String((await intents())[0][field])
-	for (const text of [`0${value}`, `+${value}`, `${value}.0`, `${value}e0`, ` ${value}`, `${value} `]) {
-		await receipt(id, { [field]: text })
-		expect((await status(token, id)).status).toBe(503)
-	}
-	expect((await intents())[0].state).toBe('submitted')
-	expect(wires()).toHaveLength(1)
-})
-
-test.each(['duplicate', 'unknown', 'missing', 'extra-tab', 'oversize', 'empty'])('malformed %s receipt cannot acknowledge work', async failure => {
+test.each(['torn', 'array', 'oversize', 'empty'])('malformed %s receipt cannot acknowledge work', async failure => {
 	const { token } = await principal()
 	const id = await ready(token)
 	await submit(token, id)
 	await receipt(id, {}, text => {
-		if (failure === 'duplicate') return text + `id\t${id}\n`
-		if (failure === 'unknown') return text + 'secret\tprivate\n'
-		if (failure === 'missing') return text.replace('version\t\n', '')
-		if (failure === 'extra-tab') return text.replace('detail\tworking', 'detail\tworking\textra')
-		if (failure === 'oversize') return text + 'a'.repeat(8192)
+		if (failure === 'torn') return text.slice(0, -1)
+		if (failure === 'array') return `[${text}]`
+		if (failure === 'oversize') return text + ' '.repeat(4096)
 		return ''
 	})
 	expect((await status(token, id)).status).toBe(503)
 	expect((await intents())[0].state).toBe('submitted')
 })
 
-test('successful receipt needs a version and terminal timestamps must be coherent', async () => {
-	const { token } = await principal()
-	const id = await ready(token)
-	await submit(token, id)
-	const now = String(Math.floor(Date.now() / 1000))
-	for (const changes of [
-		{ state: 'succeeded', finished: now },
-		{ state: 'failed', finished: '0' },
-		{ state: 'failed', finished: String(Number(now) + 1) },
-	]) {
-		await receipt(id, changes)
-		expect((await status(token, id)).status).toBe(503)
-	}
-	expect((await intents())[0].state).toBe('submitted')
-})
-
-test('missing leaf is unconfirmed; missing capability, wrong type and IO errors are errors', async () => {
+test('a missing receipt is unconfirmed; a missing leaf, wrong type and IO errors are errors', async () => {
 	const { token } = await principal()
 	const id = await ready(token)
 	await submit(token, id)
@@ -400,13 +366,24 @@ test('missing leaf is unconfirmed; missing capability, wrong type and IO errors 
 	rmSync(results, { recursive: true })
 	expect((await status(token, id)).status).toBe(503)
 	mkdirSync(results)
-	mkdirSync(join(results, `${id}.tsv`))
+	expect((await status(token, id)).body.state).toBe('submitted')
+	mkdirSync(join(results, `deploy.${id}.json`))
 	expect((await status(token, id)).status).toBe(503)
-	rmSync(join(results, `${id}.tsv`), { recursive: true })
+	rmSync(join(results, `deploy.${id}.json`), { recursive: true })
 	await receipt(id)
 	vi.mocked(host.readText).mockImplementationOnce(() => { throw new Error('injected read failure') })
 	expect((await status(token, id)).status).toBe(503)
 	expect((await intents())[0].state).toBe('submitted')
+})
+
+// Without the leaf no receipt could ever settle the row, so its pin would hold forever.
+test('submission without the receipts leaf answers 503 and writes no request', async () => {
+	const { token } = await principal()
+	const id = await ready(token)
+	rmSync(results, { recursive: true })
+	expect((await submit(token, id)).status).toBe(503)
+	expect(wires()).toEqual([])
+	expect(readFileSync(wire, 'utf8')).toBe('')
 })
 
 test('failure to persist a host outcome cannot falsely acknowledge or release the source pin', async () => {
@@ -438,7 +415,7 @@ test('pending pin survives expiry, restart and missing committed files until hos
 	expect((await cancel(token, id)).status).toBe(409)
 	expect(await sources()).toHaveLength(1)
 	expect(wires()).toHaveLength(0)
-	await receipt(id, { state: 'interrupted', detail: 'source_missing', finished: String(Math.floor(Date.now() / 1000)) })
+	await receipt(id, { state: 'interrupted', detail: 'source_missing' })
 	expect((await status(token, id)).body.state).toBe('interrupted')
 	expect((await cancel(token, id)).status).toBe(410)
 	expect(await sources()).toEqual([])
@@ -456,7 +433,7 @@ test('explicit retry after dispatch deadline uses the original deadline; GET doe
 	expect((await submit(token, id)).status).toBe(202)
 	expect(wires()[1]).toBe(wires()[0])
 	expect((await intents())[0].deadline).toBe(row.deadline)
-	await receipt(id, { state: 'refused', detail: 'deadline_expired', finished: String(Math.floor(Date.now() / 1000)) })
+	await receipt(id, { state: 'refused', detail: 'deadline_expired' })
 	expect((await submit(token, id)).body.state).toBe('refused')
 	expect(wires()).toHaveLength(2)
 })
@@ -611,7 +588,7 @@ test('missing durable outcome keeps a revoked source pending beyond expiry and d
 	expect(wires()).toEqual([])
 })
 
-test.each(['parse', 'read', 'directory'])('maintenance %s failure stops expiry cleanup and preserves the source pin', async failure => {
+test.each(['parse', 'read'])('maintenance %s failure stops expiry cleanup and preserves the source pin', async failure => {
 	const owner = await principal()
 	const other = await principal()
 	const id = await ready(owner.token)
@@ -620,7 +597,6 @@ test.each(['parse', 'read', 'directory'])('maintenance %s failure stops expiry c
 	vi.spyOn(Date, 'now').mockReturnValue((await sources())[0].expiry + 1)
 	if (failure === 'parse') await receipt(id, { target: 'blog' })
 	if (failure === 'read') vi.mocked(host.readText).mockImplementationOnce(() => { throw new Error('injected read failure') })
-	if (failure === 'directory') rmSync(results, { recursive: true })
 	expect((await start(other.token)).status).toBe(503)
 	expect((await intents())[0].state).toBe('submitted')
 	expect((await sources()).map(row => row.id)).toEqual([id])
@@ -746,7 +722,7 @@ test.each(['succeeded', 'failed'] as const)('the token client uses the real uplo
 			const source = (await sources())[0]
 			expect(source.sha256).toBe(createHash('sha256').update(bytes).digest('hex'))
 			expect(source.offset).toBe(bytes.length)
-			await receipt(id, { state, detail: state === 'succeeded' ? 'ready' : 'previous_restored', version: 'v1789379400', finished: String(Math.floor(Date.now() / 1000)) })
+			await receipt(id, { state, detail: state === 'succeeded' ? 'ready' : 'previous_restored', version: 'v1789379400' })
 			throw new Error('fixture: reply lost after host accepted deployment')
 		}
 		return new Response(response.body === null ? null : JSON.stringify(response.body), { status: response.status, headers: { 'Content-Type': 'application/json' } })

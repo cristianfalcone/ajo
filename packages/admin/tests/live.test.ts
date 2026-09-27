@@ -15,7 +15,7 @@ const root = mkdtempSync(join(tmpdir(), 'ajo-admin-live-'))
 const stateDir = join(root, 'state')
 const appsDir = join(stateDir, 'apps')
 const domainsDir = join(stateDir, 'domains')
-const resultsDir = join(root, 'ops', 'domains')
+const resultsDir = join(root, 'ops', 'results')
 for (const dir of [appsDir, domainsDir, resultsDir]) mkdirSync(dir, { recursive: true })
 process.env.AJO_ROOT = root
 // Park the sampler tick beyond the suite's lifetime. Without this, a tick
@@ -55,7 +55,7 @@ describe('the live channel', () => {
 
 
 test('durable domain projection and private receipt publication trigger host revalidation', async () => {
-	for (const [directory, name] of [[domainsDir, 'domains.tsv'], [resultsDir, 'a.json']]) {
+	for (const [directory, name] of [[domainsDir, 'domains.tsv'], [resultsDir, `ops.${'a'.repeat(32)}.json`]]) {
 		const before = emitted()
 		writeFileSync(join(directory, '.publish'), 'fixture')
 		renameSync(join(directory, '.publish'), join(directory, name))

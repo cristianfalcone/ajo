@@ -14,7 +14,8 @@ import { parseCertsState } from '../certs'
 import { parseContainState } from '../contain'
 import { domains } from '../domain-ops'
 import type { DomainsRecord } from '../domains'
-import { APPS, BACKUPS, CERTS, CONTAIN, DATA, DOMAIN_RESULTS, DOMAINS, HOST, IMAGES, OPS, PORTS, PREVIEWS, SECURITY, USAGE, load, read, signal, watch } from '../files'
+import { APPS, BACKUPS, CERTS, CONTAIN, DATA, DOMAINS, HOST, IMAGES, PORTS, PREVIEWS, RECEIPTS, SECURITY, USAGE, load, read, signal, watch } from '../files'
+import { mounted } from '../hostops'
 import { parsePreviewsState } from '../previews'
 import { parseSecurityState } from '../security'
 import {
@@ -89,8 +90,8 @@ const live = shared.__ajoAdminLive ??= (() => {
 		}
 	}
 
-	for (const path of [HOST, APPS, OPS, USAGE, IMAGES, PORTS, CERTS, CONTAIN, SECURITY, PREVIEWS, DOMAINS]) watch(dirname(path), 'host', DEBOUNCE_MS)
-	watch(DOMAIN_RESULTS, 'host', DEBOUNCE_MS)
+	for (const path of [HOST, APPS, USAGE, IMAGES, PORTS, CERTS, CONTAIN, SECURITY, PREVIEWS, DOMAINS]) watch(dirname(path), 'host', DEBOUNCE_MS)
+	watch(RECEIPTS, 'host', DEBOUNCE_MS)
 
 	// The disk the alert rule watches, measured where it can fill: statfs on
 	// the data leaf's directory. Absent (dev without the mount) is absent.
@@ -123,11 +124,10 @@ const live = shared.__ajoAdminLive ??= (() => {
 	const guard = () => {
 		try {
 			const now = Date.now()
-			const parsedOps = load(OPS, ops.parseOpsResult)
 			const reading: alerts.Reading = {
 				now,
 				apps: load(APPS, parseAppsState),
-				ops: parsedOps.kind === 'ok' ? parsedOps.record : undefined,
+				ops: ops.receipts(),
 				disk: disk(),
 				memory: of('/proc/meminfo', parseMeminfo),
 				certs: load(CERTS, parseCertsState),
@@ -201,8 +201,8 @@ export async function page(req: Request): Promise<Data> {
 		apps: scope.rows(load(APPS, parseAppsState), visible, row => row.name),
 		ports: scope.rows(load(PORTS, parsePortsState), visible, row => row.app),
 		certs: scope.certs(load(CERTS, parseCertsState), visible, site, registered),
-		ops: scope.ops(load(OPS, ops.parseOpsResult), visible),
-		operable: ops.available(),
+		ops: scope.ops(ops.receipts(), visible),
+		operable: mounted(),
 		alerts: watchdog(live.alerts.view, visible, site, registered),
 	}
 	if (visible) return payload

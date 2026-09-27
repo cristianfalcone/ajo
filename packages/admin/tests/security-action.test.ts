@@ -23,9 +23,9 @@ const button = () => {
 	if (!found) throw new Error('security update button missing')
 	return found
 }
-const result = (status: 'ok' | 'failed' | 'refused', detail: string, id = 'security-test'): Data['ops'] => ({
-	kind: 'ok', record: { generated: 1, id, verb: 'update', app: 'host', status, detail },
-})
+const result = (state: 'succeeded' | 'failed' | 'refused', detail: string, id = 'security-test'): Data['ops'] => [
+	{ id, kind: 'ops', target: 'host', state, detail, generated: 1, operation: 'update' },
+]
 
 beforeEach(() => {
 	vi.stubGlobal('fetch', vi.fn(async () => response({ id: 'security-test' })))
@@ -44,7 +44,7 @@ test('keeps the accepted update pending until its own host result, then shows fa
 	expect(vi.mocked(fetch).mock.calls[0][0]).toBe('?/operate')
 	expect(JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body))).toEqual({ verb: 'update', app: 'host' })
 	expect(button().disabled).toBe(true)
-	draw(result('ok', 'applied_1', 'another-request'))
+	draw(result('succeeded', 'applied_1', 'another-request'))
 	expect(button().disabled).toBe(true)
 	button().click()
 	expect(fetch).toHaveBeenCalledOnce()
@@ -54,16 +54,16 @@ test('keeps the accepted update pending until its own host result, then shows fa
 })
 
 test.each([
-	['ok', 'applied_2', 'Security fixes applied'],
-	['ok', 'applied_2_reboot_recommended', 'Restart the host'],
-	['ok', 'no_findings', 'No security fixes are currently needed'],
+	['succeeded', 'applied_2', 'Security fixes applied'],
+	['succeeded', 'applied_2_reboot_recommended', 'Restart the host'],
+	['succeeded', 'no_findings', 'No security fixes are currently needed'],
 	['refused', 'host_only', 'host_only'],
 	['failed', 'failed_recheck_reboot_recommended', 'Restart the host'],
-] as const)('shows %s/%s even when the security incident disappears', async (status, detail, message) => {
+] as const)('shows %s/%s even when the security incident disappears', async (state, detail, message) => {
 	button().click()
 	await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce())
 	await new Promise(resolve => setTimeout(resolve, 0))
-	draw(result(status, detail), { ran: 2, channel: 'unconfigured', incidents: [] })
+	draw(result(state, detail), { ran: 2, channel: 'unconfigured', incidents: [] })
 	expect(document.body.textContent).toContain(message)
 })
 

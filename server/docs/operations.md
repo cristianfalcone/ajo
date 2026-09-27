@@ -191,9 +191,9 @@ status. Over the trusted operator SSH session, an explicit request is:
 doas /usr/local/libexec/ajo/app-domain request <unique-id> add <app> <domain>
 ~~~
 
-Read its private result at `/var/lib/ajo-ops/domains/results/<unique-id>.json`.
+Read its private receipt at `/var/lib/ajo-ops/results/domain.<unique-id>.json`.
 For a pending registration, publish a TXT record named `_ajo.<domain>` with value
-`ajo-domain=<challenge>`, using that result. Keep the complete value in the first
+`ajo-domain=<challenge>`, using that receipt. Keep the complete value in the first
 TXT string; a split challenge is unsupported. The token is case-sensitive and
 expires in one hour; a new add request refreshes an expired pending challenge.
 Point the exact domain's A/AAAA records at the host. The App never receives DNS
@@ -226,15 +226,17 @@ see the [roadmap](roadmap.md) for image, provider and sustained-operation accept
 
 ## Diagnose an operation
 
-Lifecycle HTTP actions return a request id. The host's shared result projection
-reports that id with ok, refused or failed and a detail. The admin correlates
-the two.
+Every typed request answers in its own private receipt,
+`/var/lib/ajo-ops/results/<kind>.<id>.json`, where kind is ops (lifecycle),
+deploy (upload), config (App secrets) or domain. Lifecycle HTTP actions return
+the request id; its receipt reports succeeded, refused or failed and a detail.
+Lifecycle receipts are kept for an hour and domain receipts for a day, at most
+128 of each; deployment and configuration receipts leave with their journal.
 
-Upload deployments use private per-ID results under
-`/var/lib/ajo-ops/deploy/results` and operator journals under
+Upload deployments also keep operator journals under
 `/var/lib/ajo-ops/deploy/journals`. Their states are running, succeeded, failed,
-refused or interrupted. Only operations-capable Apps mount the result directory,
-read-only; ordinary Apps cannot read it. The API exposes bounded status fields,
+refused or interrupted. Only operations-capable Apps mount the receipts
+directory, read-only; ordinary Apps cannot read it. The API exposes bounded status fields,
 without raw host output or private preview links. An absent receipt remains
 unconfirmed; it is not evidence of failure, success or permission to delete the
 source. Journal corruption or uncertain storage durability stops further work.

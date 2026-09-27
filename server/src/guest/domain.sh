@@ -9,7 +9,6 @@ domain_root=/var/lib/ajo-domains
 domain_registry=$domain_root/state.json
 domain_transaction=$domain_root/transaction
 domain_projection=/var/lib/ajo-state/domains/domains.tsv
-domain_results=/var/lib/ajo-ops/domains/results
 domain_origins_root=/var/lib/ajo-origins
 domain_ingress_lock=/run/ajo-ingress.lock
 domain_lib=/usr/local/libexec/ajo
@@ -306,24 +305,18 @@ domain_commit() {
 		/bin/busybox sync -f "$domain_transaction"
 }
 
+# domain_receipt <state> <detail>: the request's receipt, published by the
+# operator who owns the receipts leaf. Only a pending add carries its challenge
+# and expiry out of the registry.
 domain_receipt() {
-	# Correlated results are readable only through the explicit --ops mount.
-	domain_challenge=
-	domain_expiry=0
-	if [ "$1" = pending ]; then
-		domain_challenge=$(printf '%s' "$domain_state" | jq -r --arg app "$request_app" --arg name "$request_name" '.entries[] | select(.app == $app and .name == $name) | .proof') || return 1
-		domain_expiry=$(printf '%s' "$domain_state" | jq -r --arg app "$request_app" --arg name "$request_name" '.entries[] | select(.app == $app and .name == $name) | .expires') || return 1
-	fi
-	domain_answer=$(/bin/busybox mktemp "$domain_results/.result.XXXXXX") || return 1
-	if jq -cn --arg id "$request_id" --arg op "$request_op" --arg app "$request_app" --arg name "$request_name" \
-		--arg state "$1" --arg detail "$2" --arg challenge "$domain_challenge" --argjson expires "$domain_expiry" \
-		--argjson generated "$(/bin/busybox date +%s)" \
-		'{schema:"ajo.domain.result/v1",id:$id,operation:$op,app:$app,domain:$name,state:$state,detail:$detail,challenge:$challenge,expires:$expires,generated:$generated}' \
-		> "$domain_answer" && /bin/busybox chmod 0644 "$domain_answer" &&
-		/bin/busybox sync -f "$domain_answer" && /bin/busybox mv -f "$domain_answer" "$domain_results/$request_id.json" &&
-		/bin/busybox sync -f "$domain_results"; then return 0; fi
-	/bin/busybox rm -f -- "$domain_answer"
-	return 1
+	domain_fields=$(printf '%s' "$domain_state" | jq -c --arg op "$request_op" --arg app "$request_app" \
+		--arg name "$request_name" --arg state "$1" '{operation:$op,domain:$name} + if $state == "pending" then
+			[.entries[] | select(.app == $app and .name == $name)] |
+			if length == 1 then .[0] | {challenge:.proof,expires} else error("entry") end
+		else {} end') || return 1
+	/bin/busybox timeout -k 5 30 /bin/busybox su -s /bin/ash ajo-ops \
+		-c '. /usr/local/libexec/ajo/lib.sh && receipt "$@"' receipt domain "$request_id" "$request_app" \
+		"$1" "$2" "$(/bin/busybox date +%s)" "$domain_fields" 8>&- 9>&-
 }
 
 # These two fixed staging directories are never authoritative. Moving a

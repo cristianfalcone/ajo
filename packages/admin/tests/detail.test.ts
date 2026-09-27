@@ -42,7 +42,7 @@ const logText = [
 const data = (over: Partial<Detail> = {}): Detail => ({
 	name: 'demo',
 	apps: apps([DEMO]),
-	ops: { kind: 'missing' },
+	ops: [],
 	operable: false,
 	log: parseLogWindow(logText, 4096, true),
 	usage: parseUsageState([
@@ -285,12 +285,9 @@ describe('what the screen refuses to say', () => {
 		expect(html).toContain('>Stop<')
 	})
 
-	test('a foreign ops result renders no in-flight strip', () => {
+	test('a foreign ops receipt renders no in-flight strip', () => {
 		const html = screen({
-			ops: {
-				kind: 'ok',
-				record: { generated: 1754000000, id: 'deadbeef00000000', verb: 'restart', app: 'demo', status: 'ok', detail: '' },
-			},
+			ops: [{ id: 'd'.repeat(32), kind: 'ops', target: 'demo', state: 'succeeded', detail: '', generated: 1754000000, operation: 'restart' }],
 			operable: true,
 		})
 
@@ -380,14 +377,15 @@ describe('the interactive screen', () => {
 		expect(sent()).toEqual([['?/operate', { verb: 'restart', app: 'demo' }]])
 		expect(button('Stop').disabled).toBe(true)
 
-		const ops = (id: string): Detail['ops'] => ({ kind: 'ok', record: { generated: 1, id, verb: 'restart', app: 'demo', status: 'ok', detail: '' } })
-		draw({ operable: true, ops: ops('another') })
+		const receipt = (id: string): Detail['ops'][number] => ({ id, kind: 'ops', target: 'demo', state: 'succeeded', detail: '', generated: 1, operation: 'restart' })
+		draw({ operable: true, ops: [receipt('another')] })
 		expect(document.body.textContent).toContain('Operation in flight')
-		draw({ operable: true, ops: ops('mine') })
-		expect(document.body.textContent).toContain('restart demo · ok')
+		// A later receipt beside it does not hide the one this screen waits for.
+		draw({ operable: true, ops: [receipt('later'), receipt('mine')] })
+		expect(document.body.textContent).toContain('restart demo · succeeded')
 		expect(button('Stop').disabled).toBe(false)
 		button('Dismiss').click()
-		expect(document.body.textContent).not.toContain('restart demo · ok')
+		expect(document.body.textContent).not.toContain('restart demo · succeeded')
 	})
 
 	test('removing an environment waits for its exact typed name', async () => {

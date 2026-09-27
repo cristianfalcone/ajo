@@ -1125,7 +1125,7 @@ assert_renewal_is_scheduled() {
 # The ops agent had been checked only as source text; a maintained boot is
 # where it runs. A refused request is the perfect probe: it exercises every
 # stage of the channel -- the FIFO the agent created, the supervised service,
-# the validation, the refusal by name, the atomic publication -- without a
+# the validation, the refusal by name, the per-request receipt -- without a
 # single container existing yet. The verbs themselves belong to a boot that
 # has an App to verb, which this suite does not.
 assert_ops_agent_answers() {
@@ -1146,34 +1146,34 @@ assert_ops_agent_answers() {
 	ops_result=
 	ops_attempt=1
 	while [ "$ops_attempt" -le 20 ]; do
-		ops_result=$(guest_run 'cat /var/lib/ajo-state/ops/last.tsv 2>/dev/null || true')
-		case $ops_result in
-			*'id	smoke-ops-1'*) break ;;
-		esac
+		ops_result=$(guest_run 'cat /var/lib/ajo-ops/results/ops.smoke-ops-1.json 2>/dev/null || true')
+		[ -z "$ops_result" ] || break
 		ops_attempt=$((ops_attempt + 1))
 		sleep 1
 	done
 	case $ops_result in
-		*'schema	ajo.ops.result/v1'*'id	smoke-ops-1'*'status	refused'*'detail	container_unknown'*) ;;
+		*'"schema":"ajo.receipt/v1","id":"smoke-ops-1","kind":"ops"'*'"state":"refused","detail":"container_unknown"'*) ;;
 		*) die "$ops_label agent did not refuse an unknown container by name: $ops_result" ;;
 	esac
 
-	# A verb outside the closed set is refused as such -- and the second
-	# result replacing the first also proves last-wins publication.
+	# A verb outside the closed set is refused as such, in a receipt of its
+	# own that leaves the first one in place.
 	guest_run 'printf "ajo.ops.request/v1\tsmoke-ops-2\trm\tghost\n" > /var/lib/ajo-ops/requests' >/dev/null ||
 		die "$ops_label operator could not write the second request"
 	ops_attempt=1
 	while [ "$ops_attempt" -le 20 ]; do
-		ops_result=$(guest_run 'cat /var/lib/ajo-state/ops/last.tsv 2>/dev/null || true')
-		case $ops_result in
-			*'id	smoke-ops-2'*) break ;;
-		esac
+		ops_result=$(guest_run 'cat /var/lib/ajo-ops/results/ops.smoke-ops-2.json 2>/dev/null || true')
+		[ -z "$ops_result" ] || break
 		ops_attempt=$((ops_attempt + 1))
 		sleep 1
 	done
 	case $ops_result in
-		*'status	refused'*'detail	verb_unknown'*) ;;
+		*'"state":"refused","detail":"verb_unknown"'*) ;;
 		*) die "$ops_label agent did not refuse a verb outside the set: $ops_result" ;;
+	esac
+	case $(guest_run 'cat /var/lib/ajo-ops/results/ops.smoke-ops-1.json 2>/dev/null || true') in
+		*'"id":"smoke-ops-1"'*) ;;
+		*) die "$ops_label second receipt replaced the first" ;;
 	esac
 }
 

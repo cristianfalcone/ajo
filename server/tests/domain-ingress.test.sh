@@ -63,10 +63,10 @@ esac
 MOCK
 chmod 0755 "$work/mock"
 mkdir -p "$work/bin" "$work/lib" "$work/run" "$work/var/lib/ajo-domains" \
-	"$work/var/lib/ajo-ops/deploy/journals" "$work/var/lib/ajo-ops/domains/results" \
+	"$work/var/lib/ajo-ops/deploy/journals" "$work/var/lib/ajo-ops/results" \
 	"$work/var/lib/ajo-state/domains" "$work/var/lib/ajo-state/ports" "$work/var/lib/ajo-state/certs" \
 	"$work/var/lib/ajo-state/previews" "$work/etc/nginx/http.d" "$work/etc/nginx/ajo-guards" "$work/etc/ssl/ajo"
-chmod 0755 "$work/var/lib/ajo-ops/domains/results" "$work/var/lib/ajo-state/domains"
+chmod 0755 "$work/var/lib/ajo-ops/results" "$work/var/lib/ajo-state/domains"
 for cmd in busybox podman nginx acme-client; do ln -s "$work/mock" "$work/bin/$cmd"; done
 ln -s "$work/mock" "$work/lib/port"
 PATH=$work/bin:$PATH; export PATH

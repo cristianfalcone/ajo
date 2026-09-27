@@ -2,7 +2,7 @@
 // allowed to carry over the wire. The write-side gate lives in operate.ts;
 // this module partitions every projection a screen ships, so an App outside
 // the viewer's claims never reaches their client — not as a row, not as an
-// incident, not as the subject of the last operation. `undefined` visibility
+// incident, not as the subject of an operation. `undefined` visibility
 // means the global grant: everything passes untouched.
 //
 // Server-only: `held` reads the team claims through the auth package, so
@@ -15,7 +15,7 @@ import type { Incident } from './alerts'
 import type { CertsRecord } from './certs'
 import type { DomainsRecord } from './domains'
 import type { ImagesRecord } from './images'
-import type { OpsRecord } from './ops'
+import type { Receipt } from './hostops'
 import type { Projection } from './projection'
 import { TARGET, baseOf } from './group'
 
@@ -57,13 +57,10 @@ export const certs = (record: CertsRecord, visible: Set<string> | undefined, hos
 	}
 }
 
-/** The last typed-operation result: another team's operation never reaches a
- * scoped client — absent, not redacted, so the screen renders the same
- * "no operations yet" it shows before the first one. */
-export const ops = (record: OpsRecord, visible: Set<string> | undefined): OpsRecord => {
-	if (!visible || record.kind !== 'ok') return record
-	return admits(visible, record.record.app) ? record : { kind: 'missing' }
-}
+/** The lifecycle receipts: another team's operation never reaches a scoped
+ * client: absent, not redacted. */
+export const ops = (list: Receipt[], visible: Set<string> | undefined): Receipt[] =>
+	visible ? list.filter(receipt => admits(visible, receipt.target)) : list
 
 // A named image belongs to the App its repository names: deploy retags every
 // arriving version localhost/<app>:v<epoch>. Dangling images carry no name at

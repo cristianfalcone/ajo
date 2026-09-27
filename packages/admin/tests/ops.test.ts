@@ -1,17 +1,24 @@
-// Exercise request validation and result parsing. A regular file stands in
-// for the FIFO transport.
+// Exercise request validation, the write that is the only probe of the
+// channel, and lifecycle receipts. A regular file stands in for the FIFO.
 
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterAll, expect, test } from 'vitest'
+import { afterAll, expect, test, vi } from 'vitest'
 import { setup } from './helpers'
+
+vi.mock('ajo-admin-host', async importOriginal => {
+	const host = await importOriginal<typeof import('ajo-admin-host')>()
+	return { ...host, stat: vi.fn(host.stat) }
+})
 
 const dir = mkdtempSync(join(tmpdir(), 'admin-ops-'))
 const wire = join(dir, 'ops', 'requests')
+const results = join(dir, 'ops', 'results')
 // The stand-in for the FIFO must pre-exist, as the mounted FIFO would:
-// available() is an existence test, and O_WRONLY creates nothing.
-mkdirSync(join(dir, 'ops'))
+// O_WRONLY creates nothing.
+mkdirSync(results, { recursive: true })
 writeFileSync(wire, '')
 
 process.env.AJO_ROOT = dir
@@ -20,33 +27,49 @@ process.env.AJO_TICK_MS = '3600000'
 const db = await setup()
 const ops = await import('../src/ops')
 const handler = await import('../src/(app)/handler')
+const host = await import('ajo-admin-host')
 
 afterAll(() => rmSync(dir, { recursive: true, force: true }))
 
-test('the parser refuses everything that is not a well-formed result', () => {
-	expect(ops.parseOpsResult('')).toMatchObject({ kind: 'invalid' })
-	expect(ops.parseOpsResult('schema\tsomething/else\n')).toMatchObject({ kind: 'invalid', schema: 'something/else' })
-	expect(ops.parseOpsResult('schema\tajo.ops.result/v1\ngenerated\tnope\n')).toMatchObject({ kind: 'invalid' })
-	expect(ops.parseOpsResult('schema\tajo.ops.result/v1\ngenerated\t100\nstatus\tmaybe\n')).toMatchObject({ kind: 'invalid' })
-	expect(ops.parseOpsResult('no tabs here')).toMatchObject({ kind: 'invalid' })
+const receipt = (id: string, fields: Record<string, unknown> = {}) => ({
+	schema: 'ajo.receipt/v1', id, kind: 'ops', target: 'demo', state: 'succeeded', detail: '', generated: 1754000000, operation: 'restart', ...fields,
 })
 
-test('a well-formed result parses to the letter, detail included', () => {
-	const parsed = ops.parseOpsResult(
-		'schema\tajo.ops.result/v1\ngenerated\t1754000000\nid\tabc123\nverb\trestart\napp\tdemo\nstatus\tfailed\ndetail\texit_1 no such thing\n',
-	)
+test('lifecycle receipts are read one per request, bound by name and kind, newest first', () => {
+	const earlier = 'a'.repeat(32)
+	const later = 'b'.repeat(32)
+	writeFileSync(join(results, `ops.${earlier}.json`), JSON.stringify(receipt(earlier)))
+	writeFileSync(join(results, `ops.${later}.json`), JSON.stringify(receipt(later, { generated: 1754000060, state: 'failed', detail: 'exit_1 no such thing' })))
+	writeFileSync(join(results, 'ops.renamed.json'), JSON.stringify(receipt('other')))
+	writeFileSync(join(results, 'ops.unknown.json'), JSON.stringify(receipt('unknown', { state: 'ok' })))
+	writeFileSync(join(results, 'ops.torn.json'), '{"schema":')
+	writeFileSync(join(results, `deploy.${earlier}.json`), JSON.stringify(receipt(earlier, { kind: 'deploy' })))
+	try {
+		expect(ops.receipts()).toEqual([
+			receipt(later, { generated: 1754000060, state: 'failed', detail: 'exit_1 no such thing' }),
+			receipt(earlier),
+		])
+	} finally {
+		for (const name of [`ops.${earlier}`, `ops.${later}`, 'ops.renamed', 'ops.unknown', 'ops.torn', `deploy.${earlier}`]) rmSync(join(results, `${name}.json`))
+	}
+})
 
-	expect(parsed).toEqual({
-		kind: 'ok',
-		record: {
-			generated: 1754000000,
-			id: 'abc123',
-			verb: 'restart',
-			app: 'demo',
-			status: 'failed',
-			detail: 'exit_1 no such thing',
-		},
-	})
+// The write itself is the probe: a stat before it can only go stale. A FIFO
+// that is gone and one without a reader both refuse with 503.
+test('a missing FIFO and a FIFO without a reader are 503 without a preflight', async () => {
+	const operate = () => handler.actions.operate({ user: { id: 1, abilities: ['*'] }, body: { verb: 'restart', app: 'demo' } } as never)
+	const stand = join(dir, 'stand-in')
+	renameSync(wire, stand)
+	try {
+		vi.mocked(host.stat).mockClear()
+		await expect(operate()).rejects.toMatchObject({ status: 503, message: 'Host operations are unavailable' })
+		execFileSync('mkfifo', [wire])
+		await expect(operate()).rejects.toMatchObject({ status: 503, message: 'The host agent is not listening' })
+		expect(host.stat).not.toHaveBeenCalled()
+	} finally {
+		rmSync(wire, { force: true })
+		renameSync(stand, wire)
+	}
 })
 
 test('the client refuses what it can prove before touching the wire', () => {
@@ -89,7 +112,7 @@ test('a valid request is one schema-lined TSV write carrying a fresh id', () => 
 	writeFileSync(wire, '')
 	const id = ops.request('restart', 'demo')
 
-	expect(id).toMatch(/^[0-9a-f]{16}$/)
+	expect(id).toMatch(/^[0-9a-f]{32}$/)
 	expect(readFileSync(wire, 'utf8')).toBe(`ajo.ops.request/v1\t${id}\trestart\tdemo\n`)
 })
 
@@ -112,13 +135,13 @@ test('the operate action maps a provable mistake to a 400 that names it', async 
 	}
 })
 
-test('the operate action returns the id the projection will answer with', async () => {
+test('the operate action returns the id the receipt will answer with', async () => {
 	const sent = await handler.actions.operate({
 		user: { id: 1, abilities: ['*'] },
 		body: { verb: 'stop', app: 'demo' },
 	} as never) as { id: string }
 
-	expect(sent.id).toMatch(/^[0-9a-f]{16}$/)
+	expect(sent.id).toMatch(/^[0-9a-f]{32}$/)
 	expect(readFileSync(wire, 'utf8')).toContain(`\t${sent.id}\tstop\tdemo\n`)
 })
 
@@ -145,7 +168,7 @@ test('remove without the typed name is refused before the wire, with it it rides
 	expect(readFileSync(wire, 'utf8')).not.toContain('\tremove\t')
 
 	const sent = await attempt({ verb: 'remove', app: 'demo', confirm: 'demo' }) as { id: string }
-	expect(sent.id).toMatch(/^[0-9a-f]{16}$/)
+	expect(sent.id).toMatch(/^[0-9a-f]{32}$/)
 	expect(readFileSync(wire, 'utf8')).toContain(`\t${sent.id}\tremove\tdemo\n`)
 })
 
@@ -175,7 +198,7 @@ test('update targets the host under the global grant, and only the host', async 
 		body: { verb: 'update', app: 'host' },
 	} as never) as { id: string }
 
-	expect(sent.id).toMatch(/^[0-9a-f]{16}$/)
+	expect(sent.id).toMatch(/^[0-9a-f]{32}$/)
 	expect(readFileSync(wire, 'utf8')).toContain(`\t${sent.id}\tupdate\thost\n`)
 
 	try {
@@ -224,6 +247,6 @@ test('a team claim on a reserved App never reaches it: only the global grant ope
 
 	for (const body of operations.slice(0, 4)) {
 		const sent = await handler.actions.operate({ user: { id: 1, abilities: ['*'] }, body } as never) as { id: string }
-		expect(sent.id).toMatch(/^[0-9a-f]{16}$/)
+		expect(sent.id).toMatch(/^[0-9a-f]{32}$/)
 	}
 })

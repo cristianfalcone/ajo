@@ -149,9 +149,9 @@ if curl --max-time 0.2 -sS -o /dev/null "$BASE/login" 2>/dev/null; then
 fi
 
 claim_world /ajo || fatal 'fresh test world is required'
-mkdir -p /ajo/data /ajo/ops /ajo/origin
+mkdir -p /ajo/data /ajo/ops/results /ajo/origin
 mkdir -p /ajo/logs/seeded-app /ajo/logs/stopped-app
-mkdir -p /ajo/state/apps /ajo/state/ops /ajo/state/data /ajo/state/images
+mkdir -p /ajo/state/apps /ajo/state/data /ajo/state/images
 mkdir -p /ajo/state/ports /ajo/state/certs /ajo/state/security /ajo/state/previews
 
 NOW=$(date +%s)
@@ -177,7 +177,7 @@ render_fixture certs.tsv.in /ajo/state/certs/certs.tsv
 render_fixture security.tsv.in /ajo/state/security/security.tsv
 render_fixture previews.tsv.in /ajo/state/previews/previews.tsv
 render_fixture data.tsv.in /ajo/state/data/data.tsv
-render_fixture ops-result.tsv.in /ajo/state/ops/last.tsv
+render_fixture ops-receipt.json.in /ajo/ops/results/ops.00000000000000000000000000000000.json
 cp "$FIXTURES/seeded-app.log" /ajo/logs/seeded-app/ctr.log
 cp "$FIXTURES/stopped-app.log" /ajo/logs/stopped-app/ctr.log
 mkfifo /ajo/ops/requests
@@ -186,7 +186,7 @@ PROJECTION_COUNT=0
 for projection in \
 	/ajo/state/host.tsv \
 	/ajo/state/apps/apps.tsv \
-	/ajo/state/ops/last.tsv \
+	/ajo/ops/results/ops.00000000000000000000000000000000.json \
 	/ajo/state/data/data.tsv \
 	/ajo/state/images/images.tsv \
 	/ajo/state/ports/ports.tsv \
@@ -223,23 +223,12 @@ fake_agent() {
 		fake_id=$2
 		fake_verb=$3
 		fake_app=$4
-		fake_generated=$(date +%s)
-		fake_stage=/ajo/state/ops/.last.$$.tmp
-		{
-			printf 'schema\tajo.ops.result/v1\n'
-			printf 'generated\t%s\n' "$fake_generated"
-			printf 'id\t%s\n' "$fake_id"
-			printf 'verb\t%s\n' "$fake_verb"
-			printf 'app\t%s\n' "$fake_app"
-			if [ "$fake_schema" = ajo.ops.request/v1 ]; then
-				printf 'status\tok\n'
-				printf 'detail\tcompleted_by_fake_agent\n'
-			else
-				printf 'status\trefused\n'
-				printf 'detail\tbad_schema\n'
-			fi
-		} > "$fake_stage"
-		mv "$fake_stage" /ajo/state/ops/last.tsv
+		[ "$fake_schema" = ajo.ops.request/v1 ] || continue
+		case $fake_id in ''|*[!0-9a-f]*) continue ;; esac
+		fake_stage=/ajo/ops/results/.new.$$
+		printf '{"schema":"ajo.receipt/v1","id":"%s","kind":"ops","target":"%s","state":"succeeded","detail":"completed_by_fake_agent","generated":%s,"operation":"%s"}\n' \
+			"$fake_id" "$fake_app" "$(date +%s)" "$fake_verb" > "$fake_stage"
+		mv "$fake_stage" "/ajo/ops/results/ops.$fake_id.json"
 	done
 }
 
@@ -445,9 +434,9 @@ OPS_CODE=$(curl --max-time 5 -sS -D "$TMP/operate.headers" -o "$TMP/operate.json
 	-H "Cookie: session=$SESSION" --data-binary '{"verb":"restart","app":"seeded-app"}' \
 	"$BASE/?/operate" 2> "$TMP/operate.error" || printf '000')
 OPS_ID=$(sed -n 's/.*"id":"\([0-9a-f][0-9a-f]*\)".*/\1/p' "$TMP/operate.json" | sed -n '1p')
-case "$OPS_ID" in ''|*[!0-9a-f]*) ops_id_valid=0 ;; *) if [ "${#OPS_ID}" -eq 16 ]; then ops_id_valid=1; else ops_id_valid=0; fi ;; esac
-if [ "$OPS_CODE" = 200 ] && [ "$ops_id_valid" -eq 1 ]; then pass '12 restart action returns a 16-hex request id'
-else fail_assert "12 restart action returns a 16-hex request id (status $OPS_CODE)"
+case "$OPS_ID" in ''|*[!0-9a-f]*) ops_id_valid=0 ;; *) if [ "${#OPS_ID}" -eq 32 ]; then ops_id_valid=1; else ops_id_valid=0; fi ;; esac
+if [ "$OPS_CODE" = 200 ] && [ "$ops_id_valid" -eq 1 ]; then pass '12 restart action returns a 32-hex request id'
+else fail_assert "12 restart action returns a 32-hex request id (status $OPS_CODE)"
 fi
 
 printf 'ajo.ops.request/v1\t%s\trestart\tseeded-app\n' "$OPS_ID" > "$TMP/ops.expected"
@@ -456,12 +445,17 @@ if [ -n "$OPS_ID" ] && poll_equal "$TMP/ops.expected" "$OPS_CAPTURE"; then
 else
 	fail_assert '13 FIFO capture is exactly the typed restart protocol line'
 fi
-if [ -n "$OPS_ID" ] && poll_contains /ajo/state/ops/last.tsv "$OPS_ID" &&
-	grep -F 'status	ok' /ajo/state/ops/last.tsv >/dev/null 2>&1 &&
-	grep -F 'detail	completed_by_fake_agent' /ajo/state/ops/last.tsv >/dev/null 2>&1; then
-	pass '14 fake agent publishes the matching plausible result projection'
+OPS_RECEIPT_CODE=000
+if [ -n "$OPS_ID" ] && poll_exists "/ajo/ops/results/ops.$OPS_ID.json"; then
+	OPS_RECEIPT_CODE=$(curl --max-time 5 -sS -o "$TMP/receipt.json" -w '%{http_code}' \
+		-H 'Accept: application/json' -H "Cookie: session=$SESSION" "$BASE/" 2> "$TMP/receipt.error" || printf '000')
+fi
+if [ "$OPS_RECEIPT_CODE" = 200 ] && grep -F "\"id\":\"$OPS_ID\"" "$TMP/receipt.json" >/dev/null 2>&1 &&
+	grep -F '"detail":"completed_by_fake_agent"' "$TMP/receipt.json" >/dev/null 2>&1 &&
+	grep -F '"detail":"seeded_before_harness"' "$TMP/receipt.json" >/dev/null 2>&1; then
+	pass '14 the dashboard carries the new receipt beside the earlier one'
 else
-	fail_assert '14 fake agent publishes the matching plausible result projection'
+	fail_assert "14 the dashboard carries the new receipt beside the earlier one (status $OPS_RECEIPT_CODE)"
 fi
 
 if [ ! -e /ajo/data/mail.json ]; then pass '15 mail.json is absent before the channel action'

@@ -69,37 +69,18 @@ for domain_deploy_journal in /var/lib/ajo-ops/deploy/journals/*.json; do
 done
 domain_lock && domain_recover live && domain_load && domain_current || exit 1
 [ "$request_op" != recover ] || { domain_project; exit $?; }
-[ -d "$domain_results" ] && [ ! -L "$domain_results" ] &&
-	[ "$(/bin/busybox stat -c %u:%g:%a "$domain_results")" = 0:0:755 ] || exit 1
 
-# The ID is immutable. A retry reads its previous outcome; changing the tuple
-# under the same ID cannot turn a refused request into another operation.
-request_result=$domain_results/$request_id.json
+# The ID is immutable. A retry finds its receipt; changing the tuple under the
+# same ID cannot turn a refused request into another operation.
+request_result=$receipts/domain.$request_id.json
 if [ -e "$request_result" ] || [ -L "$request_result" ]; then
 	[ -f "$request_result" ] && [ ! -L "$request_result" ] &&
-		[ "$(/bin/busybox stat -c %u:%g:%a "$request_result")" = 0:0:644 ] &&
-		[ "$(/bin/busybox stat -c %s "$request_result")" -le 2048 ] &&
-		jq -e --arg id "$request_id" --arg op "$request_op" --arg app "$request_app" --arg name "$request_name" \
-		'.schema == "ajo.domain.result/v1" and .id == $id and .operation == $op and .app == $app and .domain == $name' \
-		"$request_result" >/dev/null || exit 1
+		[ "$(/bin/busybox stat -c %s "$request_result")" -le 4096 ] &&
+		jq -e --arg op "$request_op" --arg app "$request_app" --arg name "$request_name" \
+		'.operation == $op and .target == $app and .domain == $name' "$request_result" >/dev/null || exit 1
 	exit 0
 fi
-# Bound private result retention without following names or symlinks supplied
-# through the FIFO. Requests still present remain idempotent for 24 hours.
 request_now=$(/bin/busybox date +%s) || exit 1
-result_count=0
-for domain_old in "$domain_results"/*.json; do
-	[ -e "$domain_old" ] || continue
-	[ -f "$domain_old" ] && [ ! -L "$domain_old" ] || exit 1
-	domain_old_id=${domain_old##*/}; domain_old_id=${domain_old_id%.json}
-	case $domain_old_id in '' | *[!A-Za-z0-9-]*) exit 1 ;; esac
-	[ "${#domain_old_id}" -le 64 ] || exit 1
-	domain_age=$(/bin/busybox stat -c %Y "$domain_old") || exit 1
-	if [ "$((request_now - domain_age))" -gt 86400 ]; then
-		/bin/busybox rm -f -- "$domain_old" || exit 1
-	else result_count=$((result_count + 1)); fi
-done
-[ "$result_count" -lt 128 ] || exit 1
 
 case $request_name in "$domain_hostname" | *".$domain_hostname") refuse reserved_domain ;; esac
 domain_entry=$(printf '%s' "$domain_state" | jq -c --arg app "$request_app" --arg name "$request_name" '.entries[] | select(.app == $app and .name == $name)') || exit 1

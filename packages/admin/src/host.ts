@@ -24,9 +24,9 @@ export type Data = {
 	uptime?: number
 	cpus?: number
 	live?: Live
-	/** The last typed-operation result the host published, if any. */
-	ops?: import('./ops').OpsRecord
-	/** True when the deploy mounted the request FIFO: the capability itself. */
+	/** The lifecycle receipts the host retains, newest first. */
+	ops?: import('./hostops').Receipt[]
+	/** True when the deploy mounted the request FIFO and its receipts: the capability itself. */
 	operable?: boolean
 	/** The port registry: which loopback port each App's name keeps for life. */
 	ports?: PortsRecord

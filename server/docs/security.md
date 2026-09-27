@@ -108,7 +108,9 @@ A capability applies only to the image it was asserted for: rollback relaunches
 the previous image with the operations capability its own container held, and
 stored-version activation refuses an App holding operations or backup mounts.
 The backup capability is not asserted or restored by this path.
-Private deployment results stay outside shared App projections. The
+Request receipts stay outside shared App projections: only the operations
+mount reads their one read-only leaf, never the journals, snapshots or private
+configuration beside it. The
 [roadmap](roadmap.md#deployment-for-external-developers) records local integrated
 deployment acceptance and the remaining deployed consumer verification.
 
@@ -139,7 +141,9 @@ that omits its containment, mounts or environment policy.
 
 ## Operations and secrets
 
-Operations use a closed protocol, bounded execution and correlated result IDs.
+Operations use a closed protocol, bounded execution and one receipt per request
+ID, bound to its request by name, kind, ID and target. Receipts carry no
+environment names or values.
 Global host operations require global authorization; a team owning an App
 named host must not gain authority over the host.
 

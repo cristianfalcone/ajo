@@ -1,7 +1,0 @@
-schema	ajo.ops.result/v1
-generated	__NOW__
-id	0000000000000000
-verb	restart
-app	seeded-app
-status	ok
-detail	seeded_before_harness

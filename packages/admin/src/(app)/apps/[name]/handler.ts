@@ -19,7 +19,8 @@ import { domainApp } from '../../../domains'
 import { domains } from '../../../domain-ops'
 import { parseBackupState, type BackupRecord } from '../../../backup'
 import { parseCertsState, type CertsRecord } from '../../../certs'
-import { APPS, BACKUPS, CERTS, HOST, IMAGES, LOGS, OPS, PORTS, PREVIEWS, USAGE, load, watch } from '../../../files'
+import { APPS, BACKUPS, CERTS, HOST, IMAGES, LOGS, PORTS, PREVIEWS, USAGE, load, watch } from '../../../files'
+import { mounted, type Receipt } from '../../../hostops'
 import { parseLogWindow, type LogView } from '../../../logs'
 import { parseImagesState, type ImagesRecord } from '../../../images'
 import { parseUsageState, type UsageRecord } from '../../../usage'
@@ -50,7 +51,8 @@ const DEBOUNCE_MS = 300
 export type Detail = {
 	name: string
 	apps: AppsRecord
-	ops: ops.OpsRecord
+	/** The lifecycle receipts of the viewer's Apps, newest first. */
+	ops: Receipt[]
 	operable: boolean
 	log: LogView
 	usage: UsageRecord
@@ -94,8 +96,8 @@ export async function page(req: Request): Promise<Detail> {
 	return {
 		name,
 		apps: scope.rows(load(APPS, parseAppsState), visible, row => row.name),
-		ops: scope.ops(load(OPS, ops.parseOpsResult), visible),
-		operable: ops.available(),
+		ops: scope.ops(ops.receipts(), visible),
+		operable: mounted(),
 		log: tail(join(LOGS, name, 'ctr.log')),
 		usage: scope.rows(load(USAGE, parseUsageState), visible, row => row.app),
 		images: scope.images(load(IMAGES, parseImagesState), visible),

@@ -298,11 +298,9 @@ type=bind,src=$work/var/ajo-origins/demo,dst=/ajo/origin,ro=true
 type=bind,src=$work/var/ajo-state,dst=/ajo/state,ro=true
 type=bind,src=$work/var/ajo-data/demo,dst=/ajo/data
 type=bind,src=$work/var/ajo-ops/requests,dst=/ajo/ops/requests
-type=bind,src=$work/var/ajo-ops/deploy/results,dst=/ajo/ops/deploy,ro=true
-type=bind,src=$work/var/ajo-ops/domains/results,dst=/ajo/ops/domains,ro=true
+type=bind,src=$work/var/ajo-ops/results,dst=/ajo/ops/results,ro=true
 type=bind,src=$work/var/ajo-ops/config/requests,dst=/ajo/ops/config/requests
 type=bind,src=$work/var/ajo-ops/config/views,dst=/ajo/ops/config/views,ro=true
-type=bind,src=$work/var/ajo-ops/config/results,dst=/ajo/ops/config/results,ro=true
 type=bind,src=$work/var/ajo-logs,dst=/ajo/logs,ro=true
 EOF
 			;;

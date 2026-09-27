@@ -1,14 +1,14 @@
 #!/bin/sh
 # One host replacement path for SSH archives, App-scoped verified uploads,
 # environment edits and stored-version activation.
-# Journals are private operator state; only the bounded result is mounted in admin.
+# Journals are private operator state; only upload and configuration receipts
+# reach the admin, through the receipts leaf.
 set -eu
 LC_ALL=C
 export LC_ALL
 umask 077
 base=/var/lib/ajo-ops/deploy
 journals=$base/journals
-results=$base/results
 workspace=/var/lib/ajo-deploy/work
 lib=/usr/local/libexec/ajo
 durability_failed=
@@ -25,7 +25,7 @@ number() { case $1 in '' | *[!0-9]* | 0*) return 1 ;; esac; [ "${#1}" -le 12 ]; 
 hex() { case $1 in '' | *[!0-9a-f]*) return 1 ;; esac; [ "${#1}" -eq "$2" ]; }
 now() { date -u +%s; }
 env_open || fail 'requires the operator uid and private configuration'
-for directory in "$base" "$journals" "$results"; do
+for directory in "$base" "$journals" "$receipts"; do
 	[ -d "$directory" ] && [ ! -L "$directory" ] || fail 'private state is unavailable'
 done
 # Related lifecycle callers may pass this same open file description. Podman
@@ -60,18 +60,16 @@ save() {
 	fi
 }
 
+# Typed callers observe upload and configuration requests through a receipt;
+# a settled one carries the journal's finish time. Values never enter it.
+kind() { case $mode in upload) printf deploy ;; config) printf config ;; *) return 1 ;; esac; }
 report() {
-	if [ "$mode" = config ]; then env_publish "$id" "$app"; return; fi
-	[ "$mode" = upload ] || return 0
-	new=$(mktemp "$results/.new.XXXXXX") || return 1
-	if ! printf 'schema\tajo.deploy.result/v1\nid\t%s\ntarget\t%s\nsize\t%s\nsha256\t%s\ndeadline\t%s\ngenerated\t%s\nstate\t%s\ndetail\t%s\nversion\t%s\nfinished\t%s\n' \
-		"$id" "$app" "$size" "$digest" "$deadline" "$(now)" "$state" "$detail" "$version" "$finished" > "$new" ||
-		! chmod 0644 "$new" || ! sync -f "$new" ||
-		! mv -f "$new" "$results/$id.tsv" || ! sync -f "$results"
-	then
-		rm -f -- "$new"
-		return 1
-	fi
+	report_kind=$(kind) || return 0
+	report_time=$finished
+	[ "$report_time" -gt 0 ] || report_time=$(now)
+	report_fields=
+	[ "$report_kind" != deploy ] || report_fields=$(jq -cn --arg version "$version" '{version:$version}') || return 1
+	receipt "$report_kind" "$id" "$app" "$state" "$detail" "$report_time" "$report_fields"
 }
 
 # One read per journal, which lib.sh checks whole. The unit separator keeps
@@ -182,11 +180,8 @@ recover() {
 		retention=3600
 		[ "$mode" != config ] || retention=86400
 		if [ "$finished" -gt 0 ] && [ "$((finished + retention))" -le "$(now)" ] && [ "$deadline" -lt "$(now)" ]; then
-			rm -f -- "$journals/$id.json" "$results/$id.tsv" || return 1
-			if [ "$mode" = config ]; then
-				rm -f -- "/var/lib/ajo-ops/config/results/$id.json" && sync -f /var/lib/ajo-ops/config/results || return 1
-			fi
-			sync -f "$journals" && sync -f "$results" || return 1
+			if report_kind=$(kind); then rm -f -- "$receipts/$report_kind.$id.json" || return 1; fi
+			rm -f -- "$journals/$id.json" && sync -f "$receipts" && sync -f "$journals" || return 1
 		fi
 	done
 }
@@ -449,7 +444,7 @@ if [ "$mode" = config ]; then
 fi
 # Ingress is the last readiness step, so ready means the route is live and a
 # preview's fresh guard has revoked its previous link. SSH can see the new link;
-# typed callers receive only the private TSV.
+# typed callers receive only the private receipt.
 if [ "$port" != 8080 ]; then
 	case $mode in
 		upload) doas "$lib/app-vhost" "$app" "$port" 9>&- >/dev/null || failed_replacement ;;

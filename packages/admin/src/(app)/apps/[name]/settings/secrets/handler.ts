@@ -1,9 +1,10 @@
 import type { Head, Request } from 'ajo-kit'
 import { Failure } from 'ajo-kit'
 import * as config from '../../../../../env'
+import type { Read, Receipt } from '../../../../../hostops'
 
 /** `locked` lists the listed names the platform protects: shown, never offered for editing. */
-export type SecretsData = { target: string; available: boolean; view: config.Read<config.View>; locked: string[]; attempt?: string; result?: config.Read<config.Result> }
+export type SecretsData = { target: string; available: boolean; view: Read<config.View>; locked: string[]; attempt?: string; result?: Read<Receipt> }
 
 export const page = (req: Request): SecretsData => {
 	const app = req.params.name!
@@ -34,12 +35,9 @@ export const actions = {
 			return { name: value.name, value: value.value }
 		}) as config.Change[]
 		const remove = [...body.remove] as string[]
-		const resulting = new Set(current.record.names.filter(name => !remove.includes(name)))
-		for (const row of set) resulting.add(row.name)
-		if (resulting.size > 64) throw new Failure(400, 'Invalid configuration change')
 		const now = Math.floor(Date.now() / 1000)
 		const request: config.RequestData = { actor: String(req.user!.id), deadline: now + 120, id: body.id, remove, revision: body.revision, schema: 'ajo.env.request/v1', set, target: app }
-		try { config.dispatch(request, now) }
+		try { config.dispatch(request) }
 		catch (error) {
 			if (error instanceof TypeError || error instanceof RangeError) throw new Failure(400, 'Invalid configuration change')
 			throw new Failure(503, 'Configuration request was not confirmed sent. Observe this attempt before retrying.')

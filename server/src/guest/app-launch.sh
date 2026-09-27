@@ -54,11 +54,12 @@ ops_mount=
 state_mount='--mount type=bind,src=/var/lib/ajo-state,dst=/ajo/state,ro=true '
 data_mount="--mount type=bind,src=/var/lib/ajo-data/$app,dst=/ajo/data "
 if [ "${3-}" = --ops ]; then
-	# Only this leaf is writable by the mapped App uid. Private host state
+	# Only the request spool is writable by the mapped App uid; receipts and
+	# configuration views are read-only leaves. Private host state, journals
 	# and rollback copies are never part of an operations mount.
 	podman unshare chown 1000:1000 /var/lib/ajo-ops/config/requests
 	podman unshare chmod 0700 /var/lib/ajo-ops/config/requests
-	ops_mount="--mount type=bind,src=/var/lib/ajo-ops/requests,dst=/ajo/ops/requests --mount type=bind,src=/var/lib/ajo-ops/deploy/results,dst=/ajo/ops/deploy,ro=true --mount type=bind,src=/var/lib/ajo-ops/domains/results,dst=/ajo/ops/domains,ro=true --mount type=bind,src=/var/lib/ajo-ops/config/requests,dst=/ajo/ops/config/requests --mount type=bind,src=/var/lib/ajo-ops/config/views,dst=/ajo/ops/config/views,ro=true --mount type=bind,src=/var/lib/ajo-ops/config/results,dst=/ajo/ops/config/results,ro=true --mount type=bind,src=/var/lib/ajo-logs,dst=/ajo/logs,ro=true "
+	ops_mount="--mount type=bind,src=/var/lib/ajo-ops/requests,dst=/ajo/ops/requests --mount type=bind,src=/var/lib/ajo-ops/results,dst=/ajo/ops/results,ro=true --mount type=bind,src=/var/lib/ajo-ops/config/requests,dst=/ajo/ops/config/requests --mount type=bind,src=/var/lib/ajo-ops/config/views,dst=/ajo/ops/config/views,ro=true --mount type=bind,src=/var/lib/ajo-logs,dst=/ajo/logs,ro=true "
 fi
 
 # An App's secrets arrive as an env file the HOST owns: /var/lib/ajo-env/

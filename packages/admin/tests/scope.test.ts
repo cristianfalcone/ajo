@@ -52,20 +52,11 @@ writeFileSync(certs, [
 	'',
 ].join('\n'))
 
-// One result file, rewritten per test: the projection only ever holds the
-// last operation.
-const opsResult = at('state/ops/last.tsv')
-const operation = (app: string) => writeFileSync(opsResult, [
-	'schema\tajo.ops.result/v1',
-	'generated\t1786200000',
-	'id\tdeadbeefdeadbeef',
-	'verb\trestart',
-	`app\t${app}`,
-	'status\tok',
-	'detail\t',
-	'',
-].join('\n'))
-operation('blog')
+// One lifecycle receipt per request, each naming the App it operated.
+const operation = (id: string, target: string) => writeFileSync(at(`ops/results/ops.${id}.json`), JSON.stringify({
+	schema: 'ajo.receipt/v1', id, kind: 'ops', target, state: 'succeeded', detail: '', generated: 1786200000, operation: 'restart',
+}))
+operation('b'.repeat(32), 'blog')
 
 const previews = at('state/previews/previews.tsv')
 writeFileSync(previews, [
@@ -161,10 +152,10 @@ const scoped = () => ({ user: { id: developer, abilities: [] }, body: {}, header
 
 test('a developer operates the claimed App and its environments, nothing else', async () => {
 	const mine = await host.actions.operate({ ...scoped(), body: { verb: 'restart', app: 'demo' } } as never) as { id: string }
-	expect(mine.id).toMatch(/^[0-9a-f]{16}$/)
+	expect(mine.id).toMatch(/^[0-9a-f]{32}$/)
 
 	const environment = await host.actions.operate({ ...scoped(), body: { verb: 'stop', app: 'staging.demo' } } as never) as { id: string }
-	expect(environment.id).toMatch(/^[0-9a-f]{16}$/)
+	expect(environment.id).toMatch(/^[0-9a-f]{32}$/)
 
 	const refused = await failure(host.actions.operate({ ...scoped(), body: { verb: 'restart', app: 'blog' } } as never))
 	expect(refused.status).toBe(403)
@@ -173,7 +164,7 @@ test('a developer operates the claimed App and its environments, nothing else', 
 
 test('the owner operates any App through the global grant', async () => {
 	const sent = await host.actions.operate({ ...owner(), body: { verb: 'restart', app: 'blog' } } as never) as { id: string }
-	expect(sent.id).toMatch(/^[0-9a-f]{16}$/)
+	expect(sent.id).toMatch(/^[0-9a-f]{32}$/)
 })
 
 test('the host inventory is partitioned: claims decide what a developer sees', async () => {
@@ -239,20 +230,16 @@ test('the certs projection travels partitioned: a name serves only with its App'
 	}
 })
 
-test('a foreign operation result is absent for a developer, their own is present', async () => {
-	operation('blog')
+test('a foreign operation receipt is absent for a developer, their own is present', async () => {
 	const foreign = await host.page(scoped())
-	expect(foreign.ops).toEqual({ kind: 'missing' })
+	expect(foreign.ops).toEqual([])
 
-	operation('staging.demo')
+	operation('d'.repeat(32), 'staging.demo')
 	const own = await host.page(scoped())
-	expect(own.ops?.kind).toBe('ok')
-	if (own.ops?.kind === 'ok') expect(own.ops.record.app).toBe('staging.demo')
+	expect(own.ops?.map(receipt => receipt.target)).toEqual(['staging.demo'])
 
-	operation('blog')
 	const audited = await host.page(owner())
-	expect(audited.ops?.kind).toBe('ok')
-	if (audited.ops?.kind === 'ok') expect(audited.ops.record.app).toBe('blog')
+	expect(audited.ops?.map(receipt => receipt.target).sort()).toEqual(['blog', 'staging.demo'])
 })
 
 test('the alerts card splits: incidents by claim, the mail channel operator-only', async () => {
@@ -286,14 +273,13 @@ test('the alerts card splits: incidents by claim, the mail channel operator-only
 })
 
 test('the App detail payload is partitioned end to end for a developer', async () => {
-	operation('blog')
 	const mine = await detail.page({ ...scoped(), params: { name: 'demo' } } as never)
 
 	expect(mine.apps.kind).toBe('ok')
 	if (mine.apps.kind === 'ok') {
 		expect(mine.apps.record.rows.map(row => row.name)).toEqual(['demo', 'staging.demo'])
 	}
-	expect(mine.ops).toEqual({ kind: 'missing' })
+	expect(mine.ops.map(receipt => receipt.target)).not.toContain('blog')
 	expect(mine.usage.kind).toBe('ok')
 	if (mine.usage.kind === 'ok') {
 		expect(mine.usage.record.rows.map(row => row.app)).toEqual(['demo'])

@@ -486,11 +486,11 @@ const Screen: Stateful<{ data: Detail }> = function* (args) {
 					</Alert>
 				)}
 				{done && (
-					<Alert variant={done.status === 'ok' ? 'success' : 'danger'}>
-						<span data-slot="alert-icon" class={done.status === 'ok' ? 'i-lucide-check' : 'i-lucide-triangle-alert'} />
-						<AlertTitle>{done.verb} {data.name} · {done.status}</AlertTitle>
+					<Alert variant={done.state === 'succeeded' ? 'success' : 'danger'}>
+						<span data-slot="alert-icon" class={done.state === 'succeeded' ? 'i-lucide-check' : 'i-lucide-triangle-alert'} />
+						<AlertTitle>{done.operation} {data.name} · {done.state}</AlertTitle>
 						<AlertDescription>
-							<span>{done.status === 'ok' ? 'Change completed.' : `${done.detail || DASH} — nothing was retried on its own.`}</span>
+							<span>{done.state === 'succeeded' ? 'Change completed.' : `${done.detail || DASH} — nothing was retried on its own.`}</span>
 							<span class="mt-2 block">
 								<Button type="button" size="sm" variant="outline" set:onclick={ops.dismiss}>Dismiss</Button>
 							</span>

@@ -3,14 +3,12 @@ import { action } from 'ajo-kit/client'
 import { Alert, AlertDescription, AlertTitle } from 'ajo-ui-playa/alert'
 import Button from 'ajo-ui-playa/button'
 import Input from 'ajo-ui-playa/input'
-import type { OpsRecord } from './ops'
-
-type Outcome = { verb: string; status: string; detail: string }
+import type { Receipt } from './hostops'
 
 /**
- * Submits host operations and correlates the host's published result by
- * request id. With a timeout, a request whose result never arrives stops
- * blocking new submissions and reads as `delayed`.
+ * Submits host operations and correlates the host's receipt by request id.
+ * With a timeout, a request whose receipt never arrives stops blocking new
+ * submissions and reads as `delayed`.
  */
 export const operation = (host: Host<object, unknown>, { timeout }: { timeout?: number } = {}) => {
 	const operate = action<{ id?: string }>('operate')
@@ -19,7 +17,7 @@ export const operation = (host: Host<object, unknown>, { timeout }: { timeout?: 
 
 	const view = {
 		pending: undefined as string | undefined,
-		done: undefined as Outcome | undefined,
+		done: undefined as Receipt | undefined,
 		failure: undefined as string | undefined,
 		delayed: false,
 		get busy() { return operate.loading || Boolean(view.pending) && !view.delayed },
@@ -41,10 +39,11 @@ export const operation = (host: Host<object, unknown>, { timeout }: { timeout?: 
 			host.next()
 			return Boolean(sent?.id)
 		},
-		/** Call on every render with the current ops projection. */
-		settle(ops: OpsRecord | undefined) {
-			if (!view.pending || ops?.kind !== 'ok' || ops.record.id !== view.pending) return
-			view.done = ops.record
+		/** Call on every render with the current lifecycle receipts. */
+		settle(receipts: Receipt[] | undefined) {
+			const done = receipts?.find(receipt => receipt.id === view.pending)
+			if (!view.pending || !done) return
+			view.done = done
 			view.pending = undefined
 			view.delayed = false
 			clearTimeout(timer)

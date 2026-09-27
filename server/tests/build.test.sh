@@ -253,11 +253,6 @@ chown() {
 	# or changing chown cannot pass merely because the fixture already has UID1000.
 	if [ "$#" -eq 2 ]; then
 		case $2 in
-			"$AJO_TEST_GUEST_ROOT/var/lib/ajo-ops/domains")
-				case $1 in 0:0 | 1000:1000) ;; *) return 1 ;; esac
-				printf '%s\t%s\n' "$1" "$2" >> "$deployment_ownership" || return 1
-				return 0
-				;;
 			"$AJO_TEST_GUEST_ROOT/etc/nginx/ajo-admin-uploads.conf" | \
 			"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/app-deploy" | \
 			"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/app-env" | \
@@ -266,21 +261,19 @@ chown() {
 			"$AJO_TEST_GUEST_ROOT/usr/local/libexec/ajo/domain" | \
 			"$AJO_TEST_GUEST_ROOT/var/lib/ajo-domains" | \
 			"$AJO_TEST_GUEST_ROOT/var/lib/ajo-origins" | \
-			"$AJO_TEST_GUEST_ROOT/var/lib/ajo-ops/domains/results" | \
 			"$AJO_TEST_GUEST_ROOT/var/lib/ajo-state/domains")
 				[ "$1" = '0:0' ] || return 1
 				printf '%s\t%s\n' "$1" "$2" >> "$deployment_ownership" || return 1
 				return 0
 				;;
+			"$AJO_TEST_GUEST_ROOT/var/lib/ajo-ops/results" | \
 			"$AJO_TEST_GUEST_ROOT/var/lib/ajo-ops/deploy" | \
 			"$AJO_TEST_GUEST_ROOT/var/lib/ajo-ops/deploy/journals" | \
-			"$AJO_TEST_GUEST_ROOT/var/lib/ajo-ops/deploy/results" | \
 			"$AJO_TEST_GUEST_ROOT/var/lib/ajo-ops/deploy/env" | \
 			"$AJO_TEST_GUEST_ROOT/var/lib/ajo-ops/config" | \
 			"$AJO_TEST_GUEST_ROOT/var/lib/ajo-ops/config/private" | \
 			"$AJO_TEST_GUEST_ROOT/var/lib/ajo-ops/config/requests" | \
 			"$AJO_TEST_GUEST_ROOT/var/lib/ajo-ops/config/views" | \
-			"$AJO_TEST_GUEST_ROOT/var/lib/ajo-ops/config/results" | \
 			"$AJO_TEST_GUEST_ROOT/var/lib/ajo-deploy")
 				[ "$1" = '1000:1000' ] || return 1
 				printf '%s\t%s\n' "$1" "$2" >> "$deployment_ownership" || return 1
@@ -638,15 +631,14 @@ for deployment_helper in app-deploy app-import app-domain domain app-env; do
 		fail "installed deployment helper differs from source: $deployment_helper"
 done
 for deployment_directory in \
+	var/lib/ajo-ops/results \
 	var/lib/ajo-ops/deploy \
 	var/lib/ajo-ops/deploy/journals \
-	var/lib/ajo-ops/deploy/results \
 	var/lib/ajo-ops/deploy/env \
 	var/lib/ajo-ops/config \
 	var/lib/ajo-ops/config/private \
 	var/lib/ajo-ops/config/requests \
 	var/lib/ajo-ops/config/views \
-	var/lib/ajo-ops/config/results \
 	var/lib/ajo-deploy
 do
 	installed_directory=$guest_root/$deployment_directory
@@ -655,20 +647,20 @@ do
 	assert_requested_owner "$installed_directory" 1000:1000
 	assert_owner "$installed_directory" 1000:1000
 	case $deployment_directory in
-		var/lib/ajo-ops/deploy/results | var/lib/ajo-ops/config/views | var/lib/ajo-ops/config/results) assert_mode "$installed_directory" 755 ;;
+		var/lib/ajo-ops/results | var/lib/ajo-ops/config/views) assert_mode "$installed_directory" 755 ;;
 		*) assert_mode "$installed_directory" 700 ;;
 	esac
 done
 
-for domain_directory in var/lib/ajo-domains var/lib/ajo-origins var/lib/ajo-ops/domains var/lib/ajo-ops/domains/results var/lib/ajo-state/domains; do
+for domain_directory in var/lib/ajo-domains var/lib/ajo-origins var/lib/ajo-state/domains; do
 	assert_requested_owner "$guest_root/$domain_directory" 0:0
 	case $domain_directory in
-		var/lib/ajo-ops/domains) assert_requested_owner "$guest_root/$domain_directory" 1000:1000; assert_mode "$guest_root/$domain_directory" 700 ;;
 		var/lib/ajo-domains) assert_mode "$guest_root/$domain_directory" 700 ;;
 		*) assert_mode "$guest_root/$domain_directory" 755 ;;
 	esac
 done
-assert_mode "$guest_root/var/lib/ajo-state/ops" 755
+[ ! -e "$guest_root/var/lib/ajo-state/ops" ] ||
+	fail 'lifecycle results reached the state every App mounts'
 
 # Exercise startup recovery and the real request handler without the endless FIFO
 # loop. Only fixed fixture state and app-deploy paths are relocated; root update
@@ -679,16 +671,14 @@ ops_fake_calls=$work/ops-calls
 ops_published=$work/ops-published
 ops_expected=$work/ops-expected
 ops_private=$work/ops-private
-ops_state=$work/ops-state
 ops_lock=$ops_private/deploy/lock
-mkdir -m 0700 "$ops_fake_bin" "$ops_private" "$ops_state"
+mkdir -m 0700 "$ops_fake_bin" "$ops_private"
 mkdir -m 0700 "$ops_private/deploy"
-awk -v private="$ops_private" -v state="$ops_state" \
+awk -v private="$ops_private" \
 	-v deploy="$ops_fake_bin/app-deploy" -v library="$root/src/guest/lib.sh" '
 	$0 == "while :; do" { found = 1; exit }
 	{
 		gsub("/var/lib/ajo-ops", private)
-		gsub("/var/lib/ajo-state/ops", state)
 		gsub("/usr/local/libexec/ajo/app-deploy", deploy)
 		gsub("/usr/local/libexec/ajo/lib.sh", library)
 		print
@@ -773,11 +763,11 @@ run_ops_update() {
 		# Used by the sourced request handler.
 		# shellcheck disable=SC2034
 		tab=$(printf '\t')
-		# Called by the sourced request handler.
-		# shellcheck disable=SC2329
+		# Called by the sourced request handler, which sets id, verb and app.
+		# shellcheck disable=SC2329,SC2154
 		answer() {
 			printf 'id\t%s\nverb\t%s\napp\t%s\nstatus\t%s\ndetail\t%s\n' \
-				"$1" "$2" "$3" "$4" "$5" > "$ops_published"
+				"$id" "$verb" "$app" "$1" "$2" > "$ops_published"
 		}
 		handle "$request_line"
 	) > "$work/ops-out" 2> "$work/ops-err"
@@ -819,8 +809,8 @@ applied_2_reboot_recommended'
 AJO_FAKE_UPDATE_STATUS=0
 request_line=$(printf 'ajo.ops.request/v1\tupdate-ok\tupdate\thost')
 run_ops_update "$request_line"
-grep -Fqx "$(printf 'status\tok')" "$ops_published" ||
-	fail 'a successful security update did not publish ok'
+grep -Fqx "$(printf 'status\tsucceeded')" "$ops_published" ||
+	fail 'a successful security update did not publish succeeded'
 grep -Fqx "$(printf 'detail\tapplied_2_reboot_recommended')" "$ops_published" ||
 	fail 'a successful security update did not publish its last stdout token'
 grep -Fqx 'timeout 300 doas /usr/local/libexec/ajo/security-update' \

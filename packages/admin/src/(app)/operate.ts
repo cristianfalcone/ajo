@@ -1,4 +1,4 @@
-// Authorize and submit one typed operation; the host publishes its result separately.
+// Authorize and submit one typed operation; the host answers in its receipt.
 
 import * as auth from 'ajo-kit-auth'
 import type { Request } from 'ajo-kit'
@@ -44,16 +44,5 @@ export const operate = async (req: Request) => {
 		throw new Failure(400, 'Type the App name to confirm removal')
 	}
 
-	try {
-		return { id: ops.request(input.verb, input.app, input.arg) }
-	} catch (error) {
-		const code = (error as { code?: string }).code
-		const reason = error instanceof Error ? error.message : 'request failed'
-
-		// ENXIO: the FIFO has no reader — the agent is down. That is a
-		// host condition, not a caller mistake, and reads as one.
-		if (code === 'ENXIO') throw new Failure(503, 'The host agent is not listening')
-		if (reason === 'the operations capability is not mounted') throw new Failure(503, reason)
-		throw new Failure(400, reason)
-	}
+	return { id: ops.request(input.verb, input.app, input.arg) }
 }
