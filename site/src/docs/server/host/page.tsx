@@ -1,4 +1,4 @@
-import { Cards, H2, H3, Note, Source, Steps, Table } from '../../ui'
+import { Cards, H2, H3, Note, Steps, Table } from '../../ui'
 
 export default () => (
   <>
@@ -245,26 +245,17 @@ export default () => (
     <H2 id="operations">Operator commands</H2>
     <p>
       Building the image, configuring and deploying the administration App, domain requests over SSH, diagnosing an
-      operation, applying security fixes and connecting the backup coordinator all have exact commands. They are deliberately not
-      reproduced here: most run with root-equivalent authority, and the operations guide keeps each one next to its
-      preconditions and failure handling. Follow it directly:
+      operation, applying security fixes and connecting the backup coordinator all have exact commands. They are not
+      reproduced here: most run with root-equivalent authority, and they belong next to their preconditions and failure
+      handling in the operations guide. That guide, the host image and the administration App live in the Ajo Server
+      repository, which is not public yet. Until they are published, the public path is deploying to an existing host
+      with <a href="/docs/server/deploy">ajo-kit-server</a>; running a host of your own is not.
     </p>
-    <ul>
-      <li><a href="https://github.com/cristianfalcone/ajo-server/blob/main/docs/operations.md">Operations</a>: build, provision, deploy, diagnose and recover.</li>
-      <li><a href="https://github.com/cristianfalcone/ajo-server/blob/main/docs/security.md">Security</a>: the full privilege model and its limits.</li>
-      <li><a href="https://github.com/cristianfalcone/ajo-server/blob/main/docs/roadmap.md">Roadmap</a>: acceptance status and remaining work.</li>
-    </ul>
 
     <Cards items={[
       ['/docs/server/deploy', 'Deploy an App', 'Build the image and deploy it with a token or SSH.'],
       ['/docs/server', 'Ajo Server', 'What the host includes and where it stands.'],
       ['/docs/engine/security', 'Engine security', 'What the runtime inside each container enforces.'],
-    ]} />
-
-    <Source href={[
-      'https://github.com/cristianfalcone/ajo-server/blob/main/docs/architecture.md',
-      'https://github.com/cristianfalcone/ajo-server/blob/main/docs/security.md',
-      'https://github.com/cristianfalcone/ajo-server/blob/main/docs/operations.md',
     ]} />
   </>
 )

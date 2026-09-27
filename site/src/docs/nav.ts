@@ -25,7 +25,7 @@ export const sections: Section[] = [
       { href: '/docs/ajo/context', title: 'Context', description: 'Share values down a component tree with context().' },
       { href: '/docs/ajo/cloves', title: 'Cloves', description: 'Reusable stateful logic as plain functions of the component host.' },
       { href: '/docs/ajo/server-rendering', title: 'Server rendering', description: 'Render components to HTML with ajo/html and continue on the client.' },
-      { href: '/docs/ajo/api', title: 'API reference', description: 'Every export of ajo, ajo/context and ajo/html, and the stateful host.' },
+      { href: '/docs/ajo/api', title: 'API reference', description: 'The entry points, the stateful host and the special attributes, with the full reference in the README.' },
     ],
   },
   {

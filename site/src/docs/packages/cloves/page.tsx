@@ -1,5 +1,5 @@
 import { Art } from '../../../components/art'
-import { Cards, Code, H2, H3, Note, Source, Table } from '../../ui'
+import { Cards, Code, H2, H3, Note, Source } from '../../ui'
 
 export default () => (
   <>
@@ -84,72 +84,34 @@ export default Details`} />
       keeps the <code>onChange</code> closure current too.
     </p>
 
-    <H2 id="catalog">Catalog</H2>
+    <H2 id="catalog">What the catalog holds</H2>
     <p>
-      Every clove takes the host first and, when it has options, one options object. The tables list each export as the
-      published type declarations define it.
+      Every clove takes the host first and, when it has options, one options object. The package README lists each one
+      with its options and view; they fall into four groups:
     </p>
-
-    <H3 id="interaction">Interaction</H3>
-    <Table
-      head={['Export', 'Purpose', 'Options and view']}
-      rows={[
-        [<code>controlled</code>, 'Controlled or uncontrolled value state.', <>Options <code>fallback</code>, <code>onChange</code>. View <code>value</code>, <code>controlled</code>, <code>sync(arg)</code>, <code>set</code> (notifies <code>onChange</code> before the value updates), <code>init</code> (seeds an uncontrolled value without notifying). <code>sync(undefined)</code> means uncontrolled; any other value, <code>null</code> included, binds.</>],
-        [<code>dismiss</code>, 'Escape anywhere in the host’s document, unless a handler already prevented it, and optional outside-pointer dismissal.', <><code>active</code>, <code>inside</code>, <code>escape</code> (boolean, default true), <code>outside</code> (default false), <code>prevent</code>, <code>onDismiss</code>.</>],
-        [<code>hover</code>, 'Hover intent across named zones with open and close delays.', <>Required <code>openDelay</code>, <code>closeDelay</code> (ms) and <code>onChange</code>. View <code>hold</code>, <code>release</code>, <code>sync</code>, <code>cancel</code>.</>],
-        [<code>timer</code>, 'One-shot timeout cleared with the host.', <>No options. View <code>start(ms, fn)</code>, which replaces a pending task, <code>stop</code>, <code>running</code>.</>],
-        [<code>roving</code>, 'Arrow, Home and End movement over a live item list; without a current item, arrows start at the first or last item.', <><code>items</code>, <code>orientation</code> (<code>horizontal</code> or <code>vertical</code>), <code>dir</code>, <code>loop</code>, <code>current</code>, <code>onMove</code>. View <code>handle(event)</code>.</>],
-        [<code>typeahead</code>, <>Printable-key buffer matched against <code>data-label</code> or text content; resets after 600 ms.</>, <><code>items</code>, <code>onMatch</code>. View <code>handle(event)</code>.</>],
-        [<code>selection</code>, 'Single or multiple selection of string values.', <><code>multiple</code>, <code>required</code>, <code>fallback</code>, <code>onChange</code>. View <code>has</code>, <code>toggle</code>, <code>sync</code>.</>],
-        [<code>move</code>, 'Pointer-drag sessions with deltas and cancellation.', <><code>onStart</code>, <code>onMove</code>, <code>onEnd</code> receive <code>dx</code>, <code>dy</code>, <code>canceled</code>. View <code>start(event)</code>.</>],
-        [<code>hotkey</code>, 'A global single-chord keyboard shortcut; a match is always prevented.', <><code>keys</code>, <code>active</code>, <code>onPress</code>.</>],
-        [<code>announce</code>, <>Polite screen-reader announcements through one <code>role=status</code> region that lives with the document.</>, <>No options. View <code>polite(message)</code>.</>],
-      ]}
-    />
-
-    <H3 id="positioning">Positioning</H3>
-    <Table
-      head={['Export', 'Purpose', 'Options and view']}
-      rows={[
-        [<code>indicator</code>, <>Writes a marked child’s box to its container as <code>--indicator-x</code>, <code>-y</code>, <code>-w</code> and <code>-h</code>, with <code>data-indicator="true"</code> while a mark exists.</>, <><code>target</code>, <code>of</code>. View <code>sync</code>.</>],
-      ]}
-    />
-    <p>
-      A theme draws a pseudo-element from those variables and transitions it, so an active marker glides between tabs
-      instead of jumping. This site’s documentation sidebar uses it for the current page.
-    </p>
-
-    <H3 id="sensors">Sensors</H3>
-    <Table
-      head={['Export', 'Purpose', 'Options and view']}
-      rows={[
-        [<code>media</code>, <>A media-query match, subscribed at setup. Dark mode is <code>(prefers-color-scheme: dark)</code>.</>, <><code>query</code>. View <code>matches</code>, <code>sync</code> (needed only when the query changes).</>],
-        [<code>storage</code>, <>A <code>localStorage</code> string that follows other tabs. Compare its value with known literals.</>, <><code>key</code> (a string), <code>fallback</code>. View <code>value</code>, <code>set</code>.</>],
-        [<code>scrolling</code>, 'Frame-coalesced scroll tracking for a live element.', <><code>target</code>, <code>onScroll</code>, <code>onEnd</code>. View <code>sync</code>.</>],
-        [<code>resize</code>, <>Shared <code>ResizeObserver</code> notifications for a live element.</>, <><code>target</code>, <code>onResize</code>. View <code>sync</code>.</>],
-        [<code>overflow</code>, <>Stamps <code>data-overflow-x</code> and <code>data-overflow-y</code> (<code>start</code>, <code>end</code> or <code>both</code>) while content overflows.</>, <><code>target</code>. View <code>sync</code>.</>],
-        [<code>visibility</code>, 'Document visibility.', <>No options. View <code>visible</code>.</>],
-      ]}
-    />
+    <ul>
+      <li>
+        <strong>Interaction</strong>: controlled state, dismissal, hover intent, timers, roving focus, typeahead,
+        selection, pointer drags, keyboard shortcuts and screen-reader announcements.
+      </li>
+      <li>
+        <strong>Positioning</strong>: <code>indicator</code> writes a marked child’s box to its container as{' '}
+        <code>--indicator-*</code> variables, so a theme can glide an active marker between tabs instead of jumping.
+        This site’s documentation sidebar uses it for the current page.
+      </li>
+      <li>
+        <strong>Sensors</strong>: media queries, <code>localStorage</code> that follows other tabs, scrolling, resizing,
+        overflow and document visibility.
+      </li>
+      <li>
+        <strong>Infrastructure</strong>: small helpers such as <code>browser()</code>, <code>listen()</code> and{' '}
+        <code>frame()</code> for writing cloves of your own.
+      </li>
+    </ul>
     <p>
       Cloves with a <code>target</code> option observe an element you hold in a ref. Call <code>sync()</code> in the
       render loop, after the ref may have changed, and the clove moves its listeners to the new element.
     </p>
-
-    <H3 id="infrastructure">Infrastructure</H3>
-    <Table
-      head={['Export', 'Purpose']}
-      rows={[
-        [<code>browser()</code>, <>True when both <code>window</code> and <code>document</code> exist.</>],
-        [<code>dom(value)</code>, <>True for a real element, false for an <code>ajo/html</code> protocol-only host.</>],
-        [<code>listen(host, type, handler, opts?)</code>, 'Adds a host listener that stops with the host or an optional caller signal; inert under SSR.'],
-        [<><code>callHandler</code>, <code>callRef</code></>, 'Call a consumer’s optional event handler or callback ref.'],
-        [<code>clamp(value, min, max)</code>, 'Clamps a number to an inclusive range.'],
-        [<code>remember(cache, key, value)</code>, 'Stores a value in an insertion-ordered map of at most 32 keys.'],
-        [<code>id(prefix)</code>, 'A monotonic id per prefix.'],
-        [<code>frame(fn)</code>, <>Coalesces calls into one run on the next animation frame; the scheduler has <code>cancel()</code>.</>],
-      ]}
-    />
 
     <H2 id="attr-bags">Attr bags</H2>
     <p>

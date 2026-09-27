@@ -105,8 +105,15 @@ test('documentation pages render on the server with unique ids and working inter
     assert.equal(glued, null, `${href} drops a space around an inline tag near “${glued && prose.slice(Math.max(0, glued.index! - 30), glued.index! + 30)}”`)
     const words = prose.replace(/<code[\s\S]*?<\/code>/g, '').replace(/<[^>]+>/g, ' ')
     assert.doesNotMatch(words, /[—–→↗]| - /, `${href} uses a dash or arrow as punctuation`)
+    // ajo-server and ajo-js are private repositories: their public references are npm READMEs and these pages
+    assert.doesNotMatch(html, /github\.com\/cristianfalcone\/(ajo-server|ajo-js)\b/, `${href} links to a private repository`)
     const sources = [...(/<p class="source">([\s\S]*?)<\/p>/.exec(html)?.[1] ?? '').matchAll(/<a href="([^"]+)">([^<]*)<\/a>/g)]
     for (const [, link, label] of sources) {
+      const [, name] = /^https:\/\/www\.npmjs\.com\/package\/([a-z-]+)$/.exec(link) ?? []
+      if (name) {
+        assert.equal(label, `${name} on npm`, `${href} labels ${link} by what it links`)
+        continue
+      }
       const [, repo, path] = /^https:\/\/github\.com\/cristianfalcone\/([^/]+)\/blob\/main\/(.+)$/.exec(link) ?? []
       assert.equal(label, `${repo} ${path}`, `${href} labels ${link} by what it links`)
       assert.ok(!path.startsWith('ai/'), `${href} links to the untracked ${link}`)
@@ -155,6 +162,34 @@ test('each documented fact is written on one owner page, and commands have one s
   for (const [href, words] of text) {
     assert.doesNotMatch(words, /\bnpm install\b|\bnpx\b|\bpnpm kit\b/, `${href} spells commands with pnpm and pnpm exec kit`)
     assert.ok((words.match(/FROM scratch/g) ?? []).length <= 1, `${href} shows one Containerfile`)
+  }
+})
+
+test('guides leave the reference tables to the public README they link', async () => {
+  const guides: Record<string, string> = {
+    '/docs/packages/auth': 'ajo-kit packages/ajo-kit-auth/README.md',
+    '/docs/packages/mail': 'ajo-kit packages/ajo-kit-mail/README.md',
+    '/docs/packages/cloves': 'ajo-kit packages/ajo-cloves/README.md',
+    '/docs/packages/ui': 'ajo-kit packages/ajo-ui/README.md',
+    '/docs/packages/playa': 'ajo-kit packages/ajo-ui-playa/README.md',
+    '/docs/ajo/api': 'ajo README.md#api-reference',
+    '/docs/server/deploy': 'ajo-kit-server on npm',
+  }
+  // facts no public README owns yet stay on the guide until its README absorbs them
+  const kept: Record<string, string[]> = {
+    '/docs/packages/mail': ['500 for the configuration refusals', '422 for every other refusal', '502 for Undelivered', '[mail] refused: code', 'replyTo', '(10,000 by default)', '3 to 254 characters', 'at most 128 bytes', 'up to 31 lowercase letters', 'up to 128 characters'],
+    '/docs/packages/ui': ['Checkbox also renders indeterminate', 'Input OTP complete or incomplete', 'Progress loading, complete or indeterminate', 'selected or unselected', 'expanded or collapsed'],
+    '/docs/packages/auth': ['attestationObject and optional transports', 'authenticatorData, signature and userHandle', 'empty allowCredentials', 'passkey.Malformed', 'carries the session cookie twice', 'revokes the team', 'req.session holds the stored (hashed) session id'],
+    '/docs/server/deploy': ['expires after 90 days', 'the App that serves the host', 'the names admin and host', 'share one deployment lock', '--resume works only with a token'],
+  }
+  for (const [href, reference] of Object.entries(guides)) {
+    const html = render(<>{(await page(href))({})}</>)
+    const words = html.replace(/<pre[\s\S]*?<\/pre>/g, '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ')
+    for (const fact of kept[href] ?? []) assert.ok(words.includes(fact), `${href} keeps “${fact}”`)
+    const tables = [...html.matchAll(/<thead><tr>([\s\S]*?)<\/tr><\/thead>/g)].map(match => match[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim())
+    // the special attributes on elements and on components are written only on the site
+    assert.deepEqual(tables, href === '/docs/ajo/api' ? ['Attribute Type On an element On a stateful component'] : [], `${href} restates its README`)
+    assert.match(html, new RegExp(`<p class="source">Full reference: <a href="[^"]+">${reference}</a>`), `${href} links its full reference`)
   }
 })
 

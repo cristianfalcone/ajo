@@ -1,4 +1,4 @@
-import { Cards, Code, H2, H3, Note, Source, Table } from '../../ui'
+import { Cards, Code, H2, H3, Note, Source } from '../../ui'
 
 export default () => (
   <>
@@ -47,18 +47,11 @@ configure({
     <p>
       <code>configure()</code> is plain assignment: it opens no socket and starts no timer, so it is safe to run again on
       every development reload. It throws a <code>Refused</code> error with code <code>invalid-config</code> only for a
-      development transport such as <code>capture()</code> when <code>NODE_ENV</code> is <code>production</code>. The
-      sender and <code>timeout</code> are checked each time a message is sealed.
+      development transport such as <code>capture()</code> when <code>NODE_ENV</code> is <code>production</code>. Besides{' '}
+      <code>transport</code> and <code>from</code>, it takes an optional default <code>replyTo</code> and a{' '}
+      <code>timeout</code> in milliseconds for one attempt (10,000 by default). The sender and <code>timeout</code> are
+      checked each time a message is sealed.
     </p>
-    <Table
-      head={['Option', 'Default', 'Meaning']}
-      rows={[
-        [<code>transport</code>, 'required', 'The delivery function.'],
-        [<code>from</code>, 'required', <>Default sender: a bare address, or <code>{'{ address, name }'}</code>.</>],
-        [<code>replyTo</code>, '', 'Default reply address.'],
-        [<code>timeout</code>, '10,000', 'Milliseconds allowed for one attempt.'],
-      ]}
-    />
     <Note kind="caution" title="Senders with a name">
       <p>
         A string is always a bare address. <code>'Ajo Notes &lt;notes@example.com&gt;'</code> is refused with{' '}
@@ -120,35 +113,24 @@ export const actions = {
     </p>
 
     <H2 id="messages">Messages</H2>
-    <Table
-      head={['Field', 'Type', 'Rules']}
-      rows={[
-        [<code>to</code>, 'address', 'Exactly one recipient. Credential mail must not fan out.'],
-        [<code>subject</code>, 'string', 'Required, at most 255 bytes.'],
-        [<code>text</code>, 'string', <>Plain-text body. <code>text</code> or <code>html</code> must be non-empty.</>],
-        [<code>html</code>, 'string', 'Optional HTML body.'],
-        [<><code>from</code>, <code>replyTo</code></>, 'address', 'Override the configured values for this message.'],
-        [<code>kind</code>, 'string', <>Label for logs such as <code>reset</code>, <code>verify</code> or <code>invite</code>. Default <code>mail</code>; a lowercase letter followed by up to 31 lowercase letters, digits or hyphens.</>],
-        [<code>key</code>, 'string', <>Idempotency key forwarded to providers that accept one; up to 128 characters from <code>A-Z a-z 0-9 . _ : -</code>. It is never deduplicated locally.</>],
-        [<code>expires</code>, <><code>Date</code> or number</>, 'Hard deadline. Pass the expiry of the credential the message carries.'],
-      ]}
-    />
-    <ul>
-      <li>
-        An address is a single mailbox of 3 to 254 characters, as a string or <code>{'{ address, name }'}</code>. Names
-        are at most 128 bytes and cannot contain <code>" &lt; &gt; , ; : \</code>.
-      </li>
-      <li>
-        Control characters are rejected in addresses, names, subject, kind and key. That is the boundary that stops header
-        injection. Bodies may contain line breaks.
-      </li>
-      <li>Text and HTML together may not exceed 256 KiB.</li>
-      <li>
-        The deadline is the earlier of <code>timeout</code> from now and <code>expires</code>. A message whose deadline
-        has already passed is refused as <code>expired</code>; otherwise the transport receives an{' '}
-        <code>AbortSignal</code> that fires at the deadline.
-      </li>
-    </ul>
+    <p>
+      A message has exactly one recipient, because credential mail must not fan out, and a subject with a text or HTML
+      body. <code>kind</code> labels it in logs, <code>key</code> is an idempotency key forwarded to providers that accept
+      one, and <code>expires</code> is a hard deadline: pass the expiry of the credential the message carries. A message
+      may also override <code>from</code> and <code>replyTo</code>.
+    </p>
+    <p>
+      An address is a single mailbox of 3 to 254 characters, as a string or <code>{'{ address, name }'}</code>; a name
+      is at most 128 bytes without <code>" &lt; &gt; , ; : \</code>. <code>kind</code> is a lowercase letter followed by
+      up to 31 lowercase letters, digits or hyphens (default <code>mail</code>), and <code>key</code> is up to 128
+      characters from <code>A-Z a-z 0-9 . _ : -</code>, never deduplicated locally.
+    </p>
+    <p>
+      Sealing rejects control characters in addresses, names, subject, kind and key. That is the boundary that stops
+      header injection; bodies may contain line breaks. The transport receives an <code>AbortSignal</code> that fires at
+      the earlier of <code>timeout</code> and <code>expires</code>, and a message whose deadline has already passed is
+      never attempted.
+    </p>
 
     <H2 id="transports">Transports</H2>
 
@@ -252,21 +234,17 @@ const transport: Transport = async mail => {
 
     <H2 id="errors">Errors</H2>
     <p>
-      Both error classes extend Kit’s <code>Failure</code>, so an <code>outcome.error</code> thrown inside an action
-      becomes an HTTP error. Neither ever echoes an address, a subject, a body or provider prose.
+      A failed outcome carries one of two errors. <code>Refused</code> means nothing was sent and no provider was
+      contacted: the configuration or the message was rejected. <code>Undelivered</code> means the transport accepted
+      the envelope and the attempt failed; the outcome’s <code>retryable</code> says whether another attempt makes sense,
+      and the error may carry a protocol status <code>hint</code> such as <code>smtp 451</code> or <code>status 429</code>.
     </p>
-    <Table
-      head={['Error', 'Status', 'Codes']}
-      rows={[
-        [<code>Refused</code>, '500', <><code>no-transport</code>, <code>invalid-config</code>, <code>invalid-sender</code>. These are configuration mistakes and are also logged as <code>[mail] refused: code</code>.</>],
-        [<code>Refused</code>, '422', <><code>invalid-recipient</code>, <code>invalid-subject</code>, <code>invalid-name</code>, <code>invalid-kind</code>, <code>invalid-key</code>, <code>empty-body</code>, <code>too-large</code>, <code>expired</code></>],
-        [<code>Undelivered</code>, '502', <>Retryable: <code>timeout</code>, <code>connection</code>, <code>throttled</code>, <code>unavailable</code>. Final: <code>tls</code>, <code>auth</code>, <code>rejected</code>, <code>unknown</code>.</>],
-      ]}
-    />
     <p>
-      A refusal means nothing was sent and no provider was contacted. <code>Undelivered</code> means the transport
-      accepted the envelope and the attempt failed; it may carry a protocol status <code>hint</code> such as{' '}
-      <code>smtp 451</code> or <code>status 429</code>.
+      Both extend Kit’s <code>Failure</code>, so an <code>outcome.error</code> thrown inside an action becomes an HTTP
+      error: 500 for the configuration refusals (<code>no-transport</code>, <code>invalid-config</code> and{' '}
+      <code>invalid-sender</code>, which are also logged as <code>[mail] refused: code</code>), 422 for every other
+      refusal, which concerns the message, and 502 for <code>Undelivered</code>. Neither ever echoes an address, a
+      subject, a body or provider prose.
     </p>
 
     <Cards items={[

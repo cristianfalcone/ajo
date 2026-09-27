@@ -1,4 +1,4 @@
-import { Cards, Code, H2, Note, Source, Table } from '../../ui'
+import { Cards, Code, H2, Note, Source } from '../../ui'
 
 export default () => (
   <>
@@ -34,17 +34,11 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from 'ajo-ui/tabs'`} />
     </p>
 
     <H2 id="families">Families</H2>
-    <Table
-      head={['Group', 'Family subpaths']}
-      rows={[
-        ['Foundations', <><code>direction</code>, <code>field</code>, <code>input-group</code></>],
-        ['Disclosure and layout', <><code>accordion</code>, <code>collapsible</code>, <code>dialog</code>, <code>drawer</code>, <code>resizable</code>, <code>sidebar</code></>],
-        ['Navigation and menus', <><code>command</code>, <code>context-menu</code>, <code>menu</code>, <code>menubar</code>, <code>navigation-menu</code>, <code>tabs</code>, <code>toolbar</code></>],
-        ['Inputs and selection', <><code>calendar</code>, <code>checkbox</code>, <code>checkbox-group</code>, <code>input-date</code>, <code>input-otp</code>, <code>radio-group</code>, <code>select</code>, <code>slider</code>, <code>switch</code>, <code>toggle</code>, <code>toggle-group</code></>],
-        ['Overlays and feedback', <><code>popover</code>, <code>progress</code>, <code>toast</code>, <code>tooltip</code></>],
-        ['Data and display', <><code>avatar</code>, <code>carousel</code>, <code>chart</code>, <code>data-table</code>, <code>message-scroller</code>, <code>virtual-list</code></>],
-      ]}
-    />
+    <p>
+      The families cover foundations such as <code>field</code> and <code>direction</code>, disclosure and layout,
+      navigation and menus, inputs and selection, overlays and feedback, and data display up to{' '}
+      <code>data-table</code> and <code>virtual-list</code>. The package README lists every subpath.
+    </p>
     <p>
       A family exports its root and parts under one name, such as <code>Tabs</code>, <code>TabsList</code>,{' '}
       <code>TabsTrigger</code> and <code>TabsContent</code>, together with their argument types. Positioned families take
@@ -154,32 +148,20 @@ export default ({ onDelete }: { onDelete: () => void }) => (
     <p>
       Boolean states render as <code>data-x="true"</code> while active and are absent otherwise, as with{' '}
       <code>data-highlighted</code> above. ARIA values that need an explicit negative render <code>"true"</code> or{' '}
-      <code>"false"</code>. <code>data-state</code> appears only where a family has a named state:
+      <code>"false"</code>. <code>data-state</code> appears only where a family has a named state, such as{' '}
+      <code>open</code> and <code>closed</code> on disclosure and popup families or <code>active</code> and{' '}
+      <code>inactive</code> on tabs. Beyond the values the README lists, Checkbox also renders{' '}
+      <code>indeterminate</code>, Input OTP <code>complete</code> or <code>incomplete</code>, Progress{' '}
+      <code>loading</code>, <code>complete</code> or <code>indeterminate</code>, Calendar day buttons{' '}
+      <code>selected</code> or <code>unselected</code>, and the desktop Sidebar <code>expanded</code> or{' '}
+      <code>collapsed</code>.
     </p>
-    <Table
-      head={['Values', 'Used by']}
-      rows={[
-        [<><code>open</code>, <code>closed</code></>, 'Disclosure and popup families'],
-        [<><code>active</code>, <code>inactive</code></>, 'Tabs'],
-        [<><code>checked</code>, <code>indeterminate</code>, <code>unchecked</code></>, 'Checkbox and Switch'],
-        [<><code>on</code>, <code>off</code></>, 'Toggles'],
-        [<><code>complete</code>, <code>incomplete</code></>, 'Input OTP'],
-        [<><code>loading</code>, <code>complete</code>, <code>indeterminate</code></>, 'Progress'],
-        [<><code>selected</code>, <code>unselected</code></>, 'Calendar day buttons'],
-        [<><code>expanded</code>, <code>collapsed</code></>, 'Sidebar on desktop'],
-      ]}
-    />
 
     <H2 id="state">Controlled and uncontrolled state</H2>
-    <p>Families that hold state use matching argument groups:</p>
-    <Table
-      head={['Controlled', 'Uncontrolled', 'Change callback']}
-      rows={[
-        [<code>value</code>, <code>defaultValue</code>, <code>onValueChange(value, event)</code>],
-        [<code>open</code>, <code>defaultOpen</code>, <code>onOpenChange(open, event)</code>],
-        [<code>checked</code>, <code>defaultChecked</code>, <code>onCheckedChange(checked, event)</code>],
-      ]}
-    />
+    <p>
+      Families that hold state use matching argument groups: <code>value</code>, <code>defaultValue</code> and{' '}
+      <code>onValueChange(value, event)</code>, and the same shape for <code>open</code> and <code>checked</code>.
+    </p>
     <p>
       Leave the controlled argument <code>undefined</code> and the component keeps its own state from the default.
       Pass a value and it follows yours, reporting requested changes through the callback. Families whose empty value is{' '}
@@ -220,18 +202,11 @@ export default ({ onDelete }: { onDelete: () => void }) => (
 </DirectionProvider>`} />
 
     <H2 id="utils">Component utilities</H2>
-    <p><code>ajo-ui/utils</code> holds the helpers for custom components, themes and adapters:</p>
-    <Table
-      head={['Export', 'Role']}
-      rows={[
-        [<code>OmitArg</code>, 'Removes named arguments while keeping Ajo’s open argument index.'],
-        [<code>FixedArgs</code>, 'Marks arguments an adapter supplies itself as unavailable to callers.'],
-        [<code>part</code>, <>Builds a part from a tag or component: a default <code>data-slot</code> the caller may override, fixed attributes and a merged <code>class</code>.</>],
-        [<code>clx</code>, <>Joins string class names, skipping booleans and empty values; <code>undefined</code> when none remain.</>],
-        [<code>bool</code>, <>Parses boolean-ish attribute input (<code>true</code>, <code>''</code>, <code>'true'</code>).</>],
-        [<code>stlx</code>, 'Joins declaration strings and property objects into an inline style.'],
-      ]}
-    />
+    <p>
+      <code>ajo-ui/utils</code> holds the helpers for custom components, themes and adapters. <code>part</code> builds a
+      part from a tag or component with a default <code>data-slot</code>, and <code>clx</code> joins class names the way
+      the families do.
+    </p>
 
     <Note kind="note" title="On this website">
       <p>

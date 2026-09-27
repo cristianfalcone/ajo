@@ -1,4 +1,4 @@
-import { Cards, H2, Note, Source, Table } from '../../ui'
+import { Cards, H2, Note, Table } from '../../ui'
 
 export default () => (
   <>
@@ -108,7 +108,5 @@ export default () => (
       ['/docs/engine/runtime', 'Runtime surface', 'Modules, globals and their bounds.'],
       ['/docs/server/host', 'The host', 'The container and privilege model around the engine.'],
     ]} />
-
-    <Source href="https://github.com/cristianfalcone/ajo-js/blob/main/docs/security.md" />
   </>
 )

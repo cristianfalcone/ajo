@@ -154,8 +154,8 @@ export default () => (
     <H2 id="status">Pre-release status</H2>
     <p>
       Both packages are pre-release: changes to the artifact format or the runtime modules still need coordinated
-      compiler and runtime pins, and open items are tracked in the
-      public <a href="https://github.com/cristianfalcone/ajo-js/blob/main/docs/roadmap.md">roadmap</a>.
+      compiler and runtime pins. The engine’s source repository is not public yet; the two npm packages are its public
+      release.
     </p>
 
     <Cards items={[
@@ -165,9 +165,6 @@ export default () => (
       ['/docs/engine/security', 'Security model', 'What the engine enforces and what it leaves to the host.'],
     ]} />
 
-    <Source href={[
-      'https://github.com/cristianfalcone/ajo-js/blob/main/docs/architecture.md',
-      'https://github.com/cristianfalcone/ajo-js/blob/main/README.md',
-    ]} />
+    <Source href="https://www.npmjs.com/package/ajo-engine" />
   </>
 )

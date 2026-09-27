@@ -1,4 +1,4 @@
-import { Cards, Code, H2, H3, Note, Source, Table } from '../../ui'
+import { Cards, Code, H2, H3, Note, Table } from '../../ui'
 
 export default () => (
   <>
@@ -215,11 +215,6 @@ format.format(Date.UTC(2026, 8, 25)) // 'Sep 25, 2026'`} />
       ['/docs/engine/artifact', 'The artifact', 'Capabilities, roots and the feature scan in the manifest.'],
       ['/docs/engine/security', 'Security model', 'What each interface enforces, and its residuals.'],
       ['/docs/kit/database', 'Database', 'Kit’s SQLite layer on top of runtime:sqlite.'],
-    ]} />
-
-    <Source href={[
-      'https://github.com/cristianfalcone/ajo-js/blob/main/docs/architecture.md',
-      'https://github.com/cristianfalcone/ajo-js/blob/main/src/modules.h',
     ]} />
   </>
 )

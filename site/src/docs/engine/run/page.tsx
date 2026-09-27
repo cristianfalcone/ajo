@@ -120,7 +120,7 @@ pnpm add -D --save-exact ajo-engine@0.1.0 ajo-engine-compiler@0.1.0`} />
     ]} />
 
     <Source href={[
-      'https://github.com/cristianfalcone/ajo-js/blob/main/packages/ajo-engine/README.md',
+      'https://www.npmjs.com/package/ajo-engine',
       'https://github.com/cristianfalcone/ajo-kit/blob/main/packages/ajo-kit/README.md',
     ]} />
   </>

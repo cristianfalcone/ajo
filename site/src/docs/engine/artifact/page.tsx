@@ -1,4 +1,4 @@
-import { Cards, Code, H2, H3, Note, Source, Table } from '../../ui'
+import { Cards, Code, H2, H3, Note, Table } from '../../ui'
 
 export default () => (
   <>
@@ -160,7 +160,5 @@ export default () => (
       ['/docs/engine/runtime', 'Runtime surface', 'What each declared capability gives the App.'],
       ['/docs/engine/security', 'Security model', 'Trust, enforced interfaces and documented residuals.'],
     ]} />
-
-    <Source href="https://github.com/cristianfalcone/ajo-js/blob/main/docs/artifact.md" />
   </>
 )

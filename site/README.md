@@ -49,10 +49,10 @@ Reference documentation:
 
 - Ajo `README.md` and `LLMs.md`: generator lifecycle, JSX, rendering and cloves.
 - Ajo Kit public package READMEs: routing, loaders, actions, data, live updates, auth, mail, cloves, UI and Playa.
-- Ajo Engine `README.md`, `docs/` and native package READMEs: sealed artifact, runtime surface, security and verified platforms.
-- Ajo Server `README.md`, `docs/` and `packages/ajo-kit-server/README.md`: host, deployment and recovery limits.
+- Ajo Engine: the `ajo-engine` and `ajo-engine-compiler` npm READMEs. The engine repository is private, so the artifact, runtime and security pages are the public owners of their tables.
+- Ajo Server: the `ajo-kit-server` npm README for deployment. The server repository is private, so the Ajo Server and host pages are the public owners of what they describe.
 
-Every documentation page after the quick start ends with a Source line naming the repository documents it is based on.
+A documentation page after the quick start ends with a Full reference line that links the public README owning its complete reference, either on GitHub or on npm. Pages that are themselves the public owner (the engine artifact, runtime and security pages, and the Ajo Server and host pages) have none.
 
 The painted illustrations and the mascot live in `public/art` as WebP with alpha, resized to twice their largest display size. The original generated PNGs and the prompts that produced them are kept in `art/originals`, outside the build.
 

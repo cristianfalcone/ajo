@@ -60,14 +60,15 @@ export const Cards: Stateless<CardsArgs> = ({ items }) => (
 /** Numbered steps; each child is one step. */
 export const Steps: Stateless<WithChildren> = ({ children }) => <ol class="steps">{children}</ol>
 
-/** Names a GitHub document by its repository and path, so the label cannot drift from the link. */
+/** Names a GitHub document by its repository and path, or an npm package by its name, so the label cannot drift from the link. */
 const label = (href: string) => {
   const url = new URL(href)
+  if (url.hostname === 'www.npmjs.com') return `${url.pathname.slice('/package/'.length)} on npm`
   const [, , repo, , , ...path] = url.pathname.split('/')
   return `${repo} ${path.join('/')}${url.hash}`
 }
 
-/** Links to the canonical source documents in their repositories. */
+/** Links to the full reference a guide leaves out: a README in a public repository, or a package's README on npm. */
 export const Source: Stateless<{ href: string | string[] }> = ({ href }) => (
-  <p class="source">Source of truth: {[href].flat().map((link, index) => [index > 0 && ', ', <a key={link} href={link}>{label(link)}</a>])}</p>
+  <p class="source">Full reference: {[href].flat().map((link, index) => [index > 0 && ', ', <a key={link} href={link}>{label(link)}</a>])}</p>
 )

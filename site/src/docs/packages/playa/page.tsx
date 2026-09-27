@@ -1,4 +1,4 @@
-import { Cards, Code, H2, Note, Source, Steps, Table } from '../../ui'
+import { Cards, Code, H2, Note, Source, Steps } from '../../ui'
 
 export default () => (
   <>
@@ -103,16 +103,12 @@ export default ({ title, text, created }: Args) => (
     </ul>
 
     <H2 id="catalog">Catalog</H2>
-    <Table
-      head={['Group', 'Family subpaths']}
-      rows={[
-        ['Actions and status', <><code>alert</code>, <code>alert-dialog</code>, <code>button</code>, <code>button-group</code>, <code>chip</code>, <code>marker</code>, <code>spinner</code></>],
-        ['Content and layout', <><code>aspect-ratio</code>, <code>attachment</code>, <code>breadcrumb</code>, <code>bubble</code>, <code>card</code>, <code>empty</code>, <code>item</code>, <code>kbd</code>, <code>label</code>, <code>pagination</code>, <code>scroll-area</code>, <code>separator</code>, <code>skeleton</code>, <code>table</code>, <code>typography</code></>],
-        ['Inputs and selection', <><code>checkbox</code>, <code>checkbox-group</code>, <code>field</code>, <code>input</code>, <code>input-date</code>, <code>input-group</code>, <code>input-otp</code>, <code>radio-group</code>, <code>select</code>, <code>slider</code>, <code>switch</code>, <code>textarea</code>, <code>toggle</code>, <code>toggle-group</code></>],
-        ['Navigation and overlays', <><code>accordion</code>, <code>collapsible</code>, <code>command</code>, <code>context-menu</code>, <code>dialog</code>, <code>direction</code>, <code>drawer</code>, <code>menu</code>, <code>menubar</code>, <code>navigation-menu</code>, <code>popover</code>, <code>sidebar</code>, <code>tabs</code>, <code>toast</code>, <code>toolbar</code>, <code>tooltip</code></>],
-        ['Data and media', <><code>avatar</code>, <code>calendar</code>, <code>carousel</code>, <code>chart</code>, <code>data-table</code>, <code>message</code>, <code>message-scroller</code>, <code>progress</code>, <code>resizable</code>, <code>virtual-list</code></>],
-      ]}
-    />
+    <p>
+      The families run from actions and status (<code>button</code>, <code>alert</code>, <code>spinner</code>) through
+      content and layout (<code>card</code>, <code>table</code>, <code>typography</code>), inputs and selection,
+      navigation and overlays, to data and media such as <code>data-table</code> and <code>message</code>. The package
+      README lists every subpath.
+    </p>
     <p>
       Families that wrap an ajo-ui family render its components underneath, so ajo-ui’s keyboard behavior, ARIA wiring,{' '}
       <a href="/docs/packages/ui#state">state arguments</a> and <a href="/docs/packages/ui#styling">state attributes</a>{' '}

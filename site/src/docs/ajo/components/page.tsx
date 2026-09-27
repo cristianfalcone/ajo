@@ -275,7 +275,7 @@ let timer: ThisParameterType<typeof Timer> | null = null // HTMLTimeElement plus
       ['/docs/ajo/rendering', 'Rendering', 'Attributes, properties, keys, memo, skip and refs.'],
       ['/docs/ajo/lifecycle', 'Lifecycle', 'Cleanup, async work, error boundaries and resets.'],
       ['/docs/ajo/cloves', 'Cloves', 'Share stateful logic between components.'],
-      ['/docs/ajo/api', 'API reference', 'Every export, host member and type.'],
+      ['/docs/ajo/api', 'API reference', 'The entry points, the host and the special attributes.'],
     ]} />
 
     <Source href="https://github.com/cristianfalcone/ajo/blob/main/README.md" />

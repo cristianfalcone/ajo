@@ -1,5 +1,5 @@
 import { Art } from '../../components/art'
-import { Cards, H2, Note, Source, Steps, Table } from '../ui'
+import { Cards, H2, Note, Steps, Table } from '../ui'
 
 export default () => (
   <>
@@ -73,9 +73,10 @@ export default () => (
 
     <H2 id="path">From image to first App</H2>
     <p>
-      Provisioning is manual today. This is the order of operations; the exact commands live in the
-      repository’s <a href="https://github.com/cristianfalcone/ajo-server/blob/main/docs/operations.md">operations
-      guide</a>, which should be followed directly.
+      Provisioning is manual today. This is the order of operations; the exact commands live in the operations
+      guide of the Ajo Server repository, which is not public yet, together with the image build and the
+      administration App. The public path today is <a href="/docs/server/deploy">deploying to an existing host</a>{' '}
+      with <code>ajo-kit-server</code>.
     </p>
     <Steps>
       <li>
@@ -159,11 +160,6 @@ export default () => (
       ['/docs/server/deploy', 'Deploy an App', 'Prepare an image, create a token and run kit deploy.'],
       ['/docs/server/host', 'The host', 'Domains, secrets, backups and the privilege model.'],
       ['/docs/engine', 'Ajo Engine', 'The runtime every App on the host uses.'],
-    ]} />
-
-    <Source href={[
-      'https://github.com/cristianfalcone/ajo-server/blob/main/README.md',
-      'https://github.com/cristianfalcone/ajo-server/blob/main/docs/roadmap.md',
     ]} />
   </>
 )
