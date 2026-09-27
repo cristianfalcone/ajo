@@ -35,7 +35,6 @@ async function launch(fresh: boolean) {
 	db = data.db()
 	if (fresh) await migrate(db)
 	auth = await import('ajo-kit-auth')
-	auth.configure(() => db)
 	host = await import('ajo-admin-host')
 	actual = await vi.importActual<typeof import('ajo-admin-host')>('ajo-admin-host')
 	vi.mocked(host.writeBytesCreate).mockReset().mockImplementation(actual.writeBytesCreate)
@@ -88,7 +87,7 @@ const invoke = async (method: string, target: string, token?: string, body?: unk
 		if (raw.byteLength > limit) throw Object.assign(new Error('Body exceeds limit'), { status: 413 })
 		return raw
 	})
-	const response = await handle({ method, target, path: target, originalUrl: target, headers, params: {}, query: {}, read })
+	const response = await handle({ method, path: target, originalUrl: target, headers, params: {}, query: {}, read })
 	const text = typeof response.body === 'string' ? response.body : ''
 	return { status: response.statusCode, body: text ? JSON.parse(text) : null, headers: response.headers }
 }

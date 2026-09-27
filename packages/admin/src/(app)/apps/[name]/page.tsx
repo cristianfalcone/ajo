@@ -4,10 +4,10 @@
 
 import type { Stateful } from 'ajo'
 import { Alert, AlertDescription, AlertTitle } from 'ajo-ui-playa/alert'
-import Button from 'ajo-ui-playa/button'
+import { Button } from 'ajo-ui-playa/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from 'ajo-ui-playa/card'
-import Chip from 'ajo-ui-playa/chip'
-import Input from 'ajo-ui-playa/input'
+import { Chip } from 'ajo-ui-playa/chip'
+import { Input } from 'ajo-ui-playa/input'
 import { Skeleton } from 'ajo-ui-playa/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from 'ajo-ui-playa/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from 'ajo-ui-playa/tabs'

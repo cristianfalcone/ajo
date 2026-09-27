@@ -256,6 +256,18 @@ App log after migrations. Use the public HTTPS origin for the passkey ceremony.
 The host projection normally supplies the relying-party name; localhost and
 public-domain credentials are distinct.
 
+Passkeys require user verification: registration and sign-in ask for a PIN or
+biometric, and a presence-only credential (a security key without a PIN) is
+refused. Before a host receives this admin, an Owner signs in on the admin it
+runs now and checks that the ceremony asks for a PIN or biometric. The admin
+adds passkeys only by claiming an invitation, so if no Owner's passkey asks for
+one, an Owner invites a new Owner in People. That invitation is claimed under
+its own email with a platform passkey or a security key with a PIN, and the new
+Owner signs in with it. Presence-only credentials stop working after the
+upgrade, and the bootstrap logs a claim URL only while no account exists.
+[Operations](../../docs/operations.md#configure-the-admin) describes the
+recovery for a host where no Owner can sign in.
+
 Configure the mail channel in Server settings and verify it with a probe.
 An unconfigured channel leaves incidents visible in the panel but cannot email
 them. Alerts persist their transition state so a redeploy does not reopen

@@ -19,7 +19,7 @@ const { default: Screen } = await import('../src/(app)/people/page')
 
 type Request = Parameters<typeof people.page>[0]
 
-const request = (body: unknown = {}) => ({ body, headers: {}, socket: {} }) as unknown as Request
+const request = (body: unknown = {}) => ({ body, headers: {} }) as unknown as Request
 const context = { emit: () => { /* topic sink */ } }
 const respond = {} as never
 

@@ -100,6 +100,43 @@ exists, its log contains a single-use /claim/... URL. Read it over authenticated
 SSH, open it on the public HTTPS origin and register a passkey. Do not retain
 the invitation token in documentation or logs outside the host.
 
+Admin passkeys require user verification, a PIN or biometric in every ceremony.
+If no Owner can sign in with such a passkey, for example after an upgrade from
+an admin that accepted presence-only credentials, reset the admin's accounts as
+ajo-ops over SSH. Under the deployment lock, stop the admin, move its database
+aside within its data leaf (it is kept, not deleted) and resume it. The
+bootstrap then logs a fresh claim URL, and the block prints the first one
+logged after the resume. It pauses a second after the stop, so no line from an
+earlier start shares the second its log filter begins at. It assumes admin.env
+sets no DATABASE_PATH, so the database is database.sqlite in the data leaf:
+
+~~~sh
+sh -ec '
+exec 9> /var/lib/ajo-ops/deploy/lock
+flock 9
+podman stop admin >/dev/null 9>&-
+sleep 1
+aside=/var/lib/ajo-data/admin/accounts-$(date -u +%Y%m%dT%H%M%SZ)
+podman unshare sh -ec "mkdir $aside && mv /var/lib/ajo-data/admin/database.sqlite* $aside/" 9>&-
+since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+/usr/local/libexec/ajo/app-launch --resume admin 9>&-
+exec 9>&-
+tries=0
+until podman logs --since "$since" admin 2>&1 | grep ajo_admin_bootstrap_invite; do
+	tries=$((tries + 1))
+	[ "$tries" -lt 60 ] || exit 1
+	sleep 1
+done
+'
+~~~
+
+If the block stops with an error before the resume, the admin stays stopped:
+start it again with `/usr/local/libexec/ajo/app-launch --resume admin`. If no
+claim URL appears within a minute, `podman logs admin` shows why.
+
+The reset starts from an empty database: people, teams and API tokens are
+created again, and upload and deployment records stay in the moved database.
+
 The relying-party id and accepted origin normally derive from the host
 projection. AJO_RP_ID and AJO_ORIGINS are explicit overrides for controlled
 development or recovery. Credentials registered for localhost do not become

@@ -45,7 +45,7 @@ const host = await import('../src/(app)/handler')
 const detail = await import('../src/(app)/apps/[name]/handler')
 
 const request = (path = '/account/tokens', headers: Record<string, string> = {}, body: unknown = {}): Request => ({
-	path, originalUrl: path, method: 'POST', headers, body, params: {}, socket: {}, track: vi.fn(),
+	path, originalUrl: path, method: 'POST', headers, body, params: {}, track: vi.fn(),
 }) as unknown as Request
 
 const browser = (user: number, body: unknown = {}) => session(user, request('/account/tokens', {}, body))

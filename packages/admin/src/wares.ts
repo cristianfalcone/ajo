@@ -1,13 +1,11 @@
-// Configure session/CSRF middleware, the relying party and account bootstrap.
+// Session/CSRF middleware, the relying party and account bootstrap.
 
 import * as auth from 'ajo-kit-auth'
 import type { Bootstrap, Middleware } from 'ajo-kit'
 import { env } from 'ajo-kit/platform'
-import { db, type DB } from './data'
+import type { DB } from './data'
 import { HOST, read } from './files'
 import { parseHostState, publicName } from './host'
-
-auth.configure(() => db())
 
 // Use explicit configuration or the validated host name for the relying party.
 // Request headers never choose the trusted origin. Development falls back to localhost.

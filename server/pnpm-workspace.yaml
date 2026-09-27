@@ -4,6 +4,7 @@ autoInstallPeers: false
 allowBuilds:
   argon2: true
   better-sqlite3: true
+  better-sqlite3@13.0.3: false
   esbuild: true
 minimumReleaseAgeExclude:
   - ajo-kit@0.3.2

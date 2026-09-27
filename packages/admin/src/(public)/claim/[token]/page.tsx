@@ -5,10 +5,10 @@
 import type { Stateful } from 'ajo'
 import type { PageArgs } from 'ajo-kit'
 import { Alert, AlertDescription, AlertTitle } from 'ajo-ui-playa/alert'
-import Button from 'ajo-ui-playa/button'
+import { Button } from 'ajo-ui-playa/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from 'ajo-ui-playa/card'
-import Chip from 'ajo-ui-playa/chip'
-import Input from 'ajo-ui-playa/input'
+import { Chip } from 'ajo-ui-playa/chip'
+import { Input } from 'ajo-ui-playa/input'
 import { passkey, register } from '../../../ceremony'
 
 type Data = { invite: { role: string; name: string } | null }

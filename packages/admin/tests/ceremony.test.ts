@@ -4,11 +4,12 @@
 // registration, the uniformity of its failures (a refusal reason names server
 // internals, so none may leave), and the relying-party configuration.
 
+import { createHash, generateKeyPairSync, randomBytes } from 'node:crypto'
 import { expect, test } from 'vitest'
 import { setup } from './helpers'
 
-// Configures the auth store and the relying party: the same module the
-// server composes in front of every route.
+// Configures the relying party: the same module the server composes in front
+// of every route.
 const db = await setup()
 const { invite } = await import('ajo-kit-auth')
 const claim = await import('../src/(public)/claim/[token]/handler')
@@ -25,7 +26,7 @@ const request = (body: unknown = {}, params: Record<string, string> = {}) => ({
 	body,
 	params,
 	headers: { 'user-agent': 'vitest' },
-	socket: { remoteAddress: `10.9.${Math.floor(addresses / 250)}.${++addresses % 250}` },
+	remoteAddress: `10.9.${Math.floor(addresses / 250)}.${++addresses % 250}`,
 }) as unknown as Request
 
 const response = () => ({ setHeader() { /* cookie sink */ } }) as unknown as Response
@@ -120,4 +121,90 @@ test('the email is validated before anything is accepted', async () => {
 
 	expect(refused.status).toBe(400)
 	expect(await invite.get(plain)).not.toBeNull()
+})
+
+// Every attempt from an address counts, refused ones included, and the sixth
+// inside the window is refused before it reaches the invitation or the store.
+test('a sixth attempt from one address is refused', async () => {
+	const from = (address: string, body: unknown = {}, params: Record<string, string> = {}) =>
+		({ ...request(body, params), remoteAddress: address }) as Request
+
+	for (let attempt = 0; attempt < 5; attempt++) {
+		expect((await failure(claim.actions.challenge(from('10.8.0.1', { email: 'x@claim.dev' }, { token: 'not-a-token' })))).status).toBe(400)
+		await login.actions.challenge(from('10.8.0.2'))
+	}
+
+	const claimed = await failure(claim.actions.challenge(from('10.8.0.1', { email: 'x@claim.dev' }, { token: 'not-a-token' })))
+	const signed = await failure(login.actions.challenge(from('10.8.0.2')))
+
+	expect(claimed).toMatchObject({ status: 429, message: 'Too many attempts. Try again later.' })
+	expect(signed).toMatchObject({ status: 429, message: 'Too many attempts. Try again later.' })
+})
+
+// A software ES256 authenticator: what a platform passkey returns from
+// navigator.credentials.create() with a fresh P-256 key. It sets the presence
+// flag, and the verification flag only when a PIN or biometric was asked.
+const url = (value: Uint8Array) => Buffer.from(value).toString('base64url')
+const head = (major: number, length: number) => length < 24
+	? Buffer.from([(major << 5) | length])
+	: Buffer.from([(major << 5) | 24, length])
+const text = (value: string) => Buffer.concat([head(3, value.length), Buffer.from(value)])
+const bytes = (value: Uint8Array) => Buffer.concat([head(2, value.length), value])
+const int = (value: number) => value >= 0 ? head(0, value) : head(1, -1 - value)
+
+const authenticator = (challenge: string, verified = true) => {
+	const { publicKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+	const { x, y } = publicKey.export({ format: 'jwk' }) as { x: string; y: string }
+	const id = randomBytes(32)
+	const key = Buffer.concat([head(5, 5),
+		int(1), int(2), int(3), int(-7), int(-1), int(1),
+		int(-2), bytes(Buffer.from(x, 'base64url')), int(-3), bytes(Buffer.from(y, 'base64url'))])
+	const data = Buffer.alloc(55)
+	createHash('sha256').update('localhost').digest().copy(data, 0)
+	data.writeUInt8(0x01 | (verified ? 0x04 : 0) | 0x40, 32)
+	data.writeUInt16BE(id.length, 53)
+	const client = JSON.stringify({ type: 'webauthn.create', challenge, origin: 'http://localhost:8080', crossOrigin: false })
+	return {
+		id: url(id),
+		clientDataJSON: url(Buffer.from(client)),
+		attestationObject: url(Buffer.concat([head(5, 3),
+			text('fmt'), text('none'), text('attStmt'), head(5, 0),
+			text('authData'), bytes(Buffer.concat([data, id, key]))])),
+		transports: ['internal'],
+	}
+}
+
+// The window stays open while the account has no credential, so the claim
+// link can start two ceremonies (two tabs, a retry, whoever else holds the
+// link). Whichever finishes first closes the window; the other must not add
+// a second credential or open a second session.
+test('two ceremonies for one invitation register one credential and open one session', async () => {
+	const plain = await invite.create({ role: 'owner' })
+	const input = { name: 'Twice', email: 'twice@claim.dev' }
+	const first = await claim.actions.challenge(request(input, { token: plain })) as { challenge: string; user: { id: string } }
+	const second = await claim.actions.challenge(request(input, { token: plain })) as { challenge: string; user: { id: string } }
+	const user = (await invite.get(plain))!.user!
+
+	expect(first.user.id).not.toBe(second.user.id)
+
+	const results = await Promise.allSettled([first, second].map(options =>
+		claim.actions.verify(request(authenticator(options.challenge), { token: plain }), response())))
+
+	expect(results.map(result => result.status).sort()).toEqual(['fulfilled', 'rejected'])
+	expect(results.find(result => result.status === 'fulfilled')).toMatchObject({ value: { redirect: '/' } })
+	expect(results.find(result => result.status === 'rejected')).toMatchObject({ reason: { status: 400 } })
+	expect(await db().selectFrom('credentials').select('user').where('user', '=', user).execute()).toHaveLength(1)
+	expect(await db().selectFrom('sessions').select('user').where('user', '=', user).execute()).toHaveLength(1)
+	expect(await invite.get(plain)).toBeNull()
+})
+
+// Owner accounts administer the host, so a touch alone is not enough: a
+// presence-only authenticator is refused and the window stays open.
+test('a presence-only passkey cannot claim', async () => {
+	const plain = await invite.create({ role: 'owner' })
+	const options = await claim.actions.challenge(request({ name: '', email: 'touch@claim.dev' }, { token: plain })) as { challenge: string }
+
+	const refused = await failure(claim.actions.verify(request(authenticator(options.challenge, false), { token: plain }), response()))
+	expect(refused.message).toBe('Registration failed')
+	expect((await invite.get(plain))?.user).toBeTypeOf('number')
 })

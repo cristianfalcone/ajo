@@ -1,9 +1,9 @@
 import type { Stateful } from 'ajo'
 import type { PageArgs } from 'ajo-kit'
 import { action } from 'ajo-kit/client'
-import Button from 'ajo-ui-playa/button'
+import { Button } from 'ajo-ui-playa/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from 'ajo-ui-playa/card'
-import Input from 'ajo-ui-playa/input'
+import { Input } from 'ajo-ui-playa/input'
 import { Skeleton } from 'ajo-ui-playa/skeleton'
 import type { ProfileData } from './handler'
 

@@ -36,7 +36,6 @@ async function launch(fresh: boolean) {
 	db = (await import('../src/data')).db()
 	if (fresh) await migrate(db)
 	auth = await import('ajo-kit-auth')
-	auth.configure(() => db)
 	host = await import('ajo-admin-host')
 	actual = await vi.importActual<typeof import('ajo-admin-host')>('ajo-admin-host')
 	// The regular test wire records complete writes; production uses the FIFO adapter.
@@ -82,7 +81,7 @@ async function principal(owner = false) {
 const invoke = async (method: string, target: string, token?: string, body?: unknown, headers: Request['headers'] = {}) => {
 	const raw = body instanceof Uint8Array ? body : body === undefined ? new Uint8Array() : new TextEncoder().encode(JSON.stringify(body))
 	const response = await handle({
-		method, target, path: target, originalUrl: target, params: {}, query: {},
+		method, path: target, originalUrl: target, params: {}, query: {},
 		headers: {
 			...(token && { authorization: `Bearer ${token}` }),
 			...(body !== undefined && { 'content-type': body instanceof Uint8Array ? 'application/octet-stream' : 'application/json', 'content-length': String(raw.length) }),

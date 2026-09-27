@@ -30,7 +30,7 @@ export type MailConfig = {
 /** What the panel may see of the channel: label and addresses, never the key. */
 export type Mail = { label: string; from?: string; to?: string }
 
-// The Configuration action validates what it writes and ajo-kit-mail's seal()
+// The Configuration action validates what it writes and ajo-kit-mail's deliver()
 // is the delivery boundary; a file missing a field or naming another provider
 // reads as "unconfigured" in the panel instead of failing the first incident.
 const filled = (value: unknown): value is string => typeof value === 'string' && value !== ''
@@ -58,7 +58,6 @@ const resend = (config: MailConfig) => http({
 		text: mail.text,
 	}),
 	id: payload => (payload as { id?: string } | undefined)?.id,
-	label: 'resend',
 })
 
 let seen: string | symbol | undefined

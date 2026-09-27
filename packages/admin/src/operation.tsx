@@ -1,8 +1,8 @@
 import type { Host } from 'ajo'
 import { action } from 'ajo-kit/client'
 import { Alert, AlertDescription, AlertTitle } from 'ajo-ui-playa/alert'
-import Button from 'ajo-ui-playa/button'
-import Input from 'ajo-ui-playa/input'
+import { Button } from 'ajo-ui-playa/button'
+import { Input } from 'ajo-ui-playa/input'
 import type { Receipt } from './hostops'
 
 /**

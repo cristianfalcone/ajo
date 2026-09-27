@@ -5,7 +5,7 @@
 
 import type { Stateful } from 'ajo'
 import { Alert, AlertDescription, AlertTitle } from 'ajo-ui-playa/alert'
-import Button from 'ajo-ui-playa/button'
+import { Button } from 'ajo-ui-playa/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from 'ajo-ui-playa/card'
 import { assert, passkey } from '../../ceremony'
 

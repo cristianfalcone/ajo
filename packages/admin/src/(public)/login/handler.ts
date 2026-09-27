@@ -19,8 +19,7 @@ export const actions = {
 	challenge: async (req: Request) => {
 		const key = `passkey:challenge:${ip(req)}`
 
-		if (!auth.limit.check(key)) throw new Failure(429, 'Too many attempts. Try again later.')
-		auth.limit.hit(key)
+		if (!auth.limit.hit(key)) throw new Failure(429, 'Too many attempts. Try again later.')
 
 		return await auth.passkey.authentication()
 	},
@@ -28,8 +27,7 @@ export const actions = {
 	verify: async (req: Request, res: Response) => {
 		const key = `passkey:verify:${ip(req)}`
 
-		if (!auth.limit.check(key)) throw new Failure(429, 'Too many attempts. Try again later.')
-		auth.limit.hit(key)
+		if (!auth.limit.hit(key)) throw new Failure(429, 'Too many attempts. Try again later.')
 
 		// authenticate() validates every field of the assertion itself and each
 		// refusal names a different check. None of that may reach the caller:

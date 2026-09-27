@@ -15,10 +15,8 @@ const wares = await import('../src/wares')
 
 test('bootstrap mints one live Owner invitation and is idempotent', async () => {
 	const output = vi.spyOn(console, 'log').mockImplementation(() => undefined)
-	const config = { database: ':memory:', host: '127.0.0.1', port: 8080 }
-
-	await wares.bootstrap({ db: db(), config })
-	await wares.bootstrap({ db: db(), config })
+	await wares.bootstrap({ db: db() })
+	await wares.bootstrap({ db: db() })
 
 	const pending = await db()
 		.selectFrom('invites')

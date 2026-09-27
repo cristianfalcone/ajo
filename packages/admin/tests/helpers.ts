@@ -35,8 +35,8 @@ export async function migrate(db: unknown): Promise<void> {
 	for (const migration of [invitations, teams, invites, deploy, uploads, deployments]) await migration.up(db as never)
 }
 
-/** Connects the kit database in memory, loads the admin wares (auth store and
- * relying party) and applies every migration. */
+/** Connects the kit database in memory, loads the admin wares (the relying
+ * party) and applies every migration. */
 export async function setup() {
 	process.env.DATABASE_PATH = ':memory:'
 	const database = await import('ajo-kit/database')
@@ -71,7 +71,7 @@ export async function session(user: number, req: Request) {
 /** The real kit router over `handlers` and `routes` behind the admin's own wares. */
 export async function boot(handlers: Registries['handlers'], routes: Registries['routes'] = {}) {
 	const { create } = await import('ajo-kit/server')
-	return create(() => '', {
+	return create('', {
 		routes,
 		handlers,
 		wares: {

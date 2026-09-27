@@ -1,6 +1,6 @@
 import type { Stateful, WithChildren } from 'ajo'
 import { Alert, AlertDescription, AlertTitle } from 'ajo-ui-playa/alert'
-import Button from 'ajo-ui-playa/button'
+import { Button } from 'ajo-ui-playa/button'
 import { TypographyInlineCode } from 'ajo-ui-playa/typography'
 import type { Projection } from './projection'
 

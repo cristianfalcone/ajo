@@ -35,8 +35,7 @@ export const actions = {
 	challenge: async (req: Request) => {
 		const key = `claim:${ip(req)}`
 
-		if (!auth.limit.check(key)) throw new Failure(429, 'Too many attempts. Try again later.')
-		auth.limit.hit(key)
+		if (!auth.limit.hit(key)) throw new Failure(429, 'Too many attempts. Try again later.')
 
 		const input = parse(Claim, req.body)
 		const user = await auth.invite.accept(req.params.token, input)

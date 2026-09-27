@@ -3,7 +3,6 @@
 // requests get the honest 401.
 
 import * as auth from 'ajo-kit-auth'
-import { api } from 'ajo-kit'
 import type { Middleware } from 'ajo-kit'
 
-export default [auth.when(api, auth.auth(), auth.protect('/login'))] satisfies Middleware[]
+export default [auth.protect()] satisfies Middleware[]

@@ -62,7 +62,7 @@ test('the settings ware refuses developers and non-production names before host 
 	const { create: server } = await import('ajo-kit/server')
 	const blank = async () => ({ default: () => null })
 	const settings = '/src/(app)/apps/[name]/settings'
-	const handle = await server(() => '', {
+	const handle = await server('', {
 		routes: { [`${settings}/layout.tsx`]: blank, [`${settings}/domains/page.tsx`]: blank, [`${settings}/secrets/page.tsx`]: blank },
 		handlers: {
 			[`${settings}/handler.ts`]: () => import('../src/(app)/apps/[name]/settings/handler'),
