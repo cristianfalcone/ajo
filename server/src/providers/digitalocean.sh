@@ -1152,14 +1152,7 @@ inspect_invariants() {
 inspect_root() {
 	apk_packages "$mount_dir/lib/apk/db/installed" > "$work_dir/packages.tsv" ||
 		die 'cannot inspect the guest package inventory'
-	awk -F '\t' -v arch="$ALPINE_ARCH" '
-		$1 == "package" { print $3 "\t" $4 "\t" ($5 == "noarch" ? arch : $5) }
-	' "$repo_root/src/inputs.lock" > "$work_dir/locked-packages.unsorted" ||
-		die 'cannot inspect the locked package inventory'
-	LC_ALL=C sort "$work_dir/locked-packages.unsorted" \
-		> "$work_dir/locked-packages.tsv" ||
-		die 'cannot sort the locked package inventory'
-	cmp -s "$work_dir/packages.tsv" "$work_dir/locked-packages.tsv" ||
+	packages_match_lock "$work_dir/packages.tsv" "$repo_root/src/inputs.lock" ||
 		die 'guest package inventory does not match inputs.lock'
 	package_count=$(awk 'END { print NR }' "$work_dir/packages.tsv")
 

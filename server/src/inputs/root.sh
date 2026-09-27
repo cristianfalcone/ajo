@@ -1,444 +1,309 @@
 #!/bin/sh
-# Private inputs module; shares the command's validated context.
+# Private inputs module: verify the locked inputs and install them into a root.
+# The lock has one row per input: name, SHA-256, size and URL, tab-separated.
+# A name is the input's path in the staged mirror.
 # shellcheck disable=SC2154
-validate_materialization_root_path() {
-	case $materialization_root in
-		/*) ;;
-		*) die 'materialization root must be absolute' ;;
-	esac
-	[ "$materialization_root" != / ] ||
-		die 'materialization root must not be the filesystem root'
-	case $materialization_root in
-		*[!A-Za-z0-9_./-]*)
-			die 'materialization root contains unsupported characters'
-			;;
-	esac
-}
 
+# The root comes from the command line: one exact, empty mount that only root
+# can write to, since root then writes into it and follows paths there.
 validate_materialization_root() {
-	validate_materialization_root_path
-	[ "$(id -u)" -eq 0 ] ||
-		die 'root privileges are required to materialize Alpine inputs'
-	[ -d "$materialization_root" ] ||
-		die 'materialization root is unavailable'
-	[ ! -L "$materialization_root" ] ||
-		die 'materialization root must not be a symbolic link'
-
-	materialization_resolved=$(
-		CDPATH='' cd -- "$materialization_root" && pwd -P
-	) || die 'cannot resolve materialization root'
-	[ "$materialization_resolved" = "$materialization_root" ] ||
-		die 'materialization root must be canonical'
-
-	materialization_component=$materialization_root
-	while [ "$materialization_component" != / ]; do
-		[ ! -L "$materialization_component" ] ||
-			die 'materialization root contains a symbolic link'
-		materialization_component=${materialization_component%/*}
-		[ -n "$materialization_component" ] ||
-			materialization_component=/
-	done
-
-	materialization_root_identity=$(
-		stat -c '%d:%i:%u:%a:%F' "$materialization_root"
-	) || die 'cannot inspect materialization root'
-	IFS=: read -r materialization_device materialization_inode \
-		materialization_owner materialization_mode materialization_type \
-		materialization_extra <<EOF
-$materialization_root_identity
-EOF
-	case "$materialization_device:$materialization_inode" in
-		:*|*:|*:*:*|*[!0-9:]*) die 'materialization root identity is invalid' ;;
-	esac
-	[ "$materialization_owner" = 0 ] ||
-		die 'materialization root must be owned by root'
-	[ "$materialization_type" = directory ] &&
-		[ -z "$materialization_extra" ] ||
-		die 'materialization root identity is invalid'
-	case $materialization_mode in
-		700|755) ;;
-		*) die 'materialization root must use mode 0700 or 0755' ;;
-	esac
-
-	case "$materialization_root/" in
-		"$cache_dir/"*)
-			die 'materialization root must be outside the input cache'
+	[ -d "$target" ] &&
+		[ "$(CDPATH='' cd -- "$target" && pwd -P)" = "$target" ] ||
+		die 'materialization root must be a canonical directory'
+	case $(stat -c '%u:%a' "$target") in
+		0:700 | 0:755) ;;
+		*)
+			die 'materialization root must be owned by root with mode 0700 or 0755'
 			;;
 	esac
-	case "$cache_dir/" in
-		"$materialization_root/"*)
-			die 'input cache must be outside the materialization root'
-			;;
-	esac
-
-	[ -r /proc/self/mountinfo ] ||
-		die 'cannot inspect materialization mounts'
-	awk -v target="$materialization_root" '
+	awk -v target="$target" '
 		$5 == target { matches++ }
-		END { exit matches == 1 ? 0 : 1 }
+		END { exit matches != 1 }
 	' /proc/self/mountinfo ||
 		die 'materialization root must be one exact mount'
-
-	for materialization_entry in \
-		"$materialization_root"/* \
-		"$materialization_root"/.[!.]* \
-		"$materialization_root"/..?*
-	do
-		[ -e "$materialization_entry" ] ||
-			[ -L "$materialization_entry" ] ||
-			continue
-		if [ "$materialization_entry" = \
-			"$materialization_root/lost+found" ] &&
-			[ -d "$materialization_entry" ] &&
-			[ ! -L "$materialization_entry" ] &&
-			[ "$(stat -c '%u:%a' "$materialization_entry")" = 0:700 ]
-		then
-			continue
-		fi
+	for target_entry in "$target"/* "$target"/.[!.]* "$target"/..?*; do
+		[ -e "$target_entry" ] || [ -L "$target_entry" ] || continue
+		[ "$target_entry" = "$target/lost+found" ] && [ -d "$target_entry" ] &&
+			[ ! -L "$target_entry" ] &&
+			[ "$(stat -c '%u:%a' "$target_entry")" = 0:700 ] && continue
 		die 'materialization root must be empty except for lost+found'
 	done
 }
 
-verify_materialization_root_identity() {
-	current_materialization_identity=$(
-		stat -c '%d:%i:%u:%a:%F' "$materialization_root"
-	) || die 'materialization root became unavailable'
-	[ "$current_materialization_identity" = \
-		"$materialization_root_identity" ] ||
-		die 'materialization root identity changed'
-	[ -d "$materialization_root" ] &&
-		[ ! -L "$materialization_root" ] ||
-		die 'materialization root identity changed'
-	awk -v target="$materialization_root" '
-		$5 == target { matches++ }
-		END { exit matches == 1 ? 0 : 1 }
-	' /proc/self/mountinfo ||
-		die 'materialization root mount changed'
-}
-
-prepare_locked_repositories() {
-	materialized_bootstrap=$1
-	materialized_target=$2
-	inputs_root=$materialized_bootstrap/var/lib/ajo-inputs
-	mkdir -p \
-		"$inputs_root/keys" \
-		"$inputs_root/main/$ALPINE_ARCH" \
-		"$inputs_root/community/$ALPINE_ARCH"
-
-	apk_key_blob=$(locked_blob_path trust apk)
-	cp "$apk_key_blob" "$inputs_root/keys/$ALPINE_APK_KEY_FILE" ||
-		die 'cannot materialize Alpine APK key'
-	chmod 0444 "$inputs_root/keys/$ALPINE_APK_KEY_FILE"
-	mkdir -p "$materialized_target/etc/apk/keys"
-	for existing_key in "$materialized_target/etc/apk/keys"/*; do
-		[ -e "$existing_key" ] || continue
-		[ -f "$existing_key" ] && [ ! -L "$existing_key" ] ||
-			die 'materialized root contains an unsafe APK key entry'
-		rm -f -- "$existing_key" ||
-			die 'cannot narrow the materialized APK trust set'
-	done
-	cp "$apk_key_blob" \
-		"$materialized_target/etc/apk/keys/$ALPINE_APK_KEY_FILE" ||
-		die 'cannot prepare APK key for package triggers'
-	chmod 0444 \
-		"$materialized_target/etc/apk/keys/$ALPINE_APK_KEY_FILE"
-
-	tab=$(printf '\t')
-	while IFS="$tab" read -r repository_name repository_url \
-		repository_file repository_sha repository_size repository_key
-	do
-		: "$repository_url" "$repository_sha" \
-			"$repository_size" "$repository_key"
-		repository_blob=$(locked_blob_path repository "$repository_name")
-		cp "$repository_blob" \
-			"$inputs_root/$repository_name/$ALPINE_ARCH/$repository_file" ||
-			die 'cannot materialize APK index'
-		chmod 0444 \
-			"$inputs_root/$repository_name/$ALPINE_ARCH/$repository_file"
-	done < "$work_dir/state/repositories.tsv"
-
-	while IFS="$tab" read -r package_repo package_name _package_version \
-		_package_arch package_file _package_url _package_sha _package_size
-	do
-		package_blob=$(locked_blob_path package "$package_repo:$package_name")
-		cp "$package_blob" \
-			"$inputs_root/$package_repo/$ALPINE_ARCH/$package_file" ||
-			die 'cannot materialize Alpine package'
-		chmod 0444 \
-			"$inputs_root/$package_repo/$ALPINE_ARCH/$package_file"
-	done < "$work_dir/state/packages.tsv"
-
-	printf '%s\n' \
-		"file://$inputs_root/main" \
-		"file://$inputs_root/community" \
-		> "$inputs_root/repositories"
-	chmod 0444 "$inputs_root/repositories"
-	# The same mirror named from inside the bootstrap, for the calls that
-	# chroot into it rather than running through its loader.
-	printf '%s\n' \
-		'file:///var/lib/ajo-inputs/main' \
-		'file:///var/lib/ajo-inputs/community' \
-		> "$inputs_root/repositories-chroot"
-	chmod 0444 "$inputs_root/repositories-chroot"
-}
-
-verify_apk_signatures() {
-	materialized_bootstrap=$1
-	: > "$work_dir/apk-verify.log"
-	for repository_name in main community; do
-		chroot "$materialized_bootstrap" /sbin/apk \
-			--keys-dir /var/lib/ajo-inputs/keys \
-			--no-logfile verify \
-			"/var/lib/ajo-inputs/$repository_name/$ALPINE_ARCH/APKINDEX.tar.gz" \
-			>>"$work_dir/apk-verify.log" 2>&1 ||
-			die 'APK index signature is invalid'
-	done
-
-	tab=$(printf '\t')
-	while IFS="$tab" read -r package_repo _package_name _package_version \
-		_package_arch package_file _package_url _package_sha _package_size
-	do
-		chroot "$materialized_bootstrap" /sbin/apk \
-			--keys-dir /var/lib/ajo-inputs/keys \
-			--no-logfile verify \
-			"/var/lib/ajo-inputs/$package_repo/$ALPINE_ARCH/$package_file" \
-			>>"$work_dir/apk-verify.log" 2>&1 ||
-			die 'Alpine package signature is invalid'
-	done < "$work_dir/state/packages.tsv"
-}
-
-read_apk_version() {
-	apk_root=$1
-	apk_version_output=$2
-	if ! chroot "$apk_root" /sbin/apk --version \
-		>"$apk_version_output" 2>&1
-	then
-		return 1
-	fi
-	awk '
-		NR == 1 {
-			if ($1 != "apk-tools" || $2 !~ /,$/)
-				invalid = 1
-			version = $2
-			sub(/,$/, "", version)
-			if (version !~ /^[[:graph:]]+$/)
-				invalid = 1
-			next
+# Extract the verified minirootfs into $bootstrap; no member may leave it.
+extract_base() {
+	tar -tzf "$1" > "$work_dir/base.list" ||
+		die 'cannot inspect Alpine minirootfs'
+	awk -F '/' '
+		/^\// { invalid = 1 }
+		{
+			for (component = 1; component <= NF; component++)
+				if ($component == "..")
+					invalid = 1
 		}
-		{ invalid = 1 }
+		END { exit invalid }
+	' "$work_dir/base.list" ||
+		die 'Alpine minirootfs contains an unsafe path'
+	bootstrap=$work_dir/bootstrap
+	mkdir "$bootstrap" || die 'cannot create the bootstrap root'
+	tar -xzf "$1" -C "$bootstrap" || die 'cannot extract Alpine minirootfs'
+	# Root runs this apk from the host, through the bootstrap's loader.
+	[ -f "$bootstrap/sbin/apk" ] && [ ! -L "$bootstrap/sbin/apk" ] &&
+		[ -x "$bootstrap/sbin/apk" ] ||
+		die 'signed minirootfs does not contain apk'
+}
+
+# Print the version of the one package file the lock pins for a package name.
+locked_version() {
+	awk -F '\t' -v name="$1" '
+		$1 ~ /[.]apk$/ {
+			file = $1
+			sub(/.*\//, "", file)
+			sub(/[.]apk$/, "", file)
+			package = file
+			sub(/-[^-]+-[^-]+$/, "", package)
+			if (package == name) {
+				count++
+				version = substr(file, length(package) + 2)
+			}
+		}
 		END {
-			if (invalid || NR != 1)
+			if (count != 1)
 				exit 1
 			print version
 		}
-	' "$apk_version_output"
+	' "$lock_file"
 }
 
-install_locked_toolchain() {
-	apk_root=$1
-	apk_install_log=$2
-	chroot "$apk_root" /sbin/apk \
+# Bind the lock to inputs.conf and the profile, and pin each root's version.
+# Every name becomes a path under the staged mirror and every digest a cache
+# path, so each row is checked here, before root copies anything. The only key
+# row is the APK key inputs.conf pins: apk trusts every file in the keys dir.
+# The release key row carries the bytes inputs.conf pins.
+check_lock() {
+	lock_problem=$(awk -F '\t' -v base="$base_file" \
+		-v key="keys/$ALPINE_APK_KEY_FILE" -v key_sha="$ALPINE_APK_KEY_SHA256" \
+		-v release_sha="$ALPINE_RELEASE_KEY_SHA256" '
+		function refuse(reason) {
+			problem = reason
+			exit 1
+		}
+		{
+			if (NF != 4 || length($2) != 64 || $2 ~ /[^0-9a-f]/ ||
+				$3 !~ /^[0-9]+$/ || $4 == "")
+				refuse("inputs lock has a malformed row: " NR)
+			path = "/" $1 "/"
+			if (path ~ /\/\// || path ~ /\/[.][.]?\//)
+				refuse("inputs lock names an unsafe path: " $1)
+			if (seen[$1]++)
+				refuse("inputs lock names an input twice: " $1)
+			if ($1 == base)
+				base_found = 1
+			if ($1 ~ /^keys\//) {
+				if ($1 != key || $2 != key_sha)
+					refuse("inputs lock does not pin the reviewed APK key")
+				key_found = 1
+			}
+			if ($1 == "ncopa.asc") {
+				if ($2 != release_sha)
+					refuse("inputs lock does not pin the reviewed release key")
+				release_found = 1
+			}
+		}
+		END {
+			if (problem == "" && !base_found)
+				problem = "inputs lock does not pin " base
+			if (problem == "" && !release_found)
+				problem = "inputs lock does not pin the reviewed release key"
+			if (problem == "" && !key_found)
+				problem = "inputs lock does not pin the reviewed APK key"
+			if (problem != "") {
+				print problem
+				exit 1
+			}
+		}
+	' "$lock_file") || die "$lock_problem"
+	root_constraints=
+	for root_name in $AJO_INPUT_ROOTS; do
+		root_version=$(locked_version "$root_name") ||
+			die "inputs lock does not pin one $root_name package"
+		root_constraints="$root_constraints $root_name=$root_version"
+	done
+}
+
+# Copy every locked input out of the cache, then check the copy, so nothing
+# reads bytes other than the ones whose size and digest matched.
+stage_inputs() {
+	staged=$work_dir/inputs
+	tab=$(printf '\t')
+	while IFS="$tab" read -r name sha size _url || [ -n "$name" ]; do
+		staged_file=$staged/$name
+		mkdir -p "${staged_file%/*}" || die 'cannot stage the locked inputs'
+		# A link or special file could block or fill the work directory.
+		if [ ! -f "$cache_dir/$sha" ] || [ -L "$cache_dir/$sha" ] ||
+			! cp "$cache_dir/$sha" "$staged_file" 2>/dev/null
+		then
+			die "cached input is unavailable: $name"
+		fi
+		[ "$(stat -c '%s' "$staged_file")" = "$size" ] ||
+			die "cached input size does not match the lock: $name"
+		[ "$(sha256_file "$staged_file")" = "$sha" ] ||
+			die "cached input digest does not match the lock: $name"
+	done < "$lock_file"
+}
+
+# Check the minirootfs signature against the release key pinned by fingerprint.
+verify_release_signature() {
+	gpg_home=$work_dir/gnupg
+	mkdir -m 0700 "$gpg_home" || die 'cannot create the GPG work directory'
+	gpg --no-options --no-autostart --batch --homedir "$gpg_home" \
+		--import "$1/ncopa.asc" > "$work_dir/gpg.log" 2>&1 ||
+		die_with_log 'cannot import the Alpine release key' "$work_dir/gpg.log"
+	gpg --no-options --no-autostart --batch --homedir "$gpg_home" \
+		--status-fd 1 --verify "$1/$base_file.asc" "$1/$base_file" \
+		> "$work_dir/gpg.status" 2>> "$work_dir/gpg.log" ||
+		die_with_log 'Alpine minirootfs signature is invalid' "$work_dir/gpg.log"
+	grep -Fq "[GNUPG:] VALIDSIG $ALPINE_RELEASE_KEY_FINGERPRINT " \
+		"$work_dir/gpg.status" ||
+		die 'Alpine minirootfs signature has an unexpected signer'
+}
+
+read_apk_version() {
+	apk_version=$(chroot "$1" /sbin/apk --version) || return 1
+	apk_version=${apk_version#apk-tools }
+	printf '%s\n' "${apk_version%%,*}"
+}
+
+# The minirootfs may carry an older apk-tools than the lock; install with the
+# locked one.
+reproduce_locked_toolchain() {
+	toolchain_version=$(locked_version apk-tools) ||
+		die 'inputs lock does not pin one apk-tools package'
+	bootstrap_version=$(read_apk_version "$bootstrap") ||
+		die 'cannot inspect bootstrap apk-tools'
+	[ "$bootstrap_version" != "$toolchain_version" ] || return 0
+	# The mirror holds exactly the locked packages, so resolving apk-tools
+	# offline reproduces the locked toolchain and its split-out runtime.
+	if ! chroot "$bootstrap" /sbin/apk \
 		--keys-dir /var/lib/ajo-inputs/keys \
 		--no-cache \
 		--no-logfile \
 		--no-network \
 		--repositories-file /var/lib/ajo-inputs/repositories-chroot \
 		add --upgrade apk-tools \
-		>"$apk_install_log" 2>&1
-}
-
-reproduce_locked_toolchain() {
-	materialized_bootstrap=$1
-	tab=$(printf '\t')
-	IFS="$tab" read -r toolchain_name toolchain_version toolchain_arch \
-		toolchain_sha < "$work_dir/state/toolchain.tsv"
-	: "$toolchain_sha"
-	[ "$toolchain_name" = apk-tools ] &&
-		[ "$toolchain_arch" = "$ALPINE_ARCH" ] ||
-		die 'locked APK toolchain is invalid'
-	bootstrap_version=$(
-		read_apk_version "$materialized_bootstrap" \
-			"$work_dir/bootstrap-apk-version.txt"
-	) || die 'cannot inspect bootstrap apk-tools'
-	if [ "$bootstrap_version" = "$toolchain_version" ]; then
-		return 0
-	fi
-
-	# The locked packages are already staged and signature-verified as a local
-	# mirror, and it holds exactly one version of each name: resolving
-	# apk-tools against it can only reproduce the locked toolchain and its
-	# split-out runtime, with no network reachable.
-	awk -F '\t' '$2 == "apk-tools" { matches++ } END { exit matches == 1 ? 0 : 1 }' \
-		"$work_dir/state/packages.tsv" ||
-		die 'locked APK toolchain package is unavailable'
-	if ! install_locked_toolchain \
-		"$materialized_bootstrap" \
-		"$work_dir/apk-toolchain-install.log"
+		> "$work_dir/apk-toolchain.log" 2>&1
 	then
-		die_with_log \
-			'cannot reproduce locked APK toolchain' \
-			"$work_dir/apk-toolchain-install.log"
+		die_with_log 'cannot reproduce locked APK toolchain' \
+			"$work_dir/apk-toolchain.log"
 	fi
-	bootstrap_version=$(
-		read_apk_version "$materialized_bootstrap" \
-			"$work_dir/bootstrap-apk-version.txt"
-	) || die 'cannot inspect reproduced apk-tools'
+	bootstrap_version=$(read_apk_version "$bootstrap") ||
+		die 'cannot inspect reproduced apk-tools'
 	[ "$bootstrap_version" = "$toolchain_version" ] ||
 		die 'reproduced APK toolchain version does not match the lock'
 }
 
-validate_toolchain() {
-	materialized_root=$1
+# Install the locked roots offline into $target, or into a scratch root when
+# only verifying.
+materialize_locked_root() {
+	check_lock
+	stage_inputs
+	verify_release_signature "$staged"
+	extract_base "$staged/$base_file"
+	mirror=$bootstrap/var/lib/ajo-inputs
+	mv "$staged" "$mirror" || die 'cannot place the locked input mirror'
+	printf 'file://%s\n' "$mirror/main" "$mirror/community" \
+		> "$mirror/repositories"
+	# The same mirror named from inside the bootstrap, for chrooted calls.
+	printf 'file:///var/lib/ajo-inputs/%s\n' main community \
+		> "$mirror/repositories-chroot"
+
 	tab=$(printf '\t')
-	IFS="$tab" read -r toolchain_name toolchain_version toolchain_arch \
-		toolchain_sha < "$work_dir/state/toolchain.tsv"
-	[ "$toolchain_name" = apk-tools ] &&
-		[ "$toolchain_arch" = "$ALPINE_ARCH" ] ||
-		die 'locked APK toolchain is invalid'
-	[ "$(sha256_file "$materialized_root/sbin/apk")" = "$toolchain_sha" ] ||
-		die 'APK binary does not match the lock'
-	actual_apk_version=$(
-		read_apk_version "$materialized_root" \
-			"$work_dir/materialized-apk-version.txt"
-	) || die 'cannot inspect APK version'
-	[ "$actual_apk_version" = "$toolchain_version" ] ||
-		die 'APK version does not match the lock'
-	case $actual_apk_version in
-		3.*) ;;
-		*) die 'locked root does not use apk-tools v3' ;;
-	esac
+	set --
+	while IFS="$tab" read -r name _sha _size _url || [ -n "$name" ]; do
+		case $name in
+			*.apk | */APKINDEX.tar.gz)
+				set -- "$@" "/var/lib/ajo-inputs/$name"
+				;;
+		esac
+	done < "$lock_file"
+	chroot "$bootstrap" /sbin/apk --keys-dir /var/lib/ajo-inputs/keys \
+		--no-logfile verify "$@" > "$work_dir/apk-verify.log" 2>&1 ||
+		die_with_log 'Alpine index or package signature is invalid' \
+			"$work_dir/apk-verify.log"
+	reproduce_locked_toolchain
+
+	if [ -z "$target" ]; then
+		target=$bootstrap/var/lib/ajo-target
+		mkdir "$target"
+	fi
+	# Package triggers run with the pinned key already trusted.
+	mkdir -p "$target/etc/apk/keys" ||
+		die 'cannot prepare APK key for package triggers'
+	{
+		cp "$mirror/keys/$ALPINE_APK_KEY_FILE" "$target/etc/apk/keys/" &&
+			chmod 0444 "$target/etc/apk/keys/$ALPINE_APK_KEY_FILE"
+	} || die 'cannot prepare APK key for package triggers'
+	# Root constraints are name=version words derived from the lock.
+	# shellcheck disable=SC2086
+	if ! "$bootstrap/lib/ld-musl-$ALPINE_ARCH.so.1" \
+		--library-path "$bootstrap/lib:$bootstrap/usr/lib" \
+		"$bootstrap/sbin/apk" \
+		--arch "$ALPINE_ARCH" \
+		--keys-dir "$mirror/keys" \
+		--no-cache \
+		--no-logfile \
+		--no-network \
+		--repositories-file "$mirror/repositories" \
+		--root "$target" \
+		add --initdb $root_constraints \
+		> "$work_dir/apk-install.log" 2>&1
+	then
+		die_with_log 'cannot materialize locked Alpine packages' \
+			"$work_dir/apk-install.log"
+	fi
+	narrow_apk_trust
+	check_materialized_root
 }
 
-validate_installed_inventory() {
-	materialized_root=$1
-	apk_packages "$materialized_root/lib/apk/db/installed" \
-		> "$work_dir/installed.tsv" ||
-		die 'cannot inspect installed APK inventory'
-	awk -F '\t' -v arch="$ALPINE_ARCH" '
-		BEGIN { OFS = "\t" }
-		{
-			installed_arch = $4 == "noarch" ? arch : $4
-			print $2, $3, installed_arch
-		}
-	' \
-		"$work_dir/state/packages.tsv" |
-		LC_ALL=C sort > "$work_dir/locked-inventory.tsv"
-	cmp -s "$work_dir/locked-inventory.tsv" "$work_dir/installed.tsv" ||
-		die 'installed APK inventory does not match the lock'
-}
-
-narrow_materialized_apk_trust() {
-	materialized_root=$1
-	materialized_keys=$materialized_root/etc/apk/keys
-	[ -d "$materialized_keys" ] && [ ! -L "$materialized_keys" ] ||
+# alpine-keys installs every Alpine key; the image trusts only the pinned one.
+# Package scripts ran in $target, and root removes files there from the host,
+# so the keys directory must be a real directory and each entry a regular file.
+narrow_apk_trust() {
+	apk_keys=$target/etc/apk/keys
+	[ -d "$apk_keys" ] && [ ! -L "$apk_keys" ] ||
 		die 'materialized APK trust directory is invalid'
-	for materialized_key in "$materialized_keys"/*; do
-		[ -e "$materialized_key" ] || continue
-		[ -f "$materialized_key" ] && [ ! -L "$materialized_key" ] ||
+	for installed_key in "$apk_keys"/* "$apk_keys"/.[!.]* "$apk_keys"/..?*; do
+		[ -e "$installed_key" ] || [ -L "$installed_key" ] || continue
+		[ -f "$installed_key" ] && [ ! -L "$installed_key" ] ||
 			die 'materialized APK trust entry is invalid'
-		[ "$materialized_key" = \
-			"$materialized_keys/$ALPINE_APK_KEY_FILE" ] &&
-			continue
-		rm -f -- "$materialized_key" ||
+		[ "$installed_key" = "$apk_keys/$ALPINE_APK_KEY_FILE" ] ||
+			rm -f -- "$installed_key" ||
 			die 'cannot narrow the materialized APK trust set'
 	done
 }
 
-validate_materialized_root() {
-	materialized_root=$1
-	[ "$(cat "$materialized_root/etc/alpine-release")" = \
-		"$ALPINE_RELEASE" ] ||
+# The package scripts and triggers ran, and the installed set is the lock's.
+check_materialized_root() {
+	[ "$(cat "$target/etc/alpine-release")" = "$ALPINE_RELEASE" ] ||
 		die 'materialized Alpine release is invalid'
-	grep -Fqx "VERSION_ID=$ALPINE_RELEASE" \
-		"$materialized_root/etc/os-release" ||
-		die 'materialized os-release is invalid'
-	grep -Eq '^nginx:[^:]*:[0-9]+:[0-9]+:' \
-		"$materialized_root/etc/passwd" ||
+	grep -Eq '^nginx:[^:]*:[0-9]+:[0-9]+:' "$target/etc/passwd" ||
 		die 'nginx package script did not create its account'
-	[ -f "$materialized_root/boot/initramfs-virt" ] ||
+	[ -f "$target/boot/initramfs-virt" ] ||
 		die 'linux package trigger did not create initramfs'
-	for materialized_service in mdev syslog; do
-		[ -f "$materialized_root/etc/init.d/$materialized_service" ] &&
-			[ -x "$materialized_root/etc/init.d/$materialized_service" ] ||
-			die "materialized $materialized_service service is unavailable"
+	# The guest trusts for updates exactly the APK key inputs.conf pins.
+	apk_keys=$target/etc/apk/keys
+	pinned_key=$apk_keys/$ALPINE_APK_KEY_FILE
+	for installed_key in "$apk_keys"/* "$apk_keys"/.[!.]* "$apk_keys"/..?*; do
+		[ -e "$installed_key" ] || [ -L "$installed_key" ] || continue
+		[ "$installed_key" = "$pinned_key" ] ||
+			die 'materialized APK trust set is not the pinned key'
 	done
-	chroot "$materialized_root" /bin/busybox --list |
-		grep -Fqx flock ||
-		die 'materialized BusyBox does not provide flock'
-	materialized_keys=$materialized_root/etc/apk/keys
-	[ -d "$materialized_keys" ] && [ ! -L "$materialized_keys" ] ||
-		die 'materialized APK trust directory is invalid'
-	materialized_key_count=0
-	for materialized_key in "$materialized_keys"/*; do
-		[ -e "$materialized_key" ] ||
-			die 'materialized APK trust set is empty'
-		[ -f "$materialized_key" ] && [ ! -L "$materialized_key" ] ||
-			die 'materialized APK trust entry is invalid'
-		[ "$materialized_key" = \
-			"$materialized_keys/$ALPINE_APK_KEY_FILE" ] ||
-			die 'materialized APK trust set contains an unexpected key'
-		[ "$(sha256_file "$materialized_key")" = \
-			"$ALPINE_APK_KEY_SHA256" ] ||
-			die 'materialized APK trust key is invalid'
-		materialized_key_count=$((materialized_key_count + 1))
-	done
-	[ "$materialized_key_count" -eq 1 ] ||
-		die 'materialized APK trust set is invalid'
-	validate_toolchain "$materialized_root"
-	validate_installed_inventory "$materialized_root"
-}
-
-materialize_locked_root() {
-	[ "$(id -u)" -eq 0 ] ||
-		die 'root privileges are required to materialize Alpine inputs'
-	materialized_bootstrap=$work_dir/materialized-bootstrap
-	extract_verified_base "$materialized_bootstrap"
-	if [ "$#" -eq 0 ]; then
-		materialized_target=$materialized_bootstrap/var/lib/ajo-target
-		mkdir "$materialized_target"
-	elif [ "$#" -eq 1 ]; then
-		materialized_target=$1
-		verify_materialization_root_identity
-	else
-		die 'invalid materialization target'
-	fi
-	prepare_locked_repositories \
-		"$materialized_bootstrap" \
-		"$materialized_target"
-	verify_apk_signatures "$materialized_bootstrap"
-	reproduce_locked_toolchain "$materialized_bootstrap"
-	validate_toolchain "$materialized_bootstrap"
-	bootstrap_loader=$materialized_bootstrap/lib/ld-musl-x86_64.so.1
-	[ -x "$bootstrap_loader" ] ||
-		die 'signed minirootfs does not contain the musl loader'
-
-	root_constraints=
-	tab=$(printf '\t')
-	while IFS="$tab" read -r root_name root_version; do
-		root_constraints="$root_constraints $root_name=$root_version"
-	done < "$work_dir/state/roots.tsv"
-	[ -n "$root_constraints" ] ||
-		die 'locked package root set is empty'
-	# Root names and versions were parsed from the canonical lock grammar.
-	# shellcheck disable=SC2086
-	if ! "$bootstrap_loader" \
-		--library-path \
-		"$materialized_bootstrap/lib:$materialized_bootstrap/usr/lib" \
-		"$materialized_bootstrap/sbin/apk" \
-		--arch "$ALPINE_ARCH" \
-		--keys-dir "$inputs_root/keys" \
-		--no-cache \
-		--no-logfile \
-		--no-network \
-		--repositories-file "$inputs_root/repositories" \
-		--root "$materialized_target" \
-		add --initdb $root_constraints \
-		>"$work_dir/apk-install.log" 2>&1; then
-		die_with_log \
-			'cannot materialize locked Alpine packages' \
-			"$work_dir/apk-install.log"
-	fi
-	narrow_materialized_apk_trust "$materialized_target"
-	validate_materialized_root "$materialized_target"
-	[ "$#" -eq 0 ] || verify_materialization_root_identity
+	[ -f "$pinned_key" ] && [ ! -L "$pinned_key" ] &&
+		[ "$(sha256_file "$pinned_key")" = "$ALPINE_APK_KEY_SHA256" ] ||
+		die 'materialized APK trust set is not the pinned key'
+	apk_packages "$target/lib/apk/db/installed" \
+		> "$work_dir/installed-packages" ||
+		die 'cannot inspect installed APK inventory'
+	packages_match_lock "$work_dir/installed-packages" "$lock_file" ||
+		die 'installed APK inventory does not match the lock'
 }

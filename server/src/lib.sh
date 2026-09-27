@@ -4,10 +4,10 @@
 # Every command the image build needs on the builder. The snapshot phase hashes
 # each one into the builder identity.
 # shellcheck disable=SC2034
-builder_tools='awk blockdev bzip2 cat chattr chmod chown chroot cmp cp dd du
-e2fsck env find git gpg grep id ln lsattr mkdir mkfs.ext4 mktemp mknod mount mv
-partx qemu-img qemu-nbd readlink rm sfdisk sha256sum sha512sum sleep sort stat
-sync tar timeout umount uname unshare wc'
+builder_tools='awk blockdev bzip2 cat chattr chmod chown chroot cp dd du e2fsck
+env find git gpg grep id ln lsattr mkdir mkfs.ext4 mktemp mknod mount mv partx
+qemu-img qemu-nbd readlink rm sfdisk sha256sum sleep sort stat sync tar timeout
+umount uname unshare wc'
 
 prefix_stream() {
 	prefix=$1
@@ -48,11 +48,6 @@ sha256_file() {
 	printf '%s\n' "${hash_output%% *}"
 }
 
-sha512_file() {
-	hash_output=$(sha512sum "$1") || die "cannot hash ${1##*/}"
-	printf '%s\n' "${hash_output%% *}"
-}
-
 # Print "name version arch" for each package in an APK installed database,
 # sorted; fail on a record without all three.
 apk_packages() {
@@ -80,4 +75,28 @@ apk_packages() {
 		END { exit invalid }
 	' "$1") || return 1
 	printf '%s\n' "$apk_packages_list" | LC_ALL=C sort
+}
+
+# Succeed when an apk_packages listing names exactly the package files
+# ("name-version.apk") an inputs lock pins, each once.
+packages_match_lock() {
+	awk -F '\t' '
+		FILENAME == ARGV[1] {
+			if ($1 ~ /[.]apk$/) {
+				file = $1
+				sub(/.*\//, "", file)
+				locked[file]++
+			}
+			next
+		}
+		{ installed[$1 "-" $2 ".apk"]++ }
+		END {
+			for (file in locked)
+				if (locked[file] != 1 || installed[file] != 1)
+					exit 1
+			for (file in installed)
+				if (!(file in locked))
+					exit 1
+		}
+	' "$2" "$1"
 }

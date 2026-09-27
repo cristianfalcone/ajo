@@ -1,28 +1,61 @@
 #!/bin/sh
-# Resolve, verify or materialize reviewed Alpine inputs.
+# Lock, verify or materialize the reviewed Alpine inputs.
 set -eu
+LC_ALL=C
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
-export PATH
+export LC_ALL PATH
 case $0 in
 	*/*) script_dir=${0%/*} ;;
 	*) script_dir=. ;;
 esac
 script_dir=$(CDPATH='' cd -- "$script_dir" && pwd -P) ||
 	{ printf '[ajo] [error] cannot resolve inputs command directory\n' >&2; exit 1; }
-inputs_modules=$script_dir/inputs
-for source_module in "$script_dir/lib.sh" "$inputs_modules"/common.sh \
-	"$inputs_modules"/cache.sh "$inputs_modules"/format.sh \
-	"$inputs_modules"/root.sh "$inputs_modules"/lock.sh
+# Everything the command reads from its checkout is a regular file in it.
+for source_file in "$script_dir/lib.sh" "$script_dir/inputs/root.sh" \
+	"$script_dir/inputs/lock.sh" "$script_dir/inputs.conf" \
+	"$script_dir/providers/digitalocean.conf" "$script_dir/inputs.lock"
 do
-	if [ ! -f "$source_module" ] || [ -L "$source_module" ] ||
-		[ "$(readlink -f "$source_module")" != "$source_module" ]; then
-		printf '[ajo] [error] invalid source module: %s\n' "$source_module" >&2
+	if [ ! -f "$source_file" ] || [ -L "$source_file" ] ||
+		[ "$(readlink -f "$source_file")" != "$source_file" ]; then
+		printf '[ajo] [error] invalid source file: %s\n' "$source_file" >&2
 		exit 1
 	fi
 done
-# shellcheck source=inputs/common.sh
-. "$inputs_modules/common.sh"
-config_file=$script_dir/inputs.conf
+# shellcheck source=lib.sh
+. "$script_dir/lib.sh"
+# shellcheck source=inputs/root.sh
+. "$script_dir/inputs/root.sh"
+# shellcheck source=inputs/lock.sh
+. "$script_dir/inputs/lock.sh"
+
+show_usage() {
+	printf '%s%s\n' \
+		"$1" 'usage: ./src/inputs.sh lock --cache DIR' \
+		"$1" '       ./src/inputs.sh verify --cache DIR' \
+		"$1" '       ./src/inputs.sh materialize --cache DIR --root DIR' \
+		"$1" '       ./src/inputs.sh --help'
+}
+
+usage_error() {
+	show_usage '[ajo] [error] ' >&2
+	exit 2
+}
+
+work_dir=
+cache_temp=
+lock_temp=
+
+cleanup() {
+	cleanup_status=$?
+	trap - EXIT HUP INT TERM
+	for temporary in "$cache_temp" "$lock_temp"; do
+		[ -z "$temporary" ] || rm -f -- "$temporary" || cleanup_status=1
+	done
+	case $work_dir in
+		/tmp/ajo-inputs.*) rm -rf -- "$work_dir" || cleanup_status=1 ;;
+	esac
+	exit "$cleanup_status"
+}
 
 if [ "$#" -eq 1 ] && [ "$1" = --help ]; then
 	show_usage '[ajo] '
@@ -38,92 +71,84 @@ case $action in
 esac
 
 cache_dir=
-lock_file=$script_dir/inputs.lock
+target=
 while [ "$#" -gt 0 ]; do
-	option=$1
-	shift
-	case $option in
-		--cache)
-			[ "$#" -gt 0 ] && [ -n "$1" ] && [ -z "$cache_dir" ] ||
-				usage_error
-			cache_dir=$1
-			shift
-			;;
-		--root)
-			[ "$#" -gt 0 ] && [ -n "$1" ] &&
-				[ -z "$materialization_root" ] ||
-				usage_error
-			materialization_root=$1
-			shift
-			;;
+	[ "$#" -ge 2 ] && [ -n "$2" ] || usage_error
+	case $1 in
+		--cache) [ -z "$cache_dir" ] || usage_error; cache_dir=$2 ;;
+		--root) [ -z "$target" ] || usage_error; target=$2 ;;
 		*) usage_error ;;
 	esac
+	shift 2
 done
-
-[ -f "$config_file" ] && [ ! -L "$config_file" ] ||
-	die 'inputs configuration is unavailable'
-# shellcheck source=/dev/null
-. "$config_file"
-
-# DigitalOcean is the one image profile; the lock records it as its target.
-# shellcheck disable=SC2034
-input_target=digitalocean
-profile_config=$script_dir/providers/digitalocean.conf
-[ -f "$profile_config" ] && [ ! -L "$profile_config" ] ||
-	die 'provider input configuration is unavailable: src/providers/digitalocean.conf'
-# shellcheck source=/dev/null
-. "$profile_config"
-
 [ -n "$cache_dir" ] || usage_error
 case $action in
-	materialize)
-		[ -n "$materialization_root" ] || usage_error
-		validate_materialization_root_path
-		;;
-	*)
-		[ -z "$materialization_root" ] || usage_error
-		;;
+	materialize) [ -n "$target" ] || usage_error ;;
+	*) [ -z "$target" ] || usage_error ;;
 esac
 
-require awk cat chmod chroot cmp cp gpg grep id mkdir mktemp mv rm \
-	sha256sum sha512sum sort stat tar wc
-validate_cache_dir
-[ "$action" != materialize ] || validate_materialization_root
-validate_config
-prepare_work_dir
-prepare_expected_roots
-
-case $action in
-	verify|materialize)
-		snapshot_lock
-		validate_lock
-		lock_digest=$(sha256_file "$lock_file")
-		verify_cached_blobs
-		verify_release_artifacts
-		if [ "$action" = verify ]; then
-			materialize_locked_root
-			operation=verification
-			completed=verified
-		else
-			materialize_locked_root "$materialization_root"
-			operation=materialization
-			completed=materialized
-		fi
-		if [ ! -f "$canonical_lock_file" ] ||
-			[ -L "$canonical_lock_file" ] ||
-			! cmp -s "$lock_file" "$canonical_lock_file"
-		then
-			die "inputs lock changed during $operation"
-		fi
-		;;
-	lock)
-		require wget
-		wget --version 2>/dev/null |
-			grep -Fq 'GNU Wget' ||
-			die 'GNU Wget is required to lock Alpine inputs'
-		lock_inputs
-		completed=locked
-		;;
+case $cache_dir in
+	/) die 'cache path must not be the filesystem root' ;;
+	/*) ;;
+	*) die 'cache path must be absolute' ;;
 esac
-package_count=$(wc -l < "$work_dir/state/packages.tsv" | awk '{ print $1 }')
+[ -d "$cache_dir" ] &&
+	[ "$(CDPATH='' cd -- "$cache_dir" && pwd -P)" = "$cache_dir" ] ||
+	die 'cache path must be a canonical directory'
+case $target in
+	/) die 'materialization root must not be the filesystem root' ;;
+	*[!A-Za-z0-9_./-]*)
+		die 'materialization root contains unsupported characters' ;;
+	/* | '') ;;
+	*) die 'materialization root must be absolute' ;;
+esac
+if [ -n "$target" ]; then
+	case $target/ in
+		"$cache_dir"/*)
+			die 'materialization root must be outside the input cache' ;;
+	esac
+	case $cache_dir/ in
+		"$target"/*)
+			die 'input cache must be outside the materialization root' ;;
+	esac
+fi
+# Root writes objects and temporaries into the cache: no one else may.
+cache_state=$(stat -c '%u %a' "$cache_dir") || die 'cannot inspect the cache'
+[ "${cache_state% *}" = 0 ] && [ $((0${cache_state#* } & 022)) -eq 0 ] ||
+	die 'cache must be owned by root and not writable by group or others'
+[ "$(id -u)" -eq 0 ] ||
+	die "root privileges are required to $action Alpine inputs"
+[ -z "$target" ] || validate_materialization_root
+
+# shellcheck source=/dev/null
+. "$script_dir/inputs.conf"
+# shellcheck source=/dev/null
+. "$script_dir/providers/digitalocean.conf"
+ALPINE_BRANCH=${ALPINE_RELEASE%.*}
+base_file=alpine-minirootfs-$ALPINE_RELEASE-$ALPINE_ARCH.tar.gz
+lock_file=$script_dir/inputs.lock
+
+require awk cat chmod chroot cp gpg grep mkdir mktemp mv rm sha256sum sort \
+	stat tar
+umask 077
+work_dir=$(mktemp -d /tmp/ajo-inputs.XXXXXX) ||
+	die 'cannot create inputs work directory'
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+if [ "$action" = lock ]; then
+	lock_inputs
+	completed=locked
+else
+	cp "$lock_file" "$work_dir/inputs.lock" || die 'cannot read inputs.lock'
+	lock_file=$work_dir/inputs.lock
+	materialize_locked_root
+	completed=verified
+	[ "$action" = verify ] || completed=materialized
+fi
+lock_digest=$(sha256_file "$lock_file")
+package_count=$(awk -F '\t' '$1 ~ /[.]apk$/ { count++ } END { print count + 0 }' \
+	"$lock_file")
 log "$completed inputs.lock $lock_digest ($package_count packages)"

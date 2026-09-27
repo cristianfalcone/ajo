@@ -27,9 +27,10 @@ artifacts run under ajo-engine in rootless containers.
 
 The reviewed base and trust roots are in [inputs.conf](../src/inputs.conf).
 [The profile](../src/providers/digitalocean.conf) selects direct packages.
-[inputs.lock](../src/inputs.lock) records the signed base, indexes, exact package
-closure and toolchain. Package counts and versions should be read from that
-lock or a built manifest, not copied into prose.
+[inputs.lock](../src/inputs.lock) pins the signed base and its signature, both
+trust keys, the signed indexes and the exact package closure by SHA-256 and
+size. Package counts and versions should be read from that lock or a built
+manifest, not copied into prose.
 
 build.sh loads nothing from the checkout. It refuses a dirty checkout, resolves
 HEAD once to a commit and writes that commit's src blobs, as stored and without
@@ -55,11 +56,8 @@ share the command's validated context; sourcing them does not start an operation
 
 | Module | Responsibility |
 | --- | --- |
-| [inputs/common.sh](../src/inputs/common.sh) | Input context, configuration checks and lifecycle |
-| [inputs/format.sh](../src/inputs/format.sh) | Canonical lock parsing and serialization |
-| [inputs/cache.sh](../src/inputs/cache.sh) | Verified blobs, signatures and base extraction |
-| [inputs/root.sh](../src/inputs/root.sh) | Offline package materialization and installed-state verification |
-| [inputs/lock.sh](../src/inputs/lock.sh) | Networked resolution and lock publication |
+| [inputs/root.sh](../src/inputs/root.sh) | Lock checks, verified staging from the cache, offline materialization and the installed set |
+| [inputs/lock.sh](../src/inputs/lock.sh) | Networked resolution, signature checks and lock publication |
 
 ### Guest programs
 

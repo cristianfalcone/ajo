@@ -77,9 +77,27 @@ doas ./src/inputs.sh lock --cache /var/cache/ajo-inputs
 doas unshare -n ./src/inputs.sh verify --cache /var/cache/ajo-inputs
 ~~~
 
+[inputs.lock](../src/inputs.lock) has one tab-separated row per input:
+`name sha256 size url`. The name is the input's path in the staged mirror, such
+as `main/x86_64/<package>.apk`; the cache holds each file under its SHA-256.
+Each name is a relative path without empty, `.` or `..` components and appears
+once, the only `keys/` row is the APK key inputs.conf pins, because apk
+trusts every file in that directory, and the `ncopa.asc` row carries the release
+key SHA-256 inputs.conf pins.
+
 lock uses the network and changes inputs.lock; use it only for an intentional
-dependency refresh. verify checks the existing cache offline. Both validate
-signatures and the resulting package/toolchain inventory.
+dependency refresh. It checks both keys against their pins in inputs.conf, the
+minirootfs signature against the pinned release key fingerprint and every APK
+index and package signature against the pinned APK key. verify checks the
+existing cache offline: it checks every lock row first, copies each locked input
+out of the cache (a regular file, never a link), checks its size and SHA-256,
+repeats the signature checks and installs the profile roots into a scratch root
+whose package set must equal the lock. Its `/etc/apk/keys` must be a real
+directory of regular files, narrowed to the pinned APK key with its pinned
+SHA-256. materialize does the same into the image root: one exact, empty mount
+outside the cache, owned by root with mode 0700 or 0755, which may hold only a
+root-owned lost+found with mode 0700. Every action refuses a cache that root
+does not own or that group or others can write.
 
 Keep a verified copy of the exact signed repository indexes with the package
 cache and lock before removing a builder. Upstream `APKINDEX.tar.gz` files change
@@ -105,8 +123,8 @@ a private work directory removed on exit.
 
 Guest programs are real shell files and are linted individually. Build tests
 check that the image takes exactly the committed src, refuses a committed
-symlink and installs every src/guest file. Input tests invoke the real lock
-validator. A new guest file gets its row in the install table of
+symlink and installs every src/guest file. Input tests run the real lock, cache
+and toolchain checks. A new guest file gets its row in the install table of
 [digitalocean.sh](../src/providers/digitalocean.sh).
 
 ~~~sh
