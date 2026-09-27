@@ -6,6 +6,11 @@ exec su -s /bin/ash ajo-ops <<'RESUME'
 set -eu
 umask 077
 . /usr/local/libexec/ajo/lib.sh
+. /usr/local/libexec/ajo/app-env
+if ! env_open; then
+	printf '[ajo] [error] restart-apps: private configuration is unavailable\n' >&2
+	exit 1
+fi
 exec 9> /var/lib/ajo-ops/deploy/lock
 flock 9
 /usr/local/libexec/ajo/app-deploy recover
@@ -19,7 +24,7 @@ for restart_app in $restart_apps; do
 	case $restart_app in
 		*.* | admin | host | ops | backup | bkp) ;;
 		*)
-			if ! /usr/local/libexec/ajo/app-env project "$restart_app"; then
+			if ! env_project "$restart_app"; then
 				printf '[ajo] [error] restart-apps: cannot project private configuration for %s\n' "$restart_app" >&2
 				exit 1
 			fi

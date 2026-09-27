@@ -1,7 +1,7 @@
 #!/bin/sh
 # BusyBox awk/sh and generated configuration own the literal dollar expressions.
 # shellcheck disable=SC2016
-# app-launch <app> <image-ref> [--ops | --bkp] [--unverified]
+# app-launch <app> <image-ref> [--ops | --bkp]
 #
 # Runs as the operator (rootless podman state is theirs). Every flag here is
 # a decision with a test somewhere: loopback publish (a bare -p is the open
@@ -16,9 +16,11 @@ export LC_ALL
 
 # shellcheck source=lib.sh
 . /usr/local/libexec/ajo/lib.sh
+# shellcheck source=app-env.sh
+. /usr/local/libexec/ajo/app-env
 
-app=${1:?usage: app-launch <app> <image-ref> [--ops | --bkp] [--unverified]}
-image=${2:?usage: app-launch <app> <image-ref> [--ops | --bkp] [--unverified]}
+app=${1:?usage: app-launch <app> <image-ref> [--ops | --bkp]}
+image=${2:?usage: app-launch <app> <image-ref> [--ops | --bkp]}
 
 app_name "$app" || { printf 'app-launch: refusing an invalid app name\n' >&2; exit 1; }
 case $image in
@@ -28,36 +30,19 @@ case $image in
 		;;
 esac
 
-if [ "$#" -gt 4 ]; then
-	printf 'app-launch: takes one optional capability and verification flag\n' >&2
+if [ "$#" -gt 3 ]; then
+	printf 'app-launch: takes one optional capability flag\n' >&2
 	exit 1
 fi
 
 ops=false
 bkp=false
-verified=true
-for launch_flag in "${3-}" "${4-}"; do
-	case $launch_flag in
-		'') ;;
-		--unverified)
-			[ "$verified" = true ] || { printf 'app-launch: duplicate verification flag\n' >&2; exit 1; }
-			verified=false
-			;;
-		--ops)
-			[ "$ops" = false ] || { printf 'app-launch: duplicate capability flag\n' >&2; exit 1; }
-			ops=true
-			;;
-		--bkp)
-			[ "$bkp" = false ] || { printf 'app-launch: duplicate capability flag\n' >&2; exit 1; }
-			bkp=true
-			;;
-		*) printf 'app-launch: invalid optional flag\n' >&2; exit 1 ;;
-	esac
-done
-if [ "$ops" = true ] && [ "$bkp" = true ]; then
-	printf 'app-launch: capability flags are mutually exclusive\n' >&2
-	exit 1
-fi
+case ${3-} in
+	'') ;;
+	--ops) ops=true ;;
+	--bkp) bkp=true ;;
+	*) printf 'app-launch: invalid optional flag\n' >&2; exit 1 ;;
+esac
 
 ops_mount=
 bkp_mount=
@@ -99,9 +84,12 @@ if [ -e "$env_file" ] || [ -L "$env_file" ]; then
 	env_flag="--env-file $env_file "
 fi
 
-revision=
+# The label ties the container to the recorded environment revision it runs.
 revision_flag=
-if [ "$verified" = true ]; then revision=$(/usr/local/libexec/ajo/app-env revision "$app") || exit 1; fi
+if ! env_open || ! revision=$(env_revision "$app"); then
+	printf 'app-launch: cannot read the private configuration revision for %s\n' "$app" >&2
+	exit 1
+fi
 if [ -n "$revision" ]; then
 	case $revision in *[!0-9a-f]*) exit 1 ;; esac
 	[ "${#revision}" -eq 32 ] || exit 1

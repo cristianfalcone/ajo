@@ -305,7 +305,6 @@ render_acme_authority() {
 # Preserve generated names and exact verified aliases from this host's private
 # registry. A cloned registry never authorizes names under a new host identity.
 discard_foreign_tls() {
-	domain_migrate boot || return 1
 	domain_allowed=$(domain_names) || return 1
 	for domain_site in /etc/nginx/http.d/40-domain-*.conf; do
 		[ -e "$domain_site" ] || { [ ! -L "$domain_site" ] || return 1; continue; }

@@ -189,30 +189,25 @@ alias_hash=$(printf alias.test | sha256sum); alias_hash=${alias_hash%% *}
 product_file=40-domain-$product_hash.conf
 alias_file=40-domain-$alias_hash.conf
 
-# Domain mutation recognizes only closed supervisor journal versions.
+# Domain mutation waits for settled deployments of the current journal schema.
 # Recovery has run before this barrier, but the root reader must still reject a
-# pending/unknown record introduced during the operator-lock handoff.
+# pending, unknown or unreadable record introduced during the lock handoff.
 deploy_journal=$world/var/lib/ajo-ops/deploy/journals/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.json
-jq -n '{schema:"ajo.deploy.journal/v2",id:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",mode:"config",target:"demo",size:0,
-	sha256:"",deadline:1,version:"",previous:"",ops:"",environment:true,cleaned:true,phase:"terminal",state:"succeeded",detail:"ready",generated:1,finished:1}' > "$deploy_journal"
-"$world/lib/app-domain" recover || fail 'closed terminal v2 journal blocked domain recovery'
-jq '.schema = "ajo.deploy.journal/v3" | . + {legacy:false,held:""}' "$deploy_journal" > "$world/v3"
-mv "$world/v3" "$deploy_journal"
-"$world/lib/app-domain" recover || fail 'closed terminal v3 journal blocked domain recovery'
+jq -n '{schema:"ajo.deploy.journal/v3",id:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",mode:"config",target:"demo",size:0,
+	sha256:"",deadline:1,version:"",previous:"",ops:"",previous_ops:"",environment:true,cleaned:true,
+	phase:"terminal",state:"succeeded",detail:"ready",generated:1,finished:1}' > "$deploy_journal"
+"$world/lib/app-domain" recover || fail 'a settled journal blocked domain recovery'
 cp "$deploy_journal" "$world/journal-before"
-jq '.mode = "activate" | .version = "v100" | . + {previous_ops:"--ops"}' "$world/journal-before" > "$deploy_journal"
-"$world/lib/app-domain" recover || fail 'closed terminal activation journal blocked domain recovery'
-cp "$world/journal-before" "$deploy_journal"
-for mutation in '.schema = "ajo.deploy.journal/v4"' '.environment = "true"' '.cleaned = false' '.held = ("demo.ajo-legacy-" + .id) | .legacy = true | .cleaned = false' '.unexpected = true' '.phase = "replacing" | .state = "running"'; do
-	cp "$deploy_journal" "$world/journal-before"
-	jq "$mutation" "$world/journal-before" > "$deploy_journal"
-	if "$world/lib/app-domain" recover; then fail 'unknown or pending journal passed domain barrier'; fi
-	cp "$world/journal-before" "$deploy_journal"
+for mutation in '.schema = "ajo.deploy.journal/v2"' '.schema = "ajo.deploy.journal/v4"' '.phase = "replacing" | .state = "running"' unreadable; do
+	if [ "$mutation" = unreadable ]; then printf 'not a journal\n' > "$deploy_journal"
+	else jq "$mutation" "$world/journal-before" > "$deploy_journal"; fi
+	if "$world/lib/app-domain" recover 2>/dev/null; then fail 'an unknown, pending or unreadable journal passed the domain barrier'; fi
 done
-jq 'del(.environment,.cleaned,.legacy,.held) | .schema = "ajo.deploy.journal/v1" | .mode = "ssh"' "$deploy_journal" > "$world/v1"
-mv "$world/v1" "$deploy_journal"
-"$world/lib/app-domain" recover || fail 'terminal v1 compatibility was lost'
 rm "$deploy_journal"
+# The registry is a private record: one that does not parse is corruption.
+printf 'not a registry\n' > "$registry"
+if "$world/lib/app-domain" project 2>/dev/null; then fail 'a corrupt domain registry was projected'; fi
+rm "$registry"
 
 # Runtime verification accepts every closed launcher identity, but performs no
 # network probe unless that identity owns a verified custom alias.
@@ -378,19 +373,25 @@ for site in "$world/etc/nginx/http.d/$product_file" "$world/etc/nginx/http.d/20-
 	grep -Fq 'limit_conn ajo_per_ip 256;' "$site" || fail 'App connection policy changed'
 	grep -Fq 'proxy_buffering off;' "$site" || fail 'SSE buffering changed'
 	done
-# Upgrade the old App-named HTTP block without changing ownership or origins.
-legacy=$world/etc/nginx/http.d/40-domain-demo.conf
 current=$world/etc/nginx/http.d/$product_file
-mv "$current" "$legacy"
-cp "$registry" "$work/migration-state.json"
-cp "$origins" "$work/migration-origins.json"
-: > "$world/nginx-fail-once"
-"$world/lib/app-domain" recover && fail 'migration ignored a failed nginx validation'
-[ -s "$legacy" ] && [ ! -e "$current" ] || fail 'migration rollback did not restore the old route'
-if ! cmp "$registry" "$work/migration-state.json" || ! cmp "$origins" "$work/migration-origins.json"; then fail 'migration rollback changed App configuration'; fi
-"$world/lib/app-domain" recover || fail 'old domain route could not migrate'
-[ ! -e "$legacy" ] && [ -s "$current" ] || fail 'old domain route was not retired after migration'
-if ! cmp "$registry" "$work/migration-state.json" || ! cmp "$origins" "$work/migration-origins.json"; then fail 'migration changed App configuration'; fi
+# A verified name under the host's own would shadow a generated vhost:
+# admission refuses one, and every renderer skips one.
+cp "$registry" "$work/unshadowed.json"
+render_tls() {
+	rm "$world/etc/nginx/http.d/20-tls.conf"
+	if ! "$world/lib/renew-cert" > "$work/renew.log" 2>&1; then
+		# Only the failing neighbour from above may fail the render.
+		if [ "$(grep -c '\[error\]' "$work/renew.log")" != 1 ] || ! grep -Fq 'for failing.panel.test' "$work/renew.log"; then fail "$1"; fi
+	fi
+	grep -Fq 'server_name product.test;' "$world/etc/nginx/http.d/20-tls.conf" || fail "$1"
+}
+jq '.entries += [.entries[0] | .name = "ghost.panel.test"]' "$work/unshadowed.json" > "$registry"
+render_tls 'a shadowing registry entry stopped certificate rendering'
+! grep -Fq 'ghost.panel.test' "$world/etc/nginx/http.d/20-tls.conf" || fail 'a name under the host shadowed its vhosts'
+"$world/lib/app-vhost" demo 8081 product.test > /dev/null 2>&1 || fail 'a shadowing registry entry entered the allowed origins'
+"$world/lib/app-vhost" demo 8081 ghost.panel.test > /dev/null 2>&1 && fail 'a name under the host received an alias vhost'
+cp "$work/unshadowed.json" "$registry"
+render_tls 'certificate rendering did not recover'
 # Several names share one App while each keeps its route, proof and certificate.
 rm "$world/txt-owner-case"
 request alias-add add demo alias.test || fail 'second custom name refused'
@@ -486,6 +487,11 @@ cp "$origins" "$work/origins-active.json"
 request blocked remove demo product.test && fail 'new mutation bypassed incomplete undo'
 [ ! -e "$world/var/lib/ajo-ops/domains/results/blocked.json" ] || fail 'uncertain undo fabricated a new result'
 rm "$world/nginx-fail"
+undo=$world/var/lib/ajo-domains/transaction/meta.json
+cp "$undo" "$work/undo.json"
+printf 'not an undo record\n' > "$undo"
+"$world/lib/app-domain" recover 2>/dev/null && fail 'a corrupt undo record was recovered'
+cp "$work/undo.json" "$undo"
 "$world/lib/app-domain" recover || fail 'interrupted transaction was not recovered'
 result interrupted interrupted recovered
 if ! cmp "$registry" "$work/active.json" || ! cmp "$world/etc/nginx/http.d/$product_file" "$work/http.conf" ||
@@ -497,8 +503,6 @@ awk '/^discard_foreign_tls\(\) \{/ { copy = 1 } copy { print } copy && /^\}/ { e
 sed -e "s|/var/lib/|$world/var/lib/|g" -e "s|/etc/|$world/etc/|g" \
 	-e "s|/bin/busybox|$world/bin/busybox|g" "$work/discard.source" > "$work/discard.sh"
 printf 'foreign material\n' > "$world/etc/ssl/ajo/foreign.test.key"
-# A reboot of an upgraded host performs the same conversion before cleanup.
-mv "$current" "$legacy"
 (
 	# shellcheck source=/dev/null
 	. "$world/lib/lib.sh"
@@ -509,7 +513,7 @@ mv "$current" "$legacy"
 	applied_hostname=panel.test
 	domain_lock && domain_recover boot && domain_load && discard_foreign_tls
 ) || fail 'boot cleanup failed'
-[ -f "$current" ] && [ ! -e "$legacy" ] && [ -f "$world/etc/ssl/ajo/product.test.key" ] || fail 'boot did not preserve and migrate a registered alias'
+[ -f "$current" ] && [ -f "$world/etc/ssl/ajo/product.test.key" ] || fail 'boot did not preserve a registered alias'
 [ ! -e "$world/etc/ssl/ajo/foreign.test.key" ] || fail 'boot preserved a foreign key'
 printf 'clone.test\n' > "$world/etc/hostname"
 (

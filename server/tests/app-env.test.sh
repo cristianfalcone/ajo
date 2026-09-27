@@ -1,6 +1,7 @@
 #!/bin/sh
-# Real private-file helper with a local Podman/uid boundary. The VM smoke owns
-# real rootless UID mapping and the App's exact runtime environment values.
+# The real private-file functions, sourced as the lifecycle programs source
+# them, with a local Podman/uid boundary. The VM smoke owns real rootless UID
+# mapping and the App's exact runtime environment values.
 # shellcheck source=lib.sh
 . "$(dirname -- "$0")/lib.sh"
 subject=$root/src/guest/app-env.sh
@@ -61,10 +62,15 @@ new_case() {
 		"$world/var/lib/ajo-env" "$world/var/lib/ajo-ops/config/private" \
 		"$world/var/lib/ajo-ops/config/requests" "$world/var/lib/ajo-ops/config/views" "$world/var/lib/ajo-ops/config/results"
 	for command in id date stat sync jq podman; do ln -s "$work/mock" "$world/bin/$command"; done
-	sed -e "s|/var/lib/ajo-|$world/var/lib/ajo-|g" -e "s|/usr/local/libexec/ajo|$world/lib|g" \
-		"$subject" > "$world/helper"
-	cp "$root/src/guest/lib.sh" "$world/lib/lib.sh"
-	chmod 0755 "$world/helper"
+	sed -e "s|/var/lib/ajo-|$world/var/lib/ajo-|g" "$subject" > "$world/lib/app-env"
+	# One call per process, as each lifecycle program makes them.
+	cat > "$world/helper" <<'HELPER'
+. "$AJO_ENV_WORLD/lib/app-env"
+env_open || exit 1
+verb=$1
+shift
+"env_$verb" "$@"
+HELPER
 	AJO_ENV_WORLD=$world
 	export AJO_ENV_WORLD
 	env=$world/var/lib/ajo-env/demo.env
@@ -107,7 +113,7 @@ changes; request
 invoke prepare "$ID" demo config
 success 'literal request rejected'
 cmp -s "$env" "$world/original.env" || fail 'prepare modified environment'
-invoke install "$ID" demo
+invoke install "$ID" demo config
 success 'candidate install failed'
 jq -jr '.set[] | .name + "=" + .value + "\n"' "$world/changes.json" > "$world/expected-set.env"
 # Compare actual lines through JSON, so diagnostics never show a differing value.
@@ -231,7 +237,7 @@ new_case absent
 rm "$env"
 invoke prepare "$ID" demo deploy
 success 'absent deployment configuration rejected'
-invoke install "$ID" demo
+invoke install "$ID" demo deploy
 success 'absent candidate install failed'
 [ ! -e "$env" ] || fail 'absence became an empty file'
 invoke restore "$ID" demo
@@ -240,7 +246,7 @@ success 'absent snapshot restore failed'
 invoke discard "$ID" demo
 invoke project demo; changes; request
 invoke prepare "$ID" demo config; success 'new configuration against absent env failed'
-invoke install "$ID" demo; success 'new configuration install failed'
+invoke install "$ID" demo config; success 'new configuration install failed'
 [ -f "$env" ] || fail 'candidate file absent'
 invoke restore "$ID" demo; success 'new configuration rollback failed'
 [ ! -e "$env" ] || fail 'new configuration rollback did not restore absence'
@@ -253,28 +259,33 @@ cp "$world/label" "$world/managed-label"
 printf 'SSH_EDIT=desired\n' >> "$env"
 cp "$env" "$world/desired.env"
 invoke prepare "$ID" demo deploy
-failure 'labeled App without applied snapshot was accepted as legacy'
+failure 'labeled App without its applied snapshot was accepted'
 cmp -s "$env" "$world/desired.env" || fail 'managed ambiguity rejection erased desired SSH edit'
 cmp -s "$world/label" "$world/managed-label" || fail 'managed ambiguity rejection changed applied label'
 
-new_case legacy_bootstrap
+# Every launch labels its container, so an unlabeled one never counts as
+# matching any configuration.
+new_case unlabeled
 : > "$world/container"
-invoke prepare "$ID" demo deploy; success 'unlabeled legacy App could not prepare bootstrap'
-invoke legacy "$ID" demo; success 'legacy snapshot flag unavailable'
-[ "$(cat "$world/out")" = true ] || fail 'unlabeled existing App was not marked legacy'
-invoke install "$ID" demo; success 'legacy candidate install failed'
-invoke revision demo; success 'legacy candidate revision unavailable'; cp "$world/out" "$world/label"
-invoke verify "$ID" demo; success 'legacy candidate verification failed'
-invoke applied "$ID" demo; success 'verified legacy bootstrap did not seed applied state'
-[ -f "$world/var/lib/ajo-ops/config/private/demo.applied.env" ] &&
-	[ -f "$world/var/lib/ajo-ops/config/private/demo.applied.json" ] || fail 'legacy applied pair missing'
-invoke project demo; success 'legacy projection failed after bootstrap'
-jq -e '.applied == true' "$view" >/dev/null || fail 'verified bootstrap remained unapplied'
+invoke project demo; success 'unlabeled setup projection failed'
+jq -e '.applied == false' "$view" >/dev/null || fail 'an unlabeled container appears to run the configuration'
+invoke prepare "$ID" demo deploy
+failure 'an unlabeled existing container was accepted'
+cmp -s "$env" "$world/original.env" || fail 'unlabeled refusal changed the environment'
+
+# A private record that does not parse is corruption, never a fresh start.
+new_case corrupt_record
+invoke project demo; success 'corrupt record setup projection failed'
+printf 'not a record\n' > "$metadata"
+invoke prepare "$ID" demo deploy
+failure 'a corrupt private record was accepted'
+invoke revision demo
+failure 'a corrupt private record labeled a launch'
 
 new_case restore_barrier
 invoke project demo; changes; request
 invoke prepare "$ID" demo config; success 'prepare failed'
-invoke install "$ID" demo; success 'install failed'
+invoke install "$ID" demo config; success 'install failed'
 : > "$world/fail-env-sync"
 invoke restore "$ID" demo
 failure 'failed restore directory barrier was accepted'
@@ -289,7 +300,7 @@ invoke project demo; changes; request
 invoke prepare "$ID" demo config; success 'prepare failed'
 printf 'EXTERNAL=changed\n' > "$env"
 cp "$env" "$world/external.env"
-invoke install "$ID" demo
+invoke install "$ID" demo config
 failure 'changed authoritative env silently overwritten'
 cmp -s "$env" "$world/external.env" || fail 'failed install overwrote external edit'
 invoke project demo
@@ -311,34 +322,18 @@ invoke prepare "$ID" demo deploy
 success 'desired SSH edit could not use the applied rollback pair'
 cmp -s "$staged/before.env" "$world/original.env" || fail 'rollback snapshot used desired bytes'
 cmp -s "$staged/candidate.env" "$world/desired.env" || fail 'deployment candidate lost desired SSH bytes'
-invoke check "$ID" demo; success 'desired deploy candidate failed the supervisor precheck'
+invoke check "$ID" demo deploy; success 'desired deploy candidate failed the supervisor precheck'
 printf 'LATE_EDIT=must-not-be-overwritten\n' >> "$env"
-invoke install "$ID" demo; failure 'late SSH edit after deploy precheck was overwritten'
+invoke install "$ID" demo deploy; failure 'late SSH edit after deploy precheck was overwritten'
 cp "$world/desired.env" "$env"
-invoke check "$ID" demo; success 'restored desired deploy candidate failed precheck'
+invoke check "$ID" demo deploy; success 'restored desired deploy candidate failed precheck'
 desired_identity=$(stat -c %d:%i:%Y:%Z "$env")
-invoke install "$ID" demo; success 'desired candidate install failed'
+invoke install "$ID" demo deploy; success 'desired candidate install failed'
 [ "$(stat -c %d:%i:%Y:%Z "$env")" = "$desired_identity" ] || fail 'deploy install rewrote an unchanged desired candidate'
 cmp -s "$env" "$world/desired.env" || fail 'deploy install changed desired candidate bytes'
 invoke restore "$ID" demo; success 'applied rollback restore failed'
 cmp -s "$env" "$world/original.env" || fail 'rollback did not restore applied bytes'
 invoke restored "$ID" demo; success 'restored applied label was rejected'
-new_case activate_unverified
-invoke project demo; invoke revision demo; cp "$world/out" "$world/label"; : > "$world/container"
-invoke prepare "$ID" demo deploy; success 'activate setup prepare failed'
-invoke verify "$ID" demo; success 'activate setup verify failed'
-invoke applied "$ID" demo; success 'activate setup applied commit failed'
-invoke discard "$ID" demo; success 'activate setup cleanup failed'
-printf 'SSH_EDIT=pending-before-activate\n' >> "$env"
-invoke project demo; success 'pending activation projection failed'
-rm "$world/label"
-invoke project demo; success 'unverified activation projection failed'
-jq -e '.applied == false' "$view" >/dev/null || fail 'unverified activation promoted pending configuration'
-invoke prepare "$ID" demo deploy; success 'post-activate deployment could not bootstrap safely'
-invoke legacy "$ID" demo; success 'post-activate bootstrap flag unavailable'
-[ "$(cat "$world/out")" = true ] || fail 'unverified activation became rollback authority'
-invoke discard "$ID" demo; success 'post-activate bootstrap cleanup failed'
-
 new_case orphan
 invoke project demo; changes; request
 # The sweep never reads values. A journal reserves its source even after expiry.

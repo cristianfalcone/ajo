@@ -14,16 +14,17 @@ lib=/usr/local/libexec/ajo
 durability_failed=
 environment=false
 cleaned=false
-journal_schema=ajo.deploy.journal/v3
 
 # shellcheck source=lib.sh
 . "$lib/lib.sh"
+# shellcheck source=app-env.sh
+. "$lib/app-env"
 
 fail() { printf 'app-deploy: %s\n' "$*" >&2; exit 1; }
 number() { case $1 in '' | *[!0-9]* | 0*) return 1 ;; esac; [ "${#1}" -le 12 ]; }
 hex() { case $1 in '' | *[!0-9a-f]*) return 1 ;; esac; [ "${#1}" -eq "$2" ]; }
 now() { date -u +%s; }
-[ "$(id -u)" = 1000 ] || fail 'requires the operator uid'
+env_open || fail 'requires the operator uid and private configuration'
 for directory in "$base" "$journals" "$results"; do
 	[ -d "$directory" ] && [ ! -L "$directory" ] || fail 'private state is unavailable'
 done
@@ -46,13 +47,11 @@ save() {
 		--arg version "$version" --arg previous "$previous" --arg ops "$ops" --arg previous_ops "$previous_ops" \
 		--arg phase "$phase" --arg state "$state" --arg detail "$detail" \
 		--argjson generated "$stamp" --argjson finished "$finished" --argjson environment "$environment" \
-		--arg schema "$journal_schema" --argjson cleaned "$cleaned" --argjson legacy "$legacy" --arg held "$held" \
-		'{schema:$schema,id:$id,mode:$mode,target:$target,size:$size,
+		--argjson cleaned "$cleaned" \
+		'{schema:"ajo.deploy.journal/v3",id:$id,mode:$mode,target:$target,size:$size,
 		sha256:$sha256,deadline:$deadline,version:$version,previous:$previous,ops:$ops,
-		phase:$phase,state:$state,detail:$detail,generated:$generated,finished:$finished}
-		| if $schema == "ajo.deploy.journal/v2" then . + {environment:$environment,cleaned:$cleaned}
-		elif $schema == "ajo.deploy.journal/v3" then . + {environment:$environment,cleaned:$cleaned,legacy:$legacy,held:$held,previous_ops:$previous_ops}
-		else . end' > "$new" ||
+		previous_ops:$previous_ops,phase:$phase,state:$state,detail:$detail,
+		generated:$generated,finished:$finished,environment:$environment,cleaned:$cleaned}' > "$new" ||
 		! sync -f "$new" || ! mv -f "$new" "$journals/$id.json" || ! sync -f "$journals"
 	then
 		durability_failed=yes
@@ -62,7 +61,7 @@ save() {
 }
 
 report() {
-	if [ "$mode" = config ]; then "$lib/app-env" publish "$id" "$app"; return; fi
+	if [ "$mode" = config ]; then env_publish "$id" "$app"; return; fi
 	[ "$mode" = upload ] || return 0
 	new=$(mktemp "$results/.new.XXXXXX") || return 1
 	if ! printf 'schema\tajo.deploy.result/v1\nid\t%s\ntarget\t%s\nsize\t%s\nsha256\t%s\ndeadline\t%s\ngenerated\t%s\nstate\t%s\ndetail\t%s\nversion\t%s\nfinished\t%s\n' \
@@ -75,59 +74,18 @@ report() {
 	fi
 }
 
+# One read per journal. Only the current schema is understood, and a journal
+# that does not parse is corruption. The unit separator keeps empty fields,
+# which a tab, being IFS white space, would merge.
 read_journal() {
-	journal=$1
-	[ -f "$journal" ] && [ ! -L "$journal" ] && [ "$(stat -c %s "$journal")" -le 8192 ] || return 1
-	jq -e 'type == "object" and
-		(if .schema == "ajo.deploy.journal/v1" then
-			keys == ["deadline","detail","finished","generated","id","mode","ops","phase","previous","schema","sha256","size","state","target","version"] and
-			(.mode == "upload" or .mode == "ssh")
-		elif .schema == "ajo.deploy.journal/v2" then
-			keys == ["cleaned","deadline","detail","environment","finished","generated","id","mode","ops","phase","previous","schema","sha256","size","state","target","version"] and
-			(.environment | type == "boolean") and (.cleaned | type == "boolean") and
-			(if .state == "running" then .cleaned == false else true end) and
-			(.mode == "upload" or .mode == "ssh" or .mode == "config") and
-			(if .phase == "replacing" or .phase == "ready" then .environment == true else true end)
-		elif .schema == "ajo.deploy.journal/v3" then
-			keys - ["previous_ops"] == ["cleaned","deadline","detail","environment","finished","generated","held","id","legacy","mode","ops","phase","previous","schema","sha256","size","state","target","version"] and
-			(.environment | type == "boolean") and (.cleaned | type == "boolean") and (.legacy | type == "boolean") and
-			((.previous_ops // "") == "" or .previous_ops == "--ops") and
-			(.held | type == "string" and test("^$|^[a-z0-9.-]+[.]ajo-legacy-[0-9a-f]{32}$")) and
-			(.held == "" or .held == (.target + ".ajo-legacy-" + .id)) and
-			(if .legacy then .environment == true else .held == "" end) and
-			(if .state == "running" then .cleaned == false else true end) and
-			(.mode == "upload" or .mode == "ssh" or .mode == "config" or .mode == "activate") and
-			(if .phase == "replacing" or .phase == "ready" then .environment == true else true end)
-		else false end)
-		and (.id | type == "string" and test("^[0-9a-f]{32}$"))
-		and (.target | type == "string" and test("^[a-z0-9][a-z0-9.-]*$"))
-		and (if .mode == "config" or .mode == "activate" then .size == 0 and .sha256 == "" and .ops == "" and
-			(.version == "") == (.mode == "config")
-			else (.size | type == "number" and . >= 1 and floor == .) and
-			(.sha256 | type == "string" and test("^[0-9a-f]{64}$")) end)
-		and (.deadline | type == "number" and . >= 0 and floor == .)
-		and (.version | type == "string" and test("^$|^v[1-9][0-9]{0,11}$"))
-		and (.previous | type == "string" and test("^$|^(sha256:)?[0-9a-f]{64}$"))
-		and (.ops == "" or .ops == "--ops")
-		and (.phase == "prepared" or .phase == "replacing" or .phase == "ready" or .phase == "terminal")
-		and (.state == "running" or .state == "succeeded" or .state == "failed" or .state == "refused" or .state == "interrupted")
-		and (.detail | type == "string" and test("^[a-z][a-z0-9_]{0,79}$"))
-		and (.generated | type == "number" and . > 0 and floor == .)
-		and (.finished | type == "number" and . >= 0 and floor == .)
-		and (if .state == "running" then .finished == 0 and .phase != "terminal" else .finished > 0 and .phase == "terminal" end)
-		and (if .mode == "upload" then .ops == "" and .size <= 134217728 and .deadline > 0 else true end)' \
-		"$journal" >/dev/null || return 1
-	journal_schema=$(jq -r .schema "$journal"); environment=$(jq -r '.environment // false' "$journal"); cleaned=$(jq -r '.cleaned // false' "$journal")
-	legacy=$(jq -r '.legacy // false' "$journal"); held=$(jq -r '.held // ""' "$journal")
-	previous_ops=$(jq -r '.previous_ops // ""' "$journal")
-	id=$(jq -r .id "$journal"); mode=$(jq -r .mode "$journal")
-	app=$(jq -r .target "$journal"); size=$(jq -r .size "$journal")
-	digest=$(jq -r .sha256 "$journal"); deadline=$(jq -r .deadline "$journal")
-	version=$(jq -r .version "$journal"); previous=$(jq -r .previous "$journal")
-	ops=$(jq -r .ops "$journal"); phase=$(jq -r .phase "$journal")
-	state=$(jq -r .state "$journal"); detail=$(jq -r .detail "$journal")
-	finished=$(jq -r .finished "$journal")
-	[ "$journal" = "$journals/$id.json" ] && app_admissible "$app"
+	fields=$(jq -r 'select(.schema == "ajo.deploy.journal/v3") | [.id, .mode, .target, .size, .sha256,
+		.deadline, .version, .previous, .ops, .previous_ops, .phase, .state, .detail, .finished,
+		.environment, .cleaned] | join("\u001f")' "$1") && [ -n "$fields" ] || return 1
+	IFS=$(printf '\037') read -r id mode app size digest deadline version previous ops previous_ops \
+		phase state detail finished environment cleaned <<AJO_JOURNAL || return 1
+$fields
+AJO_JOURNAL
+	[ "$1" = "$journals/$id.json" ] && app_admissible "$app"
 }
 
 answers() {
@@ -147,44 +105,7 @@ launch() {
 	# shellcheck disable=SC2086
 	timeout 120 "$lib/app-launch" "$app" "$1" $2 9>&-
 }
-rollback_legacy() {
-	app_exists=0; held_exists=0; resume_legacy=
-	podman container exists "$app" 9>&- || app_exists=$?
-	podman container exists "$held" 9>&- || held_exists=$?
-	case $app_exists:$held_exists in
-		0:1)
-			observed=$(podman inspect --format '{{index .Config.Labels "io.ajo.config-revision"}}' "$app" 9>&- 2>/dev/null) || return 1
-			desired=$("$lib/app-env" revision "$app") || return 1
-			hex "$desired" 32 || { detail=rollback_legacy_missing; return 1; }
-			[ "$observed" != "$desired" ] || { detail=rollback_legacy_missing; return 1; }
-			running=$(podman inspect --format '{{.State.Running}}' "$app" 9>&-) ||
-				{ detail=rollback_state_unreadable; return 1; }
-			case $running in
-				true) ;;
-				false) resume_legacy=yes ;;
-				*) detail=rollback_state_unreadable; return 1 ;;
-			esac
-			;;
-		0:0) timeout 60 podman rm -f "$app" 9>&- || { detail=rollback_remove_failed; return 1; } ;;
-		1:0) ;;
-		*) detail=rollback_state_unreadable; return 1 ;;
-	esac
-	if [ "$held_exists" -eq 0 ]; then
-		podman rename "$held" "$app" 9>&- || { detail=rollback_legacy_rename_failed; return 1; }
-		resume_legacy=yes
-	fi
-	if [ -n "$resume_legacy" ] &&
-		! timeout 120 "$lib/app-resume" "$app" 9>&- >/dev/null
-	then
-		detail=rollback_legacy_start_failed
-		return 1
-	fi
-	if ! port=$(port_of "$app") || ! answers 15; then detail=rollback_failed; return 1; fi
-	held=
-	detail=legacy_restored
-}
 rollback() {
-	if [ "$legacy" = true ]; then rollback_legacy; return; fi
 	exists=0
 	podman container exists "$app" 9>&- || exists=$?
 	case $exists in
@@ -199,7 +120,7 @@ rollback() {
 	esac
 	# Never recreate the previous image against candidate configuration, even
 	# when an earlier restore renamed the file but failed its directory sync.
-	if [ "$environment" = true ] && ! "$lib/app-env" restore "$id" "$app"; then
+	if [ "$environment" = true ] && ! env_restore "$id" "$app"; then
 		detail=rollback_environment_failed
 		return 1
 	fi
@@ -208,7 +129,7 @@ rollback() {
 			detail=rollback_failed
 			return 1
 		fi
-		if [ "$environment" = true ] && ! "$lib/app-env" restored "$id" "$app"; then
+		if [ "$environment" = true ] && ! env_restored "$id" "$app"; then
 			detail=rollback_environment_mismatch
 			return 1
 		fi
@@ -220,36 +141,25 @@ rollback() {
 terminal() {
 	state=$1; detail=$2
 	if [ "$state" = succeeded ] && [ "$detail" = ready ] && [ "$environment" = true ]; then
-		"$lib/app-env" applied "$id" "$app" || return 1
+		env_applied "$id" "$app" || return 1
 	fi
 	phase=terminal; finished=$(now)
 	save || return 1
 	# A failed receipt publication cannot undo an already durable terminal state.
 	active=
-	if [ "$environment" = true ]; then "$lib/app-env" project "$app" || return 1; fi
+	if [ "$environment" = true ]; then env_project "$app" || return 1; fi
 	report && retire
 }
 retire() {
-	# A verified legacy bootstrap keeps the opaque previous container only until
-	# the ready checkpoint is durable. Missing means an interrupted cleanup may resume.
-	if [ -n "$held" ]; then
-		held_exists=0; podman container exists "$held" 9>&- || held_exists=$?
-		case $held_exists in
-			0) timeout 60 podman rm -f "$held" 9>&- || return 1 ;;
-			1) ;;
-			*) return 1 ;;
-		esac
-		held=
-	fi
 	# The journal owns this ID until both its receipt and private cleanup land.
-	if { [ "$journal_schema" = ajo.deploy.journal/v2 ] || [ "$journal_schema" = ajo.deploy.journal/v3 ]; } && [ "$cleaned" = false ]; then
-		"$lib/app-env" discard "$id" "$app" || return 1
+	if [ "$cleaned" = false ]; then
+		env_discard "$id" "$app" || return 1
 		cleaned=true
 		save || return 1
 	fi
 }
 recover() {
-	"$lib/app-env" sweep || return 1
+	env_sweep || return 1
 	for journal in "$journals"/*.json; do
 		[ -e "$journal" ] || continue
 		read_journal "$journal" || fail 'invalid deployment journal'
@@ -267,7 +177,7 @@ recover() {
 				*) return 1 ;;
 			esac
 		else
-			if [ "$environment" = true ] && [ "$cleaned" = false ]; then "$lib/app-env" project "$app" || return 1; fi
+			if [ "$environment" = true ] && [ "$cleaned" = false ]; then env_project "$app" || return 1; fi
 			report && retire || return 1
 		fi
 		retention=3600
@@ -289,8 +199,7 @@ recover || fail 'cannot reconcile deployment journals'
 mode=${1-}; id=${2-}; app=${3-}
 if ! hex "$id" 32 || ! app_admissible "$app"; then fail 'invalid request identity'; fi
 ops=; previous=; previous_ops=; version=; phase=prepared; state=running; detail=accepted; finished=0
-legacy=false; held=
-environment=false; cleaned=false; journal_schema=ajo.deploy.journal/v3
+environment=false; cleaned=false
 case $mode in
 	config)
 		[ "$#" -eq 3 ] || fail 'invalid config arity'
@@ -479,12 +388,9 @@ elif [ "$mode" != config ]; then
 fi
 env_kind=deploy
 [ "$mode" != config ] || env_kind=config
-"$lib/app-env" prepare "$id" "$app" "$env_kind" || refuse configuration_invalid
+env_prepare "$id" "$app" "$env_kind" || refuse configuration_invalid
 environment=true
-legacy=$("$lib/app-env" legacy "$id" "$app") || refuse configuration_invalid
-[ "$legacy" = true ] || [ "$legacy" = false ] || refuse configuration_invalid
-[ "$legacy" != true ] || held="$app.ajo-legacy-$id"
-if [ "$mode" = config ]; then deadline=$("$lib/app-env" deadline "$id" "$app") || refuse configuration_invalid; fi
+[ "$mode" != config ] || deadline=$env_deadline
 if ! save || ! report; then fail 'cannot record previous image'; fi
 if [ "$mode" = upload ]; then
 	# The importer is a child; its supervisor remains outside the bounded group.
@@ -524,24 +430,17 @@ if [ "$mode" != config ]; then
 	mkdir -p "/var/lib/ajo-logs/$app" || finish failed logs_prepare_failed
 	podman unshare sh -c "chgrp 1000 '/var/lib/ajo-logs/$app' && chmod 2755 '/var/lib/ajo-logs/$app'" 9>&- || finish failed logs_prepare_failed
 fi
-"$lib/app-env" check "$id" "$app" || refuse configuration_changed
+env_check "$id" "$app" "$env_kind" || refuse configuration_changed
 phase=replacing
 if ! save || ! report; then fail 'cannot record replacement boundary'; fi
 replace_started=yes
-"$lib/app-env" install "$id" "$app" || failed_replacement
-if [ -n "$previous" ]; then
-	if [ "$legacy" = true ]; then
-		podman rename "$app" "$held" 9>&- || failed_replacement
-		timeout 60 podman stop "$held" 9>&- >/dev/null || failed_replacement
-	elif ! timeout 60 podman rm -f "$app" 9>&-; then
-		failed_replacement
-	fi
-fi
+env_install "$id" "$app" "$env_kind" || failed_replacement
+if [ -n "$previous" ] && ! timeout 60 podman rm -f "$app" 9>&-; then failed_replacement; fi
 candidate=localhost/$app:$version
 [ "$mode" != config ] || candidate=$previous
 if ! launch "$candidate" "$ops" || ! answers 30 ||
 	! doas "$lib/app-domain" verify "$app" 9>&- >/dev/null ||
-	! "$lib/app-env" verify "$id" "$app"; then
+	! env_verify "$id" "$app"; then
 	failed_replacement
 fi
 if [ "$mode" = config ]; then

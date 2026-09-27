@@ -32,19 +32,22 @@ case $cmd in
 		case $1 in demo | other) ;; *) exit 97 ;; esac
 		printf '%s\n' "$1" >> "$world/resumed"
 		;;
-	app-env)
-		[ "$1" = project ] || exit 97
-		case $2 in demo | other) ;; *) exit 97 ;; esac
-		[ "$(readlink /proc/self/fd/9)" = "$world/state/lock" ] || exit 97
-		[ -f "$world/recovered" ] || exit 97
-		printf '%s\n' "$2" >> "$world/projected"
-		;;
 	*) exit 97 ;;
 esac
 MOCK
 chmod 0755 "$work/mock"
 for command in su podman; do ln -s "$work/mock" "$work/bin/$command"; done
-for command in app-deploy app-resume app-env; do ln -s "$work/mock" "$work/lib/$command"; done
+for command in app-deploy app-resume; do ln -s "$work/mock" "$work/lib/$command"; done
+# The sourced environment functions: projection runs under the held lock.
+cat > "$work/lib/app-env" <<'ENV'
+env_open() { :; }
+env_project() {
+	case $1 in demo | other) ;; *) return 97 ;; esac
+	[ "$(readlink /proc/self/fd/9)" = "$AJO_RESTART_WORLD/state/lock" ] || return 97
+	[ -f "$AJO_RESTART_WORLD/recovered" ] || return 97
+	printf '%s\n' "$1" >> "$AJO_RESTART_WORLD/projected"
+}
+ENV
 sed -e "s|/var/lib/ajo-ops/deploy|$work/state|g" -e "s|/usr/local/libexec/ajo|$work/lib|g" \
 	"$root/src/guest/restart-apps.sh" > "$work/boot"
 cp "$root/src/guest/lib.sh" "$work/lib/lib.sh"

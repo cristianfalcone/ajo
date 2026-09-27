@@ -959,7 +959,8 @@ done
 [ -f "$guest_root/usr/local/libexec/ajo/app-launch" ] && [ -x "$guest_root/usr/local/libexec/ajo/app-launch" ] ||
 	fail 'sealed image app launcher is missing or not executable'
 app_launcher=$work/app-launch
-sed "s|/usr/local/libexec/ajo/lib.sh|$guest_library|" \
+sed -e "s|/usr/local/libexec/ajo/lib.sh|$guest_library|" \
+	-e "s|/usr/local/libexec/ajo/app-env|$guest_root/usr/local/libexec/ajo/app-env|" \
 	"$guest_root/usr/local/libexec/ajo/app-launch" > "$app_launcher"
 chmod 0755 "$app_launcher"
 
@@ -970,8 +971,8 @@ bkp_combined_status=$?
 set -e
 [ "$bkp_combined_status" -eq 1 ] ||
 	fail 'the launcher accepts --bkp together with --ops'
-grep -Fqx 'app-launch: capability flags are mutually exclusive' "$stderr_file" ||
-	fail 'the launcher names the mutually exclusive backup capability'
+grep -Fqx 'app-launch: takes one optional capability flag' "$stderr_file" ||
+	fail 'the launcher does not name its one capability flag'
 
 set +e
 "$app_launcher" demo localhost/demo:v1 --bkp=write-data \

@@ -152,7 +152,7 @@ checks do not establish unattended certificate renewal or a human consumer gate.
 
 The [Secrets screen](../packages/admin/README.md#per-app-secret-replacement) and
 its host protocol passed source, browser, native engine and canonical checks.
-On 2026-09-15, the final image passed real-Podman replacement, legacy rollback,
+On 2026-09-15, the final image passed real-Podman replacement,
 applied-configuration and APP_URL checks, interrupted recovery, retry and reboot.
 The interruption exercise covers one supervisor cut during replacement; it is not
 an exhaustive fault matrix. The accepted admin and website artifacts are now

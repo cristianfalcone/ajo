@@ -2,7 +2,7 @@
 # Private host-domain records and ingress coordination. Sourcing does no I/O;
 # callers source lib.sh first.
 # AWK programs own their literal field expressions.
-# Migration request variables intentionally stay inside its subshell.
+# Recovery's receipt variables intentionally stay inside its subshell.
 # shellcheck disable=SC2034,SC2016,SC2030,SC2031
 
 domain_root=/var/lib/ajo-domains
@@ -31,43 +31,26 @@ domain_lock() {
 	/bin/busybox chmod 0600 "$domain_ingress_lock" && /bin/busybox flock 8
 }
 
+# The registry is root's private record: one that does not parse is
+# corruption. Admission checks names and bounds; rendering drops shadowing names.
 domain_load() {
 	domain_hostname=$(/bin/busybox cat /etc/hostname) && [ -n "$domain_hostname" ] || return 1
-	[ -d "$domain_root" ] && [ ! -L "$domain_root" ] &&
-		[ "$(/bin/busybox stat -c %u:%g:%a "$domain_root")" = 0:0:700 ] || return 1
 	if [ ! -e "$domain_registry" ] && [ ! -L "$domain_registry" ]; then
 		domain_state=$(jq -cn --arg host "$domain_hostname" '{schema:"ajo.domains/v1",host:$host,entries:[]}')
 		return $?
 	fi
-	[ -f "$domain_registry" ] && [ ! -L "$domain_registry" ] &&
-		[ "$(/bin/busybox stat -c %u:%g:%a "$domain_registry")" = 0:0:600 ] &&
-		[ "$(/bin/busybox stat -c %s "$domain_registry")" -le 131072 ] || return 1
-	# Keep the booleans explicit: active requires a completed proof, but a
-	# verified name can still be waiting for origin, issuance or reload.
-	jq -e '
-		def hostname: type == "string" and length <= 253 and
-			test("^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$") and
-			(split(".") | all(length >= 1 and length <= 63 and (startswith("-") | not) and (endswith("-") | not)));
-		def fqdn: hostname and contains(".");
-		def epoch: type == "number" and floor == . and . >= 1 and . < 1000000000000;
-		type == "object" and (keys | sort) == ["entries","host","schema"] and
-		.schema == "ajo.domains/v1" and (.host | hostname) and
-		(.entries | type == "array" and length <= 152 and all(
-			type == "object" and (keys | sort) == ["active","app","detail","expires","name","proof","verified"] and
-			(.app | type == "string" and test("^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$") and . != "admin" and . != "host" and . != "ops" and . != "backup" and . != "bkp") and
-			(.name | fqdn) and (.proof | type == "string" and test("^[a-f0-9]{64}$")) and
-			(.expires | epoch) and (.verified | type == "boolean") and (.active | type == "boolean") and
-			(.detail | type == "string" and test("^[a-z0-9_]{1,64}$")) and ((.active | not) or .verified))) and
-		(.entries | group_by(.app) | all(length <= 8)) and
-		([.entries[].name] | length == (unique | length)) and
-		(.host as $host | all(.entries[]; .name != $host and (.name | endswith("." + $host) | not)))
-	' "$domain_registry" >/dev/null || return 1
-	domain_state=$(/bin/busybox cat "$domain_registry") || return 1
+	domain_state=$(jq -ce 'select(.schema == "ajo.domains/v1")' "$domain_registry")
 }
 
 domain_current() {
 	[ "$(printf '%s' "$domain_state" | jq -r .host)" = "$domain_hostname" ]
 }
+
+# A verified name at or under the host's own would shadow a generated vhost.
+# Admission refuses one and every renderer (vhosts, certificates, allowed names
+# and origins) skips one, since first boot re-applies the metadata hostname on
+# every boot. Callers pass the host name as $host.
+domain_served_entry='.verified and .name != $host and (.name | endswith("." + $host) | not)'
 
 domain_store() {
 	domain_new=$(/bin/busybox mktemp "$domain_root/.state.XXXXXX") || return 1
@@ -110,8 +93,8 @@ domain_actual_origin() {
 domain_origins_document() {
 	domain_generated=https://$1.$domain_hostname
 	[ "$1" != admin ] || domain_generated=https://$domain_hostname
-	printf '%s' "$domain_state" | jq -c --arg app "$1" --arg generated "$domain_generated" \
-		'{schema:"ajo.origins/v1",origins:([$generated] + [.entries[] | select(.app == $app and .verified) | "https://" + .name])}'
+	printf '%s' "$domain_state" | jq -c --arg app "$1" --arg generated "$domain_generated" --arg host "$domain_hostname" \
+		'{schema:"ajo.origins/v1",origins:([$generated] + [.entries[] | select(.app == $app and '"$domain_served_entry"') | "https://" + .name])}'
 }
 
 domain_origins_directory() {
@@ -235,14 +218,20 @@ domain_runtime_compatible() {
 	domain_probe "$1.$domain_hostname"
 }
 
-domain_names() {
+# The verified names ingress renders.
+domain_served() {
 	domain_current || return 0
-	printf '%s' "$domain_state" | jq -r '.entries[] | select(.verified) | .name'
+	printf '%s' "$domain_state" | jq -r --arg host "$domain_hostname" \
+		".entries[] | select($domain_served_entry) | [.app,.name] | @tsv"
+}
+
+domain_names() {
+	domain_list=$(domain_served) || return 1
+	[ -z "$domain_list" ] || printf '%s\n' "$domain_list" | /bin/busybox cut -f 2
 }
 
 domain_rows() {
-	domain_current || return 0
-	domain_list=$(printf '%s' "$domain_state" | jq -r '.entries[] | select(.verified) | [.app,.name] | @tsv') || return 1
+	domain_list=$(domain_served) || return 1
 	while IFS="$(printf '\t')" read -r domain_unit domain_name_value; do
 		[ -n "$domain_unit" ] || continue
 		domain_port_of "$domain_unit" || return 1
@@ -281,43 +270,6 @@ domain_routed() {
 	done
 }
 
-# Convert each installed App-named block once. The recorded exact name and
-# stable port must agree before either path can be replaced or removed.
-domain_migrate() {
-	(
-		domain_current || exit 0
-		for domain_old_site in /etc/nginx/http.d/40-domain-*.conf; do
-			[ -e "$domain_old_site" ] || { [ ! -L "$domain_old_site" ] || exit 1; continue; }
-			domain_old_app=${domain_old_site##*/40-domain-}; domain_old_app=${domain_old_app%.conf}
-			domain_app "$domain_old_app" || continue
-			[ -f "$domain_old_site" ] && [ ! -L "$domain_old_site" ] &&
-				[ "$(/bin/busybox stat -c %u:%g:%a "$domain_old_site")" = 0:0:644 ] || exit 1
-			domain_old_name=$(/bin/busybox awk '$1 == "server_name" { sub(/;$/, "", $2); print $2 }' "$domain_old_site") || exit 1
-			domain_name "$domain_old_name" && domain_port_of "$domain_old_app" || exit 1
-			printf '%s' "$domain_state" | jq -e --arg app "$domain_old_app" --arg name "$domain_old_name" \
-				'.entries[] | select(.app == $app and .name == $name and .verified)' >/dev/null || exit 1
-			domain_site_matches "$domain_old_site" "$domain_old_name" "$domain_port" || exit 1
-			domain_next_site=$(domain_vhost "$domain_old_name") || exit 1
-			if [ -e "$domain_next_site" ] || [ -L "$domain_next_site" ]; then
-				[ -f "$domain_next_site" ] && [ ! -L "$domain_next_site" ] &&
-					domain_site_matches "$domain_next_site" "$domain_old_name" "$domain_port" || exit 1
-			fi
-			domain_random=$(/bin/busybox od -An -N16 -tx1 /dev/urandom) || exit 1
-			domain_nonce=$(printf '%s' "$domain_random" | /bin/busybox tr -d ' \n') || exit 1
-			[ "${#domain_nonce}" -eq 32 ] || exit 1
-			request_id=domain-migrate-$domain_nonce request_op=migrate request_app=$domain_old_app request_name=$domain_old_name
-			domain_begin || exit 1
-			if ! /bin/busybox mv -f "$domain_old_site" "$domain_next_site" ||
-				{ [ "$1" != boot ] && { ! /usr/sbin/nginx -t 8>&- 9>&- >/dev/null 2>&1 ||
-					! /usr/sbin/nginx -s reload 8>&- 9>&- >/dev/null 2>&1; }; } || ! domain_commit; then
-				domain_recover "$1" || exit 1
-				exit 1
-			fi
-			domain_recover "$1" || exit 1
-		done
-	)
-}
-
 domain_project() {
 	domain_items=$(printf '%s' "$domain_state" | jq -r '.entries[] | [.app,.name,.active,.detail] | @tsv') || return 1
 	domain_view=$(
@@ -344,7 +296,6 @@ domain_path() {
 	case $1 in
 		state) domain_file=$domain_registry ;;
 		http) domain_file=$(domain_vhost "$domain_jname") || return 1 ;;
-		legacy) domain_file=/etc/nginx/http.d/40-domain-$domain_japp.conf ;;
 		origins) domain_file=$domain_origins_root/$domain_japp/origins.json ;;
 		tls) domain_file=/etc/nginx/http.d/20-tls.conf ;;
 		acme) domain_file=/etc/acme-client.conf ;;
@@ -362,7 +313,7 @@ domain_begin() {
 	domain_jname=$request_name
 	domain_origins_directory "$domain_japp" || return 1
 	domain_present='[]'
-	for domain_part in state http tls acme cert key origins legacy; do
+	for domain_part in state http tls acme cert key origins; do
 		domain_path "$domain_part" || return 1
 		[ ! -L "$domain_file" ] || return 1
 		if [ -e "$domain_file" ]; then
@@ -381,7 +332,7 @@ domain_begin() {
 }
 
 domain_commit() {
-	for domain_part in state http tls acme cert key origins legacy; do
+	for domain_part in state http tls acme cert key origins; do
 		domain_path "$domain_part" || return 1
 		[ ! -e "$domain_file" ] || /bin/busybox sync -f "$domain_file" || return 1
 		/bin/busybox sync -f "${domain_file%/*}" || return 1
@@ -420,7 +371,7 @@ domain_cleanup() {
 		[ -d "$domain_discard" ] && [ ! -L "$domain_discard" ] &&
 			[ "$(/bin/busybox stat -c %u:%g:%a "$domain_discard")" = 0:0:700 ] || return 1
 		/bin/busybox rm -f -- "$domain_discard/state" "$domain_discard/http" "$domain_discard/tls" \
-			"$domain_discard/acme" "$domain_discard/cert" "$domain_discard/key" "$domain_discard/origins" "$domain_discard/legacy" \
+			"$domain_discard/acme" "$domain_discard/cert" "$domain_discard/key" "$domain_discard/origins" \
 			"$domain_discard/.meta" "$domain_discard/meta.json" && /bin/busybox rmdir "$domain_discard" || return 1
 	done
 	/bin/busybox sync -f "$domain_root"
@@ -431,25 +382,19 @@ domain_recover() {
 	[ -e "$domain_transaction" ] || { [ ! -L "$domain_transaction" ]; return; }
 	[ -d "$domain_transaction" ] && [ ! -L "$domain_transaction" ] &&
 		[ "$(/bin/busybox stat -c %u:%g:%a "$domain_transaction")" = 0:0:700 ] || return 1
-	domain_meta=$domain_transaction/meta.json
-	[ -f "$domain_meta" ] && [ ! -L "$domain_meta" ] &&
-		[ "$(/bin/busybox stat -c %u:%g:%a "$domain_meta")" = 0:0:600 ] &&
-		[ "$(/bin/busybox stat -c %s "$domain_meta")" -le 2048 ] || return 1
-	jq -e 'type == "object" and (keys | sort) == ["app","files","id","name","op","phase","schema"] and
-		.schema == "ajo.domain.undo/v2" and (.id | type == "string" and test("^[A-Za-z0-9-]{1,64}$")) and
-		(.app | type == "string") and (.name | type == "string") and
-		(.op == "add" or .op == "check" or .op == "remove" or .op == "migrate") and (.phase == "undo" or .phase == "committed") and
-		(.files | type == "array" and length <= 8 and length == (unique | length) and
-			all(. == "state" or . == "http" or . == "tls" or . == "acme" or . == "cert" or . == "key" or . == "origins" or . == "legacy"))' \
-		"$domain_meta" >/dev/null || return 1
-	domain_japp=$(jq -r .app "$domain_meta") && domain_app "$domain_japp" || return 1
-	domain_jname=$(jq -r .name "$domain_meta") && domain_name "$domain_jname" || return 1
-	domain_phase=$(jq -r .phase "$domain_meta") || return 1
+	# One read of the undo record; one that does not parse is corruption. The
+	# App and name still pass their grammar, since they build restored paths.
+	domain_meta=$(jq -r 'select(.schema == "ajo.domain.undo/v2") |
+		[.id, .op, .app, .name, .phase, (.files | join(" "))] | @tsv' "$domain_transaction/meta.json") || return 1
+	IFS=$(printf '\t') read -r domain_jid domain_jop domain_japp domain_jname domain_phase domain_files <<AJO_DOMAIN_UNDO || return 1
+$domain_meta
+AJO_DOMAIN_UNDO
+	domain_app "$domain_japp" && domain_name "$domain_jname" || return 1
 	if [ "$domain_phase" = undo ]; then
-		for domain_part in state http tls acme cert key origins legacy; do
+		for domain_part in state http tls acme cert key origins; do
 			domain_path "$domain_part" || return 1
 			[ ! -L "$domain_file" ] || return 1
-			if jq -e --arg part "$domain_part" '.files | index($part) != null' "$domain_meta" >/dev/null; then
+			if case " $domain_files " in *" $domain_part "*) true ;; *) false ;; esac; then
 				domain_copy=$domain_transaction/$domain_part
 				[ -f "$domain_copy" ] && [ ! -L "$domain_copy" ] || return 1
 				/bin/busybox cp -p "$domain_copy" "$domain_file.ajo-undo" &&
@@ -469,11 +414,9 @@ domain_recover() {
 	fi
 	# Keep an unconfirmed result and its undo record if publication fails.
 	(
-		request_id=$(jq -r .id "$domain_meta") && request_op=$(jq -r .op "$domain_meta") || exit 1
-		request_app=$domain_japp request_name=$domain_jname
+		request_id=$domain_jid request_op=$domain_jop request_app=$domain_japp request_name=$domain_jname
 		domain_load || exit 1
-		if [ "$request_op" = migrate ]; then :
-		elif [ "$domain_phase" = undo ]; then domain_receipt interrupted recovered
+		if [ "$domain_phase" = undo ]; then domain_receipt interrupted recovered
 		elif [ "$request_op" = add ]; then domain_receipt pending txt_required
 		else domain_receipt succeeded "$request_op"; fi
 	) || return 1

@@ -41,8 +41,8 @@ case $# in
 	2) ;;
 	3)
 		domain_app "$app" && domain_name "$3" && domain_load && domain_current || exit 1
-		printf '%s' "$domain_state" | jq -e --arg app "$app" --arg name "$3" \
-			'.entries[] | select(.app == $app and .name == $name and .verified)' >/dev/null || exit 1
+		printf '%s' "$domain_state" | jq -e --arg app "$app" --arg name "$3" --arg host "$domain_hostname" \
+			'.entries[] | select(.app == $app and .name == $name and '"$domain_served_entry"')' >/dev/null || exit 1
 		domain_target "$app" && [ "$domain_port" = "$port" ] && domain_origin "$app" "$3" || exit 1
 		server_name=$3
 		vhost_path=$(domain_vhost "$server_name") || exit 1

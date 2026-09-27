@@ -32,6 +32,15 @@ persisted() {
 			bad 'previous immutable image was not saved'
 	fi
 }
+# The environment kind app-deploy names must match the request: prepare runs
+# before the journal exists, check and install read its durable mode.
+kind() {
+	kind_mode=$(cat "$world/request-mode")
+	[ "$1" = prepare ] || kind_mode=$(jq -r .mode "$journal")
+	kind_expected=deploy
+	[ "$kind_mode" != config ] || kind_expected=config
+	[ "$2" = "$kind_expected" ] || bad 'environment kind does not match the request'
+}
 closed_lock() {
 	[ "$(readlink /proc/self/fd/9 2>/dev/null || true)" != "$base/lock" ] ||
 		bad 'persistent child inherited deployment lock'
@@ -79,7 +88,7 @@ case $command_name in
 		[ -f "$world/container" ] || exit 1
 		if [ "$(cat "$world/container")" = "$NEW" ] &&
 			[ -e "$world/not-ready" ]; then exit 1; fi
-		if jq -e '.mode == "config"' "$journal" >/dev/null && [ ! -e "$world/old-restored" ] &&
+		if jq -e '.mode == "config"' "$journal" >/dev/null &&
 			[ "$(cat "$world/environment")" = candidate ] && [ -e "$world/not-ready" ]; then exit 1; fi
 		[ ! -e "$world/old-not-ready" ] || exit 1
 		: > "$world/answered"
@@ -90,14 +99,16 @@ case $command_name in
 			sweep) : ;;
 			prepare)
 				[ "$#" = 4 ] && [ "$2" = "$ID" ] && [ "$3" = demo ] || bad 'snapshot identity changed'
+				kind prepare "$4"
 				[ ! -e "$world/env-invalid" ] || exit 1
 				cp "$world/environment" "$world/before-environment"
 				;;
-			check) [ "$(cat "$world/environment")" = before ] ;;
-			deadline) printf '%s\n' "$((NOW + 120))" ;;
-			legacy) if [ -e "$world/legacy" ]; then printf 'true\n'; else printf 'false\n'; fi ;;
-			revision) printf 'cccccccccccccccccccccccccccccccc\n' ;;
+			check)
+				kind check "$4"
+				[ "$(cat "$world/environment")" = before ]
+				;;
 			install)
+				kind install "$4"
 				persisted replacing
 				printf 'candidate\n' > "$world/environment"
 				[ ! -e "$world/env-install-fails" ] || exit 1
@@ -166,14 +177,6 @@ case $command_name in
 			*) bad 'unknown importer mode' ;;
 		esac
 		;;
-	app-resume)
-		closed_lock
-		persisted replacing
-		[ "$1" = demo ] && [ -f "$world/container" ] && [ -f "$world/stopped" ] ||
-			bad 'legacy resume did not receive the stopped restored App'
-		[ ! -e "$world/resume-fails" ] || exit 1
-		rm -f "$world/stopped"
-		;;
 	app-launch)
 		closed_lock
 		persisted replacing
@@ -216,11 +219,8 @@ case $command_name in
 				if [ -e "$world/exists-error" ]; then
 					rm -f "$world/exists-error"; exit 125
 				fi
-				case $3 in
-					demo) [ -f "$world/container" ] ;;
-					demo.ajo-legacy-$ID) [ -f "$world/held-container" ] ;;
-					*) bad 'foreign container existence query' ;;
-				esac
+				[ "$3" = demo ] || bad 'foreign container existence query'
+				[ -f "$world/container" ]
 				;;
 			'inspect --format')
 				case $3 in
@@ -262,26 +262,11 @@ case $command_name in
 					[ "$3" = "localhost/demo:v$NOW" ] || bad 'SSH tag changed'
 				;;
 			'rm -f')
-				case $3 in
-					demo) persisted replacing; rm -f "$world/container" ;;
-					demo.ajo-legacy-$ID) persisted terminal; rm -f "$world/held-container" ;;
-					*) bad 'foreign container removed' ;;
-				esac
+				[ "$3" = demo ] || bad 'foreign container removed'
+				persisted replacing; rm -f "$world/container"
 				if [ -e "$world/rm-fails-once" ]; then
 					rm -f "$world/rm-fails-once"; exit 125
 				fi
-				;;
-			'rename demo')
-				[ "$3" = "demo.ajo-legacy-$ID" ] && [ -f "$world/container" ] || bad 'invalid legacy hold rename'
-				mv "$world/container" "$world/held-container"
-				;;
-			'rename demo.ajo-legacy-'*)
-				[ "$3" = demo ] && [ -f "$world/held-container" ] || bad 'invalid legacy restore rename'
-				mv "$world/held-container" "$world/container"; : > "$world/old-restored"; : > "$world/stopped"
-				;;
-			'stop demo.ajo-legacy-'*)
-				[ -f "$world/held-container" ] || bad 'stopped missing legacy hold'
-				if [ -e "$world/legacy-stop-fails-once" ]; then rm "$world/legacy-stop-fails-once"; exit 125; fi
 				;;
 			'unshare rm')
 				[ ! -e "$world/import-alive" ] || bad 'workspace removed before drain'
@@ -313,18 +298,37 @@ case $command_name in
 esac
 MOCK
 chmod 0755 "$work/mock"
+# The private environment functions the supervisor sources, each one a recorded
+# call into the mock's environment model.
+cat > "$work/app-env" <<'ENV'
+env_mock() { "$AJO_TEST_WORLD/env/app-env" "$@"; }
+env_open() { [ "$(id -u)" = 1000 ]; }
+env_sweep() { env_mock sweep; }
+env_prepare() { env_mock prepare "$@" && env_deadline=$((NOW + 120)); }
+env_check() { env_mock check "$@"; }
+env_install() { env_mock install "$@"; }
+env_restore() { env_mock restore "$@"; }
+env_verify() { env_mock verify "$@"; }
+env_restored() { env_mock restored "$@"; }
+env_applied() { env_mock applied "$@"; }
+env_project() { env_mock project "$@"; }
+env_publish() { env_mock publish "$@"; }
+env_discard() { env_mock discard "$@"; }
+ENV
 
 new_case() {
 	world=$work/$1
-	mkdir -p "$world/bin" "$world/lib" "$world/tmp" "$world/etc" "$world/var/lib/ajo-ops/deploy/journals" \
+	mkdir -p "$world/bin" "$world/lib" "$world/env" "$world/tmp" "$world/etc" "$world/var/lib/ajo-ops/deploy/journals" \
 		"$world/var/lib/ajo-ops/deploy/results" "$world/var/lib/ajo-state/ports" \
 		"$world/var/lib/ajo-deploy"
 	for command_name in id date sleep timeout doas sync wget podman; do
 		ln -s "$work/mock" "$world/bin/$command_name"
 	done
-	for command_name in app-env app-domain app-boundary app-import port-claim app-launch app-resume app-vhost apps-projection images-projection; do
+	for command_name in app-domain app-boundary app-import port-claim app-launch app-vhost apps-projection images-projection; do
 		ln -s "$work/mock" "$world/lib/$command_name"
 	done
+	ln -s "$work/mock" "$world/env/app-env"
+	cp "$work/app-env" "$world/lib/app-env"
 	# All fixed state and executable roots are relocated in this private copy.
 	sed -e "s|/var/lib/|$world/var/lib/|g" -e "s|/etc/hostname|$world/etc/hostname|g" \
 		-e "s|/usr/local/libexec/ajo|$world/lib|g" \
@@ -346,6 +350,7 @@ new_case() {
 }
 invoke() {
 	invoke_status=0
+	printf '%s\n' "$1" > "$world/request-mode"
 	PATH=$world/bin:$real_path sh "$world/app-deploy" "$@" > "$world/out" 2> "$world/err" ||
 		invoke_status=$?
 	if grep -q 'mock contract:' "$world/err"; then cat "$world/err" >&2; fail 'host boundary violated'; fi
@@ -373,19 +378,18 @@ seed() {
 		--arg state "$seed_state" --arg previous "$seed_previous" --arg sha "$DIGEST" \
 		--argjson generated "$NOW" --argjson finished "$seed_finished" \
 		--argjson deadline "$seed_deadline" \
-		'{schema:"ajo.deploy.journal/v1",id:$id,mode:$mode,target:"demo",size:524288,
+		'{schema:"ajo.deploy.journal/v3",id:$id,mode:$mode,target:"demo",size:524288,
 		sha256:$sha,deadline:$deadline,version:"v1789387200",previous:$previous,
-		ops:"",phase:$phase,state:$state,detail:"accepted",generated:$generated,finished:$finished}' \
+		ops:"",previous_ops:"",phase:$phase,state:$state,detail:"accepted",generated:$generated,
+		finished:$finished,environment:false,cleaned:($state != "running")}' \
 		> "$world/var/lib/ajo-ops/deploy/journals/$seed_id.json"
 	printf '%s\n' "$seed_phase" > "$world/durable-phase"
 }
-# Rewrite a seeded journal as v3, overriding the given fields.
-v3() {
-	v3_file=$world/var/lib/ajo-ops/deploy/journals/$1.json
-	jq --argjson fields "$2" '.schema = "ajo.deploy.journal/v3" |
-		. + {environment:false,cleaned:true,legacy:false,held:"",previous_ops:""} + $fields' \
-		"$v3_file" > "$world/seeded"
-	mv "$world/seeded" "$v3_file"
+# Override fields of a seeded journal.
+amend() {
+	amend_file=$world/var/lib/ajo-ops/deploy/journals/$1.json
+	jq --argjson fields "$2" '. + $fields' "$amend_file" > "$world/seeded"
+	mv "$world/seeded" "$amend_file"
 }
 
 new_case success
@@ -414,7 +418,7 @@ cmp -s "$journal" "$world/bound.json" || fail 'foreign replay rewrote binding'
 
 new_case inadmissible
 long=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-for name in "demo.ajo-legacy-$ID" a.staging.demo "$long" "staging.$long"; do
+for name in a.staging.demo "$long" "staging.$long"; do
 	for mode in upload config; do
 		if [ "$mode" = upload ]; then invoke upload "$ID" "$name" 524288 "$DIGEST" "$((NOW + 120))"
 		else invoke config "$ID" "$name"; fi
@@ -674,6 +678,7 @@ new_case competing_lock
 (
 	exec 8>"$world/var/lib/ajo-ops/deploy/lock"
 	flock -n 8 || fail 'cannot acquire competing fixture lock'
+	printf 'upload\n' > "$world/request-mode"
 	PATH=$world/bin:$real_path /bin/busybox timeout 20 sh "$world/app-deploy" \
 		upload "$ID" demo 524288 "$DIGEST" "$((NOW + 120))" \
 		8>&- > "$world/out" 2> "$world/err" &
@@ -719,7 +724,7 @@ for capability in plain ops; do
 	new_case "recover_capability_$capability"
 	if [ "$capability" = plain ]; then candidate_ops=--ops; previous_ops=; else candidate_ops=; previous_ops=--ops; fi
 	seed "$ID" ssh replacing running "$OLD"
-	v3 "$ID" "$(jq -n --arg ops "$candidate_ops" --arg previous_ops "$previous_ops" \
+	amend "$ID" "$(jq -n --arg ops "$candidate_ops" --arg previous_ops "$previous_ops" \
 		'{ops:$ops,previous_ops:$previous_ops,environment:true,cleaned:false}')"
 	printf '%s\n' "$NEW" > "$world/container"
 	printf 'candidate\n' > "$world/environment"; printf 'before\n' > "$world/before-environment"
@@ -786,7 +791,7 @@ new_case activate_capacity
 index=1
 while [ "$index" -le 32 ]; do
 	seed "$(printf '%032x' "$index")" activate terminal succeeded "$OLD"
-	v3 "$(printf '%032x' "$index")" '{"mode":"activate","size":0,"sha256":"","version":"v100"}'
+	amend "$(printf '%032x' "$index")" '{"mode":"activate","size":0,"sha256":"","version":"v100"}'
 	index=$((index + 1))
 done
 activation
@@ -933,67 +938,31 @@ success 'terminal config could not be republished'
 [ "$(grep -c '^app-launch ' "$world/calls")" = 1 ] || fail 'receipt repair relaunched candidate'
 [ ! -e "$world/before-environment" ] || fail 'confirmed receipt left private snapshot'
 
-new_case legacy_applied_commit_recovery
-existing; : > "$world/legacy"; : > "$world/env-applied-fails"
+new_case applied_commit_recovery
+existing; : > "$world/env-applied-fails"
 invoke config "$ID" demo
 failure 'failed applied snapshot commit reported success'
-jq -e '.phase == "ready" and .state == "running" and .held != ""' "$journal" >/dev/null || fail 'failed applied commit lost ready recovery state'
-[ -f "$world/held-container" ] || fail 'failed applied commit discarded legacy rollback container'
+jq -e '.phase == "ready" and .state == "running"' "$journal" >/dev/null || fail 'failed applied commit lost ready recovery state'
 rm "$world/env-applied-fails"
 invoke recover
 success 'ready applied snapshot commit did not recover'
 state_is succeeded ready
-[ ! -e "$world/held-container" ] || fail 'recovered applied commit retained legacy container'
 
-new_case legacy_bootstrap_success
-existing; : > "$world/legacy"
-invoke config "$ID" demo
-success 'legacy bootstrap failed'
-state_is succeeded ready
-[ ! -e "$world/held-container" ] || fail 'verified bootstrap retained the old container'
-jq -e '.schema == "ajo.deploy.journal/v3" and .legacy == true and .held == "" and .cleaned == true' "$journal" >/dev/null || fail 'legacy success journal not cleaned'
-
-new_case legacy_bootstrap_hold_failure
-existing; : > "$world/legacy"; : > "$world/legacy-stop-fails-once"
-invoke config "$ID" demo
-failure 'failed legacy hold reported success'
-state_is failed legacy_restored
-[ -f "$world/container" ] && [ ! -e "$world/held-container" ] || fail 'hold failure did not restore opaque container'
-
-new_case legacy_bootstrap_unpublished
-existing; : > "$world/legacy"; : > "$world/fail-config-receipt"
-invoke config "$ID" demo
-failure 'unpublished legacy success reported confirmed'
-jq -e '.state == "succeeded" and .phase == "terminal" and .held != "" and .cleaned == false' "$journal" >/dev/null || fail 'legacy hold lost before terminal publication'
-[ -f "$world/held-container" ] || fail 'unpublished terminal discarded legacy hold early'
-rm "$world/fail-config-receipt"
-invoke config "$ID" demo
-success 'legacy terminal could not finish publication and cleanup'
-[ ! -e "$world/held-container" ] || fail 'published terminal retained legacy hold'
-
-new_case legacy_bootstrap_rollback
-existing; : > "$world/legacy"; : > "$world/not-ready"
-invoke config "$ID" demo
-failure 'unready legacy bootstrap reported success'
-state_is failed legacy_restored
-[ -f "$world/container" ] && [ ! -e "$world/held-container" ] || fail 'legacy rollback did not restore opaque container'
-[ "$(cat "$world/environment")" = candidate ] || fail 'legacy rollback erased desired host configuration'
-jq -e '.legacy == true and .held == "" and .cleaned == true' "$journal" >/dev/null || fail 'legacy rollback journal not recoverable'
-[ "$(grep -c '^app-resume demo$' "$world/calls")" = 1 ] || fail 'legacy rollback bypassed the prepared resume seam'
-! grep -Eq '^podman start([[:space:]]|$)' "$world/calls" || fail 'legacy rollback called podman start directly'
-
-new_case legacy_bootstrap_resume_retry
-existing; : > "$world/legacy"; : > "$world/not-ready"; : > "$world/resume-fails"
-invoke config "$ID" demo
-failure 'failed prepared legacy resume reported success'
-jq -e '.phase == "replacing" and .state == "running" and .detail == "rollback_legacy_start_failed" and .held != ""' "$journal" >/dev/null || fail 'failed prepared resume lost recoverable state'
-[ -f "$world/container" ] && [ -f "$world/stopped" ] || fail 'failed prepared resume lost stopped restored App'
-rm "$world/not-ready" "$world/resume-fails"
-invoke recover
-success 'prepared legacy resume was not retryable'
-state_is interrupted legacy_restored
-[ ! -e "$world/stopped" ] && [ ! -e "$world/held-container" ] || fail 'retry left legacy container stopped or held'
-[ "$(grep -c '^app-resume demo$' "$world/calls")" = 2 ] || fail 'legacy recovery did not retry the prepared resume seam'
-! grep -Eq '^podman start([[:space:]]|$)' "$world/calls" || fail 'legacy recovery called podman start directly'
+# Only the current journal schema is understood: an older or unknown one, or
+# one that does not parse, stops recovery before anything changes.
+for journal_fault in '{"schema":"ajo.deploy.journal/v2"}' '{"schema":"ajo.deploy.journal/v4"}' 'not a journal'; do
+	new_case "journal-$(printf '%s' "$journal_fault" | cksum | cut -d ' ' -f 1)"
+	seed "$ID" upload replacing running "$OLD"
+	printf '%s\n' "$NEW" > "$world/container"
+	case $journal_fault in
+		'{'*) amend "$ID" "$journal_fault" ;;
+		*) printf '%s\n' "$journal_fault" > "$journal" ;;
+	esac
+	invoke recover
+	failure 'an unknown or corrupt journal was recovered'
+	grep -q 'invalid deployment journal' "$world/err" || fail 'journal corruption did not stop recovery'
+	! grep -Eq '^(app-launch |podman rm )' "$world/calls" || fail 'an unknown journal drove a rollback'
+	[ "$(cat "$world/container")" = "$NEW" ] || fail 'an unknown journal changed the App'
+done
 
 printf '[ajo] app-deploy host contract tests passed\n'

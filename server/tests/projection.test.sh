@@ -35,10 +35,7 @@ cat > "$work/bin/podman" <<'PODMAN'
 #!/bin/sh
 set -eu
 [ "${AJO_PROJECTION_FAIL:-0}" -eq 0 ] || exit "$AJO_PROJECTION_FAIL"
-if [ "${AJO_PROJECTION_HOLDS:-0}" -eq 1 ] && [ "${1-}" = ps ]; then
-	printf 'demo\tlocalhost/demo:v2\trunning\tcreated\tUp\n'
-	printf 'demo.ajo-legacy-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\tlocalhost/demo:v1\texited\tcreated\tExited\n'
-fi
+[ "${1-}" != ps ] || printf 'demo\tlocalhost/demo:v2\trunning\tcreated\tUp\n'
 PODMAN
 chmod 0755 "$work/bin/podman"
 # Collection is immediate in this fixture; do not retain a timeout watchdog/lock.
@@ -55,13 +52,10 @@ for family in apps data images; do
 		-e "s|/var/lib/ajo-data|$work/data|g" \
 		-e "s|. /usr/local/libexec/ajo/lib.sh|. \"$root/src/guest/lib.sh\"|" \
 		"$root/src/guest/$family-projection.sh" > "$work/$family.sh"
-	if [ "$family" = apps ]; then AJO_PROJECTION_HOLDS=1; export AJO_PROJECTION_HOLDS; fi
 	PATH="$work/bin:$PATH" sh "$work/$family.sh" || fail "$family producer failed"
 	projection=$work/state/$family/$family.tsv
 	if [ "$family" = apps ]; then
-		grep -Fq "app$(printf '\t')demo$(printf '\t')" "$projection" || fail 'ordinary App disappeared with hold filtering'
-		! grep -Fq '.ajo-legacy-' "$projection" || fail 'private legacy hold entered shared projection'
-		unset AJO_PROJECTION_HOLDS
+		grep -Fq "app$(printf '\t')demo$(printf '\t')" "$projection" || fail 'an App is missing from its projection'
 	fi
 	grep -Fqx "result$(printf '\t')ready" "$projection" || fail "$family did not publish ready"
 	[ "$(stat -c '%a' "$projection")" = 644 ] || fail "$family published wrong permissions"

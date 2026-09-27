@@ -1,45 +1,62 @@
 #!/bin/sh
-# Private environment files and deployment snapshots. Container replacement and
-# recovery belong to app-deploy; this helper never starts or removes an App.
-# shellcheck disable=SC2016
-set -eu
-LC_ALL=C
-export LC_ALL
-umask 077
-root=/var/lib/ajo-ops/config
-snapshots=/var/lib/ajo-ops/deploy/env
-journals=/var/lib/ajo-ops/deploy/journals
-environments=/var/lib/ajo-env
+# Private environment files and deployment snapshots for the operator's
+# lifecycle programs. A caller sources this file, runs env_open once and holds
+# the deployment lock for everything but env_revision. Container
+# replacement and recovery belong to app-deploy; nothing here starts or
+# removes an App. Sourcing does no I/O.
+# jq programs own their literal dollars; env_deadline is for the caller.
+# shellcheck disable=SC2016,SC2034
 
-# shellcheck source=lib.sh
-. /usr/local/libexec/ajo/lib.sh
+env_config=/var/lib/ajo-ops/config
+env_snapshots=/var/lib/ajo-ops/deploy/env
+env_journals=/var/lib/ajo-ops/deploy/journals
+env_environments=/var/lib/ajo-env
 
-fail() { printf 'app-env: invalid or unavailable private configuration\n' >&2; exit 1; }
-hex() { case $1 in '' | *[!0-9a-f]*) return 1 ;; esac; [ "${#1}" -eq 32 ]; }
-private() {
+env_directory() { [ -d "$1" ] && [ ! -L "$1" ] && [ "$(stat -c %u:%g:%a "$1")" = 1000:1000:700 ]; }
+
+# The operator's uid and private directories, checked once per process.
+env_open() {
+	[ "$(id -u)" = 1000 ] || return 1
+	for env_path in "$env_config" "$env_config/private" "$env_snapshots" "$env_environments"; do
+		env_directory "$env_path" || return 1
+	done
+}
+
+# env_at <app> [<id>]: the files of one App and of one request's snapshot.
+env_at() {
+	env_app=$1
+	env_file=$env_environments/$1.env
+	env_metadata=$env_config/private/$1.json
+	env_applied_env=$env_config/private/$1.applied.env
+	env_applied_state=$env_config/private/$1.applied.json
+	env_work=$env_snapshots/${2-}
+}
+
+env_private() {
 	[ -f "$1" ] && [ ! -L "$1" ] &&
 		[ "$(stat -c %u:%g:%a:%h "$1")" = 1000:1000:600:1 ] &&
 		[ "$(stat -c %s "$1")" -le 65536 ]
 }
-directory() { [ -d "$1" ] && [ ! -L "$1" ] && [ "$(stat -c %u:%g:%a "$1")" = 1000:1000:700 ]; }
-random() {
-	random_bytes=$(od -An -N16 -tx1 /dev/urandom) || return 1
-	random_id=$(printf '%s' "$random_bytes" | tr -d ' \n')
-	hex "$random_id" && printf '%s\n' "$random_id"
+
+env_random() {
+	env_bytes=$(od -An -N16 -tx1 /dev/urandom) || return 1
+	printf '%s' "$env_bytes" | tr -d ' \n'
 }
+
 # Copy twice with a byte ceiling and compare identities and bytes. Neither an
 # in-place writer nor a growing source can turn the private copy into a stream.
-copy() {
-	private "$1" || return 1
-	identity=$(stat -c %d:%i:%u:%g:%a:%h:%s:%Y:%Z "$1") || return 1
+env_copy() {
+	env_private "$1" || return 1
+	env_identity=$(stat -c %d:%i:%u:%g:%a:%h:%s:%Y:%Z "$1") || return 1
 	head -c 65537 "$1" > "$2" && head -c 65537 "$1" > "$2.again" || return 1
 	[ "$(stat -c %s "$2")" -le 65536 ] && cmp -s "$2" "$2.again" &&
-		[ "$identity" = "$(stat -c %d:%i:%u:%g:%a:%h:%s:%Y:%Z "$1")" ] || return 1
+		[ "$env_identity" = "$(stat -c %d:%i:%u:%g:%a:%h:%s:%Y:%Z "$1")" ] || return 1
 	rm -f -- "$2.again"
 }
+
 # Values stay in private files, including jq input/output. jq diagnostics are
 # deliberately discarded because its parser may quote the offending input.
-parse() {
+env_parse() {
 	jq -Rs '.' "$1" > "$2.raw" 2>/dev/null &&
 		jq -jr '.' "$2.raw" > "$2.utf8" 2>/dev/null &&
 		cmp -s "$1" "$2.utf8" || return 1
@@ -54,154 +71,156 @@ parse() {
 		then . else error("value") end' "$2.raw" > "$2" 2>/dev/null || return 1
 	rm -f -- "$2.raw" "$2.utf8"
 }
-state() {
-	sha256sum "$1" > "$4.digest" || return 1
-	jq -n --arg target "$app" --arg revision "$2" --rawfile digest "$4.digest" --argjson present "$3" \
-		'{schema:"ajo.env.state/v1",target:$target,revision:$revision,digest:($digest | split(" ")[0]),present:$present}' > "$4" 2>/dev/null || return 1
-	rm -f -- "$4.digest"
+
+# env_state <env> <revision> <present> <record>: the revision a container
+# carries for these bytes, or for their absence.
+env_state() {
+	env_sum=$(sha256sum "$1") || return 1
+	jq -n --arg revision "$2" --arg digest "${env_sum%% *}" --argjson present "$3" \
+		'{revision:$revision,digest:$digest,present:$present}' > "$4"
 }
-validate_state() {
-	private "$1" && jq -e --arg app "$app" '
-		keys == ["digest","present","revision","schema","target"] and
-		.schema == "ajo.env.state/v1" and .target == $app and
-		(.revision | type == "string" and test("^[0-9a-f]{32}$")) and
-		(.digest | type == "string" and test("^[0-9a-f]{64}$")) and
-		(.present | type == "boolean")' "$1" >/dev/null 2>&1
+
+# One read per record; a record that does not parse is corruption.
+env_read() {
+	env_fields=$(jq -r '[.revision, .digest, .present] | @tsv' "$1") || return 1
+	IFS=$(printf '\t') read -r env_record_revision env_record_digest env_record_present <<AJO_ENV_RECORD || return 1
+$env_fields
+AJO_ENV_RECORD
+	case $env_record_present in true | false) ;; *) return 1 ;; esac
 }
-atomic() {
-	atomic_new=$(mktemp "$2.new.XXXXXX") || return 1
-	if ! cat "$1" > "$atomic_new" || ! chmod "$3" "$atomic_new" ||
-		! sync -f "$atomic_new" || ! mv -f -- "$atomic_new" "$2" || ! sync -f "${2%/*}"
-	then rm -f -- "$atomic_new"; return 1; fi
+
+env_atomic() {
+	env_new=$(mktemp "$2.new.XXXXXX") || return 1
+	if ! cat "$1" > "$env_new" || ! chmod "$3" "$env_new" ||
+		! sync -f "$env_new" || ! mv -f -- "$env_new" "$2" || ! sync -f "${2%/*}"
+	then rm -f -- "$env_new"; return 1; fi
 }
-current() {
-	present=false
-	if [ -e "$env" ] || [ -L "$env" ]; then
-		copy "$env" "$work/current.env" || return 1
-		present=true
-	else : > "$work/current.env"; fi
-	parse "$work/current.env" "$work/current.values" || return 1
-	state "$work/current.env" 00000000000000000000000000000000 "$present" "$work/observed.json" || return 1
-	if [ -e "$metadata" ] || [ -L "$metadata" ]; then
-		validate_state "$metadata" || return 1
-		if jq -e --slurpfile observed "$work/observed.json" \
-			'.digest == $observed[0].digest and .present == $observed[0].present' "$metadata" >/dev/null 2>&1
-		then cp "$metadata" "$work/current.json"; return; fi
+
+env_label() {
+	podman inspect --format '{{index .Config.Labels "io.ajo.config-revision"}}' "$env_app" 9>&- 2>/dev/null
+}
+
+# The live file as a private copy with its values and record. A record whose
+# digest no longer matches the live bytes gets a fresh revision.
+env_current() {
+	env_present=false
+	if [ -e "$env_file" ] || [ -L "$env_file" ]; then
+		env_copy "$env_file" "$env_work/current.env" || return 1
+		env_present=true
+	else : > "$env_work/current.env"; fi
+	env_parse "$env_work/current.env" "$env_work/current.values" || return 1
+	env_sum=$(sha256sum "$env_work/current.env") || return 1
+	if [ -e "$env_metadata" ] || [ -L "$env_metadata" ]; then
+		env_read "$env_metadata" || return 1
+		if [ "$env_record_digest" = "${env_sum%% *}" ] && [ "$env_record_present" = "$env_present" ]; then
+			cp "$env_metadata" "$env_work/current.json"
+			return
+		fi
 	fi
-	revision=$(random) || return 1
-	state "$work/current.env" "$revision" "$present" "$work/current.json" &&
-		atomic "$work/current.json" "$metadata" 0600
+	env_revision_new=$(env_random) || return 1
+	env_state "$env_work/current.env" "$env_revision_new" "$env_present" "$env_work/current.json" &&
+		env_atomic "$env_work/current.json" "$env_metadata" 0600
 }
-snapshot() {
-	side=$1
-	atomic "$work/$side.env" "$applied_env" 0600 &&
-		atomic "$work/$side.json" "$applied_state" 0600
-}
-prior() {
-	exists=0
-	podman container exists "$app" 9>&- || exists=$?
-	case $exists in
-		1)
-			cp "$work/current.env" "$work/before.env" && cp "$work/current.json" "$work/before.json"
-			;;
+
+# The configuration the existing container runs, which a rollback restores.
+env_prior() {
+	env_container=0
+	podman container exists "$env_app" 9>&- || env_container=$?
+	case $env_container in
+		1) ;;
 		0)
-			observed=$(podman inspect --format '{{index .Config.Labels "io.ajo.config-revision"}}' "$app" 9>&- 2>/dev/null) || return 1
-			if [ -z "$observed" ]; then
-				legacy=true
-				cp "$work/current.env" "$work/before.env" && cp "$work/current.json" "$work/before.json"
+			# Every launch labels its container, so an unlabeled one is refused.
+			env_observed=$(env_label) && [ -n "$env_observed" ] || return 1
+			env_read "$env_work/current.json" || return 1
+			if [ "$env_record_revision" != "$env_observed" ]; then
+				# The label proves the App is managed, but only its applied
+				# snapshot knows the environment it runs.
+				env_copy "$env_applied_env" "$env_work/before.env" &&
+					cp "$env_applied_state" "$env_work/before.json" &&
+					env_read "$env_work/before.json" &&
+					[ "$env_record_revision" = "$env_observed" ]
 				return
-			fi
-			hex "$observed" || return 1
-			if jq -e --arg revision "$observed" '.revision == $revision' "$work/current.json" >/dev/null 2>&1; then
-				cp "$work/current.env" "$work/before.env" && cp "$work/current.json" "$work/before.json"
-			else
-				# A revision label proves this is managed, but without its applied
-				# snapshot the previous environment is unknowable. Only an
-				# unlabeled container may enter the explicit legacy bootstrap.
-				[ -e "$applied_state" ] && [ ! -L "$applied_state" ] &&
-					[ -e "$applied_env" ] && [ ! -L "$applied_env" ] || return 1
-				validate_state "$applied_state" && copy "$applied_env" "$work/before.env" || return 1
-				cp "$applied_state" "$work/before.json" || return 1
-				state "$work/before.env" "$observed" "$(jq -r .present "$work/before.json")" "$work/applied-check.json" || return 1
-				jq -e --slurpfile check "$work/applied-check.json" --arg revision "$observed" \
-					'.revision == $revision and .digest == $check[0].digest and .present == $check[0].present' \
-					"$work/before.json" >/dev/null 2>&1 || return 1
 			fi
 			;;
 		*) return 1 ;;
 	esac
-}
-context() {
-	directory "$work" && private "$work/context.json" &&
-		jq -e --arg id "$id" --arg app "$app" '
-		keys == ["deadline","id","kind","legacy","schema","target"] and
-		.schema == "ajo.env.snapshot/v2" and .id == $id and .target == $app and
-		(.kind == "config" or .kind == "deploy") and (.legacy | type == "boolean") and
-		(.deadline | type == "number" and floor == . and . >= 0)' "$work/context.json" >/dev/null 2>&1 &&
-		validate_state "$work/before.json" && validate_state "$work/candidate.json" &&
-		private "$work/before.env" && private "$work/candidate.env" || return 1
-	for side in before candidate; do
-		sha256sum "$work/$side.env" > "$work/check.digest" || return 1
-		jq -e --rawfile digest "$work/check.digest" '.digest == ($digest | split(" ")[0])' "$work/$side.json" >/dev/null 2>&1 || return 1
-	done
-	rm -f -- "$work/check.digest"
-}
-matches() {
-	if jq -e .present "$work/$1.json" >/dev/null 2>&1; then
-		private "$env" && cmp -s "$env" "$work/$1.env"
-	else [ ! -e "$env" ] && [ ! -L "$env" ]; fi
-}
-apply() {
-	# Snapshot bytes are copied, not consumed: recovery may repeat after reboot.
-	if jq -e .present "$work/$1.json" >/dev/null 2>&1; then
-		atomic "$work/$1.env" "$env" 0600 || return 1
-	else
-		rm -f -- "$env" && sync -f "$environments" || return 1
-	fi
-	atomic "$work/$1.json" "$metadata" 0600 && matches "$1"
-}
-project() {
-	current || return 1
-	observed=$(podman inspect --format '{{index .Config.Labels "io.ajo.config-revision"}}' "$app" 9>&- 2>/dev/null) || observed=
-	hex "$observed" || observed=
-	jq -n --arg app "$app" --arg observed "$observed" --argjson generated "$(date -u +%s)" \
-		--slurpfile config "$work/current.json" --slurpfile values "$work/current.values" \
-		'{schema:"ajo.env.view/v1",target:$app,revision:$config[0].revision,
-		present:$config[0].present,names:($values[0] | map(.name)),
-		applied:($observed == $config[0].revision),generated:$generated}' > "$work/view.json" 2>/dev/null &&
-		atomic "$work/view.json" "$root/views/$app.json" 0644
+	cp "$env_work/current.env" "$env_work/before.env" && cp "$env_work/current.json" "$env_work/before.json"
 }
 
-[ "$(id -u)" = 1000 ] || fail
-for path in "$root" "$root/private" "$snapshots" "$journals" "$environments"; do directory "$path" || fail; done
-verb=${1-}
-case $verb in
-	sweep) [ "$#" -eq 1 ] || fail; app=; id= ;;
-	revision | project)
-		if [ "$#" -ne 2 ] || ! app_name "$2"; then fail; fi
-		app=$2; id=
-		;;
-	prepare | check | install | restore | verify | restored | applied | publish | discard | deadline | legacy)
-		if [ "$verb" = prepare ]; then [ "$#" -eq 4 ] || fail; else [ "$#" -eq 3 ] || fail; fi
-		id=$2; app=$3
-		if ! hex "$id" || ! app_name "$app"; then fail; fi
-		;;
-	*) fail ;;
-esac
-env=$environments/$app.env
-metadata=$root/private/$app.json
-applied_env=$root/private/$app.applied.env
-applied_state=$root/private/$app.applied.json
-work=$snapshots/$id
-# A launcher may only read a revision. All writes run under the supervisor's
-# lock; helpers inherit it briefly, while persistent Podman children do not.
-if [ "$verb" != revision ]; then
-	if [ "$(readlink /proc/self/fd/9 2>/dev/null || true)" != /var/lib/ajo-ops/deploy/lock ] || ! flock 9; then fail; fi
-fi
-if [ "$verb" = sweep ]; then
-	# A request never admitted to a journal expires after the admission window.
-	# Journal-owned requests remain available until verified terminal cleanup.
-	podman unshare sh -s -- "$root/requests" "$journals" "$(date -u +%s)" 9>&- <<'SWEEP' || fail
+# Whether the live file holds <side>'s bytes, or is absent when <side> was.
+env_matches() {
+	env_read "$env_work/$1.json" || return 1
+	if [ "$env_record_present" = true ]; then
+		env_private "$env_file" && cmp -s "$env_file" "$env_work/$1.env"
+	else [ ! -e "$env_file" ] && [ ! -L "$env_file" ]; fi
+}
+
+# Snapshot bytes are copied, not consumed: recovery may repeat after reboot.
+env_apply() {
+	env_read "$env_work/$1.json" || return 1
+	if [ "$env_record_present" = true ]; then
+		env_atomic "$env_work/$1.env" "$env_file" 0600 || return 1
+	else
+		rm -f -- "$env_file" && sync -f "$env_environments" || return 1
+	fi
+	env_atomic "$env_work/$1.json" "$env_metadata" 0600 && env_matches "$1"
+}
+
+# The live file, its record and the running container's label are <side>'s.
+env_running() {
+	env_matches "$1" && cmp -s "$env_metadata" "$env_work/$1.json" || return 1
+	env_observed=$(env_label) && [ -n "$env_observed" ] && [ "$env_observed" = "$env_record_revision" ]
+}
+
+env_snapshot() {
+	env_atomic "$env_work/$1.env" "$env_applied_env" 0600 &&
+		env_atomic "$env_work/$1.json" "$env_applied_state" 0600
+}
+
+# env_revision <app>: the recorded revision while the live file still has its
+# bytes, otherwise nothing. A launcher labels its container with it.
+env_revision() {
+	env_at "$1"
+	[ -e "$env_metadata" ] || [ -L "$env_metadata" ] || return 0
+	env_read "$env_metadata" || return 1
+	if [ "$env_record_present" = true ]; then
+		env_private "$env_file" || return 1
+		env_sum=$(sha256sum "$env_file") || return 1
+	else
+		[ ! -e "$env_file" ] && [ ! -L "$env_file" ] || return 0
+		env_sum=$(sha256sum /dev/null) || return 1
+	fi
+	[ "${env_sum%% *}" != "$env_record_digest" ] || printf '%s\n' "$env_record_revision"
+}
+
+# env_project <app>: publish the names and applied state, never values.
+env_project() {
+	env_at "$1"
+	# Interrupted reads contain no durable state; the lock excludes a live
+	# writer while exact helper-owned scratch directories are reclaimed.
+	for env_scratch in "$env_snapshots"/.view.*; do
+		[ -e "$env_scratch" ] || continue
+		env_directory "$env_scratch" && rm -rf -- "$env_scratch" || return 1
+	done
+	env_work=$(mktemp -d "$env_snapshots/.view.XXXXXX") || return 1
+	env_status=0
+	if env_current; then
+		env_observed=$(env_label) || env_observed=
+		jq -n --arg app "$env_app" --arg observed "$env_observed" --argjson generated "$(date -u +%s)" \
+			--slurpfile config "$env_work/current.json" --slurpfile values "$env_work/current.values" \
+			'{schema:"ajo.env.view/v1",target:$app,revision:$config[0].revision,
+			present:$config[0].present,names:($values[0] | map(.name)),
+			applied:($observed == $config[0].revision),generated:$generated}' > "$env_work/view.json" 2>/dev/null &&
+			env_atomic "$env_work/view.json" "$env_config/views/$env_app.json" 0644 || env_status=1
+	else env_status=1; fi
+	rm -rf -- "$env_work" || return 1
+	return "$env_status"
+}
+
+# A request never admitted to a journal expires after the admission window.
+# Journal-owned requests remain available until verified terminal cleanup.
+env_sweep() {
+	podman unshare sh -s -- "$env_config/requests" "$env_journals" "$(date -u +%s)" 9>&- <<'SWEEP'
 set -eu
 for request in "$1"/*.json; do
 	[ -e "$request" ] || continue
@@ -217,46 +236,19 @@ for request in "$1"/*.json; do
 done
 sync -f "$1"
 SWEEP
-	exit 0
-fi
-if [ "$verb" = revision ]; then
-	if [ ! -e "$metadata" ] && [ ! -L "$metadata" ]; then exit 0; fi
-	validate_state "$metadata" || fail
-	digest_file=$(mktemp "$root/private/.digest.XXXXXX") || fail
-	trap 'rm -f -- "$digest_file"' EXIT HUP INT TERM
-	if jq -e .present "$metadata" >/dev/null 2>&1; then
-		private "$env" || fail
-		sha256sum "$env" > "$digest_file" || fail
-	else
-		[ ! -e "$env" ] && [ ! -L "$env" ] || exit 0
-		sha256sum /dev/null > "$digest_file" || fail
-	fi
-	jq -er --rawfile digest "$digest_file" 'select(.digest == ($digest | split(" ")[0])) | .revision' "$metadata" 2>/dev/null || true
-	exit 0
-fi
-if [ "$verb" = project ]; then
-	# Interrupted reads contain no durable state; the lock excludes a live
-	# writer while exact helper-owned scratch directories are reclaimed.
-	for scratch in "$snapshots"/.view.*; do
-		[ -e "$scratch" ] || continue
-		if ! directory "$scratch" || ! rm -rf -- "$scratch"; then fail; fi
-	done
-	work=$(mktemp -d "$snapshots/.view.XXXXXX") || fail
-	trap 'rm -rf -- "$work"' EXIT HUP INT TERM
-	project || fail
-	exit 0
-fi
-if [ "$verb" = prepare ]; then
-	kind=$4
-	case $kind in config | deploy) ;; *) fail ;; esac
-	if [ -e "$work" ] || [ -L "$work" ] || ! mkdir -m 0700 "$work"; then fail; fi
-	legacy=false
-	if ! current || ! prior; then fail; fi
-	deadline=0
-	if [ "$kind" = config ]; then
+}
+
+# env_prepare <id> <app> <config|deploy>: snapshot the configuration a
+# rollback restores and the candidate to install. A config request is
+# validated whole here, and its deadline becomes env_deadline.
+env_prepare() {
+	env_at "$2" "$1"
+	mkdir -m 0700 "$env_work" && env_current && env_prior || return 1
+	env_deadline=0
+	if [ "$3" = config ]; then
 		# The only writable mount is the mapped App uid's request spool. A
 		# bounded stable copy becomes operator-owned before any JSON parsing.
-		podman unshare timeout -k 1 5 sh -s -- "$root/requests/$id.json" "$work/request.json" 9>&- <<'COPY' || fail
+		podman unshare timeout -k 1 5 sh -s -- "$env_config/requests/$1.json" "$env_work/request.json" 9>&- <<'COPY' || return 1
 set -eu
 umask 077
 source=$1; destination=$2
@@ -282,13 +274,10 @@ head -c 65537 "$descriptor" > "$destination.again"
 exec 3<&-
 rm -f -- "$destination.again"
 COPY
-		if ! jq -a -c -s 'if length == 1 then .[0] else error("one document required") end' \
-			"$work/request.json" > "$work/canonical.json" 2>/dev/null ||
-			! cmp -s "$work/request.json" "$work/canonical.json"
-		then
-			fail
-		fi
-		jq -e --arg id "$id" --arg app "$app" --argjson now "$(date -u +%s)" --slurpfile desired "$work/current.json" '
+		jq -a -c -s 'if length == 1 then .[0] else error("one document required") end' \
+			"$env_work/request.json" > "$env_work/canonical.json" 2>/dev/null &&
+			cmp -s "$env_work/request.json" "$env_work/canonical.json" || return 1
+		jq -e --arg id "$1" --arg app "$2" --argjson now "$(date -u +%s)" --slurpfile desired "$env_work/current.json" '
 			def key: type == "string" and test("^[A-Z][A-Z0-9_]{0,63}$") and (test("[\r\n]") | not) and
 				(test("^(APP_URL|NODE_ENV|HOST|PORT|TRUST_PROXY|DATABASE_PATH)$|^AJO_") | not);
 			keys == ["actor","deadline","id","remove","revision","schema","set","target"] and
@@ -303,81 +292,69 @@ COPY
 					. != "change-in-production" and . != "your-secret-key") else true end))) and
 			(.remove | type == "array" and length <= 64 and all(.[]; key)) and
 			([(.set[] | .name), .remove[]] as $names | ($names | length) > 0 and
-				($names | unique | length) == ($names | length))' "$work/canonical.json" >/dev/null 2>&1 || fail
-		jq -n --slurpfile before "$work/current.values" --slurpfile request "$work/canonical.json" '
+				($names | unique | length) == ($names | length))' "$env_work/canonical.json" >/dev/null 2>&1 || return 1
+		jq -n --slurpfile before "$env_work/current.values" --slurpfile request "$env_work/canonical.json" '
 			$request[0] as $r | ($r.remove + ($r.set | map(.name))) as $changed |
 			[$before[0][] | select(.name as $name | ($changed | index($name)) == null)] + $r.set |
-			if length <= 64 then sort_by(.name) else error("keys") end' > "$work/candidate.values" 2>/dev/null || fail
-		jq -jr '.[] | .name + "=" + .value + "\n"' "$work/candidate.values" > "$work/candidate.env" 2>/dev/null || fail
-		[ "$(stat -c %s "$work/candidate.env")" -le 65536 ] || fail
-		parse "$work/candidate.env" "$work/validated.values" || fail
-		revision=$(random) || fail
-		state "$work/candidate.env" "$revision" true "$work/candidate.json" || fail
-		deadline=$(jq -r .deadline "$work/canonical.json") || fail
+			if length <= 64 then sort_by(.name) else error("keys") end' > "$env_work/candidate.values" 2>/dev/null &&
+			jq -jr '.[] | .name + "=" + .value + "\n"' "$env_work/candidate.values" > "$env_work/candidate.env" 2>/dev/null &&
+			[ "$(stat -c %s "$env_work/candidate.env")" -le 65536 ] &&
+			env_parse "$env_work/candidate.env" "$env_work/validated.values" || return 1
+		env_revision_new=$(env_random) &&
+			env_state "$env_work/candidate.env" "$env_revision_new" true "$env_work/candidate.json" &&
+			env_deadline=$(jq -r .deadline "$env_work/canonical.json") || return 1
 	else
-		if ! cp "$work/current.env" "$work/candidate.env" || ! cp "$work/current.json" "$work/candidate.json"; then fail; fi
+		cp "$env_work/current.env" "$env_work/candidate.env" && cp "$env_work/current.json" "$env_work/candidate.json" || return 1
 	fi
-	jq -n --arg id "$id" --arg app "$app" --arg kind "$kind" --argjson deadline "$deadline" --argjson legacy "$legacy" \
-		'{schema:"ajo.env.snapshot/v2",id:$id,target:$app,kind:$kind,deadline:$deadline,legacy:$legacy}' > "$work/context.json" 2>/dev/null || fail
-	for file in "$work"/*; do sync -f "$file" || fail; done
-	if ! sync -f "$work" || ! sync -f "$snapshots"; then fail; fi
-	exit 0
-fi
-if [ "$verb" = discard ]; then
-	if [ -e "$work" ] || [ -L "$work" ]; then
-		if ! directory "$work" || ! rm -rf -- "$work" || ! sync -f "$snapshots"; then fail; fi
+	for env_path in "$env_work"/*; do sync -f "$env_path" || return 1; done
+	sync -f "$env_work" && sync -f "$env_snapshots"
+}
+
+# env_check <id> <app> <config|deploy>: the live file is still what the
+# replacement expects to find.
+env_check() {
+	env_at "$2" "$1"
+	case $3 in config) env_matches before ;; *) env_matches candidate ;; esac
+}
+
+# env_install <id> <app> <config|deploy>: a config writes its candidate; a
+# deploy runs the live file as it is.
+env_install() {
+	env_at "$2" "$1"
+	case $3 in config) env_matches before && env_apply candidate ;; *) env_matches candidate ;; esac
+}
+
+# An out-of-band SSH edit is not an undo target. Preserve the journal and
+# require the operator to reconcile it instead of erasing new bytes.
+env_restore() {
+	env_at "$2" "$1"
+	{ env_matches before || env_matches candidate; } && env_apply before
+}
+
+env_verify() { env_at "$2" "$1"; env_running candidate; }
+env_restored() { env_at "$2" "$1"; env_running before && env_snapshot before; }
+env_applied() { env_at "$2" "$1"; env_running candidate && env_snapshot candidate; }
+
+# Values are deliberately absent from this receipt. A separate private view
+# is refreshed after a verified replacement or on an explicit Owner read.
+env_publish() {
+	env_result=$env_config/results/.$1.json
+	jq -n --arg id "$1" --arg app "$2" --slurpfile journal "$env_journals/$1.json" \
+		'{schema:"ajo.env.result/v1",id:$id,target:$app,state:$journal[0].state,
+		detail:$journal[0].detail,generated:$journal[0].generated,finished:$journal[0].finished}' \
+		> "$env_result" 2>/dev/null &&
+		env_atomic "$env_result" "$env_config/results/$1.json" 0644 && rm -f -- "$env_result"
+}
+
+# Remove only this immutable request ID, never enumerate other App payloads.
+env_discard() {
+	env_at "$2" "$1"
+	if [ -e "$env_work" ] || [ -L "$env_work" ]; then
+		env_directory "$env_work" && rm -rf -- "$env_work" && sync -f "$env_snapshots" || return 1
 	fi
-	# Remove only this immutable request ID, never enumerate other App payloads.
-	podman unshare sh -s -- "$root/requests/$id.json" 9>&- <<'REMOVE' || fail
+	podman unshare sh -s -- "$env_config/requests/$1.json" 9>&- <<'REMOVE'
 set -eu
 rm -f -- "$1"
 sync -f "${1%/*}"
 REMOVE
-	exit 0
-fi
-if [ "$verb" = publish ]; then
-	journal=$journals/$id.json
-	private "$journal" || fail
-	jq -n --arg id "$id" --arg app "$app" --slurpfile journal "$journal" \
-		'{schema:"ajo.env.result/v1",id:$id,target:$app,state:$journal[0].state,
-		detail:$journal[0].detail,generated:$journal[0].generated,finished:$journal[0].finished}' \
-		> "$root/results/.$id.json" 2>/dev/null || fail
-	if ! atomic "$root/results/.$id.json" "$root/results/$id.json" 0644 ||
-		! rm -f -- "$root/results/.$id.json"
-	then
-		fail
-	fi
-	# Values are deliberately absent from this receipt. A separate private view
-	# is refreshed after a verified replacement or on an explicit Owner read.
-	exit 0
-fi
-context || fail
-kind=$(jq -r .kind "$work/context.json") || fail
-case $verb in
-	deadline) jq -r .deadline "$work/context.json" ;;
-	legacy) jq -r .legacy "$work/context.json" ;;
-	check)
-		case $kind in config) matches before ;; deploy) matches candidate ;; *) false ;; esac || fail
-		;;
-	install)
-		case $kind in
-			config) matches before && apply candidate ;;
-			deploy) matches candidate ;;
-			*) false ;;
-		esac || fail
-		;;
-	restore)
-		# An out-of-band SSH edit is not an undo target. Preserve the journal
-		# and require the operator to reconcile it instead of erasing new bytes.
-		if ! { matches before || matches candidate; } || ! apply before; then fail; fi
-		;;
-	verify | restored | applied)
-		side=candidate
-		[ "$verb" != restored ] || side=before
-		if ! matches "$side" || ! validate_state "$metadata" || ! cmp -s "$metadata" "$work/$side.json"; then fail; fi
-		observed=$(podman inspect --format '{{index .Config.Labels "io.ajo.config-revision"}}' "$app" 9>&- 2>/dev/null) || fail
-		hex "$observed" || fail
-		jq -e --arg revision "$observed" '.revision == $revision' "$work/$side.json" >/dev/null 2>&1 || fail
-		[ "$verb" = verify ] || snapshot "$side" || fail
-		;;
-esac
+}

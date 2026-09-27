@@ -39,7 +39,6 @@ case ${0##*/} in
 		exec sh -c "$5"
 		;;
 	doas) exec "$@" ;;
-	app-env) case $* in 'revision demo' | 'revision admin') ;; *) exit 97 ;; esac ;;
 	app-domain) case $* in 'origins demo' | 'origins admin') printf 'https://%s.test\n' "$2" ;; *) exit 97 ;; esac ;;
 	app-boundary)
 		printf '%s\n' "$*" >> "$world/boundary"
@@ -98,7 +97,12 @@ esac
 MOCK
 chmod 0755 "$work/mock"
 for command in busybox su doas podman; do ln -s "$work/mock" "$work/bin/$command"; done
-for command in app-boundary app-env app-domain; do ln -s "$work/mock" "$work/lib/$command"; done
+for command in app-boundary app-domain; do ln -s "$work/mock" "$work/lib/$command"; done
+# The sourced environment functions: no fixture App has a recorded revision.
+cat > "$work/lib/app-env" <<'ENV'
+env_open() { :; }
+env_revision() { case $1 in demo | admin) ;; *) return 97 ;; esac; }
+ENV
 for script in backup-apps backup-connect backup-kit contain-apps app-launch lib.sh; do
 	sed -e 's|/bin/busybox |busybox |g' -e 's|/usr/bin/podman|podman|' \
 		-e "s|/usr/local/libexec/ajo|$work/lib|g" -e "s|/var/lib/|$work/var/|g" \

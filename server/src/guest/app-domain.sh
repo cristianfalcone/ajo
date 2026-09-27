@@ -56,7 +56,7 @@ case ${1-}:$# in
 		;;
 	reconcile:1)
 		# Called with the deployment lock held by the waiting parent.
-		domain_lock && domain_recover live && domain_load && domain_migrate live && domain_project
+		domain_lock && domain_recover live && domain_load && domain_project
 		exit $?
 		;;
 	project:1)
@@ -81,26 +81,14 @@ domain_deploy_lock=/var/lib/ajo-ops/deploy/lock
 	[ "$(/bin/busybox stat -c %u:%g:%a "$domain_deploy_lock")" = 1000:1000:600 ] || exit 1
 exec 9>> "$domain_deploy_lock" || exit 1
 /bin/busybox flock 9 || exit 1
+# Only the current journal schema is understood, and a journal that does not
+# parse stops the operation.
 for domain_deploy_journal in /var/lib/ajo-ops/deploy/journals/*.json; do
 	[ -e "$domain_deploy_journal" ] || continue
 	[ -f "$domain_deploy_journal" ] && [ ! -L "$domain_deploy_journal" ] &&
-		[ "$(/bin/busybox stat -c %s "$domain_deploy_journal")" -le 8192 ] &&
-		jq -e 'type == "object" and
-			(if .schema == "ajo.deploy.journal/v1" then
-				keys == ["deadline","detail","finished","generated","id","mode","ops","phase","previous","schema","sha256","size","state","target","version"] and
-				(.mode == "upload" or .mode == "ssh")
-			elif .schema == "ajo.deploy.journal/v2" then
-				keys == ["cleaned","deadline","detail","environment","finished","generated","id","mode","ops","phase","previous","schema","sha256","size","state","target","version"] and
-				(.environment | type == "boolean") and .cleaned == true and (.mode == "upload" or .mode == "ssh" or .mode == "config")
-			elif .schema == "ajo.deploy.journal/v3" then
-				keys - ["previous_ops"] == ["cleaned","deadline","detail","environment","finished","generated","held","id","legacy","mode","ops","phase","previous","schema","sha256","size","state","target","version"] and
-				(.environment | type == "boolean") and (.legacy | type == "boolean") and .cleaned == true and .held == "" and
-				(.mode == "upload" or .mode == "ssh" or .mode == "config" or .mode == "activate")
-			else false end) and
-			.phase == "terminal" and (.state == "succeeded" or .state == "failed" or .state == "refused" or .state == "interrupted")' \
-			"$domain_deploy_journal" >/dev/null || exit 1
+		jq -e '.schema == "ajo.deploy.journal/v3" and .state != "running"' "$domain_deploy_journal" >/dev/null || exit 1
 done
-domain_lock && domain_recover live && domain_load && domain_current && domain_migrate live || exit 1
+domain_lock && domain_recover live && domain_load && domain_current || exit 1
 [ "$request_op" != recover ] || { domain_project; exit $?; }
 [ -d "$domain_results" ] && [ ! -L "$domain_results" ] &&
 	[ "$(/bin/busybox stat -c %u:%g:%a "$domain_results")" = 0:0:755 ] || exit 1

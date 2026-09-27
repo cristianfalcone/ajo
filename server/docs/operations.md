@@ -124,11 +124,10 @@ image and the last environment revision proven to run with it. After a confirmed
 rollback, correct or reapply the desired environment edit and submit a new
 deployment. Container rollback preserves the current App data and migrations.
 
-The first replacement of an older App without a configuration revision retains
-its unchanged container until the recreated App is ready. If that bootstrap
-fails, the original container is restored and the edited host environment is
-shown as pending rather than applied. Correct the pending file and retry the
-normal deployment; do not edit deployment journals or retained containers.
+Every launch labels its container with the configuration revision it runs. The
+host refuses to replace or reconfigure a container without that label, and it
+understands only the current deployment journal schema: an older or unreadable
+journal stops further work. Do not edit deployment journals by hand.
 
 Starting or restarting checks runtime compatibility when the App has verified
 custom domains; an incompatible start or restart is stopped. Activating a stored
@@ -175,7 +174,7 @@ The host records desired and applied revisions around replacement. If an
 operation is interrupted, inspect its correlated receipt and journal plus the
 current desired/applied state. Recovery preserves a known-ready container or
 finishes the new ready container before publishing one applied revision; do not
-edit the journal, receipt or retained container by hand. The
+edit the journal or receipt by hand. The
 [roadmap](roadmap.md) owns current acceptance coverage and remaining deployment
 work.
 
