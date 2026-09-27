@@ -82,7 +82,8 @@ launching it, the operator must provide a mode-0600 environment file owned by
 ajo-ops at /var/lib/ajo-env/admin.env with the host-specific APP_URL and APP_SECRET.
 Rootless Podman reads this file as ajo-ops.
 
-APP_URL must be the public HTTPS origin, for example https://panel.example.com.
+APP_URL must be the host's public HTTPS origin, `https://<host name>`, for
+example https://panel.example.com.
 Generate and store APP_SECRET securely. Do not put credentials in an OCI image,
 repository, command transcript or public state projection.
 
@@ -152,10 +153,22 @@ by App-scoped token over HTTPS or by the operator's SSH key; its README owns the
 commands, credentials and branch targets. Both transports pass one archive to
 the host's deployment supervisor. The supervisor journals its identity and
 previous image before replacement, assigns a named version and checks HTTP
-readiness. A failed replacement attempts to restore the previous image and the
-last environment revision proven to run with it. After a confirmed rollback,
+readiness. A success reports the App's URL, its generated address
+`https://<app>.<host>` (`https://<host>` for the admin): the `url` field of a
+token receipt, and an `app-deploy: url` line before the outcome over SSH. A
+failed replacement attempts to restore the previous image and the
+last environment revision proven to run with it. Before the rollback, an SSH
+deployment prints the candidate's first engine error (`app-deploy: cause`) and
+its last 20 log lines (`app-deploy: log`), as printable ASCII; token receipts
+carry only the detail code and never App output. After a confirmed rollback,
 correct or reapply the desired environment edit and submit a new deployment.
 Container rollback preserves the current App data and migrations.
+
+An `APP_URL` in the App's environment file must be exactly one of the origins
+the host serves for it: the generated address or a verified custom domain,
+without a path or trailing slash. Any other value is refused before replacement
+with `app_url_not_served`; remove it or verify the domain first. Without
+`APP_URL`, launch uses the generated address.
 
 Every launch labels its container with the configuration revision it runs. The
 host refuses to replace or reconfigure a container without that label, and it

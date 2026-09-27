@@ -11,6 +11,7 @@ env_config=/var/lib/ajo-ops/config
 env_snapshots=/var/lib/ajo-ops/deploy/env
 env_journals=/var/lib/ajo-ops/deploy/journals
 env_environments=/var/lib/ajo-env
+env_origins=/var/lib/ajo-origins
 
 env_directory() { [ -d "$1" ] && [ ! -L "$1" ] && [ "$(stat -c %u:%g:%a "$1")" = 1000:1000:700 ]; }
 
@@ -250,7 +251,9 @@ SWEEP
 
 # env_prepare <id> <app> <config|deploy>: snapshot the configuration a
 # rollback restores and the candidate to install. A config request is
-# validated whole here, and its deadline becomes env_deadline.
+# validated whole here, and its deadline becomes env_deadline. The candidate's
+# APP_URL must be exactly an origin of the App's current manifest: the status
+# is 2 when it is not.
 env_prepare() {
 	env_at "$2" "$1"
 	mkdir -m 0700 "$env_work" && env_current && env_prior || return 1
@@ -314,10 +317,16 @@ COPY
 			env_state "$env_work/candidate.env" "$env_revision_new" true "$env_work/candidate.json" &&
 			env_deadline=$(jq -r .deadline "$env_work/canonical.json") || return 1
 	else
-		cp "$env_work/current.env" "$env_work/candidate.env" && cp "$env_work/current.json" "$env_work/candidate.json" || return 1
+		cp "$env_work/current.env" "$env_work/candidate.env" && cp "$env_work/current.json" "$env_work/candidate.json" &&
+			cp "$env_work/current.values" "$env_work/candidate.values" || return 1
 	fi
 	for env_path in "$env_work"/*; do sync -f "$env_path" || return 1; done
-	sync -f "$env_work" && sync -f "$env_snapshots"
+	sync -f "$env_work" && sync -f "$env_snapshots" || return 1
+	env_served=0
+	jq -e --slurpfile manifest "$env_origins/$2/origins.json" \
+		'map(select(.name == "APP_URL") | .value) - $manifest[0].origins == []' \
+		"$env_work/candidate.values" >/dev/null 2>&1 || env_served=$?
+	case $env_served in 0) ;; 1) return 2 ;; *) return 1 ;; esac
 }
 
 # env_check <id> <app> <config|deploy>: the live file is still what the

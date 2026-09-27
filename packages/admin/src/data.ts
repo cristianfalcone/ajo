@@ -31,6 +31,8 @@ export type Deployment = {
 	state: 'submitted' | 'running' | 'succeeded' | 'failed' | 'refused' | 'interrupted'
 	detail: string
 	version: string
+	/** The App's URL once the host confirms success, otherwise empty. */
+	url: string
 	finished: number
 }
 

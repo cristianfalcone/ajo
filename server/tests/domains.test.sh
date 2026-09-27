@@ -188,13 +188,13 @@ alias_file=40-domain-$alias_hash.conf
 # the current format. Recovery has run before this barrier, but the root reader
 # must still reject a pending, earlier, inconsistent or unreadable record.
 deploy_journal=$world/var/lib/ajo-ops/deploy/journals/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.json
-jq -n '{schema:"ajo.deploy.journal/v4",id:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",mode:"config",target:"demo",size:0,
+jq -n '{schema:"ajo.deploy.journal/v5",id:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",mode:"config",target:"demo",size:0,
 	sha256:"",deadline:1,version:"",previous:"",ops:"",previous_ops:"",environment:true,cleaned:true,
-	phase:"terminal",state:"succeeded",detail:"ready",generated:1,finished:1}' > "$deploy_journal"
+	phase:"terminal",state:"succeeded",detail:"ready",url:"https://demo.panel.test",generated:1,finished:1}' > "$deploy_journal"
 "$world/lib/app-domain" recover || fail 'a settled journal blocked domain recovery'
 cp "$deploy_journal" "$world/journal-before"
 for mutation in '.phase = "replacing" | .state = "running" | .finished = 0 | .cleaned = false' \
-	'.schema = "ajo.deploy.journal/v3" | . + {legacy:false,held:""}' '.schema = "ajo.deploy.journal/v5"' \
+	'.schema = "ajo.deploy.journal/v3" | . + {legacy:false,held:""}' '.schema = "ajo.deploy.journal/v6"' \
 	'del(.state)' '.state = "running"' '.phase = "replacing"' '.cleaned = false' unreadable; do
 	if [ "$mutation" = unreadable ]; then printf 'not a journal\n' > "$deploy_journal"
 	else jq "$mutation" "$world/journal-before" > "$deploy_journal"; fi

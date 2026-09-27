@@ -45,12 +45,12 @@ save() {
 	if ! jq -n --arg id "$id" --arg mode "$mode" --arg target "$app" \
 		--argjson size "$size" --arg sha256 "$digest" --argjson deadline "$deadline" \
 		--arg version "$version" --arg previous "$previous" --arg ops "$ops" --arg previous_ops "$previous_ops" \
-		--arg phase "$phase" --arg state "$state" --arg detail "$detail" \
+		--arg phase "$phase" --arg state "$state" --arg detail "$detail" --arg url "$url" \
 		--argjson generated "$stamp" --argjson finished "$finished" --argjson environment "$environment" \
 		--argjson cleaned "$cleaned" \
-		'{schema:"ajo.deploy.journal/v4",id:$id,mode:$mode,target:$target,size:$size,
+		'{schema:"ajo.deploy.journal/v5",id:$id,mode:$mode,target:$target,size:$size,
 		sha256:$sha256,deadline:$deadline,version:$version,previous:$previous,ops:$ops,
-		previous_ops:$previous_ops,phase:$phase,state:$state,detail:$detail,
+		previous_ops:$previous_ops,phase:$phase,state:$state,detail:$detail,url:$url,
 		generated:$generated,finished:$finished,environment:$environment,cleaned:$cleaned}' > "$new" ||
 		! sync -f "$new" || ! mv -f "$new" "$journals/$id.json" || ! sync -f "$journals"
 	then
@@ -61,25 +61,36 @@ save() {
 }
 
 # Typed callers observe upload and configuration requests through a receipt;
-# a settled one carries the journal's finish time. Values never enter it.
+# a settled one carries the journal's finish time, and a deployment's success
+# its URL. Values and App output never enter it.
 kind() { case $mode in upload) printf deploy ;; config) printf config ;; *) return 1 ;; esac; }
 report() {
 	report_kind=$(kind) || return 0
 	report_time=$finished
 	[ "$report_time" -gt 0 ] || report_time=$(now)
 	report_fields=
-	[ "$report_kind" != deploy ] || report_fields=$(jq -cn --arg version "$version" '{version:$version}') || return 1
+	if [ "$report_kind" = deploy ]; then
+		report_fields=$(jq -cn --arg version "$version" --arg url "$url" --arg state "$state" \
+			'{version:$version} + if $state == "succeeded" then {url:$url} else {} end') || return 1
+	fi
 	receipt "$report_kind" "$id" "$app" "$state" "$detail" "$report_time" "$report_fields"
+}
+# The operator's outcome: the URL of a success, then the result line that
+# callers read last.
+outcome() {
+	[ "$state" != succeeded ] || printf 'app-deploy: url %s\n' "$url"
+	printf 'app-deploy: %s %s %s\n' "$state" "$detail" "$version"
+	[ "$state" = succeeded ]
 }
 
 # One read per journal, which lib.sh checks whole. The unit separator keeps
 # empty fields, which a tab, being IFS white space, would merge.
 read_journal() {
 	fields=$(deploy_journal "$1" '[.id, .mode, .target, .size, .sha256,
-		.deadline, .version, .previous, .ops, .previous_ops, .phase, .state, .detail, .finished,
+		.deadline, .version, .previous, .ops, .previous_ops, .phase, .state, .detail, .url, .finished,
 		.environment, .cleaned] | join("\u001f")') || return 1
 	IFS=$(printf '\037') read -r id mode app size digest deadline version previous ops previous_ops \
-		phase state detail finished environment cleaned <<AJO_JOURNAL || return 1
+		phase state detail url finished environment cleaned <<AJO_JOURNAL || return 1
 $fields
 AJO_JOURNAL
 	[ "$1" = "$journals/$id.json" ]
@@ -192,7 +203,7 @@ recover || fail 'cannot reconcile deployment journals'
 [ "${1-}" != recover ] || { [ "$#" -eq 1 ]; exit; }
 mode=${1-}; id=${2-}; app=${3-}
 if ! hex "$id" 32 || ! app_admissible "$app"; then fail 'invalid request identity'; fi
-ops=; previous=; previous_ops=; version=; phase=prepared; state=running; detail=accepted; finished=0
+ops=; previous=; previous_ops=; version=; url=; logged=; phase=prepared; state=running; detail=accepted; finished=0
 environment=false; cleaned=false
 case $mode in
 	config)
@@ -244,8 +255,7 @@ if [ -e "$journals/$id.json" ]; then
 	read_journal "$journals/$id.json" || fail 'cannot read existing request'
 	[ "$requested" = "$(bound)" ] || fail 'request identity was already bound'
 	report || fail 'cannot publish existing result'
-	printf 'app-deploy: %s %s %s\n' "$state" "$detail" "$version"
-	[ "$state" = succeeded ]
+	outcome
 	exit
 fi
 count=0
@@ -307,12 +317,41 @@ trap 'exit 143' TERM
 finish() {
 	terminal "$1" "$2" || fail 'cannot record deployment result'
 	active=
-	printf 'app-deploy: %s %s %s\n' "$state" "$detail" "$version"
-	[ "$state" = succeeded ]
+	outcome
 	exit
 }
 refuse() { finish refused "$1"; }
+# Conmon appends every container of an App to one log and starts a new file
+# when it rotates, so the candidate's output begins at the size recorded before
+# its launch. Each record is `<time> <stream> <P|F> <text>`, P for a part of a
+# line. Only the operator's SSH stream sees the output, as printable ASCII
+# lines of at most 512 characters: the first engine error and the last 20
+# lines. Receipts keep only the code.
+log=/var/lib/ajo-logs/$app/ctr.log
+cause() {
+	[ "$mode" = ssh ] && [ -n "$logged" ] && [ -f "$log" ] || return 0
+	cause_size=$(stat -c %s "$log") || return 1
+	[ "$cause_size" -ge "$logged" ] || logged=0
+	tail -c +"$((logged + 1))" "$log" | tr -c '\011\012\040-\176' '?' |
+		awk 'function emit() {
+				if (found == "" && index(part, "[ajo] [error] ") == 1) found = part
+				last[++count % 20] = part
+				part = ""
+			}
+			{
+				text = $0
+				for (field = 0; field < 3; field++) text = substr(text, index(text, " ") + 1)
+				if (length(part) < 512) part = substr(part text, 1, 512)
+				if ($3 != "P") emit()
+			}
+			END {
+				if (part != "") emit()
+				if (found != "") print "app-deploy: cause " found
+				for (line = count > 20 ? count - 19 : 1; line <= count; line++) print "app-deploy: log " last[line % 20]
+			}' >&2
+}
 failed_replacement() {
+	cause || printf 'app-deploy: the candidate log is unreadable\n' >&2
 	if ! rollback; then
 		# Leave replacing/running durable. A later recovery retries restoration;
 		# neither EXIT nor another lifecycle request may guess a terminal result.
@@ -385,9 +424,18 @@ elif [ "$mode" != config ]; then
 	podman image exists "localhost/$app:$version" 9>&- || exists=$?
 	case $exists in 0) refuse version_collision ;; 1) ;; *) refuse image_state_unreadable ;; esac
 fi
+# The generated origin is the App's URL. Refreshing its origin manifest first
+# lets the environment check see every origin the host serves for it.
+url=$(doas "$lib/app-domain" origins "$app" 9>&-) || refuse origins_unavailable
 env_kind=deploy
 [ "$mode" != config ] || env_kind=config
-env_prepare "$id" "$app" "$env_kind" || refuse configuration_invalid
+prepared=0
+env_prepare "$id" "$app" "$env_kind" || prepared=$?
+case $prepared in
+	0) ;;
+	2) refuse app_url_not_served ;;
+	*) refuse configuration_invalid ;;
+esac
 environment=true
 [ "$mode" != config ] || deadline=$env_deadline
 if ! save || ! report; then fail 'cannot record previous image'; fi
@@ -436,6 +484,8 @@ env_install "$id" "$app" "$env_kind" || failed_replacement
 if [ -n "$previous" ] && ! timeout 60 podman rm -f "$app" 9>&-; then failed_replacement; fi
 candidate=localhost/$app:$version
 [ "$mode" != config ] || candidate=$previous
+# An unreadable size shows no output rather than another container's.
+if [ -e "$log" ]; then logged=$(stat -c %s "$log") || logged=; else logged=0; fi
 if ! launch "$candidate" "$ops" || ! answers 30 || ! env_verify "$id" "$app"; then
 	failed_replacement
 fi

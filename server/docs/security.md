@@ -134,7 +134,9 @@ that omits its containment, mounts or environment policy.
 
 Operations use a closed protocol, bounded execution and one receipt per request
 ID, bound to its request by name, kind, ID and target. Receipts carry no
-environment names or values.
+environment names or values and no App output: a failed candidate's log lines
+reach only the operator's SSH stream, reduced to printable ASCII so they cannot
+drive the operator's terminal.
 Global host operations require global authorization; a team owning an App
 named host must not gain authority over the host.
 

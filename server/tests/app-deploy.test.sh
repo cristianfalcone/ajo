@@ -101,6 +101,7 @@ case $command_name in
 				[ "$#" = 4 ] && [ "$2" = "$ID" ] && [ "$3" = demo ] || bad 'snapshot identity changed'
 				kind prepare "$4"
 				[ ! -e "$world/env-invalid" ] || exit 1
+				[ ! -e "$world/url-not-served" ] || exit 2
 				cp "$world/environment" "$world/before-environment"
 				;;
 			check)
@@ -131,8 +132,13 @@ case $command_name in
 		;;
 	app-domain)
 		closed_lock
-		# Deployment only settles domain work; it never probes the candidate.
-		[ "$*" = reconcile ] || bad 'unexpected domain helper verb'
+		# Deployment settles domain work and refreshes the App's origin
+		# manifest, whose first origin is its URL; it never probes the candidate.
+		case $* in
+			reconcile) ;;
+			'origins demo') [ ! -e "$world/origins-fail" ] || exit 1; printf 'https://demo.panel.test\n' ;;
+			*) bad 'unexpected domain helper verb' ;;
+		esac
 		;;
 	app-boundary)
 		closed_lock
@@ -188,6 +194,10 @@ case $command_name in
 		[ "$1" = demo ] || bad 'foreign App launched'
 		case $2 in
 			"localhost/demo:v$NOW" | localhost/demo:v100)
+				# Conmon appends the candidate's output to the App's one log.
+				if [ -f "$world/candidate-log" ]; then
+					cat "$world/candidate-log" >> "$world/var/lib/ajo-logs/demo/ctr.log"
+				fi
 				printf '%s\n' "$NEW" > "$world/container"
 				printf '%s\n' "$2" > "$world/container-name"
 				[ ! -e "$world/launch-fails" ] || exit 1
@@ -371,9 +381,9 @@ seed() {
 		--arg state "$seed_state" --arg previous "$seed_previous" --arg sha "$DIGEST" \
 		--argjson generated "$NOW" --argjson finished "$seed_finished" \
 		--argjson deadline "$seed_deadline" \
-		'{schema:"ajo.deploy.journal/v4",id:$id,mode:$mode,target:"demo",size:524288,
+		'{schema:"ajo.deploy.journal/v5",id:$id,mode:$mode,target:"demo",size:524288,
 		sha256:$sha,deadline:$deadline,version:"v1789387200",previous:$previous,
-		ops:"",previous_ops:"",phase:$phase,state:$state,detail:"accepted",generated:$generated,
+		ops:"",previous_ops:"",phase:$phase,state:$state,detail:"accepted",url:"https://demo.panel.test",generated:$generated,
 		finished:$finished,environment:($phase == "replacing" or $phase == "ready"),cleaned:($state != "running")}' \
 		> "$world/var/lib/ajo-ops/deploy/journals/$seed_id.json"
 	printf '%s\n' "$seed_phase" > "$world/durable-phase"
@@ -394,9 +404,12 @@ state_is succeeded ready
 [ "$(stat -c %a "$journal")" = 600 ] && [ "$(stat -c %a "$receipt")" = 644 ] ||
 	fail 'journal/receipt modes changed'
 jq -e --arg id "$ID" --arg version "v$NOW" --argjson now "$NOW" 'keys == ["detail","generated","id","kind",
-	"schema","state","target","version"] and .schema == "ajo.receipt/v1" and .kind == "deploy" and .id == $id and
+	"schema","state","target","url","version"] and .schema == "ajo.receipt/v1" and .kind == "deploy" and .id == $id and
 	.target == "demo" and .state == "succeeded" and .detail == "ready" and .version == $version and
-	.generated == $now' "$receipt" >/dev/null || fail 'the upload receipt does not carry its settled outcome'
+	.url == "https://demo.panel.test" and .generated == $now' "$receipt" >/dev/null ||
+	fail 'the upload receipt does not carry its settled outcome and URL'
+[ "$(cat "$world/out")" = "$(printf 'app-deploy: url https://demo.panel.test\napp-deploy: succeeded ready v%s' "$NOW")" ] ||
+	fail 'success did not print the URL before its outcome line'
 [ "$(grep -c '^app-import ' "$world/calls")" -eq 2 ] || fail 'both parsers were not delegated'
 ! grep -q PRIVATE_PREVIEW "$world/out" || fail 'upload response disclosed preview material'
 if ! grep -q '^podman rmi localhost/demo:v102$' "$world/calls" ||
@@ -407,6 +420,7 @@ then fail 'newest-three retention changed'; fi
 cp "$world/calls" "$world/first-calls"
 upload
 success 'exact replay did not return success'
+grep -qx 'app-deploy: url https://demo.panel.test' "$world/out" || fail 'replay lost the URL'
 [ "$(grep -c '^app-import ' "$world/calls")" -eq 2 ] || fail 'replay repeated import'
 cp "$journal" "$world/bound.json"
 invoke upload "$ID" other 524288 "$DIGEST" "$((NOW + 120))"
@@ -463,6 +477,23 @@ new_case unauthorized_capability
 invoke upload "$ID" demo 524288 "$DIGEST" "$((NOW + 120))" --ops
 failure 'upload capability argument accepted'
 no_replace
+
+# An APP_URL the host does not serve for the App is refused by name before
+# anything replaces it, and a refused receipt carries no URL.
+new_case url_not_served
+existing; : > "$world/url-not-served"
+upload
+failure 'an unserved APP_URL was deployed'
+state_is refused app_url_not_served
+no_replace
+jq -e 'has("url") | not' "$receipt" >/dev/null || fail 'a refused receipt carried a URL'
+new_case origins_unavailable
+existing; : > "$world/origins-fail"
+upload
+failure 'an unavailable origin manifest was deployed'
+state_is refused origins_unavailable
+no_replace
+! grep -q '^app-env prepare ' "$world/calls" || fail 'the environment was prepared without a current manifest'
 
 new_case version_collision
 : > "$world/version-exists"
@@ -692,6 +723,55 @@ grep -qx 'app-boundary floor import' "$world/calls" || fail 'SSH import skipped 
 [ "$(cat "$world/launched-ops")" = --ops ] || fail 'SSH capability assertion lost'
 [ ! -e "$world/tmp/ajo-ssh-deploy-$ID.oci" ] || fail 'SSH staging archive survived'
 grep -q PRIVATE_PREVIEW "$world/out" || fail 'SSH preview output lost'
+# A failed SSH candidate shows the operator its own output before rollback:
+# the first engine error and the last 20 lines, from its launch on, as
+# printable text, with partial records joined and each line bounded. Neither
+# the previous container's lines nor App output in upload mode, receipts or
+# journals.
+long=$(printf '%600s' '' | tr ' ' x)
+candidate_log() {
+	mkdir -p "$world/var/lib/ajo-logs/demo"
+	printf '2026-09-27T12:00:00.000000000+00:00 stderr F [ajo] [error] previous container\n' > "$world/var/lib/ajo-logs/demo/ctr.log"
+	{
+		printf '2026-09-27T12:00:01.000000000+00:00 stdout F starting\n'
+		printf '2026-09-27T12:00:01.100000000+00:00 stderr P [ajo] [error] \n'
+		printf '2026-09-27T12:00:01.100000000+00:00 stderr F Error: Invalid APP_URL\n'
+		index=1
+		while [ "$index" -le 24 ]; do
+			printf '2026-09-27T12:00:02.000000000+00:00 stderr F trace %s \033]52;c;AAAA\007\n' "$index"
+			index=$((index + 1))
+		done
+		printf '2026-09-27T12:00:03.000000000+00:00 stdout F %s\n' "$long"
+	} > "$world/candidate-log"
+	: > "$world/not-ready"
+}
+new_case ssh_cause
+existing; candidate_log
+printf 'trusted SSH fixture\n' > "$world/tmp/ajo-ssh-deploy-$ID.oci"
+invoke ssh "$ID" demo
+failure 'unready SSH candidate succeeded'
+state_is failed previous_restored
+{
+	printf 'app-deploy: cause [ajo] [error] Error: Invalid APP_URL\n'
+	index=6
+	while [ "$index" -le 24 ]; do
+		printf 'app-deploy: log trace %s ?]52;c;AAAA?\n' "$index"
+		index=$((index + 1))
+	done
+	printf 'app-deploy: log %.512s\n' "$long"
+} > "$world/expected-cause"
+cmp -s "$world/err" "$world/expected-cause" || { cat "$world/err" >&2; fail 'SSH failure did not show the candidate cause and log tail'; }
+! grep -q 'previous container' "$world/err" || fail 'the previous container log reached the candidate cause'
+grep -qx 'app-deploy: failed previous_restored v'"$NOW" "$world/out" || fail 'the SSH outcome line changed'
+! grep -q 'app-deploy: url' "$world/out" || fail 'a failed deployment printed a URL'
+new_case upload_cause
+existing; candidate_log
+upload
+failure 'unready upload candidate succeeded'
+state_is failed previous_restored
+! grep -q -e 'Invalid APP_URL' -e trace "$world/out" "$world/err" "$receipt" "$journal" ||
+	fail 'App output left the operator SSH stream'
+
 # The first App over SSH on a fresh host, through the real port registry,
 # claims past the admin's host port and gets its own vhost.
 new_case first_ssh_app
@@ -999,7 +1079,8 @@ for journal_fault in \
 	'.state = "failed" | .detail = "previous_restored" | .finished = 1789387200' \
 	'.phase = "terminal"' '.environment = false' 'del(.previous_ops)' '.size = "524288"' '. + {held:""}' \
 	'.target = "a.b.demo"' \
-	'.schema = "ajo.deploy.journal/v5"' unreadable
+	'.url = "http://demo.panel.test"' '.state = "succeeded" | .phase = "terminal" | .detail = "ready" | .finished = 1789387200 | .url = ""' \
+	'.schema = "ajo.deploy.journal/v6"' unreadable
 do
 	new_case "journal-$(printf '%s' "$journal_fault" | cksum | cut -d ' ' -f 1)"
 	seed "$ID" upload replacing running "$OLD"

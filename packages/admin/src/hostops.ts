@@ -25,6 +25,8 @@ export type Receipt = {
 	/** The lifecycle verb or domain operation answered. */
 	operation?: string
 	version?: string
+	/** A deployment's App URL, on success. */
+	url?: string
 	domain?: string
 	challenge?: string
 	expires?: number

@@ -169,9 +169,9 @@ printf 'PASS: a failed image listing retires nothing and keeps the last projecti
 # Retirement reads deployment journals whole: a settled journal lets it list
 # images, while an earlier or inconsistent one stops it before any listing.
 journal=$work/var/lib/ajo-ops/deploy/journals/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.json
-jq -n '{schema:"ajo.deploy.journal/v4",id:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",mode:"config",target:"demo",size:0,
+jq -n '{schema:"ajo.deploy.journal/v5",id:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",mode:"config",target:"demo",size:0,
 	sha256:"",deadline:1,version:"",previous:"",ops:"",previous_ops:"",environment:true,cleaned:true,
-	phase:"terminal",state:"succeeded",detail:"ready",generated:1,finished:1}' > "$work/journal.json"
+	phase:"terminal",state:"succeeded",detail:"ready",url:"https://demo.panel.test",generated:1,finished:1}' > "$work/journal.json"
 for mutation in . '.schema = "ajo.deploy.journal/v3" | . + {legacy:true,held:("demo.ajo-legacy-" + .id)}' \
 	'.phase = "replacing"' 'del(.state)' '.target = ".."' '.target = "-demo"' '.target = "a.b.demo"'; do
 	jq "$mutation" "$work/journal.json" > "$journal"

@@ -8,7 +8,7 @@ import * as uploads from './uploads'
 const retention = 60 * 60 * 1000
 let admitting = false
 const missing = () => new Failure(404, 'Deployment not found')
-const publicReceipt = ({ id, target, size, sha256, created, deadline, state, detail, version, finished }: Deployment) => ({ id, target, size, sha256, created, deadline, state, detail, version, finished })
+const publicReceipt = ({ id, target, size, sha256, created, deadline, state, detail, version, url, finished }: Deployment) => ({ id, target, size, sha256, created, deadline, state, detail, version, url, finished })
 const owned = async (req: Request) => {
 	const identity = uploads.bearer(req)
 	const id = req.params.id
@@ -45,7 +45,7 @@ const create = async (row: Upload, verify: () => Promise<void>) => {
 		await verify()
 		const created = Date.now()
 		if (row.expiry <= created) throw new Failure(410, 'Upload expired before submission')
-		const intent: Deployment = { id: row.id, user: row.user, token: row.token, target: row.target, size: row.size, sha256: row.sha256, created, deadline: Math.floor(created / 1000) + 120, state: 'submitted', detail: 'awaiting_host', version: '', finished: 0 }
+		const intent: Deployment = { id: row.id, user: row.user, token: row.token, target: row.target, size: row.size, sha256: row.sha256, created, deadline: Math.floor(created / 1000) + 120, state: 'submitted', detail: 'awaiting_host', version: '', url: '', finished: 0 }
 		await db().insertInto('deployments').values(intent).execute()
 		return intent
 	} finally { admitting = false }

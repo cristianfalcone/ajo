@@ -79,6 +79,11 @@ HELPER
 	request=$world/var/lib/ajo-ops/config/requests/$ID.json
 	staged=$world/var/lib/ajo-ops/deploy/env/$ID
 	printf '# exact prior bytes\nAPP_URL=https://demo.example\nKEEP=before=literal\nREMOVE=obsolete\n' > "$env"
+	# The origin manifest app-domain keeps for the App: its generated address
+	# and a verified alias that the fixture's APP_URL names.
+	origins=$world/var/lib/ajo-origins/demo/origins.json
+	mkdir -p "${origins%/*}"
+	printf '{"schema":"ajo.origins/v1","origins":["https://demo.panel.test","https://demo.example"]}\n' > "$origins"
 	cp "$env" "$world/original.env"
 	exec 9> "$world/var/lib/ajo-ops/deploy/lock"
 	flock 9
@@ -250,6 +255,30 @@ invoke install "$ID" demo config; success 'new configuration install failed'
 [ -f "$env" ] || fail 'candidate file absent'
 invoke restore "$ID" demo; success 'new configuration rollback failed'
 [ ! -e "$env" ] || fail 'new configuration rollback did not restore absence'
+
+# An APP_URL is exactly one of the origins the host serves for the App;
+# otherwise preparation answers 2, which deployment names app_url_not_served,
+# before anything replaces the App. No APP_URL is served.
+for url in https://demo.panel.test https://demo.panel.test/ https://other.example http://demo.example https://demo.example/path absent; do
+	new_case "app-url-$(printf '%s' "$url" | cksum | cut -d ' ' -f 1)"
+	sed '/^APP_URL=/d' "$env" > "$world/edited.env"
+	[ "$url" = absent ] || printf 'APP_URL=%s\n' "$url" >> "$world/edited.env"
+	cat "$world/edited.env" > "$env"
+	invoke prepare "$ID" demo deploy
+	case $url in
+		https://demo.panel.test | absent) success "a served APP_URL was refused: $url" ;;
+		*) [ "$status" -eq 2 ] || fail "an APP_URL outside the manifest was not refused as unserved: $url" ;;
+	esac
+done
+new_case app-url-config
+printf 'APP_URL=https://other.example\n' > "$env"
+invoke project demo; changes; request
+invoke prepare "$ID" demo config
+[ "$status" -eq 2 ] || fail 'a configuration kept an APP_URL outside the manifest'
+new_case app-url-manifest-missing
+rm "$origins"
+invoke prepare "$ID" demo deploy
+[ "$status" -eq 1 ] || fail 'a missing manifest was reported as an unserved APP_URL'
 
 new_case managed_without_snapshot
 : > "$world/container"

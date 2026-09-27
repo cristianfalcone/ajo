@@ -53,8 +53,8 @@ deploy_journal() {
 	jq -ers 'def whole: type == "number" and floor == . and . >= 0 and . < 1000000000000;
 		select(length == 1) | .[0] | select(type == "object" and
 		keys == ["cleaned","deadline","detail","environment","finished","generated","id","mode",
-			"ops","phase","previous","previous_ops","schema","sha256","size","state","target","version"] and
-		.schema == "ajo.deploy.journal/v4" and
+			"ops","phase","previous","previous_ops","schema","sha256","size","state","target","url","version"] and
+		.schema == "ajo.deploy.journal/v5" and
 		(.id | type == "string" and test("^[0-9a-f]{32}$")) and
 		(.target | type == "string" and
 			test("^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?([.][a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?)?$")) and
@@ -70,6 +70,8 @@ deploy_journal() {
 		(.phase == "prepared" or .phase == "replacing" or .phase == "ready" or .phase == "terminal") and
 		(.state == "running" or .state == "succeeded" or .state == "failed" or .state == "refused" or .state == "interrupted") and
 		(.detail | type == "string" and test("^[a-z][a-z0-9_]{0,79}$")) and
+		(.url | type == "string" and test("^(https://[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?)?$")) and
+		(.state != "succeeded" or .url != "") and
 		(.environment | type == "boolean") and (.cleaned | type == "boolean") and
 		(if .state == "running" then .phase != "terminal" and .finished == 0 and (.cleaned | not)
 		else .phase == "terminal" and .finished > 0 end) and
