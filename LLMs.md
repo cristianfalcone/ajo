@@ -13,12 +13,12 @@ Ajo is a micro UI library using JSX and generators. **No React imports**: JSX co
 | **Classes** | `class`, never `className`. Must be string, no object/array syntax. Use `clsx()` or template literals |
 | **Styles** | `style` must be string (`style="color: red"`), not object. No special handling |
 | **Args** | Destructure in parameter for init code. Render loops: `for (const { step } of this)` for fresh args each cycle (new bindings), or `for ({ step } of this)` without `const` to reassign variables from the outer scope. `while (true)` when you don't need fresh args |
-| **Generators** | Stateful components are JS generators with a main render loop (`while`/`for...of`). Since they're generators, yields can also appear outside the loop — sequential phases, conditional blocks, etc. are all valid |
+| **Generators** | Stateful components are JS generators with a main render loop (`while`/`for...of`). Since they're generators, yields can also appear outside the loop: sequential phases, conditional blocks and so on are all valid |
 | **Root JSX** | Use `<>...</>` in stateful to avoid an extra element inside the host |
-| **Re-render** | `this.next(fn?)` — returns `fn`'s result. Safe after unmount (no-op). Use `this.throw(e)` for explicit error routing |
+| **Re-render** | `this.next(fn?)` returns `fn`'s result. Safe after unmount (no-op). Use `this.throw(e)` for explicit error routing |
 | **Context** | `context<T>(fallback)` creates context. Stateless: read only. Stateful: read/write. Reads go inside loop (fresh each render). Constant writes can go before loop; dynamic writes go inside loop |
 | **Lists** | Always provide unique `key` on elements |
-| **SVG** | Set `xmlns="http://www.w3.org/2000/svg"` on the root `<svg>` element — children inherit the namespace |
+| **SVG** | Set `xmlns="http://www.w3.org/2000/svg"` on the root `<svg>` element; children inherit the namespace |
 | **Refs** | `ref={el => ...}` on elements. Receives `null` on unmount. Stateful ref type: `ThisParameterType<typeof Component>` |
 | **Memo** | `memo={[deps]}` array, `memo={value}` single, or just `memo` (never re-render). Skips subtree if unchanged |
 | **Skip** | `skip` excludes children from reconciliation; it does not sanitize `set:innerHTML` |
@@ -32,7 +32,7 @@ Ajo is a micro UI library using JSX and generators. **No React imports**: JSX co
 
 ## Cloves
 
-A clove is Ajo's unit of shared component logic (what hooks/composables are in other frameworks): a plain function that takes the component host (`this`) and returns a live view of one stateful concern. No runtime, no registry, no ordering rules — generators already provide persistent closures, so the instance protocol (`signal` + `next`) is the whole mechanism.
+A clove is Ajo's unit of shared component logic (what hooks/composables are in other frameworks): a plain function that takes the component host (`this`) and returns a live view of one stateful concern. No runtime, no registry, no ordering rules: generators already provide persistent closures, so the instance protocol (`signal` + `next`) is the whole mechanism.
 
 ```tsx
 import type { Host } from 'ajo'
@@ -56,12 +56,12 @@ function* Cursor() {
 }
 ```
 
-**The contract — all six rules are mandatory when writing a clove:**
+**The contract: all six rules are mandatory when writing a clove.**
 
 1. **Signature**: `(host, options?) => view`. Host first. Options in a single object with defaults, never positional flags.
 2. **Cleanup goes through `host.signal`, exclusively.** Pass `{ signal: host.signal }` to `addEventListener`; use `host.signal.addEventListener('abort', () => ...)` for timers, observers, sockets. Never return a dispose function. This makes teardown compose with unmount and with explicit reset (`el.return()` + `el.next()` restarts the generator with a fresh signal, so setup re-runs and the clove re-subscribes with zero extra code).
 3. **Invalidation goes through `host.next(fn)`**, mutating state inside `fn`. Already safe: no-op after unmount, no reentrant render while rendering.
-4. **The view is a stable reference.** Mutate its fields; never reassign or spread it (that breaks liveness — same contract as Ajo's own live `args`). Use getters for derived values. Name state as nouns (`x`, `open`, `data`), methods as verbs (`load`, `start`).
+4. **The view is a stable reference.** Mutate its fields; never reassign or spread it (that breaks liveness; it is the same contract as Ajo's own live `args`). Use getters for derived values. Name state as nouns (`x`, `open`, `data`), methods as verbs (`load`, `start`).
 5. **Per-render input is an explicit method call inside the render loop**, internally a no-op when input is unchanged. No hidden dependency tracking.
 6. **SSR-inert by shape.** During `ajo/html` SSR the host is protocol-only (`next` is a noop, no DOM). Guard DOM access (`typeof document != 'undefined' && host.nodeType == 1`) and always return the correctly shaped view so universal components can call cloves unconditionally.
 
@@ -100,7 +100,7 @@ function* User() {
 }
 ```
 
-Composition is function calls sharing the host — a clove may call other cloves, and conditional calls are legal (there are no hook rules):
+Composition is function calls sharing the host: a clove may call other cloves, and conditional calls are legal (there are no hook rules):
 
 ```tsx
 const idle = (host: Host, ms = 60000) => { /* uses timer(host) + pointer(host) internally */ }

@@ -68,7 +68,7 @@ const Greeting = ({ name }) => <p>Hello, {name}!</p>
 
 ### Stateful Components
 
-Generator functions with an automatic **host** — a wrapper DOM element Ajo creates for each stateful component and uses to store its state and lifecycle. The structure provides a natural mental model:
+Generator functions with an automatic **host**, a wrapper DOM element Ajo creates for each stateful component and uses to store its state and lifecycle. The structure provides a natural mental model:
 
 - **Before the loop**: Persistent state and handlers (survives re-renders)
 - **Inside the loop**: Derived values (computed fresh each render)
@@ -297,10 +297,10 @@ function* Chart() {
 
 ```javascript
 <Counter
-  initial={0}                    // → args
-  attr:id="main"                 // → host HTML attribute
-  attr:class="widget"            // → host HTML attribute
-  set:onclick={fn}               // → host DOM property
+  initial={0}                    // an arg
+  attr:id="main"                 // a host HTML attribute
+  attr:class="widget"            // a host HTML attribute
+  set:onclick={fn}               // a host DOM property
 />
 ```
 
@@ -351,7 +351,7 @@ function* FixedTheme() {
 
 ## Cloves: Sharing Logic
 
-Other frameworks need a dedicated mechanism to share component logic — React has hooks (with ordering rules, because state lives in positional slots), Vue has composables (wired into a reactivity graph). Ajo needs neither: a generator body runs once, so closures are real, and the component instance already exposes everything shared logic needs — `this.signal` for cleanup and `this.next()` for invalidation.
+Other frameworks need a dedicated mechanism to share component logic: React has hooks (with ordering rules, because state lives in positional slots), Vue has composables (wired into a reactivity graph). Ajo needs neither: a generator body runs once, so closures are real, and the component instance already exposes everything shared logic needs: `this.signal` for cleanup and `this.next()` for invalidation.
 
 A **clove** (ajo is garlic; a bulb is made of cloves) is that idea as a convention: a plain function that takes the host and returns a live view of one concern.
 
