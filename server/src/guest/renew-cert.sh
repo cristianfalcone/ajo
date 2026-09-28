@@ -1,14 +1,16 @@
 #!/bin/sh
 # BusyBox awk/sh and generated configuration own the literal dollar expressions.
 # shellcheck disable=SC2016
-# Renew the host's certificates and publish per-name outcomes.
+# renew-cert [<name>]: obtain and renew the certificates of the names this
+# host serves, or of one of them, and publish per-name outcomes.
 set -u
 
 renew_config=/etc/acme-client.conf
-[ "$#" -eq 0 ] || {
-	printf '[ajo] [error] renew-cert: takes no arguments\n' >&2
+[ "$#" -le 1 ] || {
+	printf '[ajo] [error] renew-cert: usage: renew-cert [<name>]\n' >&2
 	exit 2
 }
+renew_only=${1-}
 
 umask 077
 # shellcheck source=lib.sh
@@ -21,7 +23,7 @@ domain_lock || exit 1
 domain_load && domain_current || exit 1
 
 # app-domain may pass the nonce it minted to request a private receipt of
-# this exact run. Daily renewal needs no receipt. This is independent of
+# this exact run. Periodic renewal needs no receipt. This is independent of
 # wall-clock resolution.
 renew_attempt=${AJO_DOMAIN_ATTEMPT-}
 unset AJO_DOMAIN_ATTEMPT
@@ -91,6 +93,14 @@ done <<AJO_CUSTOM_DOMAINS
 $domain_aliases
 AJO_CUSTOM_DOMAINS
 
+case " $renew_name$app_names " in
+	*" ${renew_only:-$renew_name} "*) ;;
+	*)
+		printf '[ajo] [error] renew-cert: %s is not a name this host serves\n' "$renew_only" >&2
+		exit 2
+		;;
+esac
+
 # One certificate per name this host serves: the host's own (the admin) and
 # one per App -- truly independent, because Apps can belong to different
 # clients: no App's handshake enumerates another's names, and no App's
@@ -148,15 +158,143 @@ domain_block() {
 #
 # Every attempt also becomes a row of the certs projection: the admin has no
 # openssl and no business reading pem files -- what it alerts on is renewal
-# FAILING, which precedes any expiry by the whole renewal window.
+# FAILING, which precedes any expiry by the whole renewal window. A name this
+# run does not attempt keeps its previous row.
 certs_rows=
 record_cert() {
 	certs_rows="${certs_rows:+$certs_rows
 }cert	$1	$2	$3"
 }
+previous_rows=
+if [ -f /var/lib/ajo-state/certs/certs.tsv ]; then
+	previous_rows=$(/bin/busybox awk -F '\t' '$1 == "cert" && NF == 4' \
+		/var/lib/ajo-state/certs/certs.tsv) || exit 1
+fi
+
+# Failed attempts back off per name, doubling from 15 minutes to a day, so
+# renewal stays under Let's Encrypt's five failed authorizations per name and
+# hour. A request for one name comes from a person (a deployment, a domain
+# check) and is attempted at once until the name has failed four times; from
+# then on it waits out the backoff too, two hours or more, so a burst of
+# deployments cannot spend the fifth. Root's private record holds
+# `<name> <failures> <attempted>` for every name whose last attempt failed; a
+# success drops its row.
+renew_retry=$domain_root/retry.tsv
+retry_rows=
+if [ -e "$renew_retry" ] || [ -L "$renew_retry" ]; then
+	if [ ! -f "$renew_retry" ] || [ -L "$renew_retry" ] ||
+		! retry_rows=$(/bin/busybox cat "$renew_retry")
+	then
+		printf '[ajo] [error] renew-cert: cannot read the retry record\n' >&2
+		exit 1
+	fi
+fi
+retry_next=
+record_retry() {
+	retry_next="${retry_next:+$retry_next
+}$1	$2	$3"
+}
+# keep <name>: carry the name's previous row and retry state unchanged.
+keep() {
+	keep_row=$(printf '%s\n' "$previous_rows" | /bin/busybox awk -F '\t' -v name="$1" '$2 == name')
+	[ -z "$keep_row" ] || certs_rows="${certs_rows:+$certs_rows
+}$keep_row"
+	[ -z "$name_failures" ] || record_retry "$1" "$name_failures" "$name_attempted"
+}
+
+# The name reaches this host when its own nginx serves a fresh random file
+# from the challenge directory at http://<name>/, that is when DNS points
+# here. A name without a certificate is requested only then, so a missing
+# record costs no failed authorization.
+probe() {
+	probe_token=$(/bin/busybox od -An -N16 -tx1 /dev/urandom | /bin/busybox tr -d ' \n')
+	case $probe_token in '' | *[!0-9a-f]*) return 1 ;; esac
+	[ "${#probe_token}" -eq 32 ] || return 1
+	probe_file=/var/www/acme/ajo-probe-$probe_token
+	(umask 022; printf '%s\n' "$probe_token" > "$probe_file") || return 1
+	probe_answer=$(/bin/busybox timeout -k 2 10 /usr/bin/wget --connect-timeout=5 --read-timeout=5 \
+		--max-redirect=0 --no-proxy --tries=1 --quiet --output-document=- \
+		"http://$1/.well-known/acme-challenge/${probe_file##*/}" 2>/dev/null | /bin/busybox head -c 64)
+	/bin/busybox rm -f -- "$probe_file"
+	[ "$probe_answer" = "$probe_token" ]
+}
+
+# acme <argument>...: run acme-client within a bound, leaving its status in
+# acme_status and its output in acme_output. Its main process forks workers
+# that block on the network, and a signal to it alone leaves them running, so
+# it leads its own process group and a watcher ends the whole group: TERM
+# after the bound, KILL five seconds later. Neither inherits the locks or this
+# process's output, so nothing a stalled authority leaves behind can hold
+# ingress or the caller. The HTTP-01 token is public input to nginx:
+# acme-client opens it as 0444, while its key process independently forces
+# private keys to owner-read-only. The wrapper stays private by default and
+# relaxes only this child's umask.
+acme_bound=90
+acme() {
+	acme_log=$(/bin/busybox mktemp "$domain_root/.acme.XXXXXX") || {
+		printf '[ajo] [error] renew-cert: cannot hold acme-client output\n' >&2
+		return 1
+	}
+	(umask 022; exec /bin/busybox setsid /usr/bin/acme-client "$@" \
+		> "$acme_log" 2>&1 8>&- 9>&-) &
+	acme_pid=$!
+	/bin/busybox setsid /bin/sh -c '/bin/busybox sleep "$2" && kill -TERM -- "-$1" &&
+		/bin/busybox sleep 5 && kill -KILL -- "-$1"' acme-watch "$acme_pid" "$acme_bound" \
+		< /dev/null > /dev/null 2>&1 8>&- 9>&- &
+	acme_watch=$!
+	wait "$acme_pid" 2>/dev/null
+	acme_status=$?
+	# The watcher's own pid first: it may not lead its group yet.
+	kill -KILL "$acme_watch" 2>/dev/null
+	kill -KILL -- "-$acme_watch" 2>/dev/null
+	wait "$acme_watch" 2>/dev/null
+	# Workers a stalled or failed main process left behind.
+	kill -KILL -- "-$acme_pid" 2>/dev/null
+	acme_output=$(/bin/busybox cat -- "$acme_log")
+	/bin/busybox rm -f -- "$acme_log"
+}
+
+renew_now=$(/bin/busybox date -u +%s) || exit 1
 renew_failed=
+renew_pending=
 renew_reload=
 for domain_name in $renew_name$app_names; do
+	name_failures=
+	name_attempted=
+	name_retry=$(printf '%s\n' "$retry_rows" | /bin/busybox awk -F '\t' -v name="$domain_name" \
+		'$1 == name && $2 ~ /^[1-9][0-9]{0,5}$/ && $3 ~ /^[1-9][0-9]{0,11}$/ { print $2, $3; exit }')
+	if [ -n "$name_retry" ]; then
+		name_failures=${name_retry% *}
+		name_attempted=${name_retry#* }
+	fi
+	if [ -n "$renew_only" ] && [ "$domain_name" != "$renew_only" ]; then
+		keep "$domain_name"
+		continue
+	fi
+	if [ -n "$name_failures" ] && { [ -z "$renew_only" ] || [ "$name_failures" -ge 4 ]; }; then
+		name_delay=900
+		name_step=1
+		while [ "$name_step" -lt "$name_failures" ] && [ "$name_delay" -lt 86400 ]; do
+			name_delay=$((name_delay * 2))
+			name_step=$((name_step + 1))
+		done
+		[ "$name_delay" -le 86400 ] || name_delay=86400
+		# A minute of slack: the 15-minute run that scheduled a retry records
+		# its attempt a little after the minute the next run starts on.
+		if [ "$renew_now" -lt "$((name_attempted + name_delay - 60))" ]; then
+			keep "$domain_name"
+			renew_pending=yes
+			continue
+		fi
+	fi
+	if { [ ! -s "/etc/ssl/ajo/$domain_name.pem" ] || [ ! -s "/etc/ssl/ajo/$domain_name.key" ]; } &&
+		! probe "$domain_name"
+	then
+		record_cert "$domain_name" failed name_unreachable
+		[ -z "$name_failures" ] || record_retry "$domain_name" "$name_failures" "$name_attempted"
+		renew_pending=yes
+		continue
+	fi
 	name_force=
 	if [ "$old_config" != "$new_config" ] &&
 		[ -s "/etc/ssl/ajo/$domain_name.pem" ] &&
@@ -165,16 +303,19 @@ for domain_name in $renew_name$app_names; do
 	then
 		name_force=-F
 	fi
-	# The HTTP-01 token is public input to nginx. acme-client opens it as 0444,
-	# while its key process independently forces private keys to owner-read-only.
-	# Keep the wrapper private by default and relax only this child invocation.
 	# shellcheck disable=SC2086
-	(umask 022; /usr/bin/acme-client $name_force -f "$renew_config" "$domain_name")
-	name_status=$?
-	case $name_status in
+	acme $name_force -f "$renew_config" "$domain_name" || exit 1
+	# Its own words reach the caller and syslog, except for a current name:
+	# the overwhelmingly common outcome must stay silent.
+	if [ "$acme_status" -ne 2 ] && [ -n "$acme_output" ]; then
+		printf '%s\n' "$acme_output" | while IFS= read -r name_line; do
+			printf '[ajo] %s\n' "$name_line"
+		done >&2
+	fi
+	[ "$acme_status" -eq 0 ] || [ "$acme_status" -eq 2 ] ||
+		record_retry "$domain_name" "$((${name_failures:-0} + 1))" "$renew_now"
+	case $acme_status in
 		2)
-			# Current. The overwhelmingly common outcome, and it must be
-			# silent enough that a daily log stays readable.
 			record_cert "$domain_name" ok current
 			;;
 		0)
@@ -192,16 +333,34 @@ for domain_name in $renew_name$app_names; do
 				printf '[ajo] [error] renew-cert: acme-client reported success with no material\n' >&2
 				renew_failed=yes
 				record_cert "$domain_name" failed no_material
+				record_retry "$domain_name" "$((${name_failures:-0} + 1))" "$renew_now"
 			fi
+			;;
+		137 | 143)
+			printf '[ajo] [error] renew-cert: acme-client timed out for %s\n' "$domain_name" >&2
+			renew_failed=yes
+			record_cert "$domain_name" failed acme_timeout
 			;;
 		*)
 			printf '[ajo] [error] renew-cert: acme-client failed (%s) for %s\n' \
-				"$name_status" "$domain_name" >&2
+				"$acme_status" "$domain_name" >&2
 			renew_failed=yes
-			record_cert "$domain_name" failed "acme_status_$name_status"
+			record_cert "$domain_name" failed "acme_status_$acme_status"
 			;;
 	esac
 done
+
+if [ "$retry_next" != "$retry_rows" ]; then
+	retry_temp=$(/bin/busybox mktemp "$domain_root/.retry.XXXXXX") || exit 1
+	if ! { [ -z "$retry_next" ] || printf '%s\n' "$retry_next" > "$retry_temp"; } ||
+		! /bin/busybox chmod 0600 "$retry_temp" ||
+		! /bin/busybox mv -f -- "$retry_temp" "$renew_retry"
+	then
+		/bin/busybox rm -f -- "$retry_temp"
+		printf '[ajo] [error] renew-cert: cannot record the retry state\n' >&2
+		exit 1
+	fi
+fi
 
 # Publish what this run knew, name by name, the moment the attempts are
 # done: a site-install failure below must not cost the projection its
@@ -316,6 +475,22 @@ else
 	renew_reload='done'
 fi
 
+# Port 80 follows the installed TLS site: a name redirects to HTTPS exactly
+# while its TLS block exists, so a pending certificate keeps port 80 serving.
+if ! https_redirects; then
+	printf '[ajo] [error] renew-cert: cannot write the HTTPS redirects\n' >&2
+	exit 1
+fi
+if [ -n "$https_changed" ]; then
+	if ! /usr/sbin/nginx -t 8>&- 9>&- >/dev/null 2>&1 ||
+		! /usr/sbin/nginx -s reload 8>&- 9>&- >/dev/null 2>&1
+	then
+		printf '[ajo] [error] renew-cert: the HTTPS redirects did not load\n' >&2
+		exit 1
+	fi
+	renew_reload='done'
+fi
+
 domain_project || printf '[ajo] [warning] renew-cert: could not publish domains\n' >&2
 
 if [ -n "$renew_failed" ]; then
@@ -323,4 +498,6 @@ if [ -n "$renew_failed" ]; then
 		printf '[ajo] [error] renew-cert: nginx was NOT reloaded\n' >&2
 	exit 1
 fi
-exit 0
+# A name waiting for DNS or its backoff is not served yet: no error, but no
+# success either.
+[ -z "$renew_pending" ]

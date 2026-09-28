@@ -1,7 +1,7 @@
 #!/bin/sh
 # Names, ports, projections, request receipts, proxy blocks, certificate
-# blocks, the deployment journal, boundary entry and the APK installed
-# database shared by the guest programs. Sourcing does no I/O.
+# blocks, HTTPS redirects, the deployment journal, boundary entry and the APK
+# installed database shared by the guest programs. Sourcing does no I/O.
 # nginx variables in the proxy block and jq programs are literal text.
 # shellcheck disable=SC2016
 
@@ -52,9 +52,9 @@ deploy_journal() {
 	[ -f "$1" ] && [ ! -L "$1" ] && [ "$(stat -c %s "$1")" -le 8192 ] || return 1
 	jq -ers 'def whole: type == "number" and floor == . and . >= 0 and . < 1000000000000;
 		select(length == 1) | .[0] | select(type == "object" and
-		keys == ["cleaned","deadline","detail","environment","finished","generated","id","mode",
+		keys == ["cleaned","deadline","detail","environment","finished","generated","https","id","mode",
 			"ops","phase","previous","previous_ops","schema","sha256","size","state","target","url","version"] and
-		.schema == "ajo.deploy.journal/v5" and
+		.schema == "ajo.deploy.journal/v6" and
 		(.id | type == "string" and test("^[0-9a-f]{32}$")) and
 		(.target | type == "string" and
 			test("^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?([.][a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?)?$")) and
@@ -72,6 +72,7 @@ deploy_journal() {
 		(.detail | type == "string" and test("^[a-z][a-z0-9_]{0,79}$")) and
 		(.url | type == "string" and test("^(https://[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?)?$")) and
 		(.state != "succeeded" or .url != "") and
+		(.https | type == "string" and test("^(ready|pending [a-z0-9_]{1,64})?$")) and
 		(.environment | type == "boolean") and (.cleaned | type == "boolean") and
 		(if .state == "running" then .phase != "terminal" and .finished == 0 and (.cleaned | not)
 		else .phase == "terminal" and .finished > 0 end) and
@@ -177,13 +178,16 @@ installed_packages() {
 	' "$1"
 }
 
-# The proxied locations of a server block for the App on <port>. The block sets
-# $ajo_app_cookie. Every proxy overwrites X-Forwarded-For with its socket peer,
-# which the admin's TRUST_PROXY relies on; only the admin, on the host port
-# 8080, takes the upload request policy.
+# proxy_location <port> [<name>]: the proxied locations of a server block for
+# the App on <port>. The block sets $ajo_app_cookie. Every proxy overwrites
+# X-Forwarded-For with its socket peer, which the admin's TRUST_PROXY relies
+# on; only the admin, on the host port 8080, takes the upload request policy.
+# A port 80 block passes its <name>: its proxied location includes the name's
+# HTTPS redirect, which exists only while the TLS site serves the name.
 proxy_location() {
+	printf '\tlocation / {\n'
+	[ -z "${2-}" ] || printf '\t\tinclude /etc/nginx/ajo-https/%s.conf*;\n' "$2"
 	printf '%s\n' \
-		'	location / {' \
 		"		proxy_pass http://127.0.0.1:$1;" \
 		'		proxy_http_version 1.1;' \
 		'		proxy_buffering off;' \
@@ -201,6 +205,40 @@ proxy_location() {
 		'	location @absent {' \
 		'		return 503;' \
 		'	}'
+}
+
+# https_redirects: one redirect include per name the installed TLS site
+# serves, and none for any other name, so port 80 redirects a name exactly
+# while HTTPS answers it. The includes sit inside the proxied location: ACME
+# challenges keep their own location and never redirect. Sets https_changed
+# when a file changed; the caller validates and reloads nginx. Runs as root.
+# shellcheck disable=SC2034 # the caller reads https_changed
+https_redirects() {
+	https_changed=
+	https_names=
+	if [ -f /etc/nginx/http.d/20-tls.conf ]; then
+		https_names=$(/bin/busybox awk '$1 == "server_name" { sub(/;$/, "", $2); print $2 }' \
+			/etc/nginx/http.d/20-tls.conf) || return 1
+	fi
+	for https_file in /etc/nginx/ajo-https/*.conf; do
+		[ -e "$https_file" ] || [ -L "$https_file" ] || continue
+		https_name=${https_file##*/}
+		if ! printf '%s\n' "$https_names" | /bin/busybox grep -Fxq "${https_name%.conf}"; then
+			/bin/busybox rm -f -- "$https_file" || return 1
+			https_changed=yes
+		fi
+	done
+	for https_name in $https_names; do
+		https_file=/etc/nginx/ajo-https/$https_name.conf
+		# Staged outside the `<name>.conf*` include glob.
+		https_new=/etc/nginx/ajo-https/.$https_name.new
+		https_line='return 308 https://$host$request_uri;'
+		[ "$(/bin/busybox cat "$https_file" 2>/dev/null)" != "$https_line" ] || continue
+		printf '%s\n' "$https_line" > "$https_new" &&
+			/bin/busybox chmod 0644 "$https_new" &&
+			/bin/busybox mv -f -- "$https_new" "$https_file" || return 1
+		https_changed=yes
+	done
 }
 
 # acme_domain <name> <authority>: one acme-client domain block, after a blank line.

@@ -300,6 +300,7 @@ mkdir -p \
 	"$guest_root/etc/local.d" \
 	"$guest_root/etc/network" \
 	"$guest_root/etc/nginx/http.d" \
+	"$guest_root/etc/periodic/15min" \
 	"$guest_root/etc/periodic/daily" \
 	"$guest_root/etc/runlevels/default" \
 	"$guest_root/etc/ssh" \
@@ -348,6 +349,7 @@ printf '%s\n' \
 	'Subsystem sftp internal-sftp' > "$guest_root/etc/ssh/sshd_config"
 printf 'old=yes\n' > "$guest_root/etc/conf.d/sshd"
 printf '%s\n' '# alpine-baselayout periodic runs' \
+	'*/15 * * * * run-parts /etc/periodic/15min' \
 	'0 2 * * * run-parts /etc/periodic/daily' > "$guest_root/etc/crontabs/root"
 for service_name in \
 	devfs mdev cgroups modules sysctl bootmisc syslog hostname local networking \
@@ -448,13 +450,14 @@ for program in \
 	usr/local/libexec/ajo/backup-apps \
 	usr/local/libexec/ajo/app-restore \
 	usr/local/libexec/ajo/renew-cert \
+	usr/local/libexec/ajo/first-cert \
 	usr/local/libexec/ajo/security-update \
 	etc/init.d/ajo-first-boot \
 	etc/init.d/ajo-ops-agent \
 	etc/local.d/mount-rshared.start \
 	etc/local.d/podman-run.start \
 	etc/local.d/restart-apps.start \
-	etc/periodic/daily/ajo-renew-cert \
+	etc/periodic/15min/ajo-renew-cert \
 	etc/periodic/daily/ajo-security-check \
 	etc/periodic/daily/ajo-preview-sweep
 do
@@ -496,6 +499,7 @@ done <<'EOF'
 /usr/local/libexec/ajo 755 0:0
 /etc/acme 700 0:0
 /etc/nginx/ajo-guards 700 0:0
+/etc/nginx/ajo-https 755 0:0
 /var/lib/ajo-state 755 0:0
 /var/lib/ajo-state/apps 755 1000:1000
 /var/lib/ajo-state/images 755 1000:1000
@@ -652,18 +656,33 @@ do
 		fail "the operator crontab does not schedule: $operator_job"
 done
 for root_job in \
+	'*/15 * * * * run-parts /etc/periodic/15min' \
 	'0 2 * * * run-parts /etc/periodic/daily' \
 	'* * * * * /usr/local/libexec/ajo/contain-apps' \
+	'* * * * * /usr/local/libexec/ajo/first-cert' \
 	'17 3 * * * /usr/local/libexec/ajo/backup-apps'
 do
 	grep -Fqx "$root_job" "$guest_root/etc/crontabs/root" ||
 		fail "the root crontab does not schedule: $root_job"
 done
-for daily_hook in renew-cert security-check preview-sweep; do
+for daily_hook in security-check preview-sweep; do
 	grep -Fqx "exec /usr/local/libexec/ajo/$daily_hook" \
 		"$guest_root/etc/periodic/daily/ajo-$daily_hook" ||
 		fail "the daily hook does not call $daily_hook"
 done
+[ ! -e "$guest_root/etc/periodic/daily/ajo-renew-cert" ] ||
+	fail 'certificate renewal still waits for the daily run'
+# Renewal runs every 15 minutes, keeps its exit status and sends its output
+# to syslog.
+renew_hook=$guest_root/etc/periodic/15min/ajo-renew-cert
+ash -n "$renew_hook" || fail 'the 15-minute renewal hook does not parse'
+# shellcheck disable=SC2016
+if ! grep -Fqx 'renew_output=$(/usr/local/libexec/ajo/renew-cert 2>&1)' "$renew_hook" ||
+	! grep -Fq '/bin/busybox logger -t renew-cert' "$renew_hook" ||
+	! grep -Fqx 'exit "$renew_status"' "$renew_hook"
+then
+	fail 'the 15-minute hook does not run renew-cert into syslog with its status'
+fi
 
 grep -Fqx 'ajo-ops:x:1000:1000::/home/ajo-ops:/bin/ash' \
 	"$guest_root/etc/passwd" ||
@@ -1036,6 +1055,8 @@ function_body render_tls_block "$root/src/guest/renew-cert.sh" > "$tls_renderer"
 	# shellcheck disable=SC2329
 	discard_foreign_tls() { :; }
 	# shellcheck disable=SC2329
+	https_redirects() { :; }
+	# shellcheck disable=SC2329
 	render_acme_authority() { [ "$#" -eq 3 ]; }
 	# shellcheck source=/dev/null
 	. "$http_renderer"
@@ -1061,6 +1082,19 @@ for rendered_site in "$guest_root/etc/nginx/http.d/10-host.conf" "$work/tls-admi
 	grep -Fq 'proxy_buffering off;' "$rendered_site" ||
 		fail 'admin upload policy lost parent SSE buffering behavior'
 done
+# Port 80 includes the name's HTTPS redirect inside the proxied location, so
+# ACME challenges never redirect; a TLS block never redirects to itself.
+awk '
+	$1 == "location" && $2 == "/" && $3 == "{" { root = 1 }
+	$1 == "include" && $2 ~ /ajo-https/ {
+		if (root && $2 == "/etc/nginx/ajo-https/admin.test.conf*;") included++; else invalid = 1
+	}
+	$1 == "}" { root = 0 }
+	END { exit included == 1 && !invalid ? 0 : 1 }
+' "$guest_root/etc/nginx/http.d/10-host.conf" ||
+	fail 'the host HTTP site does not include its HTTPS redirect in the proxied location'
+! grep -Fq 'ajo-https' "$work/tls-admin.conf" "$work/tls-app.conf" ||
+	fail 'a TLS block includes an HTTPS redirect'
 ! grep -Fq 'ajo-admin-uploads.conf' "$work/tls-app.conf" ||
 	fail 'ordinary App TLS inherited the admin upload policy'
 grep -Fq 'proxy_pass http://127.0.0.1:8081;' "$work/tls-app.conf" ||
@@ -1255,7 +1289,7 @@ periodic=$guest_root/etc/periodic
 mv "$periodic" "$work/periodic.valid"
 ln -s "$outside_dir" "$periodic"
 expect_image_failure 'a symlinked parent' \
-	'guest path crosses a symlink: /etc/periodic/daily/ajo-renew-cert' \
+	'guest path crosses a symlink: /etc/periodic/15min/ajo-renew-cert' \
 	write_guest_config
 rm "$periodic"
 mv "$work/periodic.valid" "$periodic"

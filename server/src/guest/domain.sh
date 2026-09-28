@@ -372,10 +372,12 @@ AJO_DOMAIN_UNDO
 			fi
 			/bin/busybox sync -f "${domain_file%/*}" || return 1
 		done
-		# Before nginx starts, first-boot owns validation. Live recovery must
-		# confirm that restored configuration has reached the running master.
+		# Before nginx starts, first-boot owns validation and the redirects.
+		# Live recovery redirects exactly the names the restored TLS site
+		# serves and confirms the result has reached the running master.
 		if [ "$1" != boot ]; then
-			/usr/sbin/nginx -t 8>&- 9>&- >/dev/null 2>&1 &&
+			https_redirects &&
+				/usr/sbin/nginx -t 8>&- 9>&- >/dev/null 2>&1 &&
 				/usr/sbin/nginx -s reload 8>&- 9>&- >/dev/null 2>&1 || return 1
 		fi
 	fi

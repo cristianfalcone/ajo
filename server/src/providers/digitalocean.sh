@@ -45,6 +45,8 @@ guest_directories='
 /etc/ssl/ajo 0755 0:0
 # A preview guard carries that preview secret.
 /etc/nginx/ajo-guards 0700 0:0
+# Port 80 redirects to HTTPS, one per name while its TLS block exists.
+/etc/nginx/ajo-https 0755 0:0
 /usr 0755 0:0
 /usr/local 0755 0:0
 /usr/local/libexec 0755 0:0
@@ -135,6 +137,7 @@ app-domain.sh /usr/local/libexec/ajo/app-domain 0755 0:0
 domain.sh /usr/local/libexec/ajo/domain 0755 0:0
 app-env.sh /usr/local/libexec/ajo/app-env 0755 0:0
 renew-cert.sh /usr/local/libexec/ajo/renew-cert 0755 0:0
+first-cert.sh /usr/local/libexec/ajo/first-cert 0755 0:0
 '
 
 # ajo-ops has no password, so a password rule could never apply.
@@ -739,12 +742,17 @@ EOF
 * * * * * /usr/local/libexec/ajo/projections apps images
 */5 * * * * /usr/local/libexec/ajo/projections data
 EOF
-	# alpine-baselayout's root crontab already runs /etc/periodic/daily.
-	guest_file /etc/periodic/daily/ajo-renew-cert 0755 0:0 <<'EOF'
+	# alpine-baselayout's root crontab already runs /etc/periodic/15min and
+	# /etc/periodic/daily.
+	guest_file /etc/periodic/15min/ajo-renew-cert 0755 0:0 <<'EOF'
 #!/bin/sh
-# Daily. acme-client only acts inside its renewal window; every other
-# day it exits 2 and this is a no-op.
-exec /usr/local/libexec/ajo/renew-cert
+# Every 15 minutes. A current name costs nothing: acme-client decides from
+# the local certificate. A name without one is requested once it reaches this
+# host, and failures retry with a doubling backoff. Output goes to syslog.
+renew_output=$(/usr/local/libexec/ajo/renew-cert 2>&1)
+renew_status=$?
+[ -z "$renew_output" ] || printf '%s\n' "$renew_output" | /bin/busybox logger -t renew-cert
+exit "$renew_status"
 EOF
 	guest_file /etc/periodic/daily/ajo-security-check 0755 0:0 <<'EOF'
 #!/bin/sh
@@ -843,6 +851,8 @@ edit_guest_config() {
 		END {
 			print "# ajo: the containment sweep -- see /usr/local/libexec/ajo/contain-apps"
 			print "* * * * * /usr/local/libexec/ajo/contain-apps"
+			print "# ajo: the host certificate once its name resolves here -- see /usr/local/libexec/ajo/first-cert"
+			print "* * * * * /usr/local/libexec/ajo/first-cert"
 			print "# ajo: the App data backup sweep -- see /usr/local/libexec/ajo/backup-apps"
 			print "17 3 * * * /usr/local/libexec/ajo/backup-apps"
 		}

@@ -100,6 +100,15 @@ claims the lowest free port from 8081 and receives its own vhost at
 breaks this rule fails the claim. The same registry drives launch, routing and
 health checks.
 
+[renew-cert.sh](../src/guest/renew-cert.sh) owns certificates, one per name. A
+deployment requests its name's certificate after the route is live; a per-minute
+job requests the host's own until it exists; a 15-minute run renews every name
+and retries failures with a backoff kept in root's
+`/var/lib/ajo-domains/retry.tsv`. A name without a certificate is requested
+only after a self-probe by name reaches the host's nginx. Each port 80 block
+includes `/etc/nginx/ajo-https/<name>.conf*` inside its proxied location, and
+renew-cert keeps one redirect there for exactly the names the TLS site serves.
+
 ## State and operations
 
 Host tools publish versioned TSV projections under /var/lib/ajo-state.

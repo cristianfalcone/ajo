@@ -33,6 +33,8 @@ export type Deployment = {
 	version: string
 	/** The App's URL once the host confirms success, otherwise empty. */
 	url: string
+	/** `ready` or `pending <reason>` once the host confirms success, otherwise empty. */
+	https: string
 	finished: number
 }
 

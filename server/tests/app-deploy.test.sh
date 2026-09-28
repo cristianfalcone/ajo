@@ -225,6 +225,19 @@ case $command_name in
 		[ ! -e "$world/vhost-fails" ] || exit 1
 		printf 'PRIVATE_PREVIEW_FIXTURE\n'
 		;;
+	renew-cert)
+		closed_lock
+		# The generated name's certificate is requested once the App is live
+		# over HTTP; a pending one is the name's row in the certs projection.
+		[ "$*" = demo.panel.test ] || bad 'certificate requested for another name'
+		grep -q '^app-vhost ' "$world/calls" || bad 'certificate requested before ingress'
+		persisted ready
+		if [ -e "$world/cert-pending" ]; then
+			printf 'schema\tajo.certs.state/v1\ngenerated\t%s\nresult\tready\nreason\t\ncert\tdemo.panel.test\tfailed\tname_unreachable\n' \
+				"$NOW" > "$world/var/lib/ajo-state/certs/certs.tsv"
+			exit 1
+		fi
+		;;
 	projections) closed_lock ;;
 	podman)
 		closed_lock
@@ -322,12 +335,12 @@ ENV
 new_case() {
 	world=$work/$1
 	mkdir -p "$world/bin" "$world/lib" "$world/env" "$world/tmp" "$world/etc" "$world/var/lib/ajo-ops/deploy/journals" \
-		"$world/var/lib/ajo-ops/results" "$world/var/lib/ajo-state/ports" \
+		"$world/var/lib/ajo-ops/results" "$world/var/lib/ajo-state/ports" "$world/var/lib/ajo-state/certs" \
 		"$world/var/lib/ajo-deploy"
 	for command_name in id date sleep timeout doas sync wget podman; do
 		ln -s "$work/mock" "$world/bin/$command_name"
 	done
-	for command_name in app-domain app-boundary app-import port app-launch app-vhost projections; do
+	for command_name in app-domain app-boundary app-import port app-launch app-vhost renew-cert projections; do
 		ln -s "$work/mock" "$world/lib/$command_name"
 	done
 	ln -s "$work/mock" "$world/env/app-env"
@@ -381,9 +394,9 @@ seed() {
 		--arg state "$seed_state" --arg previous "$seed_previous" --arg sha "$DIGEST" \
 		--argjson generated "$NOW" --argjson finished "$seed_finished" \
 		--argjson deadline "$seed_deadline" \
-		'{schema:"ajo.deploy.journal/v5",id:$id,mode:$mode,target:"demo",size:524288,
+		'{schema:"ajo.deploy.journal/v6",id:$id,mode:$mode,target:"demo",size:524288,
 		sha256:$sha,deadline:$deadline,version:"v1789387200",previous:$previous,
-		ops:"",previous_ops:"",phase:$phase,state:$state,detail:"accepted",url:"https://demo.panel.test",generated:$generated,
+		ops:"",previous_ops:"",phase:$phase,state:$state,detail:"accepted",url:"https://demo.panel.test",https:"",generated:$generated,
 		finished:$finished,environment:($phase == "replacing" or $phase == "ready"),cleaned:($state != "running")}' \
 		> "$world/var/lib/ajo-ops/deploy/journals/$seed_id.json"
 	printf '%s\n' "$seed_phase" > "$world/durable-phase"
@@ -403,13 +416,13 @@ state_is succeeded ready
 [ "$(cat "$world/container")" = "$NEW" ] || fail 'candidate not running'
 [ "$(stat -c %a "$journal")" = 600 ] && [ "$(stat -c %a "$receipt")" = 644 ] ||
 	fail 'journal/receipt modes changed'
-jq -e --arg id "$ID" --arg version "v$NOW" --argjson now "$NOW" 'keys == ["detail","generated","id","kind",
+jq -e --arg id "$ID" --arg version "v$NOW" --argjson now "$NOW" 'keys == ["detail","generated","https","id","kind",
 	"schema","state","target","url","version"] and .schema == "ajo.receipt/v1" and .kind == "deploy" and .id == $id and
 	.target == "demo" and .state == "succeeded" and .detail == "ready" and .version == $version and
-	.url == "https://demo.panel.test" and .generated == $now' "$receipt" >/dev/null ||
-	fail 'the upload receipt does not carry its settled outcome and URL'
-[ "$(cat "$world/out")" = "$(printf 'app-deploy: url https://demo.panel.test\napp-deploy: succeeded ready v%s' "$NOW")" ] ||
-	fail 'success did not print the URL before its outcome line'
+	.url == "https://demo.panel.test" and .https == "ready" and .generated == $now' "$receipt" >/dev/null ||
+	fail 'the upload receipt does not carry its settled outcome, URL and HTTPS state'
+[ "$(cat "$world/out")" = "$(printf 'app-deploy: url https://demo.panel.test\napp-deploy: https ready\napp-deploy: succeeded ready v%s' "$NOW")" ] ||
+	fail 'success did not print the URL and HTTPS state before its outcome line'
 [ "$(grep -c '^app-import ' "$world/calls")" -eq 2 ] || fail 'both parsers were not delegated'
 ! grep -q PRIVATE_PREVIEW "$world/out" || fail 'upload response disclosed preview material'
 if ! grep -q '^podman rmi localhost/demo:v102$' "$world/calls" ||
@@ -421,11 +434,24 @@ cp "$world/calls" "$world/first-calls"
 upload
 success 'exact replay did not return success'
 grep -qx 'app-deploy: url https://demo.panel.test' "$world/out" || fail 'replay lost the URL'
+grep -qx 'app-deploy: https ready' "$world/out" || fail 'replay lost the HTTPS state'
+[ "$(grep -c '^renew-cert ' "$world/calls")" -eq 1 ] || fail 'replay requested the certificate again'
 [ "$(grep -c '^app-import ' "$world/calls")" -eq 2 ] || fail 'replay repeated import'
 cp "$journal" "$world/bound.json"
 invoke upload "$ID" other 524288 "$DIGEST" "$((NOW + 120))"
 failure 'foreign replay tuple accepted'
 cmp -s "$journal" "$world/bound.json" || fail 'foreign replay rewrote binding'
+
+# A certificate that cannot be issued yet never fails the deployment: the App
+# is live over HTTP and the result says why HTTPS is pending.
+new_case https_pending
+existing; : > "$world/cert-pending"
+upload
+success 'a pending certificate failed the deployment'
+state_is succeeded ready
+jq -e '.https == "pending name_unreachable"' "$journal" "$receipt" >/dev/null ||
+	fail 'the pending certificate reason was not recorded'
+grep -qx 'app-deploy: https pending name_unreachable' "$world/out" || fail 'the pending HTTPS state was not printed'
 
 new_case inadmissible
 long=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
@@ -763,7 +789,8 @@ state_is failed previous_restored
 cmp -s "$world/err" "$world/expected-cause" || { cat "$world/err" >&2; fail 'SSH failure did not show the candidate cause and log tail'; }
 ! grep -q 'previous container' "$world/err" || fail 'the previous container log reached the candidate cause'
 grep -qx 'app-deploy: failed previous_restored v'"$NOW" "$world/out" || fail 'the SSH outcome line changed'
-! grep -q 'app-deploy: url' "$world/out" || fail 'a failed deployment printed a URL'
+! grep -q -e 'app-deploy: url' -e 'app-deploy: https' "$world/out" || fail 'a failed deployment printed a URL or HTTPS state'
+! grep -q '^renew-cert ' "$world/calls" || fail 'a failed deployment requested a certificate'
 new_case upload_cause
 existing; candidate_log
 upload
@@ -866,6 +893,7 @@ jq -e '.mode == "activate" and .version == "v100" and .previous_ops == ""' "$jou
 	fail 'activation journal changed'
 grep -qx 'app-launch demo localhost/demo:v100' "$world/calls" || fail 'plain activation acquired a capability'
 grep -qx 'app-deploy: succeeded ready v100' "$world/out" || fail 'activation outcome changed'
+! grep -q '^renew-cert ' "$world/calls" || fail 'activation requested a certificate for a served name'
 new_case activate_rollback
 activation; : > "$world/not-ready"
 invoke activate "$ID" demo v100
@@ -978,7 +1006,7 @@ state_is succeeded ready
 jq -e --arg id "$ID" 'keys == ["detail","generated","id","kind","schema","state","target"] and
 	.kind == "config" and .id == $id and .target == "demo" and .state == "succeeded" and .detail == "ready"' \
 	"$world/var/lib/ajo-ops/results/config.$ID.json" >/dev/null || fail 'the configuration receipt changed shape'
-! grep -Eq '^(app-import |port claim |app-vhost |podman (load|tag|rmi|images|unshare))' "$world/calls" || fail 'config used archive/deploy preparation'
+! grep -Eq '^(app-import |port claim |app-vhost |renew-cert |podman (load|tag|rmi|images|unshare))' "$world/calls" || fail 'config used archive/deploy preparation'
 [ ! -e "$world/before-environment" ] || fail 'confirmed operation retained secret copy'
 invoke config "$ID" demo
 success 'config replay failed after payload deletion'
@@ -1080,7 +1108,7 @@ for journal_fault in \
 	'.phase = "terminal"' '.environment = false' 'del(.previous_ops)' '.size = "524288"' '. + {held:""}' \
 	'.target = "a.b.demo"' \
 	'.url = "http://demo.panel.test"' '.state = "succeeded" | .phase = "terminal" | .detail = "ready" | .finished = 1789387200 | .url = ""' \
-	'.schema = "ajo.deploy.journal/v6"' unreadable
+	'.https = "pending"' '.schema = "ajo.deploy.journal/v7"' unreadable
 do
 	new_case "journal-$(printf '%s' "$journal_fault" | cksum | cut -d ' ' -f 1)"
 	seed "$ID" upload replacing running "$OLD"

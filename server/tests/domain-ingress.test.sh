@@ -58,6 +58,13 @@ case $cmd in
 				done
 			}
 		elif [ "$*" != '-s reload' ]; then exit 97; fi ;;
+	wget)
+		# The self-probe: this host's nginx serves the challenge directory to
+		# a name that reaches it.
+		for url do :; done
+		name=${url#http://}; name=${name%%/*}
+		[ ! -f "$world/unreachable-$name" ] || exit 4
+		cat "$world/var/www/acme/${url##*/}" ;;
 	*) exec /bin/busybox "$cmd" "$@" ;;
 esac
 MOCK
@@ -65,9 +72,10 @@ chmod 0755 "$work/mock"
 mkdir -p "$work/bin" "$work/lib" "$work/run" "$work/var/lib/ajo-domains" \
 	"$work/var/lib/ajo-ops/deploy/journals" "$work/var/lib/ajo-ops/results" \
 	"$work/var/lib/ajo-state/domains" "$work/var/lib/ajo-state/ports" "$work/var/lib/ajo-state/certs" \
-	"$work/var/lib/ajo-state/previews" "$work/etc/nginx/http.d" "$work/etc/nginx/ajo-guards" "$work/etc/ssl/ajo"
+	"$work/var/lib/ajo-state/previews" "$work/etc/nginx/http.d" "$work/etc/nginx/ajo-guards" "$work/etc/nginx/ajo-https" \
+	"$work/etc/ssl/ajo" "$work/var/www/acme"
 chmod 0755 "$work/var/lib/ajo-ops/results" "$work/var/lib/ajo-state/domains"
-for cmd in busybox podman nginx acme-client; do ln -s "$work/mock" "$work/bin/$cmd"; done
+for cmd in busybox podman nginx acme-client wget; do ln -s "$work/mock" "$work/bin/$cmd"; done
 ln -s "$work/mock" "$work/lib/port"
 PATH=$work/bin:$PATH; export PATH
 # Programs source lib.sh by that name; the others drop their extension.
@@ -75,7 +83,8 @@ for program in lib.sh domain app-domain app-vhost renew-cert preview-sweep; do
 	sed -e "s|/var/lib/|$work/var/lib/|g" -e "s|/etc/|$work/etc/|g" \
 		-e "s|/run/ajo-|$work/run/ajo-|g" -e "s|/usr/local/libexec/ajo|$work/lib|g" \
 		-e "s|/bin/busybox|$work/bin/busybox|g" -e "s|/usr/sbin/nginx|$work/bin/nginx|g" \
-		-e "s|/usr/bin/acme-client|$work/bin/acme-client|g" \
+		-e "s|/usr/bin/acme-client|$work/bin/acme-client|g" -e "s|/usr/bin/wget|$work/bin/wget|g" \
+		-e "s|/var/www/|$work/var/www/|g" \
 		"$subject/${program%.sh}.sh" > "$work/lib/$program"
 	chmod 0755 "$work/lib/$program"
 done
@@ -169,9 +178,9 @@ printf 'PASS: a failed image listing retires nothing and keeps the last projecti
 # Retirement reads deployment journals whole: a settled journal lets it list
 # images, while an earlier or inconsistent one stops it before any listing.
 journal=$work/var/lib/ajo-ops/deploy/journals/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.json
-jq -n '{schema:"ajo.deploy.journal/v5",id:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",mode:"config",target:"demo",size:0,
+jq -n '{schema:"ajo.deploy.journal/v6",id:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",mode:"config",target:"demo",size:0,
 	sha256:"",deadline:1,version:"",previous:"",ops:"",previous_ops:"",environment:true,cleaned:true,
-	phase:"terminal",state:"succeeded",detail:"ready",url:"https://demo.panel.test",generated:1,finished:1}' > "$work/journal.json"
+	phase:"terminal",state:"succeeded",detail:"ready",url:"https://demo.panel.test",https:"",generated:1,finished:1}' > "$work/journal.json"
 for mutation in . '.schema = "ajo.deploy.journal/v3" | . + {legacy:true,held:("demo.ajo-legacy-" + .id)}' \
 	'.phase = "replacing"' 'del(.state)' '.target = ".."' '.target = "-demo"' '.target = "a.b.demo"'; do
 	jq "$mutation" "$work/journal.json" > "$journal"

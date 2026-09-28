@@ -27,6 +27,8 @@ export type Receipt = {
 	version?: string
 	/** A deployment's App URL, on success. */
 	url?: string
+	/** A deployment's HTTPS state on success: `ready` or `pending <reason>`. */
+	https?: string
 	domain?: string
 	challenge?: string
 	expires?: number

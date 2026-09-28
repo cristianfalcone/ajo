@@ -155,7 +155,7 @@ case $request_op in
 		domain_random=$(/bin/busybox od -An -N32 -tx1 /dev/urandom) || failed entropy_failed
 		domain_attempt=$(printf '%s' "$domain_random" | /bin/busybox tr -d ' \n') || failed entropy_failed
 		[ "${#domain_attempt}" -eq 64 ] || failed entropy_failed
-		AJO_DOMAIN_ATTEMPT=$domain_attempt "$domain_lib/renew-cert" >/dev/null 2>&1 || true
+		AJO_DOMAIN_ATTEMPT=$domain_attempt "$domain_lib/renew-cert" "$request_name" >/dev/null 2>&1 || true
 		domain_attempt_file=$domain_root/renewal.tsv
 		# shellcheck disable=SC2016 # AWK fields are not shell expansions.
 		if ! { [ -f "$domain_attempt_file" ] && [ ! -L "$domain_attempt_file" ] &&

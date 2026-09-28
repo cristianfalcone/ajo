@@ -323,7 +323,7 @@ render_ingress_site() {
 			"	location /.well-known/acme-challenge/ {" \
 			"		alias /var/www/acme/;" \
 			"	}"
-		proxy_location 8080
+		proxy_location 8080 "$applied_hostname"
 		printf '}\n'
 	} > "$ingress_site_temp"
 	then
@@ -340,6 +340,8 @@ render_ingress_site() {
 	/bin/busybox sync /etc/nginx/http.d/10-host.conf || return 1
 
 	discard_foreign_tls || return 1
+	# A kept or discarded TLS site decides which names redirect to HTTPS.
+	https_redirects || return 1
 
 	# The init script does this before its own `nginx -t`, and so must we: nginx
 	# resolves the pid directory while parsing, so checking a config without it

@@ -118,7 +118,7 @@ test('complete source creates a durable bound intent and sends the exact six-fie
 	const id = await ready(token, 'staging.demo')
 	const response = await submit(token, id)
 	expect(response.status).toBe(202)
-	expect(response.body).toMatchObject({ id, target: 'staging.demo', size: value.length, sha256: hash, state: 'submitted', detail: 'awaiting_host', finished: 0, version: '', url: '' })
+	expect(response.body).toMatchObject({ id, target: 'staging.demo', size: value.length, sha256: hash, state: 'submitted', detail: 'awaiting_host', finished: 0, version: '', url: '', https: '' })
 	expect(response.body.deadline).toBe(Math.floor(response.body.created / 1000) + 120)
 	expect(response.headers.get('cache-control')).toBe('no-store')
 	expect(response.body).not.toHaveProperty('user')
@@ -306,9 +306,9 @@ test('running and terminal receipts persist; success survives source cleanup and
 	expect((await status(token, id)).body.state).toBe('running')
 	expect((await cancel(token, id)).status).toBe(409)
 	const settled = Math.floor(Date.now() / 1000)
-	await receipt(id, { state: 'succeeded', detail: 'ready', version: 'v1789379400', url: 'https://demo.panel.test', generated: settled })
+	await receipt(id, { state: 'succeeded', detail: 'ready', version: 'v1789379400', url: 'https://demo.panel.test', https: 'pending name_unreachable', generated: settled })
 	const outcome = await status(token, id)
-	expect(outcome.body).toMatchObject({ state: 'succeeded', version: 'v1789379400', url: 'https://demo.panel.test', detail: 'ready', finished: settled * 1000 })
+	expect(outcome.body).toMatchObject({ state: 'succeeded', version: 'v1789379400', url: 'https://demo.panel.test', https: 'pending name_unreachable', detail: 'ready', finished: settled * 1000 })
 	expect((await cancel(token, id)).status).toBe(204)
 	expect(await sources()).toEqual([])
 	await receipt(id, { generated: 1, state: 'running' })
@@ -323,7 +323,7 @@ test.each(['failed', 'refused', 'interrupted'])('terminal %s is honest and never
 	const id = await ready(token)
 	await submit(token, id)
 	await receipt(id, { state, detail: 'stopped' })
-	expect((await status(token, id)).body).toMatchObject({ state, detail: 'stopped', url: '' })
+	expect((await status(token, id)).body).toMatchObject({ state, detail: 'stopped', url: '', https: '' })
 	expect((await submit(token, id)).body.state).toBe(state)
 	expect(wires()).toHaveLength(1)
 	expect((await cancel(token, id)).status).toBe(204)
@@ -452,7 +452,7 @@ const seed = async (count: number, owner: number | undefined, finished = Math.fl
 	const created = Date.now() - 1000
 	const rows: Deployment[] = Array.from({ length: count }, (_, index) => ({
 		id: (index + 1).toString(16).padStart(32, '0'), user: owner ?? 1000 + index, token: 'a'.repeat(64), target: 'demo', size: value.length, sha256: hash,
-		created, deadline: Math.floor(created / 1000) + 120, state: pending ? 'submitted' : 'failed', detail: pending ? 'awaiting_host' : 'test_failure', version: '', url: '', finished: pending ? 0 : finished,
+		created, deadline: Math.floor(created / 1000) + 120, state: pending ? 'submitted' : 'failed', detail: pending ? 'awaiting_host' : 'test_failure', version: '', url: '', https: '', finished: pending ? 0 : finished,
 	}))
 	await db.insertInto('deployments').values(rows).execute()
 }

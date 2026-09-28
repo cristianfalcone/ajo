@@ -107,7 +107,7 @@ vhost_old=$vhost_path.old
 		"	location /.well-known/acme-challenge/ {" \
 		"		alias /var/www/acme/;" \
 		"	}"
-	proxy_location "$port"
+	proxy_location "$port" "$server_name"
 	printf '}\n'
 } > "$vhost_new" || {
 	rm -f -- "$vhost_new" "$guard_new"

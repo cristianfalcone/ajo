@@ -45,12 +45,12 @@ save() {
 	if ! jq -n --arg id "$id" --arg mode "$mode" --arg target "$app" \
 		--argjson size "$size" --arg sha256 "$digest" --argjson deadline "$deadline" \
 		--arg version "$version" --arg previous "$previous" --arg ops "$ops" --arg previous_ops "$previous_ops" \
-		--arg phase "$phase" --arg state "$state" --arg detail "$detail" --arg url "$url" \
+		--arg phase "$phase" --arg state "$state" --arg detail "$detail" --arg url "$url" --arg https "$https" \
 		--argjson generated "$stamp" --argjson finished "$finished" --argjson environment "$environment" \
 		--argjson cleaned "$cleaned" \
-		'{schema:"ajo.deploy.journal/v5",id:$id,mode:$mode,target:$target,size:$size,
+		'{schema:"ajo.deploy.journal/v6",id:$id,mode:$mode,target:$target,size:$size,
 		sha256:$sha256,deadline:$deadline,version:$version,previous:$previous,ops:$ops,
-		previous_ops:$previous_ops,phase:$phase,state:$state,detail:$detail,url:$url,
+		previous_ops:$previous_ops,phase:$phase,state:$state,detail:$detail,url:$url,https:$https,
 		generated:$generated,finished:$finished,environment:$environment,cleaned:$cleaned}' > "$new" ||
 		! sync -f "$new" || ! mv -f "$new" "$journals/$id.json" || ! sync -f "$journals"
 	then
@@ -62,7 +62,7 @@ save() {
 
 # Typed callers observe upload and configuration requests through a receipt;
 # a settled one carries the journal's finish time, and a deployment's success
-# its URL. Values and App output never enter it.
+# its URL and HTTPS state. Values and App output never enter it.
 kind() { case $mode in upload) printf deploy ;; config) printf config ;; *) return 1 ;; esac; }
 report() {
 	report_kind=$(kind) || return 0
@@ -70,15 +70,17 @@ report() {
 	[ "$report_time" -gt 0 ] || report_time=$(now)
 	report_fields=
 	if [ "$report_kind" = deploy ]; then
-		report_fields=$(jq -cn --arg version "$version" --arg url "$url" --arg state "$state" \
-			'{version:$version} + if $state == "succeeded" then {url:$url} else {} end') || return 1
+		report_fields=$(jq -cn --arg version "$version" --arg url "$url" --arg https "$https" --arg state "$state" \
+			'{version:$version} + if $state == "succeeded" then {url:$url}
+			+ if $https != "" then {https:$https} else {} end else {} end') || return 1
 	fi
 	receipt "$report_kind" "$id" "$app" "$state" "$detail" "$report_time" "$report_fields"
 }
-# The operator's outcome: the URL of a success, then the result line that
-# callers read last.
+# The operator's outcome: the URL and HTTPS state of a success, then the
+# result line that callers read last.
 outcome() {
 	[ "$state" != succeeded ] || printf 'app-deploy: url %s\n' "$url"
+	[ "$state" != succeeded ] || [ -z "$https" ] || printf 'app-deploy: https %s\n' "$https"
 	printf 'app-deploy: %s %s %s\n' "$state" "$detail" "$version"
 	[ "$state" = succeeded ]
 }
@@ -87,10 +89,10 @@ outcome() {
 # empty fields, which a tab, being IFS white space, would merge.
 read_journal() {
 	fields=$(deploy_journal "$1" '[.id, .mode, .target, .size, .sha256,
-		.deadline, .version, .previous, .ops, .previous_ops, .phase, .state, .detail, .url, .finished,
+		.deadline, .version, .previous, .ops, .previous_ops, .phase, .state, .detail, .url, .https, .finished,
 		.environment, .cleaned] | join("\u001f")') || return 1
 	IFS=$(printf '\037') read -r id mode app size digest deadline version previous ops previous_ops \
-		phase state detail url finished environment cleaned <<AJO_JOURNAL || return 1
+		phase state detail url https finished environment cleaned <<AJO_JOURNAL || return 1
 $fields
 AJO_JOURNAL
 	[ "$1" = "$journals/$id.json" ]
@@ -203,7 +205,7 @@ recover || fail 'cannot reconcile deployment journals'
 [ "${1-}" != recover ] || { [ "$#" -eq 1 ]; exit; }
 mode=${1-}; id=${2-}; app=${3-}
 if ! hex "$id" 32 || ! app_admissible "$app"; then fail 'invalid request identity'; fi
-ops=; previous=; previous_ops=; version=; url=; logged=; phase=prepared; state=running; detail=accepted; finished=0
+ops=; previous=; previous_ops=; version=; url=; https=; logged=; phase=prepared; state=running; detail=accepted; finished=0
 environment=false; cleaned=false
 case $mode in
 	config)
@@ -509,6 +511,18 @@ ready=yes
 if [ "$mode" = config ] || [ "$mode" = activate ]; then
 	"$lib/projections" apps 9>&- || true
 	finish succeeded ready
+fi
+# The App answers over HTTP. Its name's certificate is requested now, not at
+# the next periodic run; a pending one never fails the deployment, and its
+# reason is the name's row in the certs projection.
+if doas "$lib/renew-cert" "${url#https://}" 9>&-; then
+	https=ready
+else
+	https=$(awk -F '\t' -v name="${url#https://}" '$1 == "cert" && $2 == name && $3 == "failed" { print $4; exit }' \
+		/var/lib/ajo-state/certs/certs.tsv 2>/dev/null) || https=
+	case $https in '' | *[!a-z0-9_]*) https=renewal_failed ;; esac
+	[ "${#https}" -le 64 ] || https=renewal_failed
+	https="pending $https"
 fi
 prunable=$(podman images --format '{{.Tag}}' "localhost/$app" 9>&-) || prunable=
 prunable=$(printf '%s\n' "$prunable" | awk '/^v[1-9][0-9]*$/ { print substr($0, 2) }' | sort -rn | awk 'NR > 3 { print "v" $0 }')

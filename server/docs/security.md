@@ -127,7 +127,9 @@ places a new process inside its limits. Storage quotas and reserve checks
 protect distinct resources and must not be treated as interchangeable.
 
 Apps listen behind loopback ingress. The host manages names and TLS, and rejects
-unknown hostnames. Never replace the launcher with an ad-hoc podman command
+unknown hostnames. Port 80 serves ACME challenges for every name and redirects
+a name to HTTPS once its TLS block exists; before that, the App answers over
+plain HTTP. Never replace the launcher with an ad-hoc podman command
 that omits its containment, mounts or environment policy.
 
 ## Operations and secrets

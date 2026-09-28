@@ -26,11 +26,28 @@ Import the image as a DigitalOcean custom image and create a Droplet with:
 Create DNS A records for the host and `*.<host>`, both pointing to its public IP.
 For `panel.example.com`, this means `panel.example.com` and
 `*.panel.example.com`. Every deployed App then gets `<app>.panel.example.com`,
-and nginx creates its exact route at deployment. Certificates come from the
-daily renew-cert run or a custom-domain check, not from the deployment itself.
-Unknown names remain unavailable. Provider provisioning and DNS setup are manual;
-the product has no general provisioning command. Image import interfaces differ:
-decompress the qcow2 when an upload interface does not accept bzip2.
+and nginx creates its exact route at deployment. Unknown names remain unavailable.
+
+The host requests each name's certificate when the name appears: its own name
+within a minute of resolving to the host, with no SSH step, and an App's name
+at the end of its deployment. A name without a certificate is requested only
+once a random file under `/.well-known/acme-challenge/` fetched by that name
+reaches the host's own nginx, so a missing DNS record costs no failed
+authorization. renew-cert also runs every 15 minutes from `/etc/periodic/15min`:
+acme-client renews inside its window, and a failed name retries with a backoff
+that doubles from 15 minutes to a day. A deployment or a domain check requests
+its name at once until the name has failed four times; then it waits out the
+backoff as well, because after five failed authorizations in an hour Let's
+Encrypt refuses new orders for that name. Each acme-client run is bounded: after
+90 seconds all of its processes are stopped and the name reports `acme_timeout`.
+Its output and acme-client's go to syslog. The certs projection reports each
+name, `name_unreachable` while DNS does not point at the host, which the admin
+shows as waiting for DNS rather than as a failing renewal. Once a name is
+served over HTTPS, port 80 redirects it there with 308; ACME challenges are
+never redirected, and a name without a certificate keeps serving over HTTP.
+Provider provisioning and DNS setup are manual; the product has no general
+provisioning command. Image import interfaces differ: decompress the qcow2 when
+an upload interface does not accept bzip2.
 
 Before the first SSH connection, verify the host-key fingerprint through the
 provider console or another trusted channel. A key obtained with ssh-keyscan
@@ -155,7 +172,11 @@ the host's deployment supervisor. The supervisor journals its identity and
 previous image before replacement, assigns a named version and checks HTTP
 readiness. A success reports the App's URL, its generated address
 `https://<app>.<host>` (`https://<host>` for the admin): the `url` field of a
-token receipt, and an `app-deploy: url` line before the outcome over SSH. A
+token receipt, and an `app-deploy: url` line before the outcome over SSH. It
+also reports the name's HTTPS state, `ready` or `pending <reason>` with the
+reason from the name's certificate row: the `https` receipt field and an
+`app-deploy: https` line. A pending certificate never fails a deployment; the
+App answers over HTTP until the periodic run obtains it. A
 failed replacement attempts to restore the previous image and the
 last environment revision proven to run with it. Before the rollback, an SSH
 deployment prints the candidate's first engine error (`app-deploy: cause`) and

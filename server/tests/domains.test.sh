@@ -142,6 +142,13 @@ case $cmd in
 		[ ! -f "$world/txt-duplicate" ] || printf '%s\ttext = "%s=%s"\n' "$owner" "$prefix" "$proof"
 		[ ! -f "$world/txt-injected" ] || printf '_ajo.other.test\ttext = ""\n_ajo.product.test\ttext = "ajo-domain=%s"\n' "$proof"
 		;;
+	wget)
+		# The self-probe: this host's nginx serves the challenge directory to
+		# a name that reaches it.
+		for url do :; done
+		name=${url#http://}; name=${name%%/*}
+		[ ! -f "$world/unreachable-$name" ] || exit 4
+		cat "$world/var/www/acme/${url##*/}" ;;
 	*) exec /bin/busybox "$cmd" "$@" ;;
 esac
 MOCK
@@ -154,16 +161,18 @@ export PATH
 mkdir -p "$world/bin" "$world/lib" "$world/apps" "$world/run" "$world/var/lib/ajo-domains" \
 	"$world/var/lib/ajo-ops/deploy/journals" "$world/var/lib/ajo-ops/results" \
 	"$world/var/lib/ajo-state/domains" "$world/var/lib/ajo-state/ports" "$world/var/lib/ajo-state/certs" \
-	"$world/var/lib/ajo-origins" "$world/var/lib/ajo-env" "$world/etc/nginx/http.d" "$world/etc/nginx/ajo-guards" "$world/etc/ssl/ajo"
+	"$world/var/lib/ajo-origins" "$world/var/lib/ajo-env" "$world/etc/nginx/http.d" "$world/etc/nginx/ajo-guards" "$world/etc/nginx/ajo-https" \
+	"$world/etc/ssl/ajo" "$world/var/www/acme"
 chmod 0755 "$world/var/lib/ajo-ops/results" "$world/var/lib/ajo-state/domains" "$world/var/lib/ajo-origins"
-for command in busybox podman nginx acme-client; do ln -s "$work/mock" "$world/bin/$command"; done
+for command in busybox podman nginx acme-client wget; do ln -s "$work/mock" "$world/bin/$command"; done
 ln -s "$work/mock" "$world/lib/app-deploy"
 # Programs source lib.sh by that name; the others drop their extension.
 for program in lib.sh domain app-domain app-vhost renew-cert; do
 	sed -e "s|/var/lib/|$world/var/lib/|g" -e "s|/etc/|$world/etc/|g" \
 		-e "s|/run/ajo-|$world/run/ajo-|g" -e "s|/usr/local/libexec/ajo|$world/lib|g" \
 		-e "s|/bin/busybox|$world/bin/busybox|g" -e "s|/usr/sbin/nginx|$world/bin/nginx|g" \
-		-e "s|/usr/bin/acme-client|$world/bin/acme-client|g" \
+		-e "s|/usr/bin/acme-client|$world/bin/acme-client|g" -e "s|/usr/bin/wget|$world/bin/wget|g" \
+		-e "s|/var/www/|$world/var/www/|g" \
 		"$subject/${program%.sh}.sh" > "$world/lib/$program"
 	chmod 0755 "$world/lib/$program"
 done
@@ -188,13 +197,13 @@ alias_file=40-domain-$alias_hash.conf
 # the current format. Recovery has run before this barrier, but the root reader
 # must still reject a pending, earlier, inconsistent or unreadable record.
 deploy_journal=$world/var/lib/ajo-ops/deploy/journals/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.json
-jq -n '{schema:"ajo.deploy.journal/v5",id:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",mode:"config",target:"demo",size:0,
+jq -n '{schema:"ajo.deploy.journal/v6",id:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",mode:"config",target:"demo",size:0,
 	sha256:"",deadline:1,version:"",previous:"",ops:"",previous_ops:"",environment:true,cleaned:true,
-	phase:"terminal",state:"succeeded",detail:"ready",url:"https://demo.panel.test",generated:1,finished:1}' > "$deploy_journal"
+	phase:"terminal",state:"succeeded",detail:"ready",url:"https://demo.panel.test",https:"",generated:1,finished:1}' > "$deploy_journal"
 "$world/lib/app-domain" recover || fail 'a settled journal blocked domain recovery'
 cp "$deploy_journal" "$world/journal-before"
 for mutation in '.phase = "replacing" | .state = "running" | .finished = 0 | .cleaned = false' \
-	'.schema = "ajo.deploy.journal/v3" | . + {legacy:false,held:""}' '.schema = "ajo.deploy.journal/v6"' \
+	'.schema = "ajo.deploy.journal/v3" | . + {legacy:false,held:""}' '.schema = "ajo.deploy.journal/v7"' \
 	'del(.state)' '.state = "running"' '.phase = "replacing"' '.cleaned = false' unreadable; do
 	if [ "$mutation" = unreadable ]; then printf 'not a journal\n' > "$deploy_journal"
 	else jq "$mutation" "$world/journal-before" > "$deploy_journal"; fi
@@ -356,7 +365,10 @@ done
 "$world/lib/app-vhost" failing 8082 > "$world/neighbour.log" 2>&1 || fail 'could not arrange neighbour fixture'
 : > "$world/txt-owner-case"
 request activate check demo product.test || fail 'valid domain failed with an unrelated failing certificate'
+# The check requests its own name only; the periodic run reports the neighbour.
+"$world/lib/renew-cert" > /dev/null 2>&1 && fail 'a failing neighbour renewed'
 grep -Fq 'cert	failing.panel.test	failed	acme_status_1' "$world/var/lib/ajo-state/certs/certs.tsv" || fail 'neighbour failure was hidden'
+grep -Fq 'cert	product.test	ok	' "$world/var/lib/ajo-state/certs/certs.tsv" || fail 'the periodic run lost the active domain'
 result activate succeeded check
 jq -e '.entries[0].active and .entries[0].verified' "$registry" >/dev/null || fail 'activation not durable'
 grep -Fq 'domain	demo	product.test	true	active' "$projection" || fail 'active projection absent'
@@ -382,8 +394,9 @@ cp "$registry" "$work/unshadowed.json"
 render_tls() {
 	rm "$world/etc/nginx/http.d/20-tls.conf"
 	if ! "$world/lib/renew-cert" > "$work/renew.log" 2>&1; then
-		# Only the failing neighbour from above may fail the render.
-		if [ "$(grep -c '\[error\]' "$work/renew.log")" != 1 ] || ! grep -Fq 'for failing.panel.test' "$work/renew.log"; then fail "$1"; fi
+		# Only the failing neighbour from above, retried or in its backoff, may
+		# fail the render.
+		! grep '\[error\]' "$work/renew.log" | grep -Fvq 'for failing.panel.test' || fail "$1"
 	fi
 	grep -Fq 'server_name product.test;' "$world/etc/nginx/http.d/20-tls.conf" || fail "$1"
 }

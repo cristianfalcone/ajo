@@ -1,0 +1,233 @@
+#!/bin/sh
+# Certificate issuance against real guest programs in a private filesystem:
+# the self-probe before a first request, per-name requests, the periodic
+# backoff and the port 80 redirects. acme-client, nginx, wget and the clock
+# are narrow mocks; nothing reaches a network or a real nginx.
+# shellcheck source=lib.sh
+. "$(dirname -- "$0")/lib.sh"
+subject=$root/src/guest
+export AJO_RENEW_WORLD=$work
+cat > "$work/mock" <<'MOCK'
+#!/bin/sh
+set -eu
+world=$AJO_RENEW_WORLD
+cmd=${0##*/}
+[ "$cmd" != busybox ] || { cmd=$1; shift; }
+case $cmd in
+	id) printf '0\n' ;;
+	chown) : ;;
+	stat)
+		if [ "$1" = -c ] && [ "$2" = %u:%g:%a ]; then printf '0:0:%s\n' "$(/bin/busybox stat -c %a "$3")"
+		else exec /bin/busybox stat "$@"; fi ;;
+	date) if [ -f "$world/now" ]; then cat "$world/now"; else exec /bin/busybox date "$@"; fi ;;
+	wget)
+		for url do :; done
+		name=${url#http://}; name=${name%%/*}
+		printf 'probe %s\n' "$name" >> "$world/calls"
+		[ ! -f "$world/unreachable-$name" ] || exit 4
+		cat "$world/var/www/acme/${url##*/}" ;;
+	acme-client)
+		for name do :; done
+		printf 'acme %s\n' "$name" >> "$world/calls"
+		[ ! -e /proc/self/fd/8 ] && [ ! -e /proc/self/fd/9 ] || printf 'lock held by acme-client\n' >> "$world/calls"
+		[ ! -f "$world/acme-fail-$name" ] || { printf 'acme-client: %s: authorization failed\n' "$name" >&2; exit 1; }
+		if [ -f "$world/acme-stall-$name" ]; then
+			# A worker that outlives its main process and ignores TERM.
+			(trap '' TERM; exec /bin/busybox sleep 60) &
+			printf '%s\n' "$!" > "$world/acme-worker"
+			wait
+		fi
+		[ ! -s "$world/etc/ssl/ajo/$name.pem" ] || exit 2
+		printf 'fixture cert\n' > "$world/etc/ssl/ajo/$name.pem"
+		printf 'fixture key\n' > "$world/etc/ssl/ajo/$name.key" ;;
+	logger)
+		[ "$*" = '-t renew-cert' ] || exit 97
+		sed 's/^/syslog /' >> "$world/calls" ;;
+	nginx)
+		case "$*" in '-t' | '-s reload') ;; *) exit 97 ;; esac
+		printf 'nginx %s\n' "$*" >> "$world/calls" ;;
+	*) exec /bin/busybox "$cmd" "$@" ;;
+esac
+MOCK
+chmod 0755 "$work/mock"
+mkdir -p "$work/bin" "$work/lib" "$work/run" "$work/var/lib/ajo-domains" \
+	"$work/var/lib/ajo-state/domains" "$work/var/lib/ajo-state/ports" "$work/var/lib/ajo-state/certs" \
+	"$work/var/lib/ajo-origins" "$work/etc/nginx/http.d" "$work/etc/nginx/ajo-guards" \
+	"$work/etc/nginx/ajo-https" "$work/etc/ssl/ajo" "$work/var/www/acme"
+chmod 0755 "$work/var/lib/ajo-state/domains"
+for cmd in busybox nginx acme-client wget; do ln -s "$work/mock" "$work/bin/$cmd"; done
+PATH=$work/bin:$PATH; export PATH
+# Programs source lib.sh by that name; the others drop their extension.
+for program in lib.sh domain app-vhost renew-cert first-cert; do
+	sed -e "s|/var/lib/|$work/var/lib/|g" -e "s|/etc/|$work/etc/|g" -e "s|/var/www/|$work/var/www/|g" \
+		-e "s|/run/ajo-|$work/run/ajo-|g" -e "s|/usr/local/libexec/ajo|$work/lib|g" \
+		-e "s|/bin/busybox|$work/bin/busybox|g" -e "s|/usr/sbin/nginx|$work/bin/nginx|g" \
+		-e "s|/usr/bin/acme-client|$work/bin/acme-client|g" -e "s|/usr/bin/wget|$work/bin/wget|g" \
+		-e 's|^acme_bound=90$|acme_bound=2|' \
+		"$subject/${program%.sh}.sh" > "$work/lib/$program"
+	chmod 0755 "$work/lib/$program"
+done
+# The 15-minute hook the image installs, which the minute job runs.
+mkdir -p "$work/etc/periodic/15min"
+awk '/^\tguest_file \/etc\/periodic\/15min\/ajo-renew-cert / { take = 1; next } take && /^EOF$/ { exit } take' \
+	"$root/src/providers/digitalocean.sh" |
+	sed -e "s|/usr/local/libexec/ajo|$work/lib|g" -e "s|/bin/busybox|$work/bin/busybox|g" \
+	> "$work/etc/periodic/15min/ajo-renew-cert"
+grep -q renew-cert "$work/etc/periodic/15min/ajo-renew-cert" || fail 'cannot extract the 15-minute hook'
+chmod 0755 "$work/etc/periodic/15min/ajo-renew-cert"
+printf 'panel.test\n' > "$work/etc/hostname"
+printf 'authority letsencrypt {\n api url "https://acme.invalid/directory"\n account key "/fixture/account.key"\n}\n' > "$work/etc/acme-client.conf"
+printf 'port\tdemo\t8081\n' > "$work/var/lib/ajo-state/ports/ports.tsv"
+certs=$work/var/lib/ajo-state/certs/certs.tsv
+retry=$work/var/lib/ajo-domains/retry.tsv
+redirect=$work/etc/nginx/ajo-https/demo.panel.test.conf
+renew() {
+	: > "$work/calls"
+	renew_status=0
+	"$work/lib/renew-cert" "$@" > "$work/out" 2> "$work/err" || renew_status=$?
+}
+row() { grep -Fqx "cert	$1" "$certs" || { cat "$certs" >&2; fail "$2"; }; }
+called() { grep -Fqx "$1" "$work/calls"; }
+
+# The App's port 80 block includes its redirect inside the proxied location;
+# the ACME challenge location has none.
+"$work/lib/app-vhost" demo 8081 > /dev/null
+vhost=$work/etc/nginx/http.d/30-app-demo.conf
+awk '
+	$1 == "location" && $2 == "/" && $3 == "{" { root = 1 }
+	$1 == "location" && $2 != "/" { root = 0 }
+	$1 == "include" && $2 ~ /ajo-https/ {
+		if (root && $2 ~ /\/etc\/nginx\/ajo-https\/demo[.]panel[.]test[.]conf[*];$/) included++; else invalid = 1
+	}
+	END { exit included == 1 && !invalid ? 0 : 1 }
+' "$vhost" || fail 'the App vhost does not include its redirect in the proxied location only'
+
+# A name that does not reach this host is never requested: no failed
+# authorization, no error and no redirect, and port 80 keeps serving.
+: > "$work/unreachable-panel.test"
+: > "$work/unreachable-demo.panel.test"
+renew
+[ "$renew_status" -ne 0 ] || fail 'an unreachable name reported success'
+called 'probe demo.panel.test' || fail 'the first request was not probed'
+! grep -q '^acme ' "$work/calls" || fail 'a name was requested before it reached this host'
+! grep -q '\[error\]' "$work/err" || fail 'waiting for DNS was reported as an error'
+row 'demo.panel.test	failed	name_unreachable' 'the unreachable name has no row'
+[ ! -s "$retry" ] || fail 'waiting for DNS counted as a failed authorization'
+[ -z "$(ls "$work/var/www/acme")" ] || fail 'the probe left its file in the challenge directory'
+[ -z "$(ls "$work/etc/nginx/ajo-https")" ] || fail 'a name without a certificate redirects'
+
+# Until the host holds a certificate, the minute job runs the periodic
+# renewal and sends its output to syslog, keeping its status.
+: > "$work/calls"
+"$work/lib/first-cert" && fail 'the minute job hid a pending certificate'
+called 'probe panel.test' || fail 'the minute job did not run the renewal'
+! grep -q '^syslog ' "$work/calls" || fail 'the minute job logged a name waiting for DNS'
+
+rm "$work/unreachable-panel.test"
+: > "$work/acme-fail-panel.test"
+: > "$work/calls"
+"$work/lib/first-cert" && fail 'the minute job hid a failed authorization'
+grep -Fqx 'syslog [ajo] acme-client: panel.test: authorization failed' "$work/calls" ||
+	fail 'the minute job did not send acme-client output to syslog'
+rm "$work/acme-fail-panel.test"
+
+# Once the host name reaches it, one name is requested alone; the other
+# keeps its row. Its TLS block and redirect appear together, and the
+# success clears the host name's backoff.
+renew panel.test
+[ "$renew_status" -eq 0 ] || { cat "$work/err" >&2; fail 'the host certificate request failed'; }
+[ "$(grep '^acme ' "$work/calls")" = 'acme panel.test' ] || fail 'a named request touched another name'
+row 'panel.test	ok	renewed' 'the host name has no success row'
+row 'demo.panel.test	failed	name_unreachable' 'a named request dropped another row'
+grep -Fqx '	server_name panel.test;' "$work/etc/nginx/http.d/20-tls.conf" || fail 'the host is not served over TLS'
+# shellcheck disable=SC2016
+[ "$(cat "$work/etc/nginx/ajo-https/panel.test.conf")" = 'return 308 https://$host$request_uri;' ] ||
+	fail 'the host name does not redirect to HTTPS'
+[ ! -e "$redirect" ] || fail 'a name without a certificate redirects'
+if ! called 'nginx -t' || ! called 'nginx -s reload'; then fail 'the new redirect was not validated and loaded'; fi
+
+# A failed authorization counts; the redirect stays absent and port 80 serves.
+rm "$work/unreachable-demo.panel.test"
+: > "$work/acme-fail-demo.panel.test"
+printf '1800000000\n' > "$work/now"
+renew
+[ "$renew_status" -ne 0 ] || fail 'a failed authorization reported success'
+grep -Fqx '[ajo] acme-client: demo.panel.test: authorization failed' "$work/err" ||
+	fail 'acme-client output did not reach the caller with the prefix'
+grep -Fq '[ajo] [error] renew-cert: acme-client failed (1) for demo.panel.test' "$work/err" ||
+	fail 'the failure was not reported'
+row 'demo.panel.test	failed	acme_status_1' 'the failure has no row'
+row 'panel.test	ok	current' 'a current name was not checked'
+[ "$(cat "$retry")" = "$(printf 'demo.panel.test\t1\t1800000000')" ] || fail 'the failure did not start a backoff'
+[ "$(stat -c %a "$retry")" = 600 ] || fail 'the retry record is not private'
+[ ! -e "$redirect" ] || fail 'a failed certificate redirects'
+! called 'lock held by acme-client' || fail 'acme-client inherited a lock'
+
+# With the host certificate in place, the minute job does nothing.
+: > "$work/calls"
+"$work/lib/first-cert" || fail 'the minute job failed with the host certificate present'
+[ ! -s "$work/calls" ] || fail 'the minute job ran with the host certificate present'
+
+# The periodic run waits out the backoff: 15 minutes after one failure,
+# 30 after two, less a minute of slack; the named request does not.
+printf '1800000830\n' > "$work/now"
+renew
+! called 'acme demo.panel.test' || fail 'the periodic run ignored the backoff'
+! grep -q '\[error\]' "$work/err" || fail 'a name in its backoff reported an error'
+row 'demo.panel.test	failed	acme_status_1' 'a name in its backoff lost its row'
+[ "$(cat "$retry")" = "$(printf 'demo.panel.test\t1\t1800000000')" ] || fail 'the backoff changed without an attempt'
+printf '1800000840\n' > "$work/now"
+renew
+called 'acme demo.panel.test' || fail 'the periodic run did not retry after the backoff'
+[ "$(cat "$retry")" = "$(printf 'demo.panel.test\t2\t1800000840')" ] || fail 'the second failure did not double the backoff'
+printf '1800002579\n' > "$work/now"
+renew
+! called 'acme demo.panel.test' || fail 'the second backoff did not double'
+renew demo.panel.test
+called 'acme demo.panel.test' || fail 'a named request waited for the backoff'
+[ "$(cut -f 2 "$retry")" = 3 ] || fail 'a named failure did not count'
+
+# A stalled authority is bounded (two seconds here) and named, and no
+# acme-client process outlives the run, even one that ignores TERM.
+rm "$work/acme-fail-demo.panel.test"
+: > "$work/acme-stall-demo.panel.test"
+stall_start=$(date +%s)
+renew demo.panel.test
+[ "$(($(date +%s) - stall_start))" -lt 7 ] || fail 'a stalled acme-client outlived its bound'
+row 'demo.panel.test	failed	acme_timeout' 'a stalled request was not reported as a timeout'
+grep -Fq '[ajo] [error] renew-cert: acme-client timed out for demo.panel.test' "$work/err" ||
+	fail 'the timeout was not reported'
+stall_worker=$(cat "$work/acme-worker")
+stall_wait=0
+while [ -d "/proc/$stall_worker" ] && ! grep -q '^State:[[:space:]]*Z' "/proc/$stall_worker/status" 2>/dev/null; do
+	[ "$stall_wait" -lt 20 ] || fail 'an acme-client worker survived its bound'
+	stall_wait=$((stall_wait + 1))
+	sleep 0.1
+done
+rm "$work/acme-stall-demo.panel.test"
+
+# After four failures a named request waits out the backoff as well,
+# reporting the kept reason, and tries again once it has passed.
+[ "$(cut -f 2 "$retry")" = 4 ] || fail 'the timeout did not count'
+renew demo.panel.test
+[ "$renew_status" -ne 0 ] || fail 'a name in its backoff reported success'
+! called 'acme demo.panel.test' || fail 'a named request spent a fifth failure inside the backoff'
+row 'demo.panel.test	failed	acme_timeout' 'a named request in its backoff lost its row'
+printf '1800009719\n' > "$work/now"
+
+# Success clears the backoff and redirects the name.
+renew demo.panel.test
+[ "$renew_status" -eq 0 ] || { cat "$work/err" >&2; fail 'the App certificate request failed'; }
+row 'demo.panel.test	ok	renewed' 'the App name has no success row'
+[ ! -s "$retry" ] || fail 'a success kept its backoff'
+[ -f "$redirect" ] || fail 'a served name does not redirect'
+
+# A name the TLS site no longer serves stops redirecting.
+rm "$vhost" "$work/etc/ssl/ajo/demo.panel.test.pem" "$work/etc/ssl/ajo/demo.panel.test.key"
+renew
+[ ! -e "$redirect" ] || fail 'a name without a TLS block still redirects'
+[ -f "$work/etc/nginx/ajo-https/panel.test.conf" ] || fail 'the host lost its redirect'
+renew demo.panel.test
+[ "$renew_status" -eq 2 ] || fail 'a name this host does not serve was accepted'
+
+log 'certificate probe, backoff and redirects passed'

@@ -417,6 +417,14 @@ describe('certificate renewal', () => {
 		expect(steps[2].closed.map(incident => incident.key)).toEqual(['cert:demo.canary.ajo.dev'])
 	})
 
+	test('a name waiting for DNS reads as waiting, not as a failing renewal', () => {
+		const [step] = run([reading({ certs: certs(['cert\tdemo.canary.ajo.dev\tfailed\tname_unreachable']) })])
+
+		expect(step.opened.map(incident => incident.key)).toEqual(['cert:demo.canary.ajo.dev'])
+		expect(step.opened[0].title).toBe('demo.canary.ajo.dev does not reach this host yet')
+		expect(step.opened[0].detail).toContain('DNS record')
+	})
+
 	test('healthy names open nothing, and an absent projection is silence', () => {
 		expect(run([reading({ certs: certs(['cert\tcanary.ajo.dev\tok\tcurrent']) })])[0].opened).toEqual([])
 		// A host may predate the projection, or have no certificate work yet:

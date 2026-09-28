@@ -197,15 +197,17 @@ The host must accept new work within 120 seconds of intent creation. That deadli
 is admission time, not a promise that deployment has completed by then.
 
 A receipt contains id, target, size, sha256, created, deadline, state, detail,
-version, url and finished. `url` is the App's generated address once the host
-confirms success, otherwise empty. `deadline` is UNIX seconds; `created` and
+version, url, https and finished. Once the host confirms success, `url` is the
+App's generated address and `https` its HTTPS state, `ready` or `pending <reason>`
+with the reason from the name's certificate row (such as `name_unreachable` while
+DNS does not point at the host); both are otherwise empty. `deadline` is UNIX seconds; `created` and
 `finished` are milliseconds, with finished 0 until terminal. Private host receipts are bound to
 the deployment by file name, ID and target, and are available only through the
 operations mount. No host
 paths, credentials or preview-link secrets enter the public JSON.
 
 Migration `0006_deployments` stores intents independently of upload/account/token deletion,
-and `0007_deployment_url` adds their URL.
+`0007_deployment_url` adds their URL and `0008_deployment_https` their HTTPS state.
 The admin retains terminal results for one hour and admits at most 16 retained
 intents per account and 256 globally. Pending intents are never expired by inference.
 Their source rejects mutation and deletion. Upload maintenance reads and validates

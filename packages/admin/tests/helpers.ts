@@ -16,6 +16,7 @@ import * as deploy from '../db/migrations/0004_deploy'
 import * as uploads from '../db/migrations/0005_uploads'
 import * as deployments from '../db/migrations/0006_deployments'
 import * as url from '../db/migrations/0007_deployment_url'
+import * as https from '../db/migrations/0008_deployment_https'
 
 const app = fileURLToPath(new URL('../', import.meta.url))
 
@@ -33,7 +34,7 @@ export async function migrate(db: unknown): Promise<void> {
 		}
 		await migration.up(db)
 	}
-	for (const migration of [invitations, teams, invites, deploy, uploads, deployments, url]) await migration.up(db as never)
+	for (const migration of [invitations, teams, invites, deploy, uploads, deployments, url, https]) await migration.up(db as never)
 }
 
 /** Connects the kit database in memory, loads the admin wares (the relying

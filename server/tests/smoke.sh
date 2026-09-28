@@ -1018,7 +1018,7 @@ assert_ingress_contract() {
 # something to be judged on.
 #
 # Two sites, not one. Deleting a certificate that belongs to this host every boot
-# would be the worse bug -- the host would serve plain HTTP until 02:00 and
+# would be the worse bug -- the host would serve plain HTTP until a new issuance and
 # nobody would connect it to a reboot -- so the case that must SURVIVE is planted
 # alongside the case that must go.
 plant_tls_material() {
@@ -1077,22 +1077,46 @@ assert_foreign_tls_discarded() {
 	assert_ingress_answers "$discard_label" "$metadata_hostname"
 }
 
-# Scheduling costs no crontab edit because alpine-baselayout already run-parts
-# /etc/periodic/daily. That is only true while crond is running and the hook is
-# executable, and both are easy to lose silently.
+# Renewal costs no crontab edit because alpine-baselayout already run-parts
+# /etc/periodic/15min; the host's first certificate adds one minute line. That
+# is only true while crond is running and the hooks are executable, and both are
+# easy to lose silently.
 assert_renewal_is_scheduled() {
 	schedule_label=$1
 	case $(guest_run 'doas rc-service crond status 2>&1') in
 		*started*) ;;
 		*) die "$schedule_label is not running crond, so nothing renews" ;;
 	esac
-	case $(guest_run 'test -x /etc/periodic/daily/ajo-renew-cert && printf HOOK-OK') in
+	case $(guest_run 'test -x /etc/periodic/15min/ajo-renew-cert && test -x /usr/local/libexec/ajo/first-cert && printf HOOK-OK') in
 		*HOOK-OK*) ;;
-		*) die "$schedule_label has no executable daily renewal hook" ;;
+		*) die "$schedule_label has no executable renewal hooks" ;;
 	esac
-	case $(guest_run 'doas grep -q "run-parts /etc/periodic/daily" /etc/crontabs/root && printf CRON-OK') in
+	case $(guest_run 'doas grep -q "run-parts /etc/periodic/15min" /etc/crontabs/root && doas grep -Fqx "* * * * * /usr/local/libexec/ajo/first-cert" /etc/crontabs/root && printf CRON-OK') in
 		*CRON-OK*) ;;
-		*) die "$schedule_label has no crontab running the periodic hooks" ;;
+		*) die "$schedule_label has no crontab running the renewal hooks" ;;
+	esac
+}
+
+# The host name reaches this guest's own nginx only through an /etc/hosts line
+# the harness adds, so renew-cert's self-probe passes exactly while an
+# assertion wants a request made. crond stays stopped meanwhile: the minute job
+# must neither race these runs nor reach a real authority.
+reach_own_name() {
+	guest_run 'doas rc-service crond stop' >/dev/null
+	guest_run "doas sh -c 'printf \"127.0.0.1 %s\\n\" $metadata_hostname >> /etc/hosts'" >/dev/null
+	case $(guest_run "grep -c ' $metadata_hostname\$' /etc/hosts") in
+		1) ;;
+		*) die 'the harness could not make the host name reach its own nginx' ;;
+	esac
+}
+
+forget_own_name() {
+	guest_run "doas sed -i '/^127.0.0.1 $metadata_hostname\$/d' /etc/hosts" >/dev/null
+	guest_run 'doas rm -f /var/lib/ajo-domains/retry.tsv' >/dev/null
+	guest_run 'doas rc-service crond start' >/dev/null
+	case $(guest_run "grep -c ' $metadata_hostname\$' /etc/hosts; doas rc-service crond status 2>&1") in
+		0*started*) ;;
+		*) die 'the harness could not undo the name it made reachable' ;;
 	esac
 }
 
@@ -1172,6 +1196,7 @@ assert_renewal_fails_closed() {
 		1) ;;
 		*) die "$renewal_label could not point the renewal at an unreachable authority" ;;
 	esac
+	reach_own_name
 
 	# The status alone would be a false pass waiting to happen: a missing file, a
 	# refused doas, and a wrapper that failed correctly all exit 1. What
@@ -1192,12 +1217,19 @@ assert_renewal_fails_closed() {
 
 	# And the scheduled path is the same path. Running run-parts here rather than
 	# on a healthy configuration is deliberate: it is the only way to watch the
-	# timer reach the wrapper without ordering a certificate to prove it.
-	case $(guest_run 'doas run-parts /etc/periodic/daily 2>&1') in
-		*'renew-cert: acme-client failed'*) ;;
-		*) die "$renewal_label periodic run did not reach the renewal wrapper" ;;
+	# timer reach the wrapper without ordering a certificate to prove it. The
+	# failure above started the name's backoff, which the periodic run honours,
+	# so the record goes first. The hook writes to syslog.
+	case $(guest_run 'doas sh -c "rm -f /var/lib/ajo-domains/retry.tsv && run-parts /etc/periodic/15min"; doas grep -F "renew-cert: acme-client failed" /var/log/messages') in
+		*'renew-cert: [ajo] [error] renew-cert: acme-client failed'*) ;;
+		*) die "$renewal_label periodic run did not reach the renewal wrapper and syslog" ;;
+	esac
+	case $(guest_run 'doas cat /var/lib/ajo-domains/retry.tsv') in
+		"$metadata_hostname	1	"*) ;;
+		*) die "$renewal_label periodic failure started no backoff" ;;
 	esac
 
+	forget_own_name
 	guest_run 'doas mv -f /etc/acme-client.conf.smoke /etc/acme-client.conf' >/dev/null
 	assert_ingress_answers "$renewal_label after a failed renewal" "$metadata_hostname"
 }
@@ -1368,10 +1400,20 @@ assert_renewal_success_branch() {
 	mint_tls_material "$metadata_hostname"
 	shadow_acme_client "$success_label"
 
+	# No request before the name reaches this host: the stand-in would mint
+	# material the moment it ran.
+	case $(guest_run "doas /usr/local/libexec/ajo/renew-cert $metadata_hostname >/dev/null 2>&1; printf '|exit=%s|' \"\$?\"; doas ls /etc/ssl/ajo/") in
+		'|exit=1|'*"$metadata_hostname.pem"*) die "$success_label requested a certificate before the name reached it" ;;
+		'|exit=1|'*) ;;
+		*) die "$success_label reported a certificate for a name that does not reach it" ;;
+	esac
+	reach_own_name
+
 	# The status alone would be a false pass waiting to happen, the same way it
 	# is on the failure branch: what separates a wrapper that ran to the end from
-	# one that exited 0 somewhere earlier is that only the first says so.
-	case $(guest_run 'doas /usr/local/libexec/ajo/renew-cert 2>&1; printf "|exit=%s" "$?"') in
+	# one that exited 0 somewhere earlier is that only the first says so. The
+	# request names the host, as a deployment names its App.
+	case $(guest_run "doas /usr/local/libexec/ajo/renew-cert $metadata_hostname 2>&1; printf '|exit=%s' \"\$?\"") in
 		*"[ajo] cert-renewed host=$metadata_hostname"*'|exit=0') ;;
 		*) die "$success_label renewal did not report the success branch" ;;
 	esac
@@ -1395,6 +1437,18 @@ assert_renewal_success_branch() {
 
 	assert_tls_site_is_served "$success_label"
 
+	# Port 80 now redirects the name to HTTPS, and never an ACME challenge.
+	ingress_request "$metadata_hostname" "$session_dir/ingress-redirect"
+	if ! grep -Eq 'HTTP/1\.[01] 308' "$session_dir/ingress-redirect" ||
+		! grep -Fq "Location: https://$metadata_hostname/" "$session_dir/ingress-redirect"
+	then
+		die "$success_label did not redirect port 80 to HTTPS once served"
+	fi
+	case $(guest_run "doas sh -c 'printf smoke > /var/www/acme/ajo-smoke' && wget -q -O - --max-redirect=0 http://$metadata_hostname/.well-known/acme-challenge/ajo-smoke; doas rm -f /var/www/acme/ajo-smoke") in
+		smoke) ;;
+		*) die "$success_label redirected or lost the ACME challenge path" ;;
+	esac
+
 	restore_acme_client "$success_label"
 	# Everything this assertion put on the guest comes back off. The next one
 	# plants the TLS state a snapshot-derived host arrives with and the reboot is
@@ -1406,7 +1460,7 @@ assert_renewal_success_branch() {
 	# this host's own .key already existed; removing it by name would leave the
 	# guest emptier than this assertion found it, which is a different lie from
 	# leaving something behind but a lie all the same.
-	success_removals=/etc/nginx/http.d/20-tls.conf
+	success_removals="/etc/nginx/http.d/20-tls.conf /etc/nginx/ajo-https/$metadata_hostname.conf"
 	for success_material in "$metadata_hostname.pem" "$metadata_hostname.key"; do
 		case " $success_material_before " in
 			*" $success_material "*) ;;
@@ -1415,6 +1469,7 @@ assert_renewal_success_branch() {
 	done
 	guest_run "doas rm -f $success_removals" >/dev/null
 	guest_run 'doas nginx -s reload' >/dev/null
+	forget_own_name
 	# QEMU is killed rather than shut down, so a removal still in the guest's page
 	# cache never reaches the image and the next boot would find what was deleted.
 	guest_run 'doas sync' >/dev/null

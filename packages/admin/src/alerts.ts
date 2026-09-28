@@ -116,8 +116,8 @@ const DELIBERATE_SECONDS = 300
 // the writer, not the network, stopped.
 const STALE_SECONDS = 300
 
-// The daily projections (certs, security) rewrite once a day; a day plus
-// slack of silence means the cron itself died — a run that never happened
+// The certs projection rewrites every 15 minutes and security once a day; a
+// day plus slack of silence means the cron itself died — a run that never happened
 // must not read as a clean bill.
 const DAILY_STALE_SECONDS = 26 * 3600
 
@@ -229,10 +229,18 @@ export const evaluate = (reading: Reading, previous: AlertState): Evaluation => 
 		noun: 'certs',
 		blind: 'renewal outcomes are invisible',
 		title: 'certificate renewal stopped running',
-		detail: 'The certs projection has not been republished for over a day. renew-cert runs daily; its cron, or the host itself, has stopped — left unattended this eventually becomes an expiry.',
+		detail: 'The certs projection has not been republished for over a day. renew-cert runs every 15 minutes; its cron, or the host itself, has stopped — left unattended this eventually becomes an expiry.',
 	})
 	for (const row of certs?.rows ?? []) {
 		if (row.status !== 'failed') continue
+		// A name without a certificate is requested only once it reaches the
+		// host: waiting for DNS is not a failing renewal.
+		if (row.detail === 'name_unreachable') {
+			open(`cert:${row.name}`,
+				`${row.name} does not reach this host yet`,
+				`No certificate has been requested for ${row.name}: fetched by name, it does not reach this host, so its DNS record is missing or points elsewhere. It answers over HTTP only until the record points here; the next renewal then requests its certificate.`)
+			continue
+		}
 		open(`cert:${row.name}`,
 			`certificate renewal is failing for ${row.name}`,
 			`renew-cert reported "${row.detail}" for ${row.name}. Nothing is down yet — the served certificate keeps working until its expiry — but every day this stays red eats into that window.`)
