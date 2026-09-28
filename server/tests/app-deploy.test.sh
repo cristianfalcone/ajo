@@ -126,7 +126,8 @@ case $command_name in
 					[ "$(cat "$world/environment")" = candidate ] && [ ! -e "$world/env-applied-fails" ]
 				;;
 			missing)
-				[ "$2" = "$ID" ] && [ "$3" = demo ] && [ "$4" = "$work/required" ] && [ -f "$work/required" ] ||
+				[ "$2" = "$ID" ] && [ "$3" = demo ] && [ "$4" = "$work/required" ] && [ -f "$work/required" ] &&
+					[ "$5" = "$work/defaults" ] && [ -f "$work/defaults" ] ||
 					bad 'required names read from another request or workspace'
 				persisted prepared
 				[ ! -f "$world/missing" ] || cat "$world/missing"
@@ -186,6 +187,7 @@ case $command_name in
 				printf '%s\n' "$NEW" > "$work/image"
 				printf 'normalized fixture\n' > "$work/normalized.oci"
 				printf 'NODE_ENV\nAPP_URL\nMAIL_URL\n' > "$work/required"
+				printf 'NODE_ENV\n' > "$work/defaults"
 				[ ! -e "$world/import-fails" ] || exit 1
 				[ ! -e "$world/image-refused" ] || exit 3
 				;;

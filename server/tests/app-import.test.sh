@@ -105,9 +105,12 @@ for from in ssh upload; do
 	[ "$(cat "$w/deploy/work/image")" = "$IMAGE" ] || fail "the $from import did not record its image"
 	grep -qx "$w/lib/app-boundary import [0-9]*" "$w/calls" || fail "the $from import skipped its boundary"
 	grep -qx 'podman push' "$w/calls" || fail "the $from import did not normalize"
-	# NODE_ENV has a value in the image configuration; an empty APP_URL does not supply it.
-	[ "$(cat "$w/deploy/work/required")" = "$(printf 'APP_URL\nMAIL_URL')" ] ||
-		fail "the $from import did not record the descriptor's required names the image lacks"
+	# Every required name is recorded. NODE_ENV has a value in the image
+	# configuration; an empty APP_URL does not supply it.
+	[ "$(cat "$w/deploy/work/required")" = "$(printf 'NODE_ENV\nAPP_URL\nMAIL_URL')" ] ||
+		fail "the $from import did not record the descriptor's required names"
+	[ "$(cat "$w/deploy/work/defaults")" = NODE_ENV ] ||
+		fail "the $from import did not record the required names the image sets"
 done
 PATH=$w/bin:$PATH sh "$w/lib/app-import" load > "$w/out" 2>&1 || fail 'the normalized archive did not load'
 [ "$(tail -n 1 "$w/calls")" = 'podman load' ] || fail 'load did not use the normalized archive'
@@ -132,7 +135,8 @@ log 'root-user and arm64 images are refused on both sources'
 world no-descriptor "$valid"
 rm "$w/rootfs/app/manifest.json"
 normalize ssh
-[ "$normalize_status" -eq 0 ] && [ -f "$w/deploy/work/required" ] && [ ! -s "$w/deploy/work/required" ] ||
+[ "$normalize_status" -eq 0 ] && [ -f "$w/deploy/work/required" ] && [ ! -s "$w/deploy/work/required" ] &&
+	[ -f "$w/deploy/work/defaults" ] && [ ! -s "$w/deploy/work/defaults" ] ||
 	fail 'an image without a descriptor was refused or given required names'
 printf '{"env":{"required":["HOST_SECRET"]}}\n' > "$work/outside.json"
 for case in file-link directory-link directory names name-grammar oversize; do

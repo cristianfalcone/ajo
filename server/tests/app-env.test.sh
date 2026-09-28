@@ -541,17 +541,25 @@ new_case missing
 printf 'EMPTY=\n' >> "$env"
 invoke prepare "$ID" demo deploy; success 'the missing-names deployment was refused'
 printf '%s\n' NODE_ENV APP_URL AJO_ORIGINS_FILE APP_SECRET KEEP EMPTY MAIL_URL MAIL_URL > "$world/required"
-invoke missing "$ID" demo "$world/required"; success 'missing names unavailable'
-# app-import already dropped a NODE_ENV the image configuration sets.
+: > "$world/defaults"
+invoke missing "$ID" demo "$world/required" "$world/defaults"; success 'missing names unavailable'
 [ "$(cat "$world/out")" = 'EMPTY MAIL_URL NODE_ENV' ] || fail 'the missing names are not exactly the unsupplied ones'
+# The image's value supplies a name the candidate does not list. Launch passes
+# the candidate after the image, so an empty line there blanks the image's
+# value and leaves the name missing.
+printf '%s\n' NODE_ENV EMPTY KEEP > "$world/defaults"
+invoke missing "$ID" demo "$world/required" "$world/defaults"; success 'missing names unavailable'
+[ "$(cat "$world/out")" = 'EMPTY MAIL_URL' ] ||
+	fail 'an image value did not supply an unlisted name, or an empty candidate line did not blank it'
 : > "$world/required"
-invoke missing "$ID" demo "$world/required"; success 'no required names failed'
+invoke missing "$ID" demo "$world/required" "$world/defaults"; success 'no required names failed'
 [ -z "$(cat "$world/out")" ] || fail 'an empty requirement reported missing names'
 new_case missing-first
 rm "$env"
 invoke prepare "$ID" demo deploy; success 'a first deployment was refused'
 printf '%s\n' APP_SECRET APP_URL > "$world/required"
-invoke missing "$ID" demo "$world/required"; success 'missing names unavailable'
+: > "$world/defaults"
+invoke missing "$ID" demo "$world/required" "$world/defaults"; success 'missing names unavailable'
 [ -z "$(cat "$world/out")" ] || fail 'the generated APP_SECRET or the platform APP_URL was reported missing'
 
 new_case orphan

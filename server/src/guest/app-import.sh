@@ -90,11 +90,11 @@ jq -e --arg image "$image" 'length == 1 and (.[0] |
 	(.Id | ltrimstr("sha256:")) == $image and .Os == "linux" and .Architecture == "amd64"
 	and .Config.User == "1000:1000")' "$work/inspect.json" >/dev/null || exit 3
 # The environment names the sealed descriptor, /app/manifest.json, requires,
-# one per line, less those the image configuration sets to a non-empty value
-# (a kit image sets NODE_ENV), which app-deploy checks before replacement. A
-# rootless vfs image mounts only inside the store's user namespace, so the
-# descriptor is copied out there. No link in the image is followed, and an
-# image without a descriptor requires no names.
+# one per line, and in defaults those of them the image configuration sets to
+# a non-empty value (a kit image sets NODE_ENV); app-deploy checks both before
+# replacement. A rootless vfs image mounts only inside the store's user
+# namespace, so the descriptor is copied out there. No link in the image is
+# followed, and an image without a descriptor requires no names.
 store unshare sh -s -- "$work/descriptor.json" "sha256:$image" --storage-driver=vfs --root "$work/root" \
 	--runroot "$work/run" --tmpdir "$work/libpod-tmp" --events-backend=none <<'DESCRIPTOR'
 set -eu
@@ -108,12 +108,14 @@ if [ -L "$mounted/app" ] || [ -L "$descriptor" ]; then exit 3; fi
 head -c 1048577 "$descriptor" > "$destination"
 DESCRIPTOR
 : > "$work/required"
+: > "$work/defaults"
 if [ -e "$work/descriptor.json" ]; then
 	[ "$(stat -c %s "$work/descriptor.json")" -le 1048576 ] || exit 3
-	jq -r --slurpfile inspect "$work/inspect.json" '
-		[$inspect[0][0].Config.Env // [] | .[] | strings | capture("^(?<name>[^=]+)=.").name] as $image |
-		.env.required | if type == "array" and all(.[]; type == "string" and test("^[A-Z_][A-Z0-9_]*$"))
-		then .[] | select(IN($image[]) | not) else error("names") end' "$work/descriptor.json" > "$work/required" 2>/dev/null || exit 3
+	jq -r '.env.required | if type == "array" and all(.[]; type == "string" and test("^[A-Z_][A-Z0-9_]*$"))
+		then .[] else error("names") end' "$work/descriptor.json" > "$work/required" 2>/dev/null || exit 3
+	jq -r --rawfile required "$work/required" '($required | split("\n")) as $names |
+		.[0].Config.Env // [] | .[] | strings | capture("^(?<name>[^=]+)=.").name |
+		select(IN($names[]))' "$work/inspect.json" > "$work/defaults" 2>/dev/null || exit 3
 fi
 store push --format oci "sha256:$image" "oci-archive:$work/normalized.oci:localhost/$app:$version" > "$work/push.log" 2>&1
 # Verify the actual exported archive rather than assuming its annotation changed.

@@ -468,9 +468,9 @@ if [ "$mode" = upload ] || [ "$mode" = ssh ]; then
 	hex "${image#sha256:}" 64 || finish failed import_invalid
 	[ -f "$workspace/normalized.oci" ] && [ ! -L "$workspace/normalized.oci" ] || finish failed import_invalid
 	# Every name the sealed descriptor requires reaches the App from the
-	# platform or the candidate environment, or nothing is loaded or replaced.
-	# Only the names are printed.
-	missing=$(env_missing "$id" "$app" "$workspace/required") || refuse configuration_invalid
+	# platform, the candidate environment or the image configuration, or
+	# nothing is loaded or replaced. Only the names are printed.
+	missing=$(env_missing "$id" "$app" "$workspace/required" "$workspace/defaults") || refuse configuration_invalid
 	if [ -n "$missing" ]; then
 		printf 'app-deploy: missing %s\n' "$missing"
 		refuse env_missing

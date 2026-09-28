@@ -20,8 +20,15 @@ case $cmd in
 		exit "$(cat "$world/admin-exists")"
 		;;
 	app-deploy)
-		[ "$1" = ssh ] && [ "$3" = admin ] && [ "$4" = --ops ] && [ "$#" -eq 4 ] || exit 97
 		[ "$(readlink /proc/self/fd/9)" = "$world/deploy/lock" ] || exit 97
+		if [ "$*" = recover ]; then
+			[ ! -e "$world/recover-fails" ] || { printf 'app-deploy: invalid deployment journal\n' >&2; exit 1; }
+			# A rollback that finishes here restores the previous admin.
+			[ ! -e "$world/recover-restores" ] || printf 0 > "$world/admin-exists"
+			printf 'recovery output\n'
+			exit 0
+		fi
+		[ "$1" = ssh ] && [ "$3" = admin ] && [ "$4" = --ops ] && [ "$#" -eq 4 ] || exit 97
 		cmp -s "$world/admin.oci" "$world/tmp/ajo-ssh-deploy-$2.oci" || exit 97
 		[ "$(stat -c %a "$world/tmp/ajo-ssh-deploy-$2.oci")" = 600 ] || exit 97
 		rm -f -- "$world/tmp/ajo-ssh-deploy-$2.oci"
@@ -72,20 +79,18 @@ grep -Fqx '[ajo] [error] admin-install: the host is not ready' "$work/console" |
 printf 'result\tready\nhostname\tpanel.example.com\n' > "$work/state/host.tsv"
 log 'an unready host installs nothing'
 
-printf 0 > "$work/admin-exists"
-install 0
-grep -Fqx '[ajo] admin=https://panel.example.com' "$work/console" || fail 'an existing admin was not announced'
-! grep -q '^app-deploy' "$work/calls" || fail 'an existing admin was replaced'
-log 'an existing admin is kept'
+installed=$work/deploy/admin-installed
+deployed() { grep -q '^app-deploy ssh ' "$work/calls"; }
 
+# Recovery runs under the lock before the container state is read.
 printf 1 > "$work/admin-exists"
-install 0
-grep -q '^app-deploy ssh [0-9a-f]\{32\} admin --ops$' "$work/calls" ||
-	fail 'the shipped admin did not take the operations SSH path'
-grep -Fqx '[ajo] admin=https://panel.example.com' "$work/console" || fail 'the installed admin was not announced'
-grep -Fqx 'app-deploy: succeeded ready v1' "$work/console" || fail 'the deployment result was not shown'
-[ -z "$(ls -A "$work/tmp")" ] || fail 'the install left its archive behind'
-log 'a missing admin is deployed under the deployment lock'
+: > "$work/recover-fails"
+install 1
+grep -Fqx '[ajo] [error] admin-install: cannot recover interrupted deployments' "$work/console" ||
+	fail 'a failed recovery was reported for the wrong reason'
+! grep -q '^podman\|^app-deploy ssh' "$work/calls" || fail 'a failed recovery reached the container state'
+rm "$work/recover-fails"
+log 'a failed recovery installs nothing'
 
 : > "$work/deploy-fails"
 install 1
@@ -96,8 +101,9 @@ grep -Fqx 'app-deploy: failed health_timeout v1' "$work/console" || fail 'the fa
 	fail 'the candidate log reached the console'
 ! grep -q 'admin=' "$work/console" || fail 'a failed deployment announced the admin'
 [ -z "$(ls -A "$work/tmp")" ] || fail 'a failed install left its archive behind'
+[ ! -e "$installed" ] || fail 'a failed deployment recorded an installed admin'
 rm "$work/deploy-fails"
-log 'a failed deployment fails the install and keeps the candidate log off the console'
+log 'a failed deployment fails the install, records nothing and keeps the candidate log off the console'
 
 # A staging path that already exists is never reused.
 ln -s "$work/mock" "$work/bin/od"
@@ -106,7 +112,7 @@ printf 'not ours\n' > "$staged"
 install 1
 grep -Fqx '[ajo] [error] admin-install: cannot stage the admin archive' "$work/console" ||
 	fail 'an existing staging path was refused for the wrong reason'
-! grep -q '^app-deploy' "$work/calls" || fail 'an existing staging path reached a deployment'
+! deployed || fail 'an existing staging path reached a deployment'
 [ "$(cat "$staged")" = 'not ours' ] || fail 'the install touched an existing staging path'
 rm "$work/bin/od" "$staged"
 log 'an existing staging path installs nothing'
@@ -115,6 +121,47 @@ printf 125 > "$work/admin-exists"
 install 1
 grep -Fqx '[ajo] [error] admin-install: container state is unreadable' "$work/console" ||
 	fail 'unreadable container state was reported for the wrong reason'
-! grep -q '^app-deploy' "$work/calls" || fail 'unreadable container state reached a deployment'
+! deployed || fail 'unreadable container state reached a deployment'
 log 'unreadable container state installs nothing'
+
+printf 1 > "$work/admin-exists"
+install 0
+[ "$(sed -n '1p;2p' "$work/calls")" = "$(printf 'su -s /bin/ash ajo-ops\napp-deploy recover')" ] ||
+	fail 'recovery did not run first'
+grep -q '^app-deploy ssh [0-9a-f]\{32\} admin --ops$' "$work/calls" ||
+	fail 'the shipped admin did not take the operations SSH path'
+grep -Fqx '[ajo] admin=https://panel.example.com' "$work/console" || fail 'the installed admin was not announced'
+grep -Fqx 'app-deploy: succeeded ready v1' "$work/console" || fail 'the deployment result was not shown'
+! grep -q 'recovery output' "$work/console" || fail 'recovery output reached the console'
+[ -z "$(ls -A "$work/tmp")" ] || fail 'the install left its archive behind'
+[ -f "$installed" ] || fail 'a successful install recorded no installed admin'
+log 'a missing admin is deployed under the deployment lock after recovery'
+
+# Once the host had an admin, a missing one is never replaced by the older
+# admin the image ships.
+install 1
+grep -Fqx '[ajo] [error] admin-install: no admin container; redeploy it over SSH' "$work/console" ||
+	fail 'a removed admin was reported for the wrong reason'
+! deployed || fail 'the shipped admin replaced one the host already had'
+! grep -q 'admin=' "$work/console" || fail 'a missing admin was announced'
+log 'a removed admin is left to the operator'
+
+printf 0 > "$work/admin-exists"
+install 0
+grep -Fqx '[ajo] admin=https://panel.example.com' "$work/console" || fail 'an existing admin was not announced'
+! deployed || fail 'an existing admin was replaced'
+rm "$installed"
+install 0
+[ -f "$installed" ] || fail 'an existing admin was not recorded'
+log 'an existing admin is kept and recorded'
+
+# A rollback recovery completes restores the previous admin, which is kept.
+rm "$installed"
+printf 1 > "$work/admin-exists"
+: > "$work/recover-restores"
+install 0
+! deployed || fail 'the shipped admin replaced the admin recovery restored'
+grep -Fqx '[ajo] admin=https://panel.example.com' "$work/console" || fail 'the restored admin was not announced'
+rm "$work/recover-restores"
+log 'an admin recovery restores is kept'
 printf '[ajo] admin install contracts passed\n'

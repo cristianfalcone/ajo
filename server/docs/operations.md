@@ -107,15 +107,24 @@ verify refuse every release. The artifacts repository is not named yet either;
 ## The shipped admin
 
 The image carries the admin archive it was built with. On every boot that first
-boot reports ready, local.d deploys it after the recorded Apps resume, when no
-admin container exists: through the SSH deployment path, as ajo-ops, with the
-operations capability. The console then prints `admin=https://<host name>`
-after first boot's result line, on this boot and on every later one that finds
-the admin. An existing admin container, running or stopped, is kept. A boot cut
-off before or during the install leaves nothing the next boot needs: the
-deployment journal recovers an interrupted attempt and the next boot installs
-again. The install needs the host's import storage reserve, which an unresized
-2 GiB image root does not have.
+boot reports ready, local.d deploys it after the recorded Apps resume and
+interrupted deployments are recovered, while the host has never had an admin:
+through the SSH deployment path, as ajo-ops, with the operations capability.
+The console then prints `admin=https://<host name>` after first boot's result
+line, on this boot and on every later one that finds the admin. An existing
+admin container, running or stopped, is kept, including one a recovered
+rollback restores. A boot cut off before or during the install leaves nothing
+the next boot needs: the deployment journal recovers an interrupted attempt and
+the next boot installs again. The install needs the host's import storage
+reserve, which an unresized 2 GiB image root does not have.
+
+Once the host has had an admin, the boot never installs the image's again: that
+archive may be older than an admin you deployed over SSH, and the admin's data
+may already be migrated past it. If the admin container is later gone
+(removed, or left absent by a failed replacement), each boot prints
+`[ajo] [error] admin-install: no admin container; redeploy it over SSH` to the
+console. Deploy the admin you want as
+[Configure the admin](#configure-the-admin) shows.
 
 Other Apps are packaged by kit deploy, as the
 [deployment plugin](../packages/ajo-kit-server/README.md#the-app-image)
@@ -230,7 +239,8 @@ invalidate prior signed links and proofs.
 
 A deployment reads the environment names the image's sealed descriptor
 (`/app/manifest.json`) requires. The image configuration supplies the names it
-sets to a non-empty value (a kit image sets `NODE_ENV`), and launch supplies
+sets to a non-empty value (a kit image sets `NODE_ENV`) unless the environment
+file lists them, since its line replaces the image's value, and launch supplies
 `APP_URL` and `AJO_ORIGINS_FILE`; every other required name needs a non-empty
 value in the environment file, including the generated `APP_SECRET`. Otherwise
 the deployment is refused with `env_missing` before the image is loaded or

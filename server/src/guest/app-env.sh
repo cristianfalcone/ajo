@@ -409,14 +409,20 @@ env_applied() {
 	esac
 }
 
-# env_missing <id> <app> <names>: the names listed in the file <names>, one
-# per line, that neither the platform nor the candidate supplies with a
-# value, sorted and joined by spaces. Only names leave the private files.
+# env_missing <id> <app> <names> <defaults>: the names listed in the file
+# <names>, one per line, that neither the platform nor the candidate supplies
+# with a value, sorted and joined by spaces. The image configuration supplies
+# a name in the file <defaults> only while the candidate does not list it:
+# launch passes the candidate after the image, so an empty line there blanks
+# the image's value. Only names leave the private files.
 env_missing() {
 	env_at "$2" "$1"
 	# shellcheck disable=SC2154 # lib.sh assigns platform_names
-	jq -Rrn --arg platform "$platform_names" --slurpfile values "$env_work/candidate.values" '
-		(($platform | split(" ")) + ($values[0] | map(select(.value != "") | .name))) as $supplied |
+	jq -Rrn --arg platform "$platform_names" --rawfile defaults "$4" \
+		--slurpfile values "$env_work/candidate.values" '
+		($values[0] | map(.name)) as $listed |
+		(($platform | split(" ")) + ($values[0] | map(select(.value != "") | .name)) +
+			($defaults | split("\n") | map(select(. != "" and (IN($listed[]) | not))))) as $supplied |
 		[inputs | select(IN($supplied[]) | not)] | unique | join(" ")' "$3" 2>/dev/null
 }
 

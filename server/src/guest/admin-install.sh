@@ -1,11 +1,14 @@
 #!/bin/sh
-# Deploys the admin the image ships when no admin container exists. local.d
+# Deploys the admin the image ships while the host has never had one. local.d
 # runs this last, once podman's runroot is cleared and the recorded Apps are
 # resumed; an OpenRC service ordered after local starts before local.d has
 # run. The archive takes the operator's SSH path with the operations
-# capability. app-deploy recovers an install a lost boot interrupted, and the
-# next boot installs again. local.d discards output unless rc_verbose is set,
-# so it goes to the console, beside first boot's result line.
+# capability. Recovery runs first, so a rollback it completes restores the
+# previous admin rather than making room for this one. An install a lost boot
+# interrupted records nothing, and the next boot installs again; once an admin
+# existed, a missing one is the operator's to redeploy, never the older one the
+# image ships. local.d discards output unless rc_verbose is set, so it goes to
+# the console, beside first boot's result line.
 set -eu
 cd /
 exec > /dev/console 2>&1
@@ -19,11 +22,16 @@ host=$(awk -F '\t' '$1 == "result" { result = $2 } $1 == "hostname" { name = $2 
 [ -n "$host" ] || fail 'the host is not ready'
 exec 9> /var/lib/ajo-ops/deploy/lock
 flock 9 || fail 'cannot lock deployment state'
+/usr/local/libexec/ajo/app-deploy recover > /dev/null || fail 'cannot recover interrupted deployments'
+installed=/var/lib/ajo-ops/deploy/admin-installed
 exists=0
 podman container exists admin 9>&- || exists=$?
 case $exists in
 	0) ;;
 	1)
+		if [ -e "$installed" ] || [ -L "$installed" ]; then
+			fail 'no admin container; redeploy it over SSH'
+		fi
 		id=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
 		[ "${#id}" -eq 32 ] || fail 'cannot generate a deployment identity'
 		archive=/tmp/ajo-ssh-deploy-$id.oci
@@ -47,5 +55,9 @@ case $exists in
 		;;
 	*) fail 'container state is unreadable' ;;
 esac
+if [ ! -e "$installed" ] && [ ! -L "$installed" ]; then
+	: > "$installed" && sync -f "$installed" && sync -f "${installed%/*}" ||
+		fail 'cannot record the installed admin'
+fi
 printf '[ajo] admin=https://%s\n' "$host"
 INSTALL

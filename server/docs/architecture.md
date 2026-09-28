@@ -111,10 +111,11 @@ read on every boot, and anything else in it keeps access closed.
 
 After the OpenRC services, local.d clears podman's runroot, recovers deployment
 journals and resumes the recorded Apps, then
-[admin-install](../src/guest/admin-install.sh) deploys the admin archive the
-image carries when the host is ready and no admin container exists. It runs in
-local.d because an OpenRC service ordered after local starts before local.d
-has run.
+[admin-install](../src/guest/admin-install.sh) recovers deployment journals
+again under its lock and deploys the admin archive the image carries when the
+host is ready, no admin container exists and the host has never had one. It
+runs in local.d because an OpenRC service ordered after local starts before
+local.d has run.
 
 The deployment supervisor normalizes an archive transferred over SSH or a
 verified upload through one import path, gives the version a stable tag and

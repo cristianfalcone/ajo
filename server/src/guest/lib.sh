@@ -35,10 +35,10 @@ valid_host() {
 	done
 }
 
-# The environment names app-launch gives every App. app-import already drops
-# the required names the image configuration sets; any other name a sealed
-# descriptor requires must be in the environment file, where a deployment also
-# writes APP_SECRET. app-env reads this list.
+# The environment names app-launch gives every App. The image configuration
+# supplies the required names it sets unless the environment file lists them;
+# any other name a sealed descriptor requires must be in the environment file,
+# where a deployment also writes APP_SECRET. app-env reads this list.
 # shellcheck disable=SC2034
 platform_names='AJO_ORIGINS_FILE APP_URL'
 

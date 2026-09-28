@@ -47,9 +47,10 @@ ajo-js release.
 The HostImage ships the admin. [admin.sh](../src/admin.sh) prepares its OCI
 archive from the committed HEAD, outside the network-less image builder, on a
 Linux x64 machine with Git, Node 22.18 or newer and pnpm (the engine pair only
-installs there): it exports the commit, installs it with the frozen lockfile
-and no dependency install scripts, seals the admin with kit build and writes
-the archive with the deployment plugin's
+installs there): it exports the commit, reading Git as build.sh does (without
+system or global configuration, hooks or replace refs), installs it with the
+frozen lockfile and no dependency install scripts, seals the admin with kit
+build and writes the archive with the deployment plugin's
 [writer](../packages/ajo-kit-server/src/image.ts). The result,
 `ajo-admin-<commit>/` with admin.oci and its checksums.sha256, lands in the
 current directory:

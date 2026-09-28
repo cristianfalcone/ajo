@@ -21,6 +21,23 @@ die() {
 	exit 1
 }
 
+# Git on the checkout with no system, global or hook configuration and no
+# replace refs, as build.sh reads it: the exported tree is the commit's own.
+source_git() {
+	env -i \
+		HOME=/nonexistent \
+		LC_ALL=C \
+		PATH="$PATH" \
+		GIT_CONFIG_NOSYSTEM=1 \
+		GIT_CONFIG_GLOBAL=/dev/null \
+		GIT_NO_REPLACE_OBJECTS=1 \
+		git \
+		-c "safe.directory=$repo_root" \
+		-c core.hooksPath=/dev/null \
+		-c core.fsmonitor=false \
+		-C "$repo_root" "$@"
+}
+
 case $#:${1:-} in
 	0:) ;;
 	1:-h | 1:--help)
@@ -48,9 +65,9 @@ node -e 'const [major, minor] = process.versions.node.split(".").map(Number)
 process.exit(major > 22 || (major === 22 && minor >= 18) ? 0 : 1)' ||
 	die 'Node 22.18 or newer is required'
 
-[ -z "$(git -C "$repo_root" status --porcelain=v1 --untracked-files=all)" ] ||
+[ -z "$(source_git status --porcelain=v1 --untracked-files=all)" ] ||
 	die 'source must be fully committed before preparing the admin'
-commit=$(git -C "$repo_root" rev-parse --verify 'HEAD^{commit}') ||
+commit=$(source_git rev-parse --verify 'HEAD^{commit}') ||
 	die 'cannot resolve source commit'
 output_parent=$(pwd -P) || die 'cannot resolve the output directory'
 output=$output_parent/ajo-admin-$commit
@@ -67,7 +84,7 @@ trap 'exit 143' TERM
 
 printf '[ajo] preparing the admin from %s\n' "$commit"
 mkdir "$work/source"
-git -C "$repo_root" archive --format=tar -o "$work/source.tar" "$commit" ||
+source_git archive --format=tar -o "$work/source.tar" "$commit" ||
 	die 'cannot export the committed source'
 tar -xf "$work/source.tar" -C "$work/source" || die 'cannot unpack the committed source'
 cd "$work/source"
