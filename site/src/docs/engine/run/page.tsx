@@ -48,13 +48,13 @@ pnpm add -D --save-exact ajo-engine@0.2.0 ajo-engine-compiler@0.2.0`} />
       in <a href="/docs/kit/build#kit-build">Build and configuration</a>. Without a compiler, it stops there and prints
       the command to run next:
     </p>
-    <Code lang="sh" code={`pnpm exec kit build`} />
+    <Code lang="sh" code={`pnpm kit build`} />
     <Code lang="text" title="Output" code={`ajo-engine-compiler --input .ajo/compiler.json --output dist/ajo`} />
     <p>
       With <code>--compiler</code>, Kit runs that command itself. It removes any previous <code>dist/ajo</code> and
       seals the staging tree into a fresh one:
     </p>
-    <Code lang="sh" code={`pnpm exec kit build --compiler /path/to/ajo-toolchain/node_modules/.bin/ajo-engine-compiler`} />
+    <Code lang="sh" code={`pnpm kit build --compiler /path/to/ajo-toolchain/node_modules/.bin/ajo-engine-compiler`} />
     <p>
       When the compiler is installed in the project, package scripts can name it directly, because they
       see <code>node_modules/.bin</code> on their path:

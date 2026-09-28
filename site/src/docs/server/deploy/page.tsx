@@ -17,7 +17,7 @@ export default () => (
     </p>
     <Code lang="sh" code={`pnpm add ajo-kit@0.4.0
 pnpm add -D ajo-kit-server@0.2.0
-pnpm exec kit deploy --help`} />
+pnpm kit deploy --help`} />
     <p>
       Run these from the App root. No configuration is needed: Kit discovers the plugin among the installed packages.
       Deploying needs Node 22.18 or newer, Git with a named branch checked out and a Podman installation that can
@@ -37,7 +37,7 @@ pnpm exec kit deploy --help`} />
       that installation, and <a href="/docs/engine/run#seal">seal the production artifact</a>:
     </p>
     <Code lang="sh" code={`pnpm add -D --save-exact ajo-engine@0.2.0 ajo-engine-compiler@0.2.0
-pnpm exec kit build --compiler "$PWD/node_modules/.bin/ajo-engine-compiler"`} />
+pnpm kit build --compiler "$PWD/node_modules/.bin/ajo-engine-compiler"`} />
     <p>
       The compiler writes <code>dist/ajo</code>, and the <code>Containerfile</code> must include that artifact and the
       matching engine. For a standalone App, stage the engine and its ISC and third-party notices, which must accompany
@@ -123,7 +123,7 @@ dist/*
       </li>
       <li>
         <p>From a named Git branch, pass the file’s path, not the credential itself:</p>
-        <Code lang="sh" code={`pnpm exec kit deploy https://panel.example.com --token /private/notes-deploy-token --name notes`} />
+        <Code lang="sh" code={`pnpm kit deploy https://panel.example.com --token /private/notes-deploy-token --name notes`} />
       </li>
     </Steps>
     <p>
@@ -136,7 +136,7 @@ dist/*
       and <code>host</code>.
     </p>
     <p>If observation is interrupted, resume it with the same credential, App name and Git branch:</p>
-    <Code lang="sh" code={`pnpm exec kit deploy https://panel.example.com --token /private/notes-deploy-token --name notes --resume <id>`} />
+    <Code lang="sh" code={`pnpm kit deploy https://panel.example.com --token /private/notes-deploy-token --name notes --resume <id>`} />
     <Note kind="caution" title="Uncertain outcomes stay uncertain">
       <p>
         <code>--resume</code> observes the existing receipt and never builds, uploads or submits again. A timeout means
@@ -160,7 +160,7 @@ dist/*
 
     <H2 id="ssh">SSH mode</H2>
     <p>An operator can deploy with an SSH identity instead of a token. The two credentials are mutually exclusive.</p>
-    <Code lang="sh" code={`pnpm exec kit deploy ajo-ops@panel.example.com --key /path/to/ssh-key`} />
+    <Code lang="sh" code={`pnpm kit deploy ajo-ops@panel.example.com --key /path/to/ssh-key`} />
     <p>
       The host’s SSH identity must already be trusted; the command never accepts a new host key. The host imports the
       archive with the same image checks as a token upload. The SSH path is the operator’s trusted path: its helper

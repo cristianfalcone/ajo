@@ -113,7 +113,7 @@ export async function head(req: Request) {
     example: {
       title: 'Seal and run on Linux x64', lang: 'sh', code: `pnpm add -D --save-exact ajo-engine@0.2.0 ajo-engine-compiler@0.2.0
 
-pnpm exec kit build --compiler ajo-engine-compiler
+pnpm kit build --compiler ajo-engine-compiler
 
 NODE_ENV=production HOST=127.0.0.1 PORT=8080 APP_URL=http://localhost:8080 \\
   pnpm exec ajo-engine dist/ajo`,
@@ -140,9 +140,9 @@ NODE_ENV=production HOST=127.0.0.1 PORT=8080 APP_URL=http://localhost:8080 \\
       title: 'Deploy from a named branch', lang: 'sh', code: `pnpm add -D ajo-kit-server@0.2.0
 
 # Seal first: kit deploy builds the Containerfile, not the App.
-pnpm exec kit build --compiler /path/to/ajo-engine-compiler
+pnpm kit build --compiler /path/to/ajo-engine-compiler
 
-pnpm exec kit deploy https://panel.example.com \\
+pnpm kit deploy https://panel.example.com \\
   --token /private/deployment-token --name journal`,
     },
   },

@@ -114,7 +114,7 @@ export const actions = {
     <Steps>
       <li>
         <p>Create the next file. Kit picks the number and turns the name into lowercase words joined by underscores.</p>
-        <Code lang="sh" code={`pnpm exec kit migrate create notes`} />
+        <Code lang="sh" code={`pnpm kit migrate create notes`} />
       </li>
       <li>
         <p>Write both directions.</p>
@@ -137,8 +137,8 @@ export async function down(db: Kysely<any>): Promise<void> {
       </li>
       <li>
         <p>Apply it, and check what has run.</p>
-        <Code lang="sh" code={`pnpm exec kit migrate up
-pnpm exec kit migrate status`} />
+        <Code lang="sh" code={`pnpm kit migrate up
+pnpm kit migrate status`} />
       </li>
     </Steps>
     <Table
@@ -153,7 +153,7 @@ pnpm exec kit migrate status`} />
     <p>
       <code>up</code>, <code>down</code> and <code>status</code> use <code>./database.sqlite</code> unless you pass{' '}
       <code>-d</code> or <code>--database</code>. They do not read <code>DATABASE_PATH</code>, so if your application
-      uses another file, pass the same path: <code>pnpm exec kit migrate up -d ./notes.sqlite</code>.
+      uses another file, pass the same path: <code>pnpm kit migrate up -d ./notes.sqlite</code>.
     </p>
     <ul>
       <li>

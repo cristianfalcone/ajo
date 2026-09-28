@@ -11,7 +11,7 @@ pnpm install --frozen-lockfile
 pnpm dev
 ```
 
-The default development URL is `http://localhost:5173`. Use `pnpm exec kit dev -p 5187` for another port. After changing Vite configuration or modules imported by route handlers, restart `kit dev` to refresh its server module snapshot. Route files themselves reload during development.
+The default development URL is `http://localhost:5173`. Use `pnpm kit dev -p 5187` for another port. After changing Vite configuration or modules imported by route handlers, restart `kit dev` to refresh its server module snapshot. Route files themselves reload during development.
 
 `vite.config.ts` lists the stylesheets for `kit({ css })`, so the first paint is styled in development and in the build. The root layout exports `pending`, so client navigation keeps the previous page until the next route's data arrives and then reconciles the DOM in place. No sibling repository or source alias is used.
 
@@ -31,13 +31,13 @@ pnpm build
 
 `pnpm build` prepares `.ajo/compiler.json`, the closed server graph and client assets. It does not run a production Node server. Sealing, running and packaging follow the public guides, which this repository applies as written:
 
-- [Seal and run](https://ajo.dev/docs/engine/run): install the native pair in a separate toolchain directory on a verified Linux x64 host (it is deliberately not a dependency of this website), then `pnpm exec kit build --compiler /path/to/ajo-toolchain/node_modules/.bin/ajo-engine-compiler`. `pnpm artifact` is the same build when `ajo-engine-compiler` is on PATH.
+- [Seal and run](https://ajo.dev/docs/engine/run): install the native pair in a separate toolchain directory on a verified Linux x64 host (it is deliberately not a dependency of this website), then `pnpm kit build --compiler /path/to/ajo-toolchain/node_modules/.bin/ajo-engine-compiler`. `pnpm artifact` is the same build when `ajo-engine-compiler` is on PATH.
 - [Deploy an App](https://ajo.dev/docs/server/deploy): copy the engine and its notices into `runtime/` and make `dist/ajo` readable (`chmod -R a+rX dist/ajo`); the `Containerfile` and the `.containerignore` allowlist at the root of this repository are the ones that guide shows.
 
 Values specific to this site:
 
 - `APP_URL=https://ajo.dev`, configured on the host before deployment. For a local run, use the exact origin you open, such as `http://localhost:8080`.
-- The App name is `ajo-site`: after reviewing the artifact, from a named Git branch, run `pnpm exec kit deploy https://panel.example.com --token /private/deployment-token --name ajo-site`.
+- The App name is `ajo-site`: after reviewing the artifact, from a named Git branch, run `pnpm kit deploy https://panel.example.com --token /private/deployment-token --name ajo-site`.
 - No data root or secret: the site has no database, migrations, auth or outgoing mail.
 - The site installs `ajo-kit-server`, so a direct engine run needs the `/ajo/origin` directory, for example inside a disposable container ([Origins and CSRF](https://ajo.dev/docs/server/host#origins)).
 

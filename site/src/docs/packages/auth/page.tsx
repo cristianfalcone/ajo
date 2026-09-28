@@ -18,8 +18,8 @@ export default () => (
     <Code lang="sh" code={`pnpm add ajo-kit-auth@0.7.0`} />
     <p>
       The package needs <code>ajo-kit</code> <code>^0.4.0</code> as a peer dependency and Node 22.18 or newer for development.
-      Password hashing depends on <code>argon2</code>, which has a native build step. The official starter allows it next
-      to the two builds from the <a href="/docs/start">quick start</a>:
+      Password hashing depends on <code>argon2</code>, which has a native build step. Allow it next to the builds Kit
+      needs:
     </p>
     <Code lang="text" title="pnpm-workspace.yaml" code={`allowBuilds:
   argon2: true
@@ -71,7 +71,7 @@ export default [wares.session(), wares.csrf] satisfies Middleware[]`} />
           them <a href="/docs/kit/database#sources">next to your own</a> and creates the auth, passkey, team and
           invitation tables.
         </p>
-        <Code lang="sh" code={`pnpm exec kit migrate up`} />
+        <Code lang="sh" code={`pnpm kit migrate up`} />
       </li>
       <li>
         <p>

@@ -10,8 +10,8 @@ export default () => (
     <p>
       Ajo Kit turns Ajo components into an application. Files under <code>src</code> become routes, server loaders
       and actions sit next to the pages that use them, and one command line runs development, builds, migrations and
-      seeds. This page lists the files a Kit application needs and every <code>kit</code> command. To build a first
-      route step by step, follow the <a href="/docs/start">quick start</a>.
+      seeds. This page lists the files a Kit application needs and every <code>kit</code> command. To start from a
+      working App, follow the <a href="/docs/start">quick start</a>.
     </p>
 
     <H2 id="hosts">Where it runs</H2>
@@ -39,10 +39,10 @@ export default () => (
       ]}
     />
     <p>
-      The <a href="/docs/start#project">quick start</a> writes each of these files. Pin exact versions;{' '}
-      <code>ajo-kit</code> declares <code>ajo</code> and <code>vite</code> as peer dependencies. The plugins that{' '}
-      <code>kit()</code> registers, and their options, are described in <a href="/docs/kit/build#vite">Build and
-      configuration</a>.
+      The <a href="/docs/start#starter">starter</a> that <code>pnpm create ajo</code> creates is a complete example of this
+      layout. Pin exact versions; <code>ajo-kit</code> declares <code>ajo</code> and <code>vite</code> as peer
+      dependencies. The plugins that <code>kit()</code> registers, and their options, are described in
+      {' '}<a href="/docs/kit/build#vite">Build and configuration</a>.
     </p>
     <p>
       If you import modules with absolute <code>/src/…</code> paths, also add{' '}
@@ -63,7 +63,7 @@ export default () => (
     <p>
       <code>/src/client</code> is an alias for <code>ajo-kit/client</code>, so the application has no client entry file
       of its own. Once the client has started it sets <code>data-ajo-ready="true"</code> on the <code>html</code> element,
-      which browser tests can wait for. <code>kit dev</code> falls back to the quick start’s document when
+      which browser tests can wait for. <code>kit dev</code> falls back to a built-in document when
       {' '}<code>index.html</code> is missing; <code>kit build</code> needs the file.
     </p>
     <Note kind="tip">
@@ -91,48 +91,19 @@ export default () => (
       Pages and layouts may be <code>.js</code>, <code>.jsx</code>, <code>.ts</code> or <code>.tsx</code> files.
     </p>
 
-    <H2 id="starter">The standalone starter</H2>
+    <H2 id="starter">The starter</H2>
     <p>
-      The <code>ajo-kit</code> repository includes a complete starter in <code>packages/template</code>: Ajo Notes, a
-      small private notebook built with Ajo, Kit, <a href="/docs/packages/auth">ajo-kit-auth</a>,
-      {' '}<a href="/docs/packages/mail">ajo-kit-mail</a> and <a href="/docs/packages/playa">Playa</a>. It demonstrates
+      <code>pnpm create ajo &lt;dir&gt;</code> creates an App from the official starter, Ajo Notes. It demonstrates
       account registration, cookie sessions with CSRF protection, SQLite migrations, notes visible only to their owner,
-      live updates across tabs, and an action that emails you your latest 50 notes. In development, a mailbox on the
-      page captures messages instead of contacting an email provider.
-    </p>
-    <p>
-      The starter is not published as a package. Copy the contents of that directory into a new project outside the
-      Ajo workspace and rename <code>name</code> in its <code>package.json</code>. With Node 22.18 or newer and pnpm
-      11.15.0:
-    </p>
-    <Code lang="sh" code={`pnpm install
-pnpm run setup
-pnpm dev`} />
-    <p>
-      <code>pnpm run setup</code> creates a private <code>.env</code> (mode 0600) with a generated <code>APP_SECRET</code>,
-      or keeps the one that exists, then runs the auth plugin’s and the project’s migrations. Open
-      {' '}<a href="http://localhost:5173">http://localhost:5173</a>, create an account and add a note. Open
-      {' '}<code>/notes</code> in a second tab to watch changes arrive.
-    </p>
-    <Table
-      head={['Path', 'What to read there']}
-      rows={[
-        [<code>src/wares.ts</code>, 'Configures auth and mail; runs the session and CSRF middleware.'],
-        [<code>src/(account)</code>, 'Registration and sign-in forms and actions behind a guest guard.'],
-        [<code>src/database.ts</code>, 'A typed schema combining the auth tables with the app’s notes.'],
-        [<code>db/migrations/0001_notes.ts</code>, 'The notes table, its owner foreign key and an index, with up and down.'],
-        [<code>src/notes</code>, 'A protected loader, owner-scoped actions, live data and the development mailbox.'],
-        [<code>src/mail.ts</code>, 'Captures mail in development; uses an explicit HTTP provider in production.'],
-      ]}
-    />
-    <p>
-      Its README also covers testing, sealing the application for the engine and deploying it to Ajo Server.
+      live updates across tabs, and an action that emails you your latest 50 notes. The
+      {' '}<a href="/docs/start">quick start</a> creates it, runs it and lists what each of its files does.
     </p>
 
     <H2 id="cli">The kit command</H2>
     <p>
-      <code>ajo-kit</code> installs a <code>kit</code> executable. Run it through package scripts, or with
-      {' '}<code>pnpm exec kit</code>. <code>kit &lt;command&gt; --help</code> prints a command’s options.
+      <code>ajo-kit</code> installs a <code>kit</code> executable in the project. Run it as <code>pnpm kit</code>: pnpm
+      runs the project’s own binary when no script has that name, so nothing is installed globally.
+      {' '}<code>kit &lt;command&gt; --help</code> prints a command’s options.
     </p>
     <Table
       head={['Command', 'What it does', 'Options']}
@@ -143,7 +114,7 @@ pnpm dev`} />
         [<code>kit seed</code>, <>Imports each <code>db/seeds/*.ts</code> file in name order and calls its exported <code>seed(db)</code>.</>, <code>-d, --database</code>],
       ]}
     />
-    <Code lang="sh" code={`pnpm exec kit dev -p 3000`} />
+    <Code lang="sh" code={`pnpm kit dev -p 3000`} />
     <p>
       The migrations folder is always <code>db/migrations</code> and the seeds folder is always <code>db/seeds</code>,
       relative to the directory where you run the command. Every build rejects Node built-ins and any other import
@@ -161,7 +132,7 @@ pnpm dev`} />
     </Note>
 
     <Cards items={[
-      ['/docs/start', 'Quick start', 'Create a project and render a page from server data.'],
+      ['/docs/start', 'Quick start', 'Create an App with pnpm create ajo and run it.'],
       ['/docs/kit/routing', 'Routing', 'How files become pages, layouts and URLs.'],
       ['/docs/kit/database', 'Database', 'SQLite, migrations and seeds in detail.'],
       ['/docs/kit/build', 'Build and configuration', 'What kit build stages, and the engine descriptor.'],

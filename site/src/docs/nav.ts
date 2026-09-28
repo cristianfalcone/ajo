@@ -12,7 +12,7 @@ export const sections: Section[] = [
     title: 'Begin',
     pages: [
       { href: '/docs', title: 'Introduction', description: 'What Ajo is, how its four layers fit together, and how far along each one is.' },
-      { href: '/docs/start', title: 'Quick start', description: 'Create an Ajo Kit application, render a page from server data and run it locally.' },
+      { href: '/docs/start', title: 'Quick start', description: 'Create an App from the official starter with pnpm create ajo and run it locally.' },
     ],
   },
   {

@@ -160,7 +160,7 @@ test('each documented fact is written on one owner page, and commands have one s
     [/Source text is stripped/, '/docs/engine/artifact'],
     [/Origin: null/, '/docs/packages/auth'],
     [/FROM scratch/, '/docs/server/deploy'],
-    [/"moduleResolution"/, '/docs/start'],
+    [/pnpm create ajo notes/, '/docs/start'],
     [/On an element\s*On a stateful component/, '/docs/ajo/api'],
     [/re-entrant/, '/docs/ajo/lifecycle'],
   ]
@@ -174,7 +174,7 @@ test('each documented fact is written on one owner page, and commands have one s
     assert.deepEqual([...text].filter(([, words]) => fact.test(words)).map(([href]) => href), [owner], `${fact} is written once, on ${owner}`)
   }
   for (const [href, words] of text) {
-    assert.doesNotMatch(words, /\bnpm install\b|\bnpx\b|\bpnpm kit\b/, `${href} spells commands with pnpm and pnpm exec kit`)
+    assert.doesNotMatch(words, /\bnpm install\b|\bnpx\b|\bpnpm exec kit\b/, `${href} spells commands with pnpm and pnpm kit`)
     assert.ok((words.match(/FROM scratch/g) ?? []).length <= 1, `${href} shows one Containerfile`)
   }
 })
