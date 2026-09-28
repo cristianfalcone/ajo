@@ -83,12 +83,23 @@ pnpm --filter ajo-kit-server typecheck
 pnpm --filter ajo-kit-server test
 ~~~
 
+`tests/commands.test.ts` runs every command, kit's and the plugin's, through the
+kit entry of the `ajo-kit` devDependency with `--json` and one failure each, and
+checks the one JSON document, its code and next step. It is skipped while that
+devDependency is older than the plugin's `ajo-kit` peer range, because an older
+kit's runner cannot load the plugin. Before that kit is published, run it with a
+packed `ajo-kit` of a version the range allows as a temporary override.
+The release that publishes ajo-kit 0.5.0 moves this devDependency to it and
+replaces `ajo-kit@0.4.0` with `ajo-kit@0.5.0` in `minimumReleaseAgeExclude` of
+[pnpm-workspace.yaml](../pnpm-workspace.yaml) in the same change; without that
+entry pnpm's one-day wait keeps the older kit and the table stays skipped.
+
 Pack it with pnpm. The prepack build compiles `src/` into `dist/`, and the root
 packing adapter ([.pnpmfile.cjs](../.pnpmfile.cjs)) points the packed
 `kit.commands` at `dist/commands.js`, so the tarball needs no TypeScript loading
 from `node_modules`. Workspace command registration keeps using source, checked
 for Node-compatible erasable syntax. The tarball contains the compiled CLI,
-`deploy.sh` and the pinned `allowed_signers`; it does not include a HostImage, the admin, the engine or the
+`deploy.sh`, the pinned `allowed_signers` and `LLMs.md`; it does not include a HostImage, the admin, the engine or the
 compiler.
 
 ## Alpine builder

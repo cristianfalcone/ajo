@@ -4,6 +4,9 @@ The deployment plugin for an ajo-kit App on an ajo-server host. The package
 contains the `kit deploy` and `kit host` commands and the SSH helper; it does
 not include a HostImage, the admin App, the engine or the compiler.
 
+[LLMs.md](./LLMs.md) holds the rules for agents that run these commands. It
+ships with the package.
+
 ## Install in an App
 
 Install `ajo-kit-server` as a devDependency of the App, next to an `ajo-kit`

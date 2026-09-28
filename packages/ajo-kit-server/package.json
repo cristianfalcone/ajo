@@ -2,7 +2,7 @@
   "name": "ajo-kit-server",
   "version": "0.2.0",
   "type": "module",
-  "description": "Extends an ajo-kit App to work on an ajo-server host: kit deploy.",
+  "description": "Extends an ajo-kit App to work on an ajo-server host: kit host create, update and delete, and kit deploy.",
   "license": "ISC",
   "kit": {
     "serverOnly": true,
@@ -23,7 +23,8 @@
   "files": [
     "dist",
     "deploy.sh",
-    "allowed_signers"
+    "allowed_signers",
+    "LLMs.md"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
@@ -33,7 +34,10 @@
   },
   "devDependencies": {
     "@types/node": "26.6.3",
+    "ajo": "0.2.0",
+    "ajo-kit": "0.4.0",
     "typescript": "7.0.2",
+    "vite": "8.3.1",
     "vitest": "5.0.2"
   },
   "engines": {
