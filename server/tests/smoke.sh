@@ -1970,6 +1970,12 @@ if ! release_dir=$(CDPATH='' cd -- "$release_input" 2>/dev/null && pwd -P)
 then
 	die "cannot resolve release directory: $release_input"
 fi
+# The checksums are checked from the parent, and cd to the empty parent of a
+# directory under / would stay in the working directory.
+case $release_dir in
+	/*/*) ;;
+	*) die "release directory is directly under /: $release_dir" ;;
+esac
 
 image_archive=$release_dir/image.raw.bz2
 manifest=$release_dir/manifest.tsv

@@ -1,8 +1,8 @@
 #!/bin/sh
 # release.sh signs a release directory with a throwaway key and verifies it
 # against the pinned allowed_signers; changed data, a wrong namespace, an
-# unpinned key, checksums that name another directory and a manifest that
-# names another release are refused.
+# unpinned key, checksums that name another directory, a manifest that names
+# another release and a directory directly under / are refused.
 # shellcheck source=lib.sh
 . "$(dirname -- "$0")/lib.sh"
 
@@ -139,3 +139,12 @@ run_release verify "$release"
 expect_refusal 'verifying a manifest of another release' \
 	"manifest.tsv does not name the release $renamed"
 log 'manifest tag binding passed'
+
+# A directory directly under / has an empty parent, so the checksums would be
+# checked from the working directory; /tmp stands in for such a release.
+run_release verify /tmp
+expect_refusal 'a release directly under /' 'release directory is directly under /: /tmp'
+run_release sign /tmp "$key"
+expect_refusal 'signing a release directly under /' \
+	'release directory is directly under /: /tmp'
+log 'root parent refusal passed'

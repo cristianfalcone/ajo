@@ -60,6 +60,12 @@ usage() {
 open_release() {
 	[ -d "$1" ] && [ ! -L "$1" ] || die "release directory is missing or a link: $1"
 	dir=$(CDPATH='' cd -- "$1" && pwd -P) || die "cannot resolve release directory: $1"
+	# check_sums runs from the parent, and cd to the empty parent of a
+	# directory under / would stay in the working directory.
+	case $dir in
+		/*/*) ;;
+		*) die "release directory is directly under /: $dir" ;;
+	esac
 	tag=${dir##*/}
 	case $tag in
 		'' | *[!a-z0-9.-]* | .*) die "release directory is not named by a tag: $dir" ;;
