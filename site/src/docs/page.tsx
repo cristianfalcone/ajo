@@ -39,7 +39,7 @@ export default () => (
     />
     <Note kind="caution" title="Production">
       <p>
-        There is no supported release service for Ajo Server, and automated host replacement is not available yet.
+        Automated host replacement is not available yet.
         Before relying on an App’s data, choose a backup destination and rehearse a restore.
       </p>
     </Note>

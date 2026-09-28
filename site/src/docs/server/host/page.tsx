@@ -18,7 +18,7 @@ export default () => (
         ],
         [
           'First boot',
-          'Reads the host name and owner SSH key from a fixed set of provider metadata, creates the host identity, grows the filesystem and configures ingress. Identity persists across reboots, and access stays closed when a required step fails.',
+          'Reads the host name and owner SSH key from a fixed set of provider metadata, creates the host identity, grows the filesystem, configures ingress, publishes the host’s SSH key fingerprints over HTTPS and installs the administration App. Identity persists across reboots, and access stays closed when a required step fails.',
         ],
         [
           'Deployment supervisor',
@@ -157,6 +157,10 @@ export default () => (
         names, revision and status, never values or digests.
       </li>
       <li>
+        An App can take its secrets before its first deployment: under <strong>Not deployed yet</strong>, the Apps
+        screen has a name field that opens that App’s Secrets tab.
+      </li>
+      <li>
         <code>APP_URL</code> stays operator-owned. It changes through normal deployment, not through Secrets or by
         adding a domain.
       </li>
@@ -244,16 +248,16 @@ export default () => (
 
     <H2 id="operations">Operator commands</H2>
     <p>
-      Building the image, configuring and deploying the administration App, domain requests over SSH, diagnosing an
-      operation, applying security fixes and connecting the backup coordinator all have exact commands. They are not
-      reproduced here: most run with root-equivalent authority, and they belong next to their preconditions and failure
-      handling in the operations guide. That guide, the host image and the administration App live in the Ajo Server
-      repository, which is not public yet. Until they are published, the public path is deploying to an existing host
-      with <a href="/docs/server/deploy">ajo-kit-server</a>; running a host of your own is not.
+      Creating a host, deploying, updating its administration App and deleting it are the <code>kit host</code> and{' '}
+      <code>kit deploy</code> commands; <a href="/docs/start/deploy">Deploy your first App</a> and{' '}
+      <a href="/docs/server/deploy">Deploy an App</a> describe them. Building the image, domain requests over SSH,
+      diagnosing an operation, applying security fixes and connecting the backup coordinator have exact commands that
+      are not reproduced here: most run with root-equivalent authority, and they belong next to their preconditions and
+      failure handling in the operations guide of the Ajo Server repository, which is not public.
     </p>
 
     <Cards items={[
-      ['/docs/server/deploy', 'Deploy an App', 'Build the image and deploy it with a token or SSH.'],
+      ['/docs/server/deploy', 'Deploy an App', 'Targets, tokens, recovery, and updating or deleting a host.'],
       ['/docs/server', 'Ajo Server', 'What the host includes and where it stands.'],
       ['/docs/engine/security', 'Engine security', 'What the runtime inside each container enforces.'],
     ]} />

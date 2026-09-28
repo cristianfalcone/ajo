@@ -122,7 +122,8 @@ export default () => (
     </p>
     <p>
       Installed <code>ajo-*</code> packages can extend the command line. <code>ajo-kit-server</code>, for example, adds
-      {' '}<code>kit deploy</code>, described in <a href="/docs/server/deploy">Deploy an App</a>.
+      {' '}<code>kit host</code> and <code>kit deploy</code>, described in{' '}
+      <a href="/docs/start/deploy">Deploy your first App</a>.
     </p>
     <Note>
       <p>

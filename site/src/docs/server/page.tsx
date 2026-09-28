@@ -1,5 +1,5 @@
 import { Art } from '../../components/art'
-import { Cards, H2, Note, Steps, Table } from '../ui'
+import { Cards, H2, Note, Table } from '../ui'
 
 export default () => (
   <>
@@ -16,7 +16,8 @@ export default () => (
 
     <H2 id="included">What is included</H2>
     <ul>
-      <li>A network-isolated image build from a reviewed Alpine package lock.</li>
+      <li>A network-isolated image build from a reviewed Alpine package lock, published as signed releases.</li>
+      <li>Hosts made from a release with <code>kit host create</code>, on this machine or on DigitalOcean.</li>
       <li>First boot, SSH access, nginx and TLS, rootless Podman and resource limits.</li>
       <li>An administration App with passkeys, live host data, typed operations and alerts.</li>
       <li>Deployment over SSH or with an App-scoped token, with named versions and rollback.</li>
@@ -33,19 +34,20 @@ export default () => (
       rows={[
         [
           'HostImage',
-          'A dedicated, disposable Alpine builder with a verified input cache',
-          'The operating system, first boot, SSH, nginx and TLS, rootless Podman, the deployment supervisor and the host programs.',
+          'A dedicated, disposable Alpine builder with a verified input cache, published as a signed release',
+          'The operating system, first boot, SSH, nginx and TLS, rootless Podman, the deployment supervisor, the host programs and the administration App.',
         ],
         [
-          'App artifact',
-          'The developer’s build host, with Kit and the engine compiler',
+          'App image',
+          <>The developer’s Linux x64 machine, by <code>kit deploy</code></>,
           'An OCI image holding the ajo-engine binary and one sealed App.',
         ],
       ]}
     />
     <p>
-      The image does not include the administration App or a configured backup destination. The administration App
-      is itself an App, normally the first one deployed to a new host.
+      The administration App is itself an App. The HostImage carries the one from its own release and installs it at
+      first boot, so a new host starts with its admin running and ready to be claimed. The image has no configured
+      backup destination.
     </p>
 
     <H2 id="engine">The engine is the only App runtime</H2>
@@ -58,94 +60,50 @@ export default () => (
 
     <H2 id="packages">Packages</H2>
     <p>
-      Only the deployment plugin is published to npm. The other workspace packages are private parts of the host
-      and its administration App.
+      Only the deployment plugin is published to npm. The administration App ships in each release, and the other
+      workspace packages are private parts of the host and its administration App.
     </p>
     <Table
       head={['Package', 'Distribution', 'Responsibility']}
       rows={[
-        [<code>ajo-kit-server</code>, 'npm, 0.2.0', <>The <code>kit deploy</code> command, token transport and SSH helper.</>],
-        [<code>admin</code>, 'Private', 'The host administration UI and its server handlers.'],
+        [<code>ajo-kit-server</code>, 'npm, 0.2.0', <>The <code>kit host</code> and <code>kit deploy</code> commands, token transport and SSH helper.</>],
+        [<code>admin</code>, 'Each release, inside the HostImage and on its own', 'The host administration UI and its server handlers.'],
         [<code>admin-host</code>, 'Private', 'The admin’s access to engine capabilities, with a development adapter.'],
         [<code>backup</code>, 'Private', 'SQLite capture, encryption, remote verification and restore tooling.'],
       ]}
     />
 
-    <H2 id="path">From image to first App</H2>
+    <H2 id="releases">Releases</H2>
     <p>
-      Provisioning is manual today. This is the order of operations; the exact commands live in the operations
-      guide of the Ajo Server repository, which is not public yet, together with the image build and the
-      administration App. The public path today is <a href="/docs/server/deploy">deploying to an existing host</a>{' '}
-      with <code>ajo-kit-server</code>.
+      You do not build a host yourself. <code>kit host create</code> makes one from the latest release, on this machine
+      with QEMU or on DigitalOcean, and <code>kit deploy</code> ships Apps to it; <a href="/docs/start/deploy">Deploy
+      your first App</a> walks through both. Each release holds the HostImage as <code>image.raw.bz2</code>, the
+      administration App on its own, a manifest and one checksum file, signed with <code>ssh-keygen -Y</code>. Before
+      it uses anything, <code>kit host create</code> verifies that signature against the release key the plugin pins,
+      and from then on downloads only that release’s versioned files. <code>kit host update</code> installs a newer
+      administration App from a later release; <a href="/docs/server/deploy#hosts">Update or delete a host</a>{' '}
+      describes it.
     </p>
-    <Steps>
-      <li>
-        <p>
-          Build the image on a disposable Alpine builder and run its smoke test. The release directory holds the
-          compressed qcow2 image, a manifest, the input lock and one SHA-256 checksum file. Verify the checksums after
-          transferring it; the manifest describes the build, it is not a signature from a release service.
-        </p>
-      </li>
-      <li>
-        <p>
-          Import it as a DigitalOcean custom image and create a Droplet with the fully qualified host name, the
-          owner’s SSH public key, and a region and size suited to the workload.
-        </p>
-      </li>
-      <li>
-        <p>
-          Create DNS A records for the host and for its wildcard, both pointing to the public IP: for example{' '}
-          <code>panel.example.com</code> and <code>*.panel.example.com</code>. Each App then gets its own name such
-          as <code>notes.panel.example.com</code>, with an exact route created at deployment. Its certificate comes
-          from the host’s daily renewal run or a custom-domain check, not from the deployment itself. Unknown names
-          stay unavailable.
-        </p>
-      </li>
-      <li>
-        <p>
-          Before the first SSH connection, verify the host-key fingerprint through the provider console or another
-          trusted channel. A key from <code>ssh-keyscan</code> is a candidate, not proof.
-        </p>
-      </li>
-      <li>
-        <p>
-          Configure the administration App’s <code>APP_URL</code> and <code>APP_SECRET</code> on the host, then deploy
-          it over SSH with the operations capability.
-        </p>
-      </li>
-      <li>
-        <p>
-          On first start the admin writes a single-use claim URL to its log. Read it over authenticated SSH, open it
-          on the public HTTPS origin and register a passkey.
-        </p>
-      </li>
-      <li>
-        <p>
-          Create a deployment token in the admin and deploy Apps with <code>kit deploy</code>, as
-          described in <a href="/docs/server/deploy">Deploy an App</a>.
-        </p>
-      </li>
-    </Steps>
     <p>
-      If a required first-boot step fails, the host keeps access closed. Inspect the console output and the boot
-      result before retrying; do not bypass the access gate.
+      If a required first-boot step fails, the host keeps access closed, and <code>kit host create</code> never gets
+      past waiting for it. Do not bypass the access gate.
     </p>
 
     <H2 id="status">Status and release limits</H2>
     <p>
-      You can build a host image, deploy Apps to it and back up their data, but there is no supported release service
-      and no automated host replacement. DigitalOcean is the only image target today.
+      You can create a host from a signed release, deploy Apps to it and back up their data, but there is no automated
+      host replacement. DigitalOcean is the only cloud provider today.
     </p>
     <Table
       head={['Area', 'Where it stands']}
       rows={[
         ['Token deployment for external developers', 'Partial. It works, but is not yet proven outside the maintainer’s environments.'],
         ['Backup and recovery', 'Partial. You can archive App data on the host and restore it, or upload encrypted snapshots; the backup coordinator has no supported packaging yet, and recovery from a lost host is unproven.'],
-        ['Release for other operators', 'Partial. You cannot yet obtain signed, verified host images.'],
-        ['Host provisioning', 'Planned. You import the image, create the Droplet and set up DNS by hand.'],
+        ['Host provisioning', 'Partial. kit host create makes a local host or a DigitalOcean Droplet from a verified release; you create the DNS records.'],
+        ['Host updates', 'Partial. kit host update installs a newer administration App; a newer HostImage needs a new host.'],
         ['Safe host replacement', 'Planned. You cannot yet replace a host safely.'],
         ['Unattended operation', 'Partial. TLS renewal is automatic but unproven on a long-lived host.'],
-        ['Development platforms', 'Deferred. Deploying from Windows or macOS with Podman and SSH is not verified.'],
+        ['Development platforms', 'Linux only. Deploying needs Linux x64, and a local host Linux x86_64 with KVM; macOS and Windows are not supported, and WSL is not verified.'],
       ]}
     />
     <Note kind="caution" title="Before relying on an App’s data">
@@ -157,7 +115,8 @@ export default () => (
     </Note>
 
     <Cards items={[
-      ['/docs/server/deploy', 'Deploy an App', 'Prepare an image, create a token and run kit deploy.'],
+      ['/docs/start/deploy', 'Deploy your first App', 'Create a host and deploy an App to it over HTTPS.'],
+      ['/docs/server/deploy', 'Deploy an App', 'Targets, tokens, recovery, and updating or deleting a host.'],
       ['/docs/server/host', 'The host', 'Domains, secrets, backups and the privilege model.'],
       ['/docs/engine', 'Ajo Engine', 'The runtime every App on the host uses.'],
     ]} />

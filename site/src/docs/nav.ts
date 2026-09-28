@@ -13,6 +13,7 @@ export const sections: Section[] = [
     pages: [
       { href: '/docs', title: 'Introduction', description: 'What Ajo is, how its four layers fit together, and how far along each one is.' },
       { href: '/docs/start', title: 'Quick start', description: 'Create an App from the official starter with pnpm create ajo and run it locally.' },
+      { href: '/docs/start/deploy', title: 'Deploy your first App', description: 'From an empty directory to a live App over HTTPS, on a local host or on DigitalOcean.' },
     ],
   },
   {
@@ -64,8 +65,8 @@ export const sections: Section[] = [
   {
     title: 'Ajo Server',
     pages: [
-      { href: '/docs/server', title: 'Overview', description: 'The host image, its administration App and the current status.' },
-      { href: '/docs/server/deploy', title: 'Deploy an App', description: 'Prepare an image, create a token and deploy with kit deploy.' },
+      { href: '/docs/server', title: 'Overview', description: 'The host image, its signed releases, its administration App and the current status.' },
+      { href: '/docs/server/deploy', title: 'Deploy an App', description: 'The App image, branch targets, SSH and token credentials, recovery, and updating or deleting a host.' },
       { href: '/docs/server/host', title: 'The host', description: 'Domains, secrets, backups and the privilege model of an Ajo Server host.' },
     ],
   },

@@ -111,6 +111,37 @@ test('pagination follows reading order', () => {
   assert.equal(locate(docs.at(-1)!.href)?.next, undefined)
 })
 
+test('Deploy your first App follows the Quick start, and its terminal blocks are the golden path', async () => {
+  const here = locate('/docs/start/deploy')
+  assert.equal(here?.section.title, 'Begin')
+  assert.equal(here?.previous?.href, '/docs/start')
+  const html = render(<>{(await page('/docs/start/deploy'))({})}</>)
+  const entities: Record<string, string> = { quot: '"', lt: '<', gt: '>', amp: '&' }
+  const text = (code: string) => code.replace(/<[^>]+>/g, '').replace(/&(#\d+|\w+);/g, (entity, name) => name[0] === '#' ? String.fromCharCode(+name.slice(1)) : entities[name] ?? entity)
+  // the golden-path replay runs exactly these blocks, section by section, so a change here is a change to the test
+  const blocks = Object.fromEntries(html.split(/(?=<h2 id=")/).slice(1).map(part => [
+    /^<h2 id="([^"]+)"/.exec(part)![1],
+    [...part.matchAll(/<pre[^>]*data-lang="sh"[^>]*><code>([\s\S]*?)<\/code><\/pre>/g)].map(match => text(match[1])),
+  ]))
+  assert.deepEqual(blocks, {
+    requirements: [],
+    create: ['pnpm create ajo notes\ncd notes'],
+    local: [
+      "echo 'net.ipv4.ip_unprivileged_port_start=80' | sudo tee /etc/sysctl.d/ajo.conf\nsudo sysctl -p /etc/sysctl.d/ajo.conf",
+      'pnpm kit host create --provider local --name notes.localhost',
+    ],
+    digitalocean: ['doctl auth init', 'pnpm kit host create --provider digitalocean --name apps.example.com'],
+    deploy: ['pnpm kit deploy'],
+    admin: [],
+    mail: [],
+  })
+  // the platforms each path needs, and what a local host leaves untested
+  const words = text(html).replace(/\s+/g, ' ')
+  for (const fact of ['Linux x64', 'platform_unsupported', 'WSL has not been verified', 'Linux x86_64 with KVM', 'local_unsupported', 'does not exercise outbound mail or off-host backups', 'MAIL_TOKEN']) {
+    assert.ok(words.includes(fact), `the page states “${fact}”`)
+  }
+})
+
 test('documentation pages render on the server with unique ids and working internal links', async () => {
   const rendered = new Map<string, string>()
   for (const doc of docs) rendered.set(doc.href, render(<>{(await page(doc.href))({})}</>))
@@ -148,7 +179,7 @@ test('documentation pages render on the server with unique ids and working inter
 })
 
 test('each documented fact is written on one owner page, and commands have one spelling', async () => {
-  const owners: [RegExp, string][] = [
+  const owners: [RegExp, string | string[]][] = [
     [/--save-optional --save-exact ajo-engine@/, '/docs/engine/run'],
     [/100 KiB/, '/docs/kit/actions'],
     [/Authentication required/, '/docs/kit/loaders'],
@@ -160,7 +191,10 @@ test('each documented fact is written on one owner page, and commands have one s
     [/Source text is stripped/, '/docs/engine/artifact'],
     [/Origin: null/, '/docs/packages/auth'],
     [/FROM scratch/, '/docs/server/deploy'],
-    [/pnpm create ajo notes/, '/docs/start'],
+    // the golden path starts from the same command
+    [/pnpm create ajo notes/, ['/docs/start', '/docs/start/deploy']],
+    [/ip_unprivileged_port_start/, '/docs/start/deploy'],
+    [/doctl auth init/, '/docs/start/deploy'],
     [/On an element\s*On a stateful component/, '/docs/ajo/api'],
     [/re-entrant/, '/docs/ajo/lifecycle'],
   ]
@@ -171,10 +205,12 @@ test('each documented fact is written on one owner page, and commands have one s
     text.set(doc.href, html.replace(/<[^>]+>/g, '').replace(/&(#\d+|\w+);/g, (entity, name) => name[0] === '#' ? String.fromCharCode(+name.slice(1)) : entities[name] ?? entity))
   }
   for (const [fact, owner] of owners) {
-    assert.deepEqual([...text].filter(([, words]) => fact.test(words)).map(([href]) => href), [owner], `${fact} is written once, on ${owner}`)
+    assert.deepEqual([...text].filter(([, words]) => fact.test(words)).map(([href]) => href), [owner].flat(), `${fact} is written once, on ${owner}`)
   }
   for (const [href, words] of text) {
     assert.doesNotMatch(words, /\bnpm install\b|\bnpx\b|\bpnpm exec kit\b/, `${href} spells commands with pnpm and pnpm kit`)
+    // kit deploy takes its host and App from package.json, and kit build seals with the installed compiler
+    assert.doesNotMatch(words, /kit deploy (https?:|\S+@)|--token\b|--key\b|--compiler\b/, `${href} spells a removed kit option`)
     assert.ok((words.match(/FROM scratch/g) ?? []).length <= 1, `${href} shows one Containerfile`)
   }
 })
@@ -194,7 +230,7 @@ test('guides leave the reference tables to the public README they link', async (
     '/docs/packages/mail': ['500 for the configuration refusals', '422 for every other refusal', '502 for Undelivered', '[mail] refused: code', 'replyTo', '(10,000 by default)', '3 to 254 characters', 'at most 128 bytes', 'up to 31 lowercase letters', 'up to 128 characters'],
     '/docs/packages/ui': ['Checkbox also renders indeterminate', 'Input OTP complete or incomplete', 'Progress loading, complete or indeterminate', 'selected or unselected', 'expanded or collapsed'],
     '/docs/packages/auth': ['attestationObject and optional transports', 'authenticatorData, signature and userHandle', 'empty allowCredentials', 'passkey.Malformed', 'carries the session cookie twice', 'revokes the team', 'req.session holds the stored (hashed) session id'],
-    '/docs/server/deploy': ['expires after 90 days', 'the App that serves the host', 'the names admin and host', 'share one deployment lock', '--resume works only with a token'],
+    '/docs/server/deploy': ['expires after 90 days', 'privileged host mounts', 'the names admin and host', 'share one deployment lock', '--resume works only with a token'],
   }
   for (const [href, reference] of Object.entries(guides)) {
     const html = render(<>{(await page(href))({})}</>)

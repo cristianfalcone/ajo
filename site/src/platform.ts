@@ -126,7 +126,7 @@ NODE_ENV=production HOST=127.0.0.1 PORT=8080 APP_URL=http://localhost:8080 \\
     line: 'Hosts Apps in rootless containers on an Alpine Linux image, with an administration App.',
     art: 'server', alt: 'A small lighthouse whose tower is made of server racks, keeping watch over the sea.',
     packages: ['ajo-kit-server'],
-    status: 'Experimental. DigitalOcean is the current image target; there is no supported release service yet.',
+    status: 'Experimental. Hosts come from signed releases, on this machine or on DigitalOcean; there is no automated host replacement yet.',
     docs: '/docs/server',
     features: [
       ['A reviewed image', 'An Alpine host built without network access from a reviewed package lock, with nginx, TLS and rootless Podman.', '/docs/server'],

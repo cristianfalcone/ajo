@@ -89,15 +89,15 @@ next: On Linux x64, pnpm add --save-optional --save-exact ajo-engine ajo-engine-
       <li>The artifact was sealed without <code>--keep-source</code>.</li>
       <li>Every required variable, the data root and each declared root exist where the App will run.</li>
       <li>
-        The runtime’s ISC license and third-party notices travel with any image you redistribute. Ajo Server’s{' '}
-        <a href="/docs/server/deploy#image">image guide</a> shows one way to include them.
+        The runtime’s ISC license and third-party notices travel with any image you redistribute.{' '}
+        <code>kit deploy</code> includes them in <a href="/docs/server/deploy#image">the App image</a> it writes.
       </li>
     </ul>
 
     <Cards items={[
       ['/docs/engine/artifact', 'The artifact', 'Manifest fields, the feature scan and fail-closed loading.'],
       ['/docs/kit/build', 'Build and configuration', 'The Kit side: descriptor configuration and plugins.'],
-      ['/docs/server/deploy', 'Deploy an App', 'Package the artifact in an image and deploy it.'],
+      ['/docs/start/deploy', 'Deploy your first App', 'Seal, package and deploy an App in one step.'],
     ]} />
 
     <Source href={[
