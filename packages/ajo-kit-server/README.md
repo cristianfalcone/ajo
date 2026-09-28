@@ -232,3 +232,27 @@ the helper for the internal admin deployment. Without `--known-hosts`, SSH
 configuration owns trusted host keys and ports; with it, only that file (an
 absolute path of letters, digits and `._/+@-`) is trusted, with strict
 checking, and `--port` sets the port. kit deploy passes both.
+
+## The local CA
+
+A local host gets its certificates from a certificate authority of this
+machine, never from the internet. Its root is made once per machine in
+`~/.config/ajo/ca/` (under `$XDG_CONFIG_HOME` when that is an absolute path):
+`root.key`, mode 0600 in a 0700 directory of yours, and `root.pem`, the
+certificate a browser imports. The root is an ECDSA P-256 CA named
+`Ajo local root <id>`, valid for ten years, whose critical name constraint
+lets it sign only `localhost`, the names under it and the address
+`169.254.169.254`, so trusting it trusts no other site. kit never installs it
+in a browser or system store. A root file that is a link, not yours, or (the
+key) readable by others is refused.
+
+The host's acme-client obtains its certificates from an ACME responder (RFC
+8555, HTTP-01) at `https://169.254.169.254/directory`, the address its
+metadata already uses, which the host blocks for the user that runs Apps. QEMU
+runs the responder for each guest connection, so it runs only while the host
+asks, and its state lives in the host's directory (`acme/`). It keeps one
+account per host, accepts each nonce once and signs only the host's own name
+and names under it: it reads each challenge through the loopback port
+forwarded to the host's port 80, with the name as `Host`, and signs a
+certificate valid for seven days for exactly the one name the order and the
+request carry.
