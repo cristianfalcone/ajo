@@ -31,6 +31,7 @@ case $cmd in
 	acme-client)
 		for name do :; done
 		printf 'acme %s\n' "$name" >> "$world/calls"
+		printf 'trust %s %s\n' "${SSL_CERT_FILE-default}" "${SSL_CERT_DIR-default}" >> "$world/calls"
 		[ ! -e /proc/self/fd/8 ] && [ ! -e /proc/self/fd/9 ] || printf 'lock held by acme-client\n' >> "$world/calls"
 		[ ! -f "$world/acme-fail-$name" ] || { printf 'acme-client: %s: authorization failed\n' "$name" >&2; exit 1; }
 		if [ -f "$world/acme-stall-$name" ]; then
@@ -55,7 +56,7 @@ chmod 0755 "$work/mock"
 mkdir -p "$work/bin" "$work/lib" "$work/run" "$work/var/lib/ajo-domains" \
 	"$work/var/lib/ajo-state/domains" "$work/var/lib/ajo-state/ports" "$work/var/lib/ajo-state/certs" \
 	"$work/var/lib/ajo-origins" "$work/etc/nginx/http.d" "$work/etc/nginx/ajo-guards" \
-	"$work/etc/nginx/ajo-https" "$work/etc/ssl/ajo" "$work/var/www/acme"
+	"$work/etc/nginx/ajo-https" "$work/etc/ssl/ajo" "$work/var/www/acme" "$work/etc/acme"
 chmod 0755 "$work/var/lib/ajo-state/domains"
 for cmd in busybox nginx acme-client wget; do ln -s "$work/mock" "$work/bin/$cmd"; done
 PATH=$work/bin:$PATH; export PATH
@@ -191,6 +192,12 @@ grep -Fqx '	server_name panel.test;' "$work/etc/nginx/http.d/20-tls.conf" || fai
 	fail 'the host name does not redirect to HTTPS'
 [ ! -e "$redirect" ] || fail 'a name without a certificate redirects'
 if ! called 'nginx -t' || ! called 'nginx -s reload'; then fail 'the new redirect was not validated and loaded'; fi
+called 'trust default default' || fail 'acme-client was given a trust root no metadata named'
+# The host's own TLS block, and only it, serves the host key fingerprints.
+[ "$(awk '$1 == "location" && $2 == "=" { print $3 }' "$work/etc/nginx/http.d/20-tls.conf")" = \
+	/.well-known/ajo/host-keys ] || fail 'the host TLS block does not serve its host key fingerprints'
+grep -Fqx "		alias $work/var/lib/ajo-state/host-keys;" "$work/etc/nginx/http.d/20-tls.conf" ||
+	fail 'the host key fingerprints are served from another file'
 
 # A failed authorization counts; the redirect stays absent and port 80 serves.
 rm "$work/unreachable-demo.panel.test"
@@ -267,6 +274,9 @@ renew demo.panel.test
 row 'demo.panel.test	ok	renewed' 'the App name has no success row'
 [ ! -s "$retry" ] || fail 'a success kept its backoff'
 [ -f "$redirect" ] || fail 'a served name does not redirect'
+grep -Fqx '	server_name demo.panel.test;' "$work/etc/nginx/http.d/20-tls.conf" &&
+	[ "$(grep -c '/.well-known/ajo/host-keys' "$work/etc/nginx/http.d/20-tls.conf")" = 1 ] ||
+	fail 'an App TLS block serves the host key fingerprints'
 
 # A name the TLS site no longer serves stops redirecting.
 rm "$vhost" "$work/etc/ssl/ajo/demo.panel.test.pem" "$work/etc/ssl/ajo/demo.panel.test.key"
@@ -276,4 +286,10 @@ renew
 renew demo.panel.test
 [ "$renew_status" -eq 2 ] || fail 'a name this host does not serve was accepted'
 
-log 'certificate probe, backoff and redirects passed'
+# With the root user-data gave, acme-client trusts that root alone.
+printf 'root\n' > "$work/etc/acme/local-root.pem"
+renew panel.test
+called "trust $work/etc/acme/local-root.pem /var/empty" ||
+	fail 'acme-client was not confined to the root user-data gave'
+
+log 'certificate probe, backoff, redirects and trust root passed'

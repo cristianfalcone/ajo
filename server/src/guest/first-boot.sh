@@ -14,10 +14,13 @@ host_public_path=$host_key_path.pub
 authorized_keys_path=/home/ajo-ops/.ssh/authorized_keys
 hostname_path=/etc/hostname
 state_path=/var/lib/ajo-state/host.tsv
-# The certificate authority is fixed by the HostImage and shared by all
-# renewal paths. Changing it requires rebuilding the image.
+# The host key fingerprints nginx serves on the host name over HTTPS.
+host_keys_path=/var/lib/ajo-state/host-keys
+# Let's Encrypt, unless user-data names another authority and the one root
+# that authenticates it (a local host's CA). Only acme-client trusts that root.
 AJO_ACME_AUTHORITY=letsencrypt
 AJO_ACME_DIRECTORY=https://acme-v02.api.letsencrypt.org/directory
+acme_root_path=/etc/acme/local-root.pem
 IMDS_BASE_URL=http://169.254.169.254/metadata/v1
 IMDS_ATTEMPT_LIMIT=3
 IMDS_CONNECT_TIMEOUT_SECONDS=1
@@ -28,6 +31,7 @@ IMDS_HOSTNAME_MAX_BYTES=64
 IMDS_PUBLIC_KEYS_MAX_BYTES=16384
 IMDS_PUBLIC_KEY_MAX_BYTES=4096
 IMDS_PUBLIC_KEY_MAX_COUNT=16
+IMDS_USER_DATA_MAX_BYTES=8192
 machine_id=
 host_key_fingerprint=
 applied_hostname=unavailable
@@ -37,6 +41,7 @@ filesystem_size_bytes=unavailable
 grow_failure_reason=
 metadata_work_dir=
 metadata_fetch_fifo=
+metadata_fetch_status_path=
 metadata_public_keys_path=
 metadata_key_line_path=
 metadata_key_fingerprint_path=
@@ -197,6 +202,30 @@ validate_authorized_keys() {
 	printf '%s\n' "$validated_key_count"
 }
 
+# validate_user_data <path>: user-data is data, never run. Its one format is
+# the ACME directory URL on a first line `acme_directory <https URL>`, then
+# exactly one PEM certificate: the root that authenticates that directory.
+# The URL grammar keeps it a literal inside acme-client.conf's quotes.
+validate_user_data() {
+	/bin/busybox awk '
+		/[^ -~]/ { invalid = 1 }
+		NR == 1 {
+			directory = length($0) <= 256 &&
+				$0 ~ /^acme_directory https:\/\/[A-Za-z0-9.-]+(:[0-9]+)?(\/[A-Za-z0-9._~\/-]*)?$/
+		}
+		NR == 2 { begin = $0 == "-----BEGIN CERTIFICATE-----" }
+		NR > 2 {
+			if (end)
+				invalid = 1
+			else if ($0 == "-----END CERTIFICATE-----")
+				end = NR
+			else if (length($0) > 64 || $0 !~ /^[A-Za-z0-9+\/]+=*$/)
+				invalid = 1
+		}
+		END { exit !invalid && directory && begin && end > 3 ? 0 : 1 }
+	' "$1"
+}
+
 prepare_metadata_work() {
 	metadata_work_dir=$(
 		/bin/busybox mktemp -d /tmp/ajo-first-boot.XXXXXX
@@ -228,6 +257,7 @@ cleanup_metadata_work() {
 	[ ! -e "$metadata_work_dir" ] || return 1
 	metadata_work_dir=
 	metadata_fetch_fifo=
+	metadata_fetch_status_path=
 	metadata_public_keys_path=
 	metadata_key_line_path=
 	metadata_key_fingerprint_path=
@@ -370,8 +400,8 @@ render_ingress_site() {
 	# it needs the host's name, and the name only exists after the metadata
 	# service has been read.
 	#
-	# One file, one authority, baked at build time. Rendering two and letting a
-	# flag choose is what put an unexercised production path on a nightly timer.
+	# One file, one authority: Let's Encrypt, or the one user-data names. The
+	# same rendering serves both, so neither is a dormant path.
 	render_acme_authority "$AJO_ACME_AUTHORITY" "$AJO_ACME_DIRECTORY" \
 		/etc/acme-client.conf || return 1
 
@@ -478,12 +508,16 @@ EOF
 	filesystem_size_bytes=$filesystem_bytes
 }
 
+# fetch_metadata_leaf <leaf> <max bytes> <output>: 0 with the leaf's bytes in
+# <output>, 2 when it is larger than <max bytes>, 3 when the service answers
+# that the optional user-data leaf does not exist, 1 on any other failure
+# once the attempts are spent.
 fetch_metadata_leaf() {
 	metadata_leaf=$1
 	metadata_max_bytes=$2
 	metadata_output_path=$3
 	case $metadata_leaf in
-		hostname|public-keys) ;;
+		hostname|public-keys|user-data) ;;
 		*) return 1 ;;
 	esac
 	case $metadata_output_path in
@@ -495,8 +529,11 @@ fetch_metadata_leaf() {
 	metadata_attempt=1
 	while [ "$metadata_attempt" -le "$IMDS_ATTEMPT_LIMIT" ]; do
 		metadata_fetch_fifo=$metadata_work_dir/fetch.fifo
+		metadata_fetch_status_path=$metadata_work_dir/fetch.status
 		if [ -e "$metadata_fetch_fifo" ] ||
 			[ -L "$metadata_fetch_fifo" ] ||
+			[ -e "$metadata_fetch_status_path" ] ||
+			[ -L "$metadata_fetch_status_path" ] ||
 			[ -e "$metadata_output_path" ] ||
 			[ -L "$metadata_output_path" ]
 		then
@@ -514,9 +551,10 @@ fetch_metadata_leaf() {
 				--no-proxy \
 				--tries=1 \
 				--quiet \
+				--server-response \
 				--output-document=- \
 				"$metadata_url"
-		) > "$metadata_fetch_fifo" 2>/dev/null &
+		) > "$metadata_fetch_fifo" 2> "$metadata_fetch_status_path" &
 		metadata_fetch_pid=$!
 		metadata_reader_status=0
 		if /bin/busybox head -c "$metadata_capture_bytes" \
@@ -532,10 +570,25 @@ fetch_metadata_leaf() {
 		else
 			metadata_wget_status=$?
 		fi
-		if ! /bin/busybox rm -f -- "$metadata_fetch_fifo"; then
+		# wget exits 8 on any error status. Only a 404 status line from the
+		# service itself says that user-data was not given.
+		metadata_absent=no
+		if [ "$metadata_leaf" = user-data ] &&
+			[ "$metadata_wget_status" -eq 8 ] &&
+			/bin/busybox awk '
+				NR == 1 { absent = $1 ~ /^HTTP\/1\.[01]$/ && $2 == "404" }
+				END { exit absent ? 0 : 1 }
+			' "$metadata_fetch_status_path"
+		then
+			metadata_absent=yes
+		fi
+		if ! /bin/busybox rm -f -- "$metadata_fetch_fifo" \
+			"$metadata_fetch_status_path"
+		then
 			return 1
 		fi
 		metadata_fetch_fifo=
+		metadata_fetch_status_path=
 		if [ ! -f "$metadata_output_path" ] ||
 			[ -L "$metadata_output_path" ]
 		then
@@ -546,6 +599,9 @@ fetch_metadata_leaf() {
 		) || return 1
 		if [ "$metadata_response_size" -gt "$metadata_max_bytes" ]; then
 			return 2
+		fi
+		if [ "$metadata_absent" = yes ]; then
+			return 3
 		fi
 		if [ "$metadata_reader_status" -eq 0 ] &&
 			[ "$metadata_wget_status" -eq 0 ]
@@ -731,6 +787,11 @@ then
 fi
 host_key_fingerprint=$(host_fingerprint "$host_public_path") ||
 	degrade host_key_fingerprint_invalid
+if ! install_file "$host_keys_path" 0644 0:0 \
+	printf 'ssh-ed25519 %s\n' "$host_key_fingerprint"
+then
+	degrade host_keys_publish_failed
+fi
 
 applied_hostname=$(/bin/busybox cat "$hostname_path") && [ -n "$applied_hostname" ] ||
 	degrade existing_hostname_invalid
@@ -793,6 +854,37 @@ then
 	degrade authorized_keys_install_failed
 fi
 authorized_key_count=$validated_authorized_key_count
+
+# Read on every boot, so the ACME authority always follows the metadata.
+metadata_user_data_path=$metadata_work_dir/user-data
+if fetch_metadata_leaf user-data \
+	"$IMDS_USER_DATA_MAX_BYTES" "$metadata_user_data_path"
+then
+	:
+else
+	metadata_fetch_status=$?
+	if [ "$metadata_fetch_status" -eq 2 ]; then
+		degrade imds_user_data_oversized
+	fi
+	if [ "$metadata_fetch_status" -ne 3 ]; then
+		degrade imds_user_data_fetch_exhausted
+	fi
+fi
+if [ -s "$metadata_user_data_path" ]; then
+	validate_user_data "$metadata_user_data_path" ||
+		degrade imds_user_data_invalid
+	AJO_ACME_AUTHORITY=local
+	AJO_ACME_DIRECTORY=$(
+		/bin/busybox awk 'NR == 1 { print $2 }' "$metadata_user_data_path"
+	) || degrade imds_user_data_invalid
+	if ! install_file "$acme_root_path" 0644 0:0 \
+		/bin/busybox awk 'NR > 1' "$metadata_user_data_path"
+	then
+		degrade acme_root_install_failed
+	fi
+elif ! /bin/busybox rm -f -- "$acme_root_path"; then
+	degrade acme_root_removal_failed
+fi
 
 if ! /usr/sbin/sshd -t -f /etc/ssh/sshd_config >/dev/null 2>&1; then
 	degrade sshd_access_validation_failed

@@ -124,9 +124,19 @@ At boot the admin is installed only on a host whose first boot reported ready,
 so after the metadata route is sealed, through the operator's SSH deployment
 path with the operations capability.
 
-Boot reads only the allowed metadata leaves. Host access remains closed after
-a required failure. Host identity persists across reboots; cloning an already
-booted disk can duplicate identities and is not a safe provisioning shortcut.
+Boot reads only the allowed metadata leaves: the host name, the owner keys and
+the optional user-data. User-data is data and never runs: it names an ACME
+directory and the root that authenticates it, both public, and a leaf in any
+other shape keeps access closed. Whoever writes the metadata already chooses the
+host's name and owner, so choosing its authority widens nothing. Only
+acme-client is given that root, and with it acme-client trusts no other root;
+nginx, Apps and the system store never trust it. No secret travels in user-data:
+a provider may serve it to the guest over plain HTTP. The host key fingerprints
+are served on the host name over HTTPS, so a client that trusts the host's
+certificate can check the host key before its first SSH connection. Host access
+remains closed after a required failure. Host identity persists across reboots;
+cloning an already booted disk can duplicate identities and is not a safe
+provisioning shortcut.
 
 The source snapshot and [build tests](../tests/build.test.sh) are part of the
 trust contract. A refactor that adds an input must authenticate and snapshot it.

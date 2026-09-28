@@ -34,7 +34,7 @@ if ($mode === false || $mode === '') {
     $mode = 'normal';
 }
 
-$modes = ['normal', 'slow', 'oversized', 'malformed', 'missing', 'empty'];
+$modes = ['normal', 'slow', 'oversized', 'malformed', 'missing', 'empty', 'user-data', 'user-data-invalid'];
 if (!in_array($mode, $modes, true)) {
     fwrite(STDERR, "[ajo] [error] invalid metadata fixture mode\n");
     respond(500, 'Internal Server Error', "Invalid fixture mode\n", [], 1);
@@ -59,8 +59,8 @@ $method = $request[1];
 $path = $request[2];
 
 // Record every request before any allowlist decision, so a request for a path
-// outside the contract -- user-data above all -- is observable even though it
-// is refused. This is the only evidence that the guest asks for nothing else.
+// outside the contract is observable even though it is refused. This is the
+// only evidence that the guest asks for nothing else.
 $auditPath = getenv('AJO_IMDS_AUDIT');
 if ($auditPath !== false && $auditPath !== '') {
     if (
@@ -82,6 +82,7 @@ if ($method !== 'GET') {
 $leaves = [
     '/metadata/v1/hostname',
     '/metadata/v1/public-keys',
+    '/metadata/v1/user-data',
 ];
 if (!in_array($path, $leaves, true)) {
     respond(404, 'Not Found', "Not found\n");
@@ -93,6 +94,23 @@ if ($mode === 'slow') {
 
 if ($path === '/metadata/v1/hostname') {
     respond(200, 'OK', 'ajo-server');
+}
+
+// A host created without user-data: the service has no such leaf. With it, the
+// document the harness wrote, or the shell script a provider habit would pass.
+if ($path === '/metadata/v1/user-data') {
+    if ($mode === 'user-data') {
+        $userData = getenv('AJO_TEST_USER_DATA');
+        if ($userData === false || $userData === '') {
+            fwrite(STDERR, "[ajo] [error] metadata test user-data is unavailable\n");
+            respond(500, 'Internal Server Error', "User data unavailable\n", [], 1);
+        }
+        respond(200, 'OK', $userData);
+    }
+    if ($mode === 'user-data-invalid') {
+        respond(200, 'OK', "#!/bin/sh\ntouch /root/user-data-ran\n");
+    }
+    respond(404, 'Not Found', "Not found\n");
 }
 
 if ($mode === 'missing') {

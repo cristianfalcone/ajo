@@ -1,6 +1,7 @@
 #!/bin/sh
-# first-boot's file publication, host key pair and root growth target. Every
-# tool call it makes is numbered so that each one can fail in turn.
+# first-boot's file publication, host key pair, root growth target, metadata
+# fetch and user-data grammar. Every tool call it makes is numbered so that
+# each one can fail in turn.
 # shellcheck source=lib.sh
 . "$(dirname -- "$0")/lib.sh"
 AJO_KEYGEN=$(command -v ssh-keygen) || fail 'required command not found: ssh-keygen'
@@ -16,7 +17,10 @@ cat > "$work/mock" <<'MOCK'
 #!/bin/sh
 # Appends each call to the world's call log, whose line number numbers it; call
 # number $AJO_FAULT fails. The boot runs as root, so every file is root's. The
-# storage tools answer for an ext4 root of 2621184 blocks of 4 KiB.
+# storage tools answer for an ext4 root of 2621184 blocks of 4 KiB. wget
+# answers a leaf as GNU wget does, from the world's imds-<leaf> (a status line,
+# then the body): the body of a 200 on stdout, the status line of any other
+# status on stderr with exit 8, and exit 4 for `down`, a network failure.
 set -eu
 world=$AJO_WORLD
 tool=${0##*/}
@@ -34,14 +38,25 @@ fi
 case $tool in
 	ssh-keygen) "$AJO_KEYGEN" "$@" ;;
 	chown | sfdisk | partx | resize2fs) ;;
-	stat) /bin/busybox stat -c "$(printf '%s' "$2" | sed 's/%u:%g/0:0/')" "$3" ;;
+	stat)
+		[ "$3" != -- ] || set -- "$1" "$2" "$4"
+		/bin/busybox stat -c "$(printf '%s' "$2" | sed 's/%u:%g/0:0/')" "$3" ;;
+	wget)
+		for url do :; done
+		leaf=$world/imds-${url##*/}
+		status=$(head -n 1 "$leaf")
+		case $status in
+			200) tail -n +2 "$leaf" ;;
+			down) exit 4 ;;
+			*) printf '  HTTP/1.1 %s Status\n  Connection: close\n' "$status" >&2; exit 8 ;;
+		esac ;;
 	mountpoint) printf '253:1\n' ;;
 	dumpe2fs) printf 'Block count:              2621184\nBlock size:               4096\n' ;;
 	*) /bin/busybox "$tool" "$@" ;;
 esac
 MOCK
 chmod 0755 "$work/mock"
-for tool in busybox ssh-keygen sfdisk partx resize2fs dumpe2fs; do ln -s "$work/mock" "$work/bin/$tool"; done
+for tool in busybox ssh-keygen sfdisk partx resize2fs dumpe2fs wget; do ln -s "$work/mock" "$work/bin/$tool"; done
 
 # world <name>: a host whose state, SSH and device directories are empty.
 world() {
@@ -53,6 +68,7 @@ world() {
 	mkdir -p "$w/lib" "$w/etc/ssh" "$w/var/lib/ajo-state" "$w/home/ajo-ops/.ssh" "$w/dev"
 	for source in "$work/first-boot" "$root/src/guest/lib.sh"; do
 		sed -e "s|/bin/busybox|$work/bin/busybox|g" -e "s|/usr/bin/ssh-keygen|$work/bin/ssh-keygen|g" \
+			-e "s|/usr/bin/wget|$work/bin/wget|g" \
 			-e "s|/usr/sbin/partx|$work/bin/partx|g" -e "s|/usr/sbin/resize2fs|$work/bin/resize2fs|g" \
 			-e "s|/usr/sbin/dumpe2fs|$work/bin/dumpe2fs|g" -e "s|/sbin/sfdisk|$work/bin/sfdisk|g" \
 			-e "s|/sys/dev/block/|$w/sys/dev/block/|g" -e "s|=/dev/\\\${|=$w/dev/\${|g" -e 's|\[ -b |[ -f |g' \
@@ -254,4 +270,75 @@ storage grow-disk 1 16777216 2097152 disk
 [ "$(boot 0 grown 2>/dev/null)" = 'failed unavailable unavailable root_storage_unrecognized' ] ||
 	fail 'growth accepted a root on a whole disk'
 called 'a refused disk' "$storage_calls" </dev/null
-printf '[ajo] first-boot publication and growth contracts passed\n'
+
+# A leaf is fetched whole or not at all. Only the service's own 404 says the
+# optional user-data leaf was not given; any other answer or a network failure
+# is retried and then fails, and never reads as an absent leaf.
+# shellcheck disable=SC2034,SC2154,SC2329
+fetched() {
+	IMDS_RETRY_DELAY_SECONDS=0
+	prepare_metadata_work || return 1
+	fetched_status=0
+	fetch_metadata_leaf "$1" 64 "$metadata_work_dir/leaf" || fetched_status=$?
+	printf '%s|%s\n' "$fetched_status" "$(cat "$metadata_work_dir/leaf" 2>/dev/null)"
+	cleanup_metadata_work
+}
+# leaf <leaf> <status> [<body>]
+leaf() { printf '%s\n%s' "$2" "${3-}" > "$w/imds-$1"; }
+world fetch
+leaf user-data 200 'acme_directory https://x'
+[ "$(boot 0 fetched user-data)" = '0|acme_directory https://x' ] || fail 'user-data was not fetched'
+leaf user-data 404
+[ "$(boot 0 fetched user-data)" = '3|' ] || fail 'an absent user-data leaf was not reported as absent'
+[ "$(grep -c '^wget ' "$w/calls")" = 1 ] || fail 'an absent user-data leaf was retried'
+for failure in 500 403 down; do
+	leaf user-data "$failure"
+	[ "$(boot 0 fetched user-data)" = '1|' ] || fail "user-data answering $failure did not fail"
+	[ "$(grep -c '^wget ' "$w/calls")" = 3 ] || fail "user-data answering $failure was not retried"
+done
+oversized=$(printf '%065d' 0)
+leaf user-data 200 "$oversized"
+[ "$(boot 0 fetched user-data)" = "2|$oversized" ] || fail 'oversized user-data was not refused'
+leaf public-keys 404
+[ "$(boot 0 fetched public-keys)" = '1|' ] || fail 'an absent required leaf did not fail'
+[ "$(grep -c '^wget ' "$w/calls")" = 3 ] || fail 'an absent required leaf was not retried'
+
+# user-data is one grammar: the directory line, then one PEM certificate. A
+# script, a second certificate or a URL that could leave its quotes is refused.
+world user-data
+certificate=$(printf '%s\n' '-----BEGIN CERTIFICATE-----' \
+	'MIIBszCCAVmgAwIBAgIUb2x2ZXIgdGhlIHNlYSwgYSBzbWFsbCBjYW1wZmlyZSBi' \
+	'YmFzZTY0IGxpbmVzIG9mIGEgcm9vdA==' '-----END CERTIFICATE-----')
+# shellcheck disable=SC2329
+user_data() {
+	printf '%s\n' "$1" > "$w/user-data"
+	boot 0 validate_user_data "$w/user-data"
+}
+for directory in https://169.254.0.3/directory https://10.0.2.100:14000/dir https://ca.localhost/acme/directory; do
+	user_data "acme_directory $directory
+$certificate" || fail "valid user-data was refused: $directory"
+done
+# One refused document per line, `~` for a line break and CERT for the valid
+# certificate above.
+while IFS= read -r refused; do
+	document=$(printf '%s\n' "$refused" | awk -v cert="$certificate" '{ gsub(/CERT/, cert); gsub(/~/, "\n"); print }')
+	if user_data "$document"; then fail "invalid user-data was accepted: $refused"; fi
+done <<'EOF'
+#!/bin/sh~touch /root/owned
+acme_directory http://169.254.0.3/directory~CERT
+acme_directory https://169.254.0.3/"directory~CERT
+acme_directory https://169.254.0.3/dir ectory~CERT
+acme_directory https://169.254.0.3/directory
+acme_directory https://~CERT
+acme_directory https://169.254.0.3/directory~CERT~CERT
+acme_directory https://169.254.0.3/directory~CERT~extra
+acme_directory https://169.254.0.3/directory~-----BEGIN CERTIFICATE-----~-----END CERTIFICATE-----
+acme_directory https://169.254.0.3/directory~-----BEGIN CERTIFICATE-----~MIIB
+acme_directory https://169.254.0.3/directory~-----BEGIN CERTIFICATE-----~MIIB"x~-----END CERTIFICATE-----
+acme_directory https://169.254.0.3/directory~-----BEGIN CERTIFICATE-----~AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA~-----END CERTIFICATE-----
+acme_directory	https://169.254.0.3/directory~CERT
+CERT
+EOF
+printf 'acme_directory https://169.254.0.3/directory\r\n%s\n' "$certificate" > "$w/user-data"
+if boot 0 validate_user_data "$w/user-data"; then fail 'user-data with a CR was accepted'; fi
+printf '[ajo] first-boot publication, growth, metadata and user-data contracts passed\n'

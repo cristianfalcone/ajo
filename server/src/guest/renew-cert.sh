@@ -221,6 +221,12 @@ probe() {
 	[ "$probe_answer" = "$probe_secret" ]
 }
 
+# The root first boot installs from user-data authenticates the ACME server
+# named there, and only acme-client is given it. acme-client then trusts that
+# root alone: OpenSSL also looks roots up by hash in SSL_CERT_DIR, which points
+# at an empty directory whatever the image installs in /etc/ssl/certs.
+renew_root=/etc/acme/local-root.pem
+
 # acme <argument>...: run acme-client within a bound, leaving its status in
 # acme_status and its output in acme_output. Its main process forks workers
 # that block on the network, and a signal to it alone leaves them running, so
@@ -237,8 +243,16 @@ acme() {
 		printf '[ajo] [error] renew-cert: cannot hold acme-client output\n' >&2
 		return 1
 	}
-	(umask 022; exec /bin/busybox setsid /usr/bin/acme-client "$@" \
-		> "$acme_log" 2>&1 8>&- 9>&-) &
+	(
+		umask 022
+		if [ -f "$renew_root" ]; then
+			SSL_CERT_FILE=$renew_root
+			SSL_CERT_DIR=/var/empty
+			export SSL_CERT_FILE SSL_CERT_DIR
+		fi
+		exec /bin/busybox setsid /usr/bin/acme-client "$@" \
+			> "$acme_log" 2>&1 8>&- 9>&-
+	) &
 	acme_pid=$!
 	/bin/busybox setsid /bin/sh -c '/bin/busybox sleep "$2" && kill -TERM -- "-$1" &&
 		/bin/busybox sleep 5 && kill -KILL -- "-$1"' acme-watch "$acme_pid" "$acme_bound" \
@@ -417,6 +431,13 @@ render_tls_block() {
 			"	ssl_protocols TLSv1.2 TLSv1.3;" \
 			"	ssl_prefer_server_ciphers off;" \
 			"	ssl_session_timeout 1d;"
+		# The host's SSH key fingerprints, for a client that trusts this
+		# certificate and not yet the host key.
+		[ "$block_name" != "$renew_name" ] || printf '%s\n' \
+			"	location = /.well-known/ajo/host-keys {" \
+			"		default_type text/plain;" \
+			"		alias /var/lib/ajo-state/host-keys;" \
+			"	}"
 		proxy_location "$block_port"
 		printf '}\n'
 	} >> "$renew_temp"

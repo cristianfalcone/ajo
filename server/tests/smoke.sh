@@ -548,8 +548,10 @@ ingress_request() {
 # connection down the moment the request has been written, and the response is
 # read by nobody. The timeout is the guard for the other direction, a peer that
 # accepts and then says nothing; a hang here would cost the whole suite.
+# tls_probe <name> [<path>]
 tls_probe() {
 	probe_name=$1
+	probe_path=${2-/}
 	tls_probe_fingerprint=
 	tls_probe_status_line=
 	probe_log=$session_dir/tls-probe
@@ -581,8 +583,8 @@ tls_probe() {
 	# narrate, and the request goes in on its own descriptor.
 	probe_exchange=$session_dir/tls-exchange
 	set +e
-	printf 'GET / HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n' \
-		"$probe_name" |
+	printf 'GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n' \
+		"$probe_path" "$probe_name" |
 		timeout 20 openssl s_client -connect "127.0.0.1:$tls_port" \
 			-servername "$probe_name" -quiet -ign_eof \
 			> "$probe_exchange" 2>&1
@@ -987,7 +989,7 @@ boot_clone() {
 	# The only assertions that need the guest alive. Everything else reads the
 	# serial log after the fact, so this hook exists rather than a second boot:
 	# a boot that installs the admin costs about twenty seconds, and there are
-	# already nine boots.
+	# already ten boots.
 	if [ -n "${boot_live_hook:-}" ]; then
 		"$boot_live_hook" "$boot_label"
 	fi
@@ -1035,6 +1037,8 @@ assert_ingress_contract() {
 	assert_restore_confined "$ingress_label"
 	assert_ssh_offers_keys_only "$ingress_label"
 	assert_ops_agent_answers "$ingress_label"
+	assert_acme_authority "$ingress_label" letsencrypt \
+		https://acme-v02.api.letsencrypt.org/directory
 	assert_renewal_is_scheduled "$ingress_label"
 	assert_renewal_fails_closed "$ingress_label"
 	assert_renewal_success_branch "$ingress_label"
@@ -1434,6 +1438,65 @@ EOF
 		die "$served_label completed a TLS handshake for an unknown name"
 }
 
+# The host's SSH key fingerprints, served on its name over TLS, are what the
+# key sshd offers hashes to: the check a client makes before its first SSH
+# connection, with ssh-keyscan as the candidate.
+assert_host_keys_served() {
+	keys_label=$1
+	tls_probe "$metadata_hostname" /.well-known/ajo/host-keys
+	case $tls_probe_status_line in
+		'HTTP/1.1 200 '*) ;;
+		*) die "$keys_label did not serve the host key fingerprints over TLS: $tls_probe_status_line" ;;
+	esac
+	served_keys=$(awk '
+		{ sub(/\r$/, "") }
+		/^HTTP\// { response = 1 }
+		response && body { print }
+		response && $0 == "" { body = 1 }
+	' "$probe_exchange")
+	scanned_keys=$(
+		ssh-keyscan -p "$command_port" -t ed25519 127.0.0.1 2>/dev/null |
+			ssh-keygen -l -E sha256 -f - | awk '{ print "ssh-ed25519 " $2 }'
+	) || die "$keys_label could not scan the host key"
+	case $scanned_keys in
+		'ssh-ed25519 SHA256:'?*) ;;
+		*) die "$keys_label scanned no host key" ;;
+	esac
+	[ "$served_keys" = "$scanned_keys" ] ||
+		die "$keys_label served fingerprints that are not the host key's: $served_keys"
+	case $(guest_run 'ssh-keygen -l -E sha256 -f /etc/ssh/ssh_host_ed25519_key.pub') in
+		*"256 ${scanned_keys#ssh-ed25519 } "*'(ED25519)'*) ;;
+		*) die "$keys_label scanned a key that is not the host's" ;;
+	esac
+}
+
+# assert_acme_authority <label> <authority> <directory>: the one authority
+# first boot rendered from the metadata, and the local root present exactly
+# when user-data gave it.
+assert_acme_authority() {
+	authority_label=$1
+	authority_config=$(guest_run 'doas cat /etc/acme-client.conf')
+	case $authority_config in
+		*"authority $2 {
+	api url \"$3\"
+	account key \"/etc/acme/$2.pem\"
+}"*) ;;
+		*) die "$authority_label rendered another ACME authority: $authority_config" ;;
+	esac
+	authority_root=$(guest_run 'doas sha256sum /etc/acme/local-root.pem 2>&1')
+	if [ "$2" = local ]; then
+		case $authority_root in
+			*"$user_data_root_sha256  /etc/acme/local-root.pem"*) ;;
+			*) die "$authority_label did not install the root user-data gave: $authority_root" ;;
+		esac
+	else
+		case $authority_root in
+			*'No such file'*) ;;
+			*) die "$authority_label kept a local root without user-data" ;;
+		esac
+	fi
+}
+
 # The renewal wrapper's success branch writes a TLS server block that nginx must
 # load and serve. A stand-in replaces acme-client with material this harness
 # minted, so this proves the wrapper and its block, not renewal: no authority,
@@ -1481,6 +1544,7 @@ assert_renewal_success_branch() {
 	esac
 
 	assert_tls_site_is_served "$success_label"
+	assert_host_keys_served "$success_label"
 
 	# Port 80 now redirects the name to HTTPS, and never an ACME challenge.
 	ingress_request "$metadata_hostname" "$session_dir/ingress-redirect"
@@ -1803,6 +1867,12 @@ assert_filesystem_budget() {
 	assert_storage_floor "$budgets_label"
 }
 
+# Clone B boots with user-data naming a local authority.
+assert_user_data_boot() {
+	assert_filesystem_budget "$1"
+	assert_acme_authority "$1" local "$user_data_directory"
+}
+
 # Processes first, before doas has run anything.
 assert_process_budget() {
 	budgets_label=$1
@@ -1926,7 +1996,7 @@ built_image_size_bytes=$(
 
 require_commands \
 	awk base64 bunzip2 cp grep kill mktemp openssl php qemu-img qemu-system-x86_64 \
-	rm sha256sum sleep sort ssh ssh-keygen stat tail timeout wget
+	rm sha256sum sleep sort ssh ssh-keygen ssh-keyscan stat tail timeout wget
 
 # checksums.sha256 names each asset under the release tag, so it is checked
 # from the release directory's parent.
@@ -1964,9 +2034,27 @@ owner_public_key=$(
 		END { exit NR == 1 && valid ? 0 : 1 }
 	' "$owner_key.pub"
 ) || die 'cannot read the smoke-test Owner public key'
+# The user-data a local host gets: its ACME directory and the root that
+# authenticates it, both public.
+user_data_directory=https://169.254.0.3/directory
+user_data_root=$session_dir/user-data-root.pem
+if ! openssl req -x509 -newkey ec \
+	-pkeyopt ec_paramgen_curve:prime256v1 -noenc -days 1 \
+	-subj '/O=ajo smoke test material/CN=ajo smoke local root' \
+	-addext 'basicConstraints=critical,CA:TRUE' \
+	-keyout "$session_dir/user-data-root.key" -out "$user_data_root" \
+	> "$session_dir/user-data-root.log" 2>&1
+then
+	die 'cannot mint the smoke-test local root'
+fi
+user_data_root_sha256=$(sha256sum < "$user_data_root") ||
+	die 'cannot hash the smoke-test local root'
+user_data_root_sha256=${user_data_root_sha256%% *}
+AJO_TEST_USER_DATA=$(printf 'acme_directory %s\n' "$user_data_directory" &&
+	cat "$user_data_root") || die 'cannot write the smoke-test user-data'
 AJO_IMDS_MODE=normal
 AJO_TEST_SSH_PUBLIC_KEY=$owner_public_key
-export AJO_IMDS_MODE AJO_TEST_SSH_PUBLIC_KEY
+export AJO_IMDS_MODE AJO_TEST_SSH_PUBLIC_KEY AJO_TEST_USER_DATA
 metadata_requests_union=$session_dir/metadata-requests-union
 : > "$metadata_requests_union" ||
 	die 'cannot initialize the metadata request union'
@@ -2002,7 +2090,7 @@ then
 fi
 
 # Armed for one boot only. One guest is enough to prove Host selection, and every
-# HTTP round trip is wall clock on a suite that already boots nine times.
+# HTTP round trip is wall clock on a suite that already boots ten times.
 boot_live_hook=assert_ingress_contract
 boot_clone \
 	'clone A first boot' \
@@ -2075,14 +2163,16 @@ fi
 
 # Clone B is never resized, so its reserved blocks are the image's and not the
 # harness's. Its 2 GiB root is also below the import reserve, so it holds no
-# admin: the process budget belongs to clone C.
-boot_live_hook=assert_filesystem_budget
+# admin: the process budget belongs to clone C. It is the host with user-data.
+AJO_IMDS_MODE=user-data
+boot_live_hook=assert_user_data_boot
 boot_clone \
 	'clone B first boot' \
 	"$clone_b_image" \
 	"$clone_b_first_log" \
 	"$clone_b_first_qemu_log"
 boot_live_hook=
+AJO_IMDS_MODE=normal
 read_console_result "$clone_b_first_log"
 clone_b_first_result=$console_result_value
 clone_b_first_machine_id=$console_machine_id_value
@@ -2303,11 +2393,28 @@ assert_boot_requests_sorted \
 	"$fault_request_audit" \
 	"$expected_requests"
 
-# The metadata contract is closed. Across all nine boots the guest must have
-# requested the two allowlisted leaves and nothing else -- above all never
-# user-data, which the legacy path fetched and executed as root. The fixture
-# records every request before deciding whether to serve it, so a request for a
-# path outside the contract is recorded even though it is refused.
+# user-data is data: a script is refused, not run, and access stays closed.
+run_fault_boot \
+	'M7 invalid user-data' \
+	'm7-invalid-user-data' \
+	user-data-invalid \
+	imds_user_data_invalid
+assert_boot_request_count \
+	'M7 invalid user-data' \
+	"$fault_request_audit" \
+	3
+expected_requests='GET /metadata/v1/hostname
+GET /metadata/v1/public-keys
+GET /metadata/v1/user-data'
+assert_boot_requests_sorted \
+	'M7 invalid user-data' \
+	"$fault_request_audit" \
+	"$expected_requests"
+
+# The metadata contract is closed. Across all ten boots the guest must have
+# requested the three allowlisted leaves and nothing else. The fixture records
+# every request before deciding whether to serve it, so a request for a path
+# outside the contract is recorded even though it is refused.
 serial_log=$clone_a_first_log
 failure_clone='clone A first boot'
 if [ ! -s "$metadata_requests_union" ]; then
@@ -2322,7 +2429,7 @@ if [ "$observed_requests" != "$expected_requests" ]; then
 	done <<EOF
 $observed_requests
 EOF
-	die 'metadata request set does not match the two allowlisted leaves'
+	die 'metadata request set does not match the three allowlisted leaves'
 fi
 
 log 'smoke identity passed'

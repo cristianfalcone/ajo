@@ -1124,6 +1124,8 @@ function_body render_tls_block "$root/src/guest/renew-cert.sh" > "$tls_renderer"
 		AJO_ACME_DIRECTORY=https://acme.invalid render_ingress_site >/dev/null
 	# shellcheck source=/dev/null
 	. "$tls_renderer"
+	# shellcheck disable=SC2034 # the extracted TLS renderer reads it
+	renew_name=admin.test
 	renew_temp=$work/tls-admin.conf render_tls_block admin.test 8080
 	renew_temp=$work/tls-app.conf render_tls_block demo.admin.test 8081
 ) || fail 'real ingress rendering failed in the private fixture'

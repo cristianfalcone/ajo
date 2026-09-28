@@ -64,9 +64,11 @@ provisioning command. Image import interfaces differ: decompress the raw image
 when an upload interface does not accept bzip2.
 
 Before the first SSH connection, verify the host-key fingerprint through the
-provider console or another trusted channel. A key obtained with ssh-keyscan
-is a candidate, not independent proof of identity. Add only the verified key
-to known_hosts; deployment does not accept an unknown key for you.
+provider console or another trusted channel: once the host serves its name over
+HTTPS, `https://<host name>/.well-known/ajo/host-keys` lists it. A key obtained
+with ssh-keyscan is a candidate, not independent proof of identity. Add only
+the verified key to known_hosts; deployment does not accept an unknown key for
+you.
 
 A required first-boot failure keeps access closed. Inspect console output and
 the boot result before retrying. Do not bypass the access gate.

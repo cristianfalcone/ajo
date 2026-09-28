@@ -87,7 +87,27 @@ their single-writer locks and collection-specific schemas.
 First boot obtains the host name and owner SSH key from a fixed set of provider
 metadata leaves. It creates host identity, grows the filesystem, configures
 ingress and publishes its result. Identity persists across reboots; access
-stays closed when a required boot step fails.
+stays closed when a required boot step fails. It writes the host key's
+fingerprint, as `ssh-ed25519 SHA256:<fingerprint>`, to
+`/var/lib/ajo-state/host-keys`, which the host name's TLS block serves at
+`/.well-known/ajo/host-keys`.
+
+The optional `user-data` leaf selects the ACME authority. Without it (the
+service answers 404, or an empty leaf) the host uses Let's Encrypt. With it,
+the leaf is data in one format of at most 8 KiB, printable ASCII:
+
+~~~text
+acme_directory https://<address>[:<port>]/<path>
+-----BEGIN CERTIFICATE-----
+<base64, at most 64 characters a line>
+-----END CERTIFICATE-----
+~~~
+
+The first line names the ACME directory, and the one certificate after it is
+the root that authenticates that server (a local host's CA). First boot renders
+the `local` authority with that URL and installs the root as
+`/etc/acme/local-root.pem`; a boot without user-data removes it. The leaf is
+read on every boot, and anything else in it keeps access closed.
 
 After the OpenRC services, local.d clears podman's runroot, recovers deployment
 journals and resumes the recorded Apps, then
@@ -116,7 +136,9 @@ job requests the host's own until it exists, skipping a minute while the
 previous run still holds its lock; a 15-minute run renews every name
 and retries failures with a backoff kept in root's
 `/var/lib/ajo-domains/retry.tsv`. A name without a certificate is requested
-only after a self-probe by name reaches the host's nginx. Each port 80 block
+only after a self-probe by name reaches the host's nginx. When the local root
+exists, acme-client runs with `SSL_CERT_FILE` naming it and `SSL_CERT_DIR` an
+empty directory, so it trusts that root alone. Each port 80 block
 includes `/etc/nginx/ajo-https/<name>.con[f]` (a glob that matches only that
 file) inside its proxied location and the admin's nested upload location, and
 renew-cert keeps one redirect there for exactly the names the TLS site serves.
