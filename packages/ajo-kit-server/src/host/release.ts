@@ -16,7 +16,8 @@ export const releases = 'https://github.com/OWNER/REPOSITORY/releases'
 export const signers = fileURLToPath(new URL('../../allowed_signers', import.meta.url))
 
 const assets = ['image.raw.bz2', 'admin.oci', 'manifest.tsv', 'inputs.lock']
-const tagPattern = /^[a-z0-9][a-z0-9.-]{0,127}$/
+/** A release tag. */
+export const tagPattern = /^[a-z0-9][a-z0-9.-]{0,127}$/
 const again = 'Check the connection to github.com, then run the command again'
 
 /** How releases are fetched: the report and in-process test seams. */
@@ -72,22 +73,26 @@ function cached(file: string) {
 	throw failure('image_unverified', `${file} must be a file of yours that others cannot write`, `Remove ${file}, then run the command again`)
 }
 
-/**
- * The raw HostImage of `tag`, or of the latest release when `tag` is undefined:
- * `checksums.sha256` and its signature are verified with `ssh-keygen -Y verify`
- * against the pinned key, the tag comes from inside the signed file, and the
- * image is fetched by that tag, checked and decompressed once into
- * `~/.cache/ajo/releases/<tag>/image.raw`.
- */
-export async function image(tag: string | undefined, channel: Channel) {
-	const fetch = channel.fetch ?? globalThis.fetch
+/** The pinned release key file; refused while it pins no key. */
+function pinned(channel: Channel) {
 	const allowed = channel.signers ?? signers
 	if (!readFileSync(allowed, 'utf8').split('\n').some(line => line.trim() && !line.startsWith('#'))) {
 		throw failure('image_unverified', `This ajo-kit-server pins no release key in ${allowed}, so it cannot verify a HostImage`,
 			'Use an ajo-kit-server release that pins the HostImage release key')
 	}
-	if (tag !== undefined && cached(join(cache(), 'releases', tag, 'image.raw'))) return { tag, file: join(cache(), 'releases', tag, 'image.raw') }
+	return allowed
+}
 
+/**
+ * The release `tag`, or the latest one when `tag` is undefined:
+ * `checksums.sha256` and its signature are verified with `ssh-keygen -Y verify`
+ * against the pinned key and the tag comes from inside the signed file. Gives
+ * the tag, the signed SHA-256 of its `image.raw.bz2` and that asset's
+ * versioned URL, the only one used from then on.
+ */
+export async function resolve(tag: string | undefined, channel: Channel) {
+	const fetch = channel.fetch ?? globalThis.fetch
+	const allowed = pinned(channel)
 	const from = tag === undefined ? `${releases}/latest/download` : `${releases}/download/${tag}`
 	const sums = await text(`${from}/checksums.sha256`, fetch)
 	const signature = await text(`${from}/checksums.sha256.sig`, fetch)
@@ -112,6 +117,20 @@ export async function image(tag: string | undefined, channel: Channel) {
 		throw failure('image_unverified', `${from}/checksums.sha256 does not name the assets of ${tag ?? 'one release'}`,
 			'Stop: do not boot this image; report the release to its publisher')
 	}
+	return { tag: found, checksum: lines[0].slice(0, 64), url: `${releases}/download/${found}/image.raw.bz2` }
+}
+
+/**
+ * The raw HostImage of `tag`, or of the latest release when `tag` is undefined:
+ * the release is resolved and verified once, and its image fetched by that
+ * tag, checked and decompressed once into `~/.cache/ajo/releases/<tag>/image.raw`.
+ */
+export async function image(tag: string | undefined, channel: Channel) {
+	const fetch = channel.fetch ?? globalThis.fetch
+	pinned(channel)
+	if (tag !== undefined && cached(join(cache(), 'releases', tag, 'image.raw'))) return { tag, file: join(cache(), 'releases', tag, 'image.raw') }
+
+	const { tag: found, checksum, url } = await resolve(tag, channel)
 	const folder = join(cache(), 'releases', found)
 	const raw = join(folder, 'image.raw')
 	if (cached(raw)) return { tag: found, file: raw }
@@ -124,12 +143,12 @@ export async function image(tag: string | undefined, channel: Channel) {
 		const fd = openSync(compressed, 'wx', 0o600)
 		const hash = createHash('sha256')
 		try {
-			await download(`${releases}/download/${found}/image.raw.bz2`, 1 << 30, 30 * 60_000, chunk => {
+			await download(url, 1 << 30, 30 * 60_000, chunk => {
 				hash.update(chunk)
 				writeSync(fd, chunk)
 			}, fetch)
 		} finally { closeSync(fd) }
-		if (hash.digest('hex') !== lines[0].slice(0, 64)) {
+		if (hash.digest('hex') !== checksum) {
 			throw failure('image_unverified', `image.raw.bz2 of ${found} does not match its signed checksum`, 'Stop: do not boot this image; report the release to its publisher')
 		}
 		const out = openSync(join(temp, 'image.raw'), 'wx', 0o644)

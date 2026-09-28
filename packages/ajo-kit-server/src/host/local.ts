@@ -1,13 +1,13 @@
 import { spawnSync } from 'node:child_process'
 import { accessSync, constants, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { get } from 'node:https'
 import { createServer, Socket } from 'node:net'
-import { delimiter, dirname, extname, join } from 'node:path'
+import { dirname, extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { failure } from '../upload.ts'
 import { directory } from './acme.ts'
 import { config, lookup, owned, root } from './ca.ts'
-import { image, type Channel } from './release.ts'
+import { identity, missing, ready } from './ready.ts'
+import { image, tagPattern, type Channel } from './release.ts'
 
 // A local host: the HostImage in QEMU with KVM on this machine, reached on
 // loopback ports 80, 443 and a free SSH port. QEMU runs this module for each
@@ -44,7 +44,7 @@ export function record(dir: string): Local | undefined {
 	}
 	const ssh = value?.ssh
 	if (exactly(value, 'provider', 'release', 'ssh') && value.provider === 'local'
-		&& typeof value.release === 'string' && /^[a-z0-9][a-z0-9.-]{0,127}$/.test(value.release)
+		&& typeof value.release === 'string' && tagPattern.test(value.release)
 		&& exactly(ssh, 'address', 'identity', 'port') && ssh.address === '127.0.0.1' && ssh.identity === join(dir, 'id_ed25519')
 		&& Number.isInteger(ssh.port) && (ssh.port as number) > 1023 && (ssh.port as number) < 65536) return value as unknown as Local
 	throw failure('host_unknown', `${file} is not a local host record of kit host create, or not a private file of yours`,
@@ -59,21 +59,17 @@ function pid(dir: string) {
 	} catch { return undefined }
 }
 
-const onPath = (tool: string) => (process.env.PATH ?? '').split(delimiter).some(folder => {
-	try { accessSync(join(folder, tool), constants.X_OK); return folder !== '' } catch { return false }
-})
-
 /** Linux x86_64, QEMU, bzip2, the OpenSSH client and a usable /dev/kvm. */
 function prerequisites() {
 	if (process.platform !== 'linux' || process.arch !== 'x64') {
 		throw failure('local_unsupported', 'A local host runs on Linux x86_64 with KVM only', 'Create the local host on Linux x86_64 with KVM')
 	}
-	const qemu = ['qemu-system-x86_64', 'qemu-img', 'bzip2'].filter(tool => !onPath(tool))
+	const qemu = missing('qemu-system-x86_64', 'qemu-img', 'bzip2')
 	if (qemu.length) {
 		throw failure('qemu_missing', `A local host needs ${qemu.join(', ')} on PATH`,
 			'Install QEMU and bzip2 from your distribution (on Debian and Ubuntu: sudo apt install qemu-system-x86 qemu-utils bzip2), then pnpm kit host create again')
 	}
-	const ssh = ['ssh', 'ssh-keygen', 'ssh-keyscan'].filter(tool => !onPath(tool))
+	const ssh = missing('ssh', 'ssh-keygen', 'ssh-keyscan')
 	if (ssh.length) {
 		throw failure('local_unsupported', `A local host needs the OpenSSH client: ${ssh.join(', ')} is not on PATH`,
 			'Install the OpenSSH client (on Debian and Ubuntu: sudo apt install openssh-client), then pnpm kit host create again')
@@ -138,20 +134,6 @@ function boot(dir: string, name: string, host: Local, base: string) {
 	}
 }
 
-/** GET `https://<name><path>` through loopback, trusting only the local root; undefined while it does not answer. */
-function https(name: string, path: string, ca: string, accept = '*/*') {
-	return new Promise<{ status: number; body: string } | undefined>(done => {
-		const request = get({ host: name, path, ca, lookup, agent: false, timeout: 5000, headers: { accept } }, response => {
-			let body = ''
-			response.setEncoding('utf8')
-			response.on('data', (chunk: string) => { body += chunk; if (body.length > 65536) response.destroy() })
-			response.on('close', () => done(response.complete ? { status: response.statusCode ?? 0, body } : undefined))
-		})
-		request.on('timeout', () => request.destroy())
-		request.on('error', () => done(undefined))
-	})
-}
-
 /** Removes a local host: stops its QEMU and deletes its directory. */
 export async function remove(dir: string) {
 	const id = pid(dir)
@@ -161,48 +143,6 @@ export async function remove(dir: string) {
 		if (pid(dir)) throw failure('internal', `QEMU ${id} did not stop`, `kill ${id}, then pnpm kit host delete again`)
 	}
 	rmSync(dir, { recursive: true, force: true })
-}
-
-/**
- * Pins the SSH key the host's port presents into `known` when it is the one
- * `listed`, the body of `https://<name>/.well-known/ajo/host-keys` fetched over
- * HTTPS verified by the local root; undefined while the port presents no key.
- */
-export function pin(name: string, listed: string, port: number, known: string) {
-	const fingerprint = /^ssh-ed25519 (SHA256:[A-Za-z0-9+/]{43})\n$/.exec(listed)?.[1]
-	if (!fingerprint) throw failure('host_key_untrusted', `https://${name}/.well-known/ajo/host-keys does not list one SSH key`, `pnpm kit host delete ${name}, then create it again`)
-	const line = spawnSync('ssh-keyscan', ['-p', String(port), '-t', 'ed25519', '127.0.0.1'], { encoding: 'utf8', timeout: 15_000 })
-		.stdout?.split('\n').find(entry => entry.startsWith(`[127.0.0.1]:${port} ssh-ed25519 `))
-	if (!line) return undefined
-	const listing = spawnSync('ssh-keygen', ['-lf', '-'], { input: line + '\n', encoding: 'utf8' }).stdout ?? ''
-	if (listing.split(' ')[1] !== fingerprint) {
-		throw failure('host_key_untrusted', `The SSH key on 127.0.0.1:${port} is not the one https://${name} lists`, `Stop: pnpm kit host delete ${name}, then create it again`)
-	}
-	writeFileSync(known, line + '\n', { mode: 0o644 })
-	return fingerprint
-}
-
-/**
- * The admin's claim URL: the last invitation its log holds, read over SSH as
- * `ajo-ops`, while the admin still presents it. Null when the log holds none
- * or the admin no longer presents it (claimed, or expired); undefined while
- * SSH or the admin does not answer.
- */
-export async function claim(name: string, ssh: Local['ssh'], known: string, ca: string) {
-	// No SSH configuration file: only the host's identity and pinned key decide trust.
-	const read = spawnSync('ssh', ['-F', 'none', '-i', ssh.identity, '-p', String(ssh.port), '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes',
-		'-o', `UserKnownHostsFile=${known}`, '-o', 'GlobalKnownHostsFile=/dev/null', '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=5',
-		'ajo-ops@127.0.0.1', `podman logs admin 2>&1 | awk -F '\\t' '$1 == "ajo_admin_bootstrap_invite" { path = $2 } END { print path }'`],
-	{ stdio: ['ignore', 'pipe', 'ignore'], encoding: 'utf8', timeout: 30_000 })
-	if (read.status !== 0) return undefined
-	const path = read.stdout.trim()
-	if (!/^\/claim\/[A-Za-z0-9_-]{16,256}$/.test(path)) return null
-	// The claim page's route JSON: its loader gives { invite } while the invitation is presentable.
-	const answer = await https(name, path, ca, 'application/json')
-	if (!answer || answer.status >= 500) return undefined
-	let page
-	try { page = JSON.parse(answer.body).data.at(-1) } catch {}
-	return answer.status === 200 && object(page?.invite) ? `https://${name}${path}` : null
 }
 
 /**
@@ -232,12 +172,7 @@ export async function create(name: string, report: Report, channel: Omit<Channel
 		if (!host) {
 			const port = await listen(0)
 			mkdirSync(dir, { recursive: true, mode: 0o700 })
-			const identity = join(dir, 'id_ed25519')
-			if (!existsSync(identity)) {
-				const made = spawnSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-C', name, '-f', identity], { stdio: 'ignore' })
-				if (made.status !== 0) throw failure('internal', `ssh-keygen could not write ${identity}`, 'pnpm kit host create again')
-			}
-			host = { provider: 'local', release: release.tag, ssh: { address: '127.0.0.1', port: port as number, identity } }
+			host = { provider: 'local', release: release.tag, ssh: { address: '127.0.0.1', port: port as number, identity: identity(dir, name) } }
 			writeFileSync(join(dir, 'host.json'), JSON.stringify(host, null, '\t') + '\n', { mode: 0o600 })
 		}
 		report(`○ Boot ${name} from ${release.tag}`)
@@ -262,27 +197,7 @@ export async function create(name: string, report: Report, channel: Omit<Channel
 		}
 	}
 
-	const known = join(dir, 'known_hosts')
-	if (!existsSync(known)) {
-		report(`○ Waiting for https://${name}`)
-		const listed = await until(async () => {
-			const answer = await https(name, '/.well-known/ajo/host-keys', ca.pem)
-			return answer?.status === 200 ? answer.body : undefined
-		})
-		report(`○ Pinned the SSH key ${await until(() => pin(name, listed, host!.ssh.port, known))}`)
-	}
-
-	report('○ Waiting for the admin')
-	await until(async () => {
-		const answer = await https(name, '/', ca.pem)
-		return answer && answer.status < 500 ? true : undefined
-	})
-	// The admin logs its invitation before it listens; its log may trail the first answer by a moment.
-	let link: string | null = null
-	for (let read = 0; read < 3 && link === null; read++) {
-		if (read) await sleep(2000)
-		link = await until(() => claim(name, host!.ssh, known, ca.pem))
-	}
+	const link = await ready(name, host!.ssh, join(dir, 'known_hosts'), { ca: ca.pem, lookup }, until, report)
 	return { release: host!.release, admin: `https://${name}`, claim: link, root: join(config(), 'ca', 'root.pem') }
 }
 

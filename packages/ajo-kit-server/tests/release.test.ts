@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { image, releases, signers } from '../src/host/release.ts'
+import { image, releases, resolve, signers } from '../src/host/release.ts'
 
 const tag = 'hostimage-0123456789abcdef'
 const payload = Buffer.from('a raw HostImage\n'.repeat(1000))
@@ -62,6 +62,14 @@ afterEach(() => {
 })
 
 const cached = () => join(dir, 'cache', 'ajo', 'releases', tag, 'image.raw')
+
+describe('resolve', () => {
+	it('gives the tag the signed file names, its image checksum and the versioned URL, fetching no image', async () => {
+		expect(await resolve(undefined, channel())).toEqual({ tag, checksum: sha(served[`${releases}/download/${tag}/image.raw.bz2`]), url: `${releases}/download/${tag}/image.raw.bz2` })
+		expect(fetched).toEqual([`${releases}/latest/download/checksums.sha256`, `${releases}/latest/download/checksums.sha256.sig`])
+		expect(existsSync(join(dir, 'cache', 'ajo', 'releases', tag))).toBe(false)
+	})
+})
 
 describe('image', () => {
 	it('verifies the latest release once and fetches its image by tag into the cache', async () => {

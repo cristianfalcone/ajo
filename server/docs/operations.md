@@ -59,10 +59,12 @@ name, `name_unreachable` while DNS does not point at the host, which the admin
 shows as waiting for DNS rather than as a failing renewal. Once a name is
 served over HTTPS, port 80 redirects it there with 308; ACME challenges are
 never redirected, and a name without a certificate keeps serving over HTTP.
-Provider provisioning and DNS setup are manual; `kit host create` makes only a
-local host, in QEMU on the developer's machine
-([deployment plugin](../packages/ajo-kit-server/README.md#hosts)). Image import interfaces differ: decompress the raw image
-when an upload interface does not accept bzip2.
+`kit host create` makes a local host, in QEMU on the developer's machine, or a
+DigitalOcean one through doctl
+([deployment plugin](../packages/ajo-kit-server/README.md#hosts)); DNS records
+stay manual, and other providers are provisioned by hand. Image import
+interfaces differ: decompress the raw image when an upload interface does not
+accept bzip2.
 
 Before the first SSH connection, verify the host-key fingerprint through the
 provider console or another trusted channel: once the host serves its name over

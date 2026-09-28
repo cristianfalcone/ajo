@@ -31,15 +31,39 @@ providing the same directory mount; ordinary `kit dev` does not.
 
 ~~~sh
 pnpm kit host create --provider local --name notes.localhost
+pnpm kit host create --provider digitalocean --name apps.example.com [--region nyc3]
 pnpm kit host delete notes.localhost
 ~~~
 
 `kit host create` makes a host for Apps, or resumes one it made: run again
-with the same name, it boots a stopped host and waits for it again. Run in a
+with the same name, it continues where it stopped (a stopped local host boots
+again) and waits for the host again. Run in a
 project, it sets `package.json#kit.host` to the name, keeping the file's
-indentation. `kit host delete <host>` powers off a host that `kit host create`
-made and removes its directory; the name is the confirmation. Only the local
-provider exists so far.
+indentation. `kit host delete <host>` removes a host that `kit host create`
+made, with what it made at its provider, and then its directory; the name is
+the confirmation.
+
+Both providers boot the latest HostImage release, resolved once: the command
+fetches `checksums.sha256` and its signature from the public artifacts
+repository's latest release, verifies them with `ssh-keygen -Y verify` against
+the release key this package pins (`allowed_signers`, principal
+`release@ajo.dev`, namespace `ajo-release`), takes the release tag from inside
+the signed file, and from then on uses only that tag's versioned URLs
+(`releases/download/<tag>/...`). Until this package pins a release key, every
+release is refused with `image_unverified`, before anything is made.
+
+Both then trust the host the same way: they wait until it serves its name over
+verified HTTPS, take its SSH key from `https://<host>/.well-known/ajo/host-keys`
+and pin the key its SSH port presents only if it matches. They then wait for the
+admin and read its claim link over SSH, from the admin's log, with that key, the
+host's own identity and no SSH configuration file. The link is printed only
+while the admin still presents it: on a host whose admin is already claimed, or
+whose link expired, `claim` is null and the command says so. The claim URL is
+an owner credential: it goes only to the terminal or to stdout, never to a
+file. The host's SSH access is recorded in its directory, so `pnpm kit deploy`
+from the project deploys over SSH.
+
+### A local host
 
 A local host is the HostImage in QEMU on this machine. `--name` is its full
 name and ends in `.localhost`: the admin answers at `https://notes.localhost`
@@ -61,30 +85,18 @@ loopback. It needs
 
 One local host runs per machine, because those ports are shared.
 
-The command resolves the latest HostImage release once: it fetches
-`checksums.sha256` and its signature from the public artifacts repository's
-latest release, verifies them with `ssh-keygen -Y verify` against the release
-key this package pins (`allowed_signers`, principal `release@ajo.dev`,
-namespace `ajo-release`), takes the release tag from inside the signed file,
-and fetches `image.raw.bz2` only from that tag's versioned URL. The image must
-match its signed checksum; it is decompressed once into
-`~/.cache/ajo/releases/<tag>/image.raw` (under `$XDG_CACHE_HOME` when that is
-an absolute path), which every local host of this machine shares. Until this
-package pins a release key, every release is refused with `image_unverified`.
+The command fetches the release's `image.raw.bz2`, which must match its signed
+checksum; it is decompressed once into `~/.cache/ajo/releases/<tag>/image.raw`
+(under `$XDG_CACHE_HOME` when that is an absolute path), which every local
+host of this machine shares.
 
 It then boots a 20 GiB copy-on-write overlay of that image with KVM and 1 GiB
 of memory, with no outbound network: QEMU forwards loopback ports 80, 443 and
 a free SSH port to the host, and serves the metadata a provider would
 (`hostname`, the host's SSH key in `public-keys`, and `user-data` naming the
 [local CA](#the-local-ca)'s ACME directory and root). QEMU keeps running after
-the command ends. The command waits, at most 10 minutes, until the host serves
-its name over HTTPS verified by the local root; it takes the host's SSH key
-from `https://<host>/.well-known/ajo/host-keys` and pins the key the SSH port
-presents only if it matches. It then waits for the admin and reads its claim
-link over SSH, from the admin's log, with that key, the host's own identity and
-no SSH configuration file. It prints the link only while the admin still
-presents it: on a host whose admin is already claimed, or whose link expired,
-`claim` is null and the command says so. Everything a local host runs happens
+the command ends. The command waits, at most 10 minutes, for the host's HTTPS,
+verified by the local root, and its admin. Everything a local host runs happens
 on this machine, so mail and off-host backups are not exercised.
 
 QEMU runs the metadata and ACME responders of a local host with the Node and
@@ -109,26 +121,110 @@ again.
 ~~~
 
 With `--json`, the result is
-`{ host, provider, release, admin, claim, root, project }`, where `claim` is
-the admin's single-use claim URL (or null), `root` the local root's
-certificate file and `project` whether `kit.host` was written. The claim URL is an owner credential:
-it goes only to the terminal or to stdout, never to a file. Open it after the
-browser trusts the root, and register the owner's passkey. The host's SSH
-access is recorded in its directory, so `pnpm kit deploy` from the project
-deploys over SSH.
+`{ host, provider, state, release, admin, claim, root, project }`, where
+`state` is `ready`, `claim` is the admin's single-use claim URL (or null),
+`root` the local root's certificate file and `project` whether `kit.host` was
+written. Open the claim URL after the browser trusts the root, and register the
+owner's passkey.
+
+### A DigitalOcean host
+
+A DigitalOcean host is a Droplet made from the HostImage, imported as a custom
+image. `--name` is a public host name whose DNS you control: the admin answers
+at `https://apps.example.com` and Apps at `https://<app>.apps.example.com`.
+`--region` is a region slug (default `nyc3`); a host keeps the region it was
+created in. It needs
+
+- `doctl`, DigitalOcean's CLI, on PATH and signed in once with
+  `doctl auth init`, with a token that can read and write. The command calls
+  only doctl, and the token stays in doctl's own configuration;
+- the OpenSSH client.
+
+It creates, in the account doctl uses, and records in the host's directory as
+soon as DigitalOcean names each one:
+
+1. an SSH key named after the host, for the host's own identity (`id_ed25519`
+   in its directory);
+2. a custom image named after the release tag, imported from the tag's
+   versioned `image.raw.bz2` URL, with the image's signed SHA-256 as its
+   description (`sha256:<hex>`). An available image of yours in the region with
+   the same description is reused instead. DigitalOcean downloads the image
+   itself: the command hands it the URL of the release whose signature it
+   verified, and cannot check the bytes DigitalOcean imported. It waits, at
+   most 30 minutes, for the import;
+3. a Droplet named after the host, `s-1vcpu-1gb` (1 vCPU, 1 GiB), from that
+   image, with that SSH key. No user-data: the host requests its certificates
+   from Let's Encrypt.
+
+Custom images cost storage at DigitalOcean, and a Droplet costs from the moment
+it exists until `kit host delete` removes it. Running the command again resumes
+from what the directory records; a recorded Droplet is never created again.
+
+When the Droplet has its public IPv4 address, the command prints two DNS
+records to create at your DNS provider, and waits, at most 10 minutes, until
+both resolve to that address alone:
+
+~~~
+apps.example.com A 203.0.113.7
+*.apps.example.com A 203.0.113.7
+~~~
+
+If they do not, it ends with success and `state` `waiting_dns`; run it again
+once they resolve. The host requests its first certificate by itself when its
+name reaches it, so the command then waits, at most 10 minutes, for its HTTPS,
+verified by the public certificate authorities, and its admin.
+
+~~~
+○ Import hostimage-0123456789abcdef into nyc3
+○ Waiting for DigitalOcean to import hostimage-0123456789abcdef
+○ Create the Droplet apps.example.com (s-1vcpu-1gb, nyc3)
+○ Waiting for the Droplet
+○ Point these DNS records at the Droplet, at your DNS provider:
+  apps.example.com A 203.0.113.7
+  *.apps.example.com A 203.0.113.7
+○ Waiting for DNS
+○ Waiting for https://apps.example.com
+○ Pinned the SSH key SHA256:...
+○ Waiting for the admin
+✓ apps.example.com is ready: https://apps.example.com
+  Claim the admin (single use, 24 hours): https://apps.example.com/claim/...
+○ package.json#kit.host is apps.example.com
+~~~
+
+With `--json`, the result is
+`{ host, provider, state, release, address, dns, admin, claim, project }`,
+where `state` is `ready` or `waiting_dns`, `address` is the Droplet's IPv4
+address and `dns` the two records as `{ type, name, value }`.
+
+`kit host delete` deletes, by the IDs the directory records, the Droplet, the
+SSH key and the image (unless another host this machine recorded uses it),
+taking one that is already gone as deleted, and then removes the directory. A
+failure keeps the directory, so running it again finishes the job.
+
+Known limits, stated by DigitalOcean for custom images: they list cloud-init
+or an equivalent agent as a requirement, which the HostImage does not have (its
+own first boot reads the metadata service, and earlier HostImages booted as
+Droplets), and a Droplet from a custom image has no IPv6. That a Droplet reaches its own
+public name, which its first certificate waits for, is not yet verified on
+DigitalOcean.
+
+### Codes
 
 | Code | When |
 |---|---|
-| `provider_unknown` | No `--provider`, or one other than `local` |
-| `name_invalid` | `--name` is not a full host name ending in `.localhost` |
+| `usage` | `--region` with the local provider, a `--region` that is not a region slug, or another region than the host's |
+| `provider_unknown` | No `--provider`, or one other than `local` or `digitalocean` |
+| `name_invalid` | `--name` is not a full host name ending in `.localhost` (local), or is not a public host name (DigitalOcean) |
+| `provider_cli_missing` | DigitalOcean: `doctl` or the OpenSSH client is not on PATH |
+| `provider_auth` | DigitalOcean: doctl has no token, or DigitalOcean refuses it; the next step is `doctl auth init` |
 | `local_unsupported` | Not Linux x86_64, no usable `/dev/kvm`, or no OpenSSH client |
 | `qemu_missing` | `qemu-system-x86_64`, `qemu-img` or `bzip2` is not on PATH |
 | `privileged_ports` | Port 80 or 443 of loopback needs root, or is in use |
 | `local_host_exists` | Another local host exists; the next step deletes it |
-| `provider_failed` | The release could not be downloaded |
+| `provider_failed` | The release could not be downloaded, a doctl command failed, or DigitalOcean could not import the image |
 | `image_unverified` | No pinned key, a signature or checksum that does not verify, or an image that does not decompress |
-| `host_unreachable` | QEMU did not start, stopped, or first boot or the admin install failed; its console is `serial.log` in the host's directory |
-| `host_timeout` | The host did not serve its name over HTTPS within 10 minutes; running the command again keeps waiting |
+| `host_unreachable` | QEMU did not start, stopped, or first boot or the admin install failed (its console is `serial.log` in the host's directory); or the Droplet is gone or not active |
+| `host_timeout` | The image import, the Droplet or the host's HTTPS took longer than its bound; running the command again keeps waiting |
 | `host_key_untrusted` | The SSH key does not match the one the host lists over HTTPS |
 | `host_unknown` | `kit host delete` names no host, or one `kit host create` did not make |
 | `internal` | `ssh-keygen` could not make the host's SSH key, or QEMU did not stop on `kit host delete` |
@@ -193,14 +289,15 @@ absolute path. The command picks the transport from what is there:
 
 | File | Holds | Mode |
 |---|---|---|
-| `host.json` | `{ "ssh": { "address", "port", "identity" } }`: the host's SSH address (a name or IPv4 address), port and the absolute path of the operator's SSH private key; a local host adds `provider` and `release` | 0600, yours |
+| `host.json` | `{ "ssh": { "address", "port", "identity" } }`: the host's SSH address (a name or IPv4 address), port and the absolute path of the operator's SSH private key; a host `kit host create` made adds `provider` and `release`, and a DigitalOcean one its `region` and the IDs of its SSH key, image and Droplet | 0600, yours |
 | `known_hosts` | The host's SSH key, in OpenSSH form, under that address and port (`[127.0.0.1]:2222` for a port other than 22) | yours, not writable by others |
 | `tokens/<app>` | An App-scoped deployment token, as its only line | 0600, yours |
 
-A local host's directory, mode 0700, also holds its SSH key pair
-(`id_ed25519`, the identity `host.json` names), the disk overlay
-(`disk.qcow2`), QEMU's `qemu.pid`, the console log `serial.log` and the ACME
-responder's `acme/`. `kit host delete` removes all of it.
+The directory of a host `kit host create` made, mode 0700, also holds its SSH
+key pair (`id_ed25519`, the identity `host.json` names) and, for a local host,
+the disk overlay (`disk.qcow2`), QEMU's `qemu.pid`, the console log
+`serial.log` and the ACME responder's `acme/`. `kit host delete` removes all
+of it.
 
 When `host.json` records SSH access, the deploy goes over SSH as `ajo-ops`
 with only that identity and no SSH configuration file, trusting only the

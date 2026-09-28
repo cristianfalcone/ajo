@@ -4,11 +4,10 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { connect, createServer, type AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Readable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { directory } from '../src/host/acme.ts'
-import { claim, create, pin, record, remove } from '../src/host/local.ts'
+import { create, record, remove } from '../src/host/local.ts'
 
 /** This machine's /dev/kvm and ports decide nothing here: `kvm` says whether KVM is usable, `listen` fails a bind with a code, or binds anything when `free`. */
 const machine = vi.hoisted(() => ({ kvm: true, listen: undefined as string | undefined }))
@@ -43,27 +42,6 @@ vi.mock('node:net', async importOriginal => {
 	}
 })
 
-/** The host's HTTPS answers: `answer` for every request (none: it does not answer); `requests` holds each request's options. */
-const web = vi.hoisted(() => ({ answer: undefined as { status: number; body: string } | undefined, requests: [] as any[] }))
-vi.mock('node:https', async importOriginal => {
-	const original = await importOriginal<typeof import('node:https')>()
-	return {
-		...original,
-		get: (options: object, callback: (response: Readable) => void) => {
-			web.requests.push(options)
-			const request = Object.assign(new EventEmitter(), { destroy() {} })
-			setImmediate(() => {
-				if (!web.answer) return request.emit('error', Object.assign(new Error('ECONNREFUSED'), { code: 'ECONNREFUSED' }))
-				const response = Object.assign(new Readable({ read() {} }), { statusCode: web.answer.status, complete: true })
-				callback(response)
-				response.push(web.answer.body)
-				response.push(null)
-			})
-			return request
-		},
-	}
-})
-
 const host = 'notes.localhost'
 let root: string
 let hosts: string
@@ -76,13 +54,6 @@ function tools(...names: string[]) {
 	for (const name of names) writeFileSync(join(bin, name), '#!/bin/sh\nexit 1\n', { mode: 0o755 })
 }
 const all = ['qemu-system-x86_64', 'qemu-img', 'bzip2', 'ssh', 'ssh-keygen', 'ssh-keyscan']
-
-/** Puts `tool` on PATH: it records its arguments, one per line, in `<tool>.args` beside it, prints `output` and exits with `status`. */
-function fake(tool: string, output: string, status = 0) {
-	const file = join(bin, tool)
-	writeFileSync(file, `#!/bin/sh\nprintf '%s\\n' "$@" > '${file}.args'\nprintf '%s' '${output}'\nexit ${status}\n`, { mode: 0o755 })
-	return () => existsSync(file + '.args') ? readFileSync(file + '.args', 'utf8').split('\n').slice(0, -1) : undefined
-}
 
 /** Writes a local host record for `name`, as kit host create does. */
 function local(name: string, extra: object = {}) {
@@ -105,7 +76,6 @@ beforeEach(() => {
 	vi.stubEnv('XDG_CACHE_HOME', join(root, 'cache'))
 	vi.stubEnv('PATH', bin)
 	Object.assign(machine, { kvm: true, listen: undefined })
-	Object.assign(web, { answer: undefined, requests: [] })
 })
 afterEach(() => {
 	vi.unstubAllEnvs()
@@ -186,96 +156,6 @@ describe('remove', () => {
 		expect(other.exitCode).toBeNull()
 		expect(other.kill()).toBe(true)
 		expect(existsSync(dir)).toBe(false)
-	})
-})
-
-describe('pin', () => {
-	const key = '[127.0.0.1]:2222 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA'
-	const fingerprint = 'SHA256:' + 'k'.repeat(43)
-	const listed = `ssh-ed25519 ${fingerprint}\n`
-
-	it('pins the key the SSH port presents when it has the fingerprint the host lists over HTTPS', () => {
-		const dir = local(host)
-		const scanned = fake('ssh-keyscan', key + '\n')
-		fake('ssh-keygen', `256 ${fingerprint} no comment (ED25519)\n`)
-		expect(pin(host, listed, 2222, join(dir, 'known_hosts'))).toBe(fingerprint)
-		expect(scanned()).toEqual(['-p', '2222', '-t', 'ed25519', '127.0.0.1'])
-		expect(readFileSync(join(dir, 'known_hosts'), 'utf8')).toBe(key + '\n')
-	})
-
-	it('refuses a key with another fingerprint and writes nothing', () => {
-		const dir = local(host)
-		fake('ssh-keyscan', key + '\n')
-		fake('ssh-keygen', `256 SHA256:${'m'.repeat(43)} no comment (ED25519)\n`)
-		expect(() => pin(host, listed, 2222, join(dir, 'known_hosts'))).toThrow(expect.objectContaining({ code: 'host_key_untrusted', message: expect.stringContaining('is not the one') }))
-		expect(existsSync(join(dir, 'known_hosts'))).toBe(false)
-	})
-
-	it('waits while the port presents no key', () => {
-		const dir = local(host)
-		fake('ssh-keyscan', '', 1)
-		fake('ssh-keygen', `256 ${fingerprint} no comment (ED25519)\n`)
-		expect(pin(host, listed, 2222, join(dir, 'known_hosts'))).toBeUndefined()
-		expect(existsSync(join(dir, 'known_hosts'))).toBe(false)
-	})
-
-	it('refuses a list that is not exactly one ed25519 fingerprint, before scanning', () => {
-		const dir = local(host)
-		const scanned = fake('ssh-keyscan', key + '\n')
-		fake('ssh-keygen', `256 ${fingerprint} no comment (ED25519)\n`)
-		for (const bad of ['', listed + listed, `ssh-rsa ${fingerprint}\n`, `ssh-ed25519 ${fingerprint}`, `ssh-ed25519 SHA256:${'k'.repeat(42)}\n`, `ssh-ed25519 ${fingerprint} x\n`]) {
-			expect(() => pin(host, bad, 2222, join(dir, 'known_hosts'))).toThrow(expect.objectContaining({ code: 'host_key_untrusted', message: expect.stringContaining('does not list one SSH key') }))
-		}
-		expect(scanned()).toBeUndefined()
-		expect(existsSync(join(dir, 'known_hosts'))).toBe(false)
-	})
-})
-
-describe('claim', () => {
-	const path = '/claim/ajoinv_0123456789abcdef'
-	const page = (invite: object | null) => ({ status: 200, body: JSON.stringify({ data: [{}, { invite }], head: {} }) })
-	const ssh = () => ({ address: '127.0.0.1' as const, port: 2222, identity: join(hosts, host, 'id_ed25519') })
-	const known = () => join(hosts, host, 'known_hosts')
-
-	it('reads the last invitation over SSH with no SSH configuration file, only the host identity and the pinned key', async () => {
-		local(host)
-		const args = fake('ssh', path + '\n')
-		web.answer = page({ role: 'owner', name: '' })
-		expect(await claim(host, ssh(), known(), 'pem')).toBe(`https://${host}${path}`)
-		expect(args()!.slice(0, 4)).toEqual(['-F', 'none', '-i', ssh().identity])
-		expect(args()).toEqual(expect.arrayContaining(['IdentitiesOnly=yes', `UserKnownHostsFile=${known()}`, 'GlobalKnownHostsFile=/dev/null', 'StrictHostKeyChecking=yes', 'ajo-ops@127.0.0.1']))
-		expect(web.requests).toEqual([expect.objectContaining({ host, path, ca: 'pem', headers: { accept: 'application/json' } })])
-	})
-
-	it('gives no link once the admin no longer presents the invitation: claimed or expired', async () => {
-		local(host)
-		fake('ssh', path + '\n')
-		web.answer = page(null)
-		expect(await claim(host, ssh(), known(), 'pem')).toBeNull()
-		web.answer = { status: 404, body: 'Not Found' }
-		expect(await claim(host, ssh(), known(), 'pem')).toBeNull()
-	})
-
-	it('gives no link when the log holds no invitation, or a line that is not a claim path', async () => {
-		local(host)
-		web.answer = page({ role: 'owner', name: '' })
-		for (const line of ['', '/claim/short', '/claim/ajoinv_0123456789abcdef/../../login', '/login', `${path} x`, `https://evil.example${path}`]) {
-			fake('ssh', line + '\n')
-			expect(await claim(host, ssh(), known(), 'pem')).toBeNull()
-		}
-		expect(web.requests).toEqual([])
-	})
-
-	it('waits while SSH or the admin does not answer', async () => {
-		local(host)
-		fake('ssh', '', 255)
-		web.answer = page({ role: 'owner', name: '' })
-		expect(await claim(host, ssh(), known(), 'pem')).toBeUndefined()
-		fake('ssh', path + '\n')
-		web.answer = undefined
-		expect(await claim(host, ssh(), known(), 'pem')).toBeUndefined()
-		web.answer = { status: 502, body: 'Bad Gateway' }
-		expect(await claim(host, ssh(), known(), 'pem')).toBeUndefined()
 	})
 })
 
