@@ -94,15 +94,11 @@ describes; it does not assemble the admin's internal staging directories.
 
 ## Configure the admin
 
-The admin OCI declares NODE_ENV=production and AJO_DATA=/ajo/data. Before
-launching it, the operator must provide a mode-0600 environment file owned by
-ajo-ops at /var/lib/ajo-env/admin.env with the host-specific APP_URL and APP_SECRET.
-Rootless Podman reads this file as ajo-ops.
-
-APP_URL must be the host's public HTTPS origin, `https://<host name>`, for
-example https://panel.example.com.
-Generate and store APP_SECRET securely. Do not put credentials in an OCI image,
-repository, command transcript or public state projection.
+The admin OCI declares NODE_ENV=production and AJO_DATA=/ajo/data, and the
+host supplies the rest: launch sets APP_URL to the host's public HTTPS origin,
+`https://<host name>`, and the deployment writes APP_SECRET, as for every App
+(see [Deploy other Apps](#deploy-other-apps)). Do not put credentials in an OCI
+image, repository, command transcript or public state projection.
 
 Deploy the prepared admin archive with the operations capability:
 
@@ -125,8 +121,9 @@ ajo-ops over SSH. Under the deployment lock, stop the admin, move its database
 aside within its data leaf (it is kept, not deleted) and resume it. The
 bootstrap then logs a fresh claim URL, and the block prints the first one
 logged after the resume. It pauses a second after the stop, so no line from an
-earlier start shares the second its log filter begins at. It assumes admin.env
-sets no DATABASE_PATH, so the database is database.sqlite in the data leaf:
+earlier start shares the second its log filter begins at. It assumes the
+admin's environment file, /var/lib/ajo-env/admin.env, sets no DATABASE_PATH,
+so the database is database.sqlite in the data leaf:
 
 ~~~sh
 sh -ec '
@@ -190,6 +187,14 @@ the host serves for it: the generated address or a verified custom domain,
 without a path or trailing slash. Any other value is refused before replacement
 with `app_url_not_served`; remove it or verify the domain first. Without
 `APP_URL`, launch uses the generated address.
+
+When the App's environment file, `/var/lib/ajo-env/<app>.env` (mode 0600,
+owned by ajo-ops), has no `APP_SECRET`, the deployment writes a random one
+there (32 bytes as hexadecimal) when it replaces the App, creating the file if
+needed. A deployment that stops earlier leaves the file as it was, a rollback
+removes the line with the rest of the candidate configuration, and later
+deployments keep it. Replace it through Secrets or over SSH; replacing it can
+invalidate prior signed links and proofs.
 
 Every launch labels its container with the configuration revision it runs. The
 host refuses to replace or reconfigure a container without that label, and it

@@ -142,7 +142,10 @@ drive the operator's terminal.
 Global host operations require global authorization; a team owning an App
 named host must not gain authority over the host.
 
-Keep App secrets in host-owned environment files. Keep backup keys and OAuth
+Keep App secrets in host-owned environment files. A deployment writes a
+random APP_SECRET there when the App has none, as the operator, from
+/dev/urandom, into its mode-0600 file; the value never enters an argument,
+journal, receipt or projection. Keep backup keys and OAuth
 material under the private backup mount. Shared projections must contain
 status, not credentials, private keys, device-flow codes or bootstrap invites.
 

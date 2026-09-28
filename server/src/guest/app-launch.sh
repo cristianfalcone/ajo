@@ -65,8 +65,9 @@ fi
 # An App's secrets arrive as an env file the HOST owns: /var/lib/ajo-env/
 # <app>.env, mode 0600, written through a private host transaction or SSH — never
 # baked into an image, never crossing the typed channel or a projection.
-# Absent is the normal case (most Apps need none); present but wrong-shaped
-# is refusal, never a launch running without the secrets it was given.
+# A deployment writes it with a generated APP_SECRET when it has none
+# (app-env). Present but wrong-shaped is refusal, never a launch running
+# without the secrets it was given.
 env_file=/var/lib/ajo-env/$app.env
 env_flag=
 if [ -e "$env_file" ] || [ -L "$env_file" ]; then

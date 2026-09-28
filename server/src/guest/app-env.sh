@@ -39,8 +39,9 @@ env_private() {
 		[ "$(stat -c %s "$1")" -le 65536 ]
 }
 
+# env_random <bytes>: that many random bytes as lowercase hex.
 env_random() {
-	env_bytes=$(od -An -N16 -tx1 /dev/urandom) || return 1
+	env_bytes=$(od -An -N"$1" -tx1 /dev/urandom) || return 1
 	printf '%s' "$env_bytes" | tr -d ' \n'
 }
 
@@ -129,7 +130,7 @@ env_current() {
 			return
 		fi
 	fi
-	env_revision_new=$(env_random) || return 1
+	env_revision_new=$(env_random 16) || return 1
 	env_state "$env_work/current.env" "$env_revision_new" "$env_present" "$env_work/current.json" &&
 		env_atomic "$env_work/current.json" "$env_metadata" 0600
 }
@@ -251,9 +252,10 @@ SWEEP
 
 # env_prepare <id> <app> <config|deploy>: snapshot the configuration a
 # rollback restores and the candidate to install. A config request is
-# validated whole here, and its deadline becomes env_deadline. The candidate's
-# APP_URL must be exactly an origin of the App's current manifest: the status
-# is 2 when it is not.
+# validated whole here, and its deadline becomes env_deadline; a deployment's
+# candidate is the live file with an APP_SECRET. The candidate's APP_URL must
+# be exactly an origin of the App's current manifest: the status is 2 when it
+# is not. Nothing here writes the live file.
 env_prepare() {
 	env_at "$2" "$1"
 	mkdir -m 0700 "$env_work" && env_current && env_prior || return 1
@@ -313,41 +315,73 @@ COPY
 			jq -jr '.[] | .name + "=" + .value + "\n"' "$env_work/candidate.values" > "$env_work/candidate.env" 2>/dev/null &&
 			[ "$(stat -c %s "$env_work/candidate.env")" -le 65536 ] &&
 			env_parse "$env_work/candidate.env" "$env_work/validated.values" || return 1
-		env_revision_new=$(env_random) &&
+		env_revision_new=$(env_random 16) &&
 			env_state "$env_work/candidate.env" "$env_revision_new" true "$env_work/candidate.json" &&
 			env_deadline=$(jq -r .deadline "$env_work/canonical.json") || return 1
 	else
-		cp "$env_work/current.env" "$env_work/candidate.env" && cp "$env_work/current.json" "$env_work/candidate.json" &&
-			cp "$env_work/current.values" "$env_work/candidate.values" || return 1
+		env_secret || return 1
 	fi
-	for env_path in "$env_work"/*; do sync -f "$env_path" || return 1; done
-	sync -f "$env_work" && sync -f "$env_snapshots" || return 1
 	env_served=0
 	jq -e --slurpfile manifest "$env_origins/$2/origins.json" \
 		'map(select(.name == "APP_URL") | .value) - $manifest[0].origins == []' \
 		"$env_work/candidate.values" >/dev/null 2>&1 || env_served=$?
 	case $env_served in 0) ;; 1) return 2 ;; *) return 1 ;; esac
+	for env_path in "$env_work"/*; do sync -f "$env_path" || return 1; done
+	sync -f "$env_work" && sync -f "$env_snapshots"
+}
+
+# A deployment's candidate is the live file, with a random APP_SECRET
+# appended when it has none, within the bounds a config request enforces.
+# Only the candidate holds the new line until env_install writes it, so a
+# deployment that stops before replacement leaves the file as it was, and a
+# rollback restores the file without it.
+env_secret() {
+	env_found=0
+	jq -e 'any(.[]; .name == "APP_SECRET")' "$env_work/current.values" >/dev/null 2>&1 || env_found=$?
+	case $env_found in
+		0)
+			cp "$env_work/current.env" "$env_work/candidate.env" && cp "$env_work/current.json" "$env_work/candidate.json" &&
+				cp "$env_work/current.values" "$env_work/candidate.values"
+			return
+			;;
+		1) ;;
+		*) return 1 ;;
+	esac
+	env_last=$(tail -c 1 "$env_work/current.env") && env_value=$(env_random 32) || return 1
+	cp "$env_work/current.env" "$env_work/candidate.env" || return 1
+	[ -z "$env_last" ] || printf '\n' >> "$env_work/candidate.env" || return 1
+	printf 'APP_SECRET=%s\n' "$env_value" >> "$env_work/candidate.env" &&
+		[ "$(stat -c %s "$env_work/candidate.env")" -le 65536 ] &&
+		env_parse "$env_work/candidate.env" "$env_work/candidate.values" || return 1
+	env_revision_new=$(env_random 16) &&
+		env_state "$env_work/candidate.env" "$env_revision_new" true "$env_work/candidate.json"
 }
 
 # env_check <id> <app> <config|deploy>: the live file is still what the
 # replacement expects to find.
 env_check() {
 	env_at "$2" "$1"
-	case $3 in config) env_matches before ;; *) env_matches candidate ;; esac
+	case $3 in config) env_matches before ;; *) env_matches current ;; esac
 }
 
-# env_install <id> <app> <config|deploy>: a config writes its candidate; a
-# deploy runs the live file as it is.
+# env_install <id> <app> <config|deploy>: write the candidate. A deploy's
+# candidate differs from the live file only by a generated APP_SECRET, and an
+# unchanged file is left as it is.
 env_install() {
 	env_at "$2" "$1"
-	case $3 in config) env_matches before && env_apply candidate ;; *) env_matches candidate ;; esac
+	case $3 in
+		config) env_matches before && env_apply candidate ;;
+		*) env_matches current && { env_matches candidate || env_apply candidate; } ;;
+	esac
 }
 
-# An out-of-band SSH edit is not an undo target. Preserve the journal and
-# require the operator to reconcile it instead of erasing new bytes.
+# Only a file this request knows (its snapshot, the file prepare read or its
+# candidate) is replaced. An out-of-band SSH edit is not an undo target.
+# Preserve the journal and require the operator to reconcile it instead of
+# erasing new bytes.
 env_restore() {
 	env_at "$2" "$1"
-	{ env_matches before || env_matches candidate; } && env_apply before
+	{ env_matches before || env_matches current || env_matches candidate; } && env_apply before
 }
 
 env_verify() { env_at "$2" "$1"; env_running candidate; }

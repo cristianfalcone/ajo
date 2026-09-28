@@ -249,8 +249,8 @@ adapter lets tests run without pretending that Node is a production runtime.
 ## Deploy and configure
 
 Use the [.oci/admin](../../.oci/admin) context with the compiled App.
-[Operations](../../docs/operations.md) describes staging, the required
-environment file and deployment with --ops.
+[Operations](../../docs/operations.md) describes staging and deployment with
+--ops.
 
 The engine requires production mode, APP_URL, APP_SECRET and its data root.
 In development, kit dev loads APP_URL and the other settings from `.env`.

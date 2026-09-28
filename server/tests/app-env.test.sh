@@ -78,7 +78,8 @@ HELPER
 	view=$world/var/lib/ajo-ops/config/views/demo.json
 	request=$world/var/lib/ajo-ops/config/requests/$ID.json
 	staged=$world/var/lib/ajo-ops/deploy/env/$ID
-	printf '# exact prior bytes\nAPP_URL=https://demo.example\nKEEP=before=literal\nREMOVE=obsolete\n' > "$env"
+	printf '# exact prior bytes\nAPP_URL=https://demo.example\n%s=fixture-value-%032d\nKEEP=before=literal\nREMOVE=obsolete\n' \
+		APP_SECRET 0 > "$env"
 	# The origin manifest app-domain keeps for the App: its generated address
 	# and a verified alias that the fixture's APP_URL names.
 	origins=$world/var/lib/ajo-origins/demo/origins.json
@@ -242,9 +243,13 @@ new_case absent
 rm "$env"
 invoke prepare "$ID" demo deploy
 success 'absent deployment configuration rejected'
+[ ! -e "$env" ] || fail 'preparing a first deployment wrote the file'
+invoke check "$ID" demo deploy
+success 'absent candidate failed the precheck'
 invoke install "$ID" demo deploy
 success 'absent candidate install failed'
-[ ! -e "$env" ] || fail 'absence became an empty file'
+grep -Eqx 'APP_SECRET=[0-9a-f]{64}' "$env" && [ "$(wc -l < "$env")" = 1 ] ||
+	fail 'a first deployment did not get exactly a generated APP_SECRET'
 invoke restore "$ID" demo
 success 'absent snapshot restore failed'
 [ ! -e "$env" ] || fail 'absence was not restored'
@@ -255,6 +260,114 @@ invoke install "$ID" demo config; success 'new configuration install failed'
 [ -f "$env" ] || fail 'candidate file absent'
 invoke restore "$ID" demo; success 'new configuration rollback failed'
 [ ! -e "$env" ] || fail 'new configuration rollback did not restore absence'
+
+# A deployment whose file has no APP_SECRET gets a random one in its candidate:
+# prepare leaves the live file alone, install appends the line, the other
+# bytes stay as they were, a rollback restores the file without it and the
+# next deployment keeps it.
+secret_case() {
+	new_case "$1"
+	sed '/^APP_SECRET=/d' "$env" > "$world/edited.env"
+	cat "$world/edited.env" > "$env"
+}
+generated() {
+	grep -Eqx 'APP_SECRET=[0-9a-f]{64}' "$1" && [ "$(grep -c '^APP_SECRET=' "$1")" = 1 ] ||
+		fail "$2: the file does not hold one generated APP_SECRET"
+	[ "$(stat -c %a "$1")" = 600 ] || fail "$2: the file is not mode 0600"
+	secret=$(sed -n 's/^APP_SECRET=//p' "$1")
+	! grep -Fq "$secret" "$world/out" "$world/err" || fail "$2: the generated value reached diagnostics"
+}
+secret_case secret
+invoke project demo; invoke revision demo; cp "$world/out" "$world/label"; : > "$world/container"
+cp "$world/out" "$world/before-label"
+cp "$metadata" "$world/before-record"
+invoke prepare "$ID" demo deploy
+success 'a deployment without APP_SECRET was refused'
+{ cmp -s "$env" "$world/edited.env" && cmp -s "$metadata" "$world/before-record"; } ||
+	fail 'preparing a deployment changed the live file or its record'
+generated "$staged/candidate.env" 'candidate'
+head -n "$(wc -l < "$world/edited.env")" "$staged/candidate.env" | cmp -s - "$world/edited.env" || fail 'the other lines changed'
+cmp -s "$staged/before.env" "$world/edited.env" || fail 'the rollback snapshot holds the generated secret'
+invoke check "$ID" demo deploy; success 'the generated candidate failed the precheck'
+invoke install "$ID" demo deploy; success 'the generated candidate failed to install'
+generated "$env" 'deployment'
+cmp -s "$env" "$staged/candidate.env" || fail 'install did not write the generated candidate'
+cp "$env" "$world/generated.env"
+invoke revision demo; success 'the generated revision is unreadable'
+cmp -s "$world/out" "$world/before-label" && fail 'the generated secret kept the previous revision'
+cp "$world/out" "$world/label"
+invoke verify "$ID" demo; success 'the generated candidate did not verify'
+invoke restore "$ID" demo; success 'the generated candidate did not roll back'
+cmp -s "$env" "$world/edited.env" || fail 'rollback kept the generated secret'
+cp "$world/before-label" "$world/label"
+invoke restored "$ID" demo; success 'the restored file does not match the previous label'
+invoke discard "$ID" demo; success 'generated snapshot cleanup failed'
+invoke prepare "$ID" demo deploy; success 'the repeated deployment was refused'
+invoke install "$ID" demo deploy; success 'the repeated candidate failed to install'
+generated "$env" 'repeated deployment'
+cp "$env" "$world/generated.env"
+invoke revision demo; cp "$world/out" "$world/label"
+invoke verify "$ID" demo; success 'the repeated candidate did not verify'
+invoke applied "$ID" demo; success 'the repeated candidate was not applied'
+invoke discard "$ID" demo; success 'applied snapshot cleanup failed'
+invoke prepare "$ID" demo deploy; success 'a deployment with its generated secret was refused'
+invoke install "$ID" demo deploy; success 'a deployment with its generated secret failed to install'
+cmp -s "$env" "$world/generated.env" || fail 'a present APP_SECRET was replaced'
+# A deployment that stops before replacement leaves the file and its record
+# exactly as they were, whether it was present or absent.
+secret_case secret-discard
+invoke project demo; cp "$metadata" "$world/before-record"
+invoke prepare "$ID" demo deploy; success 'a deployment without APP_SECRET was refused'
+invoke discard "$ID" demo; success 'unreplaced snapshot cleanup failed'
+{ cmp -s "$env" "$world/edited.env" && cmp -s "$metadata" "$world/before-record"; } ||
+	fail 'a deployment stopped before replacement changed the file or its record'
+rm "$env"
+invoke prepare "$ID" demo deploy; success 'a first deployment was refused'
+invoke discard "$ID" demo; success 'unreplaced first snapshot cleanup failed'
+[ ! -e "$env" ] || fail 'a first deployment stopped before replacement left a file'
+# A rollback that finds the file as prepare read it restores the applied pair,
+# even when that file is an SSH edit the candidate extends.
+secret_case secret-prior
+invoke project demo; invoke revision demo; cp "$world/out" "$world/label"; : > "$world/container"
+invoke prepare "$ID" demo deploy; success 'the first deployment was refused'
+invoke install "$ID" demo deploy; success 'the first deployment failed to install'
+invoke revision demo; cp "$world/out" "$world/label"
+invoke verify "$ID" demo; success 'the first deployment did not verify'
+invoke applied "$ID" demo; success 'the first deployment was not applied'
+invoke discard "$ID" demo; success 'the first snapshot cleanup failed'
+cp "$env" "$world/applied.env"
+cat "$world/edited.env" > "$env"
+printf 'SSH_EDIT=desired\n' >> "$env"
+invoke prepare "$ID" demo deploy; success 'an SSH edit without APP_SECRET was refused'
+cmp -s "$staged/before.env" "$world/applied.env" || fail 'the rollback snapshot is not the applied file'
+invoke restore "$ID" demo; success 'an uninstalled candidate did not roll back'
+cmp -s "$env" "$world/applied.env" || fail 'rollback did not restore the applied file'
+secret_case secret-unterminated
+printf 'LAST=line' >> "$env"
+cp "$env" "$world/edited.env"
+invoke prepare "$ID" demo deploy
+success 'a file without a final newline was refused'
+generated "$staged/candidate.env" 'unterminated file'
+grep -Fxq 'LAST=line' "$staged/candidate.env" || fail 'the unterminated last line was joined'
+secret_case secret-config
+invoke project demo; changes; request
+rewrite '.set = [.set[0]]'
+invoke prepare "$ID" demo config; success 'a configuration without APP_SECRET was refused'
+invoke install "$ID" demo config; success 'a configuration without APP_SECRET failed to install'
+! grep -q '^APP_SECRET=' "$env" || fail 'a configuration generated APP_SECRET'
+secret_case secret-unserved
+printf 'APP_URL=https://other.example\n' > "$env"
+cp "$env" "$world/edited.env"
+invoke prepare "$ID" demo deploy
+[ "$status" -eq 2 ] || fail 'an unserved APP_URL was not refused'
+cmp -s "$env" "$world/edited.env" || fail 'a refused deployment wrote APP_SECRET'
+secret_case secret-full
+: > "$env"
+for key in $(seq 64); do printf 'KEY%s=x\n' "$key" >> "$env"; done
+cp "$env" "$world/edited.env"
+invoke prepare "$ID" demo deploy
+failure 'a sixty-fifth name was accepted'
+cmp -s "$env" "$world/edited.env" || fail 'a full file gained APP_SECRET'
 
 # An APP_URL is exactly one of the origins the host serves for the App;
 # otherwise preparation answers 2, which deployment names app_url_not_served,
