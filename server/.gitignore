@@ -4,7 +4,7 @@ ajo-*.qcow2.bz2
 ajo-*.raw
 ajo-*.vhd
 ajo-*.tar.gz
-ajo-digitalocean-*/
+hostimage-*/
 ajo-admin-*/
 
 # Test artifacts

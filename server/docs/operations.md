@@ -20,10 +20,15 @@ doas ./src/build.sh
 ./tests/smoke.sh <release-directory>
 ~~~
 
-The release contains image.qcow2.bz2, manifest.tsv, inputs.lock and their SHA-256
-checksums in checksums.sha256. Verify the checksums after transferring it. The
-manifest describes that build; it does not mean the artifact is signed by a
-supported release service.
+The build writes one release directory named by its release tag,
+`hostimage-<build identity prefix>`: image.raw.bz2 (a bzip2-compressed raw GPT
+disk), admin.oci, manifest.tsv, inputs.lock and checksums.sha256. The manifest
+names the tag, the host-operation contract the image provides
+(`host_contract`) and the one its admin requires (`admin_contract`).
+checksums.sha256 names each asset `<tag>/<asset>`, so check it from the
+directory's parent: `sha256sum -c <tag>/checksums.sha256`. A booted host
+records its tag and contract in `/usr/local/share/ajo/release.tsv`, which the
+Owner reads over SSH.
 
 Import the image as a DigitalOcean custom image and create a Droplet with:
 
@@ -55,8 +60,8 @@ shows as waiting for DNS rather than as a failing renewal. Once a name is
 served over HTTPS, port 80 redirects it there with 308; ACME challenges are
 never redirected, and a name without a certificate keeps serving over HTTP.
 Provider provisioning and DNS setup are manual; the product has no general
-provisioning command. Image import interfaces differ: decompress the qcow2 when
-an upload interface does not accept bzip2.
+provisioning command. Image import interfaces differ: decompress the raw image
+when an upload interface does not accept bzip2.
 
 Before the first SSH connection, verify the host-key fingerprint through the
 provider console or another trusted channel. A key obtained with ssh-keyscan
@@ -65,6 +70,37 @@ to known_hosts; deployment does not accept an unknown key for you.
 
 A required first-boot failure keeps access closed. Inspect console output and
 the boot result before retrying. Do not bypass the access gate.
+
+### Sign and publish a release
+
+[release.sh](../src/release.sh) signs checksums.sha256 with one
+`ssh-keygen -Y sign` in the `ajo-release` namespace, writing
+checksums.sha256.sig, and verifies it at once against the key
+[allowed_signers](../packages/ajo-kit-server/allowed_signers) pins for the
+principal `release@ajo.dev`. The key is a private key file, or a public key
+whose private half ssh-agent holds; it never enters the repository or the
+builder. Signing refuses a release whose checksums do not match or that is
+already signed, and removes a signature the pinned key does not verify.
+
+~~~sh
+./src/release.sh sign <release-directory> <signing-key>
+./src/release.sh verify <release-directory>
+~~~
+
+Both check that checksums.sha256 names exactly this directory's assets under
+its tag and that manifest.tsv names the same release; verify then checks the
+signature, then every checksum. Publishing is a manual step: sign prints the
+`gh release create` command that uploads the six files as a release named by
+the tag to the public artifacts repository, which holds only artifacts and
+their README. The repository needs one commit (the README) for gh to create
+the tag, and immutable releases enabled so published assets and tags cannot
+change. Each asset is then at
+`releases/download/<tag>/<asset>`, the path checksums.sha256 names after the
+tag.
+
+No release key is pinned yet: until allowed_signers holds its line, sign and
+verify refuse every release. The artifacts repository is not named yet either;
+`repository` in release.sh is a placeholder, and sign prints it.
 
 ## The shipped admin
 

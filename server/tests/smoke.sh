@@ -999,6 +999,26 @@ boot_clone() {
 	fi
 }
 
+# A clone is a copy-on-write overlay of the decompressed release image, so
+# every clone starts from the same raw disk bytes.
+clone_image() {
+	if ! qemu-img create -q -f qcow2 -F raw -b "$pristine_image" "$1"; then
+		die "cannot create $2 from the decompressed release image"
+	fi
+}
+
+# The host records the release it was built as, where the operator reads it
+# over SSH, and that record matches the release directory and its manifest.
+assert_release_recorded() {
+	release_record=$(guest_run 'cat /usr/local/share/ajo/release.tsv')
+	for release_line in "release$tab$release_tag" \
+		"host_contract$tab$release_host_contract"
+	do
+		printf '%s\n' "$release_record" | grep -Fqx -- "$release_line" ||
+			die "$1 does not record its release: $release_line"
+	done
+}
+
 # Runs while the guest is still up. Named rather than inlined so a fault boot can
 # leave it unset: a degraded host never starts nginx, and asserting HTTP against
 # one would hang for the full timeout and then blame the wrong thing.
@@ -1009,6 +1029,7 @@ assert_ingress_contract() {
 	assert_admin_answers "$ingress_label"
 
 	assert_owner_can_log_in "$ingress_label"
+	assert_release_recorded "$ingress_label"
 	assert_storage_floor "$ingress_label"
 	assert_project_quota "$ingress_label"
 	assert_restore_confined "$ingress_label"
@@ -1803,9 +1824,7 @@ run_fault_boot() {
 	fault_serial_log=$session_dir/$fault_slug.serial.log
 	fault_qemu_log=$session_dir/$fault_slug.qemu.log
 	fault_request_audit=$fault_serial_log.metadata-requests
-	if ! cp -- "$pristine_image" "$fault_image"; then
-		die "cannot create the pristine clone for $fault_label"
-	fi
+	clone_image "$fault_image" "the pristine clone for $fault_label"
 	AJO_IMDS_MODE=$fault_imds_mode
 	export AJO_IMDS_MODE
 	boot_clone \
@@ -1857,8 +1876,9 @@ then
 	die "cannot resolve release directory: $release_input"
 fi
 
-image_archive=$release_dir/image.qcow2.bz2
+image_archive=$release_dir/image.raw.bz2
 manifest=$release_dir/manifest.tsv
+release_tag=${release_dir##*/}
 if [ ! -f "$image_archive" ] || [ -L "$image_archive" ]; then
 	die "release image is missing or not a regular file: $image_archive"
 fi
@@ -1871,6 +1891,23 @@ tab=${tab%X}
 if ! grep -Fqx -- "host_contract_ready${tab}true" "$manifest"; then
 	die 'release manifest does not declare host_contract_ready true'
 fi
+if ! grep -Fqx -- "release${tab}$release_tag" "$manifest"; then
+	die "release manifest does not name the release directory: $release_tag"
+fi
+release_host_contract=$(
+	awk -F '\t' '
+		$1 == "host_contract" && NF == 2 && $2 ~ /^[1-9][0-9]*$/ {
+			value = $2
+			count++
+		}
+		END {
+			if (count == 1)
+				print value
+			else
+				exit 1
+		}
+	' "$manifest"
+) || die 'release manifest has no valid host contract'
 built_image_size_bytes=$(
 	awk -F '\t' '
 		$1 == "virtual_size_bytes" && NF == 2 &&
@@ -1888,8 +1925,17 @@ built_image_size_bytes=$(
 ) || die 'release manifest has no valid built virtual size'
 
 require_commands \
-	awk base64 bunzip2 cmp cp grep kill mktemp openssl php qemu-img qemu-system-x86_64 \
-	rm sleep sort ssh ssh-keygen stat tail timeout wget
+	awk base64 bunzip2 cp grep kill mktemp openssl php qemu-img qemu-system-x86_64 \
+	rm sha256sum sleep sort ssh ssh-keygen stat tail timeout wget
+
+# checksums.sha256 names each asset under the release tag, so it is checked
+# from the release directory's parent.
+if ! release_sums=$(CDPATH='' cd -- "${release_dir%/*}" &&
+	sha256sum -c "$release_tag/checksums.sha256" 2>&1)
+then
+	printf '%s\n' "$release_sums" >&2
+	die 'the release does not match its checksums'
+fi
 
 trap cleanup EXIT
 trap 'error "smoke test interrupted"; exit 1' HUP INT TERM
@@ -1925,7 +1971,7 @@ metadata_requests_union=$session_dir/metadata-requests-union
 : > "$metadata_requests_union" ||
 	die 'cannot initialize the metadata request union'
 
-pristine_image=$session_dir/pristine.qcow2
+pristine_image=$session_dir/pristine.raw
 clone_a_image=$session_dir/clone-a.qcow2
 clone_b_image=$session_dir/clone-b.qcow2
 clone_a_first_log=$session_dir/clone-a-first.serial.log
@@ -1943,15 +1989,8 @@ clone_c_second_qemu_log=$session_dir/clone-c-second.qemu.log
 if ! bunzip2 -c "$image_archive" > "$pristine_image"; then
 	die 'cannot decompress the release image'
 fi
-if ! cp -- "$pristine_image" "$clone_a_image"; then
-	die 'cannot create clone A from the decompressed release image'
-fi
-if ! cp -- "$pristine_image" "$clone_b_image"; then
-	die 'cannot create clone B from the decompressed release image'
-fi
-if ! cmp -s "$clone_a_image" "$clone_b_image"; then
-	die 'clone A and clone B are not byte-identical before boot'
-fi
+clone_image "$clone_a_image" 'clone A'
+clone_image "$clone_b_image" 'clone B'
 expanded_image_size_bytes=$((built_image_size_bytes * 2))
 if [ "$expanded_image_size_bytes" -le "$built_image_size_bytes" ]; then
 	die 'cannot derive a larger clone A container size'
@@ -2096,9 +2135,7 @@ fi
 
 # Power lost the moment first boot reports, before local.d installs the admin:
 # nothing may depend on the install having run, and the next boot installs it.
-if ! cp -- "$pristine_image" "$clone_c_image"; then
-	die 'cannot create clone C from the decompressed release image'
-fi
+clone_image "$clone_c_image" 'clone C'
 if ! qemu-img resize "$clone_c_image" "$expanded_image_size_bytes" \
 	> "$session_dir/clone-c-resize.log" 2>&1
 then

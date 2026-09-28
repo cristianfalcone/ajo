@@ -26,7 +26,7 @@ cloud changes.
 | Per-App secrets | Owner changes to an App's environment through the host's journaled replacement, with write-only values. Deployed on the project's public host. |
 | Custom App domains | Up to eight verified custom names per production App beside its generated address, each keeping its URL. Deployed on the project's public host with public DNS and TLS. |
 | Backup mechanisms | Local App archives, encrypted coordinator units, remote readback, generation retention, restore proofs and recovery-kit primitives. See [backup](../packages/backup/README.md). |
-| Release mechanisms | No signing mechanism: the builder's checksums and manifest are integrity data, not a signature. |
+| Release mechanisms | The build writes one release directory; [release.sh](../src/release.sh) signs its checksums with `ssh-keygen -Y` and verifies them against the pinned allowed_signers. No release key is pinned and nothing is published. See [operations](operations.md#sign-and-publish-a-release). |
 
 Do not reopen staging/previews, basic access control, alerting, the backup
 coordinator or retention as unimplemented features. Their remaining product and
@@ -38,7 +38,7 @@ operational gaps are narrower than their original design phases.
 | --- | --- | --- |
 | Deployment for external developers and CI | Partial | Revocable, scoped deployment tokens work end to end without the operator's SSH key; failed uploads/deployments cannot escape scope or report success. See the checkpoints below. |
 | Operational backup and recovery | Partial | A packaged coordinator is deployed with real Apps; a complete host-loss drill verifies data, identities and recovery from the off-host kit. Measure the protection window and restore time. See [backup completion](#backup-completion). |
-| Release for other operators | Planned | Signed HostImages published as releases (a simple `ssh-keygen -Y` signature), a durable signing identity and recovery procedure, and an independent consumer reproducing the supported install/deploy path. The shipped admin archive is not yet byte-reproducible from its commit, and the manifest's `admin_sha256` is its only link to that source: find the cause (kit's staged output or the writer's inputs; the CA bundle comes from the preparing machine's Node) and confirm that no path of the preparing machine enters the archive. |
+| Release for other operators | Partial | Signed HostImages published as releases from a named public artifacts repository with a pinned release key, a durable signing identity and recovery procedure, and an independent consumer reproducing the supported install/deploy path. The shipped admin archive is not yet byte-reproducible from its commit, and the manifest's `admin_sha256` is its only link to that source: find the cause (kit's staged output or the writer's inputs; the CA bundle comes from the preparing machine's Node) and confirm that no path of the preparing machine enters the archive. |
 | Host provisioning | Planned | A supported, repeatable path to import an image and provision a host; automate the currently manual provider/DNS steps only within an explicit scope. The first DigitalOcean host must confirm that a Droplet reaches its own public name: the host's first certificate waits for that self-probe, and it is unverified. |
 | Safe host replacement | Planned | Restore a candidate host, validate it, switch traffic safely and exercise rollback without losing or duplicating writes. Requires complete recovery evidence first. App image rollback does not roll back data or migrations. |
 | Unattended operation and degraded recovery | Partial | Observe a successful automatic TLS renewal on an authorized long-lived host; exercise recovery with a degraded host and console-only/no-network conditions. Initial issuance and local failure tests do not close these cases. |
@@ -86,7 +86,7 @@ completed for their tested scope. None of these replaces the deployed-system dri
 | --- | --- |
 | Hosted Git and server-side builds | A concrete workflow needs them. Preserve explicit deployment: pushing source alone must not deploy. Reassess the pinned, secret-free/offline App-build proposal when taking this work on. |
 | Additional provider support | A second concrete provider must demonstrate the same host contract before introducing a provider abstraction. |
-| Independent build verification | Another party builds or consumes an image. Define the reproducibility/equivalence check against the current manifest contract; do not assume byte-identical qcow2 packaging. |
+| Independent build verification | Another party builds or consumes an image. Define the reproducibility/equivalence check against the current manifest contract; do not assume a byte-identical compressed image. |
 | Development-platform matrix | A second development environment or external consumer needs support. Verify actual SSH behavior on Windows, macOS and Linux; do not infer support from one workstation. |
 | Durable App control store and reconciliation | Operating real Apps makes manual state management painful. Define the smallest required model; do not reinstate the old generic control-plane design automatically. |
 | Operator hardware-backed access and recovery | Revisit before storing irreplaceable data. Host SSH CA management becomes relevant with a third host or hosted Git. |

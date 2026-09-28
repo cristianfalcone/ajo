@@ -447,6 +447,8 @@ run_image_function() {
 		source_date_epoch=1234567890
 		# shellcheck disable=SC2034
 		admin_sha256=$admin_bytes_sha256
+		# shellcheck disable=SC2034
+		release_tag=hostimage-0123456789abcdef
 		"$image_function" "$@"
 	)
 }
@@ -548,6 +550,13 @@ cmp -s "$admin_bytes" "$guest_root/usr/local/share/ajo/admin.oci" ||
 	fail 'the image does not ship the captured admin archive'
 assert_mode "$guest_root/usr/local/share/ajo/admin.oci" 644
 assert_owner /usr/local/share/ajo/admin.oci 0:0
+# The host records its release tag and the contract it provides.
+printf 'release\thostimage-0123456789abcdef\nhost_contract\t1\n' \
+	> "$work/release.tsv"
+cmp -s "$work/release.tsv" "$guest_root/usr/local/share/ajo/release.tsv" ||
+	fail 'the image does not record its release'
+assert_mode "$guest_root/usr/local/share/ajo/release.tsv" 644
+assert_owner /usr/local/share/ajo/release.tsv 0:0
 assert_mode "$guest_root/etc/crontabs/ajo-ops" 600
 assert_mode "$guest_root/etc/doas.conf" 400
 assert_owner /etc/doas.conf 0:0
@@ -1405,3 +1414,48 @@ rm "$guest_root/etc/init.d/networking"
 expect_image_failure 'a missing networking service' \
 	'required OpenRC service is missing: /etc/init.d/networking' enable_services
 log 'sealed image failure paths passed'
+
+# The release directory is named by its tag and holds the image, the admin,
+# the manifest and the lock, with checksums naming each one <tag>/<asset>.
+release_parent=$work/releases
+mkdir "$release_parent"
+printf 'image\n' > "$work/work/image.raw.bz2"
+printf 'manifest\n' > "$work/work/manifest.tsv"
+cp "$admin_bytes" "$work/work/admin.oci"
+(
+	# shellcheck source=/dev/null
+	. "$root/src/lib.sh"
+	# shellcheck source=/dev/null
+	. "$image_library"
+	# shellcheck disable=SC2034
+	repo_root=$root
+	# shellcheck disable=SC2034
+	work_dir=$work/work
+	# shellcheck disable=SC2034
+	output_parent=$release_parent
+	# shellcheck disable=SC2034
+	output_parent_identity=$(path_identity "$release_parent")
+	release_tag=hostimage-0123456789abcdef
+	# shellcheck disable=SC2034
+	release_dir=$release_parent/$release_tag
+	stage_release
+	publish_release
+) > "$stdout_file" 2> "$stderr_file" ||
+	fail "release staging failed: $(cat "$stderr_file")"
+release=$release_parent/hostimage-0123456789abcdef
+[ "$(find "$release_parent" -mindepth 1 -maxdepth 1)" = "$release" ] ||
+	fail 'release staging left another entry beside the release'
+[ "$(cd "$release" && echo *)" = \
+	'admin.oci checksums.sha256 image.raw.bz2 inputs.lock manifest.tsv' ] ||
+	fail 'the release does not hold exactly its assets'
+awk '{ print $2 }' "$release/checksums.sha256" > "$work/release-names"
+printf 'hostimage-0123456789abcdef/%s\n' image.raw.bz2 admin.oci manifest.tsv \
+	inputs.lock | cmp -s - "$work/release-names" ||
+	fail 'the release checksums do not name its assets under its tag'
+(cd "$release_parent" && sha256sum -c hostimage-0123456789abcdef/checksums.sha256) \
+	> /dev/null 2>&1 || fail 'the release checksums do not verify from its parent'
+for asset in admin.oci checksums.sha256 image.raw.bz2 inputs.lock manifest.tsv; do
+	assert_mode "$release/$asset" 644
+done
+assert_mode "$release" 755
+log 'release directory passed'

@@ -12,6 +12,7 @@ artifacts run under ajo-engine in rootless containers.
 | [src/image.sh](../src/image.sh) | Private build phases and namespaces |
 | [src/lib.sh](../src/lib.sh) | Shared build helpers: messages, hashes, builder tools, APK inventory |
 | [src/inputs.sh](../src/inputs.sh) | Signed inputs, package lock, cache verification and root materialization |
+| [src/release.sh](../src/release.sh) | Release signature and verification |
 | [src/providers/digitalocean.sh](../src/providers/digitalocean.sh) | Image assembly, install tables and root inspection |
 | [src/guest](../src/guest) | Installed host programs and configuration |
 | [src/measure.sh](../src/measure.sh) | Read-only host measurements |
@@ -39,8 +40,9 @@ a regular file. Beside them it copies the admin archive
 with the SHA-256 recorded for it. Everything else runs from that copy: image.sh
 checks the builder, enters private mount and network namespaces, hashes the
 builder packages and tools, verifies the input cache, assembles the root,
-inspects it and publishes a release directory. The build identity binds the commit, its
-tree, the admin archive's SHA-256 and the builder identity.
+inspects it and publishes a release directory named by its tag. The build
+identity binds the commit, its tree, the admin archive's SHA-256 and the
+builder identity.
 
 The guest is installed from two tables in the builder, one of directories and
 one of src/guest files, each with its mode and owner. Every destination refuses

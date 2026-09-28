@@ -165,8 +165,10 @@ a private work directory removed on exit.
 Guest programs are real shell files and are linted individually. Build tests
 check that the image takes exactly the committed src, refuses a committed
 symlink and installs every src/guest file. Input tests run the real lock, cache
-and toolchain checks. A new guest file gets its row in the install table of
-[digitalocean.sh](../src/providers/digitalocean.sh).
+and toolchain checks. Release tests sign a release directory with a throwaway
+key and refuse changed data, another namespace, an unpinned key and checksums
+that name another directory. A new guest file gets its row in the install
+table of [digitalocean.sh](../src/providers/digitalocean.sh).
 
 ~~~sh
 ./check.sh
@@ -180,10 +182,11 @@ and build its HEAD commit. For pre-commit testing, commit the candidate in a
 disposable checkout: the manifest then names that commit, not a published
 project commit.
 
-The smoke harness covers independent host identities, reboot persistence,
-filesystem growth, ingress, the admin install (also after a boot cut off
-before it) and failure paths. It is intentionally separate
-from the shell gate. A QEMU result is not live-provider evidence.
+The smoke harness checks the release's checksums, boots copy-on-write
+overlays of its raw image and covers the recorded release, independent host
+identities, reboot persistence, filesystem growth, ingress, the admin install
+(also after a boot cut off before it) and failure paths. It is intentionally
+separate from the shell gate. A QEMU result is not live-provider evidence.
 
 ## Change discipline
 

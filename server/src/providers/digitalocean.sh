@@ -10,6 +10,9 @@ PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export LC_ALL PATH
 
 IMAGE_SIZE_BYTES=2147483648
+# The host-operation protocol (requests, receipts, journals) this image
+# provides. Raise it when a change needs an admin built for the new protocol.
+HOST_CONTRACT=1
 BUSYBOX=/bin/busybox
 
 work_dir=
@@ -288,7 +291,7 @@ cleanup() {
 		retained=true
 	fi
 	if [ -n "$stage_dir" ] && ! remove_owned_directory \
-		"$stage_dir" "$stage_identity" "$output_parent/.ajo-digitalocean."
+		"$stage_dir" "$stage_identity" "$output_parent/.hostimage."
 	then
 		retained=true
 	fi
@@ -417,7 +420,8 @@ EOF
 			sha256sum
 	) || die 'cannot derive build identity'
 	build_identity=${build_identity%% *}
-	release_dir=$output_parent/ajo-digitalocean-$(printf '%.16s' "$build_identity")
+	release_tag=hostimage-$(printf '%.16s' "$build_identity")
+	release_dir=$output_parent/$release_tag
 }
 
 uuid_from_label() {
@@ -448,11 +452,9 @@ prepare_private_cache() {
 }
 
 connect_image() {
-	image_path=$work_dir/image.qcow2
-	qemu-img create -q -f qcow2 \
-		-o compat=1.1,lazy_refcounts=off,cluster_size=65536 \
-		"$image_path" "$IMAGE_SIZE_BYTES" ||
-		die 'cannot create the private qcow2 image'
+	image_path=$work_dir/image.raw
+	qemu-img create -q -f raw "$image_path" "$IMAGE_SIZE_BYTES" ||
+		die 'cannot create the private raw image'
 
 	for candidate in /dev/nbd[0-9]*; do
 		[ -b "$candidate" ] || continue
@@ -470,7 +472,7 @@ connect_image() {
 			--fork \
 			--pid-file="$pid_file" \
 			--connect="$candidate" \
-			--format=qcow2 \
+			--format=raw \
 			--cache=writeback \
 			"$image_path" > "$claim_log" 2>&1
 		then
@@ -928,6 +930,11 @@ configure_guest() {
 		die 'the admin archive does not match its recorded SHA-256'
 	install_guest
 	guest_file /usr/local/share/ajo/admin.oci 0644 0:0 < "$work_dir/admin.oci"
+	# The host's release, which the operator reads over SSH.
+	guest_file /usr/local/share/ajo/release.tsv 0644 0:0 <<EOF
+release	$release_tag
+host_contract	$HOST_CONTRACT
+EOF
 	write_guest_config
 	edit_guest_config
 	enable_services
@@ -1217,11 +1224,15 @@ inspect_root() {
 }
 
 write_manifest() {
-	artifact_sha256=$(sha256_file "$work_dir/image.qcow2.bz2") || exit 1
-	artifact_bytes=$(stat -c '%s' "$work_dir/image.qcow2.bz2") ||
+	artifact_sha256=$(sha256_file "$work_dir/image.raw.bz2") || exit 1
+	artifact_bytes=$(stat -c '%s' "$work_dir/image.raw.bz2") ||
 		die 'cannot measure the final image'
 	{
-		printf 'format\tajo.hostimage.manifest/v2\n'
+		printf 'format\tajo.hostimage.manifest/v3\n'
+		printf 'release\t%s\n' "$release_tag"
+		# The admin is built from the same commit, for this contract.
+		printf 'host_contract\t%s\n' "$HOST_CONTRACT"
+		printf 'admin_contract\t%s\n' "$HOST_CONTRACT"
 		printf 'profile\tdigitalocean\n'
 		printf 'source_commit\t%s\n' "$source_commit"
 		printf 'source_tree\t%s\n' "$source_tree"
@@ -1243,7 +1254,7 @@ write_manifest() {
 		printf 'partition_uuid\t%s\n' "$partition_uuid"
 		printf 'root_uuid\t%s\n' "$root_uuid"
 		printf 'virtual_size_bytes\t%s\n' "$IMAGE_SIZE_BYTES"
-		printf 'artifact\timage.qcow2.bz2\n'
+		printf 'artifact\timage.raw.bz2\n'
 		printf 'artifact_size_bytes\t%s\n' "$artifact_bytes"
 		printf 'artifact_sha256\t%s\n' "$artifact_sha256"
 		printf 'rootfs_used_kib\t%s\n' "$rootfs_used_kib"
@@ -1253,7 +1264,7 @@ write_manifest() {
 			'gnu-tar-path-content-owner-mode-mtime-link-device-xattrs-acls'
 		printf '%s\n' \
 			'equivalence_basis	guest-visible-disk-bytes+rootfs_tree_sha256+extlinux_flags+manifest' \
-			'nondeterministic_scope	qcow2-container+bzip2-representation'
+			'nondeterministic_scope	bzip2-representation'
 		printf 'nondeterministic_field\tartifact_size_bytes\n'
 		printf 'nondeterministic_field\tartifact_sha256\n'
 		printf 'extlinux_flags\t%s\n' "$extlinux_flags"
@@ -1263,21 +1274,27 @@ write_manifest() {
 	} > "$work_dir/manifest.tsv" || die 'cannot write the image manifest'
 }
 
+# The release directory is named by its tag, and checksums.sha256 names each
+# asset <tag>/<asset>, the tail of its versioned download URL, so sha256sum -c
+# runs from the directory's parent. release.sh signs that one file.
 stage_release() {
-	stage_dir=$(mktemp -d "$output_parent/.ajo-digitalocean.XXXXXX") ||
+	stage_dir=$(mktemp -d "$output_parent/.hostimage.XXXXXX") ||
 		die 'cannot create image publication staging'
 	stage_identity=$(path_identity "$stage_dir") ||
 		die 'cannot identify image publication staging'
+	cp "$work_dir/image.raw.bz2" "$work_dir/admin.oci" "$work_dir/manifest.tsv" \
+		"$repo_root/src/inputs.lock" "$stage_dir/" ||
+		die 'cannot stage the image release'
+	for asset in image.raw.bz2 admin.oci manifest.tsv inputs.lock; do
+		asset_sha256=$(sha256_file "$stage_dir/$asset") || exit 1
+		printf '%s  %s/%s\n' "$asset_sha256" "$release_tag" "$asset" ||
+			die 'cannot write the release checksums'
+	done > "$stage_dir/checksums.sha256" ||
+		die 'cannot write the release checksums'
 	{
-		cp "$work_dir/image.qcow2.bz2" "$work_dir/manifest.tsv" \
-			"$repo_root/src/inputs.lock" "$stage_dir/" &&
-			(
-				CDPATH='' cd -- "$stage_dir" &&
-					sha256sum image.qcow2.bz2 manifest.tsv inputs.lock \
-						> checksums.sha256
-			) &&
-			chmod 0644 "$stage_dir"/image.qcow2.bz2 "$stage_dir"/manifest.tsv \
-				"$stage_dir"/inputs.lock "$stage_dir"/checksums.sha256 &&
+		chmod 0644 "$stage_dir"/image.raw.bz2 "$stage_dir"/admin.oci \
+			"$stage_dir"/manifest.tsv "$stage_dir"/inputs.lock \
+			"$stage_dir"/checksums.sha256 &&
 			chmod 0755 "$stage_dir"
 	} || die 'cannot stage the image release'
 	stage_identity=$(path_identity "$stage_dir") ||
@@ -1358,7 +1375,7 @@ run_snapshot() {
 			"$work_dir/e2fsck.log"
 	disconnect_nbd || die 'cannot disconnect the completed image'
 
-	bzip2 -9 -c "$image_path" > "$work_dir/image.qcow2.bz2" ||
+	bzip2 -9 -c "$image_path" > "$work_dir/image.raw.bz2" ||
 		die 'cannot compress the final DigitalOcean image'
 	write_manifest
 	stage_release
