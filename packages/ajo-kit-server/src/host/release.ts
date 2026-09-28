@@ -53,11 +53,17 @@ async function download(url: string, limit: number, ms: number, sink: (chunk: Ui
 	}
 }
 
-async function text(url: string, fetch: typeof globalThis.fetch) {
+/** A small file of at most 64 KiB. */
+async function small(url: string, fetch: typeof globalThis.fetch) {
 	const chunks: Uint8Array[] = []
 	await download(url, 65536, 30_000, chunk => chunks.push(chunk), fetch)
-	return Buffer.concat(chunks).toString('utf8')
+	return Buffer.concat(chunks)
 }
+
+const text = async (url: string, fetch: typeof globalThis.fetch) => (await small(url, fetch)).toString('utf8')
+const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
+const stop = 'Stop: do not use this release; report it to its publisher'
+const refused = (what: string, tag: string) => failure('image_unverified', `${what} of ${tag} does not match its signed checksum`, stop)
 
 /** The image of a cached release: a regular file of this user that others cannot write. */
 function cached(file: string) {
@@ -87,8 +93,8 @@ function pinned(channel: Channel) {
  * The release `tag`, or the latest one when `tag` is undefined:
  * `checksums.sha256` and its signature are verified with `ssh-keygen -Y verify`
  * against the pinned key and the tag comes from inside the signed file. Gives
- * the tag, the signed SHA-256 of its `image.raw.bz2` and that asset's
- * versioned URL, the only one used from then on.
+ * the tag, the signed SHA-256 of each asset and the versioned URL of its
+ * `image.raw.bz2`; only versioned URLs are used from then on.
  */
 export async function resolve(tag: string | undefined, channel: Channel) {
 	const fetch = channel.fetch ?? globalThis.fetch
@@ -117,7 +123,43 @@ export async function resolve(tag: string | undefined, channel: Channel) {
 		throw failure('image_unverified', `${from}/checksums.sha256 does not name the assets of ${tag ?? 'one release'}`,
 			'Stop: do not boot this image; report the release to its publisher')
 	}
-	return { tag: found, checksum: lines[0].slice(0, 64), url: `${releases}/download/${found}/image.raw.bz2` }
+	const signed: Record<string, string> = Object.fromEntries(assets.map((asset, i) => [asset, lines[i].slice(0, 64)]))
+	return { tag: found, sums: signed, url: `${releases}/download/${found}/image.raw.bz2` }
+}
+
+/** A verified release: its tag and the signed SHA-256 of each asset. */
+export type Release = Awaited<ReturnType<typeof resolve>>
+
+/**
+ * The release `tag`, or the latest one, with what its signed `manifest.tsv`
+ * says: the host contract its admin requires, and its source commit's time,
+ * which orders releases.
+ */
+export async function manifest(tag: string | undefined, channel: Channel) {
+	const release = await resolve(tag, channel)
+	const bytes = await small(`${releases}/download/${release.tag}/manifest.tsv`, channel.fetch ?? globalThis.fetch)
+	if (sha256(bytes) !== release.sums['manifest.tsv']) throw refused('manifest.tsv', release.tag)
+	const lines = bytes.toString('utf8').split('\n')
+	const field = (key: string, pattern: RegExp) => {
+		const found = lines.filter(line => line.startsWith(key + '\t')).map(line => line.slice(key.length + 1))
+		if (found.length === 1 && pattern.test(found[0])) return found[0]
+		throw failure('image_unverified', `manifest.tsv of ${release.tag} has no valid ${key}`, stop)
+	}
+	if (field('release', tagPattern) !== release.tag) throw failure('image_unverified', `manifest.tsv of ${release.tag} names another release`, stop)
+	return { ...release, contract: Number(field('admin_contract', /^[1-9][0-9]{0,8}$/)), epoch: Number(field('source_date_epoch', /^(?:0|[1-9][0-9]{0,11})$/)) }
+}
+
+/** Downloads the asset `name` of `release` into `file`, which must not exist, and checks it against its signed checksum. */
+export async function asset(release: Release, name: string, file: string, fetch = globalThis.fetch) {
+	const fd = openSync(file, 'wx', 0o600)
+	const hash = createHash('sha256')
+	try {
+		await download(`${releases}/download/${release.tag}/${name}`, 1 << 30, 30 * 60_000, chunk => {
+			hash.update(chunk)
+			writeSync(fd, chunk)
+		}, fetch)
+	} finally { closeSync(fd) }
+	if (hash.digest('hex') !== release.sums[name]) throw refused(name, release.tag)
 }
 
 /**
@@ -130,7 +172,8 @@ export async function image(tag: string | undefined, channel: Channel) {
 	pinned(channel)
 	if (tag !== undefined && cached(join(cache(), 'releases', tag, 'image.raw'))) return { tag, file: join(cache(), 'releases', tag, 'image.raw') }
 
-	const { tag: found, checksum, url } = await resolve(tag, channel)
+	const release = await resolve(tag, channel)
+	const found = release.tag
 	const folder = join(cache(), 'releases', found)
 	const raw = join(folder, 'image.raw')
 	if (cached(raw)) return { tag: found, file: raw }
@@ -140,17 +183,7 @@ export async function image(tag: string | undefined, channel: Channel) {
 	const temp = mkdtempSync(join(folder, '.download-'))
 	try {
 		const compressed = join(temp, 'image.raw.bz2')
-		const fd = openSync(compressed, 'wx', 0o600)
-		const hash = createHash('sha256')
-		try {
-			await download(url, 1 << 30, 30 * 60_000, chunk => {
-				hash.update(chunk)
-				writeSync(fd, chunk)
-			}, fetch)
-		} finally { closeSync(fd) }
-		if (hash.digest('hex') !== checksum) {
-			throw failure('image_unverified', `image.raw.bz2 of ${found} does not match its signed checksum`, 'Stop: do not boot this image; report the release to its publisher')
-		}
+		await asset(release, 'image.raw.bz2', compressed, fetch)
 		const out = openSync(join(temp, 'image.raw'), 'wx', 0o644)
 		let unpacked
 		try { unpacked = spawnSync('bzip2', ['-dc', compressed], { stdio: ['ignore', out, 'pipe'], encoding: 'utf8' }) }

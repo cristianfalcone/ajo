@@ -4,8 +4,9 @@ import { failure } from '../upload.ts'
 import { config, owned } from './ca.ts'
 import * as digitalocean from './digitalocean.ts'
 import * as local from './local.ts'
+import { update } from './update.ts'
 
-// kit host create and kit host delete, for a local host or a DigitalOcean one.
+// kit host create, update and delete, for a local host or a DigitalOcean one.
 // A host's state is one directory, ~/.config/ajo/hosts/<host>/, which kit
 // deploy reads for its credential.
 
@@ -109,6 +110,10 @@ export function register(cli: any) {
 			region: { type: 'string', describe: `The DigitalOcean region slug (default ${digitalocean.region})` },
 		},
 		action: ({ options, report }: { options: { provider?: string; name?: string; region?: string }; report: Report }) => create(options, report),
+	})
+	cli.command('host update', {
+		describe: 'Install the latest release\'s admin on the host in package.json#kit.host, when it is newer and the host provides its contract',
+		action: ({ report }: { report: Report }) => update(report),
 	})
 	cli.command('host delete <host>', {
 		describe: 'Delete a host kit host create made, with what it made at its provider, and remove its directory',

@@ -162,8 +162,8 @@ export async function create(name: string, asked: string | undefined, report: Re
 	}
 
 	if (host.image === undefined) {
-		const { tag, checksum, url } = release!
-		const description = `sha256:${checksum}`
+		const { tag, sums, url } = release!
+		const description = `sha256:${sums['image.raw.bz2']}`
 		const images = doctl(['compute', 'image', 'list-user'])
 		if (!Array.isArray(images)) throw failure('provider_failed', 'doctl compute image list-user did not return a list', 'Run the command again')
 		const reused = images.find(image => object(image) && id(image.id) && image.description === description && image.status === 'available'

@@ -43,9 +43,10 @@ const create = (options: object) => commands['host create'].action({ args: [], o
 const remove = (host: string) => commands['host delete <host>'].action({ args: [host], report: (line: string) => reports.push(line) })
 
 describe('register', () => {
-	it('adds kit host create with --provider, --name and --region, and kit host delete <host>', () => {
-		expect(Object.keys(commands)).toEqual(['deploy', 'host create', 'host delete <host>'])
+	it('adds kit host create with --provider, --name and --region, kit host update and kit host delete <host>', () => {
+		expect(Object.keys(commands)).toEqual(['deploy', 'host create', 'host update', 'host delete <host>'])
 		expect(Object.keys(commands['host create'].options)).toEqual(['provider', 'name', 'region'])
+		expect(commands['host update'].options).toBeUndefined()
 		expect(commands['host delete <host>'].options).toBeUndefined()
 	})
 })

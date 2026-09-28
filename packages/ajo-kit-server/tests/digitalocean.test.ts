@@ -112,7 +112,7 @@ process.exit(step.status ?? 0)
 	openssh()
 	Object.assign(web, { answer: undefined, requests: [] })
 	dns.answer = name => name === host || name.endsWith('.' + host) ? [address] : []
-	vi.mocked(release.resolve).mockResolvedValue({ tag, checksum, url })
+	vi.mocked(release.resolve).mockResolvedValue({ tag, sums: { 'image.raw.bz2': checksum }, url })
 })
 afterEach(() => {
 	vi.unstubAllEnvs()

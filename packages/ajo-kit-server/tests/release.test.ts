@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { image, releases, resolve, signers } from '../src/host/release.ts'
+import { asset, image, manifest, releases, resolve, signers } from '../src/host/release.ts'
 
 const tag = 'hostimage-0123456789abcdef'
 const payload = Buffer.from('a raw HostImage\n'.repeat(1000))
@@ -23,9 +23,11 @@ const run = (command: string, args: string[], input?: Buffer | string) => {
 }
 const sha = (bytes: Buffer | string) => createHash('sha256').update(bytes).digest('hex')
 
+const listing = `format\tajo.hostimage.manifest/v3\nrelease\t${tag}\nhost_contract\t1\nadmin_contract\t1\nsource_date_epoch\t1789522324\npackage\tbusybox\t1.37.0-r30\nresult\tpass\n`
+
 /** Serves a release signed by `key` in `namespace`: its checksums name `assets` under `name`. */
-function publish(sums?: string, namespace = 'ajo-release', compressed = run('bzip2', ['-c'], payload)) {
-	const files: Record<string, Buffer | string> = { 'image.raw.bz2': compressed, 'admin.oci': 'admin', 'manifest.tsv': `release\t${tag}\n`, 'inputs.lock': 'inputs' }
+function publish(sums?: string, namespace = 'ajo-release', compressed = run('bzip2', ['-c'], payload), listed = listing) {
+	const files: Record<string, Buffer | string> = { 'image.raw.bz2': compressed, 'admin.oci': 'admin', 'manifest.tsv': listed, 'inputs.lock': 'inputs' }
 	const text = sums ?? Object.entries(files).map(([name, bytes]) => `${sha(bytes)}  ${tag}/${name}\n`).join('')
 	writeFileSync(join(dir, 'checksums.sha256'), text)
 	rmSync(join(dir, 'checksums.sha256.sig'), { force: true })
@@ -64,8 +66,9 @@ afterEach(() => {
 const cached = () => join(dir, 'cache', 'ajo', 'releases', tag, 'image.raw')
 
 describe('resolve', () => {
-	it('gives the tag the signed file names, its image checksum and the versioned URL, fetching no image', async () => {
-		expect(await resolve(undefined, channel())).toEqual({ tag, checksum: sha(served[`${releases}/download/${tag}/image.raw.bz2`]), url: `${releases}/download/${tag}/image.raw.bz2` })
+	it('gives the tag the signed file names, the checksum of each asset and the versioned image URL, fetching no image', async () => {
+		const sums = Object.fromEntries(['image.raw.bz2', 'admin.oci', 'manifest.tsv', 'inputs.lock'].map(name => [name, sha(served[`${releases}/download/${tag}/${name}`])]))
+		expect(await resolve(undefined, channel())).toEqual({ tag, sums, url: `${releases}/download/${tag}/image.raw.bz2` })
 		expect(fetched).toEqual([`${releases}/latest/download/checksums.sha256`, `${releases}/latest/download/checksums.sha256.sig`])
 		expect(existsSync(join(dir, 'cache', 'ajo', 'releases', tag))).toBe(false)
 	})
@@ -140,5 +143,41 @@ describe('image', () => {
 		await expect(image(undefined, { report: () => {}, fetch: failing, signers: allowed })).rejects.toMatchObject({ code: 'provider_failed' })
 		delete served[`${releases}/latest/download/checksums.sha256.sig`]
 		await expect(image(undefined, channel())).rejects.toMatchObject({ code: 'provider_failed', message: expect.stringContaining('HTTP 404') })
+	})
+})
+
+describe('manifest', () => {
+	it('gives the admin contract and the source time the signed manifest names', async () => {
+		expect(await manifest(undefined, channel())).toMatchObject({ tag, contract: 1, epoch: 1789522324 })
+		expect(fetched.at(-1)).toBe(`${releases}/download/${tag}/manifest.tsv`)
+	})
+
+	it('refuses a manifest that does not match its signed checksum', async () => {
+		served[`${releases}/download/${tag}/manifest.tsv`] = listing.replace('admin_contract\t1', 'admin_contract\t2')
+		await expect(manifest(undefined, channel())).rejects.toMatchObject({ code: 'image_unverified', message: expect.stringContaining('does not match') })
+	})
+
+	it('refuses a signed manifest that names another release, or a missing, repeated or malformed field', async () => {
+		for (const text of [
+			listing.replace(`release\t${tag}`, 'release\thostimage-other'),
+			listing.replace('admin_contract\t1\n', ''),
+			listing + 'admin_contract\t2\n',
+			listing.replace('source_date_epoch\t1789522324', 'source_date_epoch\tsoon'),
+		]) {
+			publish(undefined, 'ajo-release', undefined, text)
+			await expect(manifest(undefined, channel())).rejects.toMatchObject({ code: 'image_unverified' })
+		}
+	})
+})
+
+describe('asset', () => {
+	it('downloads an asset by its versioned URL into a new file, and refuses one that does not match its signed checksum', async () => {
+		const release = await resolve(undefined, channel())
+		await asset(release, 'admin.oci', join(dir, 'admin.oci'), fetch)
+		expect(readFileSync(join(dir, 'admin.oci'), 'utf8')).toBe('admin')
+		expect(fetched.at(-1)).toBe(`${releases}/download/${tag}/admin.oci`)
+		await expect(asset(release, 'admin.oci', join(dir, 'admin.oci'), fetch)).rejects.toMatchObject({ code: 'EEXIST' })
+		served[`${releases}/download/${tag}/admin.oci`] = 'another admin'
+		await expect(asset(release, 'admin.oci', join(dir, 'other.oci'), fetch)).rejects.toMatchObject({ code: 'image_unverified', message: 'admin.oci of ' + tag + ' does not match its signed checksum' })
 	})
 })

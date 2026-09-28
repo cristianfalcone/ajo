@@ -18,7 +18,7 @@ export const script = fileURLToPath(new URL('../deploy.sh', import.meta.url))
 type Report = (line: string) => void
 
 /** A host's SSH access as `host.json#ssh` records it; its key is in the host's `known_hosts`. */
-interface Ssh {
+export interface Ssh {
 	address: string
 	port: number
 	identity: string
@@ -39,6 +39,16 @@ const message = (error: unknown) => error instanceof Error ? error.message : Str
 
 const addressPattern = /^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/
 
+/** The host of the project in `dir`: `package.json#kit.host`. */
+export function hostOf(dir = process.cwd()) {
+	const host = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')).kit?.host
+	if (typeof host !== 'string' || !hostPattern.test(host)) {
+		throw failure('host_unknown', host === undefined ? 'package.json has no kit.host' : `package.json#kit.host is not a host name: ${JSON.stringify(host)}`,
+			'Add "kit": { "host": "apps.example.com" } to package.json, with the name of your host')
+	}
+	return host
+}
+
 /** The App and host this project deploys: `package.json#name` without its npm scope, and `package.json#kit.host`. */
 export function project(dir = process.cwd()) {
 	const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'))
@@ -47,12 +57,7 @@ export function project(dir = process.cwd()) {
 		throw failure('name_invalid', `package.json#name ${JSON.stringify(pkg.name)} is not an App name`,
 			'Rename package.json#name to at most 32 lowercase letters, digits and dashes, starting with a letter and ending with a letter or digit')
 	}
-	const host = pkg.kit?.host
-	if (typeof host !== 'string' || !hostPattern.test(host)) {
-		throw failure('host_unknown', host === undefined ? 'package.json has no kit.host' : `package.json#kit.host is not a host name: ${JSON.stringify(host)}`,
-			'Add "kit": { "host": "apps.example.com" } to package.json, with the name of your host')
-	}
-	return { app, host }
+	return { app, host: hostOf(dir) }
 }
 
 /**
@@ -77,7 +82,7 @@ export function currentBranch(dir = process.cwd()): string {
 	throw failure('branch_unknown', 'kit deploy derives the environment from the Git branch, and this is not a Git repository', 'git init -b main')
 }
 
-const exists = (path: string) => {
+export const exists = (path: string) => {
 	try { lstatSync(path); return true } catch (error) {
 		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
 		throw error
@@ -85,7 +90,7 @@ const exists = (path: string) => {
 }
 
 /** The text of a regular file of this user whose mode has none of `mask`'s bits. */
-function owned(path: string, mask: number) {
+export function owned(path: string, mask: number) {
 	let fd: number | undefined
 	try {
 		fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW)
@@ -97,7 +102,7 @@ function owned(path: string, mask: number) {
 }
 
 /** The SSH access the host's `host.json` records, if any. */
-function sshOf(directory: string): Ssh | undefined {
+export function sshOf(directory: string): Ssh | undefined {
 	const file = join(directory, 'host.json')
 	if (!exists(file)) return undefined
 	const text = owned(file, 0o077)
@@ -140,10 +145,12 @@ async function seal() {
 
 /**
  * Sends the archive with deploy.sh, trusting only `pinned`, the private copy of
- * the host key file `known` validated before the build, and reads the host's outcome lines.
+ * the host key file `known` validated before the build, and reads the host's
+ * outcome lines. `ops`, for the admin that kit host update sends, grants the
+ * host-operations capability.
  */
-async function transfer(file: string, ssh: Ssh, known: string, pinned: string, unit: string, report: Report): Promise<Outcome> {
-	const child = spawn('sh', [script, file, ssh.identity, 'ajo-ops@' + ssh.address, unit, '--known-hosts', pinned, '--port', String(ssh.port)],
+export async function transfer(file: string, ssh: Ssh, known: string, pinned: string, unit: string, report: Report, ops = false): Promise<Outcome> {
+	const child = spawn('sh', [script, file, ssh.identity, 'ajo-ops@' + ssh.address, unit, ...(ops ? ['--ops'] : []), '--known-hosts', pinned, '--port', String(ssh.port)],
 		{ stdio: ['ignore', 'pipe', 'pipe'] })
 	const outcome: Outcome = {}
 	let error = ''
@@ -176,7 +183,8 @@ async function transfer(file: string, ssh: Ssh, known: string, pinned: string, u
 	}
 	if (denied) throw failure('credential_rejected', `${ssh.address} refused the SSH identity ${ssh.identity}`, `Record the host's operator identity in ${join(dirname(known), 'host.json')}`)
 	if (submitted) throw failure('deploy_unconfirmed', error || `The SSH deployment of ${unit} ended with status ${status} and no result`, `Check ${unit} on the host before deploying again`)
-	throw failure('host_unreachable', error || `deploy.sh exited with status ${status}`, `Check that ${ssh.address} answers SSH on port ${ssh.port}, then pnpm kit deploy`)
+	throw failure('host_unreachable', error || `deploy.sh exited with status ${status}`,
+		`Check that ${ssh.address} answers SSH on port ${ssh.port}, then pnpm kit ${ops ? 'host update' : 'deploy'}`)
 }
 
 /** The command's result for a success, or the failure the host's outcome names. */

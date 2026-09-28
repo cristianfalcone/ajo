@@ -144,12 +144,18 @@ host supplies the rest: launch sets APP_URL to the host's public HTTPS origin,
 (see [Deploy other Apps](#deploy-other-apps)). Do not put credentials in an OCI
 image, repository, command transcript or public state projection.
 
-To replace the admin, take the admin.oci of a newer release built for the
-host's contract: the `admin_contract` in that release's manifest.tsv equals the
-`host_contract` in the host's `/usr/local/share/ajo/release.tsv`. Nothing
-checks this pairing, and an admin for another contract goes only on a new host
-([Upgrading an existing host](#upgrading-an-existing-host)). Deploy it over SSH
-with the operations capability:
+To replace the admin, run `pnpm kit host update` in a project whose
+`kit.host` is the host, on a machine that records its SSH access, as
+`kit host create` does
+([ajo-kit-server](../packages/ajo-kit-server/README.md#updating-the-admin)). It
+installs the latest release's admin only when that release is newer than the
+installed admin's and its `admin_contract` equals the `host_contract` in the
+host's `/usr/local/share/ajo/release.tsv`, and records the release it installed
+in `/var/lib/ajo-ops/deploy/admin-release`. An admin for another contract goes
+only on a new host ([Upgrading an existing host](#upgrading-an-existing-host)).
+By hand, deploy a release's admin.oci over SSH with the operations capability;
+nothing then checks the pairing, and kit host update counts that admin as the
+one the image shipped:
 
 ~~~sh
 sh packages/ajo-kit-server/deploy.sh <tag>/admin.oci /path/to/ssh-key ajo-ops@panel.example.com admin --ops

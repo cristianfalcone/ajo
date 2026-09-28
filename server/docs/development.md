@@ -72,7 +72,9 @@ selection, the build through kit and the outcome and its codes. `src/image.ts`
 writes the OCI archive, `src/upload.ts` owns the HTTPS upload and receipt flow,
 and `deploy.sh` the SSH transport. `src/host/` owns `kit host`: `index.ts` the
 commands, `release.ts` the signed release channel and its cache, `local.ts` the
-local host in QEMU and its metadata, `ca.ts` and `acme.ts` the local CA. The host's `src/guest/app-deploy.sh`
+local host in QEMU and its metadata, `digitalocean.ts` the DigitalOcean host,
+`ready.ts` the host-key pin, SSH and claim link both share, `update.ts` the
+admin update, `ca.ts` and `acme.ts` the local CA. The host's `src/guest/app-deploy.sh`
 and `src/guest/app-launch.sh` own replacement, readiness and runtime hardening;
 the client does not duplicate their runtime flags.
 

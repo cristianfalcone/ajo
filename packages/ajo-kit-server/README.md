@@ -32,6 +32,7 @@ providing the same directory mount; ordinary `kit dev` does not.
 ~~~sh
 pnpm kit host create --provider local --name notes.localhost
 pnpm kit host create --provider digitalocean --name apps.example.com [--region nyc3]
+pnpm kit host update
 pnpm kit host delete notes.localhost
 ~~~
 
@@ -208,6 +209,49 @@ Droplets), and a Droplet from a custom image has no IPv6. That a Droplet reaches
 public name, which its first certificate waits for, is not yet verified on
 DigitalOcean.
 
+### Updating the admin
+
+~~~sh
+pnpm kit host update
+~~~
+
+Run in a project, `kit host update` installs the latest release's admin on the
+host in `package.json#kit.host`, over the SSH access and pinned key that
+`kit host create` recorded. It never replaces the HostImage: a host moves to a
+newer image only by being created again.
+
+It resolves and verifies the latest release as `kit host create` does, and
+reads its `manifest.tsv`, which must match its signed checksum. Over SSH it
+reads the host's release record (the release its image comes from and the
+host-operation contract it provides), the running admin's image ID, and which
+release's admin this command last installed. That record counts only while its
+image is the running admin's; otherwise the running admin counts as the one the
+image shipped. Releases are ordered by `source_date_epoch`, their source
+commit's time, in the signed manifests, so the installed release's manifest is
+verified too.
+
+- When the latest release is the installed one, or not newer, it answers
+  `admin_is_current` and changes nothing: it never installs an older admin.
+- When the latest admin requires another contract (`admin_contract` in its
+  manifest) than the host provides, it stops with `admin_needs_newer_host`.
+- Otherwise it downloads that release's `admin.oci`, which must match its
+  signed checksum, sends it with `deploy.sh --ops` as the `admin` unit, waits
+  for the host's outcome, and records the release and the new admin's image ID
+  on the host (`/var/lib/ajo-ops/deploy/admin-release`).
+
+~~~
+○ Download the admin of hostimage-0123456789abcdef
+○ Send the admin to apps.example.com
+○ target ajo-ops@203.0.113.7
+○ copying the archive
+○ deploying admin
+✓ admin hostimage-fedcba9876543210 to hostimage-0123456789abcdef
+~~~
+
+With `--json`, the result is `{ host, state, from, to }`, where `state` is
+`updated` or `admin_is_current` and `from` and `to` are release tags (the
+same one when current).
+
 ### Codes
 
 | Code | When |
@@ -223,10 +267,15 @@ DigitalOcean.
 | `local_host_exists` | Another local host exists; the next step deletes it |
 | `provider_failed` | The release could not be downloaded, a doctl command failed, or DigitalOcean could not import the image |
 | `image_unverified` | No pinned key, a signature or checksum that does not verify, or an image that does not decompress |
-| `host_unreachable` | QEMU did not start, stopped, or first boot or the admin install failed (its console is `serial.log` in the host's directory); or the Droplet is gone or not active |
+| `host_unreachable` | QEMU did not start, stopped, or first boot or the admin install failed (its console is `serial.log` in the host's directory); or the Droplet is gone or not active; or (update) the host did not answer SSH |
 | `host_timeout` | The image import, the Droplet or the host's HTTPS took longer than its bound; running the command again keeps waiting |
-| `host_key_untrusted` | The SSH key does not match the one the host lists over HTTPS |
-| `host_unknown` | `kit host delete` names no host, or one `kit host create` did not make |
+| `host_key_untrusted` | The SSH key does not match the one the host lists over HTTPS, or (update) the host's key is not the recorded one |
+| `host_unknown` | `kit host delete` names no host, or one `kit host create` did not make; `kit host update` finds no valid `kit.host` or no directory for it |
+| `credential_missing` | `kit host update`: the host's directory records no SSH access, or a credential file has the wrong owner or mode |
+| `credential_rejected` | `kit host update`: the host refused the SSH identity |
+| `admin_needs_newer_host` | `kit host update`: the latest admin requires another host contract, or the host has no release record |
+| `deploy_refused`, `deploy_failed` | `kit host update`: the host refused or failed the admin deployment (`previous_restored` means the previous admin runs again), has no admin container, or could not report or record its admin |
+| `deploy_unconfirmed` | `kit host update`: the host's outcome named no version, or the SSH deployment ended without one |
 | `internal` | `ssh-keygen` could not make the host's SSH key, or QEMU did not stop on `kit host delete` |
 
 ## Deploy
@@ -443,8 +492,8 @@ sh deploy.sh <archive.oci> <ssh-key> <user@host> <unit> [--ops] [--known-hosts <
 The unit is the App name or an environment label and the App name joined by a
 dot, such as `staging.blog`; the host validates it. --ops grants the typed
 host-operations capability and is intended for the admin. The host refuses it
-for an environment. The generic kit deploy command does not expose --ops; use
-the helper for the internal admin deployment. Without `--known-hosts`, SSH
+for an environment. The generic kit deploy command does not expose --ops;
+`kit host update` sends the admin with it. Without `--known-hosts`, SSH
 configuration owns trusted host keys and ports; with it, only that file (an
 absolute path of letters, digits and `._/+@-`) is trusted, with strict
 checking, no SSH configuration file is read, only the given key

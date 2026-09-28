@@ -80,6 +80,12 @@ export function pin(name: string, listed: string, ssh: Pick<Ssh, 'address' | 'po
 	return fingerprint
 }
 
+/** Runs `command` on the host as `ajo-ops`; only the host's identity and the key in `known` decide trust, with no SSH configuration file. */
+export const remote = (ssh: Ssh, known: string, command: string) =>
+	spawnSync('ssh', ['-F', 'none', '-i', ssh.identity, '-p', String(ssh.port), '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes',
+		'-o', `UserKnownHostsFile=${known}`, '-o', 'GlobalKnownHostsFile=/dev/null', '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=5',
+		`ajo-ops@${ssh.address}`, command], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8', timeout: 30_000 })
+
 /**
  * The admin's claim URL: the last invitation its log holds, read over SSH as
  * `ajo-ops`, while the admin still presents it. Null when the log holds none
@@ -87,11 +93,7 @@ export function pin(name: string, listed: string, ssh: Pick<Ssh, 'address' | 'po
  * SSH or the admin does not answer.
  */
 export async function claim(name: string, ssh: Ssh, known: string, tls: Tls) {
-	// No SSH configuration file: only the host's identity and pinned key decide trust.
-	const read = spawnSync('ssh', ['-F', 'none', '-i', ssh.identity, '-p', String(ssh.port), '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes',
-		'-o', `UserKnownHostsFile=${known}`, '-o', 'GlobalKnownHostsFile=/dev/null', '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=5',
-		`ajo-ops@${ssh.address}`, `podman logs admin 2>&1 | awk -F '\\t' '$1 == "ajo_admin_bootstrap_invite" { path = $2 } END { print path }'`],
-	{ stdio: ['ignore', 'pipe', 'ignore'], encoding: 'utf8', timeout: 30_000 })
+	const read = remote(ssh, known, `podman logs admin 2>&1 | awk -F '\\t' '$1 == "ajo_admin_bootstrap_invite" { path = $2 } END { print path }'`)
 	if (read.status !== 0) return undefined
 	const path = read.stdout.trim()
 	if (!/^\/claim\/[A-Za-z0-9_-]{16,256}$/.test(path)) return null
