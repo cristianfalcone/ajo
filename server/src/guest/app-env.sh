@@ -1,7 +1,7 @@
 #!/bin/sh
 # Private environment files and deployment snapshots for the operator's
-# lifecycle programs. A caller sources this file, runs env_open once and holds
-# the deployment lock for everything but env_revision. Container
+# lifecycle programs. A caller sources lib.sh and this file, runs env_open
+# once and holds the deployment lock for everything but env_revision. Container
 # replacement and recovery belong to app-deploy; nothing here starts or
 # removes an App. Sourcing does no I/O.
 # jq programs own their literal dollars; env_deadline is for the caller.
@@ -205,7 +205,9 @@ env_revision() {
 	[ "${env_sum%% *}" != "$env_record_digest" ] || printf '%s\n' "$env_record_revision"
 }
 
-# env_project <app>: publish the names and applied state, never values.
+# env_project <app>: publish the names and applied state, never values. A
+# name with no container runs no other revision: its first deployment reads
+# the file as it is.
 env_project() {
 	env_at "$1"
 	# Interrupted reads contain no durable state; the lock excludes a live
@@ -217,12 +219,15 @@ env_project() {
 	env_work=$(mktemp -d "$env_snapshots/.view.XXXXXX") || return 1
 	env_status=0
 	if env_current; then
+		env_deployed=true
+		podman container exists "$env_app" 9>&- || { [ "$?" != 1 ] || env_deployed=false; }
 		env_observed=$(env_label) || env_observed=
-		jq -n --arg app "$env_app" --arg observed "$env_observed" --argjson generated "$(date -u +%s)" \
+		jq -n --arg app "$env_app" --arg observed "$env_observed" --argjson deployed "$env_deployed" \
+			--argjson generated "$(date -u +%s)" \
 			--slurpfile config "$env_work/current.json" --slurpfile values "$env_work/current.values" \
 			'{schema:"ajo.env.view/v1",target:$app,revision:$config[0].revision,
 			present:$config[0].present,names:($values[0] | map(.name)),
-			applied:($observed == $config[0].revision),generated:$generated}' > "$env_work/view.json" 2>/dev/null &&
+			applied:(($deployed | not) or $observed == $config[0].revision),generated:$generated}' > "$env_work/view.json" 2>/dev/null &&
 			env_atomic "$env_work/view.json" "$env_config/views/$env_app.json" 0644 || env_status=1
 	else env_status=1; fi
 	rm -rf -- "$env_work" || return 1
@@ -292,13 +297,18 @@ COPY
 		jq -a -c -s 'if length == 1 then .[0] else error("one document required") end' \
 			"$env_work/request.json" > "$env_work/canonical.json" 2>/dev/null &&
 			cmp -s "$env_work/request.json" "$env_work/canonical.json" || return 1
-		jq -e --arg id "$1" --arg app "$2" --argjson now "$(date -u +%s)" --slurpfile desired "$env_work/current.json" '
+		# A request names the revision of the view it was made from, or none
+		# while the App has no view: an App nobody configured or deployed.
+		env_unseen=true
+		[ ! -e "$env_config/views/$2.json" ] && [ ! -L "$env_config/views/$2.json" ] || env_unseen=false
+		jq -e --arg id "$1" --arg app "$2" --argjson now "$(date -u +%s)" --argjson unseen "$env_unseen" \
+			--slurpfile desired "$env_work/current.json" '
 			def key: type == "string" and test("^[A-Z][A-Z0-9_]{0,63}$") and (test("[\r\n]") | not) and
 				(test("^(APP_URL|NODE_ENV|HOST|PORT|TRUST_PROXY|DATABASE_PATH)$|^AJO_") | not);
 			keys == ["actor","deadline","id","remove","revision","schema","set","target"] and
 			.schema == "ajo.env.request/v1" and .id == $id and .target == $app and
 			(.actor | type == "string" and test("^[A-Za-z0-9_-]{1,64}$") and (test("[\r\n]") | not)) and
-			.revision == $desired[0].revision and
+			(.revision == $desired[0].revision or (.revision == "" and $unseen)) and
 			(.deadline | type == "number" and floor == . and . > $now and . <= $now + 120) and
 			(.set | type == "array" and length <= 64 and all(.[];
 				keys == ["name","value"] and (.name | key) and
@@ -386,7 +396,29 @@ env_restore() {
 
 env_verify() { env_at "$2" "$1"; env_running candidate; }
 env_restored() { env_at "$2" "$1"; env_running before && env_snapshot before; }
-env_applied() { env_at "$2" "$1"; env_running candidate && env_snapshot candidate; }
+# A name with no container runs nothing: its candidate is applied once it is
+# the live file and record, which its first deployment reads.
+env_applied() {
+	env_at "$2" "$1"
+	env_found=0
+	podman container exists "$env_app" 9>&- || env_found=$?
+	case $env_found in
+		0) env_running candidate && env_snapshot candidate ;;
+		1) env_matches candidate && cmp -s "$env_metadata" "$env_work/candidate.json" ;;
+		*) return 1 ;;
+	esac
+}
+
+# env_missing <id> <app> <names>: the names listed in the file <names>, one
+# per line, that neither the platform nor the candidate supplies with a
+# value, sorted and joined by spaces. Only names leave the private files.
+env_missing() {
+	env_at "$2" "$1"
+	# shellcheck disable=SC2154 # lib.sh assigns platform_names
+	jq -Rrn --arg platform "$platform_names" --slurpfile values "$env_work/candidate.values" '
+		(($platform | split(" ")) + ($values[0] | map(select(.value != "") | .name))) as $supplied |
+		[inputs | select(IN($supplied[]) | not)] | unique | join(" ")' "$3" 2>/dev/null
+}
 
 # Remove only this immutable request ID, never enumerate other App payloads.
 env_discard() {

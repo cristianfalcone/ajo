@@ -63,8 +63,10 @@ new_case() {
 		"$world/var/lib/ajo-ops/config/requests" "$world/var/lib/ajo-ops/config/views"
 	for command in id date stat sync jq podman; do ln -s "$work/mock" "$world/bin/$command"; done
 	sed -e "s|/var/lib/ajo-|$world/var/lib/ajo-|g" "$subject" > "$world/lib/app-env"
+	cp "$root/src/guest/lib.sh" "$world/lib/lib.sh"
 	# One call per process, as each lifecycle program makes them.
 	cat > "$world/helper" <<'HELPER'
+. "$AJO_ENV_WORLD/lib/lib.sh"
 . "$AJO_ENV_WORLD/lib/app-env"
 env_open || exit 1
 verb=$1
@@ -96,9 +98,12 @@ invoke() {
 }
 success() { [ "$status" -eq 0 ] || fail "$1"; }
 failure() { [ "$status" -ne 0 ] || fail "$1"; }
+# request [<revision>]: the request for the changes, made from the recorded
+# revision unless one is given.
 request() {
-	jq -n --arg id "$ID" --argjson deadline "$((NOW + 120))" --slurpfile before "$metadata" --slurpfile changes "$world/changes.json" \
-		'{schema:"ajo.env.request/v1",id:$id,target:"demo",actor:"fixture-owner",revision:$before[0].revision,
+	if [ "$#" -eq 0 ]; then request_revision=$(jq -r .revision "$metadata"); else request_revision=$1; fi
+	jq -n --arg id "$ID" --argjson deadline "$((NOW + 120))" --arg revision "$request_revision" --slurpfile changes "$world/changes.json" \
+		'{schema:"ajo.env.request/v1",id:$id,target:"demo",actor:"fixture-owner",revision:$revision,
 		deadline:$deadline,set:$changes[0].set,remove:$changes[0].remove}' > "$world/request-source.json"
 	jq -a -c . "$world/request-source.json" > "$request"
 }
@@ -114,7 +119,9 @@ rewrite() {
 new_case literal
 invoke project demo
 success 'initial private view failed'
-jq -e '.applied == false and (.names | index("APP_URL")) != null' "$view" >/dev/null || fail 'unmanaged env was marked applied'
+# No container runs another revision of a name nobody deployed.
+jq -e '.applied == true and (.names | index("APP_URL")) != null' "$view" >/dev/null ||
+	fail 'the file of a name with no container was not shown as applied'
 changes; request
 invoke prepare "$ID" demo config
 success 'literal request rejected'
@@ -445,7 +452,8 @@ success 'restore could not recover after failed barrier'
 cmp -s "$env" "$world/original.env" || fail 'recovery failed to restore before bytes'
 
 new_case external_edit
-invoke project demo; changes; request
+invoke project demo; invoke revision demo; cp "$world/out" "$world/label"; : > "$world/container"
+changes; request
 invoke prepare "$ID" demo config; success 'prepare failed'
 printf 'EXTERNAL=changed\n' > "$env"
 cp "$env" "$world/external.env"
@@ -505,6 +513,47 @@ cmp -s "$env" "$world/desired.env" || fail 'deploy install changed desired candi
 invoke restore "$ID" demo; success 'applied rollback restore failed'
 cmp -s "$env" "$world/original.env" || fail 'rollback did not restore applied bytes'
 invoke restored "$ID" demo; success 'restored applied label was rejected'
+# A name nobody deployed or configured has no view, and a request made
+# without one names no revision. It stores the file for the first deployment:
+# applied without a container, with no applied snapshot of a running App.
+new_case stored
+rm "$env"
+changes; request ''
+invoke prepare "$ID" demo config; success 'a request for a name with no view was refused'
+[ ! -e "$env" ] || fail 'preparing a stored configuration wrote the file'
+invoke check "$ID" demo config; success 'the stored configuration failed the precheck'
+invoke install "$ID" demo config; success 'the stored configuration failed to install'
+grep -q '^API_KEY=' "$env" || fail 'the stored configuration was not written'
+! grep -q '^REMOVE=' "$env" || fail 'the stored configuration kept a removed name'
+invoke applied "$ID" demo; success 'a stored configuration without a container was not applied'
+[ ! -e "$world/var/lib/ajo-ops/config/private/demo.applied.env" ] || fail 'a stored configuration became a running App snapshot'
+invoke project demo; success 'the stored configuration view failed'
+jq -e '.applied == true and .present == true and (.names | index("API_KEY")) != null' "$view" >/dev/null ||
+	fail 'the stored configuration view is not applied with its names'
+invoke discard "$ID" demo
+# Once a view exists, a request must name its revision.
+changes; request ''
+invoke prepare "$ID" demo config; failure 'a request without a revision replaced a viewed configuration'
+
+# The names a sealed descriptor requires that neither the platform nor the
+# candidate supplies with a value, and nothing else: never a value.
+new_case missing
+printf 'EMPTY=\n' >> "$env"
+invoke prepare "$ID" demo deploy; success 'the missing-names deployment was refused'
+printf '%s\n' NODE_ENV APP_URL AJO_ORIGINS_FILE APP_SECRET KEEP EMPTY MAIL_URL MAIL_URL > "$world/required"
+invoke missing "$ID" demo "$world/required"; success 'missing names unavailable'
+# app-import already dropped a NODE_ENV the image configuration sets.
+[ "$(cat "$world/out")" = 'EMPTY MAIL_URL NODE_ENV' ] || fail 'the missing names are not exactly the unsupplied ones'
+: > "$world/required"
+invoke missing "$ID" demo "$world/required"; success 'no required names failed'
+[ -z "$(cat "$world/out")" ] || fail 'an empty requirement reported missing names'
+new_case missing-first
+rm "$env"
+invoke prepare "$ID" demo deploy; success 'a first deployment was refused'
+printf '%s\n' APP_SECRET APP_URL > "$world/required"
+invoke missing "$ID" demo "$world/required"; success 'missing names unavailable'
+[ -z "$(cat "$world/out")" ] || fail 'the generated APP_SECRET or the platform APP_URL was reported missing'
+
 new_case orphan
 invoke project demo; changes; request
 # The sweep never reads values. A journal reserves its source even after expiry.

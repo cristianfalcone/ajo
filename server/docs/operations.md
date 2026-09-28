@@ -199,6 +199,21 @@ removes the line with the rest of the candidate configuration, and later
 deployments keep it. Replace it through Secrets or over SSH; replacing it can
 invalidate prior signed links and proofs.
 
+A deployment reads the environment names the image's sealed descriptor
+(`/app/manifest.json`) requires. The image configuration supplies the names it
+sets to a non-empty value (a kit image sets `NODE_ENV`), and launch supplies
+`APP_URL` and `AJO_ORIGINS_FILE`; every other required name needs a non-empty
+value in the environment file, including the generated `APP_SECRET`. Otherwise
+the deployment is refused with `env_missing` before the image is loaded or
+anything replaced, and SSH prints the absent names, never values, as an
+`app-deploy: missing` line before the outcome; a token receipt carries only
+the code. Set them through [Secrets](#change-app-secrets), which accepts them
+before the first deployment, then deploy again. Secrets takes only names of at
+most 64 characters that start with a letter, other than `APP_URL`, `NODE_ENV`,
+`HOST`, `PORT`, `TRUST_PROXY`, `DATABASE_PATH` and those starting with `AJO_`;
+a required name outside that set goes in the environment file over SSH. An
+image without a descriptor requires none.
+
 Every launch labels its container with the configuration revision it runs. The
 host refuses to replace or reconfigure a container without that label, and it
 understands only the current deployment journal format: an older, unreadable or
@@ -237,6 +252,13 @@ names to change or add and mark the names to remove, then submit once. A blank
 replacement keeps its value, and names you do not touch are kept. `APP_URL`
 remains the operator-owned canonical address, changed through normal
 deployment, not through Secrets or when adding an alias.
+
+An App's secrets can be set before its first deployment: name it under **Not
+deployed yet** on the Apps screen, which also lists every App whose secrets the
+host keeps without a container. For a name no container runs, the host writes
+the environment file without launching or restarting anything, and the first
+deployment reads it. Whoever may deploy that name, including with a token for
+it, deploys code that receives these values, as for an App already running.
 
 Wait for the result correlated to that submission. A submitted or unconfirmed
 result is not completion and must be inspected before retrying. When the host

@@ -120,7 +120,17 @@ case $command_name in
 				cp "$world/before-environment" "$world/environment"
 				;;
 			verify) [ "$(cat "$world/environment")" = candidate ] && [ ! -e "$world/env-verify-fails" ] ;;
-			applied) [ "$(cat "$world/environment")" = candidate ] && [ -f "$world/container" ] && [ ! -e "$world/env-applied-fails" ] ;;
+			applied)
+				# A stored configuration has no container to run it.
+				{ [ -f "$world/container" ] || jq -e '.mode == "config" and .previous == ""' "$journal" >/dev/null; } &&
+					[ "$(cat "$world/environment")" = candidate ] && [ ! -e "$world/env-applied-fails" ]
+				;;
+			missing)
+				[ "$2" = "$ID" ] && [ "$3" = demo ] && [ "$4" = "$work/required" ] && [ -f "$work/required" ] ||
+					bad 'required names read from another request or workspace'
+				persisted prepared
+				[ ! -f "$world/missing" ] || cat "$world/missing"
+				;;
 			restored) [ "$(cat "$world/environment")" = before ] && [ ! -e "$world/env-restored-fails" ] ;;
 			project) : ;;
 			discard)
@@ -175,6 +185,7 @@ case $command_name in
 				mkdir -p "$work"
 				printf '%s\n' "$NEW" > "$work/image"
 				printf 'normalized fixture\n' > "$work/normalized.oci"
+				printf 'NODE_ENV\nAPP_URL\nMAIL_URL\n' > "$work/required"
 				[ ! -e "$world/import-fails" ] || exit 1
 				[ ! -e "$world/image-refused" ] || exit 3
 				;;
@@ -333,6 +344,7 @@ env_restored() { env_mock restored "$@"; }
 env_applied() { env_mock applied "$@"; }
 env_project() { env_mock project "$@"; }
 env_discard() { env_mock discard "$@"; }
+env_missing() { env_mock missing "$@"; }
 ENV
 
 new_case() {
@@ -526,6 +538,30 @@ failure 'an unserved APP_URL was deployed'
 state_is refused app_url_not_served
 no_replace
 jq -e 'has("url") | not' "$receipt" >/dev/null || fail 'a refused receipt carried a URL'
+# A required name that neither the platform nor the candidate supplies is
+# refused by name before the image is loaded or anything replaced; values
+# never appear, and the environment stays as it was.
+for mode in upload ssh; do
+	new_case "env-missing-$mode"
+	existing; printf 'MAIL_TOKEN MAIL_URL\n' > "$world/missing"
+	if [ "$mode" = upload ]; then upload; else
+		printf 'trusted SSH fixture\n' > "$world/tmp/ajo-ssh-deploy-$ID.oci"
+		invoke ssh "$ID" demo
+	fi
+	failure "a $mode deployment missing required names was accepted"
+	state_is refused env_missing
+	! grep -Eq '^(app-import load|app-launch |podman (rm|load|tag) )' "$world/calls" ||
+		fail "a $mode image missing required names was loaded or replaced the App"
+	[ "$(cat "$world/environment")" = before ] || fail "a $mode refusal changed the environment"
+	[ "$(cat "$world/out")" = "$(printf 'app-deploy: missing MAIL_TOKEN MAIL_URL\napp-deploy: refused env_missing v%s' "$NOW")" ] ||
+		fail "the $mode refusal did not name the missing names before its outcome"
+done
+new_case env-supplied
+existing; : > "$world/missing"
+upload
+success 'a deployment with every required name was refused'
+grep -q '^app-env missing ' "$world/calls" || fail 'the required names were not checked'
+
 new_case origins_unavailable
 existing; : > "$world/origins-fail"
 upload
@@ -1025,6 +1061,28 @@ invoke config "$ID" demo
 success 'config replay failed after payload deletion'
 [ "$(grep -c '^app-env prepare ' "$world/calls")" = 1 ] || fail 'config replay consumed payload again'
 [ "$(grep -c '^app-launch ' "$world/calls")" = 1 ] || fail 'config replay launched again'
+
+# A name no container runs stores its configuration for the first
+# deployment: the journal covers the file, and nothing is claimed, launched,
+# removed or routed.
+new_case config_stored
+invoke config "$ID" demo
+success 'a configuration for a name with no container failed'
+state_is succeeded ready
+jq -e '.previous == "" and .environment == true' "$journal" >/dev/null || fail 'the stored configuration was not journaled'
+[ "$(cat "$world/environment")" = candidate ] || fail 'the stored configuration was not written'
+! grep -Eq '^(app-launch |app-import |port |app-vhost |renew-cert |podman (rm|load|inspect))' "$world/calls" ||
+	fail 'a stored configuration claimed, launched or replaced something'
+grep -q '^app-env project demo$' "$world/calls" || fail 'the stored configuration was not projected'
+jq -e '.state == "succeeded" and .detail == "ready"' "$world/var/lib/ajo-ops/results/config.$ID.json" >/dev/null ||
+	fail 'the stored configuration receipt is not a success'
+new_case config_stored_install_fails
+: > "$world/env-install-fails"
+invoke config "$ID" demo
+failure 'a failed stored configuration reported success'
+state_is failed candidate_removed
+[ "$(cat "$world/environment")" = before ] || fail 'a failed stored configuration kept its file'
+! grep -q '^app-launch ' "$world/calls" || fail 'a failed stored configuration launched something'
 
 for target in admin host ops bkp backup preview.demo staging.demo; do
 	new_case "config-protected-$target"

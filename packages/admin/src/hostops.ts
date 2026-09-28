@@ -65,8 +65,9 @@ export const send = (line: string) => {
 	}
 }
 
-// Engine filesystem errors carry no errno code; their message names the cause.
-const missing = (error: unknown) => {
+/** Whether a filesystem error says the path does not exist. Engine errors
+ * carry no errno code; their message names the cause. */
+export const missing = (error: unknown) => {
 	const failure = error as { code?: string; name?: string; message?: string }
 	return failure.code === 'ENOENT' ||
 		(failure.name === 'InternalError' && failure.message?.endsWith(': No such file or directory') === true)

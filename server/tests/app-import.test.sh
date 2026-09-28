@@ -26,8 +26,14 @@ case $command_name in
 			load) : ;;
 			images) printf '[{"Id":"sha256:%s"}]\n' "$IMAGE" ;;
 			image)
-				jq -n --arg id "sha256:$IMAGE" --slurpfile image "$world/image.json" \
-					'[{Id: $id} + $image[0]]'
+				case $2 in
+					# The vfs store's mount is the image's root directory.
+					mount) [ "$3" = "sha256:$IMAGE" ] && printf '%s\n' "$world/rootfs" ;;
+					*)
+						jq -n --arg id "sha256:$IMAGE" --slurpfile image "$world/image.json" \
+							'[{Id: $id} + $image[0]]'
+						;;
+				esac
 				;;
 			push)
 				# oci-archive:<path>:<reference>
@@ -60,10 +66,11 @@ digest=$(sha256sum "$work/source.oci" | cut -d ' ' -f 1)
 
 # world <name> <image config>: a host where the operator transferred the SSH
 # archive and the admin stored the same archive as upload chunks, owned by the
-# account running the test.
+# account running the test. The image's sealed descriptor requires two names.
 world() {
 	w=$work/$1
-	mkdir -p "$w/bin" "$w/lib" "$w/tmp" "$w/deploy" "$w/data/admin/uploads"
+	mkdir -p "$w/bin" "$w/lib" "$w/tmp" "$w/deploy" "$w/data/admin/uploads" "$w/rootfs/app"
+	printf '{"schema":4,"env":{"required":["NODE_ENV","APP_URL","MAIL_URL"]}}\n' > "$w/rootfs/app/manifest.json"
 	for command_name in id doas podman; do ln -s "$work/mock" "$w/bin/$command_name"; done
 	printf '0::/ajo-import\n' > "$w/cgroup"
 	printf '%s\n' "$2" > "$w/image.json"
@@ -89,7 +96,7 @@ normalize() {
 	PATH=$w/bin:$PATH sh "$w/lib/app-import" normalize "$1" "$ID" demo "$size" "${2:-$digest}" v1 \
 		> "$w/out" 2>&1 || normalize_status=$?
 }
-valid='{"Os":"linux","Architecture":"amd64","Config":{"User":"1000:1000"}}'
+valid='{"Os":"linux","Architecture":"amd64","Config":{"User":"1000:1000","Env":["NODE_ENV=production","APP_URL="]}}'
 
 for from in ssh upload; do
 	world "$from" "$valid"
@@ -98,6 +105,9 @@ for from in ssh upload; do
 	[ "$(cat "$w/deploy/work/image")" = "$IMAGE" ] || fail "the $from import did not record its image"
 	grep -qx "$w/lib/app-boundary import [0-9]*" "$w/calls" || fail "the $from import skipped its boundary"
 	grep -qx 'podman push' "$w/calls" || fail "the $from import did not normalize"
+	# NODE_ENV has a value in the image configuration; an empty APP_URL does not supply it.
+	[ "$(cat "$w/deploy/work/required")" = "$(printf 'APP_URL\nMAIL_URL')" ] ||
+		fail "the $from import did not record the descriptor's required names the image lacks"
 done
 PATH=$w/bin:$PATH sh "$w/lib/app-import" load > "$w/out" 2>&1 || fail 'the normalized archive did not load'
 [ "$(tail -n 1 "$w/calls")" = 'podman load' ] || fail 'load did not use the normalized archive'
@@ -115,6 +125,34 @@ for from in ssh upload; do
 	done
 done
 log 'root-user and arm64 images are refused on both sources'
+
+# An image without a sealed descriptor requires no names. One whose descriptor
+# is a link, is not a file, lists anything but names or exceeds 1 MiB is
+# refused before anything is pushed; a link is never read.
+world no-descriptor "$valid"
+rm "$w/rootfs/app/manifest.json"
+normalize ssh
+[ "$normalize_status" -eq 0 ] && [ -f "$w/deploy/work/required" ] && [ ! -s "$w/deploy/work/required" ] ||
+	fail 'an image without a descriptor was refused or given required names'
+printf '{"env":{"required":["HOST_SECRET"]}}\n' > "$work/outside.json"
+for case in file-link directory-link directory names name-grammar oversize; do
+	world "descriptor-$case" "$valid"
+	descriptor=$w/rootfs/app/manifest.json
+	case $case in
+		file-link) rm "$descriptor"; ln -s "$work/outside.json" "$descriptor" ;;
+		directory-link) rm -r "$w/rootfs/app"; mkdir "$w/elsewhere"; cp "$work/outside.json" "$w/elsewhere/manifest.json"
+			ln -s "$w/elsewhere" "$w/rootfs/app" ;;
+		directory) rm "$descriptor"; mkdir "$descriptor" ;;
+		names) printf '{"env":{"required":"MAIL_URL"}}\n' > "$descriptor" ;;
+		name-grammar) printf '{"env":{"required":["MAIL_URL","bad name"]}}\n' > "$descriptor" ;;
+		oversize) { printf '{"env":{"required":["MAIL_URL"]},"pad":"'; head -c 1048576 /dev/zero | tr '\0' x; printf '"}\n'; } > "$descriptor" ;;
+	esac
+	normalize ssh
+	[ "$normalize_status" -eq 3 ] || fail "a descriptor ($case) was not refused as invalid"
+	! grep -qx 'podman push' "$w/calls" || fail "an image with a descriptor ($case) was normalized"
+	! grep -rq HOST_SECRET "$w/deploy" || fail "a linked descriptor ($case) was read"
+done
+log 'required names come from the sealed descriptor, never through a link'
 
 # A source that is not the journaled archive never reaches the image store.
 world ssh-digest "$valid"

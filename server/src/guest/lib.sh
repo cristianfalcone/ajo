@@ -1,7 +1,8 @@
 #!/bin/sh
-# Names, ports, projections, request receipts, proxy blocks, certificate
-# blocks, HTTPS redirects, the deployment journal, boundary entry and the APK
-# installed database shared by the guest programs. Sourcing does no I/O.
+# Names, the platform's environment names, ports, projections, request
+# receipts, proxy blocks, certificate blocks, HTTPS redirects, the deployment
+# journal, boundary entry and the APK installed database shared by the guest
+# programs. Sourcing does no I/O.
 # nginx variables in the proxy block and jq programs are literal text.
 # shellcheck disable=SC2016
 
@@ -33,6 +34,13 @@ valid_host() {
 		host_rest=${host_rest#*.}
 	done
 }
+
+# The environment names app-launch gives every App. app-import already drops
+# the required names the image configuration sets; any other name a sealed
+# descriptor requires must be in the environment file, where a deployment also
+# writes APP_SECRET. app-env reads this list.
+# shellcheck disable=SC2034
+platform_names='AJO_ORIGINS_FILE APP_URL'
 
 # The loopback port `port claim` assigned to an App.
 port_of() {

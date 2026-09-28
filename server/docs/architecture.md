@@ -158,7 +158,8 @@ receipts are the source of truth, and public projections contain only names and
 status. A Secrets submission is a patch: one exclusive mode-0600 request under
 `/ajo/ops/config/requests` names the values to set and the names to remove, and
 names it omits are kept. The FIFO carries only the schema, attempt ID and
-target; host journals apply or recover the change. [Security](security.md)
+target; host journals apply or recover the change. For a name no container
+runs, the change only stores the file, which the first deployment reads. [Security](security.md)
 states who may configure either, the [admin](../packages/admin/README.md) owns
 their screens and [Operations](operations.md) the operator steps.
 

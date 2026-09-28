@@ -89,8 +89,11 @@ The App must listen on `0.0.0.0:8080` and serve a successful `GET /` response
 for readiness. The host mounts its data at `/ajo/data` and sets `APP_URL` to
 the App's generated address unless the host environment file configures
 another, and it writes a random `APP_SECRET` to that file when it has none.
-Other secrets are managed on the host or in the admin's Secrets tab; token
-deployment does not change them or grant host administration access.
+Other secrets are managed on the host or in the admin's Secrets tab, also
+before the first deployment; token deployment does not change them or grant
+host administration access. A deployment whose sealed descriptor requires a
+name the host environment lacks is refused with `env_missing` before
+replacement.
 
 ## Token deployment
 

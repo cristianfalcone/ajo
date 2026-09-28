@@ -5,10 +5,12 @@ import { Alert, AlertDescription, AlertTitle } from 'ajo-ui-playa/alert'
 import { Button } from 'ajo-ui-playa/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from 'ajo-ui-playa/card'
 import { Chip } from 'ajo-ui-playa/chip'
+import { Input } from 'ajo-ui-playa/input'
 import { Skeleton } from 'ajo-ui-playa/skeleton'
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from 'ajo-ui-playa/table'
 import { TypographyH2, TypographyInlineCode, TypographyMuted, TypographySmall } from 'ajo-ui-playa/typography'
 import type { PageArgs } from 'ajo-kit'
+import { action } from 'ajo-kit/client'
 import { groupApps } from '../group'
 import { bytesApprox, duration, FIELDS, mib, type Data, type HostRecord, type HostState } from '../host'
 import { sparkPath } from '../metrics'
@@ -105,6 +107,41 @@ const Apps = ({ data }: { data: Data }) => {
 				</Card>
 			})}
 		</div>
+	)
+}
+
+// The Owner's Apps whose secrets the host stores before a first deployment,
+// and a name to start one with: its Secrets tab takes values before the App
+// exists, and the first deployment reads them.
+const Undeployed: Stateful<{ names: string[] | null }> = function* (args) {
+	const prepare = action('prepare')
+	for (args of this) yield (
+		<Card>
+			<CardHeader>
+				<CardTitle>Not deployed yet</CardTitle>
+				<CardDescription>Set an App's secrets before its first deployment.</CardDescription>
+			</CardHeader>
+			<CardContent class="flex flex-col gap-4">
+				{args.names === null && <TypographyMuted>The host has not confirmed which Apps wait for a first deployment.</TypographyMuted>}
+				{args.names !== null && args.names.length > 0 && (
+					<ul class="flex flex-col gap-2 text-sm" aria-label="Apps not deployed yet">
+						{args.names.map(name => (
+							<li key={name} class="flex items-center justify-between gap-3">
+								<span class="font-mono">{name}</span>
+								<a href={`/apps/${name}/settings/secrets`} class="font-medium underline-offset-4 hover:underline">Secrets</a>
+							</li>
+						))}
+					</ul>
+				)}
+				<form set:onsubmit={prepare.submit} class="flex flex-wrap items-end gap-4">
+					<label class="grid min-w-44 flex-1 gap-1.5 text-sm font-medium" for="prepare-name">App name
+						<Input id="prepare-name" name="name" required maxlength={32} autocomplete="off" placeholder="notes" disabled={prepare.loading} />
+					</label>
+					<Button type="submit" size="sm" disabled={prepare.loading}>Set secrets</Button>
+				</form>
+				{prepare.error && <Alert variant="danger"><AlertTitle>Name not accepted</AlertTitle><AlertDescription>{prepare.error.message}</AlertDescription></Alert>}
+			</CardContent>
+		</Card>
 	)
 }
 
@@ -372,6 +409,7 @@ export default ({ data }: PageArgs<Data>) => !data ? (
 		{data.host && <Banner host={data.host} />}
 		<Alerts view={data.alerts} operable={data.operable} ops={data.ops} />
 		<Apps data={data} />
+		{data.undeployed !== undefined && <Undeployed names={data.undeployed} />}
 		{data.host && (
 			<details class="rounded-lg border bg-card p-5">
 				<summary class="cursor-pointer text-sm font-medium">Server details</summary>

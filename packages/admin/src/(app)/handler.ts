@@ -2,13 +2,14 @@
 
 import { hostname, onShutdown, rssBytes, statfs, uptimeSeconds, writeAtomic } from 'ajo-admin-host'
 import * as auth from 'ajo-kit-auth'
-import type { Head, Request, Response } from 'ajo-kit'
+import { Failure, type Head, type Request, type Response } from 'ajo-kit'
 import { env } from 'ajo-kit/platform'
 import * as alerts from '../alerts'
+import * as config from '../env'
 import * as mailer from '../mailer'
 import * as ops from '../ops'
 import { operate } from './operate'
-import { parseAppsState } from '../apps'
+import { parseAppsState, type AppsRecord } from '../apps'
 import { parseBackupState } from '../backup'
 import { parseCertsState } from '../certs'
 import { parseContainState } from '../contain'
@@ -188,6 +189,14 @@ const watchdog = (view: alerts.AlertsView, visible: Set<string> | undefined, sit
 	return { ran: view.ran, incidents: scope.incidents(view.incidents, visible, site, registered) }
 }
 
+// The Apps whose secrets the host stores and no container runs; null when
+// the Apps projection or the configuration views cannot say which.
+const undeployed = (apps: AppsRecord | { kind: 'missing' }) => {
+	const names = config.configured()
+	if (apps.kind !== 'ok' || !names) return null
+	return names.filter(app => !apps.record.rows.some(row => row.name === app))
+}
+
 export async function page(req: Request): Promise<Data> {
 	// The Host identity, process and metrics are the operator's: a scoped
 	// viewer gets their Apps, the public name their URLs need, and nothing else.
@@ -196,14 +205,17 @@ export async function page(req: Request): Promise<Data> {
 	const host = load(HOST, parseHostState)
 	const site = host.kind === 'ok' ? publicName(host.record.hostname) : undefined
 	const registered = domains()
+	const apps = load(APPS, parseAppsState)
 	const payload: Data = {
 		site,
-		apps: scope.rows(load(APPS, parseAppsState), visible, row => row.name),
+		apps: scope.rows(apps, visible, row => row.name),
 		ports: scope.rows(load(PORTS, parsePortsState), visible, row => row.app),
 		certs: scope.certs(load(CERTS, parseCertsState), visible, site, registered),
 		ops: scope.ops(ops.receipts(), visible),
 		operable: mounted(),
 		alerts: watchdog(live.alerts.view, visible, site, registered),
+		// The Owner's Apps with stored secrets and no container yet.
+		...(req.user && auth.can(req.user.abilities, 'config:manage') && { undeployed: undeployed(apps) }),
 	}
 	if (visible) return payload
 	return {
@@ -275,6 +287,14 @@ export const actions = {
 	// The typed write lives in operate.ts, shared with the App detail route:
 	// same gate, same confirmation rule, wherever the button lived.
 	operate,
+
+	// The Owner names an App to set its secrets before its first deployment.
+	prepare: (req: Request) => {
+		auth.authorize(req, 'config:manage')
+		const name = req.body?.name
+		if (!config.target(name)) throw new Failure(400, 'Use a lowercase App name of letters, digits and inner hyphens, at most 32 characters, other than a reserved name')
+		return { redirect: `/apps/${name}/settings/secrets` }
+	},
 
 	signout: async (req: Request, res: Response) => {
 		const session = auth.cookie.read(req)

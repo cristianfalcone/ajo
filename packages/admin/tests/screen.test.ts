@@ -115,6 +115,18 @@ describe('Apps first', () => {
 			expect(html).not.toContain('No Apps yet')
 		}
 	})
+	test('offers the Owner Apps not deployed yet and a name to set secrets for', () => {
+		expect(show()).not.toContain('Not deployed yet')
+		const html = show({ undeployed: ['shop'] })
+		expect(html).toContain('Not deployed yet')
+		expect(html).toContain('href="/apps/shop/settings/secrets"')
+		expect(html).toContain('name="name"')
+		expect(show({ undeployed: [] })).toContain('Set secrets')
+		expect(show({ undeployed: [] })).not.toContain('aria-label="Apps not deployed yet"')
+		const unknown = show({ undeployed: null })
+		expect(unknown).toContain('has not confirmed which Apps wait')
+		expect(unknown).toContain('Set secrets')
+	})
 	test('does not confuse a navigation loading frame with missing data', () => {
 		for (const loading of [true, false]) {
 			const html = render(Page({ params: {}, loading }))

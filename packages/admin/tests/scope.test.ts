@@ -103,6 +103,10 @@ writeFileSync(images, [
 	'',
 ].join('\n'))
 
+// Configuration views the host publishes: a deployed App, one no container
+// runs yet, a reserved name and a file that is not a view.
+for (const file of ['demo.json', 'notes.json', 'admin.json', 'notes.json.new.abc123']) writeFileSync(at(`ops/config/views/${file}`), '{}')
+
 const state = at('state/host.tsv')
 writeFileSync(state, [
 	'schema\tajo.hostimage.state/v2', 'result\tready', 'host_key_type\ted25519',
@@ -306,4 +310,25 @@ test('the App detail payload is partitioned end to end for a developer', async (
 			.toEqual(['localhost/demo', 'localhost/blog'])
 		expect(everything.images.record.dangling.map(row => row.id)).toEqual(['ccc333'])
 	}
+})
+
+test('the owner sees the Apps whose secrets wait for a first deployment, and names a new one', async () => {
+	expect((await host.page(owner())).undeployed).toEqual(['notes'])
+	expect((await host.page(scoped())).undeployed).toBeUndefined()
+	// Views that cannot be listed are unknown, never an empty list.
+	const views = at('ops/config/views')
+	rmSync(views, { recursive: true })
+	expect((await host.page(owner())).undeployed).toEqual([])
+	writeFileSync(views, '')
+	try { expect((await host.page(owner())).undeployed).toBeNull() }
+	finally {
+		rmSync(views)
+		for (const file of ['demo.json', 'notes.json', 'admin.json', 'notes.json.new.abc123']) writeFileSync(at(`ops/config/views/${file}`), '{}')
+	}
+
+	expect(host.actions.prepare({ ...owner(), body: { name: 'shop' } } as never)).toEqual({ redirect: '/apps/shop/settings/secrets' })
+	for (const name of ['admin', 'Shop', 'staging.shop', '../shop', 'a'.repeat(33), undefined]) {
+		expect(await failure(Promise.resolve().then(() => host.actions.prepare({ ...owner(), body: { name } } as never)))).toMatchObject({ status: 400 })
+	}
+	expect(await failure(Promise.resolve().then(() => host.actions.prepare({ ...scoped(), body: { name: 'shop' } } as never)))).toMatchObject({ status: 403 })
 })

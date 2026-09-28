@@ -2,7 +2,7 @@
 // private request file; the host validates the request whole, a view lists
 // names and a receipt carries none.
 
-import { writeBytesCreate } from 'ajo-admin-host'
+import { listDirectory, writeBytesCreate } from 'ajo-admin-host'
 import { CONFIG, watch } from './files'
 import { APP, reserved } from './group'
 import * as hostops from './hostops'
@@ -32,8 +32,19 @@ const parseView = (value: unknown, expected: string): View | undefined => {
 		Array.isArray(view.names) && view.names.every(entry => typeof entry === 'string') ? view : undefined
 }
 
-/** The App's private configuration view: names and the applied revision, never values. */
+/**
+ * The App's private configuration view: names and the applied revision, never
+ * values. A name with no container is applied: its first deployment reads it.
+ * Missing until the App is first configured or deployed; a request made
+ * without a view carries an empty revision.
+ */
 export const view = (app: string) => hostops.read(join(VIEWS, `${app}.json`), 16_384, value => parseView(value, app))
+/** The production Apps the host publishes a configuration view for, sorted;
+ * undefined when the views cannot be listed. */
+export const configured = (): string[] | undefined => {
+	try { return listDirectory(VIEWS).filter(file => file.endsWith('.json')).map(file => file.slice(0, -5)).filter(target) }
+	catch (error) { return hostops.missing(error) ? [] : undefined }
+}
 /** The host's receipt for one configuration attempt of this App. */
 export const result = (attempt: string, app: string) => hostops.receipt('config', attempt, app)
 /** Whether the deploy mounted the request channel, its spool and the views. */

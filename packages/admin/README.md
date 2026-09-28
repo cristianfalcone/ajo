@@ -122,6 +122,14 @@ custody; views, receipts and SSE never return them. Protected platform names
 the host lists, such as `APP_URL`, are shown read-only; `APP_URL` is not changed
 when adding aliases.
 
+An App can take its secrets before its first deployment. The Apps screen
+shows the Owner **Not deployed yet**: the production Apps whose configuration
+view has no container, and a name field that opens that App's Secrets tab.
+Until the host publishes the App's first view, a submission names no
+revision; the host accepts that only while no view exists. For a name no
+container runs, the host stores the file without a launch, and its view counts
+as applied.
+
 The admin writes one exclusive mode-0600 request and sends only its schema,
 attempt ID and target through the host FIFO. It waits for the receipt of that
 attempt and reports an absent receipt as unconfirmed. Public views,

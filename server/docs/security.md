@@ -57,7 +57,11 @@ the selected, tuple-bound private receipt; TXT challenges never enter shared
 projections or App-scoped payloads. The host retains registry/TLS authority and
 checks the operator env-file and running container origin. Secret values are
 absent from loader data, receipts, URLs, logs, the admin database and
-projections; password fields are cleared before dispatch is awaited.
+projections; password fields are cleared before dispatch is awaited. The Owner
+may store secrets for a production App no container runs yet, never for a
+reserved name or an environment. Whoever holds deploy permission for that name,
+including a token for it, deploys code that receives them, as for an App
+already running: permission to deploy an App is access to its secrets.
 
 The bearer upload receiver requires a canonical App scope even for an Owner.
 Each upload is bound to its originating account and token, and PUT refreshes
@@ -138,7 +142,10 @@ Operations use a closed protocol, bounded execution and one receipt per request
 ID, bound to its request by name, kind, ID and target. Receipts carry no
 environment names or values and no App output: a failed candidate's log lines
 reach only the operator's SSH stream, reduced to printable ASCII so they cannot
-drive the operator's terminal.
+drive the operator's terminal. So does a refused deployment's list of the
+required environment names it lacks, which never carries values. The importer
+reads those names from the image's descriptor inside its boundary and follows
+no link in the image.
 Global host operations require global authorization; a team owning an App
 named host must not gain authority over the host.
 

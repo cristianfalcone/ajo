@@ -1,6 +1,7 @@
 #!/bin/sh
 # One host replacement path for SSH archives, App-scoped verified uploads,
-# environment edits and stored-version activation.
+# environment edits and stored-version activation. An environment edit for a
+# name no container runs only stores its file.
 # Journals are private operator state; only upload and configuration receipts
 # reach the admin, through the receipts leaf.
 set -eu
@@ -400,7 +401,12 @@ if [ "$exists" -eq 0 ]; then
 		refuse target_protected
 	fi
 fi
-if [ "$mode" = config ] || [ "$mode" = activate ]; then
+stored=
+if [ "$mode" = config ] && [ "$exists" -eq 1 ]; then
+	# A name nobody runs: its environment file is stored for the first
+	# deployment, with no port, launch or restart.
+	stored=yes; port=
+elif [ "$mode" = config ] || [ "$mode" = activate ]; then
 	[ "$exists" -eq 0 ] || refuse target_missing
 	running=$(podman inspect --format '{{.State.Running}}' "$app" 9>&-) || refuse container_unreadable
 	# Activation keeps the lifecycle verbs' explicit stop-first contract.
@@ -411,7 +417,7 @@ if [ "$mode" = config ] || [ "$mode" = activate ]; then
 	esac
 	port=$(port_of "$app") || refuse port_unavailable
 else port=$("$lib/port" claim "$app" 9>&-) || refuse port_unavailable; fi
-case $port in 80[8-9][0-9]) ;; *) refuse port_invalid ;; esac
+[ -n "$stored" ] || case $port in 80[8-9][0-9]) ;; *) refuse port_invalid ;; esac
 if [ "$port" = 8080 ]; then
 	[ "$mode" = ssh ] || [ "$mode" = activate ] || refuse target_protected
 	case $app in *.*) refuse environment_host_port ;; esac
@@ -461,6 +467,14 @@ if [ "$mode" = upload ] || [ "$mode" = ssh ]; then
 	image=$(cat "$workspace/image")
 	hex "${image#sha256:}" 64 || finish failed import_invalid
 	[ -f "$workspace/normalized.oci" ] && [ ! -L "$workspace/normalized.oci" ] || finish failed import_invalid
+	# Every name the sealed descriptor requires reaches the App from the
+	# platform or the candidate environment, or nothing is loaded or replaced.
+	# Only the names are printed.
+	missing=$(env_missing "$id" "$app" "$workspace/required") || refuse configuration_invalid
+	if [ -n "$missing" ]; then
+		printf 'app-deploy: missing %s\n' "$missing"
+		refuse env_missing
+	fi
 	imported=yes
 	import_status=0
 	timeout -k 5 120 "$lib/app-import" load 9>&- || import_status=$?
@@ -483,6 +497,12 @@ phase=replacing
 if ! save || ! report; then fail 'cannot record replacement boundary'; fi
 replace_started=yes
 env_install "$id" "$app" "$env_kind" || failed_replacement
+if [ -n "$stored" ]; then
+	phase=ready
+	save || fail 'cannot record readiness'
+	ready=yes
+	finish succeeded ready
+fi
 if [ -n "$previous" ] && ! timeout 60 podman rm -f "$app" 9>&-; then failed_replacement; fi
 candidate=localhost/$app:$version
 [ "$mode" != config ] || candidate=$previous

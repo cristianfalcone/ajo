@@ -36,6 +36,9 @@ export type Data = {
 	 * label and last-send outcome are the operator's — a scoped viewer gets
 	 * only the incidents about their own Apps, and no channel at all. */
 	alerts?: Watchdog
+	/** Only for the Owner: production Apps whose secrets the host stores and
+	 * that no container runs yet, or null when the host cannot say which. */
+	undeployed?: string[] | null
 }
 
 /** The wire shape of the alerts card: the evaluator's full view for the
