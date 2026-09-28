@@ -206,11 +206,12 @@ calls "prepare demo;start demo $launcher;verify demo;" 'app-launch --resume did 
 [ "$(cat "$cgroup/demo/memory.max") $(cat "$cgroup/demo/cpu.max") $(cat "$cgroup/demo/pids.max")" = \
 	'268435456 50000 100000 128' ] || fail 'the App parent did not receive its limits'
 grep -qx 5000001 "$cgroup/demo/libpod-$(hex a)/cgroup.procs" || fail 'the payload was not placed in its leaf'
-# Tenants share MemTotal minus the host reserve: an overcommit is killed
+# Tenants share MemTotal minus the 384 MiB host reserve, which holds the host's
+# measured peaks outside /ajo (resource-limits.conf): an overcommit is killed
 # inside /ajo. The admin's parent is outside it, so it is never that victim.
 . "$root/src/guest/resource-limits.conf"
-ceiling=$((1000000 * 1024 - AJO_HOST_MEMORY_RESERVE))
-[ "$(cat "$cgroup/memory.max")" = "$ceiling" ] || fail 'the tenant subtree has no memory ceiling'
+[ "$(cat "$cgroup/memory.max")" = $((1000000 * 1024 - 384 * 1048576)) ] ||
+	fail 'the tenant ceiling is not MemTotal minus the 384 MiB reserve'
 [ -z "$(find "$w/proc" -name oom_score_adj)" ] || fail 'a tenant launcher was shielded from the OOM killer'
 world admin
 sh "$w/lib/app-launch" --resume admin || fail 'app-launch --resume refused a clean admin start'

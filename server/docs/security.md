@@ -146,9 +146,17 @@ trust contract. A refactor that adds an input must authenticate and snapshot it.
 The launcher establishes cgroup limits before App entrypoint execution.
 Tenant Apps also share the memory ceiling of their `/ajo` parent, so an
 overcommit is killed among them; the admin's parent, `/ajo-admin`, stays
-outside it. The reserve covers the host's measured steady use, not the admin,
-an import and a backup peaking together: host processes that outgrow it outside
-`/ajo` still meet the global OOM killer. Root gives the admin's launcher an OOM
+outside it. The 384 MiB host reserve (`AJO_HOST_MEMORY_RESERVE`) lets deploys
+and backups run beside tenants at the ceiling. It is sized from peaks measured
+outside `/ajo` on a 1 GB host with every App at the ceiling: about 233 MiB of
+host use, the admin's steady 34.4 MiB included, plus the admin's growth to its
+62.6 MiB peak (28.2 MiB), plus the larger of an import (85.9 MiB peak) and a
+backup (its 64 MiB limit), which the deployment lock never runs together.
+That is 347.1 MiB, rounded up to 384, which would also hold an import
+and a backup at once beside the admin's steady use (382.9 MiB). No run has yet
+loaded a deploy and a backup at this ceiling. Host processes that outgrow the
+reserve, such as an admin loaded past its measured peak toward its 256 MiB
+limit, still meet the global OOM killer. Root gives the admin's launcher an OOM
 score of -900 (`AJO_ADMIN_OOM_SCORE_ADJ`), which podman and the admin engine
 inherit and the operator cannot lower, so that killer takes the admin last. The
 sweep recomputes the ceiling from MemTotal every minute, so a MemTotal that
