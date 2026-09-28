@@ -410,6 +410,29 @@ Useful host state is under /var/lib/ajo-state. Inspect the relevant projection,
 App logs and host service state. Do not infer execution success from an accepted
 HTTP request or from a container merely existing.
 
+contain-apps verifies every running App each minute. An App whose pasta, the
+process that serves its loopback port, is gone while the App still runs (an OOM
+kill at the tenant ceiling can take it) is restarted as a lifecycle restart
+is: `app-deploy recover`, a stop, then `app-launch --resume`, under the
+deployment lock. That run publishes `network_helper_lost` in
+`/var/lib/ajo-state/contain/last.tsv`, which the admin shows as a failing
+sweep, and syslog keeps the App and the outcome under the `contain-apps` tag.
+While a deployment holds the lock, the restart waits for the next minute. At
+the ceiling the restart's own launch can be OOM-killed; the App is then
+stopped and syslog says it did not restart.
+
+Every deployment, every lifecycle request (start, stop, restart, remove,
+activate), host update and sweep restart runs deployment recovery first, so
+while recovery fails they all fail: a replacement at the tenant ceiling whose
+rollback the OOM killer keeps taking leaves the host there, and the admin
+cannot even stop an App to free memory. Free memory under `/ajo` over SSH as
+ajo-ops instead. A killed launch leaves its pasta behind in the App's launcher
+cgroup, `/sys/fs/cgroup/ajo/<app>/.launcher`, still at the launch's OOM score
+of 1000 (a verified App's pasta runs at -500): kill those processes, or stop a
+tenant App with `podman stop <app>` while holding the deployment lock, as the
+admin reset above does. The next deployment or lifecycle request, or the next
+sweep restart, then completes recovery.
+
 The [admin guide](../packages/admin/README.md) maps its screens to their data.
 [src/measure.sh](../src/measure.sh) also provides a bounded, read-only host
 measurement. Its schema is versioned; consult --help and the source for fields

@@ -43,6 +43,11 @@ case ${0##*/} in
 				esac
 				;;
 			timeout) printf '%s %s %s %s\n' "$$" "$2" "$3" "$4" >> "$world/timeouts" ;;
+			logger)
+				[ "$2 $3" = '-t contain-apps' ] || exit 97
+				printf '%s\n' "$4" >> "$world/log"
+				exit 0
+				;;
 			du) worker "du $3" ;;
 			find) worker "find $2" ;;
 			rm) [ ! -e "$world/retention-fails" ] || case $* in *.sha256*) exit 1 ;; esac ;;
@@ -64,6 +69,12 @@ case ${0##*/} in
 		exec sh -c "$5"
 		;;
 	doas) exec "$@" ;;
+	# The restart path records each step; its launch can be made to fail.
+	app-deploy) [ "$*" = recover ] || exit 97; printf 'recover\n' >> "$world/restarts" ;;
+	app-launch)
+		printf '%s\n' "$*" >> "$world/restarts"
+		[ ! -e "$world/launch-fails" ]
+		;;
 	app-domain) case $* in 'origins demo' | 'origins admin') printf 'https://%s.test\n' "$2" ;; *) exit 97 ;; esac ;;
 	app-boundary)
 		printf '%s\n' "$*" >> "$world/boundary"
@@ -80,7 +91,14 @@ case ${0##*/} in
 				fi
 				exit 0
 				;;
-			verify) ! grep -Fqx "$2" "$world/drift" 2>/dev/null ;;
+			# A lost helper stays lost unless the case heals it after one look.
+			verify)
+				if grep -Fqx "$2" "$world/helper-lost" 2>/dev/null; then
+					[ ! -e "$world/heals" ] || : > "$world/helper-lost"
+					exit 2
+				fi
+				! grep -Fqx "$2" "$world/drift" 2>/dev/null
+				;;
 			# The worker joins the leaf itself, as the direct parent of the helper.
 			backup)
 				[ "$#" -eq 2 ] && [ "$2" = "$PPID" ] || exit 97
@@ -114,6 +132,7 @@ case ${0##*/} in
 				fi
 				;;
 			'stop --time 5 '*) printf '%s\n' "$*" >> "$world/stopped" ;;
+			'stop '*) printf '%s\n' "$*" >> "$world/restarts" ;;
 			'unshare tar '*)
 				shift 2
 				for app do :; done
@@ -178,7 +197,7 @@ esac
 MOCK
 chmod 0755 "$work/mock"
 for command in busybox su doas podman; do ln -s "$work/mock" "$work/bin/$command"; done
-for command in app-boundary app-domain; do ln -s "$work/mock" "$work/lib/$command"; done
+for command in app-boundary app-domain app-deploy app-launch; do ln -s "$work/mock" "$work/lib/$command"; done
 # The sourced environment functions: no fixture App has a recorded revision.
 cat > "$work/lib/app-env" <<'ENV'
 env_open() { :; }
@@ -215,6 +234,41 @@ if sh "$work/contain-apps" 2>/dev/null; then fail 'contain-apps accepted a name 
 [ "$(cat "$work/stopped")" = "stop --time 5 $(hex d)" ] || fail 'contain-apps did not stop the stray by its ID'
 [ "$(field "$contain_state" result) $(field "$contain_state" reason)" = 'failed container_name_invalid' ] ||
 	fail 'the stopped stray was not published as a failed sweep'
+# A contained App whose network helper is gone is restarted as the operations
+# agent restarts one, under the deployment lock, and the sweep records why.
+# One that verifies again under the lock is left alone; a held lock defers
+# the restart and a failed one is reported, both failing the sweep.
+restarted() {
+	[ "$(tr '\n' ';' 2>/dev/null < "$work/restarts")" = "$1" ] ||
+		fail "$2: $(tr '\n' ';' 2>/dev/null < "$work/restarts")"
+	[ "$(field "$contain_state" result) $(field "$contain_state" reason) $(field "$contain_state" contained)" = \
+		"failed network_helper_lost $3" ] || fail "$2 was not published as a lost network helper"
+	grep -Fq "$4" "$work/log" || fail "$2 was not recorded: $(cat "$work/log")"
+	rm -f "$work/restarts" "$work/log"
+}
+printf '%s web\n' "$(hex b)" > "$work/containers"
+: > "$work/drift"
+printf 'web\n' > "$work/helper-lost"
+if sh "$work/contain-apps" 2>/dev/null; then fail 'contain-apps accepted a lost network helper'; fi
+restarted 'recover;stop web;--resume web;' 'the App without its helper was not stopped and resumed' 1 \
+	'[ajo] contain-apps: restarted web, which lost its network helper'
+: > "$work/heals"
+if sh "$work/contain-apps" 2>/dev/null; then fail 'contain-apps accepted a lost network helper'; fi
+rm "$work/heals"
+[ "$(tr '\n' ';' < "$work/restarts")" = 'recover;' ] || fail 'an App that verified under the lock was restarted'
+[ "$(field "$contain_state" contained)" = 1 ] || fail 'an App that verified under the lock was not counted'
+rm -f "$work/restarts" "$work/log"
+printf 'web\n' > "$work/helper-lost"
+exec 8> "$work/var/ajo-ops/deploy/lock"
+flock -n 8 || fail 'the test could not take the deployment lock'
+if sh "$work/contain-apps" 2>/dev/null; then fail 'contain-apps accepted a lost network helper'; fi
+exec 8>&-
+: > "$work/restarts"
+restarted '' 'a restart under a held deployment lock' 0 'the next sweep restarts it'
+: > "$work/launch-fails"
+if sh "$work/contain-apps" 2>/dev/null; then fail 'contain-apps accepted a failed restart'; fi
+rm "$work/launch-fails" "$work/helper-lost"
+restarted 'recover;stop web;--resume web;' 'a failed restart' 0 'web lost its network helper and did not restart'
 # An empty host is a clean sweep; a listing that fails is not an empty host.
 : > "$work/containers"
 : > "$work/boundary"

@@ -46,6 +46,7 @@ tool=${0##*/}
 case $tool in
 	id) printf '0\n' ;;
 	stat)
+		[ "$1" != -L ] || exec /bin/busybox stat "$@"
 		for path do :; done
 		exec /bin/busybox stat -c "$(printf '%s' "$2" | sed "s/%u:%g/$(owner "$path")/")" "$path"
 		;;
@@ -119,33 +120,65 @@ case $tool in
 		;;
 	# start records the caller's cgroup, seeds the payload leaf under the App
 	# parent and places the payload there, unless a case leaves it outside.
+	# conmon (5000002) and pasta (5000003), which holds the payload's network
+	# namespace open, stay in the launcher cgroup, unless a case loses pasta or
+	# leaves a stale one (5000004) that holds another namespace.
 	podman)
 		case $1 in
 			start)
 				printf 'start %s %s\n' "$2" "$(membership "$PPID")" >> "$world/calls"
-				leaf=$cgroupfs/ajo/$2/libpod-$(hex a)
-				[ "$2" != admin ] || leaf=$cgroupfs/ajo-admin/libpod-$(hex a)
+				parent=$cgroupfs/ajo/$2
+				[ "$2" != admin ] || parent=$cgroupfs/ajo-admin
+				leaf=$parent/libpod-$(hex a)
 				mkdir -p "$leaf"
 				control "$leaf"
 				process 5000001
+				: > "$world/netns-a"
+				: > "$world/netns-b"
+				mkdir -p "$world/proc/5000001/ns"
+				ln -sf "$world/netns-a" "$world/proc/5000001/ns/net"
 				[ -e "$world/payload-outside" ] || printf '5000001\n' >> "$leaf/cgroup.procs"
-				printf '%s 5000001 true\n' "$(hex a)" > "$world/container"
+				process 5000002
+				printf '5000002\n' >> "$parent/.launcher/cgroup.procs"
+				if [ ! -e "$world/pasta-lost" ]; then
+					mkdir -p "$world/proc/5000003/fd"
+					ln -sf /dev/null "$world/proc/5000003/fd/0"
+					ln -sf "$world/netns-a" "$world/proc/5000003/fd/5"
+					printf '5000003\n' >> "$parent/.launcher/cgroup.procs"
+				fi
+				if [ -e "$world/stale-pasta" ]; then
+					mkdir -p "$world/proc/5000004/fd"
+					ln -sf "$world/netns-b" "$world/proc/5000004/fd/5"
+					printf '5000004\n' >> "$parent/.launcher/cgroup.procs"
+				fi
+				printf '%s 5000001 5000002 true\n' "$(hex a)" > "$world/container"
 				;;
 			inspect)
-				read -r id pid running < "$world/container"
+				read -r id pid conmon running < "$world/container"
 				case $3 in
-					'{{.Id}} {{.State.Pid}} {{.State.Running}}') printf '%s %s %s\n' "$id" "$pid" "$running" ;;
+					'{{.Id}} {{.State.Pid}} {{.State.ConmonPid}} {{.State.Running}}') printf '%s %s %s %s\n' "$id" "$pid" "$conmon" "$running" ;;
 					'{{.State.Running}}') printf '%s\n' "$running" ;;
 					*) exit 97 ;;
 				esac
 				;;
 			stop)
 				printf 'stop %s\n' "$4" >> "$world/calls"
-				read -r id pid running < "$world/container"
-				printf '%s %s false\n' "$id" "$pid" > "$world/container"
+				read -r id pid conmon running < "$world/container"
+				printf '%s %s %s false\n' "$id" "$pid" "$conmon" > "$world/container"
 				;;
 			*) exit 97 ;;
 		esac
+		;;
+	# A pasta that exits as root scores it leaves its PID to a process outside
+	# the launcher cgroup.
+	cat)
+		if [ -e "$world/pasta-exits" ] && [ "$1" = "$world/proc/5000003/oom_score_adj" ]; then
+			for procs in $(find "$cgroupfs" -name cgroup.procs); do
+				awk '$0 != 5000003' "$procs" > "$world/left"
+				cat "$world/left" > "$procs"
+			done
+		fi
+		exec /bin/busybox cat "$@"
 		;;
 	*) exec /bin/busybox "$tool" "$@" ;;
 esac
@@ -212,7 +245,45 @@ grep -qx 5000001 "$cgroup/demo/libpod-$(hex a)/cgroup.procs" || fail 'the payloa
 . "$root/src/guest/resource-limits.conf"
 [ "$(cat "$cgroup/memory.max")" = $((1000000 * 1024 - 384 * 1048576)) ] ||
 	fail 'the tenant ceiling is not MemTotal minus the 384 MiB reserve'
-[ -z "$(find "$w/proc" -name oom_score_adj)" ] || fail 'a tenant launcher was shielded from the OOM killer'
+# score <pid>: the OOM score root wrote for a process, none when it wrote none.
+score() { cat "$w/proc/$1/oom_score_adj" 2>/dev/null || printf none; }
+# Inside /ajo the killer takes a launch first: root gives the tenant launcher,
+# which podman, conmon, pasta and the engine inherit, the highest score. Once
+# verified, the engine drops to the running App's and its helpers lower still.
+tenant_launcher=$(grep -vx '500000[0-9]' "$cgroup/demo/.launcher/cgroup.procs")
+[ "$(score "$tenant_launcher")" = "$AJO_LAUNCH_OOM_SCORE_ADJ" ] ||
+	fail "the tenant launcher ran at OOM score $(score "$tenant_launcher")"
+[ "$(score 5000001) $(score 5000002) $(score 5000003)" = \
+	"$AJO_APP_OOM_SCORE_ADJ $AJO_HELPER_OOM_SCORE_ADJ $AJO_HELPER_OOM_SCORE_ADJ" ] ||
+	fail "the verified engine, conmon and pasta run at $(score 5000001) $(score 5000002) $(score 5000003)"
+# Only the pasta of this container is a helper: a stale one that holds
+# another namespace keeps its launch score.
+world stale
+: > "$w/stale-pasta"
+sh "$w/lib/app-launch" --resume demo || fail 'a stale pasta stopped a clean start'
+[ "$(score 5000003) $(score 5000004)" = "$AJO_HELPER_OOM_SCORE_ADJ none" ] ||
+	fail "the stale pasta was taken for the helper: $(score 5000003) $(score 5000004)"
+# A pasta that exits while root scores it freed its PID for any process, which
+# must not be left the helper's floor as a verified helper.
+world exits
+sh "$w/lib/app-launch" --resume demo || fail 'app-launch --resume refused a clean start'
+: > "$w/pasta-exits"
+helper_status=0
+doas "$w/lib/app-boundary" verify demo 2>/dev/null || helper_status=$?
+[ "$helper_status" = 2 ] || fail "verify answered $helper_status for a pasta that exited as it was scored"
+# A contained App without its pasta runs unreachable: verify says so with its
+# own status and leaves it running for the sweep to restart.
+world lost
+: > "$w/pasta-lost"
+drift 'an App without its network helper'
+calls "prepare demo;start demo $launcher;verify demo;" 'an App without its network helper was stopped'
+: > "$w/calls"
+helper_status=0
+doas "$w/lib/app-boundary" verify demo 2>/dev/null || helper_status=$?
+[ "$helper_status" = 2 ] || fail "verify answered $helper_status for an App without its network helper"
+calls 'verify demo;' 'verify stopped an App without its network helper'
+[ "$(score 5000001) $(score 5000002)" = 'none none' ] ||
+	fail 'verify lowered the scores of an App without its network helper'
 world admin
 sh "$w/lib/app-launch" --resume admin || fail 'app-launch --resume refused a clean admin start'
 calls "prepare admin;start admin 0::/ajo-admin/.launcher;verify admin;" 'the admin did not start from its own parent'
@@ -222,7 +293,7 @@ grep -qx 5000001 "$w/sys/fs/cgroup/ajo-admin/libpod-$(hex a)/cgroup.procs" || fa
 # Host work past the reserve is a global OOM; the admin's launcher, which
 # podman and the engine inherit from, is its last choice.
 [ "$(find "$w/proc" -name oom_score_adj -exec cat {} +)" = "$AJO_ADMIN_OOM_SCORE_ADJ" ] ||
-	fail 'the admin launcher kept the default OOM score'
+	fail 'the admin launcher kept the default OOM score, or its running processes lost it'
 # The admin never depends on the tenant ceiling: a lifted one still verifies
 # it, and one a grown MemTotal cannot loosen still launches it, while a tenant
 # is refused before podman.

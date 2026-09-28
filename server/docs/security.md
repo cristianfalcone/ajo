@@ -153,17 +153,31 @@ host use, the admin's steady 34.4 MiB included, plus the admin's growth to its
 62.6 MiB peak (28.2 MiB), plus the larger of an import (85.9 MiB peak) and a
 backup (its 64 MiB limit), which the deployment lock never runs together.
 That is 347.1 MiB, rounded up to 384, which would also hold an import
-and a backup at once beside the admin's steady use (382.9 MiB). No run has yet
-loaded a deploy and a backup at this ceiling. Host processes that outgrow the
+and a backup at once beside the admin's steady use (382.9 MiB). With 20
+starter Apps at this ceiling, a replacement deploy and a backup caused no OOM
+kill outside `/ajo`. Host processes that outgrow the
 reserve, such as an admin loaded past its measured peak toward its 256 MiB
 limit, still meet the global OOM killer. Root gives the admin's launcher an OOM
 score of -900 (`AJO_ADMIN_OOM_SCORE_ADJ`), which podman and the admin engine
-inherit and the operator cannot lower, so that killer takes the admin last. The
-sweep recomputes the ceiling from MemTotal every minute, so a MemTotal that
-changes at runtime (a memory balloon that adjusts managed pages, or hotplug)
-stops every tenant App. If it grew, none relaunches until the next boot,
-because the ceiling is never loosened at runtime. The admin never depends on
-the ceiling: it keeps running and relaunching.
+inherit and the operator cannot lower, so that killer takes the admin last.
+Inside `/ajo` root orders the victims the same way. A tenant's launcher gets
+the highest score (`AJO_LAUNCH_OOM_SCORE_ADJ`), which podman, conmon, pasta
+and the new engine inherit, so a launch at the ceiling is killed before any
+running App. Once the launch verifies, root lowers the engine to 0 and the
+App's conmon and pasta to -500, and every sweep sets them again: a killed
+engine exits where the restart policy sees it, but a killed pasta leaves the
+App running without its loopback port. The sweep finds the pasta as the process
+of the App's launcher cgroup that holds the container's network namespace open,
+and restarts an App without one as a lifecycle restart does, under the
+deployment lock, publishing `network_helper_lost`. That restart is a launch
+too: at the ceiling it can be the victim, which leaves the App stopped. A pasta
+that a killed launch leaves behind keeps the launch score, so the killer takes
+it before any running App, but after a launch's larger processes. The sweep
+recomputes the ceiling from MemTotal every minute, so a MemTotal that changes
+at runtime (a memory balloon that adjusts managed pages, or hotplug) stops
+every tenant App. If it grew, none relaunches until the next boot, because the
+ceiling is never loosened at runtime. The admin never depends on the ceiling:
+it keeps running and relaunching.
 The containment sweep verifies that state; it is not the mechanism that first
 places a new process inside its limits. Storage quotas and reserve checks
 protect distinct resources and must not be treated as interchangeable.

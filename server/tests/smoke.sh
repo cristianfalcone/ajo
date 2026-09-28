@@ -765,6 +765,61 @@ assert_memory_ceiling() {
 		die "$ceiling_label runs the admin engine at OOM score $ceiling_oom, not $ceiling_oom_expected"
 }
 
+# The sweep finds the admin's pasta, the process in its launcher cgroup that
+# holds the container's network namespace open, and passes with it. Killed,
+# as an OOM at the tenant ceiling kills a bystander's, the admin keeps running
+# unreachable until the next sweep restarts it, publishes the cause and logs
+# it; the sweep after that is clean. crond stays stopped, and a sweep it
+# already started is waited for, so no minute job races these runs.
+assert_helper_restart() {
+	helper_label=$1
+	guest_run 'doas rc-service crond stop' >/dev/null
+	# Remote shell body: expansions belong to the guest.
+	# shellcheck disable=SC2016
+	helper_state=$(guest_run '
+		wait=0
+		# By process name: the command line of this shell names the sweep too.
+		while pgrep -x contain-apps >/dev/null && [ "$wait" -lt 120 ]; do
+			sleep 1
+			wait=$((wait + 1))
+		done
+		pasta() {
+			for pid in $(doas cat /sys/fs/cgroup/ajo-admin/.launcher/cgroup.procs); do
+				case $(cat "/proc/$pid/comm" 2>/dev/null) in pasta* | passt*) printf "%s\n" "$pid" ;; esac
+			done
+		}
+		contain() {
+			doas /usr/local/libexec/ajo/contain-apps >/dev/null 2>&1
+			printf "%s\t%s\n" "$1" "$(doas cut -f 2 /var/lib/ajo-state/contain/last.tsv | tail -n 3 | tr "\n" " ")"
+		}
+		contain before
+		before=$(pasta)
+		printf "pasta\t%s\n" "$before"
+		[ -n "$before" ] && kill -KILL $before
+		sleep 1
+		printf "killed\t%s\n" "$(pasta)"
+		contain lost
+		after=$(pasta)
+		printf "after\t%s\n" "$after"
+		contain after
+		doas grep -c "contain-apps: \[ajo\] contain-apps: restarted admin, which lost its network helper" /var/log/messages
+	')
+	guest_run 'doas rc-service crond start' >/dev/null
+	printf '%s\n' "$helper_state" | grep -Eqx 'before	ok  1 ' ||
+		die "$helper_label did not pass the sweep with the admin's pasta: $helper_state"
+	printf '%s\n' "$helper_state" | grep -Eqx 'pasta	[1-9][0-9]*' ||
+		die "$helper_label runs the admin without one pasta in its launcher cgroup: $helper_state"
+	printf '%s\n' "$helper_state" | grep -Eqx 'killed	' ||
+		die "$helper_label kept a pasta for the admin after it was killed: $helper_state"
+	printf '%s\n' "$helper_state" | grep -Eqx 'lost	failed network_helper_lost 1 ' ||
+		die "$helper_label did not publish the admin's lost network helper: $helper_state"
+	printf '%s\n' "$helper_state" | grep -Eqx 'after	ok  1 ' ||
+		die "$helper_label did not pass the sweep after restarting the admin: $helper_state"
+	printf '%s\n' "$helper_state" | tail -n 1 | grep -Eqx '[1-9][0-9]*' ||
+		die "$helper_label did not log the admin's restart: $helper_state"
+	assert_admin_answers "$helper_label"
+}
+
 # app-restore on the guest's BusyBox. The listing refuses a hard link followed
 # by a member of its name. A hard link that reaches a sibling leaf through a
 # climbing symlink must leave the sibling's bytes and link count alone: to a
@@ -1066,6 +1121,8 @@ assert_ingress_contract() {
 	assert_release_recorded "$ingress_label"
 	assert_storage_floor "$ingress_label"
 	assert_project_quota "$ingress_label"
+	assert_memory_ceiling "$ingress_label"
+	assert_helper_restart "$ingress_label"
 	assert_memory_ceiling "$ingress_label"
 	assert_restore_confined "$ingress_label"
 	assert_ssh_offers_keys_only "$ingress_label"

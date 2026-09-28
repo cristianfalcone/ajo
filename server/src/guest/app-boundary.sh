@@ -12,11 +12,13 @@
 # parent and places only the synchronous one-shot operator launcher inside it.
 # crun then creates the tenant leaf before exec. Tenant parents live under
 # /ajo, whose memory ceiling is MemTotal minus the host reserve; the admin's
-# parent is /ajo-admin, outside it (lib.sh cgroup_of), and its launcher gets a
-# low OOM score. The OCI importer and the backup worker each run in one
-# root-owned worker leaf with its named limit set, which their supervisor
-# drains from outside. This helper also publishes a mounted-filesystem
-# free-block and free-inode admission check before deploy and backup writes.
+# parent is /ajo-admin, outside it (lib.sh cgroup_of). Root gives each
+# launcher its OOM score; verify finds the App's network helpers and lowers a
+# tenant's running processes. The OCI importer and the backup worker each run
+# in one root-owned worker leaf with its named limit set, which their
+# supervisor drains from outside. This helper also publishes a
+# mounted-filesystem free-block and free-inode admission check before deploy
+# and backup writes.
 # Every quota, cgroup and OOM value written is read back before success. Its
 # only callers are root and the root-equivalent operator: App names are
 # checked once at the verb, and a launcher or supervisor PID is trusted as
@@ -371,7 +373,7 @@ check_floor() {
 # The tenant ceiling in bytes: MemTotal minus the host reserve. Past it the
 # kernel reclaims and then OOM-kills inside /ajo. It bounds only the tenants:
 # host work that outgrows the reserve meets the global OOM killer, which takes
-# the admin last (protect_admin).
+# the admin last (set_oom_score).
 tenant_memory() {
 	memory_total_kib=$(/bin/busybox awk '
 		$1 == "MemTotal:" && $2 ~ /^[1-9][0-9]*$/ && $3 == "kB" { value = $2; count++ }
@@ -399,16 +401,17 @@ ceiling_ready() {
 	[ "$(/bin/busybox cat "$cgroup_base/memory.max")" = "$tenant_memory_max" ]
 }
 
-# The admin's launcher gets a low OOM score before it enters its parent;
-# podman, conmon, crun and the admin engine inherit it, and only root can set
-# a process below it. A global OOM then takes host or tenant work before the
-# control plane.
-protect_admin() {
+# set_oom_score <pid> <score>: root writes a process's OOM score in one write
+# without a newline, which the kernel would parse alone and refuse, and reads
+# it back. The kernel lets a process raise its own score but not lower it below
+# the one root last wrote, and children inherit both. The admin's launcher gets
+# a low score, so a global OOM takes host or tenant work before the control
+# plane; a tenant's launcher gets the highest, so a launch at the tenant
+# ceiling is killed before any running App (resource-limits.conf).
+set_oom_score() {
 	case $1 in '' | *[!0-9]*) return 1 ;; esac
-	printf '%s\n' "$AJO_ADMIN_OOM_SCORE_ADJ" > "/proc/$1/oom_score_adj" ||
-		return 1
-	[ "$(/bin/busybox cat "/proc/$1/oom_score_adj")" = \
-		"$AJO_ADMIN_OOM_SCORE_ADJ" ]
+	printf '%s' "$2" > "/proc/$1/oom_score_adj" || return 1
+	[ "$(/bin/busybox cat "/proc/$1/oom_score_adj")" = "$2" ]
 }
 
 controllers_ready() {
@@ -795,9 +798,11 @@ prepare_app() {
 	# The App parent holds no process of its own; only the launcher enters,
 	# through its child.
 	parent_process_free "$app_cgroup" || return 1
-	if ! tenant "$prepare_app_name"; then
-		protect_admin "$launcher_pid" || return 1
+	launch_score=$AJO_ADMIN_OOM_SCORE_ADJ
+	if tenant "$prepare_app_name"; then
+		launch_score=$AJO_LAUNCH_OOM_SCORE_ADJ
 	fi
+	set_oom_score "$launcher_pid" "$launch_score" || return 1
 	printf '%s\n' "$launcher_pid" > "$launcher_cgroup/cgroup.procs" || return 1
 	verify_membership "$launcher_pid" "$(cgroup_of "$prepare_app_name")/.launcher"
 }
@@ -805,18 +810,20 @@ prepare_app() {
 verify_app() {
 	verify_app_name=$1
 	container_record=$(/bin/busybox su -s /bin/ash ajo-ops -c \
-		"podman inspect --format '{{.Id}} {{.State.Pid}} {{.State.Running}}' '$verify_app_name'" \
+		"podman inspect --format '{{.Id}} {{.State.Pid}} {{.State.ConmonPid}} {{.State.Running}}' '$verify_app_name'" \
 		2>/dev/null) || return 1
-	# Intentional splitting: podman emits one full ID, one PID and one boolean.
+	# Intentional splitting: podman emits one full ID, two PIDs and one boolean.
 	# shellcheck disable=SC2086
 	set -- $container_record
-	[ "$#" -eq 3 ] || return 1
+	[ "$#" -eq 4 ] || return 1
 	container_id=$1
 	container_pid=$2
-	container_running=$3
+	conmon_pid=$3
+	container_running=$4
 	[ "${#container_id}" -eq 64 ] || return 1
 	case $container_id in '' | *[!0-9a-f]*) return 1 ;; esac
 	case $container_pid in '' | *[!0-9]* | 0) return 1 ;; esac
+	case $conmon_pid in '' | *[!0-9]* | 0) return 1 ;; esac
 	[ "$container_running" = true ] || return 1
 	verify_app_quota "$verify_app_name" || return 1
 	controllers_ready || return 1
@@ -835,6 +842,49 @@ verify_app() {
 	verify_exact_topology "$app_cgroup" "$container_id" || return 1
 	verify_membership "$container_pid" \
 		"$(cgroup_of "$verify_app_name")/libpod-$container_id"
+}
+
+# network_helpers <app>, after verify_app: the verified container's conmon, by
+# the PID podman recorded, and its pasta, any other process of the launcher
+# cgroup with an open file that is the container's network namespace (pasta
+# keeps it open for its lifetime), both in the launcher cgroup. A tenant's
+# helpers get their low OOM score and its engine the running App's. Without
+# its pasta the App runs but its loopback port is gone.
+network_helpers() {
+	helper_procs=$app_cgroup/.launcher/cgroup.procs
+	helper_pids=$(/bin/busybox cat "$helper_procs") || return 1
+	# pasta opened the namespace by its bind-mounted path, so the files are
+	# compared by device and inode, not by link text.
+	helper_netns=$(/bin/busybox stat -L -c '%d:%i' \
+		"/proc/$container_pid/ns/net") || return 1
+	case $helper_netns in [0-9]*:[0-9]*) ;; *) return 1 ;; esac
+	helper_conmon=
+	helper_pasta=
+	# Intentional splitting: cgroup.procs holds one decimal PID per line.
+	for helper_pid in $helper_pids; do
+		if [ "$helper_pid" = "$conmon_pid" ]; then
+			helper_conmon=$helper_pid
+			continue
+		fi
+		# A descriptor closed after the glob fails its own stat; the match
+		# decides.
+		if /bin/busybox stat -L -c '%d:%i' "/proc/$helper_pid/fd/"* 2>/dev/null |
+			/bin/busybox grep -Fqx "$helper_netns"
+		then
+			helper_pasta="$helper_pasta $helper_pid"
+		fi
+	done
+	[ -n "$helper_conmon" ] && [ -n "$helper_pasta" ] || return 1
+	tenant "$1" || return 0
+	# A helper that exited after the scan freed its PID for any process, a
+	# tenant's included, which could never set that floor itself: a PID that
+	# is not still in the launcher cgroup after the write is a lost helper.
+	for helper_pid in $helper_conmon $helper_pasta; do
+		set_oom_score "$helper_pid" "$AJO_HELPER_OOM_SCORE_ADJ" || return 1
+		verify_membership "$helper_pid" "$(cgroup_of "$1")/.launcher" ||
+			return 1
+	done
+	set_oom_score "$container_pid" "$AJO_APP_OOM_SCORE_ADJ"
 }
 
 stop_app() {
@@ -933,6 +983,13 @@ case $verb in
 			printf '[ajo] [error] app-boundary: verification failed for %s\n' \
 				"$2" >&2
 			exit 1
+		fi
+		# Contained but unreachable: status 2 leaves the App running for its
+		# caller to restart (contain-apps) or remove (app-launch).
+		if ! network_helpers "$2"; then
+			printf '[ajo] [error] app-boundary: %s lost its network helper\n' \
+				"$2" >&2
+			exit 2
 		fi
 		;;
 	*)

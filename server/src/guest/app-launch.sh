@@ -34,7 +34,8 @@ if [ "${1-}" = --resume ]; then
 	app_name "$app" || fail 'refusing an invalid app name'
 	enter
 	podman start "$app" >/dev/null || fail "podman could not start $app"
-	# A resumed container that does not verify is stopped by the boundary.
+	# A resumed container that does not verify is stopped by the boundary,
+	# unless only its network helper is missing: contain-apps restarts that.
 	doas /usr/local/libexec/ajo/app-boundary verify "$app" ||
 		fail "launch boundary did not verify for $app"
 	exit 0
