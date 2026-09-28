@@ -3,6 +3,8 @@ minimumReleaseAge: 1440
 minimumReleaseAgeExclude:
   - ajo@0.2.0
   - ajo-cloves@0.2.0
+  - ajo-engine@0.2.0
+  - ajo-engine-compiler@0.2.0
   - ajo-kit@0.4.0
   - ajo-kit-server@0.2.0
   - ajo-ui@0.2.0

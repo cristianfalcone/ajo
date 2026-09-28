@@ -10,15 +10,10 @@ export default () => (
 
     <H2 id="install">Install the native pair</H2>
     <p>
-      Install the runtime and the compiler together, at the same exact version. They are development dependencies:
-      the compiler runs on the build host, and the runtime binary is later copied into the App’s image.
+      Install the runtime and the compiler together, at the same exact version, as optional dependencies of the App:
+      the compiler runs on the build host, and the runtime binary later goes into the App’s image.
     </p>
-    <Code lang="sh" code={`pnpm add -D --save-exact ajo-engine@0.2.0 ajo-engine-compiler@0.2.0`} />
-    <p>
-      npm rejects a host outside the packages’ declared OS and CPU. pnpm’s default configuration can install an
-      incompatible package; enable <code>engine-strict</code> so it refuses as well:
-    </p>
-    <Code lang="text" title=".npmrc" code={`engine-strict=true`} />
+    <Code lang="sh" code={`pnpm add --save-optional --save-exact ajo-engine@0.2.0 ajo-engine-compiler@0.2.0`} />
     <p>
       Installation never compiles or downloads anything. Neither package has lifecycle scripts, a JavaScript
       launcher, a downloader or runtime npm dependencies. Each contains one executable, its <code>PIN</code>,
@@ -26,45 +21,31 @@ export default () => (
       installation so later builds use the same pair.
     </p>
 
-    <H2 id="toolchain">Keep the toolchain separate</H2>
+    <H2 id="toolchain">Where the toolchain runs</H2>
     <p>
-      If the application is developed on macOS or Windows, do not make the native pair a mandatory dependency of the
-      project: no support is claimed there, and npm rejects the installation. Install it instead in its own directory
-      on a verified Linux host, such as a dedicated Linux environment or virtual machine, and point Kit at it. This is
-      how this website is built.
-    </p>
-    <Code lang="sh" code={`mkdir -p /path/to/ajo-toolchain
-cd /path/to/ajo-toolchain
-pnpm add -D --save-exact ajo-engine@0.2.0 ajo-engine-compiler@0.2.0`} />
-    <p>
-      The executables are then at <code>/path/to/ajo-toolchain/node_modules/.bin/ajo-engine-compiler</code> and{' '}
-      <code>/path/to/ajo-toolchain/node_modules/.bin/ajo-engine</code>. The application’s own dependencies stay
-      portable.
+      Both packages declare Linux and x64. pnpm skips an optional dependency whose declared OS or CPU does not match
+      the machine, so on macOS or Windows the same project installs without the pair and UI development works as
+      usual; no support is claimed there. Seal and run on a verified Linux host, such as a dedicated Linux environment
+      or virtual machine, from the same lockfile.
     </p>
 
     <H2 id="seal">Build and seal</H2>
     <p>
       <code>kit build</code> has a single target, the engine. It writes a staging tree to <code>.ajo/</code>, described
-      in <a href="/docs/kit/build#kit-build">Build and configuration</a>. Without a compiler, it stops there and prints
-      the command to run next:
+      in <a href="/docs/kit/build#kit-build">Build and configuration</a>. When the project has{' '}
+      <code>ajo-engine-compiler</code> installed, Kit then removes any previous <code>dist/ajo</code> and runs the
+      compiler on the staged descriptor, which seals a fresh one:
     </p>
     <Code lang="sh" code={`pnpm kit build`} />
-    <Code lang="text" title="Output" code={`ajo-engine-compiler --input .ajo/compiler.json --output dist/ajo`} />
+    <Code lang="text" title="Output" code={`✓ Staged .ajo
+✓ Sealed dist/ajo`} />
     <p>
-      With <code>--compiler</code>, Kit runs that command itself. It removes any previous <code>dist/ajo</code> and
-      seals the staging tree into a fresh one:
+      Without the compiler, where pnpm skipped the pair or before it is installed, the build stops after staging and
+      still succeeds; it says it did not seal:
     </p>
-    <Code lang="sh" code={`pnpm kit build --compiler /path/to/ajo-toolchain/node_modules/.bin/ajo-engine-compiler`} />
-    <p>
-      When the compiler is installed in the project, package scripts can name it directly, because they
-      see <code>node_modules/.bin</code> on their path:
-    </p>
-    <Code lang="json" title="package.json" code={`{
-  "scripts": {
-    "build": "kit build",
-    "artifact": "kit build --compiler ajo-engine-compiler"
-  }
-}`} />
+    <Code lang="text" title="Output" code={`✓ Staged .ajo
+○ Not sealed: ajo-engine-compiler is not installed
+next: On Linux x64, pnpm add --save-optional --save-exact ajo-engine ajo-engine-compiler, then pnpm kit build`} />
     <p>
       The descriptor is the handoff contract between Kit and the compiler: the module graph, the client assets and
       the App’s declared authority. <a href="/docs/engine/artifact">The artifact</a> explains what the compiler does
@@ -77,7 +58,7 @@ pnpm add -D --save-exact ajo-engine@0.2.0 ajo-engine-compiler@0.2.0`} />
       output path that does not exist yet, for a seal that keeps its source. <a href="/docs/engine/artifact#source">Source
       stripping</a> explains what that changes and why it stays out of production.
     </p>
-    <Code lang="sh" code={`/path/to/ajo-toolchain/node_modules/.bin/ajo-engine-compiler --keep-source --input .ajo/compiler.json --output .ajo/debug`} />
+    <Code lang="sh" code={`pnpm exec ajo-engine-compiler --keep-source --input .ajo/compiler.json --output .ajo/debug`} />
 
     <H2 id="run">Run the artifact</H2>
     <p>
@@ -85,7 +66,7 @@ pnpm add -D --save-exact ajo-engine@0.2.0 ajo-engine-compiler@0.2.0`} />
       process reads its configuration from the environment:
     </p>
     <Code lang="sh" code={`NODE_ENV=production HOST=127.0.0.1 PORT=8080 APP_URL=http://localhost:8080 \\
-  /path/to/ajo-toolchain/node_modules/.bin/ajo-engine dist/ajo`} />
+  pnpm exec ajo-engine dist/ajo`} />
     <p>
       Kit declares <code>NODE_ENV</code> and <code>APP_URL</code> as required in every descriptor, and an App adds its
       own names under <code>kit.engine.env</code>. A required name that is missing at startup stops the engine before

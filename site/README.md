@@ -29,16 +29,12 @@ pnpm build
 
 ## Build, seal and deploy
 
-`pnpm build` prepares `.ajo/compiler.json`, the closed server graph and client assets. It does not run a production Node server. Sealing, running and packaging follow the public guides, which this repository applies as written:
+The engine pair, `ajo-engine` and `ajo-engine-compiler`, is pinned exactly as optional dependencies. Both packages declare Linux x64, so pnpm installs them there and skips them elsewhere. `pnpm build` stages `.ajo/` (the closed server graph, the client assets and `compiler.json`) and, when the compiler is installed, seals it into `dist/ajo`; on other systems it stops after staging. It never runs a production Node server. [Seal and run](https://ajo.dev/docs/engine/run) covers the pair, sealing and a direct engine run.
 
-- [Seal and run](https://ajo.dev/docs/engine/run): install the native pair in a separate toolchain directory on a verified Linux x64 host (it is deliberately not a dependency of this website), then `pnpm kit build --compiler /path/to/ajo-toolchain/node_modules/.bin/ajo-engine-compiler`. `pnpm artifact` is the same build when `ajo-engine-compiler` is on PATH.
-- [Deploy an App](https://ajo.dev/docs/server/deploy): copy the engine and its notices into `runtime/` and make `dist/ajo` readable (`chmod -R a+rX dist/ajo`); the `Containerfile` and the `.containerignore` allowlist at the root of this repository are the ones that guide shows.
+`pnpm kit deploy`, from a named Git branch on Linux x64, builds and seals the site, writes its image and sends it to the host in `package.json#kit.host`, `panel.ajo.dev`, with the credential recorded for that host under `~/.config/ajo/hosts/panel.ajo.dev/` ([Deploy an App](https://ajo.dev/docs/server/deploy)). Values specific to this site:
 
-Values specific to this site:
-
-- `APP_URL=https://ajo.dev`, configured on the host before deployment. For a local run, use the exact origin you open, such as `http://localhost:8080`.
-- The App name is `ajo-site`: after reviewing the artifact, from a named Git branch, run `pnpm kit deploy https://panel.example.com --token /private/deployment-token --name ajo-site`.
-- No data root or secret: the site has no database, migrations, auth or outgoing mail.
+- The App name is `package.json#name`, `ajo-site`, so from `main` the host serves it at `https://ajo-site.panel.ajo.dev`. `ajo.dev` is its verified [custom domain](https://ajo.dev/docs/server/host#domains) and its canonical origin, `APP_URL=https://ajo.dev`, which the host operator configures; without an `APP_URL`, the host uses the generated address. For a local run, use the exact origin you open, such as `http://localhost:8080`.
+- No data root or secret of its own: the site has no database, migrations, auth or outgoing mail.
 - The site installs `ajo-kit-server`, so a direct engine run needs the `/ajo/origin` directory, for example inside a disposable container ([Origins and CSRF](https://ajo.dev/docs/server/host#origins)).
 
 ## Content and artwork

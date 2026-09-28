@@ -104,8 +104,8 @@ export default () => (
       </li>
     </Steps>
     <p>
-      On a verified Linux host the whole path is two commands, <code>kit build --compiler</code> and{' '}
-      <code>ajo-engine dist/ajo</code>; <a href="/docs/engine/run">Seal and run</a> walks through them.
+      On a verified Linux host with the pair installed, the whole path is two commands, <code>kit build</code>{' '}
+      and <code>ajo-engine dist/ajo</code>; <a href="/docs/engine/run">Seal and run</a> walks through them.
     </p>
 
     <H2 id="capabilities">What an application can use</H2>
@@ -146,9 +146,9 @@ export default () => (
     />
     <p>
       No support is claimed for an untested minimum Linux kernel either. Because the binaries are static, no libc
-      package is needed on the host. npm rejects installation on unsupported hosts. pnpm’s default configuration can
-      install an incompatible package; set <code>engine-strict=true</code> to make it refuse. A package manager may
-      add its own command shim, but the packaged executable has no Node or shell dependency.
+      package is needed on the host. Installed as optional dependencies, as{' '}
+      <a href="/docs/engine/run">Seal and run</a> shows, they are skipped by pnpm on any other system. A package
+      manager may add its own command shim, but the packaged executable has no Node or shell dependency.
     </p>
 
     <H2 id="status">Pre-release status</H2>

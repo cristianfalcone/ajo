@@ -247,7 +247,7 @@ export async function seed(db: Kysely<Database>) {
     </p>
     <Code lang="sh" code={`NODE_ENV=production APP_URL=http://localhost:8080 \\
 AJO_DATA=/ajo/data DATABASE_PATH=notes.sqlite \\
-  /path/to/ajo-toolchain/node_modules/.bin/ajo-engine dist/ajo`} />
+  pnpm exec ajo-engine dist/ajo`} />
     <ul>
       <li>
         The data path must sit inside a declared root. Setting <code>AJO_DATA</code> alone grants nothing.

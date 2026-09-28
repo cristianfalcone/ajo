@@ -149,7 +149,7 @@ test('documentation pages render on the server with unique ids and working inter
 
 test('each documented fact is written on one owner page, and commands have one spelling', async () => {
   const owners: [RegExp, string][] = [
-    [/"artifact": "kit build --compiler ajo-engine-compiler"/, '/docs/engine/run'],
+    [/--save-optional --save-exact ajo-engine@/, '/docs/engine/run'],
     [/100 KiB/, '/docs/kit/actions'],
     [/Authentication required/, '/docs/kit/loaders'],
     [/The request target/, '/docs/kit/loaders'],

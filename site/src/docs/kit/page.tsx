@@ -109,7 +109,7 @@ export default () => (
       head={['Command', 'What it does', 'Options']}
       rows={[
         [<code>kit dev</code>, 'Starts the development server: Vite in middleware mode with server rendering. If the port is taken, it tries the next one.', <><code>-p, --port</code>, default <code>5173</code></>],
-        [<code>kit build</code>, <>Builds the client, the closed server graph and the compiled migrations into <code>.ajo/</code>, and writes the <code>.ajo/compiler.json</code> descriptor. Without <code>--compiler</code> it prints the sealing command.</>, <><code>--compiler &lt;path&gt;</code> runs that <code>ajo-engine-compiler</code> executable and writes the sealed artifact to <code>dist/ajo</code>, replacing any previous one.</>],
+        [<code>kit build</code>, <>Builds the client, the closed server graph and the compiled migrations into <code>.ajo/</code> and writes the <code>.ajo/compiler.json</code> descriptor. When the project has <code>ajo-engine-compiler</code> installed, it seals <code>.ajo/</code> into <code>dist/ajo</code>, replacing any previous one.</>, 'None'],
         [<code>kit migrate</code>, <>Creates, runs, rolls back and lists migrations; <a href="/docs/kit/database#migrations">Database</a> covers its subcommands.</>, <><code>-d, --database</code>, default <code>./database.sqlite</code></>],
         [<code>kit seed</code>, <>Imports each <code>db/seeds/*.ts</code> file in name order and calls its exported <code>seed(db)</code>.</>, <code>-d, --database</code>],
       ]}

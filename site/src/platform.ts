@@ -111,9 +111,9 @@ export async function head(req: Request) {
       ['Honest limits', 'Hashes prove consistency, not publisher authenticity. The security model lists what remains open.', '/docs/engine/security'],
     ],
     example: {
-      title: 'Seal and run on Linux x64', lang: 'sh', code: `pnpm add -D --save-exact ajo-engine@0.2.0 ajo-engine-compiler@0.2.0
+      title: 'Seal and run on Linux x64', lang: 'sh', code: `pnpm add --save-optional --save-exact ajo-engine@0.2.0 ajo-engine-compiler@0.2.0
 
-pnpm kit build --compiler ajo-engine-compiler
+pnpm kit build
 
 NODE_ENV=production HOST=127.0.0.1 PORT=8080 APP_URL=http://localhost:8080 \\
   pnpm exec ajo-engine dist/ajo`,
@@ -132,18 +132,16 @@ NODE_ENV=production HOST=127.0.0.1 PORT=8080 APP_URL=http://localhost:8080 \\
       ['A reviewed image', 'An Alpine host built without network access from a reviewed package lock, with nginx, TLS and rootless Podman.', '/docs/server'],
       ['An administration App', 'Passkeys, live host data, typed operations and alerts, itself an Ajo Kit App running on the engine.', '/docs/server'],
       ['Named versions', 'Every arrival is versioned. If a new version does not answer, the host attempts to restore the previous image.', '/docs/server/deploy'],
-      ['Deploy from Git', 'kit deploy builds your Containerfile and ships it; the branch decides production, staging or a private preview.', '/docs/server/deploy'],
+      ['Deploy from Git', 'kit deploy builds, seals and ships the App in one step; the branch decides production, staging or a private preview.', '/docs/server/deploy'],
       ['Domains and secrets', 'Verified custom domains and App environment replacement, through typed host operations.', '/docs/server/host'],
       ['Backups, stated plainly', 'Local App-data archives and an encrypted SQLite coordinator, with what each one does and does not prove.', '/docs/server/host'],
     ],
     example: {
-      title: 'Deploy from a named branch', lang: 'sh', code: `pnpm add -D ajo-kit-server@0.2.0
+      title: 'Deploy from a named branch', lang: 'sh', code: `pnpm add -D ajo-kit-server
+pnpm add --save-optional --save-exact ajo-engine@0.2.0 ajo-engine-compiler@0.2.0
 
-# Seal first: kit deploy builds the Containerfile, not the App.
-pnpm kit build --compiler /path/to/ajo-engine-compiler
-
-pnpm kit deploy https://panel.example.com \\
-  --token /private/deployment-token --name journal`,
+pnpm kit host create --provider digitalocean --name apps.example.com
+pnpm kit deploy`,
     },
   },
 ]

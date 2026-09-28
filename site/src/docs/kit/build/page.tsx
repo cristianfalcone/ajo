@@ -32,9 +32,10 @@ compiler.json         the descriptor for ajo-engine-compiler`} />
       <li>a CSS or TypeScript import that survived the server build.</li>
     </ul>
     <p>
-      Without options, <code>kit build</code> ends by printing the command that seals the staging tree; with{' '}
-      <code>--compiler &lt;path&gt;</code> it runs that compiler itself. <a href="/docs/engine/run#seal">Seal and
-      run</a> covers installing the native tools, sealing and running <code>dist/ajo</code>.
+      When the project has <code>ajo-engine-compiler</code> installed, <code>kit build</code> then seals the staging
+      tree into <code>dist/ajo</code>; without it, the build ends after staging and says it did not seal.{' '}
+      <a href="/docs/engine/run#seal">Seal and run</a> covers installing the native tools, sealing and
+      running <code>dist/ajo</code>.
     </p>
 
     <H2 id="descriptor">The descriptor</H2>

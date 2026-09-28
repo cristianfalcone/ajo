@@ -15,8 +15,8 @@ export default () => (
     <Code lang="text" code={`ajo-engine-compiler [--keep-source] [--scan <file>] --input <descriptor.json> --output <outdir>`} />
     <p>
       The descriptor, <code>.ajo/compiler.json</code> with schema 1, is the build handoff: a closed module graph, the
-      client asset directory and the App’s declared authority. Kit writes it on every build,
-      and <code>kit build --compiler</code> runs the compiler on it. The artifact’s capabilities are the declared
+      client asset directory and the App’s declared authority. Kit writes it on every build and runs the compiler on
+      it when the project has the compiler installed. The artifact’s capabilities are the declared
       grants plus every <code>runtime:*</code> import the compiler discovers. Filesystem roots and FIFO declarations
       are separate authority checks, so a module grant does not bypass them. Migrations are not part of the
       descriptor: Kit’s bundled registry runs them from ordinary modules.

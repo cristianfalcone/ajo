@@ -48,6 +48,13 @@ importers:
       vite:
         specifier: 8.3.1
         version: 8.3.1(@types/node@26.6.3)(esbuild@0.28.2)(tsx@4.23.15)
+    optionalDependencies:
+      ajo-engine:
+        specifier: 0.2.0
+        version: 0.2.0
+      ajo-engine-compiler:
+        specifier: 0.2.0
+        version: 0.2.0
 
 packages:
 
@@ -458,6 +465,18 @@ packages:
     engines: {node: '>=22.18.0'}
     peerDependencies:
       ajo: ^0.2.0
+
+  ajo-engine-compiler@0.2.0:
+    resolution: {integrity: sha512-5tLXy4qGckwGgGWD4uTucf94qX4CJPE4X2U2l9WQmmBZiXnArCrEK2ETQFvXPftlQ6ZZm+NkFu8Og1JhTTpkrw==}
+    cpu: [x64]
+    os: [linux]
+    hasBin: true
+
+  ajo-engine@0.2.0:
+    resolution: {integrity: sha512-nr71yVCDTwwH9qYaBP6P7XQoGLApbAONOq9jLpDDyfuxlPdAYl+UPt3cIoERj4BHmpWfR/g0wTgT/N9I3bIq7g==}
+    cpu: [x64]
+    os: [linux]
+    hasBin: true
 
   ajo-kit-server@0.2.0:
     resolution: {integrity: sha512-x6euLM5fafZhau81hUi0vRR1P7Bk2J8s5d21Oc01CJRpzL7qzuXz8cvcGLmYT95mh18DI5rFdO4lKQFY5KcQKg==}
@@ -930,6 +949,12 @@ snapshots:
   ajo-cloves@0.2.0(ajo@0.2.0):
     dependencies:
       ajo: 0.2.0
+
+  ajo-engine-compiler@0.2.0:
+    optional: true
+
+  ajo-engine@0.2.0:
+    optional: true
 
   ajo-kit-server@0.2.0(ajo-kit@0.4.0(ajo@0.2.0)(typescript@7.0.2)(vite@8.3.1(@types/node@26.6.3)(esbuild@0.28.2)(tsx@4.23.15))):
     dependencies:

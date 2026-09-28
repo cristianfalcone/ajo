@@ -8,16 +8,15 @@
     "node": ">=22.18.0"
   },
   "kit": {
+    "host": "panel.ajo.dev",
     "engine": {}
   },
   "scripts": {
     "dev": "kit dev",
     "build": "kit build",
-    "artifact": "kit build --compiler ajo-engine-compiler",
     "typecheck": "tsc --noEmit",
     "test": "tsx --import ./tests/register.mjs --test tests/*.test.tsx",
-    "test:browser": "tsx tests/browser.ts",
-    "deploy": "kit deploy --name ajo-site"
+    "test:browser": "tsx tests/browser.ts"
   },
   "dependencies": {
     "ajo": "0.2.0",
@@ -35,6 +34,10 @@
     "tsx": "4.23.15",
     "typescript": "7.0.2",
     "vite": "8.3.1"
+  },
+  "optionalDependencies": {
+    "ajo-engine": "0.2.0",
+    "ajo-engine-compiler": "0.2.0"
   },
   "license": "ISC"
 }
