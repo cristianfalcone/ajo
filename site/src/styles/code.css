@@ -1,17 +1,14 @@
-/* Code rests on the navy carpet in both themes. */
+/* Code rests on Playa's carpet: navy by day, the deepest neutral at night. Tokens inside it resolve dark. */
 
 .code {
   position: relative;
   margin: 0;
   min-width: 0;
-  border-radius: var(--radius);
-  background: var(--code-bg);
-  color: var(--code-text);
-  box-shadow:
-    inset 0 1px 0 rgb(200 210 235 / 0.1),
-    inset 0 -1px 0 rgb(0 0 0 / 0.4),
-    0 1px 2px rgb(10 14 26 / 0.3),
-    0 24px 48px -30px rgb(10 14 26 / 0.7);
+  border-radius: var(--radius-lg);
+  color-scheme: dark;
+  background: var(--navy);
+  color: var(--foreground);
+  box-shadow: inset 0 0 0 1px var(--border);
   overflow: hidden;
 }
 
@@ -23,7 +20,7 @@
   padding: 10px 10px 0 20px;
   font: 500 0.74rem/1.4 var(--font-body);
   letter-spacing: 0.02em;
-  color: #9da5bb;
+  color: var(--muted-foreground);
 }
 
 .code-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -36,22 +33,22 @@
   height: 30px;
   padding: 0 10px;
   border-radius: 999px;
-  color: #b9c0d3;
+  color: var(--muted-foreground);
   font-size: 0.72rem;
   transition: color 200ms var(--ease), background-color 200ms var(--ease);
 }
-.code-copy:hover { color: #f1e2c3; background: rgb(255 255 255 / 0.06); }
+.code-copy:hover { color: var(--gold-text); background: color-mix(in oklab, var(--foreground) 7%, transparent); }
 .code-copy .icon { width: 14px; height: 14px; }
 
 .code pre {
   margin: 0;
   padding: 14px 20px 20px;
   overflow: auto;
-  font: 400 0.84rem/1.72 var(--font-mono);
+  font: 400 0.84rem/1.72 var(--font-data);
   font-variant-ligatures: none;
   tab-size: 2;
   scrollbar-width: thin;
-  scrollbar-color: rgb(200 210 235 / 0.18) transparent;
+  scrollbar-color: var(--border) transparent;
 }
 .code pre:focus-visible { outline-offset: -4px; }
 .code code { font: inherit; }
@@ -69,11 +66,11 @@
 
 /* Inline code in prose. */
 :not(pre) > code {
-  font: 400 0.88em/1 var(--font-mono);
+  font: 400 0.88em/1 var(--font-data);
   padding: 0.16em 0.4em;
   border-radius: 6px;
-  background: color-mix(in oklab, var(--text) 7%, transparent);
-  color: var(--text);
+  background: color-mix(in oklab, var(--foreground) 7%, transparent);
+  color: var(--foreground);
   white-space: nowrap;
 }
 
@@ -93,17 +90,17 @@
 .code-tabs [role='tab'] {
   padding: 7px 14px;
   border-radius: 999px;
-  font: 500 0.8rem/1.2 var(--font-mono);
-  color: var(--text-2);
+  font: 500 0.8rem/1.2 var(--font-data);
+  color: var(--muted-foreground);
   transition: color 200ms var(--ease), background-color 200ms var(--ease);
 }
-.code-tabs [role='tab']:hover { color: var(--text); }
+.code-tabs [role='tab']:hover { color: var(--foreground); }
 .code-tabs [role='tab'][aria-selected='true'] {
-  color: #1f2638;
+  color: var(--primary-foreground);
   background-image: var(--brush), var(--gilt-plate);
   background-size: 600px 300px, 100% 100%;
   background-blend-mode: soft-light, normal;
-  box-shadow: inset 0 1px 0 rgb(255 250 238 / 0.8), inset 0 -1px 0 rgb(90 70 40 / 0.35);
+  box-shadow: var(--gilt-plate-edge);
 }
 .code-tabs [role='tabpanel']:focus-visible { outline-offset: 4px; }
 
@@ -115,7 +112,7 @@
   min-height: 46px;
   padding: 0 16px 0 18px;
   border-radius: 999px;
-  font: 400 0.86rem/1 var(--font-mono);
+  font: 400 0.86rem/1 var(--font-data);
   color: inherit;
   background: color-mix(in oklab, currentColor 8%, transparent);
   box-shadow: inset 0 0 0 1px color-mix(in oklab, currentColor 18%, transparent);
