@@ -15,9 +15,9 @@ export default () => (
     </p>
 
     <H2 id="install">Install</H2>
-    <Code lang="sh" code={`pnpm add ajo-kit-auth@0.6.1`} />
+    <Code lang="sh" code={`pnpm add ajo-kit-auth@0.7.0`} />
     <p>
-      The package needs <code>ajo-kit</code> <code>^0.3.2</code> as a peer dependency and Node 22.18 or newer for development.
+      The package needs <code>ajo-kit</code> <code>^0.4.0</code> as a peer dependency and Node 22.18 or newer for development.
       Password hashing depends on <code>argon2</code>, which has a native build step. The official starter allows it next
       to the two builds from the <a href="/docs/start">quick start</a>:
     </p>

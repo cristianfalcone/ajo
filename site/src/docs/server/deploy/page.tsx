@@ -12,11 +12,11 @@ export default () => (
 
     <H2 id="install">Install the plugin</H2>
     <p>
-      Use <code>ajo-kit</code> 0.3.2 or newer and install the plugin as a development dependency of the App that will
+      Use <code>ajo-kit</code> 0.4.0 or newer and install the plugin as a development dependency of the App that will
       run the command:
     </p>
-    <Code lang="sh" code={`pnpm add ajo-kit@0.3.2
-pnpm add -D ajo-kit-server@0.1.1
+    <Code lang="sh" code={`pnpm add ajo-kit@0.4.0
+pnpm add -D ajo-kit-server@0.2.0
 pnpm exec kit deploy --help`} />
     <p>
       Run these from the App root. No configuration is needed: Kit discovers the plugin among the installed packages.
@@ -36,7 +36,7 @@ pnpm exec kit deploy --help`} />
       On a Linux x64 build host, install the engine and compiler as one exact-pinned pair, commit the lockfile from
       that installation, and <a href="/docs/engine/run#seal">seal the production artifact</a>:
     </p>
-    <Code lang="sh" code={`pnpm add -D --save-exact ajo-engine@0.1.0 ajo-engine-compiler@0.1.0
+    <Code lang="sh" code={`pnpm add -D --save-exact ajo-engine@0.2.0 ajo-engine-compiler@0.2.0
 pnpm exec kit build --compiler "$PWD/node_modules/.bin/ajo-engine-compiler"`} />
     <p>
       The compiler writes <code>dist/ajo</code>, and the <code>Containerfile</code> must include that artifact and the

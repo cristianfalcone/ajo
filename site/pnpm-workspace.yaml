@@ -1,10 +1,11 @@
 autoInstallPeers: false
 minimumReleaseAge: 1440
 minimumReleaseAgeExclude:
-  - ajo-kit@0.3.2
-  - ajo-kit-server@0.1.1
-  - ajo-ui@0.1.2
-  - ajo-cloves@0.1.2
+  - ajo@0.2.0
+  - ajo-cloves@0.2.0
+  - ajo-kit@0.4.0
+  - ajo-kit-server@0.2.0
+  - ajo-ui@0.2.0
 allowBuilds:
   better-sqlite3: true
   esbuild: true

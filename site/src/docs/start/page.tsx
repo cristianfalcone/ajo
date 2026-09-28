@@ -45,8 +45,8 @@ export default () => (
       </li>
       <li>
         <p>Install the UI library, the framework and the build tools.</p>
-        <Code lang="sh" code={`pnpm add ajo@0.1.35 ajo-kit@0.3.2
-pnpm add -D vite@8.3.1 typescript@6.0.3 @types/node@26.6.3`} />
+        <Code lang="sh" code={`pnpm add ajo@0.2.0 ajo-kit@0.4.0
+pnpm add -D vite@8.3.1 typescript@7.0.2 @types/node@26.6.3`} />
       </li>
       <li>
         <p>Register the Kit plugin with Vite.</p>

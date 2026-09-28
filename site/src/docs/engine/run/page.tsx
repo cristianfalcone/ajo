@@ -13,7 +13,7 @@ export default () => (
       Install the runtime and the compiler together, at the same exact version. They are development dependencies:
       the compiler runs on the build host, and the runtime binary is later copied into the App’s image.
     </p>
-    <Code lang="sh" code={`pnpm add -D --save-exact ajo-engine@0.1.0 ajo-engine-compiler@0.1.0`} />
+    <Code lang="sh" code={`pnpm add -D --save-exact ajo-engine@0.2.0 ajo-engine-compiler@0.2.0`} />
     <p>
       npm rejects a host outside the packages’ declared OS and CPU. pnpm’s default configuration can install an
       incompatible package; enable <code>engine-strict</code> so it refuses as well:
@@ -35,7 +35,7 @@ export default () => (
     </p>
     <Code lang="sh" code={`mkdir -p /path/to/ajo-toolchain
 cd /path/to/ajo-toolchain
-pnpm add -D --save-exact ajo-engine@0.1.0 ajo-engine-compiler@0.1.0`} />
+pnpm add -D --save-exact ajo-engine@0.2.0 ajo-engine-compiler@0.2.0`} />
     <p>
       The executables are then at <code>/path/to/ajo-toolchain/node_modules/.bin/ajo-engine-compiler</code> and{' '}
       <code>/path/to/ajo-toolchain/node_modules/.bin/ajo-engine</code>. The application’s own dependencies stay

@@ -20,20 +20,20 @@
     "deploy": "kit deploy --name ajo-site"
   },
   "dependencies": {
-    "ajo": "0.1.35",
-    "ajo-cloves": "0.1.2",
-    "ajo-kit": "0.3.2",
-    "ajo-ui": "0.1.2"
+    "ajo": "0.2.0",
+    "ajo-cloves": "0.2.0",
+    "ajo-kit": "0.4.0",
+    "ajo-ui": "0.2.0"
   },
   "devDependencies": {
     "@fontsource-variable/dm-sans": "5.3.0",
     "@fontsource-variable/fraunces": "5.3.0",
     "@fontsource-variable/jetbrains-mono": "5.3.0",
     "@types/node": "26.6.3",
-    "ajo-kit-server": "0.1.1",
+    "ajo-kit-server": "0.2.0",
     "playwright": "1.63.0",
     "tsx": "4.23.15",
-    "typescript": "6.0.3",
+    "typescript": "7.0.2",
     "vite": "8.3.1"
   },
   "license": "ISC"

@@ -110,7 +110,7 @@ export async function head(req: Request) {
       ['Honest limits', 'Hashes prove consistency, not publisher authenticity. The security model lists what remains open.', '/docs/engine/security'],
     ],
     example: {
-      title: 'Seal and run on Linux x64', lang: 'sh', code: `pnpm add -D --save-exact ajo-engine@0.1.0 ajo-engine-compiler@0.1.0
+      title: 'Seal and run on Linux x64', lang: 'sh', code: `pnpm add -D --save-exact ajo-engine@0.2.0 ajo-engine-compiler@0.2.0
 
 pnpm exec kit build --compiler ajo-engine-compiler
 
@@ -136,7 +136,7 @@ NODE_ENV=production HOST=127.0.0.1 PORT=8080 APP_URL=http://localhost:8080 \\
       ['Backups, stated plainly', 'Local App-data archives and an encrypted SQLite coordinator, with what each one does and does not prove.', '/docs/server/host'],
     ],
     example: {
-      title: 'Deploy from a named branch', lang: 'sh', code: `pnpm add -D ajo-kit-server@0.1.1
+      title: 'Deploy from a named branch', lang: 'sh', code: `pnpm add -D ajo-kit-server@0.2.0
 
 # Seal first: kit deploy builds the Containerfile, not the App.
 pnpm exec kit build --compiler /path/to/ajo-engine-compiler
@@ -150,14 +150,14 @@ pnpm exec kit deploy https://panel.example.com \\
 export type Package = { name: string; version: string; summary: string; docs: string }
 
 export const packages: Package[] = [
-  { name: 'ajo', version: '0.1.35', summary: 'Generator components, in-place DOM reconciliation and server rendering.', docs: '/docs/ajo' },
-  { name: 'ajo-kit', version: '0.3.2', summary: 'File routes, loaders, actions, SQLite migrations and live updates.', docs: '/docs/kit' },
-  { name: 'ajo-kit-auth', version: '0.6.1', summary: 'Sessions, CSRF, guards, scoped tokens, passkeys and invitations.', docs: '/docs/packages/auth' },
-  { name: 'ajo-kit-mail', version: '0.3.0', summary: 'One validation boundary for mail, with SMTP, HTTP and capture transports.', docs: '/docs/packages/mail' },
-  { name: 'ajo-cloves', version: '0.1.2', summary: 'Reusable behaviors: controlled state, dismissal, keyboard focus and sensors.', docs: '/docs/packages/cloves' },
-  { name: 'ajo-ui', version: '0.1.2', summary: 'Unstyled, accessible component families with stable styling hooks.', docs: '/docs/packages/ui' },
-  { name: 'ajo-ui-playa', version: '0.1.2', summary: 'Themed components and a build-time UnoCSS preset.', docs: '/docs/packages/playa' },
-  { name: 'ajo-engine', version: '0.1.0', summary: 'The native runtime for sealed applications.', docs: '/docs/engine' },
-  { name: 'ajo-engine-compiler', version: '0.1.0', summary: 'Seals a Kit build into precompiled, hash-pinned bytecode.', docs: '/docs/engine/artifact' },
-  { name: 'ajo-kit-server', version: '0.1.1', summary: 'kit deploy: ship an App to an Ajo Server host.', docs: '/docs/server/deploy' },
+  { name: 'ajo', version: '0.2.0', summary: 'Generator components, in-place DOM reconciliation and server rendering.', docs: '/docs/ajo' },
+  { name: 'ajo-kit', version: '0.4.0', summary: 'File routes, loaders, actions, SQLite migrations and live updates.', docs: '/docs/kit' },
+  { name: 'ajo-kit-auth', version: '0.7.0', summary: 'Sessions, CSRF, guards, scoped tokens, passkeys and invitations.', docs: '/docs/packages/auth' },
+  { name: 'ajo-kit-mail', version: '0.4.0', summary: 'One validation boundary for mail, with SMTP, HTTP and capture transports.', docs: '/docs/packages/mail' },
+  { name: 'ajo-cloves', version: '0.2.0', summary: 'Reusable behaviors: controlled state, dismissal, keyboard focus and sensors.', docs: '/docs/packages/cloves' },
+  { name: 'ajo-ui', version: '0.2.0', summary: 'Unstyled, accessible component families with stable styling hooks.', docs: '/docs/packages/ui' },
+  { name: 'ajo-ui-playa', version: '0.2.0', summary: 'Themed components and a build-time UnoCSS preset.', docs: '/docs/packages/playa' },
+  { name: 'ajo-engine', version: '0.2.0', summary: 'The native runtime for sealed applications.', docs: '/docs/engine' },
+  { name: 'ajo-engine-compiler', version: '0.2.0', summary: 'Seals a Kit build into precompiled, hash-pinned bytecode.', docs: '/docs/engine/artifact' },
+  { name: 'ajo-kit-server', version: '0.2.0', summary: 'kit deploy: ship an App to an Ajo Server host.', docs: '/docs/server/deploy' },
 ]

@@ -64,7 +64,7 @@ export default () => (
     <Table
       head={['Package', 'Distribution', 'Responsibility']}
       rows={[
-        [<code>ajo-kit-server</code>, 'npm, 0.1.1', <>The <code>kit deploy</code> command, token transport and SSH helper.</>],
+        [<code>ajo-kit-server</code>, 'npm, 0.2.0', <>The <code>kit deploy</code> command, token transport and SSH helper.</>],
         [<code>admin</code>, 'Private', 'The host administration UI and its server handlers.'],
         [<code>admin-host</code>, 'Private', 'The admin’s access to engine capabilities, with a development adapter.'],
         [<code>backup</code>, 'Private', 'SQLite capture, encryption, remote verification and restore tooling.'],
