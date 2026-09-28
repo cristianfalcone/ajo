@@ -26,7 +26,6 @@ cd /
 data_root=/var/lib/ajo-data
 backup_root=/var/lib/ajo-backups
 backup_state_dir=/var/lib/ajo-state/backup
-cgroup_base=/sys/fs/cgroup/ajo
 boundary=/usr/local/libexec/ajo/app-boundary
 deploy_lock=/var/lib/ajo-ops/deploy/lock
 keep=2
@@ -64,14 +63,14 @@ row() {
 # not land would tar a live database, and a thaw that did not land is an
 # outage wearing a success message.
 freeze() {
-	freeze_file=$cgroup_base/$1/cgroup.freeze
+	freeze_file=/sys/fs/cgroup$(cgroup_of "$1")/cgroup.freeze
 	[ -f "$freeze_file" ] || return 1
 	echo 1 > "$freeze_file" 2>/dev/null || return 1
 	[ "$(/bin/busybox cat "$freeze_file" 2>/dev/null)" = 1 ]
 }
 
 thaw() {
-	freeze_file=$cgroup_base/$1/cgroup.freeze
+	freeze_file=/sys/fs/cgroup$(cgroup_of "$1")/cgroup.freeze
 	[ -f "$freeze_file" ] || return 0
 	echo 0 > "$freeze_file" 2>/dev/null &&
 		[ "$(/bin/busybox cat "$freeze_file" 2>/dev/null)" = 0 ]

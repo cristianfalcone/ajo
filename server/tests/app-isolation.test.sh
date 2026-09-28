@@ -124,6 +124,7 @@ case $tool in
 			start)
 				printf 'start %s %s\n' "$2" "$(membership "$PPID")" >> "$world/calls"
 				leaf=$cgroupfs/ajo/$2/libpod-$(hex a)
+				[ "$2" != admin ] || leaf=$cgroupfs/ajo-admin/libpod-$(hex a)
 				mkdir -p "$leaf"
 				control "$leaf"
 				process 5000001
@@ -155,14 +156,15 @@ PATH=$work/bin:$PATH
 export PATH
 hex() { printf '%064d' 0 | tr 0 "$1"; }
 
-# world <name>: a host whose operator claimed port 8081 for demo, with the App
-# cgroup base as boot initialized it and no App cgroup yet.
+# world <name>: a host of 1,000,000 KiB whose operator claimed port 8080 for
+# the admin and 8081 for demo, with the App cgroup base as boot initialized it
+# and no App cgroup yet.
 world() {
 	w=$work/$1
 	cgroup=$w/sys/fs/cgroup/ajo
 	AJO_WORLD=$w
 	export AJO_WORLD
-	mkdir -p "$w/lib" "$w/etc" "$w/proc/self" "$w/var/lib/ajo-data/demo" \
+	mkdir -p "$w/lib" "$w/etc" "$w/proc/self" "$w/var/lib/ajo-data/demo" "$w/var/lib/ajo-data/admin" \
 		"$w/var/lib/ajo-state/ports" "$cgroup" "$w/sys/kernel/cgroup"
 	: > "$w/owners"
 	: > "$w/projects"
@@ -179,7 +181,8 @@ world() {
 	mv "$w/lib/lib" "$w/lib/lib.sh"
 	cp "$root/src/guest/resource-limits.conf" "$w/etc/ajo-resource-limits.conf"
 	ports=$w/var/lib/ajo-state/ports/ports.tsv
-	printf 'schema\tajo.ports.state/v1\ngenerated\t1700000000\nresult\tready\nreason\t\nport\tdemo\t8081\n' > "$ports"
+	printf 'schema\tajo.ports.state/v1\ngenerated\t1700000000\nresult\tready\nreason\t\nport\tadmin\t8080\nport\tdemo\t8081\n' > "$ports"
+	printf 'MemTotal:        1000000 kB\nMemFree:          500000 kB\n' > "$w/proc/meminfo"
 	chmod 0644 "$w/etc/ajo-resource-limits.conf" "$ports"
 	chmod 0755 "$w/var/lib/ajo-data"
 	busybox chown 1000:1000 "$w/var/lib/ajo-data" "$ports"
@@ -203,6 +206,29 @@ calls "prepare demo;start demo $launcher;verify demo;" 'app-launch --resume did 
 [ "$(cat "$cgroup/demo/memory.max") $(cat "$cgroup/demo/cpu.max") $(cat "$cgroup/demo/pids.max")" = \
 	'268435456 50000 100000 128' ] || fail 'the App parent did not receive its limits'
 grep -qx 5000001 "$cgroup/demo/libpod-$(hex a)/cgroup.procs" || fail 'the payload was not placed in its leaf'
+# Tenants share MemTotal minus the host reserve: an overcommit is killed
+# inside /ajo. The admin's parent is outside it, so it is never that victim.
+. "$root/src/guest/resource-limits.conf"
+ceiling=$((1000000 * 1024 - AJO_HOST_MEMORY_RESERVE))
+[ "$(cat "$cgroup/memory.max")" = "$ceiling" ] || fail 'the tenant subtree has no memory ceiling'
+world admin
+sh "$w/lib/app-launch" --resume admin || fail 'app-launch --resume refused a clean admin start'
+calls "prepare admin;start admin 0::/ajo-admin/.launcher;verify admin;" 'the admin did not start from its own parent'
+[ "$(cat "$w/sys/fs/cgroup/ajo-admin/memory.max")" = 268435456 ] || fail 'the admin parent lost its own limit'
+grep -qx 5000001 "$w/sys/fs/cgroup/ajo-admin/libpod-$(hex a)/cgroup.procs" || fail 'the admin payload left its parent'
+[ ! -e "$cgroup/admin" ] || fail 'the admin entered the tenant subtree'
+# A host with no memory past its reserve launches nothing, and a ceiling that
+# drifted stops a running App.
+world small
+printf 'MemTotal:        %s kB\n' "$((AJO_HOST_MEMORY_RESERVE / 1024))" > "$w/proc/meminfo"
+drift 'a host with no memory past its reserve'
+calls 'prepare demo;' 'a host with no memory past its reserve reached podman'
+world ceiling
+sh "$w/lib/app-launch" --resume demo || fail 'app-launch --resume refused a clean start'
+: > "$w/calls"
+printf 'max\n' > "$cgroup/memory.max"
+if doas "$w/lib/app-boundary" verify demo 2>/dev/null; then fail 'verify accepted a tenant subtree without its ceiling'; fi
+calls 'verify demo;stop demo;' 'verify did not stop an App under a lifted ceiling'
 
 # Each limit is root's: one the App could rewrite stops a resume before podman
 # runs, unwritten, and makes verify stop a running App.

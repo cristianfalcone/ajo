@@ -67,14 +67,11 @@ for app_site in /etc/nginx/http.d/30-app-*.conf; do
 	site_port=$(/bin/busybox awk \
 		'$1 == "proxy_pass" { gsub(";", "", $2); sub(/.*:/, "", $2); print $2; exit }' \
 		"$app_site") || site_port=
-	case $site_port in
-		80[8-9][0-9]) ;;
-		*)
-			printf '[ajo] [error] renew-cert: %s proxies a port outside the claimed range\n' \
-				"$app_site" >&2
-			exit 1
-			;;
-	esac
+	port_valid "$site_port" || {
+		printf '[ajo] [error] renew-cert: %s proxies a port outside the claimed range\n' \
+			"$app_site" >&2
+		exit 1
+	}
 	app_names="$app_names $site_name"
 	app_entries="$app_entries$site_name $site_port
 "

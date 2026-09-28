@@ -140,6 +140,12 @@ refused() {
 refused admin "port${tab}admin${tab}8081" 'the admin kept a port off the host port'
 refused admin "port${tab}demo${tab}8080" 'the admin claimed around an App on the host port'
 refused demo "port${tab}demo${tab}8080" 'an App kept the host port'
-refused demo "$(awk 'BEGIN { for (port = 8081; port <= 8099; port++) printf "port\tapp%d\t%d\n", port, port }')" \
-	'a full range fell back to the host port'
+refused demo "$(awk 'BEGIN { for (port = 8081; port <= 9079; port++) printf "port\tapp%d\t%d\n", port, port }')" \
+	'a full range fell back to the host port or past its end'
+# Memory, never the range, bounds the Apps on a host: a name past the first
+# twenty ports claims the next one.
+publish "$registry" ajo.ports.state/v1 ready '' \
+	"$(awk 'BEGIN { print "port\tadmin\t8080"; for (port = 8081; port <= 8099; port++) printf "port\tapp%d\t%d\n", port, port }')" ||
+	fail 'cannot seed a registry of twenty claims'
+[ "$(port claim demo)" = 8100 ] || fail 'a twenty-first claim was refused'
 printf '[ajo] the port registry keeps 8080 for the admin, claims stable ports and releases on request\n'

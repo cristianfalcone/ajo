@@ -50,6 +50,19 @@ describe('the golden file', () => {
 		expect(parsed.kind === 'ok' && parsed.record.rows[1]).toEqual({ app: 'staging.blog', port: 8082 })
 	})
 
+	// Memory, not the range, bounds the Apps on a host: the range runs to 9079.
+	test('claims past the twentieth port parse', () => {
+		const parsed = parsePortsState(projection([
+			'port\tblog\t8100',
+			'port\tshop\t9079',
+		]))
+
+		expect(parsed.kind === 'ok' && parsed.record.rows).toEqual([
+			{ app: 'blog', port: 8100 },
+			{ app: 'shop', port: 9079 },
+		])
+	})
+
 	test('a registry with no claims yet is legal and empty', () => {
 		const parsed = parsePortsState(projection([]))
 
@@ -96,8 +109,9 @@ describe('what the parser refuses', () => {
 
 	test('a port outside the closed range is drift, not a claim', () => {
 		invalid(projection(['port\tblog\t8079']))
-		invalid(projection(['port\tblog\t8100']))
 		invalid(projection(['port\tblog\t9080']))
+		invalid(projection(['port\tblog\t08081']))
+		invalid(projection(['port\tblog\t10000']))
 		invalid(projection(['port\tblog\tauto']))
 	})
 

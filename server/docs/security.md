@@ -144,6 +144,15 @@ trust contract. A refactor that adds an input must authenticate and snapshot it.
 ## App isolation
 
 The launcher establishes cgroup limits before App entrypoint execution.
+Tenant Apps also share the memory ceiling of their `/ajo` parent, so an
+overcommit is killed among them; the admin's parent, `/ajo-admin`, stays
+outside it. The reserve covers the host's measured steady use, not the admin,
+an import and a backup peaking together: host processes that outgrow it outside
+`/ajo` still meet the global OOM killer, and the admin may be its victim. The
+sweep recomputes the ceiling from MemTotal every minute, so a MemTotal that
+changes at runtime (a memory balloon that adjusts managed pages, or hotplug)
+stops every App, the admin included. If it grew, none relaunches until the next
+boot, because the ceiling is never loosened at runtime.
 The containment sweep verifies that state; it is not the mechanism that first
 places a new process inside its limits. Storage quotas and reserve checks
 protect distinct resources and must not be treated as interchangeable.

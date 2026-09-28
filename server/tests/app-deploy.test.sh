@@ -518,6 +518,21 @@ upload
 failure 'upload received host port'
 no_replace
 
+# Memory, not the port range, bounds the Apps: a claim past the first twenty
+# ports deploys, and one past the range is refused.
+new_case wide_port
+printf '9079\n' > "$world/port"
+upload
+success 'a claim on the last port was refused'
+grep -qx 'app-vhost demo 9079' "$world/calls" || fail 'the App on the last port has no vhost'
+
+new_case past_range
+printf '9080\n' > "$world/port"
+upload
+failure 'a claim past the range deployed'
+state_is refused port_invalid
+no_replace
+
 new_case no_host_port
 printf 'port\tdemo\t8081\n' > "$world/var/lib/ajo-state/ports/ports.tsv"
 upload

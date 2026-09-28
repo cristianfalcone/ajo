@@ -10,14 +10,16 @@
 #
 # Root assigns the App's durable project quota, prepares a bounded delegated
 # parent and places only the synchronous one-shot operator launcher inside it.
-# crun then creates the tenant leaf before exec. The OCI importer and the backup
-# worker each run in one root-owned worker leaf with its named limit set, which
-# their supervisor drains from outside. This helper also publishes a
-# mounted-filesystem free-block and free-inode admission check before deploy
-# and backup writes. Every quota and cgroup value written is read back before
-# success. Its only callers are root and the root-equivalent operator: App
-# names are checked once at the verb, and a launcher or supervisor PID is
-# trusted as given, then proven by its cgroup membership.
+# crun then creates the tenant leaf before exec. Tenant parents live under
+# /ajo, whose memory ceiling is MemTotal minus the host reserve; the admin's
+# parent is /ajo-admin, outside it (lib.sh cgroup_of). The OCI importer and
+# the backup worker each run in one root-owned worker leaf with its named
+# limit set, which their supervisor drains from outside. This helper also
+# publishes a mounted-filesystem free-block and free-inode admission check
+# before deploy and backup writes. Every quota and cgroup value written is read
+# back before success. Its only callers are root and the root-equivalent
+# operator: App names are checked once at the verb, and a launcher or
+# supervisor PID is trusted as given, then proven by its cgroup membership.
 # shellcheck disable=SC1091
 set -eu
 LC_ALL=C
@@ -52,7 +54,8 @@ backup_lock=/run/ajo-backup.lock
 . /usr/local/libexec/ajo/lib.sh
 
 # The port becomes the App's project ID, so root reads the operator's registry
-# whole: a port claimed twice would share one quota.
+# whole: a port claimed twice would share one quota. Distinct canonical
+# numbers are distinct ports; port_valid then bounds the App's own.
 read_claimed_port() {
 	claimed_app=$1
 	[ -f "$port_state" ] && [ ! -L "$port_state" ] || return 1
@@ -81,7 +84,7 @@ read_claimed_port() {
 		}
 		{
 			if (NF != 3 || $1 != "port" ||
-			    $3 !~ /^80(8[0-9]|9[0-9])$/ || seen_name[$2]++ || seen_port[$3]++)
+			    $3 !~ /^[1-9][0-9]*$/ || seen_name[$2]++ || seen_port[$3]++)
 				exit 1
 			if ($2 == expected) {
 				claimed = $3
@@ -211,8 +214,8 @@ normalize_project_tree() {
 
 app_project_id() {
 	project_app=$1
-	claimed_port=$(read_claimed_port "$project_app") || return 1
-	case $claimed_port in 80[8-9][0-9]) ;; *) return 1 ;; esac
+	claimed_port=$(read_claimed_port "$project_app") && port_valid "$claimed_port" ||
+		return 1
 	project_id=$((AJO_APP_PROJECT_ID_BASE + claimed_port))
 	[ "$project_id" -ne "$AJO_BACKUP_PROJECT_ID" ] || return 1
 	[ "$project_id" -ne "$AJO_IMPORT_PROJECT_ID" ] || return 1
@@ -358,6 +361,19 @@ check_floor() {
 	publish_storage ready '' "$floor_context"
 }
 
+# The tenant ceiling in bytes: MemTotal minus the host reserve. Past it the
+# kernel reclaims and then OOM-kills inside /ajo. It bounds only the tenants:
+# host work that outgrows the reserve meets the global OOM killer, which may
+# take the admin.
+tenant_memory() {
+	memory_total_kib=$(/bin/busybox awk '
+		$1 == "MemTotal:" && $2 ~ /^[1-9][0-9]*$/ && $3 == "kB" { value = $2; count++ }
+		END { if (count == 1) print value; else exit 1 }
+	' /proc/meminfo) || return 1
+	tenant_memory_max=$((memory_total_kib * 1024 - AJO_HOST_MEMORY_RESERVE))
+	[ "$tenant_memory_max" -gt 0 ]
+}
+
 controllers_ready() {
 	[ -d /sys/fs/cgroup ] && [ ! -L /sys/fs/cgroup ] || return 1
 	[ -d "$cgroup_base" ] && [ ! -L "$cgroup_base" ] || return 1
@@ -371,6 +387,8 @@ controllers_ready() {
 		/bin/busybox grep -qw "$controller" \
 			"$cgroup_base/cgroup.subtree_control" || return 1
 	done
+	tenant_memory || return 1
+	[ "$(/bin/busybox cat "$cgroup_base/memory.max")" = "$tenant_memory_max" ]
 }
 
 parent_process_free() {
@@ -380,8 +398,8 @@ parent_process_free() {
 	[ -z "$parent_processes" ]
 }
 
-# Enable the three controllers down to the App base; controllers_ready is the
-# one check that they landed.
+# Enable the three controllers down to the App base and set the tenant
+# ceiling on it; controllers_ready is the one check that both landed.
 enable_controllers() {
 	[ -d /sys/fs/cgroup ] && [ ! -L /sys/fs/cgroup ] || return 1
 	printf '%s\n' '+memory +cpu +pids' \
@@ -393,6 +411,8 @@ enable_controllers() {
 	parent_process_free "$cgroup_base" || return 1
 	printf '%s\n' '+memory +cpu +pids' > "$cgroup_base/cgroup.subtree_control" ||
 		return 1
+	tenant_memory || return 1
+	write_limit "$cgroup_base/memory.max" "$tenant_memory_max" count || return 1
 	controllers_ready
 }
 
@@ -695,7 +715,7 @@ finish_worker() {
 
 prepare_parent() {
 	prepare_app_name=$1
-	app_cgroup=$cgroup_base/$prepare_app_name
+	app_cgroup=/sys/fs/cgroup$(cgroup_of "$prepare_app_name")
 	if [ -e "$app_cgroup" ] || [ -L "$app_cgroup" ]; then
 		[ -d "$app_cgroup" ] && [ ! -L "$app_cgroup" ] || return 1
 		case $(/bin/busybox stat -c '%u:%g' "$app_cgroup") in
@@ -738,10 +758,9 @@ prepare_app() {
 	prepare_parent "$prepare_app_name" || return 1
 	# The App parent holds no process of its own; only the launcher enters,
 	# through its child.
-	parent_process_free "$cgroup_base/$prepare_app_name" || return 1
-	launcher_cgroup=$cgroup_base/$prepare_app_name/.launcher
+	parent_process_free "$app_cgroup" || return 1
 	printf '%s\n' "$launcher_pid" > "$launcher_cgroup/cgroup.procs" || return 1
-	verify_membership "$launcher_pid" "/ajo/$prepare_app_name/.launcher"
+	verify_membership "$launcher_pid" "$(cgroup_of "$prepare_app_name")/.launcher"
 }
 
 verify_app() {
@@ -762,7 +781,7 @@ verify_app() {
 	[ "$container_running" = true ] || return 1
 	verify_app_quota "$verify_app_name" || return 1
 	controllers_ready || return 1
-	app_cgroup=$cgroup_base/$verify_app_name
+	app_cgroup=/sys/fs/cgroup$(cgroup_of "$verify_app_name")
 	[ -d "$app_cgroup" ] && [ ! -L "$app_cgroup" ] || return 1
 	verify_parent_limits "$app_cgroup" || return 1
 	parent_process_free "$app_cgroup" || return 1
@@ -773,7 +792,7 @@ verify_app() {
 	delegate "$app_cgroup" verify || return 1
 	verify_exact_topology "$app_cgroup" "$container_id" || return 1
 	verify_membership "$container_pid" \
-		"/ajo/$verify_app_name/libpod-$container_id"
+		"$(cgroup_of "$verify_app_name")/libpod-$container_id"
 }
 
 stop_app() {

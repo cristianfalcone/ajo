@@ -733,6 +733,30 @@ assert_project_quota() {
 	' || die "$quota_label backup project quota is not applied and readable"
 }
 
+# Tenant Apps share MemTotal minus the host reserve on /ajo; the admin runs
+# outside that subtree, in its own /ajo-admin parent.
+assert_memory_ceiling() {
+	ceiling_label=$1
+	# Remote shell body: expansions belong to the guest.
+	# shellcheck disable=SC2016
+	ceiling_state=$(guest_run '
+		set -eu
+		. /etc/ajo-resource-limits.conf
+		total=$(awk "\$1 == \"MemTotal:\" { print \$2 }" /proc/meminfo)
+		printf "expected\t%s\n" "$((total * 1024 - AJO_HOST_MEMORY_RESERVE))"
+		printf "ceiling\t%s\n" "$(cat /sys/fs/cgroup/ajo/memory.max)"
+		admin_pid=$(podman inspect --format "{{.State.Pid}}" admin)
+		printf "admin\t%s\n" "$(cat "/proc/$admin_pid/cgroup")"
+	')
+	ceiling_expected=$(printf '%s\n' "$ceiling_state" | awk -F '\t' '$1 == "expected" { print $2 }')
+	ceiling_value=$(printf '%s\n' "$ceiling_state" | awk -F '\t' '$1 == "ceiling" { print $2 }')
+	case $ceiling_expected in '' | *[!0-9]* | 0) die "$ceiling_label has no memory past its reserve" ;; esac
+	[ "$ceiling_value" = "$ceiling_expected" ] ||
+		die "$ceiling_label caps tenants at $ceiling_value, not $ceiling_expected"
+	printf '%s\n' "$ceiling_state" | grep -Eqx 'admin	0::/ajo-admin/libpod-[0-9a-f]{64}' ||
+		die "$ceiling_label runs the admin inside the tenant subtree"
+}
+
 # app-restore on the guest's BusyBox. The listing refuses a hard link followed
 # by a member of its name. A hard link that reaches a sibling leaf through a
 # climbing symlink must leave the sibling's bytes and link count alone: to a
@@ -1034,6 +1058,7 @@ assert_ingress_contract() {
 	assert_release_recorded "$ingress_label"
 	assert_storage_floor "$ingress_label"
 	assert_project_quota "$ingress_label"
+	assert_memory_ceiling "$ingress_label"
 	assert_restore_confined "$ingress_label"
 	assert_ssh_offers_keys_only "$ingress_label"
 	assert_ops_agent_answers "$ingress_label"

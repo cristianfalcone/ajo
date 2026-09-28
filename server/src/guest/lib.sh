@@ -1,8 +1,8 @@
 #!/bin/sh
-# Names, the platform's environment names, ports, projections, request
-# receipts, proxy blocks, certificate blocks, HTTPS redirects, the deployment
-# journal, boundary entry and the APK installed database shared by the guest
-# programs. Sourcing does no I/O.
+# Names, the platform's environment names, ports, App cgroups, projections,
+# request receipts, proxy blocks, certificate blocks, HTTPS redirects, the
+# deployment journal, boundary entry and the APK installed database shared by
+# the guest programs. Sourcing does no I/O.
 # nginx variables in the proxy block and jq programs are literal text.
 # shellcheck disable=SC2016
 
@@ -42,12 +42,27 @@ valid_host() {
 # shellcheck disable=SC2034
 platform_names='AJO_ORIGINS_FILE APP_URL'
 
+# The loopback ports `port claim` gives: 8080, the host name's upstream, is the
+# admin's, and 8081 to 9079 go to the others. As project IDs (100000 + port)
+# they stay clear of the backup and import projects.
+port_valid() {
+	case $1 in [1-9][0-9][0-9][0-9]) [ "$1" -ge 8080 ] && [ "$1" -le 9079 ] ;; *) return 1 ;; esac
+}
+
 # The loopback port `port claim` assigned to an App.
 port_of() {
-	awk -F '\t' -v app="$1" '
+	port_claimed=$(awk -F '\t' -v app="$1" '
 		$1 == "port" && $2 == app { port = $3; count++ }
-		END { if (count != 1 || port !~ /^80[89][0-9]$/) exit 1; print port }
-	' /var/lib/ajo-state/ports/ports.tsv
+		END { if (count != 1) exit 1; print port }
+	' /var/lib/ajo-state/ports/ports.tsv) && port_valid "$port_claimed" || return 1
+	printf '%s\n' "$port_claimed"
+}
+
+# The cgroup that holds an App's launcher and payload. Tenant Apps share /ajo
+# and its memory ceiling; the admin stays outside it, so a tenant overcommit
+# is OOM-killed inside /ajo. Host work past the reserve is a global OOM.
+cgroup_of() {
+	case $1 in admin) printf '/ajo-admin\n' ;; *) printf '/ajo/%s\n' "$1" ;; esac
 }
 
 # deploy_journal <file> <jq filter>: the filter's output for one deployment

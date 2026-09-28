@@ -1,8 +1,8 @@
 #!/bin/sh
 # port claim <app>: prints the App's loopback port, claiming the lowest free
-# one in 8080..8099 on first ask. 8080 belongs to the admin alone: the host's
-# own baked vhost proxies the host name to it, so any other App claims from
-# 8081 and gets its own vhost at deploy.
+# valid one (lib.sh port_valid) on first ask. 8080 belongs to the admin alone:
+# the host's own baked vhost proxies the host name to it, so any other App
+# claims from 8081 and gets its own vhost at deploy.
 # port release <preview>: removes a preview's claim. Every other name keeps its
 # port for life (stability over density); a preview's claim lives exactly as
 # long as its name. Both republish the registry whole under one lock.
@@ -50,11 +50,12 @@ if [ -z "$port" ]; then
 	port=$(printf '%s\n' "$rows" | awk -F '\t' -v app="$app" '
 		{ taken[$3] = 1 }
 		END {
-			for (port = 8080; port <= 8099; port++)
-				if (!(port in taken) && (port == 8080) == (app == "admin")) { print port; exit }
+			if (app == "admin") { if (!(8080 in taken)) print 8080; exit }
+			for (port = 8081; (port in taken); port++) ;
+			print port
 		}
 	')
-	[ -n "$port" ] || fail "no port is free for $app"
+	port_valid "$port" || fail "no port is free for $app"
 	publish "$state_path" ajo.ports.state/v1 ready '' "${rows:+$rows
 }port	$app	$port"
 fi

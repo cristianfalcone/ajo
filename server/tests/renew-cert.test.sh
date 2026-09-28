@@ -292,4 +292,17 @@ renew panel.test
 called "trust $work/etc/acme/local-root.pem /var/empty" ||
 	fail 'acme-client was not confined to the root user-data gave'
 
-log 'certificate probe, backoff, redirects and trust root passed'
+# Memory, not the port range, bounds the Apps: a name on the last port is
+# served, and a site proxying past it stops the run.
+printf 'port\tdemo\t8081\nport\tshop\t9079\n' > "$work/var/lib/ajo-state/ports/ports.tsv"
+"$work/lib/app-vhost" shop 9079 > /dev/null
+renew shop.panel.test
+[ "$renew_status" -eq 0 ] || { cat "$work/err" >&2; fail 'a name on the last port was refused'; }
+grep -Fqx '		proxy_pass http://127.0.0.1:9079;' "$work/etc/nginx/http.d/20-tls.conf" ||
+	fail 'the name on the last port is not served over TLS'
+sed -i 's/127[.]0[.]0[.]1:9079;/127.0.0.1:9080;/' "$work/etc/nginx/http.d/30-app-shop.conf"
+renew
+[ "$renew_status" -ne 0 ] || fail 'a site proxying past the range was renewed'
+grep -Fq 'proxies a port outside the claimed range' "$work/err" || fail 'the site past the range was not named'
+
+log 'certificate probe, backoff, redirects, trust root and port range passed'

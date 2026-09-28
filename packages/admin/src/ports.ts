@@ -17,8 +17,9 @@ export type PortsRecord = Projection<PortsState>
 
 export const PORTS_SCHEMA = 'ajo.ports.state/v1'
 
-// The exact closed range the host claims from; anything else is drift.
-const PORT = /^80[8-9][0-9]$/
+// The exact closed range the host claims from (the guest's port_valid);
+// anything else is drift.
+const valid = (port: string) => /^[1-9][0-9]{3}$/.test(port) && Number(port) >= 8080 && Number(port) <= 9079
 
 export const parsePortsState = (text: string): PortsRecord => {
 	const seen = new Set<string>()
@@ -30,7 +31,7 @@ export const parsePortsState = (text: string): PortsRecord => {
 		row: ([, app, port]) => {
 			// A registry with two claims for one App, or one port for two Apps,
 			// is not a registry: reject whole rather than pick a winner.
-			if (!LISTED.test(app) || !PORT.test(port) || seen.has(app) || taken.has(port)) return undefined
+			if (!LISTED.test(app) || !valid(port) || seen.has(app) || taken.has(port)) return undefined
 			seen.add(app)
 			taken.add(port)
 			return { app, port: Number(port) }

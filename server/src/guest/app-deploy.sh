@@ -417,7 +417,7 @@ elif [ "$mode" = config ] || [ "$mode" = activate ]; then
 	esac
 	port=$(port_of "$app") || refuse port_unavailable
 else port=$("$lib/port" claim "$app" 9>&-) || refuse port_unavailable; fi
-[ -n "$stored" ] || case $port in 80[8-9][0-9]) ;; *) refuse port_invalid ;; esac
+[ -n "$stored" ] || port_valid "$port" || refuse port_invalid
 if [ "$port" = 8080 ]; then
 	[ "$mode" = ssh ] || [ "$mode" = activate ] || refuse target_protected
 	case $app in *.*) refuse environment_host_port ;; esac

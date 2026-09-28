@@ -128,6 +128,7 @@ case ${0##*/} in
 					if grep -qx "$$" "$leaf"; then printf '%s\n' "$!" >> "$leaf"; fi
 				fi
 				freeze=$world/cgroup/ajo/$app/cgroup.freeze
+				[ "$app" != admin ] || freeze=$world/cgroup/ajo-admin/cgroup.freeze
 				start=$(cat "$freeze")
 				/bin/busybox tar "$@"
 				: > "$world/tar-started"
@@ -338,9 +339,10 @@ launch
 option --env APP_URL=https://demo.test || fail 'app-launch did not default APP_URL to the App origin'
 # Only the sealed admin trusts its loopback proxy for client addresses.
 launched='admin'
-printf '0::/ajo/admin/.launcher\n' > "$work/launcher.cgroup"
+printf '0::/ajo-admin/.launcher\n' > "$work/launcher.cgroup"
 launch
 option --env TRUST_PROXY=true || fail 'the admin launch does not trust its loopback proxy'
+option --cgroup-parent /ajo-admin || fail 'the admin launch entered the tenant subtree'
 option -p 127.0.0.1:8082:8080 || fail 'the admin launch did not publish its claimed port on loopback'
 launched=demo
 printf '0::/ajo/demo/.launcher\n' > "$work/launcher.cgroup"
@@ -503,14 +505,20 @@ rm -f "$work/retention-fails"
 	fail 'a failed retention did not leave exactly one failed row'
 
 # The admin's transient uploads spool is neither measured nor archived: a spool
-# alone past the budget still leaves the accounts database backed up.
-mkdir -p "$work/var/ajo-data/admin/uploads" "$work/cgroup/ajo/admin"
+# alone past the budget still leaves the accounts database backed up. The
+# running admin is frozen in its own cgroup, outside the tenant subtree.
+mkdir -p "$work/var/ajo-data/admin/uploads" "$work/cgroup/ajo-admin"
 printf 'accounts\n' > "$work/var/ajo-data/admin/database.sqlite"
 truncate -s 600M "$work/var/ajo-data/admin/uploads/spool"
-printf '0\n' > "$work/cgroup/ajo/admin/cgroup.freeze"
+printf '0\n' > "$work/cgroup/ajo-admin/cgroup.freeze"
+cp "$work/containers" "$work/containers.tenants"
+printf '%s admin\n' "$(hex c)" >> "$work/containers"
+rm -f "$work/tars"
 sh "$work/backup-apps" || fail 'an admin spool past the budget failed the sweep'
+mv "$work/containers.tenants" "$work/containers"
 [ "$(awk -F '\t' '$1 == "backup" && $2 == "admin" { print $6 }' "$backup_state")" = ok ] ||
 	fail 'the admin leaf was not archived beside its spool'
+grep -Fqx 'admin 1 1' "$work/tars" || fail 'the running admin was not frozen in its own cgroup'
 admin_archive=$(ls "$work"/var/ajo-backups/admin/admin-*.tar.gz)
 tar -tzf "$admin_archive" > "$work/admin-members"
 grep -Fqx admin/database.sqlite "$work/admin-members" || fail 'the admin archive lost its database'

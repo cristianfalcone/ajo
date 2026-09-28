@@ -25,7 +25,7 @@ fail() { printf '[ajo] [error] app-launch: %s\n' "$*" >&2; exit 1; }
 # podman can execute tenant code. The explicit OCI parent independently makes
 # a missing seed fail closed when crun tries to place the blocked init process.
 enter() {
-	enter_boundary "/ajo/$app/.launcher" prepare "$app" ||
+	enter_boundary "$(cgroup_of "$app")/.launcher" prepare "$app" ||
 		fail "cannot enter the launch boundary for $app"
 }
 
@@ -126,7 +126,7 @@ container_id=$(podman run -d --name "$app" \
 	--log-opt max-size=4mb \
 	--cap-drop=ALL --security-opt=no-new-privileges \
 	--read-only --tmpfs /tmp:size=8m \
-	--cgroups=no-conmon --cgroup-parent="/ajo/$app" \
+	--cgroups=no-conmon --cgroup-parent="$(cgroup_of "$app")" \
 	--restart=always \
 	-p "127.0.0.1:$port:8080" \
 	"$image") || fail "podman could not create $app"

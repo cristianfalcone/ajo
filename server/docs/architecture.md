@@ -125,10 +125,16 @@ answer. A failed rollback is recorded and may require operator intervention.
 
 The port registry gives port 8080, which the host name's own vhost proxies to,
 to the admin alone, whenever it is deployed. Every other App and environment
-claims the lowest free port from 8081 and receives its own vhost at
+claims the lowest free port from 8081 to 9079 and receives its own vhost at
 `<app>.<host>` as the last readiness step of its deployment. A registry that
 breaks this rule fails the claim. The same registry drives launch, routing and
-health checks.
+health checks. On the hosts Ajo targets, memory binds before the range: every
+App has its own ceiling (resource-limits.conf), and all of them but the admin
+share one more, MemTotal minus the host reserve, on the `/ajo` cgroup. An
+overcommit is reclaimed and then OOM-killed inside `/ajo`; the admin runs under
+`/ajo-admin`, outside it, beside nginx, sshd and the host's own work, all of
+which share the reserve. No deployment is refused for memory: the kernel
+ceiling is the only bound.
 
 [renew-cert.sh](../src/guest/renew-cert.sh) owns certificates, one per name. A
 deployment requests its name's certificate after the route is live; a per-minute
