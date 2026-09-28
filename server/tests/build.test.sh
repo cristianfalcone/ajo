@@ -48,6 +48,7 @@ printf 'commit=%s\n' "$AJO_SOURCE_COMMIT"
 printf 'tree=%s\n' "$AJO_SOURCE_TREE"
 printf 'epoch=%s\n' "$SOURCE_DATE_EPOCH"
 printf 'cache=%s\n' "$AJO_INPUT_CACHE"
+printf 'admin=%s\n' "$AJO_ADMIN_SHA256"
 EOF
 chmod 0755 "$build" "$fixture/src/image.sh"
 
@@ -88,6 +89,18 @@ commit_fixture() {
 		commit -qm "$1"
 }
 
+# The admin archive admin.sh leaves in the output directory for HEAD.
+admin_bytes=$work/admin.oci
+printf 'admin archive\n' > "$admin_bytes"
+admin_bytes_sha256=$(sha256sum "$admin_bytes")
+admin_bytes_sha256=${admin_bytes_sha256%% *}
+prepare_admin() {
+	admin_dir=$outside/ajo-admin-$(git -C "$fixture" rev-parse HEAD)
+	mkdir "$admin_dir"
+	cp "$admin_bytes" "$admin_dir/admin.oci"
+	printf '%s  admin.oci\n' "$admin_bytes_sha256" > "$admin_dir/checksums.sha256"
+}
+
 run_build "$build" --help
 [ "$build_status" -eq 0 ] || fail 'help failed'
 [ ! -s "$stderr_file" ] || fail 'help wrote stderr'
@@ -118,6 +131,36 @@ commit_fixture fixture
 fixture_commit=$(git -C "$fixture" rev-parse HEAD)
 fixture_tree=$(git -C "$fixture" rev-parse 'HEAD^{tree}')
 fixture_epoch=$(git -C "$fixture" show -s --format=%ct HEAD)
+
+# The admin archive is the one prepared for this commit, with a well-formed
+# SHA-256 record and no link in place of a file.
+run_build "$build"
+[ "$build_status" -eq 1 ] || fail 'build ran without an admin archive'
+grep -Fqx "[ajo] [error] no admin archive for $fixture_commit here: run src/admin.sh first" \
+	"$stderr_file" || fail 'a missing admin archive was refused for the wrong reason'
+! grep -Fq 'mode=' "$stdout_file" || fail 'image phase ran without an admin archive'
+prepare_admin
+printf '%s  other.oci\n' "$admin_bytes_sha256" > "$admin_dir/checksums.sha256"
+run_build "$build"
+[ "$build_status" -eq 1 ] || fail 'build accepted a checksum of another file'
+grep -Fqx '[ajo] [error] the admin archive checksum is invalid' "$stderr_file" ||
+	fail 'a checksum of another file was refused for the wrong reason'
+printf '%s  admin.oci\n%s  admin.oci\n' "$admin_bytes_sha256" "$admin_bytes_sha256" \
+	> "$admin_dir/checksums.sha256"
+run_build "$build"
+[ "$build_status" -eq 1 ] || fail 'build accepted two admin checksums'
+grep -Fqx '[ajo] [error] the admin archive checksum is invalid' "$stderr_file" ||
+	fail 'two admin checksums were refused for the wrong reason'
+printf '%s  admin.oci\n' "$admin_bytes_sha256" > "$admin_dir/checksums.sha256"
+rm "$admin_dir/admin.oci"
+ln -s "$admin_bytes" "$admin_dir/admin.oci"
+run_build "$build"
+[ "$build_status" -eq 1 ] || fail 'build accepted a linked admin archive'
+grep -Fqx "[ajo] [error] no admin archive for $fixture_commit here: run src/admin.sh first" \
+	"$stderr_file" || fail 'a linked admin archive was refused for the wrong reason'
+rm "$admin_dir/admin.oci"
+cp "$admin_bytes" "$admin_dir/admin.oci"
+
 run_build \
 	TAR_OPTIONS=poison \
 	BZIP2=poison \
@@ -140,6 +183,10 @@ grep -Fqx "epoch=$fixture_epoch" "$stdout_file" ||
 	fail 'source epoch was not derived from the commit'
 grep -Fqx 'cache=/var/cache/ajo-inputs' "$stdout_file" ||
 	fail 'the default input cache was not forwarded'
+grep -Fqx "admin=$admin_bytes_sha256" "$stdout_file" ||
+	fail 'the recorded admin SHA-256 was not forwarded'
+cmp -s "$admin_bytes" "$captured/admin.oci" ||
+	fail 'the admin archive was not captured into the workspace'
 
 printf 'dirt\n' > "$fixture/dirty"
 run_build "$build"
@@ -244,6 +291,7 @@ printf 'uncommitted\n' > "$fixture/src/guest.txt"
 printf '* filter=poison text eol=crlf\n' > "$fixture/.git/info/attributes"
 git -C "$fixture" config filter.poison.smudge \
 	"sh -c ': > $marker; sed s/committed/filtered/'"
+prepare_admin
 run_build "$build"
 [ "$build_status" -eq 0 ] || fail "committed source capture failed: $(cat "$stderr_file")"
 printf 'committed\n' | cmp -s - "$captured/source/src/guest.txt" ||
@@ -397,10 +445,21 @@ run_image_function() {
 		work_dir=$work/work
 		# shellcheck disable=SC2034
 		source_date_epoch=1234567890
+		# shellcheck disable=SC2034
+		admin_sha256=$admin_bytes_sha256
 		"$image_function" "$@"
 	)
 }
 
+printf 'another admin archive\n' > "$work/work/admin.oci"
+if run_image_function configure_guest > "$stdout_file" 2> "$stderr_file"; then
+	fail 'the image took an admin archive that does not match its SHA-256'
+fi
+grep -Fqx '[ajo] [error] the admin archive does not match its recorded SHA-256' "$stderr_file" ||
+	fail 'a mismatched admin archive was refused for the wrong reason'
+[ ! -e "$guest_root/usr/local/share/ajo/admin.oci" ] ||
+	fail 'a mismatched admin archive reached the image'
+cp "$admin_bytes" "$work/work/admin.oci"
 if ! run_image_function configure_guest > "$stdout_file" 2> "$stderr_file"; then
 	fail "sealed image guest wiring failed: $(cat "$stderr_file")"
 fi
@@ -457,6 +516,7 @@ for program in \
 	etc/local.d/mount-rshared.start \
 	etc/local.d/podman-run.start \
 	etc/local.d/restart-apps.start \
+	etc/local.d/setup-admin.start \
 	etc/periodic/15min/ajo-renew-cert \
 	etc/periodic/daily/ajo-security-check \
 	etc/periodic/daily/ajo-preview-sweep
@@ -483,6 +543,11 @@ do
 	assert_mode "$guest_root/$config" 644
 	assert_owner "/$config" 0:0
 done
+# The admin archive build.sh captured is the one admin-install deploys.
+cmp -s "$admin_bytes" "$guest_root/usr/local/share/ajo/admin.oci" ||
+	fail 'the image does not ship the captured admin archive'
+assert_mode "$guest_root/usr/local/share/ajo/admin.oci" 644
+assert_owner /usr/local/share/ajo/admin.oci 0:0
 assert_mode "$guest_root/etc/crontabs/ajo-ops" 600
 assert_mode "$guest_root/etc/doas.conf" 400
 assert_owner /etc/doas.conf 0:0

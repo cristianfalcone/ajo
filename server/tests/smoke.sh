@@ -14,7 +14,8 @@ qemu_identity=
 qemu_running=false
 qemu_wait_status=
 boot_duration_ms=
-boot_timeout_ms=60000
+# The login prompt follows local.d, which installs the admin on a first boot.
+boot_timeout_ms=180000
 boot_settle_seconds=2
 metadata_hostname=ajo-server
 metadata_authorized_key_count=1
@@ -27,6 +28,8 @@ command_port=18022
 # TLS, refused by the baked default server until a certificate exists:
 tls_port=18443
 boot_live_hook=
+# A boot that stops at this console line instead of the login prompt.
+boot_stop_marker=
 # Declared here because the assertion that reads it on failure runs whether or
 # not the probe that writes it ever did.
 probe_exchange=
@@ -819,14 +822,13 @@ assert_ingress_refuses() {
 	fi
 }
 
-assert_ingress_answers() {
+# The admin the image ships answers on the host name once a boot reaches the
+# login prompt: local.d installed it, or resumed it, before getty started.
+assert_admin_answers() {
 	answer_label=$1
-	answer_host=$2
-	ingress_request "$answer_host" "$session_dir/ingress-answer"
-	# 503 is the honest answer while no App is deployed. The point is that this
-	# Host got a status at all, when the others got nothing.
-	if ! grep -Eq 'HTTP/1\.[01] 503' "$session_dir/ingress-answer"; then
-		die "$answer_label did not answer Host $answer_host with a status"
+	ingress_request "$metadata_hostname" "$session_dir/ingress-answer"
+	if ! grep -Eq 'HTTP/1\.[01] [23][0-9][0-9]' "$session_dir/ingress-answer"; then
+		die "$answer_label did not answer Host $metadata_hostname with the admin"
 	fi
 }
 
@@ -962,6 +964,11 @@ boot_clone() {
 		fi
 		boot_now=$(monotonic_ms) ||
 			die "cannot read $boot_label boot clock"
+		if [ -n "$boot_stop_marker" ] &&
+			grep -Fq -- "$boot_stop_marker" "$serial_log"
+		then
+			break
+		fi
 		if [ -z "$boot_duration_ms" ] &&
 			grep -Fq -- 'ajo-server login:' "$serial_log"
 		then
@@ -979,7 +986,8 @@ boot_clone() {
 
 	# The only assertions that need the guest alive. Everything else reads the
 	# serial log after the fact, so this hook exists rather than a second boot:
-	# a boot costs about six seconds and there are already seven of them.
+	# a boot that installs the admin costs about twenty seconds, and there are
+	# already nine boots.
 	if [ -n "${boot_live_hook:-}" ]; then
 		"$boot_live_hook" "$boot_label"
 	fi
@@ -998,7 +1006,7 @@ assert_ingress_contract() {
 	ingress_label=$1
 	assert_ingress_refuses "$ingress_label" 'unknown.example'
 	assert_ingress_refuses "$ingress_label" "127.0.0.1:$ingress_port"
-	assert_ingress_answers "$ingress_label" "$metadata_hostname"
+	assert_admin_answers "$ingress_label"
 
 	assert_owner_can_log_in "$ingress_label"
 	assert_storage_floor "$ingress_label"
@@ -1076,7 +1084,7 @@ assert_foreign_tls_discarded() {
 		*"demo.$metadata_hostname.key"*) ;;
 		*) die "$discard_label discarded a tenant private key: $remaining" ;;
 	esac
-	assert_ingress_answers "$discard_label" "$metadata_hostname"
+	assert_admin_answers "$discard_label"
 }
 
 # Renewal costs no crontab edit because alpine-baselayout already run-parts
@@ -1125,9 +1133,9 @@ forget_own_name() {
 # The ops agent had been checked only as source text; a maintained boot is
 # where it runs. A refused request is the perfect probe: it exercises every
 # stage of the channel -- the FIFO the agent created, the supervised service,
-# the validation, the refusal by name, the per-request receipt -- without a
-# single container existing yet. The verbs themselves belong to a boot that
-# has an App to verb, which this suite does not.
+# the validation, the refusal by name, the per-request receipt -- without
+# touching the admin. The verbs themselves belong to a boot with a tenant App
+# to verb, which this suite does not have.
 assert_ops_agent_answers() {
 	ops_label=$1
 	case $(guest_run 'doas rc-service ajo-ops-agent status 2>&1') in
@@ -1233,7 +1241,7 @@ assert_renewal_fails_closed() {
 
 	forget_own_name
 	guest_run 'doas mv -f /etc/acme-client.conf.smoke /etc/acme-client.conf' >/dev/null
-	assert_ingress_answers "$renewal_label after a failed renewal" "$metadata_hostname"
+	assert_admin_answers "$renewal_label after a failed renewal"
 }
 
 # The certificate the stand-in below installs, minted on the host because nothing
@@ -1359,6 +1367,20 @@ assert_tls_site_is_served() {
 		die "$served_label served no readable certificate for its own name"
 	[ "$tls_probe_fingerprint" = "$minted_fingerprint" ] ||
 		die "$served_label served a certificate this harness never installed"
+	case $tls_probe_status_line in
+		'HTTP/1.1 '[23]??' '*) ;;
+		*) die "$served_label did not answer its own name with the admin over TLS: $tls_probe_status_line" ;;
+	esac
+	# With the admin stopped, the block's own answer for an absent App.
+	case $(guest_run 'podman stop admin >/dev/null && printf STOPPED') in
+		*STOPPED*) ;;
+		*) die "$served_label could not stop the admin" ;;
+	esac
+	tls_probe "$metadata_hostname"
+	case $(guest_run 'exec 9> /var/lib/ajo-ops/deploy/lock && flock 9 && /usr/local/libexec/ajo/app-launch --resume admin 9>&- >/dev/null && printf RESUMED') in
+		*RESUMED*) ;;
+		*) die "$served_label could not resume the admin" ;;
+	esac
 	# 503 over TLS proves the error_page wiring: 502 mapped to @absent, and
 	# @absent returning 503. Reading the block cannot tell an error_page that
 	# maps from one naming a location nginx does not have.
@@ -1489,8 +1511,7 @@ assert_renewal_success_branch() {
 	success_material_after=$(guest_run 'doas ls /etc/ssl/ajo/ | tr "\n" " "')
 	[ "$success_material_before" = "$success_material_after" ] ||
 		die "$success_label left its TLS material behind: $success_material_before -> $success_material_after"
-	assert_ingress_answers \
-		"$success_label after the success branch" "$metadata_hostname"
+	assert_admin_answers "$success_label after the success branch"
 }
 
 # A preview link is a bearer, and only a real nginx can show where it goes: the
@@ -1574,10 +1595,11 @@ assert_preview_guard() {
 }
 
 # Booted-guest budgets, reported on every run; rows are name, type, unit,
-# enforcement, comparator and limit. Platform RSS stays under 72 MiB, a tenant's
-# share of a 512 MiB host. The root reserve follows the builder's mkfs.ext4 -m 1
-# on clone B, which is never resized, so a change to the image size or mkfs
-# options must re-derive it. Service counts are pinned offline by build.test.sh.
+# enforcement, comparator and limit. Platform RSS, the admin included, stays
+# under 72 MiB, a tenant's share of a 512 MiB host. The root reserve follows the
+# builder's mkfs.ext4 -m 1 on clone B, which is never resized, so a change to
+# the image size or mkfs options must re-derive it. Service counts are pinned
+# offline by build.test.sh.
 guest_budgets='process_rss_sum_kib uint KiB hard le 73728
 filesystem_reserved_kib uint KiB hard le 40960'
 
@@ -1747,19 +1769,26 @@ evaluate_guest_budget() {
 	esac
 }
 
-assert_guest_budgets() {
+# budget_row <name>: the one guest_budgets row a measurement is judged by.
+budget_row() {
+	printf '%s\n' "$guest_budgets" | awk -v name="$1" '$1 == name'
+}
+
+assert_filesystem_budget() {
 	budgets_label=$1
 	assert_owner_can_log_in "$budgets_label"
-	# Processes first, before doas and df have run anything.
-	measure_guest_processes "$budgets_label"
 	measure_guest_filesystem "$budgets_label"
-	while IFS= read -r guest_budget_row || [ -n "$guest_budget_row" ]; do
-		[ -n "$guest_budget_row" ] || continue
-		evaluate_guest_budget "$budgets_label" "$guest_budget_row"
-	done <<EOF
-$guest_budgets
-EOF
+	evaluate_guest_budget "$budgets_label" "$(budget_row filesystem_reserved_kib)"
 	assert_storage_floor "$budgets_label"
+}
+
+# Processes first, before doas has run anything.
+assert_process_budget() {
+	budgets_label=$1
+	assert_owner_can_log_in "$budgets_label"
+	measure_guest_processes "$budgets_label"
+	evaluate_guest_budget "$budgets_label" "$(budget_row process_rss_sum_kib)"
+	assert_admin_answers "$budgets_label"
 }
 
 run_fault_boot() {
@@ -1905,6 +1934,11 @@ clone_a_second_log=$session_dir/clone-a-second.serial.log
 clone_a_first_qemu_log=$session_dir/clone-a-first.qemu.log
 clone_b_first_qemu_log=$session_dir/clone-b-first.qemu.log
 clone_a_second_qemu_log=$session_dir/clone-a-second.qemu.log
+clone_c_image=$session_dir/clone-c.qcow2
+clone_c_first_log=$session_dir/clone-c-first.serial.log
+clone_c_second_log=$session_dir/clone-c-second.serial.log
+clone_c_first_qemu_log=$session_dir/clone-c-first.qemu.log
+clone_c_second_qemu_log=$session_dir/clone-c-second.qemu.log
 
 if ! bunzip2 -c "$image_archive" > "$pristine_image"; then
 	die 'cannot decompress the release image'
@@ -1929,7 +1963,7 @@ then
 fi
 
 # Armed for one boot only. One guest is enough to prove Host selection, and every
-# HTTP round trip is wall clock on a suite that already boots seven times.
+# HTTP round trip is wall clock on a suite that already boots nine times.
 boot_live_hook=assert_ingress_contract
 boot_clone \
 	'clone A first boot' \
@@ -1959,6 +1993,9 @@ assert_log_contains_both \
 assert_log_contains \
 	'the serial login prompt did not become ready' \
 	'ajo-server login:'
+assert_log_contains \
+	'clone A first boot did not announce the admin it installed' \
+	"[ajo] admin=https://$metadata_hostname"
 
 assert_service_started sshd
 # nginx now starts, but only behind rc_need="ajo-first-boot" and only after this
@@ -1997,14 +2034,10 @@ then
 	die 'clone A root filesystem did not grow beyond its built size'
 fi
 
-# Armed for clone B and for neither clone A boot, because idle is the whole
-# claim. Clone A's first boot has just run an ingress contract, a failed renewal,
-# a renewal against a stand-in authority and a plant step; its reboot has just
-# deleted foreign TLS material and served a request. Clone B is the only boot
-# nothing else touches, and it is a first boot that reached ready, so the whole
-# service set is up -- which is the state the budgets are about. It is also never
-# resized, so its reserved blocks are the image's and not the harness's.
-boot_live_hook=assert_guest_budgets
+# Clone B is never resized, so its reserved blocks are the image's and not the
+# harness's. Its 2 GiB root is also below the import reserve, so it holds no
+# admin: the process budget belongs to clone C.
+boot_live_hook=assert_filesystem_budget
 boot_clone \
 	'clone B first boot' \
 	"$clone_b_image" \
@@ -2049,6 +2082,9 @@ assert_ready_result \
 	"$clone_a_second_log"
 assert_access_result 'clone A second boot' "$clone_a_second_log"
 assert_metadata_sealed 'clone A second boot' "$clone_a_second_log"
+assert_log_contains \
+	'clone A second boot did not announce the admin it kept' \
+	"[ajo] admin=https://$metadata_hostname"
 if [ "$clone_a_second_growth_occurred" != no ]; then
 	die 'clone A reboot reported a second filesystem growth'
 fi
@@ -2057,6 +2093,48 @@ if [ "$clone_a_second_filesystem_size_bytes" -ne \
 then
 	die 'clone A filesystem size changed across the verified no-op reboot'
 fi
+
+# Power lost the moment first boot reports, before local.d installs the admin:
+# nothing may depend on the install having run, and the next boot installs it.
+if ! cp -- "$pristine_image" "$clone_c_image"; then
+	die 'cannot create clone C from the decompressed release image'
+fi
+if ! qemu-img resize "$clone_c_image" "$expanded_image_size_bytes" \
+	> "$session_dir/clone-c-resize.log" 2>&1
+then
+	die 'cannot expand clone C container before first boot'
+fi
+boot_stop_marker='[ajo] result='
+boot_clone \
+	'clone C interrupted boot' \
+	"$clone_c_image" \
+	"$clone_c_first_log" \
+	"$clone_c_first_qemu_log"
+boot_stop_marker=
+read_console_result "$clone_c_first_log"
+assert_ready_result \
+	'clone C interrupted boot' \
+	"$console_result_value" \
+	"$clone_c_first_log"
+! grep -Fq -- '[ajo] admin=' "$clone_c_first_log" ||
+	die 'clone C interrupted boot installed the admin before it was cut off'
+# Idle is the whole claim of the process budget: nothing but booting has
+# touched clone C, whose whole service set is up, the admin included.
+boot_live_hook=assert_process_budget
+boot_clone \
+	'clone C second boot' \
+	"$clone_c_image" \
+	"$clone_c_second_log" \
+	"$clone_c_second_qemu_log"
+boot_live_hook=
+read_console_result "$clone_c_second_log"
+assert_ready_result \
+	'clone C second boot' \
+	"$console_result_value" \
+	"$clone_c_second_log"
+assert_log_contains \
+	'clone C second boot did not announce the admin it installed' \
+	"[ajo] admin=https://$metadata_hostname"
 
 failure_clone='clone B first boot'
 serial_log=$clone_b_first_log
@@ -2188,7 +2266,7 @@ assert_boot_requests_sorted \
 	"$fault_request_audit" \
 	"$expected_requests"
 
-# The metadata contract is closed. Across all seven boots the guest must have
+# The metadata contract is closed. Across all nine boots the guest must have
 # requested the two allowlisted leaves and nothing else -- above all never
 # user-data, which the legacy path fetched and executed as root. The fixture
 # records every request before deciding whether to serve it, so a request for a

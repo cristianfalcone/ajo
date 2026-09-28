@@ -5,6 +5,7 @@ ajo-*.raw
 ajo-*.vhd
 ajo-*.tar.gz
 ajo-digitalocean-*/
+ajo-admin-*/
 
 # Test artifacts
 tests/test-*.img
@@ -22,9 +23,5 @@ ai
 .ajo/
 .tarballs/
 .tmp/
-.oci/base/ajo-engine
-.oci/base/ca-certificates.crt
-.oci/admin/artifact/
-.oci/engine/artifact/
 AGENTS.md
 CLAUDE.md

@@ -20,8 +20,8 @@ service or automated host replacement.
 ## Quick start
 
 1. Install the workspace and run its checks as [Development](docs/development.md) describes.
-2. Build a HostImage on a disposable Alpine builder and provision a host: [Operations](docs/operations.md#build-and-provision-a-host).
-3. Deploy the admin over SSH with the operations capability: [Operations](docs/operations.md#configure-the-admin).
+2. Prepare the admin archive, build a HostImage on a disposable Alpine builder and provision a host: [Operations](docs/operations.md#build-and-provision-a-host).
+3. Claim the admin the host installed at boot: [Operations](docs/operations.md#configure-the-admin).
 4. Deploy other Apps with `kit deploy`, by App token over HTTPS or by SSH key: [ajo-kit-server](packages/ajo-kit-server/README.md).
 
 ## What is included
@@ -32,8 +32,9 @@ service or automated host replacement.
 - SSH and App-token deployment with named versions and rollback.
 - Local App-data backups and a separate encrypted SQLite backup coordinator.
 
-The HostImage and App artifacts are separate builds. The image does not include
-the admin or a configured backup destination.
+The HostImage and App artifacts are separate builds. The image ships the admin,
+which the host installs at boot; it does not include a configured backup
+destination.
 
 **ajo-engine is the only production App runtime.** Node runs development,
 build tools and JavaScript tests; it is not installed as an App runtime.

@@ -28,22 +28,40 @@ workspace sources: the repository also verifies its behavior as a package consum
 
 ### Engine artifacts
 
-kit build prepares .ajo/client, .ajo/server and .ajo/compiler.json. It compiles
-bytecode only when given a compiler:
+kit build prepares .ajo/client, .ajo/server and .ajo/compiler.json, then seals
+them into dist/ajo with the installed ajo-engine-compiler:
 
 ~~~sh
-pnpm --filter admin exec kit build --compiler "$PWD/node_modules/.bin/ajo-engine-compiler"
+pnpm --filter admin build
 ~~~
 
-The root [package.json](../package.json) pins `ajo-engine` and `ajo-engine-compiler`
-at one exact version as optional dependencies, and the lockfile records their
-integrity. pnpm installs them on Linux x64 and skips them elsewhere; they run no
-install scripts. When bumping the pin, check that each package's PIN and
-SHA256SUMS match the ajo-js release.
+The admin's [package.json](../packages/admin/package.json) pins `ajo-engine` and
+`ajo-engine-compiler` at one exact version as optional dependencies, and the
+lockfile records their integrity. pnpm installs them on Linux x64 and skips them
+elsewhere, where kit build stages without sealing; they run no install scripts.
+When bumping the pin, check that each package's PIN and SHA256SUMS match the
+ajo-js release.
 
-Container contexts live under [.oci](../.oci). Staged binaries, certificates
-and App bytecode are generated inputs and are ignored by Git.
-See [Operations](operations.md) before assembling or deploying those contexts.
+### The admin archive
+
+The HostImage ships the admin. [admin.sh](../src/admin.sh) prepares its OCI
+archive from the committed HEAD, outside the network-less image builder, on a
+Linux x64 machine with Git, Node 22.18 or newer and pnpm (the engine pair only
+installs there): it exports the commit, installs it with the frozen lockfile
+and no dependency install scripts, seals the admin with kit build and writes
+the archive with the deployment plugin's
+[writer](../packages/ajo-kit-server/src/image.ts). The result,
+`ajo-admin-<commit>/` with admin.oci and its checksums.sha256, lands in the
+current directory:
+
+~~~sh
+./src/admin.sh
+~~~
+
+build.sh takes the archive prepared for the commit it builds from its own
+current directory, so move that directory next to the builder's checkout when
+the two machines differ. The image phase installs the archive only if it
+matches the recorded SHA-256, and the manifest records it as `admin_sha256`.
 
 ### Deployment plugin
 
@@ -150,16 +168,19 @@ and toolchain checks. A new guest file gets its row in the install table of
 
 ~~~sh
 ./check.sh
+./src/admin.sh
 doas ./src/build.sh
 ./tests/smoke.sh <release-directory>
 ~~~
 
-The image build requires a clean, committed checkout and builds its HEAD
-commit. For pre-commit testing, commit the candidate in a disposable checkout:
-the manifest then names that commit, not a published project commit.
+The admin archive and the image build require a clean, committed checkout
+and build its HEAD commit. For pre-commit testing, commit the candidate in a
+disposable checkout: the manifest then names that commit, not a published
+project commit.
 
 The smoke harness covers independent host identities, reboot persistence,
-filesystem growth, ingress and failure paths. It is intentionally separate
+filesystem growth, ingress, the admin install (also after a boot cut off
+before it) and failure paths. It is intentionally separate
 from the shell gate. A QEMU result is not live-provider evidence.
 
 ## Change discipline

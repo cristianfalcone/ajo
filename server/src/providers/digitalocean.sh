@@ -111,9 +111,11 @@ first-boot-service.sh /etc/init.d/ajo-first-boot 0755 0:0
 ops-agent-service.sh /etc/init.d/ajo-ops-agent 0755 0:0
 shared-root.sh /etc/local.d/mount-rshared.start 0755 0:0
 # local.d runs these in lexical order: the runroot is cleared before Apps
-# restart from their recorded restart policy.
+# restart from their recorded restart policy, and the shipped admin is
+# installed last when none exists.
 podman-run.sh /etc/local.d/podman-run.start 0755 0:0
 restart-apps.sh /etc/local.d/restart-apps.start 0755 0:0
+admin-install.sh /etc/local.d/setup-admin.start 0755 0:0
 resource-limits.conf /etc/ajo-resource-limits.conf 0644 0:0
 projections.sh /usr/local/libexec/ajo/projections 0755 0:0
 port.sh /usr/local/libexec/ajo/port 0755 0:0
@@ -403,10 +405,11 @@ EOF
 	builder_kernel_release=$(uname -r) || die 'cannot identify builder kernel'
 
 	build_identity=$(
-		printf 'ajo.hostimage.build/v4\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+		printf 'ajo.hostimage.build/v5\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
 			"$source_commit" \
 			"$source_tree" \
 			"$source_date_epoch" \
+			"$admin_sha256" \
 			"$builder_packages_sha256" \
 			"$builder_toolchain_sha256" \
 			"$builder_mke2fs_config_sha256" \
@@ -918,7 +921,13 @@ enable_services() {
 }
 
 configure_guest() {
+	# build.sh copied the admin archive admin.sh prepared into this workspace
+	# with its recorded SHA-256; the image takes only those bytes, and
+	# admin-install deploys them at boot.
+	[ "$(sha256_file "$work_dir/admin.oci")" = "$admin_sha256" ] ||
+		die 'the admin archive does not match its recorded SHA-256'
 	install_guest
+	guest_file /usr/local/share/ajo/admin.oci 0644 0:0 < "$work_dir/admin.oci"
 	write_guest_config
 	edit_guest_config
 	enable_services
@@ -1217,6 +1226,7 @@ write_manifest() {
 		printf 'source_commit\t%s\n' "$source_commit"
 		printf 'source_tree\t%s\n' "$source_tree"
 		printf 'source_date_epoch\t%s\n' "$source_date_epoch"
+		printf 'admin_sha256\t%s\n' "$admin_sha256"
 		printf 'build_identity_sha256\t%s\n' "$build_identity"
 		printf 'builder_packages_sha256\t%s\n' "$builder_packages_sha256"
 		printf 'builder_toolchain_sha256\t%s\n' "$builder_toolchain_sha256"

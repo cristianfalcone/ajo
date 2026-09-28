@@ -4,10 +4,7 @@
 # shellcheck source=lib.sh
 . "$(dirname -- "$0")/lib.sh"
 subject=$root/packages/ajo-kit-server/deploy.sh
-admin_containerfile=$root/.oci/admin/Containerfile
-for file in "$subject" "$admin_containerfile"; do
-	[ -f "$file" ] && [ ! -L "$file" ] || fail "source is missing or unsafe: $file"
-done
+[ -f "$subject" ] && [ ! -L "$subject" ] || fail "source is missing or unsafe: $subject"
 for required_command in awk cmp grep mktemp od printf rm sed sh tr; do
 	command -v "$required_command" >/dev/null 2>&1 || fail "required command not found: $required_command"
 done
@@ -216,18 +213,5 @@ printf 'key\n' > "$work/key with spaces"
 	cleaned
 )
 ok 'relative archive and key paths retain local argument boundaries'
-
-# The log read grant lands on the App's GID, and a scratch image has no
-# /etc/passwd, so `USER 1000` alone runs with gid 0, outside that grant. The
-# base image every tenant inherits from pins both halves.
-grep -Fqx 'USER 1000:1000' "$root/.oci/base/Containerfile" ||
-	fail 'the base image does not pin USER 1000:1000, so the log grant misses its gid'
-ok 'the base image runs tenants as 1000:1000 so the log grant lands'
-
-admin_production_envs=$(awk '$0 == "ENV NODE_ENV=production" { count++ } END { print count + 0 }' \
-	"$admin_containerfile") || fail 'cannot inspect the admin OCI Containerfile'
-[ "$admin_production_envs" -eq 1 ] ||
-	fail "the admin OCI Containerfile must contain exactly one literal ENV NODE_ENV=production, found $admin_production_envs"
-ok 'the admin OCI image explicitly selects the engine production mode'
 
 printf '[ajo] deploy contract passed: %s cases\n' "$passed"

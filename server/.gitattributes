@@ -8,5 +8,4 @@ src/guest/*.conf text eol=lf
 .gitattributes text eol=lf
 inputs.conf text eol=lf
 inputs.lock text eol=lf
-Containerfile text eol=lf
 *.mjs text eol=lf

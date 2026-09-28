@@ -114,7 +114,15 @@ configuration beside it.
 The build authenticates inputs, disables network access during assembly,
 snapshots the source it consumes and rejects an unsafe root. No reusable SSH
 host key, machine identity, owner key or unlocked root password belongs in an
-image.
+image. The admin archive is prepared outside the builder, with network access
+and without dependency install scripts; the builder takes it only for the
+commit it builds and installs it only if it matches the SHA-256 recorded when
+it was prepared. The archive holds no secret: APP_SECRET is generated on the
+host at its first deployment.
+
+At boot the admin is installed only on a host whose first boot reported ready,
+so after the metadata route is sealed, through the operator's SSH deployment
+path with the operations capability.
 
 Boot reads only the allowed metadata leaves. Host access remains closed after
 a required failure. Host identity persists across reboots; cloning an already

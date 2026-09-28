@@ -25,7 +25,8 @@ usage() {
 		'Usage: build.sh' \
 		'' \
 		'Build the sealed DigitalOcean HostImage from the committed source into' \
-		'the current directory. Requires a prepared Alpine Linux builder.'
+		'the current directory, with the admin archive src/admin.sh prepared' \
+		'there for the same commit. Requires a prepared Alpine Linux builder.'
 	do
 		printf '%s%s\n' "$1" "$usage_line"
 	done
@@ -124,6 +125,23 @@ EOF
 [ -f "$work_dir/source/src/image.sh" ] && [ -x "$work_dir/source/src/image.sh" ] ||
 	die 'committed source has no executable src/image.sh'
 
+# The admin archive admin.sh prepared from this commit, and the SHA-256 it
+# recorded; the image phase checks the copy it installs against that record.
+admin_dir=$output_parent/ajo-admin-$source_commit
+[ -d "$admin_dir" ] && [ ! -L "$admin_dir" ] &&
+	[ -f "$admin_dir/admin.oci" ] && [ ! -L "$admin_dir/admin.oci" ] ||
+	die "no admin archive for $source_commit here: run src/admin.sh first"
+admin_record=$(cat "$admin_dir/checksums.sha256") ||
+	die 'cannot read the admin archive checksum'
+admin_sha256=${admin_record%'  admin.oci'}
+case $admin_sha256 in
+	*[!0-9a-f]*) die 'the admin archive checksum is invalid' ;;
+esac
+[ "${#admin_sha256}" -eq 64 ] && [ "$admin_record" = "$admin_sha256  admin.oci" ] ||
+	die 'the admin archive checksum is invalid'
+cp -- "$admin_dir/admin.oci" "$work_dir/admin.oci" ||
+	die 'cannot capture the admin archive'
+
 printf '[ajo] %s\n' 'building the sealed DigitalOcean HostImage'
 exec env -i \
 	HOME=/nonexistent \
@@ -131,6 +149,7 @@ exec env -i \
 	PATH="$PATH" \
 	TZ=UTC \
 	AJO_INPUT_CACHE="${AJO_INPUT_CACHE:-/var/cache/ajo-inputs}" \
+	AJO_ADMIN_SHA256="$admin_sha256" \
 	AJO_SOURCE_COMMIT="$source_commit" \
 	AJO_SOURCE_TREE="$source_tree" \
 	AJO_WORK_DIR="$work_dir" \

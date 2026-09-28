@@ -5,7 +5,15 @@ Host provisioning and App deployment are separate operations. Review
 
 ## Build and provision a host
 
-On a prepared disposable Alpine builder with a verified input cache:
+Prepare the admin archive from the commit to build, on a Linux x64 machine with
+Git, Node and pnpm ([Development](development.md#the-admin-archive)):
+
+~~~sh
+./src/admin.sh
+~~~
+
+Keep its `ajo-admin-<commit>` directory in the directory the image is built in.
+Then, on a prepared disposable Alpine builder with a verified input cache:
 
 ~~~sh
 doas ./src/build.sh
@@ -58,40 +66,22 @@ to known_hosts; deployment does not accept an unknown key for you.
 A required first-boot failure keeps access closed. Inspect console output and
 the boot result before retrying. Do not bypass the access gate.
 
-## Build App artifacts
+## The shipped admin
 
-Node builds JavaScript; ajo-engine-compiler produces production bytecode.
-Use the pair pinned in the root package.json (see [Development](development.md)):
+The image carries the admin archive it was built with. On every boot that first
+boot reports ready, local.d deploys it after the recorded Apps resume, when no
+admin container exists: through the SSH deployment path, as ajo-ops, with the
+operations capability. The console then prints `admin=https://<host name>`
+after first boot's result line, on this boot and on every later one that finds
+the admin. An existing admin container, running or stopped, is kept. A boot cut
+off before or during the install leaves nothing the next boot needs: the
+deployment journal recovers an interrupted attempt and the next boot installs
+again. The install needs the host's import storage reserve, which an unresized
+2 GiB image root does not have.
 
-~~~sh
-pnpm --filter admin exec kit build --compiler "$PWD/node_modules/.bin/ajo-engine-compiler"
-~~~
-
-After compiling the admin, normalize its output tree before copying it into
-`.oci/admin`. The compiler inherits the caller's umask, and the container runs
-as UID 1000, so every directory must be traversable and every file must be
-readable by that runtime user:
-
-~~~sh
-chmod -R a+rX packages/admin/dist/ajo
-test -z "$(find packages/admin/dist/ajo -type d ! -perm -0005 -print -quit)"
-test -z "$(find packages/admin/dist/ajo -type f ! -perm -0004 -print -quit)"
-~~~
-
-The admin's container context is [.oci/admin](../.oci/admin). It expects the
-compiled App in artifact/. The base context expects ajo-engine from the pinned
-package and a CA bundle the operator has verified:
-
-~~~sh
-install -m 755 node_modules/ajo-engine/bin/ajo-engine .oci/base/ajo-engine
-install -m 644 /absolute/path/to/verified/ca-certificates.crt .oci/base/ca-certificates.crt
-~~~
-
-The contexts are explicit generated inputs. Build the base image as
-localhost/ajo-base:latest, then build the admin from .oci/admin and save it as
-an OCI archive. Other Apps are packaged by kit deploy, as the
+Other Apps are packaged by kit deploy, as the
 [deployment plugin](../packages/ajo-kit-server/README.md#prepare-the-app-image)
-describes; it does not assemble the admin's internal staging directories.
+describes.
 
 ## Configure the admin
 
@@ -101,10 +91,11 @@ host supplies the rest: launch sets APP_URL to the host's public HTTPS origin,
 (see [Deploy other Apps](#deploy-other-apps)). Do not put credentials in an OCI
 image, repository, command transcript or public state projection.
 
-Deploy the prepared admin archive with the operations capability:
+To replace the admin with an archive admin.sh prepared from a newer commit,
+deploy it over SSH with the operations capability:
 
 ~~~sh
-sh packages/ajo-kit-server/deploy.sh admin.oci /path/to/ssh-key ajo-ops@panel.example.com admin --ops
+sh packages/ajo-kit-server/deploy.sh ajo-admin-<commit>/admin.oci /path/to/ssh-key ajo-ops@panel.example.com admin --ops
 ~~~
 
 The SSH helper owns the --ops option; the generic kit deploy CLI does not

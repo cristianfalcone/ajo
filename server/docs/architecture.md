@@ -19,7 +19,6 @@ artifacts run under ajo-engine in rootless containers.
 | [packages/admin-host](../packages/admin-host/README.md) | Admin host capability adapter |
 | [packages/ajo-kit-server](../packages/ajo-kit-server/README.md) | App deployment |
 | [packages/backup](../packages/backup/README.md) | The bkp coordinator |
-| [.oci](../.oci) | Engine base and App container build contexts |
 | [canary](../canary) | Receipt-based cleanup and verification for live test sessions |
 | [tests](../tests) | Shell contracts and the image boot harness |
 
@@ -35,11 +34,13 @@ manifest, not copied into prose.
 build.sh loads nothing from the checkout. It refuses a dirty checkout, resolves
 HEAD once to a commit and writes that commit's src blobs, as stored and without
 attributes or filters, into a private workspace, refusing any entry that is not
-a regular file. Everything else runs from that copy: image.sh checks the
-builder, enters private mount and network namespaces, hashes the builder
-packages and tools, verifies the input cache, assembles the root, inspects it
-and publishes a release directory. The build identity binds the commit, its
-tree and the builder identity.
+a regular file. Beside them it copies the admin archive
+[admin.sh](../src/admin.sh) prepared from the same commit outside the builder,
+with the SHA-256 recorded for it. Everything else runs from that copy: image.sh
+checks the builder, enters private mount and network namespaces, hashes the
+builder packages and tools, verifies the input cache, assembles the root,
+inspects it and publishes a release directory. The build identity binds the commit, its
+tree, the admin archive's SHA-256 and the builder identity.
 
 The guest is installed from two tables in the builder, one of directories and
 one of src/guest files, each with its mode and owner. Every destination refuses
@@ -85,6 +86,13 @@ First boot obtains the host name and owner SSH key from a fixed set of provider
 metadata leaves. It creates host identity, grows the filesystem, configures
 ingress and publishes its result. Identity persists across reboots; access
 stays closed when a required boot step fails.
+
+After the OpenRC services, local.d clears podman's runroot, recovers deployment
+journals and resumes the recorded Apps, then
+[admin-install](../src/guest/admin-install.sh) deploys the admin archive the
+image carries when the host is ready and no admin container exists. It runs in
+local.d because an OpenRC service ordered after local starts before local.d
+has run.
 
 The deployment supervisor normalizes an archive transferred over SSH or a
 verified upload through one import path, gives the version a stable tag and

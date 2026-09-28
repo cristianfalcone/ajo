@@ -18,6 +18,7 @@ input_cache=${AJO_INPUT_CACHE:-}
 source_commit=${AJO_SOURCE_COMMIT:-}
 source_tree=${AJO_SOURCE_TREE:-}
 source_date_epoch=${SOURCE_DATE_EPOCH:-}
+admin_sha256=${AJO_ADMIN_SHA256:-}
 
 case $1 in
 	run)

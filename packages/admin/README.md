@@ -249,17 +249,18 @@ pnpm --filter admin test
 pnpm --filter admin build
 ~~~
 
-Node is only the development/test host. For a production bytecode artifact,
-provide the pinned compiler to kit build; see [Development](../../docs/development.md).
+Node is only the development/test host. kit build seals the production bytecode
+with the engine pair this package pins; see [Development](../../docs/development.md).
 
 [admin-host](../admin-host/README.md) supplies the host interface. Its Node
 adapter lets tests run without pretending that Node is a production runtime.
 
 ## Deploy and configure
 
-Use the [.oci/admin](../../.oci/admin) context with the compiled App.
-[Operations](../../docs/operations.md) describes staging and deployment with
---ops.
+The HostImage ships the admin: [admin.sh](../../src/admin.sh) prepares its OCI
+archive, and the host deploys it at boot with --ops.
+[Operations](../../docs/operations.md#the-shipped-admin) describes the install
+and a replacement over SSH.
 
 The engine requires production mode, APP_URL, APP_SECRET and its data root.
 In development, kit dev loads APP_URL and the other settings from `.env`.

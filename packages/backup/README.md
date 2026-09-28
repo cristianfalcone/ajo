@@ -15,7 +15,8 @@ owns that remaining work.
 
 The adjacent descriptor JSON files declare each entry's modules, environment,
 filesystem roots and network capabilities. Compile each descriptor with the
-pinned ajo-engine-compiler; the engine executes the resulting artifact.
+ajo-engine-compiler the admin's [package.json](../admin/package.json) pins; the
+engine executes the resulting artifact.
 
 Pure protocol and format logic lives in logic.js, descriptor.js, drive.js and
 records.js. remote.js owns the effectful Drive adapter, and engine.js the engine
@@ -84,7 +85,8 @@ SQLite fixtures and a local fake Drive. Its restore tooling lives under tests:
 [verify-chain.mjs](tests/verify-chain.mjs) verifies a generation's signed chain
 and [restore-proof.ajo.js](tests/restore-proof.ajo.js) applies and checks each
 delta. Run it on the disposable Alpine builder with AJO_BKP_ENGINE and
-AJO_BKP_COMPILER set to the pinned binaries. It requires PHP, age, sqlite3 and
+AJO_BKP_COMPILER set to the binaries of the engine pair the admin's
+[package.json](../admin/package.json) pins. It requires PHP, age, sqlite3 and
 namespace tools in addition to the shell tools checked by its preflight, and
 Node 25 or newer, as this package's `engines` declares: verify-chain.mjs
 reaches `Uint8Array.fromBase64` through descriptor.js, and Node 24 lacks it.
