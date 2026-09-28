@@ -17,10 +17,12 @@ type Report = (line: string) => void
 
 /** The release whose admin kit host update installed, and that admin's image ID; ajo-ops owns it on the host. */
 const record = '/var/lib/ajo-ops/deploy/admin-release'
+/** The image ID of the admin the boot installed from the HostImage, when it did; admin-install writes it once. */
+const shipped = '/var/lib/ajo-ops/deploy/admin-installed'
 const idPattern = /^[0-9a-f]{64}$/
 
 // The image's release record, the running admin's image ID (empty with no
-// admin container) and the record, as `key<TAB>value` lines.
+// admin container) and both admin records, as `key<TAB>value` lines.
 const read = `set -eu
 if [ -e /usr/local/share/ajo/release.tsv ]; then cat /usr/local/share/ajo/release.tsv; fi
 status=0
@@ -30,7 +32,8 @@ case $status in
 	1) printf 'running\\t\\n' ;;
 	*) exit 1 ;;
 esac
-if [ -e ${record} ]; then cat ${record}; fi`
+if [ -e ${record} ]; then cat ${record}; fi
+if [ -e ${shipped} ]; then cat ${shipped}; fi`
 
 /** An SSH failure, by what ssh printed; `action` names what failed on the host itself. */
 function failed(run: SpawnSyncReturns<string>, ssh: Ssh, known: string, action: string) {
@@ -56,14 +59,15 @@ function inspect(name: string, ssh: Ssh, known: string, pinned: string) {
 	const running = fields.get('running')?.replace(/^sha256:/, '')
 	const installed = fields.get('admin_release')
 	const image = fields.get('admin_image')?.replace(/^sha256:/, '')
-	const keys = ['release', 'host_contract', 'running', ...(installed === undefined ? [] : ['admin_release', 'admin_image'])]
+	const boot = fields.get('shipped_image')?.replace(/^sha256:/, '')
+	const keys = ['release', 'host_contract', 'running', ...(installed === undefined ? [] : ['admin_release', 'admin_image']), ...(boot === undefined ? [] : ['shipped_image'])]
 	if (!fields.has('release')) {
 		throw failure('admin_needs_newer_host', `${name} has no release record: its HostImage was built before signed releases`,
 			'Replace the host with one kit host create makes; kit host update never replaces the HostImage')
 	}
 	if (lines.length !== keys.length || keys.some(key => !fields.has(key)) || !tagPattern.test(fields.get('release')!)
 		|| !/^[1-9][0-9]{0,8}$/.test(fields.get('host_contract')!) || (running !== '' && !idPattern.test(running!))
-		|| (installed !== undefined && (!tagPattern.test(installed) || !idPattern.test(image!)))) {
+		|| (installed !== undefined && (!tagPattern.test(installed) || !idPattern.test(image!))) || (boot !== undefined && !idPattern.test(boot))) {
 		throw failure('deploy_failed', `${name} reported its release and admin in an unexpected form`,
 			`If ${record} on the host is damaged, remove it, then pnpm kit host update`)
 	}
@@ -71,9 +75,14 @@ function inspect(name: string, ssh: Ssh, known: string, pinned: string) {
 		throw failure('deploy_failed', `${name} has no admin container`,
 			'Read the host console: its admin install reports why; kit host update replaces an installed admin only')
 	}
-	// A record names the running admin only while its image is the one recorded: an
-	// admin deployed by other means counts as the one the image shipped.
-	return { contract: Number(fields.get('host_contract')), release: installed !== undefined && image === running ? installed : fields.get('release')! }
+	// A record names the running admin only while its image is the one recorded. An
+	// admin neither record names was deployed by other means, and its release is unknown.
+	const release = installed !== undefined && image === running ? installed : boot === running ? fields.get('release')! : undefined
+	if (release === undefined) {
+		throw failure('admin_unrecorded', `${name} runs an admin (image ${running}) that neither its HostImage nor kit host update installed`,
+			`As ajo-ops on the host, write that admin's release to ${record} (lines admin_release<TAB><tag> and admin_image<TAB>${running}), then pnpm kit host update`)
+	}
+	return { contract: Number(fields.get('host_contract')), release }
 }
 
 /**

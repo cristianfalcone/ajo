@@ -15,9 +15,12 @@ case $cmd in
 		exec sh
 		;;
 	podman)
-		[ "$*" = 'container exists admin' ] || exit 97
 		[ "$(readlink /proc/self/fd/9 2>/dev/null || true)" != "$world/deploy/lock" ] || exit 97
-		exit "$(cat "$world/admin-exists")"
+		case $* in
+			'container exists admin') exit "$(cat "$world/admin-exists")" ;;
+			'container inspect --format {{.Image}} admin') printf 'sha256:%s\n' "$(cat "$world/admin-image")" ;;
+			*) exit 97 ;;
+		esac
 		;;
 	app-deploy)
 		[ "$(readlink /proc/self/fd/9)" = "$world/deploy/lock" ] || exit 97
@@ -56,6 +59,8 @@ sed -e "s|/tmp/ajo-ssh-deploy-|$work/tmp/ajo-ssh-deploy-|" -e "s|/var/lib/ajo-st
 	-e "s|/usr/local/share/ajo|$work|" -e "s|/dev/console|$work/console|" \
 	"$root/src/guest/admin-install.sh" > "$work/boot"
 printf 'admin archive\n' > "$work/admin.oci"
+shipped=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+printf '%s\n' "$shipped" > "$work/admin-image"
 AJO_INSTALL_WORLD=$work
 export AJO_INSTALL_WORLD
 PATH=$work/bin:$PATH
@@ -134,8 +139,9 @@ grep -Fqx '[ajo] admin=https://panel.example.com' "$work/console" || fail 'the i
 grep -Fqx 'app-deploy: succeeded ready v1' "$work/console" || fail 'the deployment result was not shown'
 ! grep -q 'recovery output' "$work/console" || fail 'recovery output reached the console'
 [ -z "$(ls -A "$work/tmp")" ] || fail 'the install left its archive behind'
-[ -f "$installed" ] || fail 'a successful install recorded no installed admin'
-log 'a missing admin is deployed under the deployment lock after recovery'
+[ "$(cat "$installed")" = "$(printf 'shipped_image\t%s' "$shipped")" ] ||
+	fail "a successful install did not record the image it deployed: $(cat "$installed")"
+log 'a missing admin is deployed under the deployment lock after recovery, and its image recorded'
 
 # Once the host had an admin, a missing one is never replaced by the older
 # admin the image ships.
@@ -152,8 +158,8 @@ grep -Fqx '[ajo] admin=https://panel.example.com' "$work/console" || fail 'an ex
 ! deployed || fail 'an existing admin was replaced'
 rm "$installed"
 install 0
-[ -f "$installed" ] || fail 'an existing admin was not recorded'
-log 'an existing admin is kept and recorded'
+[ -f "$installed" ] && [ ! -s "$installed" ] || fail 'an existing admin was not recorded, or recorded as the shipped one'
+log 'an existing admin is kept and recorded without an image'
 
 # A rollback recovery completes restores the previous admin, which is kept.
 rm "$installed"
@@ -162,6 +168,7 @@ printf 1 > "$work/admin-exists"
 install 0
 ! deployed || fail 'the shipped admin replaced the admin recovery restored'
 grep -Fqx '[ajo] admin=https://panel.example.com' "$work/console" || fail 'the restored admin was not announced'
+[ -f "$installed" ] && [ ! -s "$installed" ] || fail 'the restored admin was recorded as the shipped one'
 rm "$work/recover-restores"
 log 'an admin recovery restores is kept'
 printf '[ajo] admin install contracts passed\n'

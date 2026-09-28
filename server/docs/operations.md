@@ -87,8 +87,16 @@ whose private half ssh-agent holds; it never enters the repository or the
 builder. Signing refuses a release whose checksums do not match or that is
 already signed, and removes a signature the pinned key does not verify.
 
+Clients order releases by the `source_date_epoch` in their signed manifests
+(the source commit's time), and git does not make that time grow with
+publication. So sign takes the manifest.tsv of the latest published release
+(`first` for the repository's first release) and refuses a release whose
+`source_date_epoch` is not strictly later; a release built from an older commit
+is published only after a new commit on top of it.
+
 ~~~sh
-./src/release.sh sign <release-directory> <signing-key>
+gh release download <previous-tag> --pattern manifest.tsv --repo <repository> --dir <previous>
+./src/release.sh sign <release-directory> <signing-key> <previous>/manifest.tsv
 ./src/release.sh verify <release-directory>
 ~~~
 
@@ -99,9 +107,10 @@ signature, then every checksum. Publishing is a manual step: sign prints the
 the tag to the public artifacts repository, which holds only artifacts and
 their README. The repository needs one commit (the README) for gh to create
 the tag, and immutable releases enabled so published assets and tags cannot
-change. Each asset is then at
-`releases/download/<tag>/<asset>`, the path checksums.sha256 names after the
-tag.
+change: `kit host create --provider digitalocean` hands DigitalOcean the
+release's URL and refuses a release GitHub does not report as immutable. Each
+asset is then at `releases/download/<tag>/<asset>`, the path checksums.sha256
+names after the tag.
 
 No release key is pinned yet: until allowed_signers holds its line, sign and
 verify refuse every release, and so does `kit host create`, which verifies a
@@ -109,6 +118,11 @@ release against the same file. The artifacts repository is not named yet
 either: `repository` in release.sh and `releases` in ajo-kit-server's
 [release.ts](../packages/ajo-kit-server/src/host/release.ts) are placeholders,
 and sign prints the first.
+
+Each ajo-kit-server release pins the oldest HostImage release a new host boots:
+`oldest` in release.ts, the `source_date_epoch` of the latest release when the
+package is published (0 until a release exists). Set it before publishing the
+package, so a latest pointer moved back to an older signed release is refused.
 
 ## The shipped admin
 
@@ -153,12 +167,17 @@ installed admin's and its `admin_contract` equals the `host_contract` in the
 host's `/usr/local/share/ajo/release.tsv`, and records the release it installed
 in `/var/lib/ajo-ops/deploy/admin-release`. An admin for another contract goes
 only on a new host ([Upgrading an existing host](#upgrading-an-existing-host)).
-By hand, deploy a release's admin.oci over SSH with the operations capability;
-nothing then checks the pairing, and kit host update counts that admin as the
-one the image shipped:
+The boot's install records the image ID of the admin it deployed in
+`/var/lib/ajo-ops/deploy/admin-installed`, which kit host update takes as the
+image's release. By hand, deploy a release's admin.oci over SSH with the
+operations capability; nothing then checks the pairing. Then record its
+release, as ajo-ops on the host, or kit host update stops with
+`admin_unrecorded` rather than guess which admin runs:
 
 ~~~sh
 sh packages/ajo-kit-server/deploy.sh <tag>/admin.oci /path/to/ssh-key ajo-ops@panel.example.com admin --ops
+ssh -i /path/to/ssh-key ajo-ops@panel.example.com \
+  "printf 'admin_release\t%s\nadmin_image\t%s\n' <tag> \"\$(podman container inspect --format '{{.Image}}' admin)\" > /var/lib/ajo-ops/deploy/admin-release"
 ~~~
 
 The SSH helper owns the --ops option; the generic kit deploy CLI does not

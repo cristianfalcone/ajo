@@ -3,6 +3,8 @@
 # directory is named by its release tag, and checksums.sha256 names every
 # asset <tag>/<asset>, so one signature over that file binds each asset to the
 # tag, checked against the key packages/ajo-kit-server/allowed_signers pins.
+# Clients order releases by the manifest's source_date_epoch, so sign takes
+# the previous release's manifest and refuses one that is not strictly later.
 set -eu
 
 LC_ALL=C
@@ -41,10 +43,12 @@ die_with_output() {
 
 usage() {
 	for usage_line in \
-		'Usage: release.sh sign <release-directory> <signing-key>' \
+		'Usage: release.sh sign <release-directory> <signing-key> <previous-manifest|first>' \
 		'       release.sh verify <release-directory>' \
 		'' \
-		'sign checks the checksums and writes checksums.sha256.sig with the' \
+		'sign checks the checksums and that the source_date_epoch in' \
+		'manifest.tsv is later than in the manifest of the previous release' \
+		'(first for the first release), writes checksums.sha256.sig with the' \
 		'key (a private key, or a public key whose private half ssh-agent' \
 		'holds), then verifies it. verify checks the signature against' \
 		'packages/ajo-kit-server/allowed_signers, then every checksum.'
@@ -90,6 +94,15 @@ open_release() {
 		die "manifest.tsv does not name the release $tag"
 }
 
+# The one source_date_epoch a manifest names, as clients read it.
+epoch_of() {
+	awk -F '\t' '
+		$1 == "source_date_epoch" { count++; epoch = $2
+			if (NF != 2 || epoch !~ /^(0|[1-9][0-9]*)$/ || length(epoch) > 12) invalid = 1 }
+		END { if (invalid || count != 1) exit 1; print epoch }
+	' "$1"
+}
+
 check_sums() {
 	sums_output=$(CDPATH='' cd -- "${dir%/*}" &&
 		sha256sum -c "$tag/checksums.sha256" 2>&1) ||
@@ -112,13 +125,22 @@ for tool in awk grep sha256sum ssh-keygen; do
 done
 
 case $#:${1:-} in
-	3:sign)
+	4:sign)
 		open_release "$2"
 		signature=$dir/checksums.sha256.sig
 		# ssh-keygen asks before replacing a signature; a signed release stays.
 		[ ! -e "$signature" ] && [ ! -L "$signature" ] ||
 			die "the release is already signed: $signature"
 		check_sums
+		epoch=$(epoch_of "$dir/manifest.tsv") ||
+			die 'manifest.tsv has no valid source_date_epoch'
+		if [ "$4" != first ]; then
+			[ -f "$4" ] || die "the previous manifest is missing: $4"
+			previous=$(epoch_of "$4") ||
+				die "the previous manifest has no valid source_date_epoch: $4"
+			[ "$epoch" -gt "$previous" ] ||
+				die "source_date_epoch $epoch is not later than the previous release's $previous"
+		fi
 		if ! sign_output=$(ssh-keygen -Y sign -f "$3" -n "$namespace" \
 			"$dir/checksums.sha256" 2>&1)
 		then

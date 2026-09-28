@@ -41,6 +41,7 @@ The path from an empty directory to a live App is on ajo.dev, in
 | `provider_auth`, `privileged_ports` | The person takes the step `next` names: `doctl auth init` with their token, the root step once per machine, or stopping what holds port 80 or 443 |
 | `local_host_exists` | One local host runs per machine. Its `next` deletes the other host with its Apps and data: ask first |
 | `admin_needs_newer_host` | `host update` never replaces the HostImage. A newer admin needs a new host, which is the person's decision |
+| `admin_unrecorded` | The host runs an admin deployed by other means. Stop and tell the person: only they know its release, and they record it on the host as `next` says |
 
 ## Safety
 

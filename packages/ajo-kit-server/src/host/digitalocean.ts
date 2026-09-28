@@ -8,7 +8,8 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { failure } from '../upload.ts'
 import { config, owned, secluded } from './ca.ts'
 import { identity, missing, ready, type Until } from './ready.ts'
-import { resolve, tagPattern } from './release.ts'
+import * as local from './local.ts'
+import { immutable, latest, tagPattern } from './release.ts'
 
 // A DigitalOcean host: the HostImage imported as a custom image and one Droplet
 // made from it, through the official doctl CLI and the token doctl keeps.
@@ -121,10 +122,11 @@ async function unresolved(name: string, address: string) {
 
 /**
  * Creates or resumes the DigitalOcean host `name` in `asked` (or `region`):
- * verifies the latest release, imports its versioned image URL as a custom
- * image (or reuses one with the same signed checksum), creates the Droplet,
- * prints and waits for the two A records, then pins the host's SSH key from
- * the list it serves over HTTPS and reads the admin's claim link.
+ * verifies the latest release and that GitHub serves it as immutable, imports
+ * its versioned image URL as a custom image (or reuses one with the same
+ * signed checksum), creates the Droplet, prints and waits for the two A
+ * records, then pins the host's SSH key from the list it serves over HTTPS and
+ * reads the admin's claim link.
  */
 export async function create(name: string, asked: string | undefined, report: Report) {
 	const tools = missing('doctl', 'ssh', 'ssh-keygen', 'ssh-keyscan')
@@ -144,8 +146,10 @@ export async function create(name: string, asked: string | undefined, report: Re
 	if (host && asked !== undefined && asked !== host.region) {
 		throw failure('usage', `${name} was created in ${host.region}, not ${asked}`, `pnpm kit host create --provider digitalocean --name ${name}`)
 	}
-	// Nothing is made, here or in the account, before a release verifies.
-	const release = host?.image === undefined ? await resolve(undefined, { report }) : undefined
+	// Nothing is made, here or in the account, before a release verifies. DigitalOcean
+	// downloads the image itself, so its release must be one whose assets cannot change.
+	const release = host?.image === undefined ? await latest({ report }) : undefined
+	if (release) await immutable(release.tag, { report })
 	if (!host) {
 		mkdirSync(dir, { recursive: true, mode: 0o700 })
 		secluded(dir)
@@ -247,8 +251,28 @@ export async function create(name: string, asked: string | undefined, report: Re
 }
 
 /**
+ * Why another host directory of this machine keeps `image`: its record names
+ * it, or its record cannot be read, so it might. Undefined when none does.
+ */
+function sharing(dir: string, image: number) {
+	for (const entry of readdirSync(hosts(), { withFileTypes: true })) {
+		const other = join(hosts(), entry.name)
+		if (!entry.isDirectory() || other === dir) continue
+		let found
+		try { found = record(other) } catch {
+			// A local host's valid record names no DigitalOcean image.
+			try { local.record(other); continue } catch {}
+			return `the record of ${entry.name} cannot be read`
+		}
+		if (found?.image === image) return `the host ${entry.name} uses it`
+	}
+	return undefined
+}
+
+/**
  * Removes what create recorded for the host in `dir`: its Droplet, its SSH key
- * and, when no other recorded host uses it, its image; then the directory.
+ * and its image, which is kept while another host directory may use it; then
+ * the directory.
  */
 export async function remove(dir: string, host: DigitalOcean, report: Report) {
 	if (missing('doctl').length) {
@@ -257,11 +281,8 @@ export async function remove(dir: string, host: DigitalOcean, report: Report) {
 	// Already gone (404) is removed; any other failure keeps the directory for another try.
 	if (host.droplet !== undefined && doctl(['compute', 'droplet', 'delete', String(host.droplet), '--force'], true) !== undefined) report(`○ Deleted the Droplet ${host.droplet}`)
 	if (host.key !== undefined && doctl(['compute', 'ssh-key', 'delete', String(host.key), '--force'], true) !== undefined) report(`○ Deleted the SSH key ${host.key}`)
-	let others: string[] = []
-	try { others = readdirSync(hosts()).filter(entry => join(hosts(), entry) !== dir) } catch {}
-	const shared = others.some(entry => {
-		try { return record(join(hosts(), entry))?.image === host.image } catch { return false }
-	})
-	if (host.image !== undefined && !shared && doctl(['compute', 'image', 'delete', String(host.image), '--force'], true) !== undefined) report(`○ Deleted the image ${host.image}`)
+	const kept = host.image === undefined ? undefined : sharing(dir, host.image)
+	if (kept) report(`○ Kept the image ${host.image}: ${kept}`)
+	else if (host.image !== undefined && doctl(['compute', 'image', 'delete', String(host.image), '--force'], true) !== undefined) report(`○ Deleted the image ${host.image}`)
 	rmSync(dir, { recursive: true, force: true })
 }

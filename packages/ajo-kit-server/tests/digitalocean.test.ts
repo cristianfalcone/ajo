@@ -18,6 +18,7 @@ const address = '203.0.113.7'
 const tag = 'hostimage-0123456789abcdef'
 const checksum = 'c'.repeat(64)
 const url = `${release.releases}/download/${tag}/image.raw.bz2`
+const api = `https://api.github.com/repos/OWNER/REPOSITORY/releases/tags/${tag}`
 // The host identity the fake ssh-keygen writes, and DigitalOcean's MD5 fingerprint of it.
 const pub = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIN8XJ4DFTxifu1wZMvuYbKgsAikr7HpoFenz8hk7gFI apps.example.com'
 const md5 = 'af:b8:a3:b6:77:36:ef:92:38:d5:81:29:33:8c:1f:80'
@@ -44,6 +45,8 @@ let root: string
 let hosts: string
 let bin: string
 let reports: string[]
+/** What GitHub's API says of the release, by URL. */
+let github: Record<string, object>
 const report = (line: string) => reports.push(line)
 const dir = () => join(hosts, host)
 
@@ -112,11 +115,14 @@ process.exit(step.status ?? 0)
 	openssh()
 	Object.assign(web, { answer: undefined, requests: [] })
 	dns.answer = name => name === host || name.endsWith('.' + host) ? [address] : []
-	vi.mocked(release.resolve).mockResolvedValue({ tag, sums: { 'image.raw.bz2': checksum }, url })
+	vi.mocked(release.latest).mockResolvedValue({ tag, sums: { 'image.raw.bz2': checksum }, url, contract: 1, epoch: 1789522324 })
+	github = { [api]: { tag_name: tag, immutable: true } }
+	vi.stubGlobal('fetch', async (target: string) => target in github ? Response.json(github[target]) : new Response('not found', { status: 404 }))
 })
 afterEach(() => {
 	vi.unstubAllEnvs()
-	vi.mocked(release.resolve).mockReset()
+	vi.unstubAllGlobals()
+	vi.mocked(release.latest).mockReset()
 	rmSync(root, { recursive: true, force: true })
 })
 
@@ -141,11 +147,19 @@ describe('create, before anything is made', () => {
 	})
 
 	it('verifies the release before it makes anything, here or in the account', async () => {
-		vi.mocked(release.resolve).mockRejectedValue(Object.assign(new Error('bad signature'), { code: 'image_unverified' }))
+		vi.mocked(release.latest).mockRejectedValue(Object.assign(new Error('bad signature'), { code: 'image_unverified' }))
 		doctl({ args: ['account', 'get'], out: json(account) })
 		await expect(create(host, undefined, report)).rejects.toMatchObject({ code: 'image_unverified' })
 		expect(called()).toEqual(['account get'])
-		expect(release.resolve).toHaveBeenCalledWith(undefined, expect.anything())
+		expect(release.latest).toHaveBeenCalled()
+		expect(existsSync(dir())).toBe(false)
+	})
+
+	it('refuses a release GitHub does not serve as immutable, since DigitalOcean downloads its image itself', async () => {
+		github[api] = { tag_name: tag, immutable: false }
+		doctl({ args: ['account', 'get'], out: json(account) })
+		await expect(create(host, undefined, report)).rejects.toMatchObject({ code: 'image_unverified', message: expect.stringContaining(`${tag} as immutable`) })
+		expect(called()).toEqual(['account get'])
 		expect(existsSync(dir())).toBe(false)
 	})
 })
@@ -256,7 +270,7 @@ describe('create', () => {
 		)
 		expect(await create(host, undefined, report)).toMatchObject({ state: 'ready', claim: `https://${host}${claimPath}` })
 		expect(left()).toBe(0)
-		expect(release.resolve).not.toHaveBeenCalled()
+		expect(release.latest).not.toHaveBeenCalled()
 
 		doctl({ args: ['account', 'get'], out: json(account) })
 		rmSync(join(bin, 'ssh-keyscan.args'))
@@ -343,6 +357,35 @@ describe('remove', () => {
 		expect(called()).toEqual(['compute ssh-key delete 11 --force'])
 		expect(existsSync(dir())).toBe(false)
 		expect(existsSync(other)).toBe(true)
+	})
+
+	it('keeps the image while another host\'s record cannot be read, since it may use it, and ignores a local host', async () => {
+		const other = join(hosts, 'blog.example.com')
+		mkdirSync(other, { recursive: true, mode: 0o700 })
+		writeFileSync(join(other, 'host.json'), JSON.stringify({ provider: 'digitalocean', region: 'nyc3', key: 12, release: tag, image: 7 }), { mode: 0o644 })
+		const notes = join(hosts, 'notes.localhost')
+		mkdirSync(notes, { recursive: true, mode: 0o700 })
+		writeFileSync(join(notes, 'host.json'), JSON.stringify({ provider: 'local', release: tag, ssh: { address: '127.0.0.1', port: 2222, identity: join(notes, 'id_ed25519') } }), { mode: 0o600 })
+		recorded(full())
+		doctl(
+			{ args: ['compute', 'droplet', 'delete', '99', '--force'] },
+			{ args: ['compute', 'ssh-key', 'delete', '11', '--force'] },
+		)
+		await remove(dir(), full(), report)
+		expect(called()).toEqual(['compute droplet delete 99 --force', 'compute ssh-key delete 11 --force'])
+		expect(reports).toContain('○ Kept the image 7: the record of blog.example.com cannot be read')
+		expect(existsSync(dir())).toBe(false)
+
+		// A readable local host alone shares nothing: the image goes.
+		rmSync(other, { recursive: true })
+		recorded(full())
+		doctl(
+			{ args: ['compute', 'droplet', 'delete', '99', '--force'] },
+			{ args: ['compute', 'ssh-key', 'delete', '11', '--force'] },
+			{ args: ['compute', 'image', 'delete', '7', '--force'] },
+		)
+		await remove(dir(), full(), report)
+		expect(left()).toBe(0)
 	})
 
 	it('keeps the directory when DigitalOcean refuses the token or cannot be reached', async () => {

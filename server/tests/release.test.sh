@@ -2,7 +2,8 @@
 # release.sh signs a release directory with a throwaway key and verifies it
 # against the pinned allowed_signers; changed data, a wrong namespace, an
 # unpinned key, checksums that name another directory, a manifest that names
-# another release and a directory directly under / are refused.
+# another release, a release not later than the previous one and a directory
+# directly under / are refused.
 # shellcheck source=lib.sh
 . "$(dirname -- "$0")/lib.sh"
 
@@ -42,14 +43,15 @@ expect_refusal() {
 		fail "$1 was refused for the wrong reason: $(cat "$stderr_file")"
 }
 
-# make_release <tag> [<manifest-tag>]: a release directory as the build
-# writes it, whose manifest names the tag unless another is given.
+# make_release <tag> [<manifest-tag> [<epoch>]]: a release directory as the
+# build writes it, whose manifest names the tag unless another is given, and
+# the source time 100 unless another is given.
 make_release() {
 	release=$work/out/$1
 	mkdir -p "$release"
 	printf 'image\n' > "$release/image.raw.bz2"
 	printf 'admin\n' > "$release/admin.oci"
-	printf 'release\t%s\n' "${2:-$1}" > "$release/manifest.tsv"
+	printf 'release\t%s\nsource_date_epoch\t%s\n' "${2:-$1}" "${3:-100}" > "$release/manifest.tsv"
 	printf 'lock\n' > "$release/inputs.lock"
 	for asset in image.raw.bz2 admin.oci manifest.tsv inputs.lock; do
 		sum=$(sha256sum "$release/$asset") || fail "cannot hash $asset"
@@ -59,7 +61,7 @@ make_release() {
 
 tag=hostimage-0123456789abcdef
 make_release "$tag"
-run_release sign "$release" "$key"
+run_release sign "$release" "$key" first
 [ "$release_status" -eq 0 ] || fail "signing failed: $(cat "$stderr_file")"
 [ -f "$release/checksums.sha256.sig" ] || fail 'signing wrote no signature'
 grep -Fqx "[ajo] gh release create $tag image.raw.bz2 admin.oci manifest.tsv inputs.lock checksums.sha256 checksums.sha256.sig --repo OWNER/REPOSITORY --title $tag --notes 'HostImage $tag'" \
@@ -67,7 +69,7 @@ grep -Fqx "[ajo] gh release create $tag image.raw.bz2 admin.oci manifest.tsv inp
 run_release verify "$release"
 [ "$release_status" -eq 0 ] || fail "a signed release did not verify: $(cat "$stderr_file")"
 grep -Fqx "[ajo] verified $tag" "$stdout_file" || fail 'verify did not report the tag'
-run_release sign "$release" "$key"
+run_release sign "$release" "$key" first
 expect_refusal 'signing a signed release' \
 	"the release is already signed: $release/checksums.sha256.sig"
 log 'signed release verification passed'
@@ -101,7 +103,7 @@ log 'wrong namespace refusal passed'
 # A key allowed_signers does not pin signs nothing.
 unpinned=hostimage-00000000000000bb
 make_release "$unpinned"
-run_release sign "$release" "$other_key"
+run_release sign "$release" "$other_key" first
 expect_refusal 'an unpinned key' 'the signature does not verify against allowed_signers'
 [ ! -e "$release/checksums.sha256.sig" ] || fail 'an unpinned signature was left behind'
 log 'unpinned key refusal passed'
@@ -110,7 +112,7 @@ log 'unpinned key refusal passed'
 changed=hostimage-00000000000000dd
 make_release "$changed"
 printf 'other image\n' > "$release/image.raw.bz2"
-run_release sign "$release" "$key"
+run_release sign "$release" "$key" first
 expect_refusal 'signing a changed image' 'a release asset does not match checksums.sha256'
 [ ! -e "$release/checksums.sha256.sig" ] || fail 'a changed release was signed'
 log 'sign checksum refusal passed'
@@ -129,7 +131,7 @@ log 'release directory binding passed'
 # image would record a tag other than the one it is published under.
 renamed=hostimage-00000000000000ee
 make_release "$renamed" hostimage-ffffffffffffffff
-run_release sign "$release" "$key"
+run_release sign "$release" "$key" first
 expect_refusal 'signing a manifest of another release' \
 	"manifest.tsv does not name the release $renamed"
 [ ! -e "$release/checksums.sha256.sig" ] || fail 'a renamed release was signed'
@@ -140,11 +142,32 @@ expect_refusal 'verifying a manifest of another release' \
 	"manifest.tsv does not name the release $renamed"
 log 'manifest tag binding passed'
 
+# Clients order releases by source time: sign needs the previous release's
+# manifest, and refuses a release that is not strictly later.
+previous=$work/out/$tag/manifest.tsv
+for epoch in 99 100; do
+	early=hostimage-000000000000010$epoch
+	make_release "$early" "$early" "$epoch"
+	run_release sign "$release" "$key" "$previous"
+	expect_refusal "a release at source time $epoch" \
+		"source_date_epoch $epoch is not later than the previous release's 100"
+	[ ! -e "$release/checksums.sha256.sig" ] || fail 'a release not later than the previous one was signed'
+done
+run_release sign "$release" "$key"
+[ "$release_status" -eq 2 ] || fail 'signing without the previous manifest was not refused'
+run_release sign "$release" "$key" "$work/missing.tsv"
+expect_refusal 'a missing previous manifest' "the previous manifest is missing: $work/missing.tsv"
+later=hostimage-00000000000001ff
+make_release "$later" "$later" 101
+run_release sign "$release" "$key" "$previous"
+[ "$release_status" -eq 0 ] || fail "a later release was not signed: $(cat "$stderr_file")"
+log 'release order passed'
+
 # A directory directly under / has an empty parent, so the checksums would be
 # checked from the working directory; /tmp stands in for such a release.
 run_release verify /tmp
 expect_refusal 'a release directly under /' 'release directory is directly under /: /tmp'
-run_release sign /tmp "$key"
+run_release sign /tmp "$key" first
 expect_refusal 'signing a release directly under /' \
 	'release directory is directly under /: /tmp'
 log 'root parent refusal passed'

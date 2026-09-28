@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { asset, image, manifest, releases, resolve, signers } from '../src/host/release.ts'
+import { asset, image, immutable, latest, manifest, releases, resolve, signers } from '../src/host/release.ts'
 
 const tag = 'hostimage-0123456789abcdef'
 const payload = Buffer.from('a raw HostImage\n'.repeat(1000))
@@ -82,9 +82,18 @@ describe('image', () => {
 		expect(fetched).toEqual([
 			`${releases}/latest/download/checksums.sha256`,
 			`${releases}/latest/download/checksums.sha256.sig`,
+			`${releases}/download/${tag}/manifest.tsv`,
 			`${releases}/download/${tag}/image.raw.bz2`,
 		])
 		expect(readdirSync(join(dir, 'cache', 'ajo', 'releases', tag))).toEqual(['image.raw'])
+	})
+
+	it('refuses a latest release older than the oldest one the package accepts, before fetching its image', async () => {
+		await expect(image(undefined, { ...channel(), oldest: 1789522325 })).rejects.toMatchObject({
+			code: 'image_unverified', message: expect.stringContaining(`The latest release, ${tag}, is older than this ajo-kit-server accepts`),
+		})
+		expect(fetched.some(url => url.endsWith('image.raw.bz2'))).toBe(false)
+		expect(await image(undefined, { ...channel(), oldest: 1789522324 })).toEqual({ tag, file: cached() })
 	})
 
 	it('reuses a cached tag without the network, and resolves a missing one by its versioned URL', async () => {
@@ -167,6 +176,34 @@ describe('manifest', () => {
 			publish(undefined, 'ajo-release', undefined, text)
 			await expect(manifest(undefined, channel())).rejects.toMatchObject({ code: 'image_unverified' })
 		}
+	})
+})
+
+describe('latest', () => {
+	it('gives the latest release with its manifest, at or above the oldest one the package accepts', async () => {
+		expect(await latest({ ...channel(), oldest: 1789522324 })).toMatchObject({ tag, epoch: 1789522324 })
+		await expect(latest({ ...channel(), oldest: 1789522325 })).rejects.toMatchObject({ code: 'image_unverified' })
+	})
+})
+
+describe('immutable', () => {
+	const api = `${releases.replace('https://github.com/', 'https://api.github.com/repos/')}/tags/${tag}`
+
+	it('accepts a release GitHub serves as immutable, by its tag', async () => {
+		served[api] = JSON.stringify({ tag_name: tag, draft: false, immutable: true })
+		await immutable(tag, channel())
+		expect(fetched).toEqual([`https://api.github.com/repos/OWNER/REPOSITORY/releases/tags/${tag}`])
+	})
+
+	it('refuses a release that is not immutable, another tag or an answer it cannot read, and reports an unreachable API as provider_failed', async () => {
+		for (const body of [{ tag_name: tag, immutable: false }, { tag_name: tag }, { tag_name: 'hostimage-other', immutable: true }]) {
+			served[api] = JSON.stringify(body)
+			await expect(immutable(tag, channel())).rejects.toMatchObject({ code: 'image_unverified', message: expect.stringContaining('as immutable') })
+		}
+		served[api] = 'not json'
+		await expect(immutable(tag, channel())).rejects.toMatchObject({ code: 'image_unverified' })
+		delete served[api]
+		await expect(immutable(tag, channel())).rejects.toMatchObject({ code: 'provider_failed', message: expect.stringContaining('HTTP 404') })
 	})
 })
 

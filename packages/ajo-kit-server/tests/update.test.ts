@@ -50,11 +50,14 @@ const fetch = vi.fn(async (url: string) => {
 	return url in served ? new Response(served[url]) : new Response('not found', { status: 404 })
 }) as unknown as typeof globalThis.fetch
 
-/** What the fake host answers: its release record, the running admin's image ID, the admin release recorded, and the deployment's lines. */
-function state(options: { release?: string | null; running?: string; recorded?: [string, string]; deploy?: string[]; ssh?: string } = {}) {
-	const { release = older, running = id(1), recorded, deploy = ['app-deploy: url https://gp.test', 'app-deploy: succeeded ready v1790000000'] } = options
+/**
+ * What the fake host answers: its release record, the running admin's image ID, the admin release recorded,
+ * the image ID of the admin its boot installed (null for none), and the deployment's lines.
+ */
+function state(options: { release?: string | null; running?: string; recorded?: [string, string]; shipped?: string | null; deploy?: string[]; ssh?: string } = {}) {
+	const { release = older, running = id(1), recorded, shipped = id(1), deploy = ['app-deploy: url https://gp.test', 'app-deploy: succeeded ready v1790000000'] } = options
 	writeFileSync(join(host, 'read'), (release === null ? '' : `release\t${release}\nhost_contract\t1\n`) + `running\t${running}\n`
-		+ (recorded ? `admin_release\t${recorded[0]}\nadmin_image\t${recorded[1]}\n` : ''))
+		+ (recorded ? `admin_release\t${recorded[0]}\nadmin_image\t${recorded[1]}\n` : '') + (shipped === null ? '' : `shipped_image\t${shipped}\n`))
 	writeFileSync(join(host, 'deploy'), deploy.map(line => line + '\n').join(''))
 	if (options.ssh) writeFileSync(join(host, 'refuse'), options.ssh)
 }
@@ -124,6 +127,7 @@ describe('host update', () => {
 		expect(readFileSync(join(host, 'sent.oci'), 'utf8')).toBe(`admin of ${newer}`)
 		const sent = commands()
 		expect(sent[0]).toContain('/usr/local/share/ajo/release.tsv')
+		expect(sent[0]).toContain('/var/lib/ajo-ops/deploy/admin-installed')
 		expect(sent).toContain(`/usr/local/libexec/ajo/app-deploy ssh '${sent.find(c => c.includes('app-deploy ssh'))!.split("'")[1]}' 'admin' --ops`)
 		expect(sent.at(-1)).toContain(`'localhost/admin:v1790000000'`)
 		expect(sent.at(-1)).toContain(`'${newer}'`)
@@ -153,6 +157,19 @@ describe('host update', () => {
 		// A record whose image is not the running admin's no longer names it: the image's own admin counts.
 		state({ recorded: [other, id(2)] })
 		expect(await updated()).toMatchObject({ result: { state: 'updated', from: older, to: newer } })
+	})
+
+	it('never takes an admin neither record names as the image\'s: a newer one deployed by hand is not replaced', async () => {
+		const other = 'hostimage-000000000000000c'
+		publish(other, 1789900000)
+		for (const options of [{ running: id(3) }, { running: id(3), recorded: [other, id(2)] as [string, string] }, { shipped: null }]) {
+			rmSync(join(host, 'commands'), { force: true })
+			state(options)
+			await expect(updated()).rejects.toMatchObject({ code: 'admin_unrecorded', next: expect.stringContaining('/var/lib/ajo-ops/deploy/admin-release') })
+			expect(commands()).toHaveLength(1)
+		}
+		expect(existsSync(join(host, 'sent.oci'))).toBe(false)
+		expect(fetched).toEqual([])
 	})
 
 	it('refuses an admin that requires another host contract, or a host with no release record, sending nothing', async () => {
@@ -189,6 +206,8 @@ describe('host update', () => {
 		state({ running: '' })
 		await expect(updated()).rejects.toMatchObject({ code: 'deploy_failed', message: 'gp.test has no admin container' })
 		state({ recorded: [newer, 'not an image'] })
+		await expect(updated()).rejects.toMatchObject({ code: 'deploy_failed', message: expect.stringContaining('unexpected form') })
+		state({ shipped: 'not an image' })
 		await expect(updated()).rejects.toMatchObject({ code: 'deploy_failed', message: expect.stringContaining('unexpected form') })
 		expect(existsSync(join(host, 'sent.oci'))).toBe(false)
 	})

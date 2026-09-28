@@ -14,6 +14,11 @@ import { failure } from '../upload.ts'
 export const releases = 'https://github.com/OWNER/REPOSITORY/releases'
 /** The release key, pinned beside this package: `release@ajo.dev` in the `ajo-release` namespace. */
 export const signers = fileURLToPath(new URL('../../allowed_signers', import.meta.url))
+/**
+ * The oldest release a new host boots: the `source_date_epoch` of the latest
+ * release when this package was published. A latest release below it is refused.
+ */
+const oldest = 0
 
 const assets = ['image.raw.bz2', 'admin.oci', 'manifest.tsv', 'inputs.lock']
 /** A release tag. */
@@ -25,6 +30,7 @@ export interface Channel {
 	report: (line: string) => void
 	fetch?: typeof globalThis.fetch
 	signers?: string
+	oldest?: number
 }
 
 /** `$XDG_CACHE_HOME/ajo` when that is an absolute path, else `~/.cache/ajo`. */
@@ -149,6 +155,31 @@ export async function manifest(tag: string | undefined, channel: Channel) {
 	return { ...release, contract: Number(field('admin_contract', /^[1-9][0-9]{0,8}$/)), epoch: Number(field('source_date_epoch', /^(?:0|[1-9][0-9]{0,11})$/)) }
 }
 
+/** The latest release for a new host, with its manifest; one older than the package's `oldest` is refused. */
+export async function latest(channel: Channel) {
+	const release = await manifest(undefined, channel)
+	const floor = channel.oldest ?? oldest
+	if (release.epoch < floor) {
+		throw failure('image_unverified', `The latest release, ${release.tag}, is older than this ajo-kit-server accepts (source_date_epoch ${release.epoch}, oldest ${floor})`, stop)
+	}
+	return release
+}
+
+/**
+ * Refuses the release `tag` unless GitHub serves it as immutable: its assets
+ * and tag can no longer change, so a provider that downloads its versioned
+ * URL itself gets the bytes published beside the signature.
+ */
+export async function immutable(tag: string, channel: Channel) {
+	const api = `${releases.replace('https://github.com/', 'https://api.github.com/repos/')}/tags/${tag}`
+	const body = await text(api, channel.fetch ?? globalThis.fetch)
+	let value
+	try { value = JSON.parse(body) } catch {}
+	if (value?.tag_name !== tag || value.immutable !== true) {
+		throw failure('image_unverified', `GitHub does not serve the release ${tag} as immutable, so the image a provider downloads could change`, stop)
+	}
+}
+
 /** Downloads the asset `name` of `release` into `file`, which must not exist, and checks it against its signed checksum. */
 export async function asset(release: Release, name: string, file: string, fetch = globalThis.fetch) {
 	const fd = openSync(file, 'wx', 0o600)
@@ -163,16 +194,17 @@ export async function asset(release: Release, name: string, file: string, fetch 
 }
 
 /**
- * The raw HostImage of `tag`, or of the latest release when `tag` is undefined:
- * the release is resolved and verified once, and its image fetched by that
- * tag, checked and decompressed once into `~/.cache/ajo/releases/<tag>/image.raw`.
+ * The raw HostImage of `tag`, or of the latest release, never older than
+ * `oldest`, when `tag` is undefined: the release is resolved and verified
+ * once, and its image fetched by that tag, checked and decompressed once into
+ * `~/.cache/ajo/releases/<tag>/image.raw`.
  */
 export async function image(tag: string | undefined, channel: Channel) {
 	const fetch = channel.fetch ?? globalThis.fetch
 	pinned(channel)
 	if (tag !== undefined && cached(join(cache(), 'releases', tag, 'image.raw'))) return { tag, file: join(cache(), 'releases', tag, 'image.raw') }
 
-	const release = await resolve(tag, channel)
+	const release = tag === undefined ? await latest(channel) : await resolve(tag, channel)
 	const found = release.tag
 	const folder = join(cache(), 'releases', found)
 	const raw = join(folder, 'image.raw')

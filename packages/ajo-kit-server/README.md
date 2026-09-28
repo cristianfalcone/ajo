@@ -53,8 +53,13 @@ repository's latest release, verifies them with `ssh-keygen -Y verify` against
 the release key this package pins (`allowed_signers`, principal
 `release@ajo.dev`, namespace `ajo-release`), takes the release tag from inside
 the signed file, and from then on uses only that tag's versioned URLs
-(`releases/download/<tag>/...`). Until this package pins a release key, every
-release is refused with `image_unverified`, before anything is made.
+(`releases/download/<tag>/...`). The release's signed `manifest.tsv` must not
+be older than the oldest release this package accepts (the latest release's
+`source_date_epoch` when the package was published), so a latest pointer moved
+back to an older signed release is refused. Nothing expires a release: a latest
+pointer held on an older release at or above that one still boots it. Until
+this package pins a release key, every release is refused with
+`image_unverified`, before anything is made.
 
 Both then trust the host the same way: they wait until it serves its name over
 verified HTTPS, take its SSH key from `https://<host>/.well-known/ajo/host-keys`
@@ -153,9 +158,12 @@ soon as DigitalOcean names each one:
    versioned `image.raw.bz2` URL, with the image's signed SHA-256 as its
    description (`sha256:<hex>`). An available image of yours in the region with
    the same description is reused instead. DigitalOcean downloads the image
-   itself: the command hands it the URL of the release whose signature it
-   verified, and cannot check the bytes DigitalOcean imported. It waits, at
-   most 30 minutes, for the import;
+   itself, so the command cannot hash the bytes it imports. It hands
+   DigitalOcean the URL of the release whose signature it verified, and first
+   requires GitHub's API to serve that release as immutable, so its assets are
+   the ones published beside the signature and cannot change; otherwise it
+   stops with `image_unverified` before anything is made. It waits, at most 30
+   minutes, for the import;
 3. a Droplet named after the host, `s-1vcpu-1gb` (1 vCPU, 1 GiB), from that
    image, with that SSH key. No user-data: the host requests its certificates
    from Let's Encrypt.
@@ -201,8 +209,9 @@ where `state` is `ready` or `waiting_dns`, `address` is the Droplet's IPv4
 address and `dns` the two records as `{ type, name, value }`.
 
 `kit host delete` deletes, by the IDs the directory records, the Droplet, the
-SSH key and the image (unless another host this machine recorded uses it),
-taking one that is already gone as deleted, and then removes the directory. A
+SSH key and the image, taking one that is already gone as deleted, and then
+removes the directory. It keeps the image, and says why, while another host
+directory of this machine records it or has a record it cannot read. A
 failure keeps the directory, so running it again finishes the job.
 
 Known limits, stated by DigitalOcean for custom images: they list cloud-init
@@ -226,12 +235,15 @@ newer image only by being created again.
 It resolves and verifies the latest release as `kit host create` does, and
 reads its `manifest.tsv`, which must match its signed checksum. Over SSH it
 reads the host's release record (the release its image comes from and the
-host-operation contract it provides), the running admin's image ID, and which
-release's admin this command last installed. That record counts only while its
-image is the running admin's; otherwise the running admin counts as the one the
-image shipped. Releases are ordered by `source_date_epoch`, their source
-commit's time, in the signed manifests, so the installed release's manifest is
-verified too.
+host-operation contract it provides), the running admin's image ID, which
+release's admin this command last installed and with which image ID, and the
+image ID of the admin the host's boot installed from its HostImage. The running
+admin is the last one this command installed while its image ID is the one
+recorded, or else the image's own while it is the one the boot installed.
+Otherwise nothing says which release it is (it was deployed by other means),
+and the command stops with `admin_unrecorded`, sending nothing. Releases are
+ordered by `source_date_epoch`, their source commit's time, in the signed
+manifests, so the installed release's manifest is verified too.
 
 - When the latest release is the installed one, or not newer, it answers
   `admin_is_current` and changes nothing: it never installs an older admin.
@@ -269,7 +281,7 @@ same one when current).
 | `privileged_ports` | Port 80 or 443 of loopback needs root, or is in use |
 | `local_host_exists` | Another local host exists; the next step deletes it |
 | `provider_failed` | The release could not be downloaded, a doctl command failed, or DigitalOcean could not import the image |
-| `image_unverified` | No pinned key, a signature or checksum that does not verify, or an image that does not decompress |
+| `image_unverified` | No pinned key, a signature or checksum that does not verify, a latest release older than this package accepts, (DigitalOcean) a release GitHub does not serve as immutable, or an image that does not decompress |
 | `host_unreachable` | QEMU did not start, stopped, or first boot or the admin install failed (its console is `serial.log` in the host's directory); or a local host's certificate is not from the current local root (it was made under a root since replaced); or the Droplet is gone or not active; or (update) the host did not answer SSH |
 | `host_timeout` | The image import, the Droplet or the host's HTTPS took longer than its bound; running the command again keeps waiting |
 | `host_key_untrusted` | The SSH key does not match the one the host lists over HTTPS, or (update) the host's key is not the recorded one or none is recorded (for a host `kit host create` made, the next step runs it again) |
@@ -277,6 +289,7 @@ same one when current).
 | `credential_missing` | The host's directory, or the local root's, is a link or not yours with mode 0700 (the next step is `chmod 700`); `kit host update`: the host's directory records no SSH access, or a credential file has the wrong owner or mode |
 | `credential_rejected` | `kit host update`: the host refused the SSH identity |
 | `admin_needs_newer_host` | `kit host update`: the latest admin requires another host contract, or the host has no release record |
+| `admin_unrecorded` | `kit host update`: the running admin is neither the one it last installed nor the one the host's boot installed, so its release is unknown |
 | `deploy_refused`, `deploy_failed` | `kit host update`: the host refused or failed the admin deployment (`previous_restored` means the previous admin runs again), has no admin container, or could not report or record its admin |
 | `deploy_unconfirmed` | `kit host update`: the host's outcome named no version, or the SSH deployment ended without one |
 | `internal` | `ssh-keygen` could not make the host's SSH key, or QEMU did not stop on `kit host delete` |
