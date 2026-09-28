@@ -10,7 +10,7 @@
     "typecheck": "pnpm -r typecheck"
   },
   "optionalDependencies": {
-    "ajo-engine": "0.1.0",
-    "ajo-engine-compiler": "0.1.0"
+    "ajo-engine": "0.2.0",
+    "ajo-engine-compiler": "0.2.0"
   }
 }

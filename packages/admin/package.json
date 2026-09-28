@@ -36,17 +36,17 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "ajo": "0.1.35",
+    "ajo": "0.2.0",
     "ajo-admin-host": "workspace:*",
-    "ajo-kit": "0.3.2",
-    "ajo-kit-auth": "0.6.1",
-    "ajo-kit-mail": "0.3.0",
-    "ajo-ui-playa": "0.1.2",
+    "ajo-kit": "0.4.0",
+    "ajo-kit-auth": "0.7.0",
+    "ajo-kit-mail": "0.4.0",
+    "ajo-ui-playa": "0.2.0",
     "kysely": "0.29.6"
   },
   "devDependencies": {
     "@types/node": "26.6.3",
-    "ajo-kit-server": "0.1.1",
+    "ajo-kit-server": "0.2.0",
     "happy-dom": "20.14.5",
     "typescript": "7.0.2",
     "unocss": "66.10.5",
