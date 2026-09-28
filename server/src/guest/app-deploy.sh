@@ -506,6 +506,9 @@ if [ "$app" != admin ]; then
 	esac
 fi
 phase=ready
+# Upload and SSH request the name's certificate next: until that answers, an
+# interruption or a reboot settles the success with this HTTPS state.
+case $mode in upload | ssh) https='pending renewal_interrupted' ;; esac
 save || fail 'cannot record readiness'
 ready=yes
 if [ "$mode" = config ] || [ "$mode" = activate ]; then

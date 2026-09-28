@@ -25,6 +25,8 @@ case $cmd in
 		name=${url#http://}; name=${name%%/*}
 		printf 'probe %s\n' "$name" >> "$world/calls"
 		[ ! -f "$world/unreachable-$name" ] || exit 4
+		# A server that echoes the file name of the path, not this host.
+		if [ -f "$world/echo-$name" ]; then printf '%s\n' "${url##*/ajo-probe-}"; exit 0; fi
 		cat "$world/var/www/acme/${url##*/}" ;;
 	acme-client)
 		for name do :; done
@@ -97,10 +99,38 @@ awk '
 	$1 == "location" && $2 == "/" && $3 == "{" { root = 1 }
 	$1 == "location" && $2 != "/" { root = 0 }
 	$1 == "include" && $2 ~ /ajo-https/ {
-		if (root && $2 ~ /\/etc\/nginx\/ajo-https\/demo[.]panel[.]test[.]conf[*];$/) included++; else invalid = 1
+		if (root && $2 ~ /\/etc\/nginx\/ajo-https\/demo[.]panel[.]test[.]con\[f\];$/) included++; else invalid = 1
 	}
 	END { exit included == 1 && !invalid ? 0 : 1 }
 ' "$vhost" || fail 'the App vhost does not include its redirect in the proxied location only'
+
+# exact <site> <directory> <name>: every include of <directory> in <site>
+# expands, as nginx expands it with glob(3), to the name's own file only and
+# never to that of a name beginning with `<name>.conf`.
+exact() {
+	: > "$2/$3.conf"
+	: > "$2/$3.conf.shop.test.conf"
+	exact_includes=$(awk -v dir="$2/" '$1 == "include" && index($2, dir) == 1 { sub(/;$/, "", $2); print $2 }' "$1")
+	[ -n "$exact_includes" ] || fail "$1 includes nothing from $2"
+	for exact_include in $exact_includes; do
+		# shellcheck disable=SC2086 # the include is a glob
+		set -- "$@" $exact_include
+		[ "$#" -eq 4 ] && [ "$4" = "$2/$3.conf" ] || fail "$1 includes another name's file from $2"
+		set -- "$1" "$2" "$3"
+	done
+	rm "$2/$3.conf" "$2/$3.conf.shop.test.conf"
+}
+exact "$vhost" "$work/etc/nginx/ajo-https" demo.panel.test
+exact "$vhost" "$work/etc/nginx/ajo-guards" demo.panel.test
+
+# A server that answers the probe's path with its file name is not this
+# host: the file's content never travels in the URL.
+: > "$work/echo-demo.panel.test"
+renew demo.panel.test
+called 'probe demo.panel.test' || fail 'the echo server was not probed'
+! grep -q '^acme ' "$work/calls" || fail 'a server echoing the probe path passed the probe'
+row 'demo.panel.test	failed	name_unreachable' 'the echoing name has no row'
+rm "$work/echo-demo.panel.test"
 
 # A name that does not reach this host is never requested: no failed
 # authorization, no error and no redirect, and port 80 keeps serving.
@@ -122,6 +152,22 @@ row 'demo.panel.test	failed	name_unreachable' 'the unreachable name has no row'
 "$work/lib/first-cert" && fail 'the minute job hid a pending certificate'
 called 'probe panel.test' || fail 'the minute job did not run the renewal'
 ! grep -q '^syslog ' "$work/calls" || fail 'the minute job logged a name waiting for DNS'
+
+# A minute job still in progress makes the next one exit at once rather than
+# queue behind the ingress lock.
+exec 7> "$work/run/ajo-first-cert.lock"
+# BusyBox timeout's watcher of the last probe holds the previous run's lock
+# briefly after it exits.
+lock_wait=0
+until flock -n 7; do
+	[ "$lock_wait" -lt 30 ] || fail 'cannot hold the minute job lock'
+	lock_wait=$((lock_wait + 1))
+	sleep 0.1
+done
+: > "$work/calls"
+"$work/lib/first-cert" 7>&- && fail 'a skipped minute job reported success'
+[ ! -s "$work/calls" ] || fail 'the minute job ran beside one in progress'
+exec 7>&-
 
 rm "$work/unreachable-panel.test"
 : > "$work/acme-fail-panel.test"

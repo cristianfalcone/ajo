@@ -232,6 +232,9 @@ case $command_name in
 		[ "$*" = demo.panel.test ] || bad 'certificate requested for another name'
 		grep -q '^app-vhost ' "$world/calls" || bad 'certificate requested before ingress'
 		persisted ready
+		jq -e '.https == "pending renewal_interrupted"' "$journal" >/dev/null ||
+			bad 'readiness was saved without the HTTPS state of an interruption'
+		if [ -e "$world/cert-interrupt" ]; then kill -TERM "$PPID"; exit 0; fi
 		if [ -e "$world/cert-pending" ]; then
 			printf 'schema\tajo.certs.state/v1\ngenerated\t%s\nresult\tready\nreason\t\ncert\tdemo.panel.test\tfailed\tname_unreachable\n' \
 				"$NOW" > "$world/var/lib/ajo-state/certs/certs.tsv"
@@ -452,6 +455,16 @@ state_is succeeded ready
 jq -e '.https == "pending name_unreachable"' "$journal" "$receipt" >/dev/null ||
 	fail 'the pending certificate reason was not recorded'
 grep -qx 'app-deploy: https pending name_unreachable' "$world/out" || fail 'the pending HTTPS state was not printed'
+
+# An interruption while the certificate is requested still settles the live
+# App as a success, and its HTTPS state says the request never answered.
+new_case https_interrupted
+existing; : > "$world/cert-interrupt"
+upload
+[ "$invoke_status" -eq 143 ] || fail 'the interrupted deployment did not report its signal'
+state_is succeeded ready
+jq -e '.https == "pending renewal_interrupted"' "$journal" "$receipt" >/dev/null ||
+	fail 'an interrupted certificate request left no HTTPS state'
 
 new_case inadmissible
 long=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa

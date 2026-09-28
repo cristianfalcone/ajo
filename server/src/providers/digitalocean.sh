@@ -115,8 +115,6 @@ shared-root.sh /etc/local.d/mount-rshared.start 0755 0:0
 podman-run.sh /etc/local.d/podman-run.start 0755 0:0
 restart-apps.sh /etc/local.d/restart-apps.start 0755 0:0
 resource-limits.conf /etc/ajo-resource-limits.conf 0644 0:0
-# An opt-in location fragment; it must not live under http.d/*.conf.
-admin-uploads.conf /etc/nginx/ajo-admin-uploads.conf 0644 0:0
 projections.sh /usr/local/libexec/ajo/projections 0755 0:0
 port.sh /usr/local/libexec/ajo/port 0755 0:0
 security-check.sh /usr/local/libexec/ajo/security-check 0755 0:0

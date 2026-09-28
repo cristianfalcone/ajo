@@ -102,11 +102,13 @@ health checks.
 
 [renew-cert.sh](../src/guest/renew-cert.sh) owns certificates, one per name. A
 deployment requests its name's certificate after the route is live; a per-minute
-job requests the host's own until it exists; a 15-minute run renews every name
+job requests the host's own until it exists, skipping a minute while the
+previous run still holds its lock; a 15-minute run renews every name
 and retries failures with a backoff kept in root's
 `/var/lib/ajo-domains/retry.tsv`. A name without a certificate is requested
 only after a self-probe by name reaches the host's nginx. Each port 80 block
-includes `/etc/nginx/ajo-https/<name>.conf*` inside its proxied location, and
+includes `/etc/nginx/ajo-https/<name>.con[f]` (a glob that matches only that
+file) inside its proxied location and the admin's nested upload location, and
 renew-cert keeps one redirect there for exactly the names the TLS site serves.
 
 ## State and operations

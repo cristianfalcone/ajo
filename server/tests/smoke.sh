@@ -517,15 +517,17 @@ assert_metadata_not_sealed() {
 # An unknown Host and a direct-IP request must not select an App. The cases go
 # over :80, where nginx judges the Host header (on :443 SNI refuses first); 444
 # answers with no status line, so only the named vhost produces a response.
+# ingress_request <host> <output> [<path>]
 ingress_request() {
 	request_host=$1
 	request_output=$2
+	request_path=${3-/}
 	set +e
 	wget --quiet --tries=1 --timeout=10 --max-redirect=0 \
 		--header="Host: $request_host" \
 		--server-response \
 		--output-document=/dev/null \
-		"http://127.0.0.1:$ingress_port/" > "$request_output" 2>&1
+		"http://127.0.0.1:$ingress_port$request_path" > "$request_output" 2>&1
 	ingress_status=$?
 	set -e
 }
@@ -1443,6 +1445,13 @@ assert_renewal_success_branch() {
 		! grep -Fq "Location: https://$metadata_hostname/" "$session_dir/ingress-redirect"
 	then
 		die "$success_label did not redirect port 80 to HTTPS once served"
+	fi
+	# The admin's nested upload location, which carries bearer tokens, too.
+	ingress_request "$metadata_hostname" "$session_dir/ingress-redirect-uploads" /api/uploads
+	if ! grep -Eq 'HTTP/1\.[01] 308' "$session_dir/ingress-redirect-uploads" ||
+		! grep -Fq "Location: https://$metadata_hostname/api/uploads" "$session_dir/ingress-redirect-uploads"
+	then
+		die "$success_label kept the admin uploads on plain HTTP once served"
 	fi
 	case $(guest_run "doas sh -c 'printf smoke > /var/www/acme/ajo-smoke' && wget -q -O - --max-redirect=0 http://$metadata_hostname/.well-known/acme-challenge/ajo-smoke; doas rm -f /var/www/acme/ajo-smoke") in
 		smoke) ;;

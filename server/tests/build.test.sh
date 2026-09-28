@@ -467,7 +467,6 @@ done
 for config in \
 	usr/local/libexec/ajo/lib.sh \
 	etc/ajo-resource-limits.conf \
-	etc/nginx/ajo-admin-uploads.conf \
 	etc/subuid \
 	etc/subgid \
 	etc/modules \
@@ -737,19 +736,6 @@ fi
 if grep -Fq '169.254.169.254' "$guest_root/etc/iptables/rules-save"; then
 	fail 'sealed image seals metadata before first boot can read it'
 fi
-# The admin upload child location streams bounded chunks to the admin port;
-# nginx does not inherit proxy_pass into a nested location.
-awk -v upstream='http://127.0.0.1:8080;' '
-	/^[[:space:]]*#/ { next }
-	$1 == "location" && $2 == "/api/uploads" && $3 == "{" { location++; next }
-	$1 == "proxy_pass" && $2 == upstream && NF == 2 { proxy++; next }
-	$1 == "client_max_body_size" && $2 == "512k;" && NF == 2 { size++; next }
-	$1 == "proxy_request_buffering" && $2 == "off;" && NF == 2 { buffering++; next }
-	$1 == "}" && NF == 1 { end++; next }
-	NF { invalid = 1 }
-	END { exit location == 1 && proxy == 1 && size == 1 && buffering == 1 && end == 1 && !invalid ? 0 : 1 }
-' "$guest_root/etc/nginx/ajo-admin-uploads.conf" ||
-	fail 'admin upload location differs from the measured chunk/streaming contract'
 log 'sealed image guest wiring passed'
 
 guest_library=$guest_root/usr/local/libexec/ajo/lib.sh
@@ -1068,34 +1054,46 @@ function_body render_tls_block "$root/src/guest/renew-cert.sh" > "$tls_renderer"
 	renew_temp=$work/tls-app.conf render_tls_block demo.admin.test 8081
 ) || fail 'real ingress rendering failed in the private fixture'
 
-# The include belongs to location /, not server/http context. An ordinary
-# App must never inherit the admin receiver's request policy.
-for rendered_site in "$guest_root/etc/nginx/http.d/10-host.conf" "$work/tls-admin.conf"; do
+# includes <site>: each include of the site after the blocks around it.
+includes() {
 	awk '
-		$1 == "location" && $2 == "/" && $3 == "{" { root = 1 }
-		$1 == "include" && $2 ~ /\/ajo-admin-uploads[.]conf;$/ {
-			if (root) included++; else invalid = 1
+		$NF == "{" { block[++depth] = $1 == "location" ? $2 : $1; next }
+		$1 == "}" && NF == 1 { depth--; next }
+		$1 == "include" { line = ""; for (i = 1; i <= depth; i++) line = line block[i] " "; print line $2 }
+	' "$1"
+}
+# The admin's upload location nests in its own proxied location, so no
+# ordinary App takes it, and streams bounded chunks to the admin port: nginx
+# does not inherit proxy_pass into a nested location.
+for rendered_site in "$guest_root/etc/nginx/http.d/10-host.conf" "$work/tls-admin.conf"; do
+	awk -v upstream='http://127.0.0.1:8080;' '
+		$NF == "{" { block[++depth] = $1 == "location" ? $2 : $1 }
+		$1 == "}" && NF == 1 { depth--; next }
+		block[depth] == "/api/uploads" {
+			if (depth != 3 || block[1] != "server" || block[2] != "/") invalid = 1
+			else if ($1 == "location" && NF == 3) location++
+			else if ($1 == "proxy_pass" && $2 == upstream && NF == 2) proxy++
+			else if ($1 == "client_max_body_size" && $2 == "512k;" && NF == 2) size++
+			else if ($1 == "proxy_request_buffering" && $2 == "off;" && NF == 2) buffering++
+			else if ($1 != "include") invalid = 1
 		}
-		$1 == "}" { root = 0 }
-		END { exit included == 1 && !invalid ? 0 : 1 }
-	' "$rendered_site" || fail 'admin upload include is absent or outside the parent proxy'
+		END { exit location == 1 && proxy == 1 && size == 1 && buffering == 1 && !invalid ? 0 : 1 }
+	' "$rendered_site" || fail 'admin upload location differs from the measured chunk/streaming contract'
 	grep -Fq 'proxy_buffering off;' "$rendered_site" ||
 		fail 'admin upload policy lost parent SSE buffering behavior'
 done
-# Port 80 includes the name's HTTPS redirect inside the proxied location, so
-# ACME challenges never redirect; a TLS block never redirects to itself.
-awk '
-	$1 == "location" && $2 == "/" && $3 == "{" { root = 1 }
-	$1 == "include" && $2 ~ /ajo-https/ {
-		if (root && $2 == "/etc/nginx/ajo-https/admin.test.conf*;") included++; else invalid = 1
-	}
-	$1 == "}" { root = 0 }
-	END { exit included == 1 && !invalid ? 0 : 1 }
-' "$guest_root/etc/nginx/http.d/10-host.conf" ||
-	fail 'the host HTTP site does not include its HTTPS redirect in the proxied location'
-! grep -Fq 'ajo-https' "$work/tls-admin.conf" "$work/tls-app.conf" ||
-	fail 'a TLS block includes an HTTPS redirect'
-! grep -Fq 'ajo-admin-uploads.conf' "$work/tls-app.conf" ||
+# Port 80 includes the name's HTTPS redirect in the proxied location and in
+# the upload location nested there, which inherits no return: ACME
+# challenges never redirect, and bearer uploads do not stay on plain HTTP
+# once the host serves HTTPS. A TLS block never redirects to itself. Every
+# include names exactly its own file.
+[ "$(includes "$guest_root/etc/nginx/http.d/10-host.conf")" = 'server / /etc/nginx/ajo-https/admin.test.con[f];
+server / /api/uploads /etc/nginx/ajo-https/admin.test.con[f];' ] ||
+	fail 'the host HTTP site does not include its HTTPS redirect in its proxied locations only'
+[ "$(includes "$work/tls-admin.conf")" = 'server /etc/nginx/ajo-guards/admin.test.con[f];' ] &&
+	[ "$(includes "$work/tls-app.conf")" = 'server /etc/nginx/ajo-guards/demo.admin.test.con[f];' ] ||
+	fail 'a TLS block includes an HTTPS redirect or another name'"'"'s guard'
+! grep -Fq '/api/uploads' "$work/tls-app.conf" ||
 	fail 'ordinary App TLS inherited the admin upload policy'
 grep -Fq 'proxy_pass http://127.0.0.1:8081;' "$work/tls-app.conf" ||
 	fail 'ordinary App TLS lost its claimed port'

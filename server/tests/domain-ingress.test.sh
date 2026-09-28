@@ -98,7 +98,7 @@ printf 'port\tpreview.demo\t8082\n' > "$work/var/lib/ajo-state/ports/ports.tsv"
 grep -Fq 'proxy_set_header X-Forwarded-For $remote_addr;' "$work/etc/nginx/http.d/30-app-preview.demo.conf" ||
 	fail 'the App vhost keeps a client X-Forwarded-For'
 # shellcheck disable=SC2016
-if grep -Fq -e '$proxy_add_x_forwarded_for' -e default_server -e ajo-admin-uploads.conf \
+if grep -Fq -e '$proxy_add_x_forwarded_for' -e default_server -e /api/uploads \
 	-e client_max_body_size -e proxy_request_buffering "$work/etc/nginx/http.d/30-app-preview.demo.conf"; then
 	fail 'the App vhost trusts a client X-Forwarded-For, claims the default server or takes the admin upload policy'
 fi

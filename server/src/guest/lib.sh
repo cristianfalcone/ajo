@@ -182,11 +182,15 @@ installed_packages() {
 # the App on <port>. The block sets $ajo_app_cookie. Every proxy overwrites
 # X-Forwarded-For with its socket peer, which the admin's TRUST_PROXY relies
 # on; only the admin, on the host port 8080, takes the upload request policy.
-# A port 80 block passes its <name>: its proxied location includes the name's
-# HTTPS redirect, which exists only while the TLS site serves the name.
+# A port 80 block passes its <name>: its proxied locations include the name's
+# HTTPS redirect, which exists only while the TLS site serves the name. The
+# include is a glob, so a missing file is no error, and matches only the
+# name's own file, never that of a name beginning with `<name>.conf`.
 proxy_location() {
+	proxy_https=
+	[ -z "${2-}" ] || proxy_https="include /etc/nginx/ajo-https/$2.con[f];"
 	printf '\tlocation / {\n'
-	[ -z "${2-}" ] || printf '\t\tinclude /etc/nginx/ajo-https/%s.conf*;\n' "$2"
+	[ -z "$proxy_https" ] || printf '\t\t%s\n' "$proxy_https"
 	printf '%s\n' \
 		"		proxy_pass http://127.0.0.1:$1;" \
 		'		proxy_http_version 1.1;' \
@@ -199,7 +203,17 @@ proxy_location() {
 		'		proxy_read_timeout 30s;' \
 		'		proxy_intercept_errors on;' \
 		'		error_page 502 504 = @absent;'
-	[ "$1" != 8080 ] || printf '\t\tinclude /etc/nginx/ajo-admin-uploads.conf;\n'
+	if [ "$1" = 8080 ]; then
+		# The admin receives uploads as bounded chunks, streamed. A nested
+		# location inherits neither proxy_pass nor the redirect's return.
+		printf '\t\tlocation /api/uploads {\n'
+		[ -z "$proxy_https" ] || printf '\t\t\t%s\n' "$proxy_https"
+		printf '%s\n' \
+			'			proxy_pass http://127.0.0.1:8080;' \
+			'			client_max_body_size 512k;' \
+			'			proxy_request_buffering off;' \
+			'		}'
+	fi
 	printf '%s\n' \
 		'	}' \
 		'	location @absent {' \
@@ -230,7 +244,7 @@ https_redirects() {
 	done
 	for https_name in $https_names; do
 		https_file=/etc/nginx/ajo-https/$https_name.conf
-		# Staged outside the `<name>.conf*` include glob.
+		# Staged outside the `<name>.con[f]` include glob.
 		https_new=/etc/nginx/ajo-https/.$https_name.new
 		https_line='return 308 https://$host$request_uri;'
 		[ "$(/bin/busybox cat "$https_file" 2>/dev/null)" != "$https_line" ] || continue

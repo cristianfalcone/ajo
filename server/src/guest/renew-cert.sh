@@ -205,18 +205,20 @@ keep() {
 # The name reaches this host when its own nginx serves a fresh random file
 # from the challenge directory at http://<name>/, that is when DNS points
 # here. A name without a certificate is requested only then, so a missing
-# record costs no failed authorization.
+# record costs no failed authorization. The file holds a second random value
+# that never travels in the URL, so a server that echoes the path fails.
 probe() {
 	probe_token=$(/bin/busybox od -An -N16 -tx1 /dev/urandom | /bin/busybox tr -d ' \n')
-	case $probe_token in '' | *[!0-9a-f]*) return 1 ;; esac
-	[ "${#probe_token}" -eq 32 ] || return 1
+	probe_secret=$(/bin/busybox od -An -N16 -tx1 /dev/urandom | /bin/busybox tr -d ' \n')
+	case $probe_token$probe_secret in '' | *[!0-9a-f]*) return 1 ;; esac
+	[ "${#probe_token}" -eq 32 ] && [ "${#probe_secret}" -eq 32 ] || return 1
 	probe_file=/var/www/acme/ajo-probe-$probe_token
-	(umask 022; printf '%s\n' "$probe_token" > "$probe_file") || return 1
+	(umask 022; printf '%s\n' "$probe_secret" > "$probe_file") || return 1
 	probe_answer=$(/bin/busybox timeout -k 2 10 /usr/bin/wget --connect-timeout=5 --read-timeout=5 \
 		--max-redirect=0 --no-proxy --tries=1 --quiet --output-document=- \
 		"http://$1/.well-known/acme-challenge/${probe_file##*/}" 2>/dev/null | /bin/busybox head -c 64)
 	/bin/busybox rm -f -- "$probe_file"
-	[ "$probe_answer" = "$probe_token" ]
+	[ "$probe_answer" = "$probe_secret" ]
 }
 
 # acme <argument>...: run acme-client within a bound, leaving its status in
@@ -409,7 +411,7 @@ render_tls_block() {
 			"	if (\$ssl_server_name != \$host) { return 421; }" \
 			"	limit_conn ajo_per_ip $block_connections;" \
 			"	set \$ajo_app_cookie \$http_cookie;" \
-			"	include /etc/nginx/ajo-guards/$block_name.conf*;" \
+			"	include /etc/nginx/ajo-guards/$block_name.con[f];" \
 			"	ssl_certificate /etc/ssl/ajo/$block_name.pem;" \
 			"	ssl_certificate_key /etc/ssl/ajo/$block_name.key;" \
 			"	ssl_protocols TLSv1.2 TLSv1.3;" \

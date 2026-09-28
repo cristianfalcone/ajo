@@ -46,7 +46,7 @@ esac
 # a tenant reading a sibling's secret would be a private preview that is
 # not -- and every deploy mints a fresh link: rotation is the revocation.
 guard_path=/etc/nginx/ajo-guards/$server_name.conf
-# Staged and previous copies stay outside the `<name>.conf*` include glob.
+# Staged and previous copies stay outside the `<name>.con[f]` include glob.
 guard_new=/etc/nginx/ajo-guards/.$server_name.new
 guard_old=/etc/nginx/ajo-guards/.$server_name.old
 preview=
@@ -103,7 +103,7 @@ vhost_old=$vhost_path.old
 		"	server_name $server_name;" \
 		"	limit_conn ajo_per_ip 256;" \
 		"	set \$ajo_app_cookie \$http_cookie;" \
-		"	include /etc/nginx/ajo-guards/$server_name.conf*;" \
+		"	include /etc/nginx/ajo-guards/$server_name.con[f];" \
 		"	location /.well-known/acme-challenge/ {" \
 		"		alias /var/www/acme/;" \
 		"	}"
