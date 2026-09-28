@@ -185,6 +185,13 @@ verify their combined behavior with the deployed artifact before external rollou
 
 An upload receipt confirms stored bytes only. It does not run an image.
 
+This API and the [deployment plugin](../ajo-kit-server/README.md)'s token
+client move together. Since ajo-kit-server 0.2.0 the client submits after its
+last chunk, and this admin has no completion request
+(`POST /api/uploads/:id`), which ajo-kit-server 0.1.1 sends: 0.1.1 cannot
+deploy to it, and an older admin that requires completion refuses a 0.2.0
+submission.
+
 ## Deployment requests
 
 `POST /api/uploads/:id/deploy` ignores any body. The first submission requires every
@@ -272,13 +279,10 @@ public-domain credentials are distinct.
 
 Passkeys require user verification: registration and sign-in ask for a PIN or
 biometric, and a presence-only credential (a security key without a PIN) is
-refused. Before a host receives this admin, an Owner signs in on the admin it
-runs now and checks that the ceremony asks for a PIN or biometric. The admin
-adds passkeys only by claiming an invitation, so if no Owner's passkey asks for
-one, an Owner invites a new Owner in People. That invitation is claimed under
-its own email with a platform passkey or a security key with a PIN, and the new
-Owner signs in with it. Presence-only credentials stop working after the
-upgrade, and the bootstrap logs a claim URL only while no account exists.
+refused. The admin adds passkeys only by claiming an invitation: an Owner
+invites a new Owner in People, and that invitation is claimed under its own
+email with a platform passkey or a security key with a PIN. The bootstrap logs
+a claim URL only while no account exists.
 [Operations](../../docs/operations.md#configure-the-admin) describes the
 recovery for a host where no Owner can sign in.
 

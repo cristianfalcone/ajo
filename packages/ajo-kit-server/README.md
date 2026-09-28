@@ -166,6 +166,12 @@ success only after the host's terminal receipt confirms it. Failed readiness
 and a successful rollback still produce a deployment failure. Certificate
 verification is required and redirects are refused.
 
+The client and the host's admin move together. Since ajo-kit-server 0.2.0,
+the client submits with `POST /api/uploads/:id/deploy` after its last chunk,
+with no separate completion request, and the admin that goes with it has
+none: ajo-kit-server 0.1.1 cannot deploy to that admin, and this client cannot
+deploy to an older admin that still requires completion.
+
 If observation is interrupted, resume waiting for that ID from the same App
 and Git branch, with the same token:
 

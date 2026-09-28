@@ -138,11 +138,15 @@ host supplies the rest: launch sets APP_URL to the host's public HTTPS origin,
 (see [Deploy other Apps](#deploy-other-apps)). Do not put credentials in an OCI
 image, repository, command transcript or public state projection.
 
-To replace the admin with an archive admin.sh prepared from a newer commit,
-deploy it over SSH with the operations capability:
+To replace the admin, take the admin.oci of a newer release built for the
+host's contract: the `admin_contract` in that release's manifest.tsv equals the
+`host_contract` in the host's `/usr/local/share/ajo/release.tsv`. Nothing
+checks this pairing, and an admin for another contract goes only on a new host
+([Upgrading an existing host](#upgrading-an-existing-host)). Deploy it over SSH
+with the operations capability:
 
 ~~~sh
-sh packages/ajo-kit-server/deploy.sh ajo-admin-<commit>/admin.oci /path/to/ssh-key ajo-ops@panel.example.com admin --ops
+sh packages/ajo-kit-server/deploy.sh <tag>/admin.oci /path/to/ssh-key ajo-ops@panel.example.com admin --ops
 ~~~
 
 The SSH helper owns the --ops option; the generic kit deploy CLI does not
@@ -154,10 +158,10 @@ SSH, open it on the public HTTPS origin and register a passkey. Do not retain
 the invitation token in documentation or logs outside the host.
 
 Admin passkeys require user verification, a PIN or biometric in every ceremony.
-If no Owner can sign in with such a passkey, for example after an upgrade from
-an admin that accepted presence-only credentials, reset the admin's accounts as
-ajo-ops over SSH. Under the deployment lock, stop the admin, move its database
-aside within its data leaf (it is kept, not deleted) and resume it. The
+If no Owner can sign in with such a passkey, for example after every Owner's
+passkey was lost, reset the admin's accounts as ajo-ops over SSH. Under the
+deployment lock, stop the admin, move its database aside within its data leaf
+(it is kept, not deleted) and resume it. The
 bootstrap then logs a fresh claim URL, and the block prints the first one
 logged after the resume. It pauses a second after the stop, so no line from an
 earlier start shares the second its log filter begins at. It assumes the
@@ -349,10 +353,9 @@ reread the file. A failed replacement may restore the previous environment; chec
 the correlated result before retrying removal.
 
 Do not delete an unresolved undo record manually: recovery and first boot restore
-its exact previous files before further mutation. Before upgrading an older host,
-finish recovery with its installed helper; the new helper uses the current undo
-schema. The upgrade must preserve existing verified domains and the canonical
-App address. Local certificate evidence does not establish public ACME issuance;
+its exact previous files before further mutation. An older host finishes its own
+recovery ([Upgrading an existing host](#upgrading-an-existing-host)). Local
+certificate evidence does not establish public ACME issuance;
 see the [roadmap](roadmap.md) for image, provider and sustained-operation acceptance.
 
 ## Diagnose an operation
@@ -397,6 +400,54 @@ The control reports progress, errors, completion and an unconfirmed timeout;
 it does not retry automatically. Follow reboot advice, including when packages
 were installed but a later verification failed. A live update does not rewrite
 the image's reviewed inputs.lock.
+
+## Upgrading an existing host
+
+A release's admin and guest scripts go together: the admin speaks the
+host-operation protocol of the scripts it ships with, and no release upgrades
+an older HostImage in place. A host built before release sets has no
+`/usr/local/share/ajo/release.tsv`. Such a host is replaced by one built from a
+release, not upgraded. Moving App data onto the new host waits for safe host
+replacement on the [roadmap](roadmap.md#planned-work); until then the older
+host keeps its own image, and the new one starts with only the Apps deployed
+to it.
+
+These changes are why an older host's state does not carry over, and what
+differs on a new host:
+
+- Every typed request answers in its own JSON receipt
+  ([Diagnose an operation](#diagnose-an-operation)), and deployment journals
+  are `ajo.deploy.journal/v6`. app-deploy reads no other format: an older
+  journal stops it with `invalid deployment journal`. A host retires a journal
+  when its recovery next runs, an hour after the deployment finished or a day
+  after a secrets change.
+- An older host could launch a container with `--unverified`, which left it
+  without the configuration revision label. The host refuses to replace or
+  reconfigure an unlabeled container, so such an App is deployed again.
+- The host no longer probes a running App for the `X-Ajo-Origins` marker, and
+  ajo-kit 0.4.0 no longer sends it. On an older host, an App with a verified
+  custom domain rebuilt with ajo-kit 0.4.0 fails that probe and its previous
+  version is restored; it needs a new host.
+- An unresolved domain undo record is finished by the helper that wrote it:
+  the current helper reads only its own undo format.
+- contain-apps runs every minute and stops, by its full ID, every running
+  ajo-ops container whose name is outside the App grammar (other than the
+  backup connection ceremony's), reporting `container_name_invalid`. Run no
+  containers of your own as ajo-ops.
+- backup-apps captures each App under the deployment lock, and app-restore
+  holds it from its storage check through the resume, so a backup or restore
+  waits for a deployment, lifecycle action or preview retirement and holds the
+  next one off.
+- The admin writes no backup artifact of its own and raises no backup-age
+  alert. backup-apps archives its data leaf like any App's, and the admin
+  alerts when that sweep fails or stops running.
+- ajo-kit-server 0.2.0 and the admin's
+  [upload API](../packages/admin/README.md#upload-receiver) go together:
+  ajo-kit-server 0.1.1 cannot deploy to this admin by token, and 0.2.0 cannot
+  deploy to an older one.
+- Receipts that older canary tooling wrote have no session row, and
+  [cleanup.sh](../canary/cleanup.sh) and [verify.sh](../canary/verify.sh) refuse
+  them. Retire those sessions with the checkout that wrote them.
 
 ## Backup and recovery
 
