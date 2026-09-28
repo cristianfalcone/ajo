@@ -272,9 +272,9 @@ same one when current).
 | `image_unverified` | No pinned key, a signature or checksum that does not verify, or an image that does not decompress |
 | `host_unreachable` | QEMU did not start, stopped, or first boot or the admin install failed (its console is `serial.log` in the host's directory); or the Droplet is gone or not active; or (update) the host did not answer SSH |
 | `host_timeout` | The image import, the Droplet or the host's HTTPS took longer than its bound; running the command again keeps waiting |
-| `host_key_untrusted` | The SSH key does not match the one the host lists over HTTPS, or (update) the host's key is not the recorded one |
+| `host_key_untrusted` | The SSH key does not match the one the host lists over HTTPS, or (update) the host's key is not the recorded one or none is recorded (for a host `kit host create` made, the next step runs it again) |
 | `host_unknown` | `kit host delete` names no host, or one `kit host create` did not make; `kit host update` finds no valid `kit.host` or no directory for it |
-| `credential_missing` | `kit host update`: the host's directory records no SSH access, or a credential file has the wrong owner or mode |
+| `credential_missing` | The host's directory, or the local root's, is a link or not yours with mode 0700 (the next step is `chmod 700`); `kit host update`: the host's directory records no SSH access, or a credential file has the wrong owner or mode |
 | `credential_rejected` | `kit host update`: the host refused the SSH identity |
 | `admin_needs_newer_host` | `kit host update`: the latest admin requires another host contract, or the host has no release record |
 | `deploy_refused`, `deploy_failed` | `kit host update`: the host refused or failed the admin deployment (`previous_restored` means the previous admin runs again), has no admin container, or could not report or record its admin |
@@ -326,7 +326,7 @@ periodic run obtains it. A failure carries one of these codes:
 | `platform_unsupported` | Not Linux x64 |
 | `build_failed`, `seal_failed` | `kit build` failed or did not seal; its own code passes through |
 | `host_unreachable` | The host did not answer over SSH or HTTPS |
-| `host_key_untrusted` | The host's SSH key is not the recorded one |
+| `host_key_untrusted` | The host's SSH key is not the recorded one, or none is recorded (for a host `kit host create` made, the next step runs it again, which records the key after checking it) |
 | `credential_rejected` | The host refused the SSH identity or the token |
 | `env_missing` | The host lacks a name the App requires; the next step is the App's Secrets page |
 | `deploy_refused` | The host refused the deployment; the message holds its detail |
@@ -345,7 +345,8 @@ absolute path. The command picks the transport from what is there:
 | `known_hosts` | The host's SSH key, in OpenSSH form, under that address and port (`[127.0.0.1]:2222` for a port other than 22) | yours, not writable by others |
 | `tokens/<app>` | An App-scoped deployment token, as its only line | 0600, yours |
 
-The directory of a host `kit host create` made, mode 0700, also holds its SSH
+The directory of a host `kit host create` made, mode 0700 (it refuses one
+that is a link or that others can enter), also holds its SSH
 key pair (`id_ed25519`, the identity `host.json` names) and, for a local host,
 the disk overlay (`disk.qcow2`), QEMU's `qemu.pid`, the console log
 `serial.log` and the ACME responder's `acme/`. `kit host delete` removes all
@@ -365,7 +366,7 @@ Create a token in the admin's Tokens tab (`/account/tokens`) and save its
 one-time value:
 
 ~~~sh
-mkdir -p ~/.config/ajo/hosts/apps.example.com/tokens
+(umask 077; mkdir -p ~/.config/ajo/hosts/apps.example.com/tokens)
 (umask 077; cat > ~/.config/ajo/hosts/apps.example.com/tokens/blog)
 ~~~
 

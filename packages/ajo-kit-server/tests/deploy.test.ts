@@ -208,7 +208,8 @@ describe('SSH deploy', () => {
 		host(['app-deploy: url https://blog.gp.test', 'app-deploy: https pending name_unreachable', 'app-deploy: succeeded ready v2'])
 		const outcome = await deploy()
 		expect(outcome.result).toMatchObject({ https: 'pending name_unreachable' })
-		expect(outcome.next).toMatch(/15 minutes/)
+		expect(outcome.next).toBe('The host requests the certificate again by itself: every minute while it has no certificate for its own name, else every 15 minutes, '
+			+ 'and less often (up to once a day) after failed attempts; until then https://blog.gp.test answers over HTTP')
 		expect(reports.at(-1)).toBe('✓ blog is live: https://blog.gp.test (HTTPS pending name_unreachable)')
 	})
 
@@ -275,6 +276,20 @@ describe('SSH deploy', () => {
 		access()
 		rmSync(join(hosts, 'gp.test', 'known_hosts'))
 		await expect(deploy()).rejects.toMatchObject({ code: 'host_key_untrusted' })
+		expect(childProcess.spawn).not.toHaveBeenCalled()
+	})
+
+	it('sends a host kit host create made back to it for its host key, never to record one by hand', async () => {
+		const identity = access()
+		const directory = join(hosts, 'gp.test')
+		rmSync(join(directory, 'known_hosts'))
+		// As kit host create --provider digitalocean leaves it while it waits for DNS.
+		writeFileSync(join(directory, 'host.json'), JSON.stringify({ provider: 'digitalocean', region: 'nyc3', key: 11, release: 'hostimage-0123456789abcdef',
+			image: 7, droplet: 99, ssh: { address: '203.0.113.7', port: 22, identity } }))
+		await expect(deploy()).rejects.toMatchObject({ code: 'host_key_untrusted', next: 'pnpm kit host create --provider digitalocean --name gp.test' })
+		// SSH access recorded by hand has no command to pin its key.
+		writeFileSync(join(directory, 'host.json'), JSON.stringify({ ssh: { address: '203.0.113.7', port: 22, identity } }))
+		await expect(deploy()).rejects.toMatchObject({ code: 'host_key_untrusted', next: `Record the host's verified SSH key in ${join(directory, 'known_hosts')}` })
 		expect(childProcess.spawn).not.toHaveBeenCalled()
 	})
 

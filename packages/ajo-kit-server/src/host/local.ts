@@ -5,7 +5,7 @@ import { dirname, extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { failure } from '../upload.ts'
 import { directory } from './acme.ts'
-import { config, lookup, owned, root } from './ca.ts'
+import { config, lookup, owned, root, secluded } from './ca.ts'
 import { identity, missing, ready } from './ready.ts'
 import { image, tagPattern, type Channel } from './release.ts'
 
@@ -154,6 +154,8 @@ export async function remove(dir: string) {
 export async function create(name: string, report: Report, channel: Omit<Channel, 'report'> = {}) {
 	prerequisites()
 	const dir = join(hosts(), name)
+	// Checked before anything in it is read, and again once made: it holds the disk and the identity.
+	if (existsSync(dir)) secluded(dir)
 	let host = record(dir)
 	if (!host) {
 		let others: string[] = []
@@ -172,6 +174,7 @@ export async function create(name: string, report: Report, channel: Omit<Channel
 		if (!host) {
 			const port = await listen(0)
 			mkdirSync(dir, { recursive: true, mode: 0o700 })
+			secluded(dir)
 			host = { provider: 'local', release: release.tag, ssh: { address: '127.0.0.1', port: port as number, identity: identity(dir, name) } }
 			writeFileSync(join(dir, 'host.json'), JSON.stringify(host, null, '\t') + '\n', { mode: 0o600 })
 		}

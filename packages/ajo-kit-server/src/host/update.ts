@@ -2,7 +2,7 @@ import type { SpawnSyncReturns } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { exists, hostOf, owned, sshOf, transfer, type Ssh } from '../commands.ts'
+import { exists, hostOf, owned, sshOf, transfer, unpinned, type Ssh } from '../commands.ts'
 import { failure } from '../upload.ts'
 import { config } from './ca.ts'
 import { remote } from './ready.ts'
@@ -88,7 +88,7 @@ export async function update(report: Report, channel: Omit<Channel, 'report'> = 
 	const ssh = sshOf(dir)
 	if (!ssh) throw failure('credential_missing', `${join(dir, 'host.json')} records no SSH access to ${name}`, 'Run it on the machine whose kit host create made the host')
 	const known = join(dir, 'known_hosts')
-	if (!exists(known)) throw failure('host_key_untrusted', `No host key is recorded in ${known}`, `Record the host's verified SSH key in ${known}`)
+	if (!exists(known)) throw unpinned(dir)
 	const keys = owned(known, 0o022)
 
 	const work = mkdtempSync(join(tmpdir(), 'ajo-update-'))

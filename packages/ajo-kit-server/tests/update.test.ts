@@ -204,7 +204,7 @@ describe('host update', () => {
 	it('needs kit.host, the host directory, its SSH access and its key before any request', async () => {
 		const dir = join(root, 'config', 'ajo', 'hosts', 'gp.test')
 		rmSync(join(dir, 'known_hosts'))
-		await expect(updated()).rejects.toMatchObject({ code: 'host_key_untrusted' })
+		await expect(updated()).rejects.toMatchObject({ code: 'host_key_untrusted', next: 'pnpm kit host create --provider local --name gp.test' })
 		writeFileSync(join(dir, 'host.json'), '{}', { mode: 0o600 })
 		await expect(updated()).rejects.toMatchObject({ code: 'credential_missing' })
 		rmSync(dir, { recursive: true })

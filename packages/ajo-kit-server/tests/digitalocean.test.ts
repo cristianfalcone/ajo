@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -150,23 +150,26 @@ describe('create, before anything is made', () => {
 	})
 })
 
+/** What DigitalOcean answers to a create that makes everything, from the account check to the active Droplet. */
+const fresh = (): Step[] => [
+	{ args: ['account', 'get'], out: json(account) },
+	{ args: ['compute', 'ssh-key', 'get', md5], ...notFound('GET', `account/keys/${md5}`) },
+	{ args: ['compute', 'ssh-key', 'import', host, '--public-key-file', join(dir(), 'id_ed25519.pub')], out: json([key]) },
+	// A snapshot, the same checksum in another region, and a failed import are not reused.
+	{ args: ['compute', 'image', 'list-user'], out: json([{ id: 3, name: 'snap', regions: ['nyc3'], status: 'available', type: 'snapshot' },
+		image('available', { id: 4, regions: ['ams3'] }), image('NEW', { id: 5, regions: ['nyc3'], error_message: 'download failed' })]) },
+	{ args: ['compute', 'image', 'create', tag, '--image-url', url, '--region', 'nyc3', '--image-description', `sha256:${checksum}`], out: json([image('NEW')]) },
+	{ args: ['compute', 'image', 'get', '7'], out: json([image('pending')]) },
+	{ args: ['compute', 'image', 'get', '7'], out: json([image('available')]) },
+	{ args: ['compute', 'droplet', 'create', host, '--image', '7', '--size', 's-1vcpu-1gb', '--region', 'nyc3', '--ssh-keys', '11'], out: json([droplet('new')]) },
+	{ args: ['compute', 'droplet', 'get', '99'], out: json([droplet('new')]) },
+	{ args: ['compute', 'droplet', 'get', '99'], out: json([droplet('active')]) },
+]
+
 describe('create', () => {
 	it('imports the signed tag by its versioned URL, creates the Droplet, waits for DNS and HTTPS, pins the key and reads the claim link', async () => {
 		serving()
-		doctl(
-			{ args: ['account', 'get'], out: json(account) },
-			{ args: ['compute', 'ssh-key', 'get', md5], ...notFound('GET', `account/keys/${md5}`) },
-			{ args: ['compute', 'ssh-key', 'import', host, '--public-key-file', join(dir(), 'id_ed25519.pub')], out: json([key]) },
-			// A snapshot, the same checksum in another region, and a failed import are not reused.
-			{ args: ['compute', 'image', 'list-user'], out: json([{ id: 3, name: 'snap', regions: ['nyc3'], status: 'available', type: 'snapshot' },
-				image('available', { id: 4, regions: ['ams3'] }), image('NEW', { id: 5, regions: ['nyc3'], error_message: 'download failed' })]) },
-			{ args: ['compute', 'image', 'create', tag, '--image-url', url, '--region', 'nyc3', '--image-description', `sha256:${checksum}`], out: json([image('NEW')]) },
-			{ args: ['compute', 'image', 'get', '7'], out: json([image('pending')]) },
-			{ args: ['compute', 'image', 'get', '7'], out: json([image('available')]) },
-			{ args: ['compute', 'droplet', 'create', host, '--image', '7', '--size', 's-1vcpu-1gb', '--region', 'nyc3', '--ssh-keys', '11'], out: json([droplet('new')]) },
-			{ args: ['compute', 'droplet', 'get', '99'], out: json([droplet('new')]) },
-			{ args: ['compute', 'droplet', 'get', '99'], out: json([droplet('active')]) },
-		)
+		doctl(...fresh())
 		const outcome = await create(host, undefined, report)
 		expect(called()).toHaveLength(10)
 		expect(left()).toBe(0)
@@ -183,6 +186,22 @@ describe('create', () => {
 		expect(reports.filter(line => line.startsWith('○ Waiting for DigitalOcean'))).toHaveLength(1)
 		// WebPKI and DNS: no local root and no loopback lookup on a provider.
 		expect(web.requests.every(options => options.ca === undefined && options.lookup === undefined)).toBe(true)
+	})
+
+	it('refuses a host directory others can enter before it reads or writes anything there, and goes on once it is mode 700', async () => {
+		serving()
+		// As a token recipe's mkdir -p leaves it.
+		mkdirSync(join(dir(), 'tokens'), { recursive: true })
+		chmodSync(dir(), 0o755)
+		doctl({ args: ['account', 'get'], out: json(account) })
+		await expect(create(host, undefined, report)).rejects.toMatchObject({ code: 'credential_missing', next: `chmod 700 ${dir()}` })
+		expect(called()).toEqual(['account get'])
+		expect(release.resolve).not.toHaveBeenCalled()
+		expect(readdirSync(dir())).toEqual(['tokens'])
+		chmodSync(dir(), 0o700)
+		doctl(...fresh())
+		expect(await create(host, undefined, report)).toMatchObject({ state: 'ready' })
+		expect(record(dir())).toEqual(full())
 	})
 
 	it('finds its SSH key again after a crash, and an auth failure there is never taken as no key', async () => {

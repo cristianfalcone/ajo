@@ -26,7 +26,7 @@ The path from an empty directory to a live App is on ajo.dev, in
 | Topic | Rule |
 |-------|------|
 | **JSON** | Add `--json`: stdout holds one document, `{ "ok": true, "result", "next" }` or `{ "ok": false, "error": { "code", "message" }, "next" }`, and progress goes to stderr. Branch on `error.code`, then do what `next` says; where it disagrees with a rule under Codes that need care, the rule wins |
-| **Not done yet** | Two successes need one more step. `state: "waiting_dns"` from `host create`: create the two A records in `result.dns` at the DNS provider, then run the same command again. `https: "pending <reason>"` from `deploy`: the App answers over HTTP and the host retries its certificate by itself, first after 15 minutes and then less often, up to once a day, so do not deploy again for it |
+| **Not done yet** | Two successes need one more step. `state: "waiting_dns"` from `host create`: create the two A records in `result.dns` at the DNS provider, then run the same command again. `https: "pending <reason>"` from `deploy`: the App answers over HTTP and the host requests its certificate again by itself (every minute while it has no certificate for its own name, else every 15 minutes, and less often, up to once a day, after failed attempts), so do not deploy again for it |
 | **Current** | `state: "admin_is_current"` from `host update` is a success that changed nothing |
 | **Resume** | `host create` resumes what its host directory records: after `host_timeout` or an interrupted run, run the same command again instead of deleting the host |
 

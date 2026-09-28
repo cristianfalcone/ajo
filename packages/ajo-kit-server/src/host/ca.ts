@@ -3,6 +3,7 @@ import { closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, ope
 import type { LookupFunction } from 'node:net'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
+import { failure } from '../upload.ts'
 
 // The local CA: one root per machine that may only sign names under
 // `localhost` and the responder's address (RFC 5280 name constraints, checked
@@ -121,9 +122,19 @@ export function owned(path: string, secret: boolean) {
 	} finally { closeSync(fd) }
 }
 
-function load(directory: string): Root {
+/**
+ * Refuses `directory` unless it is a directory of this user, not a link, that
+ * nobody else can enter (mode 700); a missing one throws ENOENT.
+ */
+export function secluded(directory: string) {
 	const stat = lstatSync(directory)
-	if (!stat.isDirectory() || stat.uid !== process.getuid!() || stat.mode & 0o077) throw new Error(`${directory} must be a directory of yours, mode 700`)
+	if (!stat.isDirectory() || stat.uid !== process.getuid!() || stat.mode & 0o077) {
+		throw failure('credential_missing', `${directory} must be a directory of yours, not a link, mode 700`, `chmod 700 ${directory}`)
+	}
+}
+
+function load(directory: string): Root {
+	secluded(directory)
 	const key = createPrivateKey(owned(join(directory, 'root.key'), true))
 	const text = owned(join(directory, 'root.pem'), false)
 	const cert = new X509Certificate(text)

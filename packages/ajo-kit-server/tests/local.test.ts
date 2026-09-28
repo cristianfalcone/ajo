@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { EventEmitter } from 'node:events'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { connect, createServer, type AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -119,6 +119,26 @@ describe('create, before anything is made', () => {
 		await expect(create(host, report, { fetch: bound as unknown as typeof globalThis.fetch })).rejects.toMatchObject({ code: 'image_unverified' })
 		expect(bound).not.toHaveBeenCalled()
 		expect(existsSync(join(hosts, host))).toBe(false)
+	})
+
+	it('refuses a host directory others can enter, or a link, before it reads or writes anything there', async () => {
+		tools(...all)
+		machine.listen = 'free'
+		const dir = join(hosts, host)
+		// As a token recipe's mkdir -p leaves it.
+		mkdirSync(join(dir, 'tokens'), { recursive: true })
+		chmodSync(dir, 0o755)
+		await expect(create(host, report)).rejects.toMatchObject({ code: 'credential_missing', next: `chmod 700 ${dir}` })
+		expect(readdirSync(dir)).toEqual(['tokens'])
+		chmodSync(dir, 0o700)
+		// Past the check, create goes on to verify the release, which pins no key here.
+		const bound = vi.fn(async () => new Response('', { status: 500 }))
+		await expect(create(host, report, { fetch: bound as unknown as typeof globalThis.fetch })).rejects.toMatchObject({ code: 'image_unverified' })
+		rmSync(dir, { recursive: true })
+		mkdirSync(join(root, 'elsewhere'), { mode: 0o700 })
+		symlinkSync(join(root, 'elsewhere'), dir)
+		await expect(create(host, report)).rejects.toMatchObject({ code: 'credential_missing', next: `chmod 700 ${dir}` })
+		expect(readdirSync(join(root, 'elsewhere'))).toEqual([])
 	})
 })
 

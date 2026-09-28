@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawn, spawnSync } from 'node:child_process'
 import { createInterface } from 'node:readline'
@@ -117,6 +117,19 @@ export function sshOf(directory: string): Ssh | undefined {
 	throw failure('host_unknown', `${file} is not a valid host record`, `Record the host's SSH access in ${file} again, or remove it`)
 }
 
+/**
+ * The failure for SSH access in `directory` that records no host key. For a
+ * host kit host create made, the next step is that command, which pins the key
+ * only after the host lists it over verified HTTPS.
+ */
+export function unpinned(directory: string) {
+	const known = join(directory, 'known_hosts')
+	let provider
+	try { provider = JSON.parse(owned(join(directory, 'host.json'), 0o077)).provider } catch {}
+	return failure('host_key_untrusted', `No host key is recorded in ${known}`, provider === 'local' || provider === 'digitalocean'
+		? `pnpm kit host create --provider ${provider} --name ${basename(directory)}` : `Record the host's verified SSH key in ${known}`)
+}
+
 /** Refuses a credential the App image could package. */
 function outside(file: string) {
 	let real: string
@@ -196,7 +209,7 @@ function settle(outcome: Outcome, app: string, unit: string, environment: string
 		const kind = environment === undefined ? 'production' : environment === 'staging' ? 'staging' : 'preview'
 		return {
 			result: { app, unit, environment: kind, url, https: https || null, version, id: id ?? null },
-			next: pending ? `The host retries the certificate every 15 minutes; until then ${url} answers over HTTP`
+			next: pending ? `The host requests the certificate again by itself: every minute while it has no certificate for its own name, else every 15 minutes, and less often (up to once a day) after failed attempts; until then ${url} answers over HTTP`
 				: kind === 'preview' ? 'Previews are private: the host operator gives out the access link' : undefined,
 		}
 	}
@@ -246,7 +259,7 @@ export async function deploy(resume: string | undefined, report: Report) {
 	const known = join(directory, 'known_hosts')
 	let keys = ''
 	if (ssh) {
-		if (!exists(known)) throw failure('host_key_untrusted', `No host key is recorded in ${known}`, `Record the host's verified SSH key in ${known}`)
+		if (!exists(known)) throw unpinned(directory)
 		keys = owned(known, 0o022)
 	}
 

@@ -1,12 +1,12 @@
 import { spawnSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { resolve4 } from 'node:dns/promises'
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { isIPv4 } from 'node:net'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { failure } from '../upload.ts'
-import { config, owned } from './ca.ts'
+import { config, owned, secluded } from './ca.ts'
 import { identity, missing, ready, type Until } from './ready.ts'
 import { resolve, tagPattern } from './release.ts'
 
@@ -138,6 +138,8 @@ export async function create(name: string, asked: string | undefined, report: Re
 	}
 	doctl(['account', 'get'])
 	const dir = join(hosts(), name)
+	// Checked before anything in it is read, and again once made: it holds the identity.
+	if (existsSync(dir)) secluded(dir)
 	let host = record(dir)
 	if (host && asked !== undefined && asked !== host.region) {
 		throw failure('usage', `${name} was created in ${host.region}, not ${asked}`, `pnpm kit host create --provider digitalocean --name ${name}`)
@@ -146,6 +148,7 @@ export async function create(name: string, asked: string | undefined, report: Re
 	const release = host?.image === undefined ? await resolve(undefined, { report }) : undefined
 	if (!host) {
 		mkdirSync(dir, { recursive: true, mode: 0o700 })
+		secluded(dir)
 		host = { provider: 'digitalocean', region: asked ?? region }
 		save(dir, host)
 	}
