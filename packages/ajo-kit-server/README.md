@@ -6,12 +6,12 @@ HostImage, the admin App, the engine or the compiler.
 
 ## Install in an App
 
-Use `ajo-kit@0.3.2` or newer and install `ajo-kit-server` as a devDependency
-in the App that will run the command:
+Use `ajo-kit` 0.4.0 or a later 0.4 release and install `ajo-kit-server` as a
+devDependency in the App that will run the command:
 
 ~~~sh
-pnpm add ajo-kit@0.3.2
-pnpm add -D ajo-kit-server@0.1.1
+pnpm add ajo@0.2.0 ajo-kit@0.4.0
+pnpm add -D ajo-kit-server@0.2.0
 pnpm exec kit deploy --help
 ~~~
 
@@ -41,7 +41,7 @@ pnpm exec kit deploy ajo-ops@panel.example.com --key /path/to/ssh-key
 
 Both modes build the App's Containerfile with Podman and save an OCI archive.
 Choose one credential: an App-scoped token for the admin HTTPS API, or an SSH
-identity for [deploy.sh](deploy.sh). Token mode uses Node and Podman. SSH mode
+identity for the bundled `deploy.sh`. Token mode uses Node and Podman. SSH mode
 also needs SSH and a POSIX shell; Windows users run SSH deployment from a Linux
 environment.
 
@@ -53,7 +53,7 @@ one exact-pinned pair, commit the lockfile from that installation, and build
 the production artifact:
 
 ~~~sh
-pnpm add -D --save-exact ajo-engine@0.1.0 ajo-engine-compiler@0.1.0
+pnpm add -D --save-exact ajo-engine@0.2.0 ajo-engine-compiler@0.2.0
 pnpm exec kit build --compiler "$PWD/node_modules/.bin/ajo-engine-compiler"
 ~~~
 

@@ -126,7 +126,8 @@ describe('bounded upload', () => {
 		await expect(server.client().send(archive)).resolves.toMatchObject({ state: 'succeeded' })
 		expect(JSON.parse(String(server.calls[0].init.body))).toEqual({ target, size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') })
 		expect(server.chunks.map(chunk => [chunk.offset, chunk.bytes.length])).toEqual([[0, chunkSize], [chunkSize, chunkSize], [chunkSize * 2, 19]])
-		expect(Buffer.concat(server.chunks.map(chunk => chunk.bytes))).toEqual(bytes)
+		// Buffer.equals: vitest's element-wise toEqual takes seconds on 1 MiB.
+		expect(Buffer.concat(server.chunks.map(chunk => chunk.bytes)).equals(bytes)).toBe(true)
 		expect(server.calls.map(call => [call.method, call.path])).toEqual([
 			['POST', '/api/uploads'], ['PUT', '/api/uploads/' + id], ['PUT', '/api/uploads/' + id], ['PUT', '/api/uploads/' + id],
 			['POST', '/api/uploads/' + id + '/deploy'], ['DELETE', '/api/uploads/' + id],
