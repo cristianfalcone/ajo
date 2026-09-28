@@ -49,7 +49,7 @@ export const sections: Section[] = [
       { href: '/docs/packages/mail', title: 'Mail', description: 'ajo-kit-mail: validated messages, transports and delivery outcomes.' },
       { href: '/docs/packages/cloves', title: 'Cloves catalog', description: 'ajo-cloves: ready-made behaviors for interaction, focus and sensing.' },
       { href: '/docs/packages/ui', title: 'Unstyled UI', description: 'ajo-ui: accessible component families with stable styling hooks.' },
-      { href: '/docs/packages/playa', title: 'Playa', description: 'ajo-ui-playa: themed components and a build-time UnoCSS preset.' },
+      { href: '/docs/packages/playa', title: 'Playa', description: 'ajo-ui-playa: themed components, a UnoCSS preset, plain CSS tokens and the rules its families keep.' },
     ],
   },
   {
