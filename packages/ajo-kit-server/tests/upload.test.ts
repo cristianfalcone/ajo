@@ -42,6 +42,7 @@ function fixture(intercept?: (call: Call, respond: () => Response) => Response |
 		id, ...tuple, created, deadline: Math.floor(created / 1000) + 120, state: terminal,
 		detail: terminal === 'failed' ? 'previous_restored' : terminal === 'submitted' ? 'awaiting_host' : 'ready',
 		version: terminal === 'submitted' ? '' : 'v1700000000', finished: terminal === 'submitted' || terminal === 'running' ? 0 : 1700000001000,
+		...terminal === 'succeeded' && { url: 'https://staging.demo.panel.example.com', https: 'ready' },
 	})
 	const fetch = vi.fn<typeof globalThis.fetch>((input, init = {}) => {
 		const call = { method: init.method ?? 'GET', path: new URL(String(input)).pathname, init }
@@ -87,7 +88,7 @@ describe('origin and credentials', () => {
 		expect(originOf('https://localhost:9443')).toBe('https://localhost:9443')
 	})
 	it('rejects missing, oversized, multiline and symlink credentials with synthetic errors', () => {
-		expect(() => uploader('https://panel.test', join(root, secret), target)).toThrow(/token file/)
+		expect(() => uploader('https://panel.test', join(root, secret), target, { report: () => {} })).toThrow(/token file/)
 		writeFileSync(token, 'a'.repeat(4097))
 		expect(() => fixture().client()).toThrow(/4096/)
 		writeFileSync(token, secret + '\nother-token')
@@ -95,7 +96,7 @@ describe('origin and credentials', () => {
 		const link = join(root, 'token-link')
 		if (process.platform !== 'win32') {
 			symlinkSync(token, link)
-			expect(() => uploader('https://panel.test', link, target)).toThrow(/regular file/)
+			expect(() => uploader('https://panel.test', link, target, { report: () => {} })).toThrow(/regular file/)
 		}
 	})
 	it.runIf(process.platform !== 'win32')('requires private POSIX token permissions', () => {
@@ -142,7 +143,7 @@ describe('bounded upload', () => {
 	})
 	it('reports the admin size refusal without uploading', async () => {
 		const server = fixture((call, respond) => call.path === '/api/uploads' ? new Response(secret, { status: 413 }) : respond())
-		await expect(server.client().send(archive)).rejects.toThrow('HTTP 413')
+		await expect(server.client().send(archive)).rejects.toMatchObject({ code: 'deploy_refused', message: expect.stringContaining('HTTP 413') })
 		expect(server.calls).toHaveLength(1)
 	})
 	it('repeats only the same committed chunk after a lost PUT reply', async () => {
@@ -189,7 +190,9 @@ describe('bounded upload', () => {
 	})
 	it.each([401, 403, 429])('reports a concrete creation refusal HTTP %i without retrying or reading its body', async status => {
 		const server = fixture(() => new Response(secret, { status }))
-		await expect(server.client().send(archive)).rejects.toThrow('HTTP ' + status)
+		await expect(server.client().send(archive)).rejects.toMatchObject({
+			code: status === 429 ? 'deploy_refused' : 'credential_rejected', message: expect.stringContaining('HTTP ' + status),
+		})
 		expect(server.calls).toHaveLength(1)
 		expect(server.reports.join(' ')).not.toContain(secret)
 	})
@@ -242,10 +245,10 @@ describe('deployment observation', () => {
 		expect(server.calls.filter(call => call.path.endsWith('/deploy')).map(call => call.method)).toEqual(['POST'])
 		expect(server.calls.some(call => call.method === 'DELETE')).toBe(false)
 	})
-	it.each(['failed', 'refused', 'interrupted'] as const)('reports %s as failure even when cleanup fails', async state => {
+	it.each(['failed', 'refused', 'interrupted'] as const)('returns the terminal %s receipt even when cleanup fails', async state => {
 		const server = fixture((call, respond) => call.method === 'DELETE' ? new Response(secret, { status: 500 }) : respond())
 		server.setState(state)
-		await expect(server.client().send(archive)).rejects.toThrow('Deployment ' + state)
+		await expect(server.client().send(archive)).resolves.toEqual(server.receipt())
 		expect(server.reports.join(' ')).toContain('cleanup was not confirmed')
 		expect(server.reports.join(' ')).not.toContain(secret)
 	})
@@ -274,15 +277,13 @@ describe('deployment observation', () => {
 		})
 		server.setState(state)
 		for (let attempt = 0; attempt < 2; attempt++) {
-			const result = server.client().resume(id)
-			if (state === 'failed') await expect(result).rejects.toThrow('Deployment failed; previous App restored; recovery ID ' + id)
-			else await expect(result).resolves.toEqual(server.receipt())
+			await expect(server.client().resume(id)).resolves.toEqual(server.receipt())
 		}
 		expect(server.calls.map(call => [call.method, call.path])).toEqual([
 			['GET', '/api/uploads/' + id + '/deploy'], ['DELETE', '/api/uploads/' + id],
 			['GET', '/api/uploads/' + id + '/deploy'], ['DELETE', '/api/uploads/' + id],
 		])
-		expect(server.reports).toEqual(['Observing deployment ID ' + id, 'Observing deployment ID ' + id])
+		expect(server.reports).toEqual(['○ Observing deployment ' + id, '○ Observing deployment ' + id])
 	})
 	it.each([401, 403, 500, 503, 'network'] as const)('still warns on %s cleanup failure after resuming a failed deployment', async fault => {
 		const server = fixture((call, respond) => {
@@ -291,9 +292,9 @@ describe('deployment observation', () => {
 			return new Response(secret, { status: fault })
 		})
 		server.setState('failed')
-		await expect(server.client().resume(id)).rejects.toThrow('Deployment failed; previous App restored; recovery ID ' + id)
+		await expect(server.client().resume(id)).resolves.toMatchObject({ state: 'failed', detail: 'previous_restored' })
 		expect(server.calls.map(call => call.method)).toEqual(['GET', 'DELETE'])
-		expect(server.reports).toContain('Upload cleanup was not confirmed; upload ID ' + id)
+		expect(server.reports).toContain('○ Upload cleanup was not confirmed; upload ID ' + id)
 		expect(server.reports.join(' ')).not.toContain(secret)
 	})
 	it('rejects a malformed resume ID before any request', async () => {
@@ -307,7 +308,7 @@ describe('deployment observation', () => {
 			return respond()
 		})
 		server.setState('submitted')
-		await expect(server.client().resume(id)).rejects.toThrow('--resume ' + id)
+		await expect(server.client().resume(id)).rejects.toMatchObject({ code: 'deploy_unconfirmed', next: 'pnpm kit deploy --resume ' + id })
 		expect(server.calls.every(call => call.method === 'GET')).toBe(true)
 		expect(server.calls.length).toBeLessThanOrEqual(4)
 		server.setState('succeeded')
@@ -315,7 +316,7 @@ describe('deployment observation', () => {
 		await server.client().resume(id)
 		expect(server.calls.slice(before).map(call => call.method)).toEqual(['GET', 'DELETE'])
 	})
-	it.each([{ id: 'cd'.repeat(16) }, { target: 'other.demo' }, { state: ['running'] }, { state: 'unknown' }, { version: '' }, { version: 1 }])(
+	it.each([{ id: 'cd'.repeat(16) }, { target: 'other.demo' }, { state: ['running'] }, { state: 'unknown' }, { version: '' }, { version: 1 }, { url: undefined }, { url: 'http://staging.demo.panel.example.com' }])(
 		'rejects an invalid observed receipt %j without source cleanup', async changes => {
 			const server = fixture((call, respond) => call.path.endsWith('/deploy') ? Response.json({ ...server.receipt(), ...changes }) : respond())
 			await expect(server.client().resume(id)).rejects.toThrow(/unconfirmed/)

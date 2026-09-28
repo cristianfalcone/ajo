@@ -50,6 +50,9 @@ acceptance, including a simulated external developer. Remaining checkpoints:
 
 - Follow the [deployment guide](../packages/ajo-kit-server/README.md) from the
   first human developer's normal environment.
+- Run the one-step `kit deploy`, by SSH and by token, against a HostImage built
+  from the same commit: its SSH transport, host-key file and failure codes were
+  exercised only against an older image, whose deployments report no URL.
 - Establish durable HostImage signing and distribution for other operators.
 - Keep apps:restore a separate authorization and data-recovery workflow.
 - Recheck stylesheet injection in the packaged development host; the production

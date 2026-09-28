@@ -689,6 +689,9 @@ test.each(['active', 'entering'])('maintenance preserves a deployment whose sour
 })
 
 
+// The host's success receipt carries the App's URL, which the token client requires.
+const delivered = { state: 'succeeded', detail: 'ready', version: 'v1789379400', url: 'https://demo.panel.example.com', https: 'ready' }
+
 test.each(['succeeded', 'failed'] as const)('the token client uses the real upload and receipt routes after lost replies: %s', async state => {
 	const { uploader } = await import('../../ajo-kit-server/src/upload.ts')
 	const { token } = await principal()
@@ -721,14 +724,13 @@ test.each(['succeeded', 'failed'] as const)('the token client uses the real uplo
 			const source = (await sources())[0]
 			expect(source.sha256).toBe(createHash('sha256').update(bytes).digest('hex'))
 			expect(source.offset).toBe(bytes.length)
-			await receipt(id, { state, detail: state === 'succeeded' ? 'ready' : 'previous_restored', version: 'v1789379400' })
+			await receipt(id, state === 'succeeded' ? delivered : { state, detail: 'previous_restored', version: 'v1789379400' })
 			throw new Error('fixture: reply lost after host accepted deployment')
 		}
 		return new Response(response.body === null ? null : JSON.stringify(response.body), { status: response.status, headers: { 'Content-Type': 'application/json' } })
 	}
 	const client = uploader('https://panel.example.com', credential, 'demo', { fetch: transport, sleep: async () => {}, report: message => messages.push(message) })
-	if (state === 'succeeded') await expect(client.send(archive)).resolves.toMatchObject({ state, target: 'demo', size: bytes.length })
-	else await expect(client.send(archive)).rejects.toThrow(/failed/)
+	await expect(client.send(archive)).resolves.toMatchObject({ state, target: 'demo', size: bytes.length })
 	const [intent] = await intents()
 	expect(intent.state).toBe(state)
 	expect(await sources()).toEqual([])
@@ -767,9 +769,9 @@ test('the token client preserves an unconfirmed source and resumes through the r
 	expect(await sources()).toHaveLength(1)
 	expect(requests.some(line => line.startsWith('DELETE'))).toBe(false)
 	expect(wires()).toHaveLength(1)
-	await success(intent.id)
+	await receipt(intent.id, delivered)
 	requests.length = 0
-	await expect(client.resume(intent.id)).resolves.toMatchObject({ id: intent.id, state: 'succeeded' })
+	await expect(client.resume(intent.id)).resolves.toMatchObject({ id: intent.id, state: 'succeeded', url: delivered.url })
 	expect(requests).toEqual([`GET /api/uploads/${intent.id}/deploy`, `DELETE /api/uploads/${intent.id}`])
 	expect(wires()).toHaveLength(1)
 	expect(await sources()).toEqual([])

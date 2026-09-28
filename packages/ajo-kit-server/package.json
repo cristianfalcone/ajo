@@ -51,6 +51,6 @@
     "access": "public"
   },
   "peerDependencies": {
-    "ajo-kit": "^0.4.0"
+    "ajo-kit": "^0.5.0"
   }
 }

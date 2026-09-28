@@ -1,34 +1,66 @@
 import { createHash } from 'node:crypto'
-import { readFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
+import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
+import { createInterface } from 'node:readline'
 import { archive } from './image.ts'
-import { appPattern, uploader } from './upload.ts'
+import { appPattern, Failure, uploader, type Receipt } from './upload.ts'
 
-// Share the OCI archive between SSH transport and App-scoped HTTPS uploads.
+// kit deploy: build and seal through kit, write the OCI archive, send it with
+// the credential recorded for the App's host and wait for the host's outcome.
 
 export const script = fileURLToPath(new URL('../deploy.sh', import.meta.url))
 
-export interface DeployOptions {
-	key?: string
-	token?: string
-	resume?: string
-	name?: string
+type Report = (line: string) => void
+
+/** A host's SSH access as `host.json#ssh` records it; its key is in the host's `known_hosts`. */
+interface Ssh {
+	address: string
+	port: number
+	identity: string
 }
 
-export function appName(dir = process.cwd()): string {
+/** What a deployment reports: a token receipt, or the host's lines over SSH. */
+interface Outcome {
+	state?: Receipt['state']
+	detail?: string
+	version?: string
+	url?: string
+	https?: string
+	missing?: string
+	id?: string
+}
+
+/** An expected failure in the kit runner's output contract. */
+const failure = (code: string, message: string, next: string | null) => Object.assign(new Error(message), { code, next })
+const message = (error: unknown) => error instanceof Error ? error.message : String(error)
+
+const hostPattern = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/
+const addressPattern = /^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/
+
+/** The App and host this project deploys: `package.json#name` without its npm scope, and `package.json#kit.host`. */
+export function project(dir = process.cwd()) {
 	const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'))
-	if (typeof pkg.name !== 'string' || pkg.name === '') throw new Error('package.json has no name')
-	return pkg.name
+	const app = typeof pkg.name === 'string' ? pkg.name.replace(/^@[^/]+\//, '') : ''
+	if (!appPattern.test(app)) {
+		throw failure('name_invalid', `package.json#name ${JSON.stringify(pkg.name)} is not an App name`,
+			'Rename package.json#name to at most 32 lowercase letters, digits and dashes, starting with a letter and ending with a letter or digit')
+	}
+	const host = pkg.kit?.host
+	if (typeof host !== 'string' || !hostPattern.test(host)) {
+		throw failure('host_unknown', host === undefined ? 'package.json has no kit.host' : `package.json#kit.host is not a host name: ${JSON.stringify(host)}`,
+			'Add "kit": { "host": "apps.example.com" } to package.json, with the name of your host')
+	}
+	return { app, host }
 }
 
 /**
  * The environment is derived from the git branch; the developer never names
  * one. The production branches deploy production; `staging` deploys
  * `staging.<app>`; ANY other branch is a preview whose label is the short
- * hash of the branch NAME — not the commit, so a preview keeps its URL while
+ * hash of the branch NAME (not the commit), so a preview keeps its URL while
  * the branch advances.
  */
 export function environmentOf(branch: string): string | undefined {
@@ -37,81 +69,212 @@ export function environmentOf(branch: string): string | undefined {
 	return createHash('sha256').update(branch).digest('hex').slice(0, 6)
 }
 
-/** The current branch, or the reason a deploy cannot know its environment. */
+/** The current branch, also before the first commit. */
 export function currentBranch(dir = process.cwd()): string {
-	const result = spawnSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: dir, encoding: 'utf8' })
-	const branch = result.status === 0 ? (result.stdout ?? '').trim() : ''
-	if (!branch) throw new Error('cannot read the git branch: kit deploy derives the environment from it')
-	if (branch === 'HEAD') throw new Error('detached HEAD has no branch: previews derive from the branch name')
-	return branch
+	const result = spawnSync('git', ['symbolic-ref', '-q', '--short', 'HEAD'], { cwd: dir, encoding: 'utf8' })
+	const branch = (result.stdout ?? '').trim()
+	if (result.status === 0 && branch) return branch
+	if (result.status === 1) throw failure('branch_unknown', 'HEAD is detached: kit deploy derives the environment from the branch name', 'git switch <branch>')
+	throw failure('branch_unknown', 'kit deploy derives the environment from the Git branch, and this is not a Git repository', 'git init -b main')
 }
 
-/** Packages the sealed App and deploys it through SSH or an App-scoped token; resume observes an existing intent. */
-export async function deploy(target: string, opts: DeployOptions) {
-	if (opts.key && opts.token) throw new Error('--key and --token are mutually exclusive')
-	if (opts.resume !== undefined && !opts.token) throw new Error('--resume requires --token')
-	if (!opts.key && !opts.token) throw new Error('an identity is required: use --key <file> or --token <file>')
-	if (!opts.token && process.platform === 'win32') throw new Error('SSH deployment needs ssh and a POSIX shell: run it from WSL')
+const exists = (path: string) => {
+	try { lstatSync(path); return true } catch (error) {
+		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+		throw error
+	}
+}
 
-	const name = opts.name || appName()
-	if (!appPattern.test(name)) throw new Error('App name must be at most 32 lowercase letters, digits and dashes, starting with a letter and ending with a letter or digit: ' + name)
+/** The text of a regular file of this user whose mode has none of `mask`'s bits. */
+function owned(path: string, mask: number) {
+	let fd: number | undefined
+	try {
+		fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW)
+		const stat = fstatSync(fd)
+		if (stat.isFile() && stat.uid === process.getuid!() && (stat.mode & mask) === 0 && stat.size <= 65536) return readFileSync(fd, 'utf8')
+	} catch {} finally { if (fd !== undefined) closeSync(fd) }
+	throw failure('credential_missing', `${path} must be a regular file of yours that others cannot ${mask === 0o077 ? 'read' : 'write'}`,
+		`chmod ${mask === 0o077 ? 600 : 644} ${path}`)
+}
 
-	if (opts.token && ['admin', 'host'].includes(name)) throw new Error('This App requires an operator deployment with --key')
+/** The SSH access the host's `host.json` records, if any. */
+function sshOf(directory: string): Ssh | undefined {
+	const file = join(directory, 'host.json')
+	if (!exists(file)) return undefined
+	const text = owned(file, 0o077)
+	let record
+	try { record = JSON.parse(text) } catch {}
+	const ssh = record?.ssh
+	if (record && typeof record === 'object' && !Array.isArray(record) && ssh === undefined) return undefined
+	if (ssh && typeof ssh === 'object' && Object.keys(ssh).sort().join() === 'address,identity,port'
+		&& typeof ssh.address === 'string' && addressPattern.test(ssh.address)
+		&& Number.isInteger(ssh.port) && ssh.port > 0 && ssh.port < 65536
+		&& typeof ssh.identity === 'string' && isAbsolute(ssh.identity) && !ssh.identity.includes('\0')) return ssh
+	throw failure('host_unknown', `${file} is not a valid host record`, `Record the host's SSH access in ${file} again, or remove it`)
+}
 
+/** Refuses a credential the App image could package. */
+function outside(file: string) {
+	let real: string
+	try { real = realpathSync(file) } catch {
+		throw failure('credential_missing', `The credential ${file} does not exist`, `Save it as ${file}`)
+	}
+	let sealed = resolve('dist', 'ajo')
+	try { sealed = realpathSync(sealed) } catch {}
+	if (real === sealed || real.startsWith(sealed + sep)) {
+		throw failure('credential_missing', `The credential ${file} is inside dist/ajo, which the App image packages`, `Move ${file} out of dist/ajo`)
+	}
+}
+
+/** Runs `kit build --json` with the kit that runs this command; resolves once dist/ajo is sealed. */
+async function seal() {
+	const child = spawn(process.execPath, [...process.execArgv, process.argv[1], 'build', '--json'], { stdio: ['ignore', 'pipe', 'inherit'] })
+	let output = ''
+	child.stdout.setEncoding('utf8').on('data', (text: string) => { output += text })
+	const status = await new Promise<number | null>((done, fail) => { child.once('error', fail); child.once('close', done) })
+	let document
+	try { document = JSON.parse(output) } catch {}
+	if (!document) throw failure('build_failed', `kit build exited with status ${status} and no result`, 'Fix the error above, then pnpm kit deploy')
+	if (!document.ok) throw failure(document.error.code, document.error.message, document.next)
+	if (!document.result.sealed) throw failure('seal_failed', 'kit build did not seal the App: ajo-engine-compiler is not installed', document.next)
+}
+
+/** Sends the archive with deploy.sh, trusting only the host key file `known`, and reads the host's outcome lines. */
+async function transfer(file: string, ssh: Ssh, known: string, unit: string, report: Report): Promise<Outcome> {
+	const child = spawn('sh', [script, file, ssh.identity, 'ajo-ops@' + ssh.address, unit, '--known-hosts', known, '--port', String(ssh.port)],
+		{ stdio: ['ignore', 'pipe', 'pipe'] })
+	const outcome: Outcome = {}
+	let error = ''
+	let submitted = false
+	let untrusted = false
+	let denied = false
+	createInterface({ input: child.stdout }).on('line', line => {
+		const [, key = '', rest = ''] = /^app-deploy: (\S+) ?(.*)$/.exec(line) ?? []
+		if (line.startsWith('[ajo] ')) {
+			submitted ||= line === '[ajo] deploying ' + unit
+			report('○ ' + line.slice(6))
+		} else if (key === 'url' || key === 'https' || key === 'missing') outcome[key] = rest
+		else if (['succeeded', 'failed', 'refused', 'interrupted'].includes(key)) {
+			const [detail, version] = rest.split(' ')
+			Object.assign(outcome, { state: key, detail, version })
+		} else report(line)
+	})
+	createInterface({ input: child.stderr }).on('line', line => {
+		if (line.startsWith('[ajo] [error] ')) { error = line.slice(14); return }
+		untrusted ||= /Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED/.test(line)
+		denied ||= /Permission denied/.test(line)
+		report(line)
+	})
+	const status = await new Promise<number | null>((done, fail) => { child.once('error', fail); child.once('close', done) })
+	if (outcome.state) return outcome
+	if (untrusted) {
+		throw failure('host_key_untrusted', `The key of ${ssh.address} is not the one ${known} records`,
+			`Stop: confirm the host's key with its operator; kit deploy never changes ${known}`)
+	}
+	if (denied) throw failure('credential_rejected', `${ssh.address} refused the SSH identity ${ssh.identity}`, `Record the host's operator identity in ${join(dirname(known), 'host.json')}`)
+	if (submitted) throw failure('deploy_unconfirmed', error || `The SSH deployment of ${unit} ended with status ${status} and no result`, `Check ${unit} on the host before deploying again`)
+	throw failure('host_unreachable', error || `deploy.sh exited with status ${status}`, `Check that ${ssh.address} answers SSH on port ${ssh.port}, then pnpm kit deploy`)
+}
+
+/** The command's result for a success, or the failure the host's outcome names. */
+function settle(outcome: Outcome, app: string, unit: string, environment: string | undefined, host: string, report: Report) {
+	const { state, detail, version, url, https, id } = outcome
+	if (state === 'succeeded' && url) {
+		const pending = https?.startsWith('pending ')
+		report(`✓ ${app} is live: ${url}${pending ? ` (HTTPS ${https})` : ''}`)
+		const kind = environment === undefined ? 'production' : environment === 'staging' ? 'staging' : 'preview'
+		return {
+			result: { app, unit, environment: kind, url, https: https || null, version, id: id ?? null },
+			next: pending ? `The host retries the certificate every 15 minutes; until then ${url} answers over HTTP`
+				: kind === 'preview' ? 'Previews are private: the host operator gives out the access link' : undefined,
+		}
+	}
+	if (state === 'refused' && detail === 'env_missing') {
+		const names = outcome.missing?.split(' ').join(', ')
+		throw failure('env_missing', `The host has no ${names || 'value for a name the App requires'} for ${unit}`,
+			`Set ${names ? 'them' : 'the names the App requires'} at https://${host}/apps/${app}/settings/secrets, then pnpm kit deploy`)
+	}
+	const recovery = id ? `; deployment ${id}` : ''
+	if (state === 'succeeded') throw failure('deploy_unconfirmed', `The host deployed ${unit} without reporting its URL${recovery}`, `Check ${unit} on the host`)
+	if (state === 'refused') throw failure('deploy_refused', `The host refused ${unit}: ${detail}${recovery}`, 'Fix what the host names, then pnpm kit deploy')
+	throw failure('deploy_failed', `Deployment ${state} for ${unit}: ${detail}${detail === 'previous_restored' ? ', the previous version runs again' : ''}${recovery}`,
+		'Fix the cause above, then pnpm kit deploy')
+}
+
+/** A token transport failure with the next step for this host and token file. */
+function explain(error: unknown, host: string, token: string) {
+	if (!(error instanceof Failure)) return error
+	const tokens = `https://${host}/account/tokens`
+	const next = error.next ?? {
+		credential_missing: `Create an App token at ${tokens} and save it as the only line of ${token}, mode 600`,
+		credential_rejected: `The token in ${token} cannot deploy this App: create one with apps:deploy at ${tokens}`,
+		host_unreachable: `Check that https://${host} answers, then pnpm kit deploy`,
+	}[error.code] ?? 'Fix what the host names, then pnpm kit deploy'
+	return failure(error.code, error.message, next)
+}
+
+/**
+ * Builds, seals, packages and deploys this App to its host with the credential
+ * in `~/.config/ajo/hosts/<host>/`: the SSH access `host.json` records, else the
+ * App token `tokens/<app>`, sent only to `https://<host>`. `resume` observes an
+ * existing token deployment instead.
+ */
+export async function deploy(resume: string | undefined, report: Report) {
+	const { app, host } = project()
 	const branch = currentBranch()
 	const environment = environmentOf(branch)
-	const unit = environment ? environment + '.' + name : name
-	const remote = opts.token ? uploader(target, opts.token, unit) : undefined
-	const label = environment ? (environment === 'staging' ? 'staging' : 'preview ' + environment) : 'production'
-	console.log('\x1b[33m○\x1b[0m branch ' + branch + ' → ' + label + ' (' + unit + ')')
-	if (opts.resume !== undefined) {
-		await remote!.resume(opts.resume)
-		console.log('\x1b[32m✓\x1b[0m ' + unit + ' deployment confirmed')
-		return
+	const unit = environment ? environment + '.' + app : app
+	const config = process.env.XDG_CONFIG_HOME
+	const directory = join(config && isAbsolute(config) ? config : join(homedir(), '.config'), 'ajo', 'hosts', host)
+	const token = join(directory, 'tokens', app)
+	const save = `Create an App token at https://${host}/account/tokens and save it as ${token}, mode 600`
+	if (!exists(directory)) throw failure('host_unknown', `No record of the host ${host} in ${directory}`, save)
+	const ssh = resume === undefined ? sshOf(directory) : undefined
+	if (!ssh && !exists(token)) throw failure('credential_missing', `No SSH access or App token for ${app} on ${host}`, save)
+	if (!ssh && ['admin', 'host'].includes(app)) throw failure('name_invalid', `${app} deploys only with the host's SSH access`, 'Rename package.json#name')
+	outside(ssh ? ssh.identity : token)
+	const known = join(directory, 'known_hosts')
+	if (ssh) {
+		if (!exists(known)) throw failure('host_key_untrusted', `No host key is recorded in ${known}`, `Record the host's verified SSH key in ${known}`)
+		owned(known, 0o022)
 	}
+
+	const label = environment ? (environment === 'staging' ? 'staging' : 'preview ' + environment) : 'production'
+	report(`○ Branch ${branch}: ${label} (${unit})`)
+	let remote
+	try { remote = ssh ? undefined : uploader('https://' + host, token, unit, { report }) }
+	catch (error) { throw explain(error, host, token) }
+	if (resume !== undefined) {
+		try { return settle(await remote!.resume(resume) as Outcome, app, unit, environment, host, report) }
+		catch (error) { throw explain(error, host, token) }
+	}
+	if (process.platform !== 'linux' || process.arch !== 'x64') {
+		throw failure('platform_unsupported', 'Sealing an App needs Linux x64, where ajo-engine-compiler runs', 'Deploy from Linux x64, such as a CI runner')
+	}
+
+	report('○ Build and seal')
+	await seal()
 	const workdir = mkdtempSync(join(tmpdir(), 'ajo-deploy-'))
 	try {
-		const file = join(workdir, name + '.oci')
-		console.log('\x1b[33m○\x1b[0m package ' + name)
-		writeFileSync(file, archive(), { mode: 0o600 })
-		if (remote) await remote.send(file)
-		else {
-			console.log('\x1b[33m○\x1b[0m deploy ' + unit + ' to ' + target)
-			const result = spawnSync('sh', [script, file, opts.key!, target, unit], { stdio: 'inherit' })
-			if (result.error) throw new Error('sh: ' + result.error.message)
-			if (result.status !== 0) throw new Error('deploy ' + unit + ' to ' + target + ' failed with status ' + result.status)
-		}
-		console.log('\x1b[32m✓\x1b[0m ' + unit + ' deployed to ' + target)
+		const file = join(workdir, app + '.oci')
+		report('○ Package ' + app)
+		try { writeFileSync(file, archive(), { mode: 0o600 }) }
+		catch (error) { throw failure('build_failed', message(error), 'Fix the error above, then pnpm kit deploy') }
+		report('○ Send to ' + host)
+		if (ssh) return settle(await transfer(file, ssh, known, unit, report), app, unit, environment, host, report)
+		try { return settle(await remote!.send(file) as Outcome, app, unit, environment, host, report) }
+		catch (error) { throw explain(error, host, token) }
 	} finally {
 		rmSync(workdir, { recursive: true, force: true })
 	}
 }
 
-/**
- * sade passes each option as a string because its default is one (mri keeps the
- * raw text, so numeric-looking IDs and file names stay exact). A repeated flag
- * arrives as an array and a bare flag as '': both are refused.
- */
-function text(flag: '--token' | '--resume', value: unknown): string | undefined {
-	if (typeof value !== 'string' || (value === '' && process.argv.some(arg => arg === flag || arg.startsWith(flag + '=')))) {
-		throw new Error(flag + ' requires one explicit value')
-	}
-	return value || undefined
-}
-
 export function register(cli: any) {
-	cli.command('deploy <target>')
-		.describe('Package this sealed App as an OCI archive and ship it to an ajo-server host')
-		.option('-k, --key', 'SSH identity file for the host')
-		.option('--token', 'Plaintext App-scoped bearer token file for an HTTPS admin origin', '')
-		.option('--resume', 'Observe this deployment ID with --token; do not build or submit', '')
-		.option('-n, --name', 'App name (default: package.json name)')
-		.action(async (target: string, opts: DeployOptions) => {
-			try {
-				await deploy(target, { ...opts, token: text('--token', opts.token), resume: text('--resume', opts.resume) })
-			} catch (error) {
-				console.error(`\x1b[31m✗\x1b[0m ${error instanceof Error ? error.message : error}`)
-				process.exitCode = 1
-			}
-		})
+	cli.command('deploy', {
+		describe: 'Build, seal and deploy this App to the host in package.json#kit.host',
+		options: {
+			resume: { type: 'string', describe: 'Observe this token deployment ID; build and send nothing' },
+		},
+		action: ({ options, report }: { options: { resume?: string }; report: Report }) => deploy(options.resume, report),
+	})
 }

@@ -65,9 +65,11 @@ matches the recorded SHA-256, and the manifest records it as `admin_sha256`.
 
 ### Deployment plugin
 
-In [ajo-kit-server](../packages/ajo-kit-server), `src/commands.ts` owns CLI
-planning and branch selection, `src/upload.ts` the HTTPS upload and receipt
-flow, and `deploy.sh` the SSH transport. The host's `src/guest/app-deploy.sh`
+In [ajo-kit-server](../packages/ajo-kit-server), `src/commands.ts` owns the
+command: the App and host names, the host's credential directory, branch
+selection, the build through kit and the outcome and its codes. `src/image.ts`
+writes the OCI archive, `src/upload.ts` owns the HTTPS upload and receipt flow,
+and `deploy.sh` the SSH transport. The host's `src/guest/app-deploy.sh`
 and `src/guest/app-launch.sh` own replacement, readiness and runtime hardening;
 the client does not duplicate their runtime flags.
 

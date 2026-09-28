@@ -1,48 +1,56 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { EventEmitter } from 'node:events'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import * as childProcess from 'node:child_process'
-import * as upload from '../src/upload.ts'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { PassThrough } from 'node:stream'
 import { fileURLToPath } from 'node:url'
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import { appName, currentBranch, deploy, environmentOf, register, script } from '../src/commands.ts'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import * as upload from '../src/upload.ts'
+import { currentBranch, environmentOf, project, register, script } from '../src/commands.ts'
 import { archive } from '../src/image.ts'
 
 vi.mock('node:child_process', async importOriginal => {
 	const original = await importOriginal<typeof import('node:child_process')>()
-	return { ...original, spawnSync: vi.fn(original.spawnSync) }
+	return { ...original, spawn: vi.fn() }
 })
 vi.mock('../src/upload.ts', { spy: true })
 
-describe('register', () => {
-	it('wires both identity transports and observation with the deploy command', () => {
-		const usages: string[] = []
-		const flags: string[] = []
-		const defaults: Record<string, unknown> = {}
-		let action: unknown
-		const cli = {
-			command(usage: string) { usages.push(usage); return cli },
-			describe() { return cli },
-			option(flag: string, _description: string, value?: unknown) { flags.push(flag); defaults[flag] = value; return cli },
-			action(fn: unknown) { action = fn; return cli },
-		}
-		register(cli)
-		expect(usages).toEqual(['deploy <target>'])
-		expect(flags.join(' ')).toContain('--key')
-		expect(flags.join(' ')).toContain('--name')
-		expect(flags.join(' ')).toContain('--token')
-		expect(flags.join(' ')).toContain('--resume')
-		// Empty-string defaults make sade keep numeric-looking IDs as exact text.
-		expect(defaults['--token']).toBe('')
-		expect(defaults['--resume']).toBe('')
-		expect(typeof action).toBe('function')
-	})
-})
+const git = (dir: string, ...args: string[]) => {
+	const result = childProcess.spawnSync('git', args, { cwd: dir, encoding: 'utf8' })
+	if (result.status !== 0) throw new Error(result.stderr)
+}
 
-/** A sealed App with its engine, as kit build leaves it; the working directory for deploy. */
-function sealed() {
-	const dir = mkdtempSync(join(tmpdir(), 'ajo-command-'))
+/** A child process that prints these lines, then closes with this status. */
+function child(stdout: string[], stderr: string[] = [], status = 0) {
+	const process = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() })
+	const ended = Promise.all([process.stdout, process.stderr].map(stream => new Promise(done => stream.once('end', done))))
+	setImmediate(() => {
+		process.stdout.end(stdout.map(line => line + '\n').join(''))
+		process.stderr.end(stderr.map(line => line + '\n').join(''))
+	})
+	ended.then(() => setImmediate(() => process.emit('close', status)))
+	return process
+}
+/** kit build --json; its stderr is inherited, so nothing reads it here. */
+const built = (document: object = { ok: true, result: { staged: '.ajo', sealed: true, artifact: 'dist/ajo' }, next: null }) => {
+	const process = child([JSON.stringify(document)])
+	process.stderr.resume()
+	return process
+}
+
+let root: string
+let dir: string
+let hosts: string
+let reports: string[]
+
+beforeEach(() => {
+	root = mkdtempSync(join(tmpdir(), 'ajo-command-'))
+	dir = join(root, 'blog')
+	hosts = join(root, 'config', 'ajo', 'hosts')
+	reports = []
 	const files: Record<string, string> = {
+		'package.json': JSON.stringify({ name: '@acme/blog', kit: { host: 'gp.test' } }),
 		'node_modules/ajo-engine/bin/ajo-engine': 'engine',
 		'node_modules/ajo-engine/LICENSE': 'license',
 		'node_modules/ajo-engine/THIRD_PARTY.md': 'third party',
@@ -53,73 +61,78 @@ function sealed() {
 		mkdirSync(dirname(join(dir, path)), { recursive: true })
 		writeFileSync(join(dir, path), text)
 	}
+	git(dir, 'init', '-q', '-b', 'main')
+	mkdirSync(join(hosts, 'gp.test'), { recursive: true })
 	vi.spyOn(process, 'cwd').mockReturnValue(dir)
-	return dir
+	vi.stubEnv('XDG_CONFIG_HOME', join(root, 'config'))
+})
+afterEach(() => {
+	vi.restoreAllMocks()
+	vi.unstubAllEnvs()
+	vi.mocked(childProcess.spawn).mockReset()
+	vi.mocked(upload.uploader).mockReset()
+	rmSync(root, { recursive: true, force: true })
+})
+
+/** Runs `kit deploy` as the kit runner does: through the registered action. */
+async function deploy(options: { resume?: string } = {}) {
+	const commands: Record<string, any> = {}
+	register({ command: (usage: string, command: unknown) => { commands[usage] = command } })
+	return commands.deploy.action({ args: [], options, report: (line: string) => reports.push(line) })
 }
 
-describe('SSH deploy', () => {
-	let dir: string | undefined
-	afterEach(() => {
-		vi.restoreAllMocks(); vi.mocked(childProcess.spawnSync).mockReset()
-		if (dir) rmSync(dir, { recursive: true, force: true })
-		dir = undefined
-	})
+/** Records SSH access for gp.test: a forwarded loopback port and a key outside the project. */
+function access(ssh: object = {}) {
+	const identity = join(root, 'id_ed25519')
+	writeFileSync(identity, 'key', { mode: 0o600 })
+	writeFileSync(join(hosts, 'gp.test', 'host.json'), JSON.stringify({ provider: 'local', ssh: { address: '127.0.0.1', port: 2222, identity, ...ssh } }), { mode: 0o600 })
+	writeFileSync(join(hosts, 'gp.test', 'known_hosts'), '[127.0.0.1]:2222 ssh-ed25519 AAAA\n', { mode: 0o644 })
+	return identity
+}
 
-	it.runIf(process.platform !== 'win32').each([['main', 'blog'], ['staging', 'staging.blog'], ['fix-nav', 'e3a2f6.blog']])(
-		'on branch %s packages the sealed App in Node and hands the archive and unit %s to deploy.sh', async (branch, unit) => {
-			dir = sealed()
-			const archives: Buffer[] = []
-			vi.mocked(childProcess.spawnSync).mockImplementation(((cmd: string, args: string[]) => {
-				if (cmd === 'sh') {
-					expect(statSync(args[1]).mode & 0o777).toBe(0o600)
-					archives.push(readFileSync(args[1]))
-				}
-				return { pid: 0, output: [], stdout: branch + '\n', stderr: '', status: 0, signal: null }
-			}) as any)
-			vi.spyOn(console, 'log').mockImplementation(() => {})
-			await deploy('ajo-ops@host.example', { key: '/keys/id', name: 'blog' })
-			const calls = vi.mocked(childProcess.spawnSync).mock.calls
-			expect(calls.map(call => call[0])).toEqual(['git', 'sh'])
-			const file = calls[1][1]![1]
-			expect(file.replaceAll('\\', '/')).toMatch(/\/ajo-deploy-[^/]+\/blog\.oci$/)
-			expect(calls[1][1]).toEqual([script, file, '/keys/id', 'ajo-ops@host.example', unit])
-			expect(archives).toEqual([archive(dir)])
-			expect(existsSync(dirname(file))).toBe(false)
-		})
+/** Answers kit build, then deploy.sh with these lines; returns what deploy.sh received. */
+function host(stdout: string[], stderr: string[] = [], status = 0) {
+	const sent: { args: string[]; mode: number; bytes: Buffer }[] = []
+	vi.mocked(childProcess.spawn).mockImplementation(((command: string, args: string[]) => {
+		if (command === process.execPath) return built()
+		sent.push({ args, mode: statSync(args[1]).mode & 0o777, bytes: readFileSync(args[1]) })
+		return child(stdout, stderr, status)
+	}) as any)
+	return sent
+}
 
-	it('resolves deploy.sh from the package root', () => {
-		expect(script.replaceAll('\\', '/')).toMatch(/ajo-kit-server\/deploy\.sh$/)
-	})
+function token(app = 'blog') {
+	const file = join(hosts, 'gp.test', 'tokens', app)
+	mkdirSync(dirname(file), { recursive: true })
+	writeFileSync(file, 'synthetic-command-token-private', { mode: 0o600 })
+	return file
+}
 
-	it.runIf(process.platform !== 'win32')('reports a failing deploy.sh and removes the archive', async () => {
-		dir = sealed()
-		vi.mocked(childProcess.spawnSync).mockImplementation(((cmd: string) =>
-			({ pid: 0, output: [], stdout: 'main\n', stderr: '', status: cmd === 'sh' ? 1 : 0, signal: null })) as any)
-		vi.spyOn(console, 'log').mockImplementation(() => {})
-		await expect(deploy('ajo-ops@host', { key: '/keys/id', name: 'blog' })).rejects.toThrow(/deploy blog to ajo-ops@host failed with status 1/)
-		expect(existsSync(dirname(vi.mocked(childProcess.spawnSync).mock.calls[1][1]![1]))).toBe(false)
-	})
-
-	it.runIf(process.platform !== 'win32')('refuses an unsealed App before any transport', async () => {
-		dir = sealed()
-		rmSync(join(dir, 'dist'), { recursive: true })
-		vi.mocked(childProcess.spawnSync).mockReturnValue({ pid: 0, output: [], stdout: 'main\n', stderr: '', status: 0, signal: null })
-		vi.spyOn(console, 'log').mockImplementation(() => {})
-		await expect(deploy('ajo-ops@host', { key: '/keys/id', name: 'blog' })).rejects.toThrow(/kit build/)
-		expect(vi.mocked(childProcess.spawnSync).mock.calls.map(call => call[0])).toEqual(['git'])
+describe('register', () => {
+	it('adds one deploy command whose only option is --resume, a string', () => {
+		const commands: Record<string, any> = {}
+		register({ command: (usage: string, command: unknown) => { commands[usage] = command } })
+		expect(Object.keys(commands)).toEqual(['deploy'])
+		expect(commands.deploy.options).toEqual({ resume: { type: 'string', describe: expect.any(String) } })
+		expect(typeof commands.deploy.action).toBe('function')
 	})
 })
 
-describe('deploy', () => {
-	const posix = process.platform === 'win32' ? it.skip : it
-
-	posix('requires an SSH identity, naming the flag', async () => {
-		await expect(deploy('ajo-ops@host', {})).rejects.toThrow(/--key/)
+describe('project', () => {
+	it('drops the npm scope from the App name and reads kit.host', () => {
+		expect(project()).toEqual({ app: 'blog', host: 'gp.test' })
 	})
-
-	posix.each(['Bad Name', '1app', 'app-', 'a'.repeat(33), 'app.demo'])('rejects App name %j before any step, naming it', async name => {
-		await expect(deploy('ajo-ops@host', { key: '/keys/id', name })).rejects.toThrow(name)
-		expect(vi.mocked(childProcess.spawnSync)).not.toHaveBeenCalled()
+	it.each(['Bad Name', '1app', 'app-', 'a'.repeat(33), 'app.demo', '@acme/'])('refuses App name %j with name_invalid', name => {
+		writeFileSync(join(dir, 'package.json'), JSON.stringify({ name, kit: { host: 'gp.test' } }))
+		expect(() => project()).toThrow(expect.objectContaining({ code: 'name_invalid', next: expect.stringContaining('package.json#name') }))
+	})
+	it('names the JSON to add when kit.host is absent', () => {
+		writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'blog' }))
+		expect(() => project()).toThrow(expect.objectContaining({ code: 'host_unknown', next: expect.stringContaining('"kit": { "host": "apps.example.com" }') }))
+	})
+	it.each(['../gp.test', 'GP.test', 'localhost', 'gp.test/', 'gp..test', '-gp.test', 'gp.test ', 1])('refuses kit.host %j, which also names a directory', host => {
+		writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'blog', kit: { host } }))
+		expect(() => project()).toThrow(expect.objectContaining({ code: 'host_unknown' }))
 	})
 })
 
@@ -143,11 +156,6 @@ describe('environmentOf', () => {
 		expect(environmentOf('fix-nav')).toBe('e3a2f6')
 	})
 
-	it('the same branch always lands on the same preview', () => {
-		expect(environmentOf('feature/login')).toBe(environmentOf('feature/login'))
-		expect(environmentOf('feature/login')).not.toBe(environmentOf('fix-nav'))
-	})
-
 	// The hash label always fits the segment grammar deploy.sh enforces.
 	it('the label is six lowercase hex characters', () => {
 		expect(environmentOf('AnY/wEiRd branch~name!')).toMatch(/^[0-9a-f]{6}$/)
@@ -159,126 +167,220 @@ describe('currentBranch', () => {
 		expect(currentBranch(fileURLToPath(new URL('..', import.meta.url)))).toMatch(/^[^\s]+$/)
 	})
 
-	it('outside a repository, says the environment cannot be derived', () => {
-		const dir = mkdtempSync(join(tmpdir(), 'ajo-nogit-'))
+	it('reads the branch before the first commit', () => {
+		expect(currentBranch(dir)).toBe('main')
+	})
+
+	it('refuses a detached HEAD and a directory outside Git with branch_unknown', () => {
+		git(dir, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'first')
+		git(dir, 'checkout', '-q', '--detach')
+		expect(() => currentBranch(dir)).toThrow(expect.objectContaining({ code: 'branch_unknown', message: expect.stringMatching(/detached/) }))
+		const outside = mkdtempSync(join(tmpdir(), 'ajo-nogit-'))
 		try {
-			expect(() => currentBranch(dir)).toThrow(/derives the environment/)
-		} finally {
-			rmSync(dir, { recursive: true, force: true })
-		}
+			expect(() => currentBranch(outside)).toThrow(expect.objectContaining({ code: 'branch_unknown', next: 'git init -b main' }))
+		} finally { rmSync(outside, { recursive: true, force: true }) }
 	})
 })
 
-describe('appName', () => {
-	it('reads the name of this package from its own directory', () => {
-		expect(appName(fileURLToPath(new URL('..', import.meta.url)))).toBe('ajo-kit-server')
-	})
-})
+describe('SSH deploy', () => {
+	it.each([['main', 'blog', 'production'], ['staging', 'staging.blog', 'staging'], ['fix-nav', 'e3a2f6.blog', 'preview']])(
+		'on branch %s builds with kit, sends the Node-written archive of %s with the host key file and port, and prints the URL', async (branch, unit, environment) => {
+			const identity = access()
+			git(dir, 'symbolic-ref', 'HEAD', 'refs/heads/' + branch)
+			const sent = host(['[ajo] target ajo-ops@127.0.0.1', '[ajo] deploying ' + unit, `app-deploy: url https://${unit}.gp.test`, 'app-deploy: https ready', 'app-deploy: succeeded ready v100'])
+			const outcome = await deploy()
 
+			const [build] = vi.mocked(childProcess.spawn).mock.calls
+			expect(build[1]).toEqual([...process.execArgv, process.argv[1], 'build', '--json'])
+			expect(build[2]).toMatchObject({ stdio: ['ignore', 'pipe', 'inherit'] })
+			const file = sent[0].args[1]
+			expect(sent[0].args).toEqual([script, file, identity, 'ajo-ops@127.0.0.1', unit, '--known-hosts', join(hosts, 'gp.test', 'known_hosts'), '--port', '2222'])
+			expect(sent[0].mode).toBe(0o600)
+			expect(sent[0].bytes.equals(archive(dir))).toBe(true)
+			expect(existsSync(dirname(file))).toBe(false)
+			expect(outcome.result).toEqual({ app: 'blog', unit, environment, url: `https://${unit}.gp.test`, https: 'ready', version: 'v100', id: null })
+			expect(reports).toContain('○ deploying ' + unit)
+			expect(reports.at(-1)).toBe(`✓ blog is live: https://${unit}.gp.test`)
+			expect(reports.join('\n')).not.toMatch(/→|\x1b/)
+		})
 
-describe('token command', () => {
-	let fixture: string | undefined
-	afterEach(() => {
-		vi.restoreAllMocks()
-		vi.mocked(childProcess.spawnSync).mockReset()
-		vi.mocked(upload.uploader).mockReset()
-		if (fixture) rmSync(fixture, { recursive: true, force: true })
-		fixture = undefined
-	})
-	function setup() {
-		fixture = sealed()
-		const token = join(fixture, 'credential')
-		writeFileSync(token, 'synthetic-command-token-private', { mode: 0o600 })
-		vi.mocked(childProcess.spawnSync).mockReturnValue({ pid: 0, output: [], stdout: 'staging\n', stderr: '', status: 0, signal: null })
-		vi.spyOn(console, 'log').mockImplementation(() => {})
-		const remote = { send: vi.fn().mockResolvedValue({ state: 'succeeded' }), resume: vi.fn().mockResolvedValue({ state: 'succeeded' }) }
-		const connect = vi.mocked(upload.uploader).mockReturnValue(remote)
-		return { token, remote, connect }
-	}
-	it('rejects mutually exclusive identities and resume without a token before any work', async () => {
-		await expect(deploy('https://panel.test', { key: 'key', token: 'token' })).rejects.toThrow(/mutually exclusive/)
-		await expect(deploy('ajo-ops@host', { key: 'key', resume: 'ab'.repeat(16) })).rejects.toThrow(/requires --token/)
-		expect(vi.mocked(childProcess.spawnSync)).not.toHaveBeenCalled()
+	it('passes a pending certificate through as a success with a next step', async () => {
+		access()
+		host(['app-deploy: url https://blog.gp.test', 'app-deploy: https pending name_unreachable', 'app-deploy: succeeded ready v2'])
+		const outcome = await deploy()
+		expect(outcome.result).toMatchObject({ https: 'pending name_unreachable' })
+		expect(outcome.next).toMatch(/15 minutes/)
+		expect(reports.at(-1)).toBe('✓ blog is live: https://blog.gp.test (HTTPS pending name_unreachable)')
 	})
 
-	async function action(options: Record<string, unknown>, args: string[]) {
-		let handler!: (target: string, options: Record<string, unknown>) => Promise<void>
-		const cli = {
-			command() { return cli }, describe() { return cli }, option() { return cli },
-			action(fn: typeof handler) { handler = fn; return cli },
-		}
-		register(cli)
-		const previousArgs = process.argv
-		const previousExit = process.exitCode
-		process.argv = ['node', 'kit', 'deploy', 'https://panel.test', ...args]
-		process.exitCode = undefined
-		const error = vi.spyOn(console, 'error').mockImplementation(() => {})
-		try {
-			await handler('https://panel.test', { name: 'demo', ...options })
-			return { status: process.exitCode, errors: error.mock.calls }
-		} finally { process.argv = previousArgs; process.exitCode = previousExit }
-	}
-	// sade hands over what mri parsed: string defaults keep the raw text, a
-	// repeated flag is an array, a bare one is '' and a negated one is false.
-	it.each(['01234567890123456789012345678901', '123456789012345678901234567890e0'])('passes numeric-looking resume ID %s and token path 0 through exactly', async id => {
-		const { connect, remote } = setup()
-		const result = await action({ token: '0', resume: id }, ['--token=0', '--resume', id])
-		expect(result.status).toBeUndefined()
-		expect(connect).toHaveBeenCalledWith('https://panel.test', '0', 'staging.demo')
-		expect(remote.resume).toHaveBeenCalledWith(id)
-		expect(remote.send).not.toHaveBeenCalled()
+	it('names the missing secrets and where to set them on env_missing', async () => {
+		access()
+		host(['app-deploy: missing MAIL_URL MAIL_TOKEN', 'app-deploy: refused env_missing v3'], [], 1)
+		await expect(deploy()).rejects.toMatchObject({
+			code: 'env_missing', message: 'The host has no MAIL_URL, MAIL_TOKEN for blog',
+			next: 'Set them at https://gp.test/apps/blog/settings/secrets, then pnpm kit deploy',
+		})
 	})
+
+	it('passes a failed replacement and the candidate log through', async () => {
+		access()
+		host(['app-deploy: failed previous_restored v4'], ['app-deploy: cause [ajo] [error] boom'], 1)
+		await expect(deploy()).rejects.toMatchObject({ code: 'deploy_failed', message: expect.stringContaining('previous_restored') })
+		expect(reports).toContain('app-deploy: cause [ajo] [error] boom')
+	})
+
 	it.each([
-		[{ token: ['first', 'second'], resume: 'ab'.repeat(16) }, ['--token', 'first', '--token', 'second', '--resume', 'ab'.repeat(16)]],
-		[{ token: '', resume: 'ab'.repeat(16) }, ['--token', '--resume', 'ab'.repeat(16)]],
-		[{ token: '', resume: 'ab'.repeat(16) }, ['--token=', '--resume', 'ab'.repeat(16)]],
-		[{ token: false, resume: 'ab'.repeat(16) }, ['--no-token', '--resume', 'ab'.repeat(16)]],
-		[{ token: 'credential', resume: '' }, ['--token', 'credential', '--resume']],
-		[{ token: 'credential', resume: ['first', 'second'] }, ['--token', 'credential', '--resume', 'first', '--resume', 'second']],
-	])('refuses bare, negated or repeated opaque options %j before any build or HTTP', async (options, args) => {
-		const { remote, connect } = setup()
-		const result = await action(options, args)
-		expect(result.status).toBe(1)
-		expect(result.errors.join(' ')).toMatch(/requires one explicit value/)
-		expect(connect).not.toHaveBeenCalled()
-		expect(remote.send).not.toHaveBeenCalled()
-		expect(vi.mocked(childProcess.spawnSync)).not.toHaveBeenCalled()
+		[['Host key verification failed.'], [], 'host_key_untrusted'],
+		[['ajo-ops@127.0.0.1: Permission denied (publickey).'], [], 'credential_rejected'],
+		[['[ajo] [error] ajo-ops@127.0.0.1 refused the deploy: SSH failed or the storage reserve is too low'], [], 'host_unreachable'],
+		[[], ['[ajo] deploying blog'], 'deploy_unconfirmed'],
+	])('reads SSH stderr %j with stdout %j as %s', async (stderr, stdout, code) => {
+		access()
+		host(stdout, stderr, 255)
+		await expect(deploy()).rejects.toMatchObject({ code })
 	})
-	it.each(['admin', 'host'])('rejects protected token target %s before packaging or HTTP', async name => {
-		const { token, connect } = setup()
-		await expect(deploy('https://panel.test', { token, name })).rejects.toThrow(/operator deployment/)
-		expect(connect).not.toHaveBeenCalled()
+
+	it.each([['known_hosts', 0o666], ['host.json', 0o640]])('refuses a %s mode %o before building', async (name, mode) => {
+		access()
+		chmodSync(join(hosts, 'gp.test', name), mode)
+		await expect(deploy()).rejects.toMatchObject({ code: 'credential_missing', next: expect.stringMatching(/^chmod 6[04][04] /) })
+		expect(childProcess.spawn).not.toHaveBeenCalled()
 	})
-	it('sends the Node-written archive and never passes the token file or its content to a child', async () => {
-		const { token, remote, connect } = setup()
-		const sent: Buffer[] = []
-		remote.send.mockImplementation(async (file: string) => { sent.push(readFileSync(file)); return { state: 'succeeded' } })
-		await deploy('https://panel.test', { token, name: 'demo' })
-		expect(connect).toHaveBeenCalledWith('https://panel.test', token, 'staging.demo')
-		expect(sent).toEqual([archive(fixture)])
-		expect(existsSync(remote.send.mock.calls[0][0])).toBe(false)
-		expect(vi.mocked(childProcess.spawnSync).mock.calls.map(call => call[0])).toEqual(['git'])
-		expect(JSON.stringify(vi.mocked(childProcess.spawnSync).mock.calls)).not.toContain(token)
-		expect(JSON.stringify(vi.mocked(console.log).mock.calls)).not.toContain(token)
-		expect(JSON.stringify(vi.mocked(console.log).mock.calls)).not.toContain('synthetic-command-token-private')
+
+	it('refuses SSH access without a recorded host key before building', async () => {
+		access()
+		rmSync(join(hosts, 'gp.test', 'known_hosts'))
+		await expect(deploy()).rejects.toMatchObject({ code: 'host_key_untrusted' })
+		expect(childProcess.spawn).not.toHaveBeenCalled()
 	})
-	it('resume observes the branch target without packaging', async () => {
-		const { token, remote, connect } = setup()
-		rmSync(join(fixture!, 'dist'), { recursive: true })
-		const id = 'ab'.repeat(16)
-		await deploy('https://panel.test', { token, name: 'demo', resume: id })
-		expect(connect).toHaveBeenCalledWith('https://panel.test', token, 'staging.demo')
-		expect(remote.resume).toHaveBeenCalledWith(id)
-		expect(remote.send).not.toHaveBeenCalled()
+
+	it('refuses a host.json that is not an object with host_unknown', async () => {
+		access()
+		writeFileSync(join(hosts, 'gp.test', 'host.json'), '[]')
+		await expect(deploy()).rejects.toMatchObject({ code: 'host_unknown' })
 	})
-	it('does not impose the SSH POSIX restriction on token deployment under Windows', async () => {
-		const { token, remote } = setup()
+
+	it.each([{ port: 0 }, { port: '22' }, { address: '-oproxycommand=id' }, { address: '::1' }, { identity: 'id_ed25519' }, { user: 'root' }])(
+		'refuses host.json SSH access %j with host_unknown before building', async ssh => {
+			access(ssh)
+			await expect(deploy()).rejects.toMatchObject({ code: 'host_unknown' })
+			expect(childProcess.spawn).not.toHaveBeenCalled()
+		})
+
+	it('refuses an SSH identity inside dist/ajo, also through a link, before building', async () => {
+		const inside = join(dir, 'dist', 'ajo', 'id_ed25519')
+		writeFileSync(inside, 'key', { mode: 0o600 })
+		access({ identity: inside })
+		await expect(deploy()).rejects.toMatchObject({ code: 'credential_missing', message: expect.stringContaining('dist/ajo') })
+		symlinkSync(inside, join(root, 'linked'))
+		access({ identity: join(root, 'linked') })
+		await expect(deploy()).rejects.toMatchObject({ code: 'credential_missing', message: expect.stringContaining('dist/ajo') })
+		expect(childProcess.spawn).not.toHaveBeenCalled()
+	})
+
+	it('stops on a kit build failure with its own code and next step', async () => {
+		access()
+		vi.mocked(childProcess.spawn).mockImplementation((() => built({ ok: false, error: { code: 'build_failed', message: 'closed graph' }, next: 'Fix it' })) as any)
+		await expect(deploy()).rejects.toMatchObject({ code: 'build_failed', message: 'closed graph', next: 'Fix it' })
+		vi.mocked(childProcess.spawn).mockImplementation((() => built({ ok: true, result: { staged: '.ajo', sealed: false }, next: 'install the pair' })) as any)
+		await expect(deploy()).rejects.toMatchObject({ code: 'seal_failed', next: 'install the pair' })
+		expect(vi.mocked(childProcess.spawn).mock.calls.every(([command]) => command === process.execPath)).toBe(true)
+	})
+
+	it('refuses to seal off Linux x64 with platform_unsupported', async () => {
+		access()
 		const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
-		Object.defineProperty(process, 'platform', { ...platform, value: 'win32' })
+		Object.defineProperty(process, 'platform', { ...platform, value: 'darwin' })
 		try {
-			await deploy('https://panel.test', { token, name: 'demo' })
-			expect(remote.send).toHaveBeenCalledOnce()
-			await expect(deploy('ajo-ops@host', { key: 'key', name: 'demo' })).rejects.toThrow(/WSL/)
+			await expect(deploy()).rejects.toMatchObject({ code: 'platform_unsupported' })
 		} finally { Object.defineProperty(process, 'platform', platform) }
+		expect(childProcess.spawn).not.toHaveBeenCalled()
+	})
+})
+
+describe('token deploy', () => {
+	const success = { id: 'ab'.repeat(16), state: 'succeeded', detail: 'ready', version: 'v7', url: 'https://blog.gp.test', https: 'ready' }
+	function remote() {
+		const transport = { send: vi.fn().mockResolvedValue(success), resume: vi.fn().mockResolvedValue(success) }
+		vi.mocked(upload.uploader).mockReturnValue(transport as any)
+		vi.mocked(childProcess.spawn).mockImplementation((() => built()) as any)
+		return transport
+	}
+
+	it('sends the Node-written archive only to https://<host> and never hands the token to a child', async () => {
+		const file = token()
+		const transport = remote()
+		const sent: Buffer[] = []
+		transport.send.mockImplementation(async (path: string) => { sent.push(readFileSync(path)); return success })
+		const outcome = await deploy()
+		expect(upload.uploader).toHaveBeenCalledWith('https://gp.test', file, 'blog', { report: expect.any(Function) })
+		expect(sent).toHaveLength(1)
+		expect(sent[0].equals(archive(dir))).toBe(true)
+		expect(outcome.result).toMatchObject({ url: 'https://blog.gp.test', id: 'ab'.repeat(16) })
+		const children = JSON.stringify(vi.mocked(childProcess.spawn).mock.calls)
+		expect(children).not.toContain(file)
+		expect(children).not.toContain('synthetic-command-token-private')
+		expect(reports.join(' ')).not.toContain('synthetic-command-token-private')
+	})
+
+	it('uses the SSH access when both are recorded', async () => {
+		token()
+		access()
+		host(['app-deploy: url https://blog.gp.test', 'app-deploy: succeeded ready v1'])
+		await deploy()
+		expect(upload.uploader).not.toHaveBeenCalled()
+	})
+
+	it('resumes with the token even when SSH access is recorded, and builds nothing', async () => {
+		token()
+		access()
+		const transport = remote()
+		transport.resume.mockResolvedValue({ id: 'cd'.repeat(16), state: 'failed', detail: 'previous_restored', version: 'v8' })
+		await expect(deploy({ resume: 'cd'.repeat(16) })).rejects.toMatchObject({ code: 'deploy_failed', message: expect.stringContaining('cd'.repeat(16)) })
+		expect(transport.resume).toHaveBeenCalledWith('cd'.repeat(16))
+		expect(transport.send).not.toHaveBeenCalled()
+		expect(childProcess.spawn).not.toHaveBeenCalled()
+	})
+
+	it.each([
+		[new upload.Failure('The deployment request returned HTTP 403', 'credential_rejected', 'http', 403), 'credential_rejected', /account\/tokens/],
+		[new upload.Failure('unconfirmed', 'deploy_unconfirmed', 'protocol', 0, 'pnpm kit deploy --resume ' + 'ab'.repeat(16)), 'deploy_unconfirmed', /--resume a/],
+		[new upload.Failure('offline', 'host_unreachable', 'network'), 'host_unreachable', /https:\/\/gp\.test/],
+	])('gives transport failure %#, %s, its next step', async (error, code, next) => {
+		token()
+		remote().send.mockRejectedValue(error)
+		await expect(deploy()).rejects.toMatchObject({ code, next: expect.stringMatching(next) })
+	})
+
+	it('refuses a real token file others can read before building', async () => {
+		const file = token()
+		chmodSync(file, 0o644)
+		await expect(deploy()).rejects.toMatchObject({ code: 'credential_missing', next: 'chmod 600 ' + file })
+		expect(childProcess.spawn).not.toHaveBeenCalled()
+	})
+
+	it.each(['admin', 'host'])('refuses the name %s over a token', async app => {
+		writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: app, kit: { host: 'gp.test' } }))
+		token(app)
+		await expect(deploy()).rejects.toMatchObject({ code: 'name_invalid' })
+		expect(upload.uploader).not.toHaveBeenCalled()
+	})
+})
+
+describe('credential store', () => {
+	it('names the token file to create when the host has no record', async () => {
+		rmSync(join(hosts, 'gp.test'), { recursive: true })
+		await expect(deploy()).rejects.toMatchObject({ code: 'host_unknown', next: expect.stringContaining(join(hosts, 'gp.test', 'tokens', 'blog')) })
+	})
+
+	it('says credential_missing for a host record without SSH access or token', async () => {
+		writeFileSync(join(hosts, 'gp.test', 'host.json'), JSON.stringify({ provider: 'local' }), { mode: 0o600 })
+		await expect(deploy()).rejects.toMatchObject({ code: 'credential_missing', next: expect.stringContaining('https://gp.test/account/tokens') })
+	})
+
+	it('ignores a relative XDG_CONFIG_HOME and uses ~/.config', async () => {
+		vi.stubEnv('XDG_CONFIG_HOME', 'config')
+		vi.stubEnv('HOME', join(root, 'home'))
+		await expect(deploy()).rejects.toMatchObject({ code: 'host_unknown', message: expect.stringContaining(join(root, 'home', '.config', 'ajo', 'hosts', 'gp.test')) })
 	})
 })

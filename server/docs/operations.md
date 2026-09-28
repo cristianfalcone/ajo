@@ -80,7 +80,7 @@ again. The install needs the host's import storage reserve, which an unresized
 2 GiB image root does not have.
 
 Other Apps are packaged by kit deploy, as the
-[deployment plugin](../packages/ajo-kit-server/README.md#prepare-the-app-image)
+[deployment plugin](../packages/ajo-kit-server/README.md#the-app-image)
 describes.
 
 ## Configure the admin

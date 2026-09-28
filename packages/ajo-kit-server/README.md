@@ -6,57 +6,117 @@ HostImage, the admin App, the engine or the compiler.
 
 ## Install in an App
 
-Use `ajo-kit` 0.4.0 or a later 0.4 release and install `ajo-kit-server` as a
-devDependency in the App that will run the command:
+Install `ajo-kit-server` as a devDependency of the App, next to an `ajo-kit`
+its peer range allows, and the engine pair as exact optional dependencies:
 
 ~~~sh
-pnpm add ajo@0.2.0 ajo-kit@0.4.0
-pnpm add -D ajo-kit-server@0.2.0
-pnpm exec kit deploy --help
+pnpm add -D ajo-kit-server
+pnpm add --save-optional --save-exact ajo-engine ajo-engine-compiler
 ~~~
 
-Run these commands from the App root, where `package.json` and the installed
-plugin's `node_modules` entry live. The App must already
-consume `ajo` and `ajo-kit`, with Vite available for kit's CLI. Include
-devDependencies when installing the build environment. No plugin configuration
-is needed: kit discovers it from the App's installed packages.
+Run `pnpm kit deploy` from the App root, where `package.json` and the installed
+plugin's `node_modules` entry live. No plugin configuration is needed: kit
+discovers it from the App's installed packages.
 
 The plugin's `kit.engine` metadata declares the optional `AJO_ORIGINS_FILE`
 environment variable, which makes kit build pass the engine's file reader to
 the origin check, and adds the `/ajo/origin` filesystem root to the App's
 compiler descriptor. The host mounts a read-only directory there for every
 App, including Apps without custom domains. This supplies current request
-origins without changing the App's canonical `APP_URL`. Rebuild the App after
-updating the plugin and use a host release that provides this mount. Running
-that artifact directly on the engine requires providing the same directory
-mount; ordinary `kit dev` does not.
+origins without changing the App's canonical `APP_URL`. Use a host release
+that provides this mount. Running the artifact directly on the engine requires
+providing the same directory mount; ordinary `kit dev` does not.
 
-Use Node 22.18 or newer and Git with a named branch.
+## Deploy
 
-~~~sh
-pnpm exec kit deploy https://panel.example.com --token /path/to/deployment-token
-pnpm exec kit deploy ajo-ops@panel.example.com --key /path/to/ssh-key
+Name the host in the App's `package.json`; the App name is `package.json#name`
+without its npm scope (`@acme/blog` deploys `blog`):
+
+~~~json
+{ "name": "blog", "kit": { "host": "apps.example.com" } }
 ~~~
 
-Both modes package the sealed App as an OCI archive in Node. Choose one
-credential: an App-scoped token for the admin HTTPS API, or an SSH identity for
-the bundled `deploy.sh`. Token mode needs only Node. SSH mode also needs SSH and
-a POSIX shell; Windows users run SSH deployment from a Linux environment.
-
-## Prepare the App image
-
-`kit deploy` does not run `kit build` or compile the App. On a Linux x64 build
-host, install the engine and compiler as one exact-pinned pair, commit the
-lockfile from that installation, and build the production artifact:
-
 ~~~sh
-pnpm add -D --save-exact ajo-engine@0.2.0 ajo-engine-compiler@0.2.0
-pnpm exec kit build --compiler "$PWD/node_modules/.bin/ajo-engine-compiler"
+pnpm kit deploy
 ~~~
 
-The compiler writes `dist/ajo` and creates its parent directory on the first
-run. `kit deploy` then writes the image itself, with no Podman or
-Containerfile: a `FROM scratch` image with one layer that holds
+One command builds and seals the App through `kit build`, writes its OCI
+archive, sends it to the host and waits for the host's outcome:
+
+~~~
+○ Branch main: production (blog)
+○ Build and seal
+○ Package blog
+○ Send to apps.example.com
+✓ blog is live: https://blog.apps.example.com
+~~~
+
+Sealing needs Linux x64, where `ajo-engine-compiler` runs; elsewhere the
+command stops with `platform_unsupported`. Use Node 22.18 or newer and Git with
+a named branch; a repository without commits works.
+
+The output follows kit's contract: progress on stderr and, with `--json`, one
+document on stdout. A success returns
+`{ app, unit, environment, url, https, version, id }`, where `environment` is
+`production`, `staging` or `preview`, `https` is `ready`, `pending <reason>` or
+null, and `id` is the token deployment ID (null over SSH). A pending
+certificate is still a success: the App answers over HTTP until the host's
+periodic run obtains it. A failure carries one of these codes:
+
+| Code | When |
+|---|---|
+| `name_invalid` | `package.json#name` is not an App name, or `admin` or `host` over a token |
+| `host_unknown` | No valid `kit.host`, no directory for it, or an invalid `host.json` |
+| `branch_unknown` | No Git repository, or a detached HEAD |
+| `credential_missing` | No SSH access or token for the App, or a credential file with the wrong owner, mode or place |
+| `platform_unsupported` | Not Linux x64 |
+| `build_failed`, `seal_failed` | `kit build` failed or did not seal; its own code passes through |
+| `host_unreachable` | The host did not answer over SSH or HTTPS |
+| `host_key_untrusted` | The host's SSH key is not the recorded one |
+| `credential_rejected` | The host refused the SSH identity or the token |
+| `env_missing` | The host lacks a name the App requires; the next step is the App's Secrets page |
+| `deploy_refused` | The host refused the deployment; the message holds its detail |
+| `deploy_failed` | The deployment failed; `previous_restored` means the previous version runs again |
+| `deploy_unconfirmed` | The outcome is unknown; with a token, `pnpm kit deploy --resume <id>` observes it |
+
+## Credentials
+
+Credentials live outside the project, in one directory per host:
+`~/.config/ajo/hosts/<host>/`, under `$XDG_CONFIG_HOME` when it is set to an
+absolute path. The command picks the transport from what is there:
+
+| File | Holds | Mode |
+|---|---|---|
+| `host.json` | `{ "ssh": { "address", "port", "identity" } }`: the host's SSH address (a name or IPv4 address), port and the absolute path of the operator's SSH private key | 0600, yours |
+| `known_hosts` | The host's SSH key, in OpenSSH form, under that address and port (`[127.0.0.1]:2222` for a port other than 22) | yours, not writable by others |
+| `tokens/<app>` | An App-scoped deployment token, as its only line | 0600, yours |
+
+When `host.json` records SSH access, the deploy goes over SSH as `ajo-ops`,
+trusting only that `known_hosts`: an unknown or changed key stops the deploy
+with `host_key_untrusted`, and kit never writes the file. Other keys of
+`host.json` belong to the command that created the host. Otherwise the token
+file is sent, over verified HTTPS, only to `https://<host>`, the admin on the
+host's own name. A credential whose real path is inside `dist/ajo`, which the
+App image packages, is refused.
+
+Create a token in the admin's Tokens tab (`/account/tokens`) and save its
+one-time value:
+
+~~~sh
+mkdir -p ~/.config/ajo/hosts/apps.example.com/tokens
+(umask 077; cat > ~/.config/ajo/hosts/apps.example.com/tokens/blog)
+~~~
+
+The token must belong to the App and retain current `apps:deploy` permission.
+Token deployment cannot replace the admin or an App with privileged host
+mounts, and it does not change the App's secrets or grant host administration.
+
+## The App image
+
+`kit deploy` runs `kit build` with the same kit, which seals `.ajo` into
+`dist/ajo` with the project's own `ajo-engine-compiler`. It then writes the
+image itself, with no Podman or Containerfile: a `FROM scratch` image with one
+layer that holds
 
 - the engine from the App's `node_modules/ajo-engine` at `/bin/ajo-engine`,
   mode 755, and its notices (`LICENSE`, `THIRD_PARTY.md`, `licenses/`) under
@@ -97,36 +157,25 @@ replacement.
 
 ## Token deployment
 
-Create an App-scoped deployment credential in the admin's Tokens tab
-(`/account/tokens`) and store its one-time value in a private file outside the
-App's repository. `--token` takes that file's path, not the credential itself.
-On POSIX systems restrict the file to its owner, for example with
-`chmod 600 /path/to/deployment-token`. The CLI refuses group/other access on
-POSIX before packaging the App.
-
-The destination is the admin's HTTPS origin, optionally with a port, without a
-path, query, fragment or embedded credentials. Certificate verification is
-required and redirects are refused. The token must belong to the selected App
-and retain current `apps:deploy` permission. Token deployment cannot replace the
-admin or an App with privileged host mounts.
-
 The client hashes the archive, reserves an upload, sends ordered chunks and
 submits deployment. The admin refuses an archive over 128 MiB before any chunk
 is sent, and verifies the full digest before recording it; a mismatch fails with
 nothing submitted. The client prints the deployment ID before submission and reports
 success only after the host's terminal receipt confirms it. Failed readiness
-and a successful rollback still produce a deployment failure.
+and a successful rollback still produce a deployment failure. Certificate
+verification is required and redirects are refused.
 
-If observation is interrupted, use the same credential, App name and Git branch
-to resume waiting for that ID:
+If observation is interrupted, resume waiting for that ID from the same App
+and Git branch, with the same token:
 
 ~~~sh
-pnpm exec kit deploy https://panel.example.com --token /path/to/deployment-token --resume <id>
+pnpm kit deploy --resume <id>
 ~~~
 
-`--resume` observes the existing deployment receipt and can clean up its upload
-after a verified terminal result. It does not build, upload or submit another
-deployment. Observation is bounded to 15 minutes; a timeout means the result is
+`--resume` observes the existing deployment receipt with the token, also on a
+host with recorded SSH access, and can clean up its upload after a verified
+terminal result. It does not build, upload or submit another deployment.
+Observation is bounded to 15 minutes; a timeout means the result is
 unconfirmed. Keep the ID and consult it again. An intent that never reached the
 host may require operator reconciliation.
 
@@ -144,13 +193,10 @@ result. A cleanup error is reported separately from the known deployment outcome
 | staging | staging.<app> |
 | Any other named branch | Preview label derived from the branch-name hash |
 
-The App name defaults to `package.json#name`; `--name <app>` overrides it.
-Use a base name of at most 32 characters, starting with a lowercase letter,
+Use an App name of at most 32 characters, starting with a lowercase letter,
 ending with a letter or digit, and containing only lowercase letters, digits
-and dashes. Use the same base name covered by the token. A scoped npm
-package name needs an explicit simple `--name`.
-
-A detached HEAD is rejected. The derivation is printed before building.
+and dashes; a token covers the same name. A detached HEAD is rejected. The
+derivation is printed before building.
 The host's own name always serves the admin. Every other App, including the
 first one deployed, is served at `<app>.<host>`, and its staging or preview
 deployment at `<label>.<app>.<host>`.
@@ -175,11 +221,14 @@ running as USER 1000:1000.
 ## Direct helper
 
 ~~~sh
-sh deploy.sh <archive.oci> <ssh-key> <user@host> <unit> [--ops]
+sh deploy.sh <archive.oci> <ssh-key> <user@host> <unit> [--ops] [--known-hosts <file>] [--port <port>]
 ~~~
 
 The unit is the App name or an environment label and the App name joined by a
 dot, such as `staging.blog`; the host validates it. --ops grants the typed
 host-operations capability and is intended for the admin. The host refuses it
 for an environment. The generic kit deploy command does not expose --ops; use
-the helper for the internal admin deployment.
+the helper for the internal admin deployment. Without `--known-hosts`, SSH
+configuration owns trusted host keys and ports; with it, only that file (an
+absolute path of letters, digits and `._/+@-`) is trusted, with strict
+checking, and `--port` sets the port. kit deploy passes both.

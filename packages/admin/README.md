@@ -233,8 +233,8 @@ replacement, keeps the previous immutable image for rollback, checks HTTP readin
 and retains the newest three version tags. Rollback restores an image, never data
 or migrations; a failed rollback requires an operator.
 
-The [deployment plugin](../ajo-kit-server/README.md) provides `kit deploy --token`
-and receipt observation with `--resume`. The
+The [deployment plugin](../ajo-kit-server/README.md) provides `kit deploy`, by
+App token or SSH, and token receipt observation with `--resume`. The
 [roadmap](../../docs/roadmap.md#deployment-for-external-developers) owns the
 remaining acceptance.
 

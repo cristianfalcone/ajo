@@ -16,33 +16,42 @@ export interface Receipt {
 	state: typeof states[number]
 	detail: unknown
 	version: unknown
+	/** The App's address, on a success. */
+	url?: string
+	/** `ready` or `pending <reason>`, on a success. */
+	https?: unknown
 }
 
 interface Reservation { size: number; sha256: string }
 
-/** In-process test seams. Credentials are sent only by the HTTP client. */
+/** Progress lines, and in-process test seams. Credentials are sent only by the HTTP client. */
 export interface Transport {
+	report: (line: string) => void
 	fetch?: typeof globalThis.fetch
 	now?: () => number
 	sleep?: (ms: number) => Promise<void>
-	report?: (message: string) => void
 }
 
-class Failure extends Error {
+/** An expected failure: `code` is the kit runner's; `kind` and `status` drive retries. */
+export class Failure extends Error {
+	readonly code: string
 	readonly kind: 'network' | 'protocol' | 'http' | 'deadline'
 	readonly status: number
-	constructor(message: string, kind: Failure['kind'] = 'protocol', status = 0) {
+	readonly next?: string
+	constructor(message: string, code: string, kind: Failure['kind'] = 'protocol', status = 0, next?: string) {
 		super(message)
+		this.code = code
 		this.kind = kind
 		this.status = status
+		this.next = next
 	}
 }
-const invalid = () => new Failure('The server returned an invalid deployment response')
+const invalid = () => new Failure('The server returned an invalid deployment response', 'deploy_failed')
 const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value)
 const retryable = (status: number) => [408, 409, 429].includes(status) || status >= 500
 const pending = (row: Receipt) => row.state === 'submitted' || row.state === 'running'
 
-function regular(path: string, maximum: number, label: string) {
+function regular(path: string, maximum: number, label: string, code: string) {
 	let fd: number | undefined
 	try {
 		if (!lstatSync(path).isFile()) throw new Error()
@@ -52,7 +61,7 @@ function regular(path: string, maximum: number, label: string) {
 		return { fd, size: stat.size }
 	} catch {
 		if (fd !== undefined) closeSync(fd)
-		throw new Failure(label)
+		throw new Failure(label, code)
 	}
 }
 function read(fd: number, bytes: Buffer, offset: number) {
@@ -63,16 +72,19 @@ function read(fd: number, bytes: Buffer, offset: number) {
 			if (!length) throw new Error()
 			count += length
 		}
-	} catch { throw new Failure('Cannot read the deployment file') }
+	} catch { throw new Failure('Cannot read the deployment file', 'deploy_failed') }
 }
 function tokenFile(path: string) {
-	const { fd, size } = regular(path, 4096, 'The token file must be a regular file of at most 4096 bytes')
+	const { fd, size } = regular(path, 4096, 'The token file ' + path + ' must be a regular file of at most 4096 bytes', 'credential_missing')
 	try {
-		if (process.platform !== 'win32' && (fstatSync(fd).mode & 0o077) !== 0) throw new Failure('The token file must be private; remove group and other permissions')
+		const stat = fstatSync(fd)
+		if (process.platform !== 'win32' && (stat.uid !== process.getuid!() || (stat.mode & 0o077) !== 0)) {
+			throw new Failure('The token file ' + path + ' must be yours and private', 'credential_missing', 'protocol', 0, 'chmod 600 ' + path)
+		}
 		const bytes = Buffer.alloc(size)
 		read(fd, bytes, 0)
 		const token = bytes.toString('utf8').replace(/\r?\n$/, '')
-		if (!/^[\x21-\x7e]{16,4096}$/.test(token)) throw new Failure('The token file must contain one plaintext bearer token')
+		if (!/^[\x21-\x7e]{16,4096}$/.test(token)) throw new Failure('The token file ' + path + ' must contain one plaintext bearer token', 'credential_missing')
 		return token
 	} finally { closeSync(fd) }
 }
@@ -82,24 +94,24 @@ export function originOf(input: string) {
 	let url: URL | undefined
 	try { url = new URL(input) } catch {}
 	if (!url || /[\x00-\x20\x7f]/.test(input) || url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
-		throw new Failure('Token deployment requires an HTTPS origin, such as https://panel.example.com')
+		throw new Failure('Token deployment requires an HTTPS origin, such as https://panel.example.com', 'host_unknown')
 	}
 	return url.origin
 }
 
 /** Creates a bounded token transport. Reading credentials precedes any build or network request. */
-export function uploader(origin: string, file: string, target: string, io: Transport = {}) {
+export function uploader(origin: string, file: string, target: string, io: Transport) {
 	const base = originOf(origin)
 	const token = tokenFile(file)
 	const fetch = io.fetch ?? globalThis.fetch
 	const now = io.now ?? (() => performance.now())
 	const sleep = io.sleep ?? (ms => new Promise(resolve => setTimeout(resolve, ms)))
-	const report = io.report ?? console.log
+	const { report } = io
 	let deadline = 0
 
 	async function request(method: string, path: string, body?: string | Buffer<ArrayBuffer>, offset?: number, until = deadline) {
 		const remaining = until - now()
-		if (remaining <= 0) throw new Failure('The deployment observation deadline was reached', 'deadline')
+		if (remaining <= 0) throw new Failure('The deployment deadline was reached', 'host_unreachable', 'deadline')
 		// One deadline bounds the exchange and the body read; nothing else bounds a hostile response.
 		const controller = new AbortController()
 		const timer = setTimeout(() => controller.abort(), Math.min(requestTimeout, remaining))
@@ -115,14 +127,15 @@ export function uploader(origin: string, file: string, target: string, io: Trans
 			})
 			if (response.status < 200 || response.status >= 300) {
 				await response.body?.cancel()
-				throw new Failure('The deployment request returned HTTP ' + response.status, 'http', response.status)
+				const status = response.status
+				throw new Failure('The deployment request returned HTTP ' + status, status === 401 || status === 403 ? 'credential_rejected' : 'deploy_refused', 'http', status)
 			}
 			if (response.status === 204) { await response.body?.cancel(); return { status: 204, value: undefined } }
 			try { return { status: response.status, value: await response.json() as unknown } }
 			catch (error) { throw error instanceof SyntaxError ? invalid() : error }
 		} catch (error) {
 			if (error instanceof Failure) throw error
-			throw new Failure('The deployment request could not be confirmed', 'network')
+			throw new Failure('The deployment request could not be confirmed', 'host_unreachable', 'network')
 		} finally { clearTimeout(timer) }
 	}
 	/** Checks the echo of this client's reservation and returns its upload id. */
@@ -136,7 +149,8 @@ export function uploader(origin: string, file: string, target: string, io: Trans
 		if (!object(value) || value.id !== id || value.target !== target
 			|| (reserved && (value.size !== reserved.size || value.sha256 !== reserved.sha256))
 			|| !(states as readonly unknown[]).includes(value.state)
-			|| (value.state === 'succeeded' && (typeof value.version !== 'string' || value.version === ''))) throw invalid()
+			|| (value.state === 'succeeded' && (typeof value.version !== 'string' || value.version === ''
+				|| typeof value.url !== 'string' || !value.url.startsWith('https://')))) throw invalid()
 		return value as unknown as Receipt
 	}
 	async function cancel(id: string) {
@@ -145,17 +159,17 @@ export function uploader(origin: string, file: string, target: string, io: Trans
 			if (response.status !== 204) throw invalid()
 		} catch (error) {
 			if (error instanceof Failure && error.kind === 'http' && error.status === 404) return
-			report('Upload cleanup was not confirmed; upload ID ' + id)
+			report('○ Upload cleanup was not confirmed; upload ID ' + id)
 		}
 	}
-	const unconfirmed = (id: string) => new Failure('Deployment outcome is unconfirmed; resume observation with --resume ' + id + ' and the same --token file')
+	const unconfirmed = (id: string) => new Failure('The outcome of deployment ' + id + ' is unconfirmed', 'deploy_unconfirmed', 'protocol', 0, 'pnpm kit deploy --resume ' + id)
+	/** Waits for this deployment's terminal receipt, whatever its state. */
 	async function observe(id: string, reserved?: Reservation, first?: Receipt): Promise<Receipt> {
 		let row = first
 		try {
 			for (;;) {
 				if (row && !pending(row)) {
 					await cancel(id)
-					if (row.state !== 'succeeded') throw new Failure('Deployment ' + row.state + (row.detail === 'previous_restored' ? '; previous App restored' : '') + '; recovery ID ' + id, 'http')
 					return row
 				}
 				if (now() >= deadline) throw unconfirmed(id)
@@ -169,30 +183,29 @@ export function uploader(origin: string, file: string, target: string, io: Trans
 					await sleep(Math.min(1000, Math.max(0, deadline - now())))
 				}
 			}
-		} catch (error) {
-			if (error instanceof Failure && error.kind === 'http') throw error
+		} catch {
 			throw unconfirmed(id)
 		}
 	}
 	return {
 		/** Builds no image and observes only this credential's existing deployment identity. */
 		async resume(id: string) {
-			if (!idPattern.test(id)) throw new Failure('--resume requires a 32-character lowercase deployment ID')
+			if (!idPattern.test(id)) throw new Failure('--resume takes a 32-character lowercase deployment ID', 'usage', 'protocol', 0, 'pnpm kit deploy --resume <id>')
 			deadline = now() + operationTimeout
-			report('Observing deployment ID ' + id)
+			report('○ Observing deployment ' + id)
 			return observe(id)
 		},
 		/** Uploads once, submits once, and retains uncertain deployment sources for recovery. The admin bounds the archive size. */
 		async send(path: string) {
 			deadline = now() + operationTimeout
-			const { fd, size } = regular(path, Number.MAX_SAFE_INTEGER, 'The OCI archive must be a non-empty regular file')
+			const { fd, size } = regular(path, Number.MAX_SAFE_INTEGER, 'The OCI archive must be a non-empty regular file', 'deploy_failed')
 			let id: string | undefined
 			let submitted = false
 			try {
 				const hash = createHash('sha256')
 				const buffer = Buffer.alloc(chunkSize)
 				for (let offset = 0; offset < size; offset += chunkSize) {
-					if (now() >= deadline) throw new Failure('The upload deadline was reached', 'deadline')
+					if (now() >= deadline) throw new Failure('The upload deadline was reached', 'host_unreachable', 'deadline')
 					const bytes = buffer.subarray(0, Math.min(chunkSize, size - offset))
 					read(fd, bytes, offset); hash.update(bytes)
 				}
@@ -201,7 +214,7 @@ export function uploader(origin: string, file: string, target: string, io: Trans
 				try { created = await request('POST', '/api/uploads', JSON.stringify({ target, ...reserved })) }
 				catch (error) {
 					if (error instanceof Failure && error.kind === 'http') throw error
-					throw new Failure('Upload reservation was not confirmed; creation was not retried')
+					throw new Failure('Upload reservation was not confirmed; creation was not retried', 'host_unreachable')
 				}
 				if (created.status !== 201) throw invalid()
 				id = metadata(created.value, reserved, 0)
@@ -220,7 +233,7 @@ export function uploader(origin: string, file: string, target: string, io: Trans
 						}
 					}
 				}
-				report('Deployment recovery ID ' + id + '; observe with --resume ' + id)
+				report('○ Deployment ' + id + ': pnpm kit deploy --resume ' + id + ' observes it if this command stops')
 				deadline = now() + operationTimeout
 				submitted = true
 				let first: Receipt | undefined
@@ -231,14 +244,14 @@ export function uploader(origin: string, file: string, target: string, io: Trans
 					if ((response.status === 202) !== pending(first)) throw invalid()
 				} catch (error) {
 					// The server discards a source whose stored bytes do not match before recording any intent.
-					if (error instanceof Failure && error.kind === 'http' && error.status === 422) throw new Failure('Upload digest mismatch; nothing was submitted', 'http', 422)
+					if (error instanceof Failure && error.kind === 'http' && error.status === 422) throw new Failure('Upload digest mismatch; nothing was submitted', 'deploy_failed', 'http', 422)
 					if (!(error instanceof Failure) || !(error.kind === 'network' || (error.kind === 'http' && retryable(error.status)))) throw unconfirmed(id)
 				}
 				return await observe(id, reserved, first)
 			} catch (error) {
 				if (id && !submitted) await cancel(id)
 				if (error instanceof Failure) throw error
-				throw new Failure('The upload could not be completed')
+				throw new Failure('The upload could not be completed', 'deploy_failed')
 			} finally { closeSync(fd) }
 		},
 	}

@@ -36,6 +36,7 @@ cat > "$fake_bin/scp" <<'FAKE'
 printf 'scp %s\n' "$*" >> "$AJO_FAKE_OPTIONS"
 [ "$1" = -i ] && [ "$3" = -o ] && [ "$4" = BatchMode=yes ] && [ "$5" = -o ] && [ "$6" = ConnectTimeout=15 ] || exit 98
 shift 6
+while [ "$1" = -o ]; do shift 2; done
 [ "$#" -eq 2 ] || exit 98
 printf 'scp %s %s\n' "$1" "$2" >> "$AJO_FAKE_CALLS"
 if [ "${AJO_FAKE_SIGNAL:-0}" = 1 ]; then kill -TERM "$PPID"; fi
@@ -180,13 +181,35 @@ for bad_target in -user@host -oProxyCommand=id; do
 done
 ok 'unsafe units and option-shaped targets are refused before any network call'
 
-for extra in --ops-please 9090 '--ops --ops' '--env staging'; do
+for extra in --ops-please 9090 '--ops --ops' '--env staging' --port --known-hosts '--port 22 --port 22'; do
 	# shellcheck disable=SC2086 # split the extra arguments on purpose
 	run_deploy "$archive" "$key" ajo-ops@host blog $extra
 	[ "$deploy_status" -ne 0 ] && [ ! -s "$calls" ] || fail "extra arguments reached SSH: $extra"
 	grep -Fq 'usage: deploy.sh' "$work/err" || fail "extra arguments were not refused with the usage: $extra"
 done
-ok 'only one optional --ops follows the unit'
+ok 'only one of each optional --ops, --known-hosts and --port follows the unit'
+
+known=$work/known_hosts
+printf '[127.0.0.1]:2222 ssh-ed25519 AAAA\n' > "$known"
+run_deploy "$archive" "$key" ajo-ops@127.0.0.1 blog --known-hosts "$known" --port 2222
+[ "$deploy_status" -eq 0 ] || fail 'transport with a host key file and port failed'
+[ "$(grep -c -- "-o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$known -o GlobalKnownHostsFile=/dev/null -o Port=2222 " "$options")" -eq 4 ] ||
+	fail 'ssh and scp did not trust only the host key file on the given port'
+cleaned
+ok 'a host key file is the only trust, and the port reaches ssh and scp'
+
+for bad in "--known-hosts known_hosts" "--known-hosts $work/missing" "--port 0" "--port 022" "--port 65536" "--port 22x" "--port -1"; do
+	# shellcheck disable=SC2086 # split the option and its value on purpose
+	run_deploy "$archive" "$key" ajo-ops@127.0.0.1 blog $bad
+	[ "$deploy_status" -ne 0 ] && [ ! -s "$calls" ] || fail "unsafe option reached SSH: $bad"
+done
+printf 'x\n' > "$work/known hosts"
+ln -s "$known" "$work/known-link"
+for bad in "$work/known hosts" "$work/known-link" "$work/known*"; do
+	run_deploy "$archive" "$key" ajo-ops@127.0.0.1 blog --known-hosts "$bad"
+	[ "$deploy_status" -ne 0 ] && [ ! -s "$calls" ] || fail "unsafe host key file reached SSH: $bad"
+done
+ok 'relative, missing, linked or unsplittable host key files and invalid ports are refused before SSH'
 
 for missing in archive key; do
 	if [ "$missing" = archive ]; then run_deploy "$work/missing" "$key" ajo-ops@host admin
