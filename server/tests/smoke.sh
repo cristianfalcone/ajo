@@ -734,7 +734,8 @@ assert_project_quota() {
 }
 
 # Tenant Apps share MemTotal minus the host reserve on /ajo; the admin runs
-# outside that subtree, in its own /ajo-admin parent.
+# outside that subtree, in its own /ajo-admin parent, and its engine inherits
+# the low OOM score root gave its launcher.
 assert_memory_ceiling() {
 	ceiling_label=$1
 	# Remote shell body: expansions belong to the guest.
@@ -747,6 +748,8 @@ assert_memory_ceiling() {
 		printf "ceiling\t%s\n" "$(cat /sys/fs/cgroup/ajo/memory.max)"
 		admin_pid=$(podman inspect --format "{{.State.Pid}}" admin)
 		printf "admin\t%s\n" "$(cat "/proc/$admin_pid/cgroup")"
+		printf "oom\t%s\n" "$(cat "/proc/$admin_pid/oom_score_adj")"
+		printf "oom_expected\t%s\n" "$AJO_ADMIN_OOM_SCORE_ADJ"
 	')
 	ceiling_expected=$(printf '%s\n' "$ceiling_state" | awk -F '\t' '$1 == "expected" { print $2 }')
 	ceiling_value=$(printf '%s\n' "$ceiling_state" | awk -F '\t' '$1 == "ceiling" { print $2 }')
@@ -755,6 +758,11 @@ assert_memory_ceiling() {
 		die "$ceiling_label caps tenants at $ceiling_value, not $ceiling_expected"
 	printf '%s\n' "$ceiling_state" | grep -Eqx 'admin	0::/ajo-admin/libpod-[0-9a-f]{64}' ||
 		die "$ceiling_label runs the admin inside the tenant subtree"
+	ceiling_oom=$(printf '%s\n' "$ceiling_state" | awk -F '\t' '$1 == "oom" { print $2 }')
+	ceiling_oom_expected=$(printf '%s\n' "$ceiling_state" | awk -F '\t' '$1 == "oom_expected" { print $2 }')
+	case $ceiling_oom_expected in -[1-9]*) ;; *) die "$ceiling_label has no admin OOM score configured" ;; esac
+	[ "$ceiling_oom" = "$ceiling_oom_expected" ] ||
+		die "$ceiling_label runs the admin engine at OOM score $ceiling_oom, not $ceiling_oom_expected"
 }
 
 # app-restore on the guest's BusyBox. The listing refuses a hard link followed

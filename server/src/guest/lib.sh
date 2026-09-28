@@ -60,7 +60,8 @@ port_of() {
 
 # The cgroup that holds an App's launcher and payload. Tenant Apps share /ajo
 # and its memory ceiling; the admin stays outside it, so a tenant overcommit
-# is OOM-killed inside /ajo. Host work past the reserve is a global OOM.
+# is OOM-killed inside /ajo. Host work past the reserve is a global OOM, which
+# takes the admin last.
 cgroup_of() {
 	case $1 in admin) printf '/ajo-admin\n' ;; *) printf '/ajo/%s\n' "$1" ;; esac
 }

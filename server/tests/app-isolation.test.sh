@@ -211,12 +211,30 @@ grep -qx 5000001 "$cgroup/demo/libpod-$(hex a)/cgroup.procs" || fail 'the payloa
 . "$root/src/guest/resource-limits.conf"
 ceiling=$((1000000 * 1024 - AJO_HOST_MEMORY_RESERVE))
 [ "$(cat "$cgroup/memory.max")" = "$ceiling" ] || fail 'the tenant subtree has no memory ceiling'
+[ -z "$(find "$w/proc" -name oom_score_adj)" ] || fail 'a tenant launcher was shielded from the OOM killer'
 world admin
 sh "$w/lib/app-launch" --resume admin || fail 'app-launch --resume refused a clean admin start'
 calls "prepare admin;start admin 0::/ajo-admin/.launcher;verify admin;" 'the admin did not start from its own parent'
 [ "$(cat "$w/sys/fs/cgroup/ajo-admin/memory.max")" = 268435456 ] || fail 'the admin parent lost its own limit'
 grep -qx 5000001 "$w/sys/fs/cgroup/ajo-admin/libpod-$(hex a)/cgroup.procs" || fail 'the admin payload left its parent'
 [ ! -e "$cgroup/admin" ] || fail 'the admin entered the tenant subtree'
+# Host work past the reserve is a global OOM; the admin's launcher, which
+# podman and the engine inherit from, is its last choice.
+[ "$(find "$w/proc" -name oom_score_adj -exec cat {} +)" = "$AJO_ADMIN_OOM_SCORE_ADJ" ] ||
+	fail 'the admin launcher kept the default OOM score'
+# The admin never depends on the tenant ceiling: a lifted one still verifies
+# it, and one a grown MemTotal cannot loosen still launches it, while a tenant
+# is refused before podman.
+: > "$w/calls"
+printf 'max\n' > "$cgroup/memory.max"
+doas "$w/lib/app-boundary" verify admin || fail 'verify stopped the admin over the tenant ceiling'
+calls 'verify admin;' 'verify touched the admin over the tenant ceiling'
+world grown
+printf '%s\n' "$((500000 * 1024))" > "$cgroup/memory.max"
+sh "$w/lib/app-launch" --resume admin || fail 'the tenant ceiling kept the admin from relaunching'
+drift 'a tenant ceiling below MemTotal minus the reserve'
+calls 'prepare admin;start admin 0::/ajo-admin/.launcher;verify admin;prepare demo;' \
+	'a tenant launched under a ceiling it could not set'
 # A host with no memory past its reserve launches nothing, and a ceiling that
 # drifted stops a running App.
 world small
@@ -229,6 +247,12 @@ sh "$w/lib/app-launch" --resume demo || fail 'app-launch --resume refused a clea
 printf 'max\n' > "$cgroup/memory.max"
 if doas "$w/lib/app-boundary" verify demo 2>/dev/null; then fail 'verify accepted a tenant subtree without its ceiling'; fi
 calls 'verify demo;stop demo;' 'verify did not stop an App under a lifted ceiling'
+# A registry row out of range is drift for every App, as the admin's reader
+# holds, not only for the App that claimed it.
+world range
+printf 'port\tother\t9080\n' >> "$ports"
+drift 'a registry with a port out of range'
+calls 'prepare demo;' 'a registry with a port out of range reached podman'
 
 # Each limit is root's: one the App could rewrite stops a resume before podman
 # runs, unwritten, and makes verify stop a running App.

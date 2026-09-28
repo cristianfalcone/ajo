@@ -148,11 +148,14 @@ Tenant Apps also share the memory ceiling of their `/ajo` parent, so an
 overcommit is killed among them; the admin's parent, `/ajo-admin`, stays
 outside it. The reserve covers the host's measured steady use, not the admin,
 an import and a backup peaking together: host processes that outgrow it outside
-`/ajo` still meet the global OOM killer, and the admin may be its victim. The
+`/ajo` still meet the global OOM killer. Root gives the admin's launcher an OOM
+score of -900 (`AJO_ADMIN_OOM_SCORE_ADJ`), which podman and the admin engine
+inherit and the operator cannot lower, so that killer takes the admin last. The
 sweep recomputes the ceiling from MemTotal every minute, so a MemTotal that
 changes at runtime (a memory balloon that adjusts managed pages, or hotplug)
-stops every App, the admin included. If it grew, none relaunches until the next
-boot, because the ceiling is never loosened at runtime.
+stops every tenant App. If it grew, none relaunches until the next boot,
+because the ceiling is never loosened at runtime. The admin never depends on
+the ceiling: it keeps running and relaunching.
 The containment sweep verifies that state; it is not the mechanism that first
 places a new process inside its limits. Storage quotas and reserve checks
 protect distinct resources and must not be treated as interchangeable.

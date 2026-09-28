@@ -133,8 +133,8 @@ App has its own ceiling (resource-limits.conf), and all of them but the admin
 share one more, MemTotal minus the host reserve, on the `/ajo` cgroup. An
 overcommit is reclaimed and then OOM-killed inside `/ajo`; the admin runs under
 `/ajo-admin`, outside it, beside nginx, sshd and the host's own work, all of
-which share the reserve. No deployment is refused for memory: the kernel
-ceiling is the only bound.
+which share the reserve, and a global OOM takes it last. No deployment is
+refused for memory: the kernel ceiling is the only bound.
 
 [renew-cert.sh](../src/guest/renew-cert.sh) owns certificates, one per name. A
 deployment requests its name's certificate after the route is live; a per-minute

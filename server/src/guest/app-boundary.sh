@@ -12,14 +12,15 @@
 # parent and places only the synchronous one-shot operator launcher inside it.
 # crun then creates the tenant leaf before exec. Tenant parents live under
 # /ajo, whose memory ceiling is MemTotal minus the host reserve; the admin's
-# parent is /ajo-admin, outside it (lib.sh cgroup_of). The OCI importer and
-# the backup worker each run in one root-owned worker leaf with its named
-# limit set, which their supervisor drains from outside. This helper also
-# publishes a mounted-filesystem free-block and free-inode admission check
-# before deploy and backup writes. Every quota and cgroup value written is read
-# back before success. Its only callers are root and the root-equivalent
-# operator: App names are checked once at the verb, and a launcher or
-# supervisor PID is trusted as given, then proven by its cgroup membership.
+# parent is /ajo-admin, outside it (lib.sh cgroup_of), and its launcher gets a
+# low OOM score. The OCI importer and the backup worker each run in one
+# root-owned worker leaf with its named limit set, which their supervisor
+# drains from outside. This helper also publishes a mounted-filesystem
+# free-block and free-inode admission check before deploy and backup writes.
+# Every quota, cgroup and OOM value written is read back before success. Its
+# only callers are root and the root-equivalent operator: App names are
+# checked once at the verb, and a launcher or supervisor PID is trusted as
+# given, then proven by its cgroup membership.
 # shellcheck disable=SC1091
 set -eu
 LC_ALL=C
@@ -54,14 +55,14 @@ backup_lock=/run/ajo-backup.lock
 . /usr/local/libexec/ajo/lib.sh
 
 # The port becomes the App's project ID, so root reads the operator's registry
-# whole: a port claimed twice would share one quota. Distinct canonical
-# numbers are distinct ports; port_valid then bounds the App's own.
+# whole: a port claimed twice would share one quota, and a row out of range is
+# drift for every App, as the admin's reader of the same file holds.
 read_claimed_port() {
 	claimed_app=$1
 	[ -f "$port_state" ] && [ ! -L "$port_state" ] || return 1
 	[ "$(/bin/busybox stat -c '%u:%g:%a' "$port_state")" = '1000:1000:644' ] ||
 		return 1
-	/bin/busybox awk -F '\t' -v expected="$claimed_app" '
+	claimed_ports=$(/bin/busybox awk -F '\t' -v expected="$claimed_app" '
 		NR == 1 {
 			if (NF != 2 || $1 != "schema" || $2 != "ajo.ports.state/v1")
 				exit 1
@@ -90,13 +91,20 @@ read_claimed_port() {
 				claimed = $3
 				matches++
 			}
+			print $3
 		}
 		END {
 			if (NR < 4 || matches != 1)
 				exit 1
 			print claimed
 		}
-	' "$port_state"
+	' "$port_state") || return 1
+	# Every row's port, then the App's own last. Intentional splitting: the
+	# awk printed canonical integers only.
+	for claimed_port in $claimed_ports; do
+		port_valid "$claimed_port" || return 1
+	done
+	printf '%s\n' "$claimed_port"
 }
 
 verify_project_limit() {
@@ -214,8 +222,7 @@ normalize_project_tree() {
 
 app_project_id() {
 	project_app=$1
-	claimed_port=$(read_claimed_port "$project_app") && port_valid "$claimed_port" ||
-		return 1
+	claimed_port=$(read_claimed_port "$project_app") || return 1
 	project_id=$((AJO_APP_PROJECT_ID_BASE + claimed_port))
 	[ "$project_id" -ne "$AJO_BACKUP_PROJECT_ID" ] || return 1
 	[ "$project_id" -ne "$AJO_IMPORT_PROJECT_ID" ] || return 1
@@ -363,8 +370,8 @@ check_floor() {
 
 # The tenant ceiling in bytes: MemTotal minus the host reserve. Past it the
 # kernel reclaims and then OOM-kills inside /ajo. It bounds only the tenants:
-# host work that outgrows the reserve meets the global OOM killer, which may
-# take the admin.
+# host work that outgrows the reserve meets the global OOM killer, which takes
+# the admin last (protect_admin).
 tenant_memory() {
 	memory_total_kib=$(/bin/busybox awk '
 		$1 == "MemTotal:" && $2 ~ /^[1-9][0-9]*$/ && $3 == "kB" { value = $2; count++ }
@@ -372,6 +379,36 @@ tenant_memory() {
 	' /proc/meminfo) || return 1
 	tenant_memory_max=$((memory_total_kib * 1024 - AJO_HOST_MEMORY_RESERVE))
 	[ "$tenant_memory_max" -gt 0 ]
+}
+
+# tenant <app>: the App's parent lies under /ajo. Only such an App depends on
+# the tenant ceiling; the admin's launch and verification never read it.
+tenant() {
+	case $(cgroup_of "$1") in /ajo/*) ;; *) return 1 ;; esac
+}
+
+# The ceiling only tightens: a MemTotal that grew at runtime keeps the old one
+# and refuses tenant launches until the next boot.
+set_ceiling() {
+	tenant_memory || return 1
+	write_limit "$cgroup_base/memory.max" "$tenant_memory_max" count
+}
+
+ceiling_ready() {
+	tenant_memory || return 1
+	[ "$(/bin/busybox cat "$cgroup_base/memory.max")" = "$tenant_memory_max" ]
+}
+
+# The admin's launcher gets a low OOM score before it enters its parent;
+# podman, conmon, crun and the admin engine inherit it, and only root can set
+# a process below it. A global OOM then takes host or tenant work before the
+# control plane.
+protect_admin() {
+	case $1 in '' | *[!0-9]*) return 1 ;; esac
+	printf '%s\n' "$AJO_ADMIN_OOM_SCORE_ADJ" > "/proc/$1/oom_score_adj" ||
+		return 1
+	[ "$(/bin/busybox cat "/proc/$1/oom_score_adj")" = \
+		"$AJO_ADMIN_OOM_SCORE_ADJ" ]
 }
 
 controllers_ready() {
@@ -387,8 +424,6 @@ controllers_ready() {
 		/bin/busybox grep -qw "$controller" \
 			"$cgroup_base/cgroup.subtree_control" || return 1
 	done
-	tenant_memory || return 1
-	[ "$(/bin/busybox cat "$cgroup_base/memory.max")" = "$tenant_memory_max" ]
 }
 
 parent_process_free() {
@@ -398,8 +433,8 @@ parent_process_free() {
 	[ -z "$parent_processes" ]
 }
 
-# Enable the three controllers down to the App base and set the tenant
-# ceiling on it; controllers_ready is the one check that both landed.
+# Enable the three controllers down to the App base; controllers_ready is the
+# one check that they landed.
 enable_controllers() {
 	[ -d /sys/fs/cgroup ] && [ ! -L /sys/fs/cgroup ] || return 1
 	printf '%s\n' '+memory +cpu +pids' \
@@ -411,8 +446,6 @@ enable_controllers() {
 	parent_process_free "$cgroup_base" || return 1
 	printf '%s\n' '+memory +cpu +pids' > "$cgroup_base/cgroup.subtree_control" ||
 		return 1
-	tenant_memory || return 1
-	write_limit "$cgroup_base/memory.max" "$tenant_memory_max" count || return 1
 	controllers_ready
 }
 
@@ -755,10 +788,16 @@ prepare_app() {
 	launcher_pid=$2
 	prepare_app_quota "$prepare_app_name" || return 1
 	enable_controllers || return 1
+	if tenant "$prepare_app_name"; then
+		set_ceiling || return 1
+	fi
 	prepare_parent "$prepare_app_name" || return 1
 	# The App parent holds no process of its own; only the launcher enters,
 	# through its child.
 	parent_process_free "$app_cgroup" || return 1
+	if ! tenant "$prepare_app_name"; then
+		protect_admin "$launcher_pid" || return 1
+	fi
 	printf '%s\n' "$launcher_pid" > "$launcher_cgroup/cgroup.procs" || return 1
 	verify_membership "$launcher_pid" "$(cgroup_of "$prepare_app_name")/.launcher"
 }
@@ -781,6 +820,9 @@ verify_app() {
 	[ "$container_running" = true ] || return 1
 	verify_app_quota "$verify_app_name" || return 1
 	controllers_ready || return 1
+	if tenant "$verify_app_name"; then
+		ceiling_ready || return 1
+	fi
 	app_cgroup=/sys/fs/cgroup$(cgroup_of "$verify_app_name")
 	[ -d "$app_cgroup" ] && [ ! -L "$app_cgroup" ] || return 1
 	verify_parent_limits "$app_cgroup" || return 1
@@ -828,6 +870,10 @@ case $verb in
 		[ "$#" -eq 1 ] || exit 1
 		enable_controllers || {
 			printf '[ajo] [error] app-boundary: cgroup controllers are unavailable\n' >&2
+			exit 1
+		}
+		set_ceiling || {
+			printf '[ajo] [error] app-boundary: the tenant memory ceiling is unavailable\n' >&2
 			exit 1
 		}
 		initialize_backup_quota || {
