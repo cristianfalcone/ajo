@@ -23,7 +23,10 @@ case $cmd in
 	wget)
 		for url do :; done
 		name=${url#http://}; name=${name%%/*}
-		printf 'probe %s\n' "$name" >> "$world/calls"
+		address=$name
+		for arg do case $arg in --header=Host:\ *) name=${arg#--header=Host: } ;; esac; done
+		if [ "$address" = "$name" ]; then printf 'probe %s\n' "$name" >> "$world/calls"
+		else printf 'probe %s at %s\n' "$name" "$address" >> "$world/calls"; fi
 		[ ! -f "$world/unreachable-$name" ] || exit 4
 		# A server that echoes the file name of the path, not this host.
 		if [ -f "$world/echo-$name" ]; then printf '%s\n' "${url##*/ajo-probe-}"; exit 0; fi
@@ -305,4 +308,13 @@ renew
 [ "$renew_status" -ne 0 ] || fail 'a site proxying past the range was renewed'
 grep -Fq 'proxies a port outside the claimed range' "$work/err" || fail 'the site past the range was not named'
 
-log 'certificate probe, backoff, redirects, trust root and port range passed'
+# A name under localhost resolves nowhere on the host: the probe asks its
+# nginx on loopback by the name, and a name that answers there is requested.
+rm "$work/etc/nginx/http.d/30-app-"*.conf
+: > "$work/var/lib/ajo-state/ports/ports.tsv"
+printf 'notes.localhost\n' > "$work/etc/hostname"
+renew notes.localhost
+called 'probe notes.localhost at 127.0.0.1' || fail 'a localhost name was not probed on loopback'
+called 'acme notes.localhost' || fail 'a localhost name answering on loopback was not requested'
+
+log 'certificate probe, backoff, redirects, trust root, port range and localhost probe passed'

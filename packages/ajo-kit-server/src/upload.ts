@@ -46,6 +46,8 @@ export class Failure extends Error {
 		this.next = next
 	}
 }
+/** An expected failure in the kit runner's output contract, outside the token transport. */
+export const failure = (code: string, message: string, next: string | null) => Object.assign(new Error(message), { code, next })
 const invalid = () => new Failure('The server returned an invalid deployment response', 'deploy_failed')
 const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value)
 const retryable = (status: number) => [408, 409, 429].includes(status) || status >= 500

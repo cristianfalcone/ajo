@@ -204,6 +204,8 @@ keep() {
 # here. A name without a certificate is requested only then, so a missing
 # record costs no failed authorization. The file holds a second random value
 # that never travels in the URL, so a server that echoes the path fails.
+# A name under localhost is loopback (RFC 6761), which no resolver here
+# answers: its probe asks this host's nginx on 127.0.0.1 by the name.
 probe() {
 	probe_token=$(/bin/busybox od -An -N16 -tx1 /dev/urandom | /bin/busybox tr -d ' \n')
 	probe_secret=$(/bin/busybox od -An -N16 -tx1 /dev/urandom | /bin/busybox tr -d ' \n')
@@ -211,9 +213,18 @@ probe() {
 	[ "${#probe_token}" -eq 32 ] && [ "${#probe_secret}" -eq 32 ] || return 1
 	probe_file=/var/www/acme/ajo-probe-$probe_token
 	(umask 022; printf '%s\n' "$probe_secret" > "$probe_file") || return 1
+	probe_address=$1
+	probe_header=
+	case $1 in
+		*.localhost)
+			probe_address=127.0.0.1
+			probe_header="Host: $1"
+			;;
+	esac
 	probe_answer=$(/bin/busybox timeout -k 2 10 /usr/bin/wget --connect-timeout=5 --read-timeout=5 \
 		--max-redirect=0 --no-proxy --tries=1 --quiet --output-document=- \
-		"http://$1/.well-known/acme-challenge/${probe_file##*/}" 2>/dev/null | /bin/busybox head -c 64)
+		${probe_header:+"--header=$probe_header"} \
+		"http://$probe_address/.well-known/acme-challenge/${probe_file##*/}" 2>/dev/null | /bin/busybox head -c 64)
 	/bin/busybox rm -f -- "$probe_file"
 	[ "$probe_answer" = "$probe_secret" ]
 }

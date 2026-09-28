@@ -1,8 +1,8 @@
 # ajo-kit-server
 
 The deployment plugin for an ajo-kit App on an ajo-server host. The package
-contains the `kit deploy` command and its SSH helper; it does not include a
-HostImage, the admin App, the engine or the compiler.
+contains the `kit deploy` and `kit host` commands and the SSH helper; it does
+not include a HostImage, the admin App, the engine or the compiler.
 
 ## Install in an App
 
@@ -26,6 +26,112 @@ App, including Apps without custom domains. This supplies current request
 origins without changing the App's canonical `APP_URL`. Use a host release
 that provides this mount. Running the artifact directly on the engine requires
 providing the same directory mount; ordinary `kit dev` does not.
+
+## Hosts
+
+~~~sh
+pnpm kit host create --provider local --name notes.localhost
+pnpm kit host delete notes.localhost
+~~~
+
+`kit host create` makes a host for Apps, or resumes one it made: run again
+with the same name, it boots a stopped host and waits for it again. Run in a
+project, it sets `package.json#kit.host` to the name, keeping the file's
+indentation. `kit host delete <host>` powers off a host that `kit host create`
+made and removes its directory; the name is the confirmation. Only the local
+provider exists so far.
+
+A local host is the HostImage in QEMU on this machine. `--name` is its full
+name and ends in `.localhost`: the admin answers at `https://notes.localhost`
+and Apps at `https://<app>.notes.localhost`, which browsers resolve to
+loopback. It needs
+
+- Linux x86_64 with KVM, and read and write access to `/dev/kvm`;
+- `qemu-system-x86_64`, `qemu-img` and `bzip2` on PATH (on Debian and Ubuntu,
+  the packages `qemu-system-x86`, `qemu-utils` and `bzip2`), and the OpenSSH
+  client;
+- ports 80 and 443 of 127.0.0.1, free and bindable without root. On Linux that
+  is one root step, once per machine, which the command prints instead of
+  running. After it any local user can bind ports 80 to 1023:
+
+  ~~~sh
+  echo 'net.ipv4.ip_unprivileged_port_start=80' | sudo tee /etc/sysctl.d/ajo.conf
+  sudo sysctl -p /etc/sysctl.d/ajo.conf
+  ~~~
+
+One local host runs per machine, because those ports are shared.
+
+The command resolves the latest HostImage release once: it fetches
+`checksums.sha256` and its signature from the public artifacts repository's
+latest release, verifies them with `ssh-keygen -Y verify` against the release
+key this package pins (`allowed_signers`, principal `release@ajo.dev`,
+namespace `ajo-release`), takes the release tag from inside the signed file,
+and fetches `image.raw.bz2` only from that tag's versioned URL. The image must
+match its signed checksum; it is decompressed once into
+`~/.cache/ajo/releases/<tag>/image.raw` (under `$XDG_CACHE_HOME` when that is
+an absolute path), which every local host of this machine shares. Until this
+package pins a release key, every release is refused with `image_unverified`.
+
+It then boots a 20 GiB copy-on-write overlay of that image with KVM and 1 GiB
+of memory, with no outbound network: QEMU forwards loopback ports 80, 443 and
+a free SSH port to the host, and serves the metadata a provider would
+(`hostname`, the host's SSH key in `public-keys`, and `user-data` naming the
+[local CA](#the-local-ca)'s ACME directory and root). QEMU keeps running after
+the command ends. The command waits, at most 10 minutes, until the host serves
+its name over HTTPS verified by the local root; it takes the host's SSH key
+from `https://<host>/.well-known/ajo/host-keys` and pins the key the SSH port
+presents only if it matches. It then waits for the admin and reads its claim
+link over SSH, from the admin's log, with that key, the host's own identity and
+no SSH configuration file. It prints the link only while the admin still
+presents it: on a host whose admin is already claimed, or whose link expired,
+`claim` is null and the command says so. Everything a local host runs happens
+on this machine, so mail and off-host backups are not exercised.
+
+QEMU runs the metadata and ACME responders of a local host with the Node and
+the `ajo-kit-server` of the project whose `kit host create` booted it, and a
+running host keeps those paths. After removing or upgrading that project, the
+host can no longer renew its certificates, which live seven days, and nothing
+says so: boot it again with `kit host create` from a project, once QEMU has
+stopped (after this machine restarts), or `kit host delete` it and create it
+again.
+
+~~~
+○ Download HostImage hostimage-0123456789abcdef
+○ Boot notes.localhost from hostimage-0123456789abcdef
+○ Waiting for https://notes.localhost
+○ Pinned the SSH key SHA256:...
+○ Waiting for the admin
+✓ notes.localhost is ready: https://notes.localhost
+  Claim the admin (single use, 24 hours): https://notes.localhost/claim/...
+  Trust the local root once in each browser: import ~/.config/ajo/ca/root.pem as a certificate authority for websites
+  (Chrome: chrome://certificate-manager; Firefox: about:preferences#privacy, View Certificates, Authorities)
+○ package.json#kit.host is notes.localhost
+~~~
+
+With `--json`, the result is
+`{ host, provider, release, admin, claim, root, project }`, where `claim` is
+the admin's single-use claim URL (or null), `root` the local root's
+certificate file and `project` whether `kit.host` was written. The claim URL is an owner credential:
+it goes only to the terminal or to stdout, never to a file. Open it after the
+browser trusts the root, and register the owner's passkey. The host's SSH
+access is recorded in its directory, so `pnpm kit deploy` from the project
+deploys over SSH.
+
+| Code | When |
+|---|---|
+| `provider_unknown` | No `--provider`, or one other than `local` |
+| `name_invalid` | `--name` is not a full host name ending in `.localhost` |
+| `local_unsupported` | Not Linux x86_64, no usable `/dev/kvm`, or no OpenSSH client |
+| `qemu_missing` | `qemu-system-x86_64`, `qemu-img` or `bzip2` is not on PATH |
+| `privileged_ports` | Port 80 or 443 of loopback needs root, or is in use |
+| `local_host_exists` | Another local host exists; the next step deletes it |
+| `provider_failed` | The release could not be downloaded |
+| `image_unverified` | No pinned key, a signature or checksum that does not verify, or an image that does not decompress |
+| `host_unreachable` | QEMU did not start, stopped, or first boot or the admin install failed; its console is `serial.log` in the host's directory |
+| `host_timeout` | The host did not serve its name over HTTPS within 10 minutes; running the command again keeps waiting |
+| `host_key_untrusted` | The SSH key does not match the one the host lists over HTTPS |
+| `host_unknown` | `kit host delete` names no host, or one `kit host create` did not make |
+| `internal` | `ssh-keygen` could not make the host's SSH key, or QEMU did not stop on `kit host delete` |
 
 ## Deploy
 
@@ -87,14 +193,20 @@ absolute path. The command picks the transport from what is there:
 
 | File | Holds | Mode |
 |---|---|---|
-| `host.json` | `{ "ssh": { "address", "port", "identity" } }`: the host's SSH address (a name or IPv4 address), port and the absolute path of the operator's SSH private key | 0600, yours |
+| `host.json` | `{ "ssh": { "address", "port", "identity" } }`: the host's SSH address (a name or IPv4 address), port and the absolute path of the operator's SSH private key; a local host adds `provider` and `release` | 0600, yours |
 | `known_hosts` | The host's SSH key, in OpenSSH form, under that address and port (`[127.0.0.1]:2222` for a port other than 22) | yours, not writable by others |
 | `tokens/<app>` | An App-scoped deployment token, as its only line | 0600, yours |
+
+A local host's directory, mode 0700, also holds its SSH key pair
+(`id_ed25519`, the identity `host.json` names), the disk overlay
+(`disk.qcow2`), QEMU's `qemu.pid`, the console log `serial.log` and the ACME
+responder's `acme/`. `kit host delete` removes all of it.
 
 When `host.json` records SSH access, the deploy goes over SSH as `ajo-ops`
 with only that identity and no SSH configuration file, trusting only the
 `known_hosts` it read before building: an unknown or changed key stops the
-deploy with `host_key_untrusted`, and kit never writes the file. Other keys of
+deploy with `host_key_untrusted`, and kit deploy never writes the file; only
+`kit host create` does, for a host it made, after checking the key. Other keys of
 `host.json` belong to the command that created the host. Otherwise the token
 file is sent, over verified HTTPS, only to `https://<host>`, the admin on the
 host's own name. A credential whose real path is inside `dist/ajo`, which the

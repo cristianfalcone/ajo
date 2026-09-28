@@ -22,7 +22,8 @@
   },
   "files": [
     "dist",
-    "deploy.sh"
+    "deploy.sh",
+    "allowed_signers"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",

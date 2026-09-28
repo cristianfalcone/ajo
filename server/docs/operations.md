@@ -59,8 +59,9 @@ name, `name_unreachable` while DNS does not point at the host, which the admin
 shows as waiting for DNS rather than as a failing renewal. Once a name is
 served over HTTPS, port 80 redirects it there with 308; ACME challenges are
 never redirected, and a name without a certificate keeps serving over HTTP.
-Provider provisioning and DNS setup are manual; the product has no general
-provisioning command. Image import interfaces differ: decompress the raw image
+Provider provisioning and DNS setup are manual; `kit host create` makes only a
+local host, in QEMU on the developer's machine
+([deployment plugin](../packages/ajo-kit-server/README.md#hosts)). Image import interfaces differ: decompress the raw image
 when an upload interface does not accept bzip2.
 
 Before the first SSH connection, verify the host-key fingerprint through the
@@ -101,8 +102,11 @@ change. Each asset is then at
 tag.
 
 No release key is pinned yet: until allowed_signers holds its line, sign and
-verify refuse every release. The artifacts repository is not named yet either;
-`repository` in release.sh is a placeholder, and sign prints it.
+verify refuse every release, and so does `kit host create`, which verifies a
+release against the same file. The artifacts repository is not named yet
+either: `repository` in release.sh and `releases` in ajo-kit-server's
+[release.ts](../packages/ajo-kit-server/src/host/release.ts) are placeholders,
+and sign prints the first.
 
 ## The shipped admin
 

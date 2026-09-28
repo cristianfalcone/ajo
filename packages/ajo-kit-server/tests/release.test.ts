@@ -1,0 +1,136 @@
+import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { image, releases, signers } from '../src/host/release.ts'
+
+const tag = 'hostimage-0123456789abcdef'
+const payload = Buffer.from('a raw HostImage\n'.repeat(1000))
+
+let dir: string
+let allowed: string
+let key: string
+/** What the fake channel serves, by URL. */
+let served: Record<string, Buffer | string>
+let fetched: string[]
+
+const run = (command: string, args: string[], input?: Buffer | string) => {
+	const result = spawnSync(command, args, { input })
+	if (result.status !== 0) throw new Error(`${command}: ${result.stderr}`)
+	return result.stdout
+}
+const sha = (bytes: Buffer | string) => createHash('sha256').update(bytes).digest('hex')
+
+/** Serves a release signed by `key` in `namespace`: its checksums name `assets` under `name`. */
+function publish(sums?: string, namespace = 'ajo-release', compressed = run('bzip2', ['-c'], payload)) {
+	const files: Record<string, Buffer | string> = { 'image.raw.bz2': compressed, 'admin.oci': 'admin', 'manifest.tsv': `release\t${tag}\n`, 'inputs.lock': 'inputs' }
+	const text = sums ?? Object.entries(files).map(([name, bytes]) => `${sha(bytes)}  ${tag}/${name}\n`).join('')
+	writeFileSync(join(dir, 'checksums.sha256'), text)
+	rmSync(join(dir, 'checksums.sha256.sig'), { force: true })
+	run('ssh-keygen', ['-q', '-Y', 'sign', '-f', key, '-n', namespace, join(dir, 'checksums.sha256')])
+	const signature = readFileSync(join(dir, 'checksums.sha256.sig'))
+	served = {
+		[`${releases}/latest/download/checksums.sha256`]: text,
+		[`${releases}/latest/download/checksums.sha256.sig`]: signature,
+		[`${releases}/download/${tag}/checksums.sha256`]: text,
+		[`${releases}/download/${tag}/checksums.sha256.sig`]: signature,
+		...Object.fromEntries(Object.entries(files).map(([name, bytes]) => [`${releases}/download/${tag}/${name}`, bytes])),
+	}
+}
+
+const fetch = vi.fn(async (url: string) => {
+	fetched.push(url)
+	return url in served ? new Response(served[url]) : new Response('not found', { status: 404 })
+}) as unknown as typeof globalThis.fetch
+const channel = () => ({ report: () => {}, fetch, signers: allowed })
+
+beforeEach(() => {
+	dir = mkdtempSync(join(tmpdir(), 'ajo-release-'))
+	vi.stubEnv('XDG_CACHE_HOME', join(dir, 'cache'))
+	key = join(dir, 'key')
+	run('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-C', 'test', '-f', key])
+	allowed = join(dir, 'allowed_signers')
+	writeFileSync(allowed, `release@ajo.dev namespaces="ajo-release" ${readFileSync(key + '.pub', 'utf8').split(' ').slice(0, 2).join(' ')}\n`)
+	fetched = []
+	publish()
+})
+afterEach(() => {
+	vi.unstubAllEnvs()
+	rmSync(dir, { recursive: true, force: true })
+})
+
+const cached = () => join(dir, 'cache', 'ajo', 'releases', tag, 'image.raw')
+
+describe('image', () => {
+	it('verifies the latest release once and fetches its image by tag into the cache', async () => {
+		const found = await image(undefined, channel())
+		expect(found).toEqual({ tag, file: cached() })
+		expect(readFileSync(cached())).toEqual(payload)
+		expect(fetched).toEqual([
+			`${releases}/latest/download/checksums.sha256`,
+			`${releases}/latest/download/checksums.sha256.sig`,
+			`${releases}/download/${tag}/image.raw.bz2`,
+		])
+		expect(readdirSync(join(dir, 'cache', 'ajo', 'releases', tag))).toEqual(['image.raw'])
+	})
+
+	it('reuses a cached tag without the network, and resolves a missing one by its versioned URL', async () => {
+		await image(undefined, channel())
+		fetched = []
+		expect(await image(tag, channel())).toEqual({ tag, file: cached() })
+		expect(fetched).toEqual([])
+		rmSync(cached())
+		await image(tag, channel())
+		expect(fetched).toEqual([
+			`${releases}/download/${tag}/checksums.sha256`,
+			`${releases}/download/${tag}/checksums.sha256.sig`,
+			`${releases}/download/${tag}/image.raw.bz2`,
+		])
+	})
+
+	it('refuses before any request while the package pins no release key', async () => {
+		expect(readFileSync(signers, 'utf8')).not.toMatch(/^[^#\s]/m)
+		await expect(image(undefined, { report: () => {}, fetch })).rejects.toMatchObject({ code: 'image_unverified' })
+		expect(fetched).toEqual([])
+	})
+
+	it('refuses changed checksums, another namespace and a key the file does not pin', async () => {
+		served[`${releases}/latest/download/checksums.sha256`] += '\n'
+		await expect(image(undefined, channel())).rejects.toMatchObject({ code: 'image_unverified' })
+
+		publish(undefined, 'file')
+		await expect(image(undefined, channel())).rejects.toMatchObject({ code: 'image_unverified', message: expect.stringContaining('does not verify') })
+
+		publish()
+		run('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-C', 'other', '-f', join(dir, 'other')])
+		writeFileSync(allowed, `release@ajo.dev namespaces="ajo-release" ${readFileSync(join(dir, 'other.pub'), 'utf8').split(' ').slice(0, 2).join(' ')}\n`)
+		await expect(image(undefined, channel())).rejects.toMatchObject({ code: 'image_unverified' })
+		expect(fetched.some(url => url.endsWith('image.raw.bz2'))).toBe(false)
+	})
+
+	it('refuses a signed file that names other assets or another tag than asked for', async () => {
+		const good = served[`${releases}/latest/download/checksums.sha256`] as string
+		publish(good.replace('/admin.oci', '/other.oci'))
+		await expect(image(undefined, channel())).rejects.toMatchObject({ code: 'image_unverified', message: expect.stringContaining('does not name') })
+		publish(good.replaceAll(tag, 'hostimage-other'))
+		served[`${releases}/download/${tag}/checksums.sha256`] = served[`${releases}/latest/download/checksums.sha256`]
+		served[`${releases}/download/${tag}/checksums.sha256.sig`] = served[`${releases}/latest/download/checksums.sha256.sig`]
+		await expect(image(tag, channel())).rejects.toMatchObject({ code: 'image_unverified' })
+	})
+
+	it('keeps nothing of an image that does not match its signed checksum', async () => {
+		served[`${releases}/download/${tag}/image.raw.bz2`] = run('bzip2', ['-c'], 'another image')
+		await expect(image(undefined, channel())).rejects.toMatchObject({ code: 'image_unverified', message: expect.stringContaining('does not match') })
+		expect(existsSync(cached())).toBe(false)
+		expect(readdirSync(join(dir, 'cache', 'ajo', 'releases', tag))).toEqual([])
+	})
+
+	it('reports an unreachable channel as provider_failed, never as a missing release', async () => {
+		const failing = vi.fn(async () => { throw new TypeError('fetch failed') }) as unknown as typeof globalThis.fetch
+		await expect(image(undefined, { report: () => {}, fetch: failing, signers: allowed })).rejects.toMatchObject({ code: 'provider_failed' })
+		delete served[`${releases}/latest/download/checksums.sha256.sig`]
+		await expect(image(undefined, channel())).rejects.toMatchObject({ code: 'provider_failed', message: expect.stringContaining('HTTP 404') })
+	})
+})

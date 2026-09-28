@@ -1,0 +1,143 @@
+import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { closeSync, constants, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { isAbsolute, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { failure } from '../upload.ts'
+
+// The HostImage releases: resolve the latest one once, check its signature
+// against the release key this package pins, and from then on fetch only that
+// tag's versioned assets into a cache shared by every host of this machine.
+
+/** The public artifacts repository's releases. */
+export const releases = 'https://github.com/OWNER/REPOSITORY/releases'
+/** The release key, pinned beside this package: `release@ajo.dev` in the `ajo-release` namespace. */
+export const signers = fileURLToPath(new URL('../../allowed_signers', import.meta.url))
+
+const assets = ['image.raw.bz2', 'admin.oci', 'manifest.tsv', 'inputs.lock']
+const tagPattern = /^[a-z0-9][a-z0-9.-]{0,127}$/
+const again = 'Check the connection to github.com, then run the command again'
+
+/** How releases are fetched: the report and in-process test seams. */
+export interface Channel {
+	report: (line: string) => void
+	fetch?: typeof globalThis.fetch
+	signers?: string
+}
+
+/** `$XDG_CACHE_HOME/ajo` when that is an absolute path, else `~/.cache/ajo`. */
+export function cache() {
+	const base = process.env.XDG_CACHE_HOME
+	return join(base && isAbsolute(base) ? base : join(homedir(), '.cache'), 'ajo')
+}
+
+/** Streams `url` to `sink`, at most `limit` bytes within `ms`; any failure is `provider_failed`. */
+async function download(url: string, limit: number, ms: number, sink: (chunk: Uint8Array) => void, fetch: typeof globalThis.fetch) {
+	try {
+		const response = await fetch(url, { signal: AbortSignal.timeout(ms) })
+		if (!response.ok || !response.body) {
+			await response.body?.cancel()
+			throw failure('provider_failed', `${url} answered HTTP ${response.status}`, again)
+		}
+		let size = 0
+		for await (const chunk of response.body) {
+			size += chunk.length
+			if (size > limit) throw failure('provider_failed', `${url} is larger than ${limit} bytes`, again)
+			sink(chunk)
+		}
+	} catch (error) {
+		if ((error as { code?: string }).code === 'provider_failed') throw error
+		throw failure('provider_failed', `Cannot download ${url}: ${error instanceof Error ? error.message : error}`, again)
+	}
+}
+
+async function text(url: string, fetch: typeof globalThis.fetch) {
+	const chunks: Uint8Array[] = []
+	await download(url, 65536, 30_000, chunk => chunks.push(chunk), fetch)
+	return Buffer.concat(chunks).toString('utf8')
+}
+
+/** The image of a cached release: a regular file of this user that others cannot write. */
+function cached(file: string) {
+	let fd
+	try { fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW) } catch (error) {
+		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+		throw error
+	}
+	try {
+		const stat = fstatSync(fd)
+		if (stat.isFile() && stat.uid === process.getuid!() && !(stat.mode & 0o022)) return true
+	} finally { closeSync(fd) }
+	throw failure('image_unverified', `${file} must be a file of yours that others cannot write`, `Remove ${file}, then run the command again`)
+}
+
+/**
+ * The raw HostImage of `tag`, or of the latest release when `tag` is undefined:
+ * `checksums.sha256` and its signature are verified with `ssh-keygen -Y verify`
+ * against the pinned key, the tag comes from inside the signed file, and the
+ * image is fetched by that tag, checked and decompressed once into
+ * `~/.cache/ajo/releases/<tag>/image.raw`.
+ */
+export async function image(tag: string | undefined, channel: Channel) {
+	const fetch = channel.fetch ?? globalThis.fetch
+	const allowed = channel.signers ?? signers
+	if (!readFileSync(allowed, 'utf8').split('\n').some(line => line.trim() && !line.startsWith('#'))) {
+		throw failure('image_unverified', `This ajo-kit-server pins no release key in ${allowed}, so it cannot verify a HostImage`,
+			'Use an ajo-kit-server release that pins the HostImage release key')
+	}
+	if (tag !== undefined && cached(join(cache(), 'releases', tag, 'image.raw'))) return { tag, file: join(cache(), 'releases', tag, 'image.raw') }
+
+	const from = tag === undefined ? `${releases}/latest/download` : `${releases}/download/${tag}`
+	const sums = await text(`${from}/checksums.sha256`, fetch)
+	const signature = await text(`${from}/checksums.sha256.sig`, fetch)
+	mkdirSync(join(cache(), 'releases'), { recursive: true, mode: 0o700 })
+	const work = mkdtempSync(join(cache(), 'releases', '.verify-'))
+	try {
+		const file = join(work, 'checksums.sha256.sig')
+		writeFileSync(file, signature, { mode: 0o600, flag: 'wx' })
+		const verify = spawnSync('ssh-keygen', ['-Y', 'verify', '-f', allowed, '-I', 'release@ajo.dev', '-n', 'ajo-release', '-s', file],
+			{ input: sums, encoding: 'utf8' })
+		if (verify.status !== 0) {
+			throw failure('image_unverified', `The signature of ${from}/checksums.sha256 does not verify against ${allowed}: ${(verify.stderr || verify.error?.message || '').trim()}`,
+				'Stop: do not boot this image; report the release to its publisher')
+		}
+	} finally { rmSync(work, { recursive: true, force: true }) }
+
+	// Four lines `<sha256>  <tag>/<asset>`, in the build's order, all under one tag.
+	const lines = sums.split('\n')
+	const found = /^[0-9a-f]{64} {2}([^/]+)\//.exec(lines[0])?.[1] ?? ''
+	if (!tagPattern.test(found) || (tag !== undefined && found !== tag) || lines.length !== assets.length + 1 || lines[assets.length] !== ''
+		|| !assets.every((asset, i) => /^[0-9a-f]{64}$/.test(lines[i].slice(0, 64)) && lines[i].slice(64) === `  ${found}/${asset}`)) {
+		throw failure('image_unverified', `${from}/checksums.sha256 does not name the assets of ${tag ?? 'one release'}`,
+			'Stop: do not boot this image; report the release to its publisher')
+	}
+	const folder = join(cache(), 'releases', found)
+	const raw = join(folder, 'image.raw')
+	if (cached(raw)) return { tag: found, file: raw }
+
+	channel.report(`○ Download HostImage ${found}`)
+	mkdirSync(folder, { recursive: true, mode: 0o700 })
+	const temp = mkdtempSync(join(folder, '.download-'))
+	try {
+		const compressed = join(temp, 'image.raw.bz2')
+		const fd = openSync(compressed, 'wx', 0o600)
+		const hash = createHash('sha256')
+		try {
+			await download(`${releases}/download/${found}/image.raw.bz2`, 1 << 30, 30 * 60_000, chunk => {
+				hash.update(chunk)
+				writeSync(fd, chunk)
+			}, fetch)
+		} finally { closeSync(fd) }
+		if (hash.digest('hex') !== lines[0].slice(0, 64)) {
+			throw failure('image_unverified', `image.raw.bz2 of ${found} does not match its signed checksum`, 'Stop: do not boot this image; report the release to its publisher')
+		}
+		const out = openSync(join(temp, 'image.raw'), 'wx', 0o644)
+		let unpacked
+		try { unpacked = spawnSync('bzip2', ['-dc', compressed], { stdio: ['ignore', out, 'pipe'], encoding: 'utf8' }) }
+		finally { closeSync(out) }
+		if (unpacked.status !== 0) throw failure('image_unverified', `bzip2 cannot decompress image.raw.bz2 of ${found}: ${(unpacked.stderr || unpacked.error?.message || '').trim()}`, `Free disk space in ${folder}, then run the command again`)
+		renameSync(join(temp, 'image.raw'), raw)
+	} finally { rmSync(temp, { recursive: true, force: true }) }
+	return { tag: found, file: raw }
+}

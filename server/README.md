@@ -45,7 +45,7 @@ build tools and JavaScript tests; it is not installed as an App runtime.
 | --- | --- |
 | [admin](packages/admin/README.md) | Host administration UI and server handlers |
 | [admin-host](packages/admin-host/README.md) | Admin access to engine capabilities and its development adapter |
-| [ajo-kit-server](packages/ajo-kit-server/README.md) | The kit deploy command, token transport and SSH helper |
+| [ajo-kit-server](packages/ajo-kit-server/README.md) | The kit deploy and kit host commands, token transport, SSH helper and local host |
 | [backup](packages/backup/README.md) | The bkp coordinator: SQLite capture, encryption and remote verification |
 
 The `ajo-kit-server` CLI plugin is distributed through npm; the other workspace

@@ -1,12 +1,14 @@
 import { createHash } from 'node:crypto'
 import { closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { homedir, tmpdir } from 'node:os'
+import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawn, spawnSync } from 'node:child_process'
 import { createInterface } from 'node:readline'
+import { hostPattern, register as registerHost } from './host/index.ts'
+import { config } from './host/ca.ts'
 import { archive } from './image.ts'
-import { appPattern, Failure, uploader, type Receipt } from './upload.ts'
+import { appPattern, Failure, failure, uploader, type Receipt } from './upload.ts'
 
 // kit deploy: build and seal through kit, write the OCI archive, send it with
 // the credential recorded for the App's host and wait for the host's outcome.
@@ -33,11 +35,8 @@ interface Outcome {
 	id?: string
 }
 
-/** An expected failure in the kit runner's output contract. */
-const failure = (code: string, message: string, next: string | null) => Object.assign(new Error(message), { code, next })
 const message = (error: unknown) => error instanceof Error ? error.message : String(error)
 
-const hostPattern = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/
 const addressPattern = /^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/
 
 /** The App and host this project deploys: `package.json#name` without its npm scope, and `package.json#kit.host`. */
@@ -228,8 +227,7 @@ export async function deploy(resume: string | undefined, report: Report) {
 	const branch = currentBranch()
 	const environment = environmentOf(branch)
 	const unit = environment ? environment + '.' + app : app
-	const config = process.env.XDG_CONFIG_HOME
-	const directory = join(config && isAbsolute(config) ? config : join(homedir(), '.config'), 'ajo', 'hosts', host)
+	const directory = join(config(), 'hosts', host)
 	const token = join(directory, 'tokens', app)
 	const save = `Create an App token at https://${host}/account/tokens and save it as ${token}, mode 600`
 	if (!exists(directory)) throw failure('host_unknown', `No record of the host ${host} in ${directory}`, save)
@@ -287,4 +285,5 @@ export function register(cli: any) {
 		},
 		action: ({ options, report }: { options: { resume?: string }; report: Report }) => deploy(options.resume, report),
 	})
+	registerHost(cli)
 }

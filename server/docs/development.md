@@ -67,10 +67,12 @@ matches the recorded SHA-256, and the manifest records it as `admin_sha256`.
 ### Deployment plugin
 
 In [ajo-kit-server](../packages/ajo-kit-server), `src/commands.ts` owns the
-command: the App and host names, the host's credential directory, branch
+deploy command: the App and host names, the host's credential directory, branch
 selection, the build through kit and the outcome and its codes. `src/image.ts`
 writes the OCI archive, `src/upload.ts` owns the HTTPS upload and receipt flow,
-and `deploy.sh` the SSH transport. The host's `src/guest/app-deploy.sh`
+and `deploy.sh` the SSH transport. `src/host/` owns `kit host`: `index.ts` the
+commands, `release.ts` the signed release channel and its cache, `local.ts` the
+local host in QEMU and its metadata, `ca.ts` and `acme.ts` the local CA. The host's `src/guest/app-deploy.sh`
 and `src/guest/app-launch.sh` own replacement, readiness and runtime hardening;
 the client does not duplicate their runtime flags.
 
@@ -83,8 +85,8 @@ Pack it with pnpm. The prepack build compiles `src/` into `dist/`, and the root
 packing adapter ([.pnpmfile.cjs](../.pnpmfile.cjs)) points the packed
 `kit.commands` at `dist/commands.js`, so the tarball needs no TypeScript loading
 from `node_modules`. Workspace command registration keeps using source, checked
-for Node-compatible erasable syntax. The tarball contains the compiled CLI and
-`deploy.sh`; it does not include a HostImage, the admin, the engine or the
+for Node-compatible erasable syntax. The tarball contains the compiled CLI,
+`deploy.sh` and the pinned `allowed_signers`; it does not include a HostImage, the admin, the engine or the
 compiler.
 
 ## Alpine builder

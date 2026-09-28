@@ -143,7 +143,9 @@ job requests the host's own until it exists, skipping a minute while the
 previous run still holds its lock; a 15-minute run renews every name
 and retries failures with a backoff kept in root's
 `/var/lib/ajo-domains/retry.tsv`. A name without a certificate is requested
-only after a self-probe by name reaches the host's nginx. When the local root
+only after a self-probe by name reaches the host's nginx; a name under
+`localhost`, which no resolver on the host answers, is probed on 127.0.0.1 by
+that name (RFC 6761 makes such names loopback). When the local root
 exists, acme-client runs with `SSL_CERT_FILE` naming it and `SSL_CERT_DIR` an
 empty directory, so it trusts that root alone. Each port 80 block
 includes `/etc/nginx/ajo-https/<name>.con[f]` (a glob that matches only that
