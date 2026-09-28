@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { accessSync, constants, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, Socket } from 'node:net'
 import { dirname, extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -158,6 +158,9 @@ export async function create(name: string, report: Report, channel: Omit<Channel
 	if (existsSync(dir)) secluded(dir)
 	let host = record(dir)
 	if (!host) {
+		// A new host boots only its verified image and pins its SSH key only over HTTPS.
+		const left = ['disk.qcow2', 'known_hosts'].find(file => lstatSync(join(dir, file), { throwIfNoEntry: false }))
+		if (left) throw failure('host_unknown', `${dir} has no host record but holds ${left}`, `Remove ${dir}, then pnpm kit host create again`)
 		let others: string[] = []
 		try { others = readdirSync(hosts()) } catch {}
 		const other = others.find(entry => {

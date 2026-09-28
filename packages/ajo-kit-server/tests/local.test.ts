@@ -1,16 +1,24 @@
 import { spawn } from 'node:child_process'
+import { generateKeyPairSync } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createServer as serve } from 'node:https'
 import { connect, createServer, type AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { directory } from '../src/host/acme.ts'
+import * as ca from '../src/host/ca.ts'
 import { create, record, remove } from '../src/host/local.ts'
+import { https } from '../src/host/ready.ts'
 
-/** This machine's /dev/kvm and ports decide nothing here: `kvm` says whether KVM is usable, `listen` fails a bind with a code, or binds anything when `free`. */
-const machine = vi.hoisted(() => ({ kvm: true, listen: undefined as string | undefined }))
+/**
+ * This machine's /dev/kvm and ports decide nothing here: `kvm` says whether KVM
+ * is usable, `listen` fails a bind with a code, or binds anything when `free`,
+ * and `https` is the loopback port HTTPS requests go to instead of 443.
+ */
+const machine = vi.hoisted(() => ({ kvm: true, listen: undefined as string | undefined, https: undefined as number | undefined }))
 vi.mock('node:fs', async importOriginal => {
 	const original = await importOriginal<typeof import('node:fs')>()
 	return {
@@ -20,6 +28,10 @@ vi.mock('node:fs', async importOriginal => {
 			if (!machine.kvm) throw Object.assign(new Error('EACCES'), { code: 'EACCES' })
 		},
 	}
+})
+vi.mock('node:https', async importOriginal => {
+	const original = await importOriginal<typeof import('node:https')>()
+	return { ...original, get: (options: object, callback: any) => original.get({ ...options, port: machine.https }, callback) }
 })
 vi.mock('node:net', async importOriginal => {
 	const original = await importOriginal<typeof import('node:net')>()
@@ -75,7 +87,7 @@ beforeEach(() => {
 	vi.stubEnv('XDG_CONFIG_HOME', join(root, 'config'))
 	vi.stubEnv('XDG_CACHE_HOME', join(root, 'cache'))
 	vi.stubEnv('PATH', bin)
-	Object.assign(machine, { kvm: true, listen: undefined })
+	Object.assign(machine, { kvm: true, listen: undefined, https: undefined })
 })
 afterEach(() => {
 	vi.unstubAllEnvs()
@@ -111,6 +123,23 @@ describe('create, before anything is made', () => {
 		expect(existsSync(join(hosts, host))).toBe(false)
 	})
 
+	it('refuses a directory with no record that holds a disk or a pinned key, before booting or pinning', async () => {
+		tools(...all)
+		machine.listen = 'free'
+		const dir = join(hosts, host)
+		mkdirSync(dir, { recursive: true, mode: 0o700 })
+		for (const file of ['known_hosts', 'disk.qcow2']) {
+			writeFileSync(join(dir, file), 'left\n', { mode: 0o600 })
+			await expect(create(host, report)).rejects.toMatchObject({ code: 'host_unknown', message: expect.stringContaining(`holds ${file}`), next: `Remove ${dir}, then pnpm kit host create again` })
+			expect(readFileSync(join(dir, file), 'utf8')).toBe('left\n')
+			rmSync(join(dir, file))
+		}
+		// The SSH identity a failed create made is kept and used again.
+		writeFileSync(join(dir, 'id_ed25519'), 'key\n', { mode: 0o600 })
+		await expect(create(host, report)).rejects.toMatchObject({ code: 'image_unverified' })
+		expect(existsSync(join(dir, 'host.json'))).toBe(false)
+	})
+
 	it('verifies the release before it makes the host directory', async () => {
 		tools(...all)
 		machine.listen = 'free'
@@ -139,6 +168,35 @@ describe('create, before anything is made', () => {
 		symlinkSync(join(root, 'elsewhere'), dir)
 		await expect(create(host, report)).rejects.toMatchObject({ code: 'credential_missing', next: `chmod 700 ${dir}` })
 		expect(readdirSync(join(root, 'elsewhere'))).toEqual([])
+	})
+})
+
+describe('create, on a running host', () => {
+	it('stops with the next step when its certificate is not from the current root, and waits on an expired one', async () => {
+		tools(...all)
+		const dir = local(host)
+		// Stands in for QEMU: its command line names the host's disk.
+		const qemu = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', join(dir, 'disk.qcow2')], { stdio: 'ignore' })
+		writeFileSync(join(dir, 'qemu.pid'), String(qemu.pid))
+		const current = ca.root(join(root, 'config', 'ajo', 'ca'))
+		const other = ca.root(join(root, 'other'))
+		const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' })
+		const spki = publicKey.export({ type: 'spki', format: 'der' })
+		const leaf = (authority: ca.Root, days: number) => ({ key: privateKey.export({ type: 'pkcs8', format: 'pem' }), cert: ca.pem(ca.issue(authority, spki, [host], days)) + authority.pem })
+		const server = serve(leaf(other, 7), (_, response) => response.end('ok'))
+		await new Promise<void>(done => server.listen(0, '127.0.0.1', done))
+		machine.https = (server.address() as AddressInfo).port
+		try {
+			expect(await https(host, '/', { ca: other.pem, lookup: ca.lookup })).toMatchObject({ status: 200, body: 'ok' })
+			expect(await https(host, '/', { lookup: ca.lookup })).toBeUndefined()
+			await expect(create(host, report)).rejects.toMatchObject({ code: 'host_unreachable', message: expect.stringContaining('SELF_SIGNED_CERT_IN_CHAIN'), next: `pnpm kit host delete ${host}, then create it again` })
+			expect(existsSync(join(dir, 'known_hosts'))).toBe(false)
+			server.setSecureContext(leaf(current, -1))
+			expect(await https(host, '/', { ca: current.pem, lookup: ca.lookup })).toBeUndefined()
+		} finally {
+			server.close()
+			qemu.kill()
+		}
 	})
 })
 

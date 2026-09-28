@@ -45,9 +45,19 @@ export function identity(dir: string, name: string) {
 	return file
 }
 
-/** GET `https://<name><path>` verified by `tls`; undefined while it does not answer. */
+/** Verification errors of a certificate the root did not issue for the name; an expired one is left out, as renewal fixes it. */
+const foreign = new Set(['UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'UNABLE_TO_GET_ISSUER_CERT', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+	'SELF_SIGNED_CERT_IN_CHAIN', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'CERT_SIGNATURE_FAILURE', 'ERR_TLS_CERT_ALTNAME_INVALID'])
+
+/**
+ * GET `https://<name><path>` verified by `tls`; undefined while it does not
+ * answer. Under a local root (`ca`), a certificate that root did not issue for
+ * the name stops it with `host_unreachable`: only this machine's root signs a
+ * local host's certificates, so waiting would not help. Under WebPKI it waits,
+ * as DNS may still lead elsewhere.
+ */
 export function https(name: string, path: string, tls: Tls, accept = '*/*') {
-	return new Promise<{ status: number; body: string } | undefined>(done => {
+	return new Promise<{ status: number; body: string } | undefined>((done, fail) => {
 		const request = get({ host: name, path, ...tls, agent: false, timeout: 5000, headers: { accept } }, response => {
 			let body = ''
 			response.setEncoding('utf8')
@@ -55,7 +65,11 @@ export function https(name: string, path: string, tls: Tls, accept = '*/*') {
 			response.on('close', () => done(response.complete ? { status: response.statusCode ?? 0, body } : undefined))
 		})
 		request.on('timeout', () => request.destroy())
-		request.on('error', () => done(undefined))
+		request.on('error', (error: NodeJS.ErrnoException) => {
+			if (!tls.ca || !foreign.has(error.code!)) return done(undefined)
+			fail(failure('host_unreachable', `https://${name} presents a certificate the local root did not issue for it (${error.code}), as a host made under a replaced root does`,
+				`pnpm kit host delete ${name}, then create it again`))
+		})
 	})
 }
 

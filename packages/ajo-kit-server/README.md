@@ -270,10 +270,10 @@ same one when current).
 | `local_host_exists` | Another local host exists; the next step deletes it |
 | `provider_failed` | The release could not be downloaded, a doctl command failed, or DigitalOcean could not import the image |
 | `image_unverified` | No pinned key, a signature or checksum that does not verify, or an image that does not decompress |
-| `host_unreachable` | QEMU did not start, stopped, or first boot or the admin install failed (its console is `serial.log` in the host's directory); or the Droplet is gone or not active; or (update) the host did not answer SSH |
+| `host_unreachable` | QEMU did not start, stopped, or first boot or the admin install failed (its console is `serial.log` in the host's directory); or a local host's certificate is not from the current local root (it was made under a root since replaced); or the Droplet is gone or not active; or (update) the host did not answer SSH |
 | `host_timeout` | The image import, the Droplet or the host's HTTPS took longer than its bound; running the command again keeps waiting |
 | `host_key_untrusted` | The SSH key does not match the one the host lists over HTTPS, or (update) the host's key is not the recorded one or none is recorded (for a host `kit host create` made, the next step runs it again) |
-| `host_unknown` | `kit host delete` names no host, or one `kit host create` did not make; `kit host update` finds no valid `kit.host` or no directory for it |
+| `host_unknown` | `kit host delete` names no host, or one `kit host create` did not make; `kit host create` finds a local host's directory with no record that holds a disk or a pinned SSH key; `kit host update` finds no valid `kit.host` or no directory for it |
 | `credential_missing` | The host's directory, or the local root's, is a link or not yours with mode 0700 (the next step is `chmod 700`); `kit host update`: the host's directory records no SSH access, or a credential file has the wrong owner or mode |
 | `credential_rejected` | `kit host update`: the host refused the SSH identity |
 | `admin_needs_newer_host` | `kit host update`: the latest admin requires another host contract, or the host has no release record |
