@@ -820,6 +820,118 @@ assert_helper_restart() {
 	assert_admin_answers "$helper_label"
 }
 
+# A tenant engine that exits is relaunched by its restart policy from under
+# conmon. conmon hands the relaunch the score it started with, the launch's,
+# but the floor it inherits is conmon's: the lowest score a process may set
+# itself. So a verified tenant's conmon runs at the App's score and only its
+# pasta lower, and the relaunched engine, before any sweep rescores it, cannot
+# rank itself below another App's. The probe is a tenant copy of the shipped
+# admin image with its own APP_SECRET, launched as a deployment launches and
+# removed afterwards under the deployment lock; its port claim stays, as every
+# App's does. It is killed only once it answers, past its first migration.
+# crond stays stopped, and a sweep it already started is waited for.
+assert_restart_score() {
+	restart_label=$1
+	guest_run 'doas rc-service crond stop' >/dev/null
+	# Remote shell body: expansions belong to the guest.
+	# shellcheck disable=SC2016
+	restart_state=$(guest_run '
+		set -eu
+		. /etc/ajo-resource-limits.conf
+		printf "expected\t%s\t%s\n" "$AJO_APP_OOM_SCORE_ADJ" "$AJO_HELPER_OOM_SCORE_ADJ"
+		wait=0
+		while pgrep -x contain-apps >/dev/null && [ "$wait" -lt 120 ]; do
+			sleep 1
+			wait=$((wait + 1))
+		done
+		lib=/usr/local/libexec/ajo
+		data=/var/lib/ajo-data/probe
+		logs=/var/lib/ajo-logs/probe
+		env=/var/lib/ajo-env/probe.env
+		exec 9> /var/lib/ajo-ops/deploy/lock
+		flock 9
+		trap "podman rm -f probe >/dev/null 9>&-; podman unshare rm -rf -- $data $logs 9>&-; rm -f -- $env" EXIT
+		image=$(podman inspect --format "{{.Image}}" admin 9>&-)
+		port=$("$lib/port" claim probe 9>&-)
+		(umask 077; printf "APP_SECRET=%s\n" "$(od -An -N32 -tx1 /dev/urandom | tr -d " \n")" > "$env")
+		mkdir -m 0750 "$data"
+		podman unshare chown 1000 "$data" 9>&-
+		mkdir "$logs"
+		podman unshare sh -c "chgrp 1000 $logs && chmod 2755 $logs" 9>&-
+		"$lib/app-launch" probe "$image" >/dev/null 9>&-
+		answers() {
+			wait=0
+			until timeout 6 wget -q -O /dev/null -T 5 --header "Host: probe.$(cat /etc/hostname)" "http://127.0.0.1:$port/" 9>&-; do
+				[ "$wait" -lt 30 ] || return 1
+				sleep 2
+				wait=$((wait + 1))
+			done
+		}
+		# <label> <engine PID> and the scores of the engine, conmon and pasta.
+		state() {
+			pids=$(podman inspect --format "{{.State.Pid}} {{.State.ConmonPid}}" probe 9>&-)
+			engine=${pids% *}
+			pasta=
+			for pid in $(doas cat /sys/fs/cgroup/ajo/probe/.launcher/cgroup.procs); do
+				case $(cat "/proc/$pid/comm" 2>/dev/null) in
+					pasta* | passt*) pasta="$pasta$(cat "/proc/$pid/oom_score_adj") " ;;
+				esac
+			done
+			printf "%s\t%s\t%s\t%s\t%s\n" "$1" "$engine" "$(cat "/proc/$engine/oom_score_adj")" \
+				"$(cat "/proc/${pids#* }/oom_score_adj")" "$pasta"
+		}
+		answers
+		state verified
+		killed=$engine
+		doas kill -KILL "$killed"
+		wait=0
+		while [ "$wait" -lt 60 ]; do
+			sleep 1
+			wait=$((wait + 1))
+			case $(podman inspect --format "{{.State.Pid}}" probe 9>&- || :) in
+				"$killed" | 0 | "") ;;
+				*) break ;;
+			esac
+		done
+		answers
+		state restarted
+		# As the operator in its user namespace, without the kernel capability
+		# a lower score needs: only the floor decides.
+		if podman unshare sh -c "printf %s $((AJO_APP_OOM_SCORE_ADJ - 1)) > /proc/$engine/oom_score_adj" 2>/dev/null 9>&-; then
+			printf "floor\tlowered\n"
+		else
+			printf "floor\trefused\n"
+		fi
+		swept=0
+		doas "$lib/app-boundary" verify probe 9>&- || swept=$?
+		printf "sweep\t%s\n" "$swept"
+		state swept
+	') || die "$restart_label could not run the tenant probe: $restart_state"
+	guest_run 'doas rc-service crond start' >/dev/null
+	restart_app=$(printf '%s\n' "$restart_state" | awk -F '\t' '$1 == "expected" { print $2 }')
+	restart_helper=$(printf '%s\n' "$restart_state" | awk -F '\t' '$1 == "expected" { print $3 }')
+	case $restart_app:$restart_helper in
+		*[!0-9:-]* | :* | *:) die "$restart_label did not read the OOM scores it expects: $restart_state" ;;
+	esac
+	restart_verified=$(printf '%s\n' "$restart_state" | awk -F '\t' '$1 == "verified" { print $2 }')
+	case $restart_verified in
+		'' | *[!0-9]*) die "$restart_label did not launch the tenant probe: $restart_state" ;;
+	esac
+	restart_engine=$(printf '%s\n' "$restart_state" | awk -F '\t' '$1 == "restarted" { print $2 }')
+	case $restart_engine in
+		'' | *[!0-9]* | "$restart_verified") die "$restart_label saw no automatic restart of the killed engine: $restart_state" ;;
+	esac
+	printf '%s\n' "$restart_state" | grep -Fqx 'floor	refused' ||
+		die "$restart_label let a relaunched tenant engine rank itself below the App's OOM score: $restart_state"
+	restart_scores="$restart_app	$restart_app	$restart_helper "
+	printf '%s\n' "$restart_state" | grep -Fqx "verified	$restart_verified	$restart_scores" ||
+		die "$restart_label did not score a verified tenant's engine, conmon and pasta as expected: $restart_state"
+	printf '%s\n' "$restart_state" | grep -Fqx 'sweep	0' ||
+		die "$restart_label did not verify the restarted tenant: $restart_state"
+	printf '%s\n' "$restart_state" | grep -Fqx "swept	$restart_engine	$restart_scores" ||
+		die "$restart_label did not rescore the restarted tenant as expected: $restart_state"
+}
+
 # app-restore on the guest's BusyBox. The listing refuses a hard link followed
 # by a member of its name. A hard link that reaches a sibling leaf through a
 # climbing symlink must leave the sibling's bytes and link count alone: to a
@@ -1124,6 +1236,7 @@ assert_ingress_contract() {
 	assert_memory_ceiling "$ingress_label"
 	assert_helper_restart "$ingress_label"
 	assert_memory_ceiling "$ingress_label"
+	assert_restart_score "$ingress_label"
 	assert_restore_confined "$ingress_label"
 	assert_ssh_offers_keys_only "$ingress_label"
 	assert_ops_agent_answers "$ingress_label"

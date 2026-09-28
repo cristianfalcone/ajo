@@ -163,17 +163,24 @@ inherit and the operator cannot lower, so that killer takes the admin last.
 Inside `/ajo` root orders the victims the same way. A tenant's launcher gets
 the highest score (`AJO_LAUNCH_OOM_SCORE_ADJ`), which podman, conmon, pasta
 and the new engine inherit, so a launch at the ceiling is killed before any
-running App. Once the launch verifies, root lowers the engine to 0 and the
-App's conmon and pasta to -500, and every sweep sets them again: a killed
-engine exits where the restart policy sees it, but a killed pasta leaves the
-App running without its loopback port. The sweep finds the pasta as the process
-of the App's launcher cgroup that holds the container's network namespace open,
-and restarts an App without one as a lifecycle restart does, under the
-deployment lock, publishing `network_helper_lost`. That restart is a launch
-too: at the ceiling it can be the victim, which leaves the App stopped. A pasta
-that a killed launch leaves behind keeps the launch score, so the killer takes
-it before any running App, but after a launch's larger processes. The sweep
-recomputes the ceiling from MemTotal every minute, so a MemTotal that changes
+running App. Once the launch verifies, root lowers the engine and the App's
+conmon to 0 and its pasta to -500, and every sweep sets them again. conmon
+keeps the App's score because the restart policy relaunches an engine that
+exits from under it: conmon starts the relaunch at the launch's score, but the
+floor it inherits, the lowest score a process may set itself, is conmon's, so
+a killed engine comes back no more protected than another App's. A killed pasta
+leaves the App running without its loopback port. Root writes each score only
+to a process still in the cgroup it was found in, and a PID that left it by
+the write, which another process may have taken, gets back the score it had,
+and the App is restarted as one that lost its network helper. The sweep finds
+the pasta as the process of the App's launcher cgroup that holds the
+container's network namespace open, and restarts an App without one as a
+lifecycle restart does, under the deployment lock, publishing
+`network_helper_lost`. That restart is a launch too: at the ceiling it can be
+the victim, which leaves the App stopped. A pasta that a killed launch leaves
+behind keeps the launch score, so the killer takes it before any running App,
+but after a launch's larger processes. The sweep recomputes the ceiling from
+MemTotal every minute, so a MemTotal that changes
 at runtime (a memory balloon that adjusts managed pages, or hotplug) stops
 every tenant App. If it grew, none relaunches until the next boot, because the
 ceiling is never loosened at runtime. The admin never depends on the ceiling:

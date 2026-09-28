@@ -169,12 +169,16 @@ case $tool in
 			*) exit 97 ;;
 		esac
 		;;
-	# A pasta that exits as root scores it leaves its PID to a process outside
-	# the launcher cgroup.
+	# A process root never scored runs at the kernel's default. The process
+	# named in exits, which exits as root scores it, leaves its PID to a
+	# process outside its cgroup.
 	cat)
-		if [ -e "$world/pasta-exits" ] && [ "$1" = "$world/proc/5000003/oom_score_adj" ]; then
+		case $1 in
+			"$world"/proc/*/oom_score_adj) [ -e "$1" ] || { printf '0\n'; exit; } ;;
+		esac
+		if [ -e "$world/exits" ] && [ "$1" = "$world/proc/$(cat "$world/exits")/oom_score_adj" ]; then
 			for procs in $(find "$cgroupfs" -name cgroup.procs); do
-				awk '$0 != 5000003' "$procs" > "$world/left"
+				awk -v pid="$(cat "$world/exits")" '$0 != pid' "$procs" > "$world/left"
 				cat "$world/left" > "$procs"
 			done
 		fi
@@ -249,12 +253,14 @@ grep -qx 5000001 "$cgroup/demo/libpod-$(hex a)/cgroup.procs" || fail 'the payloa
 score() { cat "$w/proc/$1/oom_score_adj" 2>/dev/null || printf none; }
 # Inside /ajo the killer takes a launch first: root gives the tenant launcher,
 # which podman, conmon, pasta and the engine inherit, the highest score. Once
-# verified, the engine drops to the running App's and its helpers lower still.
+# verified, the engine drops to the running App's and pasta lower still. conmon
+# runs at the App's score too: the restart policy relaunches the engine from
+# under it, and the relaunch inherits conmon's floor.
 tenant_launcher=$(grep -vx '500000[0-9]' "$cgroup/demo/.launcher/cgroup.procs")
 [ "$(score "$tenant_launcher")" = "$AJO_LAUNCH_OOM_SCORE_ADJ" ] ||
 	fail "the tenant launcher ran at OOM score $(score "$tenant_launcher")"
 [ "$(score 5000001) $(score 5000002) $(score 5000003)" = \
-	"$AJO_APP_OOM_SCORE_ADJ $AJO_HELPER_OOM_SCORE_ADJ $AJO_HELPER_OOM_SCORE_ADJ" ] ||
+	"$AJO_APP_OOM_SCORE_ADJ $AJO_APP_OOM_SCORE_ADJ $AJO_HELPER_OOM_SCORE_ADJ" ] ||
 	fail "the verified engine, conmon and pasta run at $(score 5000001) $(score 5000002) $(score 5000003)"
 # Only the pasta of this container is a helper: a stale one that holds
 # another namespace keeps its launch score.
@@ -263,14 +269,20 @@ world stale
 sh "$w/lib/app-launch" --resume demo || fail 'a stale pasta stopped a clean start'
 [ "$(score 5000003) $(score 5000004)" = "$AJO_HELPER_OOM_SCORE_ADJ none" ] ||
 	fail "the stale pasta was taken for the helper: $(score 5000003) $(score 5000004)"
-# A pasta that exits while root scores it freed its PID for any process, which
-# must not be left the helper's floor as a verified helper.
-world exits
-sh "$w/lib/app-launch" --resume demo || fail 'app-launch --resume refused a clean start'
-: > "$w/pasta-exits"
-helper_status=0
-doas "$w/lib/app-boundary" verify demo 2>/dev/null || helper_status=$?
-[ "$helper_status" = 2 ] || fail "verify answered $helper_status for a pasta that exited as it was scored"
+# A pasta or engine that exits while root scores it freed its PID for any
+# process, here one at 1000 and one of the admin's at -900, which gets back its
+# own score and floor; the App counts as one that lost its helper.
+for exited in 5000003:1000 5000001:"$AJO_ADMIN_OOM_SCORE_ADJ"; do
+	world "exits-${exited%:*}"
+	sh "$w/lib/app-launch" --resume demo || fail 'app-launch --resume refused a clean start'
+	printf '%s' "${exited#*:}" > "$w/proc/${exited%:*}/oom_score_adj"
+	printf '%s\n' "${exited%:*}" > "$w/exits"
+	helper_status=0
+	doas "$w/lib/app-boundary" verify demo 2>/dev/null || helper_status=$?
+	[ "$helper_status" = 2 ] || fail "verify answered $helper_status for PID ${exited%:*}, which exited as it was scored"
+	[ "$(score "${exited%:*}")" = "${exited#*:}" ] ||
+		fail "the process that took PID ${exited%:*} was left at $(score "${exited%:*}"), not its own ${exited#*:}"
+done
 # A contained App without its pasta runs unreachable: verify says so with its
 # own status and leaves it running for the sweep to restart.
 world lost

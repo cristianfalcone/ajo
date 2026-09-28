@@ -844,12 +844,29 @@ verify_app() {
 		"$(cgroup_of "$verify_app_name")/libpod-$container_id"
 }
 
+# score_member <pid> <cgroup> <score>: root scores a process only while it is
+# in the cgroup it was found in. One that exited meanwhile freed its PID for any
+# process, a tenant's included, which must not keep a floor it could never set
+# itself: a PID that left the cgroup by the write gets back the score, and with
+# it the floor, it had just before.
+score_member() {
+	verify_membership "$1" "$2" || return 1
+	member_score=$(/bin/busybox cat "/proc/$1/oom_score_adj") || return 1
+	if set_oom_score "$1" "$3" && verify_membership "$1" "$2"; then
+		return 0
+	fi
+	set_oom_score "$1" "$member_score"
+	return 1
+}
+
 # network_helpers <app>, after verify_app: the verified container's conmon, by
 # the PID podman recorded, and its pasta, any other process of the launcher
 # cgroup with an open file that is the container's network namespace (pasta
 # keeps it open for its lifetime), both in the launcher cgroup. A tenant's
-# helpers get their low OOM score and its engine the running App's. Without
-# its pasta the App runs but its loopback port is gone.
+# pasta gets the helper's low OOM score, and its engine and conmon the running
+# App's: the restart policy relaunches an engine that exits from under conmon,
+# and the relaunch inherits conmon's floor, the lowest score it may set itself.
+# Without its pasta the App runs but its loopback port is gone.
 network_helpers() {
 	helper_procs=$app_cgroup/.launcher/cgroup.procs
 	helper_pids=$(/bin/busybox cat "$helper_procs") || return 1
@@ -876,15 +893,15 @@ network_helpers() {
 	done
 	[ -n "$helper_conmon" ] && [ -n "$helper_pasta" ] || return 1
 	tenant "$1" || return 0
-	# A helper that exited after the scan freed its PID for any process, a
-	# tenant's included, which could never set that floor itself: a PID that
-	# is not still in the launcher cgroup after the write is a lost helper.
-	for helper_pid in $helper_conmon $helper_pasta; do
-		set_oom_score "$helper_pid" "$AJO_HELPER_OOM_SCORE_ADJ" || return 1
-		verify_membership "$helper_pid" "$(cgroup_of "$1")/.launcher" ||
-			return 1
+	# A helper gone by its write is a lost helper.
+	score_member "$helper_conmon" "$(cgroup_of "$1")/.launcher" \
+		"$AJO_APP_OOM_SCORE_ADJ" || return 1
+	for helper_pid in $helper_pasta; do
+		score_member "$helper_pid" "$(cgroup_of "$1")/.launcher" \
+			"$AJO_HELPER_OOM_SCORE_ADJ" || return 1
 	done
-	set_oom_score "$container_pid" "$AJO_APP_OOM_SCORE_ADJ"
+	score_member "$container_pid" \
+		"$(cgroup_of "$1")/libpod-$container_id" "$AJO_APP_OOM_SCORE_ADJ"
 }
 
 stop_app() {
