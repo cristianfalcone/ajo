@@ -194,7 +194,7 @@ describe('SSH deploy', () => {
 			expect(build[1]).toEqual([...process.execArgv, process.argv[1], 'build', '--json'])
 			expect(build[2]).toMatchObject({ stdio: ['ignore', 'pipe', 'inherit'] })
 			const file = sent[0].args[1]
-			expect(sent[0].args).toEqual([script, file, identity, 'ajo-ops@127.0.0.1', unit, '--known-hosts', join(hosts, 'gp.test', 'known_hosts'), '--port', '2222'])
+			expect(sent[0].args).toEqual([script, file, identity, 'ajo-ops@127.0.0.1', unit, '--known-hosts', join(dirname(file), 'known_hosts'), '--port', '2222'])
 			expect(sent[0].mode).toBe(0o600)
 			expect(sent[0].bytes.equals(archive(dir))).toBe(true)
 			expect(existsSync(dirname(file))).toBe(false)
@@ -234,10 +234,35 @@ describe('SSH deploy', () => {
 		[['ajo-ops@127.0.0.1: Permission denied (publickey).'], [], 'credential_rejected'],
 		[['[ajo] [error] ajo-ops@127.0.0.1 refused the deploy: SSH failed or the storage reserve is too low'], [], 'host_unreachable'],
 		[[], ['[ajo] deploying blog'], 'deploy_unconfirmed'],
+		[['mkdir: Permission denied'], ['[ajo] deploying blog'], 'deploy_unconfirmed'],
 	])('reads SSH stderr %j with stdout %j as %s', async (stderr, stdout, code) => {
 		access()
 		host(stdout, stderr, 255)
 		await expect(deploy()).rejects.toMatchObject({ code })
+	})
+
+	it('names the host key file, not its private copy, when the key does not match', async () => {
+		access()
+		host([], ['Host key verification failed.'], 255)
+		const known = join(hosts, 'gp.test', 'known_hosts')
+		await expect(deploy()).rejects.toMatchObject({ code: 'host_key_untrusted', message: expect.stringContaining(known), next: expect.stringContaining(known) })
+	})
+
+	it('trusts the host key text it validated, even when the host key file changes during the build', async () => {
+		access()
+		const known = join(hosts, 'gp.test', 'known_hosts')
+		const trusted: { path: string; mode: number; text: string }[] = []
+		vi.mocked(childProcess.spawn).mockImplementation(((command: string, args: string[]) => {
+			if (command === process.execPath) {
+				writeFileSync(known, '[127.0.0.1]:2222 ssh-ed25519 BBBB\n')
+				return built()
+			}
+			trusted.push({ path: args[6], mode: statSync(args[6]).mode & 0o777, text: readFileSync(args[6], 'utf8') })
+			return child(['app-deploy: url https://blog.gp.test', 'app-deploy: succeeded ready v1'])
+		}) as any)
+		await deploy()
+		expect(trusted).toEqual([{ path: expect.not.stringContaining(hosts), mode: 0o600, text: '[127.0.0.1]:2222 ssh-ed25519 AAAA\n' }])
+		expect(existsSync(trusted[0].path)).toBe(false)
 	})
 
 	it.each([['known_hosts', 0o666], ['host.json', 0o640]])('refuses a %s mode %o before building', async (name, mode) => {

@@ -36,7 +36,7 @@ cat > "$fake_bin/scp" <<'FAKE'
 printf 'scp %s\n' "$*" >> "$AJO_FAKE_OPTIONS"
 [ "$1" = -i ] && [ "$3" = -o ] && [ "$4" = BatchMode=yes ] && [ "$5" = -o ] && [ "$6" = ConnectTimeout=15 ] || exit 98
 shift 6
-while [ "$1" = -o ]; do shift 2; done
+while [ "$1" = -o ] || [ "$1" = -F ]; do shift 2; done
 [ "$#" -eq 2 ] || exit 98
 printf 'scp %s %s\n' "$1" "$2" >> "$AJO_FAKE_CALLS"
 if [ "${AJO_FAKE_SIGNAL:-0}" = 1 ]; then kill -TERM "$PPID"; fi
@@ -96,7 +96,7 @@ rm -f -- '/tmp/ajo-ssh-deploy-$first_id.oci'
 EXPECTED
 cmp "$calls" "$expected" || fail 'the storage floor was not checked before copying'
 ok 'one storage floor probe precedes every transfer'
-if grep -E 'StrictHostKeyChecking|UserKnownHostsFile|ssh .* -p |scp .* -P ' "$options"; then fail 'transport overrode SSH trust or configured ports'; fi
+if grep -E 'StrictHostKeyChecking|UserKnownHostsFile|IdentitiesOnly| -F |ssh .* -p |scp .* -P ' "$options"; then fail 'transport overrode SSH trust or configured ports'; fi
 [ "$(grep -c -- '-o BatchMode=yes -o ConnectTimeout=15' "$options")" -eq 4 ] || fail 'transport omitted bounded noninteractive SSH options'
 ok 'SSH keeps configured trust and uses bounded noninteractive connections'
 
@@ -193,10 +193,11 @@ known=$work/known_hosts
 printf '[127.0.0.1]:2222 ssh-ed25519 AAAA\n' > "$known"
 run_deploy "$archive" "$key" ajo-ops@127.0.0.1 blog --known-hosts "$known" --port 2222
 [ "$deploy_status" -eq 0 ] || fail 'transport with a host key file and port failed'
-[ "$(grep -c -- "-o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$known -o GlobalKnownHostsFile=/dev/null -o Port=2222 " "$options")" -eq 4 ] ||
-	fail 'ssh and scp did not trust only the host key file on the given port'
+pinned="-o BatchMode=yes -o ConnectTimeout=15 -F none -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$known -o GlobalKnownHostsFile=/dev/null -o Port=2222 "
+[ "$(grep -c -- "^ssh -i $key $pinned" "$options")" -eq 3 ] && [ "$(grep -c -- "^scp -i $key $pinned" "$options")" -eq 1 ] ||
+	fail 'ssh and scp did not trust only the host key file and the given key on the given port'
 cleaned
-ok 'a host key file is the only trust, and the port reaches ssh and scp'
+ok 'a host key file and the given key are the only trust, no SSH configuration is read, and the port reaches ssh and scp'
 
 for bad in "--known-hosts known_hosts" "--known-hosts $work/missing" "--port 0" "--port 022" "--port 65536" "--port 22x" "--port -1"; do
 	# shellcheck disable=SC2086 # split the option and its value on purpose

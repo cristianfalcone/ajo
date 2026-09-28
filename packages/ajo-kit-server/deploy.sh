@@ -4,7 +4,8 @@
 #   [--known-hosts <file>] [--port <port>], where the unit is <app> or
 # <environment>.<app>; the host checks its grammar. Without --known-hosts, SSH
 # configuration owns ports, jump hosts and trusted host identities; with it,
-# that file alone holds the trusted host key.
+# that file alone holds the trusted host key, no SSH configuration file is read
+# and only the given key authenticates.
 set -u
 export LC_ALL=C
 
@@ -50,7 +51,7 @@ if [ -n "$known" ]; then
 		/*[!A-Za-z0-9._/+@-]* | [!/]*) die "known hosts file must be an absolute path of letters, digits and ._/+@-: $known" ;;
 	esac
 	[ -f "$known" ] && [ ! -L "$known" ] || die "known hosts file is unavailable: $known"
-	options="$options -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$known -o GlobalKnownHostsFile=/dev/null"
+	options="$options -F none -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$known -o GlobalKnownHostsFile=/dev/null"
 fi
 if [ -n "$port" ]; then
 	case $port in 0* | *[!0-9]*) die "port must be a number from 1 to 65535: $port" ;; esac

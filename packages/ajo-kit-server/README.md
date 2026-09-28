@@ -91,9 +91,10 @@ absolute path. The command picks the transport from what is there:
 | `known_hosts` | The host's SSH key, in OpenSSH form, under that address and port (`[127.0.0.1]:2222` for a port other than 22) | yours, not writable by others |
 | `tokens/<app>` | An App-scoped deployment token, as its only line | 0600, yours |
 
-When `host.json` records SSH access, the deploy goes over SSH as `ajo-ops`,
-trusting only that `known_hosts`: an unknown or changed key stops the deploy
-with `host_key_untrusted`, and kit never writes the file. Other keys of
+When `host.json` records SSH access, the deploy goes over SSH as `ajo-ops`
+with only that identity and no SSH configuration file, trusting only the
+`known_hosts` it read before building: an unknown or changed key stops the
+deploy with `host_key_untrusted`, and kit never writes the file. Other keys of
 `host.json` belong to the command that created the host. Otherwise the token
 file is sent, over verified HTTPS, only to `https://<host>`, the admin on the
 host's own name. A credential whose real path is inside `dist/ajo`, which the
@@ -231,7 +232,8 @@ for an environment. The generic kit deploy command does not expose --ops; use
 the helper for the internal admin deployment. Without `--known-hosts`, SSH
 configuration owns trusted host keys and ports; with it, only that file (an
 absolute path of letters, digits and `._/+@-`) is trusted, with strict
-checking, and `--port` sets the port. kit deploy passes both.
+checking, no SSH configuration file is read, only the given key
+authenticates, and `--port` sets the port. kit deploy passes both.
 
 ## The local CA
 

@@ -139,9 +139,12 @@ async function seal() {
 	if (!document.result.sealed) throw failure('seal_failed', 'kit build did not seal the App: ajo-engine-compiler is not installed', document.next)
 }
 
-/** Sends the archive with deploy.sh, trusting only the host key file `known`, and reads the host's outcome lines. */
-async function transfer(file: string, ssh: Ssh, known: string, unit: string, report: Report): Promise<Outcome> {
-	const child = spawn('sh', [script, file, ssh.identity, 'ajo-ops@' + ssh.address, unit, '--known-hosts', known, '--port', String(ssh.port)],
+/**
+ * Sends the archive with deploy.sh, trusting only `pinned`, the private copy of
+ * the host key file `known` validated before the build, and reads the host's outcome lines.
+ */
+async function transfer(file: string, ssh: Ssh, known: string, pinned: string, unit: string, report: Report): Promise<Outcome> {
+	const child = spawn('sh', [script, file, ssh.identity, 'ajo-ops@' + ssh.address, unit, '--known-hosts', pinned, '--port', String(ssh.port)],
 		{ stdio: ['ignore', 'pipe', 'pipe'] })
 	const outcome: Outcome = {}
 	let error = ''
@@ -162,7 +165,8 @@ async function transfer(file: string, ssh: Ssh, known: string, unit: string, rep
 	createInterface({ input: child.stderr }).on('line', line => {
 		if (line.startsWith('[ajo] [error] ')) { error = line.slice(14); return }
 		untrusted ||= /Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED/.test(line)
-		denied ||= /Permission denied/.test(line)
+		// Only ssh's own authentication failure: the host's helpers share this stream.
+		denied ||= /Permission denied \(publickey/.test(line)
 		report(line)
 	})
 	const status = await new Promise<number | null>((done, fail) => { child.once('error', fail); child.once('close', done) })
@@ -234,9 +238,10 @@ export async function deploy(resume: string | undefined, report: Report) {
 	if (!ssh && ['admin', 'host'].includes(app)) throw failure('name_invalid', `${app} deploys only with the host's SSH access`, 'Rename package.json#name')
 	outside(ssh ? ssh.identity : token)
 	const known = join(directory, 'known_hosts')
+	let keys = ''
 	if (ssh) {
 		if (!exists(known)) throw failure('host_key_untrusted', `No host key is recorded in ${known}`, `Record the host's verified SSH key in ${known}`)
-		owned(known, 0o022)
+		keys = owned(known, 0o022)
 	}
 
 	const label = environment ? (environment === 'staging' ? 'staging' : 'preview ' + environment) : 'production'
@@ -261,7 +266,12 @@ export async function deploy(resume: string | undefined, report: Report) {
 		try { writeFileSync(file, archive(), { mode: 0o600 }) }
 		catch (error) { throw failure('build_failed', message(error), 'Fix the error above, then pnpm kit deploy') }
 		report('○ Send to ' + host)
-		if (ssh) return settle(await transfer(file, ssh, known, unit, report), app, unit, environment, host, report)
+		if (ssh) {
+			// ssh reads the validated text, not a path that can change during the build.
+			const pinned = join(workdir, 'known_hosts')
+			writeFileSync(pinned, keys, { mode: 0o600 })
+			return settle(await transfer(file, ssh, known, pinned, unit, report), app, unit, environment, host, report)
+		}
 		try { return settle(await remote!.send(file) as Outcome, app, unit, environment, host, report) }
 		catch (error) { throw explain(error, host, token) }
 	} finally {
