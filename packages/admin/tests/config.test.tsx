@@ -105,13 +105,13 @@ test('the server-rendered key input has no name, so a native submit cannot carry
 	const html = render(<Screen params={{}} loading={false} data={{ panel: [], mounts: [], mail }} />)
 	const form = html.match(/<form[\s\S]*?<\/form>/)?.[0] ?? ''
 	const save = form.match(/<button\b[^>]*\btype="submit"[^>]*>/)?.[0] ?? ''
-	const password = form.match(/<input\b[^>]*\btype="password"[^>]*>/g) ?? []
+	const keys = form.match(/<input\b[^>]*\btype="password"[^>]*>/g) ?? []
 
 	expect(form).toContain('value="alerts@example.test"')
 	expect(save).toContain('<button')
 	expect(save).not.toMatch(/\sdisabled[\s=>]/)
-	expect(password).toHaveLength(1)
-	expect(password[0]).not.toMatch(/\sname=/)
+	expect(keys).toHaveLength(1)
+	expect(keys[0]).not.toMatch(/\sname=/)
 })
 
 // seal() treats a string sender as a bare address, so a display name would
