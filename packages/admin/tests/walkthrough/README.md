@@ -13,6 +13,8 @@ focus ring on every Tab stop, target size (WCAG 2.2 SC 2.5.8), reflow at 320 px,
 no transform motion under reduced motion, boundaries under forced colours, and
 axe-core. After the tasks, each variant plays once every page route no task
 reached, such as `/config`, or the claim page on the invitation task 5 made.
+Signed out, it then plays the public pages' error states: a sign-in with a
+passkey the panel never registered, and a claim link that claims nothing.
 The run writes its report, prints one line per play and fails when a task or
 the harness cannot finish, when any play fails, when axe finds a serious or
 critical violation, or when a route could not be played.

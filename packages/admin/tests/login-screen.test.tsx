@@ -5,7 +5,9 @@ import Login from '../src/(public)/login/page'
 
 const bytes = (...values: number[]) => new Uint8Array(values).buffer
 const button = () => document.querySelector('button')!
-const alerts = () => [...document.querySelectorAll('[data-slot="alert-description"]')].map(alert => alert.textContent)
+// Each alert's description: what refused, then what to do.
+const alerts = () => [...document.querySelectorAll('[data-slot="alert-description"]')].map(alert => [...alert.children].map(line => line.textContent))
+const NEXT = 'Try again with a passkey registered on this panel. If you have none, ask the person who runs this host for an invitation.'
 const posted = () => vi.mocked(fetch).mock.calls.map(([url, init]) => [url, init?.body && JSON.parse(String(init.body))])
 
 let get: ReturnType<typeof vi.fn>
@@ -40,15 +42,15 @@ test('the ceremony decodes the challenge and sends the base64url assertion to ve
 test('a dismissed prompt is quiet; a failed one and a refused challenge each show one message', async () => {
 	get.mockRejectedValueOnce(new DOMException('closed', 'NotAllowedError'))
 	button().click()
-	await vi.waitFor(() => expect(button().disabled).toBe(false))
+	await vi.waitFor(() => expect(button().getAttribute('aria-busy')).toBeNull())
 	expect(alerts()).toEqual([])
 	expect(fetch).toHaveBeenCalledOnce()
 
 	get.mockRejectedValueOnce(new Error('authenticator failure'))
 	button().click()
-	await vi.waitFor(() => expect(alerts()).toEqual(['The passkey ceremony did not complete. Try again.']))
+	await vi.waitFor(() => expect(alerts()).toEqual([['The passkey ceremony did not complete. Try again.', NEXT]]))
 
 	vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({ error: { status: 429, message: 'Too many attempts. Try again later.' } }), { status: 429, headers: { 'Content-Type': 'application/json' } }))
 	button().click()
-	await vi.waitFor(() => expect(alerts()).toEqual(['Too many attempts. Try again later.']))
+	await vi.waitFor(() => expect(alerts()).toEqual([['Too many attempts. Try again later.', NEXT]]))
 })

@@ -1,12 +1,13 @@
 // Claiming an invitation: a name, an email, and the registration ceremony.
-// The invitation state comes from the loader — an invalid or spent token gets
-// prose, not a form.
+// The invitation state comes from the loader: an invalid or spent token gets
+// prose and a way on, not a form.
 
 import type { Stateful } from 'ajo'
 import type { PageArgs } from 'ajo-kit'
 import { Alert, AlertDescription, AlertTitle } from 'ajo-ui-playa/alert'
 import { Button } from 'ajo-ui-playa/button'
 import { Chip } from 'ajo-ui-playa/chip'
+import { Field, FieldDescription, FieldGroup, FieldLabel } from 'ajo-ui-playa/field'
 import { Input } from 'ajo-ui-playa/input'
 import { passkey, register } from '../../../ceremony'
 import { PageHeader } from '../../../header'
@@ -25,70 +26,59 @@ const Claim: Stateful<PageArgs<Data>> = function* () {
 		void ceremony.run({ name: form.get('name') ?? '', email: form.get('email') ?? '' })
 	}
 
-	for (const { data } of this) yield (
-		<main class="mx-auto flex min-h-dvh w-full max-w-sm flex-col justify-center gap-6 p-6">
-			{data?.invite ? (
-				<>
-					<PageHeader title="Claim your invitation" lead={<>
-						You were invited as <Chip>{data.invite.role}</Chip>. Pick your name and register a
-						passkey; there is no password.
-					</>} />
-					<form set:onsubmit={run} class="grid gap-4">
+	for (const { data } of this) yield data?.invite ? (
+		<>
+			<PageHeader title="Claim your invitation" lead={<>
+				You were invited as <Chip>{data.invite.role}</Chip>. Create your account with a passkey; there is no password.
+			</>} />
 
-						<label class="grid gap-1.5 text-sm font-medium" for="name">
-							Name
-							<Input
-								id="name"
-								name="name"
-								placeholder={data.invite.name || 'Your name'}
-								value={data.invite.name}
-								autocomplete="name"
-								disabled={ceremony.busy}
-							/>
-						</label>
+			<form set:onsubmit={run} class="flex flex-col gap-6">
+				<FieldGroup>
+					<Field name="claim-name">
+						<FieldLabel>Name</FieldLabel>
+						<Input name="name" placeholder="Your name" value={data.invite.name} autocomplete="name" readOnly={ceremony.busy} />
+						<FieldDescription>Optional. The admin shows it beside your email.</FieldDescription>
+					</Field>
+					<Field name="claim-email">
+						<FieldLabel>Email</FieldLabel>
+						<Input name="email" type="email" required placeholder="you@example.com" autocomplete="email" readOnly={ceremony.busy} />
+						<FieldDescription>Your passkey is saved under this address.</FieldDescription>
+					</Field>
+				</FieldGroup>
 
-						<label class="grid gap-1.5 text-sm font-medium" for="email">
-							Email
-							<Input
-								id="email"
-								name="email"
-								type="email"
-								required
-								placeholder="you@example.com"
-								autocomplete="email"
-								disabled={ceremony.busy}
-							/>
-						</label>
+				<div class="flex flex-col gap-4">
+					<Button type="submit" class="w-full" loading={ceremony.busy}>
+						<span aria-hidden="true" class="i-lucide-key-round" />
+						Create account with a passkey
+					</Button>
 
-						{ceremony.message && (
-							<Alert variant="danger">
-								<span data-slot="alert-icon" class="i-lucide-triangle-alert" />
-								<AlertTitle>Not registered</AlertTitle>
-								<AlertDescription>{ceremony.message}</AlertDescription>
-							</Alert>
-						)}
-
-						<Button type="submit" class="w-full" disabled={ceremony.busy}>
-							{ceremony.busy ? 'Waiting for your passkey…' : 'Create account with a passkey'}
-						</Button>
-
-					</form>
-				</>
-			) : (
-				<>
-					<PageHeader title="Invitation not available" />
-					<Alert variant="warning">
-						<span data-slot="alert-icon" class="i-lucide-ticket-x" />
-						<AlertTitle>This link cannot be claimed</AlertTitle>
-						<AlertDescription>
-							The invitation is unknown, expired, revoked, or already in use by an
-							account that finished registering. Ask the owner for a new one.
-						</AlertDescription>
-					</Alert>
-				</>
-			)}
-		</main>
-	)
+					{/* The server's words say what refused; the second line says what
+					    to do, whichever refusal it was. */}
+					{ceremony.message && (
+						<Alert variant="danger">
+							<span data-slot="alert-icon" aria-hidden="true" class="i-lucide-triangle-alert" />
+							<AlertTitle>Passkey not registered</AlertTitle>
+							<AlertDescription>
+								<p>{ceremony.message}</p>
+								<p>Try again. If the invitation has expired or was already used, ask the person who invited you for a new link.</p>
+							</AlertDescription>
+						</Alert>
+					)}
+				</div>
+			</form>
+		</>
+	) : data ? (
+		<>
+			<PageHeader title="Invitation not available" lead="This link is unknown, has expired, was revoked, or already created an account." />
+			<p class="text-sm">Ask the person who invited you for a new link. If you already created your account with this one, sign in instead.</p>
+			<Button as="a" href="/login" variant="outline" class="self-start">
+				<span aria-hidden="true" class="i-lucide-log-in rtl:-scale-x-100" />
+				Go to sign in
+			</Button>
+		</>
+	) : null
 }
+
+Claim.attrs = { class: 'flex flex-col gap-6' }
 
 export default Claim

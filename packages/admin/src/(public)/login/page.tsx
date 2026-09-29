@@ -1,6 +1,6 @@
 // The sign-in screen: one button, because the whole credential lives in the
-// authenticator. The ceremony is client glue by necessity — the browser prompt
-// only opens from a user gesture — but every decision stays on the server: the
+// authenticator. The ceremony is client glue by necessity (the browser prompt
+// only opens from a user gesture), but every decision stays on the server: the
 // challenge is minted there and the assertion is judged there.
 
 import type { Stateful } from 'ajo'
@@ -14,22 +14,32 @@ const Login: Stateful = function* () {
 	const ceremony = passkey(this, assert)
 
 	while (true) yield (
-		<main class="mx-auto flex min-h-dvh w-full max-w-sm flex-col justify-center gap-6 p-6">
-			<PageHeader title="Sign in" lead="This panel signs in with a passkey. Your browser will ask for it." />
+		<>
+			<PageHeader title="Sign in" lead="Use the passkey you registered on this panel. Your browser asks for it; there is no password." />
 
-			{ceremony.message && (
-				<Alert variant="danger">
-					<span data-slot="alert-icon" class="i-lucide-triangle-alert" />
-					<AlertTitle>Not signed in</AlertTitle>
-					<AlertDescription>{ceremony.message}</AlertDescription>
-				</Alert>
-			)}
+			<div class="flex flex-col gap-4">
+				<Button type="button" class="w-full" loading={ceremony.busy} set:onclick={() => void ceremony.run()}>
+					<span aria-hidden="true" class="i-lucide-key-round" />
+					Sign in with a passkey
+				</Button>
 
-			<Button type="button" class="w-full" disabled={ceremony.busy} set:onclick={() => void ceremony.run()}>
-				{ceremony.busy ? 'Waiting for your passkey…' : 'Sign in with a passkey'}
-			</Button>
-		</main>
+				{/* The server's words say what refused; the second line says what
+				    to do, whichever refusal it was. */}
+				{ceremony.message && (
+					<Alert variant="danger">
+						<span data-slot="alert-icon" aria-hidden="true" class="i-lucide-triangle-alert" />
+						<AlertTitle>Not signed in</AlertTitle>
+						<AlertDescription>
+							<p>{ceremony.message}</p>
+							<p>Try again with a passkey registered on this panel. If you have none, ask the person who runs this host for an invitation.</p>
+						</AlertDescription>
+					</Alert>
+				)}
+			</div>
+		</>
 	)
 }
+
+Login.attrs = { class: 'flex flex-col gap-6' }
 
 export default Login

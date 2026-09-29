@@ -7,7 +7,7 @@
 // Usage (see README.md): node tests/walkthrough/run.ts [--out <new directory>]
 
 import { execFileSync, spawn } from 'node:child_process'
-import { randomBytes } from 'node:crypto'
+import { generateKeyPairSync, randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { join, relative, resolve } from 'node:path'
@@ -521,6 +521,39 @@ const signIn = async (context: BrowserContext, claim: string, variant: Variant) 
 	return page
 }
 
+/**
+ * The public pages' error states, played signed out: a sign-in with a passkey
+ * this panel never registered (a throwaway key in the guest's own virtual
+ * authenticator, which the server refuses), and an invitation link that
+ * claims nothing.
+ */
+const refusals = async (guest: Page, variant: Variant) => {
+	const cdp = await guest.context().newCDPSession(guest)
+	await cdp.send('WebAuthn.enable')
+	const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', {
+		options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true },
+	})
+	const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' })
+	await cdp.send('WebAuthn.addCredential', {
+		authenticatorId,
+		credential: {
+			credentialId: randomBytes(16).toString('base64'),
+			isResidentCredential: true,
+			rpId: 'localhost',
+			privateKey: privateKey.export({ format: 'der', type: 'pkcs8' }).toString('base64'),
+			userHandle: randomBytes(16).toString('base64'),
+			signCount: 0,
+		},
+	})
+	await guest.goto(`${origin}/login`)
+	await settle(guest)
+	await guest.getByRole('button', { name: 'Sign in with a passkey' }).click()
+	await see(guest, 'Not signed in')
+	await audit(guest, variant, 'login-refused')
+	await guest.goto(`${origin}/claim/unknown`)
+	await audit(guest, variant, 'claim-unavailable')
+}
+
 /** The team a developer invitation needs, made through the People screen before the tasks. */
 const prepare = async (page: Page) => {
 	await page.goto(`${origin}/people`)
@@ -585,6 +618,7 @@ try {
 			log(`task ${task.id} (${variant.name}): ${run.clicks} clicks, ${run.fields} fields, ${run.keys} keys, ${seconds.toFixed(1)} s`)
 		}
 		await remaining(page, login, variant)
+		await refusals(login, variant)
 		await guest.close()
 	}
 } catch (error) {
