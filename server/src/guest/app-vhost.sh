@@ -140,6 +140,23 @@ rm -f -- "$vhost_old" "$guard_old"
 mv -f -- "$vhost_new" "$vhost_path" || restore 'cannot publish the block'
 nginx -t 8>&- 9>&- >/dev/null 2>&1 || restore 'the rendered block does not validate'
 nginx -s reload 8>&- 9>&- || restore 'nginx did not reload'
+# The reload only signals nginx's master: until its new workers run, the old
+# ones hand a new name to the default server, which closes the connection
+# unanswered, and the certificate request right after a deployment would find
+# the name unreachable. The block runs once nginx answers the name with any
+# HTTP status (wget exits 8 on an error status and 4 on a closed connection).
+served() {
+	/usr/bin/wget --timeout=1 --max-redirect=0 --no-proxy --tries=1 --quiet --output-document=/dev/null \
+		"--header=Host: $server_name" http://127.0.0.1/.well-known/acme-challenge/ 8>&- 9>&-
+	case $? in 0 | 8) return 0 ;; esac
+	return 1
+}
+waited=0
+until served; do
+	waited=$((waited + 1))
+	[ "$waited" -le 50 ] || restore 'nginx does not serve the block'
+	/bin/busybox sleep 0.2
+done
 rm -f -- "$vhost_old" "$guard_old"
 printf 'app-vhost: %s -> 127.0.0.1:%s\n' "$server_name" "$port"
 # The link crosses stdout exactly once, on its way to the person deploying:

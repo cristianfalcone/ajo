@@ -25,6 +25,16 @@ case $cmd in
 		name=${url#http://}; name=${name%%/*}
 		address=$name
 		for arg do case $arg in --header=Host:\ *) name=${arg#--header=Host: } ;; esac; done
+		# Until a slow reload lands, the old workers hand a new name to the
+		# default server, which closes the connection.
+		if [ -s "$world/reloading" ]; then
+			reloading=$(cat "$world/reloading")
+			printf '%s\n' "$((reloading - 1))" > "$world/reloading"
+			[ "$reloading" -le 0 ] || exit 4
+		fi
+		# app-vhost's check that nginx runs a new block: the challenge
+		# directory itself is refused, with a status.
+		case $url in */acme-challenge/) exit 8 ;; esac
 		if [ "$address" = "$name" ]; then printf 'probe %s\n' "$name" >> "$world/calls"
 		else printf 'probe %s at %s\n' "$name" "$address" >> "$world/calls"; fi
 		[ ! -f "$world/unreachable-$name" ] || exit 4
@@ -51,7 +61,10 @@ case $cmd in
 		sed 's/^/syslog /' >> "$world/calls" ;;
 	nginx)
 		case "$*" in '-t' | '-s reload') ;; *) exit 97 ;; esac
+		[ "$*" != '-s reload' ] || [ ! -f "$world/slow-reload" ] || cp "$world/slow-reload" "$world/reloading"
 		printf 'nginx %s\n' "$*" >> "$world/calls" ;;
+	# app-vhost's pause between checks; the acme-client bound keeps real time.
+	sleep) [ "$*" = 0.2 ] || exec /bin/busybox sleep "$@" ;;
 	*) exec /bin/busybox "$cmd" "$@" ;;
 esac
 MOCK
@@ -317,4 +330,22 @@ renew notes.localhost
 called 'probe notes.localhost at 127.0.0.1' || fail 'a localhost name was not probed on loopback'
 called 'acme notes.localhost' || fail 'a localhost name answering on loopback was not requested'
 
-log 'certificate probe, backoff, redirects, trust root, port range and localhost probe passed'
+# nginx applies a reload after the signal returns: until its new workers run,
+# a new name reaches the default server, which closes the connection. The
+# route is live when app-vhost returns, so the certificate request right
+# after a deployment finds the name.
+printf 'port\tnotes\t8081\n' > "$work/var/lib/ajo-state/ports/ports.tsv"
+printf '3\n' > "$work/slow-reload"
+"$work/lib/app-vhost" notes 8081 > /dev/null || fail 'a slow reload failed the route'
+renew notes.notes.localhost
+[ "$renew_status" -eq 0 ] || { cat "$certs" >&2; fail 'the name was unreachable right after its route was reloaded'; }
+called 'acme notes.notes.localhost' || fail 'the name was not requested right after its route was reloaded'
+# nginx never running the block fails the route and restores the previous ingress.
+printf '1000\n' > "$work/slow-reload"
+"$work/lib/app-vhost" shop 8082 > "$work/out" 2>&1 && fail 'a block nginx never ran reported success'
+grep -Fq 'app-vhost: nginx does not serve the block, the previous ingress is restored' "$work/out" ||
+	fail 'the unserved block was not reported'
+[ ! -e "$work/etc/nginx/http.d/30-app-shop.conf" ] || fail 'the unserved block was left in place'
+rm "$work/slow-reload" "$work/reloading"
+
+log 'certificate probe, backoff, redirects, trust root, port range, localhost probe and reload wait passed'

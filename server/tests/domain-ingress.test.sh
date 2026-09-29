@@ -62,6 +62,9 @@ case $cmd in
 		# The self-probe: this host's nginx serves the challenge directory to
 		# a name that reaches it.
 		for url do :; done
+		# app-vhost's check that nginx runs a new block: the challenge
+		# directory itself is refused, with a status.
+		case $url in */acme-challenge/) exit 8 ;; esac
 		name=${url#http://}; name=${name%%/*}
 		[ ! -f "$world/unreachable-$name" ] || exit 4
 		cat "$world/var/www/acme/${url##*/}" ;;
