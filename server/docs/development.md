@@ -25,6 +25,12 @@ pnpm --filter backup test
 
 The admin consumes published ajo-kit packages. Do not replace them with sibling
 workspace sources: the repository also verifies its behavior as a package consumer.
+Until a version is published, [pnpm-workspace.yaml](../pnpm-workspace.yaml)
+overrides it with its packed tarball, `file:.tarballs/<package>-<version>.tgz`,
+and the lockfile records each tarball's integrity. `.tarballs/` is not
+committed: before installing, fill it from an ajo-kit checkout of the same
+branch with `pnpm repack:sync <this checkout>`, which packs those packages,
+copies them here and refreshes the lockfile.
 
 ### Engine artifacts
 
@@ -48,9 +54,10 @@ The HostImage ships the admin. [admin.sh](../src/admin.sh) prepares its OCI
 archive from the committed HEAD, outside the network-less image builder, on a
 Linux x64 machine with Git, Node 22.18 or newer and pnpm (the engine pair only
 installs there): it exports the commit, reading Git as build.sh does (without
-system or global configuration, hooks or replace refs), installs it with the
-frozen lockfile and no dependency install scripts, seals the admin with kit
-build and writes the archive with the deployment plugin's
+system or global configuration, hooks or replace refs), adds the checkout's
+`.tarballs/` when there is one, installs it with the frozen lockfile and no
+dependency install scripts, seals the admin with kit build and writes the
+archive with the deployment plugin's
 [writer](../packages/ajo-kit-server/src/image.ts). The result,
 `ajo-admin-<commit>/` with admin.oci and its checksums.sha256, lands in the
 current directory:
@@ -87,12 +94,10 @@ pnpm --filter ajo-kit-server test
 kit entry of the `ajo-kit` devDependency with `--json` and one failure each, and
 checks the one JSON document, its code and next step. It is skipped while that
 devDependency is older than the plugin's `ajo-kit` peer range, because an older
-kit's runner cannot load the plugin. Before that kit is published, run it with a
-packed `ajo-kit` of a version the range allows as a temporary override.
-The release that publishes ajo-kit 0.5.0 moves this devDependency to it and
-replaces `ajo-kit@0.4.0` with `ajo-kit@0.5.0` in `minimumReleaseAgeExclude` of
-[pnpm-workspace.yaml](../pnpm-workspace.yaml) in the same change; without that
-entry pnpm's one-day wait keeps the older kit and the table stays skipped.
+kit's runner cannot load the plugin. The release that publishes ajo-kit 0.5.0
+replaces its tarball override with `ajo-kit@0.5.0` in `minimumReleaseAgeExclude`
+of [pnpm-workspace.yaml](../pnpm-workspace.yaml) in the same change; without
+that entry pnpm's one-day wait refuses the new kit.
 
 Pack it with pnpm. The prepack build compiles `src/` into `dist/`, and the root
 packing adapter ([.pnpmfile.cjs](../.pnpmfile.cjs)) points the packed

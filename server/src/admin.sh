@@ -87,6 +87,12 @@ mkdir "$work/source"
 source_git archive --format=tar -o "$work/source.tar" "$commit" ||
 	die 'cannot export the committed source'
 tar -xf "$work/source.tar" -C "$work/source" || die 'cannot unpack the committed source'
+# Unpublished packages pinned by file:.tarballs/ overrides are ignored by Git;
+# the committed lockfile records their integrity, which the frozen install checks.
+if [ -d "$repo_root/.tarballs" ]; then
+	cp -R -- "$repo_root/.tarballs" "$work/source/.tarballs" ||
+		die 'cannot copy the package tarballs'
+fi
 cd "$work/source"
 # Dependency install scripts never run: the build needs none of them.
 pnpm install --frozen-lockfile --ignore-scripts >&2 || die 'cannot install the locked dependencies'

@@ -16,13 +16,21 @@ stubs=$work/bin
 mkdir -p "$fixture/src" "$fixture/packages/admin" "$outside" "$stubs"
 cp "$root/src/admin.sh" "$fixture/src/admin.sh"
 printf 'committed admin\n' > "$fixture/packages/admin/payload"
+# Unpublished packages a program branch pins by file:.tarballs/ overrides:
+# ignored by Git, so only the checkout has them, and the install needs them.
+printf '.tarballs/\n' > "$fixture/.gitignore"
+mkdir "$fixture/.tarballs"
+printf 'packed\n' > "$fixture/.tarballs/package-1.0.0.tgz"
 cat > "$stubs/uname" <<'EOF'
 #!/bin/sh
 printf 'Linux x86_64\n'
 EOF
 cat > "$stubs/pnpm" <<'EOF'
 #!/bin/sh
-exit 0
+case $1 in
+	install) [ "$(cat .tarballs/package-1.0.0.tgz)" = packed ] ;;
+	*) exit 0 ;;
+esac
 EOF
 cat > "$stubs/node" <<'EOF'
 #!/bin/sh
@@ -58,5 +66,6 @@ admin_dir=$outside/ajo-admin-$commit
 (CDPATH='' cd -- "$admin_dir" && sha256sum -c checksums.sha256 >/dev/null) ||
 	fail 'the admin checksum does not match its archive'
 log 'the admin archive holds the commit it is named for, never a replace ref'
+log 'the install finds the checkout'"'"'s ignored .tarballs'
 
 log 'admin.sh contracts passed'
