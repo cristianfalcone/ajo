@@ -391,6 +391,19 @@ describe('a local host', () => {
 		} finally { await server.close() }
 	})
 
+	it('closes the connection of a 205 whose body never ends', async () => {
+		let closed = false
+		const { server, upload } = await against((_, response) => {
+			response.writeHead(205, { 'transfer-encoding': 'chunked' })
+			const flow = setInterval(() => response.write(Buffer.alloc(65536)), 5)
+			response.on('close', () => { clearInterval(flow); closed = true })
+		})
+		try {
+			await expect(upload.send(archive)).rejects.toThrow('reservation was not confirmed')
+			await vi.waitFor(() => expect(closed).toBe(true), { timeout: 1000 })
+		} finally { await server.close() }
+	})
+
 	it('bounds a response that stops mid-body by the deadline', async () => {
 		const { server, upload } = await against((_, response) => {
 			response.writeHead(201, { 'content-length': '100' })

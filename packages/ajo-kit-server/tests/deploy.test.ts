@@ -474,8 +474,9 @@ describe('token deploy to a local host', () => {
 	it('verifies a .localhost host with this machine\'s root only and resolves it to loopback', async () => {
 		at(name)
 		const trusted = machine()
-		await admin(ca.root(join(root, 'other')))
+		const foreign = await admin(ca.root(join(root, 'other')))
 		await expect(deploy()).rejects.toMatchObject({ code: 'host_unreachable', message: expect.stringContaining('reservation was not confirmed') })
+		expect(foreign).toEqual([])
 		await close()
 		const seen = await admin(trusted)
 		await expect(deploy()).resolves.toMatchObject({ result: { url: 'https://blog.' + name, https: 'ready', id } })

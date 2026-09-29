@@ -106,9 +106,10 @@ export function local(ca: string, lookup: LookupFunction): Fetch {
 	return (url, { method, headers, body, signal }) => new Promise((resolve, reject) => {
 		const request = https.request(url, { method, headers, signal, ca, lookup, agent: false }, response => {
 			const status = response.statusCode!
-			// A Response takes no body with these statuses; aborting `signal` errors any other body being read.
+			// A Response takes no body with these statuses, and closing the socket stops one a 205 may
+			// still send; aborting `signal` errors any other body being read.
 			const empty = [204, 205, 304].includes(status)
-			if (empty) response.resume()
+			if (empty) response.destroy()
 			try { resolve(new Response(empty ? null : Readable.toWeb(response) as ReadableStream<Uint8Array>, { status })) }
 			catch (error) { response.destroy(); reject(error) }
 		})
