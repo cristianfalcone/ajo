@@ -10,8 +10,6 @@ export type Live = {
 	cpu: (number | null)[]
 	/** `MemAvailable` in kB, as the kernel reports it. */
 	mem: (number | null)[]
-	/** The 1-minute load average. */
-	load: (number | null)[]
 }
 
 /** The two counters CPU busy derives from, in USER_HZ ticks. */

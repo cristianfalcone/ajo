@@ -21,6 +21,8 @@ export type Data = {
 	site?: string
 	self?: { name: string; uptime: number; rss: number }
 	memory?: Memory
+	/** Free and total bytes of the filesystem holding the data leaf, which the disk alert watches. */
+	disk?: { free: number; total: number }
 	load?: [string, string, string]
 	uptime?: number
 	cpus?: number

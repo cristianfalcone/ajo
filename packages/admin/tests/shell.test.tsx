@@ -86,6 +86,8 @@ test('the shell wears the person, the sections, the trail, and the stream health
 	expect(html).toContain('aria-label="Sign out"')
 	expect(html).toContain('aria-label="Theme: system"')
 	expect(html).toContain('aria-label="Search"')
+	// The search's dialog is imported on its first use, not rendered with every page.
+	expect(html).not.toContain('data-slot="command-dialog"')
 	expect(html).toContain('SCREEN-CONTENT')
 	// SSR must not leave a timer running (the freshness ticker is client-only);
 	// reaching this line without a hang is half the assertion, the guard in

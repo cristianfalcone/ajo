@@ -10,7 +10,8 @@ import { Chip } from 'ajo-ui-playa/chip'
 import { Input } from 'ajo-ui-playa/input'
 import { Skeleton } from 'ajo-ui-playa/skeleton'
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from 'ajo-ui-playa/table'
-import { TypographyH2, TypographyMuted } from 'ajo-ui-playa/typography'
+import { TypographyMuted } from 'ajo-ui-playa/typography'
+import { PageHeader } from '../../header'
 import type { Mail } from '../../mailer'
 import type { Mount, Setting } from './handler'
 
@@ -130,12 +131,7 @@ export default ({ data }: PageArgs<Data>) => !data ? (
 	</main>
 ) : (
 	<main class="mx-auto flex max-w-6xl flex-col gap-6 px-6 py-8">
-		<header>
-			<TypographyH2 class="border-b-0">Server settings</TypographyH2>
-			<TypographyMuted>
-				Notifications and details for this server.
-			</TypographyMuted>
-		</header>
+		<PageHeader title="Server settings" lead="Notifications and details for this server." />
 
 		<MailCard mail={data.mail} />
 		<details class="rounded-lg border bg-card p-5">

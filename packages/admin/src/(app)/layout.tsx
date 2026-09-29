@@ -2,7 +2,8 @@
 // person may enter (a drawer below md), and a frosted top bar with the trail,
 // the command search, the stream's health and the theme. The page below owns
 // its <main>. Nothing here anchors a floating layer: the sidebar drawer and
-// the search are modal dialogs, so no positioner enters the bundle.
+// the search are modal dialogs, so no positioner enters the bundle. The
+// search's dialog loads on its first use.
 
 import type { Stateful } from 'ajo'
 import type { LayoutArgs } from 'ajo-kit'
@@ -12,7 +13,6 @@ import { can } from 'ajo-kit-auth/ability'
 import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from 'ajo-ui-playa/breadcrumb'
 import { Button } from 'ajo-ui-playa/button'
 import { Chip } from 'ajo-ui-playa/chip'
-import { CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from 'ajo-ui-playa/command'
 import { Kbd } from 'ajo-ui-playa/kbd'
 import {
 	Sidebar,
@@ -158,11 +158,27 @@ const Shell: Stateful<LayoutArgs<Shell>> = function* (args) {
 
 export default Shell
 
-/** Command search over the pages and tasks, from its button or with Ctrl K (Cmd K on a Mac) anywhere. */
+/**
+ * Command search over the pages and tasks, from its button or with Ctrl K
+ * (Cmd K on a Mac) anywhere. Its dialog is imported the first time it opens.
+ */
 const Search: Stateful<{ links: Link[]; tasks: Link[] }> = function* (args) {
 
 	let open = false
-	const set = (next: boolean) => this.next(() => open = next)
+	let Dialog: typeof import('./search').SearchDialog | undefined
+	let loading: Promise<void> | undefined
+
+	const set = (next: boolean) => {
+		if (!next || Dialog) return void this.next(() => open = next)
+		// A second Ctrl K while the dialog loads waits for the same import.
+		loading ??= import('./search').then(
+			module => void this.next(() => {
+				Dialog = module.SearchDialog
+				open = true
+			}),
+			error => this.throw(error),
+		)
+	}
 	const go = (href: string) => {
 		set(false)
 		navigate(href)
@@ -183,22 +199,7 @@ const Search: Stateful<{ links: Link[]; tasks: Link[] }> = function* (args) {
 				    on pages that show data. */}
 				<Kbd class="ms-auto font-sans max-sm:hidden">Ctrl K</Kbd>
 			</Button>
-			<CommandDialog open={open} onOpenChange={set} title="Search" description="Go to a page or start a task">
-				<CommandInput autofocus placeholder="Search pages and tasks" />
-				<CommandList>
-					<CommandEmpty>Nothing matches. Try a page name, such as People.</CommandEmpty>
-					{([['Go to', args.links], ['Tasks', args.tasks]] as const).map(([heading, links]) => links.length > 0 && (
-						<CommandGroup key={heading} heading={heading}>
-							{links.map(link => (
-								<CommandItem key={link.label} value={link.label} onSelect={() => go(link.href)}>
-									<span aria-hidden="true" class={link.icon} />
-									{link.label}
-								</CommandItem>
-							))}
-						</CommandGroup>
-					))}
-				</CommandList>
-			</CommandDialog>
+			{Dialog && <Dialog open={open} onOpenChange={set} links={args.links} tasks={args.tasks} go={go} />}
 		</>
 	)
 }

@@ -1,19 +1,23 @@
 import type { LayoutArgs } from 'ajo-kit'
-import { TypographyH2, TypographyMuted } from 'ajo-ui-playa/typography'
+import { PageHeader } from '../../header'
 import { NavPills } from '../../parts'
 
 const sections = [
-	{ href: '/account/profile', label: 'Profile' },
-	{ href: '/account/tokens', label: 'Tokens' },
+	{ href: '/account/profile', label: 'Profile', title: 'Profile', lead: 'Your account on this panel.' },
+	{ href: '/account/tokens', label: 'Tokens', title: 'Access tokens', lead: 'Manage your own deployment credentials.' },
 ]
 
-export default ({ data, children }: LayoutArgs<{ path?: string }>) => (
-	<main class="mx-auto flex max-w-6xl flex-col gap-6 px-6 py-8">
-		<header>
-			<TypographyH2 class="border-b-0">Profile</TypographyH2>
-			<TypographyMuted>Your account and deployment tokens.</TypographyMuted>
-		</header>
-		<NavPills label="Profile sections" path={data?.path ?? '/account/profile'} items={sections} />
-		{children}
-	</main>
-)
+// The header names the section being shown, from the client's location as
+// the pills do, so both change the moment a pill is clicked.
+export default ({ data, children }: LayoutArgs<{ path?: string }>) => {
+	const path = data?.path ?? '/account/profile'
+	const here = globalThis.location?.pathname ?? path
+	const section = sections.find(item => here === item.href || here.startsWith(`${item.href}/`)) ?? sections[0]!
+	return (
+		<main class="mx-auto flex max-w-6xl flex-col gap-6 px-6 py-8">
+			<PageHeader title={section.title} lead={section.lead} />
+			<NavPills label="Profile sections" path={path} items={sections} />
+			{children}
+		</main>
+	)
+}

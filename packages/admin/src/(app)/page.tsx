@@ -12,10 +12,11 @@ import { Input } from 'ajo-ui-playa/input'
 import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemTitle } from 'ajo-ui-playa/item'
 import { Skeleton } from 'ajo-ui-playa/skeleton'
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from 'ajo-ui-playa/table'
-import { TypographyH1, TypographyH2, TypographyInlineCode, TypographyMuted, TypographySmall } from 'ajo-ui-playa/typography'
+import { TypographyH2, TypographyInlineCode, TypographyMuted, TypographySmall } from 'ajo-ui-playa/typography'
 import type { PageArgs } from 'ajo-kit'
 import { action } from 'ajo-kit/client'
 import { groupApps, type Group } from '../group'
+import { PageHeader } from '../header'
 import { bytesApprox, duration, FIELDS, type Data, type HostRecord, type HostState } from '../host'
 import { sparkPath } from '../metrics'
 import { linkStateOf, urlOf } from '../ports'
@@ -95,15 +96,35 @@ const listed = (data: Data): Group[] | undefined =>
 
 const running = (groups: Group[]) => groups.filter(group => group.production?.state === 'running').length
 
-/** One line that says whether all is well, so health needs no click. */
+/**
+ * The Apps whose production exists and does not run, each with what it is.
+ * The watchdog opens an incident for an App that stops without the
+ * operator's stop or remove, and holds it until the App runs again, so one
+ * without an incident was stopped on purpose (or was never seen running).
+ * Without the watchdog's view there is no telling.
+ */
+const idle = (data: Data, groups: Group[]) => groups.flatMap(({ app, production }) => {
+	if (!production || production.state === 'running') return []
+	const incidents = data.alerts?.incidents
+	const word = !incidents ? 'not running' : incidents.some(incident => incident.key === `app:${production.name}`) ? 'down' : 'stopped'
+	return [`${app} ${word}`]
+})
+
+/**
+ * One line that says whether all is well, so health needs no click. What
+ * counts against it is what the host or the watchdog reports; an App the
+ * operator stopped is named, not counted.
+ */
 const Health = ({ data }: { data: Data }) => {
 	const groups = listed(data)
-	const incidents = data.alerts?.incidents.length ?? 0
+	const incidents = data.alerts?.incidents.length
 	const degraded = data.host !== undefined && (data.host.kind !== 'ok' || data.host.record.result === 'degraded')
-	const up = running(groups ?? [])
-	const well = groups !== undefined && !degraded && incidents === 0 && up === groups.length
-	const apps = groups === undefined ? 'App status unavailable' : `${up} of ${groups.length} ${groups.length === 1 ? 'App' : 'Apps'} running`
-	const alerts = incidents === 0 ? 'no alerts' : `${incidents} ${incidents === 1 ? 'alert needs' : 'alerts need'} attention`
+	const well = groups !== undefined && !degraded && incidents === 0
+	const stopped = groups ? idle(data, groups) : []
+	const apps = groups === undefined
+		? 'App status unavailable'
+		: `${running(groups)} of ${groups.length} ${groups.length === 1 ? 'App' : 'Apps'} running${stopped.length ? ` (${stopped.join(', ')})` : ''}`
+	const alerts = incidents === undefined ? 'alerts unavailable' : incidents === 0 ? 'no alerts' : `${incidents} ${incidents === 1 ? 'alert needs' : 'alerts need'} attention`
 	const name = data.host?.kind === 'ok' ? `${data.host.record.hostname}${data.uptime === undefined ? '' : `, up ${duration(data.uptime)}`}. ` : ''
 	return (
 		<div class="flex flex-wrap items-center gap-x-3 gap-y-2">
@@ -380,38 +401,35 @@ const Spark = ({ d, span, stroke }: { d: string; span: number; stroke: string })
 const top = (series: (number | null)[]) =>
 	series.reduce<number>((max, value) => (value !== null && value > max ? value : max), 0)
 
-/** Four panels: the three sampled host measures and the Apps running. */
+/** Four panels, as the Dashboard screen has them: CPU, memory, disk and the Apps running. */
 const Metrics = ({ data }: { data: Data }) => {
 	const live = data.live
 	const cpu = live && live.cpu.length ? live.cpu[live.cpu.length - 1] : null
 	const groups = listed(data)
-	const stopped = groups?.filter(group => group.production && group.production.state !== 'running').map(group => group.app) ?? []
+	const stopped = groups ? idle(data, groups) : []
 
 	const spark = live ? {
 		cpu: sparkPath(live.cpu, [0, 100], live.span, SPARK_H),
 		mem: sparkPath(live.mem, [0, data.memory?.total || top(live.mem) || 1], live.span, SPARK_H),
-		load: sparkPath(live.load, [0, Math.max(data.cpus ?? 1, Math.ceil(top(live.load)))], live.span, SPARK_H),
 		// The window the rings actually hold, not their capacity: a process two
 		// minutes old says "last 2m", never "last 30m".
-		window: duration(Math.max(live.cpu.length, live.mem.length, live.load.length) * live.step),
+		window: duration(Math.max(live.cpu.length, live.mem.length) * live.step),
 		step: live.step,
 	} : undefined
-	const drawn = spark !== undefined && Boolean(spark.cpu || spark.mem || spark.load)
+	const drawn = spark !== undefined && Boolean(spark.cpu || spark.mem)
 
 	return (
 		<div class="flex flex-col gap-2">
 			{/* Two panels a row on a phone, so the four fit on one screen. */}
 			<div class="grid grid-cols-2 gap-4 lg:grid-cols-4">
-				<Metric label="CPU busy" value={cpu === null ? DASH : `${cpu.toFixed(1)}%`} note={`across ${data.cpus ?? DASH} vCPU`}>
+				<Metric label="CPU busy" value={cpu === null ? DASH : `${cpu.toFixed(1)}%`} note={`${data.load ? `load ${data.load[0]}, ` : ''}${data.cpus ?? DASH} vCPU`}>
 					{live && spark?.cpu ? <Spark d={spark.cpu} span={live.span} stroke="var(--chart-1)" /> : null}
 				</Metric>
 				<Metric label="Memory available" value={data.memory ? bytesApprox(data.memory.available * 1024) : DASH} note={data.memory ? `of ${bytesApprox(data.memory.total * 1024)}` : undefined}>
 					{live && spark?.mem ? <Spark d={spark.mem} span={live.span} stroke="var(--chart-2)" /> : null}
 				</Metric>
-				<Metric label="Load" value={data.load ? data.load[0] : DASH} note={data.load ? `${data.load[1]} over 5 min, ${data.load[2]} over 15` : undefined}>
-					{live && spark?.load ? <Spark d={spark.load} span={live.span} stroke="var(--chart-3)" /> : null}
-				</Metric>
-				<Metric label="Apps running" value={groups ? `${running(groups)} of ${groups.length}` : DASH} note={stopped.length ? `${stopped.join(', ')} not running` : groups ? 'All running' : undefined} />
+				<Metric label="Disk free" value={data.disk ? bytesApprox(data.disk.free) : DASH} note={data.disk ? `of ${bytesApprox(data.disk.total)}` : undefined} />
+				<Metric label="Apps running" value={groups ? `${running(groups)} of ${groups.length}` : DASH} note={stopped.length ? stopped.join(', ') : groups ? 'All running' : undefined} />
 			</div>
 			{spark && drawn ? (
 				<p class="text-xs text-muted-foreground">Last {spark.window}, updated every {spark.step}s</p>
@@ -455,10 +473,9 @@ const Record = ({ data, host }: { data: Data; host: HostRecord }) => (
 
 export default ({ data }: PageArgs<Data>) => !data ? (
 	<main class={frame} aria-busy="true">
-		<div class="flex flex-col gap-2">
-			<Skeleton class="h-9 w-40" />
+		<PageHeader title="Overview">
 			<Skeleton class="h-6 w-72" />
-		</div>
+		</PageHeader>
 		<div class="flex flex-col gap-8">
 			<div class="grid grid-cols-2 gap-4 lg:grid-cols-4">{[1, 2, 3, 4].map(slot => <Skeleton key={slot} class="h-36" />)}</div>
 			<Skeleton class="h-44" />
@@ -466,10 +483,9 @@ export default ({ data }: PageArgs<Data>) => !data ? (
 	</main>
 ) : (
 	<main class={frame}>
-		<header class="flex flex-col gap-2">
-			<TypographyH1>Overview</TypographyH1>
+		<PageHeader title="Overview">
 			<Health data={data} />
-		</header>
+		</PageHeader>
 		<div class="flex flex-col gap-8">
 			{/* The server itself is the operator's: a scoped viewer's payload has
 			    no host, so their screen holds only their Apps and incidents. */}

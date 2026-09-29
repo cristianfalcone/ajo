@@ -115,6 +115,44 @@ const serve = () => new Promise<void>((done, fail) => {
 	server.once('exit', code => fail(new Error(`kit dev exited with ${code}`)))
 })
 
+/** The absolute module paths a module Vite served imports: static, dynamic and side-effect imports. */
+const IMPORTS = /\b(?:from|import)\s*\(?\s*["'](\/[^"']+)["']/g
+/** What Vite logs when it re-optimizes dependencies under an open page and reloads it. */
+const RELOAD = 'optimized dependencies changed'
+
+/**
+ * Warms Vite's dependency cache before anything counts. A cold `kit dev`
+ * optimizes a dependency the first time a module imports it and reloads the
+ * open page, which would land mid-task. This requests the client's whole
+ * module graph from its entry, as a browser would: every route through the
+ * route table, the modules a page imports on first use, and each optimized
+ * dependency, whose request waits for the optimizer. Vite answers 504 for a
+ * dependency a newer optimization replaced, so a pass is repeated until it
+ * meets the same graph as the pass before, without a 504.
+ */
+const warm = async () => {
+	let before = ''
+	for (let pass = 1; pass <= 5; pass++) {
+		const seen = new Set<string>()
+		const queue = ['/src/client']
+		let stale = false
+		while (queue.length) {
+			const path = queue.pop()!
+			if (seen.has(path)) continue
+			seen.add(path)
+			const response = await fetch(`${origin}${path}`)
+			const text = await response.text()
+			if (response.status === 504) stale = true
+			else if (!response.ok) throw new Error(`Warming Vite: ${path} answered ${response.status}`)
+			else for (const [, found] of text.matchAll(IMPORTS)) queue.push(found!)
+		}
+		const graph = [...seen].sort().join('\n')
+		if (!stale && graph === before) return log(`Vite warmed in ${pass} passes over ${seen.size} modules`)
+		before = graph
+	}
+	throw new Error('Vite still optimized dependencies after five passes over the client graph')
+}
+
 type Variant = { name: 'light' | 'dark' | 'mobile'; width: number; height: number; scheme: 'light' | 'dark' }
 const VARIANTS: Variant[] = [
 	{ name: 'light', width: 1280, height: 800, scheme: 'light' },
@@ -411,6 +449,8 @@ const TASKS: Task[] = [
 
 const records: Result[] = []
 let failed = false
+/** The server log's length once Vite was warm: a reload after it would have landed under a counted task. */
+let warmed: number | undefined
 
 /** Every page route in the source tree, with whether it is public (played signed out). */
 const ROUTES = readdirSync(join(app, 'src'), { recursive: true, encoding: 'utf8' })
@@ -472,6 +512,8 @@ try {
 	const claim = await bootstrap()
 	await serve()
 	log(`kit dev on ${origin}, fixture host ${HOSTNAME} at ${relative(process.cwd(), root)}`)
+	await warm()
+	warmed = serverLog.join('').length
 	browser = await chromium.launch()
 	const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: 'light', bypassCSP: true })
 	// Read: `copy` reads back what Copy token wrote.
@@ -521,6 +563,11 @@ try {
 	log(`harness failed: ${(error as Error).stack ?? error}`)
 } finally {
 	await stop()
+}
+
+if (warmed !== undefined && serverLog.join('').slice(warmed).includes(RELOAD)) {
+	failed = true
+	log('Vite reloaded the page after warming; the counts may include a reload')
 }
 
 const count = (items: unknown[]) => items.length === 0 ? 'pass' : String(items.length)

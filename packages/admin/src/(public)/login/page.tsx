@@ -6,38 +6,28 @@
 import type { Stateful } from 'ajo'
 import { Alert, AlertDescription, AlertTitle } from 'ajo-ui-playa/alert'
 import { Button } from 'ajo-ui-playa/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from 'ajo-ui-playa/card'
 import { assert, passkey } from '../../ceremony'
+import { PageHeader } from '../../header'
 
 const Login: Stateful = function* () {
 
 	const ceremony = passkey(this, assert)
 
 	while (true) yield (
-		<main class="grid min-h-dvh place-items-center p-6">
-			<Card class="w-full max-w-sm">
-				<CardHeader class="text-center">
-					<CardTitle>Sign in</CardTitle>
-					<CardDescription>
-						This panel signs in with a passkey. Your browser will ask for it.
-					</CardDescription>
-				</CardHeader>
-				<CardContent class="grid gap-4">
+		<main class="mx-auto flex min-h-dvh w-full max-w-sm flex-col justify-center gap-6 p-6">
+			<PageHeader title="Sign in" lead="This panel signs in with a passkey. Your browser will ask for it." />
 
-					{ceremony.message && (
-						<Alert variant="danger">
-							<span data-slot="alert-icon" class="i-lucide-triangle-alert" />
-							<AlertTitle>Not signed in</AlertTitle>
-							<AlertDescription>{ceremony.message}</AlertDescription>
-						</Alert>
-					)}
+			{ceremony.message && (
+				<Alert variant="danger">
+					<span data-slot="alert-icon" class="i-lucide-triangle-alert" />
+					<AlertTitle>Not signed in</AlertTitle>
+					<AlertDescription>{ceremony.message}</AlertDescription>
+				</Alert>
+			)}
 
-					<Button type="button" class="w-full" disabled={ceremony.busy} set:onclick={() => void ceremony.run()}>
-						{ceremony.busy ? 'Waiting for your passkey…' : 'Sign in with a passkey'}
-					</Button>
-
-				</CardContent>
-			</Card>
+			<Button type="button" class="w-full" disabled={ceremony.busy} set:onclick={() => void ceremony.run()}>
+				{ceremony.busy ? 'Waiting for your passkey…' : 'Sign in with a passkey'}
+			</Button>
 		</main>
 	)
 }

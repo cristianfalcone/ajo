@@ -61,17 +61,29 @@ const DEBOUNCE_MS = 100
 const TICK_MS = Number(env('AJO_TICK_MS') ?? '') || 5_000
 const SPAN = 360
 
+// The disk the alert rule watches and the overview shows, measured where it
+// can fill: statfs on the data leaf's directory. Absent (dev without the
+// mount) is absent.
+const disk = () => {
+	try {
+		const disk = statfs(DATA)
+		return { free: disk.freeBytes, total: disk.totalBytes }
+	} catch {
+		return undefined
+	}
+}
+
 // The singleton lives on globalThis so a dev reload finds the running
 // sampler's rings instead of empty ones no interval feeds; its emits go
 // through files.ts, which follows the reloaded graph.
 type LiveState = {
-	rings: { cpu: Ring; mem: Ring; load: Ring }
+	rings: { cpu: Ring; mem: Ring }
 	alerts: { state: alerts.AlertState; view: alerts.AlertsView }
 }
 const shared = globalThis as { __ajoAdminLive?: LiveState }
 
 const live = shared.__ajoAdminLive ??= (() => {
-	const rings = { cpu: ring(SPAN), mem: ring(SPAN), load: ring(SPAN) }
+	const rings = { cpu: ring(SPAN), mem: ring(SPAN) }
 	const revived = alerts.revive(read(ALERTS_STATE))
 	const watchdog: LiveState['alerts'] = {
 		state: revived,
@@ -94,17 +106,6 @@ const live = shared.__ajoAdminLive ??= (() => {
 
 	for (const path of [HOST, APPS, USAGE, IMAGES, PORTS, CERTS, CONTAIN, SECURITY, PREVIEWS, DOMAINS]) watch(dirname(path), 'host', DEBOUNCE_MS)
 	watch(RECEIPTS, 'host', DEBOUNCE_MS)
-
-	// The disk the alert rule watches, measured where it can fill: statfs on
-	// the data leaf's directory. Absent (dev without the mount) is absent.
-	const disk = () => {
-		try {
-			const disk = statfs(DATA)
-			return { free: disk.freeBytes, total: disk.totalBytes }
-		} catch {
-			return undefined
-		}
-	}
 
 	// One send, outcome recorded where the panel reads it: without a
 	// heartbeat (declined on purpose — no daily "all good" mail), the
@@ -164,11 +165,9 @@ const live = shared.__ajoAdminLive ??= (() => {
 	const sample = () => {
 		const stat = of('/proc/stat', parseCpuStat)
 		const memory = of('/proc/meminfo', parseMeminfo)
-		const loadavg = of('/proc/loadavg', parseLoadavg)
 		rings.cpu.push(prev && stat ? cpuBusy(prev, stat) ?? null : null)
 		prev = stat
 		rings.mem.push(memory ? memory.available : null)
-		rings.load.push(loadavg ? Number(loadavg[0]) : null)
 		guard()
 		signal('host')
 	}
@@ -229,6 +228,7 @@ export async function page(req: Request): Promise<Data> {
 			rss: rssBytes(),
 		},
 		memory: of('/proc/meminfo', parseMeminfo),
+		disk: disk(),
 		load: of('/proc/loadavg', parseLoadavg),
 		uptime: of('/proc/uptime', parseUptime),
 		cpus: of('/proc/cpuinfo', parseCpuCount),
@@ -237,7 +237,6 @@ export async function page(req: Request): Promise<Data> {
 			span: SPAN,
 			cpu: live.rings.cpu.values(),
 			mem: live.rings.mem.values(),
-			load: live.rings.load.values(),
 		},
 	}
 }

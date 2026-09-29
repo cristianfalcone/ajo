@@ -21,10 +21,11 @@ beforeEach(() => {
 })
 afterEach(() => { render(null, document.body); vi.unstubAllGlobals(); document.body.textContent = '' })
 
-test('profile and personal tokens share navigation and highlight the current route', () => {
+test('profile and personal tokens share navigation, title the current section and highlight it', () => {
 	vi.stubGlobal('location', undefined)
-	for (const path of ['/account/profile', '/account/tokens']) {
+	for (const [path, title] of [['/account/profile', 'Profile'], ['/account/tokens', 'Access tokens']]) {
 		const output = html(<Account params={{}} loading={false} data={{ path }}>ACCOUNT-CONTENT</Account>)
+		expect(output.match(/<h1[^>]*>([^<]*)<\/h1>/g)).toEqual([expect.stringContaining(`>${title}</h1>`)])
 		expect(output).toContain('aria-label="Profile sections"')
 		expect(output).toContain('href="/account/profile"')
 		expect(output).toContain('href="/account/tokens"')
@@ -38,6 +39,7 @@ test('browser navigation highlights its destination before the route payload arr
 	vi.stubGlobal('location', { pathname: '/account/tokens' })
 	const output = html(<Account params={{}} loading={false} data={{ path: '/account/profile' }}>TOKENS</Account>)
 	expect(output).toContain('href="/account/tokens" aria-current="page"')
+	expect(output).toMatch(/<h1[^>]*>Access tokens<\/h1>/)
 })
 
 test('profile displays account identity and editable name without treating absent data as an empty account', () => {

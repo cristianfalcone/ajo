@@ -11,11 +11,12 @@ import { Input } from 'ajo-ui-playa/input'
 import { Skeleton } from 'ajo-ui-playa/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from 'ajo-ui-playa/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from 'ajo-ui-playa/tabs'
-import { TypographyH2, TypographyInlineCode, TypographyMuted } from 'ajo-ui-playa/typography'
+import { TypographyInlineCode, TypographyMuted } from 'ajo-ui-playa/typography'
 import type { PageArgs } from 'ajo-kit'
 import { Lifecycle, Removal, operation } from '../../../operation'
 import { ProjectionAlert } from '../../../parts'
 import { baseOf, groupApps, type Track } from '../../../group'
+import { PageHeader } from '../../../header'
 import { bytesApprox, duration } from '../../../host'
 import { linkStateOf, urlOf } from '../../../ports'
 import { matchLines, type LogLine, type LogView } from '../../../logs'
@@ -566,23 +567,19 @@ export default ({ data }: PageArgs<Detail>) => !data ? (
 	</main>
 ) : (
 	<main class="mx-auto flex max-w-6xl flex-col gap-6 px-6 py-8">
-		<header class="flex items-start justify-between gap-4">
-			<div>
-				<TypographyH2 class="border-b-0">{data.name}</TypographyH2>
-				<TypographyMuted>
-					{baseOf(data.name) === data.name
-						? 'one App on this host'
-						: <>an environment of{' '}
-							<a href={`/apps/${baseOf(data.name)}`} class="underline-offset-4 hover:underline">{baseOf(data.name)}</a></>}
-				</TypographyMuted>
-			</div>
-			{(() => {
+		<PageHeader
+			title={data.name}
+			lead={baseOf(data.name) === data.name
+				? 'One App on this host.'
+				: <>An environment of{' '}
+					<a href={`/apps/${baseOf(data.name)}`} class="underline-offset-4 hover:underline">{baseOf(data.name)}</a>.</>}
+			action={(() => {
 				const row = rowOf(data)
 				return row
 					? <Chip variant={row.state === 'running' ? 'success' : 'outline'}>{row.state}</Chip>
 					: null
 			})()}
-		</header>
+		/>
 		<Screen data={data} />
 	</main>
 )

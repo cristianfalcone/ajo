@@ -47,6 +47,7 @@ const data = (host: HostRecord, apps: AppsRecord = { kind: 'missing' }, live?: D
 	apps,
 	self: { name: 'a1b2c3d4e5f6', uptime: 15120, rss: 60547072 },
 	memory: { total: 501508, available: 419280 },
+	disk: { free: 12 * 1024 ** 3, total: 24 * 1024 ** 3 },
 	load: ['0.08', '0.02', '0.00'],
 	uptime: 273060,
 	cpus: 1,
@@ -60,7 +61,6 @@ const live = (cpu: number | null = 42.1): NonNullable<Data['live']> => ({
 	span: 360,
 	cpu: [null, 12.5, cpu],
 	mem: [419280, 419300, 419200],
-	load: [0.08, 0.1, 0.09],
 })
 
 const registry = (rows: string[]) => {
@@ -183,8 +183,9 @@ describe('progressive server diagnostics', () => {
 		expect(html).toContain('>blog</a>')
 		expect(html).toContain('https://blog.panel.ajo.dev')
 		expect(html).toContain('>Overview<')
-		expect(html).toContain('1 of 2 Apps running, no alerts.')
+		expect(html).toContain('1 of 2 Apps running (notes not running), alerts unavailable.')
 		expect(html).not.toContain('CPU busy')
+		expect(html).not.toContain('Disk free')
 		expect(html).not.toContain('Server status unavailable')
 		expect(html).not.toContain('<details')
 	})
@@ -198,8 +199,8 @@ describe('progressive server diagnostics', () => {
 	})
 	test('keeps measured charts and their SVG namespace, without inventing empty charts', () => {
 		const html = show({ live: live() })
-		expect(html.match(/data-slot="chart-line"/g)).toHaveLength(3)
-		expect(html.match(/xmlns="http:\/\/www.w3.org\/2000\/svg"/g)).toHaveLength(3)
+		expect(html.match(/data-slot="chart-line"/g)).toHaveLength(2)
+		expect(html.match(/xmlns="http:\/\/www.w3.org\/2000\/svg"/g)).toHaveLength(2)
 		expect(html).toContain('42.1%')
 		expect(show()).not.toContain('<svg')
 		expect(show()).not.toMatch(/\d+(?:\.\d+)?%/)
@@ -207,20 +208,47 @@ describe('progressive server diagnostics', () => {
 })
 
 describe('health on arrival', () => {
+	const running = parseApps(projection(['app\tblog\tlocalhost/blog:v1\trunning\t2026-09-15\tUp 2 hours\t51200\t900']))
+
 	test('says in one line whether all is well, and shows the metrics without a click', () => {
-		const html = show({ alerts: { ran: 1, incidents: [] } })
-		const visible = html.slice(0, html.indexOf('<details'))
-		expect(visible).toContain('Needs attention')
-		expect(visible).toContain('ajo-server, up 3d 03:51. 1 of 2 Apps running, no alerts.')
+		const well = show({ apps: running, alerts: { ran: 1, incidents: [] } })
+		const visible = well.slice(0, well.indexOf('<details'))
+		expect(visible).toContain('>Healthy<')
+		expect(visible).toContain('ajo-server, up 3d 03:51. 1 of 1 App running, no alerts.')
+		expect(well.match(/<h1[^>]*>[^<]*<\/h1>/g)).toEqual([expect.stringContaining('>Overview</h1>')])
 		expect(visible).toContain('CPU busy')
-		expect(visible).toContain('notes not running')
-		const well = show({ apps: parseApps(projection(['app\tblog\tlocalhost/blog:v1\trunning\t2026-09-15\tUp 2 hours\t51200\t900'])) })
-		expect(well).toContain('>Healthy<')
-		expect(well).toContain('1 of 1 App running, no alerts.')
-		const alerted = show({ apps: parseApps(projection(['app\tblog\tlocalhost/blog:v1\trunning\t2026-09-15\tUp 2 hours\t51200\t900'])),
-			alerts: { ran: 1, incidents: [{ key: 'disk', title: 'Disk almost full', detail: '92%', since: 1 }] } })
+		const alerted = show({ apps: running, alerts: { ran: 1, incidents: [{ key: 'disk', title: 'Disk almost full', detail: '92%', since: 1 }] } })
 		expect(alerted).toContain('Needs attention')
 		expect(alerted).toContain('1 alert needs attention.')
+	})
+
+	// The watchdog opens an incident for an App that stops without the
+	// operator's stop and holds it until the App runs again: an App without
+	// one was stopped on purpose, and a stop on purpose is not a problem.
+	test('names an App the operator stopped without counting it against health', () => {
+		const html = show({ alerts: { ran: 1, incidents: [] } })
+		expect(html).toContain('>Healthy<')
+		expect(html).toContain('1 of 2 Apps running (notes stopped), no alerts.')
+		expect(html.slice(html.indexOf('>Apps running<'))).toContain('notes stopped')
+	})
+
+	test('counts an App the watchdog calls down, and claims nothing without the watchdog', () => {
+		const down = show({ alerts: { ran: 1, incidents: [{ key: 'app:notes', title: 'App notes is down', detail: '', since: 1 }] } })
+		expect(down).toContain('Needs attention')
+		expect(down).toContain('1 of 2 Apps running (notes down), 1 alert needs attention.')
+		const blind = show()
+		expect(blind).toContain('Needs attention')
+		expect(blind).toContain('1 of 2 Apps running (notes not running), alerts unavailable.')
+	})
+
+	test('shows the disk the alert watches in the third panel, as the Dashboard screen does', () => {
+		const html = show()
+		expect(html.indexOf('Memory available')).toBeLessThan(html.indexOf('Disk free'))
+		expect(html.indexOf('Disk free')).toBeLessThan(html.indexOf('>Apps running<'))
+		expect(html).toContain('12.0 GiB')
+		expect(html).toContain('of 24.0 GiB')
+		expect(html).not.toContain('>Load<')
+		expect(show({ disk: undefined })).toMatch(/Disk free[\s\S]*?\u2014/)
 	})
 })
 

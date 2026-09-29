@@ -320,9 +320,9 @@ describe('environments on the App page', () => {
 		}))
 
 		expect(html).not.toContain('>Environments<')
-		expect(html).toContain('an environment of')
+		expect(html).toContain('An environment of')
 		expect(html).toContain('"/apps/demo"')
-		expect(html).toContain('>staging.demo<')
+		expect(html).toMatch(/<h1[^>]*>staging\.demo<\/h1>/)
 	})
 })
 

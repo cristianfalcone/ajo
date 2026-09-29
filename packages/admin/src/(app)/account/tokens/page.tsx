@@ -9,7 +9,6 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from 'ajo-u
 import { Input } from 'ajo-ui-playa/input'
 import { Skeleton } from 'ajo-ui-playa/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from 'ajo-ui-playa/table'
-import { TypographyH2, TypographyMuted } from 'ajo-ui-playa/typography'
 import { OneTimeSecret } from '../../../parts'
 import type { Data } from './handler'
 
@@ -21,7 +20,6 @@ const Tokens: Stateful<PageArgs<Data>> = function* (args) {
 		if (!args.data) {
 			yield (
 				<section class="flex flex-col gap-6" aria-busy="true">
-					<Skeleton class="h-8 w-36" />
 					<Skeleton class="h-56" />
 				</section>
 			)
@@ -30,11 +28,6 @@ const Tokens: Stateful<PageArgs<Data>> = function* (args) {
 
 		yield (
 			<section class="flex flex-col gap-6">
-				<header>
-					<TypographyH2 class="border-b-0">Tokens</TypographyH2>
-					<TypographyMuted>Manage your own deployment credentials.</TypographyMuted>
-				</header>
-
 				<Card size="sm">
 					<CardHeader>
 						<CardTitle>New deployment token</CardTitle>

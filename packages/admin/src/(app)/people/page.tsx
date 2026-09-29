@@ -12,7 +12,8 @@ import { Chip } from 'ajo-ui-playa/chip'
 import { Input } from 'ajo-ui-playa/input'
 import { Skeleton } from 'ajo-ui-playa/skeleton'
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from 'ajo-ui-playa/table'
-import { TypographyH2, TypographyInlineCode, TypographyMuted } from 'ajo-ui-playa/typography'
+import { TypographyInlineCode, TypographyMuted } from 'ajo-ui-playa/typography'
+import { PageHeader } from '../../header'
 import { OneTimeSecret } from '../../parts'
 import type { Crew, Pending, Person } from './handler'
 
@@ -96,15 +97,11 @@ const People: Stateful<PageArgs<Data>> = function* (args) {
 
 		yield (
 		<main class="mx-auto flex max-w-6xl flex-col gap-6 px-6 py-8">
-			<header class="flex items-start justify-between gap-4">
-				<div>
-					<TypographyH2 class="border-b-0">People</TypographyH2>
-					<TypographyMuted>Manage people and their access to Apps.</TypographyMuted>
-				</div>
+			<PageHeader title="People" lead="Manage people and their access to Apps." action={
 				<Button type="button" size="sm" set:onclick={toggle} disabled={mint.loading}>
 					{open ? 'Cancel' : 'Create invitation'}
 				</Button>
-			</header>
+			} />
 
 			{open && (
 				<Card size="sm">
