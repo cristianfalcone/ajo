@@ -12,11 +12,11 @@ import { Input } from 'ajo-ui-playa/input'
 import { Item, ItemContent, ItemDescription, ItemGroup, ItemTitle } from 'ajo-ui-playa/item'
 import { Skeleton } from 'ajo-ui-playa/skeleton'
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from 'ajo-ui-playa/table'
-import { TypographyH2, TypographyInlineCode, TypographyMuted, TypographySmall } from 'ajo-ui-playa/typography'
+import { TypographyInlineCode, TypographyMuted, TypographySmall } from 'ajo-ui-playa/typography'
 import type { PageArgs } from 'ajo-kit'
 import { action } from 'ajo-kit/client'
 import { groupApps, type Group } from '../group'
-import { PageHeader } from '../header'
+import { PageHeader, Section } from '../header'
 import { bytesApprox, created, duration, FIELDS, tagOf, type Data, type HostRecord, type HostState } from '../host'
 import { sparkPath } from '../metrics'
 import { linkStateOf, urlOf } from '../ports'
@@ -31,16 +31,6 @@ const cell = 'font-mono text-xs'
 const frame = 'mx-auto flex w-full max-w-6xl flex-col gap-6 px-4 py-8 sm:px-8 sm:py-10'
 
 const field = (host: HostRecord, key: keyof HostState) => host.kind === 'ok' ? host.record[key] : DASH
-
-const Section = ({ title, lead, children }: { title: string; lead?: string; children?: Children }) => (
-	<section class="flex min-w-0 flex-col gap-4">
-		<div class="flex flex-col gap-1">
-			<TypographyH2>{title}</TypographyH2>
-			{lead && <TypographyMuted>{lead}</TypographyMuted>}
-		</div>
-		{children}
-	</section>
-)
 
 const Banner = ({ host }: { host: HostRecord }) => {
 	if (host.kind === 'missing') return (

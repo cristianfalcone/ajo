@@ -35,7 +35,7 @@ test('profile displays account identity and editable name without treating absen
 	const output = html(<Profile params={{}} loading={false} data={data} />)
 	expect(output).toContain('value="Cris"')
 	expect(output).toContain('cris@example.test')
-	expect(output).toContain('owner')
+	expect(output).toContain('>Owner</dd>')
 	expect(output).not.toContain('name="email"')
 	expect(output).not.toContain('type="password"')
 	expect(html(<Profile params={{}} loading={false} />)).toContain('aria-busy="true"')
@@ -65,7 +65,7 @@ test('a live payload preserves the focused name draft', () => {
 	expect(element<HTMLInputElement>('input[name="name"]')).toBe(input)
 	expect(input.value).toBe('Unsaved draft')
 	expect(document.activeElement).toBe(input)
-	expect(document.body.textContent).toContain('developer')
+	expect(document.body.textContent).toContain('Developer')
 })
 
 test('a refused name change keeps the draft and displays the error without reporting success', async () => {

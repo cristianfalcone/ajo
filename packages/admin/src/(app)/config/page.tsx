@@ -13,7 +13,7 @@ import { Skeleton } from 'ajo-ui-playa/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from 'ajo-ui-playa/table'
 import { TypographyMuted } from 'ajo-ui-playa/typography'
 import type { Mail } from '../../mailer'
-import { Page, Section } from '../../parts'
+import { Page, Section } from '../../header'
 import type { Mount, Setting } from './handler'
 
 type Data = { panel: Setting[]; mounts: Mount[]; mail?: Mail }

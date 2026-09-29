@@ -1,5 +1,5 @@
 import type { Children } from 'ajo'
-import { TypographyH1, TypographyMuted } from 'ajo-ui-playa/typography'
+import { TypographyH1, TypographyH2, TypographyMuted } from 'ajo-ui-playa/typography'
 
 /**
  * A page's header, the one place its `h1` comes from: the title in Fraunces,
@@ -24,4 +24,38 @@ export const PageHeader = ({ title, lead, action, children }: {
 		</div>
 		{action}
 	</header>
+)
+
+/**
+ * A page of the shell, which owns the sidebar and the bar: its main, the
+ * page header above (title, a sentence of context, the primary action),
+ * then its sections. `busy` marks the loading frame, which keeps the header.
+ */
+export const Page = ({ title, lead, action, busy, children }: {
+	title: string
+	lead?: string
+	action?: Children
+	busy?: boolean
+	children?: Children
+}) => (
+	<main class="mx-auto flex w-full max-w-6xl flex-col gap-6 px-4 py-8 sm:px-8 sm:py-10" aria-busy={busy ? 'true' : undefined}>
+		<PageHeader title={title} lead={lead} action={action} />
+		<div class="flex flex-col gap-8">{children}</div>
+	</main>
+)
+
+/** A page section: its heading, an optional sentence, then its content. */
+export const Section = ({ title, lead, class: classes, children }: {
+	title: string
+	lead?: Children
+	class?: string
+	children?: Children
+}) => (
+	<section class={`flex min-w-0 flex-col gap-4${classes ? ` ${classes}` : ''}`}>
+		<div class="flex flex-col gap-1">
+			<TypographyH2>{title}</TypographyH2>
+			{lead && <TypographyMuted>{lead}</TypographyMuted>}
+		</div>
+		{children}
+	</section>
 )

@@ -14,7 +14,8 @@ import { Input } from 'ajo-ui-playa/input'
 import { Skeleton } from 'ajo-ui-playa/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from 'ajo-ui-playa/table'
 import { TypographyMuted } from 'ajo-ui-playa/typography'
-import { OneTimeSecret, Page, Section } from '../../parts'
+import { Page, Section } from '../../header'
+import { OneTimeSecret } from '../../parts'
 import type { Crew, Pending, Person } from './handler'
 
 type Data = { accounts: Person[]; invitations: Pending[]; teams: Crew[] }
@@ -96,7 +97,7 @@ const Invite: Stateful<{ teams: Crew[] }> = function* (args) {
 									<div class="relative">
 										<select id="invite-access" name="access" required disabled={mint.loading}
 											aria-describedby="invite-access-message" aria-invalid={mint.error ? 'true' : undefined}
-											class="h-control w-full appearance-none bg-background py-1 ps-3 pe-9 text-base playa-field playa-disabled sm:text-sm">
+											class="h-control w-full appearance-none py-1 ps-3 pe-9 text-base playa-field playa-disabled sm:text-sm">
 											{teams.length === 0 && <option value="" disabled selected>Choose access</option>}
 											{teams.map(crew => (
 												<option key={`t${crew.id}`} value={`developer:${crew.id}`}>Developer on {crew.name}</option>
@@ -198,7 +199,7 @@ const People: Stateful<PageArgs<Data>> = function* (args) {
 									<TableCell class={person.passkeys === 0 ? 'text-warning' : undefined}>
 										{person.passkeys === 0 ? 'None yet' : person.passkeys}
 									</TableCell>
-									<TableCell class="font-mono">{person.created ? day(person.created) : 'Unknown'}</TableCell>
+									<TableCell class={person.created ? 'font-mono' : undefined}>{person.created ? day(person.created) : 'Unknown'}</TableCell>
 								</TableRow>
 							))}
 						</TableBody>

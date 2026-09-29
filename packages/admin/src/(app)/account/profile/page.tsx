@@ -5,7 +5,7 @@ import { Button } from 'ajo-ui-playa/button'
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from 'ajo-ui-playa/field'
 import { Input } from 'ajo-ui-playa/input'
 import { Skeleton } from 'ajo-ui-playa/skeleton'
-import { Page, Section } from '../../../parts'
+import { Page, Section } from '../../../header'
 import type { ProfileData } from './handler'
 
 const TITLE = 'Profile'
@@ -50,7 +50,7 @@ const Profile: Stateful<PageArgs<ProfileData>> = function* (args) {
 						</div>
 						<div class="flex flex-col gap-1">
 							<dt class="text-muted-foreground">Role</dt>
-							<dd>{user.roles.length ? user.roles.join(', ') : 'No roles assigned'}</dd>
+							<dd>{user.roles.length ? user.roles.map(role => `${role[0]!.toUpperCase()}${role.slice(1)}`).join(', ') : 'No roles assigned'}</dd>
 						</div>
 					</dl>
 				</Section>

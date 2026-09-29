@@ -41,7 +41,7 @@ See [Security](../../docs/security.md).
 | [src/mailer.ts](src/mailer.ts) | Private mail configuration and sending |
 | [src/host.ts](src/host.ts) | Host payload types, parsers and formatters |
 | [src/layout.tsx](src/layout.tsx), [src/(app)/layout.tsx](src/(app)/layout.tsx), [src/(app)/search.tsx](src/(app)/search.tsx), [src/app.css](src/app.css) | The frame that keeps the page through a navigation, the signed-in shell (sidebar, trail, command search whose dialog loads on first use, stream health, theme) and Playa's fonts |
-| [src/header.tsx](src/header.tsx), [src/operation.tsx](src/operation.tsx), [src/parts.tsx](src/parts.tsx), [src/status.tsx](src/status.tsx) | Shared screen pieces: the page header that gives every page its one `h1`, operation tracking, lifecycle and removal controls, the page frame and its sections, section links, one-time secrets, projection alerts and a deployment's state |
+| [src/header.tsx](src/header.tsx), [src/operation.tsx](src/operation.tsx), [src/parts.tsx](src/parts.tsx), [src/status.tsx](src/status.tsx) | Shared screen pieces: the page header that gives every page its one `h1`, the page frame and its sections, operation tracking, lifecycle and removal controls, section links, one-time secrets, projection alerts and a deployment's state |
 | [src/ceremony.ts](src/ceremony.ts) | Browser passkey ceremonies for sign-in and invitation claims |
 | [db/migrations](db/migrations) | Admin-owned schema changes |
 | [tests](tests) | Unit, rendering, protocol and engine tests, and the task walkthrough |

@@ -10,7 +10,8 @@ import { Input } from 'ajo-ui-playa/input'
 import { Skeleton } from 'ajo-ui-playa/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from 'ajo-ui-playa/table'
 import { TypographyMuted } from 'ajo-ui-playa/typography'
-import { OneTimeSecret, Page, Section } from '../../../parts'
+import { Page, Section } from '../../../header'
+import { OneTimeSecret } from '../../../parts'
 import type { Data } from './handler'
 
 const TITLE = 'Access tokens'
@@ -94,10 +95,10 @@ const Tokens: Stateful<PageArgs<Data>> = function* (args) {
 								{args.data.tokens.map(row => (
 									<TableRow key={row.id}>
 										<TableCell class="font-medium">{row.name}</TableCell>
-										<TableCell class="font-mono">{row.subject?.startsWith('app:') ? row.subject.slice(4) : row.subject ?? 'Every App'}</TableCell>
+										<TableCell class={row.subject ? 'font-mono' : undefined}>{row.subject?.startsWith('app:') ? row.subject.slice(4) : row.subject ?? 'Every App'}</TableCell>
 										<TableCell class="font-mono">{day(row.created)}</TableCell>
-										<TableCell class="font-mono">{row.expiry ? day(row.expiry) : 'Never'}</TableCell>
-										<TableCell class="font-mono">{row.last ? day(row.last) : 'Never'}</TableCell>
+										<TableCell class={row.expiry ? 'font-mono' : undefined}>{row.expiry ? day(row.expiry) : 'Never'}</TableCell>
+										<TableCell class={row.last ? 'font-mono' : undefined}>{row.last ? day(row.last) : 'Never'}</TableCell>
 										<TableCell class="text-end">
 											<Button type="button" size="sm" variant="danger-ghost" disabled={revoke.loading}
 												aria-label={`Revoke ${row.name}`} set:onclick={() => void revoke.invoke({ id: row.id })}>
