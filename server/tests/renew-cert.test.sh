@@ -13,6 +13,12 @@ set -eu
 world=$AJO_RENEW_WORLD
 cmd=${0##*/}
 [ "$cmd" != busybox ] || { cmd=$1; shift; }
+# applied: nginx's workers now run the blocks on disk.
+applied() {
+	rm -rf "$world/applied"
+	mkdir "$world/applied"
+	cp -R "$world/etc/nginx/http.d" "$world/etc/nginx/ajo-guards" "$world/applied"
+}
 case $cmd in
 	id) printf '0\n' ;;
 	chown) : ;;
@@ -25,22 +31,35 @@ case $cmd in
 		name=${url#http://}; name=${name%%/*}
 		address=$name
 		for arg do case $arg in --header=Host:\ *) name=${arg#--header=Host: } ;; esac; done
-		# Until a slow reload lands, the old workers hand a new name to the
+		# nginx's workers run the blocks of the last reload they applied: a
+		# slow reload lands after as many requests as it names, and until
+		# then the old workers hand a name they have no block for to the
 		# default server, which closes the connection.
+		stale=
 		if [ -s "$world/reloading" ]; then
 			reloading=$(cat "$world/reloading")
 			printf '%s\n' "$((reloading - 1))" > "$world/reloading"
-			[ "$reloading" -le 0 ] || exit 4
+			if [ "$reloading" -gt 0 ]; then stale=yes; else : > "$world/reloading"; applied; fi
 		fi
-		# app-vhost's check that nginx runs a new block: the challenge
-		# directory itself is refused, with a status.
-		case $url in */acme-challenge/) exit 8 ;; esac
+		blocks=$(cat "$world/applied/http.d"/*.conf 2>/dev/null || :)
+		marker=$(printf '%s\n' "$blocks" | awk -v name="$name;" '
+			$1 == "server_name" { serving = $2 == name }
+			serving && $3 == "/.well-known/acme-challenge/ajo-block" { sub(/;$/, "", $7); print $7 }')
+		# app-vhost's check that nginx runs its new block: the marker of the
+		# block the workers run for the name.
+		case $url in */acme-challenge/ajo-block)
+			[ -n "$marker" ] || exit 4
+			printf '%s' "$marker"
+			exit 0 ;;
+		esac
+		[ -z "$stale" ] || printf '%s\n' "$blocks" | grep -Fqx "	server_name $name;" || exit 4
 		if [ "$address" = "$name" ]; then printf 'probe %s\n' "$name" >> "$world/calls"
 		else printf 'probe %s at %s\n' "$name" "$address" >> "$world/calls"; fi
 		[ ! -f "$world/unreachable-$name" ] || exit 4
 		# A server that echoes the file name of the path, not this host.
 		if [ -f "$world/echo-$name" ]; then printf '%s\n' "${url##*/ajo-probe-}"; exit 0; fi
-		cat "$world/var/www/acme/${url##*/}" ;;
+		# A missing challenge file is a 404, an error status.
+		cat "$world/var/www/acme/${url##*/}" 2>/dev/null || exit 8 ;;
 	acme-client)
 		for name do :; done
 		printf 'acme %s\n' "$name" >> "$world/calls"
@@ -61,7 +80,9 @@ case $cmd in
 		sed 's/^/syslog /' >> "$world/calls" ;;
 	nginx)
 		case "$*" in '-t' | '-s reload') ;; *) exit 97 ;; esac
-		[ "$*" != '-s reload' ] || [ ! -f "$world/slow-reload" ] || cp "$world/slow-reload" "$world/reloading"
+		if [ "$*" = '-s reload' ]; then
+			if [ -f "$world/slow-reload" ]; then cp "$world/slow-reload" "$world/reloading"; else applied; fi
+		fi
 		printf 'nginx %s\n' "$*" >> "$world/calls" ;;
 	# app-vhost's pause between checks; the acme-client bound keeps real time.
 	sleep) [ "$*" = 0.2 ] || exec /bin/busybox sleep "$@" ;;
@@ -347,5 +368,24 @@ grep -Fq 'app-vhost: nginx does not serve the block, the previous ingress is res
 	fail 'the unserved block was not reported'
 [ ! -e "$work/etc/nginx/http.d/30-app-shop.conf" ] || fail 'the unserved block was left in place'
 rm "$work/slow-reload" "$work/reloading"
+# A redeployed preview: until the reload lands, the old workers answer the name
+# from its previous block, whose guard still honors the previous link. The
+# route returns only once nginx runs the new block, and a reload nginx never
+# applies restores the previous guard instead of printing a new link.
+preview_guard=$work/etc/nginx/ajo-guards/feature.notes.notes.localhost.conf
+"$work/lib/app-vhost" feature.notes 8083 > /dev/null || fail 'the preview route failed'
+printf '3\n' > "$work/slow-reload"
+"$work/lib/app-vhost" feature.notes 8083 > /dev/null || fail 'a slow reload failed a redeployed preview'
+cmp -s "$work/applied/ajo-guards/feature.notes.notes.localhost.conf" "$preview_guard" ||
+	fail 'a redeployed preview returned while nginx still ran its previous guard'
+cp "$preview_guard" "$work/guard-before"
+printf '1000\n' > "$work/slow-reload"
+"$work/lib/app-vhost" feature.notes 8083 > "$work/out" 2>&1 &&
+	fail 'a redeployed preview whose block nginx never ran reported success'
+grep -Fq 'app-vhost: nginx does not serve the block, the previous ingress is restored' "$work/out" ||
+	fail 'the unserved preview block was not reported'
+! grep -q preview-link "$work/out" || fail 'an unserved preview block printed a new link'
+cmp -s "$preview_guard" "$work/guard-before" || fail 'the unserved preview block did not restore the previous guard'
+rm "$work/slow-reload" "$work/reloading" "$work/guard-before"
 
 log 'certificate probe, backoff, redirects, trust root, port range, localhost probe and reload wait passed'

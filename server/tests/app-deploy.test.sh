@@ -337,6 +337,7 @@ case $command_name in
 		;;
 	logger)
 		[ "$*" = '-t app-deploy' ] || bad 'unexpected syslog tag'
+		[ ! -e "$world/syslog-fails" ] || exit 1
 		cat >> "$world/syslog"
 		;;
 	*) bad "unknown mock $command_name" ;;
@@ -835,6 +836,19 @@ grep -qx 'app-boundary floor import' "$world/calls" || fail 'SSH import skipped 
 [ ! -s "$world/err" ] || { cat "$world/err" >&2; fail 'a successful SSH deployment printed helper output'; }
 [ "$(cat "$world/syslog")" = "$(printf 'Getting image source signatures\nLoaded image: localhost/demo:v%s\n%s\n[ajo] fixture acme output\nUntagged: localhost/demo:v102\nUntagged: localhost/demo:v101\nUntagged: localhost/demo:v100' "$NOW" "$NEW")" ] ||
 	{ cat "$world/syslog" >&2; fail 'helper output did not reach syslog'; }
+# Output syslog refuses leaves a warning line, which kit deploy shows after a
+# success too.
+new_case ssh-syslog
+printf 'trusted SSH fixture\n' > "$world/tmp/ajo-ssh-deploy-$ID.oci"
+: > "$world/syslog-fails"
+invoke ssh "$ID" demo --ops
+success 'a refused syslog failed the SSH deployment'
+if ! grep -Fqx '[ajo] [warning] app-deploy: cannot write helper output to syslog' "$world/err" ||
+	grep -Fqvx '[ajo] [warning] app-deploy: cannot write helper output to syslog' "$world/err"
+then
+	cat "$world/err" >&2
+	fail 'a refused syslog did not leave only warning lines'
+fi
 # A failed SSH candidate shows the operator its own output before rollback:
 # the first engine error and the last 20 lines, from its launch on, as
 # printable text, with partial records joined and each line bounded. Neither

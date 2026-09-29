@@ -141,9 +141,10 @@ ceiling is the only bound.
 [renew-cert.sh](../src/guest/renew-cert.sh) owns certificates, one per name. A
 deployment requests its name's certificate after the route is live (`nginx -s
 reload` returns before the new workers run, so app-vhost returns only once nginx
-answers the name on loopback); a per-minute
-job requests the host's own until it exists, skipping a minute while the
-previous run still holds its lock; a 15-minute run renews every name
+answers the name on loopback with the random marker of the block it just
+rendered, so a redeployed preview's previous link no longer opens it); a
+per-minute job requests the host's own until it exists, skipping a minute
+while the previous run still holds its lock; a 15-minute run renews every name
 and retries failures with a backoff kept in root's
 `/var/lib/ajo-domains/retry.tsv`. A name without a certificate is requested
 only after a self-probe by name reaches the host's nginx; a name under

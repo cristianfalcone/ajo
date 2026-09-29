@@ -54,16 +54,25 @@ case $app in
 	staging.*) ;;
 	*.*) preview=yes ;;
 esac
+# mint: 32 random hex digits in $minted.
+mint() {
+	minted=$(/bin/busybox head -c 16 /dev/urandom | /bin/busybox od -An -tx1 | /bin/busybox tr -d ' \n')
+	case $minted in *[!0-9a-f]*) return 1 ;; esac
+	[ "${#minted}" -eq 32 ]
+}
+# Each render answers its own random marker: the wait after the reload takes
+# only that answer as proof that nginx runs this render.
+mint || {
+	printf 'app-vhost: cannot mint the block marker\n' >&2
+	exit 1
+}
+marker=$minted
 if [ -n "$preview" ]; then
-	secret=$(/bin/busybox head -c 16 /dev/urandom | /bin/busybox od -An -tx1 |
-		/bin/busybox tr -d ' \n')
-	case $secret in
-		[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]*) ;;
-		*)
-			printf 'app-vhost: cannot mint a preview secret\n' >&2
-			exit 1
-			;;
-	esac
+	mint || {
+		printf 'app-vhost: cannot mint a preview secret\n' >&2
+		exit 1
+	}
+	secret=$minted
 	{
 		printf 'set $ajo_preview_grant 0;\n'
 		# add_header suppresses an empty value: only the redirect that consumes
@@ -106,7 +115,8 @@ vhost_old=$vhost_path.old
 		"	include /etc/nginx/ajo-guards/$server_name.con[f];" \
 		"	location /.well-known/acme-challenge/ {" \
 		"		alias /var/www/acme/;" \
-		"	}"
+		"	}" \
+		"	location = /.well-known/acme-challenge/ajo-block { return 200 $marker; }"
 	proxy_location "$port" "$server_name"
 	printf '}\n'
 } > "$vhost_new" || {
@@ -141,15 +151,16 @@ mv -f -- "$vhost_new" "$vhost_path" || restore 'cannot publish the block'
 nginx -t 8>&- 9>&- >/dev/null 2>&1 || restore 'the rendered block does not validate'
 nginx -s reload 8>&- 9>&- || restore 'nginx did not reload'
 # The reload only signals nginx's master: until its new workers run, the old
-# ones hand a new name to the default server, which closes the connection
-# unanswered, and the certificate request right after a deployment would find
-# the name unreachable. The block runs once nginx answers the name with any
-# HTTP status (wget exits 8 on an error status and 4 on a closed connection).
+# ones answer the name from its previous block (a preview's previous guard
+# still honors the previous link) or, for a new name, hand it to the default
+# server, which closes the connection unanswered and leaves the name
+# unreachable for the certificate request right after a deployment. The block
+# runs once nginx answers the name with this render's marker, under the
+# challenge path a preview's guard lets through.
 served() {
-	/usr/bin/wget --timeout=1 --max-redirect=0 --no-proxy --tries=1 --quiet --output-document=/dev/null \
-		"--header=Host: $server_name" http://127.0.0.1/.well-known/acme-challenge/ 8>&- 9>&-
-	case $? in 0 | 8) return 0 ;; esac
-	return 1
+	served_marker=$(/usr/bin/wget --timeout=1 --max-redirect=0 --no-proxy --tries=1 --quiet --output-document=- \
+		"--header=Host: $server_name" http://127.0.0.1/.well-known/acme-challenge/ajo-block 8>&- 9>&-) &&
+		[ "$served_marker" = "$marker" ]
 }
 waited=0
 until served; do

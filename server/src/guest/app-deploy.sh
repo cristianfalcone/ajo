@@ -27,13 +27,14 @@ hex() { case $1 in '' | *[!0-9a-f]*) return 1 ;; esac; [ "${#1}" -eq "$2" ]; }
 now() { date -u +%s; }
 # quiet <command>: the command's own words (Podman's image and container
 # lines, the certificate request) go to syslog, never to the caller, who reads
-# only app-deploy's lines. A file, not a pipe: a straggler that keeps its
-# output open cannot hold the supervisor. The command's status is the result.
+# only app-deploy's lines, and a warning it shows even after a success when
+# syslog refuses them. A file, not a pipe: a straggler that keeps its output
+# open cannot hold the supervisor. The command's status is the result.
 quiet() {
 	quiet_status=0
 	"$@" > "$base/output" 2>&1 9>&- || quiet_status=$?
 	/bin/busybox logger -t app-deploy < "$base/output" 9>&- ||
-		printf 'app-deploy: cannot write helper output to syslog\n' >&2
+		printf '[ajo] [warning] app-deploy: cannot write helper output to syslog\n' >&2
 	return "$quiet_status"
 }
 env_open || fail 'requires the operator uid and private configuration'

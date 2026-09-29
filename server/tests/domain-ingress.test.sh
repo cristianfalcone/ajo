@@ -62,9 +62,14 @@ case $cmd in
 		# The self-probe: this host's nginx serves the challenge directory to
 		# a name that reaches it.
 		for url do :; done
-		# app-vhost's check that nginx runs a new block: the challenge
-		# directory itself is refused, with a status.
-		case $url in */acme-challenge/) exit 8 ;; esac
+		# app-vhost's check that nginx runs its new block: the block's marker.
+		case $url in */acme-challenge/ajo-block)
+			for arg do case $arg in --header=Host:\ *) name=${arg#--header=Host: } ;; esac; done
+			cat "$world/etc/nginx/http.d"/*.conf | awk -v name="$name;" '
+				$1 == "server_name" { serving = $2 == name }
+				serving && $3 == "/.well-known/acme-challenge/ajo-block" { sub(/;$/, "", $7); printf "%s", $7 }'
+			exit ;;
+		esac
 		name=${url#http://}; name=${name%%/*}
 		[ ! -f "$world/unreachable-$name" ] || exit 4
 		cat "$world/var/www/acme/${url##*/}" ;;

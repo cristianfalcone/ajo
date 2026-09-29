@@ -256,10 +256,11 @@ deployment prints the candidate's first engine error (`app-deploy: cause`) and
 its last 20 log lines (`app-deploy: log`), as printable ASCII; token receipts
 carry only the detail code and never App output. The supervisor's helpers
 (Podman's image and container lines, the certificate request) write to syslog
-under the `app-deploy` tag, never to either caller; over SSH, only a preview's
-new link (`preview-link:`) joins the supervisor's own lines. After a confirmed
-rollback, correct or reapply the desired environment edit and submit a new
-deployment.
+under the `app-deploy` tag, never to either caller (when syslog refuses them,
+an SSH caller sees an `[ajo] [warning]` line instead); over SSH, only a
+preview's new link (`preview-link:`) joins the supervisor's own lines. After a
+confirmed rollback, correct or reapply the desired environment edit and submit
+a new deployment.
 Container rollback preserves the current App data and migrations.
 
 An `APP_URL` in the App's environment file must be exactly one of the origins
