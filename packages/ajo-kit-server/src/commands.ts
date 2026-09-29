@@ -6,9 +6,9 @@ import { fileURLToPath } from 'node:url'
 import { spawn, spawnSync } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { hostPattern, register as registerHost } from './host/index.ts'
-import { config } from './host/ca.ts'
+import { config, lookup } from './host/ca.ts'
 import { archive } from './image.ts'
-import { appPattern, Failure, failure, uploader, type Receipt } from './upload.ts'
+import { appPattern, Failure, failure, local, uploader, type Receipt } from './upload.ts'
 
 // kit deploy: build and seal through kit, write the OCI archive, send it with
 // the credential recorded for the App's host and wait for the host's outcome.
@@ -241,6 +241,19 @@ function settle(outcome: Outcome, app: string, unit: string, environment: string
 		'Fix the cause above, then pnpm kit deploy')
 }
 
+/**
+ * The certificate of this machine's local root, never its key: a local host
+ * (`<name>.localhost`) is reachable only from the machine that made it, and
+ * only that root verifies it.
+ */
+function trust(host: string) {
+	const file = join(config(), 'ca', 'root.pem')
+	try { return owned(file, 0o022) } catch {
+		throw failure('credential_missing', `${file}, the local root that verifies https://${host}, is missing or not a file of yours that others cannot write`,
+			`pnpm kit host create --provider local --name ${host}`)
+	}
+}
+
 /** A token transport failure with the next step for this host and token file. */
 function explain(error: unknown, host: string, token: string) {
 	if (!(error instanceof Failure)) return error
@@ -256,8 +269,8 @@ function explain(error: unknown, host: string, token: string) {
 /**
  * Builds, seals, packages and deploys this App to its host with the credential
  * in `~/.config/ajo/hosts/<host>/`: the SSH access `host.json` records, else the
- * App token `tokens/<app>`, sent only to `https://<host>`. `resume` observes an
- * existing token deployment instead.
+ * App token `tokens/<app>`, sent only to `https://<host>`, which a local host's
+ * root verifies. `resume` observes an existing token deployment instead.
  */
 export async function deploy(resume: string | undefined, report: Report) {
 	const { app, host } = project()
@@ -282,8 +295,10 @@ export async function deploy(resume: string | undefined, report: Report) {
 	const label = environment ? (environment === 'staging' ? 'staging' : 'preview ' + environment) : 'production'
 	report(`○ Branch ${branch}: ${label} (${unit})`)
 	let remote
-	try { remote = ssh ? undefined : uploader('https://' + host, token, unit, { report }) }
-	catch (error) { throw explain(error, host, token) }
+	try {
+		remote = ssh ? undefined : uploader('https://' + host, token, unit,
+			{ report, ...host.endsWith('.localhost') && { fetch: local(trust(host), lookup) } })
+	} catch (error) { throw explain(error, host, token) }
 	if (resume !== undefined) {
 		try { return settle(await remote!.resume(resume) as Outcome, app, unit, environment, host, report) }
 		catch (error) { throw explain(error, host, token) }

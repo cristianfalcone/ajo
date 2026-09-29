@@ -338,7 +338,7 @@ periodic run obtains it. A failure carries one of these codes:
 | `name_invalid` | `package.json#name` is not an App name, or `admin` or `host` over a token |
 | `host_unknown` | No valid `kit.host`, no directory for it, or an invalid `host.json` |
 | `branch_unknown` | No Git repository, or a detached HEAD |
-| `credential_missing` | No SSH access or token for the App, or a credential file with the wrong owner, mode or place |
+| `credential_missing` | No SSH access or token for the App, a credential file with the wrong owner, mode or place, or no local root for a token deploy to a local host |
 | `platform_unsupported` | Not Linux x64 |
 | `build_failed`, `seal_failed` | `kit build` failed or did not seal; its own code passes through |
 | `host_unreachable` | The host did not answer over SSH or HTTPS |
@@ -375,8 +375,12 @@ deploy with `host_key_untrusted`, and kit deploy never writes the file; only
 `kit host create` does, for a host it made, after checking the key. Other keys of
 `host.json` belong to the command that created the host. Otherwise the token
 file is sent, over verified HTTPS, only to `https://<host>`, the admin on the
-host's own name. A credential whose real path is inside `dist/ajo`, which the
-App image packages, is refused.
+host's own name. A token deploy to a local host (`<name>.localhost`) runs on
+the machine that made it: it trusts only that machine's local root in
+`~/.config/ajo/ca/root.pem` (never its key), resolves the name to 127.0.0.1,
+and stops before building with `credential_missing` when that root is missing.
+Any other host is verified with Node's default trust. A credential whose real
+path is inside `dist/ajo`, which the App image packages, is refused.
 
 Create a token in the admin's Tokens tab (`/account/tokens`) and save its
 one-time value:

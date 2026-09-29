@@ -8,7 +8,9 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as upload from '../src/upload.ts'
 import { currentBranch, environmentOf, project, register, script } from '../src/commands.ts'
+import * as ca from '../src/host/ca.ts'
 import { archive } from '../src/image.ts'
+import { served } from './served.ts'
 
 vi.mock('node:child_process', async importOriginal => {
 	const original = await importOriginal<typeof import('node:child_process')>()
@@ -418,6 +420,92 @@ describe('token deploy', () => {
 		writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: app, kit: { host: 'gp.test' } }))
 		token(app)
 		await expect(deploy()).rejects.toMatchObject({ code: 'name_invalid' })
+		expect(upload.uploader).not.toHaveBeenCalled()
+	})
+})
+
+describe('token deploy to a local host', () => {
+	const name = 'notes.localhost'
+	const id = 'ab'.repeat(16)
+	const actual = vi.importActual<typeof upload>('../src/upload.ts')
+	const machine = () => ca.root(join(root, 'config', 'ajo', 'ca'))
+	let close = async () => {}
+	afterEach(async () => {
+		await close()
+		close = async () => {}
+	})
+
+	/** Points the App at `host`, with its token, and answers kit build. */
+	function at(host: string) {
+		writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'blog', kit: { host } }))
+		mkdirSync(join(hosts, host, 'tokens'), { recursive: true })
+		writeFileSync(join(hosts, host, 'tokens', 'blog'), 'synthetic-command-token-private', { mode: 0o600 })
+		vi.mocked(childProcess.spawn).mockImplementation((() => built()) as any)
+	}
+
+	/**
+	 * The admin's upload API on a loopback port, with a certificate for the local
+	 * host's names that `issuer` made. kit deploy sends to `https://<host>`: only
+	 * the port is the test's, and gp.test is `localhost`, a name Node resolves.
+	 */
+	async function admin(issuer: ca.Root) {
+		const seen: { method?: string; path?: string; authorization?: string; length?: string; chunked?: string }[] = []
+		let reserved = {}
+		let offset = 0
+		const server = await served(issuer, [name, 'localhost'], (request, response) => {
+			const chunks: Buffer[] = []
+			request.on('data', (chunk: Buffer) => chunks.push(chunk)).on('end', () => {
+				const body = Buffer.concat(chunks)
+				const { method, url: path, headers } = request
+				seen.push({ method, path, authorization: headers.authorization, length: headers['content-length'], chunked: headers['transfer-encoding'] })
+				const reply = (status: number, value?: object) => { response.writeHead(status); response.end(value && JSON.stringify(value)) }
+				if (method === 'POST' && path === '/api/uploads') { reserved = JSON.parse(body.toString()); return reply(201, { id, ...reserved, offset, state: 'receiving' }) }
+				if (method === 'PUT') { offset += body.length; return reply(200, { id, ...reserved, offset, state: 'receiving' }) }
+				if (method === 'POST') return reply(200, { id, ...reserved, state: 'succeeded', detail: 'ready', version: 'v1', url: 'https://blog.' + name, https: 'ready' })
+				reply(204)
+			})
+		})
+		close = server.close
+		const { uploader } = await actual
+		vi.mocked(upload.uploader).mockImplementation((origin, ...rest) => uploader(origin.replace('gp.test', 'localhost') + ':' + server.port, ...rest))
+		return seen
+	}
+
+	it('verifies a .localhost host with this machine\'s root only and resolves it to loopback', async () => {
+		at(name)
+		const trusted = machine()
+		await admin(ca.root(join(root, 'other')))
+		await expect(deploy()).rejects.toMatchObject({ code: 'host_unreachable', message: expect.stringContaining('reservation was not confirmed') })
+		await close()
+		const seen = await admin(trusted)
+		await expect(deploy()).resolves.toMatchObject({ result: { url: 'https://blog.' + name, https: 'ready', id } })
+		expect(seen.map(request => request.method + ' ' + request.path)).toEqual([
+			'POST /api/uploads', 'PUT /api/uploads/' + id, 'POST /api/uploads/' + id + '/deploy', 'DELETE /api/uploads/' + id,
+		])
+		expect(seen.every(request => request.authorization === 'Bearer synthetic-command-token-private' && request.chunked === undefined)).toBe(true)
+		expect(seen.slice(0, 2).every(request => Number(request.length) > 0)).toBe(true)
+	})
+
+	it('keeps Node\'s default trust and resolver for any other host', async () => {
+		const seen = await admin(machine())
+		at('gp.test')
+		await expect(deploy()).rejects.toMatchObject({ code: 'host_unreachable' })
+		expect(seen).toEqual([])
+		expect(upload.local).not.toHaveBeenCalled()
+		at(name)
+		await expect(deploy()).resolves.toMatchObject({ result: { url: 'https://blog.' + name } })
+	})
+
+	it.each(['missing', 'writable by others'])('stops before building when the local root is %s', async state => {
+		at(name)
+		if (state !== 'missing') {
+			machine()
+			chmodSync(join(root, 'config', 'ajo', 'ca', 'root.pem'), 0o666)
+		}
+		for (const resume of [undefined, id]) {
+			await expect(deploy({ resume })).rejects.toMatchObject({ code: 'credential_missing', next: 'pnpm kit host create --provider local --name ' + name })
+		}
+		expect(childProcess.spawn).not.toHaveBeenCalled()
 		expect(upload.uploader).not.toHaveBeenCalled()
 	})
 })

@@ -1,5 +1,8 @@
 import { createHash } from 'node:crypto'
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from 'node:fs'
+import https from 'node:https'
+import type { LookupFunction } from 'node:net'
+import { Readable } from 'node:stream'
 
 const chunkSize = 512 * 1024
 const requestTimeout = 30_000
@@ -24,10 +27,13 @@ export interface Receipt {
 
 interface Reservation { size: number; sha256: string }
 
-/** Progress lines, and in-process test seams. Credentials are sent only by the HTTP client. */
+/** What the transport asks of `fetch`: the response, or a rejection. */
+type Fetch = (url: string, init: { method: string; redirect: 'error'; signal: AbortSignal; headers: Record<string, string>; body?: string | Buffer<ArrayBuffer> }) => Promise<Response>
+
+/** Progress lines, the requests' `fetch` (global fetch by default; `local` for a local host), and in-process test seams. Credentials are sent only by the HTTP client. */
 export interface Transport {
 	report: (line: string) => void
-	fetch?: typeof globalThis.fetch
+	fetch?: Fetch
 	now?: () => number
 	sleep?: (ms: number) => Promise<void>
 }
@@ -89,6 +95,26 @@ function tokenFile(path: string) {
 		if (!/^[\x21-\x7e]{16,4096}$/.test(token)) throw new Failure('The token file ' + path + ' must contain one plaintext bearer token', 'credential_missing')
 		return token
 	} finally { closeSync(fd) }
+}
+
+/**
+ * The transport's `fetch` for a local host: node:https that trusts only `ca`
+ * and resolves names with `lookup`, for these requests alone, as fetch takes
+ * neither on Node 22. It follows no redirect, so the transport refuses its status.
+ */
+export function local(ca: string, lookup: LookupFunction): Fetch {
+	return (url, { method, headers, body, signal }) => new Promise((resolve, reject) => {
+		const request = https.request(url, { method, headers, signal, ca, lookup, agent: false }, response => {
+			const status = response.statusCode!
+			// A Response takes no body with these statuses; aborting `signal` errors any other body being read.
+			const empty = [204, 205, 304].includes(status)
+			if (empty) response.resume()
+			try { resolve(new Response(empty ? null : Readable.toWeb(response) as ReadableStream<Uint8Array>, { status })) }
+			catch (error) { response.destroy(); reject(error) }
+		})
+		request.on('error', reject)
+		request.end(body)
+	})
 }
 
 /** Validates an HTTPS origin without credentials, paths, query strings or fragments. */

@@ -3,12 +3,15 @@ import { chmodSync, mkdtempSync, rmSync, symlinkSync, truncateSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { originOf, uploader, type Receipt } from '../src/upload.ts'
+import * as ca from '../src/host/ca.ts'
+import { local, originOf, uploader, type Receipt } from '../src/upload.ts'
+import { served } from './served.ts'
 
 const id = 'ab'.repeat(16)
 const secret = randomUUID()
 const target = 'staging.demo'
 const chunkSize = 524288
+const operationTimeout = 15 * 60_000
 const created = 1700000000001
 let root: string
 let token: string
@@ -359,5 +362,41 @@ describe('response and time bounds', () => {
 		await rejected
 		expect(server.calls[0].init.signal?.aborted).toBe(true)
 		expect(server.calls).toHaveLength(1)
+	})
+})
+
+describe('a local host', () => {
+	/**
+	 * A server answered by `handle` whose certificate a root issued, and a client of
+	 * `https://notes.localhost` on its port that trusts that root. The client's clock
+	 * jumps to `left` ms before its deadline once the deadline is set.
+	 */
+	async function against(handle: Parameters<typeof served>[2], left = operationTimeout) {
+		const issuer = ca.root(join(root, 'ca'))
+		const server = await served(issuer, ['notes.localhost'], handle)
+		let reads = 0
+		const now = () => reads++ ? operationTimeout - left : 0
+		return { server, upload: uploader('https://notes.localhost:' + server.port, token, target, { fetch: local(issuer.pem, ca.lookup), now, report: () => {} }) }
+	}
+
+	it('refuses a redirect without following it', async () => {
+		const paths: string[] = []
+		const { server, upload } = await against((request, response) => {
+			paths.push(request.url!)
+			response.writeHead(307, { location: 'https://notes.localhost:1/api/uploads' }).end()
+		})
+		try {
+			await expect(upload.send(archive)).rejects.toThrow('HTTP 307')
+			expect(paths).toEqual(['/api/uploads'])
+		} finally { await server.close() }
+	})
+
+	it('bounds a response that stops mid-body by the deadline', async () => {
+		const { server, upload } = await against((_, response) => {
+			response.writeHead(201, { 'content-length': '100' })
+			response.write('{"id":')
+		}, 300)
+		try { await expect(upload.send(archive)).rejects.toThrow(/not confirmed/) }
+		finally { await server.close() }
 	})
 })
