@@ -240,7 +240,7 @@ const People: Stateful<PageArgs<Data>> = function* (args) {
 					{revoke.error && <p class="text-sm text-danger" role="alert">{revoke.error.message}</p>}
 				</Section>
 
-				<Section title="Teams" lead="A team holds Apps. Its developers work on exactly those Apps, production, staging and previews alike, and see nothing else.">
+				<Section title="Teams" lead="A team holds Apps. Its developers work on exactly those Apps, production, staging and previews alike, and see nothing else. Removing an App from a team stops their new deploys of it, not what already runs.">
 					<form set:onsubmit={gather} class="flex flex-wrap items-end gap-3">
 						<div class="w-64 max-w-full">
 							<Field name="team-name">
@@ -300,7 +300,7 @@ const People: Stateful<PageArgs<Data>> = function* (args) {
 												})}
 												<form set:onsubmit={(event: Event) => void hold(event, crew.id)} class="flex items-center gap-2">
 													<Input name="app" size="sm" required maxlength={32} placeholder="App name" autocomplete="off"
-														aria-label={`Add an App to ${crew.name}`} disabled={claim.loading} class="w-32 font-mono" />
+														aria-label={`Add an App to ${crew.name}`} disabled={claim.loading} class="w-32 min-w-32 font-mono" />
 													<Button type="submit" size="sm" variant="outline" loading={claim.loading}>Add app</Button>
 												</form>
 											</span>

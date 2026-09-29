@@ -16,7 +16,7 @@ import { TypographyInlineCode, TypographyMuted, TypographySmall } from 'ajo-ui-p
 import type { PageArgs } from 'ajo-kit'
 import { action } from 'ajo-kit/client'
 import { groupApps, type Group } from '../group'
-import { PageHeader, Section } from '../header'
+import { Page, Section } from '../header'
 import { bytesApprox, created, duration, FIELDS, tagOf, type Data, type HostRecord, type HostState } from '../host'
 import { sparkPath } from '../metrics'
 import { linkStateOf, urlOf } from '../ports'
@@ -26,9 +26,6 @@ import { Status } from '../status'
 const DASH = '—'
 
 const cell = 'font-mono text-xs'
-
-/** The page frame: the shell owns the sidebar and the bar, the page its main. */
-const frame = 'mx-auto flex w-full max-w-6xl flex-col gap-6 px-4 py-8 sm:px-8 sm:py-10'
 
 const field = (host: HostRecord, key: keyof HostState) => host.kind === 'ok' ? host.record[key] : DASH
 
@@ -327,7 +324,8 @@ Enable email notifications in <a href="/config" class="text-link underline under
 				{view.incidents.length === 0 ? (
 					<TypographyMuted>No active alerts.</TypographyMuted>
 				) : (
-					<Table>
+					// Named, so a phone's sideways scroll is a keyboard stop with its own ring.
+					<Table aria-label="Active alerts">
 						<TableHeader>
 							<TableRow>
 								<TableHead>Incident</TableHead>
@@ -470,39 +468,29 @@ const Record = ({ data, host }: { data: Data; host: HostRecord }) => (
 )
 
 export default ({ data }: PageArgs<Data>) => !data ? (
-	<main class={frame} aria-busy="true">
-		<PageHeader title="Overview">
-			<Skeleton class="h-6 w-72" />
-		</PageHeader>
-		<div class="flex flex-col gap-8">
-			<div class="grid grid-cols-2 gap-4 lg:grid-cols-4">{[1, 2, 3, 4].map(slot => <Skeleton key={slot} class="h-36" />)}</div>
-			<Skeleton class="h-44" />
-		</div>
-	</main>
+	<Page title="Overview" status={<Skeleton class="h-6 w-72" />} busy>
+		<div class="grid grid-cols-2 gap-4 lg:grid-cols-4">{[1, 2, 3, 4].map(slot => <Skeleton key={slot} class="h-36" />)}</div>
+		<Skeleton class="h-44" />
+	</Page>
 ) : (
-	<main class={frame}>
-		<PageHeader title="Overview">
-			<Health data={data} />
-		</PageHeader>
-		<div class="flex flex-col gap-8">
-			{/* The server itself is the operator's: a scoped viewer's payload has
-			    no host, so their screen holds only their Apps and incidents. */}
-			{data.host && <Banner host={data.host} />}
-			<Alerts view={data.alerts} operable={data.operable} ops={data.ops} />
-			{data.host && <Metrics data={data} />}
-			<div class="grid gap-8 lg:grid-cols-[2fr_1fr]">
-				<Section title="Apps">
-					<Apps data={data} />
-				</Section>
-				<Section title="Recent deploys">
-					<Deploys data={data} />
-				</Section>
-			</div>
-			{data.undeployed !== undefined && <Undeployed names={data.undeployed} />}
-			<Section title="Host activity" lead="The last operations the host carried out, oldest first.">
-				<Activity ops={data.ops} />
+	<Page title="Overview" status={<Health data={data} />}>
+		{/* The server itself is the operator's: a scoped viewer's payload has
+		    no host, so their screen holds only their Apps and incidents. */}
+		{data.host && <Banner host={data.host} />}
+		<Alerts view={data.alerts} operable={data.operable} ops={data.ops} />
+		{data.host && <Metrics data={data} />}
+		<div class="grid gap-8 lg:grid-cols-[2fr_1fr]">
+			<Section title="Apps">
+				<Apps data={data} />
 			</Section>
-			{data.host && <Record data={data} host={data.host} />}
+			<Section title="Recent deploys">
+				<Deploys data={data} />
+			</Section>
 		</div>
-	</main>
+		{data.undeployed !== undefined && <Undeployed names={data.undeployed} />}
+		<Section title="Host activity" lead="The last operations the host carried out, oldest first.">
+			<Activity ops={data.ops} />
+		</Section>
+		{data.host && <Record data={data} host={data.host} />}
+	</Page>
 )

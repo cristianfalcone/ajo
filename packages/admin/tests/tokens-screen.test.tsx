@@ -87,6 +87,8 @@ test('a create response is shown once and hiding it survives another loader payl
 
 	button('Done').click()
 	expect(document.body.textContent).not.toContain(secret)
+	// Focus goes back to the form, on its first field, not to the page.
+	expect(document.activeElement).toBe(element('input[name="name"]'))
 	mount({ ...data, tokens: [...data.tokens, { ...data.tokens[0], id: 'b'.repeat(64), name: 'New CI', subject: 'app:another-app' }] })
 	expect(document.body.textContent).toContain('New CI')
 	expect(document.body.textContent).not.toContain(secret)

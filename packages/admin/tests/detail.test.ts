@@ -91,6 +91,9 @@ describe('the loading frame', () => {
 		expect(html).toContain('data-slot="skeleton"')
 		expect(html).toContain('aria-busy="true"')
 		expect(html).not.toContain('—')
+		// The route names the App before its payload lands: the frame keeps its one h1.
+		expect(html.match(/<h1\b/g)).toHaveLength(1)
+		expect(html).toMatch(/<h1[^>]*><span class="break-all">demo<\/span><\/h1>/)
 	})
 
 	test('no payload is a skeleton even when loading reads false, never a blank', () => {

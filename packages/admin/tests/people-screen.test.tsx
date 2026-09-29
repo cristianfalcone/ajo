@@ -23,6 +23,7 @@ test('people is one page with one h1, and Invite someone is its action', () => {
 	expect(output.match(/<h1\b/g)).toHaveLength(1)
 	expect(output).toMatch(/<h1[^>]*>People<\/h1>/)
 	expect(output).toContain('Invite someone')
+	expect(output.match(/Removing an App from a team stops their new deploys of it, not what already runs\./g)).toHaveLength(1)
 	expect(html(<Screen params={{}} loading={false} />).match(/<h1\b/g)).toHaveLength(1)
 })
 

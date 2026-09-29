@@ -2,7 +2,7 @@
 // versions, its log and its data. Every absence renders as the words for that
 // absence; the log is the App's own output, shown verbatim.
 
-import type { Children, Stateful } from 'ajo'
+import type { Stateful } from 'ajo'
 import { Alert, AlertDescription, AlertTitle } from 'ajo-ui-playa/alert'
 import { Button } from 'ajo-ui-playa/button'
 import { Card, CardDescription, CardHeader, CardTitle } from 'ajo-ui-playa/card'
@@ -16,7 +16,7 @@ import { Lifecycle, Removal, operation } from '../../../operation'
 import { ProjectionAlert } from '../../../parts'
 import { Dot, Status } from '../../../status'
 import { baseOf, groupApps, type Track } from '../../../group'
-import { PageHeader } from '../../../header'
+import { Page } from '../../../header'
 import { bytesApprox, duration, tagOf } from '../../../host'
 import type { Receipt } from '../../../hostops'
 import { linkStateOf, urlOf } from '../../../ports'
@@ -24,9 +24,6 @@ import type { UsageRow } from '../../../usage'
 import type { Detail } from './handler'
 import { Logs } from './logs'
 import { Deploy, Versions } from './versions'
-
-/** The page frame, the overview's: the shell owns the sidebar and the bar, the page its main. */
-const frame = 'mx-auto flex w-full max-w-6xl flex-col gap-6 px-4 py-8 sm:px-8 sm:py-10'
 
 const kib = (bytes: number) => `${Math.max(1, Math.round(bytes / 1024))} KiB`
 
@@ -47,25 +44,22 @@ const inventoryNote = (data: Detail) => {
 	return undefined
 }
 
-/** The page header: the App's name, one sentence of state and its actions, the primary one last. */
-const Header = ({ data, children }: { data: Detail; children?: Children }) => {
+/** The page title: a long App name breaks anywhere rather than widen the page. */
+const title = (name: string) => <span class="break-all">{name}</span>
+
+/** One sentence of state under the title: whose environment this is and what runs, when either is known. */
+const lead = (data: Detail) => {
 	const row = rowOf(data)
 	const base = baseOf(data.name)
-	return (
-		<PageHeader
-			title={<span class="break-all">{data.name}</span>}
-			lead={(base !== data.name || row) && <>
-				{base !== data.name && <>An environment of <a href={`/apps/${base}`} class="text-link underline underline-offset-4">{base}</a>. </>}
-				{row && (
-					<span class="inline-flex items-center gap-2">
-						<Dot state={row.state} />
-						<span>{row.status}, on <bdi class="font-mono">{tagOf(row.image)}</bdi>.</span>
-					</span>
-				)}
-			</>}
-			action={<div class="flex flex-wrap items-center gap-2">{children}</div>}
-		/>
-	)
+	return (base !== data.name || row) && <>
+		{base !== data.name && <>An environment of <a href={`/apps/${base}`} class="text-link underline underline-offset-4">{base}</a>. </>}
+		{row && (
+			<span class="inline-flex items-center gap-2">
+				<Dot state={row.state} />
+				<span>{row.status}, on <bdi class="font-mono">{tagOf(row.image)}</bdi>.</span>
+			</span>
+		)}
+	</>
 }
 
 const Overview = ({ data }: { data: Detail }) => {
@@ -301,7 +295,7 @@ const Outcome = ({ done, version, dismiss }: { done: Receipt; version?: string; 
 // Tabs, operations and the typed removal: all client state in one generator.
 // Operations print where the click happened, correlated by id, and nothing
 // retries itself.
-const Screen: Stateful<{ data: Detail }, 'main'> = function* (args) {
+const Screen: Stateful<{ data: Detail }> = function* (args) {
 
 	const ops = operation(this)
 
@@ -352,10 +346,10 @@ const Screen: Stateful<{ data: Detail }, 'main'> = function* (args) {
 		const { busy, done } = ops
 
 		yield (
-			<>
-				<Header data={data}>
+			// The header's actions end with the primary one, and a phone keeps them on one line.
+			<Page title={title(data.name)} lead={lead(data)} action={
+				<div class="flex flex-wrap items-center gap-2">
 					{data.operable && row && <Lifecycle name={data.name} state={row.state} busy={busy} run={run} size="default" />}
-					{/* A phone keeps the header's actions on one line. */}
 					{data.manageSettings && [{ label: 'Domains', icon: 'i-lucide-globe' }, { label: 'Secrets', icon: 'i-lucide-lock' }].map(({ label, icon }) => (
 						<Button key={label} as="a" href={`/apps/${data.name}/settings/${label.toLowerCase()}`} variant="outline">
 							<span aria-hidden="true" class={icon} />
@@ -363,7 +357,8 @@ const Screen: Stateful<{ data: Detail }, 'main'> = function* (args) {
 						</Button>
 					))}
 					<Deploy name={data.name} site={data.site} />
-				</Header>
+				</div>
+			}>
 				{note && (
 					<Alert variant="warning">
 						<span data-slot="alert-icon" aria-hidden="true" class="i-lucide-file-question" />
@@ -410,27 +405,20 @@ const Screen: Stateful<{ data: Detail }, 'main'> = function* (args) {
 					{grouped && <TabsContent value="environments"><Environments data={data} busy={busy} run={run} remove={askRemove} /></TabsContent>}
 					<TabsContent value="data"><Data data={data} /></TabsContent>
 				</Tabs>
-			</>
+			</Page>
 		)
 	}
 }
 
-Screen.is = 'main'
-Screen.attrs = { class: frame }
+// The page's main is Page's: the host holds state, not a box.
+Screen.attrs = { class: 'contents' }
 
 // `!data` alone: an absent payload is a loading frame (hydration and
 // navigation both pass them with loading already false), never a report of
 // absence. The skeleton holds the header, the tabs and a panel.
-export default ({ data }: PageArgs<Detail>) => !data ? (
-	<main class={frame} aria-busy="true">
-		<div class="flex flex-wrap items-end justify-between gap-4">
-			<div class="flex flex-col gap-1">
-				<Skeleton class="h-9 w-40" />
-				<Skeleton class="h-5 w-72 max-w-full" />
-			</div>
-			<Skeleton class="h-control w-28" />
-		</div>
+export default ({ params, data }: PageArgs<Detail>) => !data ? (
+	<Page title={title(params.name!)} status={<Skeleton class="h-5 w-72 max-w-full" />} action={<Skeleton class="h-control w-28" />} busy>
 		<Skeleton class="h-control w-80 max-w-full" />
 		<Skeleton class="h-72" />
-	</main>
+	</Page>
 ) : <Screen data={data} />

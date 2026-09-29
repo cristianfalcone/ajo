@@ -132,6 +132,7 @@ describe('Apps first', () => {
 		for (const loading of [true, false]) {
 			const html = render(Page({ params: {}, loading }))
 			expect(html).toContain('aria-busy="true"')
+			expect(html.match(/<h1[^>]*>[^<]*<\/h1>/g)).toEqual([expect.stringContaining('>Overview</h1>')])
 			expect(html).not.toContain('Apps unavailable')
 			expect(html).not.toContain('No Apps yet')
 		}
@@ -220,6 +221,8 @@ describe('health on arrival', () => {
 		const alerted = show({ apps: running, alerts: { ran: 1, incidents: [{ key: 'disk', title: 'Disk almost full', detail: '92%', since: 1 }] } })
 		expect(alerted).toContain('Needs attention')
 		expect(alerted).toContain('1 alert needs attention.')
+		// A named scroll region: a phone scrolls it sideways from the keyboard.
+		expect(alerted).toMatch(/role="region"[^>]*aria-label="Active alerts"|aria-label="Active alerts"[^>]*role="region"/)
 	})
 
 	// The watchdog opens an incident for an App that stops without the

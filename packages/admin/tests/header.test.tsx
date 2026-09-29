@@ -15,6 +15,7 @@ const titles = (html: string) => [...html.matchAll(/<h1[^>]*>([^<]*)<\/h1>/g)].m
 test('each page has exactly one h1, its title', () => {
 	const pages: [string, string][] = [
 		[render(<Settings params={{ name: 'notes' }} loading={false} data={{ name: 'notes', path: '/apps/notes/settings/domains' }}>PAGE</Settings>), 'Settings'],
+		[render(<Settings params={{ name: 'notes' }} loading>PAGE</Settings>), 'Settings'],
 		[render(<Config params={{}} loading={false} data={{ panel: [], mounts: [], mail: { label: 'unconfigured' } }} />), 'Server settings'],
 		[render(<People params={{}} loading={false} data={{ accounts: [], invitations: [], teams: [] }} />), 'People'],
 		[render(<Login />), 'Sign in'],

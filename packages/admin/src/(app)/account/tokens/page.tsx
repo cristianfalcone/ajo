@@ -23,6 +23,13 @@ const day = (iso: string) => <time datetime={iso}>{iso.slice(0, 10)}</time>
 const Tokens: Stateful<PageArgs<Data>> = function* (args) {
 	const create = action<{ token: string }>('create')
 	const revoke = action('revoke')
+	let name: HTMLInputElement | null = null
+
+	// Done drops the token and returns to the form, on its first field.
+	const done = () => {
+		create.reset()
+		name?.focus()
+	}
 
 	for (args of this) {
 		if (!args.data) {
@@ -45,7 +52,7 @@ const Tokens: Stateful<PageArgs<Data>> = function* (args) {
 							<FieldRow>
 								<Field name="token-name">
 									<FieldLabel>Name</FieldLabel>
-									<Input name="name" required maxlength={64} autocomplete="off" placeholder="CI deployment" disabled={create.loading} />
+									<Input ref={(input: HTMLInputElement | null) => name = input} name="name" required maxlength={64} autocomplete="off" placeholder="CI deployment" disabled={create.loading} />
 									<FieldDescription>Where it runs, so you can tell it apart.</FieldDescription>
 								</Field>
 								<Field name="token-app" invalid={!!create.error}>
@@ -70,7 +77,7 @@ const Tokens: Stateful<PageArgs<Data>> = function* (args) {
 							<OneTimeSecret key={token} value={token} copy="Copy token"
 								warning="Copy this token now. You will not see it again." />
 							<div>
-								<Button type="button" variant="secondary" set:onclick={create.reset}>Done</Button>
+								<Button type="button" variant="secondary" set:onclick={done}>Done</Button>
 							</div>
 						</div>
 					)}

@@ -31,15 +31,17 @@ export const PageHeader = ({ title, lead, action, children }: {
  * page header above (title, a sentence of context, the primary action),
  * then its sections. `busy` marks the loading frame, which keeps the header.
  */
-export const Page = ({ title, lead, action, busy, children }: {
-	title: string
-	lead?: string
+export const Page = ({ title, lead, status, action, busy, children }: {
+	title: Children
+	lead?: Children
+	/** A line under the lead that is more than text, such as the overview's health. */
+	status?: Children
 	action?: Children
 	busy?: boolean
 	children?: Children
 }) => (
 	<main class="mx-auto flex w-full max-w-6xl flex-col gap-6 px-4 py-8 sm:px-8 sm:py-10" aria-busy={busy ? 'true' : undefined}>
-		<PageHeader title={title} lead={lead} action={action} />
+		<PageHeader title={title} lead={lead} action={action}>{status}</PageHeader>
 		<div class="flex flex-col gap-8">{children}</div>
 	</main>
 )

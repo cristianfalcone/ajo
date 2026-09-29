@@ -71,7 +71,7 @@ export const OneTimeSecret: Stateful<{ value: string; copy: string; warning: str
 		<>
 			<p id="one-time-warning" class="text-sm font-medium">{args.warning}</p>
 			<div class="navy flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg py-2 ps-4 pe-2">
-				<code dir="ltr" class="min-w-0 flex-[1_1_12rem] break-all py-1.5 font-mono text-sm">{args.value}</code>
+				<code dir="ltr" class="min-w-0 grow basis-48 break-all py-1.5 font-mono text-sm">{args.value}</code>
 				<Button type="button" variant="ghost" size="sm" class="ms-auto" loading={copying} aria-describedby="one-time-warning"
 					ref={focus} set:onclick={copy}>
 					<span aria-hidden="true" class={copied ? 'i-lucide-check' : 'i-lucide-copy'} />
