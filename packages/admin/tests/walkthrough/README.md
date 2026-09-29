@@ -15,8 +15,8 @@ axe-core. After the tasks, each variant plays once every page route no task
 reached, such as `/config`, or the claim page on the invitation task 5 made,
 and then every open layer and tab panel no task leaves on screen (the command
 search, the phone's navigation drawer, the App page's other tabs, its Deploy
-and Activate dialogs, and the settings pages' add, change and remove layers),
-each captured as the viewport it covers.
+and Activate dialogs, the settings pages' add, change and remove layers, and
+the Invite dialog's form), each captured as the viewport it covers.
 Signed out, it then plays the public pages' error states: a sign-in with a
 passkey the panel never registered, and a claim link that claims nothing.
 The run writes its report, prints one line per play and fails when a task or

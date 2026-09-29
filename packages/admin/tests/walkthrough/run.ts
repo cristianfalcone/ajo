@@ -546,8 +546,8 @@ const tab = (name: string) => async (page: Page) => {
 /**
  * The open layers and tab panels no task leaves on screen: the command search,
  * the phone's navigation drawer, the App page's other tabs, its Deploy dialog
- * and Activate confirmation, and the settings pages' add, change and remove
- * layers. Each opens on a fresh load of its page.
+ * and Activate confirmation, the settings pages' add, change and remove
+ * layers, and the Invite dialog's form. Each opens on a fresh load of its page.
  */
 const LAYERS: Layer[] = [
 	{ label: 'search', path: '/', open: opens('Search') },
@@ -579,6 +579,7 @@ const LAYERS: Layer[] = [
 	{ label: 'secret-add', path: '/apps/notes/settings/secrets', open: opens('Add secret') },
 	{ label: 'secret-change', path: '/apps/notes/settings/secrets', open: opens('Change MAIL_API_KEY') },
 	{ label: 'secret-remove', path: '/apps/notes/settings/secrets', open: opens('Remove MAIL_API_KEY', 'alertdialog') },
+	{ label: 'invite', path: '/people', open: opens('Invite someone') },
 ]
 
 /** Plays and captures every layer in LAYERS, once per variant, without counting. */

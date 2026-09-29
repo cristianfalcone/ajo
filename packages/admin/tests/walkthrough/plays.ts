@@ -114,9 +114,6 @@ export function install() {
 
 	let resting = new WeakMap<Element, Indicator>()
 	let visited = new WeakSet<Element>()
-	// The element a modal layer's focus trap kept focused through `rest`, whose
-	// resting state is only seen once focus moves on.
-	let held: Element | null = null
 
 	const plays = {
 		hide(values) {
@@ -131,14 +128,14 @@ export function install() {
 			}
 		},
 
+		// Blurs rather than focusing the root: a modal dialog makes everything
+		// outside it inert, so focus there would stay on the field it opened on
+		// and that field's ring would pass for its resting state.
 		rest() {
-			const html = document.documentElement
-			html.tabIndex = -1
-			html.focus({ preventScroll: true })
-			html.removeAttribute('tabindex')
+			;(document.activeElement as HTMLElement | null)?.blur()
+			if (document.activeElement && document.activeElement !== document.body) throw new Error(`Focus stayed on ${describe(document.activeElement)} after blur`)
 			resting = new WeakMap()
 			visited = new WeakSet()
-			held = document.activeElement !== html && document.activeElement !== document.body ? document.activeElement : null
 			for (const element of document.body.querySelectorAll('*')) resting.set(element, indicator(element))
 			return shown().filter(element => element.tabIndex >= 0 && !element.matches(':disabled')).length
 		},
@@ -154,12 +151,6 @@ export function install() {
 				Promise.all(document.getAnimations().filter(animation => animation instanceof CSSTransition).map(animation => animation.finished.catch(() => undefined))),
 				new Promise(resolve => setTimeout(resolve, 1000)),
 			])
-			// Focus left the held element: its branch, up to the ancestor it shares
-			// with the focused one, now shows what it looks like at rest.
-			if (held && held !== element) {
-				for (let node: Element | null = held; node && !node.contains(element); node = node.parentElement) resting.set(node, indicator(node))
-				held = null
-			}
 			const name = describe(element)
 			if (!element.matches(':focus-visible')) return { name, problem: 'took keyboard focus without :focus-visible' }
 			if (getComputedStyle(element).outlineStyle === 'auto') return { name, problem: 'shows the native focus outline' }
