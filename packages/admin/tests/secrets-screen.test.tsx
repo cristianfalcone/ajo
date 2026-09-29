@@ -53,6 +53,13 @@ test('SSR lists names with masked values and holds no value field until a change
 	expect(ssr()).toContain('aria-busy="true"')
 })
 
+test('the section and the table\'s scroll region are landmarks with different names', () => {
+	const output = ssr(data)
+	expect(output).toContain('aria-label="Secrets"')
+	expect(output).toContain('aria-label="Secrets of blog"')
+	expect(output.match(/aria-label="Secrets"/g)).toHaveLength(1)
+})
+
 test('a protected name renders read-only, with no change or removal', () => {
 	const output = ssr({ ...data, view: { kind: 'ok', record: { ...view, names: ['APP_URL', 'APP_SECRET'] } }, locked: ['APP_URL'] })
 	expect(output).toContain('APP_URL')

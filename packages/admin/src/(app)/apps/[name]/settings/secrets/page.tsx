@@ -117,7 +117,7 @@ const Secrets: Stateful<PageArgs<SecretsData>> = function* (args) {
 					</Alert>
 				)}
 				{names.length === 0 ? <TypographyMuted>No secrets yet. The App reads each one you add once the host applies it.</TypographyMuted> : <>
-					<Table aria-label="Secrets">
+					<Table aria-label={`Secrets of ${data.target}`}>
 						<TableHeader><TableRow><TableHead>Name</TableHead><TableHead class="max-sm:hidden">Value</TableHead><TableHead><span class="sr-only">Actions</span></TableHead></TableRow></TableHeader>
 						<TableBody>
 							{names.map(name => (
@@ -126,7 +126,7 @@ const Secrets: Stateful<PageArgs<SecretsData>> = function* (args) {
 									{/* A fixed mask: the host never sends a value, not even its length. */}
 									<TableCell class="max-sm:hidden"><span aria-hidden="true" class="text-muted-foreground">••••••••</span><span class="sr-only">Hidden</span></TableCell>
 									<TableCell class="text-end max-sm:ps-0">
-										{data.locked.includes(name) ? <span class="text-muted-foreground">Set by the platform</span> : <>
+										{data.locked.includes(name) ? <span class="pe-3 text-muted-foreground">Set by the platform</span> : <>
 											<Button type="button" size="sm" variant="ghost" disabled={disabled} set:onclick={() => this.next(() => { editing = name; problems = {}; sheet.show() })}>Change<span class="sr-only"> {name}</span></Button>
 											<Button type="button" size="sm" variant="danger-ghost" disabled={disabled} set:onclick={() => this.next(() => { removing = name; removal.show() })}>Remove<span class="sr-only"> {name}</span></Button>
 										</>}
