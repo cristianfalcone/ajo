@@ -48,7 +48,8 @@ const LOG = [
 
 /**
  * Creates the fixture tree under `root`, which must not exist, and returns
- * the agent that answers its FIFO. `stop` closes the FIFO reader.
+ * the agent that answers its FIFO. `stop` closes the FIFO reader and the
+ * minute's rewrites.
  */
 export const world = (root: string) => {
 	if (existsSync(root)) throw new Error(`The fixture root already exists: ${root}`)
@@ -107,7 +108,8 @@ export const world = (root: string) => {
 		['backup', 'notes', String(now() - 7200), '1048576', hex(32), 'ok'],
 		['backup', 'shop', String(now() - 7200), '4194304', hex(32), 'ok'],
 	], 'ok'))
-	publish(state('contain/last.tsv'), table('ajo.contain.state/v1', [['contained', '5']], 'ok'))
+	const sweep = () => publish(state('contain/last.tsv'), table('ajo.contain.state/v1', [['contained', '5']], 'ok'))
+	sweep()
 	for (const app of apps) {
 		const lines = LOG.map((line, index) => `2026-09-29T10:${String(index).padStart(2, '0')}:00.000000000+00:00 ${line}`)
 		publish(join(root, 'logs', app.name, 'ctr.log'), lines.join('\n') + '\n')
@@ -193,5 +195,18 @@ export const world = (root: string) => {
 		}
 	})
 
-	return { stop: () => reader.destroy() }
+	// The host rewrites its Apps and runs its containment sweep once a minute;
+	// the admin raises an alert when either is five minutes old, which a run
+	// outlasts, so the fixture keeps them current as a healthy host does.
+	const minute = setInterval(() => {
+		writeApps()
+		sweep()
+	}, 60_000)
+
+	return {
+		stop: () => {
+			clearInterval(minute)
+			reader.destroy()
+		},
+	}
 }

@@ -173,6 +173,8 @@ type Audit = {
 	motion: string[]
 	forced: string[]
 	axe: Violation[]
+	/** A modal layer's focus return once it closes; absent where no modal layer was open. */
+	back?: string[]
 }
 
 const audits: Audit[] = []
@@ -531,9 +533,15 @@ const remaining = async (page: Page, guest: Page, variant: Variant) => {
 
 type Layer = { label: string; path: string; phone?: boolean; open: (page: Page) => Promise<void> }
 
+/** Clicks the control that opens a modal layer, marked for the focus-return play. */
+const press = async (trigger: Locator) => {
+	await trigger.evaluate(element => element.setAttribute('data-walkthrough-trigger', ''))
+	await trigger.click()
+}
+
 /** Opens a dialog from its button and waits for it. */
 const opens = (name: string, role: 'dialog' | 'alertdialog' = 'dialog') => async (page: Page) => {
-	await page.getByRole('button', { name, exact: true }).first().click()
+	await press(page.getByRole('button', { name, exact: true }).first())
 	await page.getByRole(role).waitFor()
 }
 
@@ -553,7 +561,7 @@ const LAYERS: Layer[] = [
 	{ label: 'search', path: '/', open: opens('Search') },
 	{
 		label: 'sections', path: '/', phone: true, open: async page => {
-			await page.getByRole('button', { name: 'Sections' }).click()
+			await press(page.getByRole('button', { name: 'Sections' }))
 			await page.getByRole('link', { name: 'People', exact: true }).waitFor()
 		},
 	},
@@ -565,14 +573,14 @@ const LAYERS: Layer[] = [
 			await tab('Versions')(page)
 			// A version older than the newest: the newest activates without asking.
 			const row = page.getByRole('row').filter({ has: page.getByRole('button', { name: /^Activate v/ }) }).filter({ hasNotText: /Newest/ }).last()
-			await row.getByRole('button', { name: /^Activate v/ }).click()
+			await press(row.getByRole('button', { name: /^Activate v/ }))
 			await page.getByRole('alertdialog').waitFor()
 		},
 	},
 	{ label: 'domain-add', path: '/apps/notes/settings/domains', open: opens('Add domain') },
 	{
 		label: 'domain-remove', path: '/apps/notes/settings/domains', open: async page => {
-			await page.getByRole('button', { name: /^Remove / }).first().click()
+			await press(page.getByRole('button', { name: /^Remove / }).first())
 			await page.getByRole('alertdialog').waitFor()
 		},
 	},
@@ -582,7 +590,44 @@ const LAYERS: Layer[] = [
 	{ label: 'invite', path: '/people', open: opens('Invite someone') },
 ]
 
-/** Plays and captures every layer in LAYERS, once per variant, without counting. */
+/**
+ * Closes the open modal layer twice, first with Escape from inside it, then,
+ * reopened, with a pointer on its own Cancel, Close or Done control (on its
+ * backdrop when it has none, as the phone's navigation drawer). Each time
+ * focus must land on the control that opened it: with the one focus ring
+ * after the key, without it after the pointer.
+ */
+const returns = async (page: Page) => {
+	const problems: string[] = []
+	const open = page.locator('dialog[open]')
+	for (const keyboard of [true, false]) {
+		if (!await open.count()) {
+			problems.push(`the layer was not open for the ${keyboard ? 'key' : 'pointer'} close`)
+			break
+		}
+		if (keyboard) {
+			await page.keyboard.press('Tab')
+			await page.keyboard.press('Escape')
+		} else {
+			const close = open.getByRole('button', { name: /^(?:Cancel|Close|Done)$/ })
+			if (await close.count()) await close.first().click()
+			else await page.mouse.click(page.viewportSize()!.width - 8, page.viewportSize()!.height / 2)
+		}
+		await page.waitForFunction(() => !document.querySelector('dialog[open]'), undefined, { timeout: 5_000 })
+		// Where focus rests by the frame after the close, which is what a person sees.
+		await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))))
+		const problem = await page.evaluate(keyboard => (window as unknown as Tab).__plays.returned(keyboard), keyboard)
+		if (problem) problems.push(problem)
+		if (keyboard) {
+			await page.locator('[data-walkthrough-trigger]').click()
+			await open.first().waitFor()
+			await settle(page)
+		}
+	}
+	return problems
+}
+
+/** Plays and captures every layer in LAYERS, once per variant, without counting, then a modal one's focus return. */
 const layers = async (page: Page, variant: Variant) => {
 	for (const layer of LAYERS) {
 		if (layer.phone && variant.name !== 'mobile') continue
@@ -590,6 +635,7 @@ const layers = async (page: Page, variant: Variant) => {
 		await settle(page)
 		await layer.open(page)
 		await audit(page, variant, `layer-${layer.label}`, false, true)
+		if (await page.locator('[data-walkthrough-trigger]').count()) audits.at(-1)!.back = (await returns(page)).map(redact)
 	}
 }
 
@@ -734,6 +780,7 @@ const plays: Array<[string, number, string]> = [
 	['reflow 320', total(entry => entry.reflow.length), 'page states'],
 	['reduced motion', total(entry => entry.motion.length), 'motions'],
 	['forced colours', total(entry => entry.forced.length), 'elements'],
+	['focus return', total(entry => entry.back?.length ?? 0), `of ${audits.filter(entry => entry.back).length * 2} closes of modal layers`],
 	['axe', total(serious), 'serious or critical violations'],
 	['coverage', unplayed.length, `routes not played${unplayed.length ? `: ${unplayed.join(', ')}` : ''}`],
 ]
@@ -757,9 +804,9 @@ const report = [
 	'',
 	`Failures per page state (pass when none). Focus counts the Tab stops checked and those that failed; the walk stops at ${WALK} stops.`,
 	'',
-	'| Variant | Page | Focus | Target size | Reflow 320 | Reduced motion | Forced colours | axe (serious or critical / all) | Capture |',
-	'| --- | --- | --- | --- | --- | --- | --- | --- | --- |',
-	...audits.map(entry => `| ${entry.variant} | ${entry.label} (${entry.path}) | ${entry.focus.failures.length} of ${entry.focus.checked}${entry.focus.capped ? ` (capped at ${WALK})` : ''} | ${count(entry.target)} | ${count(entry.reflow)} | ${count(entry.motion)} | ${count(entry.forced)} | ${serious(entry)} / ${entry.axe.length} | ${entry.capture} |`),
+	'| Variant | Page | Focus | Target size | Reflow 320 | Reduced motion | Forced colours | Focus return | axe (serious or critical / all) | Capture |',
+	'| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |',
+	...audits.map(entry => `| ${entry.variant} | ${entry.label} (${entry.path}) | ${entry.focus.failures.length} of ${entry.focus.checked}${entry.focus.capped ? ` (capped at ${WALK})` : ''} | ${count(entry.target)} | ${count(entry.reflow)} | ${count(entry.motion)} | ${count(entry.forced)} | ${entry.back ? count(entry.back) : ''} | ${serious(entry)} / ${entry.axe.length} | ${entry.capture} |`),
 	'',
 ]
 writeFileSync(join(out, 'results.json'), redact(JSON.stringify({ origin, host: HOSTNAME, records, audits }, null, '\t')) + '\n')

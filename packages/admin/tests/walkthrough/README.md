@@ -16,7 +16,11 @@ reached, such as `/config`, or the claim page on the invitation task 5 made,
 and then every open layer and tab panel no task leaves on screen (the command
 search, the phone's navigation drawer, the App page's other tabs, its Deploy
 and Activate dialogs, the settings pages' add, change and remove layers, and
-the Invite dialog's form), each captured as the viewport it covers.
+the Invite dialog's form), each captured as the viewport it covers. Each
+modal layer is then closed twice, with Escape and with a pointer on its own
+Cancel, Close or Done control (on its backdrop when it has none): focus must
+return to the control that opened it, with the focus ring after the key and
+without it after the pointer.
 Signed out, it then plays the public pages' error states: a sign-in with a
 passkey the panel never registered, and a claim link that claims nothing.
 The run writes its report, prints one line per play and fails when a task or
@@ -44,8 +48,10 @@ data, previews, backups, containment and security projections, App logs,
 configuration views and the operations FIFO. A fake agent answers lifecycle,
 configuration and domain requests on the FIFO with the receipts and projections
 a host publishes; it reads a configuration request's names and deletes the file
-without keeping a value. It stands in for the HostImage; a pass here is not
-evidence about a host.
+without keeping a value. It rewrites the Apps projection and the containment
+sweep once a minute, as a healthy host does, so a long run raises no stale
+alert. It stands in for the HostImage; a pass here is not evidence about a
+host.
 
 [run.ts](run.ts) applies the migrations with `kit migrate up`, mints the Owner's
 invitation with the admin's own `bootstrap` hook (the engine runs it at boot,

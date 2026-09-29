@@ -10,10 +10,19 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Drawer, DrawerContent, DrawerDescription, DrawerFooter, DrawerHeader, DrawerTitle } from 'ajo-ui-playa/drawer'
 import { Input } from 'ajo-ui-playa/input'
 
+// Whether the event that closed a layer came from the keyboard: Escape's
+// cancel, a key press, or a click without a pointer (Enter or Space on a
+// button); false for a pointer, undefined when the event cannot tell.
+const keyboard = (event?: Event) => {
+	if (event?.type === 'cancel' || event instanceof KeyboardEvent) return true
+	if (event instanceof MouseEvent) return !event.detail && !(event as PointerEvent).pointerType
+}
+
 // Whether a layer is open, whether it took the phone's drawer, and the
 // control that opened it, which takes focus back when it closes: these
-// layers open from buttons that are not their dialog's trigger. Mutate it
-// inside the component's `next`.
+// layers open from buttons that are not their dialog's trigger. The control
+// wears the focus ring after a keyboard close and not after a pointer one,
+// as a trigger does. Mutate it inside the component's `next`.
 export const layer = () => {
 	let opener: HTMLElement | null = null
 	const view = {
@@ -24,12 +33,19 @@ export const layer = () => {
 			view.drawer = matchMedia('(width < 40rem)').matches
 			view.open = true
 		},
-		hide() {
+		hide(event?: Event) {
 			if (!view.open) return
 			view.open = false
 			const back = opener
 			opener = null
-			queueMicrotask(() => { if (back?.isConnected) back.focus() })
+			const focusVisible = keyboard(event)
+			// After the dialog's native close, which runs in a microtask and may
+			// already have focused it with the other ring, and before the next paint.
+			requestAnimationFrame(() => {
+				if (!back?.isConnected) return
+				if (focusVisible !== undefined && back === document.activeElement && back.matches(':focus-visible') !== focusVisible) back.blur()
+				back.focus({ focusVisible })
+			})
 		},
 	}
 	return view
@@ -48,11 +64,11 @@ export const Sheet = ({ layer, title, description, fields, actions, submit, clos
 	fields: Children
 	actions: Children
 	submit: (event: Event) => void
-	close: () => void
+	close: (event?: Event) => void
 }) => {
 	const [Root, Content, Header, Title, Description, Footer] = (layer.drawer ? DRAWER : DIALOG) as unknown as typeof DIALOG
 	return (
-		<Root {...layer.drawer && { side: 'bottom' }} open={layer.open} onOpenChange={(open: boolean) => { if (!open) close() }}>
+		<Root {...layer.drawer && { side: 'bottom' }} open={layer.open} onOpenChange={(open: boolean, event?: Event) => { if (!open) close(event) }}>
 			<Content>
 				{layer.open && (
 					<form class="contents" novalidate set:onsubmit={submit}>
@@ -79,13 +95,13 @@ export const Confirm: Stateful<{
 	typed?: string
 	disabled: boolean
 	confirm: () => void
-	close: () => void
+	close: (event?: Event) => void
 }> = function* (args) {
 	let value = ''
 	for (args of this) {
 		if (!args.layer.open) value = ''
 		yield (
-			<AlertDialog open={args.layer.open} onOpenChange={(open: boolean) => { if (!open) args.close() }}>
+			<AlertDialog open={args.layer.open} onOpenChange={(open: boolean, event?: Event) => { if (!open) args.close(event) }}>
 				<AlertDialogContent>
 					{args.layer.open && <>
 						<AlertDialogHeader>

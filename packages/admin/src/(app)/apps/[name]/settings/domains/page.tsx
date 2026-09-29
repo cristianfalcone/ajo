@@ -176,7 +176,7 @@ const Domains: Stateful<PageArgs<DomainsData>> = function* (args) {
 
 				<Sheet
 					layer={sheet}
-					close={() => this.next(() => sheet.hide())}
+					close={event => this.next(() => sheet.hide(event))}
 					submit={submit}
 					title={step === 'verify' ? <>Verify <bdi>{subject}</bdi></> : 'Add domain'}
 					description={step === 'verify'
@@ -218,7 +218,7 @@ const Domains: Stateful<PageArgs<DomainsData>> = function* (args) {
 					typed={removing}
 					disabled={disabled}
 					confirm={() => void request.invoke({ operation: 'remove', app: data.target, domain: removing, confirm: removing })}
-					close={() => this.next(() => removal.hide())}
+					close={event => this.next(() => removal.hide(event))}
 				/>
 			</section>
 		)

@@ -19,6 +19,12 @@ export type Plays = {
 	rest: () => number
 	/** Checks the focused element; null once focus leaves the page or comes back. */
 	focus: () => Promise<{ name: string; problem?: string } | null>
+	/**
+	 * After a modal layer closed: focus is on the control marked
+	 * `data-walkthrough-trigger`, with the one focus ring after a key and
+	 * none after a pointer. Null when it is, the problem otherwise.
+	 */
+	returned: (keyboard: boolean) => Promise<string | null>
 	target: () => string[]
 	reflow: () => string[]
 	forced: () => string[]
@@ -170,6 +176,19 @@ export function install() {
 			if (best === 0) return { name, problem: 'shows no focus indicator' }
 			if (best < 3) return { name, problem: `focus indicator is ${best.toFixed(2)}:1 against its surface, under 3:1` }
 			return { name }
+		},
+
+		// The ring is measured against the trigger's resting state from the
+		// last `rest`, taken while the layer was open and held focus.
+		async returned(keyboard: boolean): Promise<string | null> {
+			const element = document.activeElement
+			if (!element?.hasAttribute('data-walkthrough-trigger')) {
+				return `focus went to ${element && element !== document.body ? describe(element) : 'the page'}, not back to the control that opened the layer`
+			}
+			if (!keyboard) return element.matches(':focus-visible') ? `${describe(element)} shows the focus ring after a pointer close` : null
+			visited.delete(element)
+			const found = await plays.focus()
+			return found?.problem ? `${found.name} ${found.problem} after Escape` : null
 		},
 
 		// WCAG 2.2 SC 2.5.8: 24 by 24 CSS px, or a 24 px circle that touches no

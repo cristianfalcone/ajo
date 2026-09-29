@@ -140,7 +140,7 @@ const Secrets: Stateful<PageArgs<SecretsData>> = function* (args) {
 
 				<Sheet
 					layer={sheet}
-					close={() => this.next(() => sheet.hide())}
+					close={event => this.next(() => sheet.hide(event))}
 					submit={submit}
 					title={editing ? <>Change <bdi class="font-mono">{editing}</bdi></> : 'Add secret'}
 					description={editing ? `The new value replaces the current one, which stays hidden.${warning(editing)}` : `${data.target} reads it as an environment variable once the host applies it.`}
@@ -173,7 +173,7 @@ const Secrets: Stateful<PageArgs<SecretsData>> = function* (args) {
 					action="Remove secret"
 					disabled={disabled}
 					confirm={() => send([], [removing])}
-					close={() => this.next(() => removal.hide())}
+					close={event => this.next(() => removal.hide(event))}
 				/>
 			</section>
 		)
