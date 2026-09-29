@@ -206,16 +206,27 @@ const WALK = 120
  */
 const audit = async (page: Page, variant: Variant, label: string, threw = false, layer = false) => {
 	await settle(page)
-	// From the top, as the page arrives: a Tab walk leaves it scrolled, and a
-	// scrolled capture paints the sticky bar mid-page over content that no
-	// pointer reaches under it.
+	// From the start, as the page arrives: a Tab walk leaves the page scrolled,
+	// and a scrolled capture paints the sticky bar mid-page over content that no
+	// pointer reaches under it. It also leaves scroll regions scrolled, a table
+	// sideways past its first columns: each starts at its start for the capture
+	// and goes back after it, so the plays measure the regions as the walk left them.
 	await page.evaluate(() => scrollTo(0, 0))
+	const regions = await page.evaluateHandle(() => [...document.querySelectorAll('*')]
+		.filter(element => element.scrollLeft || element.scrollTop)
+		.map(element => {
+			const at = [element, element.scrollLeft, element.scrollTop] as const
+			element.scrollTo({ left: 0, top: 0, behavior: 'instant' })
+			return at
+		}))
 	const path = new URL(page.url()).pathname.replace(/^\/claim\/.+$/, '/claim/[token]')
 	const capture = join('captures', variant.name, `${String(++captures).padStart(3, '0')}-${label}.png`)
 	mkdirSync(join(out, 'captures', variant.name), { recursive: true })
 	await page.evaluate(values => (window as unknown as Tab).__plays.hide(values), [...secrets])
 	const mask = [page.locator('[data-walkthrough-secret]'), ...(threw ? [page.locator('[role=alert], code, pre')] : [])]
 	await page.screenshot({ path: join(out, capture), fullPage: !layer, mask, maskColor: '#808080' })
+	await regions.evaluate(moved => { for (const [element, left, top] of moved) element.scrollTo({ left, top, behavior: 'instant' }) })
+	await regions.dispose()
 
 	await page.addScriptTag({ content: axe })
 	const axeResult = await page.evaluate(async () => {
