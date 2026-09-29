@@ -2,13 +2,14 @@ autoInstallPeers: false
 minimumReleaseAge: 1440
 minimumReleaseAgeExclude:
   - ajo@0.2.0
-  - ajo-cloves@0.2.0
   - ajo-engine@0.2.0
   - ajo-engine-compiler@0.2.0
-  - ajo-ui@0.2.0
 overrides:
+  ajo-cloves: file:.tarballs/ajo-cloves-0.2.1.tgz
   ajo-kit: file:.tarballs/ajo-kit-0.5.0.tgz
   ajo-kit-server: file:.tarballs/ajo-kit-server-0.3.0.tgz
+  ajo-ui: file:.tarballs/ajo-ui-0.3.0.tgz
+  ajo-ui-playa: file:.tarballs/ajo-ui-playa-0.3.0.tgz
 allowBuilds:
   better-sqlite3: true
   esbuild: true

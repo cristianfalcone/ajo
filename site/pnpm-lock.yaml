@@ -5,8 +5,11 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
+  ajo-cloves: file:.tarballs/ajo-cloves-0.2.1.tgz
   ajo-kit: file:.tarballs/ajo-kit-0.5.0.tgz
   ajo-kit-server: file:.tarballs/ajo-kit-server-0.3.0.tgz
+  ajo-ui: file:.tarballs/ajo-ui-0.3.0.tgz
+  ajo-ui-playa: file:.tarballs/ajo-ui-playa-0.3.0.tgz
 
 importers:
 
@@ -16,14 +19,17 @@ importers:
         specifier: 0.2.0
         version: 0.2.0
       ajo-cloves:
-        specifier: 0.2.0
-        version: 0.2.0(ajo@0.2.0)
+        specifier: file:.tarballs/ajo-cloves-0.2.1.tgz
+        version: file:.tarballs/ajo-cloves-0.2.1.tgz(ajo@0.2.0)
       ajo-kit:
         specifier: file:.tarballs/ajo-kit-0.5.0.tgz
         version: file:.tarballs/ajo-kit-0.5.0.tgz(ajo@0.2.0)(typescript@7.0.2)(vite@8.3.1(@types/node@26.6.3)(esbuild@0.28.2)(tsx@4.23.15))
       ajo-ui:
-        specifier: 0.2.0
-        version: 0.2.0(ajo@0.2.0)
+        specifier: file:.tarballs/ajo-ui-0.3.0.tgz
+        version: file:.tarballs/ajo-ui-0.3.0.tgz(ajo@0.2.0)
+      ajo-ui-playa:
+        specifier: file:.tarballs/ajo-ui-playa-0.3.0.tgz
+        version: file:.tarballs/ajo-ui-playa-0.3.0.tgz(ajo@0.2.0)
     devDependencies:
       '@fontsource-variable/dm-sans':
         specifier: 5.3.0
@@ -235,6 +241,12 @@ packages:
 
   '@fontsource-variable/jetbrains-mono@5.3.0':
     resolution: {integrity: sha512-F32xpS2NsGYoQi2ADSkKTgpJj7ozajsGgDJ8woTnqjmIB+dxDIqImjl4pXZVEExu8UFZ2ndhmX18EBS/hdz3Lw==}
+
+  '@iconify-json/lucide@1.2.136':
+    resolution: {integrity: sha512-Wk+OeDVKkw+1LELZqRR3gXWIy5jNx5XjNMvVc9KoygJYmGqclv36FYqseRuJuxBIKDggdoZWNBxNRrOkiRbtwQ==}
+
+  '@iconify/types@2.0.0':
+    resolution: {integrity: sha512-+wluvCrRhXrhyOmRDJ3q8mux9JkKy5SJ/v8ol2tu4FVjyYvtEzkc/3pK15ET6RKg4b4w4BmTk1+gsCUhf21Ykg==}
 
   '@oxc-project/types@0.151.0':
     resolution: {integrity: sha512-J1yXrIlNDZVzE3ada310xeAw7nH8yCAyLPuUIsjKatFPmfn5bS1oW+cM+QsGOtVWd5nhSpbwZWx/rue+r5Z+PA==}
@@ -464,8 +476,9 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  ajo-cloves@0.2.0:
-    resolution: {integrity: sha512-tD/B8jfdipQZUO0kiJcbp8Au44ygfAVbPGkJv9YlVLSYfo6Qp+FoUK1/5jMKyaGPua+M0/MH5hXQndxxdpTxhg==}
+  ajo-cloves@file:.tarballs/ajo-cloves-0.2.1.tgz:
+    resolution: {integrity: sha512-g6cdQkEU1lcian5YJvYQp3XkgjiRRIGPw8VmSpCj4/ky1b0dBSob3NBVdVNj5LlpTMc+ngJtbRxmSY1WLvzcvw==, tarball: file:.tarballs/ajo-cloves-0.2.1.tgz}
+    version: 0.2.1
     engines: {node: '>=22.18.0'}
     peerDependencies:
       ajo: ^0.2.0
@@ -498,8 +511,20 @@ packages:
       ajo: ^0.2.0
       vite: ^8.3.1
 
-  ajo-ui@0.2.0:
-    resolution: {integrity: sha512-B4NSd86c/bO5Ip+x9FvExnwzftBdnXLEUBXFndlThS1FoSnTj5rpLB3Uz40td2Nk6B2vI0r0A6H/nmUP4CPraQ==}
+  ajo-ui-playa@file:.tarballs/ajo-ui-playa-0.3.0.tgz:
+    resolution: {integrity: sha512-xKLIimRvTz5QFWzX1dPbNuodq3xEv7FVMgCDSZYow4/4LOhtstTfajt/Q5VyIRdJP5milPDCwYi1S60JhmDJfA==, tarball: file:.tarballs/ajo-ui-playa-0.3.0.tgz}
+    version: 0.3.0
+    engines: {node: '>=22.18.0'}
+    peerDependencies:
+      ajo: ^0.2.0
+      unocss: 66.10.5
+    peerDependenciesMeta:
+      unocss:
+        optional: true
+
+  ajo-ui@file:.tarballs/ajo-ui-0.3.0.tgz:
+    resolution: {integrity: sha512-010Mel7JvHUt7zvsm85CQ71Ra5pfOWsE4Cm9vXIr5e9Pys2w3dELomMqsBm4zLBSeux5TJryjaT3QNIJEGK4mA==, tarball: file:.tarballs/ajo-ui-0.3.0.tgz}
+    version: 0.3.0
     engines: {node: '>=22.18.0'}
     peerDependencies:
       ajo: ^0.2.0
@@ -829,6 +854,12 @@ snapshots:
 
   '@fontsource-variable/jetbrains-mono@5.3.0': {}
 
+  '@iconify-json/lucide@1.2.136':
+    dependencies:
+      '@iconify/types': 2.0.0
+
+  '@iconify/types@2.0.0': {}
+
   '@oxc-project/types@0.151.0': {}
 
   '@rolldown/binding-android-arm-eabi@1.2.11':
@@ -944,7 +975,7 @@ snapshots:
   '@typescript/typescript-win32-x64@7.0.2':
     optional: true
 
-  ajo-cloves@0.2.0(ajo@0.2.0):
+  ajo-cloves@file:.tarballs/ajo-cloves-0.2.1.tgz(ajo@0.2.0):
     dependencies:
       ajo: 0.2.0
 
@@ -970,12 +1001,22 @@ snapshots:
     transitivePeerDependencies:
       - typescript
 
-  ajo-ui@0.2.0(ajo@0.2.0):
+  ajo-ui-playa@file:.tarballs/ajo-ui-playa-0.3.0.tgz(ajo@0.2.0):
+    dependencies:
+      '@fontsource-variable/dm-sans': 5.3.0
+      '@fontsource-variable/fraunces': 5.3.0
+      '@fontsource-variable/jetbrains-mono': 5.3.0
+      '@iconify-json/lucide': 1.2.136
+      ajo: 0.2.0
+      ajo-cloves: file:.tarballs/ajo-cloves-0.2.1.tgz(ajo@0.2.0)
+      ajo-ui: file:.tarballs/ajo-ui-0.3.0.tgz(ajo@0.2.0)
+
+  ajo-ui@file:.tarballs/ajo-ui-0.3.0.tgz(ajo@0.2.0):
     dependencies:
       '@floating-ui/dom': 1.8.0
       '@tanstack/virtual-core': 3.17.11
       ajo: 0.2.0
-      ajo-cloves: 0.2.0(ajo@0.2.0)
+      ajo-cloves: file:.tarballs/ajo-cloves-0.2.1.tgz(ajo@0.2.0)
 
   ajo@0.2.0: {}
 

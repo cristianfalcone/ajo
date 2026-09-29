@@ -20,9 +20,10 @@
   },
   "dependencies": {
     "ajo": "0.2.0",
-    "ajo-cloves": "0.2.0",
+    "ajo-cloves": "0.2.1",
     "ajo-kit": "0.5.0",
-    "ajo-ui": "0.2.0"
+    "ajo-ui": "0.3.0",
+    "ajo-ui-playa": "0.3.0"
   },
   "devDependencies": {
     "@fontsource-variable/dm-sans": "5.3.0",
