@@ -1,0 +1,62 @@
+# Task walkthrough
+
+The admin is measured by the tasks an operator comes to it for. This walkthrough
+drives the real screens with Playwright through seven of them: see if everything
+is healthy, deploy or activate a version, add a domain, change a secret, invite
+someone, create a token and read an App's logs. It runs each task in light, dark
+and at 390 px, and records per task the clicks, the fields typed, the keystrokes,
+the time, the pages visited and whether documentation was needed. A task, or half
+of one, that the admin cannot do is recorded as such.
+
+Every page state it visits gets the screens plays and a full-page capture: the
+focus ring on every Tab stop, target size (WCAG 2.2 SC 2.5.8), reflow at 320 px,
+no transform motion under reduced motion, boundaries under forced colours, and
+axe-core. The plays record failures; they do not fail the run, which fails only
+when a task or the harness cannot finish.
+
+~~~sh
+pnpm --filter admin walkthrough --out <new directory>
+pnpm --filter admin size
+~~~
+
+`walkthrough` writes `report.md`, `results.json`, `server.log` and
+`captures/<variant>/` into the directory (by default a new one under
+`packages/admin/.tmp/walkthrough/`). `size` builds the admin as the budget test
+does and prints the client JavaScript and CSS each route loads on first visit,
+raw, gzip and Brotli.
+
+## What it runs against
+
+[host.ts](host.ts) creates a fixture host under the output directory, the `/ajo`
+tree the admin reads through `AJO_ROOT`: host, Apps, images, ports, certificates,
+data, previews, backups, containment and security projections, App logs,
+configuration views and the operations FIFO. A fake agent answers lifecycle,
+configuration and domain requests on the FIFO with the receipts and projections
+a host publishes; it reads a configuration request's names and deletes the file
+without keeping a value. It stands in for the HostImage; a pass here is not
+evidence about a host.
+
+[run.ts](run.ts) applies the migrations with `kit migrate up`, mints the Owner's
+invitation with the admin's own `bootstrap` hook (the engine runs it at boot,
+`kit dev` does not) and starts `kit dev` on a free port. The browser claims the
+invitation with a CDP virtual authenticator, a throwaway passkey that exists only
+in that browser, and creates the team a developer invitation needs before the
+tasks start. Credentials the run sees (the app secret, the claim, invitation and
+deployment tokens, the secret value it types) are masked in captures and removed
+from the log and the report; the run fails if one reaches a text it wrote. The
+fixture tree is deleted at the end.
+
+## Browser
+
+Playwright's Chromium must run on the machine. On a host where it does not, map
+another Chrome into a browsers directory for the revision the installed
+Playwright expects and point `PLAYWRIGHT_BROWSERS_PATH` at it.
+
+## Limits
+
+Time is the automated run without its plays; it includes page loads and the fake
+host's answers and is not a person's time. Whether documentation was needed is
+the author's judgement, written next to each task in [run.ts](run.ts). Deploying
+a new version is `kit deploy` from a checkout, outside the admin; the walkthrough
+records it as not possible there and measures activation. DNS publication for a
+domain happens at the provider and is not counted.

@@ -43,7 +43,7 @@ See [Security](../../docs/security.md).
 | [src/layout.tsx](src/layout.tsx), [src/operation.tsx](src/operation.tsx), [src/parts.tsx](src/parts.tsx) | The frame and shared screen pieces: operation tracking, lifecycle and removal controls, section links, one-time secrets and projection alerts |
 | [src/ceremony.ts](src/ceremony.ts) | Browser passkey ceremonies for sign-in and invitation claims |
 | [db/migrations](db/migrations) | Admin-owned schema changes |
-| [tests](tests) | Unit, rendering, protocol and engine tests |
+| [tests](tests) | Unit, rendering, protocol and engine tests, and the task walkthrough |
 
 Route components render server payloads. Host reads belong in handlers and
 sampling modules. Live changes use ajo-kit's topic/SSE mechanism; browser
@@ -258,6 +258,14 @@ pnpm --filter admin build
 
 Node is only the development/test host. kit build seals the production bytecode
 with the engine pair this package pins; see [Development](../../docs/development.md).
+
+The [task walkthrough](tests/walkthrough/README.md) drives the screens through
+the operator's tasks on a fixture host and measures each route's shipped client:
+
+~~~sh
+pnpm --filter admin walkthrough
+pnpm --filter admin size
+~~~
 
 [admin-host](../admin-host/README.md) supplies the host interface. Its Node
 adapter lets tests run without pretending that Node is a production runtime.
