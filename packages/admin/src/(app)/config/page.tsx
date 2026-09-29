@@ -70,7 +70,7 @@ const Mailer: Stateful<{ mail?: Mail }> = function* (args) {
 					<FieldGroup>
 						<Field name="mail-key">
 							<FieldLabel>API key</FieldLabel>
-							<Input type="password" name="key" value={key} autocomplete="off" class="font-mono"
+							<Input type="password" value={key} autocomplete="off" class="font-mono"
 								placeholder={mail?.label === 'resend' ? 'Unchanged' : 're_'} set:oninput={input(value => { key = value })} />
 							<FieldDescription>
 								{mail?.label === 'resend' ? 'Leave it empty to keep the current key.' : 'Your Resend API key. It is stored on the server and never shown again.'}

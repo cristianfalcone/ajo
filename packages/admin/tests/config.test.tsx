@@ -96,6 +96,24 @@ test('the mail card renders the form, and the probe promises a real mail', async
 	expect(html).toContain('Your Resend API key')
 })
 
+// Before the client boots, Enter in the form submits it natively as a GET,
+// and a configured channel's prefilled addresses leave Save enabled. A named
+// key input would put the secret in the URL, the history and the proxy's
+// access log; the client sends its own state and never reads FormData.
+test('the server-rendered key input has no name, so a native submit cannot carry it', () => {
+	const mail = { label: 'resend', from: 'alerts@example.test', to: 'owner@example.test' } as const
+	const html = render(<Screen params={{}} loading={false} data={{ panel: [], mounts: [], mail }} />)
+	const form = html.match(/<form[\s\S]*?<\/form>/)?.[0] ?? ''
+	const save = form.match(/<button\b[^>]*\btype="submit"[^>]*>/)?.[0] ?? ''
+	const password = form.match(/<input\b[^>]*\btype="password"[^>]*>/g) ?? []
+
+	expect(form).toContain('value="alerts@example.test"')
+	expect(save).toContain('<button')
+	expect(save).not.toMatch(/\sdisabled[\s=>]/)
+	expect(password).toHaveLength(1)
+	expect(password[0]).not.toMatch(/\sname=/)
+})
+
 // seal() treats a string sender as a bare address, so a display name would
 // fail every send: the action refuses it before anything lands.
 test.each([
