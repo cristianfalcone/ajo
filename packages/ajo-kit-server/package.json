@@ -1,6 +1,6 @@
 {
   "name": "ajo-kit-server",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "type": "module",
   "description": "Extends an ajo-kit App to work on an ajo-server host: kit host create, update and delete, and kit deploy.",
   "license": "ISC",

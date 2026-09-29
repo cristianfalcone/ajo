@@ -499,10 +499,10 @@ differs on a new host:
 - The admin writes no backup artifact of its own and raises no backup-age
   alert. backup-apps archives its data leaf like any App's, and the admin
   alerts when that sweep fails or stops running.
-- ajo-kit-server 0.2.0 and the admin's
+- ajo-kit-server 0.2.0 or later and the admin's
   [upload API](../packages/admin/README.md#upload-receiver) go together:
-  ajo-kit-server 0.1.1 cannot deploy to this admin by token, and 0.2.0 cannot
-  deploy to an older one.
+  ajo-kit-server 0.1.1 cannot deploy to this admin by token, and 0.2.0 or later
+  cannot deploy to an older one.
 - Receipts that older canary tooling wrote have no session row, and
   [cleanup.sh](../canary/cleanup.sh) and [verify.sh](../canary/verify.sh) refuse
   them. Retire those sessions with the checkout that wrote them.

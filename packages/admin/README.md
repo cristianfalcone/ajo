@@ -189,8 +189,8 @@ This API and the [deployment plugin](../ajo-kit-server/README.md)'s token
 client move together. Since ajo-kit-server 0.2.0 the client submits after its
 last chunk, and this admin has no completion request
 (`POST /api/uploads/:id`), which ajo-kit-server 0.1.1 sends: 0.1.1 cannot
-deploy to it, and an older admin that requires completion refuses a 0.2.0
-submission.
+deploy to it, and an older admin that requires completion refuses a
+submission from 0.2.0 or later.
 
 ## Deployment requests
 
