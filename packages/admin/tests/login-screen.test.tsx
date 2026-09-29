@@ -7,7 +7,7 @@ const bytes = (...values: number[]) => new Uint8Array(values).buffer
 const button = () => document.querySelector('button')!
 // Each alert's description: what refused, then what to do.
 const alerts = () => [...document.querySelectorAll('[data-slot="alert-description"]')].map(alert => [...alert.children].map(line => line.textContent))
-const NEXT = 'Try again with a passkey registered on this panel. If you have none, ask the person who runs this host for an invitation.'
+const NEXT = 'Use a passkey registered on this panel. If you have none, ask the person who runs this host for an invitation.'
 const posted = () => vi.mocked(fetch).mock.calls.map(([url, init]) => [url, init?.body && JSON.parse(String(init.body))])
 
 let get: ReturnType<typeof vi.fn>

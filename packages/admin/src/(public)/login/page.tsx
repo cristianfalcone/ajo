@@ -31,7 +31,7 @@ const Login: Stateful = function* () {
 						<AlertTitle>Not signed in</AlertTitle>
 						<AlertDescription>
 							<p>{ceremony.message}</p>
-							<p>Try again with a passkey registered on this panel. If you have none, ask the person who runs this host for an invitation.</p>
+							<p>Use a passkey registered on this panel. If you have none, ask the person who runs this host for an invitation.</p>
 						</AlertDescription>
 					</Alert>
 				)}

@@ -60,7 +60,7 @@ const Claim: Stateful<PageArgs<Data>> = function* () {
 							<AlertTitle>Passkey not registered</AlertTitle>
 							<AlertDescription>
 								<p>{ceremony.message}</p>
-								<p>Try again. If the invitation has expired or was already used, ask the person who invited you for a new link.</p>
+								<p>If it keeps failing, the invitation may have expired or been used: ask the person who invited you for a new link.</p>
 							</AlertDescription>
 						</Alert>
 					)}
