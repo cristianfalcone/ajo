@@ -367,21 +367,26 @@ const TASKS: Task[] = [
 	{
 		id: 2, title: 'Deploy or activate a version', run: async run => {
 			const { page } = run
-			run.notes.push('deploying a new version is not possible in the admin: it is `kit deploy` from a checkout, which the Versions tab names; activation is measured')
 			run.outcome = 'partly'
 			run.docs = 'yes'
 			await run.click(page.getByRole('link', { name: 'notes', exact: true }))
+			await page.getByRole('button', { name: 'Deploy', exact: true }).waitFor()
+			run.notes.push('deploying a new version is `pnpm kit deploy` from the App\'s checkout, outside the admin: the page\'s Deploy dialog shows the command to copy (not counted), and a first deploy still needs the plugin\'s README; activation is measured')
 			await run.click(page.getByRole('tab', { name: 'Versions' }))
-			if (!await page.getByRole('button', { name: 'Activate' }).count()) {
-				run.notes.push('no Activate button while the App runs; the paragraph under the table says to stop it first')
-				await run.click(page.getByRole('button', { name: 'Stop' }))
-				await see(page, /stop notes . succeeded/)
+			// The host activates only a stopped App: while it runs, the tab says to stop it first.
+			if (!await page.getByRole('button', { name: /^Activate v/ }).count()) {
+				run.notes.push('the host activates only a stopped App, so Stop comes first')
+				await run.click(page.getByRole('button', { name: 'Stop', exact: true }))
+				await see(page, 'Stopped notes')
 			}
-			const row = page.getByRole('row').filter({ hasText: 'on host' }).filter({ has: page.getByRole('button', { name: 'Activate' }) }).last()
-			const tag = (await row.getByRole('cell').first().textContent())!.trim()
-			await run.click(row.getByRole('button', { name: 'Activate' }))
-			await see(page, /activate notes . succeeded/)
-			run.notes.push(`activated ${tag}; the App starts on it`)
+			// A version older than the newest, which asks before it activates. The
+			// match is case-sensitive: the confirmation's text says "newest" too.
+			const row = page.getByRole('row').filter({ has: page.getByRole('button', { name: /^Activate v/ }) }).filter({ hasNotText: /Newest/ }).last()
+			const tag = (await row.locator('bdi').first().textContent())!.trim()
+			await run.click(row.getByRole('button', { name: /^Activate v/ }))
+			await run.click(page.getByRole('alertdialog').getByRole('button', { name: `Activate ${tag}`, exact: true }))
+			await see(page, `Activated ${tag}`)
+			run.notes.push(`activated ${tag}, older than the newest, through its confirmation; the App starts on it`)
 		},
 	},
 	{
@@ -442,7 +447,10 @@ const TASKS: Task[] = [
 			const { page } = run
 			await run.click(page.getByRole('link', { name: 'notes', exact: true }))
 			await run.click(page.getByRole('tab', { name: 'Logs' }))
+			await page.getByRole('log', { name: 'Log of notes' }).getByText('GET /health 200 1ms').waitFor()
 			await see(page, 'GET /health 200 1ms')
+			const following = await page.getByRole('switch', { name: 'Follow new lines' }).isChecked()
+			run.notes.push(`the log reads on the navy viewer, ${following ? 'following new lines' : 'not following'}, with search over the lines in view`)
 		},
 	},
 ]

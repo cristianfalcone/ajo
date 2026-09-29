@@ -9,7 +9,7 @@ import { Button } from 'ajo-ui-playa/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from 'ajo-ui-playa/card'
 import { Chip } from 'ajo-ui-playa/chip'
 import { Input } from 'ajo-ui-playa/input'
-import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemTitle } from 'ajo-ui-playa/item'
+import { Item, ItemContent, ItemDescription, ItemGroup, ItemTitle } from 'ajo-ui-playa/item'
 import { Skeleton } from 'ajo-ui-playa/skeleton'
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from 'ajo-ui-playa/table'
 import { TypographyH2, TypographyInlineCode, TypographyMuted, TypographySmall } from 'ajo-ui-playa/typography'
@@ -17,10 +17,11 @@ import type { PageArgs } from 'ajo-kit'
 import { action } from 'ajo-kit/client'
 import { groupApps, type Group } from '../group'
 import { PageHeader } from '../header'
-import { bytesApprox, duration, FIELDS, type Data, type HostRecord, type HostState } from '../host'
+import { bytesApprox, created, duration, FIELDS, tagOf, type Data, type HostRecord, type HostState } from '../host'
 import { sparkPath } from '../metrics'
 import { linkStateOf, urlOf } from '../ports'
 import { operation } from '../operation'
+import { Status } from '../status'
 
 const DASH = '—'
 
@@ -134,6 +135,7 @@ const Health = ({ data }: { data: Data }) => {
 	)
 }
 
+/** One row per App: its production's state, version and memory, and its address. */
 const Apps = ({ data }: { data: Data }) => {
 	const groups = listed(data)
 	if (!groups) return (
@@ -145,40 +147,46 @@ const Apps = ({ data }: { data: Data }) => {
 	const site = data.site
 	const claims = data.ports?.kind === 'ok' ? new Map(data.ports.record.rows.map(row => [row.app, row.port])) : undefined
 	return (
-		<ItemGroup role="list" aria-label="Apps">
-			{groups.map(group => {
-				const production = group.production
-				const port = claims?.get(group.app)
-				const url = urlOf(group.app, port, site)
-				const serving = port !== undefined && site && linkStateOf(group.app, port, site, data.certs ?? { kind: 'missing' }) === 'ready'
-				const facts = [`${group.environments.length} ${group.environments.length === 1 ? 'environment' : 'environments'}`, production?.rss !== undefined && bytesApprox(production.rss * 1024)]
-				return (
-					// The App's name is the row's link, stretched over the whole row;
-					// the Open action sits above it.
-					<Item key={group.app} role="listitem" variant="outline" size="sm" class="relative hover:bg-accent/50">
-						<ItemMedia variant="icon"><span aria-hidden="true" class="i-lucide-box" /></ItemMedia>
-						<ItemContent class="min-w-0">
-							<ItemTitle><a href={`/apps/${group.app}`} class="after:absolute after:inset-0 after:rounded-md after:content-['']">{group.app}</a></ItemTitle>
-							<ItemDescription class="truncate">{url ?? 'Address not available yet'}</ItemDescription>
-							<ItemDescription>{facts.filter(Boolean).join(', ')}</ItemDescription>
-						</ItemContent>
-						<ItemActions>
-							<Chip variant={production?.state === 'running' ? 'success' : 'secondary'}>{production?.state ?? 'No production'}</Chip>
-							{serving && (
-								<Button as="a" href={url} target="_blank" rel="noopener noreferrer" variant="ghost" size="icon-sm" class="relative" aria-label={`Open ${group.app}`}>
-									<span aria-hidden="true" class="i-lucide-external-link" />
-								</Button>
-							)}
-						</ItemActions>
-					</Item>
-				)
-			})}
-		</ItemGroup>
+		<Table aria-label="Apps">
+			<TableHeader>
+				<TableRow>
+					<TableHead>App</TableHead>
+					<TableHead>State</TableHead>
+					<TableHead class="max-sm:hidden">Version</TableHead>
+					<TableHead class="text-end max-sm:hidden">Memory</TableHead>
+					<TableHead><span class="sr-only">Open</span></TableHead>
+				</TableRow>
+			</TableHeader>
+			<TableBody>
+				{groups.map(group => {
+					const production = group.production
+					const port = claims?.get(group.app)
+					const url = urlOf(group.app, port, site)
+					const serving = port !== undefined && site && linkStateOf(group.app, port, site, data.certs ?? { kind: 'missing' }) === 'ready'
+					return (
+						<TableRow key={group.app}>
+							<TableCell>
+								<a href={`/apps/${group.app}`} class="font-medium underline-offset-4 hover:underline">{group.app}</a>
+								<span class="block text-xs text-muted-foreground">{url ?? 'Address not available yet'}</span>
+								{group.environments.length > 1 && <span class="block text-xs text-muted-foreground">{group.environments.length} environments</span>}
+							</TableCell>
+							<TableCell>{production ? <Status state={production.state} /> : <span class="text-muted-foreground">No production</span>}</TableCell>
+							<TableCell class="max-sm:hidden"><bdi class="font-mono text-xs">{production ? tagOf(production.image) : ''}</bdi></TableCell>
+							<TableCell class="text-end tabular-nums max-sm:hidden">{production?.rss === undefined ? '' : bytesApprox(production.rss * 1024)}</TableCell>
+							<TableCell class="text-end">
+								{serving && (
+									<Button as="a" href={url} target="_blank" rel="noopener noreferrer" variant="ghost" size="icon-sm" aria-label={`Open ${group.app}`}>
+										<span aria-hidden="true" class="i-lucide-external-link" />
+									</Button>
+								)}
+							</TableCell>
+						</TableRow>
+					)
+				})}
+			</TableBody>
+		</Table>
 	)
 }
-
-/** podman's creation time, `2026-09-22 10:00:00 +0000 UTC`, to the minute. */
-const created = (value: string) => value.replace(/^(\d{4}-\d\d-\d\d \d\d:\d\d):\d\d(?:\.\d+)? \+0000 UTC$/, '$1 UTC')
 
 /** The versions the host received lately: its App images, newest first. */
 const Deploys = ({ data }: { data: Data }) => {

@@ -346,7 +346,7 @@ describe('the interactive screen', () => {
 	test('the sections are tabs: a click or focus shows exactly one labelled panel', () => {
 		draw()
 		const tabs = [...document.querySelectorAll<HTMLButtonElement>('[role="tablist"] [role="tab"]')]
-		expect(tabs.map(tab => tab.textContent)).toEqual(['Overview', 'Environments', 'Logs', 'Data', 'Versions'])
+		expect(tabs.map(tab => tab.textContent)).toEqual(['Overview', 'Versions', 'Logs', 'Environments', 'Data'])
 		expect(document.body.textContent).not.toContain('listening on 8080')
 
 		button('Logs').click()
@@ -362,10 +362,17 @@ describe('the interactive screen', () => {
 		expect(document.body.textContent).not.toContain('listening on 8080')
 	})
 
-	test('the versions tab names both ways a version arrives', () => {
+	test('Deploy shows the command to copy and both ways a version arrives', async () => {
+		const writeText = vi.fn(async () => undefined)
+		vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } })
 		draw()
-		button('Versions').click()
-		expect(document.body.textContent).toMatch(/over\s+SSH with a key, or over HTTPS with an App token/)
+		button('Deploy').click()
+		const dialog = document.querySelector('dialog')!
+		expect(dialog.textContent).toContain('pnpm kit deploy')
+		expect(dialog.textContent).toMatch(/over\s+SSH with a key, or over HTTPS with an App token/)
+		button('Copy').click()
+		await vi.waitFor(() => expect(button('Copied')).toBeTruthy())
+		expect(writeText).toHaveBeenCalledWith('pnpm kit deploy')
 	})
 
 	test('an operation stays in flight until its own result arrives, then can be dismissed', async () => {
@@ -381,10 +388,10 @@ describe('the interactive screen', () => {
 		expect(document.body.textContent).toContain('Operation in flight')
 		// A later receipt beside it does not hide the one this screen waits for.
 		draw({ operable: true, ops: [receipt('later'), receipt('mine')] })
-		expect(document.body.textContent).toContain('restart demo · succeeded')
+		expect(document.body.textContent).toContain('Restarted demo')
 		expect(button('Stop').disabled).toBe(false)
 		button('Dismiss').click()
-		expect(document.body.textContent).not.toContain('restart demo · succeeded')
+		expect(document.body.textContent).not.toContain('Restarted demo')
 	})
 
 	test('removing an environment waits for its exact typed name', async () => {
@@ -399,5 +406,113 @@ describe('the interactive screen', () => {
 		button('Confirm removal').click()
 		await vi.waitFor(() => expect(document.querySelector('[aria-label="Type the environment name to confirm removal"]')).toBeNull())
 		expect(sent()).toEqual([['?/operate', { verb: 'remove', app: 'staging.demo', confirm: 'staging.demo' }]])
+	})
+})
+
+// The versions the host keeps and activation. The host accepts activation for
+// a stopped App only, and a version older than the newest asks first: the
+// App's data and migrations stay as the newest version left them.
+describe('versions and activation', () => {
+	const RUNNING = 'app\tdemo\tlocalhost/demo:v30\trunning\t2026-08-02 12:00:00 +0000 UTC\tUp 2 hours\t51200\t9000'
+	const EXITED = 'app\tdemo\tlocalhost/demo:v20\texited\t2026-08-02 12:00:00 +0000 UTC\tExited (0)\t-\t9000'
+	const images = parseImagesState([
+		'schema\tajo.images.state/v1',
+		'generated\t1785757788',
+		'result\tready',
+		'reason\t',
+		...[10, 20, 30].map(epoch => `image\tlocalhost/demo\tv${epoch}\tsha256:${String(epoch).repeat(6)}\t2026-08-${epoch / 10} 09:00:00 +0000 UTC\t${epoch} MB`),
+		'',
+	].join('\n'))
+	const draw = (row: string) => mount(Page({ params: { name: 'demo' }, loading: false, data: data({ operable: true, apps: apps([row]), images }) }), document.body)
+	const find = (label: string) => [...document.querySelectorAll('button')].find(item => item.textContent?.trim() === label)
+	const sent = () => vi.mocked(fetch).mock.calls.map(([, init]) => JSON.parse(String(init?.body)))
+
+	afterEach(() => {
+		mount(null, document.body)
+		vi.unstubAllGlobals()
+	})
+
+	test('newest first, the running one marked, no activation while the App runs', () => {
+		draw(RUNNING)
+		find('Versions')!.click()
+		const rows = [...document.querySelectorAll('tbody tr')].map(row => row.querySelector('bdi')?.textContent)
+		expect(rows).toEqual(['v30', 'v20', 'v10'])
+		expect(document.querySelector('tbody tr')!.textContent).toContain('Newest')
+		expect(document.body.textContent).toContain('To activate another version, stop demo first.')
+		expect(find('Activate v20')).toBeUndefined()
+	})
+
+	test('a stopped App activates the newest at once and an older one after its confirmation', async () => {
+		vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ id: 'activation' }), { headers: { 'Content-Type': 'application/json' } })))
+		draw(EXITED)
+		find('Versions')!.click()
+		expect(find('Activate v20')).toBeUndefined()
+
+		// The older one opens its confirmation and sends nothing yet.
+		const older = [...document.querySelectorAll<HTMLButtonElement>('[data-slot="alert-dialog-trigger"]')]
+		expect(older.map(trigger => trigger.textContent)).toEqual(['Activate v10'])
+		older[0]!.click()
+		await vi.waitFor(() => expect(document.querySelector('[role="alertdialog"]')!.hasAttribute('open')).toBe(true))
+		expect(document.querySelector('[role="alertdialog"]')!.textContent).toContain('the newest version left them')
+		expect(vi.mocked(fetch)).not.toHaveBeenCalled()
+		document.querySelector<HTMLButtonElement>('[data-slot="alert-dialog-action"]')!.click()
+		await vi.waitFor(() => expect(sent()).toEqual([{ verb: 'activate', app: 'demo', arg: 'v10' }]))
+
+		// The newest one is the way forward and needs no confirmation.
+		mount(null, document.body)
+		vi.mocked(fetch).mockClear()
+		draw(EXITED)
+		find('Versions')!.click()
+		const newest = [...document.querySelectorAll('button')].find(item => item.textContent === 'Activate v30' && item.dataset.slot !== 'alert-dialog-trigger')!
+		newest.click()
+		await vi.waitFor(() => expect(sent()).toEqual([{ verb: 'activate', app: 'demo', arg: 'v30' }]))
+	})
+
+	test('the result names the version activated', async () => {
+		vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ id: 'mine' }), { headers: { 'Content-Type': 'application/json' } })))
+		draw(EXITED)
+		find('Versions')!.click()
+		;[...document.querySelectorAll('button')].find(item => item.textContent === 'Activate v30')!.click()
+		await vi.waitFor(() => expect(document.body.textContent).toContain('Operation in flight'))
+		mount(Page({ params: { name: 'demo' }, loading: false, data: data({ operable: true, apps: apps([RUNNING]), images, ops: [
+			{ id: 'mine', kind: 'ops', target: 'demo', state: 'succeeded', detail: 'v30', generated: 1, operation: 'activate' },
+		] }) }), document.body)
+		expect(document.body.textContent).toContain('Activated v30')
+		expect(document.body.textContent).toContain('demo runs v30.')
+	})
+})
+
+// The log viewer: following shows new lines as the host writes them; pausing
+// holds the view; search narrows the lines in view.
+describe('the log viewer', () => {
+	const later = parseLogWindow(logText + '2026-08-03T10:31:17.000000000+00:00 stdout F a later line\n', 8192, true)
+	const draw = (log = data().log) => mount(Page({ params: { name: 'demo' }, loading: false, data: data({ log }) }), document.body)
+	const logs = () => document.querySelector('[role="log"]')!
+
+	afterEach(() => mount(null, document.body))
+
+	test('follows new lines until paused, and search narrows the view', () => {
+		draw()
+		;[...document.querySelectorAll('button')].find(item => item.textContent === 'Logs')!.click()
+		expect(logs().getAttribute('aria-label')).toBe('Log of demo')
+		expect(logs().textContent).toContain('listening on 8080')
+		draw(later)
+		expect(logs().textContent).toContain('a later line')
+
+		const follow = document.querySelector<HTMLInputElement>('[role="switch"]')!
+		expect(follow.checked).toBe(true)
+		follow.click()
+		expect(logs().getAttribute('aria-live')).toBe('off')
+		draw(parseLogWindow(logText + '2026-08-03T10:31:18.000000000+00:00 stdout F while paused\n', 8192, true))
+		expect(logs().textContent).not.toContain('while paused')
+		follow.click()
+		expect(logs().textContent).toContain('while paused')
+
+		const search = document.querySelector<HTMLInputElement>('input[type="search"]')!
+		search.value = 'FAILED'
+		search.dispatchEvent(new Event('input', { bubbles: true }))
+		expect(logs().textContent).toContain('something failed')
+		expect(logs().textContent).not.toContain('listening on 8080')
+		expect(document.body.textContent).toContain('1 of 3 lines in view match.')
 	})
 })

@@ -53,23 +53,25 @@ export const operation = (host: Host<object, unknown>, { timeout }: { timeout?: 
 	return view
 }
 
-/** The lifecycle verbs a row offers: restart and stop while running, start (and remove) otherwise. */
-export const Lifecycle = ({ name, state, busy, run, remove }: {
+/** The lifecycle verbs a row or a page header offers: restart and stop while running, start (and remove) otherwise. */
+export const Lifecycle = ({ name, state, busy, run, remove, size = 'sm' }: {
 	name: string
 	state: string
 	busy: boolean
 	run: (verb: string, app: string) => void
 	remove?: (app: string) => void
+	/** A table row's buttons are small; a page header's match its other actions. */
+	size?: 'sm' | 'default'
 }) => state === 'running' ? (
 	<>
-		<Button type="button" size="sm" variant="outline" disabled={busy} set:onclick={() => run('restart', name)}>Restart</Button>
-		<Button type="button" size="sm" variant="outline" disabled={busy} set:onclick={() => run('stop', name)}>Stop</Button>
+		<Button type="button" size={size} variant="outline" disabled={busy} set:onclick={() => run('restart', name)}>Restart</Button>
+		<Button type="button" size={size} variant="outline" disabled={busy} set:onclick={() => run('stop', name)}>Stop</Button>
 	</>
 ) : (
 	<>
-		<Button type="button" size="sm" variant="outline" disabled={busy} set:onclick={() => run('start', name)}>Start</Button>
+		<Button type="button" size={size} variant="outline" disabled={busy} set:onclick={() => run('start', name)}>Start</Button>
 		{remove && (
-			<Button type="button" size="sm" variant="danger-ghost" class="edge" disabled={busy} set:onclick={() => remove(name)}>Remove</Button>
+			<Button type="button" size={size} variant="danger-ghost" class="edge" disabled={busy} set:onclick={() => remove(name)}>Remove</Button>
 		)}
 	</>
 )

@@ -216,3 +216,9 @@ export const duration = (seconds: number) => {
 	if (m > 0) return `${m}m`
 	return `${total}s`
 }
+
+/** podman's creation time, `2026-09-22 10:00:00 +0000 UTC`, to the minute. */
+export const created = (value: string) => value.replace(/^(\d{4}-\d\d-\d\d \d\d:\d\d):\d\d(?:\.\d+)? \+0000 UTC$/, '$1 UTC')
+
+/** The version tag of an image reference, `localhost/notes:v1790000003`. */
+export const tagOf = (image: string) => image.slice(image.lastIndexOf(':') + 1) || image

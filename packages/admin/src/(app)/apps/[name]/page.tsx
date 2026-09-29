@@ -1,35 +1,36 @@
-// The App detail screen: what the host reports about ONE App, and the log
-// conmon wrote for it. Every absence renders as the words for that absence;
-// the log is the App's own output, shown verbatim and never interpreted.
+// The App screen: what the host reports about one App or environment, its
+// versions, its log and its data. Every absence renders as the words for that
+// absence; the log is the App's own output, shown verbatim.
 
-import type { Stateful } from 'ajo'
+import type { Children, Stateful } from 'ajo'
 import { Alert, AlertDescription, AlertTitle } from 'ajo-ui-playa/alert'
 import { Button } from 'ajo-ui-playa/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from 'ajo-ui-playa/card'
+import { Card, CardDescription, CardHeader, CardTitle } from 'ajo-ui-playa/card'
 import { Chip } from 'ajo-ui-playa/chip'
-import { Input } from 'ajo-ui-playa/input'
 import { Skeleton } from 'ajo-ui-playa/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from 'ajo-ui-playa/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from 'ajo-ui-playa/tabs'
-import { TypographyInlineCode, TypographyMuted } from 'ajo-ui-playa/typography'
+import { TypographyMuted } from 'ajo-ui-playa/typography'
 import type { PageArgs } from 'ajo-kit'
 import { Lifecycle, Removal, operation } from '../../../operation'
 import { ProjectionAlert } from '../../../parts'
+import { Dot, Status } from '../../../status'
 import { baseOf, groupApps, type Track } from '../../../group'
 import { PageHeader } from '../../../header'
-import { bytesApprox, duration } from '../../../host'
+import { bytesApprox, duration, tagOf } from '../../../host'
+import type { Receipt } from '../../../hostops'
 import { linkStateOf, urlOf } from '../../../ports'
-import { matchLines, type LogLine, type LogView } from '../../../logs'
 import type { UsageRow } from '../../../usage'
 import type { Detail } from './handler'
+import { Logs } from './logs'
+import { Deploy, Versions } from './versions'
 
-const DASH = '—'
-
-const cell = 'font-mono text-xs'
+/** The page frame, the overview's: the shell owns the sidebar and the bar, the page its main. */
+const frame = 'mx-auto flex w-full max-w-6xl flex-col gap-6 px-4 py-8 sm:px-8 sm:py-10'
 
 const kib = (bytes: number) => `${Math.max(1, Math.round(bytes / 1024))} KiB`
 
-const stamp = (epoch?: number) => epoch === undefined ? DASH : `${new Date(epoch * 1000).toISOString().slice(0, 19)}Z`
+const stamp = (epoch: number) => `${new Date(epoch * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC`
 
 // What the inventory has to say about this one name, reduced to a row or the
 // reason there is none. A missing row is not an error page: the log file can
@@ -40,334 +41,30 @@ const rowOf = (data: Detail) =>
 
 const inventoryNote = (data: Detail) => {
 	if (data.apps.kind === 'missing') return 'App status is not available yet. This page updates automatically.'
-	if (data.apps.kind === 'invalid') return 'The server returned an App status this panel could not read.'
-	if (data.apps.record.result === 'degraded') return `The server could not update the App list: ${data.apps.record.reason || DASH}.`
+	if (data.apps.kind === 'invalid') return 'The server returned an App status this page could not read.'
+	if (data.apps.record.result === 'degraded') return `The server could not update the App list: ${data.apps.record.reason || 'no reason given'}.`
 	if (!rowOf(data)) return 'This App is not currently deployed. Its previous logs may still be available.'
 	return undefined
 }
 
-const Line = ({ line }: { line: LogLine }) => (
-	<div class="flex gap-3 whitespace-pre-wrap break-all">
-		<span class="shrink-0 select-none text-muted-foreground">{line.time ? line.time.slice(11, 19) : '··:··:··'}</span>
-		<span class={line.stream === 'stderr' ? 'text-danger' : undefined}>{line.text}</span>
-	</div>
-)
-
-const LogPanel = ({ log, paused, query }: { log: LogView; paused: boolean; query: string }) => {
-	if (log.kind === 'missing') return (
-		<Alert variant="warning">
-			<span data-slot="alert-icon" class="i-lucide-file-question" />
-			<AlertTitle>No log file</AlertTitle>
-			<AlertDescription>
-				<span>
-					Nothing readable at this App's log leaf. Either the App was deployed before the host
-					pinned its logs, or this panel's deploy did not mount the logs tree.
-				</span>
-			</AlertDescription>
-		</Alert>
-	)
-
-	const searching = query.trim() !== ''
-	const shown = matchLines(log.lines, query)
-
-	return (
-		<Card>
-			<CardHeader>
-				<CardTitle>Log</CardTitle>
-				<CardDescription>
-					{searching
-						? `${shown.length} of ${log.lines.length} retained lines match — search covers what is in view, never the file`
-						: `${log.lines.length} lines in view · ${kib(log.bytes)} on disk · one file, truncated in place when it reaches its cap — what rotated away is gone, not hidden`}
-				</CardDescription>
-			</CardHeader>
-			<CardContent>
-				<div class="max-h-96 overflow-y-auto rounded-md border border-input p-3 font-mono text-xs leading-relaxed" aria-live={paused ? 'off' : 'polite'}>
-					{log.clipped && !searching && (
-						<div class="select-none text-muted-foreground">
-							── the view starts here; older output exists beyond this window ──
-						</div>
-					)}
-					{log.lines.length === 0 && (
-						<TypographyMuted class="text-xs">The file exists and is empty: the App has written nothing yet.</TypographyMuted>
-					)}
-					{searching && shown.length === 0 && log.lines.length > 0 && (
-						<TypographyMuted class="text-xs">Nothing retained matches. Older output may have — it rotated away and cannot be searched.</TypographyMuted>
-					)}
-					{shown.map(line => <Line line={line} />)}
-				</div>
-			</CardContent>
-		</Card>
-	)
-}
-
-// What is eating the disk, for this one App: the host's du projection,
-// rewritten every five minutes. Read-only on purpose — no browser, no
-// upload, no delete; data leaves this host by backup.
-const DataPanel = ({ data }: { data: Detail }) => {
-	if (data.usage.kind !== 'ok' || data.usage.record.result === 'degraded') return (
-		<ProjectionAlert record={data.usage} noun="data" path="/ajo/state/data/data.tsv" schema="ajo.data.state/v1" every="every five minutes" />
-	)
-
-	const rows = data.usage.record.rows.filter(row => row.app === data.name)
-	const total = rows.find(row => row.path === '.')
-	const entries = rows.filter(row => row.path !== '.')
-
-	return (
-		<Card>
-			<CardHeader>
-				<CardTitle>Data</CardTitle>
-				<CardDescription>
-					du over this App's data tree, measured by the host every five minutes. Read-only: data
-					leaves this host by backup, not by browser.
-				</CardDescription>
-			</CardHeader>
-			<CardContent>
-				{rows.length === 0 ? (
-					<TypographyMuted>
-						No measurement for this App: its data directory was absent at the last walk.
-					</TypographyMuted>
-				) : (
-					<Table>
-						<TableHeader>
-							<TableRow>
-								<TableHead>Path</TableHead>
-								<TableHead class="text-right">On disk</TableHead>
-								<TableHead class="text-right">Items</TableHead>
-								<TableHead>Modified</TableHead>
-								<TableHead>Coverage</TableHead>
-							</TableRow>
-						</TableHeader>
-						<TableBody>
-							{total && <UsageLine row={total} label="everything" />}
-							{entries.map(row => <UsageLine row={row} />)}
-						</TableBody>
-					</Table>
-				)}
-			</CardContent>
-		</Card>
-	)
-}
-
-const UsageLine = ({ row, label }: { row: UsageRow; label?: string }) => (
-	<TableRow>
-		<TableCell class={cell}>{label ?? row.path}</TableCell>
-		<TableCell class={`${cell} text-right`}>
-			{row.bytes === undefined ? DASH : bytesApprox(row.bytes)}
-		</TableCell>
-		<TableCell class={`${cell} text-right`}>{row.items === undefined ? DASH : row.items}</TableCell>
-		<TableCell class={cell}>{stamp(row.modified)}</TableCell>
-		<TableCell>
-			{/* partial is a fact worth a chip: something went uncounted (an
-			    unreadable subtree, a name TSV cannot carry, or a breakdown
-			    past the cap) — the totals row stays true regardless. */}
-			{row.coverage === 'partial' ? <Chip variant="outline">partial</Chip> : <Chip variant="secondary">complete</Chip>}
-		</TableCell>
-	</TableRow>
-)
-
-// The Deploy tab: which versions ever arrived, verbatim from the host's
-// images projection — and the deliberate way back by hand: a stopped App can
-// be switched to any retained, permanently tagged version through the agent's
-// activate verb. No timeline is drawn, because nothing records one yet.
-const DeployPanel = ({ data, busy, run }: {
-	data: Detail
-	busy: boolean
-	run: (verb: string, app: string, arg?: string) => void
-}) => {
-	if (data.images.kind !== 'ok' || data.images.record.result === 'degraded') return (
-		<ProjectionAlert record={data.images} noun="images" path="/ajo/state/images/images.tsv" schema="ajo.images.state/v1" every="once a minute" />
-	)
-
+/** The page header: the App's name, one sentence of state and its actions, the primary one last. */
+const Header = ({ data, children }: { data: Detail; children?: Children }) => {
 	const row = rowOf(data)
-	const mine = data.images.record.rows.filter(image => image.repository === `localhost/${data.name}`)
-	const orphans = data.images.record.dangling.length
-	// Activate mirrors what the host will accept: app-deploy refuses a running
-	// App (target_running), so the switch is offered only when the App is
-	// stopped -- and only for minted v-tags, the one shape the agent admits
-	// as an argument.
-	const switchable = data.operable && row !== undefined && row.state !== 'running'
-
+	const base = baseOf(data.name)
 	return (
-		<div class="flex flex-col gap-4">
-			<Card>
-				<CardHeader>
-					<CardTitle>Versions on this host</CardTitle>
-					<CardDescription>
-						what podman images reports for <TypographyInlineCode>{`localhost/${data.name}`}</TypographyInlineCode> —
-						every deploy leaves its version named, and the host keeps the newest few
-					</CardDescription>
-				</CardHeader>
-				<CardContent>
-					{mine.length === 0 ? (
-						<TypographyMuted>
-							No image of this name is on the host. If the App runs anyway, its image was
-							retagged or removed after the container started.
-						</TypographyMuted>
-					) : (
-						<Table>
-							<TableHeader>
-								<TableRow>
-									<TableHead>Tag</TableHead>
-									<TableHead>Image id</TableHead>
-									<TableHead>Created</TableHead>
-									<TableHead class="text-right">Size</TableHead>
-									<TableHead>State</TableHead>
-									{switchable && <TableHead class="text-right">Actions</TableHead>}
-								</TableRow>
-							</TableHeader>
-							<TableBody>
-								{mine.map(image => (
-									<TableRow>
-										<TableCell class={cell}>{image.tag}</TableCell>
-										<TableCell class={`${cell} whitespace-normal break-all`}>{image.id.replace('sha256:', '').slice(0, 12)}</TableCell>
-										<TableCell class={cell}>{image.created}</TableCell>
-										<TableCell class={`${cell} text-right`}>{image.size}</TableCell>
-										<TableCell>
-											{row && row.image === `${image.repository}:${image.tag}`
-												? <Chip variant="success">running now</Chip>
-												: <Chip variant="outline">on host</Chip>}
-										</TableCell>
-										{switchable && (
-											<TableCell class="text-right">
-												{/^v[1-9][0-9]*$/.test(image.tag) ? (
-													<Button type="button" size="sm" variant="outline" disabled={busy}
-														set:onclick={() => run('activate', data.name, image.tag)}>Activate</Button>
-												) : (
-													<TypographyMuted class="text-xs">not a minted version</TypographyMuted>
-												)}
-											</TableCell>
-										)}
-									</TableRow>
-								))}
-							</TableBody>
-						</Table>
-					)}
-				</CardContent>
-			</Card>
-			<Card>
-				<CardHeader>
-					<CardTitle>How a version arrives</CardTitle>
-				</CardHeader>
-				<CardContent class="flex flex-col gap-2">
-					<TypographyMuted class="leading-relaxed">
-						<TypographyInlineCode>kit deploy</TypographyInlineCode> sends the image in one of two ways: over
-						SSH with a key, or over HTTPS with an App token. The browser never transports one, and the host
-						trusts no registry. A deploy over a running App
-						records the way back first, replaces, and rolls back to the recorded version if the new one
-						never answers. Activate, above, is the same way back by hand: stop the App, pick a version.
-						The data directory survives every one of these.
-					</TypographyMuted>
-					{orphans > 0 && (
-						<TypographyMuted class="leading-relaxed">
-							{orphans} unnamed image{orphans === 1 ? '' : 's'} on the host: a replaced load leaves its
-							predecessor without a name, and nothing can say which App it belonged to.
-						</TypographyMuted>
-					)}
-				</CardContent>
-			</Card>
-		</div>
-	)
-}
-
-// Every deployment under this App's name, from the same projections the rest
-// of the screen reads: production is the bare name, staging keeps its port
-// for life, previews carry the appointment the sweep gave them. The per-row
-// verbs are the host agent's own — since the Host screen shows one row per
-// App, this table is where an environment gets operated.
-const TRACK_CHIP: Record<Track, 'success' | 'secondary' | 'outline'> = {
-	production: 'success',
-	staging: 'secondary',
-	preview: 'outline',
-}
-
-const EnvironmentsPanel = ({ data, busy, run, remove }: {
-	data: Detail
-	busy: boolean
-	run: (verb: string, app: string) => void
-	remove: (app: string) => void
-}) => {
-	const rows = data.apps.kind === 'ok' ? data.apps.record.rows : []
-	const group = groupApps(rows).find(candidate => candidate.app === data.name)
-	const environments = group?.environments ?? []
-	const claims = data.ports.kind === 'ok' ? new Map(data.ports.record.rows.map(claim => [claim.app, claim.port])) : undefined
-	const expiries = data.previews.kind === 'ok' ? new Map(data.previews.record.rows.map(preview => [preview.name, preview.expires])) : undefined
-
-	return (
-		<Card>
-			<CardHeader>
-				<CardTitle>Environments</CardTitle>
-				<CardDescription>
-					every deployment under this App's name — production is the bare name, staging keeps its port
-					for life, previews expire on their own; each has its own data directory, log and URL
-				</CardDescription>
-			</CardHeader>
-			<CardContent>
-				{environments.length === 0 ? (
-					<TypographyMuted>
-						No deployment of this name is in the host inventory right now.
-					</TypographyMuted>
-				) : (
-					<Table>
-						<TableHeader>
-							<TableRow>
-								<TableHead>Environment</TableHead>
-								<TableHead>State</TableHead>
-								<TableHead>Up</TableHead>
-								<TableHead class="text-right">RSS</TableHead>
-								<TableHead>Expires</TableHead>
-								{data.operable && <TableHead class="text-right">Actions</TableHead>}
-							</TableRow>
-						</TableHeader>
-						<TableBody>
-							{environments.map(environment => {
-								const port = claims?.get(environment.name)
-								const url = urlOf(environment.name, port, data.site)
-								const expires = expiries?.get(environment.name)
-								return (
-									<TableRow key={environment.name}>
-										<TableCell class={cell}>
-											<span class="flex items-center gap-2">
-												{environment.name === data.name
-													? environment.name
-													: <a href={`/apps/${environment.name}`} class="underline-offset-4 hover:underline">{environment.name}</a>}
-												<Chip variant={TRACK_CHIP[environment.track]}>{environment.track}</Chip>
-											</span>
-											{url !== undefined && port !== undefined && data.site !== undefined && (
-												linkStateOf(environment.name, port, data.site, data.certs) === 'arriving'
-													? (
-														<span class="mt-0.5 block text-xs text-muted-foreground">
-															{url} <span class="italic">— arriving, not serving yet</span>
-														</span>
-													)
-													: <a href={url} class="mt-0.5 block text-xs text-muted-foreground underline-offset-4 hover:underline">{url}</a>
-											)}
-										</TableCell>
-										<TableCell>
-											<Chip variant={environment.row.state === 'running' ? 'success' : 'outline'}>{environment.row.state}</Chip>
-										</TableCell>
-										<TableCell class={cell}>{environment.row.status}</TableCell>
-										<TableCell class={`${cell} text-right`}>
-											{environment.row.rss === undefined ? DASH : bytesApprox(environment.row.rss * 1024)}
-										</TableCell>
-										{/* Only a preview has an appointment: the sweep retires it at
-										    this epoch. Production and staging render the dash — they
-										    have no expiry, and a blank would read as unknown. */}
-										<TableCell class={cell}>{expires === undefined ? DASH : stamp(expires)}</TableCell>
-										{data.operable && (
-											<TableCell class="text-right">
-												<span class="inline-flex flex-wrap gap-1.5">
-													<Lifecycle name={environment.name} state={environment.row.state} busy={busy} run={run} remove={remove} />
-												</span>
-											</TableCell>
-										)}
-									</TableRow>
-								)
-							})}
-						</TableBody>
-					</Table>
+		<PageHeader
+			title={<span class="break-all">{data.name}</span>}
+			lead={(base !== data.name || row) && <>
+				{base !== data.name && <>An environment of <a href={`/apps/${base}`} class="text-link underline underline-offset-4">{base}</a>. </>}
+				{row && (
+					<span class="inline-flex items-center gap-2">
+						<Dot state={row.state} />
+						<span>{row.status}, on <bdi class="font-mono">{tagOf(row.image)}</bdi>.</span>
+					</span>
 				)}
-			</CardContent>
-		</Card>
+			</>}
+			action={<div class="flex flex-wrap items-center gap-2">{children}</div>}
+		/>
 	)
 }
 
@@ -377,58 +74,250 @@ const Overview = ({ data }: { data: Detail }) => {
 	const url = urlOf(data.name, port, data.site)
 	const link = port !== undefined && data.site ? linkStateOf(data.name, port, data.site, data.certs) : 'unknown'
 	const backup = data.backups.kind === 'ok' ? data.backups.record.rows.find(entry => entry.app === data.name) : undefined
-	return <div class="flex flex-col gap-6">
-		<Card>
-			<CardHeader><CardTitle>App address</CardTitle><CardDescription>Available on this host, with custom domains in Settings.</CardDescription></CardHeader>
-			<CardContent class="flex flex-wrap items-center justify-between gap-4">
-				<p class="break-all font-mono text-sm">{url ?? 'Address not available yet'}</p>
-				{link === 'ready' ? <a href={url} target="_blank" rel="noopener noreferrer" class="text-sm font-medium underline underline-offset-4">Open app ↗</a>
-					: url && <span class="text-sm text-muted-foreground">{link === 'arriving' ? 'Setting up HTTPS' : 'HTTPS status unavailable'}</span>}
-			</CardContent>
-		</Card>
-		<div class="grid gap-4 sm:grid-cols-3">
-			<Card size="sm"><CardHeader><CardDescription>Status</CardDescription><CardTitle class="text-base">{row?.state ?? 'Not in inventory'}</CardTitle><TypographyMuted class="text-xs">{row?.status ?? 'No current server report'}</TypographyMuted></CardHeader></Card>
-			<Card size="sm"><CardHeader><CardDescription>Memory</CardDescription><CardTitle class="text-base">{row?.rss === undefined ? DASH : bytesApprox(row.rss * 1024)}</CardTitle></CardHeader></Card>
-			<Card size="sm"><CardHeader><CardDescription>Latest local backup</CardDescription><CardTitle class="text-base">{backup ? backup.status === 'ok' ? stamp(backup.taken) : 'Failed' : 'Not available'}</CardTitle>{backup?.status === 'ok' && <TypographyMuted class="text-xs">{kib(backup.bytes)}</TypographyMuted>}</CardHeader></Card>
-		</div>
-		<details class="rounded-lg border bg-card p-5">
-			<summary class="cursor-pointer text-sm font-medium">Technical details</summary>
-			<dl class="mt-4 grid gap-4 text-sm sm:grid-cols-2">
-				<div><dt class="text-muted-foreground">Image</dt><dd class="mt-1 break-all font-mono text-xs">{row?.image || DASH}</dd></div>
-				<div><dt class="text-muted-foreground">Port</dt><dd class="mt-1 font-mono text-xs">{port === undefined ? DASH : String(port)}</dd></div>
-				<div><dt class="text-muted-foreground">Created</dt><dd class="mt-1 font-mono text-xs">{row?.created || DASH}</dd></div>
-				<div><dt class="text-muted-foreground">CPU time</dt><dd class="mt-1 font-mono text-xs">{row?.cpu === undefined ? DASH : duration(row.cpu / 100)}</dd></div>
-				{backup?.status !== 'ok' && backup && <div><dt class="text-muted-foreground">Backup failure</dt><dd class="mt-1 font-mono text-xs">{stamp(backup.taken)}</dd></div>}
+	const facts: [string, string][] = [
+		['Image', row?.image || 'Not reported'],
+		['Port', port === undefined ? 'None claimed' : String(port)],
+		['Created', row?.created || 'Not reported'],
+		['CPU time', row?.cpu === undefined ? 'Not reported' : duration(row.cpu / 100)],
+		...backup && backup.status !== 'ok' ? [['Backup failure', stamp(backup.taken)] as [string, string]] : [],
+	]
+	return (
+		<div class="flex flex-col gap-6">
+			<div class="grid gap-4 sm:grid-cols-3">
+				<Card size="sm">
+					<CardHeader>
+						<CardDescription>Status</CardDescription>
+						<CardTitle class="text-base">{row ? <Status state={row.state} /> : 'Not in inventory'}</CardTitle>
+						<TypographyMuted class="text-xs">{row?.status ?? 'No current server report'}</TypographyMuted>
+					</CardHeader>
+				</Card>
+				<Card size="sm">
+					<CardHeader>
+						<CardDescription>Memory</CardDescription>
+						<CardTitle class="text-base tabular-nums">{row?.rss === undefined ? 'Not reported' : bytesApprox(row.rss * 1024)}</CardTitle>
+					</CardHeader>
+				</Card>
+				<Card size="sm">
+					<CardHeader>
+						<CardDescription>Latest local backup</CardDescription>
+						<CardTitle class="text-base">{backup ? backup.status === 'ok' ? stamp(backup.taken) : 'Failed' : 'Not available'}</CardTitle>
+						{backup?.status === 'ok' && <TypographyMuted class="text-xs">{kib(backup.bytes)}</TypographyMuted>}
+					</CardHeader>
+				</Card>
+			</div>
+			<dl class="grid gap-x-8 gap-y-4 rounded-lg panel p-4 text-sm sm:grid-cols-2">
+				<div class="sm:col-span-2">
+					<dt class="text-muted-foreground">Address</dt>
+					<dd class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
+						<span class="break-all font-mono">{url ?? 'Not available yet'}</span>
+						{link === 'ready'
+							? (
+								<a href={url} target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 text-link underline underline-offset-4">
+									Open app<span aria-hidden="true" class="i-lucide-external-link size-3.5" />
+								</a>
+							)
+							: url && <span class="text-muted-foreground">{link === 'arriving' ? 'Setting up HTTPS' : 'HTTPS status unavailable'}</span>}
+					</dd>
+					<dd class="mt-1 text-xs text-muted-foreground">Custom domains are in Settings.</dd>
+				</div>
+				{facts.map(([term, value]) => (
+					<div key={term}>
+						<dt class="text-muted-foreground">{term}</dt>
+						<dd class="mt-1 break-all font-mono text-xs">{value}</dd>
+					</div>
+				))}
 			</dl>
-		</details>
-	</div>
+		</div>
+	)
 }
 
-// Tabs, controls, and the follow switch: all client state in one generator.
+// Every deployment under this App's name, from the same projections the rest
+// of the screen reads: production is the bare name, staging keeps its port
+// for life, previews carry the appointment the sweep gave them. The overview
+// shows one row per App, so this table is where an environment is operated.
+const TRACK_CHIP: Record<Track, 'success' | 'secondary' | 'outline'> = {
+	production: 'success',
+	staging: 'secondary',
+	preview: 'outline',
+}
+
+const Environments = ({ data, busy, run, remove }: {
+	data: Detail
+	busy: boolean
+	run: (verb: string, app: string) => void
+	remove: (app: string) => void
+}) => {
+	const rows = data.apps.kind === 'ok' ? data.apps.record.rows : []
+	const environments = groupApps(rows).find(candidate => candidate.app === data.name)?.environments ?? []
+	const claims = data.ports.kind === 'ok' ? new Map(data.ports.record.rows.map(claim => [claim.app, claim.port])) : undefined
+	const expiries = data.previews.kind === 'ok' ? new Map(data.previews.record.rows.map(preview => [preview.name, preview.expires])) : undefined
+
+	if (environments.length === 0) return <TypographyMuted>No deployment of this name is in the host inventory right now.</TypographyMuted>
+
+	return (
+		<div class="flex flex-col gap-4">
+			<TypographyMuted>
+				Production is the bare name, staging keeps its port for life and previews expire on their own. Each has its own data, log and address.
+			</TypographyMuted>
+			<Table aria-label={`Environments of ${data.name}`}>
+				<TableHeader>
+					<TableRow>
+						<TableHead>Environment</TableHead>
+						<TableHead class="max-sm:hidden">State</TableHead>
+						<TableHead class="max-sm:hidden">Up</TableHead>
+						<TableHead class="text-end max-sm:hidden">Memory</TableHead>
+						<TableHead class="max-sm:hidden">Expires</TableHead>
+						{data.operable && <TableHead><span class="sr-only">Actions</span></TableHead>}
+					</TableRow>
+				</TableHeader>
+				<TableBody>
+					{environments.map(environment => {
+						const port = claims?.get(environment.name)
+						const url = urlOf(environment.name, port, data.site)
+						const expires = expiries?.get(environment.name)
+						return (
+							<TableRow key={environment.name}>
+								{/* On a phone the state goes under the name, so the actions stay in view. */}
+								<TableCell>
+									<div>
+										{environment.name === data.name
+											? <bdi class="font-medium">{environment.name}</bdi>
+											: <a href={`/apps/${environment.name}`} class="font-medium underline-offset-4 hover:underline">{environment.name}</a>}
+										<Chip variant={TRACK_CHIP[environment.track]} class="ms-2 align-middle">{environment.track}</Chip>
+									</div>
+									{url !== undefined && port !== undefined && data.site !== undefined && (
+										<div class="text-xs text-muted-foreground">
+											{linkStateOf(environment.name, port, data.site, data.certs) === 'arriving'
+												? `${url} (setting up HTTPS)`
+												: <a href={url} class="underline-offset-4 hover:underline">{url}</a>}
+										</div>
+									)}
+									<div class="sm:hidden"><Status state={environment.row.state} /></div>
+								</TableCell>
+								<TableCell class="max-sm:hidden"><Status state={environment.row.state} /></TableCell>
+								<TableCell class="text-muted-foreground max-sm:hidden">{environment.row.status}</TableCell>
+								<TableCell class="text-end tabular-nums max-sm:hidden">
+									{environment.row.rss === undefined ? 'Not reported' : bytesApprox(environment.row.rss * 1024)}
+								</TableCell>
+								{/* Only a preview has an appointment: the sweep retires it at this epoch. */}
+								<TableCell class="text-muted-foreground max-sm:hidden">{expires === undefined ? 'Never' : stamp(expires)}</TableCell>
+								{data.operable && (
+									<TableCell class="text-end">
+										{/* Stacked on a phone, so every action stays in view. */}
+										<span class="inline-flex gap-2 max-sm:flex-col">
+											<Lifecycle name={environment.name} state={environment.row.state} busy={busy} run={run} remove={remove} />
+										</span>
+									</TableCell>
+								)}
+							</TableRow>
+						)
+					})}
+				</TableBody>
+			</Table>
+		</div>
+	)
+}
+
+// What is eating the disk, for this one App: the host's du projection,
+// rewritten every five minutes. Read-only on purpose: data leaves this host by
+// backup, never through the browser.
+const Data = ({ data }: { data: Detail }) => {
+	if (data.usage.kind !== 'ok' || data.usage.record.result === 'degraded') return (
+		<ProjectionAlert record={data.usage} noun="data" path="/ajo/state/data/data.tsv" schema="ajo.data.state/v1" every="every five minutes" />
+	)
+
+	const rows = data.usage.record.rows.filter(row => row.app === data.name)
+	const total = rows.find(row => row.path === '.')
+	const entries = rows.filter(row => row.path !== '.')
+
+	return (
+		<div class="flex flex-col gap-4">
+			<TypographyMuted>
+				The host measures this App's data folder every five minutes. It is read-only here: data leaves the host by backup.
+			</TypographyMuted>
+			{rows.length === 0 ? (
+				<TypographyMuted>No measurement for this App: its data folder was absent at the last walk.</TypographyMuted>
+			) : (
+				<Table aria-label={`Data of ${data.name}`}>
+					<TableHeader>
+						<TableRow>
+							<TableHead>Path</TableHead>
+							<TableHead class="text-end">On disk</TableHead>
+							<TableHead class="text-end max-sm:hidden">Items</TableHead>
+							<TableHead class="max-sm:hidden">Modified</TableHead>
+							<TableHead>Coverage</TableHead>
+						</TableRow>
+					</TableHeader>
+					<TableBody>
+						{total && <Usage row={total} label="everything" />}
+						{entries.map(row => <Usage row={row} />)}
+					</TableBody>
+				</Table>
+			)}
+		</div>
+	)
+}
+
+const Usage = ({ row, label }: { row: UsageRow; label?: string }) => (
+	<TableRow>
+		<TableCell><bdi class="font-mono">{label ?? row.path}</bdi></TableCell>
+		<TableCell class="text-end tabular-nums">{row.bytes === undefined ? 'Unknown' : bytesApprox(row.bytes)}</TableCell>
+		<TableCell class="text-end tabular-nums max-sm:hidden">{row.items === undefined ? 'Unknown' : row.items}</TableCell>
+		<TableCell class="text-muted-foreground max-sm:hidden">{row.modified === undefined ? 'Unknown' : stamp(row.modified)}</TableCell>
+		{/* Partial is a fact worth a chip: something went uncounted (an
+		    unreadable subtree, a name TSV cannot carry, or a breakdown past
+		    the cap); the totals row stays true regardless. */}
+		<TableCell>{row.coverage === 'partial' ? <Chip variant="outline">partial</Chip> : <Chip variant="secondary">complete</Chip>}</TableCell>
+	</TableRow>
+)
+
+const PAST: Record<string, string> = { start: 'Started', stop: 'Stopped', restart: 'Restarted', remove: 'Removed' }
+
+/** The host's answer to one operation, in the words of the button that asked for it. */
+const Outcome = ({ done, version, dismiss }: { done: Receipt; version?: string; dismiss: () => void }) => {
+	const verb = done.operation ?? done.kind
+	const ok = done.state === 'succeeded'
+	const title = ok
+		? verb === 'activate' ? `Activated ${version ?? done.detail}` : `${PAST[verb] ?? verb} ${done.target}`
+		: `Could not ${verb} ${done.target}`
+	return (
+		<Alert variant={ok ? 'success' : 'danger'}>
+			<span data-slot="alert-icon" aria-hidden="true" class={ok ? 'i-lucide-circle-check' : 'i-lucide-triangle-alert'} />
+			<AlertTitle>{title}</AlertTitle>
+			<AlertDescription>
+				<span>
+					{ok
+						? verb === 'activate' ? `${done.target} runs ${version ?? done.detail}.` : 'The host confirmed the change.'
+						: `The host answered ${done.detail || 'without a reason'}. Nothing was retried; check the log before trying again.`}
+				</span>
+				<span class="mt-2 block">
+					<Button type="button" size="sm" variant="outline" set:onclick={dismiss}>Dismiss</Button>
+				</span>
+			</AlertDescription>
+		</Alert>
+	)
+}
+
+// Tabs, operations and the typed removal: all client state in one generator.
 // Operations print where the click happened, correlated by id, and nothing
 // retries itself.
-const Screen: Stateful<{ data: Detail }> = function* (args) {
+const Screen: Stateful<{ data: Detail }, 'main'> = function* (args) {
 
 	const ops = operation(this)
 
 	let tab = 'overview'
-	let follow = true
-	let frozen: LogView | undefined
-	let query = ''
+	// The version the last activation asked for: an ops receipt names none.
+	let version: string | undefined
 	// remove is the one verb behind a typed confirmation: `confirming` names
 	// the environment whose strip is open, `typed` is what the operator
 	// entered, and the server enforces the match.
 	let confirming: string | undefined
 	let typed = ''
 
-	const toggleFollow = (log: LogView) => {
-		follow = !follow
-		frozen = follow ? undefined : log
-		this.next()
-	}
-
-	const run = (verb: string, app: string, arg?: string) =>
+	const run = (verb: string, app: string, arg?: string) => {
+		version = verb === 'activate' ? arg : undefined
 		void ops.submit(arg === undefined ? { verb, app } : { verb, app, arg })
+	}
 
 	const removeRun = async (app: string, confirm: string) => {
 		if (await ops.submit({ verb: 'remove', app, confirm })) this.next(() => {
@@ -452,7 +341,6 @@ const Screen: Stateful<{ data: Detail }> = function* (args) {
 		const { data } = args
 		const row = rowOf(data)
 		const note = inventoryNote(data)
-		const log = !follow && frozen ? frozen : data.log
 		// A per-render const, so the strip's closures hold a string the type
 		// system trusts and the click removes the environment it was opened for.
 		const removing = confirming
@@ -464,40 +352,40 @@ const Screen: Stateful<{ data: Detail }> = function* (args) {
 		const { busy, done } = ops
 
 		yield (
-			<div class="flex flex-col gap-4">
+			<>
+				<Header data={data}>
+					{data.operable && row && <Lifecycle name={data.name} state={row.state} busy={busy} run={run} size="default" />}
+					{data.manageSettings && (
+						<Button as="a" href={`/apps/${data.name}/settings/domains`} variant="outline">
+							<span aria-hidden="true" class="i-lucide-settings" />
+							{/* A phone keeps the header's actions on one line. */}
+							<span class="max-sm:sr-only">Settings</span>
+						</Button>
+					)}
+					<Deploy name={data.name} site={data.site} />
+				</Header>
 				{note && (
 					<Alert variant="warning">
-						<span data-slot="alert-icon" class="i-lucide-file-question" />
+						<span data-slot="alert-icon" aria-hidden="true" class="i-lucide-file-question" />
 						<AlertTitle>Inventory</AlertTitle>
 						<AlertDescription>{note}</AlertDescription>
 					</Alert>
 				)}
 				{ops.error && (
 					<Alert variant="danger">
-						<span data-slot="alert-icon" class="i-lucide-triangle-alert" />
+						<span data-slot="alert-icon" aria-hidden="true" class="i-lucide-triangle-alert" />
 						<AlertTitle>Not sent</AlertTitle>
 						<AlertDescription>{ops.error}</AlertDescription>
 					</Alert>
 				)}
 				{ops.pending && (
 					<Alert variant="info">
-						<span data-slot="alert-icon" class="i-lucide-loader-circle animate-spin" />
+						<span data-slot="alert-icon" aria-hidden="true" class="i-lucide-loader-circle animate-spin motion-reduce:animate-none" />
 						<AlertTitle>Operation in flight</AlertTitle>
 						<AlertDescription>Waiting for the server to confirm the change.</AlertDescription>
 					</Alert>
 				)}
-				{done && (
-					<Alert variant={done.state === 'succeeded' ? 'success' : 'danger'}>
-						<span data-slot="alert-icon" class={done.state === 'succeeded' ? 'i-lucide-check' : 'i-lucide-triangle-alert'} />
-						<AlertTitle>{done.operation} {data.name} · {done.state}</AlertTitle>
-						<AlertDescription>
-							<span>{done.state === 'succeeded' ? 'Change completed.' : `${done.detail || DASH} — nothing was retried on its own.`}</span>
-							<span class="mt-2 block">
-								<Button type="button" size="sm" variant="outline" set:onclick={ops.dismiss}>Dismiss</Button>
-							</span>
-						</AlertDescription>
-					</Alert>
-				)}
+				{done && <Outcome done={done} version={version} dismiss={ops.dismiss} />}
 				{removing && (
 					<Removal
 						name={removing} disabled={busy || typed !== removing}
@@ -508,78 +396,41 @@ const Screen: Stateful<{ data: Detail }> = function* (args) {
 					/>
 				)}
 
-				<Tabs value={tab} onValueChange={(next: string) => this.next(() => { tab = next })} class="gap-4">
-					<div class="flex flex-wrap items-center justify-between gap-2">
-						<span class="inline-flex flex-wrap items-center gap-1.5">
-							<TabsList aria-label="App sections">
-								<TabsTrigger value="overview">Overview</TabsTrigger>
-								{grouped && <TabsTrigger value="environments">Environments</TabsTrigger>}
-								<TabsTrigger value="logs">Logs</TabsTrigger>
-								<TabsTrigger value="data">Data</TabsTrigger>
-								<TabsTrigger value="deploy">Versions</TabsTrigger>
-							</TabsList>
-							{data.manageSettings && <a href={`/apps/${data.name}/settings/domains`} class="inline-flex h-8 items-center rounded-md px-3 text-sm font-medium hover:bg-accent hover:text-accent-foreground">Settings</a>}
-						</span>
-						<span class="inline-flex flex-wrap items-center gap-1.5">
-							{tab === 'logs' && data.log.kind === 'ok' && (
-								<>
-									<span class="w-40">
-										<Input type="search" class="font-mono" placeholder="Search logs" aria-label="Search the retained log lines"
-											set:oninput={(event: Event) => this.next(() => { query = (event.currentTarget as HTMLInputElement).value })} />
-									</span>
-									<Button type="button" size="sm" variant="outline" set:onclick={() => toggleFollow(data.log)}>
-										{follow ? 'Pause' : 'Resume'}
-									</Button>
-								</>
-							)}
-							{data.operable && row && <Lifecycle name={data.name} state={row.state} busy={busy} run={run} />}
-						</span>
-					</div>
-
-					{!follow && tab === 'logs' && (
-						<TypographyMuted class="text-xs">
-							Paused. Resume to see new entries.
-						</TypographyMuted>
-					)}
-
+				<Tabs value={tab} onValueChange={(next: string) => this.next(() => { tab = next })} class="gap-6">
+					<TabsList aria-label="App sections">
+						<TabsTrigger value="overview">Overview</TabsTrigger>
+						<TabsTrigger value="versions">Versions</TabsTrigger>
+						<TabsTrigger value="logs">Logs</TabsTrigger>
+						{grouped && <TabsTrigger value="environments">Environments</TabsTrigger>}
+						<TabsTrigger value="data">Data</TabsTrigger>
+					</TabsList>
 					<TabsContent value="overview"><Overview data={data} /></TabsContent>
-					{grouped && <TabsContent value="environments"><EnvironmentsPanel data={data} busy={busy} run={run} remove={askRemove} /></TabsContent>}
-					<TabsContent value="logs"><LogPanel log={log} paused={!follow} query={query} /></TabsContent>
-					<TabsContent value="data"><DataPanel data={data} /></TabsContent>
-					<TabsContent value="deploy"><DeployPanel data={data} busy={busy} run={run} /></TabsContent>
+					<TabsContent value="versions"><Versions data={data} running={row} busy={busy} run={run} /></TabsContent>
+					<TabsContent value="logs"><Logs name={data.name} log={data.log} /></TabsContent>
+					{grouped && <TabsContent value="environments"><Environments data={data} busy={busy} run={run} remove={askRemove} /></TabsContent>}
+					<TabsContent value="data"><Data data={data} /></TabsContent>
 				</Tabs>
-			</div>
+			</>
 		)
 	}
 }
 
+Screen.is = 'main'
+Screen.attrs = { class: frame }
+
 // `!data` alone: an absent payload is a loading frame (hydration and
 // navigation both pass them with loading already false), never a report of
-// absence.
+// absence. The skeleton holds the header, the tabs and a panel.
 export default ({ data }: PageArgs<Detail>) => !data ? (
-	<main class="mx-auto flex max-w-6xl flex-col gap-6 px-6 py-8" aria-busy="true">
-		<div class="flex flex-col gap-2">
-			<Skeleton class="h-8 w-40" />
-			<Skeleton class="h-4 w-72" />
+	<main class={frame} aria-busy="true">
+		<div class="flex flex-wrap items-end justify-between gap-4">
+			<div class="flex flex-col gap-1">
+				<Skeleton class="h-9 w-40" />
+				<Skeleton class="h-5 w-72 max-w-full" />
+			</div>
+			<Skeleton class="h-control w-28" />
 		</div>
-		<Skeleton class="h-9 w-64" />
+		<Skeleton class="h-control w-80 max-w-full" />
 		<Skeleton class="h-72" />
 	</main>
-) : (
-	<main class="mx-auto flex max-w-6xl flex-col gap-6 px-6 py-8">
-		<PageHeader
-			title={data.name}
-			lead={baseOf(data.name) === data.name
-				? 'One App on this host.'
-				: <>An environment of{' '}
-					<a href={`/apps/${baseOf(data.name)}`} class="underline-offset-4 hover:underline">{baseOf(data.name)}</a>.</>}
-			action={(() => {
-				const row = rowOf(data)
-				return row
-					? <Chip variant={row.state === 'running' ? 'success' : 'outline'}>{row.state}</Chip>
-					: null
-			})()}
-		/>
-		<Screen data={data} />
-	</main>
-)
+) : <Screen data={data} />
