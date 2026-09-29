@@ -143,14 +143,24 @@ function outside(file: string) {
 	}
 }
 
-/** Runs `kit build --json` with the kit that runs this command; resolves once dist/ajo is sealed. */
-async function seal() {
-	const child = spawn(process.execPath, [...process.execArgv, process.argv[1], 'build', '--json'], { stdio: ['ignore', 'pipe', 'inherit'] })
+/**
+ * Runs `kit build --json` with the kit that runs this command; resolves once
+ * dist/ajo is sealed. The build's own lines (its tools' warnings included) are
+ * shown, as details, only when it does not seal.
+ */
+async function seal(report: Report) {
+	const child = spawn(process.execPath, [...process.execArgv, process.argv[1], 'build', '--json'], { stdio: ['ignore', 'pipe', 'pipe'] })
 	let output = ''
+	let log = ''
 	child.stdout.setEncoding('utf8').on('data', (text: string) => { output += text })
+	child.stderr.setEncoding('utf8').on('data', (text: string) => { log += text })
 	const status = await new Promise<number | null>((done, fail) => { child.once('error', fail); child.once('close', done) })
 	let document
 	try { document = JSON.parse(output) } catch {}
+	if (!document?.result?.sealed) {
+		// A result's error and next step are this command's own ✗ and next: lines.
+		for (const line of log.split('\n')) if (line && !(document && /^(✗|next:) /.test(line))) report('  ' + line)
+	}
 	if (!document) throw failure('build_failed', `kit build exited with status ${status} and no result`, 'Fix the error above, then pnpm kit deploy')
 	if (!document.ok) throw failure(document.error.code, document.error.message, document.next)
 	if (!document.result.sealed) throw failure('seal_failed', 'kit build did not seal the App: ajo-engine-compiler is not installed', document.next)
@@ -159,13 +169,16 @@ async function seal() {
 /**
  * Sends the archive with deploy.sh, trusting only `pinned`, the private copy of
  * the host key file `known` validated before the build, and reads the host's
- * outcome lines. `ops`, for the admin that kit host update sends, grants the
- * host-operations capability.
+ * outcome lines. deploy.sh's own lines are ○ lines and a preview's link is one;
+ * any other line (SSH's, the host's cause and log tail) is a detail shown only
+ * when the deployment does not succeed. `ops`, for the admin that kit host
+ * update sends, grants the host-operations capability.
  */
 export async function transfer(file: string, ssh: Ssh, known: string, pinned: string, unit: string, report: Report, ops = false): Promise<Outcome> {
 	const child = spawn('sh', [script, file, ssh.identity, 'ajo-ops@' + ssh.address, unit, ...(ops ? ['--ops'] : []), '--known-hosts', pinned, '--port', String(ssh.port)],
 		{ stdio: ['ignore', 'pipe', 'pipe'] })
 	const outcome: Outcome = {}
+	const details: string[] = []
 	let error = ''
 	let submitted = false
 	let untrusted = false
@@ -179,16 +192,19 @@ export async function transfer(file: string, ssh: Ssh, known: string, pinned: st
 		else if (['succeeded', 'failed', 'refused', 'interrupted'].includes(key)) {
 			const [detail, version] = rest.split(' ')
 			Object.assign(outcome, { state: key, detail, version })
-		} else report(line)
+		} else if (line.startsWith('preview-link: ')) report('○ Preview link: ' + line.slice(14))
+		else details.push(line)
 	})
 	createInterface({ input: child.stderr }).on('line', line => {
 		if (line.startsWith('[ajo] [error] ')) { error = line.slice(14); return }
 		untrusted ||= /Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED/.test(line)
 		// Only ssh's own authentication failure: the host's helpers share this stream.
 		denied ||= /Permission denied \(publickey/.test(line)
-		report(line)
+		if (line.startsWith('[ajo] ')) report('○ ' + line.slice(6))
+		else details.push(line)
 	})
 	const status = await new Promise<number | null>((done, fail) => { child.once('error', fail); child.once('close', done) })
+	if (outcome.state !== 'succeeded') for (const line of details) report('  ' + line)
 	if (outcome.state) return outcome
 	if (untrusted) {
 		throw failure('host_key_untrusted', `The key of ${ssh.address} is not the one ${known} records`,
@@ -277,7 +293,7 @@ export async function deploy(resume: string | undefined, report: Report) {
 	}
 
 	report('○ Build and seal')
-	await seal()
+	await seal(report)
 	const workdir = mkdtempSync(join(tmpdir(), 'ajo-deploy-'))
 	try {
 		const file = join(workdir, app + '.oci')

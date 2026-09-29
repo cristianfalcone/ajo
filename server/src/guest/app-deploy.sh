@@ -25,6 +25,17 @@ fail() { printf 'app-deploy: %s\n' "$*" >&2; exit 1; }
 number() { case $1 in '' | *[!0-9]* | 0*) return 1 ;; esac; [ "${#1}" -le 12 ]; }
 hex() { case $1 in '' | *[!0-9a-f]*) return 1 ;; esac; [ "${#1}" -eq "$2" ]; }
 now() { date -u +%s; }
+# quiet <command>: the command's own words (Podman's image and container
+# lines, the certificate request) go to syslog, never to the caller, who reads
+# only app-deploy's lines. A file, not a pipe: a straggler that keeps its
+# output open cannot hold the supervisor. The command's status is the result.
+quiet() {
+	quiet_status=0
+	"$@" > "$base/output" 2>&1 9>&- || quiet_status=$?
+	/bin/busybox logger -t app-deploy < "$base/output" 9>&- ||
+		printf 'app-deploy: cannot write helper output to syslog\n' >&2
+	return "$quiet_status"
+}
 env_open || fail 'requires the operator uid and private configuration'
 for directory in "$base" "$journals" "$receipts"; do
 	[ -d "$directory" ] && [ ! -L "$directory" ] || fail 'private state is unavailable'
@@ -114,14 +125,14 @@ launch() {
 	# The only optional argument is a journaled capability: asserted by SSH for
 	# the candidate, observed on the previous container's own mounts for rollback.
 	# shellcheck disable=SC2086
-	timeout 120 "$lib/app-launch" "$app" "$1" $2 9>&-
+	quiet timeout 120 "$lib/app-launch" "$app" "$1" $2
 }
 rollback() {
 	exists=0
 	podman container exists "$app" 9>&- || exists=$?
 	case $exists in
 		0)
-			if ! timeout 60 podman rm -f "$app" 9>&-; then
+			if ! quiet timeout 60 podman rm -f "$app"; then
 				detail=rollback_remove_failed
 				return 1
 			fi
@@ -456,7 +467,7 @@ if [ "$mode" = upload ] || [ "$mode" = ssh ]; then
 	fi
 	imported=yes
 	import_status=0
-	timeout -k 5 120 "$lib/app-import" normalize "$mode" "$id" "$app" "$size" "$digest" "$version" 9>&- || import_status=$?
+	quiet timeout -k 5 120 "$lib/app-import" normalize "$mode" "$id" "$app" "$size" "$digest" "$version" || import_status=$?
 	doas "$lib/app-boundary" import-finish "$$" 9>&- || fail 'cannot drain importer processes'
 	imported=
 	case $import_status in
@@ -477,7 +488,7 @@ if [ "$mode" = upload ] || [ "$mode" = ssh ]; then
 	fi
 	imported=yes
 	import_status=0
-	timeout -k 5 120 "$lib/app-import" load 9>&- || import_status=$?
+	quiet timeout -k 5 120 "$lib/app-import" load || import_status=$?
 	doas "$lib/app-boundary" import-finish "$$" 9>&- || fail 'cannot drain image loader'
 	imported=
 	[ "$import_status" -eq 0 ] || finish failed image_load_failed
@@ -503,7 +514,7 @@ if [ -n "$stored" ]; then
 	ready=yes
 	finish succeeded ready
 fi
-if [ -n "$previous" ] && ! timeout 60 podman rm -f "$app" 9>&-; then failed_replacement; fi
+if [ -n "$previous" ] && ! quiet timeout 60 podman rm -f "$app"; then failed_replacement; fi
 candidate=localhost/$app:$version
 [ "$mode" != config ] || candidate=$previous
 # An unreadable size shows no output rather than another container's.
@@ -517,12 +528,16 @@ if [ "$mode" = config ]; then
 fi
 # Ingress is the last readiness step, so ready means the route is live and a
 # preview's fresh guard has revoked its previous link. The host's baked vhost
-# serves the admin; every other App gets its own here. SSH can see the new
-# link; typed callers receive only the private receipt.
+# serves the admin; every other App gets its own here. SSH sees only a
+# preview's new link, which nothing logs; typed callers receive only the
+# private receipt.
 if [ "$app" != admin ]; then
 	case $mode in
 		upload) doas "$lib/app-vhost" "$app" "$port" 9>&- >/dev/null || failed_replacement ;;
-		ssh) doas "$lib/app-vhost" "$app" "$port" 9>&- || failed_replacement ;;
+		ssh)
+			vhost=$(doas "$lib/app-vhost" "$app" "$port" 9>&-) || failed_replacement
+			printf '%s\n' "$vhost" | sed -n '/^preview-link: /p'
+			;;
 	esac
 fi
 phase=ready
@@ -538,7 +553,7 @@ fi
 # The App answers over HTTP. Its name's certificate is requested now, not at
 # the next periodic run; a pending one never fails the deployment, and its
 # reason is the name's row in the certs projection.
-if doas "$lib/renew-cert" "${url#https://}" 9>&-; then
+if quiet doas "$lib/renew-cert" "${url#https://}"; then
 	https=ready
 else
 	https=$(awk -F '\t' -v name="${url#https://}" '$1 == "cert" && $2 == name && $3 == "failed" { print $4; exit }' \
@@ -549,6 +564,6 @@ else
 fi
 prunable=$(podman images --format '{{.Tag}}' "localhost/$app" 9>&-) || prunable=
 prunable=$(printf '%s\n' "$prunable" | awk '/^v[1-9][0-9]*$/ { print substr($0, 2) }' | sort -rn | awk 'NR > 3 { print "v" $0 }')
-for tag in $prunable; do podman rmi "localhost/$app:$tag" 9>&- || true; done
+for tag in $prunable; do quiet podman rmi "localhost/$app:$tag" || true; done
 "$lib/projections" apps images 9>&- || true
 finish succeeded ready

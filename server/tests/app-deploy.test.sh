@@ -196,6 +196,8 @@ case $command_name in
 				[ -f "$work/normalized.oci" ] || bad 'load precedes normalization'
 				[ ! -e "$world/load-fails" ] || exit 1
 				printf '%s\n' "$NEW" > "$world/loaded"
+				printf 'Getting image source signatures\n' >&2
+				printf 'Loaded image: localhost/demo:v%s\n' "$NOW"
 				;;
 			*) bad 'unknown importer mode' ;;
 		esac
@@ -230,13 +232,16 @@ case $command_name in
 			*) bad 'rollback used mutable tag or unknown image' ;;
 		esac
 		printf '%s\n' "${3-}" > "$world/launched-ops"
+		# podman run -d prints the new container's ID.
+		printf '%s\n' "$(cat "$world/container")"
 		;;
 	app-vhost)
 		closed_lock
 		[ -e "$world/answered" ] || bad 'vhost published before readiness'
 		persisted replacing
 		[ ! -e "$world/vhost-fails" ] || exit 1
-		printf 'PRIVATE_PREVIEW_FIXTURE\n'
+		printf 'app-vhost: demo.panel.test -> 127.0.0.1:8081\n'
+		printf 'preview-link: https://demo.panel.test/?preview=PRIVATE_PREVIEW_FIXTURE\n'
 		;;
 	renew-cert)
 		closed_lock
@@ -247,6 +252,7 @@ case $command_name in
 		persisted ready
 		jq -e '.https == "pending renewal_interrupted"' "$journal" >/dev/null ||
 			bad 'readiness was saved without the HTTPS state of an interruption'
+		printf '[ajo] fixture acme output\n' >&2
 		if [ -e "$world/cert-interrupt" ]; then kill -TERM "$PPID"; exit 0; fi
 		if [ -e "$world/cert-pending" ]; then
 			printf 'schema\tajo.certs.state/v1\ngenerated\t%s\nresult\tready\nreason\t\ncert\tdemo.panel.test\tfailed\tname_unreachable\n' \
@@ -300,6 +306,7 @@ case $command_name in
 				if [ -e "$world/rm-fails-once" ]; then
 					rm -f "$world/rm-fails-once"; exit 125
 				fi
+				printf 'demo\n'
 				;;
 			'unshare rm')
 				[ ! -e "$world/import-alive" ] || bad 'workspace removed before drain'
@@ -323,9 +330,14 @@ case $command_name in
 					localhost/demo:v102 | localhost/demo:v101 | localhost/demo:v100) ;;
 					*) bad 'retention removed a retained or foreign tag' ;;
 				esac
+				printf 'Untagged: %s\n' "$2"
 				;;
 			*) bad "unexpected Podman command: $*" ;;
 		esac
+		;;
+	logger)
+		[ "$*" = '-t app-deploy' ] || bad 'unexpected syslog tag'
+		cat >> "$world/syslog"
 		;;
 	*) bad "unknown mock $command_name" ;;
 esac
@@ -354,7 +366,7 @@ new_case() {
 	mkdir -p "$world/bin" "$world/lib" "$world/env" "$world/tmp" "$world/etc" "$world/var/lib/ajo-ops/deploy/journals" \
 		"$world/var/lib/ajo-ops/results" "$world/var/lib/ajo-state/ports" "$world/var/lib/ajo-state/certs" \
 		"$world/var/lib/ajo-deploy"
-	for command_name in id date sleep timeout doas sync wget podman; do
+	for command_name in id date sleep timeout doas sync wget podman logger; do
 		ln -s "$work/mock" "$world/bin/$command_name"
 	done
 	for command_name in app-domain app-boundary app-import port app-launch app-vhost renew-cert projections; do
@@ -364,7 +376,7 @@ new_case() {
 	cp "$work/app-env" "$world/lib/app-env"
 	# All fixed state and executable roots are relocated in this private copy.
 	sed -e "s|/var/lib/|$world/var/lib/|g" -e "s|/etc/hostname|$world/etc/hostname|g" \
-		-e "s|/usr/local/libexec/ajo|$world/lib|g" \
+		-e "s|/usr/local/libexec/ajo|$world/lib|g" -e "s|/bin/busybox logger|logger|g" \
 		-e "s|/tmp/ajo-ssh-deploy-|$world/tmp/ajo-ssh-deploy-|g" \
 		"$subject" > "$world/app-deploy"
 	sed -e "s|/var/lib/|$world/var/lib/|g" "$root/src/guest/lib.sh" > "$world/lib/lib.sh"
@@ -374,6 +386,7 @@ new_case() {
 	printf 'schema\tajo.ports.state/v1\ngenerated\t%s\nresult\tready\nreason\t\nport\tadmin\t8080\nport\tdemo\t8081\n' \
 		"$NOW" > "$world/var/lib/ajo-state/ports/ports.tsv"
 	: > "$world/calls"
+	: > "$world/syslog"
 	: > "$world/mounts"
 	printf 'before\n' > "$world/environment"
 	AJO_TEST_WORLD=$world
@@ -440,6 +453,7 @@ jq -e --arg id "$ID" --arg version "v$NOW" --argjson now "$NOW" 'keys == ["detai
 	fail 'the upload receipt does not carry its settled outcome, URL and HTTPS state'
 [ "$(cat "$world/out")" = "$(printf 'app-deploy: url https://demo.panel.test\napp-deploy: https ready\napp-deploy: succeeded ready v%s' "$NOW")" ] ||
 	fail 'success did not print the URL and HTTPS state before its outcome line'
+[ ! -s "$world/err" ] || fail 'a successful upload printed helper output'
 [ "$(grep -c '^app-import ' "$world/calls")" -eq 2 ] || fail 'both parsers were not delegated'
 ! grep -q PRIVATE_PREVIEW "$world/out" || fail 'upload response disclosed preview material'
 if ! grep -q '^podman rmi localhost/demo:v102$' "$world/calls" ||
@@ -814,7 +828,13 @@ grep -qx 'app-boundary floor import' "$world/calls" || fail 'SSH import skipped 
 [ "$(cat "$world/container")" = "$NEW" ] || fail 'SSH candidate is not the imported image'
 [ "$(cat "$world/launched-ops")" = --ops ] || fail 'SSH capability assertion lost'
 [ ! -e "$world/tmp/ajo-ssh-deploy-$ID.oci" ] || fail 'SSH staging archive survived'
-grep -q PRIVATE_PREVIEW "$world/out" || fail 'SSH preview output lost'
+# The operator's SSH stream carries only app-deploy's lines and a preview's
+# link; the helpers' own words go to syslog, which never sees the link.
+[ "$(cat "$world/out")" = "$(printf 'preview-link: https://demo.panel.test/?preview=PRIVATE_PREVIEW_FIXTURE\napp-deploy: url https://demo.panel.test\napp-deploy: https ready\napp-deploy: succeeded ready v%s' "$NOW")" ] ||
+	{ cat "$world/out" >&2; fail 'SSH output carried more than the preview link and the outcome'; }
+[ ! -s "$world/err" ] || { cat "$world/err" >&2; fail 'a successful SSH deployment printed helper output'; }
+[ "$(cat "$world/syslog")" = "$(printf 'Getting image source signatures\nLoaded image: localhost/demo:v%s\n%s\n[ajo] fixture acme output\nUntagged: localhost/demo:v102\nUntagged: localhost/demo:v101\nUntagged: localhost/demo:v100' "$NOW" "$NEW")" ] ||
+	{ cat "$world/syslog" >&2; fail 'helper output did not reach syslog'; }
 # A failed SSH candidate shows the operator its own output before rollback:
 # the first engine error and the last 20 lines, from its launch on, as
 # printable text, with partial records joined and each line bounded. Neither

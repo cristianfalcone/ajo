@@ -323,7 +323,10 @@ command stops with `platform_unsupported`. Use Node 22.18 or newer and Git with
 a named branch; a repository without commits works.
 
 The output follows kit's contract: progress on stderr and, with `--json`, one
-document on stdout. A success returns
+document on stdout. It prints only its own lines: the build's output and what
+SSH and the host print appear, indented, only when the deployment fails, and
+the host sends its helpers' output to syslog under the `app-deploy` tag. A
+success returns
 `{ app, unit, environment, url, https, version, id }`, where `environment` is
 `production`, `staging` or `preview`, `https` is `ready`, `pending <reason>` or
 null, and `id` is the token deployment ID (null over SSH). A pending
@@ -483,9 +486,10 @@ The host's own name always serves the admin. Every other App, including the
 first one deployed, is served at `<app>.<host>`, and its staging or preview
 deployment at `<label>.<app>.<host>`.
 
-Previews are private by default. The operator supplies their access link;
-opening the URL without its preview grant returns 403. Each deployment rotates
-that grant, so obtain the new link after an update. The deployment token and
+Previews are private by default. The operator supplies their access link, and
+a deployment over SSH prints it as `○ Preview link:`; opening the URL without
+its preview grant returns 403. Each deployment rotates that grant, so obtain the
+new link after an update. The deployment token and
 the preview access grant serve separate purposes.
 
 ## Replacement and recovery

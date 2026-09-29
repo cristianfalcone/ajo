@@ -32,12 +32,9 @@ function child(stdout: string[], stderr: string[] = [], status = 0) {
 	ended.then(() => setImmediate(() => process.emit('close', status)))
 	return process
 }
-/** kit build --json; its stderr is inherited, so nothing reads it here. */
-const built = (document: object = { ok: true, result: { staged: '.ajo', sealed: true, artifact: 'dist/ajo' }, next: null }) => {
-	const process = child([JSON.stringify(document)])
-	process.stderr.resume()
-	return process
-}
+/** kit build --json: its document on stdout, its human lines and its tools' on stderr. */
+const built = (document: object = { ok: true, result: { staged: '.ajo', sealed: true, artifact: 'dist/ajo' }, next: null }, stderr: string[] = []) =>
+	child([JSON.stringify(document)], stderr)
 
 let root: string
 let dir: string
@@ -191,7 +188,7 @@ describe('SSH deploy', () => {
 
 			const [build] = vi.mocked(childProcess.spawn).mock.calls
 			expect(build[1]).toEqual([...process.execArgv, process.argv[1], 'build', '--json'])
-			expect(build[2]).toMatchObject({ stdio: ['ignore', 'pipe', 'inherit'] })
+			expect(build[2]).toMatchObject({ stdio: ['ignore', 'pipe', 'pipe'] })
 			const file = sent[0].args[1]
 			expect(sent[0].args).toEqual([script, file, identity, 'ajo-ops@127.0.0.1', unit, '--known-hosts', join(dirname(file), 'known_hosts'), '--port', '2222'])
 			expect(sent[0].mode).toBe(0o600)
@@ -222,11 +219,27 @@ describe('SSH deploy', () => {
 		})
 	})
 
-	it('passes a failed replacement and the candidate log through', async () => {
+	it('passes a failed replacement and the candidate log through as details', async () => {
 		access()
 		host(['app-deploy: failed previous_restored v4'], ['app-deploy: cause [ajo] [error] boom'], 1)
 		await expect(deploy()).rejects.toMatchObject({ code: 'deploy_failed', message: expect.stringContaining('previous_restored') })
-		expect(reports).toContain('app-deploy: cause [ajo] [error] boom')
+		expect(reports).toContain('  app-deploy: cause [ajo] [error] boom')
+	})
+
+	it('prints only its own lines: the build\'s tools and the host\'s helpers stay out of a success', async () => {
+		access()
+		git(dir, 'symbolic-ref', 'HEAD', 'refs/heads/fix-nav')
+		vi.mocked(childProcess.spawn).mockImplementation(((command: string) => command === process.execPath
+			? built(undefined, ['[unocss] "virtual:uno.css" is being imported multiple times', '✓ Staged .ajo',
+				'[ajo] [warn] scan uncertainty in server/entry.js: iterator-helpers:property-receiver', '✓ Sealed dist/ajo'])
+			: child(['[ajo] target ajo-ops@127.0.0.1', '[ajo] copying the archive', '[ajo] deploying e3a2f6.blog', 'Loaded image: localhost/e3a2f6.blog:v5',
+				'4f1e57564e624c0a15c7d3065c85bd624b2718c08349f83442959826ef72bb75', 'app-vhost: e3a2f6.blog.gp.test -> 127.0.0.1:8081',
+				'preview-link: https://e3a2f6.blog.gp.test/?preview=0123', 'app-deploy: url https://e3a2f6.blog.gp.test', 'app-deploy: https ready',
+				'app-deploy: succeeded ready v5'], ['Getting image source signatures', 'Writing manifest to image destination'])) as any)
+		await deploy()
+		expect(reports).toEqual(['○ Branch fix-nav: preview e3a2f6 (e3a2f6.blog)', '○ Build and seal', '○ Package blog', '○ Send to gp.test',
+			'○ target ajo-ops@127.0.0.1', '○ copying the archive', '○ deploying e3a2f6.blog', '○ Preview link: https://e3a2f6.blog.gp.test/?preview=0123',
+			'✓ blog is live: https://e3a2f6.blog.gp.test'])
 	})
 
 	it.each([
@@ -319,8 +332,11 @@ describe('SSH deploy', () => {
 
 	it('stops on a kit build failure with its own code and next step', async () => {
 		access()
-		vi.mocked(childProcess.spawn).mockImplementation((() => built({ ok: false, error: { code: 'build_failed', message: 'closed graph' }, next: 'Fix it' })) as any)
+		vi.mocked(childProcess.spawn).mockImplementation((() => built({ ok: false, error: { code: 'build_failed', message: 'closed graph' }, next: 'Fix it' },
+			['[vite] error during build:', 'src/app.tsx (3:1): closed graph', '✗ closed graph', 'next: Fix it'])) as any)
 		await expect(deploy()).rejects.toMatchObject({ code: 'build_failed', message: 'closed graph', next: 'Fix it' })
+		// The build's lines are details of this command's failure, whose ✗ and next: lines the runner prints.
+		expect(reports.slice(-2)).toEqual(['  [vite] error during build:', '  src/app.tsx (3:1): closed graph'])
 		vi.mocked(childProcess.spawn).mockImplementation((() => built({ ok: true, result: { staged: '.ajo', sealed: false }, next: 'install the pair' })) as any)
 		await expect(deploy()).rejects.toMatchObject({ code: 'seal_failed', next: 'install the pair' })
 		expect(vi.mocked(childProcess.spawn).mock.calls.every(([command]) => command === process.execPath)).toBe(true)

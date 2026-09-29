@@ -254,8 +254,12 @@ failed replacement attempts to restore the previous image and the
 last environment revision proven to run with it. Before the rollback, an SSH
 deployment prints the candidate's first engine error (`app-deploy: cause`) and
 its last 20 log lines (`app-deploy: log`), as printable ASCII; token receipts
-carry only the detail code and never App output. After a confirmed rollback,
-correct or reapply the desired environment edit and submit a new deployment.
+carry only the detail code and never App output. The supervisor's helpers
+(Podman's image and container lines, the certificate request) write to syslog
+under the `app-deploy` tag, never to either caller; over SSH, only a preview's
+new link (`preview-link:`) joins the supervisor's own lines. After a confirmed
+rollback, correct or reapply the desired environment edit and submit a new
+deployment.
 Container rollback preserves the current App data and migrations.
 
 An `APP_URL` in the App's environment file must be exactly one of the origins
