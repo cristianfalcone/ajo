@@ -73,20 +73,19 @@ test('nothing that carries a positioner reaches the SSR graph', () => {
 })
 
 
-// Budget the staged runtime graph without migrations. The ceilings sit a
-// coarse margin above the measured build (server 477,011 B, client JS
-// 140,953 B, CSS 92,158 B with the Playa 0.3.0 shell: sidebar, drawer and
-// command search, and fonts.css's face rules); raise them only after
-// measuring the output.
+// Budget the staged runtime graph without migrations. The ceilings are the
+// measured build rounded up to the next 1,000 B (server 522,223 B, client JS
+// 164,189 B, CSS 110,105 B with the Playa 0.3.0 shell and the App, settings,
+// login and claim screens); raise them only after measuring the output.
 // kysely stays a declared dependency although src/ never imports it: the
 // bundled kit imports it, and vite inlines a package the App does not declare
 // into the server graph (458,534 B measured, against 174,310 declared).
 test('the build stays on the near side of the cliff', () => {
 	const { source } = server()
 
-	expect(Buffer.byteLength(source)).toBeLessThanOrEqual(500_000)
-	expect(assets('.js')).toBeLessThanOrEqual(155_000)
-	expect(assets('.css')).toBeLessThanOrEqual(100_000)
+	expect(Buffer.byteLength(source)).toBeLessThanOrEqual(523_000)
+	expect(assets('.js')).toBeLessThanOrEqual(165_000)
+	expect(assets('.css')).toBeLessThanOrEqual(111_000)
 })
 
 // A ceiling alone let zero bytes of CSS pass: the kit's css injection broke
