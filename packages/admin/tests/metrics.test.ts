@@ -72,8 +72,15 @@ describe('ring', () => {
 })
 
 describe('sparkPath', () => {
-	test('right-aligns: the newest sample sits at the right edge of the viewBox', () => {
-		expect(sparkPath([0, 10], [0, 10], 360, 40)).toBe('M358 40L359 0')
+	// A young ring still draws a line across the panel: the caption names the
+	// window the ring holds, so the width is that window, not the capacity.
+	test('spreads the samples it holds across the whole viewBox', () => {
+		expect(sparkPath([0, 10], [0, 10], 360, 40)).toBe('M0 40L359 0')
+		expect(sparkPath([0, 10, 5], [0, 10], 360, 40)).toBe('M0 40L179.5 0L359 20')
+	})
+
+	test('a lone sample is a dot at the right edge, where now is', () => {
+		expect(sparkPath([5], [0, 10], 360, 40)).toBe('M359 20L359 20')
 	})
 
 	test('a null breaks the path: a gap renders as a gap, never as a bridge', () => {
@@ -84,7 +91,7 @@ describe('sparkPath', () => {
 	// itself — a zero-length segment the round linecap paints as a dot — so a
 	// flapping source degrades to a dotted line instead of a blank chart.
 	test('a point with no neighbour becomes a dot, not silence', () => {
-		expect(sparkPath([null, 1, null], [0, 1], 10, 40)).toBe('M8 0L8 0')
+		expect(sparkPath([null, 1, null], [0, 1], 10, 40)).toBe('M4.5 0L4.5 0')
 		expect(sparkPath([0, 10, null, 10], [0, 10], 4, 40)).toBe('M0 40L1 0M3 0L3 0')
 	})
 

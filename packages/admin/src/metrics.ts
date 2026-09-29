@@ -4,7 +4,7 @@
 export type Live = {
 	/** Seconds between samples. The chart caption derives from this, so it cannot lie. */
 	step: number
-	/** Ring capacity in slots. Series are right-aligned against it as they fill. */
+	/** Ring capacity in slots; a series never holds more. */
 	span: number
 	/** CPU busy percent across all vCPUs, 0–100, one decimal. */
 	cpu: (number | null)[]
@@ -57,15 +57,16 @@ export const ring = (capacity: number): Ring => {
 }
 
 /**
- * One ring as an SVG path in a `0 0 span-1 height` viewBox, right-aligned so
- * the newest sample sits at the right edge and the line crawls left as the
- * ring fills. A `null` — or anything non-finite, which is not a measurement —
- * breaks the path: missing data renders as a gap, never as a line drawn
- * across it. A point with no neighbour closes onto itself, which a round
- * linecap paints as a dot, so intermittent readings degrade to a dotted line
- * instead of vanishing. Values are clamped into the domain so an outlier
- * cannot escape the viewBox. Returns '' only when there is nothing measured
- * to draw at all, or the domain has no extent.
+ * One ring as an SVG path in a `0 0 span-1 height` viewBox. The samples the
+ * ring holds spread across the whole width, the window the caption names, so
+ * a young ring draws a line and not a mark at the edge; a lone sample sits at
+ * the right edge, where now is. A `null` — or anything non-finite, which is
+ * not a measurement — breaks the path: missing data renders as a gap, never
+ * as a line drawn across it. A point with no neighbour closes onto itself,
+ * which a round linecap paints as a dot, so intermittent readings degrade to
+ * a dotted line instead of vanishing. Values are clamped into the domain so
+ * an outlier cannot escape the viewBox. Returns '' only when there is nothing
+ * measured to draw at all, or the domain has no extent.
  */
 export const sparkPath = (
 	values: (number | null)[],
@@ -76,7 +77,7 @@ export const sparkPath = (
 	const [low, high] = domain
 	if (high <= low) return ''
 	const window = values.length > span ? values.slice(-span) : values
-	const offset = span - window.length
+	const x = (i: number) => window.length > 1 ? Math.round(i * (span - 1) / (window.length - 1) * 10) / 10 : span - 1
 	let path = ''
 	let run = 0
 	let last = ''
@@ -89,7 +90,7 @@ export const sparkPath = (
 		}
 		const clamped = Math.min(high, Math.max(low, value))
 		const y = Math.round((1 - (clamped - low) / (high - low)) * height * 10) / 10
-		last = `${offset + i} ${y}`
+		last = `${x(i)} ${y}`
 		path += `${run === 0 ? 'M' : 'L'}${last}`
 		run++
 	}

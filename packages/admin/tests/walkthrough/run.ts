@@ -197,11 +197,12 @@ let captures = 0
 const WALK = 120
 
 /**
- * Plays the page state and captures it. The capture masks every element the
- * plays mark as showing a credential; after a task failed, when the page may
- * show one the run never registered, it also masks every alert and code block.
+ * Plays the page state and captures it, the full page or, for an open layer,
+ * the viewport it covers. The capture masks every element the plays mark as
+ * showing a credential; after a task failed, when the page may show one the
+ * run never registered, it also masks every alert and code block.
  */
-const audit = async (page: Page, variant: Variant, label: string, threw = false) => {
+const audit = async (page: Page, variant: Variant, label: string, threw = false, layer = false) => {
 	await settle(page)
 	// From the top, as the page arrives: a Tab walk leaves it scrolled, and a
 	// scrolled capture paints the sticky bar mid-page over content that no
@@ -212,7 +213,7 @@ const audit = async (page: Page, variant: Variant, label: string, threw = false)
 	mkdirSync(join(out, 'captures', variant.name), { recursive: true })
 	await page.evaluate(values => (window as unknown as Tab).__plays.hide(values), [...secrets])
 	const mask = [page.locator('[data-walkthrough-secret]'), ...(threw ? [page.locator('[role=alert], code, pre')] : [])]
-	await page.screenshot({ path: join(out, capture), fullPage: true, mask, maskColor: '#808080' })
+	await page.screenshot({ path: join(out, capture), fullPage: !layer, mask, maskColor: '#808080' })
 
 	await page.addScriptTag({ content: axe })
 	const axeResult = await page.evaluate(async () => {
@@ -528,6 +529,69 @@ const remaining = async (page: Page, guest: Page, variant: Variant) => {
 	}
 }
 
+type Layer = { label: string; path: string; phone?: boolean; open: (page: Page) => Promise<void> }
+
+/** Opens a dialog from its button and waits for it. */
+const opens = (name: string, role: 'dialog' | 'alertdialog' = 'dialog') => async (page: Page) => {
+	await page.getByRole('button', { name, exact: true }).first().click()
+	await page.getByRole(role).waitFor()
+}
+
+/** Shows one of the App page's tab panels. */
+const tab = (name: string) => async (page: Page) => {
+	await page.getByRole('tab', { name, exact: true }).click()
+	await page.getByRole('tabpanel', { name }).waitFor()
+}
+
+/**
+ * The open layers and tab panels no task leaves on screen: the command search,
+ * the phone's navigation drawer, the App page's other tabs, its Deploy dialog
+ * and Activate confirmation, and the settings pages' add, change and remove
+ * layers. Each opens on a fresh load of its page.
+ */
+const LAYERS: Layer[] = [
+	{ label: 'search', path: '/', open: opens('Search') },
+	{
+		label: 'sections', path: '/', phone: true, open: async page => {
+			await page.getByRole('button', { name: 'Sections' }).click()
+			await page.getByRole('link', { name: 'People', exact: true }).waitFor()
+		},
+	},
+	{ label: 'app-environments', path: '/apps/notes', open: tab('Environments') },
+	{ label: 'app-data', path: '/apps/notes', open: tab('Data') },
+	{ label: 'deploy', path: '/apps/notes', open: opens('Deploy') },
+	{
+		label: 'activate', path: '/apps/notes', open: async page => {
+			await tab('Versions')(page)
+			// A version older than the newest: the newest activates without asking.
+			const row = page.getByRole('row').filter({ has: page.getByRole('button', { name: /^Activate v/ }) }).filter({ hasNotText: /Newest/ }).last()
+			await row.getByRole('button', { name: /^Activate v/ }).click()
+			await page.getByRole('alertdialog').waitFor()
+		},
+	},
+	{ label: 'domain-add', path: '/apps/notes/settings/domains', open: opens('Add domain') },
+	{
+		label: 'domain-remove', path: '/apps/notes/settings/domains', open: async page => {
+			await page.getByRole('button', { name: /^Remove / }).first().click()
+			await page.getByRole('alertdialog').waitFor()
+		},
+	},
+	{ label: 'secret-add', path: '/apps/notes/settings/secrets', open: opens('Add secret') },
+	{ label: 'secret-change', path: '/apps/notes/settings/secrets', open: opens('Change MAIL_API_KEY') },
+	{ label: 'secret-remove', path: '/apps/notes/settings/secrets', open: opens('Remove MAIL_API_KEY', 'alertdialog') },
+]
+
+/** Plays and captures every layer in LAYERS, once per variant, without counting. */
+const layers = async (page: Page, variant: Variant) => {
+	for (const layer of LAYERS) {
+		if (layer.phone && variant.name !== 'mobile') continue
+		await page.goto(`${origin}${layer.path}`)
+		await settle(page)
+		await layer.open(page)
+		await audit(page, variant, `layer-${layer.label}`, false, true)
+	}
+}
+
 /** Claims the bootstrap invitation with a virtual passkey: a throwaway credential that lives in this browser only. */
 const signIn = async (context: BrowserContext, claim: string, variant: Variant) => {
 	const page = await context.newPage()
@@ -643,6 +707,7 @@ try {
 			log(`task ${task.id} (${variant.name}): ${run.clicks} clicks, ${run.fields} fields, ${run.keys} keys, ${seconds.toFixed(1)} s`)
 		}
 		await remaining(page, login, variant)
+		await layers(page, variant)
 		await refusals(login, variant)
 		await guest.close()
 	}
