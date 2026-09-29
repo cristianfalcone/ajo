@@ -390,14 +390,18 @@ const TASKS: Task[] = [
 			const { page } = run
 			const domain = `notes-${round}.example.org`
 			await run.click(page.getByRole('link', { name: 'notes', exact: true }))
-			await run.click(page.getByRole('link', { name: 'Settings', exact: true }))
-			await run.fill(page.getByLabel('Domain', { exact: true }), domain)
+			await run.click(page.getByRole('link', { name: 'Domains', exact: true }))
 			await run.click(page.getByRole('button', { name: 'Add domain' }))
-			await see(page, 'Publish this DNS TXT record:')
-			run.notes.push('publishing the TXT record happens at the DNS provider, outside the admin, and is not counted; the fixture host verifies at once')
-			const card = page.locator('[data-slot=card]').filter({ hasText: domain })
-			await card.getByRole('button', { name: 'Verify domain' }).waitFor({ timeout: 15_000 })
-			await run.click(card.getByRole('button', { name: 'Verify domain' }))
+			const dialog = page.getByRole('dialog')
+			// The dialog (a drawer on a phone) opens on its one field: typing takes no click.
+			await page.waitForFunction(element => element === document.activeElement, await dialog.getByLabel('Domain', { exact: true }).elementHandle(), { timeout: 5_000 })
+			await page.keyboard.type(domain)
+			run.fields++
+			run.keys += domain.length
+			await run.click(dialog.getByRole('button', { name: 'Add domain' }))
+			await see(page, `_ajo.${domain}`)
+			run.notes.push('the dialog focuses its field, so the domain is typed without a click; publishing the TXT record happens at the DNS provider, outside the admin, and is not counted; the fixture host verifies at once')
+			await run.click(dialog.getByRole('button', { name: 'Verify domain' }))
 			await see(page, 'Domain connected.')
 		},
 	},
@@ -407,11 +411,17 @@ const TASKS: Task[] = [
 			const value = `throwaway-${randomBytes(12).toString('hex')}`
 			secrets.add(value)
 			await run.click(page.getByRole('link', { name: 'notes', exact: true }))
-			await run.click(page.getByRole('link', { name: 'Settings', exact: true }))
 			await run.click(page.getByRole('link', { name: 'Secrets', exact: true }))
-			await run.fill(page.getByLabel('Replacement for MAIL_API_KEY'), value)
-			await run.click(page.getByRole('button', { name: 'Apply configuration' }))
+			await run.click(page.getByRole('button', { name: 'Change MAIL_API_KEY' }))
+			const dialog = page.getByRole('dialog')
+			// The dialog opens on its one empty field: typing takes no click.
+			await page.waitForFunction(element => element === document.activeElement, await dialog.getByLabel('New value', { exact: true }).elementHandle(), { timeout: 5_000 })
+			await page.keyboard.type(value)
+			run.fields++
+			run.keys += value.length
+			await run.click(dialog.getByRole('button', { name: 'Change secret' }))
 			await see(page, 'The host succeeded and the refreshed configuration is verified as applied.')
+			run.notes.push('the change dialog focuses its empty field, so the value is typed without a click')
 		},
 	},
 	{

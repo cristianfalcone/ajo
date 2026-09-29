@@ -73,17 +73,21 @@ before starting the updated admin.
 
 ## Production domains
 
-`/apps/<app>/settings/domains` is the Domains tab beside Secrets in App settings.
-It requires an Owner browser session, as [Security](../../docs/security.md#admin-credentials-and-app-visibility)
+`/apps/<app>/settings/domains` is the Domains section of App settings, beside
+Secrets; the App's page links both. It requires an Owner browser session, as [Security](../../docs/security.md#admin-credentials-and-app-visibility)
 states. Every read and operation is bound to the App named in the route.
 
 Each App retains its automatic `https://<app>.<host>` address. Add up to eight
 exact lowercase custom domains alongside it; each address keeps its own URL.
 The host namespace, staging, previews and platform workloads are reserved, and
-`www` is a separate registration. The host issues a one-hour TXT challenge at `_ajo.<domain>`, with
-the complete `ajo-domain=<proof>` value in one string. **Get TXT** returns the
-current challenge or asks the host to renew an expired one. Point the domain to
-the host, publish the record and choose **Verify domain**. Routing and an exact
+`www` is a separate registration. **Add domain** opens a dialog (a drawer on a
+phone) that takes the name, then shows the one-hour TXT challenge the host
+issues at `_ajo.<domain>`, with the complete `ajo-domain=<proof>` value in one
+string. Point the domain to the host, publish the record and choose **Verify
+domain**; a refusal stays in the dialog and says what to change in DNS. For a
+domain added earlier, **Verify** in its row opens the same dialog, where **Show
+TXT record** returns the current challenge or asks the host to renew an expired
+one. Routing and an exact
 successful certificate projection must both confirm activation before the screen
 links the domain.
 
@@ -114,19 +118,21 @@ through an active exact domain/App association.
 
 ## Per-App secret replacement
 
-`/apps/<app>/settings/secrets` is the Secrets tab in App settings. Like Domains,
-it requires an Owner browser session.
+`/apps/<app>/settings/secrets` is the Secrets section of App settings. Like
+Domains, it requires an Owner browser session.
 
-A submission is a patch: it names the values to set and the names to remove.
-A blank replacement keeps its value, and names the submission does not mention
-are kept. Values are write-only in the admin and remain in mode-0600 host
+Each submission is a patch of one name: **Change** on a row sets its value from
+an empty field, **Add secret** takes a new name and its value, and **Remove**
+removes the name after a confirmation. Names a submission does not mention are
+kept. The table masks every value, and the field is emptied before the request
+is sent. Values are write-only in the admin and remain in mode-0600 host
 custody; views, receipts and SSE never return them. Protected platform names
 the host lists, such as `APP_URL`, are shown read-only; `APP_URL` is not changed
 when adding aliases.
 
 An App can take its secrets before its first deployment. The Apps screen
 shows the Owner **Not deployed yet**: the production Apps whose configuration
-view has no container, and a name field that opens that App's Secrets tab.
+view has no container, and a name field that opens that App's Secrets section.
 Until the host publishes the App's first view, a submission names no
 revision; the host accepts that only while no view exists. For a name no
 container runs, the host stores the file without a launch, and its view counts

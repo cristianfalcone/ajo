@@ -103,7 +103,8 @@ describe('the loading frame', () => {
 describe('App settings navigation', () => {
 	test('renders only when the server authorized this browser session', () => {
 		expect(screen({ manageSettings: true })).toContain('href="/apps/demo/settings/domains"')
-		expect(screen({ manageSettings: false })).not.toContain('/apps/demo/settings/domains')
+		expect(screen({ manageSettings: true })).toContain('href="/apps/demo/settings/secrets"')
+		expect(screen({ manageSettings: false })).not.toContain('/apps/demo/settings/')
 	})
 })
 

@@ -327,9 +327,10 @@ every other App claims from 8081.
 
 ## Change App secrets
 
-Open the App's Secrets tab in its settings as Owner. Enter new values for the
-names to change or add and mark the names to remove, then submit once. A blank
-replacement keeps its value, and names you do not touch are kept. `APP_URL`
+Open the App's Secrets settings as Owner, from **Secrets** on the App's page.
+**Change** on a name takes its new value in an empty field, **Add secret** takes
+a new name and value, and **Remove** removes a name after a confirmation; each
+is one submission, and names you do not touch are kept. `APP_URL`
 remains the operator-owned canonical address, changed through normal
 deployment, not through Secrets or when adding an alias.
 

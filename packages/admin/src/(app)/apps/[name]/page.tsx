@@ -118,7 +118,7 @@ const Overview = ({ data }: { data: Detail }) => {
 							)
 							: url && <span class="text-muted-foreground">{link === 'arriving' ? 'Setting up HTTPS' : 'HTTPS status unavailable'}</span>}
 					</dd>
-					<dd class="mt-1 text-xs text-muted-foreground">Custom domains are in Settings.</dd>
+					<dd class="mt-1 text-xs text-muted-foreground">Custom domains are under Domains.</dd>
 				</div>
 				{facts.map(([term, value]) => (
 					<div key={term}>
@@ -355,13 +355,13 @@ const Screen: Stateful<{ data: Detail }, 'main'> = function* (args) {
 			<>
 				<Header data={data}>
 					{data.operable && row && <Lifecycle name={data.name} state={row.state} busy={busy} run={run} size="default" />}
-					{data.manageSettings && (
-						<Button as="a" href={`/apps/${data.name}/settings/domains`} variant="outline">
-							<span aria-hidden="true" class="i-lucide-settings" />
-							{/* A phone keeps the header's actions on one line. */}
-							<span class="max-sm:sr-only">Settings</span>
+					{/* A phone keeps the header's actions on one line. */}
+					{data.manageSettings && [{ label: 'Domains', icon: 'i-lucide-globe' }, { label: 'Secrets', icon: 'i-lucide-lock' }].map(({ label, icon }) => (
+						<Button key={label} as="a" href={`/apps/${data.name}/settings/${label.toLowerCase()}`} variant="outline">
+							<span aria-hidden="true" class={icon} />
+							<span class="max-sm:sr-only">{label}</span>
 						</Button>
-					)}
+					))}
 					<Deploy name={data.name} site={data.site} />
 				</Header>
 				{note && (

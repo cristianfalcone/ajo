@@ -1,18 +1,176 @@
 // @vitest-environment happy-dom
 import { render } from 'ajo'
 import { render as html } from 'ajo/html'
-import { afterEach,beforeEach,expect,test,vi } from 'vitest'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import Screen from '../src/(app)/apps/[name]/settings/secrets/page'
 import type { SecretsData } from '../src/(app)/apps/[name]/settings/secrets/handler'
-const revision='b'.repeat(32);const marker='marker-value-never-render';const view={schema:'ajo.env.view/v1' as const,target:'blog',revision,present:true,names:['APP_SECRET','MAIL_TOKEN'],applied:true,generated:1800000000};const data:SecretsData={target:'blog',available:true,deployed:true,view:{kind:'ok',record:view},locked:[]}
-const mount=(value=data)=>render(<Screen params={{name:'blog'}} loading={false} data={value}/>,document.body)
-const element=<T extends Element>(selector:string)=>{const value=document.querySelector<T>(selector);if(!value)throw new Error(`Missing ${selector}`);return value}
-const button=(text:string)=>{const value=[...document.querySelectorAll('button')].find(item=>item.textContent?.trim()===text);if(!value)throw new Error(`Missing ${text}`);return value}
-beforeEach(()=>{if(!globalThis.MutationObserver)globalThis.MutationObserver=window.MutationObserver;document.body.textContent=''});afterEach(()=>{render(null,document.body);vi.unstubAllGlobals();document.body.textContent=''})
-test('SSR contains names and opaque revision state but no values, APP_URL field, or raw detail',()=>{const output=html(<Screen params={{name:'blog'}} loading={false} data={data}/>);expect(output).toContain('APP_SECRET');expect(output).toContain('MAIL_TOKEN');expect(output).not.toContain(marker);expect(output).not.toContain('name="APP_URL"');expect(output).toContain('primary URL is configured during deployment');expect(output.match(/type="password"/g)?.length).toBe(3);expect(html(<Screen params={{}} loading={false}/>)).toContain('aria-busy="true"')})
-test('a protected name renders read-only, with no replacement or removal',()=>{const output=html(<Screen params={{}} loading={false} data={{...data,view:{kind:'ok',record:{...view,names:['APP_URL','APP_SECRET']}},locked:['APP_URL']}}/>);expect(output).toContain('value="APP_URL"');expect(output).toContain('Set by the platform during deployment.');expect(output).not.toContain('Replacement for APP_URL');expect(output).toContain('Replacement for APP_SECRET');expect(output.match(/type="checkbox"/g)?.length).toBe(1)})
-test('unverified and invalid states disable mutation with truthful fixed copy',()=>{const unverified:SecretsData={...data,view:{kind:'ok',record:{...view,applied:false}}};expect(html(<Screen params={{}} loading={false} data={unverified}/>)).toContain('not verified as applied');const invalid:SecretsData={...data,view:{kind:'invalid'}};const output=html(<Screen params={{}} loading={false} data={invalid}/>);expect(output).toContain('Configuration unavailable');expect(output).not.toContain(marker)})
-test('result states use fixed copy and never reflect an invalid or unknown detail',()=>{const attempt='a'.repeat(32);const failed:SecretsData={...data,attempt,result:{kind:'ok',record:{id:attempt,kind:'config',target:'blog',state:'failed',detail:'rollback_failed',generated:1800000001}}};expect(html(<Screen params={{}} loading={false} data={failed}/>)).toContain('Application did not complete');expect(html(<Screen params={{}} loading={false} data={{...data,attempt,result:{kind:'invalid'}}}/>)).toContain('could not be verified')})
-test('submit clears password fields before awaiting and sends only current changes',async()=>{let release:()=>void=()=>{};const pending=new Promise<void>(resolve=>release=resolve);const fetch=vi.fn(async()=>{await pending;return new Response('{}',{headers:{'Content-Type':'application/json'}})});vi.stubGlobal('fetch',fetch);vi.stubGlobal('crypto',{getRandomValues:(bytes:Uint8Array)=>{bytes.fill(10);return bytes}});mount();const replacement=element<HTMLInputElement>('[aria-label="Replacement for MAIL_TOKEN"]');const addName=element<HTMLInputElement>('[aria-label="New secret name"]');const addValue=element<HTMLInputElement>('[aria-label="New secret value"]');replacement.value=marker;addName.value='NEW_TOKEN';addName.dispatchEvent(new Event('input',{bubbles:true}));addValue.value='new-private-marker';button('Apply configuration').click();expect(replacement.value).toBe('');expect(addValue.value).toBe('');release();await vi.waitFor(()=>expect(fetch).toHaveBeenCalledOnce());const body=JSON.parse(String(((fetch.mock.calls as unknown as [string,RequestInit][])[0]![1]).body));expect(body.id).toBe('0a'.repeat(16));expect(body.revision).toBe(revision);expect(body.set).toEqual([{name:'MAIL_TOKEN',value:marker},{name:'NEW_TOKEN',value:'new-private-marker'}]);expect(JSON.stringify(body)).not.toContain('APP_SECRET')})
-test('empty replacements preserve and removal is explicit',async()=>{const fetch=vi.fn(async()=>new Response('{}',{headers:{'Content-Type':'application/json'}}));vi.stubGlobal('fetch',fetch);mount();const remove=element<HTMLInputElement>('input[type="checkbox"]');remove.checked=true;remove.dispatchEvent(new Event('change',{bubbles:true}));button('Apply configuration').click();await vi.waitFor(()=>expect(fetch).toHaveBeenCalledOnce());const body=JSON.parse(String(((fetch.mock.calls as unknown as [string,RequestInit][])[0]![1]).body));expect(body.set).toEqual([]);expect(body.remove).toEqual(['APP_SECRET'])})
-test('an App not deployed yet takes secrets without a view, sending no revision, and says who reads them',async()=>{const fresh:SecretsData={...data,deployed:false,view:{kind:'missing'}};const output=html(<Screen params={{}} loading={false} data={fresh}/>);expect(output).toContain('Not deployed yet');expect(output).not.toContain('Configuration unavailable');expect(output).not.toMatch(/\sdisabled(="")?[\s>]/);expect(html(<Screen params={{}} loading={false} data={data}/>)).not.toContain('Not deployed yet');const attempt='a'.repeat(32);const stored={attempt,result:{kind:'ok' as const,record:{id:attempt,kind:'config' as const,target:'blog',state:'succeeded' as const,detail:'ready',generated:1800000001}}};expect(html(<Screen params={{}} loading={false} data={{...fresh,...stored}}/>)).toContain('stored this configuration for the App’s first deployment');const unknown=html(<Screen params={{}} loading={false} data={{...data,deployed:undefined,...stored}}/>);expect(unknown).not.toContain('Not deployed yet');expect(unknown).not.toContain('first deployment');const fetch=vi.fn(async()=>new Response('{}',{headers:{'Content-Type':'application/json'}}));vi.stubGlobal('fetch',fetch);mount(fresh);const addName=element<HTMLInputElement>('[aria-label="New secret name"]');const addValue=element<HTMLInputElement>('[aria-label="New secret value"]');addName.value='MAIL_URL';addName.dispatchEvent(new Event('input',{bubbles:true}));addValue.value=marker;button('Apply configuration').click();await vi.waitFor(()=>expect(fetch).toHaveBeenCalledOnce());const body=JSON.parse(String(((fetch.mock.calls as unknown as [string,RequestInit][])[0]![1]).body));expect(body.revision).toBe('');expect(body.set).toEqual([{name:'MAIL_URL',value:marker}])})
+
+const revision = 'b'.repeat(32)
+const marker = 'marker-value-never-render'
+const view = { schema: 'ajo.env.view/v1' as const, target: 'blog', revision, present: true, names: ['APP_SECRET', 'MAIL_TOKEN'], applied: true, generated: 1800000000 }
+const data: SecretsData = { target: 'blog', available: true, deployed: true, view: { kind: 'ok', record: view }, locked: [] }
+
+const mount = (value = data) => render(<Screen params={{ name: 'blog' }} loading={false} data={value} />, document.body)
+const ssr = (value?: SecretsData) => html(<Screen params={{ name: 'blog' }} loading={false} data={value} />)
+const element = <T extends Element>(selector: string) => {
+	const found = document.querySelector<T>(selector)
+	if (!found) throw new Error(`Missing ${selector}`)
+	return found
+}
+const button = (text: string) => {
+	const found = [...document.querySelectorAll('button')].find(item => item.textContent?.trim() === text)
+	if (!found) throw new Error(`Missing ${text}`)
+	return found
+}
+const settle = () => new Promise(resolve => setTimeout(resolve, 0))
+const fetcher = (answer: () => Promise<Response> | Response = () => new Response('{}', { headers: { 'Content-Type': 'application/json' } })) => {
+	const fetch = vi.fn(async () => answer())
+	vi.stubGlobal('fetch', fetch)
+	return fetch
+}
+const posted = (fetch: ReturnType<typeof fetcher>) => JSON.parse(String((fetch.mock.calls as unknown as [string, RequestInit][])[0]![1].body))
+const submit = () => element<HTMLFormElement>('dialog form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+
+beforeEach(() => {
+	if (!globalThis.MutationObserver) globalThis.MutationObserver = window.MutationObserver
+	document.body.textContent = ''
+})
+afterEach(() => {
+	render(null, document.body)
+	vi.unstubAllGlobals()
+	document.body.textContent = ''
+})
+
+test('SSR lists names with masked values and holds no value field until a change opens one', () => {
+	const output = ssr(data)
+	expect(output).toContain('APP_SECRET')
+	expect(output).toContain('MAIL_TOKEN')
+	expect(output).toContain('••••••••')
+	expect(output).not.toContain(marker)
+	expect(output).not.toContain('type="password"')
+	expect(output).not.toContain('APP_URL')
+	expect(output).toContain('primary URL is configured during deployment')
+	expect(ssr()).toContain('aria-busy="true"')
+})
+
+test('a protected name renders read-only, with no change or removal', () => {
+	const output = ssr({ ...data, view: { kind: 'ok', record: { ...view, names: ['APP_URL', 'APP_SECRET'] } }, locked: ['APP_URL'] })
+	expect(output).toContain('APP_URL')
+	expect(output).toContain('Set by the platform')
+	expect(output).not.toMatch(/Change<span[^>]*> APP_URL/)
+	expect(output).not.toMatch(/Remove<span[^>]*> APP_URL/)
+	expect(output).toMatch(/Change<span[^>]*> APP_SECRET/)
+})
+
+test('unverified and invalid states disable mutation with truthful fixed copy', () => {
+	const unverified = ssr({ ...data, view: { kind: 'ok', record: { ...view, applied: false } } })
+	expect(unverified).toContain('not verified as applied')
+	expect(unverified).toMatch(/<button[^>]*disabled[^>]*>(?:(?!<\/button>).)*Add secret/)
+	const invalid = ssr({ ...data, view: { kind: 'invalid' } })
+	expect(invalid).toContain('Configuration unavailable')
+	expect(invalid).not.toContain(marker)
+})
+
+test('result states use fixed copy and never reflect an invalid or unknown detail', () => {
+	const attempt = 'a'.repeat(32)
+	const failed = ssr({ ...data, attempt, result: { kind: 'ok', record: { id: attempt, kind: 'config', target: 'blog', state: 'failed', detail: 'rollback_failed', generated: 1800000001 } } })
+	expect(failed).toContain('Application did not complete')
+	expect(failed).not.toContain('rollback_failed')
+	expect(ssr({ ...data, attempt, result: { kind: 'invalid' } })).toContain('could not be verified')
+})
+
+test('Change opens an empty field, clears it before the request resolves and sends only that change', async () => {
+	let release: () => void = () => {}
+	const pending = new Promise<void>(resolve => release = resolve)
+	const fetch = fetcher(async () => {
+		await pending
+		return new Response('{}', { headers: { 'Content-Type': 'application/json' } })
+	})
+	vi.stubGlobal('crypto', { getRandomValues: (bytes: Uint8Array) => bytes.fill(10) })
+	mount()
+	button('Change MAIL_TOKEN').click()
+	await settle()
+	const field = element<HTMLInputElement>('dialog input[type="password"]')
+	// Never pre-filled: no value, no value attribute, and a fresh field on every open.
+	expect(field.value).toBe('')
+	expect(field.hasAttribute('value')).toBe(false)
+	expect(field.getAttribute('autocomplete')).toBe('new-password')
+	field.value = marker
+	submit()
+	expect(field.value).toBe('')
+	expect(document.querySelector('dialog input[type="password"]')).toBeNull()
+	expect(document.body.innerHTML).not.toContain(marker)
+	release()
+	await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce())
+	const body = posted(fetch)
+	expect(body.id).toBe('0a'.repeat(16))
+	expect(body.revision).toBe(revision)
+	expect(body.set).toEqual([{ name: 'MAIL_TOKEN', value: marker }])
+	expect(body.remove).toEqual([])
+
+	await vi.waitFor(() => expect(button('Change MAIL_TOKEN').disabled).toBe(false))
+	button('Change MAIL_TOKEN').click()
+	await settle()
+	expect(element<HTMLInputElement>('dialog input[type="password"]').value).toBe('')
+})
+
+test('an empty value or a malformed name is refused in the dialog and sends nothing', async () => {
+	const fetch = fetcher()
+	mount()
+	button('Change MAIL_TOKEN').click()
+	await settle()
+	submit()
+	await settle()
+	expect(document.body.textContent).toContain('Enter the new value.')
+	button('Cancel').click()
+	await settle()
+	button('Add secret').click()
+	await settle()
+	const name = element<HTMLInputElement>('dialog input[autocomplete="off"]')
+	name.value = 'mail-token'
+	element<HTMLInputElement>('dialog input[type="password"]').value = marker
+	submit()
+	await settle()
+	expect(document.body.textContent).toContain('Use capital letters, digits and underscores')
+	expect(fetch).not.toHaveBeenCalled()
+})
+
+test('removal is explicit and names only the chosen secret', async () => {
+	const fetch = fetcher()
+	mount()
+	button('Remove APP_SECRET').click()
+	await settle()
+	expect(document.body.textContent).toContain('can invalidate prior signed links')
+	button('Remove secret').click()
+	await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce())
+	const body = posted(fetch)
+	expect(body.set).toEqual([])
+	expect(body.remove).toEqual(['APP_SECRET'])
+})
+
+test('an App not deployed yet takes secrets without a view, sending no revision, and says who reads them', async () => {
+	const fresh: SecretsData = { ...data, deployed: false, view: { kind: 'missing' } }
+	const output = ssr(fresh)
+	expect(output).toContain('Not deployed yet')
+	expect(output).not.toContain('Configuration unavailable')
+	expect(output).not.toMatch(/\sdisabled(="")?[\s>]/)
+	expect(ssr(data)).not.toContain('Not deployed yet')
+	const attempt = 'a'.repeat(32)
+	const stored = { attempt, result: { kind: 'ok' as const, record: { id: attempt, kind: 'config' as const, target: 'blog', state: 'succeeded' as const, detail: 'ready', generated: 1800000001 } } }
+	expect(ssr({ ...fresh, ...stored })).toContain('stored this configuration for the App’s first deployment')
+	const unknown = ssr({ ...data, deployed: undefined, ...stored })
+	expect(unknown).not.toContain('Not deployed yet')
+	expect(unknown).not.toContain('first deployment')
+
+	const fetch = fetcher()
+	mount(fresh)
+	button('Add secret').click()
+	await settle()
+	element<HTMLInputElement>('dialog input[autocomplete="off"]').value = 'MAIL_URL'
+	element<HTMLInputElement>('dialog input[type="password"]').value = marker
+	submit()
+	await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce())
+	const body = posted(fetch)
+	expect(body.revision).toBe('')
+	expect(body.set).toEqual([{ name: 'MAIL_URL', value: marker }])
+})
