@@ -682,7 +682,7 @@ packages:
       vite: ^8.3.1
 
   ajo-ui-playa@file:.tarballs/ajo-ui-playa-0.3.0.tgz:
-    resolution: {integrity: sha512-jnC5QO5OT0fBQhIH+4TeHzTi/0eJNZxpAW0yU/ZbvsfPl27EsATEuzxWDBg+IuLw0oURf39mwxRLimqG9vzNSQ==, tarball: file:.tarballs/ajo-ui-playa-0.3.0.tgz}
+    resolution: {integrity: sha512-xKLIimRvTz5QFWzX1dPbNuodq3xEv7FVMgCDSZYow4/4LOhtstTfajt/Q5VyIRdJP5milPDCwYi1S60JhmDJfA==, tarball: file:.tarballs/ajo-ui-playa-0.3.0.tgz}
     version: 0.3.0
     engines: {node: '>=22.18.0'}
     peerDependencies:
