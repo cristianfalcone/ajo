@@ -40,6 +40,12 @@ raw, gzip and Brotli. Chunk hashes and the order of the theme variables change
 between builds, so it measures them normalized: two builds of the same code
 print the same figures.
 
+[../visual/linux-chromium/](../visual/linux-chromium/) keeps a reviewed run's
+captures as the admin's references, one per page state in `light/`, `dark/` and
+`mobile/`, named as in `captures/` without the number. They are reviewed by eye
+against a new run and are not a gate: captures depend on the machine's fonts and
+browser, and the fixture's figures and times change between runs.
+
 ## What it runs against
 
 [host.ts](host.ts) creates a fixture host under the output directory, the `/ajo`
