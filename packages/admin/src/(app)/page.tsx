@@ -281,7 +281,9 @@ const Alerts: Stateful<{ view?: Data['alerts']; operable?: boolean; ops?: Data['
 					Issues that may need your attention.
 				</CardDescription>
 			</CardHeader>
-			<CardContent class="flex flex-col gap-3">
+			{/* Playa's Card takes the outline off a table inside it, focus ring
+			    included; the named alerts table is a keyboard stop and keeps it. */}
+			<CardContent class="flex flex-col gap-3 [&_[data-slot=table-container]:focus-visible]:outline-solid">
 				{/* The channel is the operator's: a scoped viewer's payload
 				    carries none, and their card holds only their incidents. */}
 				{view.channel !== undefined && (
