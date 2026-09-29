@@ -322,7 +322,8 @@ describe('environments on the App page', () => {
 		expect(html).not.toContain('>Environments<')
 		expect(html).toContain('An environment of')
 		expect(html).toContain('"/apps/demo"')
-		expect(html).toMatch(/<h1[^>]*>staging\.demo<\/h1>/)
+		// The title breaks anywhere, so a long App name never widens the page.
+		expect(html).toMatch(/<h1[^>]*><span class="break-all">staging\.demo<\/span><\/h1>/)
 	})
 })
 
@@ -409,9 +410,9 @@ describe('the interactive screen', () => {
 	})
 })
 
-// The versions the host keeps and activation. The host accepts activation for
-// a stopped App only, and a version older than the newest asks first: the
-// App's data and migrations stay as the newest version left them.
+// The versions the host keeps and activation. The host activates a version of
+// an App running or stopped, and a version older than the newest asks first:
+// the App's data and migrations stay as the newest version left them.
 describe('versions and activation', () => {
 	const RUNNING = 'app\tdemo\tlocalhost/demo:v30\trunning\t2026-08-02 12:00:00 +0000 UTC\tUp 2 hours\t51200\t9000'
 	const EXITED = 'app\tdemo\tlocalhost/demo:v20\texited\t2026-08-02 12:00:00 +0000 UTC\tExited (0)\t-\t9000'
@@ -432,14 +433,23 @@ describe('versions and activation', () => {
 		vi.unstubAllGlobals()
 	})
 
-	test('newest first, the running one marked, no activation while the App runs', () => {
+	test('newest first, the running one marked, and activation while the App runs', async () => {
+		vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ id: 'activation' }), { headers: { 'Content-Type': 'application/json' } })))
 		draw(RUNNING)
 		find('Versions')!.click()
 		const rows = [...document.querySelectorAll('tbody tr')].map(row => row.querySelector('bdi')?.textContent)
 		expect(rows).toEqual(['v30', 'v20', 'v10'])
 		expect(document.querySelector('tbody tr')!.textContent).toContain('Newest')
-		expect(document.body.textContent).toContain('To activate another version, stop demo first.')
-		expect(find('Activate v20')).toBeUndefined()
+		// The version it runs has nothing to activate; the older ones ask first,
+		// with no Stop before them.
+		expect(find('Activate v30')).toBeUndefined()
+		const older = [...document.querySelectorAll<HTMLButtonElement>('[data-slot="alert-dialog-trigger"]')]
+		expect(older.map(trigger => trigger.textContent)).toEqual(['Activate v20', 'Activate v10'])
+		older[0]!.click()
+		await vi.waitFor(() => expect(document.querySelector('[role="alertdialog"]')!.hasAttribute('open')).toBe(true))
+		expect(document.querySelector('[role="alertdialog"]')!.textContent).toContain('the host starts v30 again')
+		document.querySelector<HTMLButtonElement>('[role="alertdialog"] [data-slot="alert-dialog-action"]')!.click()
+		await vi.waitFor(() => expect(sent()).toEqual([{ verb: 'activate', app: 'demo', arg: 'v20' }]))
 	})
 
 	test('a stopped App activates the newest at once and an older one after its confirmation', async () => {

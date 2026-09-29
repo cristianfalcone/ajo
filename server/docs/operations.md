@@ -300,8 +300,9 @@ inconsistent journal stops further work. Do not edit deployment journals by hand
 
 Starting or restarting resumes the App's prepared launcher; neither checks
 custom domains, because Host admission belongs to the runtime. Activating a
-stored version of a stopped App is a journaled deployment: it first settles
-pending domain work, passes the same readiness and configuration checks as a
+stored version of an App, running or stopped, is a journaled deployment: it
+first settles pending domain work, replaces the container only after the
+replacing checkpoint, passes the same readiness and configuration checks as a
 deployment, records the applied revision, and a failure restores the previous
 immutable image with that container's own operations capability. The host
 refuses to activate an App that holds the operations or backup capability;

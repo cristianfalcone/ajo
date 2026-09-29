@@ -420,13 +420,12 @@ if [ "$mode" = config ] && [ "$exists" -eq 1 ]; then
 	stored=yes; port=
 elif [ "$mode" = config ] || [ "$mode" = activate ]; then
 	[ "$exists" -eq 0 ] || refuse target_missing
-	running=$(podman inspect --format '{{.State.Running}}' "$app" 9>&-) || refuse container_unreadable
-	# Activation keeps the lifecycle verbs' explicit stop-first contract.
-	case $mode:$running in
-		config:true | activate:false) ;;
-		config:*) refuse target_stopped ;;
-		*) refuse target_running ;;
-	esac
+	# A configuration applies to a running App; an activation replaces the
+	# App, running or stopped, as a deployment does.
+	if [ "$mode" = config ]; then
+		running=$(podman inspect --format '{{.State.Running}}' "$app" 9>&-) || refuse container_unreadable
+		[ "$running" = true ] || refuse target_stopped
+	fi
 	port=$(port_of "$app") || refuse port_unavailable
 else port=$("$lib/port" claim "$app" 9>&-) || refuse port_unavailable; fi
 [ -n "$stored" ] || port_valid "$port" || refuse port_invalid

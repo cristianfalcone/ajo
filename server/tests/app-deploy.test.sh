@@ -981,8 +981,9 @@ for capability in plain ops; do
 	jq -e --arg ops "$previous_ops" '.previous_ops == $ops' "$journal" >/dev/null || fail 'recovery rewrote the journaled capability'
 done
 
-# Activation replaces a stopped App with a stored version of itself through
-# the same journal, verified launch and rollback, and never with a capability.
+# Activation replaces an App, running or stopped, with a stored version of
+# itself through the same journal, verified launch and rollback, and never
+# with a capability.
 activation() { existing; : > "$world/stopped"; : > "$world/version-exists"; }
 new_case activate
 activation
@@ -1009,12 +1010,24 @@ for protected_mount in /var/lib/ajo-ops/requests /var/lib/ajo-bkp; do
 	state_is refused target_protected
 	no_replace
 done
+# A running App is replaced only after the replacing checkpoint, as a deploy
+# replaces it, and a failed candidate brings its previous image back.
 new_case activate_running
 activation; rm "$world/stopped"
 invoke activate "$ID" demo v100
-failure 'running App activation accepted'
-state_is refused target_running
-no_replace
+success 'running App activation failed'
+state_is succeeded ready
+grep -qx 'podman rm -f demo' "$world/calls" || fail 'running App was not replaced'
+grep -qx 'app-launch demo localhost/demo:v100' "$world/calls" || fail 'running App did not launch the stored version'
+[ "$(cat "$world/container")" = "$NEW" ] || fail 'running App does not run the activated version'
+new_case activate_running_rollback
+activation; rm "$world/stopped"; : > "$world/not-ready"
+invoke activate "$ID" demo v100
+failure 'unready activation of a running App succeeded'
+state_is failed previous_restored
+grep -qx "app-launch demo $OLD" "$world/calls" || fail 'running App activation did not restore the immutable previous image'
+[ "$(cat "$world/container")" = "$OLD" ] || fail 'running App does not run its previous image after rollback'
+[ "$(cat "$world/environment")" = before ] || fail 'running App rollback kept the candidate environment'
 new_case activate_unknown
 existing; : > "$world/stopped"
 invoke activate "$ID" demo v100

@@ -31,11 +31,11 @@ const MINTED = /^v[1-9][0-9]*$/
 
 const number = (tag: string) => MINTED.test(tag) ? Number(tag.slice(1)) : 0
 
-/** The Versions tab. Activation is offered while the App is stopped, the only state the host accepts it in. */
-export const Versions = ({ data, running, busy, run }: {
+/** The Versions tab. Every stored version but the one the App is on can be activated, running or stopped. */
+export const Versions = ({ data, row, busy, run }: {
 	data: Detail
 	/** The App's inventory row, when the host lists it. */
-	running?: { state: string; image: string }
+	row?: { state: string; image: string }
 	busy: boolean
 	run: (verb: string, app: string, arg?: string) => void
 }) => {
@@ -47,15 +47,12 @@ export const Versions = ({ data, running, busy, run }: {
 		.filter(image => image.repository === `localhost/${data.name}`)
 		.sort((first, second) => number(second.tag) - number(first.tag) || (second.created < first.created ? -1 : 1))
 	const newest = mine.find(image => MINTED.test(image.tag))?.tag
-	const current = mine.find(image => running?.image === `${image.repository}:${image.tag}`)?.tag
-	const switchable = data.operable && running !== undefined && running.state !== 'running'
+	const current = mine.find(image => row?.image === `${image.repository}:${image.tag}`)?.tag
+	const switchable = data.operable && row !== undefined
 	const orphans = data.images.record.dangling.length
 
 	return (
 		<div class="flex flex-col gap-4">
-			{data.operable && running?.state === 'running' && (
-				<TypographyMuted>To activate another version, stop {data.name} first.</TypographyMuted>
-			)}
 			{mine.length === 0 ? (
 				<TypographyMuted>
 					No version of {data.name} is on this host. If it runs anyway, its image was renamed or removed after it started.
@@ -81,11 +78,11 @@ export const Versions = ({ data, running, busy, run }: {
 										{image.tag === newest && <Chip variant="outline">Newest</Chip>}
 									</span>
 									<span class="block text-muted-foreground sm:hidden">{created(image.created)}, {image.size}</span>
-									{image.tag === current && <span class="block sm:hidden"><Status state={running!.state} /></span>}
+									{image.tag === current && <span class="block sm:hidden"><Status state={row!.state} /></span>}
 								</TableCell>
 								<TableCell class="text-muted-foreground max-sm:hidden">{created(image.created)}</TableCell>
 								<TableCell class="text-end tabular-nums max-sm:hidden">{image.size}</TableCell>
-								<TableCell class="max-sm:hidden">{image.tag === current ? <Status state={running!.state} /> : <span class="text-muted-foreground">On host</span>}</TableCell>
+								<TableCell class="max-sm:hidden">{image.tag === current ? <Status state={row!.state} /> : <span class="text-muted-foreground">On host</span>}</TableCell>
 								{switchable && (
 									<TableCell class="text-end">
 										{image.tag === current ? null : MINTED.test(image.tag) ? (
@@ -101,7 +98,7 @@ export const Versions = ({ data, running, busy, run }: {
 				</Table>
 			)}
 			<TypographyMuted>
-				The host keeps the newest three versions of every App. Activating one replaces the container; if the version does not answer, the host starts the one it replaced again.
+				The host keeps the newest three versions of every App. Activating one replaces the container, so a running App is briefly down; if the version does not answer, the host starts the one it replaced again.
 			</TypographyMuted>
 			{orphans > 0 && (
 				<TypographyMuted>
@@ -135,7 +132,7 @@ const Activate = ({ name, image, current, older, busy, run }: {
 				<AlertDialogHeader>
 					<AlertDialogTitle>Activate <bdi class="font-mono">{image.tag}</bdi>?</AlertDialogTitle>
 					<AlertDialogDescription>
-						{name} starts on this older version. Its data and database migrations stay as the newest version left them, so {image.tag} must be able to read them.
+						{name} runs this older version from now on. Its data and database migrations stay as the newest version left them, so {image.tag} must be able to read them.
 						{current && ` If it does not answer, the host starts ${current} again.`}
 					</AlertDialogDescription>
 				</AlertDialogHeader>

@@ -372,13 +372,9 @@ const TASKS: Task[] = [
 			await run.click(page.getByRole('link', { name: 'notes', exact: true }))
 			await page.getByRole('button', { name: 'Deploy', exact: true }).waitFor()
 			run.notes.push('deploying a new version is `pnpm kit deploy` from the App\'s checkout, outside the admin: the page\'s Deploy dialog shows the command to copy (not counted), and a first deploy still needs the plugin\'s README; activation is measured')
+			// The host replaces a running App as a deploy does: no Stop comes first.
+			const running = await page.locator('main header').getByText(/^Up /).count() > 0
 			await run.click(page.getByRole('tab', { name: 'Versions' }))
-			// The host activates only a stopped App: while it runs, the tab says to stop it first.
-			if (!await page.getByRole('button', { name: /^Activate v/ }).count()) {
-				run.notes.push('the host activates only a stopped App, so Stop comes first')
-				await run.click(page.getByRole('button', { name: 'Stop', exact: true }))
-				await see(page, 'Stopped notes')
-			}
 			// A version older than the newest, which asks before it activates. The
 			// match is case-sensitive: the confirmation's text says "newest" too.
 			const row = page.getByRole('row').filter({ has: page.getByRole('button', { name: /^Activate v/ }) }).filter({ hasNotText: /Newest/ }).last()
@@ -386,7 +382,7 @@ const TASKS: Task[] = [
 			await run.click(row.getByRole('button', { name: /^Activate v/ }))
 			await run.click(page.getByRole('alertdialog').getByRole('button', { name: `Activate ${tag}`, exact: true }))
 			await see(page, `Activated ${tag}`)
-			run.notes.push(`activated ${tag}, older than the newest, through its confirmation; the App starts on it`)
+			run.notes.push(`activated ${tag}, older than the newest, through its confirmation ${running ? 'while the App runs, with no Stop first' : 'while the App is stopped'}; the App runs it`)
 		},
 	},
 	{

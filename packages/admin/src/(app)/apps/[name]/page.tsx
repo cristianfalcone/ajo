@@ -405,7 +405,7 @@ const Screen: Stateful<{ data: Detail }, 'main'> = function* (args) {
 						<TabsTrigger value="data">Data</TabsTrigger>
 					</TabsList>
 					<TabsContent value="overview"><Overview data={data} /></TabsContent>
-					<TabsContent value="versions"><Versions data={data} running={row} busy={busy} run={run} /></TabsContent>
+					<TabsContent value="versions"><Versions data={data} row={row} busy={busy} run={run} /></TabsContent>
 					<TabsContent value="logs"><Logs name={data.name} log={data.log} /></TabsContent>
 					{grouped && <TabsContent value="environments"><Environments data={data} busy={busy} run={run} remove={askRemove} /></TabsContent>}
 					<TabsContent value="data"><Data data={data} /></TabsContent>

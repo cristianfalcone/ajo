@@ -125,7 +125,6 @@ export const world = (root: string) => {
 		if (verb === 'update') return answer('succeeded', 'no_findings')
 		if (!app) return answer('refused', 'target_missing')
 		if (verb === 'activate') {
-			if (app.state === 'running') return answer('refused', 'target_running')
 			if (!VERSIONS[name]?.includes(arg ?? '')) return answer('refused', 'image_unknown')
 			app.image = `localhost/${name}:${arg}`
 		}
