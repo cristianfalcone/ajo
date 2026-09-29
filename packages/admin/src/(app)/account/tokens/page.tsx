@@ -5,12 +5,19 @@ import type { Stateful } from 'ajo'
 import type { PageArgs } from 'ajo-kit'
 import { action } from 'ajo-kit/client'
 import { Button } from 'ajo-ui-playa/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from 'ajo-ui-playa/card'
+import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel, FieldRow } from 'ajo-ui-playa/field'
 import { Input } from 'ajo-ui-playa/input'
 import { Skeleton } from 'ajo-ui-playa/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from 'ajo-ui-playa/table'
-import { OneTimeSecret } from '../../../parts'
+import { TypographyMuted } from 'ajo-ui-playa/typography'
+import { OneTimeSecret, Page, Section } from '../../../parts'
 import type { Data } from './handler'
+
+const TITLE = 'Access tokens'
+const LEAD = 'A token lets a script, such as kit deploy in CI, deploy one App as you.'
+
+/** The date of an ISO timestamp, with the whole instant kept for machines. */
+const day = (iso: string) => <time datetime={iso}>{iso.slice(0, 10)}</time>
 
 const Tokens: Stateful<PageArgs<Data>> = function* (args) {
 	const create = action<{ token: string }>('create')
@@ -19,95 +26,92 @@ const Tokens: Stateful<PageArgs<Data>> = function* (args) {
 	for (args of this) {
 		if (!args.data) {
 			yield (
-				<section class="flex flex-col gap-6" aria-busy="true">
-					<Skeleton class="h-56" />
-				</section>
+				<Page title={TITLE} lead={LEAD} busy>
+					<Skeleton class="h-44 max-w-160" />
+					<Skeleton class="h-40" />
+				</Page>
 			)
 			continue
 		}
 
+		const token = create.data?.token
+
 		yield (
-			<section class="flex flex-col gap-6">
-				<Card size="sm">
-					<CardHeader>
-						<CardTitle>New deployment token</CardTitle>
-						<CardDescription>
-							Deploy to one App, including production, staging and previews. Expires in 90 days.
-							Your current App permissions are checked each time the token is used.
-						</CardDescription>
-					</CardHeader>
-					<CardContent>
-						<form set:onsubmit={create.submit} class="flex flex-wrap items-end gap-4">
-							<label class="grid min-w-44 flex-1 gap-1.5 text-sm font-medium" for="token-name">
-								Name
-								<Input id="token-name" name="name" required maxlength={64}
-									autocomplete="off" placeholder="CI deployment" disabled={create.loading} />
-							</label>
-							<label class="grid min-w-44 flex-1 gap-1.5 text-sm font-medium" for="token-app">
-								App
-								<Input id="token-app" name="app" required maxlength={32}
-									list="token-apps" autocomplete="off" placeholder="blog" disabled={create.loading} />
-								<datalist id="token-apps">
-									{args.data.apps.map(app => <option key={app} value={app} />)}
-								</datalist>
-								<span class="text-xs font-normal text-muted-foreground">Use the App name without an environment prefix.</span>
-							</label>
-							<Button type="submit" size="sm" disabled={create.loading || !!create.data?.token}>
-								{create.loading ? 'Creating…' : 'Create token'}
-							</Button>
-						</form>
-						{create.error && <p class="mt-3 text-sm text-danger" role="alert">{create.error.message}</p>}
-					</CardContent>
-				</Card>
+			<Page title={TITLE} lead={LEAD}>
+				<Section title="Create token" lead="It deploys one App, production, staging and previews alike, for 90 days. Your access to the App is checked each time it is used." class="max-w-160">
+					<form set:onsubmit={create.submit} class="flex flex-col gap-4">
+						<FieldGroup>
+							<FieldRow>
+								<Field name="token-name">
+									<FieldLabel>Name</FieldLabel>
+									<Input name="name" required maxlength={64} autocomplete="off" placeholder="CI deployment" disabled={create.loading} />
+									<FieldDescription>Where it runs, so you can tell it apart.</FieldDescription>
+								</Field>
+								<Field name="token-app" invalid={!!create.error}>
+									<FieldLabel>App</FieldLabel>
+									<Input name="app" required maxlength={32} list="token-apps" autocomplete="off" placeholder="blog" disabled={create.loading} class="font-mono" />
+									<datalist id="token-apps">
+										{args.data.apps.map(app => <option key={app} value={app} />)}
+									</datalist>
+									{create.error
+										? <FieldError>{create.error.message}</FieldError>
+										: <FieldDescription>The App name, without an environment.</FieldDescription>}
+								</Field>
+							</FieldRow>
+						</FieldGroup>
+						<div>
+							<Button type="submit" loading={create.loading} disabled={!!token}>Create token</Button>
+						</div>
+					</form>
 
-				{create.data?.token && (
-					<OneTimeSecret key={create.data.token} title="Token shown once" value={create.data.token} dismiss="Hide token" hide={create.reset}>
-						<span class="block">Copy it now. After hiding it or leaving this page, create a new token if you need another copy.</span>
-					</OneTimeSecret>
-				)}
+					{token && (
+						<div role="group" aria-label="New token" class="flex flex-col gap-3">
+							<OneTimeSecret key={token} value={token} copy="Copy token"
+								warning="Copy this token now. You will not see it again." />
+							<div>
+								<Button type="button" variant="secondary" set:onclick={create.reset}>Done</Button>
+							</div>
+						</div>
+					)}
+				</Section>
 
-				<Card>
-					<CardHeader>
-						<CardTitle>Your tokens</CardTitle>
-						<CardDescription>You can revoke a token even after losing access to its App.</CardDescription>
-					</CardHeader>
-					<CardContent>
-						<Table>
+				<Section title="Your tokens" lead="Revoke a token you no longer use. You can revoke one even after losing access to its App.">
+					{args.data.tokens.length === 0 ? (
+						<TypographyMuted>No tokens yet. Create one above to deploy from a script.</TypographyMuted>
+					) : (
+						<Table aria-label="Your tokens">
 							<TableHeader>
 								<TableRow>
 									<TableHead>Name</TableHead>
-									<TableHead>Scope</TableHead>
+									<TableHead>App</TableHead>
 									<TableHead>Created</TableHead>
 									<TableHead>Expires</TableHead>
 									<TableHead>Last used</TableHead>
-									<TableHead class="text-right">Actions</TableHead>
+									<TableHead><span class="sr-only">Actions</span></TableHead>
 								</TableRow>
 							</TableHeader>
 							<TableBody>
-								{args.data.tokens.map(token => (
-									<TableRow key={token.id}>
-										<TableCell>{token.name}</TableCell>
-										<TableCell class="font-mono text-xs">{token.subject ?? 'Global'}</TableCell>
-										<TableCell class="font-mono text-xs">{token.created}</TableCell>
-										<TableCell class="font-mono text-xs">{token.expiry ?? 'No expiry'}</TableCell>
-										<TableCell class="font-mono text-xs">{token.last ?? 'Never'}</TableCell>
-										<TableCell class="text-right">
-											<Button type="button" size="sm" variant="ghost" class="text-danger" disabled={revoke.loading}
-												aria-label={`Revoke ${token.name}`} set:onclick={() => void revoke.invoke({ id: token.id })}>
+								{args.data.tokens.map(row => (
+									<TableRow key={row.id}>
+										<TableCell class="font-medium">{row.name}</TableCell>
+										<TableCell class="font-mono">{row.subject?.startsWith('app:') ? row.subject.slice(4) : row.subject ?? 'Every App'}</TableCell>
+										<TableCell class="font-mono">{day(row.created)}</TableCell>
+										<TableCell class="font-mono">{row.expiry ? day(row.expiry) : 'Never'}</TableCell>
+										<TableCell class="font-mono">{row.last ? day(row.last) : 'Never'}</TableCell>
+										<TableCell class="text-end">
+											<Button type="button" size="sm" variant="danger-ghost" disabled={revoke.loading}
+												aria-label={`Revoke ${row.name}`} set:onclick={() => void revoke.invoke({ id: row.id })}>
 												Revoke
 											</Button>
 										</TableCell>
 									</TableRow>
 								))}
-								{args.data.tokens.length === 0 && (
-									<TableRow><TableCell colspan={6} class="text-muted-foreground">No tokens yet.</TableCell></TableRow>
-								)}
 							</TableBody>
 						</Table>
-						{revoke.error && <p class="mt-3 text-sm text-danger" role="alert">{revoke.error.message}</p>}
-					</CardContent>
-				</Card>
-			</section>
+					)}
+					{revoke.error && <p class="text-sm text-danger" role="alert">{revoke.error.message}</p>}
+				</Section>
+			</Page>
 		)
 	}
 }

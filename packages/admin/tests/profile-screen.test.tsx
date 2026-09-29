@@ -2,7 +2,6 @@
 import { render } from 'ajo'
 import { render as html } from 'ajo/html'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import Account from '../src/(app)/account/layout'
 import Profile from '../src/(app)/account/profile/page'
 import type { ProfileData } from '../src/(app)/account/profile/handler'
 
@@ -21,25 +20,15 @@ beforeEach(() => {
 })
 afterEach(() => { render(null, document.body); vi.unstubAllGlobals(); document.body.textContent = '' })
 
-test('profile and personal tokens share navigation, title the current section and highlight it', () => {
-	vi.stubGlobal('location', undefined)
-	for (const [path, title] of [['/account/profile', 'Profile'], ['/account/tokens', 'Access tokens']]) {
-		const output = html(<Account params={{}} loading={false} data={{ path }}>ACCOUNT-CONTENT</Account>)
-		expect(output.match(/<h1[^>]*>([^<]*)<\/h1>/g)).toEqual([expect.stringContaining(`>${title}</h1>`)])
-		expect(output).toContain('aria-label="Profile sections"')
-		expect(output).toContain('href="/account/profile"')
-		expect(output).toContain('href="/account/tokens"')
-		expect(output).toContain(`href="${path}" aria-current="page"`)
-		expect(output.match(/aria-current="page"/g)).toHaveLength(1)
-		expect(output).toContain('ACCOUNT-CONTENT')
-	}
-})
-
-test('browser navigation highlights its destination before the route payload arrives', () => {
-	vi.stubGlobal('location', { pathname: '/account/tokens' })
-	const output = html(<Account params={{}} loading={false} data={{ path: '/account/profile' }}>TOKENS</Account>)
-	expect(output).toContain('href="/account/tokens" aria-current="page"')
-	expect(output).toMatch(/<h1[^>]*>Access tokens<\/h1>/)
+// One navigation: the sidebar reaches Profile and Access tokens, and each
+// page is its own, with its title as the one h1.
+test('profile is its own page with one h1 and no section tabs', () => {
+	const output = html(<Profile params={{}} loading={false} data={data} />)
+	expect(output.match(/<h1\b/g)).toHaveLength(1)
+	expect(output).toMatch(/<h1[^>]*>Profile<\/h1>/)
+	expect(output).not.toContain('Profile sections')
+	expect(output).not.toContain('href="/account/tokens"')
+	expect(html(<Profile params={{}} loading={false} />).match(/<h1\b/g)).toHaveLength(1)
 })
 
 test('profile displays account identity and editable name without treating absent data as an empty account', () => {
@@ -59,7 +48,7 @@ test('saving a name sends only the name and reports the confirmed response', asy
 	}))
 	vi.stubGlobal('fetch', fetch)
 	mount()
-	element<HTMLInputElement>('#profile-name').value = 'Updated'
+	element<HTMLInputElement>('input[name="name"]').value = 'Updated'
 	submit()
 	await vi.waitFor(() => expect(element<HTMLElement>('[role="status"]').textContent).toBe('Name updated.'))
 	const [url, init] = fetch.mock.calls[0] as unknown as [string, RequestInit]
@@ -69,11 +58,11 @@ test('saving a name sends only the name and reports the confirmed response', asy
 
 test('a live payload preserves the focused name draft', () => {
 	mount()
-	const input = element<HTMLInputElement>('#profile-name')
+	const input = element<HTMLInputElement>('input[name="name"]')
 	input.focus()
 	input.value = 'Unsaved draft'
 	mount({ user: { ...data.user, roles: ['developer'] } })
-	expect(element<HTMLInputElement>('#profile-name')).toBe(input)
+	expect(element<HTMLInputElement>('input[name="name"]')).toBe(input)
 	expect(input.value).toBe('Unsaved draft')
 	expect(document.activeElement).toBe(input)
 	expect(document.body.textContent).toContain('developer')
@@ -84,9 +73,9 @@ test('a refused name change keeps the draft and displays the error without repor
 		status: 400, headers: { 'Content-Type': 'application/json' },
 	})))
 	mount()
-	element<HTMLInputElement>('#profile-name').value = 'Draft'
+	element<HTMLInputElement>('input[name="name"]').value = 'Draft'
 	submit()
 	await vi.waitFor(() => expect(element<HTMLElement>('[role="alert"]').textContent).toBe('Name is too long'))
-	expect(element<HTMLInputElement>('#profile-name').value).toBe('Draft')
+	expect(element<HTMLInputElement>('input[name="name"]').value).toBe('Draft')
 	expect(document.querySelector('[role="status"]')).toBeNull()
 })

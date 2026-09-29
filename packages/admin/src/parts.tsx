@@ -1,7 +1,8 @@
-import type { Stateful, WithChildren } from 'ajo'
+import type { Children, Stateful } from 'ajo'
 import { Alert, AlertDescription, AlertTitle } from 'ajo-ui-playa/alert'
 import { Button } from 'ajo-ui-playa/button'
-import { TypographyInlineCode } from 'ajo-ui-playa/typography'
+import { TypographyH2, TypographyInlineCode, TypographyMuted } from 'ajo-ui-playa/typography'
+import { PageHeader } from './header'
 import type { Projection } from './projection'
 
 /**
@@ -32,46 +33,92 @@ export const NavPills = ({ label, path, items }: {
 }
 
 /**
- * A credential that exists only in an action response: shown once, copied
- * or hidden. Hiding is final; the caller owns the state that held it.
+ * A page of the shell, which owns the sidebar and the bar: its main, the
+ * shared page header (title, a sentence of context, the primary action),
+ * then its sections. `busy` marks the loading frame, which keeps the header.
  */
-export const OneTimeSecret: Stateful<WithChildren<{ title: string; value: string; dismiss: string; hide: () => void }>> = function* (args) {
+export const Page = ({ title, lead, action, busy, children }: {
+	title: string
+	lead?: string
+	action?: Children
+	busy?: boolean
+	children?: Children
+}) => (
+	<main class="mx-auto flex w-full max-w-6xl flex-col gap-6 px-4 py-8 sm:px-8 sm:py-10" aria-busy={busy ? 'true' : undefined}>
+		<PageHeader title={title} lead={lead} action={action} />
+		<div class="flex flex-col gap-8">{children}</div>
+	</main>
+)
+
+/** A page section: its heading, an optional sentence, then its content. */
+export const Section = ({ title, lead, class: classes, children }: {
+	title: string
+	lead?: Children
+	class?: string
+	children?: Children
+}) => (
+	<section class={`flex min-w-0 flex-col gap-4${classes ? ` ${classes}` : ''}`}>
+		<div class="flex flex-col gap-1">
+			<TypographyH2>{title}</TypographyH2>
+			{lead && <TypographyMuted>{lead}</TypographyMuted>}
+		</div>
+		{children}
+	</section>
+)
+
+/**
+ * A credential that exists only in an action response, on the navy carpet
+ * with its copy action. The caller owns the state that holds it and drops
+ * it when the person is done: nothing can show it again. The copy action
+ * takes focus when it appears, described by the caller's `warning` line.
+ */
+export const OneTimeSecret: Stateful<{ value: string; copy: string; warning: string }> = function* (args) {
 	let copied = false
 	let copying = false
 	let problem = ''
+	let focused = false
 
 	const copy = async () => {
 		if (copying) return
-		copying = true
-		problem = ''
-		this.next()
+		this.next(() => {
+			copying = true
+			problem = ''
+		})
 		try {
 			await navigator.clipboard.writeText(args.value)
 			copied = true
 		} catch {
-			problem = 'Copy failed. Select and copy the token below.'
+			problem = 'Copy failed. Select the text above and copy it.'
 		} finally {
-			copying = false
-			this.next()
+			this.next(() => copying = false)
 		}
 	}
 
+	// Once, on the first render in the browser: the value just replaced the
+	// control that asked for it, so focus moves to what comes next.
+	const focus = (button: HTMLButtonElement | null) => {
+		if (!button || focused) return
+		focused = true
+		queueMicrotask(() => button.focus())
+	}
+
 	for (args of this) yield (
-		<Alert variant="warning">
-			<span data-slot="alert-icon" class="i-lucide-key-round" />
-			<AlertTitle>{args.title}</AlertTitle>
-			<AlertDescription>
-				<span class="my-2 block break-all rounded-md bg-background/60 px-3 py-2 font-mono text-xs">{args.value}</span>
-				{args.children}
-				<span class="mt-3 flex flex-wrap items-center gap-3">
-					<Button type="button" size="sm" set:onclick={copy} disabled={copying}>{copied ? 'Copied' : 'Copy token'}</Button>
-					<Button type="button" size="sm" variant="outline" set:onclick={args.hide} disabled={copying}>{args.dismiss}</Button>
-				</span>
-				{problem && <span class="mt-2 block" role="alert">{problem}</span>}
-			</AlertDescription>
-		</Alert>
+		<>
+			<p id="one-time-warning" class="text-sm font-medium">{args.warning}</p>
+			<div class="navy flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg py-2 ps-4 pe-2">
+				<code dir="ltr" class="min-w-0 flex-[1_1_12rem] break-all py-1.5 font-mono text-sm">{args.value}</code>
+				<Button type="button" variant="ghost" size="sm" class="ms-auto" loading={copying} aria-describedby="one-time-warning"
+					ref={focus} set:onclick={copy}>
+					<span aria-hidden="true" class={copied ? 'i-lucide-check' : 'i-lucide-copy'} />
+					{copied ? 'Copied' : args.copy}
+				</Button>
+			</div>
+			{problem && <p class="text-sm text-danger" role="alert">{problem}</p>}
+		</>
 	)
 }
+
+OneTimeSecret.attrs = { class: 'flex flex-col gap-3' }
 
 /**
  * The words for a host projection that is absent, unreadable or degraded,

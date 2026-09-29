@@ -425,15 +425,26 @@ const TASKS: Task[] = [
 		},
 	},
 	{
-		id: 5, title: 'Invite someone', run: async (run, round) => {
+		id: 5, title: 'Invite someone', run: async run => {
 			const { page } = run
 			await run.nav('People')
-			await run.click(page.getByRole('button', { name: 'Create invitation' }))
-			await run.fill(page.getByLabel('Name', { exact: true }), `Ada ${round}`)
-			await run.click(page.locator('form').getByRole('button', { name: 'Create invitation' }))
-			await see(page, 'Invitation token')
-			invitation = await copy(run, page.getByRole('alert').filter({ hasText: 'Invitation token' }))
-			run.notes.push('a developer invitation needs a team (the fixture made team web first, not counted); Copy copies the token, and the claim link is shown as a path, so the full URL is put together by hand')
+			await run.click(page.getByRole('button', { name: 'Invite someone' }))
+			// Every field has a default: a developer on the first team, no name.
+			const dialog = page.getByRole('dialog', { name: 'Invite someone' })
+			await run.click(dialog.getByRole('button', { name: 'Create invitation' }))
+			await see(page, 'Invitation ready')
+			// Copy gives the full claim link: its token is registered before
+			// anything else is written, and the link must be this admin's.
+			const ready = page.getByRole('dialog', { name: 'Invitation ready' })
+			await run.click(ready.getByRole('button', { name: 'Copy link' }))
+			await see(page, 'Copied')
+			const link = new URL(await page.evaluate(() => navigator.clipboard.readText()))
+			const token = link.pathname.slice('/claim/'.length)
+			secrets.add(token)
+			if (link.origin !== origin || !link.pathname.startsWith('/claim/') || !CREDENTIAL.test(token)) throw new Error('Copy link did not copy a claim URL of this admin')
+			await ready.getByText(link.href, { exact: true }).waitFor()
+			invitation = token
+			run.notes.push('the fixture made team web first, not counted; Copy link copies the full claim URL')
 		},
 	},
 	{
@@ -443,8 +454,8 @@ const TASKS: Task[] = [
 			await run.fill(page.getByLabel('Name', { exact: true }), `CI ${round}`)
 			await run.fill(page.getByRole('combobox', { name: /^App/ }), 'notes')
 			await run.click(page.getByRole('button', { name: 'Create token' }))
-			await see(page, 'Token shown once')
-			await copy(run, page.getByRole('alert').filter({ hasText: 'Token shown once' }))
+			await see(page, 'You will not see it again')
+			await copy(run, page.getByRole('group', { name: 'New token' }))
 			run.notes.push('using the token (`kit deploy` with it) is documented outside the admin')
 		},
 	},

@@ -68,9 +68,9 @@ test('editable settings precede closed technical details without placeholder fea
 	expect(html).not.toContain('not projected')
 	expect(html.indexOf('Email notifications')).toBeLessThan(html.indexOf('<details'))
 	expect(html).not.toMatch(/<details[^>]*\sopen(?:[\s=>])/)
-	expect(html).toContain('>env<')
-	expect(html).toContain('>default<')
-	expect(html).toContain('>absent<')
+	expect(html).toContain('>Set<')
+	expect(html).toContain('>Default<')
+	expect(html).toContain('>Absent<')
 	// The design mock's fantasy values are the regression this test names.
 	expect(html).not.toContain('alpine-ajo')
 	expect(html).not.toContain('let’s encrypt')
@@ -93,7 +93,7 @@ test('the mail card renders the form, and the probe promises a real mail', async
 	expect(html).toContain('Send a test mail')
 	expect(html).toContain('Sender')
 	expect(html).toContain('Recipient')
-	expect(html).toContain('Leave the API key blank')
+	expect(html).toContain('Your Resend API key')
 })
 
 // seal() treats a string sender as a bare address, so a display name would

@@ -39,7 +39,7 @@ const present = (path: string) => {
 }
 
 export async function head(): Promise<Head> {
-	return { title: 'Configuration' }
+	return { title: 'Server settings' }
 }
 
 export async function page(req: Request) {
@@ -82,7 +82,7 @@ export const actions = {
 	probe: async () => {
 		const outcome = await mailer.post(
 			'[ajo] test: the mail channel works',
-			'Sent from the Configuration screen. If you are reading this, alerts can reach you.',
+			'Sent from the Server settings page. If you are reading this, alerts can reach you.',
 		)
 		return outcome
 	},

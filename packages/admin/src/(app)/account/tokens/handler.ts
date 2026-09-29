@@ -17,7 +17,7 @@ export type Data = {
 }
 
 export async function head(): Promise<Head> {
-	return { title: 'Tokens' }
+	return { title: 'Access tokens' }
 }
 
 export async function page(req: Request): Promise<Data> {

@@ -44,14 +44,16 @@ test('the payload renders metadata and App suggestions without a plaintext crede
 	const output = html(<Screen params={{}} loading={false} data={data} />)
 
 	expect(output).toContain('CI deployment')
-	expect(output).toContain('app:blog')
+	expect(output).toContain('>blog<')
 	expect(output).toContain('2026-11-30T00:00:00.000Z')
 	expect(output).toContain('Never')
 	expect(output).toContain('value="blog"')
 	expect(output).toContain('production, staging and previews')
 	expect(output).toContain('90 days')
-	expect(output).not.toContain('Token shown once')
+	expect(output).not.toContain('You will not see it again')
 	expect(output).not.toContain('ajo_')
+	expect(output.match(/<h1\b/g)).toHaveLength(1)
+	expect(output).toMatch(/<h1[^>]*>Access tokens<\/h1>/)
 })
 
 test('absence of route data renders loading rather than an empty inventory', () => {
@@ -69,11 +71,13 @@ test('a create response is shown once and hiding it survives another loader payl
 	vi.stubGlobal('fetch', fetch)
 	mount()
 
-	element<HTMLInputElement>('#token-name').value = 'New CI'
-	element<HTMLInputElement>('#token-app').value = 'another-app'
+	element<HTMLInputElement>('input[name="name"]').value = 'New CI'
+	element<HTMLInputElement>('input[name="app"]').value = 'another-app'
 	element<HTMLFormElement>('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
 
 	await vi.waitFor(() => expect(document.body.textContent).toContain(secret))
+	expect(document.body.textContent).toContain('You will not see it again')
+	expect(document.querySelector('.navy code')?.textContent).toBe(secret)
 	expect(fetch).toHaveBeenCalledOnce()
 	const [url, init] = fetch.mock.calls[0] as unknown as [string, RequestInit]
 	expect(url).toBe('?/create')
@@ -81,7 +85,7 @@ test('a create response is shown once and hiding it survives another loader payl
 	expect(init.credentials).toBe('include')
 	expect(button('Create token').disabled).toBe(true)
 
-	button('Hide token').click()
+	button('Done').click()
 	expect(document.body.textContent).not.toContain(secret)
 	mount({ ...data, tokens: [...data.tokens, { ...data.tokens[0], id: 'b'.repeat(64), name: 'New CI', subject: 'app:another-app' }] })
 	expect(document.body.textContent).toContain('New CI')
@@ -112,11 +116,28 @@ test('an action refusal stays visible and does not fabricate a credential', asyn
 	})))
 	mount()
 
-	element<HTMLInputElement>('#token-name').value = 'CI'
-	element<HTMLInputElement>('#token-app').value = 'blog'
+	element<HTMLInputElement>('input[name="name"]').value = 'CI'
+	element<HTMLInputElement>('input[name="app"]').value = 'blog'
 	element<HTMLFormElement>('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
 
 	await vi.waitFor(() => expect(element<HTMLElement>('[role="alert"]').textContent).toBe('No deployment access'))
-	expect(document.body.textContent).not.toContain('Token shown once')
+	expect(document.body.textContent).not.toContain('You will not see it again')
 	expect(button('Create token').disabled).toBe(false)
+})
+
+test('copy puts exactly the shown token on the clipboard', async () => {
+	const secret = 'ajo_test_only_plaintext'
+	const writeText = vi.fn(async (_: string) => undefined)
+	vi.stubGlobal('navigator', { clipboard: { writeText } })
+	vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ token: secret }), { headers: { 'Content-Type': 'application/json' } })))
+	mount()
+
+	element<HTMLInputElement>('input[name="name"]').value = 'CI'
+	element<HTMLInputElement>('input[name="app"]').value = 'blog'
+	element<HTMLFormElement>('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+	await vi.waitFor(() => expect(button('Copy token')).toBeDefined())
+
+	button('Copy token').click()
+	await vi.waitFor(() => expect(button('Copied')).toBeDefined())
+	expect(writeText).toHaveBeenCalledExactlyOnceWith(secret)
 })

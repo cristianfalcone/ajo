@@ -4,8 +4,8 @@ import { afterEach, expect, test, vi } from 'vitest'
 import Screen from '../src/(app)/config/page'
 
 const button = (label: string) => [...document.querySelectorAll('button')].find(item => item.textContent?.trim() === label)!
-const type = (label: string, value: string) => {
-	const input = document.querySelector<HTMLInputElement>(`[aria-label="${label}"]`)!
+const type = (name: string, value: string) => {
+	const input = document.querySelector<HTMLInputElement>(`input[name="${name}"]`)!
 	input.value = value
 	input.dispatchEvent(new Event('input', { bubbles: true }))
 }
@@ -28,11 +28,11 @@ test('the mail card renders the saved channel and the probe result, and a save c
 	button('Send a test mail').click()
 	await vi.waitFor(() => expect(document.body.textContent).toContain('Test mail failed: unauthorized'))
 
-	type('Sender address', 'alerts@example.test')
-	type('Recipient address', 'owner@example.test')
+	type('from', 'alerts@example.test')
+	type('to', 'owner@example.test')
 	button('Save').click()
 	await vi.waitFor(() => expect(document.body.textContent).toContain('alerts@example.test'))
-	expect(document.body.textContent).toContain('resend')
+	expect(document.body.textContent).toContain('With Resend, from alerts@example.test to owner@example.test.')
 	expect(document.body.textContent).not.toContain('Test mail failed')
 	expect(JSON.parse(String(vi.mocked(fetch).mock.calls[1]![1]?.body))).toEqual({ key: '', from: 'alerts@example.test', to: 'owner@example.test' })
 })

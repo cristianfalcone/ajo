@@ -1,64 +1,139 @@
-// People: the accounts, the pending invitations, and the one-time token band.
-// The token lives only in this component's action state — the loader never
-// carries it — and hiding it is final: there is nothing to show again, only a
-// revoke and a fresh mint.
+// People: the accounts, the open invitations and the teams. An invitation's
+// claim link lives only in the Invite dialog's action state (the loader never
+// carries it), and closing the dialog drops it for good: there is nothing to
+// show again, only a revoke and a fresh invitation.
 
 import type { Stateful } from 'ajo'
 import type { PageArgs } from 'ajo-kit'
 import { action } from 'ajo-kit/client'
-import { Button } from 'ajo-ui-playa/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from 'ajo-ui-playa/card'
+import { Button, buttonVariants } from 'ajo-ui-playa/button'
 import { Chip } from 'ajo-ui-playa/chip'
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from 'ajo-ui-playa/dialog'
+import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from 'ajo-ui-playa/field'
 import { Input } from 'ajo-ui-playa/input'
 import { Skeleton } from 'ajo-ui-playa/skeleton'
-import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from 'ajo-ui-playa/table'
-import { TypographyInlineCode, TypographyMuted } from 'ajo-ui-playa/typography'
-import { PageHeader } from '../../header'
-import { OneTimeSecret } from '../../parts'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from 'ajo-ui-playa/table'
+import { TypographyMuted } from 'ajo-ui-playa/typography'
+import { OneTimeSecret, Page, Section } from '../../parts'
 import type { Crew, Pending, Person } from './handler'
 
 type Data = { accounts: Person[]; invitations: Pending[]; teams: Crew[] }
 
-const DASH = '—'
-const cell = 'font-mono text-xs'
+const TITLE = 'People'
+const LEAD = 'Everyone who can sign in to this server, the invitations still open, and the teams that scope developers.'
 
-const People: Stateful<PageArgs<Data>> = function* (args) {
+/** The date of a timestamp. */
+const day = (stamp: string) => stamp.slice(0, 10)
+/** The minute of an ISO timestamp, in UTC. */
+const minute = (iso: string) => `${iso.slice(0, 16).replace('T', ' ')} UTC`
 
+/** What an invitation or an account may do, in words. */
+const access = (role: string, team: number | null, teams: Crew[]) => {
+	if (role === 'owner') return 'Owner'
+	const crew = teams.find(candidate => candidate.id === team)
+	return crew ? `Developer on ${crew.name}` : 'Developer'
+}
+
+/**
+ * Invite someone, in a dialog: every field has a default (a developer on the
+ * first team), so the invitation is one submit away. The answer replaces the
+ * form with the full claim link on the navy carpet, once.
+ */
+const Invite: Stateful<{ teams: Crew[] }> = function* (args) {
 	const mint = action<{ token?: string }>('invite')
-	const revoke = action('revoke')
-	const found = action<{ id?: number }>('create')
-	const claim = action('claim')
-	const release = action('release')
-
 	let open = false
-	// The invite form's role choice, mirrored here so the team select renders
-	// exactly when the role needs one.
-	let role = 'developer'
 
-	const toggle = () => {
-		open = !open
-		this.next()
-	}
-
-	const pick = (next: string) => {
-		role = next
-		this.next()
-	}
+	// Closing, however it happens, drops the link: the dialog opens on a fresh form.
+	const set = (next: boolean) => this.next(() => {
+		open = next
+		if (!next) mint.reset()
+	})
 
 	const submit = async (event: Event) => {
 		event.preventDefault()
 		const form = new FormData(event.currentTarget as HTMLFormElement)
-		const crew = form.get('team')
-		const minted = await mint.invoke({
-			name: form.get('name') ?? '',
-			role: form.get('role') ?? 'developer',
-			...(role === 'developer' && crew ? { team: Number(crew) } : {}),
-		})
-		if (minted?.token) {
-			open = false
-			this.next()
-		}
+		const [role, team] = String(form.get('access')).split(':')
+		await mint.invoke({ name: form.get('name') ?? '', role, ...(team ? { team: Number(team) } : {}) })
 	}
+
+	for (args of this) {
+		const token = mint.data?.token
+		const teams = args.teams
+		yield (
+			<Dialog open={open} onOpenChange={set}>
+				<DialogTrigger class={buttonVariants()}>
+					<span aria-hidden="true" class="i-lucide-user-plus" />
+					Invite someone
+				</DialogTrigger>
+				<DialogContent>
+					{token ? (
+						<>
+							<DialogHeader>
+								<DialogTitle>Invitation ready</DialogTitle>
+								<DialogDescription>Send this link to the person you invited. It creates their account once, within 24 hours.</DialogDescription>
+							</DialogHeader>
+							<OneTimeSecret key={token} value={new URL(`/claim/${token}`, location.origin).href}
+								copy="Copy link" warning="Copy the link now. You will not see it again." />
+							<DialogFooter>
+								<DialogClose class={buttonVariants({ variant: 'secondary' })}>Done</DialogClose>
+							</DialogFooter>
+						</>
+					) : (
+						<form set:onsubmit={submit} class="contents">
+							<DialogHeader>
+								<DialogTitle>Invite someone</DialogTitle>
+								<DialogDescription>They get a link to create their account with a passkey. It works once, within 24 hours.</DialogDescription>
+							</DialogHeader>
+							<FieldGroup>
+								<Field name="invite-name">
+									<FieldLabel>Name</FieldLabel>
+									<Input name="name" maxlength={128} autocomplete="off" placeholder="Ada Lovelace" disabled={mint.loading} />
+									<FieldDescription>Optional, to tell the invitation apart.</FieldDescription>
+								</Field>
+								<Field name="invite-access" invalid={!!mint.error}>
+									<FieldLabel for="invite-access">Access</FieldLabel>
+									{/* A native select: two to a few options, no popup to position. */}
+									<div class="relative">
+										<select id="invite-access" name="access" required disabled={mint.loading}
+											aria-describedby="invite-access-message" aria-invalid={mint.error ? 'true' : undefined}
+											class="h-control w-full appearance-none bg-background py-1 ps-3 pe-9 text-base playa-field playa-disabled sm:text-sm">
+											{teams.length === 0 && <option value="" disabled selected>Choose access</option>}
+											{teams.map(crew => (
+												<option key={`t${crew.id}`} value={`developer:${crew.id}`}>Developer on {crew.name}</option>
+											))}
+											<option value="owner">Owner, with access to everything</option>
+										</select>
+										<span aria-hidden="true" class="i-lucide-chevron-down pointer-events-none absolute end-3 top-1/2 size-4 -translate-y-1/2 opacity-50" />
+									</div>
+									{mint.error
+										? <FieldError id="invite-access-message">{mint.error.message}</FieldError>
+										: (
+											<FieldDescription id="invite-access-message">
+												{teams.length === 0 ? 'Create a team first to invite a developer.' : 'A developer works only on the Apps of their team.'}
+											</FieldDescription>
+										)}
+								</Field>
+							</FieldGroup>
+							<DialogFooter>
+								<DialogClose class={buttonVariants({ variant: 'secondary' })}>Cancel</DialogClose>
+								<Button type="submit" loading={mint.loading}>Create invitation</Button>
+							</DialogFooter>
+						</form>
+					)}
+				</DialogContent>
+			</Dialog>
+		)
+	}
+}
+
+Invite.attrs = { class: 'contents' }
+
+const People: Stateful<PageArgs<Data>> = function* (args) {
+
+	const revoke = action('revoke')
+	const found = action<{ id?: number }>('create')
+	const claim = action('claim')
+	const release = action('release')
 
 	const gather = async (event: Event) => {
 		event.preventDefault()
@@ -84,210 +159,102 @@ const People: Stateful<PageArgs<Data>> = function* (args) {
 		// never a report the host made.
 		if (!args.data) {
 			yield (
-				<main class="mx-auto flex max-w-6xl flex-col gap-6 px-6 py-8" aria-busy="true">
-					<div class="flex flex-col gap-2">
-						<Skeleton class="h-8 w-36" />
-						<Skeleton class="h-4 w-80" />
-					</div>
-					<Skeleton class="h-72" />
-				</main>
+				<Page title={TITLE} lead={LEAD} busy>
+					<Skeleton class="h-48" />
+					<Skeleton class="h-40" />
+				</Page>
 			)
 			continue
 		}
 
+		const { accounts, invitations, teams } = args.data
+
 		yield (
-		<main class="mx-auto flex max-w-6xl flex-col gap-6 px-6 py-8">
-			<PageHeader title="People" lead="Manage people and their access to Apps." action={
-				<Button type="button" size="sm" set:onclick={toggle} disabled={mint.loading}>
-					{open ? 'Cancel' : 'Create invitation'}
-				</Button>
-			} />
-
-			{open && (
-				<Card size="sm">
-					<CardHeader>
-						<CardTitle>New invitation</CardTitle>
-						<CardDescription>
-							Invite someone to join this server. Each invitation can be used once and expires in 24 hours.
-						</CardDescription>
-					</CardHeader>
-					<CardContent>
-						<form set:onsubmit={submit} class="flex flex-wrap items-end gap-4">
-							<label class="grid min-w-56 flex-1 gap-1.5 text-sm font-medium" for="invite-name">
-								Name
-								<Input
-									id="invite-name"
-									name="name"
-									placeholder="Who is this for (optional)"
-									autocomplete="off"
-									disabled={mint.loading}
-								/>
-							</label>
-							<fieldset class="flex items-center gap-4 text-sm" disabled={mint.loading}>
-								<legend class="mb-1.5 text-sm font-medium">Role</legend>
-								<label class="flex items-center gap-2">
-									<input type="radio" name="role" value="developer" checked={role === 'developer'}
-										set:onchange={() => pick('developer')} />
-									developer
-								</label>
-								<label class="flex items-center gap-2">
-									<input type="radio" name="role" value="owner" checked={role === 'owner'}
-										set:onchange={() => pick('owner')} />
-									owner
-								</label>
-							</fieldset>
-							{/* A developer exists only inside a team: the select is the
-							    scope, and without a team to pick the mint explains itself
-							    instead of failing after the fact. */}
-							{role === 'developer' && (
-								<label class="grid min-w-44 gap-1.5 text-sm font-medium" for="invite-team">
-									Team
-									{(args.data?.teams ?? []).length === 0 ? (
-										<TypographyMuted class="text-xs font-normal">
-											Create a team first, then invite the developer to it.
-										</TypographyMuted>
-									) : (
-										<select id="invite-team" name="team" class="h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm outline-none focus-visible:ring-2" disabled={mint.loading}>
-											{(args.data?.teams ?? []).map(crew => (
-												<option key={`t${crew.id}`} value={String(crew.id)}>{crew.name}</option>
-											))}
-										</select>
-									)}
-								</label>
-							)}
-							<Button type="submit" size="sm" disabled={mint.loading}>
-								{mint.loading ? 'Creating…' : 'Create invitation'}
-							</Button>
-						</form>
-						{mint.error && (
-							<TypographyMuted class="mt-3 text-danger">{mint.error.message}</TypographyMuted>
-						)}
-					</CardContent>
-				</Card>
-			)}
-
-			{mint.data?.token && (
-				<OneTimeSecret key={mint.data.token} title="Invitation token — shown exactly once" value={mint.data.token} dismiss="I copied it — hide" hide={mint.reset}>
-					<span class="block">
-						Share the claim link: <TypographyInlineCode>/claim/{mint.data.token}</TypographyInlineCode>
-					</span>
-					<TypographyMuted class="mt-2 block text-xs">
-						once hidden it cannot be shown again; revoke and mint another
-					</TypographyMuted>
-				</OneTimeSecret>
-			)}
-
-			<Card>
-				<CardHeader>
-					<CardTitle>Accounts</CardTitle>
-					<CardDescription>
-						{args.data ? `${args.data.accounts.length} accounts · ${args.data.invitations.length} pending invitations` : DASH}
-					</CardDescription>
-				</CardHeader>
-				<CardContent>
-					<Table>
+			<Page title={TITLE} lead={LEAD} action={<Invite teams={teams} />}>
+				<Section title="Accounts">
+					<Table aria-label="Accounts">
 						<TableHeader>
 							<TableRow>
-								<TableHead>Account</TableHead>
+								<TableHead>Name</TableHead>
 								<TableHead>Role</TableHead>
 								<TableHead>Passkeys</TableHead>
 								<TableHead>Since</TableHead>
-								<TableHead class="text-right">Actions</TableHead>
 							</TableRow>
 						</TableHeader>
 						<TableBody>
-							{(args.data?.accounts ?? []).map(person => (
+							{accounts.map(person => (
 								<TableRow key={`u${person.id}`}>
 									<TableCell>
 										<span class="flex flex-col">
-											<span class="text-sm font-medium">{person.name || person.email}</span>
-											<TypographyMuted class="text-xs">{person.email}</TypographyMuted>
+											<span class="font-medium">{person.name || person.email}</span>
+											<span class="text-muted-foreground">{person.email}</span>
 										</span>
 									</TableCell>
 									<TableCell>
 										{person.role
-											? <Chip variant={person.role === 'owner' ? 'default' : 'secondary'}>{person.role}</Chip>
-											: <Chip variant="outline">none</Chip>}
+											? <Chip variant={person.role === 'owner' ? 'default' : 'secondary'}>{person.role === 'owner' ? 'Owner' : 'Developer'}</Chip>
+											: <Chip variant="outline">No role</Chip>}
 									</TableCell>
 									<TableCell class={person.passkeys === 0 ? 'text-warning' : undefined}>
-										{person.passkeys === 0 ? 'none yet' : person.passkeys}
+										{person.passkeys === 0 ? 'None yet' : person.passkeys}
 									</TableCell>
-									<TableCell class={cell}>{person.created ?? DASH}</TableCell>
-									<TableCell class="text-right">
-										<TypographyMuted class="text-xs">{DASH}</TypographyMuted>
-									</TableCell>
-								</TableRow>
-							))}
-							{(args.data?.invitations ?? []).map(pending => (
-								<TableRow key={pending.id}>
-									<TableCell>
-										<span class="flex flex-col">
-											<span class="text-sm font-medium">{pending.name || DASH}</span>
-											<TypographyMuted class="text-xs">
-												invited · not accepted
-												{pending.team !== null && (() => {
-													const crew = (args.data?.teams ?? []).find(candidate => candidate.id === pending.team)
-													return crew ? ` · joins ${crew.name}` : ''
-												})()}
-											</TypographyMuted>
-										</span>
-									</TableCell>
-									<TableCell><Chip variant="outline">{pending.role}</Chip></TableCell>
-									<TableCell><Chip variant="warning">pending</Chip></TableCell>
-									<TableCell class={cell}>expires {pending.expiry}</TableCell>
-									<TableCell class="text-right">
-										<Button
-											type="button"
-											size="sm"
-											variant="ghost"
-											class="text-danger"
-											disabled={revoke.loading}
-											set:onclick={() => void revoke.invoke({ id: pending.id })}
-										>
-											Revoke
-										</Button>
-									</TableCell>
+									<TableCell class="font-mono">{person.created ? day(person.created) : 'Unknown'}</TableCell>
 								</TableRow>
 							))}
 						</TableBody>
-						<TableCaption>
-							Accounts hold a hashed credential set; pending rows hold only the token's hash. Nothing on
-							this screen can reveal a token that already left it.
-						</TableCaption>
 					</Table>
-				</CardContent>
-			</Card>
+				</Section>
 
-			<Card>
-				<CardHeader>
-					<CardTitle>Teams</CardTitle>
-					<CardDescription>
-						a team holds Apps; its developers operate exactly those Apps — production, staging and
-						previews alike — and see nothing else
-					</CardDescription>
-				</CardHeader>
-				<CardContent class="flex flex-col gap-4">
-					<form set:onsubmit={gather} class="flex flex-wrap items-end gap-3">
-						<label class="grid min-w-56 gap-1.5 text-sm font-medium" for="team-name">
-							New team
-							<Input
-								id="team-name"
-								name="team-name"
-								placeholder="platform"
-								autocomplete="off"
-								disabled={found.loading}
-							/>
-						</label>
-						<Button type="submit" size="sm" disabled={found.loading}>Create</Button>
-						{found.error && <TypographyMuted class="text-danger">{found.error.message}</TypographyMuted>}
-					</form>
-
-					{(args.data?.teams ?? []).length === 0 ? (
-						<TypographyMuted class="text-xs">
-							No teams yet. A team scopes its developers to the Apps it holds; the owner needs none.
-						</TypographyMuted>
+				<Section title="Open invitations" lead="Each one holds only its link's hash: nothing here can show a link again. Revoke one that went astray.">
+					{invitations.length === 0 ? (
+						<TypographyMuted>None open. Invite someone to add one.</TypographyMuted>
 					) : (
-						<Table>
+						<Table aria-label="Open invitations">
+							<TableHeader>
+								<TableRow>
+									<TableHead>For</TableHead>
+									<TableHead>Access</TableHead>
+									<TableHead>Expires</TableHead>
+									<TableHead><span class="sr-only">Actions</span></TableHead>
+								</TableRow>
+							</TableHeader>
+							<TableBody>
+								{invitations.map(pending => (
+									<TableRow key={pending.id}>
+										<TableCell class="font-medium">{pending.name || 'Unnamed'}</TableCell>
+										<TableCell>{access(pending.role, pending.team, teams)}</TableCell>
+										<TableCell class="font-mono">{minute(pending.expiry)}</TableCell>
+										<TableCell class="text-end">
+											<Button type="button" size="sm" variant="danger-ghost" disabled={revoke.loading}
+												aria-label={`Revoke the invitation for ${pending.name || 'an unnamed person'}`}
+												set:onclick={() => void revoke.invoke({ id: pending.id })}>
+												Revoke
+											</Button>
+										</TableCell>
+									</TableRow>
+								))}
+							</TableBody>
+						</Table>
+					)}
+					{revoke.error && <p class="text-sm text-danger" role="alert">{revoke.error.message}</p>}
+				</Section>
+
+				<Section title="Teams" lead="A team holds Apps. Its developers work on exactly those Apps, production, staging and previews alike, and see nothing else.">
+					<form set:onsubmit={gather} class="flex flex-wrap items-end gap-3">
+						<div class="w-64 max-w-full">
+							<Field name="team-name">
+								<FieldLabel>New team</FieldLabel>
+								<Input name="team-name" required maxlength={64} placeholder="platform" autocomplete="off" disabled={found.loading} />
+							</Field>
+						</div>
+						<Button type="submit" variant="secondary" loading={found.loading}>Create</Button>
+					</form>
+					{found.error && <p class="text-sm text-danger" role="alert">{found.error.message}</p>}
+
+					{teams.length === 0 ? (
+						<TypographyMuted>No teams yet. The owner needs none; a developer joins one.</TypographyMuted>
+					) : (
+						<Table aria-label="Teams">
 							<TableHeader>
 								<TableRow>
 									<TableHead>Team</TableHead>
@@ -296,71 +263,55 @@ const People: Stateful<PageArgs<Data>> = function* (args) {
 								</TableRow>
 							</TableHeader>
 							<TableBody>
-								{(args.data?.teams ?? []).map(crew => (
+								{teams.map(crew => (
 									<TableRow key={`team${crew.id}`}>
-										<TableCell>
-											<span class="text-sm font-medium">{crew.name}</span>
-											<TypographyMuted class="block text-xs">{crew.created ?? DASH}</TypographyMuted>
+										<TableCell class="align-top">
+											<span class="flex flex-col">
+												<span class="font-medium">{crew.name}</span>
+												<span class="text-muted-foreground">Since {day(crew.created)}</span>
+											</span>
 										</TableCell>
-										<TableCell>
+										<TableCell class="align-top">
 											{crew.members.length === 0
-												? <TypographyMuted class="text-xs">nobody yet — invite a developer into it</TypographyMuted>
+												? <span class="text-muted-foreground">Nobody yet. Invite a developer into it.</span>
 												: (
-													<span class="flex flex-col gap-0.5">
+													<ul class="flex flex-col">
 														{crew.members.map(member => (
-															<span key={`m${crew.id}-${member.user}`} class="text-xs">
-																{member.name || member.email}
-																<TypographyMuted class="text-xs"> · {member.role}</TypographyMuted>
-															</span>
+															<li key={`m${crew.id}-${member.user}`}>{member.name || member.email}</li>
 														))}
-													</span>
+													</ul>
 												)}
 										</TableCell>
-										<TableCell>
-											<span class="flex flex-wrap items-center gap-1.5">
+										<TableCell class="align-top">
+											<span class="flex flex-wrap items-center gap-2">
 												{crew.claims.map(subject => {
 													const app = subject.startsWith('app:') ? subject.slice(4) : subject
 													return (
-														<Chip key={`c${crew.id}-${subject}`} variant="secondary">
+														<Chip key={`c${crew.id}-${subject}`} variant="secondary" class="gap-1 pe-0.5 font-mono">
 															{app}
-															<button
-																type="button"
-																class="ml-1 opacity-70 hover:opacity-100"
-																aria-label={`Remove ${app} access from ${crew.name}`}
-																disabled={release.loading}
-																set:onclick={() => void release.invoke({ team: crew.id, app })}
-															>×</button>
+															<Button type="button" variant="ghost" size="icon-xs" class="rounded-full"
+																aria-label={`Remove ${app} from ${crew.name}`} disabled={release.loading}
+																set:onclick={() => void release.invoke({ team: crew.id, app })}>
+																<span aria-hidden="true" class="i-lucide-x" />
+															</Button>
 														</Chip>
 													)
 												})}
-												<form set:onsubmit={(event: Event) => void hold(event, crew.id)} class="inline-flex items-center gap-1.5">
-													<span class="w-32">
-														<Input
-															name="app"
-															placeholder="app name"
-															autocomplete="off"
-															aria-label={`Add an App to ${crew.name}`}
-															disabled={claim.loading}
-															class="font-mono"
-														/>
-													</span>
-													<Button type="submit" size="sm" variant="outline" disabled={claim.loading}>Add app</Button>
+												<form set:onsubmit={(event: Event) => void hold(event, crew.id)} class="flex items-center gap-2">
+													<Input name="app" size="sm" required maxlength={32} placeholder="App name" autocomplete="off"
+														aria-label={`Add an App to ${crew.name}`} disabled={claim.loading} class="w-32 font-mono" />
+													<Button type="submit" size="sm" variant="outline" loading={claim.loading}>Add app</Button>
 												</form>
 											</span>
 										</TableCell>
 									</TableRow>
 								))}
 							</TableBody>
-							<TableCaption>
-								Claims name the App, never one environment: holding an App covers its staging and its
-								previews. Releasing revokes nothing already running — it only takes the door away.
-							</TableCaption>
 						</Table>
 					)}
-					{claim.error && <TypographyMuted class="text-danger">{claim.error.message}</TypographyMuted>}
-				</CardContent>
-			</Card>
-		</main>
+					{(claim.error ?? release.error) && <p class="text-sm text-danger" role="alert">{(claim.error ?? release.error)!.message}</p>}
+				</Section>
+			</Page>
 		)
 	}
 }

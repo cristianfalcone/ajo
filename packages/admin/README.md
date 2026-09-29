@@ -41,7 +41,7 @@ See [Security](../../docs/security.md).
 | [src/mailer.ts](src/mailer.ts) | Private mail configuration and sending |
 | [src/host.ts](src/host.ts) | Host payload types, parsers and formatters |
 | [src/layout.tsx](src/layout.tsx), [src/(app)/layout.tsx](src/(app)/layout.tsx), [src/(app)/search.tsx](src/(app)/search.tsx), [src/app.css](src/app.css) | The frame that keeps the page through a navigation, the signed-in shell (sidebar, trail, command search whose dialog loads on first use, stream health, theme) and Playa's fonts |
-| [src/header.tsx](src/header.tsx), [src/operation.tsx](src/operation.tsx), [src/parts.tsx](src/parts.tsx), [src/status.tsx](src/status.tsx) | Shared screen pieces: the page header that gives every page its one `h1`, operation tracking, lifecycle and removal controls, section links, one-time secrets, projection alerts and a deployment's state |
+| [src/header.tsx](src/header.tsx), [src/operation.tsx](src/operation.tsx), [src/parts.tsx](src/parts.tsx), [src/status.tsx](src/status.tsx) | Shared screen pieces: the page header that gives every page its one `h1`, operation tracking, lifecycle and removal controls, the page frame and its sections, section links, one-time secrets, projection alerts and a deployment's state |
 | [src/ceremony.ts](src/ceremony.ts) | Browser passkey ceremonies for sign-in and invitation claims |
 | [db/migrations](db/migrations) | Admin-owned schema changes |
 | [tests](tests) | Unit, rendering, protocol and engine tests, and the task walkthrough |
@@ -52,17 +52,19 @@ components must not maintain a second host inventory.
 
 ## Deployment tokens
 
-The sidebar's Account section links to `/account/profile` and
-`/account/tokens`. The profile lets the
-account edit its display name and see its email and roles. The Tokens tab lets
-a signed-in account create and revoke its own
-credentials. Creation selects one App base name, including production, staging
-and previews, and fixes the permission to `apps:deploy` with a 90-day lifetime.
+The sidebar's Account section links to Profile (`/account/profile`) and
+Access tokens (`/account/tokens`), two pages with no tabs between them. The
+profile lets the account edit its display name and see its email and roles.
+Access tokens lets a signed-in account create and revoke its own credentials.
+Creation selects one App base name, including production, staging and
+previews, and fixes the permission to `apps:deploy` with a 90-day lifetime.
 A global operator may name an App before its first deployment; a team member
 must currently hold deployment permission for that exact App.
 
-The credential appears only in the creation response. Lists contain metadata,
-expiry and last use; revocation remains available after App access is lost.
+The credential appears only in the creation response, on a navy panel with its
+copy action, until the account chooses Done or leaves the page. Lists contain
+metadata, expiry and last use; revocation remains available after App access is
+lost.
 Management requires a browser session; like every page route, it ignores bearer
 credentials, which authenticate only `/api`. Existing lifecycle actions still require
 `apps:operate`.
@@ -300,8 +302,10 @@ Passkeys require user verification: registration and sign-in ask for a PIN or
 biometric, and a presence-only credential (a security key without a PIN) is
 refused. The admin adds passkeys only by claiming an invitation: an Owner
 invites a new Owner in People, and that invitation is claimed under its own
-email with a platform passkey or a security key with a PIN. The bootstrap logs
-a claim URL only while no account exists.
+email with a platform passkey or a security key with a PIN. Invite someone in
+People shows the invitation's full claim URL once, with its copy action; closing
+the dialog drops it, and an open invitation can then only be revoked. The
+bootstrap logs a claim URL only while no account exists.
 [Operations](../../docs/operations.md#configure-the-admin) describes the
 recovery for a host where no Owner can sign in.
 

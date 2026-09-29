@@ -2,44 +2,59 @@ import type { Stateful } from 'ajo'
 import type { PageArgs } from 'ajo-kit'
 import { action } from 'ajo-kit/client'
 import { Button } from 'ajo-ui-playa/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from 'ajo-ui-playa/card'
+import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from 'ajo-ui-playa/field'
 import { Input } from 'ajo-ui-playa/input'
 import { Skeleton } from 'ajo-ui-playa/skeleton'
+import { Page, Section } from '../../../parts'
 import type { ProfileData } from './handler'
+
+const TITLE = 'Profile'
+const LEAD = 'Your account on this server.'
 
 const Profile: Stateful<PageArgs<ProfileData>> = function* (args) {
 	const name = action<{ success: boolean; name: string }>('name')
 
 	for (args of this) {
 		if (!args.data) {
-			yield <section aria-busy="true"><Skeleton class="h-64" /></section>
+			yield (
+				<Page title={TITLE} lead={LEAD} busy>
+					<Skeleton class="h-48 max-w-160" />
+				</Page>
+			)
 			continue
 		}
 		const { user } = args.data
 
 		yield (
-			<Card>
-				<CardHeader>
-					<CardTitle>Account details</CardTitle>
-					<CardDescription>Choose the name shown in the panel.</CardDescription>
-				</CardHeader>
-				<CardContent class="space-y-6">
-					<form set:onsubmit={name.submit} class="flex flex-wrap items-end gap-4">
-						<label for="profile-name" class="grid w-full max-w-md gap-1.5 text-sm font-medium">
-							Name
-							<Input id="profile-name" name="name" value={user.name} maxlength={128}
-								autocomplete="name" disabled={name.loading} />
-						</label>
-						<Button type="submit" size="sm" disabled={name.loading}>{name.loading ? 'Saving…' : 'Save name'}</Button>
+			<Page title={TITLE} lead={LEAD}>
+				<Section title="Account" lead="Your name is shown to the people on this server." class="max-w-160">
+					<form set:onsubmit={name.submit} class="flex flex-col gap-4">
+						<FieldGroup>
+							<Field name="profile-name" invalid={!!name.error}>
+								<FieldLabel>Name</FieldLabel>
+								<Input name="name" value={user.name} maxlength={128} autocomplete="name" disabled={name.loading} />
+								{name.error
+									? <FieldError>{name.error.message}</FieldError>
+									: <FieldDescription>Leave it empty to show your email instead.</FieldDescription>}
+							</Field>
+						</FieldGroup>
+						<div class="flex flex-wrap items-center gap-4">
+							<Button type="submit" loading={name.loading}>Save changes</Button>
+							{name.data?.success && <p class="text-sm text-success" role="status">Name updated.</p>}
+						</div>
 					</form>
-					{name.error && <p class="text-sm text-danger" role="alert">{name.error.message}</p>}
-					{name.data?.success && <p class="text-sm text-success" role="status">Name updated.</p>}
 					<dl class="grid gap-4 text-sm sm:grid-cols-2">
-						<div><dt class="text-muted-foreground">Email</dt><dd class="mt-1 break-all">{user.email}</dd></div>
-						<div><dt class="text-muted-foreground">Roles</dt><dd class="mt-1">{user.roles.length ? user.roles.join(', ') : 'No roles assigned'}</dd></div>
+						<div class="flex min-w-0 flex-col gap-1">
+							<dt class="text-muted-foreground">Email</dt>
+							<dd class="break-all">{user.email}</dd>
+						</div>
+						<div class="flex flex-col gap-1">
+							<dt class="text-muted-foreground">Role</dt>
+							<dd>{user.roles.length ? user.roles.join(', ') : 'No roles assigned'}</dd>
+						</div>
 					</dl>
-				</CardContent>
-			</Card>
+				</Section>
+			</Page>
 		)
 	}
 }
