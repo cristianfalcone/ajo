@@ -6,7 +6,7 @@
 // Usage: node tests/walkthrough/size.ts (builds .ajo first, as the budget test does)
 
 import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { brotliCompressSync, constants, gzipSync } from 'node:zlib'
@@ -23,6 +23,9 @@ const html = readFileSync(join(client, 'index.html'), 'utf8')
 const entry = html.match(/<script type="module" crossorigin src="\/(assets\/[^"]+\.js)"/)?.[1]
 const css = [...html.matchAll(/<link rel="stylesheet" crossorigin href="\/(assets\/[^"]+\.css)"/g)].map(match => match[1])
 if (!entry || !css.length) throw new Error('The built page names no entry script or stylesheet')
+// Every route loads the linked stylesheets; one the page does not link would be a per-route chunk this script does not follow.
+const unlinked = readdirSync(join(client, 'assets')).filter(name => name.endsWith('.css') && !css.includes(`assets/${name}`))
+if (unlinked.length) throw new Error(`Stylesheets the page does not link: ${unlinked.join(', ')}`)
 
 const read = (file: string) => readFileSync(join(client, file))
 // The route table in the entry: each route module and the chunk it loads.
@@ -38,9 +41,17 @@ const closure = (file: string, seen = new Set<string>()): Set<string> => {
 	return seen
 }
 
-// Each file is compressed on its own, as it is served.
+// Each file is compressed on its own, as it is served. Two things change
+// between builds of the same code without changing its length: a chunk names
+// the content hashes of the chunks it imports, and UnoCSS writes the theme
+// variables in `:root,:host` in the order it met them. A fixed placeholder
+// for each hash and the variables sorted keep raw bytes and make gzip and
+// Brotli reproducible.
 const measure = (file: string) => {
-	const bytes = read(file)
+	const text = read(file).toString()
+		.replace(/-[\w-]{8}\.(js|css)\b/g, '-00000000.$1')
+		.replace(/:root,:host\{([^}]*)\}/g, (_, body: string) => `:root,:host{${body.split(';').sort().join(';')}}`)
+	const bytes = Buffer.from(text)
 	return {
 		raw: bytes.length,
 		gzip: gzipSync(bytes, { level: 9 }).length,

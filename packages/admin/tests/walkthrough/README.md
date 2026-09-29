@@ -11,8 +11,11 @@ of one, that the admin cannot do is recorded as such.
 Every page state it visits gets the screens plays and a full-page capture: the
 focus ring on every Tab stop, target size (WCAG 2.2 SC 2.5.8), reflow at 320 px,
 no transform motion under reduced motion, boundaries under forced colours, and
-axe-core. The plays record failures; they do not fail the run, which fails only
-when a task or the harness cannot finish.
+axe-core. After the tasks, each variant plays once every page route no task
+reached, such as `/config`, or the claim page on the invitation task 5 made.
+The run writes its report, prints one line per play and fails when a task or
+the harness cannot finish, when any play fails, when axe finds a serious or
+critical violation, or when a route could not be played.
 
 ~~~sh
 pnpm --filter admin walkthrough --out <new directory>
@@ -23,7 +26,9 @@ pnpm --filter admin size
 `captures/<variant>/` into the directory (by default a new one under
 `packages/admin/.tmp/walkthrough/`). `size` builds the admin as the budget test
 does and prints the client JavaScript and CSS each route loads on first visit,
-raw, gzip and Brotli.
+raw, gzip and Brotli. Chunk hashes and the order of the theme variables change
+between builds, so it measures them normalized: two builds of the same code
+print the same figures.
 
 ## What it runs against
 
@@ -43,8 +48,11 @@ invitation with a CDP virtual authenticator, a throwaway passkey that exists onl
 in that browser, and creates the team a developer invitation needs before the
 tasks start. Credentials the run sees (the app secret, the claim, invitation and
 deployment tokens, the secret value it types) are masked in captures and removed
-from the log and the report; the run fails if one reaches a text it wrote. The
-fixture tree is deleted at the end.
+from the log and the report; the run fails if one, or its first 16 characters,
+reaches a text it wrote. A one-time token is read back from the clipboard after
+its Copy button, and every capture also masks any token-shaped text or field
+value, registered or not; after a task fails, its end capture masks every alert
+and code block too. The fixture tree is deleted at the end.
 
 ## Browser
 

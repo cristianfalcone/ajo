@@ -8,6 +8,13 @@ export type Finding = { play: string; lines: string[] }
 
 /** The in-page API `install` defines on `window.__plays`. */
 export type Plays = {
+	/**
+	 * Takes the run's credentials and marks with `data-walkthrough-secret`
+	 * every element that shows one of them or anything token-shaped, as text
+	 * or as a field's value, for the capture to mask. Element names in every
+	 * finding are redacted from then on.
+	 */
+	hide: (values: string[]) => void
 	/** Resets the Tab walk and returns how many elements take a Tab stop. */
 	rest: () => number
 	/** Checks the focused element; null once focus leaves the page or comes back. */
@@ -22,9 +29,17 @@ export function install() {
 	type Rgba = [number, number, number, number]
 	const interactive = 'a[href], button, input:not([type="hidden"]), select, textarea, summary, [tabindex]:not([tabindex="-1"]), [role="button"], [role="checkbox"], [role="link"], [role="radio"], [role="switch"], [role="tab"]'
 
+	// A one-time credential is 32 random bytes in base64url, with an `ajoinv_`
+	// prefix on invitations: any run of 43 such characters is taken for one.
+	const shape = /[\w-]{43,}/g
+	let hidden: string[] = []
+	// Before any truncation, so no part of a credential is left to print.
+	const redact = (text: string) => hidden.reduce((result, value) => result.split(value).join('[redacted]'), text).replace(shape, '[redacted]')
+	const secret = (text: string) => hidden.some(value => text.includes(value)) || text.search(shape) >= 0
+
 	const describe = (element: Element) => {
 		const slot = element.getAttribute('data-slot')
-		const name = element.getAttribute('aria-label') ?? element.textContent?.trim().replace(/\s+/g, ' ').slice(0, 40)
+		const name = redact(element.getAttribute('aria-label') ?? element.textContent?.trim().replace(/\s+/g, ' ') ?? '').slice(0, 40)
 		return `${element.localName}${slot ? `[data-slot=${slot}]` : ''}${name ? ` "${name}"` : ''}`
 	}
 
@@ -101,6 +116,18 @@ export function install() {
 	let visited = new WeakSet<Element>()
 
 	const plays = {
+		hide(values) {
+			hidden = values
+			for (const marked of document.querySelectorAll('[data-walkthrough-secret]')) marked.removeAttribute('data-walkthrough-secret')
+			const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)
+			for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+				if (secret(node.textContent ?? '')) node.parentElement?.setAttribute('data-walkthrough-secret', '')
+			}
+			for (const field of document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input, textarea')) {
+				if (secret(field.value)) field.setAttribute('data-walkthrough-secret', '')
+			}
+		},
+
 		rest() {
 			const html = document.documentElement
 			html.tabIndex = -1

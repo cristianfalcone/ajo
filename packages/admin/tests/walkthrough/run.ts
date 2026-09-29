@@ -19,13 +19,16 @@ import { install, type Plays } from './plays.ts'
 const app = fileURLToPath(new URL('../../', import.meta.url))
 const kit = join(app, 'node_modules/ajo-kit/dist/bin/kit.js')
 const at = process.argv.indexOf('--out')
+if (at > 0 && !process.argv[at + 1]) throw new Error('Usage: node tests/walkthrough/run.ts [--out <new directory>]')
 const out = resolve(at > 0 ? process.argv[at + 1] : join(app, '.tmp/walkthrough', new Date().toISOString().replace(/[:.]/g, '-')))
 if (existsSync(out)) throw new Error(`The output directory already exists: ${out}`)
 mkdirSync(out, { recursive: true })
 
 // Every credential the run sees. None may reach a capture, a log or the report.
 const secrets = new Set<string>()
-const redact = (text: string) => [...secrets].reduce((result, secret) => result.split(secret).join('[redacted]'), text)
+const redact = (text: string) => [...secrets].reduce((result, secret) => result.split(secret).join('[redacted]'), text).replace(/ajoinv_[\w-]+/g, '[redacted]')
+/** A one-time credential the admin shows: 32 random bytes in base64url, prefixed on invitations. */
+const CREDENTIAL = /^(?:ajoinv_)?[\w-]{43}$/
 
 const log = (line: string) => console.log(`[walkthrough] ${redact(line)}`)
 
@@ -125,7 +128,8 @@ type Audit = {
 	label: string
 	path: string
 	capture: string
-	focus: { stops: number; checked: number; failures: string[] }
+	/** capped: the page has more Tab stops than the walk takes. */
+	focus: { stops: number; checked: number; failures: string[]; capped: boolean }
 	target: string[]
 	reflow: string[]
 	motion: string[]
@@ -143,26 +147,23 @@ const settle = async (page: Page) => {
 	await page.waitForTimeout(300)
 }
 
-/** Marks the elements that show a credential, for the capture to mask. */
-const secretBoxes = async (page: Page) => {
-	await page.evaluate(values => {
-		for (const marked of document.querySelectorAll('[data-walkthrough-secret]')) marked.removeAttribute('data-walkthrough-secret')
-		const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)
-		for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-			if (values.some(value => node!.textContent?.includes(value))) node.parentElement?.setAttribute('data-walkthrough-secret', '')
-		}
-	}, [...secrets])
-	return page.locator('[data-walkthrough-secret]')
-}
-
 let captures = 0
+/** The most Tab stops one page state walks. */
+const WALK = 120
 
-const audit = async (page: Page, variant: Variant, label: string) => {
+/**
+ * Plays the page state and captures it. The capture masks every element the
+ * plays mark as showing a credential; after a task failed, when the page may
+ * show one the run never registered, it also masks every alert and code block.
+ */
+const audit = async (page: Page, variant: Variant, label: string, threw = false) => {
 	await settle(page)
 	const path = new URL(page.url()).pathname.replace(/^\/claim\/.+$/, '/claim/[token]')
 	const capture = join('captures', variant.name, `${String(++captures).padStart(3, '0')}-${label}.png`)
 	mkdirSync(join(out, 'captures', variant.name), { recursive: true })
-	await page.screenshot({ path: join(out, capture), fullPage: true, mask: [await secretBoxes(page)], maskColor: '#808080' })
+	await page.evaluate(values => (window as unknown as Tab).__plays.hide(values), [...secrets])
+	const mask = [page.locator('[data-walkthrough-secret]'), ...(threw ? [page.locator('[role=alert], code, pre')] : [])]
+	await page.screenshot({ path: join(out, capture), fullPage: true, mask, maskColor: '#808080' })
 
 	await page.addScriptTag({ content: axe })
 	const axeResult = await page.evaluate(async () => {
@@ -175,7 +176,7 @@ const audit = async (page: Page, variant: Variant, label: string) => {
 	const stops = await page.evaluate(() => (window as unknown as Tab).__plays.rest())
 	const failures: string[] = []
 	let checked = 0
-	for (let index = 0; index < Math.min(stops + 2, 120); index++) {
+	for (let index = 0; index < Math.min(stops + 2, WALK); index++) {
 		await page.keyboard.press('Tab')
 		const found = await page.evaluate(() => (window as unknown as Tab).__plays.focus())
 		if (!found) continue
@@ -195,7 +196,7 @@ const audit = async (page: Page, variant: Variant, label: string) => {
 	const reflow = await page.evaluate(() => (window as unknown as Tab).__plays.reflow())
 	await page.setViewportSize({ width: variant.width, height: variant.height })
 
-	const entry: Audit = { variant: variant.name, label, path, capture, focus: { stops, checked, failures }, target, reflow, motion, forced, axe: axeResult }
+	const entry: Audit = { variant: variant.name, label, path, capture, focus: { stops, checked, failures, capped: stops + 2 > WALK }, target, reflow, motion, forced, axe: axeResult }
 	audits.push(JSON.parse(redact(JSON.stringify(entry))) as Audit)
 }
 
@@ -272,6 +273,26 @@ const see = async (page: Page, text: string | RegExp, timeout = 15_000) => {
 	await settle(page)
 }
 
+/** The claim token of the last invitation task 5 made, which the variant's claim page is played on. */
+let invitation: string | undefined
+
+/**
+ * Copies a one-time credential with the alert's own button, reads it back
+ * from the clipboard and registers it, then checks the alert shows exactly
+ * that value. A credential that is not token-shaped fails the run, because
+ * captures before its registration mask it by shape.
+ */
+const copy = async (run: Run, alert: Locator) => {
+	await run.click(alert.getByRole('button', { name: 'Copy token' }))
+	await see(run.page, 'Copied')
+	const value = await run.page.evaluate(() => navigator.clipboard.readText())
+	if (!value) throw new Error('Copy token put nothing on the clipboard')
+	secrets.add(value)
+	if (!CREDENTIAL.test(value)) throw new Error('The copied credential is not token-shaped')
+	await alert.getByText(value, { exact: true }).waitFor()
+	return value
+}
+
 const TASKS: Task[] = [
 	{
 		id: 1, title: 'See if everything is healthy', run: async run => {
@@ -309,7 +330,7 @@ const TASKS: Task[] = [
 	{
 		id: 3, title: 'Add a domain', run: async (run, round) => {
 			const { page } = run
-			const domain = `${run.variant.name}.notes-${round}.example.org`
+			const domain = `notes-${round}.example.org`
 			await run.click(page.getByRole('link', { name: 'notes', exact: true }))
 			await run.click(page.getByRole('link', { name: 'Settings', exact: true }))
 			await run.fill(page.getByLabel('Domain', { exact: true }), domain)
@@ -343,10 +364,7 @@ const TASKS: Task[] = [
 			await run.fill(page.getByLabel('Name', { exact: true }), `Ada ${round}`)
 			await run.click(page.locator('form').getByRole('button', { name: 'Create invitation' }))
 			await see(page, 'Invitation token')
-			const token = (await page.locator('span.font-mono.break-all').first().textContent())!.trim()
-			secrets.add(token)
-			await run.click(page.getByRole('button', { name: 'Copy token' }))
-			await see(page, 'Copied')
+			invitation = await copy(run, page.getByRole('alert').filter({ hasText: 'Invitation token' }))
 			run.notes.push('a developer invitation needs a team (the fixture made team web first, not counted); Copy copies the token, and the claim link is shown as a path, so the full URL is put together by hand')
 		},
 	},
@@ -359,10 +377,7 @@ const TASKS: Task[] = [
 			await run.fill(page.getByRole('combobox', { name: /^App/ }), 'notes')
 			await run.click(page.getByRole('button', { name: 'Create token' }))
 			await see(page, 'Token shown once')
-			const token = (await page.locator('span.font-mono.break-all').first().textContent())!.trim()
-			secrets.add(token)
-			await run.click(page.getByRole('button', { name: 'Copy token' }))
-			await see(page, 'Copied')
+			await copy(run, page.getByRole('alert').filter({ hasText: 'Token shown once' }))
 			run.notes.push('using the token (`kit deploy` with it) is documented outside the admin')
 		},
 	},
@@ -378,6 +393,33 @@ const TASKS: Task[] = [
 
 const records: Result[] = []
 let failed = false
+
+/** Every page route in the source tree, with whether it is public (played signed out). */
+const ROUTES = readdirSync(join(app, 'src'), { recursive: true, encoding: 'utf8' })
+	.filter(file => /(?:^|\/)page\.tsx$/.test(file))
+	.map(file => ({
+		route: `/${file.slice(0, -'page.tsx'.length)}`.replace(/\([^)]+\)\//g, '').replace(/(.)\/$/, '$1'),
+		public: file.startsWith('(public)/'),
+	}))
+/** The routes a variant could not play, as `<variant> <route>`. */
+const unplayed: string[] = []
+
+/** Plays, once per variant, every page route no task or sign-in reached, with the fixture's values for its parameters. */
+const remaining = async (page: Page, guest: Page, variant: Variant) => {
+	const values: Record<string, string | undefined> = { name: 'notes', token: invitation }
+	for (const { route, public: open } of ROUTES) {
+		const pattern = new RegExp(`^${route.replace(/\[\w+\]/g, '[^/]+')}$`)
+		if (audits.some(entry => entry.variant === variant.name && pattern.test(entry.path))) continue
+		const missing = [...route.matchAll(/\[(\w+)\]/g)].find(([, key]) => !values[key])
+		if (missing) {
+			unplayed.push(`${variant.name} ${route}`)
+			continue
+		}
+		const target = open ? guest : page
+		await target.goto(`${origin}${route.replace(/\[(\w+)\]/g, (_, key: string) => values[key]!)}`)
+		await audit(target, variant, route.slice(1).replace(/[/[\]]+/g, '-').replace(/-$/, '') || 'overview')
+	}
+}
 
 /** Claims the bootstrap invitation with a virtual passkey: a throwaway credential that lives in this browser only. */
 const signIn = async (context: BrowserContext, claim: string, variant: Variant) => {
@@ -414,6 +456,7 @@ try {
 	log(`kit dev on ${origin}, fixture host ${HOSTNAME} at ${relative(process.cwd(), root)}`)
 	browser = await chromium.launch()
 	const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: 'light', bypassCSP: true })
+	// Read: `copy` reads back what Copy token wrote.
 	await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin })
 	await context.addInitScript(install)
 	const page = await signIn(context, claim, VARIANTS[0])
@@ -429,11 +472,11 @@ try {
 		const login = await guest.newPage()
 		await login.goto(`${origin}/login`)
 		await audit(login, variant, 'login')
-		await guest.close()
 
 		for (const task of TASKS) {
 			await page.goto(`${origin}/`)
 			const run = new Run(page, variant, checked)
+			let threw = false
 			// Every task starts on the Apps screen, already loaded.
 			await run.visit()
 			run.audited = 0
@@ -442,15 +485,18 @@ try {
 				await task.run(run, round + 1)
 			} catch (error) {
 				failed = true
+				threw = true
 				run.outcome = 'failed'
 				run.notes.push(`failed: ${(error as Error).message.split('\n')[0]}`)
 				log(`task ${task.id} (${variant.name}) failed: ${(error as Error).message.split('\n')[0]}`)
 			}
 			const seconds = (performance.now() - started - run.audited) / 1000
-			await audit(page, variant, `task-${task.id}-end`)
+			await audit(page, variant, `task-${task.id}-end`, threw)
 			records.push({ id: task.id, title: task.title, variant: variant.name, outcome: run.outcome, clicks: run.clicks, fields: run.fields, keys: run.keys, seconds, pages: run.pages, docs: run.docs, notes: run.notes })
 			log(`task ${task.id} (${variant.name}): ${run.clicks} clicks, ${run.fields} fields, ${run.keys} keys, ${seconds.toFixed(1)} s`)
 		}
+		await remaining(page, login, variant)
+		await guest.close()
 	}
 } catch (error) {
 	failed = true
@@ -461,6 +507,18 @@ try {
 
 const count = (items: unknown[]) => items.length === 0 ? 'pass' : String(items.length)
 const serious = (audit: Audit) => audit.axe.filter(violation => violation.impact === 'serious' || violation.impact === 'critical').length
+const total = (measure: (audit: Audit) => number) => audits.reduce((sum, entry) => sum + measure(entry), 0)
+// Each play's failures over every page state: the run fails on any of them.
+const plays: Array<[string, number, string]> = [
+	['focus', total(entry => entry.focus.failures.length), `of ${total(entry => entry.focus.checked)} Tab stops`],
+	['target size', total(entry => entry.target.length), 'targets'],
+	['reflow 320', total(entry => entry.reflow.length), 'page states'],
+	['reduced motion', total(entry => entry.motion.length), 'motions'],
+	['forced colours', total(entry => entry.forced.length), 'elements'],
+	['axe', total(serious), 'serious or critical violations'],
+	['coverage', unplayed.length, `routes not played${unplayed.length ? `: ${unplayed.join(', ')}` : ''}`],
+]
+const line = ([play, failures, unit]: [string, number, string]) => `${play}: ${failures ? 'fail' : 'pass'}, ${failures} ${unit}`
 const report = [
 	'# Admin walkthrough',
 	'',
@@ -474,11 +532,15 @@ const report = [
 	'',
 	'## Plays',
 	'',
-	'Failures per page state (pass when none). Focus counts the Tab stops checked and those that failed.',
+	'Every play must pass on every page state, and axe may find nothing serious or critical; the run fails otherwise.',
+	'',
+	...plays.map(play => `- ${line(play)}`),
+	'',
+	`Failures per page state (pass when none). Focus counts the Tab stops checked and those that failed; the walk stops at ${WALK} stops.`,
 	'',
 	'| Variant | Page | Focus | Target size | Reflow 320 | Reduced motion | Forced colours | axe (serious or critical / all) | Capture |',
 	'| --- | --- | --- | --- | --- | --- | --- | --- | --- |',
-	...audits.map(entry => `| ${entry.variant} | ${entry.label} (${entry.path}) | ${entry.focus.failures.length} of ${entry.focus.checked} | ${count(entry.target)} | ${count(entry.reflow)} | ${count(entry.motion)} | ${count(entry.forced)} | ${serious(entry)} / ${entry.axe.length} | ${entry.capture} |`),
+	...audits.map(entry => `| ${entry.variant} | ${entry.label} (${entry.path}) | ${entry.focus.failures.length} of ${entry.focus.checked}${entry.focus.capped ? ` (capped at ${WALK})` : ''} | ${count(entry.target)} | ${count(entry.reflow)} | ${count(entry.motion)} | ${count(entry.forced)} | ${serious(entry)} / ${entry.axe.length} | ${entry.capture} |`),
 	'',
 ]
 writeFileSync(join(out, 'results.json'), redact(JSON.stringify({ origin, host: HOSTNAME, records, audits }, null, '\t')) + '\n')
@@ -489,9 +551,11 @@ const texts = (dir: string): string[] => readdirSync(dir).flatMap(name => {
 	const path = join(dir, name)
 	return statSync(path).isDirectory() ? texts(path) : /\.(json|md|log)$/.test(name) ? [path] : []
 })
+// A description cut short keeps only a prefix, so a 16-character prefix counts as the credential.
 for (const path of texts(out)) {
 	const text = readFileSync(path, 'utf8')
-	for (const value of secrets) if (text.includes(value)) throw new Error(`A credential reached ${path}`)
+	if (/ajoinv_[\w-]/.test(text) || [...secrets].some(value => text.includes(value.slice(0, 16)))) throw new Error(`A credential reached ${path}`)
 }
+for (const play of plays) log(line(play))
 log(`report: ${join(out, 'report.md')}`)
-process.exitCode = failed ? 1 : 0
+process.exitCode = failed || plays.some(([, failures]) => failures > 0) ? 1 : 0

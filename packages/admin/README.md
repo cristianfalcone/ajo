@@ -280,8 +280,11 @@ and a replacement over SSH.
 The engine requires production mode, APP_URL, APP_SECRET and its data root.
 In development, kit dev loads APP_URL and the other settings from `.env`.
 
-The first account is created through a single-use invitation written to the
-App log after migrations. Use the public HTTPS origin for the passkey ceremony.
+The first account is created through a single-use invitation that the engine
+writes to the App log after migrations. Use the public HTTPS origin for the
+passkey ceremony. `kit dev` does not run the bootstrap hook; locally, the
+[task walkthrough](tests/walkthrough/README.md) shows how to mint that
+invitation by calling it after `kit migrate up`.
 The host projection normally supplies the relying-party name; localhost and
 public-domain credentials are distinct.
 
