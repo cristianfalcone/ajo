@@ -693,7 +693,7 @@ packages:
         optional: true
 
   ajo-ui@file:.tarballs/ajo-ui-0.3.0.tgz:
-    resolution: {integrity: sha512-dZa+dx6DenXTtqXxHibFdcVH1Kh60J4EpixYjbgr3TMJvEVEzt49zxRyd2fGWW14+TjCT70G4hufZRJDxmgVNQ==, tarball: file:.tarballs/ajo-ui-0.3.0.tgz}
+    resolution: {integrity: sha512-010Mel7JvHUt7zvsm85CQ71Ra5pfOWsE4Cm9vXIr5e9Pys2w3dELomMqsBm4zLBSeux5TJryjaT3QNIJEGK4mA==, tarball: file:.tarballs/ajo-ui-0.3.0.tgz}
     version: 0.3.0
     engines: {node: '>=22.18.0'}
     peerDependencies:
