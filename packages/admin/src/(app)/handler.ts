@@ -12,6 +12,7 @@ import { operate } from './operate'
 import { parseAppsState, type AppsRecord } from '../apps'
 import { parseBackupState } from '../backup'
 import { parseCertsState } from '../certs'
+import { parseImagesState } from '../images'
 import { parseContainState } from '../contain'
 import { domains } from '../domain-ops'
 import type { DomainsRecord } from '../domains'
@@ -210,6 +211,7 @@ export async function page(req: Request): Promise<Data> {
 		site,
 		apps: scope.rows(apps, visible, row => row.name),
 		ports: scope.rows(load(PORTS, parsePortsState), visible, row => row.app),
+		images: scope.images(load(IMAGES, parseImagesState), visible),
 		certs: scope.certs(load(CERTS, parseCertsState), visible, site, registered),
 		ops: scope.ops(ops.receipts(), visible),
 		operable: mounted(),

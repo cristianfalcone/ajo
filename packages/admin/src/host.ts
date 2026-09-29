@@ -2,6 +2,7 @@
 
 import type { AppsRecord } from './apps'
 import type { CertsRecord } from './certs'
+import type { ImagesRecord } from './images'
 import type { Live } from './metrics'
 import type { PortsRecord } from './ports'
 import { domainName } from './domains'
@@ -28,6 +29,8 @@ export type Data = {
 	ops?: import('./hostops').Receipt[]
 	/** True when the deploy mounted the request FIFO and its receipts: the capability itself. */
 	operable?: boolean
+	/** The App images the host holds: every deployed version, the recent deploys. */
+	images?: ImagesRecord
 	/** The port registry: which loopback port each App's name keeps for life. */
 	ports?: PortsRecord
 	/** The certs projection: whether each name's URL actually serves yet. */

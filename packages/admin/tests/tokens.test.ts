@@ -29,6 +29,13 @@ writeFileSync(at('state/certs/certs.tsv'), [
 	'schema\tajo.certs.state/v1', 'generated\t1786200000', 'result\tready', 'reason\t',
 	...['private-host.example.test', ...names.map(name => `${name}.private-host.example.test`)].map(name => `cert\t${name}\tok\tcurrent`), '',
 ].join('\n'))
+// The recent deploys: a foreign App's image and an unnamed predecessor, which
+// a scoped viewer must never receive.
+writeFileSync(at('state/images/images.tsv'), [
+	'schema\tajo.images.state/v1', 'generated\t1786200000', 'result\tready', 'reason\t',
+	...['demo', 'blog', 'demo-other'].map(name => `image\tlocalhost/${name}\tv1\tsha256:${name}\t2026-09-20 10:00:00 +0000 UTC\t40 MB`),
+	'dangling\tsha256:predecessor\t2026-09-19 10:00:00 +0000 UTC\t39 MB', '',
+].join('\n'))
 for (const name of names) {
 	writeFileSync(at(`logs/${name}/ctr.log`), `${name} private log\n`)
 }
@@ -212,7 +219,10 @@ test('the global Host payload reaches only the global grant; a scoped cookie get
 
 	const req = await browser(developer)
 	const scoped = await host.page(req)
-	expect(Object.keys(scoped).sort()).toEqual(['alerts', 'apps', 'certs', 'operable', 'ops', 'ports', 'site'])
+	expect(Object.keys(scoped).sort()).toEqual(['alerts', 'apps', 'certs', 'images', 'operable', 'ops', 'ports', 'site'])
+	expect(scoped.images?.kind === 'ok' && scoped.images.record.rows.map(image => image.repository)).toEqual(['localhost/demo', 'localhost/blog'])
+	expect(scoped.images?.kind === 'ok' && scoped.images.record.dangling).toEqual([])
+	expect(ownerPage.images?.kind === 'ok' && ownerPage.images.record.rows).toHaveLength(3)
 	expect(scoped.site).toBe('private-host.example.test')
 	expect(scoped.apps.kind === 'ok' && scoped.apps.record.rows.map(app => app.name)).toEqual(['demo', 'staging.demo', 'abc123.demo', 'blog', 'staging.blog'])
 	expect(JSON.stringify(scoped)).not.toMatch(/private-host-fingerprint|1048576/)

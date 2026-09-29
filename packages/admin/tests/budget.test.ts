@@ -63,17 +63,20 @@ beforeAll(async () => {
 }, 180_000)
 
 // The categorical guard. It cannot be fudged and it is the one that matters:
-// the byte ceilings below are only its backstop.
+// the byte ceilings below are only its backstop. A positioner leaves its
+// module regions and its entry point in the graph; the word alone does not
+// mean one (Sidebar names a `floating` variant and carries none).
 test('nothing that carries a positioner reaches the SSR graph', () => {
 	const { source } = server()
 
-	expect(source).not.toContain('floating')
+	expect(source).not.toMatch(/@floating-ui\/|computePosition/)
 })
 
 
 // Budget the staged runtime graph without migrations. The ceilings sit a
-// coarse margin above the measured build (server 467,857 B, client JS
-// 117,723 B, CSS 71,492 B with Playa Tabs and Input); raise them only after
+// coarse margin above the measured build (server 477,011 B, client JS
+// 140,953 B, CSS 92,158 B with the Playa 0.3.0 shell: sidebar, drawer and
+// command search, and fonts.css's face rules); raise them only after
 // measuring the output.
 // kysely stays a declared dependency although src/ never imports it: the
 // bundled kit imports it, and vite inlines a package the App does not declare
@@ -82,8 +85,8 @@ test('the build stays on the near side of the cliff', () => {
 	const { source } = server()
 
 	expect(Buffer.byteLength(source)).toBeLessThanOrEqual(500_000)
-	expect(assets('.js')).toBeLessThanOrEqual(130_000)
-	expect(assets('.css')).toBeLessThanOrEqual(80_000)
+	expect(assets('.js')).toBeLessThanOrEqual(155_000)
+	expect(assets('.css')).toBeLessThanOrEqual(100_000)
 })
 
 // A ceiling alone let zero bytes of CSS pass: the kit's css injection broke

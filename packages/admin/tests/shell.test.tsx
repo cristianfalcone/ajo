@@ -58,7 +58,7 @@ test('a member of nothing gets no role, not a guessed one', async () => {
 	expect(shell.user).toEqual({ name: 'roleless@example.dev', role: undefined, abilities: [] })
 })
 
-test('the topbar wears the person, the role, the section, and the stream health', () => {
+test('the shell wears the person, the sections, the trail, and the stream health', () => {
 	const html = render(
 		<Shell
 			params={{}}
@@ -71,8 +71,10 @@ test('the topbar wears the person, the role, the section, and the stream health'
 
 	// The wordmark left the topbar on review: the sections are the identity.
 	expect(html).not.toContain('ajo-server</span>')
-	expect(html).toContain('aria-current="page"')
-	expect(html).toContain('>Apps')
+	expect(html).toMatch(/href="\/"[^>]*aria-current="page"/)
+	expect(html).toContain('>Overview<')
+	expect(html).toContain('href="/people"')
+	expect(html).toContain('href="/account/tokens"')
 	expect(html).not.toContain('href="/domains"')
 	expect(html).not.toContain('href="/tokens"')
 	expect(html).toContain('href="/account/profile"')
@@ -82,7 +84,8 @@ test('the topbar wears the person, the role, the section, and the stream health'
 	expect(html).not.toContain('>owner<')
 	expect(html).toContain('>Live')
 	expect(html).toContain('aria-label="Sign out"')
-	expect(html).toContain('aria-label="Theme"')
+	expect(html).toContain('aria-label="Theme: system"')
+	expect(html).toContain('aria-label="Search"')
 	expect(html).toContain('SCREEN-CONTENT')
 	// SSR must not leave a timer running (the freshness ticker is client-only);
 	// reaching this line without a hang is half the assertion, the guard in
@@ -129,9 +132,23 @@ test('token management remains reachable without current App grants', () => {
 		</Shell>,
 	)
 
-	expect(html).toMatch(/href="\/account\/profile"[^>]*aria-current="page"/)
+	expect(html).toMatch(/href="\/account\/tokens"[^>]*aria-current="page"/)
 	expect(html).toContain('>Dev<')
 	expect(html).not.toContain('href="/people"')
 	expect(html).not.toContain('href="/config"')
 	expect(html).not.toContain('href="/domains"')
+})
+
+test('the trail follows an App into its settings', () => {
+	const html = render(
+		<Shell params={{}} loading={false}
+			data={{ user: { name: 'Cris', abilities: ['*'] }, path: '/apps/notes/settings/domains', beat: 1, step: 5 }}>
+			SETTINGS
+		</Shell>,
+	)
+	const trail = html.slice(html.indexOf('data-slot="breadcrumb"'), html.indexOf('</nav>', html.indexOf('data-slot="breadcrumb"')))
+
+	expect(trail).toMatch(/href="\/"[^>]*>Overview</)
+	expect(trail).toMatch(/href="\/apps\/notes"[^>]*>notes</)
+	expect(trail).toMatch(/aria-current="page"[^>]*>Settings</)
 })

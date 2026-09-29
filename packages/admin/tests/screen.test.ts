@@ -5,6 +5,7 @@ import { describe, expect, test } from 'vitest'
 import Page from '../src/(app)/page'
 import { parseAppsState, type AppsRecord } from '../src/apps'
 import { parseHostState, type Data, type HostRecord } from '../src/host'
+import { parseImagesState } from '../src/images'
 import { parsePortsState } from '../src/ports'
 
 const record = (result: string, reason: string) => [
@@ -84,7 +85,7 @@ const ready = () => data(parse(record('ready', '')), parseApps(projection([
 const show = (over: Partial<Data> = {}) => render(Page({ params: {}, loading: false, data: { ...ready(), ...over } }))
 
 describe('Apps first', () => {
-	test('groups environments into one card per App ahead of server diagnostics', () => {
+	test('groups environments into one row per App ahead of server diagnostics', () => {
 		const html = show()
 		expect(html).toContain('>Apps<')
 		expect(html).toContain('>blog</a>')
@@ -98,7 +99,7 @@ describe('Apps first', () => {
 	test('focuses the list on opening and managing Apps', () => {
 		const html = show({ operable: true })
 		expect(html).toContain('href="/apps/blog"')
-		expect(html).toContain('Manage →')
+		expect(html).not.toMatch(/[\u2192\u2197]/)
 		expect(html).not.toContain('>Restart<')
 		expect(html).not.toContain('>Stop<')
 		expect(html).not.toContain('>Remove<')
@@ -173,15 +174,17 @@ describe('progressive server diagnostics', () => {
 		expect(visible).not.toContain('host_key_fingerprint')
 		expect(visible).not.toContain('a1b2c3d4e5f6')
 		expect(details).toContain('SHA256:0Q6bTLrCkKPGVJDLj4C1MoWMSC0kLmqYX1Amof2fdKs')
-		expect(details).toContain('Panel process: a1b2c3d4e5f6')
-		expect(details).toContain('Compare this with what your ssh client printed.')
+		expect(details).toContain('Panel process a1b2c3d4e5f6')
+		expect(details).toContain('Compare the fingerprint with what your ssh client printed.')
 	})
 	test('a scoped viewer without the Host payload sees only their Apps', () => {
 		const { host: _host, self: _self, ...scoped } = ready()
 		const html = render(Page({ params: {}, loading: false, data: { ...scoped, site: 'panel.ajo.dev', ports: registry(['port\tblog\t8081']) } }))
 		expect(html).toContain('>blog</a>')
 		expect(html).toContain('https://blog.panel.ajo.dev')
-		expect(html).toContain('Your applications')
+		expect(html).toContain('>Overview<')
+		expect(html).toContain('1 of 2 Apps running, no alerts.')
+		expect(html).not.toContain('CPU busy')
 		expect(html).not.toContain('Server status unavailable')
 		expect(html).not.toContain('<details')
 	})
@@ -200,5 +203,56 @@ describe('progressive server diagnostics', () => {
 		expect(html).toContain('42.1%')
 		expect(show()).not.toContain('<svg')
 		expect(show()).not.toMatch(/\d+(?:\.\d+)?%/)
+	})
+})
+
+describe('health on arrival', () => {
+	test('says in one line whether all is well, and shows the metrics without a click', () => {
+		const html = show({ alerts: { ran: 1, incidents: [] } })
+		const visible = html.slice(0, html.indexOf('<details'))
+		expect(visible).toContain('Needs attention')
+		expect(visible).toContain('ajo-server, up 3d 03:51. 1 of 2 Apps running, no alerts.')
+		expect(visible).toContain('CPU busy')
+		expect(visible).toContain('notes not running')
+		const well = show({ apps: parseApps(projection(['app\tblog\tlocalhost/blog:v1\trunning\t2026-09-15\tUp 2 hours\t51200\t900'])) })
+		expect(well).toContain('>Healthy<')
+		expect(well).toContain('1 of 1 App running, no alerts.')
+		const alerted = show({ apps: parseApps(projection(['app\tblog\tlocalhost/blog:v1\trunning\t2026-09-15\tUp 2 hours\t51200\t900'])),
+			alerts: { ran: 1, incidents: [{ key: 'disk', title: 'Disk almost full', detail: '92%', since: 1 }] } })
+		expect(alerted).toContain('Needs attention')
+		expect(alerted).toContain('1 alert needs attention.')
+	})
+})
+
+describe('recent deploys and host activity', () => {
+	const images = parseImagesState([
+		'schema\tajo.images.state/v1',
+		'generated\t1754500000',
+		'result\tready',
+		'reason\t',
+		'image\tlocalhost/blog\tv1\tsha256:aa\t2026-09-20 10:00:00 +0000 UTC\t40 MB',
+		'image\tlocalhost/blog\tv2\tsha256:bb\t2026-09-22 10:00:00 +0000 UTC\t41 MB',
+		'image\tlocalhost/notes\tv1\tsha256:cc\t2026-09-21 09:30:00 +0000 UTC\t42 MB',
+		'',
+	].join('\n'))
+
+	test('lists the newest versions first and marks the one running', () => {
+		const html = show({ images })
+		const list = html.slice(html.indexOf('aria-label="Recent deploys"'))
+		expect(list.indexOf('v2')).toBeLessThan(list.indexOf('notes'))
+		expect(list).toContain('2026-09-22 10:00 UTC')
+		expect(list).toContain('2026-09-20 10:00 UTC, running')
+		expect(show()).toContain('The host has not listed its App versions yet.')
+	})
+
+	test('tails the host operations as log lines, oldest first', () => {
+		const html = show({ ops: [
+			{ id: 'b', kind: 'ops', target: 'notes', state: 'succeeded', detail: 'completed', generated: 1758900060, operation: 'activate', version: 'v2' },
+			{ id: 'a', kind: 'ops', target: 'notes', state: 'succeeded', detail: 'completed', generated: 1758900000, operation: 'stop' },
+		] })
+		const log = html.slice(html.indexOf('<pre'), html.indexOf('</pre>'))
+		expect(log).toContain('aria-label="Host activity"')
+		expect(log.indexOf('stop  notes')).toBeLessThan(log.indexOf('activate  notes v2  succeeded (completed)'))
+		expect(show()).toContain('Nothing yet. Starting, stopping or activating an App shows here.')
 	})
 })

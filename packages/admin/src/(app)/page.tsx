@@ -1,18 +1,22 @@
-// Render host state and correlate operator requests with host results.
+// The overview: the host's health on arrival, its Apps, the versions it
+// received lately and what it did, then the boot record for troubleshooting.
+// Operator requests correlate with the host's results here too (the security
+// fixes of the Alerts panel).
 
-import type { Stateful } from 'ajo'
+import type { Children, Stateful } from 'ajo'
 import { Alert, AlertDescription, AlertTitle } from 'ajo-ui-playa/alert'
 import { Button } from 'ajo-ui-playa/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from 'ajo-ui-playa/card'
 import { Chip } from 'ajo-ui-playa/chip'
 import { Input } from 'ajo-ui-playa/input'
+import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemTitle } from 'ajo-ui-playa/item'
 import { Skeleton } from 'ajo-ui-playa/skeleton'
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from 'ajo-ui-playa/table'
-import { TypographyH2, TypographyInlineCode, TypographyMuted, TypographySmall } from 'ajo-ui-playa/typography'
+import { TypographyH1, TypographyH2, TypographyInlineCode, TypographyMuted, TypographySmall } from 'ajo-ui-playa/typography'
 import type { PageArgs } from 'ajo-kit'
 import { action } from 'ajo-kit/client'
-import { groupApps } from '../group'
-import { bytesApprox, duration, FIELDS, mib, type Data, type HostRecord, type HostState } from '../host'
+import { groupApps, type Group } from '../group'
+import { bytesApprox, duration, FIELDS, type Data, type HostRecord, type HostState } from '../host'
 import { sparkPath } from '../metrics'
 import { linkStateOf, urlOf } from '../ports'
 import { operation } from '../operation'
@@ -21,7 +25,20 @@ const DASH = '—'
 
 const cell = 'font-mono text-xs'
 
+/** The page frame: the shell owns the sidebar and the bar, the page its main. */
+const frame = 'mx-auto flex w-full max-w-6xl flex-col gap-6 px-4 py-8 sm:px-8 sm:py-10'
+
 const field = (host: HostRecord, key: keyof HostState) => host.kind === 'ok' ? host.record[key] : DASH
+
+const Section = ({ title, lead, children }: { title: string; lead?: string; children?: Children }) => (
+	<section class="flex min-w-0 flex-col gap-4">
+		<div class="flex flex-col gap-1">
+			<TypographyH2>{title}</TypographyH2>
+			{lead && <TypographyMuted>{lead}</TypographyMuted>}
+		</div>
+		{children}
+	</section>
+)
 
 const Banner = ({ host }: { host: HostRecord }) => {
 	if (host.kind === 'missing') return (
@@ -53,11 +70,11 @@ The server returned a status this panel could not read. Check the server diagnos
 
 	// A ready host gets no banner. An alert congratulating a host on being normal
 	// is noise, and prose composed from the record would be wrong on a legal
-	// growth_occurred=no host — which tests/smoke.sh explicitly exercises.
+	// growth_occurred=no host, which tests/smoke.sh explicitly exercises.
 	if (host.record.result !== 'degraded') return null
 
 	// The receipt describes THE BOOT, not the present: a host recovered in
-	// place keeps this banner until its next boot re-judges it — say that,
+	// place keeps this banner until its next boot re-judges it. Say that,
 	// instead of guessing about SSH on a host the reader is logged into.
 	return (
 		<Alert variant="danger">
@@ -72,42 +89,111 @@ The last startup did not complete successfully. <TypographyInlineCode>{host.reco
 	)
 }
 
+/** The App groups when the host listed them, or nothing when it has not. */
+const listed = (data: Data): Group[] | undefined =>
+	data.apps.kind === 'ok' && data.apps.record.result === 'ready' ? groupApps(data.apps.record.rows) : undefined
+
+const running = (groups: Group[]) => groups.filter(group => group.production?.state === 'running').length
+
+/** One line that says whether all is well, so health needs no click. */
+const Health = ({ data }: { data: Data }) => {
+	const groups = listed(data)
+	const incidents = data.alerts?.incidents.length ?? 0
+	const degraded = data.host !== undefined && (data.host.kind !== 'ok' || data.host.record.result === 'degraded')
+	const up = running(groups ?? [])
+	const well = groups !== undefined && !degraded && incidents === 0 && up === groups.length
+	const apps = groups === undefined ? 'App status unavailable' : `${up} of ${groups.length} ${groups.length === 1 ? 'App' : 'Apps'} running`
+	const alerts = incidents === 0 ? 'no alerts' : `${incidents} ${incidents === 1 ? 'alert needs' : 'alerts need'} attention`
+	const name = data.host?.kind === 'ok' ? `${data.host.record.hostname}${data.uptime === undefined ? '' : `, up ${duration(data.uptime)}`}. ` : ''
+	return (
+		<div class="flex flex-wrap items-center gap-x-3 gap-y-2">
+			<Chip variant={well ? 'success' : 'warning'}>{well ? 'Healthy' : 'Needs attention'}</Chip>
+			<TypographyMuted>{`${name}${apps}, ${alerts}.`}</TypographyMuted>
+		</div>
+	)
+}
+
 const Apps = ({ data }: { data: Data }) => {
-	const apps = data.apps
-	if (!apps || apps.kind !== 'ok' || apps.record.result !== 'ready') return (
+	const groups = listed(data)
+	if (!groups) return (
 		<Card><CardHeader><CardTitle>Apps unavailable</CardTitle><CardDescription>The server has not provided a current App list. It will update automatically.</CardDescription></CardHeader></Card>
 	)
-	const groups = groupApps(apps.record.rows)
+	if (groups.length === 0) return (
+		<Card><CardHeader><CardTitle>No Apps yet</CardTitle><CardDescription>Deploy your first App with the Ajo CLI. It will appear here automatically.</CardDescription></CardHeader></Card>
+	)
 	const site = data.site
 	const claims = data.ports?.kind === 'ok' ? new Map(data.ports.record.rows.map(row => [row.app, row.port])) : undefined
-	return groups.length === 0 ? (
-		<Card><CardHeader><CardTitle>No Apps yet</CardTitle><CardDescription>Deploy your first App with the Ajo CLI. It will appear here automatically.</CardDescription></CardHeader></Card>
-	) : (
-		<div class="grid gap-4 sm:grid-cols-2" aria-label="Apps">
+	return (
+		<ItemGroup role="list" aria-label="Apps">
 			{groups.map(group => {
 				const production = group.production
 				const port = claims?.get(group.app)
 				const url = urlOf(group.app, port, site)
 				const serving = port !== undefined && site && linkStateOf(group.app, port, site, data.certs ?? { kind: 'missing' }) === 'ready'
-				return <Card key={group.app}>
-					<CardHeader>
-						<div class="flex items-center justify-between gap-3">
-							<CardTitle><a href={`/apps/${group.app}`} class="underline-offset-4 hover:underline">{group.app}</a></CardTitle>
-							<Chip variant={production?.state === 'running' ? 'success' : 'outline'}>{production?.state ?? 'No production'}</Chip>
-						</div>
-						<CardDescription class="break-all">{url ?? 'Address not available yet'}</CardDescription>
-					</CardHeader>
-					<CardContent class="flex flex-wrap items-center justify-between gap-4">
-						<p class="text-sm text-muted-foreground">{group.environments.length} {group.environments.length === 1 ? 'environment' : 'environments'}{production?.rss !== undefined && <> · {bytesApprox(production.rss * 1024)}</>}</p>
-						<div class="flex items-center gap-4 text-sm font-medium">
-							{serving && <a href={url} target="_blank" rel="noopener noreferrer" class="text-muted-foreground hover:text-foreground">Open ↗</a>}
-							<a href={`/apps/${group.app}`} class="underline-offset-4 hover:underline">Manage →</a>
-						</div>
-					</CardContent>
-				</Card>
+				const facts = [`${group.environments.length} ${group.environments.length === 1 ? 'environment' : 'environments'}`, production?.rss !== undefined && bytesApprox(production.rss * 1024)]
+				return (
+					// The App's name is the row's link, stretched over the whole row;
+					// the Open action sits above it.
+					<Item key={group.app} role="listitem" variant="outline" size="sm" class="relative hover:bg-accent/50">
+						<ItemMedia variant="icon"><span aria-hidden="true" class="i-lucide-box" /></ItemMedia>
+						<ItemContent class="min-w-0">
+							<ItemTitle><a href={`/apps/${group.app}`} class="after:absolute after:inset-0 after:rounded-md after:content-['']">{group.app}</a></ItemTitle>
+							<ItemDescription class="truncate">{url ?? 'Address not available yet'}</ItemDescription>
+							<ItemDescription>{facts.filter(Boolean).join(', ')}</ItemDescription>
+						</ItemContent>
+						<ItemActions>
+							<Chip variant={production?.state === 'running' ? 'success' : 'secondary'}>{production?.state ?? 'No production'}</Chip>
+							{serving && (
+								<Button as="a" href={url} target="_blank" rel="noopener noreferrer" variant="ghost" size="icon-sm" class="relative" aria-label={`Open ${group.app}`}>
+									<span aria-hidden="true" class="i-lucide-external-link" />
+								</Button>
+							)}
+						</ItemActions>
+					</Item>
+				)
 			})}
-		</div>
+		</ItemGroup>
 	)
+}
+
+/** podman's creation time, `2026-09-22 10:00:00 +0000 UTC`, to the minute. */
+const created = (value: string) => value.replace(/^(\d{4}-\d\d-\d\d \d\d:\d\d):\d\d(?:\.\d+)? \+0000 UTC$/, '$1 UTC')
+
+/** The versions the host received lately: its App images, newest first. */
+const Deploys = ({ data }: { data: Data }) => {
+	const images = data.images
+	if (!images || images.kind !== 'ok') return <TypographyMuted>The host has not listed its App versions yet.</TypographyMuted>
+	const recent = [...images.record.rows].sort((first, second) => second.created < first.created ? -1 : 1).slice(0, 5)
+	if (recent.length === 0) return <TypographyMuted>No versions yet. Each deploy adds one here.</TypographyMuted>
+	const live = new Set(data.apps.kind === 'ok' ? data.apps.record.rows.filter(row => row.state === 'running').map(row => row.image) : [])
+	return (
+		<ItemGroup role="list" aria-label="Recent deploys">
+			{recent.map(image => {
+				const app = image.repository.replace(/^localhost\//, '')
+				return (
+					<Item key={`${image.repository}:${image.tag}`} role="listitem" variant="outline" size="sm">
+						<ItemContent class="min-w-0">
+							<ItemTitle>{app} <span class="font-mono font-normal text-muted-foreground">{image.tag}</span></ItemTitle>
+							<ItemDescription>{created(image.created)}{live.has(`${image.repository}:${image.tag}`) ? ', running' : ''}</ItemDescription>
+						</ItemContent>
+					</Item>
+				)
+			})}
+		</ItemGroup>
+	)
+}
+
+/** What the host did, as log lines on the navy carpet, oldest first. */
+const Activity = ({ ops }: { ops?: Data['ops'] }) => {
+	const lines = (ops ?? []).slice(0, 12).reverse().map(receipt => [
+		`${new Date(receipt.generated * 1000).toISOString().slice(0, 19).replace('T', ' ')}`,
+		receipt.operation ?? receipt.kind,
+		receipt.target + (receipt.version ? ` ${receipt.version}` : ''),
+		receipt.state + (receipt.detail && receipt.detail !== receipt.state ? ` (${receipt.detail})` : ''),
+	].join('  '))
+	return lines.length === 0
+		? <TypographyMuted>Nothing yet. Starting, stopping or activating an App shows here.</TypographyMuted>
+		: <pre dir="ltr" tabindex={0} aria-label="Host activity" class="navy overflow-x-auto rounded-lg p-4 font-mono text-xs leading-5">{lines.join('\n')}</pre>
 }
 
 // The Owner's Apps whose secrets the host stores before a first deployment,
@@ -134,16 +220,18 @@ const Undeployed: Stateful<{ names: string[] | null }> = function* (args) {
 					</ul>
 				)}
 				<form set:onsubmit={prepare.submit} class="flex flex-wrap items-end gap-4">
-					<label class="grid min-w-44 flex-1 gap-1.5 text-sm font-medium" for="prepare-name">App name
+					<label class="grid min-w-44 flex-1 gap-2 text-sm font-medium" for="prepare-name">App name
 						<Input id="prepare-name" name="name" required maxlength={32} autocomplete="off" placeholder="notes" disabled={prepare.loading} />
 					</label>
-					<Button type="submit" size="sm" disabled={prepare.loading}>Set secrets</Button>
+					<Button type="submit" variant="secondary" disabled={prepare.loading}>Set secrets</Button>
 				</form>
 				{prepare.error && <Alert variant="danger"><AlertTitle>Name not accepted</AlertTitle><AlertDescription>{prepare.error.message}</AlertDescription></Alert>}
 			</CardContent>
 		</Card>
 	)
 }
+
+Undeployed.attrs = { class: 'contents' }
 
 const Alerts: Stateful<{ view?: Data['alerts']; operable?: boolean; ops?: Data['ops'] }> = function* (args) {
 
@@ -153,7 +241,7 @@ const Alerts: Stateful<{ view?: Data['alerts']; operable?: boolean; ops?: Data['
 
 	// The one host-scoped verb: upgrade exactly the packages the security
 	// projection names, on the Owner's click. The button exists only where
-	// the operator's channel travels — a scoped viewer's card never has it.
+	// the operator's channel travels; a scoped viewer's card never has it.
 	const apply = () => {
 		if (!ops.busy) void ops.submit({ verb: 'update', app: 'host' })
 	}
@@ -213,14 +301,12 @@ const Alerts: Stateful<{ view?: Data['alerts']; operable?: boolean; ops?: Data['
 					</div>
 				)}
 				{view.channel === 'unconfigured' && (
-					<TypographyMuted class="text-xs">
-Enable email notifications in <a href="/config" class="underline">Server settings</a>.
+					<TypographyMuted>
+Enable email notifications in <a href="/config" class="text-link underline underline-offset-4">Server settings</a>.
 					</TypographyMuted>
 				)}
 				{view.incidents.length === 0 ? (
-					<TypographyMuted class="text-xs">
-						No active alerts.
-					</TypographyMuted>
+					<TypographyMuted>No active alerts.</TypographyMuted>
 				) : (
 					<Table>
 						<TableHeader>
@@ -233,8 +319,8 @@ Enable email notifications in <a href="/config" class="underline">Server setting
 						<TableBody>
 							{view.incidents.map(incident => (
 								<TableRow key={incident.key}>
-									<TableCell class={cell}>{incident.title}</TableCell>
-									<TableCell class={`${cell} whitespace-normal`}>{incident.detail}</TableCell>
+									<TableCell>{incident.title}</TableCell>
+									<TableCell class="whitespace-normal">{incident.detail}</TableCell>
 									<TableCell class={cell}>{`${new Date(incident.since).toISOString().slice(0, 19)}Z`}</TableCell>
 								</TableRow>
 							))}
@@ -247,38 +333,41 @@ Enable email notifications in <a href="/config" class="underline">Server setting
 	}
 }
 
-const Metric = ({ label, value, sub, note, children }: {
+// Nothing to show renders nothing: no empty host between the page's sections.
+Alerts.attrs = { class: 'contents' }
+
+const Metric = ({ label, value, note, children }: {
 	label: string
 	value: string
-	sub?: string
 	note?: string
-	children?: unknown
+	children?: Children
 }) => (
 	<Card size="sm">
 		<CardHeader>
 			<CardDescription>{label}</CardDescription>
-			<CardTitle class="font-mono text-lg">{value}</CardTitle>
-			{sub ? <TypographyMuted class="font-mono text-xs">{sub}</TypographyMuted> : null}
-			{note ? <CardDescription>{note}</CardDescription> : null}
-			{children}
+			<CardTitle class="text-2xl tabular-nums">{value}</CardTitle>
 		</CardHeader>
+		<CardContent class="flex flex-col gap-2">
+			{note && <span class="text-muted-foreground">{note}</span>}
+			{children}
+		</CardContent>
 	</Card>
 )
 
 // The sparkline wears the playa chart family's data-slots, so the preset CSS
 // the page already ships animates it for free: the entrance draw, the 300 ms
 // morph when a push moves the line. The family itself cannot enter this
-// bundle — it carries a positioner the budget bans — so the path is this
+// bundle (it carries a positioner the budget bans), so the path is this
 // page's own sparkPath over the loader's rings. The xmlns is load-bearing:
 // ajo creates elements with `h.xmlns ?? parent namespace`, and a sparkline
-// first created by a client re-render — the standard path while the rings
-// are young — would otherwise land in the XHTML namespace, present but never
+// first created by a client re-render (the standard path while the rings
+// are young) would otherwise land in the XHTML namespace, present but never
 // painted. The round linecap is what turns a neighbourless point into a
 // visible dot.
 const SPARK_H = 40
 
 const Spark = ({ d, span, stroke }: { d: string; span: number; stroke: string }) => (
-	<div data-slot="chart" class="pt-1">
+	<div data-slot="chart">
 		<svg xmlns="http://www.w3.org/2000/svg" viewBox={`0 0 ${span - 1} ${SPARK_H}`} preserveAspectRatio="none" class="h-10 w-full overflow-visible" aria-hidden="true">
 			<g data-slot="chart-line">
 				<path fill="none" stroke={stroke} stroke-width="1.5" stroke-linecap="round" vector-effect="non-scaling-stroke" pathLength={1} d={d} />
@@ -291,15 +380,17 @@ const Spark = ({ d, span, stroke }: { d: string; span: number; stroke: string })
 const top = (series: (number | null)[]) =>
 	series.reduce<number>((max, value) => (value !== null && value > max ? value : max), 0)
 
-const Host = ({ data }: { data?: Data }) => {
-	const live = data?.live
+/** Four panels: the three sampled host measures and the Apps running. */
+const Metrics = ({ data }: { data: Data }) => {
+	const live = data.live
 	const cpu = live && live.cpu.length ? live.cpu[live.cpu.length - 1] : null
-	const size = data?.host ? field(data.host, 'filesystem_size_bytes') : DASH
+	const groups = listed(data)
+	const stopped = groups?.filter(group => group.production && group.production.state !== 'running').map(group => group.app) ?? []
 
 	const spark = live ? {
 		cpu: sparkPath(live.cpu, [0, 100], live.span, SPARK_H),
-		mem: sparkPath(live.mem, [0, data?.memory?.total || top(live.mem) || 1], live.span, SPARK_H),
-		load: sparkPath(live.load, [0, Math.max(data?.cpus ?? 1, Math.ceil(top(live.load)))], live.span, SPARK_H),
+		mem: sparkPath(live.mem, [0, data.memory?.total || top(live.mem) || 1], live.span, SPARK_H),
+		load: sparkPath(live.load, [0, Math.max(data.cpus ?? 1, Math.ceil(top(live.load)))], live.span, SPARK_H),
 		// The window the rings actually hold, not their capacity: a process two
 		// minutes old says "last 2m", never "last 30m".
 		window: duration(Math.max(live.cpu.length, live.mem.length, live.load.length) * live.step),
@@ -308,66 +399,40 @@ const Host = ({ data }: { data?: Data }) => {
 	const drawn = spark !== undefined && Boolean(spark.cpu || spark.mem || spark.load)
 
 	return (
-		<div class="flex flex-col gap-4">
-			{/* Five boxes, one desktop row: each stat is narrow enough that two
-			    rows would be width spent on nothing. Two columns on small
-			    screens; the sparklines ride only the three sampled ones. */}
-			<div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
-				<Metric
-					label="CPU busy"
-					value={cpu === null ? DASH : `${cpu.toFixed(1)}%`}
-					note={`across ${data?.cpus ?? DASH} vCPU`}
-				>
+		<div class="flex flex-col gap-2">
+			{/* Two panels a row on a phone, so the four fit on one screen. */}
+			<div class="grid grid-cols-2 gap-4 lg:grid-cols-4">
+				<Metric label="CPU busy" value={cpu === null ? DASH : `${cpu.toFixed(1)}%`} note={`across ${data.cpus ?? DASH} vCPU`}>
 					{live && spark?.cpu ? <Spark d={spark.cpu} span={live.span} stroke="var(--chart-1)" /> : null}
 				</Metric>
-				<Metric
-					label="Memory available"
-					value={data?.memory ? `${mib(data.memory.available)} MiB` : DASH}
-					note={data?.memory ? `available of ${mib(data.memory.total)} MiB` : undefined}
-				>
+				<Metric label="Memory available" value={data.memory ? bytesApprox(data.memory.available * 1024) : DASH} note={data.memory ? `of ${bytesApprox(data.memory.total * 1024)}` : undefined}>
 					{live && spark?.mem ? <Spark d={spark.mem} span={live.span} stroke="var(--chart-2)" /> : null}
 				</Metric>
-				<Metric
-					label="Load"
-					value={data?.load ? data.load.join(' ') : DASH}
-					note={`1 / 5 / 15 min · ${data?.cpus ?? DASH} vCPU`}
-				>
+				<Metric label="Load" value={data.load ? data.load[0] : DASH} note={data.load ? `${data.load[1]} over 5 min, ${data.load[2]} over 15` : undefined}>
 					{live && spark?.load ? <Spark d={spark.load} span={live.span} stroke="var(--chart-3)" /> : null}
 				</Metric>
-				<Metric
-					label="Host uptime"
-					value={data?.uptime === undefined ? DASH : duration(data.uptime)}
-					note="since boot"
-				/>
-				<Metric
-					label="Root filesystem"
-					value={size}
-					sub={/^[0-9]+$/.test(size) ? `≈ ${bytesApprox(Number(size))}` : undefined}
-					note="size at first boot"
-				/>
+				<Metric label="Apps running" value={groups ? `${running(groups)} of ${groups.length}` : DASH} note={stopped.length ? `${stopped.join(', ')} not running` : groups ? 'All running' : undefined} />
 			</div>
 			{spark && drawn ? (
-				<TypographyMuted class="text-xs">
-					Last {spark.window} · updated every {spark.step}s
-				</TypographyMuted>
+				<p class="text-xs text-muted-foreground">Last {spark.window}, updated every {spark.step}s</p>
 			) : null}
 		</div>
 	)
 }
 
-const Record = ({ host }: { host: HostRecord }) => (
-	<Card>
-		<CardHeader>
-			<CardTitle>Identity</CardTitle>
-			<CardDescription>Startup details for troubleshooting.</CardDescription>
-		</CardHeader>
-		<CardContent class="flex flex-col gap-3">
+const Record = ({ data, host }: { data: Data; host: HostRecord }) => (
+	<details class="group/record rounded-lg panel">
+		<summary class="flex cursor-pointer list-none items-center gap-2 rounded-lg px-4 py-3 text-sm font-medium [&::-webkit-details-marker]:hidden">
+			<span aria-hidden="true" class="i-lucide-chevron-right size-4 text-muted-foreground transition-transform group-open/record:rotate-90 motion-reduce:transition-none rtl:-scale-x-100" />
+			Boot record
+		</summary>
+		<div class="flex flex-col gap-4 px-4 pb-4">
+			<TypographyMuted>Written once by root at first boot and not checked again. If you changed this host by hand, this table has not noticed.</TypographyMuted>
 			<Table>
 				<TableHeader>
 					<TableRow>
 						<TableHead>Field</TableHead>
 						<TableHead>Value</TableHead>
-						<TableHead>Evidence</TableHead>
 					</TableRow>
 				</TableHeader>
 				<TableBody>
@@ -376,49 +441,54 @@ const Record = ({ host }: { host: HostRecord }) => (
 							<TableCell class={cell}>{key}</TableCell>
 							{/* The one column allowed to wrap: fingerprints and reasons are
 							    long, and a full-width table that still truncates its values
-							    would be width spent on nothing. The recipe's nowrap lives in
-							    the shortcuts layer, so the utility wins. */}
+							    would be width spent on nothing. */}
 							<TableCell class={`${cell} whitespace-normal break-all`}>{field(host, key) || DASH}</TableCell>
-							<TableCell><Chip variant="secondary">boot record</Chip></TableCell>
 						</TableRow>
 					))}
 				</TableBody>
-				<TableCaption>
-					Written once by root at first boot and not re-checked. If you have changed this host by hand,
-					this table has not noticed.
-				</TableCaption>
+				<TableCaption>Compare the fingerprint with what your ssh client printed.</TableCaption>
 			</Table>
-			<TypographySmall>Compare this with what your ssh client printed.</TypographySmall>
-		</CardContent>
-	</Card>
+			{data.self && <p class="text-xs text-muted-foreground">Panel process {data.self.name}, {bytesApprox(data.self.rss)}, up {duration(data.self.uptime)}</p>}
+		</div>
+	</details>
 )
 
 export default ({ data }: PageArgs<Data>) => !data ? (
-	<main class="mx-auto flex max-w-6xl flex-col gap-6 px-6 py-8" aria-busy="true">
-		<Skeleton class="h-8 w-32" />
-		<div class="grid gap-4 sm:grid-cols-2">{[1, 2].map(slot => <Skeleton key={slot} class="h-44" />)}</div>
+	<main class={frame} aria-busy="true">
+		<div class="flex flex-col gap-2">
+			<Skeleton class="h-9 w-40" />
+			<Skeleton class="h-6 w-72" />
+		</div>
+		<div class="flex flex-col gap-8">
+			<div class="grid grid-cols-2 gap-4 lg:grid-cols-4">{[1, 2, 3, 4].map(slot => <Skeleton key={slot} class="h-36" />)}</div>
+			<Skeleton class="h-44" />
+		</div>
 	</main>
 ) : (
-	<main class="mx-auto flex max-w-6xl flex-col gap-6 px-6 py-8">
-		<header>
-			<TypographyH2 class="border-b-0">Apps</TypographyH2>
-			<TypographyMuted>{data.host?.kind === 'ok' ? data.host.record.hostname : 'Your applications'}</TypographyMuted>
+	<main class={frame}>
+		<header class="flex flex-col gap-2">
+			<TypographyH1>Overview</TypographyH1>
+			<Health data={data} />
 		</header>
-		{/* The server itself is the operator's: a scoped viewer's payload has
-		    no host, so their screen holds only their Apps and incidents. */}
-		{data.host && <Banner host={data.host} />}
-		<Alerts view={data.alerts} operable={data.operable} ops={data.ops} />
-		<Apps data={data} />
-		{data.undeployed !== undefined && <Undeployed names={data.undeployed} />}
-		{data.host && (
-			<details class="rounded-lg border bg-card p-5">
-				<summary class="cursor-pointer text-sm font-medium">Server details</summary>
-				<div class="mt-5 flex flex-col gap-6">
-					<Host data={data} />
-					<Record host={data.host} />
-					{data.self && <TypographyMuted class="text-xs">Panel process: {data.self.name} · {bytesApprox(data.self.rss)} · up {duration(data.self.uptime)}</TypographyMuted>}
-				</div>
-			</details>
-		)}
+		<div class="flex flex-col gap-8">
+			{/* The server itself is the operator's: a scoped viewer's payload has
+			    no host, so their screen holds only their Apps and incidents. */}
+			{data.host && <Banner host={data.host} />}
+			<Alerts view={data.alerts} operable={data.operable} ops={data.ops} />
+			{data.host && <Metrics data={data} />}
+			<div class="grid gap-8 lg:grid-cols-[2fr_1fr]">
+				<Section title="Apps">
+					<Apps data={data} />
+				</Section>
+				<Section title="Recent deploys">
+					<Deploys data={data} />
+				</Section>
+			</div>
+			{data.undeployed !== undefined && <Undeployed names={data.undeployed} />}
+			<Section title="Host activity" lead="The last operations the host carried out, oldest first.">
+				<Activity ops={data.ops} />
+			</Section>
+			{data.host && <Record data={data} host={data.host} />}
+		</div>
 	</main>
 )

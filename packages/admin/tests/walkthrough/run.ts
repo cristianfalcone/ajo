@@ -145,6 +145,13 @@ type Tab = Window & { __plays: Plays }
 const settle = async (page: Page) => {
 	await page.waitForFunction(() => !document.querySelector('[aria-busy="true"]'), undefined, { timeout: 15_000 })
 	await page.waitForTimeout(300)
+	// And for running transitions, up to a second: in dev the stylesheet
+	// arrives after the first paint, and a capture mid-transition shows states
+	// nobody sees. A transition that never settles does not hold the run.
+	await page.evaluate(() => Promise.race([
+		Promise.all(document.getAnimations().filter(animation => animation instanceof CSSTransition).map(animation => animation.finished.catch(() => undefined))),
+		new Promise(done => setTimeout(done, 1_000)),
+	]))
 }
 
 let captures = 0
@@ -158,6 +165,10 @@ const WALK = 120
  */
 const audit = async (page: Page, variant: Variant, label: string, threw = false) => {
 	await settle(page)
+	// From the top, as the page arrives: a Tab walk leaves it scrolled, and a
+	// scrolled capture paints the sticky bar mid-page over content that no
+	// pointer reaches under it.
+	await page.evaluate(() => scrollTo(0, 0))
 	const path = new URL(page.url()).pathname.replace(/^\/claim\/.+$/, '/claim/[token]')
 	const capture = join('captures', variant.name, `${String(++captures).padStart(3, '0')}-${label}.png`)
 	mkdirSync(join(out, 'captures', variant.name), { recursive: true })
@@ -256,6 +267,16 @@ class Run {
 		await this.visit()
 	}
 
+	/** Follows a sidebar link, opening the sidebar first where a phone keeps it in a drawer. */
+	async nav(name: string) {
+		const link = this.page.getByRole('link', { name, exact: true })
+		if (!await link.isVisible()) {
+			await this.page.getByRole('button', { name: 'Sections' }).click()
+			this.clicks++
+		}
+		await this.click(link)
+	}
+
 	async fill(target: Locator, text: string) {
 		await target.click()
 		await target.pressSequentially(text)
@@ -298,13 +319,11 @@ const TASKS: Task[] = [
 		id: 1, title: 'See if everything is healthy', run: async run => {
 			const { page } = run
 			await see(page, 'Live')
-			// Health is read from what is absent: no Alerts card, and each App's state chip.
-			if (await page.getByRole('heading', { name: 'Alerts' }).count()) run.notes.push('the Alerts card is open')
-			const exited = await page.getByText('exited', { exact: true }).count()
-			run.notes.push(`${exited} App shows exited; no sentence says the host is healthy, it is inferred from the absence of an Alerts card and the App state chips`)
-			await run.click(page.getByText('Server details'))
-			await see(page, 'CPU busy')
-			run.notes.push('host metrics sit in the collapsed Server details')
+			// The overview says it on arrival: a health chip and one sentence, then the metrics.
+			const health = page.locator('main header')
+			await health.getByText(/^(Healthy|Needs attention)$/).waitFor()
+			await page.getByText('CPU busy').waitFor()
+			run.notes.push(`the overview reads "${(await health.getByText(/^(Healthy|Needs attention)$/).textContent())?.trim()}: ${(await health.locator('p').textContent())?.trim()}" and shows the host metrics on arrival`)
 		},
 	},
 	{
@@ -359,7 +378,7 @@ const TASKS: Task[] = [
 	{
 		id: 5, title: 'Invite someone', run: async (run, round) => {
 			const { page } = run
-			await run.click(page.getByRole('link', { name: 'People', exact: true }))
+			await run.nav('People')
 			await run.click(page.getByRole('button', { name: 'Create invitation' }))
 			await run.fill(page.getByLabel('Name', { exact: true }), `Ada ${round}`)
 			await run.click(page.locator('form').getByRole('button', { name: 'Create invitation' }))
@@ -371,8 +390,7 @@ const TASKS: Task[] = [
 	{
 		id: 6, title: 'Create a token', run: async (run, round) => {
 			const { page } = run
-			await run.click(page.getByRole('link', { name: 'Operator', exact: true }))
-			await run.click(page.getByRole('link', { name: 'Tokens', exact: true }))
+			await run.nav('Access tokens')
 			await run.fill(page.getByLabel('Name', { exact: true }), `CI ${round}`)
 			await run.fill(page.getByRole('combobox', { name: /^App/ }), 'notes')
 			await run.click(page.getByRole('button', { name: 'Create token' }))
@@ -477,7 +495,7 @@ try {
 			await page.goto(`${origin}/`)
 			const run = new Run(page, variant, checked)
 			let threw = false
-			// Every task starts on the Apps screen, already loaded.
+			// Every task starts on the overview, already loaded.
 			await run.visit()
 			run.audited = 0
 			const started = performance.now()
