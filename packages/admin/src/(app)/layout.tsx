@@ -87,42 +87,48 @@ const Shell: Stateful<LayoutArgs<Shell>> = function* (args) {
 
 		yield (
 			<SidebarProvider class="min-h-dvh">
-				<Sidebar class="max-md:hidden">
-					<SidebarContent class="pt-2">
-						<nav aria-label="Sections" class="contents">
-							{GROUPS.map(group => (
-								<SidebarGroup key={group.label}>
-									<SidebarGroupLabel>{group.label}</SidebarGroupLabel>
-									<SidebarGroupContent>
-										<SidebarMenu>
-											{group.links.filter(allowed).map(link => (
-												<SidebarMenuItem key={link.href}>
-													<SidebarMenuButton as="a" href={link.href} isActive={current(here, link)} set:onclick={leave}>
-														<span aria-hidden="true" class={link.icon} />
-														<span>{link.label}</span>
-													</SidebarMenuButton>
-												</SidebarMenuItem>
-											))}
-										</SidebarMenu>
-									</SidebarGroupContent>
-								</SidebarGroup>
-							))}
-						</nav>
-					</SidebarContent>
-					{data?.user && (
-						<SidebarFooter>
-							<div class="flex items-center gap-2 ps-2">
-								<span aria-hidden="true" class="i-lucide-user size-4 flex-none text-muted-foreground" />
-								<span class="min-w-0 flex-1 truncate text-sm font-medium">{data.user.name}</span>
-								<form set:onsubmit={signout.submit}>
-									<Button type="submit" variant="ghost" size="icon" aria-label="Sign out" disabled={signout.loading}>
-										<span aria-hidden="true" class="i-lucide-log-out rtl:-scale-x-100" />
-									</Button>
-								</form>
-							</div>
-						</SidebarFooter>
-					)}
-				</Sidebar>
+				{/* Below md the sidebar is a drawer whose host is a div, like the
+				    page column beside it: in its own box, the swap (and a phone
+				    hydrating the server's desktop markup) never takes over that
+				    column, so the page and its state survive the breakpoint. */}
+				<div class="contents">
+					<Sidebar class="max-md:hidden">
+						<SidebarContent class="pt-2">
+							<nav aria-label="Sections" class="contents">
+								{GROUPS.map(group => (
+									<SidebarGroup key={group.label}>
+										<SidebarGroupLabel>{group.label}</SidebarGroupLabel>
+										<SidebarGroupContent>
+											<SidebarMenu>
+												{group.links.filter(allowed).map(link => (
+													<SidebarMenuItem key={link.href}>
+														<SidebarMenuButton as="a" href={link.href} isActive={current(here, link)} set:onclick={leave}>
+															<span aria-hidden="true" class={link.icon} />
+															<span>{link.label}</span>
+														</SidebarMenuButton>
+													</SidebarMenuItem>
+												))}
+											</SidebarMenu>
+										</SidebarGroupContent>
+									</SidebarGroup>
+								))}
+							</nav>
+						</SidebarContent>
+						{data?.user && (
+							<SidebarFooter>
+								<div class="flex items-center gap-2 ps-2">
+									<span aria-hidden="true" class="i-lucide-user size-4 flex-none text-muted-foreground" />
+									<span class="min-w-0 flex-1 truncate text-sm font-medium">{data.user.name}</span>
+									<form set:onsubmit={signout.submit}>
+										<Button type="submit" variant="ghost" size="icon" aria-label="Sign out" disabled={signout.loading}>
+											<span aria-hidden="true" class="i-lucide-log-out rtl:-scale-x-100" />
+										</Button>
+									</form>
+								</div>
+							</SidebarFooter>
+						)}
+					</Sidebar>
+				</div>
 				{/* A block, not a flex column: a page's mx-auto main would shrink to
 				    its widest table in a column and scroll the whole page sideways. */}
 				<div class="min-w-0 flex-1">

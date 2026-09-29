@@ -48,7 +48,11 @@ it requests the client's whole module graph from `kit dev`, every route and the
 modules a page loads on first use, until a pass finds nothing new: a cold Vite
 would otherwise optimize a dependency the first time a page imports it and reload
 that page under a task. The run fails if Vite still reloads a page after that.
-The browser claims the
+It also loads every route in full, the public ones signed out and the rest
+right after the sign-in: `kit dev` adds a Playa family's classes to the
+stylesheet only once a module that imports the family is transformed, so a
+route first reached by a client navigation would otherwise paint unstyled and
+restyle under a task. The browser claims the
 invitation with a CDP virtual authenticator, a throwaway passkey that exists only
 in that browser, and creates the team a developer invitation needs before the
 tasks start. Credentials the run sees (the app secret, the claim, invitation and

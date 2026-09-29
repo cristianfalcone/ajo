@@ -462,19 +462,43 @@ const ROUTES = readdirSync(join(app, 'src'), { recursive: true, encoding: 'utf8'
 /** The routes a variant could not play, as `<variant> <route>`. */
 const unplayed: string[] = []
 
+/** A route's path with the fixture's values for its parameters, or undefined when one has no value. */
+const locate = (route: string, values: Record<string, string | undefined>) =>
+	[...route.matchAll(/\[(\w+)\]/g)].every(([, key]) => values[key!]) ? route.replace(/\[(\w+)\]/g, (_, key: string) => values[key]!) : undefined
+
+/**
+ * Loads every public or signed-in route with a full page load, before
+ * anything counts: `kit dev` adds a Playa family's classes to the stylesheet
+ * only once a module that imports the family is transformed, so a route first
+ * reached by a client navigation would paint unstyled and restyle under a task.
+ */
+const preload = async (page: Page, open: boolean, values: Record<string, string | undefined>) => {
+	const routes = ROUTES.filter(entry => entry.public === open).map(entry => entry.route)
+	for (const route of routes) {
+		const path = locate(route, values)
+		if (!path) throw new Error(`Warming: no fixture value for a parameter of ${route}`)
+		await page.goto(`${origin}${path}`)
+		await settle(page)
+		// A redirect (to the sign-in, say) would leave the route unrendered.
+		const landed = new URL(page.url()).pathname
+		if (landed !== path) throw new Error(`Warming: ${route} led to ${landed}`)
+	}
+	log(`loaded every ${open ? 'public' : 'signed-in'} route in full: ${routes.join(', ')}`)
+}
+
 /** Plays, once per variant, every page route no task or sign-in reached, with the fixture's values for its parameters. */
 const remaining = async (page: Page, guest: Page, variant: Variant) => {
-	const values: Record<string, string | undefined> = { name: 'notes', token: invitation }
+	const values = { name: 'notes', token: invitation }
 	for (const { route, public: open } of ROUTES) {
 		const pattern = new RegExp(`^${route.replace(/\[\w+\]/g, '[^/]+')}$`)
 		if (audits.some(entry => entry.variant === variant.name && pattern.test(entry.path))) continue
-		const missing = [...route.matchAll(/\[(\w+)\]/g)].find(([, key]) => !values[key])
-		if (missing) {
+		const path = locate(route, values)
+		if (!path) {
 			unplayed.push(`${variant.name} ${route}`)
 			continue
 		}
 		const target = open ? guest : page
-		await target.goto(`${origin}${route.replace(/\[(\w+)\]/g, (_, key: string) => values[key]!)}`)
+		await target.goto(`${origin}${path}`)
 		await audit(target, variant, route.slice(1).replace(/[/[\]]+/g, '-').replace(/-$/, '') || 'overview')
 	}
 }
@@ -515,11 +539,16 @@ try {
 	await warm()
 	warmed = serverLog.join('').length
 	browser = await chromium.launch()
+	// The public routes load signed out, the claim page on the Owner's still unclaimed invitation.
+	const stranger = await browser.newContext()
+	await preload(await stranger.newPage(), true, { token: claim.slice('/claim/'.length) })
+	await stranger.close()
 	const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: 'light', bypassCSP: true })
 	// Read: `copy` reads back what Copy token wrote.
 	await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin })
 	await context.addInitScript(install)
 	const page = await signIn(context, claim, VARIANTS[0])
+	await preload(page, false, { name: 'notes' })
 	await prepare(page)
 
 	for (const [round, variant] of VARIANTS.entries()) {
