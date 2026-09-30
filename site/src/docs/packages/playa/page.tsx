@@ -16,7 +16,7 @@ export default () => (
     </p>
 
     <H2 id="install">Install</H2>
-    <Code lang="sh" code={`pnpm add ajo@0.2.0 ajo-ui-playa@0.2.0
+    <Code lang="sh" code={`pnpm add ajo@0.2.0 ajo-ui-playa@0.3.0
 pnpm add -D unocss@66.10.5`} />
     <p>
       <code>ajo ^0.2.0</code> is a peer. <code>unocss</code> is an optional peer, and an exact one: the preset and the

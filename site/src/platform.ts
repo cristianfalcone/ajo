@@ -150,13 +150,13 @@ export type Package = { name: string; version: string; summary: string; docs: st
 
 export const packages: Package[] = [
   { name: 'ajo', version: '0.2.0', summary: 'Generator components, in-place DOM reconciliation and server rendering.', docs: '/docs/ajo' },
-  { name: 'ajo-kit', version: '0.4.0', summary: 'File routes, loaders, actions, SQLite migrations and live updates.', docs: '/docs/kit' },
-  { name: 'ajo-kit-auth', version: '0.7.0', summary: 'Sessions, CSRF, guards, scoped tokens, passkeys and invitations.', docs: '/docs/packages/auth' },
-  { name: 'ajo-kit-mail', version: '0.4.0', summary: 'One validation boundary for mail, with SMTP, HTTP and capture transports.', docs: '/docs/packages/mail' },
-  { name: 'ajo-cloves', version: '0.2.0', summary: 'Reusable behaviors: controlled state, dismissal, keyboard focus and sensors.', docs: '/docs/packages/cloves' },
-  { name: 'ajo-ui', version: '0.2.0', summary: 'Unstyled, accessible component families with stable styling hooks.', docs: '/docs/packages/ui' },
-  { name: 'ajo-ui-playa', version: '0.2.0', summary: 'Themed components and a build-time UnoCSS preset.', docs: '/docs/packages/playa' },
+  { name: 'ajo-kit', version: '0.5.0', summary: 'File routes, loaders, actions, SQLite migrations and live updates.', docs: '/docs/kit' },
+  { name: 'ajo-kit-auth', version: '0.7.1', summary: 'Sessions, CSRF, guards, scoped tokens, passkeys and invitations.', docs: '/docs/packages/auth' },
+  { name: 'ajo-kit-mail', version: '0.4.1', summary: 'One validation boundary for mail, with SMTP, HTTP and capture transports.', docs: '/docs/packages/mail' },
+  { name: 'ajo-cloves', version: '0.2.1', summary: 'Reusable behaviors: controlled state, dismissal, keyboard focus and sensors.', docs: '/docs/packages/cloves' },
+  { name: 'ajo-ui', version: '0.3.0', summary: 'Unstyled, accessible component families with stable styling hooks.', docs: '/docs/packages/ui' },
+  { name: 'ajo-ui-playa', version: '0.3.0', summary: 'Themed components and a build-time UnoCSS preset.', docs: '/docs/packages/playa' },
   { name: 'ajo-engine', version: '0.2.0', summary: 'The native runtime for sealed applications.', docs: '/docs/engine' },
   { name: 'ajo-engine-compiler', version: '0.2.0', summary: 'Seals a Kit build into precompiled, hash-pinned bytecode.', docs: '/docs/engine/artifact' },
-  { name: 'ajo-kit-server', version: '0.2.0', summary: 'kit deploy: ship an App to an Ajo Server host.', docs: '/docs/server/deploy' },
+  { name: 'ajo-kit-server', version: '0.3.0', summary: 'kit deploy: ship an App to an Ajo Server host.', docs: '/docs/server/deploy' },
 ]

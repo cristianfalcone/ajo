@@ -20,7 +20,7 @@ export default () => (
     </p>
 
     <H2 id="install">Install</H2>
-    <Code lang="sh" code={`pnpm add ajo@0.2.0 ajo-cloves@0.2.0`} />
+    <Code lang="sh" code={`pnpm add ajo@0.2.0 ajo-cloves@0.2.1`} />
     <p>
       The package requires <code>ajo ^0.2.0</code>, has a single root entry point, and is side-effect-free, so a bundle
       keeps only the cloves you import.

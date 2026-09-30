@@ -10,7 +10,7 @@ export default () => (
     </p>
 
     <H2 id="install">Install</H2>
-    <Code lang="sh" code={`pnpm add ajo-kit-mail@0.4.0`} />
+    <Code lang="sh" code={`pnpm add ajo-kit-mail@0.4.1`} />
     <p>
       <code>ajo-kit</code> is a peer dependency. <code>nodemailer</code> (<code>^10.0.10</code>) is an optional peer used
       only by the SMTP transport; applications that use the HTTP or capture transports do not install it.
