@@ -496,7 +496,7 @@ packages:
     hasBin: true
 
   ajo-kit-server@file:.tarballs/ajo-kit-server-0.3.0.tgz:
-    resolution: {integrity: sha512-/ktloZSZ1sjfh4Ri7bPjwJkToKFfJkxZuFkarNAyM0f9i++IsKGQ30bRU9H293GWkMnZjmAQUnyi1lZi7zking==, tarball: file:.tarballs/ajo-kit-server-0.3.0.tgz}
+    resolution: {integrity: sha512-QFN3UCRKw5AjukmFnAI1Dn53CY2ffrZHVHzY5fxlmVFRIwsRcwG7HiJ2Krwqic3y8D8AqbS3MeIcuRLyVgH8Hg==, tarball: file:.tarballs/ajo-kit-server-0.3.0.tgz}
     version: 0.3.0
     engines: {node: '>=22.18.0'}
     peerDependencies:
