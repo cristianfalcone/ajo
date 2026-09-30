@@ -136,7 +136,8 @@ describe('create, before anything is made', () => {
 		}
 		// The SSH identity a failed create made is kept and used again.
 		writeFileSync(join(dir, 'id_ed25519'), 'key\n', { mode: 0o600 })
-		await expect(create(host, report)).rejects.toMatchObject({ code: 'image_unverified' })
+		const bound = vi.fn(async () => new Response('', { status: 500 }))
+		await expect(create(host, report, { fetch: bound as unknown as typeof globalThis.fetch })).rejects.toMatchObject({ code: 'provider_failed' })
 		expect(existsSync(join(dir, 'host.json'))).toBe(false)
 	})
 
@@ -144,9 +145,9 @@ describe('create, before anything is made', () => {
 		tools(...all)
 		machine.listen = 'free'
 		const bound = vi.fn(async () => new Response('', { status: 500 }))
-		// This package pins no release key yet, so nothing is fetched and nothing is made.
-		await expect(create(host, report, { fetch: bound as unknown as typeof globalThis.fetch })).rejects.toMatchObject({ code: 'image_unverified' })
-		expect(bound).not.toHaveBeenCalled()
+		// The release fails at its first request, so nothing is made.
+		await expect(create(host, report, { fetch: bound as unknown as typeof globalThis.fetch })).rejects.toMatchObject({ code: 'provider_failed' })
+		expect(bound).toHaveBeenCalledTimes(1)
 		expect(existsSync(join(hosts, host))).toBe(false)
 	})
 
@@ -160,9 +161,9 @@ describe('create, before anything is made', () => {
 		await expect(create(host, report)).rejects.toMatchObject({ code: 'credential_missing', next: `chmod 700 ${dir}` })
 		expect(readdirSync(dir)).toEqual(['tokens'])
 		chmodSync(dir, 0o700)
-		// Past the check, create goes on to verify the release, which pins no key here.
+		// Past the check, create goes on to fetch the release.
 		const bound = vi.fn(async () => new Response('', { status: 500 }))
-		await expect(create(host, report, { fetch: bound as unknown as typeof globalThis.fetch })).rejects.toMatchObject({ code: 'image_unverified' })
+		await expect(create(host, report, { fetch: bound as unknown as typeof globalThis.fetch })).rejects.toMatchObject({ code: 'provider_failed' })
 		rmSync(dir, { recursive: true })
 		mkdirSync(join(root, 'elsewhere'), { mode: 0o700 })
 		symlinkSync(join(root, 'elsewhere'), dir)

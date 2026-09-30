@@ -64,7 +64,7 @@ make_release "$tag"
 run_release sign "$release" "$key" first
 [ "$release_status" -eq 0 ] || fail "signing failed: $(cat "$stderr_file")"
 [ -f "$release/checksums.sha256.sig" ] || fail 'signing wrote no signature'
-grep -Fqx "[ajo] gh release create $tag image.raw.bz2 admin.oci manifest.tsv inputs.lock checksums.sha256 checksums.sha256.sig --repo OWNER/REPOSITORY --title $tag --notes 'HostImage $tag'" \
+grep -Fqx "[ajo] gh release create $tag image.raw.bz2 admin.oci manifest.tsv inputs.lock checksums.sha256 checksums.sha256.sig --repo cristianfalcone/ajo-releases --title $tag --notes 'HostImage $tag'" \
 	"$stdout_file" || fail 'signing printed no publish command'
 run_release verify "$release"
 [ "$release_status" -eq 0 ] || fail "a signed release did not verify: $(cat "$stderr_file")"

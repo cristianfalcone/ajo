@@ -11,12 +11,15 @@ import { failure } from '../upload.ts'
 // tag's versioned assets into a cache shared by every host of this machine.
 
 /** The public artifacts repository's releases. */
-export const releases = 'https://github.com/OWNER/REPOSITORY/releases'
+export const releases = 'https://github.com/cristianfalcone/ajo-releases/releases'
 /** The release key, pinned beside this package: `release@ajo.dev` in the `ajo-release` namespace. */
-export const signers = fileURLToPath(new URL('../../allowed_signers', import.meta.url))
+const signers = fileURLToPath(new URL('../../allowed_signers', import.meta.url))
 /**
  * The oldest release a new host boots: the `source_date_epoch` of the latest
  * release when this package was published. A latest release below it is refused.
+ * 0 until the first release exists: before this package is published, the
+ * release step sets it here to the `source_date_epoch` line of that release's
+ * signed manifest.tsv.
  */
 const oldest = 0
 

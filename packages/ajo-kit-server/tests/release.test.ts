@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { asset, image, immutable, latest, manifest, releases, resolve, signers } from '../src/host/release.ts'
+import { asset, image, immutable, latest, manifest, releases, resolve } from '../src/host/release.ts'
 
 const tag = 'hostimage-0123456789abcdef'
 const payload = Buffer.from('a raw HostImage\n'.repeat(1000))
@@ -111,8 +111,8 @@ describe('image', () => {
 	})
 
 	it('refuses before any request while the package pins no release key', async () => {
-		expect(readFileSync(signers, 'utf8')).not.toMatch(/^[^#\s]/m)
-		await expect(image(undefined, { report: () => {}, fetch })).rejects.toMatchObject({ code: 'image_unverified' })
+		writeFileSync(allowed, '# The HostImage release signing key, one line.\n')
+		await expect(image(undefined, channel())).rejects.toMatchObject({ code: 'image_unverified', message: expect.stringContaining('pins no release key') })
 		expect(fetched).toEqual([])
 	})
 
@@ -192,7 +192,7 @@ describe('immutable', () => {
 	it('accepts a release GitHub serves as immutable, by its tag', async () => {
 		served[api] = JSON.stringify({ tag_name: tag, draft: false, immutable: true })
 		await immutable(tag, channel())
-		expect(fetched).toEqual([`https://api.github.com/repos/OWNER/REPOSITORY/releases/tags/${tag}`])
+		expect(fetched).toEqual([`https://api.github.com/repos/cristianfalcone/ajo-releases/releases/tags/${tag}`])
 	})
 
 	it('refuses a release that is not immutable, another tag or an answer it cannot read, and reports an unreachable API as provider_failed', async () => {

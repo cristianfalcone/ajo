@@ -18,7 +18,7 @@ const address = '203.0.113.7'
 const tag = 'hostimage-0123456789abcdef'
 const checksum = 'c'.repeat(64)
 const url = `${release.releases}/download/${tag}/image.raw.bz2`
-const api = `https://api.github.com/repos/OWNER/REPOSITORY/releases/tags/${tag}`
+const api = `https://api.github.com/repos/cristianfalcone/ajo-releases/releases/tags/${tag}`
 // The host identity the fake ssh-keygen writes, and DigitalOcean's MD5 fingerprint of it.
 const pub = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIN8XJ4DFTxifu1wZMvuYbKgsAikr7HpoFenz8hk7gFI apps.example.com'
 const md5 = 'af:b8:a3:b6:77:36:ef:92:38:d5:81:29:33:8c:1f:80'

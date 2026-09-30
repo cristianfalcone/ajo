@@ -10,8 +10,8 @@ set -eu
 LC_ALL=C
 export LC_ALL
 
-# The public artifacts repository; a placeholder until it is named.
-repository=OWNER/REPOSITORY
+# The public artifacts repository.
+repository=cristianfalcone/ajo-releases
 # The signing identity, whose key allowed_signers pins.
 principal=release@ajo.dev
 namespace=ajo-release

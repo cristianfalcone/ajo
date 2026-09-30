@@ -112,12 +112,14 @@ release's URL and refuses a release GitHub does not report as immutable. Each
 asset is then at `releases/download/<tag>/<asset>`, the path checksums.sha256
 names after the tag.
 
-No release key is pinned yet: until allowed_signers holds its line, sign and
-verify refuse every release, and so does `kit host create`, which verifies a
-release against the same file. The artifacts repository is not named yet
-either: `repository` in release.sh and `releases` in ajo-kit-server's
-[release.ts](../packages/ajo-kit-server/src/host/release.ts) are placeholders,
-and sign prints the first.
+The artifacts repository is
+[cristianfalcone/ajo-releases](https://github.com/cristianfalcone/ajo-releases):
+`repository` in release.sh, which sign prints in the upload command, and
+`releases` in ajo-kit-server's
+[release.ts](../packages/ajo-kit-server/src/host/release.ts). allowed_signers
+pins one release key, the ED25519 key
+`SHA256:66Kv60q4nkc00nX7PwgLPerqCzcIlfnOcIRBQVPhGU8`; sign, verify and
+`kit host create` accept a signature by no other key.
 
 Each ajo-kit-server release pins the oldest HostImage release a new host boots:
 `oldest` in release.ts, the `source_date_epoch` of the latest release when the

@@ -1,3 +1,4 @@
-# The HostImage release signing key, one line:
-# release@ajo.dev namespaces="ajo-release" <key type> <base64 public key>
+# The HostImage release signing key, one line: release@ajo.dev in the
+# ajo-release namespace, SHA256:66Kv60q4nkc00nX7PwgLPerqCzcIlfnOcIRBQVPhGU8.
 # src/release.sh signs and verifies releases against this file.
+release@ajo.dev namespaces="ajo-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDbxF6Sn1YbQYmNWZllfoxAnGPxSy/6xk2OhDLLfKPlE
