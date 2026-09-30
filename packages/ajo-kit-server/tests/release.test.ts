@@ -46,7 +46,8 @@ const fetch = vi.fn(async (url: string) => {
 	fetched.push(url)
 	return url in served ? new Response(served[url]) : new Response('not found', { status: 404 })
 }) as unknown as typeof globalThis.fetch
-const channel = () => ({ report: () => {}, fetch, signers: allowed })
+/** The served release is the oldest one accepted, whatever the package pins. */
+const channel = () => ({ report: () => {}, fetch, signers: allowed, oldest: 1789522324 })
 
 beforeEach(() => {
 	dir = mkdtempSync(join(tmpdir(), 'ajo-release-'))
@@ -94,6 +95,12 @@ describe('image', () => {
 		})
 		expect(fetched.some(url => url.endsWith('image.raw.bz2'))).toBe(false)
 		expect(await image(undefined, { ...channel(), oldest: 1789522324 })).toEqual({ tag, file: cached() })
+	})
+
+	it('holds a latest release to the first public release the package pins when the channel sets no oldest', async () => {
+		await expect(image(undefined, { ...channel(), oldest: undefined })).rejects.toMatchObject({
+			code: 'image_unverified', message: expect.stringContaining('source_date_epoch 1789522324, oldest 1790737978'),
+		})
 	})
 
 	it('reuses a cached tag without the network, and resolves a missing one by its versioned URL', async () => {

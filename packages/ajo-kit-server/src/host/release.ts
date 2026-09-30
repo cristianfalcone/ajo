@@ -16,12 +16,11 @@ export const releases = 'https://github.com/cristianfalcone/ajo-releases/release
 const signers = fileURLToPath(new URL('../../allowed_signers', import.meta.url))
 /**
  * The oldest release a new host boots: the `source_date_epoch` of the latest
- * release when this package was published. A latest release below it is refused.
- * 0 until the first release exists: before this package is published, the
- * release step sets it here to the `source_date_epoch` line of that release's
- * signed manifest.tsv.
+ * release when this package was published, read from that release's signed
+ * manifest.tsv. A latest release below it is refused. It pins the first public
+ * release, hostimage-ca271629ea6971ac.
  */
-const oldest = 0
+const oldest = 1790737978
 
 const assets = ['image.raw.bz2', 'admin.oci', 'manifest.tsv', 'inputs.lock']
 /** A release tag. */

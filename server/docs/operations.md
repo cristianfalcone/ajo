@@ -123,8 +123,10 @@ pins one release key, the ED25519 key
 
 Each ajo-kit-server release pins the oldest HostImage release a new host boots:
 `oldest` in release.ts, the `source_date_epoch` of the latest release when the
-package is published (0 until a release exists). Set it before publishing the
-package, so a latest pointer moved back to an older signed release is refused.
+package is published, read from that release's signed manifest.tsv. It pins
+the first public release, hostimage-ca271629ea6971ac (1790737978). Raise it
+before publishing a package after a newer release, so a latest pointer moved
+back to an older signed release is refused.
 
 ## The shipped admin
 
