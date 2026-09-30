@@ -496,14 +496,14 @@ packages:
     hasBin: true
 
   ajo-kit-server@file:.tarballs/ajo-kit-server-0.3.0.tgz:
-    resolution: {integrity: sha512-8ri0uipz6gj2O1BcQj8eFeAkX02ZwA96XI10+USkLt/0Ir3XFc47DQWgnnhSV9PvF5hpul7T+Il8GarQhiWYEA==, tarball: file:.tarballs/ajo-kit-server-0.3.0.tgz}
+    resolution: {integrity: sha512-/ktloZSZ1sjfh4Ri7bPjwJkToKFfJkxZuFkarNAyM0f9i++IsKGQ30bRU9H293GWkMnZjmAQUnyi1lZi7zking==, tarball: file:.tarballs/ajo-kit-server-0.3.0.tgz}
     version: 0.3.0
     engines: {node: '>=22.18.0'}
     peerDependencies:
       ajo-kit: ^0.5.0
 
   ajo-kit@file:.tarballs/ajo-kit-0.5.0.tgz:
-    resolution: {integrity: sha512-qC+2o2MO/uoowk/PY3GlPoSEwTyjH3utS+eg+7QU0ixfzSvWUMU0kWt42H8tLn/8YMXGToA2HIZk+InSpprLNQ==, tarball: file:.tarballs/ajo-kit-0.5.0.tgz}
+    resolution: {integrity: sha512-HuXUj0C9d4Ag68f2vH3Marp2fY9+mXYAYFNTsZdYhan7nCZh8O2JfyHQzEzR/YkkAIA9DDGN9gshIKc7yXJqRA==, tarball: file:.tarballs/ajo-kit-0.5.0.tgz}
     version: 0.5.0
     engines: {node: '>=22.18.0'}
     hasBin: true
