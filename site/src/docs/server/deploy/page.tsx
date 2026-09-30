@@ -135,8 +135,9 @@ export default () => (
     <Code lang="sh" code={`pnpm kit host delete apps.example.com`} />
     <p>
       The name is the confirmation. It removes a host that <code>kit host create</code> made, with every App on it and
-      their data: a local host’s QEMU process and disk, or a DigitalOcean host’s Droplet, SSH key and, unless another host uses it, image. A failure
-      keeps the host’s directory, so running it again finishes the job.
+      their data: a local host’s QEMU process and disk, or a DigitalOcean host’s Droplet, SSH key and, when{' '}
+      <code>kit host create</code> could not delete it and no host still being created uses it, image. A failure keeps
+      the host’s directory, so running it again finishes the job.
     </p>
 
     <Cards items={[

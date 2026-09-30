@@ -30,7 +30,7 @@
     "@fontsource-variable/fraunces": "5.3.0",
     "@fontsource-variable/jetbrains-mono": "5.3.0",
     "@types/node": "26.6.3",
-    "ajo-kit-server": "0.3.0",
+    "ajo-kit-server": "0.3.1",
     "playwright": "1.63.0",
     "tsx": "4.23.15",
     "typescript": "7.0.2",

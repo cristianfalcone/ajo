@@ -37,8 +37,8 @@ importers:
         specifier: 26.6.3
         version: 26.6.3
       ajo-kit-server:
-        specifier: 0.3.0
-        version: 0.3.0(ajo-kit@0.5.0(ajo@0.2.0)(typescript@7.0.2)(vite@8.3.1(@types/node@26.6.3)(esbuild@0.28.2)(tsx@4.23.15)))
+        specifier: 0.3.1
+        version: 0.3.1(ajo-kit@0.5.0(ajo@0.2.0)(typescript@7.0.2)(vite@8.3.1(@types/node@26.6.3)(esbuild@0.28.2)(tsx@4.23.15)))
       playwright:
         specifier: 1.63.0
         version: 1.63.0
@@ -487,8 +487,8 @@ packages:
     os: [linux]
     hasBin: true
 
-  ajo-kit-server@0.3.0:
-    resolution: {integrity: sha512-QFN3UCRKw5AjukmFnAI1Dn53CY2ffrZHVHzY5fxlmVFRIwsRcwG7HiJ2Krwqic3y8D8AqbS3MeIcuRLyVgH8Hg==}
+  ajo-kit-server@0.3.1:
+    resolution: {integrity: sha512-Kijxau4nrnp+R6vBoHPiigChAG33kByLWo2vCZvpjcYZtnRUwOVEE3BtC+PGtpFdqIrer4Ef39l4HTidNBKtjw==}
     engines: {node: '>=22.18.0'}
     peerDependencies:
       ajo-kit: ^0.5.0
@@ -973,7 +973,7 @@ snapshots:
   ajo-engine@0.2.0:
     optional: true
 
-  ajo-kit-server@0.3.0(ajo-kit@0.5.0(ajo@0.2.0)(typescript@7.0.2)(vite@8.3.1(@types/node@26.6.3)(esbuild@0.28.2)(tsx@4.23.15))):
+  ajo-kit-server@0.3.1(ajo-kit@0.5.0(ajo@0.2.0)(typescript@7.0.2)(vite@8.3.1(@types/node@26.6.3)(esbuild@0.28.2)(tsx@4.23.15))):
     dependencies:
       ajo-kit: 0.5.0(ajo@0.2.0)(typescript@7.0.2)(vite@8.3.1(@types/node@26.6.3)(esbuild@0.28.2)(tsx@4.23.15))
 

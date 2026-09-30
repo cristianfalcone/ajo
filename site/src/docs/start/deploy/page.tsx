@@ -23,7 +23,7 @@ export default () => (
         ['Tools', <><code>qemu-system-x86_64</code>, <code>qemu-img</code>, <code>bzip2</code> and the OpenSSH client</>, <><code>doctl</code>, DigitalOcean’s CLI, and the OpenSSH client</>],
         ['Once per machine', 'Two root commands for ports 80 and 443, and trusting the local root in each browser', <><code>doctl auth init</code></>],
         ['For each host', 'Nothing', 'Two DNS records at your DNS provider'],
-        ['Cost', 'None', 'The Droplet and its custom image, until you delete the host'],
+        ['Cost', 'None', 'The Droplet until you delete the host, and its custom image until the Droplet is active'],
       ]}
     />
     <p>
@@ -111,7 +111,8 @@ sudo sysctl -p /etc/sysctl.d/ajo.conf`} />
     <Code lang="sh" code={`pnpm kit host create --provider digitalocean --name apps.example.com`} />
     <p>
       The command imports the release’s image as a custom image in your account, creates an <code>s-1vcpu-1gb</code>{' '}
-      Droplet from it in <code>nyc3</code> (<code>--region</code> chooses another) and prints two DNS records:
+      Droplet from it in <code>nyc3</code> (<code>--region</code> chooses another), deletes the custom image once the
+      Droplet is active and prints two DNS records:
     </p>
     <Code lang="text" code={`apps.example.com A 203.0.113.7
 *.apps.example.com A 203.0.113.7`} />
@@ -123,9 +124,10 @@ sudo sysctl -p /etc/sysctl.d/ajo.conf`} />
     </p>
     <Note kind="caution" title="A Droplet costs money">
       <p>
-        The Droplet and the custom image are billed by DigitalOcean from the moment they exist, also while the Droplet
-        is off, until <code>pnpm kit host delete apps.example.com</code> removes them. The token stays in doctl’s own
-        configuration. The <a href="https://www.npmjs.com/package/ajo-kit-server">ajo-kit-server README</a> lists
+        The Droplet is billed by DigitalOcean from the moment it exists, also while it is off, until{' '}
+        <code>pnpm kit host delete apps.example.com</code> removes it. The custom image costs storage until the command
+        deletes it; if that fails, the command says so, and running it again or deleting the host tries again. The
+        token stays in doctl’s own configuration. The <a href="https://www.npmjs.com/package/ajo-kit-server">ajo-kit-server README</a> lists
         DigitalOcean’s known limits for custom images.
       </p>
     </Note>

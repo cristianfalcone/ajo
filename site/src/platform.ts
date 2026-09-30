@@ -158,5 +158,5 @@ export const packages: Package[] = [
   { name: 'ajo-ui-playa', version: '0.3.0', summary: 'Themed components and a build-time UnoCSS preset.', docs: '/docs/packages/playa' },
   { name: 'ajo-engine', version: '0.2.0', summary: 'The native runtime for sealed applications.', docs: '/docs/engine' },
   { name: 'ajo-engine-compiler', version: '0.2.0', summary: 'Seals a Kit build into precompiled, hash-pinned bytecode.', docs: '/docs/engine/artifact' },
-  { name: 'ajo-kit-server', version: '0.3.0', summary: 'kit deploy: ship an App to an Ajo Server host.', docs: '/docs/server/deploy' },
+  { name: 'ajo-kit-server', version: '0.3.1', summary: 'kit deploy: ship an App to an Ajo Server host.', docs: '/docs/server/deploy' },
 ]
