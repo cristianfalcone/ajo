@@ -15,6 +15,7 @@ import { immutable, latest, tagPattern } from './release.ts'
 // made from it, through the official doctl CLI and the token doctl keeps.
 // host.json records each resource as soon as DigitalOcean names it, so create
 // run again resumes, and kit host delete removes exactly what it recorded.
+// Once the Droplet is active the image only costs storage, so create deletes it.
 
 type Report = (line: string) => void
 
@@ -24,9 +25,9 @@ export interface DigitalOcean {
 	region: string
 	/** The account's SSH key for the host's identity. */
 	key?: number
-	/** The release tag and the custom image made from it, imported or reused. */
+	/** The release tag and the custom image made from it, imported or reused; null once create deleted it. */
 	release?: string
-	image?: number
+	image?: number | null
 	droplet?: number
 	ssh?: { address: string; port: 22; identity: string }
 }
@@ -58,7 +59,7 @@ export function record(dir: string): DigitalOcean | undefined {
 	const ssh = value?.ssh
 	if (stage >= 0 && value.provider === 'digitalocean' && regionPattern.test(value.region)
 		&& (stage < 1 || id(value.key))
-		&& (stage < 2 || (id(value.image) && typeof value.release === 'string' && tagPattern.test(value.release)))
+		&& (stage < 2 || ((id(value.image) || (stage === 4 && value.image === null)) && typeof value.release === 'string' && tagPattern.test(value.release)))
 		&& (stage < 3 || id(value.droplet))
 		&& (stage < 4 || (object(ssh) && Object.keys(ssh).sort().join() === 'address,identity,port' && isIPv4(ssh.address)
 			&& ssh.port === 22 && ssh.identity === join(dir, 'id_ed25519')))) return value
@@ -126,7 +127,7 @@ async function unresolved(name: string, address: string) {
  * its versioned image URL as a custom image (or reuses one with the same
  * signed checksum), creates the Droplet, prints and waits for the two A
  * records, then pins the host's SSH key from the list it serves over HTTPS and
- * reads the admin's claim link.
+ * reads the admin's claim link. The image is deleted once the Droplet is active.
  */
 export async function create(name: string, asked: string | undefined, report: Report) {
 	const tools = missing('doctl', 'ssh', 'ssh-keygen', 'ssh-keyscan')
@@ -224,6 +225,20 @@ export async function create(name: string, asked: string | undefined, report: Re
 		save(dir, host)
 	}
 
+	// An active Droplet no longer needs its image; DigitalOcean: "Droplets you've created
+	// from a custom image are not deleted when you delete the image from your account."
+	// A failure only costs storage, and the next create or delete tries again.
+	if (host.image != null) {
+		let gone = false
+		try { gone = discard(dir, host.image, report) } catch (error) {
+			report(`○ Could not delete the image ${host.image}, which costs storage until kit host create or delete runs again: ${(error as Error).message}`)
+		}
+		if (gone) {
+			host = { ...host, image: null }
+			save(dir, host)
+		}
+	}
+
 	const address = ssh.address
 	const dns = [name, `*.${name}`].map(entry => ({ type: 'A' as const, name: entry, value: address }))
 	report('○ Point these DNS records at the Droplet, at your DNS provider:')
@@ -252,7 +267,8 @@ export async function create(name: string, asked: string | undefined, report: Re
 
 /**
  * Why another host directory of this machine keeps `image`: its record names
- * it, or its record cannot be read, so it might. Undefined when none does.
+ * it and has no active Droplet yet, or its record cannot be read, so it might.
+ * Undefined when none does.
  */
 function sharing(dir: string, image: number) {
 	for (const entry of readdirSync(hosts(), { withFileTypes: true })) {
@@ -264,15 +280,26 @@ function sharing(dir: string, image: number) {
 			try { local.record(other); continue } catch {}
 			return `the record of ${entry.name} cannot be read`
 		}
-		if (found?.image === image) return `the host ${entry.name} uses it`
+		if (found?.image === image && found.ssh === undefined) return `the host ${entry.name} uses it`
 	}
 	return undefined
 }
 
+/** Deletes `image` unless another host keeps it; true once it is gone, also when it already was. */
+function discard(dir: string, image: number, report: Report) {
+	const kept = sharing(dir, image)
+	if (kept) {
+		report(`○ Kept the image ${image}: ${kept}`)
+		return false
+	}
+	if (doctl(['compute', 'image', 'delete', String(image), '--force'], true) !== undefined) report(`○ Deleted the image ${image}`)
+	return true
+}
+
 /**
  * Removes what create recorded for the host in `dir`: its Droplet, its SSH key
- * and its image, which is kept while another host directory may use it; then
- * the directory.
+ * and its image, unless create deleted it or another host directory may use
+ * it; then the directory.
  */
 export async function remove(dir: string, host: DigitalOcean, report: Report) {
 	if (missing('doctl').length) {
@@ -281,8 +308,6 @@ export async function remove(dir: string, host: DigitalOcean, report: Report) {
 	// Already gone (404) is removed; any other failure keeps the directory for another try.
 	if (host.droplet !== undefined && doctl(['compute', 'droplet', 'delete', String(host.droplet), '--force'], true) !== undefined) report(`○ Deleted the Droplet ${host.droplet}`)
 	if (host.key !== undefined && doctl(['compute', 'ssh-key', 'delete', String(host.key), '--force'], true) !== undefined) report(`○ Deleted the SSH key ${host.key}`)
-	const kept = host.image === undefined ? undefined : sharing(dir, host.image)
-	if (kept) report(`○ Kept the image ${host.image}: ${kept}`)
-	else if (host.image !== undefined && doctl(['compute', 'image', 'delete', String(host.image), '--force'], true) !== undefined) report(`○ Deleted the image ${host.image}`)
+	if (host.image != null) discard(dir, host.image, report)
 	rmSync(dir, { recursive: true, force: true })
 }

@@ -48,4 +48,4 @@ The path from an empty directory to a live App is on ajo.dev, in
 | Topic | Rule |
 |-------|------|
 | **Claim link** | `result.claim` is an owner credential, single use for 24 hours. Give it to the person; never write it to a file, a log or a commit |
-| **Cost** | A DigitalOcean host's Droplet and custom image cost money until `kit host delete` removes them, also while the Droplet is off. Create or delete one only when the person asks |
+| **Cost** | A DigitalOcean host's Droplet costs money until `kit host delete` removes it, also while the Droplet is off; its custom image costs storage until `kit host create` deletes it once the Droplet is active. Create or delete one only when the person asks |

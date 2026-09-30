@@ -168,8 +168,18 @@ soon as DigitalOcean names each one:
    image, with that SSH key. No user-data: the host requests its certificates
    from Let's Encrypt.
 
-Custom images cost storage at DigitalOcean, and a Droplet costs from the moment
-it exists until `kit host delete` removes it. Running the command again resumes
+A custom image costs storage at DigitalOcean, and a Droplet no longer needs the
+image it was created from ("Droplets you've created from a custom image are
+not deleted when you delete the image from your account",
+[DigitalOcean](https://docs.digitalocean.com/products/custom-images/how-to/delete/)).
+So once the Droplet is active with its public address, the command deletes the
+image and records that it did; a new host imports the release again, and the
+command waits at most 30 minutes for that import. It keeps the image, and says
+why, while another host directory of this machine records it and has no active
+Droplet yet (a create waiting on it), or has a record it cannot read. A failed
+delete is a line of output, not a failed command; the next `kit host create` or
+`kit host delete` of the host tries again. A Droplet costs from the moment it
+exists until `kit host delete` removes it. Running the command again resumes
 from what the directory records; a recorded Droplet is never created again.
 
 When the Droplet has its public IPv4 address, the command prints two DNS
@@ -191,6 +201,7 @@ verified by the public certificate authorities, and its admin.
 ○ Waiting for DigitalOcean to import hostimage-0123456789abcdef
 ○ Create the Droplet apps.example.com (s-1vcpu-1gb, nyc3)
 ○ Waiting for the Droplet
+○ Deleted the image 123456789
 ○ Point these DNS records at the Droplet, at your DNS provider:
   apps.example.com A 203.0.113.7
   *.apps.example.com A 203.0.113.7
@@ -209,10 +220,10 @@ where `state` is `ready` or `waiting_dns`, `address` is the Droplet's IPv4
 address and `dns` the two records as `{ type, name, value }`.
 
 `kit host delete` deletes, by the IDs the directory records, the Droplet, the
-SSH key and the image, taking one that is already gone as deleted, and then
-removes the directory. It keeps the image, and says why, while another host
-directory of this machine records it or has a record it cannot read. A
-failure keeps the directory, so running it again finishes the job.
+SSH key and the image while create has not deleted it, taking one that is
+already gone as deleted, and then removes the directory. It keeps the image
+on the same terms as create. A failure keeps the directory, so running it
+again finishes the job.
 
 Known limits, stated by DigitalOcean for custom images: they list cloud-init
 or an equivalent agent as a requirement, which the HostImage does not have (its
@@ -357,7 +368,7 @@ absolute path. The command picks the transport from what is there:
 
 | File | Holds | Mode |
 |---|---|---|
-| `host.json` | `{ "ssh": { "address", "port", "identity" } }`: the host's SSH address (a name or IPv4 address), port and the absolute path of the operator's SSH private key; a host `kit host create` made adds `provider` and `release`, and a DigitalOcean one its `region` and the IDs of its SSH key, image and Droplet | 0600, yours |
+| `host.json` | `{ "ssh": { "address", "port", "identity" } }`: the host's SSH address (a name or IPv4 address), port and the absolute path of the operator's SSH private key; a host `kit host create` made adds `provider` and `release`, and a DigitalOcean one its `region` and the IDs of its SSH key, image (`null` once deleted) and Droplet | 0600, yours |
 | `known_hosts` | The host's SSH key, in OpenSSH form, under that address and port (`[127.0.0.1]:2222` for a port other than 22) | yours, not writable by others |
 | `tokens/<app>` | An App-scoped deployment token, as its only line | 0600, yours |
 

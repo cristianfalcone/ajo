@@ -88,6 +88,15 @@ function recorded(value: object) {
 	writeFileSync(join(dir(), 'id_ed25519.pub'), pub + '\n')
 }
 const full = (): DigitalOcean => ({ provider: 'digitalocean', region: 'nyc3', key: 11, release: tag, image: 7, droplet: 99, ssh: { address, port: 22, identity: join(dir(), 'id_ed25519') } })
+/** The record of a finished create, which deleted the image once the Droplet was active. */
+const done = (): DigitalOcean => ({ ...full(), image: null })
+/** Writes another host's DigitalOcean record, as its create left it. */
+function other(name: string, value: object, mode = 0o600) {
+	const path = join(hosts, name)
+	mkdirSync(path, { recursive: true, mode: 0o700 })
+	writeFileSync(join(path, 'host.json'), JSON.stringify(value), { mode })
+	return path
+}
 
 beforeEach(() => {
 	root = mkdtempSync(join(tmpdir(), 'ajo-digitalocean-'))
@@ -178,6 +187,7 @@ const fresh = (): Step[] => [
 	{ args: ['compute', 'droplet', 'create', host, '--image', '7', '--size', 's-1vcpu-1gb', '--region', 'nyc3', '--ssh-keys', '11'], out: json([droplet('new')]) },
 	{ args: ['compute', 'droplet', 'get', '99'], out: json([droplet('new')]) },
 	{ args: ['compute', 'droplet', 'get', '99'], out: json([droplet('active')]) },
+	{ args: ['compute', 'image', 'delete', '7', '--force'] },
 ]
 
 describe('create', () => {
@@ -185,18 +195,18 @@ describe('create', () => {
 		serving()
 		doctl(...fresh())
 		const outcome = await create(host, undefined, report)
-		expect(called()).toHaveLength(10)
+		expect(called()).toHaveLength(11)
 		expect(left()).toBe(0)
 		expect(outcome).toEqual({
 			release: tag, address, admin: `https://${host}`, state: 'ready', claim: `https://${host}${claimPath}`,
 			dns: [{ type: 'A', name: host, value: address }, { type: 'A', name: `*.${host}`, value: address }],
 		})
-		expect(JSON.parse(readFileSync(join(dir(), 'host.json'), 'utf8'))).toEqual(full())
+		expect(JSON.parse(readFileSync(join(dir(), 'host.json'), 'utf8'))).toEqual(done())
 		expect(statSync(join(dir(), 'host.json')).mode & 0o777).toBe(0o600)
 		expect(statSync(dir()).mode & 0o777).toBe(0o700)
 		expect(readFileSync(join(dir(), 'known_hosts'), 'utf8')).toBe(hostKey + '\n')
-		expect(record(dir())).toEqual(full())
-		expect(reports).toEqual(expect.arrayContaining([`○ Import ${tag} into nyc3`, `  ${host} A ${address}`, `  *.${host} A ${address}`, `○ Pinned the SSH key ${fingerprint}`]))
+		expect(record(dir())).toEqual(done())
+		expect(reports).toEqual(expect.arrayContaining([`○ Import ${tag} into nyc3`, '○ Deleted the image 7', `  ${host} A ${address}`, `  *.${host} A ${address}`, `○ Pinned the SSH key ${fingerprint}`]))
 		expect(reports.filter(line => line.startsWith('○ Waiting for DigitalOcean'))).toHaveLength(1)
 		// WebPKI and DNS: no local root and no loopback lookup on a provider.
 		expect(web.requests.every(options => options.ca === undefined && options.lookup === undefined)).toBe(true)
@@ -215,7 +225,59 @@ describe('create', () => {
 		chmodSync(dir(), 0o700)
 		doctl(...fresh())
 		expect(await create(host, undefined, report)).toMatchObject({ state: 'ready' })
+		expect(record(dir())).toEqual(done())
+	})
+
+	it('deletes the image once the Droplet is active, and a resume never needs it again', async () => {
+		serving()
+		doctl(...fresh())
+		await create(host, undefined, report)
+		// The delete comes after DigitalOcean reports the Droplet active with its public address.
+		expect(called().slice(-2)).toEqual(['compute droplet get 99', 'compute image delete 7 --force'])
+		expect(record(dir())).toEqual(done())
+
+		doctl({ args: ['account', 'get'], out: json(account) })
+		expect(await create(host, undefined, report)).toMatchObject({ state: 'ready', release: tag })
+		expect(left()).toBe(0)
+		expect(called()).toEqual(['account get'])
+	})
+
+	it('keeps the image while another host records it without an active Droplet, and a later create deletes it', async () => {
+		serving()
+		const waiting = { provider: 'digitalocean', region: 'nyc3', key: 12, release: tag, image: 7, droplet: 98 }
+		other('blog.example.com', waiting)
+		doctl(...fresh().slice(0, -1))
+		expect(await create(host, undefined, report)).toMatchObject({ state: 'ready' })
+		expect(left()).toBe(0)
+		expect(reports).toContain('○ Kept the image 7: the host blog.example.com uses it')
 		expect(record(dir())).toEqual(full())
+
+		// Once the other host's Droplet is active, this host's next create deletes the image.
+		other('blog.example.com', { ...waiting, ssh: { address: '203.0.113.8', port: 22, identity: join(hosts, 'blog.example.com', 'id_ed25519') } })
+		doctl(
+			{ args: ['account', 'get'], out: json(account) },
+			{ args: ['compute', 'image', 'delete', '7', '--force'], ...notFound('DELETE', 'images/7') },
+		)
+		expect(await create(host, undefined, report)).toMatchObject({ state: 'ready' })
+		expect(left()).toBe(0)
+		expect(record(dir())).toEqual(done())
+	})
+
+	it('warns when the image cannot be deleted, succeeds, and tries again on the next create', async () => {
+		serving()
+		doctl(...fresh().slice(0, -1), { args: ['compute', 'image', 'delete', '7', '--force'], ...offline })
+		expect(await create(host, undefined, report)).toMatchObject({ state: 'ready', claim: `https://${host}${claimPath}` })
+		expect(left()).toBe(0)
+		expect(reports).toContainEqual(expect.stringMatching(/^○ Could not delete the image 7, which costs storage until kit host create or delete runs again: doctl compute image delete failed: .*no such host/))
+		expect(record(dir())).toEqual(full())
+
+		doctl(
+			{ args: ['account', 'get'], out: json(account) },
+			{ args: ['compute', 'image', 'delete', '7', '--force'] },
+		)
+		expect(await create(host, undefined, report)).toMatchObject({ state: 'ready' })
+		expect(left()).toBe(0)
+		expect(record(dir())).toEqual(done())
 	})
 
 	it('finds its SSH key again after a crash, and an auth failure there is never taken as no key', async () => {
@@ -249,13 +311,14 @@ describe('create', () => {
 			{ args: ['compute', 'image', 'get', '8'], out: json([image('available', { id: 8 })]) },
 			{ args: ['compute', 'droplet', 'create', host, '--image', '8', '--size', 's-1vcpu-1gb', '--region', 'nyc3', '--ssh-keys', '11'], out: json([droplet('new')]) },
 			{ args: ['compute', 'droplet', 'get', '99'], out: json([droplet('active')]) },
+			{ args: ['compute', 'image', 'delete', '8', '--force'] },
 		)
 		const outcome = await create(host, undefined, report)
 		expect(left()).toBe(0)
 		expect(outcome).toMatchObject({ state: 'waiting_dns', claim: null, address })
 		expect(reports).toContain(`○ Reuse the image 8 of ${tag}`)
 		expect(reports.at(-1)).toMatch(/^○ DNS does not point at 203\.0\.113\.7 yet \([0-9a-f]{12}\.apps\.example\.com resolves to 198\.51\.100\.9\)$/)
-		expect(record(dir())).toMatchObject({ image: 8, droplet: 99, ssh: { address } })
+		expect(record(dir())).toMatchObject({ image: null, droplet: 99, ssh: { address } })
 		expect(web.requests).toEqual([])
 		expect(existsSync(join(dir(), 'known_hosts'))).toBe(false)
 	})
@@ -267,6 +330,7 @@ describe('create', () => {
 		doctl(
 			{ args: ['account', 'get'], out: json(account) },
 			{ args: ['compute', 'droplet', 'get', '99'], out: json([droplet('active')]) },
+			{ args: ['compute', 'image', 'delete', '7', '--force'] },
 		)
 		expect(await create(host, undefined, report)).toMatchObject({ state: 'ready', claim: `https://${host}${claimPath}` })
 		expect(left()).toBe(0)
@@ -300,8 +364,7 @@ describe('create', () => {
 
 	it('refuses the host key when it is not the one the host lists over HTTPS', async () => {
 		serving()
-		const { ssh, ...made } = full()
-		recorded({ ...made, ssh })
+		recorded(done())
 		fake(bin, 'ssh-keygen', `256 SHA256:${'m'.repeat(43)} no comment (ED25519)\n`)
 		doctl({ args: ['account', 'get'], out: json(account) })
 		await expect(create(host, undefined, report)).rejects.toMatchObject({ code: 'host_key_untrusted' })
@@ -313,13 +376,13 @@ describe('record', () => {
 	it('reads each step create records, exactly, private to this user', () => {
 		expect(record(dir())).toBeUndefined()
 		const { ssh, droplet, image, release: tagged, key: id, ...first } = full()
-		for (const value of [first, { ...first, key: id }, { ...first, key: id, release: tagged, image }, { ...first, key: id, release: tagged, image, droplet }, full()]) {
+		for (const value of [first, { ...first, key: id }, { ...first, key: id, release: tagged, image }, { ...first, key: id, release: tagged, image, droplet }, full(), done()]) {
 			recorded(value)
 			expect(record(dir())).toEqual(value)
 		}
 		const bad = [
 			{ ...first, image }, { ...first, key: id, droplet }, { ...full(), provider: 'local' }, { ...full(), region: 'NYC3' }, { ...full(), key: 0 },
-			{ ...full(), image: '7' }, { ...full(), release: '../x' }, { ...full(), token: 'x' }, { ...full(), ssh: { ...ssh, port: 2222 } },
+			{ ...full(), image: '7' }, { ...first, key: id, release: tagged, image: null, droplet }, { ...full(), release: '../x' }, { ...full(), token: 'x' }, { ...full(), ssh: { ...ssh, port: 2222 } },
 			{ ...full(), ssh: { ...ssh, address: 'apps.example.com' } }, { ...full(), ssh: { ...ssh, identity: '/tmp/key' } }, { ...full(), ssh: { ...ssh, user: 'root' } },
 		]
 		for (const value of bad) {
@@ -346,23 +409,31 @@ describe('remove', () => {
 		expect(existsSync(dir())).toBe(false)
 	})
 
+	it('skips the image create already deleted', async () => {
+		recorded(done())
+		doctl(
+			{ args: ['compute', 'droplet', 'delete', '99', '--force'] },
+			{ args: ['compute', 'ssh-key', 'delete', '11', '--force'] },
+		)
+		await remove(dir(), done(), report)
+		expect(left()).toBe(0)
+		expect(called()).toEqual(['compute droplet delete 99 --force', 'compute ssh-key delete 11 --force'])
+		expect(existsSync(dir())).toBe(false)
+	})
+
 	it('keeps an image another recorded host uses, and deletes only what the record names', async () => {
-		const other = join(hosts, 'blog.example.com')
-		mkdirSync(other, { recursive: true, mode: 0o700 })
-		writeFileSync(join(other, 'host.json'), JSON.stringify({ provider: 'digitalocean', region: 'nyc3', key: 12, release: tag, image: 7 }), { mode: 0o600 })
+		const blog = other('blog.example.com', { provider: 'digitalocean', region: 'nyc3', key: 12, release: tag, image: 7 })
 		const early = { provider: 'digitalocean' as const, region: 'nyc3', key: 11, release: tag, image: 7 }
 		recorded(early)
 		doctl({ args: ['compute', 'ssh-key', 'delete', '11', '--force'] })
 		await remove(dir(), early, report)
 		expect(called()).toEqual(['compute ssh-key delete 11 --force'])
 		expect(existsSync(dir())).toBe(false)
-		expect(existsSync(other)).toBe(true)
+		expect(existsSync(blog)).toBe(true)
 	})
 
 	it('keeps the image while another host\'s record cannot be read, since it may use it, and ignores a local host', async () => {
-		const other = join(hosts, 'blog.example.com')
-		mkdirSync(other, { recursive: true, mode: 0o700 })
-		writeFileSync(join(other, 'host.json'), JSON.stringify({ provider: 'digitalocean', region: 'nyc3', key: 12, release: tag, image: 7 }), { mode: 0o644 })
+		const blog = other('blog.example.com', { provider: 'digitalocean', region: 'nyc3', key: 12, release: tag, image: 7 }, 0o644)
 		const notes = join(hosts, 'notes.localhost')
 		mkdirSync(notes, { recursive: true, mode: 0o700 })
 		writeFileSync(join(notes, 'host.json'), JSON.stringify({ provider: 'local', release: tag, ssh: { address: '127.0.0.1', port: 2222, identity: join(notes, 'id_ed25519') } }), { mode: 0o600 })
@@ -377,7 +448,7 @@ describe('remove', () => {
 		expect(existsSync(dir())).toBe(false)
 
 		// A readable local host alone shares nothing: the image goes.
-		rmSync(other, { recursive: true })
+		rmSync(blog, { recursive: true })
 		recorded(full())
 		doctl(
 			{ args: ['compute', 'droplet', 'delete', '99', '--force'] },
