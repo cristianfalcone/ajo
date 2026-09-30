@@ -7,13 +7,9 @@ allowBuilds:
   better-sqlite3@13.0.3: false
   esbuild: true
 minimumReleaseAgeExclude:
-  - ajo@0.2.0
-  - ajo-engine@0.2.0
-  - ajo-engine-compiler@0.2.0
-overrides:
-  ajo-cloves: file:.tarballs/ajo-cloves-0.2.1.tgz
-  ajo-kit: file:.tarballs/ajo-kit-0.5.0.tgz
-  ajo-kit-auth: file:.tarballs/ajo-kit-auth-0.7.1.tgz
-  ajo-kit-mail: file:.tarballs/ajo-kit-mail-0.4.1.tgz
-  ajo-ui: file:.tarballs/ajo-ui-0.3.0.tgz
-  ajo-ui-playa: file:.tarballs/ajo-ui-playa-0.3.0.tgz
+  - ajo-cloves@0.2.1
+  - ajo-kit@0.5.0
+  - ajo-kit-auth@0.7.1
+  - ajo-kit-mail@0.4.1
+  - ajo-ui@0.3.0
+  - ajo-ui-playa@0.3.0
