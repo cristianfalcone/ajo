@@ -1,15 +1,15 @@
 import { Context, current, setCurrent } from './context.js'
-import { Args, Generator, iterate, reserved, walk } from './walk.js'
+import { Args, Generator, iterate, reserved, symbol, walk } from './walk.js'
 
 const { isArray } = Array, { assign, hasOwn, keys } = Object
 
-const Key = Symbol.for('ajo.key')
-const Keyed = Symbol.for('ajo.keyed')
-const Memo = Symbol.for('ajo.memo')
-const Cache = Symbol.for('ajo.cache')
-const Iterator = Symbol.for('ajo.iterator')
-const Render = Symbol.for('ajo.render')
-const Controller = Symbol.for('ajo.controller')
+const Key = symbol('key')
+const Keyed = symbol('keyed')
+const Memo = symbol('memo')
+const Cache = symbol('cache')
+const Iterator = symbol('iterator')
+const Render = symbol('render')
+const Controller = symbol('controller')
 
 export const render = (h, el, child = el.firstChild, ref = null) => {
 
@@ -17,26 +17,16 @@ export const render = (h, el, child = el.firstChild, ref = null) => {
 
 		const node = typeof h == 'string' ? text(h, child, ref) : element(h, el, child, ref)
 
-		if (child == null) {
+		if (node != child) {
 
-			before(el, node, ref)
-
-		} else if (node == child) {
-
-			child = node.nextSibling
-
-		} else if (node == child.nextSibling) {
+			if (child == null || node != child.nextSibling) return before(el, node, child ?? ref)
 
 			if (child.contains(document.activeElement)) el.insertBefore(node, child)
 
 			else el.insertBefore(child, ref)
-
-			child = node.nextSibling
-
-		} else {
-
-			before(el, node, child)
 		}
+
+		child = node.nextSibling
 	})
 
 	if (child && !ref && child == el.firstChild) {
@@ -65,9 +55,9 @@ const text = (h, node, ref) => {
 
 	while (node && node != ref && node.nodeType != 3) node = node.nextSibling
 
-	if (node == null || node == ref) node = document.createTextNode(h)
+	if (node == null || node == ref) return document.createTextNode(h)
 
-	else if (node.data != h) node.data = h
+	if (node.data != h) node.data = h
 
 	return node
 }
@@ -114,30 +104,34 @@ const element = (h, el, node, ref) => {
 
 const attrs = (cache, h, node) => {
 
-	for (const key of cache ? keys(cache) : node.getAttributeNames()) {
-
-		if (hasOwn(h, key) || reserved(key)) continue
-
-		if (key.startsWith('set:')) node[key.slice(4)] = undefined
-
-		else node.removeAttribute(key)
-	}
+	for (const key of cache ? keys(cache) : node.getAttributeNames())
+		if (!hasOwn(h, key)) attr(node, key)
 
 	for (const key of keys(h)) {
 
 		const value = h[key]
 
-		if (cache && cache[key] === value || reserved(key)) continue
+		if (!cache || cache[key] !== value) attr(node, key, value)
+	}
+}
 
-		if (key == 'ref' && typeof value == 'function') value(node)
+const attr = (node, key, value) => {
 
-		else if (key.startsWith('set:')) node[key.slice(4)] = value
+	if (reserved(key)) return
 
-		else if (value == null || value === false) node.removeAttribute(key)
+	if (key == 'ref' && typeof value == 'function') value(node)
 
-		else if (key == 'class' && typeof node.className == 'string') node.className = value === true ? '' : value
+	else if (key.startsWith('set:')) node[key.slice(4)] = value
 
-		else node.setAttribute(key, value === true ? '' : value)
+	else if (value == null || value === false) node.removeAttribute(key)
+
+	else {
+
+		if (value === true) value = ''
+
+		if (key == 'class' && typeof node.className == 'string') node.className = value
+
+		else node.setAttribute(key, value)
 	}
 }
 
@@ -145,9 +139,10 @@ const some = (a, b) =>
 
 	isArray(a) && isArray(b) ? a.length != b.length || a.some((v, i) => v !== b[i]) : a !== b
 
-const each = (fn, node) => {
+const resetChildren = node => {
 
-	for (let child = node.firstElementChild; child; child = child.nextElementSibling) if (fn(child)) each(fn, child)
+	for (let child = node.firstElementChild; child; child = child.nextElementSibling)
+		if (typeof child.return != 'function' || child.return()) resetChildren(child)
 }
 
 const before = (el, node, child) => {
@@ -296,7 +291,7 @@ const methods = {
 
 		this[Iterator] = false
 
-		if (deep) each(el => typeof el.return == 'function' ? el.return() : true, this)
+		if (deep) resetChildren(this)
 
 		try {
 

@@ -2,12 +2,16 @@ import { isVNode } from './jsx.js'
 
 const { keys } = Object
 
-export const Generator = Symbol.for('ajo.generator')
-export const Args = Symbol.for('ajo.args')
+export const symbol = name => Symbol.for('ajo.' + name)
+
+export const Generator = symbol('generator')
+export const Args = symbol('args')
 
 export function* iterate() { while (true) yield this[Args] }
 
-export const reserved = key => key == 'nodeName' || key == 'children' || key == 'key' || key == 'skip' || key == 'memo'
+const reconciliationKey = key => key == 'key' || key == 'skip' || key == 'memo'
+
+export const reserved = key => key == 'nodeName' || key == 'children' || reconciliationKey(key)
 
 export const walk = (h, fn) => {
 
@@ -36,7 +40,7 @@ const split = (fn, h) => {
 
 		if (key.startsWith('attr:')) attrs[key.slice(5)] = h[key]
 
-		else if (key == 'key' || key == 'skip' || key == 'memo' || key == 'ref' || key.startsWith('set:')) attrs[key] = h[key]
+		else if (reconciliationKey(key) || key == 'ref' || key.startsWith('set:')) attrs[key] = h[key]
 
 		else args[key] = h[key]
 	}

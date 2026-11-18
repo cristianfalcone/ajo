@@ -13,6 +13,8 @@ const noop = () => { }
 
 export const render = h => {
 
+	if (typeof h == 'string' || typeof h == 'number') return escape(String(h))
+
 	let html = ''
 
 	walk(h, h => html += typeof h == 'string' ? escape(h) : h[Generator] ? run(h) : element(h))

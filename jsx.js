@@ -13,6 +13,4 @@ export function jsx(type, args, key) {
 	return args[VNode] = args
 }
 
-export const jsxs = jsx
-
-export const jsxDEV = jsx
+export { jsx as jsxs, jsx as jsxDEV }
