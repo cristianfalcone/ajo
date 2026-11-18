@@ -88,11 +88,16 @@ declare module 'ajo' {
 }
 
 declare module 'ajo/context' {
+	import type { Host } from 'ajo'
+
 	function context<T>(fallback?: T): {
 		(): T
 		<V extends T>(value: V): V
 	}
-	function current(): import('ajo').Host<object, any> | null
+	/** Returns the active stateful host, or null when none is active. */
+	function current(): Host<object, any> | null
+	/** Sets the active host and returns it. Pass null to clear it. */
+	function current<H extends Host<object, any> | null>(host: H): H
 }
 
 declare module 'ajo/html' {
@@ -103,8 +108,7 @@ declare module 'ajo/jsx-runtime' {
 	import { Type, Args, VNode, ElementChildrenAttribute, IntrinsicElements as _IE } from 'ajo'
 	export function Fragment({ children }: ElementChildrenAttribute): typeof children
 	export function jsx(type: Type, args: Args | null, key?: string | number): VNode
-	export function jsxs(type: Type, args: Args | null, key?: string | number): VNode
-	export function jsxDEV(type: Type, args: Args | null, key?: string | number): VNode
+	export { jsx as jsxs, jsx as jsxDEV }
 	export namespace JSX {
 		type ElementChildrenAttribute = import('ajo').ElementChildrenAttribute
 		type LibraryManagedAttributes<C, P> = import('ajo').ManagedAttributes<C, P>

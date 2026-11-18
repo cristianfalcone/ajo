@@ -17,6 +17,7 @@ Ajo is a micro UI library using JSX and generators. **No React imports**: JSX co
 | **Root JSX** | Use `<>...</>` in stateful to avoid an extra element inside the host |
 | **Re-render** | `this.next(fn?)` returns `fn`'s result. Safe after unmount (no-op). Use `this.throw(e)` for explicit error routing |
 | **Context** | `context<T>(fallback)` creates context. Stateless: read only. Stateful: read/write. Reads go inside loop (fresh each render). Constant writes can go before loop; dynamic writes go inside loop |
+| **Current host** | When temporarily switching hosts, save `current()` before calling `current(host)` and restore the saved host in `finally` |
 | **Lists** | Always provide unique `key` on elements |
 | **SVG** | Set `xmlns="http://www.w3.org/2000/svg"` on the root `<svg>` element; children inherit the namespace |
 | **Refs** | `ref={el => ...}` on elements. Receives `null` on unmount. Stateful ref type: `ThisParameterType<typeof Component>` |

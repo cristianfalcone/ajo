@@ -1,4 +1,4 @@
-import { Context, current, setCurrent } from './context.js'
+import { Context, current } from './context.js'
 import { Args, Generator, iterate, reserved, walk } from './walk.js'
 
 const { keys } = Object
@@ -24,9 +24,9 @@ export const render = h => {
 
 const element = h => {
 
-	const nodeName = typeof h.nodeName == 'string' && Tag.test(h.nodeName) ? h.nodeName : 'div'
+	const tag = typeof h.nodeName == 'string' && Tag.test(h.nodeName) ? h.nodeName : 'div'
 
-	let a = ''
+	let attrs = ''
 
 	for (const key of keys(h)) {
 
@@ -34,17 +34,17 @@ const element = h => {
 
 		if (reserved(key) || key == 'ref' || key.startsWith('set:') || !Attr.test(key) || value == null || value === false) continue
 
-		a += value === true ? ` ${key}` : ` ${key}="${escape(String(value))}"`
+		attrs += value === true ? ` ${key}` : ` ${key}="${escape(String(value))}"`
 	}
 
-	return Void.has(nodeName) ? `<${nodeName}${a}>` : `<${nodeName}${a}>${render(h.children)}</${nodeName}>`
+	return Void.has(tag) ? `<${tag}${attrs}>` : `<${tag}${attrs}>${render(h.children)}</${tag}>`
 }
 
 const run = h => {
 
 	const fn = h[Generator], args = h[Args], parent = current(), controller = new AbortController()
 
-	const instance = {
+	const host = {
 
 		[Symbol.iterator]: iterate,
 
@@ -61,9 +61,9 @@ const run = h => {
 		throw: value => { throw value }
 	}
 
-	const iterator = fn.call(instance, args)
+	const iterator = fn.call(host, args)
 
-	setCurrent(instance)
+	current(host)
 
 	try {
 
@@ -83,6 +83,6 @@ const run = h => {
 
 		controller.abort()
 
-		setCurrent(parent)
+		current(parent)
 	}
 }

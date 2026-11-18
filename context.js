@@ -2,19 +2,16 @@ export const Context = Symbol.for('ajo.context')
 
 let host = null
 
-export const current = () => host
-
-export const setCurrent = value => { host = value }
+export const current = (...args) => args.length ? (host = args[0]) : host
 
 export const context = fallback => {
 
 	const key = Symbol()
 
-	return (...args) => !host
-		? fallback
-		: args.length
-			? host[Context][key] = args[0]
-			: key in host[Context]
-				? host[Context][key]
-				: fallback
+	return (...args) => {
+
+		if (host && args.length) return host[Context][key] = args[0]
+
+		return host && key in host[Context] ? host[Context][key] : fallback
+	}
 }

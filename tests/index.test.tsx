@@ -132,6 +132,22 @@ describe('render', () => {
 		expect(ul.innerHTML).toBe('<li id="new">new</li><li id="sentinel">sentinel</li>')
 	})
 
+	it('should reuse text only inside the requested range', () => {
+
+		const root = document.body, text = document.createTextNode('old'), end = document.createTextNode('end')
+
+		root.append(document.createElement('i'), text, end)
+		render('new', root, root.firstChild, end)
+
+		expect(root.firstChild).toBe(text)
+		expect(text.data).toBe('new')
+
+		render('more', root, end, end)
+
+		expect(root.textContent).toBe('newmoreend')
+		expect(root.lastChild).toBe(end)
+	})
+
 	it('should not advance the attribute cache when a setter throws', () => {
 
 		const onclick = vi.fn()
@@ -615,9 +631,32 @@ describe('context', () => {
 		render(null, document.body)
 	})
 
-	it('should export context, current and the host internals the renderers share', async () => {
+	it('should export context, current and the shared context symbol', async () => {
 
-		expect(Object.keys(await import('ajo/context')).sort()).toEqual(['Context', 'context', 'current', 'setCurrent'])
+		expect(Object.keys(await import('ajo/context')).sort()).toEqual(['Context', 'context', 'current'])
+	})
+
+	it('should read, clear and restore the active host with current', () => {
+
+		const name = context('outside')
+
+		const App: Stateful = function* () {
+			name('inside')
+			expect(current()).toBe(this)
+
+			const cleared: null = current(null)
+			expect(cleared).toBeNull()
+			expect(name()).toBe('outside')
+
+			const restored: typeof this = current(this)
+			expect(restored).toBe(this)
+			yield name()
+		}
+
+		render(<App />, document.body)
+
+		expect(document.body.textContent).toBe('inside')
+		expect(current()).toBeNull()
 	})
 
 	it('should have no current host after a render and inside a next() callback', () => {

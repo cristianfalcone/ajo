@@ -454,7 +454,7 @@ const pointer = (host: Host) => { /* ... */ }
 | Export | Description |
 |--------|-------------|
 | `context<T>(fallback?)` | Create context. Call with value to write, without to read. |
-| `current()` | The host of the innermost stateful component rendering now, or `null` outside a render. |
+| `current(host?)` | Omit the argument to read the active stateful host, or `null` if there is none. Pass a host to activate it or `null` to clear it. Returns the active host. |
 
 ### `ajo/html`
 | Export | Description |
