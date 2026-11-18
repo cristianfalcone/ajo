@@ -2,7 +2,7 @@ export const Context = Symbol.for('ajo.context')
 
 let host = null
 
-export const current = (...args) => args.length ? (host = args[0]) : host
+export const current = (value = host) => host = value
 
 export const context = fallback => {
 

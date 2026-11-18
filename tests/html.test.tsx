@@ -30,6 +30,12 @@ const Safe: Stateful = function* () {
 	while (true) yield <span>safe</span>
 }
 
+const Names = (args: Record<string, unknown>) => Object.keys(args).join()
+
+const Own: Stateful<Record<string, unknown>> = function* (args) {
+	while (true) yield Object.keys(args).join()
+}
+
 const Conditional = ({ showExtra }: { showExtra: boolean }) => (
 	<div>
 		<p>Always shown</p>
@@ -102,6 +108,7 @@ const cases: [string, Children, string][] = [
 	['null and undefined components', <>{jsx(() => null, {})}{jsx(() => undefined, {})}</>, ''],
 	['a stateless component with args and children', <Simple name="world">you</Simple>, '<div>Hello world,<br> and you!</div>'],
 	['a stateful component with args, attrs and children', <Self name="world" attr:class="container">you</Self>, '<div class="container"><div>Hello world,<br> and you!</div></div>'],
+	['only the caller\'s args on components', <><Names a={1} b={2} /><Own a={1} b={2} attr:id="own" /></>, 'a,b<div id="own">a,b</div>'],
 	['a stateful component on a built-in element', <Section name="world" attr:class="container" />, '<section class="container"><p>Hello world!</p></section>'],
 	['conditional content', <><Conditional showExtra={true} /><Conditional showExtra={false} /></>, '<div><p>Always shown</p><p>Extra content</p></div><div><p>Always shown</p></div>'],
 	['a keyed list', <List items={['Apple', 'Banana', 'Cherry']} />, '<div><ul><li>Apple</li><li>Banana</li><li>Cherry</li></ul></div>'],

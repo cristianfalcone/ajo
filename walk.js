@@ -7,9 +7,9 @@ export const Args = symbol('args')
 
 export function* iterate() { while (true) yield this[Args] }
 
-const control = key => key == 'key' || key == 'skip' || key == 'memo'
+const control = key => key == 'nodeName' || key == 'key' || key == 'skip' || key == 'memo'
 
-export const reserved = key => key == 'nodeName' || key == 'children' || control(key)
+export const reserved = key => key == 'children' || control(key)
 
 export const walk = (h, fn) => {
 
@@ -17,22 +17,24 @@ export const walk = (h, fn) => {
 
 	if (isVNode(h)) {
 
-		if (typeof h.nodeName != 'function') return fn(h)
+		const type = h.nodeName
 
-		const { nodeName, ...rest } = h
+		if (typeof type != 'function') return fn(h)
 
-		if (nodeName.prototype?.next) fn(split(nodeName, rest))
+		if (type.prototype?.next) return fn(split(h))
 
-		else walk(nodeName(rest), fn)
+		const { nodeName, ...args } = h
+
+		walk(type(args), fn)
 
 	} else if (typeof h == 'object' && Symbol.iterator in h) for (h of h) walk(h, fn)
 
 	else fn(String(h))
 }
 
-const split = (fn, h) => {
+const split = h => {
 
-	const attrs = { ...fn.attrs }, args = {}
+	const fn = h.nodeName, attrs = { ...fn.attrs }, args = {}
 
 	for (const key of Object.keys(h)) {
 

@@ -141,7 +141,8 @@ const changed = (a, b) =>
 const reset = node => {
 
 	for (let child = node.firstElementChild; child; child = child.nextElementSibling)
-		if (typeof child.return != 'function' || child.return()) reset(child)
+		if (typeof child.return == 'function') child.return()
+		else reset(child)
 }
 
 const before = (el, node, child) => {
@@ -162,31 +163,31 @@ const before = (el, node, child) => {
 	} else el.insertBefore(node, child)
 }
 
-const unref = (root, parent) => {
+const unref = (node, parent) => {
 
-	if (root[Memo] == unref) return
+	if (node[Memo] == unref) return
 
-	root[Memo] = unref
+	node[Memo] = unref
 
-	const clean = node => {
+	clean(node, parent)
+}
 
-		for (let child = node.firstElementChild, next; child; child = next) {
+const clean = (node, parent) => {
 
-			next = child.nextElementSibling
+	for (let child = node.firstElementChild, next; child; child = next) {
 
-			clean(child)
-		}
+		next = child.nextElementSibling
 
-		const map = (node.parentNode ?? parent)?.[Keyed]
-
-		if (map?.get(node[Key]) == node) map.delete(node[Key])
-
-		if (typeof node.return == 'function') node.return(false)
-
-		if (typeof node[Cache]?.ref == 'function') node[Cache].ref(null)
+		clean(child)
 	}
 
-	clean(root)
+	const map = (node.parentNode ?? parent)?.[Keyed]
+
+	if (map?.get(node[Key]) == node) map.delete(node[Key])
+
+	if (typeof node.return == 'function') node.return(false)
+
+	if (typeof node[Cache]?.ref == 'function') node[Cache].ref(null)
 }
 
 let observer
