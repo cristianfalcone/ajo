@@ -794,8 +794,10 @@ edit_guest_config() {
 		END { print "ttyS0::respawn:/sbin/getty -L ttyS0 115200 vt100" }
 	'
 	# sshd uses the first matching directive, so each managed one replaces
-	# every shipped or commented occurrence. Forwarding is local only, to the
-	# loopback port of the admin tunnel.
+	# every shipped or commented occurrence and is written before any Match
+	# block. Passwords stay disabled because ajo-ops has a "*" shadow field on
+	# the non-PAM server. Forwarding is local only, to the loopback port of the
+	# admin tunnel.
 	sshd_directives='PermitRootLogin no'
 	sshd_directives="$sshd_directives\\nPasswordAuthentication no"
 	sshd_directives="$sshd_directives\\nKbdInteractiveAuthentication no"
@@ -810,6 +812,7 @@ edit_guest_config() {
 				split(lines[line], words, " ")
 				managed[tolower(words[1])] = 1
 			}
+			print directives
 		}
 		{
 			candidate = $0
@@ -819,7 +822,6 @@ edit_guest_config() {
 			if (!(tolower(fields[1]) in managed))
 				print
 		}
-		END { print directives }
 	'
 	# Alpine's nginx.conf keeps its skeleton; one worker counts client and
 	# upstream sockets against 1024 connections, and 2048 descriptors leave

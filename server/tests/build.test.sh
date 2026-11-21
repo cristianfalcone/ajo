@@ -394,7 +394,9 @@ printf '%s\n' \
 	'# KbdInteractiveAuthentication yes' \
 	'ChallengeResponseAuthentication yes' \
 	'AllowTcpForwarding no' \
-	'Subsystem sftp internal-sftp' > "$guest_root/etc/ssh/sshd_config"
+	'Subsystem sftp internal-sftp' \
+	'Match User nobody' \
+	'X11Forwarding no' > "$guest_root/etc/ssh/sshd_config"
 printf 'old=yes\n' > "$guest_root/etc/conf.d/sshd"
 printf '%s\n' '# alpine-baselayout periodic runs' \
 	'*/15 * * * * run-parts /etc/periodic/15min' \
@@ -638,8 +640,9 @@ grep -Fqx 'mount --make-rshared /' "$guest_root/etc/local.d/mount-rshared.start"
 	fail 'sealed image does not make the root mount shared'
 # AllowTcpForwarding is in the fixture as Alpine ships it -- `no` -- because
 # that inherited line decided access policy on a real Droplet until the build
-# owned the directive. `local` is the tunnel direction and nothing else;
-# PermitOpen pins its one destination to the proxied App port.
+# owned the directive. The active Match block proves the managed directives
+# remain global. `local` is the tunnel direction and nothing else; PermitOpen
+# pins its one destination to the proxied App port.
 for sshd_directive in \
 	'PermitRootLogin no' \
 	'PasswordAuthentication no' \
