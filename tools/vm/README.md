@@ -229,7 +229,7 @@ only `<prefix>-dev`, with room for a local host (5 GiB of memory, a 24 GiB disk)
 site, and runs `pnpm create ajo notes`, `pnpm kit host create --provider local --name
 notes.localhost` on nested KVM (with the QEMU packages and the port sysctl that command names),
 then the owner's browser: headless Chromium from the snap, driven by its chromedriver through
-`vm/browser.py` with a WebDriver virtual authenticator (WebAuthn Level 3, section 11.3). The
+`tools/vm/browser.py` with a WebDriver virtual authenticator (WebAuthn Level 3, section 11.3). The
 browser trusts the local root, opens the claim link and registers a passkey, stores a secret
 for `notes` before its first deploy and creates a deploy token for it. A second client state,
 `XDG_CONFIG_HOME` naming a directory that holds that token and a copy of the local root
