@@ -3,110 +3,59 @@ import { Cards, H2, Note, Table } from '../../ui'
 export default () => (
   <>
     <p>
-      The engine narrows what an application can do: it loads only a verified artifact, exposes only declared
-      capabilities, and checks authority again at each native operation. It is not a sandbox for hostile code. This
-      page states what it assumes, what it enforces, and the limits it documents rather than hides.
+      Ajo Engine reduces your app’s blast radius by running only verified bytecode, exposing only declared capabilities,
+      and checking permissions on every native call. At the same time, it is <strong>not</strong> a sandbox for running
+      untrusted third-party code. Here is the exact line between what the engine protects and what belongs to the host
+      around it.
     </p>
 
     <H2 id="trust">Trust model</H2>
     <p>
-      The runtime executes <strong>trusted, precompiled bytecode</strong> produced by a build and deployment
-      pipeline you control. Everything else follows from that assumption.
+      Ajo Engine assumes you are running <strong>trusted bytecode compiled by your own pipeline</strong>. From that
+      follow four clear boundaries:
     </p>
     <ul>
-      <li>
-        Hashes detect mismatches between the manifest and the files. They do not authenticate an untrusted
-        publisher.
-      </li>
-      <li>Validation does not make arbitrary QuickJS bytecode safe to run.</li>
-      <li>The engine is not a native memory-safety sandbox.</li>
-      <li>
-        Container isolation and host policy belong to <a href="/docs/server">Ajo Server</a>, and they remain
-        necessary around the engine.
-      </li>
+      <li>Manifest SHA-256 hashes prove files match their manifest, not who published them.</li>
+      <li>Bytecode validation does not make hostile QuickJS bytecode safe to run.</li>
+      <li>The engine is not a memory-safety sandbox against malicious native inputs.</li>
+      <li>OS and container isolation belong to <a href="/docs/server">Ajo Server</a> (or your container runtime) around the engine.</li>
     </ul>
-    <Note kind="caution" title="Only run bytecode you built">
+    <Note kind="caution" title="Only execute artifacts you sealed yourself">
       <p>
-        Seal artifacts in your own pipeline and deploy them through it. Do not load an artifact from a source you
-        cannot vouch for on the grounds that its hashes verify; a consistent artifact is not a safe one.
+        Passing hash verification only means an artifact is intact. Never run an artifact from an untrusted source.
       </p>
     </Note>
 
-    <H2 id="enforced">Enforced interfaces</H2>
+    <H2 id="enforced">What the engine enforces</H2>
     <Table
-      head={['Interface', 'What the engine enforces']}
+      head={['Boundary', 'Protection in place']}
       rows={[
-        [
-          'Artifacts',
-          'The exact schema and engine pin, declared capabilities, bounded metadata, feature states and verified files. Bytecode chunks are hashed again at the read used for execution; client assets are hash-checked at startup only. A missing required variable or data root stops startup.',
-        ],
-        [
-          'Filesystem',
-          <>Declared roots are validated and opened once at startup, and every native path-taking operation enforces its own authority. Confinement uses <code>openat2</code>, with a realpath fallback that also checks the opened object. Static serving may also read the App’s own artifact directory, without making it a general filesystem or SQLite root. <code>files()</code> proves its root once, each request opens beneath it, and it serves any regular file beneath an authorized root, listed in the manifest or not.</>,
-        ],
-        [
-          'SQLite',
-          <>Declared-root checks, no-follow final opens and in-memory temporary storage. An authorizer blocks attaching caller-chosen paths, <code>VACUUM INTO</code>, directory overrides and extension loading. Connections start with <code>synchronous=FULL</code>, although application code can still choose another mode. Backup creates its output exclusively and handles durability.</>,
-        ],
-        [
-          'Outbound network',
-          'A native destination policy runs after name resolution on every request and every redirect hop. Destinations that are not global are refused. Framing and hop-by-hop request headers belong to the transport. TLS verifies peers against the configured CA store, and deadlines use native timers.',
-        ],
-        [
-          'HTTP and lifecycle',
-          <>Bounded request and response handling, including head size and header count, and host-owned response framing: only the host writes <code>Content-Length</code>, <code>Transfer-Encoding</code> and <code>Connection</code>. Connection budgets, handling of descriptor exhaustion and protection against stale events. Server-sent events have their own lifetime. Unhandled rejections end the process, and shutdown is deadline-bounded.</>,
-        ],
-        [
-          'IPC',
-          'The exact declared FIFO path, a nonblocking no-follow open, a check that the target is a FIFO and one bounded atomic write. There is no process-execution capability.',
-        ],
-        [
-          'Backup primitives',
-          'Streaming age encryption, and SQLite page deltas bound to the hash of the entire parent file.',
-        ],
+        ['Artifacts', 'Exact schema 4 and engine pin, bounded metadata, feature checks, and SHA-256 verification (chunks are re-hashed right before execution; client assets at startup). Missing required env vars or data roots abort boot.'],
+        ['Filesystem', <>Declared roots are opened once at boot; every native call confines paths via <code>openat2</code> (with realpath fallback). Static serving may also read the artifact directory without exposing it to <code>runtime:fs</code> or SQLite.</>],
+        ['SQLite', <>Confined to declared roots with no-follow opens, in-memory temp storage, and an authorizer blocking <code>ATTACH</code>, <code>VACUUM INTO</code>, directory overrides, and extensions. Opens with <code>synchronous=FULL</code>; online backups create exclusive durable files.</>],
+        ['Outbound network', 'Post-DNS destination policy blocks loopback and private IPs on every request and redirect hop; TLS verifies peers against the CA store; native timers enforce deadlines.'],
+        ['HTTP & lifecycle', <>Strict header/body/connection budgets, engine-owned framing headers (<code>Content-Length</code>, <code>Transfer-Encoding</code>, <code>Connection</code>), bounded SSE lifetimes, fail-fast unhandled rejections, and deadline-bounded shutdown.</>],
+        ['IPC', 'Exact declared FIFO path, nonblocking no-follow open, FIFO type check, and atomic write. No process spawning exists.'],
+        ['Backup primitives', 'Streaming age file encryption and SQLite page deltas bound to the full parent file hash. (Retention, remote storage, and recovery drills belong to the backup coordinator.)'],
       ]}
     />
-    <p>
-      The backup primitives are building blocks. Publication, retention, remote verification and recovery policy
-      belong to the backup coordinator that uses them; the primitives alone do not prove that data can be recovered
-      off the host.
-    </p>
 
-    <H2 id="residuals">Deliberate limits and residuals</H2>
-    <p>
-      These limits are known and documented. They are stated here so that nobody describes the engine as stronger
-      than it is.
-    </p>
+    <H2 id="residuals">Known limits and residuals</H2>
+    <p>We document known technical residuals openly so nobody overstates what the engine guarantees:</p>
     <Table
-      head={['Area', 'Residual']}
+      head={['Area', 'Known limit']}
       rows={[
-        [
-          'SQLite paths',
-          'SQLite receives a validated pathname, not an already-open descriptor. A rename race between validation and open remains possible at a leaf the App controls. No custom SQLite VFS is implemented, so this path is not race-free and not equivalent to the descriptor-based filesystem path.',
-        ],
-        [
-          'Ed25519 keys',
-          'Verification rejects invalid encodings and signatures, but public-key validation does not perform a full curve-membership check. Some unusable keys can be registered; they then fail verification.',
-        ],
-        [
-          'Language profile',
-          'The parserless profile is not all of ECMAScript plus browser APIs. Dynamic code is rejected. An uncertain feature scan is not evidence of absence.',
-        ],
-        [
-          'Web subsets',
-          'Intl and fetch are bounded subsets. Neither is a claim of standards compliance.',
-        ],
+        ['SQLite open race', 'SQLite opens a validated pathname rather than a pre-opened file descriptor (no custom SQLite VFS yet), so a rename race on a leaf the app itself controls remains theoretically possible.'],
+        ['Ed25519 public keys', 'Invalid encodings and bad signatures are rejected, but registration does not run a full curve-membership check (unusable keys simply fail later at verification).'],
+        ['Language & web subsets', 'Parserless JS rejects eval/Function and WeakRef/FinalizationRegistry; Intl and fetch are intentional subsets, not full web-standard parity.'],
+        ['Release provenance', 'npm packages carry SHA256SUMS and PROVENANCE.json of build inputs, which do not yet authenticate a publisher or prove reproducible builds.'],
       ]}
     />
-    <p>
-      The release packages carry checksums and a provenance record of their build inputs. These local records do
-      not authenticate a publisher or prove reproducible builds; a reviewed provenance contract is planned work.
-    </p>
 
     <Cards items={[
-      ['/docs/engine/artifact', 'The artifact', 'What loading verifies, and what hashes do not prove.'],
-      ['/docs/engine/runtime', 'Runtime surface', 'Modules, globals and their bounds.'],
-      ['/docs/server/host', 'The host', 'The container and privilege model around the engine.'],
+      ['/docs/engine/artifact', 'The artifact', 'Startup checks, manifest fields, and feature scanning.'],
+      ['/docs/engine/runtime', 'Runtime surface', 'All seven runtime:* modules, globals, and size bounds.'],
+      ['/docs/server/host', 'The host', 'Container isolation and host privilege boundaries around the engine.'],
     ]} />
   </>
 )

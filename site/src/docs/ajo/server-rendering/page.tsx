@@ -3,60 +3,47 @@ import { Cards, Code, H2, Note, Source, Table } from '../../ui'
 export default () => (
   <>
     <p>
-      The same components that run in the browser can render to HTML on a server. <code>ajo/html</code> turns a tree
-      into markup, the browser shows it before any script runs, and <code>render</code> from <code>ajo</code> then takes over
-      the existing DOM instead of rebuilding it.
+      Your Ajo components do not need a separate server template language. Call <code>render()</code> from{' '}
+      <code>ajo/html</code> on the server to produce clean HTML right away, then let <code>render()</code> from{' '}
+      <code>ajo</code> adopt that existing DOM in the browser instead of rebuilding it from scratch.
     </p>
 
-    <H2 id="render">Render to a string</H2>
+    <H2 id="render">Render components to an HTML string</H2>
     <p>
-      <code>render(children)</code> from <code>ajo/html</code> returns the markup as a string. Server code often imports it
-      under another name, to keep it apart from the browser’s <code>render</code>.
+      Server rendering is synchronous and never waits for promises: fetch your data first, pass it in as args, and
+      render to a string.
     </p>
     <Code lang="tsx" title="server/journal.tsx" code={`import { render as toHTML } from 'ajo/html'
 import { Journal } from '../src/journal'
 
-const notes = await loadNotes()           // your data access
+const notes = await loadNotes()                // load your data first
+const html = toHTML(<Journal notes={notes} />) // ready to send in your HTTP response`} />
 
-const html = toHTML(<Journal notes={notes} />) // a string of HTML, ready to send`} />
-    <p>
-      Rendering is synchronous and nothing waits for promises: load data first and pass it in as args.
-    </p>
-
-    <H2 id="stateful">Stateful components on the server</H2>
-    <p>A stateful component renders exactly once during server rendering:</p>
+    <H2 id="stateful">How stateful components run on the server</H2>
+    <p>During server rendering, every stateful component executes once from top to first <code>yield</code>:</p>
     <ol>
-      <li>Its setup code runs, then the loop up to the first <code>yield</code>.</li>
-      <li>The yielded tree is rendered inside the host, with the host’s tag, <code>attrs</code> and <code>attr:</code> values.</li>
-      <li>
-        The generator is finished with <code>return()</code>, so its <code>finally</code> blocks run, and then its signal
-        aborts.
-      </li>
+      <li>Setup code runs, followed by the render loop up to its first <code>yield</code>.</li>
+      <li>Ajo renders the yielded tree inside the host tag (applying <code>.is</code>, <code>.attrs</code>, and <code>attr:</code> values).</li>
+      <li>The generator immediately closes via <code>return()</code>, running <code>finally</code> blocks and aborting <code>this.signal</code>.</li>
     </ol>
     <p>
-      On the server, <code>this</code> is not an element. It only implements the host protocol: it can be iterated for
-      args, it has a <code>signal</code>, and it reads and writes context. <code>next()</code> and <code>return()</code> do nothing,
-      and <code>throw()</code> rethrows its argument. Refs are never called and event handlers are never attached.
+      Because there is no DOM on the server, <code>this</code> only implements the host protocol (iteration for args,{' '}
+      <code>signal</code>, and context). <code>next()</code> and <code>return()</code> are no-ops,{' '}
+      <code>throw()</code> rethrows immediately, refs are skipped, and event handlers are omitted. Error boundaries
+      work identically: if children throw, your <code>catch</code> fallback renders instead.
     </p>
-    <p>
-      Error boundaries work the same way. If rendering the yielded children throws, the error is thrown into the
-      component at its <code>yield</code>; its partial markup is discarded and the fallback its <code>catch</code> block yields
-      is rendered instead. Errors it does not catch go on to the stateful components around it. Apart
-      from <code>finally</code> blocks, code after the first <code>yield</code> never runs on the server.
-    </p>
-    <Note kind="caution" title="Async work during server rendering">
+    <Note kind="caution" title="Load data before rendering on the server">
       <p>
-        A request started in setup code with <code>this.signal</code> is aborted as soon as the component has rendered, so
-        its result never reaches the HTML. Server-rendered data has to be ready before the render starts.
+        Any <code>fetch</code> kicked off in setup with <code>this.signal</code> aborts the instant the HTML string is
+        produced. Fetch server-rendered data ahead of time and pass it in as args.
       </p>
     </Note>
 
-    <H2 id="guards">Guard browser-only code</H2>
+    <H2 id="guards">Guard browser-only APIs</H2>
     <p>
-      Setup code runs on the server too. Anything that needs the DOM or other browser-only APIs, such as listeners
-      on <code>document</code>, observers or <code>localStorage</code>, belongs behind a guard, and so does work that only
-      matters in the browser, such as timers. Two checks cover it: <code>{"typeof document != 'undefined'"}</code> tells you whether there is a DOM at all, and <code>this.nodeType == 1</code> tells
-      you whether the host is a real element.
+      Setup code before the loop runs on both server and client. Wrap DOM listeners, timers, observers, and{' '}
+      <code>localStorage</code> behind <code>{"typeof document != 'undefined' && this.nodeType == 1"}</code> so server
+      renders stay clean:
     </p>
     <Code lang="tsx" title="src/draft.tsx" code={`import type { Stateful } from 'ajo'
 
@@ -75,53 +62,46 @@ export const Draft: Stateful = function* () {
   )
 }`} />
     <p>
-      On the server this renders an empty text area; in the browser it restores the saved draft once it takes over.
-      The <a href="/docs/ajo/cloves#rules">clove rules</a> apply the same guard to shared logic.
+      On the server this renders an empty textarea; once the browser takes over, it restores the saved draft. The{' '}
+      <a href="/docs/ajo/cloves#rules">clove rules</a> follow the exact same guard.
     </p>
 
-    <H2 id="output">What the HTML contains</H2>
-    <p>
-      Server output follows the same rules as the browser where it can, and is careful with anything that could turn
-      data into markup.
-    </p>
+    <H2 id="output">What the HTML output looks like</H2>
+    <p><code>ajo/html</code> escapes data safely by default and leaves browser-only props out of the markup:</p>
     <Table
-      head={['Input', 'Output']}
+      head={['Input', 'HTML output']}
       rows={[
-        ['Text and attribute values', <>Escaped: <code>{'& < > " \''}</code> become numeric character references.</>],
-        [<>An attribute set to <code>true</code></>, <>The bare attribute name, as in <code>disabled</code>.</>],
-        [<><code>false</code>, <code>null</code> or <code>undefined</code></>, 'The attribute is left out.'],
-        [<><code>key</code>, <code>memo</code>, <code>skip</code>, <code>ref</code> and every <code>set:</code> name</>, <>Not rendered. Event handlers, <code>set:value</code> and <code>set:innerHTML</code> leave no trace in the HTML.</>],
-        ['An attribute name with whitespace, quotes, /, >, = or control characters', 'Dropped.'],
-        [<>A tag name that does not match <code>{'^[A-Za-z][\\w:.-]*$'}</code></>, <>Rendered as a <code>div</code>.</>],
-        [<>Void elements, such as <code>input</code>, <code>img</code> and <code>br</code></>, 'No closing tag; children are ignored.'],
-        ['A plain object that was not created by JSX', <>Rendered as escaped text, such as <code>[object Object]</code>, never as an element.</>],
-        [<>Children of an element with <code>skip</code></>, 'Rendered. In the browser, Ajo then leaves them as they are.'],
+        ['Text and attribute values', <>Escaped automatically (<code>{'& < > " \''}</code> become character references).</>],
+        [<>Boolean <code>true</code> attribute</>, <>Bare attribute name, such as <code>disabled</code>.</>],
+        [<><code>false</code>, <code>null</code>, or <code>undefined</code></>, 'Attribute omitted.'],
+        [<><code>key</code>, <code>memo</code>, <code>skip</code>, <code>ref</code>, and all <code>set:*</code></>, 'Omitted from HTML (events, set:value, and set:innerHTML never leak into markup).'],
+        ['Unsafe attribute names (spaces, quotes, /, >, =, control chars)', 'Dropped.'],
+        [<>Invalid tag names (outside <code>{'^[A-Za-z][\\w:.-]*$'}</code>)</>, <>Safely rendered as <code>div</code>.</>],
+        ['Void elements (input, img, br, meta, link, hr, etc.)', 'No closing tag; children ignored.'],
+        ['Plain non-JSX objects (e.g. parsed JSON)', 'Rendered as escaped text, never interpreted as elements.'],
+        [<>Children inside <code>skip</code></>, 'Included in server HTML, then left untouched in the browser.'],
       ]}
     />
+    <Note kind="tip" title="Pre-filling inputs in SSR">
+      <p>
+        Because <code>set:value</code> is skipped in HTML output, pass both attributes when an input should render
+        pre-filled before JavaScript loads: <code>{'<input value={title} set:value={title} />'}</code>. For a{' '}
+        <code>{'<textarea>'}</code>, render the text as its child.
+      </p>
+    </Note>
     <p>
-      Since <code>set:</code> names are not rendered, a form field whose value must appear in the server HTML needs the
-      attribute too: <code>{'<input value={title} set:value={title} />'}</code>. For a text area, render the text as its child.
-      Content inserted with <code>set:innerHTML</code> is not in the server HTML either.
-    </p>
-    <p>
-      The void elements are <code>area</code>, <code>base</code>, <code>br</code>, <code>col</code>, <code>embed</code>, <code>hr</code>, <code>img</code>, <code>input</code>, <code>keygen</code>, <code>link</code>, <code>meta</code>, <code>param</code>, <code>source</code>, <code>track</code> and <code>wbr</code>.
+      Full void element list: <code>area</code>, <code>base</code>, <code>br</code>, <code>col</code>,{' '}
+      <code>embed</code>, <code>hr</code>, <code>img</code>, <code>input</code>, <code>keygen</code>,{' '}
+      <code>link</code>, <code>meta</code>, <code>param</code>, <code>source</code>, <code>track</code>, and{' '}
+      <code>wbr</code>.
     </p>
 
-    <H2 id="hydration">Take over in the browser</H2>
+    <H2 id="hydration">Resuming in the browser</H2>
     <p>
-      In the browser, call <code>render</code> from <code>ajo</code> on the element that holds the server HTML, with the same
-      component and the same data. Ajo reconciles the existing DOM rather than replacing it:
+      Embed the same initial data in your page and call <code>render()</code> from <code>ajo</code> on the container.
+      Ajo adopts the existing DOM nodes in place, starts stateful generators, attaches <code>set:</code> handlers, and
+      fires refs:
     </p>
-    <ul>
-      <li>Elements with the same tag are reused, and attributes the JSX doesn’t mention are removed.</li>
-      <li>Text is brought up to date with the JSX.</li>
-      <li>
-        Each stateful component takes over its server-rendered host and starts its generator, so setup code now runs in
-        the browser and attaches its listeners.
-      </li>
-      <li>Keyed lists adopt the server’s list items in order; keys are not part of the HTML.</li>
-      <li>Refs are called and <code>set:</code> properties, including event handlers, are assigned.</li>
-    </ul>
     <Code lang="tsx" title="src/main.tsx" code={`import { render } from 'ajo'
 import { Journal } from './journal'
 
@@ -129,24 +109,22 @@ const notes = JSON.parse(document.getElementById('notes')!.textContent!)
 
 render(<Journal notes={notes} />, document.getElementById('root')!)`} />
     <p>
-      The data has to match what the server used, so send it with the page, for example as JSON in a script element.
-      Where the two trees differ, Ajo does not report a mismatch; it corrects the DOM in place, as on any other render.
-      To take over only part of a container, pass the optional <code>child</code> and <code>ref</code> arguments described
-      in <a href="/docs/ajo#mount">Installation</a>.
+      There are no scary hydration-mismatch crashes: if a node differs slightly, Ajo simply patches it in place. To
+      hydrate only a slice of a server-rendered container, use the optional range arguments shown in{' '}
+      <a href="/docs/ajo#mount">Meet Ajo &amp; install</a>.
     </p>
 
-    <H2 id="kit">With Ajo Kit</H2>
+    <H2 id="kit">Automatic with Ajo Kit</H2>
     <p>
-      Ajo Kit does all of this for every route. It runs the route’s loaders on the server, renders the page and its
-      layouts with <code>ajo/html</code> and writes the route data into the document. In the browser it renders the same
-      route from that embedded data, without fetching it again, over the server HTML. <a href="/docs/kit/routing">Routing</a> and <a href="/docs/kit/loaders">Loaders</a> show
-      how routes and their data are defined.
+      If you use Ajo Kit, all of this happens automatically on every route: Kit runs your loaders, renders HTML on the
+      server, embeds the JSON payload, and resumes in the browser without refetching. See{' '}
+      <a href="/docs/kit/routing">Routing</a> and <a href="/docs/kit/loaders">Loaders</a>.
     </p>
 
     <Cards items={[
-      ['/docs/kit/routing', 'Routing', 'Pages and layouts, rendered on the server and continued in the browser.'],
-      ['/docs/ajo/lifecycle', 'Lifecycle', 'Signals and cleanup, which server rendering runs once.'],
-      ['/docs/ajo/api#html', 'API reference', 'render() from ajo/html.'],
+      ['/docs/kit/routing', 'Routing', 'Automatic SSR and client handoff for every route in Kit.'],
+      ['/docs/ajo/lifecycle', 'Lifecycle', 'How signals and finally blocks run on server and client.'],
+      ['/docs/ajo/api#html', 'API reference', 'Exact render() signatures for ajo and ajo/html.'],
     ]} />
 
     <Source href="https://github.com/cristianfalcone/ajo/blob/main/packages/ajo/README.md" />

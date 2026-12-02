@@ -5,6 +5,7 @@ import type { Stateless } from 'ajo'
 import { render } from 'ajo/html'
 import { docs, locate, sections } from '../src/docs/nav'
 import { llms } from '../src/docs/llms'
+import { buildLlmsFull } from '../src/docs/llms-full'
 import { excerpt, rank } from '../src/docs/search'
 import { highlight, type Language } from '../src/components/highlight'
 import { technologies, packages } from '../src/platform'
@@ -41,6 +42,44 @@ test('llms.txt is the documentation registry in the llmstxt.org shape', () => {
   const listed = lines.filter(line => line.startsWith('- ')).map(line => /^- \[([^\]]+)\]\(https:\/\/ajo\.dev(\/[^)]*)\): (.+)$/.exec(line)?.slice(1))
   assert.deepEqual(listed, docs.map(doc => [doc.title, doc.href, doc.description]))
   assert.doesNotMatch(llms, retired)
+})
+
+test('llms-full.txt renders every documentation page cleanly as Markdown', async () => {
+  const full = await buildLlmsFull()
+  assert.ok(full.startsWith(llms.trimEnd()))
+  assert.doesNotMatch(full, retired)
+  for (const doc of docs) {
+    assert.ok(full.includes(`URL: https://ajo.dev${doc.href}`), `llms-full.txt includes ${doc.href}`)
+  }
+  assert.ok(full.includes('```sh\npnpm create ajo notes\n```'), 'llms-full.txt preserves fenced code blocks')
+  assert.doesNotMatch(full, /data-code="/, 'llms-full.txt expands every code placeholder')
+  assert.doesNotMatch(full, /Copy\n```/, 'llms-full.txt strips the Copy button label from code titles')
+  assert.doesNotMatch(full, /\]\(#/, 'llms-full.txt resolves same-page fragment links to full URLs')
+  assert.doesNotMatch(full, /### \[.+\]\(#/, 'llms-full.txt strips heading anchor links')
+
+  // Verify fenced code blocks open and close cleanly, and prose outside code blocks has no literal &amp;.
+  let openFence: string | null = null
+  const proseLines: string[] = []
+  for (const line of full.split('\n')) {
+    const fence = /^(`{3,})/.exec(line)?.[1]
+    if (fence) {
+      if (!openFence) openFence = fence
+      else if (line === openFence) openFence = null
+      continue
+    }
+    if (!openFence) {
+      assert.doesNotMatch(line, /```/, `llms-full.txt has stray backtick fence in prose: ${line}`)
+      proseLines.push(line)
+    }
+  }
+  assert.equal(openFence, null, 'llms-full.txt closes every fenced code block')
+  const prose = proseLines.join('\n')
+  assert.doesNotMatch(prose, /&amp;/, 'llms-full.txt has no double-escaped &amp; in prose')
+  const withoutDoubleBackticks = prose.replace(/`` (?:[^`\n]|`(?!`))+ ``|``[^`\n]*`[^`\n]*``/g, '')
+  assert.doesNotMatch(withoutDoubleBackticks, /(?<!`)``(?!`)/, 'llms-full.txt has no empty inline code spans')
+  for (const snippet of ['`<!-- ssr:head -->`', '`db<T>()`', '`<dialog>`', '`https://<app>.apps.example.com`']) {
+    assert.ok(full.includes(snippet), `llms-full.txt preserves inline code ${snippet}`)
+  }
 })
 
 test('living paintings have the same layers by night and by day, publish nothing else, and their posters keep the same size', async () => {
@@ -168,7 +207,7 @@ test('documentation pages render on the server with unique ids and working inter
     assert.ok(/<h2 id="/.test(html), `${href} has sections`)
     for (const link of links(html)) {
       const [path, fragment] = link.split('#')
-      if (path.startsWith('/api/') || path.startsWith('/art/')) continue
+      if (path.startsWith('/api/') || path.startsWith('/art/') || path === '/llms.txt' || path === '/llms-full.txt') continue
       assert.ok(routes.has(path || href), `${href} links to missing ${link}`)
       if (fragment) {
         const target = rendered.get(path || href)

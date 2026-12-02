@@ -3,16 +3,16 @@ import { Cards, Code, H2, Note, Source, Table } from '../../ui'
 export default () => (
   <>
     <p>
-      Some values belong to a whole part of the page: a theme, the signed-in person, the notebook being edited.
-      Passing them as args through every level in between is noise. A context lets a stateful component provide a value
-      that any component below it can read, however deep.
+      Passing a theme, the current user, or an active workspace through five layers of components gets old fast.
+      Ajo’s <code>context()</code> lets any stateful component provide a value once so every component beneath it can
+      read it directly.
     </p>
 
-    <H2 id="create">Create a context</H2>
+    <H2 id="create">One function to read and write</H2>
     <p>
-      <code>context(fallback)</code> from <code>ajo/context</code> returns a function. Call it without arguments to read the
-      current value; call it with a value to write one. A write returns the value it wrote. The fallback is what a read
-      returns when no component above has written a value.
+      Import <code>context(fallback)</code> from <code>ajo/context</code>. It returns a single function: call it with{' '}
+      <strong>no arguments to read</strong>, or <strong>with a value to write</strong> (which also returns what you
+      wrote). If nobody above wrote a value, reading returns the fallback.
     </p>
     <Code lang="ts" title="src/contexts.ts" code={`import { context } from 'ajo/context'
 
@@ -21,46 +21,14 @@ export type Theme = 'paper' | 'night'
 export const ThemeContext = context<Theme>('paper')
 export const ReaderContext = context<{ name: string } | null>(null)`} />
     <p>
-      The context function holds no value itself. Values live in the components that write them, so a context defined at
-      module level can be shared by any number of trees, including separate server renders.
+      Context functions hold no global state themselves. Values live inside each component’s own tree, so defining
+      contexts at module level is completely safe across multiple trees and concurrent server renders.
     </p>
 
-    <H2 id="read-write">Who reads and who writes</H2>
-    <Table
-      head={['Component', 'Reads', 'Writes']}
-      rows={[
-        ['Stateless', 'Yes', 'No'],
-        ['Stateful', <>Yes, inside the loop</>, <>Yes: before the loop for a constant value, inside it for one that changes</>],
-      ]}
-    />
+    <H2 id="example">A complete theme provider</H2>
     <p>
-      A stateless component has no context of its own. It reads from the stateful component that is rendering it, and
-      that is all it should do.
-    </p>
-    <p>
-      A stateful component reads <strong>inside its loop</strong>, so every render sees the current value. A read placed
-      before the loop runs once and keeps the value of the first render forever. Where the write goes depends on the value:
-      one that never changes can be written once, before the loop, while one that depends on state is written inside the
-      loop, before the <code>yield</code>, so descendants see it when they render.
-    </p>
-    <Code lang="tsx" code={`// Constant: written once, before the loop.
-const PrintView: Stateful<WithChildren> = function* () {
-  ThemeContext('paper')
-  for (const { children } of this) yield children
-}
-
-// Dynamic: written on every render, inside the loop.
-const Reader: Stateful<WithChildren<{ name: string }>> = function* () {
-  for (const { name, children } of this) {
-    ReaderContext({ name })
-    yield children
-  }
-}`} />
-
-    <H2 id="example">A theme provider</H2>
-    <p>
-      The provider keeps the theme as state, writes it on every render and renders its children below a toggle. Readers
-      can be stateless or stateful.
+      Here is how it looks in practice: <code>ThemeProvider</code> writes the current theme inside its render loop, and
+      both stateless and stateful children read it straight away.
     </p>
     <Code lang="tsx" title="src/theme.tsx" code={`import type { Stateful, Stateless, WithChildren } from 'ajo'
 import { ThemeContext, type Theme } from './contexts'
@@ -73,7 +41,7 @@ export const ThemeProvider: Stateful<WithChildren> = function* () {
 
   for (const { children } of this) {
 
-    ThemeContext(theme) // write: every component below reads this value
+    ThemeContext(theme) // write: every component below sees this value
 
     yield (
       <>
@@ -84,12 +52,12 @@ export const ThemeProvider: Stateful<WithChildren> = function* () {
   }
 }
 
-// Stateless: read only.
+// Stateless: just call it to read.
 export const EntryTitle: Stateless<{ title: string }> = ({ title }) => (
   <h2 class={\`title title-\${ThemeContext()}\`}>{title}</h2>
 )
 
-// Stateful: read inside the loop.
+// Stateful: read inside the loop so every render sees updates.
 export const Margin: Stateful = function* () {
   while (true) {
     const theme = ThemeContext()
@@ -101,47 +69,57 @@ export const Margin: Stateful = function* () {
   <Margin />
 </ThemeProvider>`} />
     <p>
-      Clicking the button renders the provider again with the new theme. Its children render as part of that render
-      and read the new value.
+      Clicking the button re-renders <code>ThemeProvider</code>, which writes the new theme and re-renders its subtree
+      with the updated value.
     </p>
 
-    <H2 id="flow">How values flow</H2>
+    <H2 id="read-write">Where to read and write</H2>
+    <Table
+      head={['Component kind', 'Can read?', 'Can write?']}
+      rows={[
+        ['Stateless', 'Yes', 'No'],
+        ['Stateful', 'Yes, inside the render loop', 'Yes: before the loop for a constant, inside the loop for changing values'],
+      ]}
+    />
     <p>
-      When a stateful component first renders, it gets a context scope of its own, linked to the scope of the stateful
-      component rendering it: its nearest stateful ancestor in the tree. From there:
+      In a stateful component, always <strong>read inside the loop</strong> (a read before the loop only captures the
+      very first value). For writes, put constant values before the loop and changing values inside the loop before{' '}
+      <code>yield</code>:
     </p>
+    <Code lang="tsx" code={`// Constant: write once before the loop.
+const PrintView: Stateful<WithChildren> = function* () {
+  ThemeContext('paper')
+  for (const { children } of this) yield children
+}
+
+// Dynamic: write inside the loop before yielding children.
+const Reader: Stateful<WithChildren<{ name: string }>> = function* () {
+  for (const { name, children } of this) {
+    ReaderContext({ name })
+    yield children
+  }
+}`} />
+
+    <H2 id="flow">How lookup works</H2>
     <ul>
-      <li>
-        A write stores the value in the writer’s own scope. Only the writer and the components below it see it; siblings
-        and ancestors do not.
-      </li>
-      <li>
-        A read looks in the reader’s scope, then in each ancestor’s, and returns the first value it finds, or the
-        fallback. A component that writes a context and then reads it gets its own value.
-      </li>
-      <li>
-        A read returns what is there at the moment it runs. A descendant sees a new value the next time it renders,
-        which is usually right away, because a provider’s render includes its subtree. Parts skipped
-        with <code>memo</code> or <code>skip</code> keep what they read last until they render again.
-      </li>
+      <li><strong>Downward only:</strong> writes are visible to the writer and its descendants, never to siblings or ancestors.</li>
+      <li><strong>Nearest wins:</strong> reading checks the component’s own scope, walks up each stateful ancestor, and falls back to the default if none wrote a value.</li>
+      <li><strong>Respects memo and skip:</strong> subtrees skipped via <code>memo</code> or <code>skip</code> keep their last read value until they render again.</li>
+      <li><strong>Resets cleanly:</strong> resetting a provider with <code>return()</code> and <code>next()</code> restarts its writes from scratch too.</li>
     </ul>
-    <Note kind="caution" title="Outside a render">
+    <Note kind="caution" title="Only call context during a render">
       <p>
-        A context function finds its component through the render in progress. Called from an event handler, a timer
-        or a promise callback, there is none: a read returns the fallback and a write is ignored. Change state
-        with <code>this.next()</code> and let the loop write the new value, as <code>ThemeProvider</code> does.
+        Context finds the active component while it is rendering. Inside an event handler, timer, or promise callback,
+        reading returns the fallback and writing does nothing. Update your local state with <code>this.next()</code>{' '}
+        and let the render loop write the new context value.
       </p>
     </Note>
-    <p>
-      Resetting a provider with <code>return()</code> and <code>next()</code> runs its code from the top again, so its writes
-      start over from its initial state as well.
-    </p>
 
-    <H2 id="types">Types and several contexts</H2>
+    <H2 id="types">Multiple contexts and TypeScript</H2>
     <p>
-      Every call to <code>context()</code> creates an independent context, so a component can read and write as many as it
-      needs without them interfering. The type parameter covers both directions: a read returns <code>T</code>, and a write
-      accepts a value of type <code>T</code>.
+      Every <code>context()</code> call is completely independent, so you can mix as many as you want. Always supply a
+      typed fallback (like <code>null</code> for values that only exist inside a provider) so readers handle missing
+      providers explicitly:
     </p>
     <Code lang="tsx" code={`const Header: Stateful = function* () {
   while (true) {
@@ -150,23 +128,17 @@ export const Margin: Stateful = function* () {
     yield <header class={theme}>{reader ? \`Hello, \${reader.name}\` : 'Welcome'}</header>
   }
 }`} />
-    <p>
-      The fallback is optional in the signature, but a read outside every provider returns it, so give each context a
-      fallback of its own type. For a value that only exists under a provider, include <code>null</code> in the type and use
-      it as the fallback, as <code>ReaderContext</code> does; readers then handle the missing case explicitly.
-    </p>
 
-    <H2 id="server">On the server</H2>
+    <H2 id="server">Works the same on the server</H2>
     <p>
-      Context works the same way with <code>ajo/html</code>. Each stateful component gets a scope during server rendering
-      too, and since a server render runs every component once, a provider’s first value is the one its descendants
-      render. See <a href="/docs/ajo/server-rendering">Server rendering</a>.
+      <code>ajo/html</code> creates the exact same context scopes during server rendering, so your provider’s initial
+      value flows cleanly into server-rendered HTML. See <a href="/docs/ajo/server-rendering">Server rendering</a>.
     </p>
 
     <Cards items={[
-      ['/docs/ajo/components', 'Components', 'Stateless and stateful components and their args.'],
-      ['/docs/ajo/cloves', 'Cloves', 'Share behavior, rather than values, between components.'],
-      ['/docs/ajo/api#context', 'API reference', 'context() and current() in detail.'],
+      ['/docs/ajo/components', 'Components', 'Stateless functions, stateful generators, and component args.'],
+      ['/docs/ajo/cloves', 'Cloves', 'Share reusable stateful behavior across components.'],
+      ['/docs/ajo/api#context', 'API reference', 'Exact signatures for context() and current().'],
     ]} />
 
     <Source href="https://github.com/cristianfalcone/ajo/blob/main/packages/ajo/README.md" />

@@ -3,18 +3,17 @@ import { Cards, Code, H2, Note, Source } from '../../ui'
 export default () => (
   <>
     <p>
-      Other frameworks need a dedicated mechanism to share component logic. React has hooks, with ordering rules
-      because state lives in positional slots; Vue has composables, wired into a reactivity graph. Ajo needs neither. A
-      generator body runs once, so its closures are real, and the component already exposes everything shared logic
-      needs: <code>this.signal</code> for cleanup and <code>this.next()</code> for invalidation.
+      Want to reuse stateful behavior across components without memorizing hook rules? In Ajo, a generator’s setup runs
+      once, so ordinary functions and closures already work. All shared logic needs is <code>this.signal</code> for
+      cleanup and <code>this.next()</code> to trigger a render.
     </p>
     <p>
-      A <strong>clove</strong> is that idea as a convention. Ajo means garlic, and a bulb is made of cloves: a
-      clove is a plain function that takes the component’s host and returns a live view of one concern. There is no
-      runtime behind it, no registry and no ordering rule.
+      We call that pattern a <strong>clove</strong> (since <em>ajo</em> means garlic, and a bulb is made of cloves): a
+      plain function that receives the component’s host and returns a live object. There is no special runtime, no
+      registry, and no rule against calling one inside an <code>if</code>.
     </p>
 
-    <H2 id="first">A first clove</H2>
+    <H2 id="first">Your first clove</H2>
     <Code lang="tsx" title="src/cloves/pointer.ts" code={`import type { Host } from 'ajo'
 
 /** Tracks the pointer position while the component is mounted. */
@@ -22,80 +21,77 @@ export const pointer = (host: Host) => {
 
   const pos = { x: 0, y: 0 }
 
-  if (typeof document != 'undefined' && host.nodeType == 1) // inert during server rendering
+  if (typeof document != 'undefined' && host.nodeType == 1) // safe during SSR
     document.addEventListener('pointermove',
       e => host.next(() => { pos.x = e.clientX; pos.y = e.clientY }),
-      { signal: host.signal }) // removed on unmount and on reset
+      { signal: host.signal }) // auto-cleaned on unmount or reset
 
   return pos
 }`} />
     <Code lang="tsx" code={`const Cursor: Stateful = function* () {
-  const pos = pointer(this) // setup: call it before the loop
+  const pos = pointer(this) // call once before the loop
   while (true) yield <p>{pos.x}, {pos.y}</p>
 }`} />
     <p>
-      The component calls the clove once, in its setup code, and keeps the object it returns. The clove mutates that
-      object and asks the host to render again; the component reads it in the loop like any other state.
+      Call the clove once in setup, keep the returned object, and read its fields inside your render loop like any
+      other variable.
     </p>
 
-    <H2 id="rules">The six rules</H2>
-    <p>These rules are what make a clove reliable. All six apply to every clove.</p>
+    <H2 id="rules">The six rules of a good clove</H2>
+    <p>Follow these six habits so every clove stays predictable, SSR-safe, and leak-free:</p>
     <ol>
       <li>
-        <strong>The signature is <code>{'(host, options?) => view'}</code>.</strong> The host, <code>this</code>, always comes
-        first. Options go in a single object with defaults, never in positional flags.
+        <strong>Signature is <code>{'(host, options?) => view'}</code>.</strong> Always take <code>host</code> first,
+        and group optional settings into one object with defaults.
       </li>
       <li>
-        <strong>Cleanup goes through <code>host.signal</code>, and only through it.</strong> Pass <code>{'{ signal: host.signal }'}</code> to <code>addEventListener</code>; for
-        timers, observers and sockets, register an <code>abort</code> listener. Never return a dispose function. Teardown then
-        composes with unmount and with a reset: <code>el.return()</code> followed by <code>el.next()</code> restarts the generator
-        with a fresh signal, setup runs again and the clove subscribes again with no extra code.
+        <strong>Clean up only via <code>host.signal</code>.</strong> Pass <code>{'{ signal: host.signal }'}</code> to
+        listeners and fetches, or register an <code>abort</code> handler for timers and observers. Never return a
+        manual dispose function: tying teardown to <code>host.signal</code> makes unmount and resets work automatically.
       </li>
       <li>
-        <strong>Invalidation goes through <code>host.next(fn)</code></strong>, with the state mutated
-        inside <code>fn</code>. That is safe by design, as <a href="/docs/ajo/lifecycle#next-rules">the rules of
-        this.next()</a> show.
+        <strong>Update state inside <code>host.next(fn)</code>.</strong> Mutate the view inside <code>fn</code> so
+        unmounted hosts safely ignore late updates (see <a href="/docs/ajo/lifecycle#next-rules">the rules of
+        this.next()</a>).
       </li>
       <li>
-        <strong>The view is a stable reference.</strong> Mutate its fields; never reassign or spread it, which breaks the
-        live connection, the same contract Ajo’s own args object follows. Use getters for derived values. Name state as
-        nouns, such as <code>x</code>, <code>open</code> or <code>data</code>, and methods as verbs, such as <code>load</code> or <code>start</code>.
+        <strong>Keep the returned object stable.</strong> Mutate properties in place rather than returning fresh
+        copies, and use getters for derived values. Name state as nouns (<code>open</code>, <code>data</code>) and
+        actions as verbs (<code>load</code>, <code>start</code>).
       </li>
       <li>
-        <strong>Per-render input is an explicit call inside the render loop</strong>, which does nothing when the input
-        has not changed. There is no hidden dependency tracking; in Ajo, lifecycle is code position.
+        <strong>Take per-render inputs via a method in the loop.</strong> If a clove reacts to changing args, expose a
+        method called inside the loop that skips work when its input has not changed.
       </li>
       <li>
-        <strong>Cloves are inert on the server, by shape.</strong> During server rendering the host only implements the
-        protocol: there is no DOM, and <code>next</code> does nothing. Guard DOM access
-        with <code>{"typeof document != 'undefined' && host.nodeType == 1"}</code> and always return a view of the right shape, so
-        universal components can call cloves unconditionally.
+        <strong>Stay harmless during server rendering.</strong> Guard DOM access with{' '}
+        <code>{"typeof document != 'undefined' && host.nodeType == 1"}</code> and still return the same view shape so
+        components can call cloves unconditionally on server and client alike.
       </li>
     </ol>
     <p>
-      Name cloves after what they provide, as <code>pointer</code> or <code>loader</code>. A <code>use</code> prefix would
-      suggest React’s rules, and none of them apply here.
+      Skip the <code>use</code> prefix when naming cloves: call them <code>pointer</code> or <code>loader</code>,
+      because React’s hook restrictions do not exist here.
     </p>
 
-    <H2 id="host-type">The Host type</H2>
+    <H2 id="host-type">Typing cloves with Host</H2>
     <p>
-      TypeScript users write cloves against <code>Host</code> from <code>ajo</code>: the host protocol together with its DOM
-      element. Any stateful component’s <code>this</code> satisfies it. Pass an element type to narrow it when a clove needs
-      a particular element.
+      Import <code>Host</code> from <code>ajo</code> to accept any stateful component’s <code>this</code>. Pass a
+      specific DOM element generic whenever a clove needs element-specific fields:
     </p>
     <Code lang="ts" code={`import type { Host } from 'ajo'
 
 const focus = (host: Host) => { /* host.signal, host.next(), host.addEventListener()… */ }
 const input = (host: Host<HTMLInputElement>) => host.value`} />
 
-    <H2 id="loader">Per-render input: a keyed loader</H2>
+    <H2 id="loader">Reacting to changing args: a keyed loader</H2>
     <p>
-      A clove that depends on args exposes a method, and the component calls it on every render, inside the loop. The
-      method remembers its last input and does nothing when it has not changed.
+      When a clove depends on an arg that can change over time, call its update method inside the loop. The clove
+      remembers the last key and ignores duplicate calls or stale responses:
     </p>
     <Code lang="tsx" title="src/cloves/loader.ts" code={`import type { Host } from 'ajo'
 
-/** Loads JSON for a URL, again only when the URL changes. */
+/** Fetches JSON for a URL, reloading only when the URL changes. */
 export const loader = <T,>(host: Host) => {
 
   let key: string | undefined
@@ -105,11 +101,11 @@ export const loader = <T,>(host: Host) => {
     error: null as Error | null,
     loading: false,
     load(url: string) {
-      if (url == key) return // unchanged input: nothing to do
+      if (url == key) return // unchanged input: do nothing
       key = url
       q.loading = true
       q.data = q.error = null
-      if (typeof document == 'undefined' || host.nodeType != 1) return // server: stay in the loading shape
+      if (typeof document == 'undefined' || host.nodeType != 1) return // SSR: stay in loading shape
       fetch(url, { signal: host.signal })
         .then(res => res.json())
         .then(data => url == key && host.next(() => { q.data = data; q.loading = false }))
@@ -129,32 +125,27 @@ export const NotePage: Stateful<{ id: string }> = function* () {
   const note = loader<Note>(this)
 
   for (const { id } of this) {
-    note.load(\`/api/notes/\${id}\`) // runs every render, loads only when id changes
+    note.load(\`/api/notes/\${id}\`) // called every render, fetches only when id changes
     yield note.loading ? <p>Loading…</p>
       : note.error ? <p role="alert">{note.error.message}</p>
       : <article><h1>{note.data!.title}</h1><p>{note.data!.body}</p></article>
   }
 }`} />
-    <p>
-      The signal ends the request when the component ends. The comparison with <code>key</code> drops a response that
-      arrives after the URL has already changed, so a slow earlier request cannot overwrite a newer one. On the server the
-      view stays in its loading shape and no request is made.
-    </p>
-    <Note kind="tip">
+    <Note kind="tip" title="Using Ajo Kit?">
       <p>
-        In an Ajo Kit application, a page usually receives its data from a route loader on the server instead;
-        see <a href="/docs/kit/loaders">Loaders</a>. A clove like this one suits data a component fetches for itself.
+        In a Kit app, page data usually comes from a server <a href="/docs/kit/loaders">route loader</a> instead. Use a
+        client clove like this when a widget fetches extra data on its own.
       </p>
     </Note>
 
-    <H2 id="composition">Composition</H2>
+    <H2 id="composition">Composing cloves together</H2>
     <p>
-      Cloves compose by calling each other with the same host. Here <code>saved</code> builds a “saved 3 minutes ago” label
-      on top of a <code>clock</code>:
+      Cloves compose simply by passing the same <code>host</code> along. Here <code>saved</code> builds a live “Saved 3
+      min ago” label on top of a <code>clock</code> clove:
     </p>
     <Code lang="ts" title="src/cloves/saved.ts" code={`import type { Host } from 'ajo'
 
-/** The current time, refreshed on an interval while the component is mounted. */
+/** Current timestamp, updated on an interval while mounted. */
 export const clock = (host: Host, { every = 1000 } = {}) => {
 
   const view = { now: Date.now() }
@@ -167,7 +158,7 @@ export const clock = (host: Host, { every = 1000 } = {}) => {
   return view
 }
 
-/** When a draft was last saved, as a label that stays current. */
+/** Tracks when a draft was last saved as a live label. */
 export const saved = (host: Host) => {
 
   const time = clock(host, { every: 30_000 })
@@ -184,10 +175,7 @@ export const saved = (host: Host) => {
 
   return view
 }`} />
-    <p>
-      Because cloves are ordinary function calls, conditional calls are fine. Return a value of the same shape on the
-      other branch so the loop does not need to care:
-    </p>
+    <p>And because cloves are ordinary functions, conditional calls work without tricks:</p>
     <Code lang="tsx" code={`const Editor: Stateful<{ autosave?: boolean }> = function* ({ autosave }) {
 
   const status = autosave ? saved(this) : { label: '' }
@@ -195,17 +183,18 @@ export const saved = (host: Host) => {
   while (true) yield <p class="status">{status.label}</p>
 }`} />
 
-    <H2 id="shared">Shared state across components</H2>
+    <H2 id="shared">Sharing browser state across components</H2>
     <p>
-      State shared by several components is a clove over module-level state. The module keeps a <code>Set</code> of hosts,
-      mutations call <code>next()</code> on each of them, and each host leaves the set through its own signal.
+      Want two unrelated components on the page to stay in sync? Keep a module-level <code>Set</code> of subscribed
+      hosts, call <code>next()</code> on every subscriber when data changes, and unsubscribe each host via{' '}
+      <code>host.signal</code>:
     </p>
     <Code lang="ts" title="src/cloves/pins.ts" code={`import type { Host } from 'ajo'
 
 const pinned = new Set<string>()
 const hosts = new Set<Host>()
 
-/** Pinned notes, shared by every component that calls pins(this). */
+/** Pinned note IDs shared across every component calling pins(this). */
 export const pins = (host: Host) => {
 
   if (typeof document != 'undefined' && host.nodeType == 1) {
@@ -233,41 +222,39 @@ const PinCount: Stateful = function* () {
   const p = pins(this)
   while (true) yield <span>{p.count} pinned</span>
 }`} />
-    <Note kind="caution" title="Module state on a server">
+    <Note kind="caution" title="Keep shared module state in the browser">
       <p>
-        Module state lives as long as the module. In the browser that is the page; in a server process it would be
-        shared by every request. Keep shared cloves to state that belongs in the browser, and keep the guard that stops
-        server renders from subscribing.
+        On a server, module-level variables are shared across every visitor’s requests. Use this pattern strictly for
+        client-side UI state, and always keep the browser guard so server renders never subscribe.
       </p>
     </Note>
 
-    <H2 id="anti-patterns">Anti-patterns</H2>
-    <Code lang="ts" code={`// A dispose function: cleanup belongs to host.signal.
+    <H2 id="anti-patterns">Mistakes to avoid</H2>
+    <Code lang="ts" code={`// Do not return a dispose function: wire cleanup to host.signal instead.
 const bad1 = (host: Host) => { /* … */ return () => cleanup() }
 
-// A copy: the component keeps a snapshot that never changes.
+// Do not return a spread copy: the component gets a frozen snapshot.
 const bad2 = (host: Host) => ({ ...state })
 
-// A use prefix suggests React’s rules, which do not exist here.
+// Do not prefix with "use": there are no React hook rules here.
 const useBad3 = (host: Host) => { }
 
-// A leak: nothing stops the interval when the component ends.
+// Do not leak timers: always clear them on host.signal abort.
 setInterval(() => host.next(), 1000)
 
-// No host.signal and no AbortError filter.
+// Do not forget host.signal and AbortError filtering on fetches.
 fetch(url).catch(e => host.next(() => error = e))`} />
 
     <H2 id="catalog">Ready-made cloves</H2>
     <p>
-      The <code>ajo-cloves</code> package collects ready-made cloves for interaction, focus and sensing.
-      Applications and component libraries import only the behaviors they need. The <a href="/docs/packages/cloves">Cloves
-      catalog</a> lists them.
+      Before writing your own, check <a href="/docs/packages/cloves">ajo-cloves</a>: it already ships battle-tested
+      cloves for focus management, dismissal, controlled inputs, and DOM observers.
     </p>
 
     <Cards items={[
-      ['/docs/packages/cloves', 'Cloves catalog', 'Ready-made behaviors from the ajo-cloves package.'],
-      ['/docs/ajo/lifecycle', 'Lifecycle', 'Signals, cleanup and resets, which cloves build on.'],
-      ['/docs/ajo/server-rendering', 'Server rendering', 'Why cloves must stay inert on the server.'],
+      ['/docs/packages/cloves', 'Cloves catalog', 'Ready-made UI behaviors in ajo-cloves.'],
+      ['/docs/ajo/lifecycle', 'Lifecycle', 'How this.signal, cleanup, and resets work under the hood.'],
+      ['/docs/ajo/server-rendering', 'Server rendering', 'Why cloves guard browser APIs during SSR.'],
     ]} />
 
     <Source href="https://github.com/cristianfalcone/ajo/blob/main/packages/ajo/LLMs.md" />

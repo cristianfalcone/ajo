@@ -50,11 +50,18 @@ try {
     }
   })
 
-  await check('llms.txt is served as text from the documentation registry', async () => {
+  await check('llms.txt and llms-full.txt are served as text from the documentation registry', async () => {
     const response = await fetch(base + '/llms.txt')
     assert.equal(response.status, 200)
     assert.equal(response.headers.get('content-type'), 'text/plain; charset=utf-8')
     assert.equal(await response.text(), llms)
+
+    const full = await fetch(base + '/llms-full.txt')
+    assert.equal(full.status, 200)
+    assert.equal(full.headers.get('content-type'), 'text/plain; charset=utf-8')
+    const text = await full.text()
+    assert.ok(text.startsWith(llms.trimEnd()))
+    assert.ok(text.includes('URL: https://ajo.dev/docs/start/deploy'))
   })
 
   await check('unknown routes answer 404 with a way back', async () => {

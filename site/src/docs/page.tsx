@@ -9,12 +9,20 @@ export default () => (
     </figure>
 
     <p>
-      Ajo began as a small library for building interfaces with JSX and JavaScript generators. Around it grew a
-      platform that can take an application from its first component to a server you control. Each piece is a
-      separate package: use Ajo alone in any page, or follow the whole path.
+      Most web stacks make you stitch together a UI library, a framework, a heavy Node runtime, and a hosted platform
+      that bills you per app. Ajo takes a simpler path: four small, honest pieces built to work together, from your
+      first component all the way to a server you control.
+    </p>
+    <p>
+      You never have to adopt everything at once. Drop Ajo into a single page for a 4.2 KB browser UI, build a
+      full-stack SQLite app with Kit, or ship dozens of tiny apps onto one cheap Linux VPS with Engine and Server.
     </p>
 
-    <H2 id="layers">Four layers</H2>
+    <H2 id="layers">The four layers, at a glance</H2>
+    <p>
+      Each layer does one job well and keeps a clean border around it. Node runs your local dev server, builds, and
+      tests; in production, Kit apps run on Ajo Engine instead.
+    </p>
     <Table
       head={['Layer', 'What it does', 'Packages']}
       rows={technologies.map(tech => [
@@ -23,13 +31,34 @@ export default () => (
         tech.packages.map((name, index) => [index > 0 && ', ', <code key={name}>{name}</code>]),
       ])}
     />
+
+    <H2 id="agents">Friendly to humans and AI agents</H2>
     <p>
-      The layers are designed to fit together, but each boundary is explicit. Node runs development, builds and
-      tests; in production a Kit application runs only on Ajo Engine. Ajo Server deploys what the engine runs.
+      Every guide here starts with the big picture and working examples before diving into details. If you work with
+      coding agents, Ajo ships machine-friendly context right alongside the human docs:
     </p>
+    <ul>
+      <li>
+        <strong>Site index:</strong> point an agent at{' '}
+        <a href="/llms.txt" target="_blank" rel="noopener"><code>/llms.txt</code></a> for the documentation map, or{' '}
+        <a href="/llms-full.txt" target="_blank" rel="noopener"><code>/llms-full.txt</code></a> for every page in one
+        Markdown file.
+      </li>
+      <li>
+        <strong>Component rules:</strong> every project with <code>ajo</code> includes{' '}
+        <code>node_modules/ajo/LLMs.md</code> so agents write idiomatic Ajo TSX instead of React.
+      </li>
+      <li>
+        <strong>Predictable CLI:</strong> host and deploy commands support <code>--json</code> with stable error codes
+        and clear next steps.
+      </li>
+    </ul>
 
     <H2 id="status">Where things stand</H2>
-    <p>These are early releases. The documentation describes what exists today, including its limits.</p>
+    <p>
+      Ajo is in early releases. We prefer telling you what is solid and what is still rough rather than hiding limits
+      in fine print.
+    </p>
     <Table
       head={['Package', 'Version', 'Status']}
       rows={technologies.map(tech => {
@@ -37,25 +66,23 @@ export default () => (
         return [<code>{main.name}</code>, main.version, tech.status]
       })}
     />
-    <Note kind="caution" title="Production">
+    <Note kind="caution" title="Before trusting it with real data">
       <p>
-        Automated host replacement is not available yet.
-        Before relying on an App’s data, choose a backup destination and rehearse a restore.
+        Automated host replacement is not available yet. Before putting important data on an Ajo Server host, pick an
+        off-host backup destination and rehearse a restore.
       </p>
     </Note>
 
-    <H2 id="reading">How to read these docs</H2>
+    <H2 id="reading">Pick your starting point</H2>
     <p>
-      Start with the <a href="/docs/start">quick start</a> to create a working App from the official starter. Each
-      layer then has its own section, from first steps to a complete reference. The packages section covers
-      authentication, mail and the component libraries. Every page after the quick start ends by naming the
-      repository documents it is based on.
+      The fastest way to understand Ajo is to run the official starter and poke at it. After that, jump straight to
+      whichever layer you need.
     </p>
     <Cards items={[
-      ['/docs/start', 'Quick start', 'Create an App with pnpm create ajo and run it.'],
-      ['/docs/ajo/components', 'Components', 'Learn how stateless and stateful components work.'],
-      ['/docs/kit/routing', 'Routing', 'See how files become routes, layouts and data.'],
-      ['/docs/engine', 'Ajo Engine', 'Understand what runs your application in production.'],
+      ['/docs/start', 'Quick start', 'Spin up a working app with auth, SQLite, and live updates in one minute.'],
+      ['/docs/start/deploy', 'Deploy your first App', 'Ship your starter app over HTTPS to a local VM or DigitalOcean.'],
+      ['/docs/ajo', 'Meet Ajo', 'See how generator components replace hooks with plain variables.'],
+      ['/docs/kit', 'How Kit works', 'Learn the four special files behind file routes, loaders, and live data.'],
     ]} />
   </>
 )

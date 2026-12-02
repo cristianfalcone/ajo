@@ -8,162 +8,142 @@ export default () => (
     </figure>
 
     <p>
-      Ajo Engine runs an Ajo Kit application in production as a small, isolated Linux process. It is built on
-      QuickJS-NG and executes one thing: a sealed artifact of precompiled bytecode whose manifest declares what the
-      application may touch. Kit owns the application framework and Ajo Server owns deployment and containers; the
-      engine owns execution and the native capabilities underneath.
-    </p>
-
-    <H2 id="packages">Two programs, one release</H2>
-    <p>The engine ships as two native npm packages built from the same source tree.</p>
-    <Table
-      head={['Package', 'Runs on', 'What it does']}
-      rows={[
-        [
-          <code>ajo-engine</code>,
-          'The production host or container',
-          'The runtime: a parserless QuickJS-NG core, an epoll reactor and the narrow capability surface Kit applications need.',
-        ],
-        [
-          <code>ajo-engine-compiler</code>,
-          'The build host',
-          'The toolchain: compiles a Kit build into a sealed bytecode artifact that the runtime loads.',
-        ],
-      ]}
-    />
-    <p>
-      Both are static PIE executables linked with musl. They have no installation scripts, downloaders or runtime npm
-      dependencies, and the installed binary runs without Node. Always use the same version of both packages: the
-      runtime only loads bytecode written for its own <a href="/docs/engine/artifact#pin">engine pin</a>, which
-      the <code>PIN</code> file in each package names.
+      Running one Node app is easy. Running twenty small apps on a single 1 GB VPS is where memory bills add up fast.
+      Ajo Engine solves that by replacing Node in production with a focused Linux runtime built on QuickJS-NG.
     </p>
     <p>
-      Each package also carries <code>SHA256SUMS</code> and <code>PROVENANCE.json</code>, which identify its contents
-      and recorded build inputs. These local records do not authenticate a publisher or prove reproducible builds.
-      Ajo-authored code is ISC licensed; linked third-party code keeps the licenses and notices listed
-      in <code>THIRD_PARTY.md</code> and <code>licenses/</code>.
+      Instead of shipping a full JavaScript toolchain and parsing source code on startup, your build compiles the app
+      into verified bytecode with an explicit list of permissions. The same admin app that takes <strong>85.9 MB</strong>{' '}
+      of RAM on Node 22 settles at around <strong>6 to 10 MB</strong> on Ajo Engine.
     </p>
-    <Note>
-      <p>
-        The bare name <code>ajo</code> belongs to the UI library. The engine binaries are
-        named <code>ajo-engine</code> and <code>ajo-engine-compiler</code>.
-      </p>
-    </Note>
 
-    <H2 id="not">What it is not</H2>
-    <p>
-      The engine is deliberately narrow. It exists to run Kit applications, and it gives up generality to keep the
-      production process small and its authority explicit.
-    </p>
-    <ul>
-      <li>
-        <strong>Not a Node replacement.</strong> It does not emulate Node, and general Node compatibility is not
-        planned. Node remains the development, build and test host; it is not an alternative production runtime.
-      </li>
-      <li>
-        <strong>No source evaluation.</strong> The production binary has no JavaScript parser and no REPL. It executes
-        sealed bytecode, never JavaScript or TypeScript source, and calling <code>eval</code> or{' '}
-        <code>new Function</code> throws.
-      </li>
-      <li>
-        <strong>No Node module loader and no native add-ons.</strong> Modules come only from the artifact and from
-        the engine’s own <code>runtime:*</code> modules. Kit’s build rejects Node builtins before anything is
-        compiled.
-      </li>
-      <li>
-        <strong>Not a browser.</strong> Web-style globals such as <code>fetch</code>, <code>URL</code> and{' '}
-        <code>Intl</code> are a deliberate subset, not browser or Node parity.
-      </li>
-    </ul>
-
-    <H2 id="flow">From source to a running app</H2>
+    <H2 id="flow">How your app goes from source to production</H2>
     <Steps>
       <li>
         <p>
-          Kit builds the server modules, the client assets and a compiler descriptor into <code>.ajo/</code>. Node
-          hosts this step only.
+          <strong>Build in Node:</strong> <code>pnpm kit build</code> bundles your server code, client assets, and
+          declared permissions into <code>.ajo/</code>.
         </p>
       </li>
       <li>
         <p>
-          <code>ajo-engine-compiler</code> validates the declared module graph, compiles it with QuickJS-NG and
-          writes a <a href="/docs/engine/artifact">sealed artifact</a>.
+          <strong>Seal into bytecode:</strong> <code>ajo-engine-compiler</code> validates the module graph, compiles
+          every module with QuickJS-NG, and writes a <a href="/docs/engine/artifact">sealed artifact</a> with SHA-256
+          hashes.
         </p>
       </li>
       <li>
         <p>
-          <code>ajo-engine</code> validates the artifact and its pin, installs its native modules and precompiled
-          prelude, then evaluates the entry module.
+          <strong>Verify on startup:</strong> <code>ajo-engine</code> checks every file hash, version pin, and required
+          environment variable before running a single line of app code.
         </p>
       </li>
       <li>
         <p>
-          The reactor dispatches I/O, timers and worker completions and drains JavaScript jobs. JavaScript stays on
-          a single thread.
+          <strong>Serve fast on one thread:</strong> an epoll event loop handles HTTP, SSE live updates, timers, and
+          worker I/O while keeping JavaScript single-threaded and predictable.
         </p>
       </li>
     </Steps>
     <p>
-      On a verified Linux host with the pair installed, the whole path is two commands, <code>kit build</code>{' '}
-      and <code>ajo-engine dist/ajo</code>; <a href="/docs/engine/run">Seal and run</a> walks through them.
+      On a verified Linux x64 machine, the whole workflow is two commands: <code>pnpm kit build</code> and{' '}
+      <code>pnpm exec ajo-engine dist/ajo</code>. Walk through it in <a href="/docs/engine/run">Seal and run</a>.
     </p>
 
-    <H2 id="capabilities">What an application can use</H2>
+    <H2 id="capabilities">Built-in native capabilities</H2>
     <p>
-      The runtime provides a small set of native capabilities, each exposed as a <code>runtime:*</code> module that
-      an artifact must declare before it can import it.
+      Every capability the runtime offers lives behind an explicit <code>runtime:*</code> module that your app’s
+      manifest must declare before importing. Most Kit apps use these through Kit and its auth/mail packages without
+      importing them directly.
     </p>
     <Table
-      head={['Area', 'Provided by the engine']}
+      head={['Area', 'What Ajo Engine provides']}
       rows={[
-        ['HTTP', 'An HTTP/1.1 server with bounded bodies and connection budgets, server-sent events and static files.'],
-        ['Outbound requests', 'A bounded HTTP(S) client with TLS verification, used by the global fetch; only global destinations.'],
-        ['SQLite', 'Connections, prepared statements and consistent online backup.'],
-        ['Cryptography', 'SHA-256, HMAC, Argon2id, Ed25519 keys and signatures, ES256 and RS256 verification, and age file encryption.'],
-        ['Filesystem', 'Operations confined to the roots the artifact declares.'],
-        ['IPC', 'Atomic writes to exact, declared FIFOs. There is no process execution.'],
+        ['HTTP', 'HTTP/1.1 server with bounded request bodies, connection budgets, SSE streams, and static file serving.'],
+        ['Outbound fetch', 'Bounded HTTP(S) client with TLS verification for global public destinations.'],
+        ['SQLite', 'Database connections, prepared statements, and consistent online backups.'],
+        ['Cryptography', 'SHA-256, HMAC, Argon2id password hashing, Ed25519 keys/signatures, ES256/RS256 verification, and age encryption.'],
+        ['Filesystem', 'File operations strictly confined to directories declared in the manifest.'],
+        ['IPC', 'Atomic writes to exact declared FIFOs, with no arbitrary process spawning.'],
       ]}
     />
     <p>
-      Kit applications normally reach these through Kit itself rather than importing them.
-      The <a href="/docs/engine/runtime">runtime surface</a> lists every module, export and limit.
+      See <a href="/docs/engine/runtime">Runtime surface</a> for every export, web global, and limit.
     </p>
+
+    <H2 id="packages">Two small binaries, one matched version</H2>
+    <p>Ajo Engine ships on npm as two standalone static Linux executables (musl PIE) with zero runtime dependencies:</p>
+    <Table
+      head={['Package', 'Where it runs', 'Role']}
+      rows={[
+        [<code>ajo-engine</code>, 'Production host or container', 'Parserless QuickJS-NG runtime that verifies and executes sealed bytecode.'],
+        [<code>ajo-engine-compiler</code>, 'Build machine or CI', 'Compiles a Kit build into the sealed dist/ajo bytecode artifact.'],
+      ]}
+    />
+    <p>
+      Always pin the exact same version of both packages: the runtime refuses to load bytecode built for a different{' '}
+      <a href="/docs/engine/artifact#pin">engine pin</a> (named in each package’s <code>PIN</code> file). Each package
+      also includes <code>SHA256SUMS</code>, <code>PROVENANCE.json</code>, and third-party license notices (these local
+      files identify contents and build inputs, not publisher authenticity).
+    </p>
+    <Note title="Package names">
+      <p>
+        The bare package name <code>ajo</code> is the browser UI library. The native runtime packages are{' '}
+        <code>ajo-engine</code> and <code>ajo-engine-compiler</code>.
+      </p>
+    </Note>
+
+    <H2 id="not">What it intentionally leaves out</H2>
+    <p>Ajo Engine stays tiny and auditable by saying no to general-purpose baggage:</p>
+    <ul>
+      <li>
+        <strong>Not a drop-in Node replacement.</strong> General Node API compatibility is not a goal. Node stays your
+        dev, build, and test tool; Kit rejects Node built-ins at build time.
+      </li>
+      <li>
+        <strong>No parser or dynamic eval in production.</strong> Calling <code>eval</code> or{' '}
+        <code>new Function</code> throws. Only sealed bytecode can run.
+      </li>
+      <li>
+        <strong>No JIT compiler.</strong> QuickJS-NG shines on I/O-bound web apps (the vast majority of CRUD apps),
+        not heavy number crunching.
+      </li>
+      <li>
+        <strong>No native add-ons or Node module loader.</strong> Code comes strictly from your sealed artifact and
+        declared <code>runtime:*</code> modules, with a focused subset of web globals (<code>fetch</code>,{' '}
+        <code>URL</code>, <code>Intl</code>).
+      </li>
+    </ul>
 
     <H2 id="platforms">Verified platforms</H2>
     <p>
-      The packages declare Linux and x64 in their npm metadata. These are the environments where both executables
-      have been verified:
+      Both native packages target Linux x64 and run without a host libc dependency. When installed as optional
+      dependencies (see <a href="/docs/engine/run">Seal and run</a>), pnpm skips them cleanly on other operating
+      systems.
     </p>
     <Table
       head={['Environment', 'C library', 'Status']}
       rows={[
         ['Linux x64, Alpine 3.24.1', 'musl 1.2.6', 'Verified'],
         ['Linux x64, Freedesktop 25.08 runtime', 'glibc 2.42', 'Verified'],
-        ['macOS', '', 'No support claimed'],
-        ['Windows', '', 'No support claimed'],
-        ['ARM, on any system', '', 'No support claimed'],
+        ['macOS', 'n/a', 'Not supported'],
+        ['Windows', 'n/a', 'Not supported'],
+        ['ARM (any OS)', 'n/a', 'Not supported'],
       ]}
     />
-    <p>
-      No support is claimed for an untested minimum Linux kernel either. Because the binaries are static, no libc
-      package is needed on the host. Installed as optional dependencies, as{' '}
-      <a href="/docs/engine/run">Seal and run</a> shows, they are skipped by pnpm on any other system. A package
-      manager may add its own command shim, but the packaged executable has no Node or shell dependency.
-    </p>
 
     <H2 id="status">Pre-release status</H2>
     <p>
-      Both packages are pre-release: changes to the artifact format or the runtime modules still need coordinated
-      compiler and runtime pins. The engine source lives in the{' '}
-      <a href="https://github.com/cristianfalcone/ajo/tree/main/engine">monorepo</a>; the two npm packages are its
-      prebuilt Linux x64 release.
+      Ajo Engine is pre-release: updates to the artifact format or runtime modules still move in lockstep between
+      compiler and runtime pins. The full source lives in the{' '}
+      <a href="https://github.com/cristianfalcone/ajo/tree/main/engine">monorepo</a>.
     </p>
 
     <Cards items={[
-      ['/docs/engine/run', 'Seal and run', 'Install the native pair, seal a Kit build and start it.'],
-      ['/docs/engine/artifact', 'The artifact', 'What a sealed directory contains and why loading fails closed.'],
-      ['/docs/engine/runtime', 'Runtime surface', 'The runtime modules, the web globals and their limits.'],
-      ['/docs/engine/security', 'Security model', 'What the engine enforces and what it leaves to the host.'],
+      ['/docs/engine/run', 'Seal and run', 'Install the binaries, seal a Kit app, and start it locally.'],
+      ['/docs/engine/artifact', 'The artifact', 'Inspect dist/ajo, hash verification, and fail-closed startup.'],
+      ['/docs/engine/runtime', 'Runtime surface', 'All runtime:* modules, web globals, and exact limits.'],
+      ['/docs/engine/security', 'Security model', 'What the engine guarantees and what it leaves to the host.'],
     ]} />
 
     <Source href="https://www.npmjs.com/package/ajo-engine" />

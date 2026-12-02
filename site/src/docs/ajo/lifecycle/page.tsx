@@ -3,34 +3,31 @@ import { Cards, Code, H2, H3, Note, Source, Table } from '../../ui'
 export default () => (
   <>
     <p>
-      A stateful component’s lifecycle follows the order of its code. Setup runs before the loop, each render is one
-      pass through the loop, and cleanup lives in a <code>finally</code> block or behind <code>this.signal</code>. There are
-      no lifecycle methods to register. This page covers how a component ends, how to clean up after it, how to load
-      data and how errors travel up the tree.
+      In Ajo, there are no lifecycle hooks to memorize. Your component’s lifecycle is simply the order your generator
+      runs: setup happens before the loop, updates happen inside the loop, and cleanup runs automatically via{' '}
+      <code>this.signal</code> or a standard <code>try / finally</code> block.
     </p>
 
-    <H2 id="phases">From first render to the end</H2>
+    <H2 id="phases">The whole lifecycle in three rows</H2>
     <Table
       head={['Moment', 'What runs']}
       rows={[
-        ['First render', 'The code before the loop, then the loop up to the first yield.'],
-        ['Every later render', 'The generator resumes after its last yield and runs to the next one.'],
-        ['End', <>The <code>finally</code> blocks run, then <code>this.signal</code> aborts. If the host was removed, refs then receive <code>null</code>.</>],
+        ['Mount (first render)', 'Everything before the loop, then the loop up to the first yield.'],
+        ['Update', 'The generator resumes right after its last yield and runs to the next one.'],
+        ['Unmount (end)', <>Your <code>finally</code> blocks run, then <code>this.signal</code> aborts, and removed refs receive <code>null</code>.</>],
       ]}
     />
-    <p>A component ends when one of these happens:</p>
-    <ul>
-      <li>A render removes it from the tree, directly or together with an ancestor.</li>
-      <li>Other code removes its host from the document, as described in <a href="#removal">Removal outside Ajo</a>.</li>
-      <li>Something calls <code>return()</code> on it.</li>
-      <li>Its generator finishes.</li>
-    </ul>
-    <p>Nested components end from the inside out: the deepest descendants first, the component itself last.</p>
-
-    <H2 id="signal">this.signal</H2>
     <p>
-      Every stateful component has <code>this.signal</code>, an <code>AbortSignal</code> that aborts when the component ends.
-      Pass it to any API that accepts a signal, and that API cleans up after itself.
+      A component ends whenever a parent stops rendering it, external DOM code removes its host, something calls{' '}
+      <code>return()</code>, or the generator exits naturally. Nested components always tear down from the deepest
+      child upward.
+    </p>
+
+    <H2 id="signal">Effortless cleanup with this.signal</H2>
+    <p>
+      Every stateful component owns <code>this.signal</code>, a standard browser <code>AbortSignal</code> that fires
+      the moment the component ends. Pass it straight to <code>addEventListener</code> or <code>fetch</code> and
+      cleanup happens automatically:
     </p>
     <Code lang="tsx" title="src/quick-note.tsx" code={`import type { Stateful } from 'ajo'
 
@@ -40,13 +37,13 @@ export const QuickNote: Stateful = function* () {
 
   document.addEventListener('keydown', e => {
     if (e.altKey && e.code == 'KeyN') this.next(() => open = !open)
-  }, { signal: this.signal }) // removed when the component ends
+  }, { signal: this.signal }) // automatically removed on unmount or reset
 
   while (true) yield open
     ? <textarea placeholder="A quick note" />
     : <p>Press Alt+N to write a quick note.</p>
 }`} />
-    <p>For an API without a signal option, register an <code>abort</code> listener that undoes the setup:</p>
+    <p>For timers, observers, or WebSockets that do not accept a signal directly, hook into its <code>abort</code> event:</p>
     <Code lang="tsx" code={`const id = setInterval(() => this.next(), 60_000)
 this.signal.addEventListener('abort', () => clearInterval(id))
 
@@ -54,14 +51,15 @@ const observer = new ResizeObserver(() => this.next())
 observer.observe(this)
 this.signal.addEventListener('abort', () => observer.disconnect())`} />
     <p>
-      Each run of the generator gets its own signal. After a <a href="#return">reset</a>, the setup code runs again with a
-      fresh one, so listeners registered this way are removed and added back without extra code.
+      Every fresh run of a component gets a brand-new signal, so resetting a component automatically tears down old
+      listeners and sets up fresh ones.
     </p>
 
     <H2 id="finally">Cleanup with try and finally</H2>
     <p>
-      A generator’s <code>finally</code> block runs when the generator ends, which makes it the other natural place for
-      cleanup. Wrap the loop in <code>try</code>:
+      Prefer keeping setup and teardown visibly paired? Wrap your render loop in <code>try / finally</code>. When the
+      component unmounts, JavaScript runs the <code>finally</code> block right before <code>this.signal</code> aborts
+      (so <code>this.signal.aborted</code> is still <code>false</code> inside <code>finally</code>):
     </p>
     <Code lang="tsx" title="src/clock.tsx" code={`import type { Stateful } from 'ajo'
 
@@ -77,15 +75,11 @@ export const Clock: Stateful = function* () {
     clearInterval(id)
   }
 }`} />
-    <p>
-      The <code>finally</code> block runs before the signal aborts, so inside it <code>this.signal.aborted</code> is
-      still <code>false</code>.
-    </p>
 
-    <H2 id="async">Async work</H2>
+    <H2 id="async">Fetching data and async work</H2>
     <p>
-      Start async work in the setup code, pass it the signal, and apply the result with <code>this.next()</code>. The loop
-      renders whichever state the component is in.
+      Kick off a <code>fetch</code> in setup with <code>{'{ signal: this.signal }'}</code>, update local state inside{' '}
+      <code>this.next()</code> when it resolves, and let the loop render loading, error, or data:
     </p>
     <Code lang="tsx" title="src/note-view.tsx" code={`import type { Stateful } from 'ajo'
 
@@ -108,28 +102,27 @@ export const NoteView: Stateful<{ id: string }> = function* ({ id }) {
   }
 }`} />
     <p>
-      If the component ends while the request is in flight, the signal aborts it and the promise rejects with
-      an <code>AbortError</code>. That is expected rather than a failure, and there is nothing left to show, so
-      the <code>catch</code> filters it out. Any other error is rendered.
+      If the user navigates away mid-request, <code>this.signal</code> cancels the fetch and the <code>catch</code>{' '}
+      quietly ignores the expected <code>AbortError</code>.
     </p>
     <p>
-      This component loads once, for the <code>id</code> of its first render. If the id can change while it stays mounted,
-      render it with <code>key={'{id}'}</code>, so a new id means a new component, or move the loading into a keyed
-      loader that runs inside the loop, as in <a href="/docs/ajo/cloves#loader">Cloves</a>.
+      Need to reload whenever <code>id</code> changes? Either pass <code>key={'{id}'}</code> on the component so Ajo
+      mounts a fresh instance for each ID, or use a keyed loader clove inside the loop (see{' '}
+      <a href="/docs/ajo/cloves#loader">Cloves</a>).
     </p>
-    <Note kind="tip">
+    <Note kind="tip" title="Async callbacks in this.next()">
       <p>
-        <code>this.next()</code> also accepts an async callback and returns its promise. Only the part of the callback
-        before its first <code>await</code> is included in the render that <code>next()</code> performs.
+        You can pass an <code>async</code> function to <code>this.next()</code> and await its returned promise. Only
+        changes made before the first <code>await</code> appear in that immediate render; call <code>this.next()</code>{' '}
+        again after the <code>await</code> to reflect the final result.
       </p>
     </Note>
 
-    <H2 id="errors">Error boundaries</H2>
+    <H2 id="errors">Error boundaries with plain try / catch</H2>
     <p>
-      An error thrown during a render, by a stateless component or by a descendant’s generator, travels up to the
-      nearest stateful component and is thrown into its generator at the <code>yield</code> where it is paused. An error thrown
-      by a <code>this.next()</code> callback starts at the component that called it. Put <code>try</code> and <code>catch</code> inside
-      the loop, and the component becomes a boundary:
+      If a child component throws during render (or a <code>this.next()</code> callback throws), Ajo throws that exact
+      error into the nearest stateful parent right at its paused <code>yield</code>. Wrap <code>yield children</code>{' '}
+      in a plain <code>try / catch</code> to build an error boundary:
     </p>
     <Code lang="tsx" title="src/boundary.tsx" code={`import type { Stateful, WithChildren } from 'ajo'
 
@@ -149,41 +142,31 @@ export const Boundary: Stateful<WithChildren> = function* () {
   }
 }`} />
     <p>
-      The <code>catch</code> block yields a fallback in place of the children. The next render continues the loop, and
-      the <code>try</code> block renders the children again, so the retry button needs nothing more
-      than <code>this.next()</code>.
+      Clicking “Try again” simply calls <code>this.next()</code>, which advances the loop back into the{' '}
+      <code>try</code> block and re-renders the children. Uncaught errors bubble up to the next ancestor (or out of{' '}
+      <code>render()</code> / <code>this.next()</code> if no boundary catches them). Errors thrown in a{' '}
+      <code>finally</code> block during removal also bubble up without blocking teardown.
     </p>
+
+    <H3 id="throw">Sending async errors to a boundary with this.throw()</H3>
     <p>
-      When an error passes through a stateful component that does not catch it, Ajo hands the same value to the next
-      ancestor, so a boundary receives the original error, with its class and fields. When no component catches it, it is thrown
-      from the call that started the render: <code>render()</code>, <code>this.next()</code> or the event handler that called
-      it. An error thrown by a <code>finally</code> block while its component is removed also goes to the nearest
-      boundary above it; the component still ends and its signal still aborts.
-    </p>
-    <H3 id="throw">Routing errors with this.throw()</H3>
-    <p>
-      Errors in async code happen outside any render, where no boundary can see them. Route one explicitly
-      with <code>this.throw(error)</code>: Ajo throws it into the component itself first, then into its ancestors, until one
-      catches it.
+      Errors inside timers or promises happen outside any render. Forward them to the nearest boundary explicitly with{' '}
+      <code>this.throw(error)</code>:
     </p>
     <Code lang="tsx" code={`const upload = async () => {
   try {
     await sync(notes)
     this.next(() => synced = true)
   } catch (error) {
-    this.throw(error) // the nearest boundary renders its fallback
+    this.throw(error) // nearest Boundary renders its fallback
   }
 }`} />
 
-    <H2 id="return">Ending and resetting</H2>
+    <H2 id="return">Resetting a component from scratch</H2>
     <p>
-      <code>this.return()</code> ends the component’s generator: its <code>finally</code> blocks run and its signal aborts. By
-      default it ends every stateful component inside it as well; <code>this.return(false)</code> ends only this one. The
-      host element and its DOM stay where they are.
-    </p>
-    <p>
-      A component that has ended starts over on its next render, whether that comes from <code>this.next()</code> or from its
-      parent: from the top of the generator, with fresh state and a fresh signal. A reset is therefore two calls.
+      <code>this.return()</code> ends the generator cleanly (running <code>finally</code> blocks and aborting{' '}
+      <code>this.signal</code> for this component and its children; pass <code>this.return(false)</code> to end only
+      this one). Its next render then starts over from line 1 with brand-new state.
     </p>
     <Code lang="tsx" title="src/compose.tsx" code={`import type { Stateful } from 'ajo'
 
@@ -191,7 +174,7 @@ export const Compose: Stateful = function* () {
 
   let title = ''
 
-  // End this run, including every component inside, then start again from the top.
+  // Tear down this run and restart from the top in two lines.
   const discard = () => { this.return(); this.next() }
 
   while (true) yield (
@@ -202,46 +185,31 @@ export const Compose: Stateful = function* () {
   )
 }`} />
     <p>
-      The same works from outside through a ref: <code>el.return()</code> followed by <code>el.next()</code>. When a generator
-      finishes on its own, the value it returns is rendered, the component ends as if <code>return()</code> had been called,
-      and its next render starts it again.
+      You can do the exact same reset from outside via a ref (<code>el.return(); el.next()</code>). If a generator
+      returns on its own, Ajo renders its return value, ends the component, and starts fresh on the next render.
     </p>
 
-    <H2 id="next-rules">The rules of this.next()</H2>
+    <H2 id="next-rules">Quick reference: the rules of this.next()</H2>
     <ul>
-      <li>It returns what the callback returned, or <code>undefined</code> without a callback.</li>
-      <li>
-        It does nothing while the host is not connected to the document, or while the component is ending. The callback
-        is not called either, so callbacks that arrive late are harmless.
-      </li>
-      <li>
-        It is not re-entrant. Called while the same component, or one of its ancestors, is rendering, it runs the
-        callback but does not start a nested render.
-      </li>
-      <li>
-        In setup code, before the first <code>yield</code>, assign state directly. On a fresh mount the host is not in the
-        document yet, so <code>next()</code> would skip its callback.
-      </li>
-      <li>An abort listener that calls it while its component is being removed does not restart the component.</li>
-      <li>If the callback throws, the error is routed as with <code>this.throw()</code>.</li>
+      <li><strong>Return value:</strong> returns whatever your callback returned (or <code>undefined</code> if called with no callback).</li>
+      <li><strong>Safe after unmount:</strong> if the host is disconnected or ending, <code>this.next()</code> is a no-op and skips the callback, so late async replies never crash.</li>
+      <li><strong>Not re-entrant:</strong> if called while this component or an ancestor is already rendering, it runs the callback without starting a nested render.</li>
+      <li><strong>Before the first yield:</strong> assign setup variables directly instead of calling <code>this.next()</code>, because a brand-new host is not attached to the document yet.</li>
+      <li><strong>During abort:</strong> calling <code>this.next()</code> from an abort listener will never accidentally restart a removed component.</li>
+      <li><strong>Thrown errors:</strong> exceptions inside the callback route through <code>this.throw()</code> to the nearest error boundary.</li>
     </ul>
 
-    <H2 id="removal">Removal outside Ajo</H2>
+    <H2 id="removal">What if external code removes the element?</H2>
     <p>
-      Other code can remove a host too, with <code>element.remove()</code>, a library that replaces some content,
-      or <code>innerHTML</code> on a parent. Ajo notices. Once the first stateful component mounts, Ajo observes the document
-      with a <code>MutationObserver</code>. When a removed element is no longer connected, Ajo ends the components inside
-      it, forgets their keys and calls their refs with <code>null</code>.
-    </p>
-    <p>
-      This cleanup is asynchronous: it runs in a microtask after the removal, not during it. A node that was moved rather
-      than removed is connected again by then, and is left alone.
+      Even if a third-party script calls <code>element.remove()</code> or wipes a parent with <code>innerHTML</code>,
+      Ajo still cleans up. Once the first stateful component mounts, a lightweight <code>MutationObserver</code> watches
+      for disconnected hosts and ends their components in a microtask (leaving nodes that were merely moved alone).
     </p>
 
     <Cards items={[
-      ['/docs/ajo/cloves', 'Cloves', 'Package setup, cleanup and invalidation as reusable functions.'],
-      ['/docs/ajo/context', 'Context', 'Share values with every component below a provider.'],
-      ['/docs/ajo/server-rendering', 'Server rendering', 'What a stateful component does during SSR.'],
+      ['/docs/ajo/cloves', 'Cloves', 'Package setup, cleanup, and updates as reusable plain functions.'],
+      ['/docs/ajo/context', 'Context', 'Share values down a component tree without prop drilling.'],
+      ['/docs/ajo/server-rendering', 'Server rendering', 'How lifecycle and signals behave during SSR.'],
     ]} />
 
     <Source href="https://github.com/cristianfalcone/ajo/blob/main/packages/ajo/README.md" />

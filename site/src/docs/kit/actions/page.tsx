@@ -3,15 +3,15 @@ import { Cards, Code, H2, H3, Note, Source, Table } from '../../ui'
 export default () => (
   <>
     <p>
-      Loaders read; actions write. An action is a server function exported from a route’s <code>handler.ts</code> and
-      called with a <code>POST</code> to the page’s own URL. In the browser, the <code>action()</code> helper sends forms
-      and values to it, tracks the request, and brings the page up to date when it succeeds.
+      Loaders read data; <strong>actions</strong> write it. Export an <code>actions</code> object from a route’s{' '}
+      <code>handler.ts</code>, wire your form to <code>action()</code> from <code>ajo-kit/client</code>, and Kit
+      handles submission, loading state, validation errors, and refreshing your page automatically.
     </p>
 
-    <H2 id="define">Define actions</H2>
+    <H2 id="define">Write server actions right beside your loader</H2>
     <p>
-      Export an <code>actions</code> object. Each action receives the request, the response and an action context, and
-      returns the result for the browser.
+      Each action receives <code>(req, res, action)</code>, validates input, writes to SQLite, emits any affected live
+      topics, and returns a plain JSON result (or a redirect):
     </p>
     <Code lang="ts" title="src/notes/handler.ts" code={`import { Missing, type ActionContext, type Request, type Response } from 'ajo-kit'
 import { maxLength, minLength, number, object, parse, pipe, string, trim } from 'ajo-kit/validate'
@@ -46,90 +46,18 @@ export const actions = {
   },
 }`} />
     <p>
-      Kit accepts a <code>POST</code> at every page URL. The action name comes from the query string:
-      {' '}<code>POST /notes?/add</code> runs <code>add</code>, and a <code>POST</code> without a <code>?/name</code> runs the
-      action named <code>default</code>. Kit looks for the name in the page’s own <code>handler.ts</code> first and then in
-      each ancestor directory, so an action defined beside a layout, such as a sign-out action in
-      {' '}<code>src/(app)/handler.ts</code>, can be called from every page below it. An unknown name fails with
-      {' '}<code>400</code>.
-    </p>
-    <p>
-      Middleware from <code>wares.ts</code> runs before the action, as it does for page loads.
+      Actions answer <code>POST</code> requests at the page’s own URL: <code>POST /notes?/add</code> calls{' '}
+      <code>add</code>, and a bare <code>POST /notes</code> calls <code>default</code>. Kit checks the page’s{' '}
+      <code>handler.ts</code> first and walks up ancestor folders (so a shared sign-out action in a layout works from
+      every page beneath it). Middleware from <code>wares.ts</code> always runs first; unknown action names fail with{' '}
+      <code>400</code>.
     </p>
 
-    <H3 id="body">The request body</H3>
+    <H2 id="client">Call actions from the browser with action()</H2>
     <p>
-      Actions and API handlers parse the body into <code>req.body</code> as JSON when its <code>Content-Type</code> is
-      JSON or absent. An action also reads an <code>application/x-www-form-urlencoded</code> body, the one a form posted
-      without JavaScript sends, into flat string fields; a repeated name keeps its last value. Other content types are
-      not parsed and leave <code>req.body</code> empty, and an API handler reads them itself with{' '}
-      <code>req.read(limit)</code>. The limit is 100 KiB: a larger body fails with <code>413</code> “Content Too
-      Large”, and malformed JSON with <code>422</code> “Invalid content”. Page <code>GET</code> requests never parse a
-      body.
-    </p>
-
-    <H2 id="context">The action context</H2>
-    <p>
-      The third argument is an <code>ActionContext</code>. Its one method, <code>emit(topic)</code>, takes a topic or an
-      array of topics. It advances those topics, so live routes that track them refresh, and records them in this action’s
-      response, so the browser that made the request refreshes too. Emit after the write has committed. Loaders, API
-      handlers and background work use <code>emit()</code> from <code>ajo-kit/server</code> instead, which broadcasts
-      without touching any action response. <a href="/docs/kit/live">Live updates</a> covers topics in depth.
-    </p>
-
-    <H2 id="results">Results and redirects</H2>
-    <p>
-      Return a JSON-compatible object; the browser receives it as the action’s <code>data</code>, with
-      {' '}<code>topics</code> and <code>versions</code> added when the action emitted. Returning nothing sends
-      {' '}<code>{'{ "ok": true }'}</code>. Return <code>{"{ redirect: '/notes' }"}</code> to send the browser to another route;
-      the rest of the object is then dropped.
-    </p>
-    <p>
-      The second argument is the response. Use it for headers such as cookies, as ajo-kit-auth’s
-      {' '}<code>cookie.write(res, token)</code> does after a sign-in. Kit writes the body.
-    </p>
-
-    <H2 id="errors">Errors and validation</H2>
-    <p>
-      Throw any of the errors described in <a href="/docs/kit/loaders#errors">Loaders</a>. The status and message reach the
-      browser, and messages of 500 and above are masked in production.
-    </p>
-    <p>
-      For input, <code>parse(schema, data)</code> from <code>ajo-kit/validate</code> runs a Valibot schema and returns the
-      typed output, or throws <code>Invalid</code>, a <code>400</code> that carries field messages:
-    </p>
-    <ul>
-      <li><code>fields</code> maps each field name to its messages; issues that belong to no field go under <code>_form</code>.</li>
-      <li>The message is the first form-level message, else the first field message, else “Validation failed”.</li>
-    </ul>
-    <p>
-      The module re-exports the Valibot functions a form usually needs: <code>object</code>, <code>string</code>,
-      {' '}<code>number</code>, <code>boolean</code>, <code>array</code>, <code>optional</code>, <code>literal</code>,
-      {' '}<code>unknown</code>, <code>pipe</code>, <code>trim</code>, <code>toLowerCase</code>, <code>transform</code>,
-      {' '}<code>email</code>, <code>minLength</code>, <code>maxLength</code>, <code>forward</code> and
-      {' '}<code>partialCheck</code>, with the types <code>GenericSchema</code> and <code>InferOutput</code>. A check across
-      fields can report on one of them:
-    </p>
-    <Code lang="ts" code={`import { forward, minLength, object, partialCheck, pipe, string } from 'ajo-kit/validate'
-
-const Password = pipe(
-  object({ password: pipe(string(), minLength(12, 'Use at least 12 characters')), confirm: string() }),
-  forward(
-    partialCheck([['password'], ['confirm']], input => input.password === input.confirm, 'Passwords must match'),
-    ['confirm'],
-  ),
-)`} />
-    <p>For a rule a schema cannot express, throw <code>Invalid</code> yourself:</p>
-    <Code lang="ts" code={`import { Invalid } from 'ajo-kit'
-
-throw new Invalid({ title: ['Choose another title'] }, 'Choose another title')`} />
-
-    <H2 id="client">The action() helper</H2>
-    <p>
-      <code>action(name?, init?)</code> from <code>ajo-kit/client</code> returns a live object for one action. Call it once,
-      before the render loop of a stateful component. It re-renders that component whenever its state changes, so it
-      throws outside one; inside the loop it would start over on every render. Any stateful component on the route can use
-      it, not only the page.
+      Call <code>action(name?, init?)</code> once <strong>before the render loop</strong> of any stateful component. It
+      gives you live <code>loading</code>, <code>data</code>, and <code>error</code> fields plus <code>submit()</code>{' '}
+      for forms and <code>invoke()</code> for buttons:
     </p>
     <Code lang="tsx" title="src/notes/page.tsx" code={`import type { Stateful } from 'ajo'
 import type { PageArgs } from 'ajo-kit'
@@ -174,46 +102,87 @@ const Notes: Stateful<PageArgs<Data>> = function* () {
 
 export default Notes`} />
     <Table
-      head={['Member', 'Description']}
+      head={['Member', 'What it does']}
       rows={[
-        [<code>loading</code>, 'True while a request is in flight.'],
-        [<code>data</code>, 'The response body of the last successful call.'],
-        [<code>error</code>, <>The last failure as an <code>Issue</code>: <code>{'{ status, message, fields? }'}</code>. A network failure reports status 500.</>],
-        [<code>submit(event)</code>, 'A submit handler. It prevents the browser’s submission, sends the form’s fields, and resets the form when the call ends without an error.'],
-        [<code>invoke(body?)</code>, <>Sends <code>body</code> as JSON. Resolves with the data, or <code>undefined</code> after an error, an abort or a redirect.</>],
-        [<code>reset()</code>, <>Aborts any request in flight and clears <code>loading</code>, <code>data</code> and <code>error</code>.</>],
+        [<code>loading</code>, 'True while this action’s request is in flight.'],
+        [<code>data</code>, 'Response body from the last successful call.'],
+        [<code>error</code>, <>Last failure as an <code>Issue</code> (<code>{'{ status, message, fields? }'}</code>). Network errors report status 500.</>],
+        [<code>submit(event)</code>, 'Handles form submit, posts JSON, and resets the form automatically on success.'],
+        [<code>invoke(body?)</code>, <>Posts JSON directly; resolves with response data (or <code>undefined</code> on error, abort, or redirect).</>],
+        [<code>reset()</code>, <>Aborts any in-flight request and clears <code>loading</code>, <code>data</code>, and <code>error</code>.</>],
       ]}
     />
     <p>
-      The helper posts to <code>?/name</code> on the current URL, or to the current URL itself when no name is given, with
-      the page’s cookies and JSON headers. A new call aborts the previous one from the same helper, and unmounting the
-      component aborts it too. <code>init</code> is spread into the <code>fetch</code> options and its <code>signal</code>{' '}
-      is combined with the helper’s own; a <code>headers</code> entry there replaces the JSON headers, so repeat them if you
-      add your own.
+      Calling an action again automatically cancels its previous in-flight request, and unmounting the component
+      cancels it cleanly too. Passing custom <code>init</code> options forwards them to <code>fetch</code> (note that a
+      custom <code>headers</code> object replaces the default JSON headers, so include them if you override headers).
     </p>
 
-    <H3 id="form-body">How submit() reads a form</H3>
+    <H3 id="form-body">How submit() reads form fields</H3>
     <p>
-      <code>submit()</code> reads the form through <code>FormData</code> and sends a JSON object of string values keyed by
-      field name. A name used by more than one control, and a <code>{'<select multiple>'}</code>, becomes an array even when
-      only one value is present; that includes radio groups, whose value arrives as a one-element array. File inputs are
-      skipped, unchecked checkboxes are absent, and the button that submitted the form is not included.
+      <code>submit()</code> reads fields via <code>FormData</code> into a JSON object of strings. Repeated field names
+      (including radio groups and <code>{'<select multiple>'}</code>) always arrive as string arrays; file inputs and
+      unchecked checkboxes are omitted.
     </p>
 
-    <H2 id="success">After a successful action</H2>
-    <p>When a call succeeds, the helper:</p>
-    <ol>
-      <li>
-        invalidates the client route cache. Cached routes that track an emitted topic, or no topic at all, are dropped;
-        when the action emitted nothing, the whole cache is cleared;
-      </li>
-      <li>navigates to the target if the response is a redirect, and stops there;</li>
-      <li>otherwise stores the body in <code>data</code> and dispatches an <code>ajo:action</code> event on <code>window</code> whose <code>detail</code> is that body.</li>
-    </ol>
+    <H2 id="errors">Validation with Valibot and friendly errors</H2>
     <p>
-      Kit’s router listens for that event. When the emitted topics include one the active route tracks, it gives an open
-      live connection a moment to deliver the update and otherwise fetches the route again. An action that changes what the current page shows
-      should therefore emit a topic that the page’s loader tracks. Your own components can listen too:
+      Validate every action body with <code>parse(schema, req.body)</code> from <code>ajo-kit/validate</code>. Valid
+      data comes back fully typed; invalid input throws <code>Invalid</code> (HTTP 400) with field-level messages in{' '}
+      <code>error.fields</code> (form-wide messages land under <code>_form</code>).
+    </p>
+    <p>
+      <code>ajo-kit/validate</code> re-exports the everyday Valibot helpers so you rarely need another import:{' '}
+      <code>object</code>, <code>string</code>, <code>number</code>, <code>boolean</code>, <code>array</code>,{' '}
+      <code>optional</code>, <code>literal</code>, <code>unknown</code>, <code>pipe</code>, <code>trim</code>,{' '}
+      <code>toLowerCase</code>, <code>transform</code>, <code>email</code>, <code>minLength</code>,{' '}
+      <code>maxLength</code>, <code>forward</code>, <code>partialCheck</code>, plus <code>GenericSchema</code> and{' '}
+      <code>InferOutput</code>.
+    </p>
+    <Code lang="ts" code={`import { forward, minLength, object, partialCheck, pipe, string } from 'ajo-kit/validate'
+
+const Password = pipe(
+  object({ password: pipe(string(), minLength(12, 'Use at least 12 characters')), confirm: string() }),
+  forward(
+    partialCheck([['password'], ['confirm']], input => input.password === input.confirm, 'Passwords must match'),
+    ['confirm'],
+  ),
+)`} />
+    <p>You can also throw <code>Invalid</code> (or any error from <a href="/docs/kit/loaders#errors">Loaders</a>) directly for custom checks:</p>
+    <Code lang="ts" code={`import { Invalid } from 'ajo-kit'
+
+throw new Invalid({ title: ['Choose another title'] }, 'Choose another title')`} />
+
+    <H2 id="context">Refreshing the page with action.emit()</H2>
+    <p>
+      After your database write commits, call <code>action.emit('notes')</code> (accepts one topic or an array). That
+      both broadcasts to every other open tab tracking <code>notes</code> and tells the browser that submitted the form
+      to refresh its route data right away. (Inside API routes or background jobs, use <code>emit()</code> from{' '}
+      <code>ajo-kit/server</code> instead; see <a href="/docs/kit/live">Live updates</a>.)
+    </p>
+
+    <H2 id="results">Return values, cookies, and redirects</H2>
+    <ul>
+      <li><strong>Plain object:</strong> arrives in <code>action.data</code> on the client (returning nothing sends <code>{'{ "ok": true }'}</code>).</li>
+      <li><strong>Redirect:</strong> return <code>{"{ redirect: '/notes' }"}</code> to send the browser to another route.</li>
+      <li><strong>Headers / cookies:</strong> set them on the second argument <code>res</code> (for example, <code>cookie.write(res, token)</code> on sign-in); Kit writes the response body.</li>
+    </ul>
+
+    <H3 id="body">Body parsing and the 100 KiB limit</H3>
+    <p>
+      Actions parse JSON bodies (when <code>Content-Type</code> is JSON or absent) and native HTML form bodies
+      (<code>application/x-www-form-urlencoded</code>) into <code>req.body</code>. The body size limit is 100 KiB:
+      larger payloads fail with <code>413</code> “Content Too Large”, malformed JSON fails with <code>422</code>{' '}
+      “Invalid content”, and page <code>GET</code> requests never parse a body. Other content types stay unparsed for
+      API handlers to read with <code>req.read(limit)</code>.
+    </p>
+
+    <H2 id="success">What happens after success (and toast notifications)</H2>
+    <p>
+      When an action succeeds, Kit invalidates matching entries in the client route cache (or the whole cache if no
+      topic was emitted), follows any <code>redirect</code>, refreshes the active page if its topics were emitted, and
+      fires a <code>window</code> event named <code>ajo:action</code> with the response body. You can listen to it to
+      build a global toast or status banner in ten lines:
     </p>
     <Code lang="tsx" title="src/status.tsx" code={`import type { Stateful } from 'ajo'
 
@@ -232,41 +201,33 @@ const Status: Stateful = function* () {
 
 export default Status`} />
 
-    <H2 id="progressive">Forms without JavaScript</H2>
+    <H2 id="progressive">Works even before JavaScript loads</H2>
     <p>
-      Give each form <code>method="post"</code> and an <code>action</code> attribute of <code>?/name</code>, as above, so it
-      describes the same request in markup. Once the client has started, <code>submit()</code> takes over and sends JSON.
-      Before that, or without JavaScript, the browser submits the form itself: Kit runs the same action and answers with a
-      {' '}<code>302</code>, to the returned <code>redirect</code> or back to the page’s path, and the browser loads the page
-      again with fresh data. A form without an <code>action</code> attribute posts to the current URL and runs
-      {' '}<code>default</code>.
-    </p>
-    <p>
-      The native submission reaches <code>req.body</code> as <a href="#body">flat string fields</a>, so the same{' '}
-      <code>parse()</code> call validates both paths as long as the schema accepts strings: a number such as a note’s{' '}
-      <code>id</code> arrives as text, and a repeated name keeps only its last value. One thing differs: a thrown error
-      renders the error page with its status instead of messages beside the fields.
+      Write <code>{'<form method="post" action="?/add" set:onsubmit={add.submit}>'}</code>. Once hydrated,{' '}
+      <code>submit()</code> sends JSON smoothly without reloading. If JavaScript has not loaded yet, the browser posts
+      the form natively, Kit runs the exact same action, and answers with a <code>302</code> redirect back to the page
+      (just remember native form fields arrive as strings, and thrown errors render the error page instead of inline
+      field messages).
     </p>
 
-    <H2 id="csrf">CSRF and sessions</H2>
+    <H2 id="csrf">CSRF protection and tokens</H2>
     <p>
-      Actions run with the visitor’s cookies, so a page on another site must not be able to trigger them. With
-      {' '}<a href="/docs/packages/auth">ajo-kit-auth</a>, register <code>wares.csrf</code> after{' '}
-      <code>wares.session()</code> in the root <code>wares.ts</code>; forms and <code>action()</code> calls from your own
-      pages then pass without extra code, and <a href="/docs/packages/auth#csrf">CSRF protection</a> explains which
-      requests need proof.
+      Because actions rely on cookie sessions, register <code>wares.csrf</code> right after <code>wares.session()</code>{' '}
+      in your root <code>wares.ts</code> when using <a href="/docs/packages/auth">ajo-kit-auth</a>. Your own forms and{' '}
+      <code>action()</code> calls pass automatically with zero hidden tokens (see{' '}
+      <a href="/docs/packages/auth#csrf">CSRF protection</a>).
     </p>
-    <Note kind="caution">
+    <Note kind="caution" title="Bearer tokens belong on /api routes">
       <p>
-        Route actions authenticate with the cookie session. ajo-kit-auth accepts bearer tokens only on <code>/api</code>{' '}
-        routes, so clients that hold a token should call <a href="/docs/kit/api">API routes</a> instead of actions.
+        Route actions always authenticate via cookie sessions. Scripts or mobile apps using bearer tokens should call{' '}
+        <a href="/docs/kit/api">API routes</a> under <code>/api</code> instead.
       </p>
     </Note>
 
     <Cards items={[
-      ['/docs/kit/live', 'Live updates', 'Topics, SSE payloads and the route cache.'],
-      ['/docs/kit/api', 'API routes and middleware', 'HTTP method handlers and wares.ts.'],
-      ['/docs/packages/auth', 'Authentication', 'Sessions, CSRF, guards and tokens.'],
+      ['/docs/kit/live', 'Live updates', 'How topics keep open browser tabs in sync automatically.'],
+      ['/docs/kit/api', 'API routes and middleware', 'Serve JSON endpoints under /api and share wares.ts.'],
+      ['/docs/packages/auth', 'Authentication', 'Cookie sessions, CSRF protection, route guards, and tokens.'],
     ]} />
 
     <Source href="https://github.com/cristianfalcone/ajo/blob/main/packages/ajo-kit/README.md" />

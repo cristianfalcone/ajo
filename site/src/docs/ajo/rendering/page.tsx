@@ -3,49 +3,52 @@ import { Cards, Code, H2, H3, Note, Source, Table } from '../../ui'
 export default () => (
   <>
     <p>
-      Ajo’s JSX is written close to HTML. Names on an element become HTML attributes, a <code>set:</code> prefix
-      assigns a DOM property instead, and a handful of special attributes control how Ajo updates the element. This
-      page covers each of them, and how Ajo decides which DOM nodes to keep when a tree renders again.
+      Ajo’s JSX stays as close to standard HTML as possible. You write real HTML attribute names, add <code>set:</code>{' '}
+      when you want a live DOM property or event handler, and use a handful of special attributes (<code>key</code>,{' '}
+      <code>memo</code>, <code>skip</code>, <code>ref</code>) to tell Ajo exactly what to update.
     </p>
 
-    <H2 id="attributes">Attributes and properties</H2>
+    <H2 id="attributes">HTML attributes vs DOM properties</H2>
     <p>
-      Ajo is HTML-first: apart from the special attributes described below, every name you write on an element becomes
-      an HTML attribute. Prefix a name with <code>set:</code> to assign the DOM property of that name instead, as in <code>element.value = text</code>. The difference
-      matters for values the browser keeps apart from the markup.
+      By default, every name you write on an element sets an <strong>HTML attribute</strong>. Prefix it with{' '}
+      <code>set:</code> to assign the live <strong>DOM property</strong> instead (like <code>element.value = text</code>).
     </p>
-    <Code lang="tsx" code={`<input value="Untitled" />            // attribute: the initial value only
-<input set:value={title} />           // property: follows your state on every render
+    <p>
+      Why does that matter? Once a user types into an input or toggles a checkbox, the browser ignores the initial HTML
+      attribute. Use <code>set:</code> whenever your state should control the live element:
+    </p>
+    <Code lang="tsx" code={`<input value="Untitled" />            // HTML attribute: initial value only
+<input set:value={title} />           // DOM property: stays in sync on every render
 
-<input type="checkbox" checked />     // attribute: initially checked
+<input type="checkbox" checked />     // HTML attribute: initially checked
 <input type="checkbox" set:checked={done} />
 
 <video set:currentTime={0} set:muted />`} />
     <p>
-      Use a property whenever the page should reflect state after the user has interacted with it. Once someone types
-      into an input, its <code>value</code> attribute no longer describes what it shows; <code>set:value</code> does.
+      If you stop passing an attribute on a later render, Ajo removes it cleanly (or sets the property to{' '}
+      <code>undefined</code> for a <code>set:</code> name).
     </p>
-    <H3 id="events">Events</H3>
+
+    <H3 id="events">Event handlers</H3>
     <p>
-      Event handlers are DOM properties too, so they always use <code>set:</code>, as in <code>set:onclick</code>, <code>set:oninput</code> and <code>set:onsubmit</code>. Ajo
-      assigns the function to the element’s property, which holds one handler per event.
-      For several listeners, or listener options, call <code>addEventListener</code> with <code>{'{ signal: this.signal }'}</code> in
-      a stateful component; <a href="/docs/ajo/lifecycle#signal">Lifecycle</a> shows how.
+      Events are DOM properties too, so they always start with <code>set:</code>: <code>set:onclick</code>,{' '}
+      <code>set:oninput</code>, <code>set:onsubmit</code>.
     </p>
     <Code lang="tsx" code={`<form set:onsubmit={(e: SubmitEvent) => { e.preventDefault(); save() }}>
   <textarea set:value={text} set:oninput={e => text = (e.target as HTMLTextAreaElement).value} />
   <button>Save</button>
 </form>`} />
     <p>
-      When a name disappears from the JSX between two renders, Ajo removes the attribute, or
-      assigns <code>undefined</code> to the property for a <code>set:</code> name.
+      Because DOM properties hold one handler per event, reach for <code>addEventListener</code> with{' '}
+      <code>{'{ signal: this.signal }'}</code> whenever you need multiple listeners or options like{' '}
+      <code>passive</code> (see <a href="/docs/ajo/lifecycle#signal">Lifecycle</a>).
     </p>
 
-    <H2 id="class-style">Class and style</H2>
+    <H2 id="class-style">class and style</H2>
     <p>
-      <code>class</code> and <code>style</code> are plain strings. Ajo has no object or array syntax for either; TypeScript
-      reports one as an error. Build the string with a template literal, or with a helper such as
-      the <code>clsx</code> package if you already like it. Ajo does not need one.
+      Write <code>class</code> (not <code>className</code>) and pass plain strings for both <code>class</code> and{' '}
+      <code>style</code>. There is no special object syntax to learn; template literals or a helper like{' '}
+      <code>clsx</code> work naturally.
     </p>
     <Code lang="tsx" code={`<li class={\`entry \${pinned ? 'pinned' : ''}\`}>…</li>
 <li class={clsx('entry', { pinned })}>…</li>          // clsx is optional
@@ -55,59 +58,48 @@ export default () => (
 
     <H2 id="booleans">Boolean attributes</H2>
     <p>
-      <code>true</code> writes an attribute with an empty value. <code>false</code>, <code>null</code> and <code>undefined</code> remove
-      it. Other values are converted to strings by the browser.
+      Pass <code>true</code> to write a bare HTML attribute (like <code>disabled</code>). Pass <code>false</code>,{' '}
+      <code>null</code>, or <code>undefined</code> to omit or remove it completely.
     </p>
     <Code lang="tsx" code={`<input type="checkbox" checked disabled />   // checked="" disabled=""
 <button disabled={false}>Save</button>          // no disabled attribute
 <button aria-pressed={pinned ? 'true' : 'false'}>Pin</button>`} />
-    <Note kind="caution" title="ARIA values">
+    <Note kind="caution" title="Watch out for ARIA booleans">
       <p>
-        Attributes whose value is the text <code>"false"</code>, such as <code>aria-pressed</code> and <code>aria-expanded</code>, need the
-        string. A boolean <code>false</code> removes the attribute instead of writing it.
+        Attributes like <code>aria-pressed</code> and <code>aria-expanded</code> expect the literal string{' '}
+        <code>"false"</code>. Passing a JavaScript boolean <code>false</code> removes the attribute instead.
       </p>
     </Note>
 
-    <H2 id="reconciliation">How Ajo updates the DOM</H2>
+    <H2 id="reconciliation">How Ajo updates the DOM in place</H2>
     <p>
-      Ajo reconciles in place. When a container renders, Ajo walks its existing child nodes in order, alongside the new
-      children, and looks for a node it can reuse for each one:
+      Instead of keeping a separate virtual DOM copy in memory, Ajo walks the real DOM children alongside your new JSX
+      and reuses whatever already matches:
     </p>
     <ul>
-      <li>Text reuses the next text node and changes its content only if it differs.</li>
-      <li>
-        An element reuses the next element with the same tag name. An element with a <code>key</code> is first looked
-        up by that key among the container’s children, wherever it currently is.
-      </li>
-      <li>
-        A node that was rendered with a key is only reused for the same key. A node without one, such as an element
-        that came from server HTML, can be taken over by any element with the same tag.
-      </li>
-      <li>
-        A stateful component’s host is only reused for the same component. Swapping one component for another at the
-        same position creates a new host, even when both use a <code>div</code>, so state never passes between them.
-      </li>
-      <li>When nothing matches, Ajo creates a node.</li>
+      <li><strong>Text:</strong> reuses the existing text node and only writes to it if the string changed.</li>
+      <li><strong>Elements:</strong> reuses the next element with the same tag, or finds it anywhere in the container if it has a matching <code>key</code>.</li>
+      <li><strong>Keyed vs unkeyed:</strong> a keyed node is only reused for that exact key, while unkeyed nodes (such as fresh server HTML) can be adopted by any matching tag.</li>
+      <li><strong>Stateful components:</strong> hosts are only reused for the exact same component function, so swapping two components never leaks state between them.</li>
+      <li><strong>Cleanup:</strong> leftover nodes at the end are removed, running their <code>finally</code> blocks, aborting their signals, and passing <code>null</code> to their refs.</li>
     </ul>
     <p>
-      Reused and new nodes are moved into place. Whatever is left over at the end is removed, and the components inside
-      it are ended: their <code>finally</code> blocks run, their signals abort and their refs receive <code>null</code>.
+      Only attributes that changed since the previous render are written. When adopting server-rendered HTML for the
+      first time, Ajo also strips any stale attributes that are not in your JSX.
     </p>
+
+    <H3 id="focus">Focus stays put when lists reorder</H3>
     <p>
-      On each element, Ajo compares the attributes with the previous render of that element and writes only the ones
-      that changed. The first time it takes over an existing element, for example one rendered on the server, it also
-      removes attributes the JSX doesn’t mention, so stale markup does not survive hydration.
-    </p>
-    <H3 id="focus">Focus while reordering</H3>
-    <p>
-      Moving a DOM node that contains the focused element makes it lose focus. When a reorder would move such a node,
-      Ajo moves the nodes around it instead, so an input keeps focus while the list it lives in is sorted or filtered.
+      Normally, moving a DOM node that contains the active input causes the browser to drop focus. When Ajo reorders a
+      list, it moves the surrounding siblings around the focused node instead, so typing inside a live-sorted list
+      never kicks your cursor out.
     </p>
 
     <H2 id="keys">Lists and keys</H2>
     <p>
-      Give each item in a list a <code>key</code> that is unique among its siblings: a string or a number, usually a
-      record id. Keys let Ajo find the same node again when items are added, removed or reordered.
+      Give every item in a dynamic list a unique <code>key</code> (usually its database ID). Without keys, Ajo matches
+      items by position, which causes extra DOM work and shifts local state or typed input onto the wrong row when an
+      item is deleted.
     </p>
     <Code lang="tsx" code={`import type { Stateless } from 'ajo'
 
@@ -119,27 +111,20 @@ const Notes: Stateless<{ notes: Note[] }> = ({ notes }) => (
   </ul>
 )`} />
     <p>
-      Without keys, Ajo matches items by position. For plain rows that costs extra DOM work. For rows that are stateful
-      components, or that hold focus or typed text, state stays with the position: when an item is removed, the item
-      after it takes over its row, state included. On a stateful component, <code>key</code> applies to its
-      host: <code>{'<NoteEditor key={note.id} note={note} />'}</code>.
-    </p>
-    <p>
-      Changing a key tells Ajo that an item is a different one. The old node is removed and a new one is created,
-      which is also a direct way to give a component fresh state.
+      On a stateful component, <code>key</code> attaches to its host (<code>{'<NoteEditor key={note.id} note={note} />'}</code>).
+      Changing a component’s key intentionally tears down the old instance and mounts a brand-new one with fresh state.
     </p>
 
-    <H2 id="memo">memo</H2>
+    <H2 id="memo">Skip unchanged subtrees with memo</H2>
     <p>
-      <code>memo</code> lets an element skip work while its dependencies stay the same. While they are unchanged, Ajo
-      leaves the element alone entirely: its attributes, its children and the components inside it are not updated.
+      Add <code>memo</code> when a subtree is expensive or static and only needs to update when specific values change:
     </p>
     <Table
-      head={['Form', 'Updates when']}
+      head={['Syntax', 'Re-renders when']}
       rows={[
-        [<code>{'memo={[a, b]}'}</code>, <>Any item changes, compared one by one with <code>===</code>, or the length changes.</>],
-        [<code>{'memo={value}'}</code>, <>The value changes, compared with <code>===</code>.</>],
-        [<code>memo</code>, 'Never. The element renders once.'],
+        [<code>{'memo={[a, b]}'}</code>, <>Any item changes by <code>===</code>, or the array length changes.</>],
+        [<code>{'memo={value}'}</code>, <>The value changes by <code>===</code>.</>],
+        [<code>memo</code>, 'Never after the first render.'],
       ]}
     />
     <Code lang="tsx" code={`<article memo={[note.id, note.updated]}>
@@ -149,24 +134,24 @@ const Notes: Stateless<{ notes: Note[] }> = ({ notes }) => (
 
 <footer memo>Written with Ajo</footer>`} />
     <p>
-      An element always renders in full the first time Ajo sees it, including when it takes over server-rendered
-      HTML. On a stateful component, <code>memo</code> applies to the host: renders of the parent skip the component while
-      the value is unchanged, but the component’s own <code>this.next()</code> still renders it.
+      Every element always renders once on mount (including during hydration). On a stateful component, <code>memo</code>{' '}
+      skips parent-driven renders while unchanged, while the component’s own <code>this.next()</code> still updates it.
     </p>
-    <Note kind="caution">
+    <Note kind="caution" title="Include everything the subtree reads">
       <p>
-        A memoized subtree keeps everything from the render that last updated it, including <code>set:</code> event
-        handlers and the closures they captured. List every value the subtree shows among its dependencies.
+        A skipped subtree keeps its previous <code>set:</code> event handlers and whatever closures they captured. List
+        every variable used inside the subtree in <code>memo</code>.
       </p>
     </Note>
 
-    <H2 id="skip">skip</H2>
+    <H2 id="skip">Hand off children to another library with skip</H2>
     <p>
-      <code>skip</code> keeps Ajo out of an element’s children. The element’s own attributes and <code>set:</code> properties
-      still update, but its content belongs to someone else, typically a library that manages its own DOM.
+      Put <code>skip</code> on an element when a third-party charting library, map widget, or raw HTML string owns its
+      children. Ajo still updates attributes and <code>set:</code> properties on the wrapper element, but leaves its
+      children completely untouched.
     </p>
     <Code lang="tsx" title="src/words-chart.tsx" code={`import type { Stateful } from 'ajo'
-import { createChart, type Chart } from './chart' // your wrapper around a charting library
+import { createChart, type Chart } from './chart'
 
 export const WordsChart: Stateful<{ days: number[] }> = function* () {
 
@@ -180,23 +165,21 @@ export const WordsChart: Stateful<{ days: number[] }> = function* () {
   }
 }`} />
     <p>
-      Properties that fill an element from a string, <code>set:innerHTML</code> and <code>set:textContent</code>,
-      need <code>skip</code> as well. Without it, Ajo reconciles the element’s children against the JSX, which has none, and
-      clears what the property inserted.
+      Always pair <code>set:innerHTML</code> or <code>set:textContent</code> with <code>skip</code>; otherwise Ajo sees
+      no JSX children and wipes out what you just inserted:
     </p>
     <Code lang="tsx" code={`<div class="entry-body" set:innerHTML={trustedHtml} skip />`} />
-    <Note kind="caution" title="skip is not sanitization">
+    <Note kind="caution" title="skip does not sanitize HTML">
       <p>
-        Ajo inserts whatever string you assign to <code>set:innerHTML</code>. Pass only HTML you produced yourself or
-        sanitized first, never raw user input.
+        <code>set:innerHTML</code> inserts raw HTML straight into the page. Only pass markup you generated yourself or
+        sanitized first, never untrusted user input.
       </p>
     </Note>
 
-    <H2 id="refs">ref</H2>
+    <H2 id="refs">Grabbing DOM elements with ref</H2>
     <p>
-      <code>ref</code> takes a callback that receives the element. Ajo calls it when the element is first rendered, and
-      again on later renders when you pass a different function; an inline arrow function is a new function each time,
-      so it runs on every render. When the element is removed, the last callback receives <code>null</code>.
+      Pass a callback to <code>ref</code> to receive the real DOM node on mount, and <code>null</code> when it is
+      removed. (An inline arrow function creates a new reference each render, so it runs on every render.)
     </p>
     <Code lang="tsx" code={`const Search: Stateful = function* () {
 
@@ -210,16 +193,16 @@ export const WordsChart: Stateful<{ days: number[] }> = function* () {
   )
 }`} />
     <p>
-      The callback runs while Ajo updates the element, before its children render. For work that needs the finished
-      DOM, schedule it after the render, as shown below. A <code>ref</code> on a stateful component receives its host,
-      with <code>next()</code> and the other host members; see <a href="/docs/ajo/components#refs">Components</a>.
+      <code>ref</code> fires while Ajo updates the element, before its children render. On a stateful component,{' '}
+      <code>ref</code> receives the host with <code>next()</code> and the other host methods (see{' '}
+      <a href="/docs/ajo/components#refs">Components</a>).
     </p>
 
-    <H2 id="svg">SVG</H2>
+    <H2 id="svg">Drawing SVG</H2>
     <p>
-      Ajo creates each element in its parent’s namespace unless the element has an <code>xmlns</code>. Set it on the
-      root <code>{'<svg>'}</code>, and every element inside inherits the SVG namespace. Without it, the browser creates an
-      unknown HTML element that draws nothing.
+      Include <code>xmlns="http://www.w3.org/2000/svg"</code> on every root <code>{'<svg>'}</code> element. Child
+      shapes inherit that namespace automatically; without it, the browser creates an unknown HTML tag that draws
+      nothing.
     </p>
     <Code lang="tsx" code={`const Leaf = () => (
   <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true">
@@ -227,11 +210,11 @@ export const WordsChart: Stateful<{ days: number[] }> = function* () {
   </svg>
 )`} />
 
-    <H2 id="after-render">Work after a render</H2>
+    <H2 id="after-render">Running code right after a render</H2>
     <p>
-      Ajo renders synchronously: when a call to <code>render()</code> returns, the DOM is up to date, and so it is
-      after <code>this.next()</code> called from an event handler. Inside a component, queue a microtask before the <code>yield</code>; it
-      runs once the current render has finished.
+      Ajo renders synchronously: the moment <code>render()</code> or <code>this.next()</code> returns, the DOM is
+      already updated. Inside a render loop, schedule post-render DOM work (like scrolling to a new log line) with{' '}
+      <code>queueMicrotask</code> right before <code>yield</code>:
     </p>
     <Code lang="tsx" code={`type Line = { id: string; text: string }
 
@@ -249,11 +232,10 @@ const Log: Stateful<{ lines: Line[] }> = function* () {
   }
 }`} />
 
-
     <Cards items={[
-      ['/docs/ajo/components', 'Components', 'Stateless and stateful components, args and the host.'],
-      ['/docs/ajo/lifecycle', 'Lifecycle', 'Signals, cleanup, async work and error boundaries.'],
-      ['/docs/ajo/server-rendering', 'Server rendering', 'What ajo/html writes, and how the browser takes over.'],
+      ['/docs/ajo/components', 'Components', 'Stateless functions, stateful generators, args, and the host element.'],
+      ['/docs/ajo/lifecycle', 'Lifecycle', 'Cleanup with this.signal, async work, and error boundaries.'],
+      ['/docs/ajo/server-rendering', 'Server rendering', 'How ajo/html produces HTML and hands off to the browser.'],
     ]} />
 
     <Source href="https://github.com/cristianfalcone/ajo/blob/main/packages/ajo/README.md" />

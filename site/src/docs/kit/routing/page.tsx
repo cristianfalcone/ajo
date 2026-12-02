@@ -3,18 +3,17 @@ import { Cards, Code, H2, H3, Source, Table } from '../../ui'
 export default () => (
   <>
     <p>
-      Kit builds its routes from the files under <code>src</code>. A <code>page.tsx</code> is the component for a URL, a
-      {' '}<code>layout.tsx</code> wraps every page below its directory, and the directory names make the path. The same
-      route table serves the first request on the server and every navigation after it in the browser.
+      In Ajo Kit, there is no router config file to maintain. Every folder under <code>src/</code> is a URL: drop a{' '}
+      <code>page.tsx</code> inside to serve a page, add a <code>layout.tsx</code> to wrap everything beneath it, and
+      Kit serves the exact same route tree on the first server load and every click after.
     </p>
 
-    <H2 id="files">From files to URLs</H2>
+    <H2 id="files">Folders become URLs</H2>
     <p>
-      Kit collects every file that matches <code>{'src/**/{layout,page}.{js,ts,jsx,tsx}'}</code>. The directory that
-      holds a <code>page</code> file becomes its path.
+      Kit scans <code>{'src/**/{layout,page}.{js,ts,jsx,tsx}'}</code> and turns each folder path into a route:
     </p>
     <Table
-      head={['File', 'URL', 'On the server']}
+      head={['File', 'URL', 'Param on server']}
       rows={[
         [<code>src/page.tsx</code>, <code>/</code>, ''],
         [<code>src/notes/page.tsx</code>, <code>/notes</code>, ''],
@@ -24,39 +23,39 @@ export default () => (
       ]}
     />
     <p>
-      Any file named <code>page</code> or <code>layout</code> is a route file, whatever directory it sits in, so give
-      other components different names. Components, helpers and data modules can live anywhere under
-      {' '}<code>src</code>.
+      Any file literally named <code>page</code> or <code>layout</code> registers as a route, so name helper components
+      something else (like <code>header.tsx</code> or <code>card.tsx</code>) and place them wherever you want under{' '}
+      <code>src/</code>.
     </p>
 
-    <H2 id="segments">Dynamic segments and groups</H2>
-    <p>
-      A directory named in brackets, such as <code>[id]</code>, matches one path segment and exposes it as a parameter.
-      Loaders and actions read it from <code>req.params</code>, and pages and layouts from their <code>params</code>{' '}
-      argument, already URL-decoded in both.
-    </p>
-    <p>
-      A catch-all is written exactly <code>[...]</code>, with no name. It matches everything after its parent path:
-      {' '}<code>src/help/[...]/page.tsx</code> matches <code>/help/install</code> and <code>/help/kit/cli</code>, and the
-      remainder is <code>req.params['*']</code>. It does not match <code>/help</code> itself; give that URL its own page.
-    </p>
-    <p>
-      A directory named in parentheses, such as <code>(account)</code>, is a group. It adds nothing to the URL, but it
-      can hold a <code>layout.tsx</code>, a <code>handler.ts</code> or a <code>wares.ts</code>. Groups give several
-      routes a shared layout or shared middleware without a shared path prefix.
-    </p>
-    <p>
-      When several routes match a URL, the most specific wins, segment by segment: a static name, then a{' '}
-      <code>[param]</code>, then a <code>[...]</code> catch-all. So <code>notes/new</code> and <code>notes/[id]</code> can
-      sit side by side, and <code>/notes/new</code> always reaches the first. Pages and API handlers follow the same order.
-    </p>
+    <H2 id="segments">Dynamic params, catch-alls, and route groups</H2>
+    <ul>
+      <li>
+        <strong>Dynamic segments (<code>[id]</code>):</strong> match one URL segment and arrive already URL-decoded in{' '}
+        <code>req.params</code> (server) and <code>params</code> (page/layout).
+      </li>
+      <li>
+        <strong>Catch-alls (<code>[...]</code>):</strong> match any remaining path segments under{' '}
+        <code>req.params['*']</code> (for example, <code>/help/kit/cli</code>). They do not match the parent path{' '}
+        <code>/help</code> itself, so give that its own <code>page.tsx</code> if needed.
+      </li>
+      <li>
+        <strong>Route groups (<code>(account)</code>):</strong> folders wrapped in parentheses stay out of the URL, but
+        still share a <code>layout.tsx</code>, <code>handler.ts</code>, or <code>wares.ts</code>. Great for giving
+        login and signup pages a shared shell or guest guard without adding <code>/account</code> to their URLs.
+      </li>
+      <li>
+        <strong>Priority:</strong> the most specific route always wins segment by segment: static folder, then{' '}
+        <code>[param]</code>, then <code>[...]</code>. So <code>notes/new</code> and <code>notes/[id]</code> live side
+        by side cleanly.
+      </li>
+    </ul>
 
     <H2 id="layouts">Nested layouts</H2>
     <p>
-      Every directory on the way to a page can contribute a layout. For <code>/notes/42</code>, Kit composes
-      {' '}<code>src/layout.tsx</code>, then <code>src/notes/layout.tsx</code>, then <code>src/notes/[id]/page.tsx</code>,
-      passing each level to the one above as <code>children</code>. A directory without a <code>layout.tsx</code> adds
-      no level.
+      Every folder from <code>src/</code> down to a page can include a <code>layout.tsx</code>. For{' '}
+      <code>/notes/42</code>, Kit nests <code>src/layout.tsx</code> around <code>src/notes/layout.tsx</code> around{' '}
+      <code>src/notes/[id]/page.tsx</code>, passing each inner layer as <code>children</code>.
     </p>
     <Code lang="tsx" title="src/notes/layout.tsx" code={`import type { LayoutArgs } from 'ajo-kit'
 
@@ -75,90 +74,68 @@ export default ({ data, children }: LayoutArgs<Data>) => (
   </div>
 )`} />
     <p>
-      Each component receives its own slice of server data: a layout gets what its directory’s <code>layout()</code>{' '}
-      loader returned, and the page gets what <code>page()</code> returned. <a href="/docs/kit/loaders">Loaders</a> explains
-      how those are produced and how a page can read its layouts’ data.
+      Each layout gets its own server data from <code>layout()</code> in its folder’s <code>handler.ts</code>, while
+      the page gets what <code>page()</code> returned. See <a href="/docs/kit/loaders">Loaders</a> for details.
     </p>
 
-    <H2 id="args">Page and layout arguments</H2>
+    <H2 id="args">What every page and layout receives</H2>
     <p>
-      Pages receive <code>PageArgs</code> and layouts receive <code>LayoutArgs</code>, both exported as types from
-      {' '}<code>ajo-kit</code> and generic over the shape of <code>data</code>.
+      Type pages with <code>PageArgs&lt;T&gt;</code> and layouts with <code>LayoutArgs&lt;T&gt;</code> from{' '}
+      <code>ajo-kit</code>:
     </p>
     <Table
-      head={['Argument', 'Type', 'Meaning']}
+      head={['Arg', 'Type', 'What it holds']}
       rows={[
-        [<code>params</code>, <code>Record&lt;string, string&gt;</code>, <>The decoded route parameters, with a catch-all as <code>*</code>. The same on the server, on the first client render and after navigation.</>],
-        [<code>data</code>, <code>T | undefined</code>, <>This level’s loader result; <code>{'{}'}</code> when it has no loader. <code>undefined</code> while a navigation is pending and after an error.</>],
-        [<code>loading</code>, <code>boolean</code>, <>True only for the <a href="#pending">pending boundary</a>, while a navigation waits for data.</>],
+        [<code>params</code>, <code>Record&lt;string, string&gt;</code>, <>Decoded route parameters (catch-all as <code>*</code>) on both server and client.</>],
+        [<code>data</code>, <code>T | undefined</code>, <>This level’s loader output (<code>{'{}'}</code> if no loader, <code>undefined</code> while pending or on error).</>],
+        [<code>loading</code>, <code>boolean</code>, <>True only on the active <a href="#pending">pending boundary</a> while navigation fetches data.</>],
         [<code>error</code>, <code>Issue | undefined</code>, <>Set when the route failed. See <a href="#errors">Errors</a>.</>],
-        [<code>children</code>, <code>Children</code>, 'Layouts only: the next layout, or the page.'],
+        [<code>children</code>, <code>Children</code>, 'Layouts only: the nested layout or page component.'],
       ]}
     />
 
-    <H2 id="navigation">Client navigation</H2>
+    <H2 id="navigation">Fast client navigation</H2>
     <p>
-      After the first load, Kit’s client router handles same-origin links. A click pushes a history entry, fetches the
-      new route’s data as JSON and renders it into the page already on screen. The browser keeps the click when the link:
-    </p>
-    <ul>
-      <li>has a <code>target</code> attribute, such as <code>target="_blank"</code> or <code>target="_self"</code>;</li>
-      <li>points to another host, or its <code>href</code> starts with <code>#</code>;</li>
-      <li>is clicked with a modifier key or a button other than the primary one;</li>
-      <li>was already handled by a listener that called <code>preventDefault()</code>.</li>
-    </ul>
-    <p>
-      Every other same-origin link becomes a client navigation. A link whose path matches no page, such as a static file
-      or an <code>/api</code> endpoint, is loaded from the server instead.
+      Once the first page loads, clicking any normal same-origin link stays inside the app: Kit fetches only the new
+      route’s JSON data and updates the DOM in place instead of reloading the browser.
     </p>
     <p>
-      To navigate from code, call <code>navigate()</code>. It pushes a history entry and runs the router; it has no
-      replace option.
+      Kit automatically lets the browser handle clicks on links with a <code>target</code> attribute, external hosts,{' '}
+      <code>#fragment</code> links, modified/middle clicks, links whose listener called <code>preventDefault()</code>,
+      or paths that match no page (like static files or <code>/api</code> routes).
     </p>
+    <p>To navigate from code, call <code>navigate()</code>:</p>
     <Code lang="ts" code={`import { navigate } from 'ajo-kit'
 
 navigate('/notes/42')`} />
     <p>
-      The router also runs on back and forward, and whenever code calls <code>history.pushState()</code> or
-      {' '}<code>history.replaceState()</code>, so changing the URL through the History API loads that route again, loaders
-      included. The query string is part of the request: <code>/notes?tag=work</code> runs the <code>/notes</code> loaders
-      with <code>req.query.tag</code> set. Route patterns match the path only.
+      Back/forward buttons, <code>history.pushState()</code>, <code>history.replaceState()</code>, and query strings
+      (like <code>/notes?tag=work</code>) all re-run the matching route’s loaders automatically.
     </p>
 
-    <H3 id="scroll">Scroll, fragments and focus</H3>
+    <H3 id="scroll">Scroll and focus</H3>
     <p>
-      When a navigation finishes, Kit scrolls to the element whose <code>id</code> matches the URL’s fragment, or to the
-      top when there is no fragment or no such element. The scroll is smooth unless the user prefers reduced motion. Back
-      and forward leave the scroll position to the browser, which restores where the reader was. A link to
-      another route with a fragment, such as <code>/docs/kit/loaders#head</code>, loads the route and then scrolls to the
-      heading. A fragment-only link stays with the browser and loads nothing.
-    </p>
-    <p>
-      Kit does not move keyboard focus. If you want screen reader and keyboard users to land on the new content, a
-      layout can focus the page’s main heading once a navigation settles.
+      After navigation, Kit scrolls smoothly to any matching <code>#fragment</code> element (or back to the top,
+      respecting reduced-motion preferences), while back/forward leaves scroll restoration to the browser. Kit does not
+      force keyboard focus automatically; if you want screen readers to land on the new page title, focus{' '}
+      <code>main h1</code> in your root layout after navigation settles.
     </p>
 
-    <H2 id="pending">Pending navigation</H2>
+    <H2 id="pending">Smooth loading states with pending</H2>
     <p>
-      Between a click and the arrival of the new route’s data, Kit renders the new route once without data. The
-      {' '}<code>pending</code> export chooses which single component receives <code>loading</code> during that render:
+      Between a click and the server’s JSON response, Kit can show a loading indicator without tearing down the screen.
+      Export <code>pending = true</code> from the page or layout that should receive <code>loading: true</code> (the
+      innermost exporter wins):
     </p>
     <Code lang="tsx" code={`export const pending = true`} />
-    <ul>
-      <li>If the page module exports it, the page receives <code>loading</code>.</li>
-      <li>Otherwise the innermost layout that exports it does.</li>
-      <li>If none does, every component renders with <code>loading</code> false.</li>
-    </ul>
     <p>
-      <code>pending</code> only decides who draws the loading state. It does not change when loaders run or when data is
-      fetched. During that render <code>data</code> is <code>undefined</code> for every layout and for the page, so each
-      of them must tolerate it.
+      During that pending render, <code>data</code> is <code>undefined</code>, so guard accesses with <code>data?.</code>.
     </p>
 
-    <H3 id="keep-previous">Keep the previous page while loading</H3>
+    <H3 id="keep-previous">Pattern: keep the current page visible while loading</H3>
     <p>
-      A root layout can hold on to the page it last showed and keep rendering it until the new route is ready. The demo
-      application in <code>packages/demo</code> uses this pattern:
+      A stateful root layout can hold onto the previous page while showing a subtle progress indicator, then swap in
+      the new page the instant its data arrives (this is how <code>ajo.dev</code> itself works):
     </p>
     <Code lang="tsx" title="src/layout.tsx" code={`import type { Children, Stateful } from 'ajo'
 import type { LayoutArgs } from 'ajo-kit'
@@ -186,27 +163,13 @@ const Root: Stateful<LayoutArgs> = function* (args) {
 }
 
 export default Root`} />
-    <p>
-      While <code>loading</code> is true the layout renders its previous children again, which are the previous route’s
-      layouts and page with their previous data, and adds an indicator. When the route settles it swaps in the new
-      children. This works as long as no deeper layout or page also exports <code>pending</code>, because only the
-      innermost boundary receives <code>loading</code>. Delaying the indicator with a CSS animation keeps fast
-      navigations from flashing it.
-    </p>
 
-    <H2 id="errors">Errors and missing pages</H2>
+    <H2 id="errors">Handling errors and 404s</H2>
     <p>
-      When a route fails, components receive <code>error</code> in place of <code>data</code>. It carries a
-      {' '}<code>status</code> and a <code>message</code>: the status of an error thrown by a loader, <code>head()</code>{' '}
-      or middleware (<a href="/docs/kit/loaders#errors">Loaders</a> lists the classes and statuses), <code>404</code>{' '}
-      when no page matches the URL, or <code>500</code> when the navigation request fails in the browser.
-    </p>
-    <p>
-      On a document request the server renders the root layout with <code>error</code>, leaves the page empty, and
-      responds with the error’s status. On a client navigation the matched route’s layouts and page all receive
-      {' '}<code>error</code>. The root layout sees the error in
-      every case, so give the application a <code>src/layout.tsx</code> that handles it, as in the layout above, and
-      don’t render <code>children</code> while it is set.
+      Whenever a loader, <code>head()</code>, or middleware throws (<a href="/docs/kit/loaders#errors">Loaders</a>{' '}
+      lists every error class), or no route matches (<code>404</code>), your root layout receives an <code>error</code>{' '}
+      object (<code>{'{ status, message, fields? }'}</code>) instead of <code>data</code>. Render an error screen and
+      skip <code>children</code> when <code>error</code> is present:
     </p>
     <Code lang="tsx" title="src/problem.tsx" code={`import type { Stateless } from 'ajo'
 
@@ -222,46 +185,25 @@ const Problem: Stateless<Args> = ({ error }) => (
 
 export default Problem`} />
     <p>
-      <code>error</code> is a plain <code>Issue</code> object with <code>status</code>, <code>message</code> and, for{' '}
-      <code>Invalid</code>, <code>fields</code>, not a <code>Failure</code> instance. The server render, the first client
-      render and a navigation receive the same object, so compare <code>error.status</code> rather than using{' '}
-      <code>instanceof</code>. In production the message of a status of 500 and above is always{' '}
-      <code>Internal Server Error</code>, in the server HTML, in route JSON and in the page state alike. An unexpected
-      error is logged on the server with its original message.
+      Because <code>error</code> is a plain JSON-safe <code>Issue</code> object (not a class instance), check{' '}
+      <code>error.status</code> rather than <code>instanceof</code>. In production, any 500+ error message is always
+      replaced with <code>Internal Server Error</code> for visitors while the full error logs on the server.
     </p>
 
-    <H2 id="reconciliation">What persists between routes</H2>
+    <H2 id="reconciliation">What stays alive between navigations</H2>
     <p>
-      Kit does not reload the document between routes. Each navigation builds a new component tree, and Ajo reconciles
-      it with the DOM already on screen:
+      Because Ajo reconciles the DOM in place instead of reloading the page:
     </p>
     <ul>
-      <li>
-        Layouts are keyed by their directory. A layout that wraps both the old and the new route keeps its element, and
-        a stateful layout also keeps its generator, local variables and listeners, receiving the new arguments in its
-        render loop.
-      </li>
-      <li>
-        A stateful page keeps its instance when the next URL resolves to the same page under the same layouts, as from
-        {' '}<code>/notes/1</code> to <code>/notes/2</code>. It gets new arguments, not a fresh start. Reset per-note state
-        yourself, or give a stateful child a key such as <code>{'key={data.note.id}'}</code> so it starts over for each
-        note.
-      </li>
-      <li>
-        Stateless pages and layouts render in place. Elements that line up by position and tag are updated rather than
-        recreated.
-      </li>
+      <li><strong>Shared layouts stay mounted:</strong> sidebar scroll position, open menus, and local layout state survive every route change.</li>
+      <li><strong>Same-route params reuse the page:</strong> moving from <code>/notes/1</code> to <code>/notes/2</code> feeds new args into the same stateful page. Pass <code>{'key={data.note.id}'}</code> on a stateful child if you want fresh state per record.</li>
+      <li><strong>Live updates and action refreshes</strong> flow through the exact same reconciliation path without flickering.</li>
     </ul>
-    <p>
-      That is why a sidebar’s scroll position, an open menu or a playing animation in a shared layout survives a
-      navigation. <a href="/docs/kit/live">Live updates</a> and refreshes after <a href="/docs/kit/actions">actions</a>{' '}
-      take the same path: they render the active route again with new data, without navigating.
-    </p>
 
     <Cards items={[
-      ['/docs/kit/loaders', 'Loaders', 'Produce the data each layout and page receives.'],
-      ['/docs/kit/actions', 'Actions', 'Handle forms and writes on the server.'],
-      ['/docs/kit/api', 'API routes and middleware', 'Guard a branch of routes with wares.ts.'],
+      ['/docs/kit/loaders', 'Loaders', 'Fetch server data for every layout and page.'],
+      ['/docs/kit/actions', 'Actions', 'Handle form writes with validation and live updates.'],
+      ['/docs/kit/api', 'API routes and middleware', 'Protect route subtrees with wares.ts.'],
     ]} />
 
     <Source href="https://github.com/cristianfalcone/ajo/blob/main/packages/ajo-kit/README.md" />

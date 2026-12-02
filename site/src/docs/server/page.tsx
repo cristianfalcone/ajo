@@ -8,117 +8,123 @@ export default () => (
     </figure>
 
     <p>
-      Ajo Server is an Alpine Linux host image and a set of administration tools for running Ajo Kit applications on
-      Ajo Engine. It is a single-host system operated by a trusted owner: one machine, rootless containers, an
-      administration App in the browser and a deploy command on the developer’s side. The project is experimental,
-      and this section is explicit about where it stops.
+      Ajo Server turns a basic Linux VM into your own private app platform. You get automatic HTTPS, isolated
+      containers, a passkey-protected admin panel in the browser, and one-command deploys from Git, all on a cheap
+      machine you control completely.
+    </p>
+    <p>
+      Instead of paying per app on a hosted PaaS or maintaining fragile shell scripts on a raw server, you boot a
+      signed Alpine Linux HostImage and ship Kit apps to it with <code>pnpm kit deploy</code>.
     </p>
 
-    <H2 id="included">What is included</H2>
+    <H2 id="included">What comes in the box</H2>
     <ul>
-      <li>A network-isolated image build from a reviewed Alpine package lock, published as signed releases.</li>
-      <li>Hosts made from a release with <code>kit host create</code>, on this machine or on DigitalOcean.</li>
-      <li>First boot, SSH access, nginx and TLS, rootless Podman and resource limits.</li>
-      <li>An administration App with passkeys, live host data, typed operations and alerts.</li>
-      <li>Deployment over SSH or with an App-scoped token, with named versions and rollback.</li>
-      <li>Local App-data backups and a separate encrypted SQLite backup coordinator.</li>
+      <li>
+        <strong>Signed Alpine HostImage:</strong> built offline from a reviewed package lock, shipped with nginx,
+        automatic TLS, SSH, rootless Podman, and resource limits pre-configured.
+      </li>
+      <li>
+        <strong>One-command host setup:</strong> create a local QEMU host for free testing or a DigitalOcean Droplet
+        with <code>pnpm kit host create</code>.
+      </li>
+      <li>
+        <strong>Built-in admin app:</strong> runs right on the host from first boot, with passkey login, live health
+        and logs, custom domains, secrets, and deploy tokens.
+      </li>
+      <li>
+        <strong>Safe, versioned deploys:</strong> ship over SSH or with an app-scoped CI token; if a new version fails
+        to answer, the host rolls back to the previous image automatically.
+      </li>
+      <li>
+        <strong>Backups:</strong> local app-data archives on the host plus a separate encrypted SQLite backup
+        coordinator.
+      </li>
     </ul>
 
-    <H2 id="builds">Two separate builds</H2>
+    <H2 id="builds">Two clean halves: the host and each app</H2>
     <p>
-      The host and the Apps it runs are built independently. The HostImage supplies the operating system and the host
-      tools; each App is its own artifact, deployed later into a rootless container.
+      You never build the operating system yourself, and updating an app never touches the host OS. They are built and
+      updated separately:
     </p>
     <Table
-      head={['Build', 'Produced on', 'Contains']}
+      head={['Piece', 'Who builds it', 'What is inside']}
       rows={[
         [
           'HostImage',
-          'A dedicated, disposable Alpine builder with a verified input cache, published as a signed release',
-          'The operating system, first boot, SSH, nginx and TLS, rootless Podman, the deployment supervisor, the host programs and the administration App.',
+          'Published as a signed release from a disposable offline Alpine builder',
+          'Alpine Linux, first-boot setup, SSH, nginx + TLS, rootless Podman, deploy supervisor, and the admin app.',
         ],
         [
           'App image',
-          <>The developer’s Linux x64 machine, by <code>kit deploy</code></>,
-          'An OCI image holding the ajo-engine binary and one sealed App.',
+          <>Your Linux x64 machine or CI when you run <code>pnpm kit deploy</code></>,
+          'A minimal OCI container image holding the ajo-engine binary and your single sealed app.',
         ],
       ]}
     />
     <p>
-      The administration App is itself an App. The HostImage carries the one from its own release and installs it at
-      first boot, so a new host starts with its admin running and ready to be claimed. The image has no configured
-      backup destination.
+      Even the admin app itself is just a regular Kit app running on <a href="/docs/engine">Ajo Engine</a> inside a
+      rootless container (UID/GID 1000). Node is never installed on the host as an app runtime.
     </p>
 
-    <H2 id="engine">The engine is the only App runtime</H2>
+    <H2 id="releases">How signed releases work</H2>
     <p>
-      Every App on the host, including the administration App and the backup coordinator, runs on{' '}
-      <a href="/docs/engine">Ajo Engine</a>. Node runs development, build tools and JavaScript tests on the
-      developer’s machine and the builder; it is not installed on the host as an App runtime. An App image contains
-      the engine binary and a sealed artifact, and runs as UID and GID 1000.
+      Every release publishes <code>image.raw.bz2</code>, a standalone admin app image, a compatibility manifest, and
+      checksums signed with <code>ssh-keygen -Y</code>. Before downloading or booting anything,{' '}
+      <code>kit host create</code> verifies that signature against the release key pinned inside{' '}
+      <code>ajo-kit-server</code>.
+    </p>
+    <p>
+      First boot is fail-closed: if any critical setup step fails, the host keeps access closed and{' '}
+      <code>kit host create</code> stops rather than handing you a half-configured machine. Later on,{' '}
+      <code>pnpm kit host update</code> updates the admin app from newer releases (see{' '}
+      <a href="/docs/server/deploy#hosts">Update or delete a host</a>).
     </p>
 
-    <H2 id="packages">Packages</H2>
+    <H2 id="packages">Workspace packages</H2>
     <p>
-      Only the deployment plugin is published to npm. The administration App ships in each release, and the other
-      workspace packages are private parts of the host and its administration App.
+      You only install <code>ajo-kit-server</code> from npm. The admin app ships pre-installed inside every HostImage
+      release, and the remaining helper packages are internal to the host.
     </p>
     <Table
-      head={['Package', 'Distribution', 'Responsibility']}
+      head={['Package', 'Where you get it', 'Role']}
       rows={[
-        [<code>ajo-kit-server</code>, 'npm, 0.3.1', <>The <code>kit host</code> and <code>kit deploy</code> commands, token transport and SSH helper.</>],
-        [<code>admin</code>, 'Each release, inside the HostImage and on its own', 'The host administration UI and its server handlers.'],
-        [<code>admin-host</code>, 'Private', 'The admin’s access to engine capabilities, with a development adapter.'],
-        [<code>backup</code>, 'Private', 'SQLite capture, encryption, remote verification and restore tooling.'],
+        [<code>ajo-kit-server</code>, 'npm (0.3.1)', <>Adds <code>kit host</code> and <code>kit deploy</code> commands to your project.</>],
+        [<code>admin</code>, 'Bundled in each HostImage release', 'The browser administration UI and its server handlers.'],
+        [<code>admin-host</code>, 'Internal', 'Connects the admin app to host capabilities and local dev fixtures.'],
+        [<code>backup</code>, 'Internal', 'SQLite snapshot capture, encryption, verification, and restore tools.'],
       ]}
     />
 
-    <H2 id="releases">Releases</H2>
+    <H2 id="status">Honest limits today</H2>
     <p>
-      You do not build a host yourself. <code>kit host create</code> makes one from the latest release, on this machine
-      with QEMU or on DigitalOcean, and <code>kit deploy</code> ships Apps to it; <a href="/docs/start/deploy">Deploy
-      your first App</a> walks through both. Each release holds the HostImage as <code>image.raw.bz2</code>, the
-      administration App on its own, a manifest and one checksum file, signed with <code>ssh-keygen -Y</code>. Before
-      it uses anything, <code>kit host create</code> verifies that signature against the release key the plugin pins,
-      and from then on downloads only that release’s versioned files. <code>kit host update</code> installs a newer
-      administration App from a later release; <a href="/docs/server/deploy#hosts">Update or delete a host</a>{' '}
-      describes it.
-    </p>
-    <p>
-      If a required first-boot step fails, the host keeps access closed, and <code>kit host create</code> never gets
-      past waiting for it. Do not bypass the access gate.
-    </p>
-
-    <H2 id="status">Status and release limits</H2>
-    <p>
-      You can create a host from a signed release, deploy Apps to it and back up their data, but there is no automated
-      host replacement. DigitalOcean is the only cloud provider today.
+      Ajo Server is experimental and designed for a single host operated by a trusted owner. You can create a host,
+      deploy apps with automatic HTTPS, and take backups today, while several portability features are next in line:
     </p>
     <Table
-      head={['Area', 'Where it stands']}
+      head={['Area', 'Current status']}
       rows={[
-        ['Token deployment for external developers', 'Partial. It works, but is not yet proven outside the maintainer’s environments.'],
-        ['Backup and recovery', 'Partial. You can archive App data on the host and restore it, or upload encrypted snapshots; the backup coordinator has no supported packaging yet, and recovery from a lost host is unproven.'],
-        ['Host provisioning', 'Partial. kit host create makes a local host or a DigitalOcean Droplet from a verified release; you create the DNS records.'],
-        ['Host updates', 'Partial. kit host update installs a newer administration App; a newer HostImage needs a new host.'],
-        ['Safe host replacement', 'Planned. You cannot yet replace a host safely.'],
-        ['Unattended operation', 'Partial. TLS renewal is automatic but unproven on a long-lived host.'],
-        ['Development platforms', 'Linux only. Deploying needs Linux x64, and a local host Linux x86_64 with KVM; macOS and Windows are not supported, and WSL is not verified.'],
+        ['Cloud providers', 'DigitalOcean and local QEMU hosts today. Hetzner support and cross-provider moves are planned next.'],
+        ['Host replacement', 'Planned. Upgrading to a newer HostImage currently means creating a new host rather than migrating in place.'],
+        ['Admin updates', 'Working. pnpm kit host update upgrades the admin app on an existing host.'],
+        ['Backups & recovery', 'Partial. Local archives and encrypted uploads work, but the backup coordinator is not packaged yet and full-host loss recovery is still unproven.'],
+        ['Token deploys & long-term TLS', 'Partial. Both work in tests and maintainer hosts, though long-lived unattended renewal and external CI setups need more mileage.'],
+        ['Dev machine OS', 'Linux only. Deploying requires Linux x64; local QEMU hosts require Linux x86_64 with KVM. macOS, Windows, and WSL are unsupported.'],
       ]}
     />
-    <Note kind="caution" title="Before relying on an App’s data">
+    <Note kind="caution" title="Before storing important data">
       <p>
-        A local archive does not protect against host loss, and a successful remote upload does not prove that a
-        restore works. Choose a backup destination and rehearse a restore into a separate directory before the data
-        matters. <a href="/docs/server/host#backups">The host</a> describes each backup layer.
+        Local archives live on the same machine as your apps, and uploading an encrypted backup does not by itself
+        prove a restore works. Pick an off-host backup destination and rehearse restoring into a clean directory before
+        relying on production data. See <a href="/docs/server/host#backups">The host</a> for details on each backup
+        layer.
       </p>
     </Note>
 
     <Cards items={[
-      ['/docs/start/deploy', 'Deploy your first App', 'Create a host and deploy an App to it over HTTPS.'],
-      ['/docs/server/deploy', 'Deploy an App', 'Targets, tokens, recovery, and updating or deleting a host.'],
-      ['/docs/server/host', 'The host', 'Domains, secrets, backups and the privilege model.'],
-      ['/docs/engine', 'Ajo Engine', 'The runtime every App on the host uses.'],
+      ['/docs/start/deploy', 'Deploy your first App', 'Step-by-step walkthrough from empty folder to live HTTPS.'],
+      ['/docs/server/deploy', 'Deploy an App', 'Branch targets, CI tokens, rollbacks, and host updates.'],
+      ['/docs/server/host', 'The host', 'Custom domains, secrets, backups, and security boundaries.'],
+      ['/docs/engine', 'Ajo Engine', 'The tiny runtime powering every app on the host.'],
     ]} />
   </>
 )

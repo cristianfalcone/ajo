@@ -3,17 +3,15 @@ import { Cards, Code, H2, H3, Source, Table } from '../../ui'
 export default () => (
   <>
     <p>
-      Pages and actions serve the browser. When another program needs the same data, such as a script, a mobile
-      client or a webhook, a route’s <code>handler.ts</code> can also answer plain HTTP methods under{' '}
-      <code>/api</code>. This page covers those handlers, the response and request helpers, middleware in{' '}
-      <code>wares.ts</code>, and the startup hook the engine runs before it accepts requests.
+      Need a clean JSON API for scripts, mobile clients, or webhooks alongside your web pages? Export a{' '}
+      <code>default</code> object of HTTP methods from any <code>handler.ts</code> and Kit automatically mounts it
+      under <code>/api</code>, sharing the exact same route folders, middleware, and error handling as your pages.
     </p>
 
-    <H2 id="handlers">Method handlers</H2>
+    <H2 id="handlers">Define /api endpoints</H2>
     <p>
-      The <code>default</code> export of a <code>handler.ts</code> maps HTTP methods to functions. Kit mounts them at{' '}
-      <code>/api/</code> followed by the route’s URL pattern, so this file answers <code>GET</code> and{' '}
-      <code>POST</code> on <code>/api/notes</code>, next to the <code>/notes</code> page it may also serve.
+      A <code>default</code> export in <code>src/notes/handler.ts</code> serves <code>/api/notes</code> right beside
+      your <code>/notes</code> page (and can live in the same file as your loaders and actions):
     </p>
     <Code lang="ts" title="src/notes/handler.ts" code={`import type { Request, Response } from 'ajo-kit'
 import { emit, send } from 'ajo-kit/server'
@@ -49,16 +47,14 @@ export default {
     send(res, 201, note)
   },
 }`} />
-    <p>
-      Dynamic segments become parameters, and route groups stay out of the URL, exactly as they do for pages.
-    </p>
+    <p>Dynamic segments and route groups follow the exact same folder rules as pages:</p>
     <Table
       head={['File', 'Endpoint']}
       rows={[
         [<code>src/notes/handler.ts</code>, <code>/api/notes</code>],
-        [<code>src/notes/[id]/handler.ts</code>, <><code>/api/notes/:id</code> with <code>req.params.id</code></>],
+        [<code>src/notes/[id]/handler.ts</code>, <><code>/api/notes/:id</code> (<code>req.params.id</code>)</>],
         [<code>src/(app)/tokens/handler.ts</code>, <code>/api/tokens</code>],
-        [<code>src/files/[...]/handler.ts</code>, <><code>/api/files/*</code> with <code>req.params['*']</code></>],
+        [<code>src/files/[...]/handler.ts</code>, <><code>/api/files/*</code> (<code>req.params['*']</code>)</>],
       ]}
     />
     <Code lang="ts" title="src/notes/[id]/handler.ts" code={`import { Missing, type Request, type Response } from 'ajo-kit'
@@ -80,94 +76,69 @@ export default {
     send(res, 200, { deleted: id })
   },
 }`} />
-    <p>A few rules keep these handlers predictable:</p>
+    <p>Key rules for method handlers:</p>
     <ul>
-      <li>
-        The supported keys are <code>get</code>, <code>post</code>, <code>put</code>, <code>patch</code>,{' '}
-        <code>delete</code>, <code>options</code> and <code>head</code>. A <code>get</code> handler also answers{' '}
-        <code>HEAD</code> requests; the body is dropped.
-      </li>
-      <li>
-        A method handler owns its response. Kit ignores the return value, so every path must write a response,
-        normally with <code>send()</code>, or throw.
-      </li>
-      <li>
-        The named <code>head()</code> export of a handler is the document head loader. The HTTP <code>HEAD</code>{' '}
-        method is the <code>head</code> key of the default export. They do not interact.
-      </li>
-      <li>
-        One <code>handler.ts</code> can hold <a href="/docs/kit/loaders">loaders</a>,{' '}
-        <a href="/docs/kit/actions">actions</a> and a default export side by side.
-      </li>
+      <li><strong>Supported methods:</strong> <code>get</code>, <code>post</code>, <code>put</code>, <code>patch</code>, <code>delete</code>, <code>options</code>, and <code>head</code> (a <code>get</code> handler also serves <code>HEAD</code> automatically without a body).</li>
+      <li><strong>Always send or throw:</strong> Kit ignores return values in API handlers, so finish every branch with <code>send()</code> or throw an error.</li>
+      <li><strong>No collision with page head():</strong> the named <code>head()</code> loader and the <code>default.head</code> HTTP handler are completely separate.</li>
+      <li><strong>Live broadcasts:</strong> call <code>emit()</code> from <code>ajo-kit/server</code> after writes so open browser pages refresh automatically (<a href="/docs/kit/live">Live updates</a>).</li>
     </ul>
-    <p>
-      API writes broadcast with the server-level <code>emit()</code>, which revalidates live pages that track the topic
-      but never adds anything to a response. <a href="/docs/kit/live">Live updates</a> explains the difference from{' '}
-      <code>action.emit()</code>.
-    </p>
 
-    <H2 id="send">Writing a response</H2>
+    <H2 id="send">Responding cleanly with send()</H2>
     <p>
-      <code>send(res, code = 200, data = '', headers = {'{}'})</code> from <code>ajo-kit/server</code> applies the
-      headers you pass, serializes <code>data</code> and ends the response. The host writes <code>Content-Length</code>.
+      <code>send(res, code = 200, data = '', headers = {'{}'})</code> from <code>ajo-kit/server</code> serializes your
+      data, sets <code>Content-Type</code> and <code>Content-Length</code>, and ends the response:
     </p>
     <Table
-      head={['data', 'Body', 'Default Content-Type']}
+      head={['data', 'Response body', 'Default Content-Type']}
       rows={[
         ['Object or array', <code>JSON.stringify(data)</code>, <code>application/json; charset=utf-8</code>],
-        [<code>Uint8Array</code>, 'The bytes as given', <code>application/octet-stream</code>],
-        ['Any other truthy value', <code>String(data)</code>, <code>text/plain</code>],
-        ['Empty', 'The status text, such as “Not Found”, or the code itself', <code>text/plain</code>],
+        [<code>Uint8Array</code>, 'Raw bytes', <code>application/octet-stream</code>],
+        ['String or other value', <code>String(data)</code>, <code>text/plain</code>],
+        ['Empty', 'HTTP status text (e.g. “Not Found”)', <code>text/plain</code>],
       ]}
     />
-    <p>
-      A <code>Content-Type</code> that is already set, or passed in <code>headers</code>, wins over the default:
-    </p>
     <Code lang="ts" code={`send(res, 200, csv, { 'Content-Type': 'text/csv; charset=utf-8' })`} />
 
-    <H2 id="request">The request</H2>
+    <H2 id="request">Request parsing</H2>
     <p>
-      Handlers receive the same host-neutral request as loaders and actions, under <code>kit dev</code> and on the
-      engine; <a href="/docs/kit/loaders#request">Loaders</a> lists its fields. A JSON body, or one without a{' '}
-      <code>Content-Type</code>, is parsed into <code>req.body</code> with the same size limit as for{' '}
-      <a href="/docs/kit/actions#body">actions</a>. Any other body is left unparsed: read it with{' '}
-      <code>req.read(limit)</code>, which fails with <code>413</code> past <code>limit</code> bytes.
+      API handlers receive the same <code>Request</code> object as loaders (<a href="/docs/kit/loaders#request">Loaders</a>).
+      JSON bodies (or bodies without a <code>Content-Type</code>) parse into <code>req.body</code> under the same size
+      limit as <a href="/docs/kit/actions#body">actions</a>. For binary uploads, webhooks, or custom content types,
+      read the raw bytes with <code>req.read(limit)</code> (which fails with <code>413</code> if exceeded).
     </p>
 
-    <H2 id="helpers">Request helpers</H2>
-    <p>These helpers come from <code>ajo-kit</code> and work in loaders, actions, middleware and API handlers.</p>
+    <H2 id="helpers">Handy request helpers</H2>
+    <p>All of these import from <code>ajo-kit</code> and work in loaders, actions, middleware, and API handlers:</p>
     <Table
-      head={['Export', 'Behavior']}
+      head={['Helper', 'What it returns']}
       rows={[
-        [<code>ajax(req)</code>, <>True when the <code>Accept</code> header includes <code>application/json</code>.</>],
+        [<code>ajax(req)</code>, <>True when <code>Accept</code> includes <code>application/json</code>.</>],
         [<code>api(req)</code>, <>True when the path starts with <code>/api/</code>.</>],
-        [<code>ip(req)</code>, <>The client address from the connection. With <code>TRUST_PROXY=1</code> or <code>true</code>, the last <code>X-Forwarded-For</code> entry instead, the one your proxy appended, when it is a valid address. Loopback becomes <code>localhost</code>; an unavailable address is <code>unknown</code>.</>],
-        [<code>origin(req)</code>, <>The canonical application origin: <code>APP_URL</code>’s origin when set. Without it, development uses the <code>Host</code> header, and production fails closed for non-local hosts. <code>X-Forwarded-Proto</code> counts only with <code>TRUST_PROXY</code>, and only its last entry. Use it for links that leave the request, such as email.</>],
-        [<code>requestOrigin(req)</code>, <>The origin of this exact request, after checking its <code>Host</code> against the canonical origin or the host’s managed origin list. A host outside that list fails with <code>421</code>. Use it when a form or redirect must stay on the address the visitor used.</>],
-        [<code>locale</code>, <>The fixed server rendering locale, <code>'en-US'</code>.</>],
-        [<code>date(iso, options?)</code>, <>Formats an ISO timestamp in that locale, by default as <code>Sep 25, 2026</code>.</>],
+        [<code>ip(req)</code>, <>Client IP address (with <code>TRUST_PROXY=1</code> or <code>true</code>, reads the last valid <code>X-Forwarded-For</code> entry). Normalizes loopback to <code>localhost</code> and missing addresses to <code>unknown</code>.</>],
+        [<code>origin(req)</code>, <>Canonical app origin from <code>APP_URL</code> (falls back to <code>Host</code> in dev; fails closed in production if unset; respects last <code>X-Forwarded-Proto</code> only with <code>TRUST_PROXY</code>). Use for links sent outside the app, like email.</>],
+        [<code>requestOrigin(req)</code>, <>Origin of the current request after validating <code>Host</code> against <code>APP_URL</code> or the host’s managed origins list (unknown hosts fail with <code>421</code>). Use for same-origin redirects and CSRF checks.</>],
+        [<code>locale</code>, <>Fixed server rendering locale: <code>'en-US'</code>.</>],
+        [<code>date(iso, options?)</code>, <>Formats an ISO timestamp in that locale (default: <code>Sep 25, 2026</code>).</>],
       ]}
     />
     <p>
-      Adding origins does not redirect requests or share cookies, sessions or passkeys between them. Managed origins are
-      covered in <a href="/docs/server/host#origins">The host</a>.
+      Multiple custom domains stay isolated (cookies, sessions, and passkeys never cross origins); see{' '}
+      <a href="/docs/server/host#origins">The host</a>.
     </p>
 
-    <H2 id="errors">Errors</H2>
+    <H2 id="errors">API errors as clean JSON</H2>
     <p>
-      Throw the same error classes as in loaders; <a href="/docs/kit/loaders#errors">Loaders</a> lists them and what
-      reaches the client in production.
-      Under <code>/api/</code> an error becomes a JSON body such as <code>{'{ "message": "Note not found", "status": 404 }'}</code>,
-      plus <code>fields</code> for <code>Invalid</code>. Page requests render the error route instead, or return{' '}
-      <code>{'{ "error": … }'}</code> when the client asked for route data. An unmatched <code>/api/</code> path
-      answers <code>404</code> in the same JSON shape.
+      Throw the same error classes as in <a href="/docs/kit/loaders#errors">Loaders</a>. Under <code>/api/</code>,
+      errors (including unmatched paths) automatically return JSON like{' '}
+      <code>{'{ "message": "Note not found", "status": 404 }'}</code>, plus <code>fields</code> for{' '}
+      <code>Invalid</code>.
     </p>
 
-    <H2 id="middleware">Middleware</H2>
+    <H2 id="middleware">Shared middleware with wares.ts</H2>
     <p>
-      A <code>wares.ts</code> file exports one middleware or an array of them. Kit collects the files of every ancestor
-      directory, outermost first, and runs them in order. This is where authentication and subtree-wide checks belong,
-      because page loads, actions and API handlers under that directory all pass through the same chain.
+      Drop a <code>wares.ts</code> file in any folder to guard every page, action, live stream, and <code>/api</code>{' '}
+      route inside that folder and below. Kit collects them from outermost folder to innermost:
     </p>
     <Code lang="ts" title="src/wares.ts" code={`import type { Middleware } from 'ajo-kit'
 import { wares } from 'ajo-kit-auth'
@@ -182,33 +153,19 @@ const signedIn: Middleware = (req, _res, next) => {
 
 export default signedIn`} />
     <ul>
-      <li>
-        A middleware receives <code>(req, res, next)</code> and may be async. Call <code>next()</code> to continue.
-        Throwing or calling <code>next(error)</code> hands the error to Kit; ending the response stops the chain.
-      </li>
-      <li>
-        Route groups count as directories: <code>src/(app)/wares.ts</code> covers everything inside{' '}
-        <code>(app)</code> without the group appearing in any URL.
-      </li>
-      <li>
-        On a page load, middleware runs before the loaders and before a cached route can be confirmed. On actions and
-        API calls it runs after the body is parsed.
-      </li>
-      <li>
-        Live connections run the route’s middleware again before every update, so a revoked session stops receiving
-        data. See <a href="/docs/kit/live#stream">the live stream</a>.
-      </li>
+      <li><strong>Signature:</strong> <code>(req, res, next)</code> (sync or async). Call <code>next()</code> to continue, throw or call <code>next(err)</code> to fail, or end <code>res</code> to stop early.</li>
+      <li><strong>Route groups work too:</strong> <code>src/(app)/wares.ts</code> protects everything in <code>(app)</code> without touching URLs.</li>
+      <li><strong>Always enforced:</strong> runs before loaders, before cached <code>304</code> checks, after body parsing on actions/API calls, and before every live SSE update (<a href="/docs/kit/live#stream">the live stream</a>).</li>
     </ul>
     <p>
-      The authentication package provides ready-made guards such as <code>protect()</code> and <code>guest()</code>;
-      prefer them to hand-written checks. <a href="/docs/packages/auth">Authentication</a> describes them, including
-      bearer tokens for <code>/api/*</code> and CSRF protection for cookie requests.
+      Prefer ready-made guards like <code>protect()</code> and <code>guest()</code> from{' '}
+      <a href="/docs/packages/auth">ajo-kit-auth</a> over hand-rolling auth checks.
     </p>
 
-    <H2 id="bootstrap">The bootstrap hook</H2>
+    <H2 id="bootstrap">Production startup hook: bootstrap</H2>
     <p>
-      The root <code>src/wares.ts</code> may also export <code>bootstrap</code>, a function the engine awaits once at
-      startup. Use it for idempotent setup that needs the migrated database.
+      Export an optional <code>bootstrap</code> function from root <code>src/wares.ts</code> for idempotent startup
+      work that needs the migrated database (such as seeding default roles or a welcome record in production):
     </p>
     <Code lang="ts" title="src/wares.ts" code={`import type { Bootstrap, Middleware } from 'ajo-kit'
 import type { Database } from './database'
@@ -220,30 +177,18 @@ export const bootstrap: Bootstrap<Database> = async ({ db }) => {
 
 export default [] satisfies Middleware[]`} />
     <Code lang="ts" code={`type Bootstrap<Database = any> = (context: { db: Kysely<Database> }) => Promise<void>`} />
-    <H3 id="bootstrap-order">When it runs</H3>
+    <H3 id="bootstrap-order">Rules for bootstrap</H3>
     <ul>
-      <li>
-        The engine validates its environment, runs the artifact’s compiled migrations, awaits <code>bootstrap</code>,
-        then creates the request handler and opens the listener.
-      </li>
-      <li>
-        It runs on every start, so it must be safe to repeat. A rejection is fatal: the engine closes the database and
-        does not start.
-      </li>
-      <li>
-        It is an engine-only hook. <code>kit dev</code> does not call it; use <a href="/docs/kit/database#migrations">migrations</a>{' '}
-        and <a href="/docs/kit/database#seeds">seeds</a> for local data.
-      </li>
-      <li>
-        Exporting <code>bootstrap</code> marks the build as needing a data root, like importing the database module does.
-      </li>
+      <li><strong>Order:</strong> Ajo Engine validates env vars, runs compiled migrations, awaits <code>bootstrap</code>, and only then starts accepting HTTP requests.</li>
+      <li><strong>Must be idempotent:</strong> runs on every startup; if it throws, the engine closes SQLite and refuses to start.</li>
+      <li><strong>Engine only:</strong> <code>kit dev</code> does not run <code>bootstrap</code>; use <a href="/docs/kit/database#migrations">migrations</a> and <a href="/docs/kit/database#seeds">seeds</a> locally. Exporting it marks the build as requiring a data root.</li>
     </ul>
 
     <Cards items={[
-      ['/docs/kit/actions', 'Actions', 'Handle browser writes with route actions and validation.'],
-      ['/docs/kit/live', 'Live updates', 'Track topics and emit them after writes.'],
-      ['/docs/kit/database', 'Database', 'Queries, migrations and data on disk.'],
-      ['/docs/packages/auth', 'Authentication', 'Sessions, tokens, CSRF and guards.'],
+      ['/docs/kit/actions', 'Actions', 'Handle browser form writes with validation and live updates.'],
+      ['/docs/kit/live', 'Live updates', 'Push fresh route data to open tabs automatically.'],
+      ['/docs/kit/database', 'Database', 'SQLite queries, migrations, and production storage.'],
+      ['/docs/packages/auth', 'Authentication', 'Sessions, bearer tokens, CSRF, and route guards.'],
     ]} />
     <Source href="https://github.com/cristianfalcone/ajo/blob/main/packages/ajo-kit/README.md" />
   </>

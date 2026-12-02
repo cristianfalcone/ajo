@@ -3,30 +3,32 @@ import { Cards, Code, H2, Note, Source, Table } from '../../ui'
 export default () => (
   <>
     <p>
-      A <code>handler.ts</code> next to a page or layout holds its server code. Kit keeps these modules out of the browser
-      bundle, so a loader can query the database, read secrets and check permissions. Whatever it returns becomes the
-      {' '}<code>data</code> argument of the matching component, on the first request and on every navigation after it.
+      Every route folder can have a <code>handler.ts</code> right next to its <code>page.tsx</code> or{' '}
+      <code>layout.tsx</code>. That file runs strictly on the server (never bundled for the browser), so you can query
+      SQLite, check permissions, and read secrets directly, then hand clean JSON straight to your component’s{' '}
+      <code>data</code> arg.
     </p>
 
-    <H2 id="exports">Loader exports</H2>
+    <H2 id="exports">The three loader exports</H2>
     <Table
-      head={['Export', 'Runs for', 'Returns']}
+      head={['Export', 'When it runs', 'Returns']}
       rows={[
-        [<code>layout(req, parent)</code>, <>Every page in or below this directory, when the directory has a <code>layout.tsx</code></>, <>The layout’s <code>data</code></>],
-        [<code>page(req, parent)</code>, <>The page in this directory</>, <>The page’s <code>data</code></>],
-        [<code>head(req, parent)</code>, 'Its own level, after all loaders have finished', <>A <a href="#head"><code>Head</code></a> object</>],
+        [<code>layout(req, parent)</code>, <>Every page in or below this folder (when a <code>layout.tsx</code> exists here).</>, <>The layout’s <code>data</code>.</>],
+        [<code>page(req, parent)</code>, 'When this folder’s page is rendered.', <>The page’s <code>data</code>.</>],
+        [<code>head(req, parent)</code>, 'After loaders finish, to build the page title and meta tags.', <>A <a href="#head"><code>Head</code></a> object.</>],
       ]}
     />
     <p>
-      Each may be synchronous or <code>async</code>. The same file can also export <a href="/docs/kit/actions">actions</a> and
-      {' '}<a href="/docs/kit/api">API methods</a>. Take a notebook application where each note lives in a notebook:
+      All three can be sync or <code>async</code>, and can live alongside <a href="/docs/kit/actions">actions</a> and{' '}
+      <a href="/docs/kit/api">API methods</a> in the same file. Here is a notebook layout and note page working
+      together:
     </p>
     <Code lang="text" code={`src/
   layout.tsx
   handler.ts              layout() and head() for every page
   notebooks/[book]/
     layout.tsx
-    handler.ts            layout(): the notebook
+    handler.ts            layout(): loads the notebook
     [id]/
       page.tsx            /notebooks/:book/:id
       handler.ts          page() and head() for one note`} />
@@ -84,51 +86,45 @@ export default ({ data }: PageArgs<Data>) => !data ? null : (
   </article>
 )`} />
 
-    <H2 id="levels">One data object per level</H2>
+    <H2 id="levels">Each component gets its own slice of data</H2>
     <p>
-      Route data is an array ordered from the outermost layout to the page, and each component receives its own entry.
-      For <code>/notebooks/work/42</code>:
+      For <code>/notebooks/work/42</code>, Kit keeps each level’s data neatly separated so layouts and pages never step
+      on each other’s keys:
     </p>
     <Table
       head={['Component', 'Receives as data']}
       rows={[
-        [<code>src/layout.tsx</code>, <>The result of <code>layout()</code> in <code>src/handler.ts</code></>],
+        [<code>src/layout.tsx</code>, <>Result of <code>layout()</code> in <code>src/handler.ts</code></>],
         [<code>src/notebooks/[book]/layout.tsx</code>, <code>{'{ notebook }'}</code>],
         [<code>src/notebooks/[book]/[id]/page.tsx</code>, <code>{'{ note }'}</code>],
       ]}
     />
     <p>
-      Only directories with a <code>layout.tsx</code> take a place in the array; a <code>layout()</code> export in a
-      directory without one never runs. A level with a component but no loader receives <code>{'{}'}</code>.
+      A <code>layout()</code> export only runs when that folder actually has a <code>layout.tsx</code>. Levels with no
+      loader simply receive <code>{'{}'}</code>.
     </p>
 
-    <H2 id="parent">Ancestor data with parent()</H2>
+    <H2 id="parent">Avoid duplicate queries with parent()</H2>
     <p>
-      <code>parent()</code> returns a promise of the merged data of every layout above the loader. The objects are merged
-      shallowly from the outside in, so a deeper layout’s key replaces an outer key with the same name. In a
-      {' '}<code>layout()</code> loader it covers the layouts above that one; in <code>page()</code> it covers all of them. If
-      one of those loaders failed, <code>parent()</code> rejects with its error.
-    </p>
-    <p>
-      Use it where it removes a real duplicate read. Above, the notebook layout has already looked up and checked the
-      notebook, so the page reuses its <code>id</code> instead of querying again. Reading through <code>parent()</code>{' '}
-      sends nothing extra to the browser; each level returns only what its own component needs.
+      Calling <code>await parent()</code> returns a shallow merge of every ancestor layout’s data (deeper layouts win on
+      matching keys). In the example above, the note loader reuses <code>notebook.id</code> that the layout already
+      looked up and verified, without querying twice or sending duplicate JSON to the browser. If an ancestor loader
+      threw an error, <code>parent()</code> rejects with that same error.
     </p>
 
-    <H2 id="order">When loaders run</H2>
-    <p>For each route request Kit:</p>
+    <H2 id="order">Execution order</H2>
     <ol>
-      <li>runs the middleware from every <code>wares.ts</code> on the path, outermost first;</li>
-      <li>starts every layout loader at once. A loader that awaits <code>parent()</code> waits for the layouts above it; one that doesn’t runs independently;</li>
-      <li>runs the page loader once all layout loaders have resolved, so its <code>parent()</code> resolves right away;</li>
-      <li>runs every <code>head()</code> in parallel and merges the results.</li>
+      <li>Every <code>wares.ts</code> along the path runs first, outermost to innermost.</li>
+      <li>All layout loaders start in parallel (any loader calling <code>await parent()</code> waits for layouts above it).</li>
+      <li>Once layouts finish, <code>page()</code> runs.</li>
+      <li>All <code>head()</code> functions run in parallel and merge.</li>
     </ol>
     <p>
-      The first loader that throws ends the request with its error. Because the page loader waits for the layouts, a slow
-      layout loader delays every page below it; keep layout loaders to data that is truly shared.
+      The first loader to throw ends the request immediately. Keep layout loaders lightweight, because every page under
+      a layout waits for it.
     </p>
 
-    <H2 id="head">Document head</H2>
+    <H2 id="head">Setting page titles and meta tags with head()</H2>
     <Code lang="ts" code={`type Head = {
   title?: string
   meta?: (
@@ -137,21 +133,11 @@ export default ({ data }: PageArgs<Data>) => !data ? null : (
   )[]
   link?: { rel: string; href: string; [key: string]: string | undefined }[]
 }`} />
-    <p>Kit merges the heads of every layout, outermost first, and then the page:</p>
-    <ul>
-      <li>the last non-empty <code>title</code> wins;</li>
-      <li>
-        <code>meta</code> entries are keyed by <code>name</code> or <code>property</code>, and <code>link</code> entries
-        by <code>rel</code>. A later entry with the same key replaces the earlier one in place, so a head holds one link
-        per <code>rel</code> value;
-      </li>
-      <li>entries with new keys accumulate.</li>
-    </ul>
     <p>
-      In <code>head()</code>, <code>parent()</code> returns the data that the same level’s loader produced: the
-      {' '}<code>layout()</code> result for a layout’s head, the <code>page()</code> result for the page’s head. A title can
-      reuse what the loader already read, as the note’s head does above. A directory with both a layout and a page runs
-      its <code>head()</code> once, as the page’s.
+      Kit merges <code>head()</code> from outermost layout down to the page: the deepest non-empty <code>title</code>{' '}
+      wins, <code>meta</code> replaces by <code>name</code>/<code>property</code>, <code>link</code> replaces by{' '}
+      <code>rel</code>, and new keys accumulate. Inside <code>head()</code>, <code>await parent()</code> gives you that
+      same level’s loader data (a folder with both a layout and page runs its <code>head()</code> once, for the page).
     </p>
     <Code lang="ts" title="src/handler.ts" code={`import type { Head, Request } from 'ajo-kit'
 
@@ -167,16 +153,15 @@ export function head(): Head {
   }
 }`} />
     <p>
-      For a note, the merged head has the note’s title and description and keeps the icon. On the server, Kit renders it,
-      escaped, between two comments at the <code>ssr:head</code> slot. Client navigation replaces only the tags between
-      those comments, so a tag the new route doesn’t name is removed, and tags written in <code>index.html</code> around
-      the slot, such as the viewport, stylesheets or a fallback title, are never touched.
+      On the server, Kit injects these escaped tags at the <code>ssr:head</code> slot in <code>index.html</code>. On
+      client navigation, Kit swaps only the tags inside that slot, leaving static tags like your viewport and
+      stylesheets untouched.
     </p>
 
-    <H2 id="errors">Throwing errors</H2>
+    <H2 id="errors">Throwing HTTP errors</H2>
     <p>
-      Throw from a loader, <code>head()</code>, an action, middleware or an API handler to stop and answer with a
-      status:
+      Throw any of these classes from <code>ajo-kit</code> in a loader, <code>head()</code>, action, middleware, or API
+      handler to stop immediately with the right HTTP status:
     </p>
     <Table
       head={['Class', 'Status', 'Default message']}
@@ -189,81 +174,76 @@ export function head(): Head {
       ]}
     />
     <p>
-      All are exported from <code>ajo-kit</code> and extend <code>Failure</code>. Kit converts anything else: an error
-      with a numeric <code>status</code> or <code>statusCode</code> between 400 and 599 keeps it, and everything else
-      becomes a 500 that the server logs. The route then renders with <code>error</code>{' '}
-      instead of <code>data</code>, as described in <a href="/docs/kit/routing#errors">Routing</a>; under{' '}
-      <code>/api/</code> the error becomes a <a href="/docs/kit/api#errors">JSON body</a>.
+      Any other thrown error with a numeric 400 to 599 <code>status</code>/<code>statusCode</code> keeps its status;
+      everything else becomes a <code>500</code> logged on the server. Pages render with <code>error</code> (see{' '}
+      <a href="/docs/kit/routing#errors">Routing</a>); <code>/api/</code> routes return JSON (see{' '}
+      <a href="/docs/kit/api#errors">API routes</a>).
     </p>
-    <Note kind="caution" title="What reaches the client">
+    <Note kind="caution" title="Keep 4xx error messages safe for users">
       <p>
-        Messages below 500 reach the browser as written, so write them for people and never put secrets or internal
-        details in them. In production, messages of 500 and above are replaced with “Internal Server Error” in the
-        server render, in JSON responses and in the page state alike. The development server adds the stack trace.
+        Messages on 4xx errors go straight to the browser, so write them for humans and never include secrets or stack
+        details. In production, all 500+ messages become “Internal Server Error” automatically (dev mode includes stack
+        traces).
       </p>
     </Note>
     <p>
-      Loaders do not redirect. A redirect decided before the loaders belongs in middleware: the guards in
-      {' '}<a href="/docs/packages/auth">ajo-kit-auth</a> answer a document request with a <code>302</code> and a navigation
-      request with a <code>{'{ redirect }'}</code> body, which the client follows. See
-      {' '}<a href="/docs/kit/api">API routes and middleware</a>.
+      Need to redirect before loaders run (for example, sending logged-out users to <code>/login</code>)? Put redirects
+      in <a href="/docs/kit/api#middleware">middleware</a> using guards from{' '}
+      <a href="/docs/packages/auth">ajo-kit-auth</a>.
     </p>
 
-    <H2 id="request">The request</H2>
-    <p>Loaders, actions and middleware receive the same <code>Request</code> object, typed by <code>ajo-kit</code>.</p>
+    <H2 id="request">What is on the Request object</H2>
+    <p>Loaders, actions, API handlers, and middleware all receive the exact same <code>Request</code> type:</p>
     <Table
       head={['Field', 'Contents']}
       rows={[
-        [<code>method</code>, 'The HTTP method, upper-case.'],
-        [<code>path</code>, 'The path, without query string or fragment.'],
+        [<code>method</code>, 'Upper-case HTTP method (GET, POST, etc.).'],
+        [<code>path</code>, 'URL path without query string or fragment.'],
         [<code>originalUrl</code>, 'The request target, with its query string.'],
-        [<code>params</code>, 'Decoded route parameters, as strings.'],
-        [<code>query</code>, 'The parsed query string. A repeated key becomes an array of strings.'],
-        [<code>headers</code>, 'Request headers, with lower-case names.'],
-        [<code>body</code>, <>In actions and API handlers, the parsed JSON body; in actions also the fields of a form posted without JavaScript. <code>{'{}'}</code> when there is none. <a href="/docs/kit/actions#body">Actions</a> describes how it is read.</>],
-        [<code>read(limit)</code>, <>Reads the raw body as bytes and fails with <code>413</code> past <code>limit</code> bytes.</>],
-        [<code>remoteAddress</code>, <>The peer address. <code>ip(req)</code> resolves the client address, trusting forwarded headers only when <code>TRUST_PROXY</code> is set.</>],
-        [<><code>user</code>, <code>session</code>, <code>token</code></>, <>Set by authentication middleware such as <a href="/docs/packages/auth">ajo-kit-auth</a>.</>],
-        [<code>scope</code>, <>An optional route-cache partition set by middleware; see <a href="/docs/kit/live">Live updates</a>.</>],
-        [<code>track(topic)</code>, <>Records the live topics this route reads. Defined only while route loaders run, so call it as <code>req.track?.('notes')</code>.</>],
+        [<code>params</code>, 'Decoded route parameters as strings.'],
+        [<code>query</code>, 'Parsed query string (repeated keys become string arrays).'],
+        [<code>headers</code>, 'Request headers with lower-case keys.'],
+        [<code>body</code>, <>Parsed JSON body (or form fields in actions); <code>{'{}'}</code> if empty. See <a href="/docs/kit/actions#body">Actions</a>.</>],
+        [<code>read(limit)</code>, <>Reads raw request bytes; fails with <code>413</code> if larger than <code>limit</code>.</>],
+        [<code>remoteAddress</code>, <>Peer IP address. Use <code>ip(req)</code> to respect <code>TRUST_PROXY</code>.</>],
+        [<><code>user</code>, <code>session</code>, <code>token</code></>, <>Populated by auth middleware such as <a href="/docs/packages/auth">ajo-kit-auth</a>.</>],
+        [<code>scope</code>, <>Optional cache partition set by middleware; see <a href="/docs/kit/live">Live updates</a>.</>],
+        [<code>track(topic)</code>, <>Marks live topics read by this route. Call as <code>req.track?.('notes')</code> (present only inside loaders).</>],
       ]}
     />
-    <p>Other fields on the type are for Kit’s own use.</p>
 
-    <H2 id="payloads">How data reaches the page</H2>
-    <p>The same loaders serve two kinds of request.</p>
+    <H2 id="payloads">How data travels to the browser (and why revisits are fast)</H2>
     <p>
-      A <strong>document request</strong>, such as a first visit or a reload, runs middleware and loaders, renders the route
-      on the server and fills the slots of <code>index.html</code>: the merged head, the route state in a JSON script tag,
-      and the markup. The client continues from that state without requesting the route again.
+      Your loaders power both full HTML loads and fast client navigations automatically:
     </p>
-    <p>
-      A <strong>navigation request</strong> comes from the client router. It fetches the same URL with
-      {' '}<code>Accept: application/json</code> and receives an object with the route’s <code>data</code> array,
-      its merged <code>head</code>, a <code>hash</code>, the tracked <code>topics</code> with their <code>versions</code>,
-      and the cache <code>scope</code>.
-    </p>
-    <p>
-      The <code>hash</code> is a digest of the route’s head and data. The client keeps recently visited routes in a small
-      in-memory cache (50 entries, for five minutes) and sends the hash back in an <code>X-Have</code> header when it
-      returns to one. If the loaders produce the same payload, the server answers <code>304 Not Modified</code> without a
-      body. When the route tracks topics and none has changed since, the server can answer <code>304</code> without running
-      the loaders at all; middleware still runs first. Route responses carry <code>Cache-Control: no-store</code> and
-      {' '}<code>Vary: Accept, Cookie</code>. <a href="/docs/kit/live">Live updates</a> covers topics, versions and the cache
-      scope.
-    </p>
-    <Note kind="caution" title="Return plain JSON">
+    <ul>
+      <li>
+        <strong>First visit or reload:</strong> Kit runs loaders on the server, renders HTML into <code>index.html</code>,
+        and embeds the JSON payload so the browser resumes without fetching again.
+      </li>
+      <li>
+        <strong>Client navigation:</strong> Kit fetches the same URL with <code>Accept: application/json</code> and
+        receives <code>data</code>, <code>head</code>, a content <code>hash</code>, tracked <code>topics</code> /{' '}
+        <code>versions</code>, and the cache <code>scope</code>.
+      </li>
+      <li>
+        <strong>Smart 304s:</strong> the browser caches up to 50 recent routes (5 minutes) in memory and sends{' '}
+        <code>X-Have</code> on revisit. If nothing changed, the server returns <code>304 Not Modified</code> (and when
+        tracked topics have not changed, skips running loaders altogether after middleware). Route payloads always send{' '}
+        <code>Cache-Control: no-store</code> and <code>Vary: Accept, Cookie</code>.
+      </li>
+    </ul>
+    <Note kind="caution" title="Return plain JSON values">
       <p>
-        The state embedded in the first document, navigation, action and live responses all carry loader data as JSON.
-        Return strings, numbers, booleans, arrays and plain objects: a <code>Date</code>, for example, arrives as its ISO
-        string everywhere.
+        Loader data always travels as JSON, so return strings, numbers, booleans, arrays, and plain objects. A{' '}
+        <code>Date</code> object, for example, arrives in the browser as an ISO string.
       </p>
     </Note>
 
     <Cards items={[
-      ['/docs/kit/actions', 'Actions', 'Handle writes and validate input.'],
-      ['/docs/kit/live', 'Live updates', 'Track topics and refresh routes when data changes.'],
-      ['/docs/kit/database', 'Database', 'Query SQLite through Kysely.'],
+      ['/docs/kit/actions', 'Actions', 'Handle form writes, Valibot validation, and live emits.'],
+      ['/docs/kit/live', 'Live updates', 'Keep open tabs in sync with req.track() and action.emit().'],
+      ['/docs/kit/database', 'Database', 'Query SQLite cleanly with typed Kysely queries.'],
     ]} />
 
     <Source href="https://github.com/cristianfalcone/ajo/blob/main/packages/ajo-kit/README.md" />

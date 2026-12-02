@@ -3,147 +3,120 @@ import { Cards, Code, H2, Note, Source, Steps } from '../../ui'
 export default () => (
   <>
     <p>
-      <code>ajo-kit-server</code> adds <code>kit host</code> and <code>kit deploy</code> to a Kit application.{' '}
-      <a href="/docs/start/deploy">Deploy your first App</a> walks from an empty directory to a live App; this page
-      covers what comes after it: adding the plugin to an App of your own, the image it builds, branch targets,
-      deploying with a token, recovery, and updating or deleting a host. The package README on npm holds every code,
-      result field and credential file.
+      Already shipped the starter with <a href="/docs/start/deploy">Deploy your first App</a>? This page covers
+      everything that comes next: wiring <code>ajo-kit-server</code> into an existing app, how Git branches pick
+      production/staging/previews, CI token deploys, automatic rollback, and updating or deleting hosts.
     </p>
 
-    <H2 id="install">Add it to an App</H2>
+    <H2 id="install">Add deploy commands to any Kit app</H2>
     <p>
-      The starter already lists the plugin. In another App, install it as a development dependency, add the engine pair
-      as described in <a href="/docs/engine/run#install">Seal and run</a>, and name the host in{' '}
-      <code>package.json</code>, which <code>kit host create</code> also does when it runs in the App:
+      Install <code>ajo-kit-server</code> as a dev dependency, add the engine pair (<a href="/docs/engine/run#install">Seal
+      and run</a>), and point <code>package.json#kit.host</code> at your host (or let <code>kit host create</code>{' '}
+      write it for you):
     </p>
     <Code lang="sh" code={`pnpm add -D ajo-kit-server`} />
     <Code lang="json" title="package.json" code={`{ "name": "blog", "kit": { "host": "apps.example.com" } }`} />
     <p>
-      The App’s name is <code>package.json#name</code> without its npm scope. No other configuration is needed: Kit
-      discovers the plugin among the installed packages. The plugin’s own{' '}
-      <a href="/docs/kit/build#plugins">engine metadata</a> adds the <code>/ajo/origin</code> root to the App’s
-      descriptor and declares the optional <code>AJO_ORIGINS_FILE</code> variable, so the build includes Kit’s reader
-      for the origins manifest the host mounts there; <a href="/docs/server/host#origins">Origins and CSRF</a>{' '}
-      describes it.
+      Your app’s deployed name comes from <code>package.json#name</code> (without any npm scope). Kit discovers the
+      plugin automatically and merges its <a href="/docs/kit/build#plugins">engine metadata</a> (adding the{' '}
+      <code>/ajo/origin</code> root and optional <code>AJO_ORIGINS_FILE</code> so custom domains work cleanly; see{' '}
+      <a href="/docs/server/host#origins">Origins and CSRF</a>).
     </p>
 
-    <H2 id="image">The App image</H2>
+    <H2 id="targets">Git branches pick the target</H2>
     <p>
-      <code>kit deploy</code> runs <code>kit build</code>, which seals the App into <code>dist/ajo</code>, and then
-      writes the image itself, with no Podman or Containerfile. It is a <code>FROM scratch</code> image of one layer
-      with the engine at <code>/bin/ajo-engine</code>, its ISC license and third-party notices
-      under <code>/usr/share/licenses/ajo-engine</code>, the artifact at <code>/app</code>, an empty directory for each
-      filesystem root the artifact declares, and, when the App declares network access, a CA store for outbound TLS.
-      It runs as <code>USER 1000:1000</code>, and the same input gives the same bytes.
+      You never pass environment flags by hand. <code>pnpm kit deploy</code> reads your current Git branch and prints
+      the destination before building:
     </p>
     <ul>
-      <li>
-        The App listens on <code>0.0.0.0:8080</code>, which Kit’s defaults already do, and answers <code>GET /</code>{' '}
-        to be considered ready.
-      </li>
-      <li>The host imports one <code>linux/amd64</code> image of at most 128 MiB.</li>
-      <li>
-        The container’s root filesystem is read-only; persistent writes belong under <code>/ajo/data</code>, the App’s
-        own data directory.
-      </li>
-      <li>
-        The host sets <code>APP_URL</code> to the App’s generated address and generates <code>APP_SECRET</code>. When
-        the host lacks a name the App requires, the deploy stops with <code>env_missing</code> before anything is
-        replaced; set it in the App’s <a href="/docs/server/host#secrets">Secrets</a>, also before the first deploy.
-      </li>
+      <li><strong><code>main</code>, <code>master</code>, or <code>production</code>:</strong> deploys production at <code>{'https://<app>.<host>'}</code>.</li>
+      <li><strong><code>staging</code>:</strong> deploys staging at <code>{'https://staging.<app>.<host>'}</code>.</li>
+      <li><strong>Any other branch:</strong> deploys a private preview that answers <code>403</code> until you share its rotated preview link from the admin panel.</li>
+      <li><strong>Reserved &amp; detached:</strong> detached HEAD is refused, and the bare host name always serves the admin app.</li>
     </ul>
 
-    <H2 id="targets">Targets</H2>
+    <H2 id="image">Inside the App container image</H2>
     <p>
-      The Git branch chooses the target, and the command prints it before anything is built: <code>main</code>,{' '}
-      <code>master</code> or <code>production</code> deploy the production App at <code>{'https://<app>.<host>'}</code>,{' '}
-      <code>staging</code> deploys <code>{'staging.<app>'}</code>, and any other branch a private preview. A detached
-      HEAD is refused. A preview answers 403 without its access link, which the host operator gives out and each
-      deployment rotates. The host’s own name always serves the administration App.
+      <code>pnpm kit deploy</code> builds and seals <code>dist/ajo</code> and packs a deterministic, single-layer{' '}
+      <code>FROM scratch</code> OCI image directly in Node (zero Podman or Containerfile needed locally). Inside it
+      places <code>/bin/ajo-engine</code>, its licenses under <code>/usr/share/licenses/ajo-engine</code>, your
+      artifact at <code>/app</code>, empty folders for declared filesystem roots, and a CA bundle whenever your app
+      declares outbound network access.
     </p>
+    <ul>
+      <li><strong>Strict container contract:</strong> <code>linux/amd64</code>, max 128 MiB, runs as <code>USER 1000:1000</code> on a read-only root filesystem (persistent writes belong under <code>/ajo/data</code>).</li>
+      <li><strong>Health check &amp; env:</strong> the app listens on <code>0.0.0.0:8080</code> (Kit’s default) and answers <code>GET /</code>. The host provides <code>APP_URL</code> and generates <code>APP_SECRET</code>; if any custom required variable is missing, deploy stops early with <code>env_missing</code> so you can add it in <a href="/docs/server/host#secrets">Secrets</a> first.</li>
+    </ul>
 
-    <H2 id="token">Deploy with a token</H2>
+    <H2 id="token">Deploy from CI or a teammate’s machine with a token</H2>
     <p>
-      <code>kit host create</code> records the host’s SSH access, so the machine that created the host deploys over SSH.
-      Another machine, such as a teammate’s or a CI runner, deploys with an App token instead:
+      The machine that ran <code>kit host create</code> deploys over its pinned SSH key (connecting as{' '}
+      <code>ajo-ops</code>; any host key change stops immediately with <code>host_key_untrusted</code>). For CI runners
+      or teammates, mint a scoped deploy token instead:
     </p>
     <Steps>
       <li>
         <p>
-          In the administration App, open Profile, then Tokens, and create a token for the App. It names one App base
-          name, which covers its production, staging and preview targets, holds only <code>apps:deploy</code> and
-          expires after 90 days. The value appears only once.
+          Open <strong>Profile</strong> and then <strong>Tokens</strong> in the admin app and create a token for your
+          app’s base name. It covers production, staging, and previews, carries only <code>apps:deploy</code>, and
+          expires after 90 days. Copy it right away (it is shown once).
         </p>
       </li>
       <li>
-        <p>Save it as the only line of a private file in the host’s directory, outside the project:</p>
+        <p>Store it in a private file outside your Git repository:</p>
         <Code lang="sh" code={`(umask 077; mkdir -p ~/.config/ajo/hosts/apps.example.com/tokens)
 (umask 077; cat > ~/.config/ajo/hosts/apps.example.com/tokens/blog)`} />
       </li>
       <li>
         <p>
-          Run <code>pnpm kit deploy</code>. With no SSH access recorded for the host, it sends the token over verified
-          HTTPS to the administration App at <code>{'https://<host>'}</code>, and nowhere else.
+          Run <code>pnpm kit deploy</code>. With no SSH key recorded for that host, Kit uploads the image in verified
+          chunks over HTTPS directly to <code>{'https://<host>'}</code>.
         </p>
       </li>
     </Steps>
     <p>
-      The client uploads the image in verified chunks and prints the deployment ID before it submits. Success is
-      reported only after the host confirms it; a version that fails readiness is a failed deployment, even when the
-      rollback that follows succeeds. A token cannot deploy the administration App or an App with privileged host
-      mounts, and it refuses the names <code>admin</code> and <code>host</code>. It never changes the App’s secrets or
-      grants host administration.
+      Deploy tokens stay strictly narrow: a token can never deploy the admin app or an app with privileged host mounts,
+      always refuses the names <code>admin</code> and <code>host</code>, and never reads or modifies secrets.
     </p>
-    <p>If observation is interrupted, resume it from the same App and Git branch, with the same token:</p>
+    <p>If your connection drops while waiting for confirmation, resume checking the same receipt:</p>
     <Code lang="sh" code={`pnpm kit deploy --resume <id>`} />
-    <Note kind="caution" title="Uncertain outcomes stay uncertain">
+    <Note kind="caution" title="Timeouts are unconfirmed, not failed">
       <p>
-        <code>--resume</code> works only with a token. It observes the existing receipt and never builds, uploads or
-        submits again. A timeout means the result is unconfirmed, not failed: keep the
-        ID and ask again later. An intent that never reached the host may need an operator to reconcile it.
+        <code>--resume</code> works only with a token and never rebuilds or re-uploads. If a deploy times out, keep its
+        deployment ID and check again with <code>--resume</code> instead of blindly re-running.
       </p>
     </Note>
-    <p>
-      Over SSH, <code>kit deploy</code> connects as <code>ajo-ops</code> with the recorded identity and trusts only the
-      host key that <code>kit host create</code> checked over HTTPS; an unknown or changed key stops it
-      with <code>host_key_untrusted</code>. The SSH path is the operator’s trusted path: its helper script can also grant
-      the typed host-operations capability meant for the administration App, which <code>kit deploy</code> never does.
-    </p>
 
-    <H2 id="recovery">Replacement and recovery</H2>
+    <H2 id="recovery">Automatic rollback</H2>
     <p>
-      Every arrival gets a named version. If the new version does not answer HTTP, the host attempts to restore the
-      previous image, together with the last environment revision proven to run with it, and still reports the
-      deployment as failed.
+      Every deploy gets a named version. If the new container fails its HTTP readiness check, the host automatically
+      attempts to restore the previous working image and environment revision while still reporting the deploy as
+      failed.
     </p>
     <ul>
-      <li>Rollback restores an image. It never rolls back App data or database migrations.</li>
-      <li>A failed rollback is recorded and needs an operator.</li>
-      <li>After a confirmed rollback, fix the cause and submit a new deployment.</li>
-      <li>SSH and token deployments, lifecycle actions and preview retirement share one deployment lock.</li>
+      <li><strong>Code only:</strong> rollback restores the previous container image, never SQLite data or applied migrations.</li>
+      <li><strong>One change at a time:</strong> SSH and token deploys, lifecycle actions, and preview cleanups share one deployment lock so operations never race.</li>
+      <li><strong>If rollback itself fails:</strong> the host records the incident clearly for the operator to inspect.</li>
     </ul>
 
     <H2 id="hosts">Update or delete a host</H2>
+    <p>Upgrade the admin app on your host whenever a newer compatible HostImage release ships:</p>
     <Code lang="sh" code={`pnpm kit host update`} />
     <p>
-      Run in the App, it installs the latest release’s administration App on the host in <code>kit.host</code>, over
-      the recorded SSH access, when that admin is newer than the installed one and the host provides the contract it
-      requires. It never installs an older admin (it answers <code>admin_is_current</code>) and never replaces the
-      HostImage: when the latest admin needs a newer host, it stops with <code>admin_needs_newer_host</code>, and a host
-      moves to a newer image only by being created again.
+      This installs a newer admin app over SSH (returning <code>admin_is_current</code> if already up to date, or{' '}
+      <code>admin_needs_newer_host</code> if a new HostImage is required).
     </p>
+    <p>To tear down a host completely (local QEMU VM + disk, or DigitalOcean Droplet + SSH key), pass its exact name:</p>
     <Code lang="sh" code={`pnpm kit host delete apps.example.com`} />
     <p>
-      The name is the confirmation. It removes a host that <code>kit host create</code> made, with every App on it and
-      their data: a local host’s QEMU process and disk, or a DigitalOcean host’s Droplet, SSH key and, when{' '}
-      <code>kit host create</code> could not delete it and no host still being created uses it, image. A failure keeps
-      the host’s directory, so running it again finishes the job.
+      This permanently deletes the host and all apps/data on it. If an external cleanup step fails mid-way, the local
+      host folder stays behind so re-running the command finishes cleanup cleanly.
     </p>
 
     <Cards items={[
-      ['/docs/start/deploy', 'Deploy your first App', 'Create a host and deploy the starter to it.'],
-      ['/docs/server/host', 'The host', 'Domains, secrets, backups and privileges after deployment.'],
-      ['/docs/server', 'Ajo Server', 'What the host includes and its current status.'],
+      ['/docs/start/deploy', 'Deploy your first App', 'End-to-end walkthrough from empty directory to live HTTPS.'],
+      ['/docs/server/host', 'The host', 'Custom domains, write-only secrets, backups, and host isolation.'],
+      ['/docs/server', 'Ajo Server', 'What is inside a HostImage and current release status.'],
     ]} />
 
     <Source href="https://www.npmjs.com/package/ajo-kit-server" />

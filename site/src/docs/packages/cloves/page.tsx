@@ -8,29 +8,28 @@ export default () => (
     </figure>
 
     <p>
-      <code>ajo-cloves</code> is a catalog of ready-made cloves: plain functions that attach one behavior to a stateful
-      Ajo component and return a live view of it. Controlled state, dismissal, keyboard movement, timers, media queries
-      and storage each come as a separate function, so a component takes only what it needs. The catalog is also
-      the behavior layer under <a href="/docs/packages/ui">ajo-ui</a>.
+      <code>ajo-cloves</code> is Ajo’s toolbox of ready-made UI behaviors: controlled state, click-outside dismissal,
+      keyboard shortcuts, roving focus, media queries, synced <code>localStorage</code>, and more. Every clove is a
+      tiny, tree-shakeable function that attaches to a stateful component’s <code>this</code> and cleans itself up
+      automatically via <code>host.signal</code>.
     </p>
     <p>
-      Every clove follows the pattern described in <a href="/docs/ajo/cloves">Cloves</a>: it takes the component host,
-      cleans up through <code>host.signal</code>, re-renders through <code>host.next()</code>, and returns an object whose
-      identity never changes. Call cloves before the render loop; there are no call-order rules.
+      This is the exact behavior layer powering <a href="/docs/packages/ui">ajo-ui</a>, and it follows all six{' '}
+      <a href="/docs/ajo/cloves">clove rules</a> with zero hook call-order restrictions.
     </p>
 
     <H2 id="install">Install</H2>
     <Code lang="sh" code={`pnpm add ajo@0.2.0 ajo-cloves@0.2.1`} />
     <p>
-      The package requires <code>ajo ^0.2.0</code>, has a single root entry point, and is side-effect-free, so a bundle
-      keeps only the cloves you import.
+      One root import, side-effect-free, requires <code>ajo ^0.2.0</code>. Your bundle keeps only the functions you
+      import.
     </p>
 
-    <H2 id="compose">Compose two behaviors</H2>
+    <H2 id="compose">See two cloves work together</H2>
     <p>
-      A details button for a note shows the pattern. <code>controlled</code> lets the parent own the open state or leave
-      it to the component; <code>dismiss</code> closes the panel on Escape or on a pointer press outside it. Neither
-      knows anything about the markup.
+      Here is a disclosure panel built in 30 lines: <code>controlled</code> lets a parent optionally own the open
+      state, and <code>dismiss</code> closes the panel on Escape or an outside click. Neither touches your markup or
+      styling:
     </p>
     <Code lang="tsx" title="src/notes/details.tsx" code={`import type { Stateful } from 'ajo'
 import { controlled, dismiss } from 'ajo-cloves'
@@ -59,7 +58,7 @@ const Details: Stateful<Args> = function* (args) {
   })
 
   for (args of this) {
-    open.sync(args.open) // undefined leaves the component in charge
+    open.sync(args.open) // undefined lets the component own its state
 
     yield (
       <>
@@ -79,100 +78,40 @@ const Details: Stateful<Args> = function* (args) {
 
 export default Details`} />
     <p>
-      Options that are functions, such as <code>active</code> and <code>inside</code>, are read when the behavior runs,
-      so they always see the latest state and arguments. Reassigning <code>args</code> in <code>for (args of this)</code>{' '}
-      keeps the <code>onChange</code> closure current too.
+      Notice how options like <code>active</code> and <code>inside</code> are getters: they always read the latest
+      state and refs without stale closures.
     </p>
 
-    <H2 id="catalog">What the catalog holds</H2>
-    <p>
-      Every clove takes the host first and, when it has options, one options object. The package README lists each one
-      with its options and view; they fall into four groups:
-    </p>
+    <H2 id="catalog">What is in the box</H2>
+    <p>The catalog splits into four practical groups (the linked README lists every signature and option):</p>
     <ul>
       <li>
-        <strong>Interaction</strong>: controlled state, dismissal, hover intent, timers, roving focus, typeahead,
-        selection, pointer drags, keyboard shortcuts and screen-reader announcements.
+        <strong>Interaction:</strong> controlled state, dismissal, hover intent, timers, roving focus, typeahead,
+        selection, pointer drags, keyboard shortcuts, and screen-reader announcements.
       </li>
       <li>
-        <strong>Positioning</strong>: <code>indicator</code> writes a marked child’s box to its container as{' '}
-        <code>--indicator-*</code> variables, so a theme can glide an active marker between tabs instead of jumping.
-        This site’s documentation sidebar uses it for the current page.
+        <strong>Positioning:</strong> <code>indicator</code> measures the active child and writes{' '}
+        <code>--indicator-*</code> CSS variables so active highlights glide smoothly (used by this site’s docs sidebar).
       </li>
       <li>
-        <strong>Sensors</strong>: media queries, <code>localStorage</code> that follows other tabs, scrolling, resizing,
-        overflow and document visibility.
+        <strong>Sensors:</strong> media queries, cross-tab <code>localStorage</code>, scroll, resize, overflow, and tab
+        visibility.
       </li>
       <li>
-        <strong>Infrastructure</strong>: small helpers such as <code>browser()</code>, <code>listen()</code> and{' '}
-        <code>frame()</code> for writing cloves of your own.
+        <strong>Authoring helpers:</strong> <code>browser()</code>, <code>listen()</code>, and <code>frame()</code>{' '}
+        for writing your own cloves cleanly.
       </li>
     </ul>
     <p>
-      Cloves with a <code>target</code> option observe an element you hold in a ref. Call <code>sync()</code> in the
-      render loop, after the ref may have changed, and the clove moves its listeners to the new element.
+      For cloves that watch a ref via <code>target</code>, call <code>sync()</code> inside your render loop whenever
+      the element might change so listeners follow the new node.
     </p>
 
-    <H2 id="attr-bags">Attr bags</H2>
+    <H2 id="examples">Two everyday recipes</H2>
+
+    <H3 id="theme">Cross-tab theme toggle</H3>
     <p>
-      When a behavior needs several attributes and handlers on one rendered element, its view exposes an attr bag to
-      spread in JSX. A bag holds HTML attributes such as <code>id</code>, <code>role</code>, <code>tabindex</code>,{' '}
-      <code>aria-*</code> and <code>data-*</code>, plus Ajo <code>set:on*</code> handlers. <code>ajo/html</code> renders the
-      attributes on the server and the client attaches the handlers during hydration. Ajo reapplies a bag when keyed
-      reconciliation reuses an element.
-    </p>
-    <p>
-      <a href="/docs/packages/ui">ajo-ui</a>’s <code>Field</code> works this way: its context carries <code>controlAttrs</code>,{' '}
-      <code>buttonAttrs</code> and <code>groupAttrs</code>, and a custom control inside a <code>Field</code> spreads one
-      of them to get its <code>id</code>, <code>aria-describedby</code> and, when invalid, <code>aria-invalid</code> and{' '}
-      <code>aria-errormessage</code>.
-    </p>
-    <Code lang="tsx" title="src/notes/title-field.tsx" code={`import { Field, FieldContext, FieldError, FieldLabel } from 'ajo-ui/field'
-
-const TitleInput = () => <input name="title" {...FieldContext()?.controlAttrs} />
-
-export default ({ error }: { error?: string }) => (
-  <Field name="title" invalid={Boolean(error)}>
-    <FieldLabel>Title</FieldLabel>
-    <TitleInput />
-    <FieldError>{error}</FieldError>
-  </Field>
-)`} />
-
-    <H2 id="runtime">Runtime behavior</H2>
-    <ul>
-      <li>
-        Work attached to a host stops when <code>host.signal</code> aborts: on unmount, and on a reset that restarts the
-        generator, after which the cloves set up again. APIs that accept a caller signal stop when either signal aborts.
-      </li>
-      <li>
-        State changes run inside <code>host.next()</code>, so they re-render the component and are ignored after it ends.
-        Views such as <code>timer</code> and <code>storage</code> also become inert once their host has ended.
-      </li>
-      <li>
-        Sensors subscribe per host: each view adds its own listener and removes it when its host ends.
-      </li>
-      <li>
-        DOM behavior follows native browser behavior and accessible interaction patterns. Cloves compute movement and
-        state; your component decides where focus goes and what renders.
-      </li>
-    </ul>
-    <Note kind="note" title="During server rendering">
-      <p>
-        Under <code>ajo/html</code> the host has no DOM, and every clove returns a view of the same shape without touching
-        the document. <code>media().matches</code> is <code>false</code>, <code>storage().value</code> is its{' '}
-        <code>fallback</code>, and <code>visibility().visible</code> is <code>true</code>. Listeners from{' '}
-        <code>dismiss</code>, <code>hotkey</code> and <code>listen</code> are not attached. Components can call cloves
-        unconditionally and render the fallback state on the server.
-      </p>
-    </Note>
-
-    <H2 id="examples">More examples</H2>
-
-    <H3 id="theme">A theme toggle</H3>
-    <p>
-      <code>media</code> follows the system preference and <code>storage</code> remembers an explicit choice, in every
-      open tab. The component writes to the document only in a browser.
+      Combine <code>media</code> (system preference) and <code>storage</code> (persisted across open tabs):
     </p>
     <Code lang="tsx" title="src/theme-toggle.tsx" code={`import type { Stateful } from 'ajo'
 import { browser, media, storage } from 'ajo-cloves'
@@ -201,12 +140,10 @@ const ThemeToggle: Stateful = function* () {
 
 export default ThemeToggle`} />
 
-    <H3 id="shortcut">A keyboard shortcut</H3>
+    <H3 id="shortcut">Command palette shortcut (Cmd/Ctrl+K)</H3>
     <p>
-      <code>hotkey</code> listens on the window for one chord: modifiers <code>mod</code>, <code>ctrl</code>,{' '}
-      <code>meta</code>, <code>alt</code> and <code>shift</code> joined with <code>+</code> to one key. <code>mod</code>{' '}
-      matches Ctrl or Meta, but not both at once. A match always calls <code>preventDefault()</code>, and{' '}
-      <code>active</code> can switch the shortcut off.
+      <code>hotkey</code> matches chords joined with <code>+</code> (<code>mod</code> matches Ctrl on Linux/Windows and
+      Meta on macOS), calls <code>preventDefault()</code> on match, and can be paused with <code>active</code>:
     </p>
     <Code lang="tsx" title="src/notes/quick-note.tsx" code={`import type { Stateful } from 'ajo'
 import { hotkey } from 'ajo-cloves'
@@ -227,10 +164,42 @@ const QuickNote: Stateful = function* () {
 
 export default QuickNote`} />
 
+    <H2 id="attr-bags">Spreading attr bags</H2>
+    <p>
+      Some behaviors bundle ARIA attributes and <code>set:on*</code> handlers into an <strong>attr bag</strong> you
+      spread directly onto an element (for example, <code>FieldContext()?.controlAttrs</code> in{' '}
+      <a href="/docs/packages/ui">ajo-ui</a> wires <code>id</code>, <code>aria-describedby</code>, and{' '}
+      <code>aria-invalid</code> automatically):
+    </p>
+    <Code lang="tsx" title="src/notes/title-field.tsx" code={`import { Field, FieldContext, FieldError, FieldLabel } from 'ajo-ui/field'
+
+const TitleInput = () => <input name="title" {...FieldContext()?.controlAttrs} />
+
+export default ({ error }: { error?: string }) => (
+  <Field name="title" invalid={Boolean(error)}>
+    <FieldLabel>Title</FieldLabel>
+    <TitleInput />
+    <FieldError>{error}</FieldError>
+  </Field>
+)`} />
+
+    <H2 id="runtime">Lifecycle and server rendering</H2>
+    <ul>
+      <li><strong>Automatic cleanup:</strong> every listener, timer, and sensor stops when <code>host.signal</code> aborts on unmount or component reset.</li>
+      <li><strong>Safe updates:</strong> mutations flow through <code>host.next()</code> and become harmless no-ops after unmount.</li>
+    </ul>
+    <Note title="Safe to call unconditionally during SSR">
+      <p>
+        Under <code>ajo/html</code>, every clove returns its fallback shape without touching the DOM
+        (<code>media().matches</code> is <code>false</code>, <code>storage().value</code> is its <code>fallback</code>,{' '}
+        <code>visibility().visible</code> is <code>true</code>) and attaches zero listeners.
+      </p>
+    </Note>
+
     <Cards items={[
-      ['/docs/ajo/cloves', 'Cloves', 'The pattern: write your own clove in a few lines.'],
-      ['/docs/packages/ui', 'Unstyled UI', 'Component families built on these behaviors.'],
-      ['/docs/ajo/lifecycle', 'Lifecycle', 'How this.signal and this.next() drive cleanup and updates.'],
+      ['/docs/ajo/cloves', 'Write your own clove', 'The six rules behind every clove in this catalog.'],
+      ['/docs/packages/ui', 'Unstyled UI', 'Accessible component families built on ajo-cloves.'],
+      ['/docs/ajo/lifecycle', 'Lifecycle', 'How this.signal and this.next() power teardown and updates.'],
     ]} />
     <Source href="https://github.com/cristianfalcone/ajo/blob/main/packages/ajo-cloves/README.md" />
   </>

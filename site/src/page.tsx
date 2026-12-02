@@ -21,7 +21,7 @@ export default () => (
           <Lanterns attr:class="demo-lanterns" />
         </div>
         <Code code={lanterns} lang="tsx" title="lanterns.tsx" />
-        <figcaption class="demo-note">This component is the one rendered above, imported from the site’s own source. Its browser runtime, ajo {packages.find(item => item.name === 'ajo')!.version}, is 4.3 KB minified.</figcaption>
+        <figcaption class="demo-note">This live demo is imported directly from the site’s own source. Its browser runtime, ajo {packages.find(item => item.name === 'ajo')!.version}, is 4.2 KB minified (1.7 KB with Brotli).</figcaption>
       </figure>
     </Chapter>
     <Chapter tech={kit}>
@@ -39,19 +39,19 @@ export default () => (
     <Chapter tech={engine}>
       <ol class="pipeline">
         <li>
-          <span class="pipeline-step">kit build</span>
+          <span class="pipeline-step">pnpm kit build</span>
           <span class="pipeline-out">.ajo/compiler.json</span>
-          <p>A closed server graph, the client assets and the App’s declared authority.</p>
+          <p>Bundles your app, checks imports, and lists the exact permissions it needs.</p>
         </li>
         <li>
           <span class="pipeline-step">ajo-engine-compiler</span>
           <span class="pipeline-out">dist/ajo/manifest.json</span>
-          <p>One bytecode chunk per module, each with its SHA-256, plus the exact engine pin.</p>
+          <p>Compiles every module into verified bytecode and seals it with SHA-256 hashes.</p>
         </li>
         <li>
           <span class="pipeline-step">ajo-engine dist/ajo</span>
-          <span class="pipeline-out">HTTP, SSE, SQLite</span>
-          <p>Every file, hash, capability and root is checked before the entry module runs.</p>
+          <span class="pipeline-out">~6 to 10 MB RAM</span>
+          <p>Checks every file and hash on startup, then serves HTTP, live updates, and SQLite.</p>
         </li>
       </ol>
     </Chapter>
@@ -69,12 +69,12 @@ const Hero = () => (
     <Seaside />
     <div class="wrap hero-grid">
       <div class="hero-copy">
-        <p class="eyebrow">Once upon a component</p>
+        <p class="eyebrow">Your own web stack</p>
         <h1 id="hero-title" tabIndex={-1}>Small pieces, <em class="gilt gilt-sheen">a whole application.</em></h1>
-        <p class="lead">Ajo is a UI library built on JavaScript generators, and a small platform around it: Kit for routes and data, Engine to run sealed applications, and Server to host them on a machine you control.</p>
+        <p class="lead">Build UI with plain JavaScript generators instead of hooks. Add Kit for routes, SQLite, and live updates. Ship dozens of tiny apps to a cheap server you actually own.</p>
         <div class="actions">
-          <a class="button button-gold" href="/docs/start">Begin the story</a>
-          <Install command="pnpm add ajo" />
+          <a class="button button-gold" href="/docs/start">Build your first app</a>
+          <Install command="pnpm create ajo notes" />
         </div>
       </div>
     </div>
@@ -151,7 +151,7 @@ const Ecosystem = () => (
         <div>
           <p class="eyebrow">Ajo means garlic</p>
           <h2 id="ecosystem-title">A bulb is made of <em class="gilt">cloves.</em></h2>
-          <p>Every piece is its own package on npm. Take only the ones your application needs.</p>
+          <p>Use Ajo alone for a single widget, or snap the whole stack together. Every layer is its own small package on npm.</p>
         </div>
       </div>
       <ul class="packages">
@@ -174,7 +174,7 @@ const Shore = () => (
     <Art name="path" class="art shore-art" alt="A sandy path through the dunes toward a distant lighthouse." />
     <div class="wrap shore-copy">
       <h2 id="shore-title">Every story begins <em class="gilt">at the shore.</em></h2>
-      <p>Start with a single page, then follow the path as far as your application needs to go.</p>
+      <p>Spin up a working app in under a minute, then go as far as you need: UI, SQLite, live updates, or a host of your own.</p>
       <div class="actions">
         <a class="button button-gold" href="/docs/start">Read the quick start</a>
         <a class="button button-ghost" href="/docs">Browse the documentation</a>
