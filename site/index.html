@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f5efe6">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#11100e">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <script>
+    document.documentElement.classList.add('js')
+    try {
+      const mode = localStorage.getItem('theme')
+      if (mode === 'light' || mode === 'dark') document.documentElement.classList.add(mode)
+    } catch {}
+  </script>
+  <!-- ssr:head -->
+</head>
+<body>
+  <!-- ssr:data -->
+  <div id="root"><!-- ssr:root --></div>
+  <script src="/src/client" type="module"></script>
+</body>
+</html>

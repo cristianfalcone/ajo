@@ -1,0 +1,14 @@
+node_modules/
+.ajo/
+dist/
+.tmp/
+.env
+.env.*
+!.env.example
+__pycache__/
+.tarballs/
+AGENTS.md
+CLAUDE.md
+ai
+.agents
+.claude

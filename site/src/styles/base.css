@@ -1,0 +1,209 @@
+@import '@fontsource-variable/fraunces/standard.css';
+@import '@fontsource-variable/fraunces/standard-italic.css';
+@import '@fontsource-variable/dm-sans/index.css';
+@import '@fontsource-variable/jetbrains-mono/index.css';
+
+/* Playa owns the materials (palette, gold, plate, frost, carpet, type, radius, ease) and the scheme contract. */
+@import 'ajo-ui-playa/tokens.css';
+
+/* Registered so light-dark() resolves once on :root; the wall keeps the page theme even inside dark-scheme regions. */
+@property --wall-1 { syntax: '<color>'; inherits: true; initial-value: #4d5a7c; }
+@property --wall-2 { syntax: '<color>'; inherits: true; initial-value: #36445f; }
+@property --wall-3 { syntax: '<color>'; inherits: true; initial-value: #27324b; }
+@property --wall-4 { syntax: '<color>'; inherits: true; initial-value: #1a2234; }
+@property --on-wall { syntax: '<color>'; inherits: true; initial-value: #f3eadf; }
+@property --on-wall-2 { syntax: '<color>'; inherits: true; initial-value: #c3c9da; }
+
+/*
+ * The storybook on top of Playa's materials. The page, its panels and its
+ * words wear Playa's suits (ivory by day, a warm-neutral near-black at
+ * night); the night's slate blue belongs to the scenery: the sky, the sea,
+ * the paintings and the carpet under the footer.
+ */
+:root {
+  /* The mark: satin gold on the dark theme, navy ink on the light theme. */
+  --mark-1: light-dark(#34466c, #f7eedc);
+  --mark-2: light-dark(#1f2a44, #dcc69f);
+  --mark-3: light-dark(#141b2c, #a98f66);
+  --mark-4: light-dark(#2c3b5e, #efe1c3);
+
+  /*
+   * The sky over the sea: the lit slate wall at night, a pale sunlit sky by
+   * day, brightest toward the moon or the sun. Words on it are ivory at night
+   * and ink by day. When the theme turns, the sky takes a moment to follow.
+   */
+  --wall-1: light-dark(#f3eee3, #4d5a7c);
+  --wall-2: light-dark(#d2dbeb, #36445f);
+  --wall-3: light-dark(#b7c5df, #27324b);
+  --wall-4: light-dark(#9eb0d3, #1a2234);
+  --wall: radial-gradient(130% 110% at 88% -10%, var(--wall-1) 0%, var(--wall-2) 32%, var(--wall-3) 64%, var(--wall-4) 100%);
+  --on-wall: light-dark(#1b2335, #f3eadf);
+  --on-wall-2: light-dark(#3a4766, #c3c9da);
+  --turn: 2.2s cubic-bezier(0.45, 0, 0.55, 1);
+  transition: --wall-1 var(--turn), --wall-2 var(--turn), --wall-3 var(--turn), --wall-4 var(--turn), --on-wall var(--turn), --on-wall-2 var(--turn);
+
+  --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' seed='9' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.5 0 0 0 0 0.55 0 0 0 0 0.7 0 0 0 0.35 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23g)'/%3E%3C/svg%3E");
+
+  /* Panels are one step rounder than controls, Playa's lg radius. */
+  --radius-lg: calc(var(--radius) + 0.25rem);
+  --gutter: clamp(20px, 5vw, 64px);
+  --measure: 1240px;
+}
+
+/* The sea is painted at night for the dark theme and by day for the light one. */
+:root.dark [data-hour='day'], :root.light [data-hour='night'] { display: none; }
+@media (prefers-color-scheme: dark) { :root:not(.light) [data-hour='day'] { display: none; } }
+@media (prefers-color-scheme: light) { :root:not(.dark) [data-hour='night'] { display: none; } }
+
+*, *::before, *::after { box-sizing: border-box; }
+
+@media (prefers-reduced-motion: reduce) { :root { transition: none; } }
+
+html {
+  background: var(--background);
+  scroll-behavior: smooth;
+  scroll-padding-top: 96px;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: var(--background);
+  color: var(--foreground);
+  font: 400 16px/1.65 var(--font-body);
+  font-optical-sizing: auto;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+h1, h2, h3, h4, p, figure, blockquote, ol, ul, dl, dd, pre { margin: 0; }
+ol, ul { padding: 0; }
+img, svg, video { display: block; max-width: 100%; }
+img { height: auto; }
+a { color: inherit; text-decoration: none; }
+button, input { font: inherit; color: inherit; }
+button { cursor: pointer; background: none; border: 0; padding: 0; }
+
+h1, h2, h3, h4 {
+  font-family: var(--font-display);
+  font-weight: 360;
+  font-variation-settings: 'opsz' 48;
+  line-height: 1.08;
+  letter-spacing: -0.012em;
+  text-wrap: balance;
+}
+
+em, i { font-style: italic; }
+p { text-wrap: pretty; }
+
+::selection { background: color-mix(in oklab, var(--gold-4) 55%, transparent); color: var(--foreground); }
+
+:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 3px;
+  border-radius: 6px;
+}
+[tabindex='-1']:focus { outline: none; }
+
+.wrap {
+  width: 100%;
+  max-width: calc(var(--measure) + 2 * var(--gutter));
+  margin-inline: auto;
+  padding-inline: var(--gutter);
+}
+
+.eyebrow {
+  font: 500 0.7rem/1.4 var(--font-body);
+  letter-spacing: 0.26em;
+  text-transform: uppercase;
+  color: var(--faint-foreground);
+}
+
+/* Real gold on text: a metal gradient with a brushed sheen, clipped to glyphs. */
+.gilt {
+  background-image: var(--brush), var(--gilt);
+  background-size: 600px 300px, 220% 100%;
+  background-position: 0 0, 0% 50%;
+  background-blend-mode: soft-light, normal;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+}
+
+.gilt-sheen { animation: sheen 9s var(--ease) infinite alternate; }
+
+@keyframes sheen {
+  from { background-position: 0 0, 0% 50%; }
+  to { background-position: 0 0, 100% 50%; }
+}
+
+.button {
+  --lift: 0px;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.7em;
+  min-height: 46px;
+  padding: 0 1.35em;
+  border-radius: 999px;
+  font: 500 0.92rem/1 var(--font-body);
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  transition: transform 300ms var(--ease), box-shadow 300ms var(--ease), background-position 900ms var(--ease);
+  transform: translateY(var(--lift));
+}
+
+.button-gold {
+  color: var(--primary-foreground);
+  background-image: var(--brush), var(--gilt-plate);
+  background-size: 600px 300px, 100% 180%;
+  background-position: 0 0, 50% 0%;
+  background-blend-mode: soft-light, normal;
+  box-shadow: var(--gilt-plate-edge), var(--gilt-plate-shadow);
+}
+
+.button-gold:hover { --lift: -1px; background-position: 0 0, 50% 100%; }
+
+.button-ghost {
+  color: inherit;
+  box-shadow: inset 0 0 0 1px currentColor;
+  opacity: 0.92;
+}
+
+.button-ghost:hover { --lift: -1px; opacity: 1; }
+
+
+.visually-hidden {
+  position: absolute !important;
+  width: 1px; height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.skip-link {
+  position: fixed;
+  top: 12px;
+  left: 12px;
+  z-index: 100;
+  padding: 10px 16px;
+  border-radius: 999px;
+  background: var(--foreground);
+  color: var(--background);
+  transform: translateY(-160%);
+  transition: transform 200ms var(--ease);
+}
+.skip-link:focus { transform: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

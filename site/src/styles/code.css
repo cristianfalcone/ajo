@@ -1,0 +1,124 @@
+/* Code rests on Playa's carpet: navy by day, the deepest neutral at night. Tokens inside it resolve dark. */
+
+.code {
+  position: relative;
+  margin: 0;
+  min-width: 0;
+  border-radius: var(--radius-lg);
+  color-scheme: dark;
+  background: var(--navy);
+  color: var(--foreground);
+  box-shadow: inset 0 0 0 1px var(--border);
+  overflow: hidden;
+}
+
+.code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 10px 0 20px;
+  font: 500 0.74rem/1.4 var(--font-body);
+  letter-spacing: 0.02em;
+  color: var(--muted-foreground);
+}
+
+.code-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.code-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 999px;
+  color: var(--muted-foreground);
+  font-size: 0.72rem;
+  transition: color 200ms var(--ease), background-color 200ms var(--ease);
+}
+.code-copy:hover { color: var(--gold-text); background: color-mix(in oklab, var(--foreground) 7%, transparent); }
+.code-copy .icon { width: 14px; height: 14px; }
+
+.code pre {
+  margin: 0;
+  padding: 14px 20px 20px;
+  overflow: auto;
+  font: 400 0.84rem/1.72 var(--font-data);
+  font-variant-ligatures: none;
+  tab-size: 2;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+.code pre:focus-visible { outline-offset: -4px; }
+.code code { font: inherit; }
+
+.tok-k { color: #d9bf8c; }
+.tok-s { color: #a9c1dd; }
+.tok-c { color: #8a93aa; font-style: italic; }
+.tok-n { color: #e8b98a; }
+.tok-t { color: #efd9ab; }
+.tok-f { color: #c9d3ea; }
+.tok-a { color: #b4bfd8; }
+.tok-g { color: #e6c98f; }
+.tok-v { color: #e8b98a; }
+.tok-o { color: #b4bfd8; }
+
+/* Inline code in prose. */
+:not(pre) > code {
+  font: 400 0.88em/1 var(--font-data);
+  padding: 0.16em 0.4em;
+  border-radius: 6px;
+  background: color-mix(in oklab, var(--foreground) 7%, transparent);
+  color: var(--foreground);
+  white-space: nowrap;
+}
+
+/* On a phone a long snippet wraps anywhere rather than widen the page. */
+@media (max-width: 640px) {
+  :not(pre) > code { white-space: normal; overflow-wrap: anywhere; }
+}
+
+/* Tabs from ajo-ui, styled as brass tabs above the code. */
+.code-tabs [role='tablist'] {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 10px;
+  overflow-x: auto;
+}
+
+.code-tabs [role='tab'] {
+  padding: 7px 14px;
+  border-radius: 999px;
+  font: 500 0.8rem/1.2 var(--font-data);
+  color: var(--muted-foreground);
+  transition: color 200ms var(--ease), background-color 200ms var(--ease);
+}
+.code-tabs [role='tab']:hover { color: var(--foreground); }
+.code-tabs [role='tab'][aria-selected='true'] {
+  color: var(--primary-foreground);
+  background-image: var(--brush), var(--gilt-plate);
+  background-size: 600px 300px, 100% 100%;
+  background-blend-mode: soft-light, normal;
+  box-shadow: var(--gilt-plate-edge);
+}
+.code-tabs [role='tabpanel']:focus-visible { outline-offset: 4px; }
+
+/* The install plate. */
+.install {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 46px;
+  padding: 0 16px 0 18px;
+  border-radius: 999px;
+  font: 400 0.86rem/1 var(--font-data);
+  color: inherit;
+  background: color-mix(in oklab, currentColor 8%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, currentColor 18%, transparent);
+  transition: background-color 200ms var(--ease);
+}
+.install:hover { background: color-mix(in oklab, currentColor 13%, transparent); }
+.install code { font: inherit; padding: 0; background: none; color: inherit; }
+.install-prompt { opacity: 0.55; }
+.install .icon { width: 15px; height: 15px; opacity: 0.75; }

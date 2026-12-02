@@ -1,0 +1,529 @@
+/* Hero: the sky over the sea (a lit slate wall at night) with a gilded dune rising across it. */
+
+/*
+ * The hero is exactly one screen tall, whatever the screen: the dune rests on
+ * the bottom edge and everything above it scales with the viewport's height.
+ * Content that needs more room (a narrow phone) simply makes it taller.
+ */
+.hero, .tech-hero {
+  --dune: clamp(96px, 21vh, 250px);
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  min-height: max(100svh, 560px);
+  color: var(--on-wall);
+  background: var(--grain), var(--wall);
+  padding-top: 72px;
+}
+
+.hero { min-height: max(calc(100svh + var(--shore)), 560px); --shore: 40px; }
+
+:is(.hero-grid, .tech-hero-grid) {
+  position: relative;
+  z-index: 2;
+  flex: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+  gap: 40px;
+  /* the dune is low on the left, under the words, and rises to the right */
+  padding-block: clamp(12px, 3vh, 48px) calc(var(--dune) * 0.62 + 2vh);
+}
+
+.tech-hero-grid { grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr); }
+
+.hero-copy { max-width: 700px; }
+:is(.hero, .tech-hero) .eyebrow { color: var(--on-wall-2); opacity: 0.8; }
+
+.hero h1 {
+  margin: clamp(10px, 2.4vh, 22px) 0 clamp(14px, 2.8vh, 26px);
+  font-size: clamp(2.6rem, min(5.6vw, 8.4vh), 5.1rem);
+  font-weight: 340;
+  font-variation-settings: 'opsz' 60;
+  line-height: 1;
+  letter-spacing: -0.025em;
+}
+.hero h1 em { display: inline-block; padding-bottom: 0.08em; }
+
+.lead { font-size: clamp(1.06rem, 1.5vw, 1.22rem); line-height: 1.6; max-width: 560px; }
+:is(.hero, .tech-hero) .lead { color: var(--on-wall-2); font-size: clamp(1rem, min(1.5vw, 2.2vh), 1.22rem); }
+:is(.hero, .tech-hero) .actions { margin-top: clamp(18px, 3.8vh, 34px); }
+
+/*
+ * The night by the sea. Each painted piece is placed in percentages of the
+ * hero, and pieces that stand in the water put their own waterline on the
+ * water: `--w` is where the waterline is within the piece, from its top.
+ */
+.seaside { position: absolute; inset: 0; z-index: 1; pointer-events: none; --horizon: 57%; }
+/* with JavaScript, the scene fades in once its paintings are decoded; without it, it is simply there */
+.seaside > div { transition: opacity 1.2s var(--ease); }
+.js .seaside > div:not([data-shown]) { opacity: 0; }
+.seaside-far, .seaside-near { position: absolute; inset: 0; }
+.seaside-near { z-index: 2; }
+.seaside canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.seaside img { position: absolute; display: block; width: auto; max-width: none; }
+
+.seaside .hero-sea { left: 0; top: var(--horizon); width: 100%; height: calc(100% - var(--horizon)); }
+/*
+ * The moon and the sun stand over their own path of light, painted at 72% of
+ * the sea, behind the water. When the theme turns, one sets and the other
+ * rises, each on an arc: across and then down as it sets, up and then across
+ * as it rises. Only a turn animates them; a page opens with the sky at rest.
+ * Where the sea is far below the words (a phone), they fade into the sky instead.
+ */
+.seaside :is(.hero-moon, .hero-sun) { --x: 72%; --y: 7%; --low: var(--horizon); --fade: 1; left: var(--x); top: var(--y); height: 12%; translate: -50% 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .seaside .seaside-far[data-turn] :is(.hero-moon, .hero-sun) { display: block; }
+  .seaside-far[data-turn='day'] .hero-moon,
+  .seaside-far[data-turn='night'] .hero-sun { animation: set-x 1.4s cubic-bezier(0.2, 0.6, 0.4, 1) both, set-y 1.4s cubic-bezier(0.6, 0, 0.8, 0.5) both; }
+  .seaside-far[data-turn='day'] .hero-sun,
+  .seaside-far[data-turn='night'] .hero-moon { animation: rise-x 2s 0.6s cubic-bezier(0.6, 0, 0.8, 0.5) both, rise-y 2s 0.6s cubic-bezier(0.2, 0.6, 0.4, 1) both; }
+}
+@keyframes set-x { to { left: calc(var(--x) + 8%); } }
+@keyframes set-y { to { top: var(--low); opacity: var(--fade); } }
+@keyframes rise-x { from { left: calc(var(--x) - 8%); } }
+@keyframes rise-y { from { top: var(--low); opacity: var(--fade); } }
+.hero-headland { --h: 27%; --w: 0.864; right: -1vw; height: var(--h); top: calc(var(--horizon) - var(--h) * var(--w)); }
+.hero-pier { --h: min(34%, 40vw); --w: 0.767; right: 9vw; height: var(--h); top: calc(var(--horizon) + 11% - var(--h) * var(--w)); }
+.hero-bottle { --h: 12%; --w: 0.718; left: 46vw; height: var(--h); top: calc(80% - var(--h) * var(--w)); }
+/*
+ * The kite flies in the open space left of the text, its knot at 45% of that
+ * space; the code draws its string up from the dune. (The knot is at 0.4766 of
+ * the painting's height from its left edge; the kite spans about 0.27 of it.)
+ */
+.hero-kite {
+  --zone: max(var(--gutter), (100vw - var(--measure)) / 2);
+  --kh: min(34vh, var(--zone) * 2.9);
+  height: var(--kh);
+  top: 6%;
+  left: calc(var(--zone) * 0.45 - var(--kh) * 0.4766);
+}
+/* the dune keeps its painted proportions; narrow screens see a wider stretch of it, its higher end */
+.seaside .hero-dune { --dw: 100vw; left: 0; bottom: 0; width: var(--dw); height: max(calc(var(--dw) / 3), 22vh); }
+.hero-grass-left { left: -2vw; bottom: 0; height: 40%; }
+.hero-grass-right { right: -3vw; bottom: 0; height: 31%; }
+
+@keyframes drift {
+  from { transform: translate(0, 0) rotate(-1deg); }
+  to { transform: translate(6px, -14px) rotate(1.2deg); }
+}
+
+.stars { position: absolute; inset: 0; z-index: 1; pointer-events: none; transition: opacity 1.2s var(--ease); }
+/* stars are for the night */
+:root.light .stars { opacity: 0; }
+@media (prefers-color-scheme: light) { :root:not(.dark) .stars { opacity: 0; } }
+.stars svg {
+  position: absolute;
+  fill: #efe0c0;
+  filter: drop-shadow(0 0 6px rgb(239 224 192 / 0.7));
+  animation: twinkle 5s ease-in-out infinite;
+}
+
+@keyframes twinkle {
+  0%, 100% { opacity: 0.25; transform: scale(0.8); }
+  50% { opacity: 1; transform: scale(1); }
+}
+
+.dune {
+  position: absolute;
+  inset: auto 0 0;
+  z-index: 1;
+  height: var(--dune);
+  pointer-events: none;
+}
+
+.dune-body {
+  position: absolute;
+  inset: 0;
+  background-image:
+    var(--brush),
+    linear-gradient(104deg, rgb(255 250 236 / 0) 22%, rgb(255 250 236 / 0.55) 40%, rgb(255 250 236 / 0) 52%, rgb(255 250 236 / 0) 70%, rgb(255 250 236 / 0.3) 84%, rgb(255 250 236 / 0) 94%),
+    linear-gradient(180deg, #f3e7cb 0%, #e2cda3 16%, #c9ae7e 42%, #ae9264 70%, #8f7650 100%);
+  background-size: 600px 300px, 100% 100%, 100% 100%;
+  background-blend-mode: overlay, screen, normal;
+  -webkit-mask: var(--crest) 0 0 / 100% 100% no-repeat;
+  mask: var(--crest) 0 0 / 100% 100% no-repeat;
+}
+
+:root.dark .dune-body { filter: brightness(0.86) saturate(0.95); }
+@media (prefers-color-scheme: dark) { :root:not(.light) .dune-body { filter: brightness(0.86) saturate(0.95); } }
+
+.dune-edge { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.dune-edge path {
+  fill: none;
+  stroke: #fbf3e0;
+  stroke-width: 1.5;
+  opacity: 0.9;
+  filter: drop-shadow(0 -2px 3px rgb(14 20 36 / 0.45));
+}
+
+/* The map of four islands. */
+
+/*
+ * The sea: it rises over the foot of the dune along a line of foam, holds the
+ * four islands in a pool of moonlight, and meets the page on a second shore.
+ * Its water is the wall's own slate, deeper, so it follows the theme.
+ */
+.sea {
+  --edge: 40px;
+  position: relative;
+  z-index: 1;
+  margin-top: calc(-1 * var(--edge) + 4px);
+  padding-block: calc(var(--edge) + clamp(56px, 9vh, 104px)) calc(var(--edge) + clamp(64px, 10vh, 112px));
+  color: var(--on-wall);
+  background:
+    linear-gradient(180deg, rgb(246 239 224 / 0.12), transparent 64px),
+    radial-gradient(55% 50% at 50% 40%, rgb(236 218 180 / 0.11), transparent 70%),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='470' height='148'%3E%3Cg fill='none' stroke='%23fff' stroke-linecap='round' stroke-width='1'%3E%3Cpath d='M40 30q10-3 20 0t20 0t20 0' opacity='.06'/%3E%3Cpath d='M300 64q12-4 24 0' opacity='.07'/%3E%3Cpath d='M150 118q14-4 28 0t28 0' opacity='.05'/%3E%3Cpath d='M390 132q9-3 18 0' opacity='.06'/%3E%3C/g%3E%3C/svg%3E"),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='320' height='96'%3E%3Cg fill='none' stroke='%23fff' stroke-linecap='round' stroke-width='1.2'%3E%3Cpath d='M14 18q14-5 28 0t28 0' opacity='.09'/%3E%3Cpath d='M170 40q12-4 24 0' opacity='.07'/%3E%3Cpath d='M92 70q16-5 32 0t32 0' opacity='.06'/%3E%3Cpath d='M236 84q12-4 24 0t24 0' opacity='.08'/%3E%3Cpath d='M260 22q10-3 20 0' opacity='.06'/%3E%3C/g%3E%3C/svg%3E"),
+    var(--grain),
+    linear-gradient(180deg, var(--wall-2) 0%, var(--wall-3) 50%, var(--wall-4) 100%);
+  background-size: auto, auto, 470px 148px, 320px 96px, auto, auto;
+  animation: tide 90s linear infinite;
+  -webkit-mask: var(--sea-top) top / 100% var(--edge) no-repeat, linear-gradient(#000 0 0) center / 100% calc(100% - 2 * var(--edge) + 2px) no-repeat, var(--sea-bottom) bottom / 100% var(--edge) no-repeat;
+  mask: var(--sea-top) top / 100% var(--edge) no-repeat, linear-gradient(#000 0 0) center / 100% calc(100% - 2 * var(--edge) + 2px) no-repeat, var(--sea-bottom) bottom / 100% var(--edge) no-repeat;
+}
+
+/* Two sets of ripples drift with the current, the nearer one faster. */
+@keyframes tide { to { background-position: 0 0, 0 0, -470px 0, 640px 0, 0 0, 0 0; } }
+
+.foam { position: absolute; left: 0; width: 100%; height: var(--edge); pointer-events: none; }
+.foam-top { top: 0; }
+.foam-bottom { bottom: 0; }
+.foam path { fill: none; stroke: #f6efe0; }
+.foam path:first-child { stroke-width: 1.6; opacity: 0.8; }
+.foam path:last-child { stroke-width: 1; opacity: 0.28; }
+
+.map { position: relative; }
+.map-path {
+  position: absolute;
+  inset: 38px var(--gutter) auto;
+  width: calc(100% - 2 * var(--gutter));
+  height: 120px;
+  overflow: visible;
+}
+.map-path path {
+  fill: none;
+  stroke: var(--gold-4);
+  stroke-width: 1.6;
+  stroke-dasharray: 1 9;
+  stroke-linecap: round;
+  opacity: 0.8;
+}
+
+.map ol { position: relative; display: grid; grid-template-columns: repeat(4, 1fr); gap: 24px; list-style: none; }
+.map a { display: flex; flex-direction: column; align-items: center; text-align: center; padding: 8px; border-radius: 20px; }
+.map-art { height: 150px; width: auto; max-width: 100%; object-fit: contain; transition: transform 600ms var(--ease); }
+.map { --band: 150px; }
+/* equal area, standing on a common line so the labels stay level */
+.map .living.map-art { max-width: none; height: calc(var(--band) / sqrt(var(--ratio))); margin-top: calc(var(--band) - var(--band) / sqrt(var(--ratio))); }
+.map a:hover .map-art { transform: translateY(-4px); }
+.map-chapter { margin-top: 14px; font: 500 0.68rem/1.4 var(--font-body); letter-spacing: 0.24em; text-transform: uppercase; color: var(--gold-text); }
+.map-name { margin-top: 4px; font: 330 1.5rem/1.2 var(--font-display); }
+.map-role { font-size: 0.9rem; color: var(--on-wall-2); }
+
+/* Chapters */
+
+.chapter { padding-block: clamp(72px, 10vw, 136px); scroll-margin-top: 40px; }
+
+.chapter-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  grid-template-areas: 'art text' 'art example';
+  column-gap: clamp(32px, 6vw, 96px);
+  row-gap: 44px;
+  align-items: start;
+}
+.chapter:nth-of-type(odd) .chapter-grid {
+  grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+  grid-template-areas: 'text art' 'example art';
+}
+
+.chapter-art { grid-area: art; position: sticky; top: 120px; display: grid; place-items: center; }
+.chapter-art .art { width: min(100%, 440px); }
+/* Paintings of any shape carry the same weight: equal area, not equal width. */
+.chapter-art .living.art { width: min(100%, calc(430px * sqrt(var(--ratio)))); }
+.chapter-text { grid-area: text; max-width: 640px; }
+.chapter-example { grid-area: example; min-width: 0; }
+
+.chapter-mark { font-size: 0.8rem; letter-spacing: 0.08em; color: var(--faint-foreground); }
+.chapter-mark .gilt { font-weight: 600; letter-spacing: 0.2em; text-transform: uppercase; font-size: 0.72rem; }
+.chapter h2 { margin: 16px 0 20px; font-size: clamp(2.3rem, 4.4vw, 3.6rem); }
+.chapter-summary { color: var(--muted-foreground); font-size: 1.08rem; line-height: 1.7; }
+
+.facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; margin: 36px 0 0; }
+.facts dt { font: 400 1.08rem/1.3 var(--font-display); margin-bottom: 6px; }
+.facts dd { margin: 0; font-size: 0.88rem; line-height: 1.6; color: var(--muted-foreground); }
+
+.status { margin-top: 28px; font-size: 0.86rem; color: var(--faint-foreground); }
+.status span { margin-right: 8px; font-weight: 500; letter-spacing: 0.2em; text-transform: uppercase; font-size: 0.66rem; color: var(--gold-text); }
+
+.chapter-links { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 28px; margin-top: 26px; }
+.link { color: var(--link); font-weight: 500; }
+.link:hover { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 5px; }
+.link.quiet { color: var(--muted-foreground); font-weight: 400; }
+
+/* Chapter I: a live component. */
+
+.demo { display: grid; gap: 14px; }
+.demo-stage {
+  display: grid;
+  place-items: center;
+  padding: 30px 24px;
+  border-radius: var(--radius-lg);
+  background: var(--card);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.demo-lanterns { display: grid; justify-items: center; gap: 16px; }
+.demo-lanterns p { font: italic 330 1.3rem/1.3 var(--font-display); color: var(--foreground); }
+.demo-lanterns .lanterns { display: flex; gap: 14px; }
+.demo-lanterns .lanterns span {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: color-mix(in oklab, var(--foreground) 12%, transparent);
+  box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.2);
+  transition: background 500ms var(--ease), box-shadow 500ms var(--ease), transform 500ms var(--ease);
+}
+.demo-lanterns .lanterns span.lit {
+  background: radial-gradient(circle at 35% 30%, #fff8e6 0%, #efdcae 30%, #caa56a 70%, #8d6d3c 100%);
+  box-shadow: 0 0 0 1px rgb(141 109 60 / 0.35), 0 0 18px 2px rgb(232 200 140 / 0.55);
+  transform: scale(1.08);
+}
+.demo-lanterns button {
+  min-height: 40px;
+  padding: 0 18px;
+  border-radius: 999px;
+  font-weight: 500;
+  font-size: 0.88rem;
+  color: var(--primary-foreground);
+  background-image: var(--brush), var(--gilt-plate);
+  background-size: 600px 300px, 100% 100%;
+  background-blend-mode: soft-light, normal;
+  box-shadow: var(--gilt-plate-edge), var(--gilt-plate-shadow);
+}
+.demo-note { font-size: 0.84rem; color: var(--faint-foreground); line-height: 1.6; }
+
+/* Chapter III: the sealing pipeline. */
+
+.pipeline { list-style: none; display: grid; gap: 0; counter-reset: step; }
+.pipeline li {
+  position: relative;
+  padding: 0 0 30px 40px;
+  counter-increment: step;
+}
+/* A numbered gold disc, here and before the docs' steps (docs.css sets their size). */
+:is(.pipeline li, .steps > li)::before {
+  content: counter(step);
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  font: 600 0.72rem/1 var(--font-body);
+  color: var(--primary-foreground);
+  background-image: var(--gilt-plate);
+  box-shadow: var(--gilt-plate-edge), var(--gilt-plate-shadow);
+}
+.pipeline li:not(:last-child)::after {
+  content: '';
+  position: absolute;
+  left: 12.5px;
+  top: 32px;
+  bottom: 6px;
+  border-left: 1.5px dotted var(--gold-4);
+  opacity: 0.7;
+}
+.pipeline-step { display: block; font: 500 0.95rem/1.4 var(--font-data); }
+.pipeline-out { display: inline-block; margin-top: 4px; font: 400 0.8rem/1.4 var(--font-data); color: var(--gold-text); }
+.pipeline p { margin-top: 6px; color: var(--muted-foreground); font-size: 0.92rem; }
+
+/* The ecosystem */
+
+/* A band a step below the page: muted by day, the carpet's deepest neutral at night, so the cards on it stand above it. */
+.ecosystem { padding-block: clamp(72px, 10vw, 128px); background: light-dark(var(--muted), var(--navy)); }
+.ecosystem-head { display: grid; grid-template-columns: minmax(0, 360px) minmax(0, 1fr); align-items: center; gap: clamp(28px, 5vw, 72px); margin-bottom: 56px; }
+.ecosystem-art { width: 100%; }
+.ecosystem h2 { margin: 14px 0 16px; font-size: clamp(2.3rem, 4.4vw, 3.6rem); }
+.ecosystem-head p:not(.eyebrow) { color: var(--muted-foreground); font-size: 1.08rem; max-width: 460px; }
+
+.packages { list-style: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 14px; }
+.packages a {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 6px 12px;
+  height: 100%;
+  padding: 20px 22px;
+  border-radius: var(--radius-lg);
+  background: var(--card);
+  box-shadow: inset 0 0 0 1px var(--border);
+  transition: transform 400ms var(--ease), box-shadow 400ms var(--ease);
+}
+.packages a:hover { transform: translateY(-2px); box-shadow: inset 0 0 0 1px var(--border), var(--shadow-lg); }
+.package-name { font: 500 0.95rem/1.4 var(--font-data); }
+.package-version { font: 400 0.74rem/1.4 var(--font-data); color: var(--gold-text); align-self: center; }
+.package-summary { grid-column: 1 / -1; font-size: 0.88rem; line-height: 1.55; color: var(--muted-foreground); }
+
+/* The shore */
+
+.shore { position: relative; padding-block: clamp(72px, 9vw, 120px) clamp(80px, 10vw, 140px); text-align: center; overflow: hidden; }
+.shore-art { width: min(92%, 1100px); margin-inline: auto; }
+.shore-copy { position: relative; margin-top: -24px; }
+.shore h2 { font-size: clamp(2.3rem, 4.8vw, 4rem); }
+.shore p { margin: 18px auto 0; max-width: 520px; color: var(--muted-foreground); font-size: 1.08rem; }
+.shore .actions { justify-content: center; }
+
+@media (max-width: 980px) {
+  .hero-grid { grid-template-columns: 1fr; }
+  .seaside { --horizon: 66%; }
+  .hero-kite { --kh: 26vh; top: 5%; left: auto; right: calc(10vw - var(--kh) * 0.16); }
+  .hero-headland { --h: 20%; }
+  .hero-pier { --h: min(26%, 44vw); right: 2vw; }
+  .hero-bottle { --h: 8%; left: 12vw; top: calc(86% - var(--h) * var(--w)); }
+  .seaside :is(.hero-moon, .hero-sun) { height: 8%; }
+  .seaside .hero-dune { --dw: 175vw; left: -70vw; }
+  .chapter-grid,
+  .chapter:nth-of-type(odd) .chapter-grid { grid-template-columns: 1fr; grid-template-areas: 'art' 'text' 'example'; }
+  .chapter-art { position: static; }
+  .chapter-art .art { width: min(80%, 360px); }
+  .facts { grid-template-columns: 1fr; gap: 16px; }
+  .ecosystem-head { grid-template-columns: 1fr; }
+  .ecosystem-art { width: min(80%, 320px); }
+  .map ol { grid-template-columns: repeat(2, 1fr); row-gap: 32px; }
+  .map-path { display: none; }
+}
+
+@media (max-width: 560px) {
+  .seaside { --horizon: 74%; }
+  .seaside .hero-headland { display: none; }
+  .seaside .hero-dune { --dw: 290vw; left: -170vw; }
+  .hero-pier { --h: 15%; --w: 0.767; right: -7vw; top: calc(var(--horizon) + 8% - var(--h) * var(--w)); }
+  .hero-kite { --kh: 17vh; top: 9%; right: calc(9vw - var(--kh) * 0.16); }
+  .seaside :is(.hero-moon, .hero-sun) { --x: 58%; --y: 10%; --low: 22%; --fade: 0; height: 5%; }
+  .hero-bottle { --h: 6%; left: 8vw; top: calc(90% - var(--h) * var(--w)); }
+  .hero-grass-left { height: 24%; }
+  .hero-grass-right { height: 18%; }
+  .map { --band: 110px; }
+  .map-art { height: 110px; }
+  .map-name { font-size: 1.25rem; }
+}
+
+/* Technology chapters */
+
+.tech-hero h1 { margin: clamp(10px, 2vh, 18px) 0 6px; font-size: clamp(2.6rem, min(6vw, 8.4vh), 5rem); line-height: 1; }
+.tech-title { font: italic 340 clamp(1.5rem, 2.6vw, 2.1rem)/1.25 var(--font-display); }
+.tech-hero .lead { margin-top: clamp(12px, 2.4vh, 22px); }
+.tech-art { width: min(100%, 460px); justify-self: center; }
+.tech-art.living { width: min(100%, calc(450px * sqrt(var(--ratio))), calc(56vh * var(--ratio))); }
+.tech-hero-grid > .tech-art { animation: drift 9s ease-in-out infinite alternate; }
+
+.tech-features { padding-block: clamp(56px, 8vw, 96px) 24px; }
+.tech-features ul { list-style: none; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+.tech-features a {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  height: 100%;
+  padding: 24px 24px 26px;
+  border-radius: var(--radius-lg);
+  background: var(--card);
+  box-shadow: inset 0 0 0 1px var(--border);
+  transition: transform 400ms var(--ease), box-shadow 400ms var(--ease);
+}
+.tech-features a:hover { transform: translateY(-2px); box-shadow: inset 0 0 0 1px var(--border), var(--shadow-lg); }
+.tech-feature-title { font: 400 1.3rem/1.25 var(--font-display); }
+.tech-feature-text { font-size: 0.93rem; line-height: 1.65; color: var(--muted-foreground); }
+
+.tech-example {
+  display: grid;
+  grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr);
+  gap: clamp(28px, 5vw, 72px);
+  align-items: start;
+  padding-block: clamp(56px, 8vw, 96px);
+}
+.tech-example h2 { margin: 12px 0 18px; font-size: clamp(1.8rem, 2.8vw, 2.3rem); overflow-wrap: anywhere; }
+.tech-packages { list-style: none; display: grid; gap: 14px; margin-top: 26px; }
+.tech-packages a { font-size: 0.95rem; }
+.tech-packages a span { font: 400 0.76rem/1 var(--font-data); color: var(--gold-text); }
+.tech-packages p { margin-top: 2px; font-size: 0.88rem; color: var(--muted-foreground); }
+
+.tech-turn { display: flex; justify-content: space-between; gap: 16px; padding-block: 24px clamp(72px, 9vw, 120px); }
+.tech-turn-link {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  padding: 14px 22px 14px 14px;
+  border-radius: 20px;
+  background: var(--card);
+  box-shadow: inset 0 0 0 1px var(--border);
+  transition: transform 400ms var(--ease);
+}
+.tech-turn-link.next { margin-left: auto; padding: 14px 14px 14px 22px; text-align: right; }
+.tech-turn-link:hover { transform: translateY(-2px); }
+.tech-turn-link .art { width: 96px; height: 72px; object-fit: contain; }
+.tech-turn-link span { display: flex; flex-direction: column; font: 400 1.35rem/1.2 var(--font-display); }
+.tech-turn-link small { font: 500 0.66rem/1.4 var(--font-body); letter-spacing: 0.2em; text-transform: uppercase; color: var(--gold-text); }
+
+@media (max-width: 980px) {
+  .tech-hero-grid { grid-template-columns: 1fr; }
+  .tech-art { order: -1; width: min(70%, 340px); }
+  .tech-features ul { grid-template-columns: 1fr 1fr; }
+  .tech-example { grid-template-columns: 1fr; }
+}
+@media (max-width: 620px) {
+  .tech-features ul { grid-template-columns: 1fr; }
+  .tech-turn { flex-direction: column; }
+  .tech-turn-link.next { margin-left: 0; }
+}
+
+/* Pages of the story settle in as they scroll into view (CSS only; content is always visible without support). */
+@supports (animation-timeline: view()) {
+  @media (prefers-reduced-motion: no-preference) {
+    .map li,
+    .chapter-art,
+    .chapter-text,
+    .chapter-example,
+    .ecosystem-head,
+    .packages li,
+    .shore-art,
+    .shore-copy,
+    .tech-features li,
+    .tech-example > * {
+      animation: settle linear both;
+      animation-timeline: view();
+      animation-range: entry 0% entry 70%;
+    }
+    .map li:nth-child(2), .packages li:nth-child(4n + 2), .tech-features li:nth-child(3n + 2) { animation-range: entry 8% entry 78%; }
+    .map li:nth-child(3), .packages li:nth-child(4n + 3), .tech-features li:nth-child(3n) { animation-range: entry 16% entry 86%; }
+    .map li:nth-child(4), .packages li:nth-child(4n) { animation-range: entry 24% entry 94%; }
+    .map-path {
+      animation: draw linear both;
+      animation-timeline: view();
+      animation-range: entry 10% cover 50%;
+    }
+  }
+}
+
+@keyframes draw {
+  from { clip-path: inset(0 100% 0 0); }
+  to { clip-path: inset(0 0 0 0); }
+}
+
+@keyframes settle {
+  from { opacity: 0; transform: translateY(28px); }
+  to { opacity: 1; transform: none; }
+}
+
+/* Living paintings: the frame keeps the painting's proportions; poster and canvas fill it exactly. */
+.living { position: relative; display: block; }
+.living-paint, .living-paint > * { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
+.living-paint > canvas { pointer-events: none; }
+
+/* A living canvas shows once its first frame matches the posters beside it, which then hide under it. */
+:is(.living-paint, .seaside) canvas:not([data-ready]) { opacity: 0; }
+:has(> canvas[data-ready]) > img[data-asset] { visibility: hidden; }

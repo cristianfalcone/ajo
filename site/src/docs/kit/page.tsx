@@ -1,0 +1,144 @@
+import { Art } from '../../components/art'
+import { Cards, Code, H2, Note, Source, Table } from '../ui'
+
+export default () => (
+  <>
+    <figure class="doc-figure">
+      <Art name="kit" alt="A small wooden pier linking three cabins over calm water." />
+    </figure>
+
+    <p>
+      Ajo Kit turns Ajo components into an application. Files under <code>src</code> become routes, server loaders
+      and actions sit next to the pages that use them, and one command line runs development, builds, migrations and
+      seeds. This page lists the files a Kit application needs and every <code>kit</code> command. To start from a
+      working App, follow the <a href="/docs/start">quick start</a>.
+    </p>
+
+    <H2 id="hosts">Where it runs</H2>
+    <p>
+      Node 22.18 or newer is the host for development, builds, tests and the <code>kit</code> command. It is not a
+      production server. A built application runs only on <a href="/docs/engine">Ajo Engine</a>, which loads its own
+      platform and database modules. The Node versions that Kit ships exist so that Vite, Vitest and the CLI can run
+      your code on your machine.
+    </p>
+
+    <H2 id="files">Project files</H2>
+    <p>A Kit application is an ES module package with a small set of files at its root.</p>
+    <Table
+      head={['Path', 'Purpose']}
+      rows={[
+        [<code>package.json</code>, <>Declares <code>"type": "module"</code>, the <code>kit</code> scripts and the dependencies. An optional <a href="/docs/kit/build#engine-config"><code>kit.engine</code> block</a> declares what the engine may access.</>],
+        [<code>pnpm-workspace.yaml</code>, <>Allows the install scripts of dependencies such as <code>better-sqlite3</code> and <code>esbuild</code>.</>],
+        [<code>vite.config.ts</code>, <>Registers the <code>kit()</code> Vite plugin.</>],
+        [<code>tsconfig.json</code>, 'Compiles JSX to Ajo and type-checks the project.'],
+        [<code>index.html</code>, 'The document template, with three slots Kit fills on every server render.'],
+        [<code>src/</code>, 'Routes, handlers, middleware and the rest of your application code.'],
+        [<><code>db/migrations</code>, <code>db/seeds</code></>, <>Optional. Migrations and seed files for the <a href="/docs/kit/database">database</a>.</>],
+        [<code>.env</code>, <>Optional local environment values. The <code>kit</code> command loads this file before it runs.</>],
+        [<><code>.ajo/</code>, <code>dist/ajo</code></>, <>Build output: the staged engine inputs and the sealed artifact. Keep both out of version control.</>],
+      ]}
+    />
+    <p>
+      The <a href="/docs/start#starter">starter</a> that <code>pnpm create ajo</code> creates is a complete example of this
+      layout. Pin exact versions; <code>ajo-kit</code> declares <code>ajo</code> and <code>vite</code> as peer
+      dependencies. The plugins that <code>kit()</code> registers, and their options, are described in
+      {' '}<a href="/docs/kit/build#vite">Build and configuration</a>.
+    </p>
+    <p>
+      If you import modules with absolute <code>/src/…</code> paths, also add{' '}
+      <code>{'"paths": { "/src/*": ["./src/*"] }'}</code> to <code>tsconfig.json</code> so TypeScript resolves them the way
+      Vite does.
+    </p>
+
+    <H2 id="document">index.html</H2>
+    <p>The document template has three slots that Kit fills on every server render:</p>
+    <Table
+      head={['Slot', 'Filled with']}
+      rows={[
+        [<code>{'<!-- ssr:head -->'}</code>, <>The title, meta and link tags merged from the route’s <a href="/docs/kit/loaders#head"><code>head()</code> loaders</a>.</>],
+        [<code>{'<!-- ssr:data -->'}</code>, <>A <code>{'<script type="application/json" id="__SSR__">'}</code> with the route state the client starts from.</>],
+        [<code>{'<!-- ssr:root -->'}</code>, <>The rendered route. The client takes over the element with <code>id="root"</code>.</>],
+      ]}
+    />
+    <p>
+      <code>/src/client</code> is an alias for <code>ajo-kit/client</code>, so the application has no client entry file
+      of its own. Once the client has started it sets <code>data-ajo-ready="true"</code> on the <code>html</code> element,
+      which browser tests can wait for. <code>kit dev</code> falls back to a built-in document when
+      {' '}<code>index.html</code> is missing; <code>kit build</code> needs the file.
+    </p>
+    <Note kind="tip">
+      <p>
+        If your <code>head()</code> loaders set a title, leave <code>{'<title>'}</code> out of <code>index.html</code>.
+        A document uses its first <code>{'<title>'}</code> element, and the static one would come first.
+      </p>
+    </Note>
+
+    <H2 id="source">The src directory</H2>
+    <p>
+      Four file names have a meaning to Kit. Everything else under <code>src</code> is ordinary application code, imported
+      where you need it.
+    </p>
+    <Table
+      head={['File', 'Role']}
+      rows={[
+        [<code>page.tsx</code>, <>The component for a URL. See <a href="/docs/kit/routing">Routing</a>.</>],
+        [<code>layout.tsx</code>, 'A component that wraps every page below its directory.'],
+        [<code>handler.ts</code>, <>Server code for that directory: <a href="/docs/kit/loaders">loaders</a>, <a href="/docs/kit/actions">actions</a> and <a href="/docs/kit/api">API methods</a>.</>],
+        [<code>wares.ts</code>, <>Middleware for that directory and everything below it. See <a href="/docs/kit/api">API routes and middleware</a>.</>],
+      ]}
+    />
+    <p>
+      Pages and layouts may be <code>.js</code>, <code>.jsx</code>, <code>.ts</code> or <code>.tsx</code> files.
+    </p>
+
+    <H2 id="starter">The starter</H2>
+    <p>
+      <code>pnpm create ajo &lt;dir&gt;</code> creates an App from the official starter, Ajo Notes. It demonstrates
+      account registration, cookie sessions with CSRF protection, SQLite migrations, notes visible only to their owner,
+      live updates across tabs, and an action that emails you your latest 50 notes. The
+      {' '}<a href="/docs/start">quick start</a> creates it, runs it and lists what each of its files does.
+    </p>
+
+    <H2 id="cli">The kit command</H2>
+    <p>
+      <code>ajo-kit</code> installs a <code>kit</code> executable in the project. Run it as <code>pnpm kit</code>: pnpm
+      runs the project’s own binary when no script has that name, so nothing is installed globally.
+      {' '}<code>kit &lt;command&gt; --help</code> prints a command’s options.
+    </p>
+    <Table
+      head={['Command', 'What it does', 'Options']}
+      rows={[
+        [<code>kit dev</code>, 'Starts the development server: Vite in middleware mode with server rendering. If the port is taken, it tries the next one.', <><code>-p, --port</code>, default <code>5173</code></>],
+        [<code>kit build</code>, <>Builds the client, the closed server graph and the compiled migrations into <code>.ajo/</code> and writes the <code>.ajo/compiler.json</code> descriptor. When the project has <code>ajo-engine-compiler</code> installed, it seals <code>.ajo/</code> into <code>dist/ajo</code>, replacing any previous one.</>, 'None'],
+        [<code>kit migrate</code>, <>Creates, runs, rolls back and lists migrations; <a href="/docs/kit/database#migrations">Database</a> covers its subcommands.</>, <><code>-d, --database</code>, default <code>./database.sqlite</code></>],
+        [<code>kit seed</code>, <>Imports each <code>db/seeds/*.ts</code> file in name order and calls its exported <code>seed(db)</code>.</>, <code>-d, --database</code>],
+      ]}
+    />
+    <Code lang="sh" code={`pnpm kit dev -p 3000`} />
+    <p>
+      The migrations folder is always <code>db/migrations</code> and the seeds folder is always <code>db/seeds</code>,
+      relative to the directory where you run the command. Every build rejects Node built-ins and any other import
+      outside the engine’s closed module graph, so those problems appear at build time.
+    </p>
+    <p>
+      Installed <code>ajo-*</code> packages can extend the command line. <code>ajo-kit-server</code>, for example, adds
+      {' '}<code>kit host</code> and <code>kit deploy</code>, described in{' '}
+      <a href="/docs/start/deploy">Deploy your first App</a>.
+    </p>
+    <Note>
+      <p>
+        The CLI runs TypeScript migrations and seeds with Node’s built-in type stripping, so they must use erasable
+        TypeScript syntax only: type annotations and imports are fine, enums are not.
+      </p>
+    </Note>
+
+    <Cards items={[
+      ['/docs/start', 'Quick start', 'Create an App with pnpm create ajo and run it.'],
+      ['/docs/kit/routing', 'Routing', 'How files become pages, layouts and URLs.'],
+      ['/docs/kit/database', 'Database', 'SQLite, migrations and seeds in detail.'],
+      ['/docs/kit/build', 'Build and configuration', 'What kit build stages, and the engine descriptor.'],
+    ]} />
+
+    <Source href="https://github.com/cristianfalcone/ajo-kit/blob/main/packages/ajo-kit/README.md" />
+  </>
+)

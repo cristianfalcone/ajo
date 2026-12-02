@@ -1,0 +1,257 @@
+import { Cards, Code, H2, H3, Note, Source } from '../../ui'
+
+export default () => (
+  <>
+    <p>
+      <code>ajo-kit-mail</code> gives an Ajo Kit application one careful path for email. Every message is validated and
+      frozen before a transport sees it, delivery makes a single attempt under a hard deadline, and failures come back as
+      a small set of codes with a retry verdict instead of provider text. It is meant for the mail an application sends on
+      its own behalf: verification links, password resets, invitations, a copy of someone’s notes.
+    </p>
+
+    <H2 id="install">Install</H2>
+    <Code lang="sh" code={`pnpm add ajo-kit-mail@0.4.1`} />
+    <p>
+      <code>ajo-kit</code> is a peer dependency. <code>nodemailer</code> (<code>^10.0.10</code>) is an optional peer used
+      only by the SMTP transport; applications that use the HTTP or capture transports do not install it.
+    </p>
+    <Code lang="sh" code={`pnpm add nodemailer # only when using smtp()`} />
+
+    <H2 id="setup">Configure a transport</H2>
+    <p>
+      Call <code>configure()</code> once while the server boots. The official starter keeps this in{' '}
+      <code>src/mail.ts</code> and imports it from the root <code>wares.ts</code>. It captures mail in memory during
+      development and posts to an HTTP provider in production:
+    </p>
+    <Code lang="ts" title="src/mail.ts" code={`import { configure } from 'ajo-kit-mail'
+import { capture } from 'ajo-kit-mail/capture'
+import { http } from 'ajo-kit-mail/http'
+import { env } from 'ajo-kit/platform'
+
+export const mailbox = env('NODE_ENV') === 'production' ? null : capture({ keep: 20 })
+
+configure({
+  from: { address: 'notes@example.com', name: 'Ajo Notes' },
+  transport: mailbox ?? http({
+    url: 'https://api.provider.example/send',
+    headers: () => ({ Authorization: \`Bearer \${env('MAIL_TOKEN')}\` }),
+    body: mail => ({
+      from: mail.from.address,
+      to: mail.to.address,
+      subject: mail.subject,
+      text: mail.text,
+    }),
+  }),
+})`} />
+    <Code lang="ts" title="src/wares.ts" code={`import './mail'`} />
+    <p>
+      <code>configure()</code> is plain assignment: it opens no socket and starts no timer, so it is safe to run again on
+      every development reload. It throws a <code>Refused</code> error with code <code>invalid-config</code> only for a
+      development transport such as <code>capture()</code> when <code>NODE_ENV</code> is <code>production</code>. Besides{' '}
+      <code>transport</code> and <code>from</code>, it takes an optional default <code>replyTo</code> and a{' '}
+      <code>timeout</code> in milliseconds for one attempt (10,000 by default). The sender and <code>timeout</code> are
+      checked each time a message is sealed.
+    </p>
+    <Note kind="caution" title="Senders with a name">
+      <p>
+        A string is always a bare address. <code>'Ajo Notes &lt;notes@example.com&gt;'</code> is refused with{' '}
+        <code>invalid-sender</code> when the first message is sealed; write{' '}
+        <code>{"{ address: 'notes@example.com', name: 'Ajo Notes' }"}</code> instead.
+      </p>
+    </Note>
+    <p>
+      The package is marked server-only, so Kit blocks importing it from client code. Keep your own{' '}
+      <code>src/mail.ts</code> on the server too, for example by adding it to the <code>guard</code> patterns of{' '}
+      <code>kit()</code> in <code>vite.config.ts</code>.
+    </p>
+
+    <H2 id="sending">Deliver a message</H2>
+    <p>
+      <code>deliver()</code> is the one way to send. It never throws: it resolves to an <code>Outcome</code> to branch
+      on. Without a configured transport, every delivery is refused with <code>no-transport</code>.
+    </p>
+    <Code lang="ts" code={`import { deliver } from 'ajo-kit-mail'
+
+const outcome = await deliver({
+  to: { address: 'ana@example.com', name: 'Ana' },
+  subject: 'Reset your password',
+  text: \`Choose a new password: \${link}\`,
+  kind: 'reset',
+  key: resetId,
+  expires: Date.now() + 60 * 60 * 1000,
+})
+
+if (!outcome.ok && outcome.kind === 'undelivered' && outcome.retryable) scheduleRetry()`} />
+    <Code lang="ts" title="Outcome" code={`type Outcome =
+  | { ok: true; id: string }
+  | { ok: false; kind: 'refused'; code: RefusalCode; error: Refused }
+  | { ok: false; kind: 'undelivered'; code: DeliveryCode; retryable: boolean; error: Undelivered }`} />
+    <p>
+      The <code>id</code> is the provider’s id when the transport returns one, otherwise the envelope’s own UUID. There
+      are no automatic retries; the package makes one attempt and tells you whether another one makes sense. In a route
+      action, turn a failed outcome into a message the person can act on:
+    </p>
+    <Code lang="ts" title="src/notes/handler.ts" code={`import { Failure, type Request } from 'ajo-kit'
+import { authorize } from 'ajo-kit-auth'
+import { deliver } from 'ajo-kit-mail'
+
+export const actions = {
+  email: async (req: Request) => {
+    authorize(req)
+    const outcome = await deliver({
+      to: req.user!.email,
+      subject: 'Your notes',
+      text: await summary(req.user!.id),
+    })
+    if (!outcome.ok) throw new Failure(503, 'The message could not be delivered. Try again later.')
+    return { message: 'Your notes were sent.' }
+  },
+}`} />
+    <p>
+      Code that should fail the request with the package’s own error throws it: <code>if (!outcome.ok) throw
+      outcome.error</code>.
+    </p>
+
+    <H2 id="messages">Messages</H2>
+    <p>
+      A message has exactly one recipient, because credential mail must not fan out, and a subject with a text or HTML
+      body. <code>kind</code> labels it in logs, <code>key</code> is an idempotency key forwarded to providers that accept
+      one, and <code>expires</code> is a hard deadline: pass the expiry of the credential the message carries. A message
+      may also override <code>from</code> and <code>replyTo</code>.
+    </p>
+    <p>
+      An address is a single mailbox of 3 to 254 characters, as a string or <code>{'{ address, name }'}</code>; a name
+      is at most 128 bytes without <code>" &lt; &gt; , ; : \</code>. <code>kind</code> is a lowercase letter followed by
+      up to 31 lowercase letters, digits or hyphens (default <code>mail</code>), and <code>key</code> is up to 128
+      characters from <code>A-Z a-z 0-9 . _ : -</code>, never deduplicated locally.
+    </p>
+    <p>
+      Sealing rejects control characters in addresses, names, subject, kind and key. That is the boundary that stops
+      header injection; bodies may contain line breaks. The transport receives an <code>AbortSignal</code> that fires at
+      the earlier of <code>timeout</code> and <code>expires</code>, and a message whose deadline has already passed is
+      never attempted.
+    </p>
+
+    <H2 id="transports">Transports</H2>
+
+    <H3 id="http">http()</H3>
+    <p>
+      A JSON provider over the global <code>fetch</code>, available on Node and on Ajo Engine. The body mapping is the
+      only provider-specific code you write.
+    </p>
+    <Code lang="ts" code={`import { http } from 'ajo-kit-mail/http'
+import { env } from 'ajo-kit/platform'
+
+const transport = http({
+  url: 'https://api.provider.example/send',
+  headers: () => ({ Authorization: \`Bearer \${env('MAIL_TOKEN')}\` }), // read on every send
+  body: mail => ({ from: mail.from.address, to: mail.to.address, subject: mail.subject, text: mail.text }),
+  id: payload => (payload as { id?: string }).id,
+})`} />
+    <ul>
+      <li>
+        It sends a <code>POST</code> with <code>Content-Type: application/json</code> unless you set another. A header
+        factory lets a rotated token be read per send instead of captured at boot.
+      </li>
+      <li>The message <code>key</code> becomes the <code>Idempotency-Key</code> header.</li>
+      <li>
+        A success body is read only when <code>id</code> is set, parsed as JSON up to 64 KiB on the engine; a larger body
+        fails as a retryable <code>connection</code> error, and an empty one is still a success. Failure bodies are
+        cancelled unread, and only the status is classified: 429 is <code>throttled</code>, 5xx is{' '}
+        <code>unavailable</code>, 401 and 403 are <code>auth</code>, 408 is <code>timeout</code>, other 4xx are{' '}
+        <code>rejected</code>.
+      </li>
+    </ul>
+    <p>
+      The starter reads the endpoint, token and sender from the environment and declares them in{' '}
+      <code>kit.engine.env.required</code>, so a production build states what it needs. The package itself declares{' '}
+      <code>kit.engine.net</code>, so an App that depends on it may call <code>fetch</code> on the engine. See{' '}
+      <a href="/docs/kit/build#engine-config">Build and configuration</a>.
+    </p>
+
+    <H3 id="smtp">smtp()</H3>
+    <Code lang="ts" code={`import { smtp } from 'ajo-kit-mail/smtp'
+
+const transport = smtp({ host: 'smtp.example.com', user: 'apikey', pass: process.env.SMTP_PASS })`} />
+    <p>
+      One connection per message through nodemailer, with mandatory verified TLS. STARTTLS is required on the default
+      port 587; use <code>port: 465</code> with <code>implicit: true</code> for TLS from the first byte. The certificate
+      is verified and TLS 1.2 is the floor. None of that is configurable, and there is no URL form: the connection takes
+      discrete <code>host</code>, <code>user</code> and <code>pass</code> fields, with <code>user</code> and{' '}
+      <code>pass</code> given together. <code>name</code> sets the EHLO name and defaults to the sender’s domain.
+    </p>
+    <Note kind="caution" title="Node hosts only">
+      <p>
+        <code>ajo-kit-mail/smtp</code> imports Node built-ins and nodemailer, and its export is blocked under the engine’s{' '}
+        <code>ajo</code> condition. It cannot be part of an Ajo Engine production graph; engine deployments use{' '}
+        <code>http()</code>. Local development uses <code>capture()</code> rather than an insecure SMTP setting.
+      </p>
+    </Note>
+
+    <H3 id="capture">capture()</H3>
+    <p>
+      A bounded in-memory transport for development and tests. It keeps the newest 50 envelopes unless you pass{' '}
+      <code>keep</code>, and with <code>log: true</code> it prints only the id, kind and recipient domain.{' '}
+      <code>configure()</code> refuses it in production.
+    </p>
+    <Code lang="ts" title="tests/mail.test.ts" code={`import { configure, deliver } from 'ajo-kit-mail'
+import { capture } from 'ajo-kit-mail/capture'
+
+const mailbox = capture()
+configure({ transport: mailbox, from: 'notes@example.com' })
+
+await deliver({ to: 'ana@example.com', subject: 'Reset', text: 'Open https://notes.example.com/reset/abc' })
+mailbox.link(/\\/reset\\//) // first matching URL in the last text body`} />
+    <p>
+      The capture also exposes <code>messages</code>, <code>last()</code> and <code>clear()</code>.
+    </p>
+
+    <H2 id="custom">Custom transports</H2>
+    <p>
+      A transport is an async function that receives a <code>Sealed</code> envelope and may return{' '}
+      <code>{'{ id }'}</code>. The package seals every message before any transport sees it, so a transport can never
+      receive unvalidated input. Honour <code>mail.signal</code>, and pass failures through <code>classify()</code> so
+      they keep the same sanitization:
+    </p>
+    <Code lang="ts" code={`import { classify, type Transport } from 'ajo-kit-mail'
+
+const transport: Transport = async mail => {
+  try {
+    const result = await provider.send(
+      { to: mail.to.address, subject: mail.subject, text: mail.text },
+      { signal: mail.signal },
+    )
+    return { id: result.id }
+  } catch (error) {
+    throw classify(error) // reads shape only: name, code and status fields
+  }
+}`} />
+    <p>
+      A transport may also carry <code>dev: true</code> to be refused in production. <code>classify()</code> returns an{' '}
+      <code>Undelivered</code> unchanged, so a thrown <code>{"new Undelivered('throttled', 'status 429')"}</code> keeps its
+      hint.
+    </p>
+
+    <H2 id="errors">Errors</H2>
+    <p>
+      A failed outcome carries one of two errors. <code>Refused</code> means nothing was sent and no provider was
+      contacted: the configuration or the message was rejected. <code>Undelivered</code> means the transport accepted
+      the envelope and the attempt failed; the outcome’s <code>retryable</code> says whether another attempt makes sense,
+      and the error may carry a protocol status <code>hint</code> such as <code>smtp 451</code> or <code>status 429</code>.
+    </p>
+    <p>
+      Both extend Kit’s <code>Failure</code>, so an <code>outcome.error</code> thrown inside an action becomes an HTTP
+      error: 500 for the configuration refusals (<code>no-transport</code>, <code>invalid-config</code> and{' '}
+      <code>invalid-sender</code>, which are also logged as <code>[mail] refused: code</code>), 422 for every other
+      refusal, which concerns the message, and 502 for <code>Undelivered</code>. Neither ever echoes an address, a
+      subject, a body or provider prose.
+    </p>
+
+    <Cards items={[
+      ['/docs/packages/auth', 'Authentication', 'Create the reset and verification links these messages carry.'],
+      ['/docs/kit/actions', 'Actions', 'Send mail from a route action and report the result.'],
+      ['/docs/kit/build', 'Build and configuration', 'Declare the environment a production build requires.'],
+    ]} />
+    <Source href="https://github.com/cristianfalcone/ajo-kit/blob/main/packages/ajo-kit-mail/README.md" />
+  </>
+)

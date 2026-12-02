@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="4 -40 818 818">
+  <style>
+    .f { stroke: #1f2a44; } .s { stroke: #9a7a45; }
+    @media (prefers-color-scheme: dark) { .f { stroke: #e4d1b1; } .s { stroke: #cdb68d; } }
+  </style>
+  <g class="f" fill="none" stroke-width="56" stroke-linecap="round">
+    <circle cx="200" cy="200" r="128"/>
+    <path d="M328 72V328"/>
+    <path d="M413 72V380A57 57 0 0 1 356 437"/>
+    <circle cx="626" cy="200" r="128"/>
+  </g>
+  <path class="s" d="M208 522.5A300 300 0 0 0 618 522.5" fill="none" stroke-width="46" stroke-linecap="round"/>
+</svg>
