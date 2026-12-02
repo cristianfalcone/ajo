@@ -1,7 +1,7 @@
-# ajo-js
+# Ajo engine
 
-A lightweight JavaScript engine for [ajo-kit](https://github.com/cristianfalcone/ajo-kit)
-applications on ajo-server (Alpine Linux / musl), built on
+A lightweight JavaScript engine for [ajo-kit](../packages/ajo-kit/README.md)
+applications on [ajo-server](../server/README.md) (Alpine Linux / musl), built on
 [QuickJS-NG](https://github.com/quickjs-ng/quickjs).
 
 Two deliverables from one tree:
@@ -22,10 +22,10 @@ bytecode, not JavaScript or TypeScript source; use ajo-kit to build applications
 
 ## Native packages
 
-The `ajo-engine` and `ajo-engine-compiler` package directories define direct
-native npm distributions of the same release pair. See their
-[runtime](packages/ajo-engine/README.md) and
-[compiler](packages/ajo-engine-compiler/README.md) guides for installation and
+The `packages/ajo-engine` and `packages/ajo-engine-compiler` directories at the
+monorepo root define direct native npm distributions of the same release pair.
+See their [runtime](../packages/ajo-engine/README.md) and
+[compiler](../packages/ajo-engine-compiler/README.md) guides for installation and
 the verified platform matrix. Building and packaging remain explicit developer
 steps; installation never compiles or downloads an additional runtime.
 

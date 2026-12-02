@@ -92,6 +92,9 @@ def receipt(directory):
     current = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO, text=True).strip()
     if not re.fullmatch(r"[0-9a-f]{40}", commit) or current != commit:
         raise ValueError("builder source commit differs from checkout")
+    status = (directory / "source-status").read_text()
+    if status.strip():
+        raise ValueError("builder source tree was dirty")
     fingerprint = subprocess.check_output([
         sys.executable, str(REPO / "scripts/builder-tree.py"), str(REPO),
         "src", "runtime", "scripts", "tests", "patches", "vendor/quickjs", "vendor/tweetnacl"
@@ -102,7 +105,7 @@ def receipt(directory):
     if lock != (REPO / "scripts/builder.lock").read_bytes():
         raise ValueError("builder input lock differs from checkout")
     return {"commit": commit, "fingerprint": fingerprint,
-            "status": (directory / "source-status").read_text(),
+            "status": status,
             "lockSha256": digest(lock), "command": (directory / "command.txt").read_text(),
             "receiptSha256": {f.name: digest(f.read_bytes()) for f in sorted(directory.iterdir()) if f.is_file()}}
 
@@ -121,7 +124,7 @@ def pack(release, build, output):
     output.mkdir(parents=True, exist_ok=False)
     results = []
     for name in NAMES:
-        package = REPO / "packages" / name
+        package = REPO.parent / "packages" / name
         metadata = json.loads((package / "package.json").read_text())
         if (metadata["name"] != name or metadata["bin"] != {name: "bin/" + name}
                 or metadata.get("scripts") or metadata.get("dependencies")

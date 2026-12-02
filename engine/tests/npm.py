@@ -112,6 +112,17 @@ class Release(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "^builder receipt did not succeed$"):
             PACK.receipt(directory)
 
+    def test_dirty_source_status_rejected(self):
+        directory = self.path.parent / "dirty-receipt"
+        directory.mkdir()
+        commit = "a" * 40
+        (directory / "status").write_text("0\n")
+        (directory / "source-commit").write_text(commit + "\n")
+        (directory / "source-status").write_text(" M engine/src/engine.c\n")
+        with mock.patch.object(PACK.subprocess, "check_output", return_value=commit + "\n"):
+            with self.assertRaisesRegex(ValueError, "^builder source tree was dirty$"):
+                PACK.receipt(directory)
+
 
 class Native(unittest.TestCase):
     def test_static_pie_admitted(self):
@@ -171,12 +182,12 @@ class Packages(unittest.TestCase):
             compiler = (directory / "npm/ajo-engine-compiler/THIRD_PARTY.md").read_bytes()
             self.assertTrue(runtime and compiler)
             self.assertEqual(runtime, members["THIRD_PARTY.md"])
-            self.assertEqual(compiler, (PACK.REPO / "packages/ajo-engine-compiler/THIRD_PARTY.md").read_bytes())
+            self.assertEqual(compiler, (PACK.REPO.parent / "packages/ajo-engine-compiler/THIRD_PARTY.md").read_bytes())
             with tarfile.open(directory / "npm/ajo-engine.tgz") as archive:
                 guide = archive.extractfile("package/LLMs.md").read()
             with tarfile.open(directory / "npm/ajo-engine-compiler.tgz") as archive:
                 self.assertNotIn("package/LLMs.md", archive.getnames())
-            expected = (PACK.REPO / "packages/ajo-engine/LLMs.md").read_bytes()
+            expected = (PACK.REPO.parent / "packages/ajo-engine/LLMs.md").read_bytes()
             self.assertTrue(guide and expected)
             self.assertEqual(guide, expected)
 

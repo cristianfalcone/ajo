@@ -8,6 +8,8 @@ unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
 	GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_SHALLOW_FILE GIT_GRAFT_FILE \
 	GIT_REPLACE_REF_BASE GIT_NO_REPLACE_OBJECTS GIT_IMPLICIT_WORK_TREE GIT_PREFIX
 REPO=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
+MONO=$(CDPATH='' cd -- "$REPO/.." && pwd -P)
+ENGINE_REL=${REPO#"$MONO"/}
 LOCK=$REPO/scripts/builder.lock
 BASE=alpine-minirootfs-3.24.2-x86_64.tar.gz
 PATH_IN_BUILDER=/usr/lib/ninja-build/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -18,9 +20,9 @@ Usage: scripts/builder.sh fetch|prepare|run STATE [COMMAND ...]
   fetch    Download the locked inputs and pinned test262 into a new STATE.
   prepare  Verify inputs and install a fresh rootfs offline in that STATE.
   run      Execute COMMAND in the prepared, network-isolated builder.
-STATE must be an absolute directory outside the checkout, dedicated to this
+STATE must be an absolute directory outside the monorepo checkout, dedicated to this
 builder. Source and rootfs are read-only during run; /root/ajo persists in STATE/work. Receipts
-go to STATE/receipts, which run never mounts. Commands start at /source.
+go to STATE/receipts, which run never mounts. Commands start at /source/engine.
 Only the checkout, test262 and dedicated builder state are mounted; ignored
 files within the checkout are also visible.
 Run from a Linux host with bwrap, curl, git, python3, sha256sum and tar available.
@@ -47,7 +49,7 @@ else
 fi
 STATE=$(CDPATH='' cd -- "$STATE" && pwd -P)
 # Every run mounts the checkout, so a STATE inside it would expose the receipts.
-case "$STATE/" in "$REPO"/*) fail 'STATE must be outside the checkout' ;; esac
+case "$STATE/" in "$MONO"/*) fail 'STATE must be outside the checkout' ;; esac
 [ "$ACTION" != fetch ] || printf '%s\n' "$LOCK_HASH" > "$STATE/identity"
 [ -f "$STATE/identity" ] && [ ! -L "$STATE/identity" ] || fail 'STATE has no builder identity'
 [ "$(cat "$STATE/identity")" = "$LOCK_HASH" ] || fail 'STATE belongs to different inputs; use a new directory'
@@ -126,22 +128,22 @@ RUN=$(mktemp -d "$STATE/receipts/run.XXXXXX")
 cp "$LOCK" "$RUN/inputs.lock"
 cp "$STATE/rootfs/builder-packages" "$RUN/packages.txt"
 cp "$STATE/rootfs/builder-compiler" "$RUN/compiler.txt"
-git -C "$REPO" --work-tree=. rev-parse HEAD > "$RUN/source-commit"
+git -C "$MONO" --work-tree=. rev-parse HEAD > "$RUN/source-commit"
 # Includes new source/tooling files during development, excluding local outputs.
 python3 "$REPO/scripts/builder-tree.py" "$REPO" src runtime scripts tests patches vendor/quickjs vendor/tweetnacl > "$RUN/source.sha256"
-git -C "$REPO" --work-tree=. status --porcelain --untracked-files=all > "$RUN/source-status"
+git -C "$MONO" --work-tree=. status --porcelain --untracked-files=all -- "$ENGINE_REL" > "$RUN/source-status"
 printf '%s\n' "$@" > "$RUN/command.txt"
 printf '%s\n' "$PIN" > "$RUN/test262-pin"
 set +e
 bwrap --unshare-all --die-with-parent --uid 0 --gid 0 --cap-add CAP_NET_ADMIN \
-	--ro-bind "$STATE/rootfs" / --ro-bind "$REPO" /source \
+	--ro-bind "$STATE/rootfs" / --ro-bind "$MONO" /source \
 	--tmpfs /root --bind "$STATE/work" /root/ajo --ro-bind "$STATE/test262" /root/test262 \
 	--proc /proc --dev /dev --tmpfs /tmp --tmpfs /run --clearenv \
 	--setenv PATH "$PATH_IN_BUILDER" --setenv LC_ALL C --setenv HOME /root \
 	--setenv AJO_FETCH_NETNS 1 --setenv AJO_RELEASE_OUTPUT /root/ajo/dist \
 	--setenv GIT_CONFIG_COUNT 2 --setenv GIT_CONFIG_KEY_0 safe.directory \
 	--setenv GIT_CONFIG_VALUE_0 /root/test262 --setenv GIT_CONFIG_KEY_1 safe.directory \
-	--setenv GIT_CONFIG_VALUE_1 /source --chdir /source \
+	--setenv GIT_CONFIG_VALUE_1 /source --chdir "/source/$ENGINE_REL" \
 	/bin/sh -c 'ip link set lo up || exit; exec "$@"' sh "$@"
 STATUS=$?
 set -e

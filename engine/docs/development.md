@@ -31,12 +31,12 @@ The builder has three operations:
   are read-only; the dedicated build workspace remains writable.
 
 `STATE` must be an absolute directory dedicated to this builder and outside the
-checkout; every run mounts the checkout, so the builder refuses a `STATE` inside
+monorepo checkout; every run mounts the checkout, so the builder refuses a `STATE` inside
 it. The internal mount layout is independent of host paths:
 
 | Builder path | Host content |
 |---|---|
-| `/source` | The checkout containing `builder.sh`, mounted read-only; commands start here |
+| `/source` | The monorepo checkout containing `engine/scripts/builder.sh`, mounted read-only; commands start at `/source/engine` |
 | `/root/ajo` | `STATE/work`, persistent disposable build outputs and logs |
 | `/root/test262` | `STATE/test262`, mounted read-only |
 | `/tmp`, `/run` | Temporary files private to each invocation |
@@ -60,9 +60,9 @@ builder does not guess ownership from a PID or take over automatically.
 From a clean clone containing these builder scripts, choose a new state path:
 
 ```sh
-git clone https://github.com/cristianfalcone/ajo-js.git
-cd ajo-js
-BUILDER="$(dirname "$PWD")/ajo-builder"
+git clone https://github.com/cristianfalcone/ajo.git
+cd ajo/engine
+BUILDER="${XDG_CACHE_HOME:-$HOME/.cache}/ajo-builder"
 sh scripts/builder.sh fetch "$BUILDER"
 sh scripts/builder.sh prepare "$BUILDER"
 sh scripts/builder.sh run "$BUILDER" sh -ec '
@@ -140,9 +140,9 @@ publish anything.
 
 Each package contains one executable, PIN, checksums, metadata, README, the ISC
 license, applicable third-party notices and `PROVENANCE.json`; `ajo-engine` also
-ships `LLMs.md`, the rules for App authors and their agents. The recorded
-source status may be dirty during local review; the receipt describes that
-state explicitly. Source/lock/archive hashes are local provenance, not a signed
+ships `LLMs.md`, the rules for App authors and their agents. `scripts/npm.py`
+rejects a receipt with a non-empty `source-status`; commit changes under `engine/`
+before running the release build. Source/lock/archive hashes are local provenance, not a signed
 publisher identity or proof of reproducible builds. A successful arbitrary
 builder command alone does not establish native gate coverage: retain the full
 build and gate logs with the receipt used for release review.
@@ -186,9 +186,9 @@ provisioning and the applicable gates; it is not part of an ordinary build.
 
 The default wrapper supports the standard build, regression, conformance and
 packaging commands above. `scripts/corpus.sh <new-directory>` reseals the
-ajo-kit demo and ajo-server admin staging graphs with the built compiler and
+`packages/demo` and `packages/admin` staging graphs with the built compiler and
 records smaps attribution, reconciled against `smaps_rollup`, at ready, first
-SSR, fifty SSR and idle settle for three runs of each. It needs the sibling
+SSR, fifty SSR and idle settle for three runs of each. It needs the monorepo
 descriptors and admin fixtures (`AJO_DEMO_DESCRIPTOR`, `AJO_ADMIN_DESCRIPTOR`,
 `AJO_ADMIN_FIXTURES`) and a writable `/ajo`, which this wrapper does not
 provide; consumer harnesses have the same needs. Run them in a separately

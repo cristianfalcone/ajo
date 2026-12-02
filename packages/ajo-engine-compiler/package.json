@@ -6,11 +6,11 @@
   "author": "Cristian Falcone",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/cristianfalcone/ajo-js.git",
+    "url": "git+https://github.com/cristianfalcone/ajo.git",
     "directory": "packages/ajo-engine-compiler"
   },
-  "homepage": "https://github.com/cristianfalcone/ajo-js#readme",
-  "bugs": "https://github.com/cristianfalcone/ajo-js/issues",
+  "homepage": "https://github.com/cristianfalcone/ajo/tree/main/packages/ajo-engine-compiler#readme",
+  "bugs": "https://github.com/cristianfalcone/ajo/issues",
   "os": [
     "linux"
   ],

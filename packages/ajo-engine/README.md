@@ -38,5 +38,5 @@ recorded build inputs. These local records do not authenticate a publisher or
 prove reproducible builds. The source code is ISC; linked third-party code
 retains the licenses and notices listed in `THIRD_PARTY.md` and `licenses/`.
 
-See the [artifact contract](https://github.com/cristianfalcone/ajo-js/blob/main/docs/artifact.md)
-and [development guide](https://github.com/cristianfalcone/ajo-js/blob/main/docs/development.md).
+See the [artifact contract](https://github.com/cristianfalcone/ajo/blob/main/engine/docs/artifact.md)
+and [development guide](https://github.com/cristianfalcone/ajo/blob/main/engine/docs/development.md).

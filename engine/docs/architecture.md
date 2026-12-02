@@ -1,6 +1,6 @@
 # Architecture
 
-ajo-js runs ajo-kit applications as small, isolated Linux processes.
+The Ajo engine (`engine/`) runs ajo-kit applications as small, isolated Linux processes.
 It owns execution and native capabilities; ajo-kit owns the application
 framework, and ajo-server owns deployment, containers and host operations.
 

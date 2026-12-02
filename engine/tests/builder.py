@@ -23,7 +23,8 @@ class Builder(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory(prefix='ajo-builder-test-')
         self.addCleanup(self.temporary.cleanup)
         self.base = Path(self.temporary.name)
-        self.repo = self.base / 'checkout'
+        self.mono = self.base / 'checkout'
+        self.repo = self.mono / 'engine'
         self.state = self.base / 'state'
         self.bin = self.base / 'bin'
         self.bin.mkdir()
@@ -67,6 +68,10 @@ sys.exit(int(status))
         for name in ('scripts', 'src', 'runtime', 'tests', 'patches',
                      'vendor/quickjs', 'vendor/tweetnacl'):
             (self.repo / name).mkdir(parents=True)
+        for name in ('packages/ajo-engine', 'packages/ajo-engine-compiler'):
+            (self.mono / name).mkdir(parents=True)
+            (self.mono / name / 'package.json').write_text(f'{{"name": "{Path(name).name}"}}\n')
+        (self.mono / 'README.md').write_text('monorepo fixture\n')
         for name in ('builder.sh', 'builder-tree.py', 'test262.sh', 'npm.py'):
             shutil.copyfile(REPO / 'scripts' / name, self.repo / 'scripts' / name)
         (self.repo / 'tests/fixture.js').write_text('original fixture\n')
@@ -101,9 +106,9 @@ sys.exit(int(status))
         manifest.write_text(
             f'#ajo-test262-should-pass/v1 pin={self.pin}\n'
             'test/fixture.js\tstrict\tpositive\t-\t-\tassert.js\n')
-        self.git(self.repo, 'init', '-q')
-        self.git(self.repo, 'add', '.')
-        self.commit(self.repo, 'builder fixture')
+        self.git(self.mono, 'init', '-q')
+        self.git(self.mono, 'add', '.')
+        self.commit(self.mono, 'builder fixture')
 
     @staticmethod
     def rootfs_archive(release):
@@ -265,9 +270,14 @@ shutil.copyfile(Path(os.environ['AJO_BUILDER_TEST_INPUTS']) / output.name, outpu
 
     def receipt_ignores_git_environment(self, selection):
         self.prepared()
+        clean_receipt = self.run_receipt(0)
+        self.assertEqual((clean_receipt / 'source-status').read_text(), '')
+        (self.mono / 'README.md').write_text('dirty outside engine\n')
+        sibling_dirty = self.run_receipt(0)
+        self.assertEqual((sibling_dirty / 'source-status').read_text(), '')
         (self.repo / 'tests/local.js').write_text('local gate fixture\n')
-        expected = self.git(self.repo, 'rev-parse', 'HEAD')
-        status = self.git(self.repo, 'status', '--porcelain', '--untracked-files=all')
+        expected = self.git(self.mono, 'rev-parse', 'HEAD')
+        status = self.git(self.mono, 'status', '--porcelain', '--untracked-files=all', '--', 'engine')
         self.assertTrue(expected.strip())
         self.assertTrue(status.strip())
         unrelated, clean, before = self.hostile_git(selection)
@@ -311,17 +321,20 @@ shutil.copyfile(Path(os.environ['AJO_BUILDER_TEST_INPUTS']) / output.name, outpu
         self.assertEqual(owner.read_text(), 'another builder owns this lock\n')
 
     def test_state_inside_checkout(self):
-        inside = self.repo / 'build/state'
+        inside = self.mono / 'build/state'
+        inside_engine = self.repo / 'build/state'
         alias = self.base / 'alias'
-        alias.symlink_to(self.repo)
+        alias.symlink_to(self.mono)
         (self.bin / 'curl').write_text('#!/bin/sh\nexit 97\n')
         (self.bin / 'curl').chmod(0o755)
-        for action, state in (('fetch', inside), ('prepare', alias / 'build/state'),
-                              ('run', self.repo)):
+        for action, state in (('fetch', inside), ('fetch', inside_engine),
+                              ('prepare', alias / 'build/state'),
+                              ('run', self.mono), ('run', self.repo)):
             with self.subTest(action=action, state=state):
                 self.state = state
                 self.reject('STATE must be outside the checkout', action)
         self.assertEqual(list(inside.iterdir()), [], 'refused fetch wrote into STATE')
+        self.assertEqual(list(inside_engine.iterdir()), [], 'refused fetch wrote into STATE')
 
     def test_state_identity(self):
         (self.state / 'identity').write_text('wrong-lock\n')
