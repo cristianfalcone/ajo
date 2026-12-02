@@ -1,0 +1,36 @@
+{
+  "name": "ajo-engine",
+  "version": "0.2.0",
+  "description": "Native runtime for sealed Ajo applications",
+  "license": "ISC",
+  "author": "Cristian Falcone",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/cristianfalcone/ajo-js.git",
+    "directory": "packages/ajo-engine"
+  },
+  "homepage": "https://github.com/cristianfalcone/ajo-js#readme",
+  "bugs": "https://github.com/cristianfalcone/ajo-js/issues",
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "bin": {
+    "ajo-engine": "bin/ajo-engine"
+  },
+  "files": [
+    "bin/ajo-engine",
+    "LLMs.md",
+    "PIN",
+    "SHA256SUMS",
+    "PROVENANCE.json",
+    "LICENSE",
+    "THIRD_PARTY.md",
+    "licenses"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}

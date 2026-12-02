@@ -1,0 +1,11 @@
+{
+	"schema": 1,
+	"entry": "server/entry.js",
+	"modules": ["server/entry.js", "server/chunks/a.js", "server/migrations/0001.js"],
+	"client": "client",
+	"env": {"required": ["NODE_ENV"]},
+	"data": {"required": false},
+	"fs": {"roots": []},
+	"ipc": {"pipes": []},
+	"capabilities": ["runtime:net"]
+}

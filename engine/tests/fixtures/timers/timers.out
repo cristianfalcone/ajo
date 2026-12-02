@@ -1,0 +1,12 @@
+1 start
+2 microtask
+3 timer
+4 now monotonic true
+5 timer microtask
+6 nested first
+7 nested second
+8 interval 1
+9 interval 2
+10 interval 3
+11 now later true
+12 done

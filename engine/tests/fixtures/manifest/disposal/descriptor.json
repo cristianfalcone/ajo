@@ -1,0 +1,10 @@
+{
+	"schema": 1,
+	"entry": "main.js",
+	"modules": ["main.js"],
+	"env": {"required": []},
+	"data": {"required": false},
+	"fs": {"roots": []},
+	"ipc": {"pipes": []},
+	"capabilities": []
+}

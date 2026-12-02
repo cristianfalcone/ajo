@@ -1,0 +1,4 @@
+SQLite 3.53.4, built from Alpine sqlite 3.53.4-r0.
+The SQLite core is in the public domain. The upstream blessing is not a
+restriction on use. See https://www.sqlite.org/copyright.html and
+https://www.sqlite.org/2026/sqlite-autoconf-3530400.tar.gz

@@ -1,0 +1,10 @@
+{
+	"schema": 1,
+	"entry": "main.js",
+	"modules": ["main.js", "child.js", "lazy.js"],
+	"env": {"required": []},
+	"data": {"required": false},
+	"fs": {"roots": []},
+	"ipc": {"pipes": []},
+	"capabilities": []
+}

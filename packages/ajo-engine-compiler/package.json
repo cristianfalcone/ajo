@@ -1,0 +1,35 @@
+{
+  "name": "ajo-engine-compiler",
+  "version": "0.2.0",
+  "description": "Native compiler for sealed Ajo applications",
+  "license": "ISC",
+  "author": "Cristian Falcone",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/cristianfalcone/ajo-js.git",
+    "directory": "packages/ajo-engine-compiler"
+  },
+  "homepage": "https://github.com/cristianfalcone/ajo-js#readme",
+  "bugs": "https://github.com/cristianfalcone/ajo-js/issues",
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "bin": {
+    "ajo-engine-compiler": "bin/ajo-engine-compiler"
+  },
+  "files": [
+    "bin/ajo-engine-compiler",
+    "PIN",
+    "SHA256SUMS",
+    "PROVENANCE.json",
+    "LICENSE",
+    "THIRD_PARTY.md",
+    "licenses"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}

@@ -1,0 +1,234 @@
+From: ajo-js
+Subject: [PATCH] expose build-host scan evidence visitors
+
+ajoc must report the final opcode and global-reference inventory of the
+exact function graph it seals.  That graph is private to quickjs.c, so this
+cannot be implemented against the existing public embedding API.  Keep the
+visitor parser-only: it is available to the full build host and compiles out
+of the parserless production library.  Upstream behavior is unchanged when
+the API is unused.
+
+Final bytecode no longer retains every source-level distinction: constant
+versus dynamic globalThis indexing and an optimized-away import() must be
+reported before optimization.  A second opt-in callback therefore reports
+only those parser facts while their AST emission context is exact.
+
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -1281,6 +1281,29 @@
+    returns a module. */
+ JS_EXTERN int JS_ResolveModule(JSContext *ctx, JSValueConst obj);
+ 
++#ifndef QJS_DISABLE_PARSER
++/* Build-host inspection of final bytecode. The atom is borrowed and is
++   JS_ATOM_NULL unless atom_kind names a global or property reference. */
++#define JS_BYTECODE_ATOM_NONE     0
++#define JS_BYTECODE_ATOM_GLOBAL   1
++#define JS_BYTECODE_ATOM_PROPERTY 2
++typedef int JSBytecodeVisitFunc(JSContext *ctx, const char *opcode,
++                                JSAtom atom, int atom_kind, void *opaque);
++JS_EXTERN int JS_VisitModuleBytecode(JSContext *ctx, JSValueConst module,
++                                     JSBytecodeVisitFunc *visitor,
++                                     void *opaque);
++#define JS_SOURCE_EVIDENCE_DYNAMIC_IMPORT  1
++#define JS_SOURCE_EVIDENCE_COMPUTED_GLOBAL 2
++#define JS_SOURCE_EVIDENCE_DYNAMIC_GLOBAL  3
++/* Parser facts lost by final bytecode. atom is borrowed and is set for a
++   constant dynamic-import specifier or computed global property. */
++typedef int JSSourceEvidenceFunc(JSContext *ctx, int kind, JSAtom atom,
++                                 void *opaque);
++JS_EXTERN void JS_SetSourceEvidenceFunc(JSContext *ctx,
++                                        JSSourceEvidenceFunc *visitor,
++                                        void *opaque);
++#endif
++
+ /* only exported for os.Worker() */
+ JS_EXTERN JSAtom JS_GetScriptOrModuleName(JSContext *ctx, int n_stack_levels);
+ /* only exported for os.Worker() */
+
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -619,2 +619,6 @@ struct JSContext {
+     void *user_opaque;
++#ifndef QJS_DISABLE_PARSER
++    JSSourceEvidenceFunc *source_evidence_func;
++    void *source_evidence_opaque;
++#endif
+ };
+@@ -27332,6 +27336,20 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
+             if (!accept_lparen)
+                 return js_parse_error(s, "invalid use of 'import()'");
++            int evidence_start = s->cur_func->byte_code.size;
+             if (js_parse_assign_expr(s))
+                 return -1;
++            if (s->ctx->source_evidence_func) {
++                JSAtom atom = JS_ATOM_NULL;
++                JSFunctionDef *fd = s->cur_func;
++
++                if (fd->byte_code.size - evidence_start ==
++                    opcode_info[OP_push_atom_value].size &&
++                    fd->byte_code.buf[evidence_start] == OP_push_atom_value)
++                    atom = get_u32(fd->byte_code.buf + evidence_start + 1);
++                if (s->ctx->source_evidence_func(s->ctx,
++                        JS_SOURCE_EVIDENCE_DYNAMIC_IMPORT, atom,
++                        s->ctx->source_evidence_opaque) < 0)
++                    return -1;
++            }
+             if (s->token.val == ',') {
+                 if (next_token(s))
+@@ -27686,17 +27704,40 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
+         } else if (s->token.val == '[') {
+             int prev_op;
++            JSAtom base_atom;
++            int evidence_start;
+ 
+         parse_array_access:
++            base_atom = JS_ATOM_NULL;
+             prev_op = get_prev_opcode(fd);
++            if (prev_op == OP_scope_get_var)
++                base_atom = get_u32(fd->byte_code.buf +
++                                    fd->last_opcode_pos + 1);
+             if (has_optional_chain) {
+                 optional_chain_test(s, &optional_chaining_label, 1);
+             }
+             if (next_token(s))
+                 return -1;
++            evidence_start = fd->byte_code.size;
+             if (js_parse_expr(s))
+                 return -1;
+             if (js_parse_expect(s, ']'))
+                 return -1;
++            if (base_atom == JS_ATOM_globalThis &&
++                s->ctx->source_evidence_func) {
++                JSAtom property_atom = JS_ATOM_NULL;
++                int kind = JS_SOURCE_EVIDENCE_DYNAMIC_GLOBAL;
++
++                if (fd->byte_code.size - evidence_start ==
++                    opcode_info[OP_push_atom_value].size &&
++                    fd->byte_code.buf[evidence_start] == OP_push_atom_value) {
++                    kind = JS_SOURCE_EVIDENCE_COMPUTED_GLOBAL;
++                    property_atom = get_u32(fd->byte_code.buf +
++                                            evidence_start + 1);
++                }
++                if (s->ctx->source_evidence_func(s->ctx, kind,
++                        property_atom, s->ctx->source_evidence_opaque) < 0)
++                    return -1;
++            }
+             if (prev_op == OP_get_super) {
+                 emit_op(s, OP_get_super_value);
+             } else {
+@@ -38365,6 +38406,112 @@ int JS_ResolveModule(JSContext *ctx, JSValueConst obj)
+     return 0;
+ }
+ 
++#ifndef QJS_DISABLE_PARSER
++void JS_SetSourceEvidenceFunc(JSContext *ctx, JSSourceEvidenceFunc *visitor,
++                              void *opaque)
++{
++    ctx->source_evidence_func = visitor;
++    ctx->source_evidence_opaque = opaque;
++}
++
++static const char *js_bytecode_opcode_name(int op)
++{
++    switch(op) {
++#define FMT(f)
++#define DEF(id, size, n_pop, n_push, f) case OP_ ## id: return #id;
++#define def(id, size, n_pop, n_push, f)
++#include "quickjs-opcode.h"
++#undef def
++#undef DEF
++#undef FMT
++    default:
++        return NULL;
++    }
++}
++
++static int js_bytecode_atom_kind(int op)
++{
++    switch(op) {
++    case OP_get_var_undef:
++    case OP_get_var:
++    case OP_put_var:
++    case OP_put_var_init:
++    case OP_define_var:
++    case OP_check_define_var:
++    case OP_define_func:
++    case OP_with_get_var:
++    case OP_with_put_var:
++    case OP_with_delete_var:
++    case OP_with_make_ref:
++    case OP_with_get_ref:
++    case OP_with_get_ref_undef:
++    case OP_make_var_ref:
++    case OP_delete_var:
++        return JS_BYTECODE_ATOM_GLOBAL;
++    case OP_get_field:
++    case OP_get_field2:
++    case OP_put_field:
++    case OP_define_field:
++    case OP_define_method:
++        return JS_BYTECODE_ATOM_PROPERTY;
++    default:
++        return JS_BYTECODE_ATOM_NONE;
++    }
++}
++
++static int js_visit_function_bytecode(JSContext *ctx, JSFunctionBytecode *b,
++                                      JSBytecodeVisitFunc *visitor,
++                                      void *opaque, int depth)
++{
++    const JSOpCode *info;
++    const char *name;
++    JSAtom atom;
++    int atom_kind, index, op, position, size;
++
++    if (depth > 1024)
++        return JS_ThrowInternalError(ctx, "bytecode function nesting is too deep"), -1;
++    for (position = 0; position < b->byte_code_len; position += size) {
++        op = b->byte_code_buf[position];
++        if (op <= OP_invalid || op >= OP_COUNT)
++            return JS_ThrowInternalError(ctx, "invalid final bytecode opcode"), -1;
++        info = &short_opcode_info(op);
++        size = info->size;
++        if (size <= 0 || position > b->byte_code_len - size)
++            return JS_ThrowInternalError(ctx, "truncated final bytecode opcode"), -1;
++        name = js_bytecode_opcode_name(op);
++        if (!name)
++            return JS_ThrowInternalError(ctx, "unnamed final bytecode opcode"), -1;
++        atom_kind = js_bytecode_atom_kind(op);
++        atom = atom_kind == JS_BYTECODE_ATOM_NONE ? JS_ATOM_NULL :
++            get_u32(b->byte_code_buf + position + 1);
++        if (visitor(ctx, name, atom, atom_kind, opaque) < 0)
++            return -1;
++    }
++    for (index = 0; index < b->cpool_count; index++) {
++        JSValueConst value = b->cpool[index];
++        if (JS_VALUE_GET_TAG(value) == JS_TAG_FUNCTION_BYTECODE &&
++            js_visit_function_bytecode(ctx, JS_VALUE_GET_PTR(value), visitor,
++                                       opaque, depth + 1) < 0)
++            return -1;
++    }
++    return 0;
++}
++
++int JS_VisitModuleBytecode(JSContext *ctx, JSValueConst value,
++                           JSBytecodeVisitFunc *visitor, void *opaque)
++{
++    JSModuleDef *module;
++
++    if (JS_VALUE_GET_TAG(value) != JS_TAG_MODULE || !visitor)
++        return JS_ThrowTypeError(ctx, "compile-only module expected"), -1;
++    module = JS_VALUE_GET_PTR(value);
++    if (JS_VALUE_GET_TAG(module->func_obj) != JS_TAG_FUNCTION_BYTECODE)
++        return JS_ThrowTypeError(ctx, "uninstantiated module bytecode expected"), -1;
++    return js_visit_function_bytecode(ctx, JS_VALUE_GET_PTR(module->func_obj),
++                                      visitor, opaque, 0);
++}
++#endif
++
+ /*******************************************************************/
+ /* object list */
+ 
+-- 
+2.49.0

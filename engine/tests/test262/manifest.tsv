@@ -1,0 +1,8 @@
+#ajo-test262-should-pass/v1 pin=0000000000000000000000000000000000000001
+test/strict.js	strict	positive	-	-	sta.js,assert.js
+test/include.js	strict	positive	-	-	sta.js,assert.js,propertyHelper.js
+test/async.js	strict	positive	-	Promise	sta.js,assert.js,doneprintHandle.js
+test/dynamic.js	strict	positive	-	dynamic-import	sta.js,assert.js,doneprintHandle.js
+test/module.js	module	positive	-	top-level-await	sta.js,assert.js
+test/runtime-negative.js	strict	runtime	TypeError	-	sta.js,assert.js
+test/hang.js	strict	positive	-	-	sta.js,assert.js

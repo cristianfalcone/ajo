@@ -1,0 +1,16 @@
+From: ajo-js
+Subject: [PATCH] report the current Uint8Array view length
+
+JS_GetUint8Array returns a borrowed pointer and its usable byte length.  For a
+length-tracking view on a resizable ArrayBuffer, ta->length retains the length
+from construction while p->u.array.count is updated after every resize.  The
+stale length lets embedders read beyond a shrunken buffer and truncates a grown
+view.  This state is private to quickjs.c, so the host cannot correct it through
+the existing public API.
+
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -59921,2 +59921,2 @@ uint8_t *JS_GetUint8Array(JSContext *ctx, size_t *psize, JSValueConst obj)
+-    *psize = ta->length;
++    *psize = p->u.array.count;
+     return abuf->data + ta->offset;
