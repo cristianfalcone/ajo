@@ -37,9 +37,7 @@
 	],
 	"scripts": {
 		"test": "vitest --run && tsc --noEmit && tsc --noEmit --module nodenext --moduleResolution nodenext",
-		"bench": "pnpm --dir bench bench",
-		"bump": "pnpm version patch && git push && git push --tags",
-		"release": "pnpm test && pnpm bump && pnpm publish"
+		"bench": "pnpm --dir bench bench"
 	},
 	"devDependencies": {
 		"@types/node": "26.6.2",
@@ -55,9 +53,13 @@
 		"dom",
 		"jsx"
 	],
-	"repository": "cristianfalcone/ajo",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/cristianfalcone/ajo.git",
+		"directory": "packages/ajo"
+	},
 	"author": "Cristian Falcone",
 	"license": "ISC",
 	"bugs": "https://github.com/cristianfalcone/ajo/issues",
-	"homepage": "https://github.com/cristianfalcone/ajo#readme"
+	"homepage": "https://github.com/cristianfalcone/ajo/tree/main/packages/ajo#readme"
 }

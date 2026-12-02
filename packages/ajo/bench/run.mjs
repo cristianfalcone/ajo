@@ -228,15 +228,22 @@ async function bundle(id) {
 	})
 }
 
-// Extracts the repository at ref into .dist/base; returns the ref and its commit for the report.
+// Extracts the ajo package tree at ref into .dist/base; returns the ref and its commit for the report.
+// Supports both monorepo commits (packages/ajo) and pre-monorepo commits (repo root).
 async function extract(ref) {
 	const git = (...args) => execFileSync('git', ['-C', root, ...args], { maxBuffer: 1 << 30 })
 	const commit = git('rev-parse', '--verify', `${ref}^{commit}`).toString().trim()
+	const toplevel = git('rev-parse', '--show-toplevel').toString().trim()
+	let tree = commit
+	try {
+		execFileSync('git', ['-C', toplevel, 'cat-file', '-e', `${commit}:packages/ajo/index.js`], { stdio: 'ignore' })
+		tree = `${commit}:packages/ajo`
+	} catch {}
 
 	// A fresh extraction, so files from an earlier ref never linger.
 	await fs.rm(base, { recursive: true, force: true })
 	await fs.mkdir(base, { recursive: true })
-	execFileSync('tar', ['-x', '-C', base], { input: git('archive', commit) })
+	execFileSync('tar', ['-x', '-C', base], { input: execFileSync('git', ['-C', toplevel, 'archive', tree], { maxBuffer: 1 << 30 }) })
 
 	return { ref, commit }
 }
