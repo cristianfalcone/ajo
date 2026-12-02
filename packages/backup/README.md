@@ -3,7 +3,7 @@
 The bkp coordinator: a private ajo-engine workload for SQLite capture,
 encryption and remote verification, separate from the admin. It is not packaged
 or deployed by any host path yet, and restore is proven only by the
-[harness](harness.sh); the [roadmap](../../docs/roadmap.md#backup-completion)
+[harness](harness.sh); the [roadmap](../../server/docs/roadmap.md#backup-completion)
 owns that remaining work.
 
 ## Entries and modules
@@ -45,7 +45,7 @@ for the configured recipient, signed and stored with verifiable descriptors.
 Remote protection advances only after readback verification.
 
 Transport verification and successful restoration are distinct evidence.
-[Architecture](../../docs/architecture.md#backup-layers) places the coordinator
+[Architecture](../../server/docs/architecture.md#backup-layers) places the coordinator
 beside the host's local App-data archives.
 
 ## Configuration
@@ -61,7 +61,7 @@ On the host, `backup-connect localhost/bkp:v<n>` runs the one-shot /connect
 artifact from the local coordinator image and never pulls. Configuration comes
 from the host-owned bkp.env file, not command arguments. Authorization codes are
 shown only in the owner's SSH session; the sealed connection belongs under the
-private backup mount. [Operations](../../docs/operations.md#backup-and-recovery)
+private backup mount. [Operations](../../server/docs/operations.md#backup-and-recovery)
 has the ceremony and recovery-kit steps.
 
 The adapter requests Google's drive.file scope. This is per-file access, not

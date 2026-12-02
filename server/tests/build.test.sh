@@ -25,13 +25,14 @@ function_body() {
 # The fixture image.sh loads its modules like the real one, then reports the
 # phase it was started with.
 fixture=$work/source
+server_fixture=$fixture/server
 outside=$work/outside
-build=$fixture/src/build.sh
-mkdir -p "$fixture/src/providers" "$outside"
-cp "$subject" "$fixture/src/"
-printf ':\n' > "$fixture/src/lib.sh"
-printf ':\n' > "$fixture/src/providers/digitalocean.sh"
-cat > "$fixture/src/image.sh" <<'EOF'
+build=$server_fixture/src/build.sh
+mkdir -p "$server_fixture/src/providers" "$outside"
+cp "$subject" "$server_fixture/src/"
+printf ':\n' > "$server_fixture/src/lib.sh"
+printf ':\n' > "$server_fixture/src/providers/digitalocean.sh"
+cat > "$server_fixture/src/image.sh" <<'EOF'
 #!/bin/sh
 set -eu
 printf 'work=%s\n' "$AJO_WORK_DIR"
@@ -50,7 +51,7 @@ printf 'epoch=%s\n' "$SOURCE_DATE_EPOCH"
 printf 'cache=%s\n' "$AJO_INPUT_CACHE"
 printf 'admin=%s\n' "$AJO_ADMIN_SHA256"
 EOF
-chmod 0755 "$build" "$fixture/src/image.sh"
+chmod 0755 "$build" "$server_fixture/src/image.sh"
 
 stdout_file=$work/stdout
 stderr_file=$work/stderr
@@ -204,8 +205,8 @@ printf '#!/bin/sh\n: > %s\n' "$marker" > "$outside/module.sh"
 chmod 0755 "$outside/module.sh"
 fixture_base=$(git -C "$fixture" rev-parse HEAD)
 for linked in src/lib.sh src/providers/digitalocean.sh src/image.sh; do
-	rm -f "$fixture/$linked"
-	ln -s "$outside/module.sh" "$fixture/$linked"
+	rm -f "$server_fixture/$linked"
+	ln -s "$outside/module.sh" "$server_fixture/$linked"
 	commit_fixture "linked $linked"
 	run_build "$build"
 	[ "$build_status" -eq 1 ] || fail "build accepted a committed symlink: $linked"
@@ -217,7 +218,7 @@ for linked in src/lib.sh src/providers/digitalocean.sh src/image.sh; do
 	git -C "$fixture" reset -q --hard "$fixture_base"
 done
 
-printf 'spaced\n' > "$fixture/src/guest file.txt"
+printf 'spaced\n' > "$server_fixture/src/guest file.txt"
 commit_fixture spaced
 run_build "$build"
 [ "$build_status" -eq 1 ] || fail 'build accepted an unsupported source path'
@@ -227,8 +228,8 @@ git -C "$fixture" reset -q --hard "$fixture_base"
 
 # git does not quote a space, so a name that differs from src/image.sh only
 # by a trailing space must be refused, not captured over the reviewed file.
-printf '#!/bin/sh\n: > %s\n' "$marker" > "$fixture/src/image.sh "
-chmod 0755 "$fixture/src/image.sh "
+printf '#!/bin/sh\n: > %s\n' "$marker" > "$server_fixture/src/image.sh "
+chmod 0755 "$server_fixture/src/image.sh "
 commit_fixture shadowed
 run_build "$build"
 [ "$build_status" -eq 1 ] || fail 'build accepted a trailing-space source path'
@@ -245,14 +246,21 @@ git -C "$fixture" reset -q --hard "$fixture_base"
 smuggled=$(printf '#!/bin/sh\n: > %s\n' "$marker" | git -C "$fixture" hash-object -w --stdin)
 duplicated_src=$(
 	{
-		git -C "$fixture" ls-tree HEAD:src
+		git -C "$fixture" ls-tree HEAD:server/src
 		printf '100755 blob %s\timage.sh\n' "$smuggled"
 	} | git -C "$fixture" mktree
 )
-duplicated_root=$(
-	git -C "$fixture" ls-tree HEAD | awk -v tree="$duplicated_src" '
+duplicated_server=$(
+	git -C "$fixture" ls-tree HEAD:server | awk -v tree="$duplicated_src" '
 		BEGIN { FS = OFS = "\t" }
 		$2 == "src" { $1 = "040000 tree " tree }
+		{ print }
+	' | git -C "$fixture" mktree
+)
+duplicated_root=$(
+	git -C "$fixture" ls-tree HEAD | awk -v tree="$duplicated_server" '
+		BEGIN { FS = OFS = "\t" }
+		$2 == "server" { $1 = "040000 tree " tree }
 		{ print }
 	' | git -C "$fixture" mktree
 )
@@ -261,8 +269,8 @@ duplicated_commit=$(
 		commit-tree -p HEAD -m duplicated "$duplicated_root"
 )
 git -C "$fixture" reset -q --hard "$duplicated_commit"
-[ "$(git -C "$fixture" ls-tree -r HEAD -- src/image.sh | wc -l)" -eq 2 ] ||
-	fail 'fixture tree does not list src/image.sh twice'
+[ "$(git -C "$fixture" ls-tree -r HEAD -- server/src/image.sh | wc -l)" -eq 2 ] ||
+	fail 'fixture tree does not list server/src/image.sh twice'
 run_build "$build"
 [ "$build_status" -eq 1 ] || fail 'build accepted a duplicated source path'
 grep -Fqx '[ajo] [error] committed source path is duplicated: src/image.sh' \
@@ -272,7 +280,7 @@ grep -Fqx '[ajo] [error] committed source path is duplicated: src/image.sh' \
 	fail 'image phase ran with a duplicated source path'
 git -C "$fixture" reset -q --hard "$fixture_base"
 
-chmod 0644 "$fixture/src/image.sh"
+chmod 0644 "$server_fixture/src/image.sh"
 commit_fixture plain
 run_build "$build"
 [ "$build_status" -eq 1 ] || fail 'build accepted a non-executable image.sh'
@@ -283,11 +291,11 @@ git -C "$fixture" reset -q --hard "$fixture_base"
 # The capture is the committed blobs of src alone: not worktree bytes git
 # status trusts, not files outside src, and not what local attributes, eol
 # conversion or a smudge filter would check out.
-printf 'committed\n' > "$fixture/src/guest.txt"
+printf 'committed\n' > "$server_fixture/src/guest.txt"
 printf 'outside src\n' > "$fixture/private.txt"
 commit_fixture capture
-git -C "$fixture" update-index --assume-unchanged src/guest.txt
-printf 'uncommitted\n' > "$fixture/src/guest.txt"
+git -C "$fixture" update-index --assume-unchanged server/src/guest.txt
+printf 'uncommitted\n' > "$server_fixture/src/guest.txt"
 printf '* filter=poison text eol=crlf\n' > "$fixture/.git/info/attributes"
 git -C "$fixture" config filter.poison.smudge \
 	"sh -c ': > $marker; sed s/committed/filtered/'"

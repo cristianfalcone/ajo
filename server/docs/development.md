@@ -6,14 +6,14 @@ Do not run privileged image or boot tests on a workstation that holds other work
 ## JavaScript workspace
 
 Use the Node minimum declared in the package manifests and the exact pnpm
-version in [package.json](../package.json).
+version in [package.json](../../package.json).
 
 ~~~sh
 pnpm install --frozen-lockfile
-pnpm dev
+pnpm dev:admin
 pnpm typecheck
 pnpm test
-pnpm build
+pnpm build:admin
 ~~~
 
 Tests belong to their package. Run one suite with, for example:
@@ -23,14 +23,9 @@ pnpm --filter admin exec vitest run tests/security-action.test.ts
 pnpm --filter backup test
 ~~~
 
-The admin consumes published ajo-kit packages. Do not replace them with sibling
-workspace sources: the repository also verifies its behavior as a package consumer.
-Until a version is published, [pnpm-workspace.yaml](../pnpm-workspace.yaml)
-overrides it with its packed tarball, `file:.tarballs/<package>-<version>.tgz`,
-and the lockfile records each tarball's integrity. `.tarballs/` is not
-committed: before installing, fill it from an ajo-kit checkout of the same
-branch with `pnpm repack:sync <this checkout>`, which packs those packages,
-copies them here and refreshes the lockfile.
+In the monorepo, `packages/admin`, `packages/admin-host`, `packages/ajo-kit-server`
+and `packages/backup` are workspace members alongside `packages/ajo` and the
+`ajo-kit*` packages (declared in [pnpm-workspace.yaml](../../pnpm-workspace.yaml)).
 
 ### Engine artifacts
 
@@ -41,24 +36,23 @@ them into dist/ajo with the installed ajo-engine-compiler:
 pnpm --filter admin build
 ~~~
 
-The admin's [package.json](../packages/admin/package.json) pins `ajo-engine` and
+The admin's [package.json](../../packages/admin/package.json) pins `ajo-engine` and
 `ajo-engine-compiler` at one exact version as optional dependencies, and the
 lockfile records their integrity. pnpm installs them on Linux x64 and skips them
 elsewhere, where kit build stages without sealing; they run no install scripts.
 When bumping the pin, check that each package's PIN and SHA256SUMS match the
-ajo-js release.
+engine release.
 
 ### The admin archive
 
 The HostImage ships the admin. [admin.sh](../src/admin.sh) prepares its OCI
 archive from the committed HEAD, outside the network-less image builder, on a
 Linux x64 machine with Git, Node 22.18 or newer and pnpm (the engine pair only
-installs there): it exports the commit, reading Git as build.sh does (without
-system or global configuration, hooks or replace refs), adds the checkout's
-`.tarballs/` when there is one, installs it with the frozen lockfile and no
-dependency install scripts, seals the admin with kit build and writes the
-archive with the deployment plugin's
-[writer](../packages/ajo-kit-server/src/image.ts). The result,
+installs there): it exports the monorepo commit, reading Git as build.sh does (without
+system or global configuration, hooks or replace refs), installs it with the
+frozen lockfile and no dependency install scripts, seals the admin with kit build
+and writes the archive with the deployment plugin's
+[writer](../../packages/ajo-kit-server/src/image.ts). The result,
 `ajo-admin-<commit>/` with admin.oci and its checksums.sha256, lands in the
 current directory:
 
@@ -73,7 +67,7 @@ matches the recorded SHA-256, and the manifest records it as `admin_sha256`.
 
 ### Deployment plugin
 
-In [ajo-kit-server](../packages/ajo-kit-server), `src/commands.ts` owns the
+In [ajo-kit-server](../../packages/ajo-kit-server), `src/commands.ts` owns the
 deploy command: the App and host names, the host's credential directory, branch
 selection, the build through kit and the outcome and its codes. `src/image.ts`
 writes the OCI archive, `src/upload.ts` owns the HTTPS upload and receipt flow,
@@ -97,7 +91,7 @@ devDependency is older than the plugin's `ajo-kit` peer range, because an older
 kit's runner cannot load the plugin.
 
 Pack it with pnpm. The prepack build compiles `src/` into `dist/`, and the root
-packing adapter ([.pnpmfile.cjs](../.pnpmfile.cjs)) points the packed
+packing adapter ([.pnpmfile.cjs](../../.pnpmfile.cjs)) points the packed
 `kit.commands` at `dist/commands.js`, so the tarball needs no TypeScript loading
 from `node_modules`. Workspace command registration keeps using source, checked
 for Node-compatible erasable syntax. The tarball contains the compiled CLI,

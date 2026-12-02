@@ -61,7 +61,7 @@ served over HTTPS, port 80 redirects it there with 308; ACME challenges are
 never redirected, and a name without a certificate keeps serving over HTTP.
 `kit host create` makes a local host, in QEMU on the developer's machine, or a
 DigitalOcean one through doctl
-([deployment plugin](../packages/ajo-kit-server/README.md#hosts)); DNS records
+([deployment plugin](../../packages/ajo-kit-server/README.md#hosts)); DNS records
 stay manual, and other providers are provisioned by hand. Image import
 interfaces differ: decompress the raw image when an upload interface does not
 accept bzip2.
@@ -81,7 +81,7 @@ the boot result before retrying. Do not bypass the access gate.
 [release.sh](../src/release.sh) signs checksums.sha256 with one
 `ssh-keygen -Y sign` in the `ajo-release` namespace, writing
 checksums.sha256.sig, and verifies it at once against the key
-[allowed_signers](../packages/ajo-kit-server/allowed_signers) pins for the
+[allowed_signers](../../packages/ajo-kit-server/allowed_signers) pins for the
 principal `release@ajo.dev`. The key is a private key file, or a public key
 whose private half ssh-agent holds; it never enters the repository or the
 builder. Signing refuses a release whose checksums do not match or that is
@@ -116,7 +116,7 @@ The artifacts repository is
 [cristianfalcone/ajo-releases](https://github.com/cristianfalcone/ajo-releases):
 `repository` in release.sh, which sign prints in the upload command, and
 `releases` in ajo-kit-server's
-[release.ts](../packages/ajo-kit-server/src/host/release.ts). allowed_signers
+[release.ts](../../packages/ajo-kit-server/src/host/release.ts). allowed_signers
 pins one release key, the ED25519 key
 `SHA256:66Kv60q4nkc00nX7PwgLPerqCzcIlfnOcIRBQVPhGU8`; sign, verify and
 `kit host create` accept a signature by no other key.
@@ -151,7 +151,7 @@ console. Deploy the admin you want as
 [Configure the admin](#configure-the-admin) shows.
 
 Other Apps are packaged by kit deploy, as the
-[deployment plugin](../packages/ajo-kit-server/README.md#the-app-image)
+[deployment plugin](../../packages/ajo-kit-server/README.md#the-app-image)
 describes.
 
 ## Configure the admin
@@ -165,7 +165,7 @@ image, repository, command transcript or public state projection.
 To replace the admin, run `pnpm kit host update` in a project whose
 `kit.host` is the host, on a machine that records its SSH access, as
 `kit host create` does
-([ajo-kit-server](../packages/ajo-kit-server/README.md#updating-the-admin)). It
+([ajo-kit-server](../../packages/ajo-kit-server/README.md#updating-the-admin)). It
 installs the latest release's admin only when that release is newer than the
 installed admin's and its `admin_contract` equals the `host_contract` in the
 host's `/usr/local/share/ajo/release.tsv`, and records the release it installed
@@ -240,7 +240,7 @@ alerts cannot leave the host; it does not disable on-screen incidents.
 
 ## Deploy other Apps
 
-Apps deploy with the [deployment plugin](../packages/ajo-kit-server/README.md),
+Apps deploy with the [deployment plugin](../../packages/ajo-kit-server/README.md),
 by App-scoped token over HTTPS or by the operator's SSH key; its README owns the
 commands, credentials and branch targets. Both transports pass one archive to
 the host's deployment supervisor. The supervisor journals its identity and
@@ -315,7 +315,7 @@ through this path. Inspect the correlated result before retrying. Neither
 operation rolls back App data or database migrations.
 
 Token deployments go through the admin's
-[upload and deployment API](../packages/admin/README.md#upload-receiver); only
+[upload and deployment API](../../packages/admin/README.md#upload-receiver); only
 a terminal receipt confirms the host outcome. Pending deployments retain their
 source beyond upload expiry. If the host receipt remains unavailable, inspect
 the private journal and operations service before retrying or removing
@@ -444,7 +444,7 @@ tenant App with `podman stop <app>` while holding the deployment lock, as the
 admin reset above does. The next deployment or lifecycle request, or the next
 sweep restart, then completes recovery.
 
-The [admin guide](../packages/admin/README.md) maps its screens to their data.
+The [admin guide](../../packages/admin/README.md) maps its screens to their data.
 [src/measure.sh](../src/measure.sh) also provides a bounded, read-only host
 measurement. Its schema is versioned; consult --help and the source for fields
 and interpretation rather than treating summed RSS as committed memory.
@@ -507,7 +507,7 @@ differs on a new host:
   alert. backup-apps archives its data leaf like any App's, and the admin
   alerts when that sweep fails or stops running.
 - ajo-kit-server 0.2.0 or later and the admin's
-  [upload API](../packages/admin/README.md#upload-receiver) go together:
+  [upload API](../../packages/admin/README.md#upload-receiver) go together:
   ajo-kit-server 0.1.1 cannot deploy to this admin by token, and 0.2.0 or later
   cannot deploy to an older one.
 - Receipts that older canary tooling wrote have no session row, and

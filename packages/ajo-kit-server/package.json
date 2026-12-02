@@ -45,11 +45,11 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/cristianfalcone/ajo-server.git",
+    "url": "git+https://github.com/cristianfalcone/ajo.git",
     "directory": "packages/ajo-kit-server"
   },
   "bugs": {
-    "url": "https://github.com/cristianfalcone/ajo-server/issues"
+    "url": "https://github.com/cristianfalcone/ajo/issues"
   },
   "homepage": "https://ajo.dev/docs/server/deploy",
   "publishConfig": {

@@ -16,7 +16,7 @@ HostImage.
 
 The admin is rootless, but it has platform privileges when granted the
 operations FIFO and host projections. It never receives a Podman socket.
-See [Security](../../docs/security.md).
+See [Security](../../server/docs/security.md).
 
 ## Source map
 
@@ -76,7 +76,7 @@ before starting the updated admin.
 ## Production domains
 
 `/apps/<app>/settings/domains` is the Domains section of App settings, beside
-Secrets; the App's page links both. It requires an Owner browser session, as [Security](../../docs/security.md#admin-credentials-and-app-visibility)
+Secrets; the App's page links both. It requires an Owner browser session, as [Security](../../server/docs/security.md#admin-credentials-and-app-visibility)
 states. Every read and operation is bound to the App named in the route.
 
 Each App retains its automatic `https://<app>.<host>` address. Add up to eight
@@ -244,7 +244,7 @@ cleanup. A lost or never accepted request may require operator reconciliation.
 The host serializes deployments, lifecycle changes and preview retirement. Its
 private importer verifies the copied bytes and normalizes one linux/amd64 image
 with `USER 1000:1000` before shared-store loading, inside the import cgroup and
-workspace quota that [resource-limits.conf](../../src/guest/resource-limits.conf)
+workspace quota that [resource-limits.conf](../../server/src/guest/resource-limits.conf)
 sets. The host journals phases before
 replacement, keeps the previous immutable image for rollback, checks HTTP readiness
 and retains the newest three version tags. Rollback restores an image, never data
@@ -252,7 +252,7 @@ or migrations; a failed rollback requires an operator.
 
 The [deployment plugin](../ajo-kit-server/README.md) provides `kit deploy`, by
 App token or SSH, and token receipt observation with `--resume`. The
-[roadmap](../../docs/roadmap.md#deployment-for-external-developers) owns the
+[roadmap](../../server/docs/roadmap.md#deployment-for-external-developers) owns the
 remaining acceptance.
 
 ## Develop and build
@@ -267,7 +267,7 @@ pnpm --filter admin build
 ~~~
 
 Node is only the development/test host. kit build seals the production bytecode
-with the engine pair this package pins; see [Development](../../docs/development.md).
+with the engine pair this package pins; see [Development](../../server/docs/development.md).
 
 The [task walkthrough](tests/walkthrough/README.md) drives the screens through
 the operator's tasks on a fixture host and measures each route's shipped client:
@@ -282,9 +282,9 @@ adapter lets tests run without pretending that Node is a production runtime.
 
 ## Deploy and configure
 
-The HostImage ships the admin: [admin.sh](../../src/admin.sh) prepares its OCI
+The HostImage ships the admin: [admin.sh](../../server/src/admin.sh) prepares its OCI
 archive, and the host deploys it at boot with --ops.
-[Operations](../../docs/operations.md#the-shipped-admin) describes the install
+[Operations](../../server/docs/operations.md#the-shipped-admin) describes the install
 and a replacement over SSH.
 
 The engine requires production mode, APP_URL, APP_SECRET and its data root.
@@ -306,7 +306,7 @@ email with a platform passkey or a security key with a PIN. Invite someone in
 People shows the invitation's full claim URL once, with its copy action; closing
 the dialog drops it, and an open invitation can then only be revoked. The
 bootstrap logs a claim URL only while no account exists.
-[Operations](../../docs/operations.md#configure-the-admin) describes the
+[Operations](../../server/docs/operations.md#configure-the-admin) describes the
 recovery for a host where no Owner can sign in.
 
 Configure the mail channel in Server settings and verify it with a probe.
@@ -322,6 +322,6 @@ silently retrying. Security updates may require a host reboot.
 
 The admin's data leaf, accounts database included, is archived by the host's
 backup-apps and restored by app-restore like any App; the coordinator owns
-off-host backups. Use [Operations](../../docs/operations.md) for commands and
+off-host backups. Use [Operations](../../server/docs/operations.md) for commands and
 [the backup package](../backup/README.md) for the coordinator. Test restoration
 in a separate data directory rather than overwriting live data.

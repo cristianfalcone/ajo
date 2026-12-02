@@ -6,13 +6,17 @@
 // Usage: node tests/walkthrough/size.ts (builds .ajo first, as the budget test does)
 
 import { execFileSync } from 'node:child_process'
-import { readFileSync, readdirSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { brotliCompressSync, constants, gzipSync } from 'node:zlib'
 
 const app = fileURLToPath(new URL('../../', import.meta.url))
-execFileSync(process.execPath, [join(app, 'node_modules/ajo-kit/dist/bin/kit.js'), 'build'], {
+const sourceKit = join(app, 'node_modules/ajo-kit/bin/kit.ts')
+const [runner, kit] = existsSync(sourceKit)
+	? [join(app, 'node_modules/.bin/tsx'), sourceKit]
+	: [process.execPath, join(app, 'node_modules/ajo-kit/dist/bin/kit.js')]
+execFileSync(runner, [kit, 'build'], {
 	cwd: app,
 	env: { ...process.env, CI: '1', NO_COLOR: '1', NODE_ENV: 'production' },
 	stdio: ['ignore', 'ignore', 'pipe'],

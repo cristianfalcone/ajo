@@ -150,16 +150,17 @@ script_dir=$(CDPATH='' cd -- "$script_dir" && pwd -P) || {
 	exit 1
 }
 
-if ! repo_root=$(git -C "$script_dir" rev-parse --show-toplevel 2>&1); then
+if ! mono_root=$(git -C "$script_dir" rev-parse --show-toplevel 2>&1); then
 	error 'cannot resolve Git repository root'
-	printf '%s\n' "$repo_root" | emit_error_lines
+	printf '%s\n' "$mono_root" | emit_error_lines
 	exit 1
 fi
 
-if [ "$script_dir" != "$repo_root" ]; then
-	error "check.sh must live at the repository root: $repo_root"
+if [ "$script_dir" != "$mono_root/server" ]; then
+	error "check.sh must live at $mono_root/server"
 	exit 1
 fi
+repo_root=$script_dir
 
 umask 077
 scan_error_file=$(mktemp /tmp/ajo-check-errors.XXXXXX) || {
@@ -249,8 +250,8 @@ for contract_path in "$repo_root"/tests/*.test.sh; do
 done
 
 run_check 'git diff --check failed' \
-	git -C "$repo_root" diff --check || exit 1
+	git -C "$repo_root" diff --check -- . || exit 1
 run_check 'git diff --cached --check failed' \
-	git -C "$repo_root" diff --cached --check || exit 1
+	git -C "$repo_root" diff --cached --check -- . || exit 1
 
 log 'static checks passed'

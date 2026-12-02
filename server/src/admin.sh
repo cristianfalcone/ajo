@@ -10,7 +10,8 @@ LC_ALL=C
 export LC_ALL
 
 script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
-repo_root=${script_dir%/*}
+server_root=${script_dir%/*}
+mono_root=${server_root%/*}
 
 error() {
 	printf '[ajo] [error] %s\n' "$1" >&2
@@ -32,10 +33,10 @@ source_git() {
 		GIT_CONFIG_GLOBAL=/dev/null \
 		GIT_NO_REPLACE_OBJECTS=1 \
 		git \
-		-c "safe.directory=$repo_root" \
+		-c "safe.directory=$mono_root" \
 		-c core.hooksPath=/dev/null \
 		-c core.fsmonitor=false \
-		-C "$repo_root" "$@"
+		-C "$mono_root" "$@"
 }
 
 case $#:${1:-} in
@@ -65,6 +66,9 @@ node -e 'const [major, minor] = process.versions.node.split(".").map(Number)
 process.exit(major > 22 || (major === 22 && minor >= 18) ? 0 : 1)' ||
 	die 'Node 22.18 or newer is required'
 
+[ "$(source_git rev-parse --show-toplevel 2>/dev/null)" = "$mono_root" ] &&
+	[ "$server_root" = "$mono_root/server" ] ||
+	die 'admin source must be a Git checkout'
 [ -z "$(source_git status --porcelain=v1 --untracked-files=all)" ] ||
 	die 'source must be fully committed before preparing the admin'
 commit=$(source_git rev-parse --verify 'HEAD^{commit}') ||
@@ -87,16 +91,10 @@ mkdir "$work/source"
 source_git archive --format=tar -o "$work/source.tar" "$commit" ||
 	die 'cannot export the committed source'
 tar -xf "$work/source.tar" -C "$work/source" || die 'cannot unpack the committed source'
-# Unpublished packages pinned by file:.tarballs/ overrides are ignored by Git;
-# the committed lockfile records their integrity, which the frozen install checks.
-if [ -d "$repo_root/.tarballs" ]; then
-	cp -R -- "$repo_root/.tarballs" "$work/source/.tarballs" ||
-		die 'cannot copy the package tarballs'
-fi
 cd "$work/source"
 # Dependency install scripts never run: the build needs none of them.
 pnpm install --frozen-lockfile --ignore-scripts >&2 || die 'cannot install the locked dependencies'
-pnpm --filter admin exec kit build >&2 || die 'cannot build the admin'
+pnpm --filter admin run build >&2 || die 'cannot build the admin'
 cd packages/admin
 node --input-type=module -e '
 import { writeFileSync } from "node:fs"

@@ -14,6 +14,7 @@ const manifest = JSON.parse(readFileSync(join(plugin, 'package.json'), 'utf8'))
 const kit = realpathSync(join(plugin, 'node_modules', 'ajo-kit'))
 const installed = JSON.parse(readFileSync(join(kit, 'package.json'), 'utf8'))
 const entry = join(kit, installed.bin.kit)
+const runner = entry.endsWith('.ts') ? join(plugin, '..', '..', 'node_modules', '.bin', 'tsx') : process.execPath
 // A kit older than the peer range has another runner, which cannot load this
 // plugin: the table runs once the devDependency is a kit the range allows.
 const older = installed.version.localeCompare(manifest.peerDependencies['ajo-kit'].replace(/^\^/, ''), 'en', { numeric: true }) < 0
@@ -43,7 +44,7 @@ let empty: string
 /** Runs the kit entry in `cwd` with a private configuration directory. */
 const run = (argv: string[], cwd: string) => new Promise<{ status: number; stdout: string; stderr: string }>(done => {
 	const env = { ...process.env, XDG_CONFIG_HOME: join(root, 'config'), XDG_CACHE_HOME: join(root, 'cache'), NO_COLOR: '1' }
-	execFile(process.execPath, [entry, ...argv], { cwd, env, encoding: 'utf8' },
+	execFile(runner, [entry, ...argv], { cwd, env, encoding: 'utf8' },
 		(error, stdout, stderr) => done({ status: error ? Number(error.code) : 0, stdout, stderr }))
 })
 

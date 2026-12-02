@@ -21,11 +21,11 @@ cloud changes.
 | Capability | Current implementation |
 | --- | --- |
 | Host foundation | Authenticated offline image builds, first boot, SSH/ingress, TLS issuance, rootless containers and resource limits. See [architecture](architecture.md). |
-| App deployment | SSH or App-scoped HTTPS deployment, named versions, readiness, rollback and interrupted-result observation; production, staging and previews derived from branches. See [deployment](../packages/ajo-kit-server/README.md). |
-| Administration | Passkeys, invitations, scoped team access, App controls, logs, live projections, mail alerts and security-update feedback; the HostImage ships it and boot installs it. See [admin](../packages/admin/README.md). |
+| App deployment | SSH or App-scoped HTTPS deployment, named versions, readiness, rollback and interrupted-result observation; production, staging and previews derived from branches. See [deployment](../../packages/ajo-kit-server/README.md). |
+| Administration | Passkeys, invitations, scoped team access, App controls, logs, live projections, mail alerts and security-update feedback; the HostImage ships it and boot installs it. See [admin](../../packages/admin/README.md). |
 | Per-App secrets | Owner changes to an App's environment through the host's journaled replacement, with write-only values. Deployed on the project's public host. |
 | Custom App domains | Up to eight verified custom names per production App beside its generated address, each keeping its URL. Deployed on the project's public host with public DNS and TLS. |
-| Backup mechanisms | Local App archives, encrypted coordinator units, remote readback, generation retention, restore proofs and recovery-kit primitives. See [backup](../packages/backup/README.md). |
+| Backup mechanisms | Local App archives, encrypted coordinator units, remote readback, generation retention, restore proofs and recovery-kit primitives. See [backup](../../packages/backup/README.md). |
 | Release mechanisms | The build writes one release directory; [release.sh](../src/release.sh) signs its checksums with `ssh-keygen -Y` and verifies them against the release key allowed_signers pins. The artifacts repository is named; nothing is published yet. See [operations](operations.md#sign-and-publish-a-release). |
 
 Do not reopen staging/previews, basic access control, alerting, the backup
@@ -49,7 +49,7 @@ operational gaps are narrower than their original design phases.
 Token deployment and the npm CLI passed local, QEMU and temporary live-host
 acceptance, including a simulated external developer. Remaining checkpoints:
 
-- Follow the [deployment guide](../packages/ajo-kit-server/README.md) from the
+- Follow the [deployment guide](../../packages/ajo-kit-server/README.md) from the
   first human developer's normal environment.
 - Run the one-step `kit deploy`, by SSH and by token, against a HostImage built
   from the same commit: its SSH transport, host-key file and failure codes were
@@ -75,7 +75,7 @@ The remaining work is an operator-ready workflow, not a new backup engine:
   workflows and their operator controls. Current retention keeps a configured
   count of complete generations.
 
-The [coordinator harness](../packages/backup/harness.sh) covers encrypted units,
+The [coordinator harness](../../packages/backup/harness.sh) covers encrypted units,
 remote readback, retention, corruption and recovery through a local fake Drive.
 Real Drive access, recovery after local loss, a seven-day grant refresh, a
 64 MiB capture within the engine memory budget and a 24-hour synchronous writer

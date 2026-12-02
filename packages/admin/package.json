@@ -35,7 +35,7 @@
     "dev": "pnpm kit dev",
     "build": "pnpm kit build",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run",
+    "test": "vitest run --configLoader runner",
     "walkthrough": "node tests/walkthrough/run.ts",
     "size": "node tests/walkthrough/size.ts"
   },

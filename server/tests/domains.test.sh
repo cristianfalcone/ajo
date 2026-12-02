@@ -501,7 +501,7 @@ cp "$origins" "$work/origins-active.json"
 	printf '{}\n' > "$registry"
 	printf 'bad candidate\n' > "$world/etc/nginx/http.d/20-tls.conf"
 	printf '{}\n' > "$world/origins-candidate"
-	mv "$world/origins-candidate" "$origins"
+	mv -f "$world/origins-candidate" "$origins"
 	rm "$world/etc/nginx/http.d/$product_file"
 ) || fail 'could not arrange interrupted transaction'
 : > "$world/nginx-fail"

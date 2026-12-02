@@ -13,14 +13,11 @@ done
 fixture=$work/source
 outside=$work/outside
 stubs=$work/bin
-mkdir -p "$fixture/src" "$fixture/packages/admin" "$outside" "$stubs"
-cp "$root/src/admin.sh" "$fixture/src/admin.sh"
+mkdir -p "$fixture/server/src" "$fixture/packages/admin" "$fixture/packages/ajo-kit" "$outside" "$stubs"
+cp "$root/src/admin.sh" "$fixture/server/src/admin.sh"
 printf 'committed admin\n' > "$fixture/packages/admin/payload"
-# Unpublished packages a program branch pins by file:.tarballs/ overrides:
-# ignored by Git, so only the checkout has them, and the install needs them.
-printf '.tarballs/\n' > "$fixture/.gitignore"
-mkdir "$fixture/.tarballs"
-printf 'packed\n' > "$fixture/.tarballs/package-1.0.0.tgz"
+printf '{"name":"ajo-kit"}\n' > "$fixture/packages/ajo-kit/package.json"
+printf 'lockfileVersion: 9.0\n' > "$fixture/pnpm-lock.yaml"
 cat > "$stubs/uname" <<'EOF'
 #!/bin/sh
 printf 'Linux x86_64\n'
@@ -28,8 +25,9 @@ EOF
 cat > "$stubs/pnpm" <<'EOF'
 #!/bin/sh
 case $1 in
-	install) [ "$(cat .tarballs/package-1.0.0.tgz)" = packed ] ;;
-	*) exit 0 ;;
+	install) [ -f pnpm-lock.yaml ] && [ -f packages/ajo-kit/package.json ] ;;
+	--filter) [ "$2" = admin ] && [ "$3" = run ] && [ "$4" = build ] ;;
+	*) exit 1 ;;
 esac
 EOF
 cat > "$stubs/node" <<'EOF'
@@ -40,7 +38,7 @@ case $1 in
 	*) exit 1 ;;
 esac
 EOF
-chmod 0755 "$fixture/src/admin.sh" "$stubs/uname" "$stubs/pnpm" "$stubs/node"
+chmod 0755 "$fixture/server/src/admin.sh" "$stubs/uname" "$stubs/pnpm" "$stubs/node"
 git -C "$fixture" init -q
 git -C "$fixture" add -A
 git -C "$fixture" -c user.email=fixture@test -c user.name=fixture commit -qm fixture
@@ -56,7 +54,7 @@ git -C "$fixture" replace "$blob" "$substitute"
 status=0
 (
 	CDPATH='' cd -- "$outside"
-	PATH=$stubs:$PATH exec sh "$fixture/src/admin.sh"
+	PATH=$stubs:$PATH exec sh "$fixture/server/src/admin.sh"
 ) > "$work/out" 2>&1 || status=$?
 [ "$status" -eq 0 ] || { cat "$work/out" >&2; fail 'admin.sh refused a clean committed checkout'; }
 admin_dir=$outside/ajo-admin-$commit
@@ -66,6 +64,6 @@ admin_dir=$outside/ajo-admin-$commit
 (CDPATH='' cd -- "$admin_dir" && sha256sum -c checksums.sha256 >/dev/null) ||
 	fail 'the admin checksum does not match its archive'
 log 'the admin archive holds the commit it is named for, never a replace ref'
-log 'the install finds the checkout'"'"'s ignored .tarballs'
+log 'the install exports the monorepo root lockfile and workspace packages'
 
 log 'admin.sh contracts passed'

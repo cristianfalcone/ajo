@@ -7,7 +7,7 @@
 // tighten them to the byte.
 
 import { execFile } from 'node:child_process'
-import { readdirSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { beforeAll, expect, test } from 'vitest'
@@ -55,7 +55,11 @@ beforeAll(async () => {
 	// NODE_ENV must be forced: vitest runs with NODE_ENV=test, and a build
 	// inheriting that emits `ajo/jsx-dev-runtime` into the SSR chunks. The
 	// measurement would then be of an artifact that never ships.
-	await execute(process.execPath, [`${app}node_modules/ajo-kit/dist/bin/kit.js`, 'build'], {
+	const sourceKit = `${app}node_modules/ajo-kit/bin/kit.ts`
+	const [command, kit] = existsSync(sourceKit)
+		? [`${app}node_modules/.bin/tsx`, sourceKit]
+		: [process.execPath, `${app}node_modules/ajo-kit/dist/bin/kit.js`]
+	await execute(command, [kit, 'build'], {
 		cwd: app,
 		env: { ...process.env, CI: '1', NO_COLOR: '1', NODE_ENV: 'production' },
 		maxBuffer: 8 * 1024 * 1024,
@@ -74,8 +78,8 @@ test('nothing that carries a positioner reaches the SSR graph', () => {
 
 
 // Budget the staged runtime graph without migrations. The ceilings are the
-// measured build rounded up to the next 1,000 B (server 524,202 B, client JS
-// 164,615 B, CSS 109,691 B with the Playa 0.3.0 shell and every screen: App,
+// measured build rounded up to the next 1,000 B (server 510,998 B, client JS
+// 162,653 B, CSS 110,311 B against workspace Playa 0.3.0 and every screen: App,
 // settings, login, claim, people, tokens, profile and server settings); raise
 // them only after measuring the output.
 // kysely stays a declared dependency although src/ never imports it: the
@@ -86,7 +90,7 @@ test('the build stays on the near side of the cliff', () => {
 
 	expect(Buffer.byteLength(source)).toBeLessThanOrEqual(525_000)
 	expect(assets('.js')).toBeLessThanOrEqual(165_000)
-	expect(assets('.css')).toBeLessThanOrEqual(110_000)
+	expect(assets('.css')).toBeLessThanOrEqual(111_000)
 })
 
 // A ceiling alone let zero bytes of CSS pass: the kit's css injection broke

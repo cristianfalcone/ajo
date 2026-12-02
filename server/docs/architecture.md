@@ -16,10 +16,10 @@ artifacts run under ajo-engine in rootless containers.
 | [src/providers/digitalocean.sh](../src/providers/digitalocean.sh) | Image assembly, install tables and root inspection |
 | [src/guest](../src/guest) | Installed host programs and configuration |
 | [src/measure.sh](../src/measure.sh) | Read-only host measurements |
-| [packages/admin](../packages/admin/README.md) | Administration App |
-| [packages/admin-host](../packages/admin-host/README.md) | Admin host capability adapter |
-| [packages/ajo-kit-server](../packages/ajo-kit-server/README.md) | App deployment |
-| [packages/backup](../packages/backup/README.md) | The bkp coordinator |
+| [packages/admin](../../packages/admin/README.md) | Administration App |
+| [packages/admin-host](../../packages/admin-host/README.md) | Admin host capability adapter |
+| [packages/ajo-kit-server](../../packages/ajo-kit-server/README.md) | App deployment |
+| [packages/backup](../../packages/backup/README.md) | The bkp coordinator |
 | [canary](../canary) | Receipt-based cleanup and verification for live test sessions |
 | [tests](../tests) | Shell contracts and the image boot harness |
 
@@ -205,7 +205,7 @@ status. A Secrets submission is a patch: one exclusive mode-0600 request under
 names it omits are kept. The FIFO carries only the schema, attempt ID and
 target; host journals apply or recover the change. For a name no container
 runs, the change only stores the file, which the first deployment reads. [Security](security.md)
-states who may configure either, the [admin](../packages/admin/README.md) owns
+states who may configure either, the [admin](../../packages/admin/README.md) owns
 their screens and [Operations](operations.md) the operator steps.
 
 ## App runtime and code ownership
@@ -219,7 +219,7 @@ and to a Node adapter for development/tests. Its separate package supports
 conditional exports; it is bundled into the admin, not deployed separately.
 
 Token deployments reach the admin's
-[upload receiver](../packages/admin/README.md#upload-receiver), which stores
+[upload receiver](../../packages/admin/README.md#upload-receiver), which stores
 bounded chunks under its data root and, after verifying their SHA-256, records
 an immutable intent and sends a typed FIFO request; it never receives a Podman
 socket. The operator-owned app-deploy supervisor shares one replacement path

@@ -38,4 +38,4 @@ reconciliation; the admin receiver does.
 
 The conditional export selects an implementation at build/resolution time.
 Production does not fall back to Node. See [the admin guide](../admin/README.md)
-for consumers and [Architecture](../../docs/architecture.md) for runtime ownership.
+for consumers and [Architecture](../../server/docs/architecture.md) for runtime ownership.

@@ -5,6 +5,7 @@
 // module registry and therefore its own database. Modules under test are
 // imported lazily, so a file sets its environment before they read it.
 
+import { existsSync } from 'node:fs'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import type { Request, Response } from 'ajo-kit'
 import type { Registries } from 'ajo-kit/server'
@@ -21,15 +22,17 @@ import * as https from '../db/migrations/0008_deployment_https'
 const app = fileURLToPath(new URL('../', import.meta.url))
 
 export async function migrate(db: unknown): Promise<void> {
-	for (const path of [
-		'node_modules/ajo-kit-auth/dist/migrations/0001_initial.js',
-		'node_modules/ajo-kit-auth/dist/migrations/0002_passkeys.js',
-		'node_modules/ajo-kit-auth/dist/migrations/0003_teams.js',
-		'node_modules/ajo-kit-auth/dist/migrations/0004_invites.js',
-		'node_modules/ajo-kit-auth/dist/migrations/0005_integrity.js',
-		'node_modules/ajo-kit-auth/dist/migrations/0006_subjects.js',
+	for (const name of [
+		'0001_initial',
+		'0002_passkeys',
+		'0003_teams',
+		'0004_invites',
+		'0005_integrity',
+		'0006_subjects',
 	]) {
-		const migration = await import(/* @vite-ignore */ pathToFileURL(`${app}${path}`).href) as {
+		const source = `${app}node_modules/ajo-kit-auth/migrations/${name}.ts`
+		const file = existsSync(source) ? source : `${app}node_modules/ajo-kit-auth/dist/migrations/${name}.js`
+		const migration = await import(/* @vite-ignore */ pathToFileURL(file).href) as {
 			up: (db: unknown) => Promise<void>
 		}
 		await migration.up(db)

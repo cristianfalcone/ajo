@@ -9,7 +9,8 @@ PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export LC_ALL PATH
 
 script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
-repo_root=${script_dir%/*}
+server_root=${script_dir%/*}
+mono_root=${server_root%/*}
 
 error() {
 	printf '[ajo] [error] %s\n' "$1" >&2
@@ -42,10 +43,10 @@ source_git() {
 		GIT_CONFIG_GLOBAL=/dev/null \
 		GIT_NO_REPLACE_OBJECTS=1 \
 		git \
-		-c "safe.directory=$repo_root" \
+		-c "safe.directory=$mono_root" \
 		-c core.hooksPath=/dev/null \
 		-c core.fsmonitor=false \
-		-C "$repo_root" "$@"
+		-C "$mono_root" "$@"
 }
 
 case $#:${1:-} in
@@ -63,7 +64,8 @@ esac
 
 # Resolve HEAD once; every later phase builds exactly this commit.
 command -v git >/dev/null 2>&1 || die 'required command is unavailable: git'
-[ "$(source_git rev-parse --show-toplevel 2>/dev/null)" = "$repo_root" ] ||
+[ "$(source_git rev-parse --show-toplevel 2>/dev/null)" = "$mono_root" ] &&
+	[ "$server_root" = "$mono_root/server" ] ||
 	die 'HostImage source must be a Git checkout'
 source_status=$(source_git status --porcelain=v1 --untracked-files=all \
 	--ignore-submodules=all) || die 'cannot inspect source state'
@@ -75,7 +77,7 @@ source_tree=$(source_git rev-parse --verify "$source_commit^{tree}") ||
 	die 'cannot resolve source tree'
 source_date_epoch=$(source_git show -s --format=%ct "$source_commit") ||
 	die 'cannot resolve source commit timestamp'
-source_entries=$(source_git ls-tree -r "$source_commit" -- src) ||
+source_entries=$(source_git ls-tree -r "$source_commit" -- server/src) ||
 	die 'cannot list the committed source'
 output_parent=$(pwd -P) || die 'cannot resolve image output directory'
 
@@ -103,22 +105,26 @@ while IFS=$tab read -r entry_meta entry_path; do
 		*) die 'committed source contains a symlink or submodule' ;;
 	esac
 	entry_object=${entry_meta##* }
-	case /$entry_path/ in
+	case $entry_path in
+		server/src/*) rel_path=${entry_path#server/} ;;
+		*) die "committed source path is unsupported: $entry_path" ;;
+	esac
+	case /$rel_path/ in
 		*[!A-Za-z0-9._/-]* | *//* | */./* | */../*)
-			die "committed source path is unsupported: $entry_path"
+			die "committed source path is unsupported: $rel_path"
 			;;
 	esac
-	entry_file=$work_dir/source/$entry_path
+	entry_file=$work_dir/source/$rel_path
 	# A malformed tree can list one name twice; the later blob must not
 	# replace the one a path-based read of the commit shows.
 	[ ! -e "$entry_file" ] ||
-		die "committed source path is duplicated: $entry_path"
+		die "committed source path is duplicated: $rel_path"
 	mkdir -p -- "${entry_file%/*}" ||
-		die "cannot create the source directory for $entry_path"
+		die "cannot create the source directory for $rel_path"
 	source_git cat-file blob "$entry_object" > "$entry_file" ||
-		die "cannot capture committed source: $entry_path"
+		die "cannot capture committed source: $rel_path"
 	chmod "$entry_access" "$entry_file" ||
-		die "cannot set the mode of $entry_path"
+		die "cannot set the mode of $rel_path"
 done <<EOF
 $source_entries
 EOF

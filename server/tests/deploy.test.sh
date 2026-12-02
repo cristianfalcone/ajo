@@ -3,7 +3,7 @@
 # replacement and backup-guest.test.sh the launch posture.
 # shellcheck source=lib.sh
 . "$(dirname -- "$0")/lib.sh"
-subject=$root/packages/ajo-kit-server/deploy.sh
+subject=$root/../packages/ajo-kit-server/deploy.sh
 [ -f "$subject" ] && [ ! -L "$subject" ] || fail "source is missing or unsafe: $subject"
 for required_command in awk cmp grep mktemp od printf rm sed sh tr; do
 	command -v "$required_command" >/dev/null 2>&1 || fail "required command not found: $required_command"

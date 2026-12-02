@@ -68,7 +68,7 @@ Each upload is bound to its originating account and token, and PUT refreshes
 authentication and current permission after awaiting its bounded body. A
 separate token for the same account cannot inspect, append to or cancel that
 upload. The receiver bounds reservations, retention, concurrent readers and a
-free-space reserve; its [upload contract](../packages/admin/README.md#upload-receiver)
+free-space reserve; its [upload contract](../../packages/admin/README.md#upload-receiver)
 owns the numbers. Chunks are exclusive, private and synchronized before their
 offsets commit. Deletion does not release a reservation until file cleanup
 succeeds, account or token deletion cannot cascade away file ownership

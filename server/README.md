@@ -1,7 +1,7 @@
 # ajo-server
 
 An Alpine Linux host image and administration tools for running
-[ajo-kit](https://github.com/cristianfalcone/ajo-kit) applications on ajo-engine.
+[ajo-kit](../packages/ajo-kit/README.md) applications on [ajo-engine](../engine/README.md).
 
 DigitalOcean is the current image target. The project is experimental: it has
 working builds, deployments and recovery tests, but no supported release
@@ -22,7 +22,7 @@ service or automated host replacement.
 1. Install the workspace and run its checks as [Development](docs/development.md) describes.
 2. Prepare the admin archive, build a HostImage on a disposable Alpine builder and provision a host: [Operations](docs/operations.md#build-and-provision-a-host).
 3. Claim the admin the host installed at boot: [Operations](docs/operations.md#configure-the-admin).
-4. Deploy other Apps with `kit deploy`, by App token over HTTPS or by SSH key: [ajo-kit-server](packages/ajo-kit-server/README.md).
+4. Deploy other Apps with `kit deploy`, by App token over HTTPS or by SSH key: [ajo-kit-server](../packages/ajo-kit-server/README.md).
 
 ## What is included
 
@@ -43,14 +43,13 @@ build tools and JavaScript tests; it is not installed as an App runtime.
 
 | Package | Responsibility |
 | --- | --- |
-| [admin](packages/admin/README.md) | Host administration UI and server handlers |
-| [admin-host](packages/admin-host/README.md) | Admin access to engine capabilities and its development adapter |
-| [ajo-kit-server](packages/ajo-kit-server/README.md) | The kit deploy and kit host commands, token transport, SSH helper and local host |
-| [backup](packages/backup/README.md) | The bkp coordinator: SQLite capture, encryption and remote verification |
+| [admin](../packages/admin/README.md) | Host administration UI and server handlers |
+| [admin-host](../packages/admin-host/README.md) | Admin access to engine capabilities and its development adapter |
+| [ajo-kit-server](../packages/ajo-kit-server/README.md) | The kit deploy and kit host commands, token transport, SSH helper and local host |
+| [backup](../packages/backup/README.md) | The bkp coordinator: SQLite capture, encryption and remote verification |
 
-The `ajo-kit-server` CLI plugin is distributed through npm; the other workspace
-packages are private. The admin consumes published ajo-kit dependencies;
-sibling source checkouts are not required.
+The `ajo-kit-server` CLI plugin is distributed through npm; the other packages
+are private workspace members of the monorepo.
 
 ## Release limits
 

@@ -18,7 +18,7 @@ namespace=ajo-release
 assets='image.raw.bz2 admin.oci manifest.tsv inputs.lock'
 
 script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
-allowed_signers=${script_dir%/*}/packages/ajo-kit-server/allowed_signers
+allowed_signers=${script_dir%/*}/../packages/ajo-kit-server/allowed_signers
 
 log() {
 	printf '[ajo] %s\n' "$1"

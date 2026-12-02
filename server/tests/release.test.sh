@@ -15,9 +15,9 @@ done
 # release.sh finds allowed_signers beside it in the checkout; the fixture
 # checkout pins the throwaway key instead of the release key.
 fixture=$work/checkout
-mkdir -p "$fixture/src" "$fixture/packages/ajo-kit-server"
-cp "$root/src/release.sh" "$fixture/src/release.sh"
-subject=$fixture/src/release.sh
+mkdir -p "$fixture/server/src" "$fixture/packages/ajo-kit-server"
+cp "$root/src/release.sh" "$fixture/server/src/release.sh"
+subject=$fixture/server/src/release.sh
 pinned=$fixture/packages/ajo-kit-server/allowed_signers
 key=$work/release-key
 ssh-keygen -q -t ed25519 -N '' -C '' -f "$key" < /dev/null ||

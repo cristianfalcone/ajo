@@ -3,6 +3,8 @@
 # shellcheck source=lib.sh
 . "$(dirname -- "$0")/lib.sh"
 
+mono_root=$(git -C "$root" rev-parse --show-toplevel) ||
+	fail 'cannot resolve Git repository root'
 git -C "$root" ls-files --cached --others --exclude-standard -- '*.md' > "$work/files"
 checked=0
 while IFS= read -r document; do
@@ -63,10 +65,12 @@ while IFS= read -r document; do
 		[ "${document%/*}" != "$document" ] || base=$root
 		[ -e "$base/$target" ] || fail "$document:$line missing target: $target"
 		resolved=$(realpath "$base/$target") || fail "$document:$line cannot resolve: $target"
-		case $resolved in "$root" | "$root"/*) ;; *) fail "$document:$line leaves the repository: $target" ;; esac
-		relative=${resolved#"$root"/}
-		if git -C "$root" check-ignore -q -- "$relative"; then
-			fail "$document:$line links to ignored material unavailable in a clone: $target"
+		case $resolved in "$mono_root" | "$mono_root"/*) ;; *) fail "$document:$line leaves the repository: $target" ;; esac
+		if [ "$resolved" != "$mono_root" ]; then
+			relative=${resolved#"$mono_root"/}
+			if git -C "$mono_root" check-ignore -q -- "$relative"; then
+				fail "$document:$line links to ignored material unavailable in a clone: $target"
+			fi
 		fi
 	done < "$work/links"
 	checked=$((checked + 1))

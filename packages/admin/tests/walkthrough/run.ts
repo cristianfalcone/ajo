@@ -17,7 +17,10 @@ import { HOSTNAME, world } from './host.ts'
 import { install, type Plays } from './plays.ts'
 
 const app = fileURLToPath(new URL('../../', import.meta.url))
-const kit = join(app, 'node_modules/ajo-kit/dist/bin/kit.js')
+const sourceKit = join(app, 'node_modules/ajo-kit/bin/kit.ts')
+const [runner, kit] = existsSync(sourceKit)
+	? [join(app, 'node_modules/.bin/tsx'), sourceKit]
+	: [process.execPath, join(app, 'node_modules/ajo-kit/dist/bin/kit.js')]
 const at = process.argv.indexOf('--out')
 if (at > 0 && !process.argv[at + 1]) throw new Error('Usage: node tests/walkthrough/run.ts [--out <new directory>]')
 const out = resolve(at > 0 ? process.argv[at + 1] : join(app, '.tmp/walkthrough', new Date().toISOString().replace(/[:.]/g, '-')))
@@ -78,7 +81,7 @@ const stop = async () => {
 
 /** The Owner's way in: the admin's own bootstrap hook, which the engine runs at boot and `kit dev` does not. */
 const bootstrap = async () => {
-	execFileSync(process.execPath, [kit, 'migrate', 'up', '-d', process.env.DATABASE_PATH!], { cwd: app, stdio: ['ignore', 'ignore', 'inherit'] })
+	execFileSync(runner, [kit, 'migrate', 'up', '-d', process.env.DATABASE_PATH!], { cwd: app, stdio: ['ignore', 'ignore', 'inherit'] })
 	const vite = await import('vite')
 	const loader = await vite.createServer({ root: app, logLevel: 'error', server: { middlewareMode: true, hmr: false }, appType: 'custom' })
 	try {
@@ -100,7 +103,7 @@ const bootstrap = async () => {
 }
 
 const serve = () => new Promise<void>((done, fail) => {
-	server = spawn(process.execPath, [kit, 'dev', '-p', String(port)], { cwd: app, env: process.env, stdio: ['ignore', 'pipe', 'pipe'] })
+	server = spawn(runner, [kit, 'dev', '-p', String(port)], { cwd: app, env: process.env, stdio: ['ignore', 'pipe', 'pipe'] })
 	const timer = setTimeout(() => fail(new Error('kit dev did not start within 60 s')), 60_000)
 	const read = (chunk: Buffer) => {
 		serverLog.push(chunk.toString())
