@@ -1,0 +1,67 @@
+import type { IntrinsicElements, Stateless, WithChildren } from 'ajo'
+import { clx, part } from 'ajo-ui/utils'
+
+export type MessageAlign = 'end' | 'start'
+
+export type MessageGroupArgs = WithChildren<IntrinsicElements['div'] & {
+	/** Additional UnoCSS classes. */
+	class?: string
+}>
+
+export type MessageArgs = WithChildren<IntrinsicElements['div'] & {
+	/** Align message row to the start or end side of the conversation. */
+	align?: MessageAlign
+	/** Additional UnoCSS classes. */
+	class?: string
+}>
+
+export type MessageAvatarArgs = MessageGroupArgs
+
+export type MessageContentArgs = MessageGroupArgs
+
+export type MessageHeaderArgs = MessageGroupArgs
+
+export type MessageFooterArgs = MessageGroupArgs
+
+// Tight run of one sender's messages; only the last row keeps its bubble
+// tail so the run reads as one set (mirrors BubbleGroup one level up).
+const groupBase = [
+	'flex min-w-0 flex-col gap-1',
+	'[&>[data-slot=message]:not(:last-child)_[data-slot=bubble-content]]:rounded-es-2xl',
+	'[&>[data-slot=message]:not(:last-child)_[data-slot=bubble-content]]:rounded-ee-2xl',
+].join(' ')
+const messageBase = 'group/message relative flex w-full min-w-0 gap-2 text-sm data-[align=end]:flex-row-reverse'
+// Top-aligned avatar: robust regardless of header/footer presence or height.
+const avatarBase = 'flex w-fit min-w-8 shrink-0 items-center justify-center self-start overflow-hidden rounded-full bg-muted'
+const contentBase = 'flex w-full min-w-0 flex-col gap-1 break-words [[data-slot=message][data-align=end]_&>*[data-slot]]:self-end'
+const headerBase = 'flex max-w-full min-w-0 items-center gap-2 px-3 text-xs font-medium text-muted-foreground [[data-slot=message]:has([data-variant=ghost])_&]:px-0'
+const footerBase = 'flex max-w-full min-w-0 items-center gap-2 px-3 text-xs text-muted-foreground [[data-slot=message]:has([data-variant=ghost])_&]:px-0 [[data-slot=message][data-align=end]_&]:justify-end'
+
+/** Groups consecutive messages from the same sender. */
+const MessageGroup = part<MessageGroupArgs>('div', 'message-group', { class: groupBase })
+
+/** Presentational row wrapper for one conversation message. */
+const Message: Stateless<MessageArgs> = ({ align = 'start', class: classes, ...attrs }) => (
+	<div {...attrs} class={clx(messageBase, classes)} data-align={align} data-slot="message" />
+)
+
+/** Avatar slot aligned to the message surface. */
+const MessageAvatar = part<MessageAvatarArgs>('div', 'message-avatar', { class: avatarBase })
+
+/** Wraps message header, visible surface, and footer. */
+const MessageContent = part<MessageContentArgs>('div', 'message-content', { class: contentBase })
+
+/** Sender/name metadata above the message surface. */
+const MessageHeader = part<MessageHeaderArgs>('div', 'message-header', { class: headerBase })
+
+/** Delivery status or message actions below the message surface. */
+const MessageFooter = part<MessageFooterArgs>('div', 'message-footer', { class: footerBase })
+
+export {
+	Message,
+	MessageAvatar,
+	MessageContent,
+	MessageFooter,
+	MessageGroup,
+	MessageHeader,
+}

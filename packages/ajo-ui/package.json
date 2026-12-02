@@ -1,0 +1,207 @@
+{
+  "name": "ajo-ui",
+  "version": "0.3.0",
+  "description": "Unstyled accessible UI components for Ajo",
+  "type": "module",
+  "sideEffects": false,
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "pnpm -w exec tsx scripts/package-build.ts ajo-ui",
+    "prepack": "pnpm run build",
+    "test": "pnpm -w exec vitest run packages/ajo-ui/tests",
+    "test:bundle": "pnpm -w exec tsx packages/ajo-ui/tests/bundle.ts",
+    "test:perf:data-table": "pnpm -w exec node --expose-gc --import tsx packages/ajo-ui/tests/data-table-performance.ts"
+  },
+  "exports": {
+    "./utils": {
+      "types": "./src/utils.ts",
+      "default": "./src/utils.ts"
+    },
+    "./accordion": {
+      "types": "./src/accordion.tsx",
+      "default": "./src/accordion.tsx"
+    },
+    "./avatar": {
+      "types": "./src/avatar.tsx",
+      "default": "./src/avatar.tsx"
+    },
+    "./calendar": {
+      "types": "./src/calendar.tsx",
+      "default": "./src/calendar.tsx"
+    },
+    "./carousel": {
+      "types": "./src/carousel.tsx",
+      "default": "./src/carousel.tsx"
+    },
+    "./chart": {
+      "types": "./src/chart.tsx",
+      "default": "./src/chart.tsx"
+    },
+    "./checkbox": {
+      "types": "./src/checkbox.tsx",
+      "default": "./src/checkbox.tsx"
+    },
+    "./checkbox-group": {
+      "types": "./src/checkbox-group.tsx",
+      "default": "./src/checkbox-group.tsx"
+    },
+    "./collapsible": {
+      "types": "./src/collapsible.tsx",
+      "default": "./src/collapsible.tsx"
+    },
+    "./command": {
+      "types": "./src/command.tsx",
+      "default": "./src/command.tsx"
+    },
+    "./context-menu": {
+      "types": "./src/context-menu.tsx",
+      "default": "./src/context-menu.tsx"
+    },
+    "./data-table": {
+      "types": "./src/data-table.tsx",
+      "default": "./src/data-table.tsx"
+    },
+    "./dialog": {
+      "types": "./src/dialog.tsx",
+      "default": "./src/dialog.tsx"
+    },
+    "./direction": {
+      "types": "./src/direction.tsx",
+      "default": "./src/direction.tsx"
+    },
+    "./drawer": {
+      "types": "./src/drawer.tsx",
+      "default": "./src/drawer.tsx"
+    },
+    "./field": {
+      "types": "./src/field.tsx",
+      "default": "./src/field.tsx"
+    },
+    "./input-date": {
+      "types": "./src/input-date.tsx",
+      "default": "./src/input-date.tsx"
+    },
+    "./input-group": {
+      "types": "./src/input-group.tsx",
+      "default": "./src/input-group.tsx"
+    },
+    "./input-otp": {
+      "types": "./src/input-otp.tsx",
+      "default": "./src/input-otp.tsx"
+    },
+    "./menu": {
+      "types": "./src/menu.tsx",
+      "default": "./src/menu.tsx"
+    },
+    "./menubar": {
+      "types": "./src/menubar.tsx",
+      "default": "./src/menubar.tsx"
+    },
+    "./message-scroller": {
+      "types": "./src/message-scroller.tsx",
+      "default": "./src/message-scroller.tsx"
+    },
+    "./navigation-menu": {
+      "types": "./src/navigation-menu.tsx",
+      "default": "./src/navigation-menu.tsx"
+    },
+    "./popover": {
+      "types": "./src/popover.tsx",
+      "default": "./src/popover.tsx"
+    },
+    "./progress": {
+      "types": "./src/progress.tsx",
+      "default": "./src/progress.tsx"
+    },
+    "./radio-group": {
+      "types": "./src/radio-group.tsx",
+      "default": "./src/radio-group.tsx"
+    },
+    "./resizable": {
+      "types": "./src/resizable.tsx",
+      "default": "./src/resizable.tsx"
+    },
+    "./select": {
+      "types": "./src/select.tsx",
+      "default": "./src/select.tsx"
+    },
+    "./sidebar": {
+      "types": "./src/sidebar.tsx",
+      "default": "./src/sidebar.tsx"
+    },
+    "./slider": {
+      "types": "./src/slider.tsx",
+      "default": "./src/slider.tsx"
+    },
+    "./switch": {
+      "types": "./src/switch.tsx",
+      "default": "./src/switch.tsx"
+    },
+    "./tabs": {
+      "types": "./src/tabs.tsx",
+      "default": "./src/tabs.tsx"
+    },
+    "./toast": {
+      "types": "./src/toast.tsx",
+      "default": "./src/toast.tsx"
+    },
+    "./toggle": {
+      "types": "./src/toggle.tsx",
+      "default": "./src/toggle.tsx"
+    },
+    "./toggle-group": {
+      "types": "./src/toggle-group.tsx",
+      "default": "./src/toggle-group.tsx"
+    },
+    "./toolbar": {
+      "types": "./src/toolbar.tsx",
+      "default": "./src/toolbar.tsx"
+    },
+    "./tooltip": {
+      "types": "./src/tooltip.tsx",
+      "default": "./src/tooltip.tsx"
+    },
+    "./virtual-list": {
+      "types": "./src/virtual-list.tsx",
+      "default": "./src/virtual-list.tsx"
+    }
+  },
+  "dependencies": {
+    "@floating-ui/dom": "1.8.0",
+    "@tanstack/virtual-core": "3.17.11",
+    "ajo-cloves": "workspace:^"
+  },
+  "peerDependencies": {
+    "ajo": "^0.2.0"
+  },
+  "devDependencies": {
+    "ajo": "0.2.0"
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "keywords": [
+    "ajo",
+    "ui",
+    "components",
+    "accessibility",
+    "headless"
+  ],
+  "author": "Cristian Falcone",
+  "license": "ISC",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/cristianfalcone/ajo-kit.git",
+    "directory": "packages/ajo-ui"
+  },
+  "bugs": {
+    "url": "https://github.com/cristianfalcone/ajo-kit/issues"
+  },
+  "homepage": "https://github.com/cristianfalcone/ajo-kit/tree/main/packages/ajo-ui#readme",
+  "publishConfig": {
+    "access": "public"
+  }
+}

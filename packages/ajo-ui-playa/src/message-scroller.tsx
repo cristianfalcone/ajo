@@ -1,0 +1,127 @@
+import type { Stateless } from 'ajo'
+import { clx } from 'ajo-ui/utils'
+import { buttonVariants } from './button'
+import type { ButtonSize, ButtonVariant } from './button'
+import {
+	MessageScroller as BaseMessageScroller,
+	MessageScrollerButton as BaseMessageScrollerButton,
+	MessageScrollerContent as BaseMessageScrollerContent,
+	MessageScrollerContext,
+	MessageScrollerItem as BaseMessageScrollerItem,
+	MessageScrollerViewport as BaseMessageScrollerViewport,
+	type MessageScrollerArgs as BaseMessageScrollerArgs,
+	type MessageScrollerButtonArgs as BaseMessageScrollerButtonArgs,
+	type MessageScrollerContentArgs as BaseMessageScrollerContentArgs,
+	type MessageScrollerItemArgs as BaseMessageScrollerItemArgs,
+	type MessageScrollerViewportArgs as BaseMessageScrollerViewportArgs,
+} from 'ajo-ui/message-scroller'
+export type { MessageScrollerApi, MessageScrollerDefaultPosition, MessageScrollerDirection, MessageScrollerScrollOptions, MessageScrollerScrollable, MessageScrollerVisibility } from 'ajo-ui/message-scroller'
+
+export type MessageScrollerArgs = BaseMessageScrollerArgs & { class?: string }
+export type MessageScrollerViewportArgs = BaseMessageScrollerViewportArgs & { class?: string }
+export type MessageScrollerContentArgs = BaseMessageScrollerContentArgs & { class?: string }
+export type MessageScrollerItemArgs = BaseMessageScrollerItemArgs & { class?: string }
+export type MessageScrollerButtonArgs = BaseMessageScrollerButtonArgs & {
+	/** Additional UnoCSS classes. */
+	class?: string
+	/** Button size. */
+	size?: ButtonSize
+	/** Button variant. */
+	variant?: ButtonVariant
+}
+
+// The root wears the viewport's one focus ring within its box: the root
+// clips anything outside the viewport, and the overflow fades mask the
+// viewport's own sides.
+const rootBase = 'group/message-scroller relative flex size-full min-h-0 flex-col overflow-hidden has-[[data-slot=message-scroller-viewport]:focus-visible]:[outline:var(--focus-width)_solid_var(--ring)] has-[[data-slot=message-scroller-viewport]:focus-visible]:outline-offset-[calc(-1*var(--focus-width))]'
+const viewportBase = 'size-full min-h-0 min-w-0 outline-none scrollbar-soft scrollbar-gutter-stable overflow-y-auto overscroll-contain contain-content [&[data-autoscrolling]]:scrollbar-none [&[data-autoscrolling]::-webkit-scrollbar]:hidden'
+const contentBase = 'flex h-max min-h-full flex-col gap-4'
+const itemBase = 'min-w-0 shrink-0 [contain-intrinsic-size:auto_10rem] [content-visibility:auto]'
+const buttonBase = 'absolute inset-s-1/2 z-10 -translate-x-1/2 transition-[transform,opacity] duration-200 data-[active=false]:pointer-events-none data-[active=false]:scale-95 data-[active=false]:opacity-0 data-[active=false]:duration-400 data-[active=false]:ease-[cubic-bezier(0.7,0,0.84,0)] data-[active=true]:translate-y-0 data-[active=true]:scale-100 data-[active=true]:opacity-100 data-[active=true]:ease-[cubic-bezier(0.23,1,0.32,1)] data-[direction=end]:bottom-4 data-[direction=end]:data-[active=false]:translate-y-full data-[direction=start]:top-4 data-[direction=start]:data-[active=false]:-translate-y-full rtl:translate-x-1/2'
+
+/** Root container that owns scroll behavior and visibility state for a message transcript. */
+const MessageScroller: Stateless<MessageScrollerArgs> = ({ children, class: classes, ...attrs }) => (
+	<BaseMessageScroller
+		{...attrs}
+		class={clx(rootBase, classes)}
+	>
+		{children}
+	</BaseMessageScroller>
+)
+
+/** Keyboard-focusable transcript viewport. */
+const MessageScrollerViewport: Stateless<MessageScrollerViewportArgs> = ({
+	children,
+	class: classes,
+	...attrs
+}) => (
+	<BaseMessageScrollerViewport
+		{...attrs}
+		class={clx(viewportBase, classes)}
+	>
+		{children}
+	</BaseMessageScrollerViewport>
+)
+
+/** Live-region content list for rendered messages. */
+const MessageScrollerContent: Stateless<MessageScrollerContentArgs> = ({
+	children,
+	class: classes,
+	...attrs
+}) => (
+	<BaseMessageScrollerContent
+		{...attrs}
+		class={clx(contentBase, classes)}
+	>
+		{children}
+	</BaseMessageScrollerContent>
+)
+
+/** One scroll-trackable transcript item. */
+const MessageScrollerItem: Stateless<MessageScrollerItemArgs> = ({
+	children,
+	class: classes,
+	...attrs
+}) => (
+	<BaseMessageScrollerItem
+		{...attrs}
+		class={clx(itemBase, classes)}
+	>
+		{children}
+	</BaseMessageScrollerItem>
+)
+
+/** Floating button that jumps to the start or end of the transcript. */
+const MessageScrollerButton: Stateless<MessageScrollerButtonArgs> = ({
+	'aria-label': label,
+	children,
+	class: classes,
+	direction = 'end',
+	size = 'icon-sm',
+	variant = 'outline',
+	...attrs
+}) => {
+	const title = label ?? (direction === 'end' ? 'Scroll to end' : 'Scroll to start')
+
+	return (
+		<BaseMessageScrollerButton
+			{...attrs}
+			aria-label={title}
+			class={clx(buttonVariants({ size, variant }), buttonBase, classes)}
+			data-size={size}
+			data-variant={variant}
+			direction={direction}
+		>
+			{children ?? <span aria-hidden="true" class={direction === 'start' ? 'i-lucide-arrow-up size-4' : 'i-lucide-arrow-down size-4'} />}
+		</BaseMessageScrollerButton>
+	)
+}
+
+export {
+	MessageScroller,
+	MessageScrollerButton,
+	MessageScrollerContent,
+	MessageScrollerContext,
+	MessageScrollerItem,
+	MessageScrollerViewport,
+}

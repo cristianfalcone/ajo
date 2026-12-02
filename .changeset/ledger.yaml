@@ -1,0 +1,108 @@
+ajo-cloves@0.1.2:
+  dir: packages/ajo-cloves
+  intents:
+    - wise-beds-knock
+ajo-cloves@0.2.0:
+  dir: packages/ajo-cloves
+  intents:
+    - quick-dryers-tap
+ajo-cloves@0.2.1:
+  dir: packages/ajo-cloves
+  intents:
+    - calm-tides-meet
+ajo-kit-auth@0.5.0:
+  dir: packages/ajo-kit-auth
+  intents:
+    - petite-sites-boil
+ajo-kit-auth@0.6.0:
+  dir: packages/ajo-kit-auth
+  intents:
+    - silent-papayas-begin
+ajo-kit-auth@0.6.1:
+  dir: packages/ajo-kit-auth
+  intents:
+    - fuzzy-lilies-grab
+ajo-kit-auth@0.7.0:
+  dir: packages/ajo-kit-auth
+  intents:
+    - quick-dryers-tap
+ajo-kit-auth@0.7.1:
+  dir: packages/ajo-kit-auth
+  intents:
+    - calm-tides-meet
+ajo-kit-mail@0.2.0:
+  dir: packages/ajo-kit-mail
+  intents:
+    - cool-walls-run
+ajo-kit-mail@0.3.0:
+  dir: packages/ajo-kit-mail
+  intents:
+    - puny-bikes-remain
+ajo-kit-mail@0.4.0:
+  dir: packages/ajo-kit-mail
+  intents:
+    - quick-dryers-tap
+ajo-kit-mail@0.4.1:
+  dir: packages/ajo-kit-mail
+  intents:
+    - calm-tides-meet
+ajo-kit@0.2.0:
+  dir: packages/ajo-kit
+  intents:
+    - slimy-jars-return
+ajo-kit@0.2.1:
+  dir: packages/ajo-kit
+  intents:
+    - loud-baboons-check
+ajo-kit@0.3.0:
+  dir: packages/ajo-kit
+  intents:
+    - early-flies-poke
+ajo-kit@0.3.1:
+  dir: packages/ajo-kit
+  intents:
+    - kind-years-fall
+ajo-kit@0.3.2:
+  dir: packages/ajo-kit
+  intents:
+    - modern-hounds-hunt
+ajo-kit@0.4.0:
+  dir: packages/ajo-kit
+  intents:
+    - quick-dryers-tap
+ajo-kit@0.5.0:
+  dir: packages/ajo-kit
+  intents:
+    - calm-tides-meet
+ajo-ui-playa@0.1.2:
+  dir: packages/ajo-ui-playa
+  intents:
+    - dark-rules-double
+ajo-ui-playa@0.2.0:
+  dir: packages/ajo-ui-playa
+  intents:
+    - quick-dryers-tap
+ajo-ui-playa@0.3.0:
+  dir: packages/ajo-ui-playa
+  intents:
+    - calm-tides-meet
+ajo-ui@0.1.2:
+  dir: packages/ajo-ui
+  intents:
+    - sharp-shirts-attend
+ajo-ui@0.2.0:
+  dir: packages/ajo-ui
+  intents:
+    - quick-dryers-tap
+ajo-ui@0.3.0:
+  dir: packages/ajo-ui
+  intents:
+    - calm-tides-meet
+create-ajo@0.1.0:
+  dir: packages/create-ajo
+  intents:
+    - calm-tides-meet
+create-ajo@0.1.1:
+  dir: packages/create-ajo
+  intents:
+    - tidy-gulls-wait

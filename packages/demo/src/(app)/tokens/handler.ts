@@ -1,0 +1,66 @@
+import * as auth from 'ajo-kit-auth'
+import type { Request, Response } from 'ajo-kit'
+import { send, emit } from 'ajo-kit/server'
+import { object, string, array, optional, parse } from 'ajo-kit/validate'
+import { Missing, Failure, Forbidden } from 'ajo-kit'
+import { listed, requested } from '/src/data/tokens'
+import { grantable } from '/src/abilities'
+
+const Create = object({
+	name: string(),
+	abilities: optional(array(string()), ['*']),
+})
+
+const Revoke = object({ id: string() })
+
+export default {
+
+	async get(req: Request, res: Response) {
+
+		auth.authorize(req, 'tokens:read')
+
+		send(res, 200, { tokens: await listed(req.user!.id) })
+	},
+
+	async post(req: Request, res: Response) {
+
+		auth.authorize(req, 'tokens:create')
+
+		const user = req.user!.id
+
+		if (!auth.limit.hit(`token:${user}`)) {
+			throw new Failure(429, 'Too many token creation attempts. Try again later.')
+		}
+
+		const input = parse(Create, req.body)
+		const abilities = requested(input.abilities, grantable(req.user!.abilities))
+
+		if (req.token && !auth.all(req.token.abilities, abilities)) {
+			throw new Forbidden('Requested abilities exceed bearer token abilities')
+		}
+
+		const token = await auth.token.create(user, input.name, abilities)
+		emit([`user:${user}`, 'admin:tokens', 'admin:stats'])
+
+		const expiry = (await auth.token.list(user)).find(row => row.id === auth.session.hash(token))?.expiry
+
+		send(res, 201, {
+			token,
+			expiry,
+			message: 'Save this token securely. It will not be shown again.'
+		})
+	},
+
+	async delete(req: Request, res: Response) {
+
+		auth.authorize(req, 'tokens:delete')
+
+		const input = parse(Revoke, req.body)
+
+		if (!await auth.token.revoke(req.user!.id, input.id)) throw new Missing('Token not found')
+
+		emit([`user:${req.user!.id}`, 'admin:tokens', 'admin:stats'])
+
+		send(res, 200, { message: 'Token revoked' })
+	}
+}

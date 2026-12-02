@@ -1,0 +1,52 @@
+{
+  "name": "ajo-kit-template",
+  "private": true,
+  "type": "module",
+  "kit": {
+    "engine": {
+      "fs": {
+        "roots": [
+          "/ajo/data"
+        ]
+      },
+      "env": {
+        "optional": [
+          "MAIL_FROM",
+          "MAIL_URL",
+          "MAIL_TOKEN"
+        ]
+      }
+    }
+  },
+  "scripts": {
+    "dev": "kit dev",
+    "build": "kit build",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:e2e": "playwright test"
+  },
+  "dependencies": {
+    "ajo": "0.2.0",
+    "ajo-kit": "0.5.0",
+    "ajo-kit-auth": "0.7.1",
+    "ajo-kit-mail": "0.4.1",
+    "ajo-ui-playa": "0.3.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.63.0",
+    "@types/node": "26.6.3",
+    "ajo-kit-server": "0.3.1",
+    "typescript": "6.0.3",
+    "unocss": "66.10.5",
+    "vite": "8.3.1",
+    "vitest": "5.0.2"
+  },
+  "optionalDependencies": {
+    "ajo-engine": "0.2.0",
+    "ajo-engine-compiler": "0.2.0"
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "packageManager": "pnpm@11.15.0"
+}

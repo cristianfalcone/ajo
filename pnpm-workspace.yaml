@@ -1,0 +1,16 @@
+packages:
+  - 'packages/*'
+autoInstallPeers: false
+allowBuilds:
+  argon2: true
+  better-sqlite3@13.0.3: false
+  esbuild: true
+minimumReleaseAgeExclude:
+  - ajo@0.2.0
+  - ajo-engine@0.2.0
+  - ajo-engine-compiler@0.2.0
+versioning:
+  ignore:
+    - ajo-kit-demo
+  changelog:
+    storage: repository

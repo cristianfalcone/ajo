@@ -1,0 +1,12 @@
+node_modules/
+.ajo/
+dist/
+.tmp/
+playwright-report/
+test-results/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+.env
+.env.*
+!.env.example

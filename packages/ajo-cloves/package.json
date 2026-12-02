@@ -1,0 +1,52 @@
+{
+  "name": "ajo-cloves",
+  "version": "0.2.1",
+  "description": "Reusable stateful component behaviors for Ajo",
+  "type": "module",
+  "sideEffects": false,
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "pnpm -w exec tsx scripts/package-build.ts ajo-cloves",
+    "prepack": "pnpm run build",
+    "test": "pnpm -w exec vitest run packages/ajo-cloves/tests"
+  },
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "peerDependencies": {
+    "ajo": "^0.2.0"
+  },
+  "devDependencies": {
+    "ajo": "0.2.0"
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "keywords": [
+    "ajo",
+    "ui",
+    "state",
+    "components",
+    "accessibility"
+  ],
+  "author": "Cristian Falcone",
+  "license": "ISC",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/cristianfalcone/ajo-kit.git",
+    "directory": "packages/ajo-cloves"
+  },
+  "bugs": {
+    "url": "https://github.com/cristianfalcone/ajo-kit/issues"
+  },
+  "homepage": "https://github.com/cristianfalcone/ajo-kit/tree/main/packages/ajo-cloves#readme",
+  "publishConfig": {
+    "access": "public"
+  }
+}

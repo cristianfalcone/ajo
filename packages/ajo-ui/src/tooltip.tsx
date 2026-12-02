@@ -1,0 +1,248 @@
+import type { IntrinsicElements, Stateful, Stateless, WithChildren } from 'ajo'
+import { callHandler } from 'ajo-cloves'
+import { context } from 'ajo/context'
+import { contentAttrs, hoverTrigger, popup, type PopupPosition, popupStyle, type PopupView, triggerAttrs } from './popup'
+import { PopupSurface } from './popup-surface'
+import type { FixedArgs, OmitArg } from './utils'
+import { rootAttrs } from './shared'
+export type { PopupPlacement, PopupPosition } from './popup'
+
+/** Props for shared timing and hover defaults inherited by tooltips. */
+export type TooltipProviderArgs = WithChildren<IntrinsicElements['div'] & {
+	/** Delay before a tooltip opens, in milliseconds. */
+	delayDuration?: number
+	/** Delay window after a tooltip closes. */
+	skipDelayDuration?: number
+	/** Additional CSS classes. */
+	class?: string
+	/** Inline CSS string. */
+	style?: string
+}>
+
+/** Props for the tooltip root and its controlled open state. */
+export type TooltipArgs = WithChildren<OmitArg<IntrinsicElements['div'], 'onchange'> & PopupPosition & {
+	/** Controlled open state. */
+	open?: boolean
+	/** Initial open state for uncontrolled usage. */
+	defaultOpen?: boolean
+	/** Disable trigger activation. */
+	disabled?: boolean
+	/** Delay before this tooltip opens, in milliseconds. */
+	delayDuration?: number
+	/** Called whenever the tooltip opens or closes. */
+	onOpenChange?: (open: boolean, event?: Event) => void
+	/** Additional CSS classes. */
+	class?: string
+}> & FixedArgs<'onchange'>
+
+/** Props for the button or span that opens a tooltip. */
+export type TooltipTriggerArgs = WithChildren<(IntrinsicElements['button'] & IntrinsicElements['span']) & {
+	/** Render the trigger wrapper as a button or span. */
+	as?: 'button' | 'span'
+	/** Additional CSS classes. */
+	class?: string
+}>
+
+/** Props for the positioned tooltip panel. */
+export type TooltipContentArgs = WithChildren<OmitArg<IntrinsicElements['div'], 'arrow' | 'id' | 'popover' | 'role' | 'tabindex' | 'tabIndex'> & {
+	/** Additional CSS classes. */
+	class?: string
+	/** Inline CSS string. */
+	style?: string
+}> & FixedArgs<'arrow' | 'gap' | 'id' | 'placement' | 'popover' | 'role' | 'tabindex' | 'tabIndex'>
+
+type ProviderContextValue = {
+	delayDuration: number
+	markClosed: () => void
+	shouldSkipDelay: () => boolean
+}
+
+type TooltipContextValue = PopupView<HTMLElement, HTMLDivElement> & {
+	disabled: boolean
+}
+
+const ProviderContext = context<ProviderContextValue | null>(null)
+const TooltipContext = context<TooltipContextValue | null>(null)
+
+const TooltipProviderRoot: Stateful<TooltipProviderArgs> = function* () {
+	let lastClosedAt = 0
+	let skipDelayDuration = 300
+
+	for (const args of this) {
+		skipDelayDuration = args.skipDelayDuration ?? 300
+
+		ProviderContext({
+			delayDuration: args.delayDuration ?? 0,
+			markClosed: () => lastClosedAt = Date.now(),
+			shouldSkipDelay: () => skipDelayDuration > 0 && Date.now() - lastClosedAt < skipDelayDuration,
+		})
+
+		yield <>{args.children}</>
+	}
+}
+
+
+/** Unstyled shared defaults provider for descendant tooltips. */
+const TooltipProvider: Stateless<TooltipProviderArgs> = ({ 'data-slot': slot = 'tooltip-provider', ...args }) => (
+	<TooltipProviderRoot {...rootAttrs(args, ['delayDuration', 'skipDelayDuration'])} attr:data-slot={slot} />
+)
+
+const TooltipRoot: Stateful<TooltipArgs> = function* ({ defaultOpen, open }) {
+	let delayDuration = 0
+	let disabled = false
+	let onOpenChange: TooltipArgs['onOpenChange']
+	let provider: ProviderContextValue | null = null
+
+	const tip = popup<HTMLElement, HTMLDivElement>(this, {
+		prefix: 'tooltip',
+		profile: 'tooltip',
+		initialOpen: Boolean(open ?? defaultOpen),
+		disabled: () => disabled,
+		hover: {
+			openDelay: () => delayDuration <= 0 || provider?.shouldSkipDelay() ? 0 : delayDuration,
+			closeDelay: () => 80,
+		},
+		onOpenChange: (next, event) => onOpenChange?.(next, event),
+		onSync: next => {
+			if (!next) provider?.markClosed()
+		},
+		referenceHidden: 'hide',
+		dismiss: {
+			prevent: true,
+			onDismiss: (event, view) => {
+				view.cancelHover()
+				view.setOpen(false, event)
+			},
+		},
+	})
+
+	for (const args of this) {
+		provider = ProviderContext()
+		delayDuration = args.delayDuration ?? provider?.delayDuration ?? 0
+		disabled = Boolean(args.disabled)
+		onOpenChange = args.onOpenChange
+		const opened = tip.sync(args.open == null ? null : Boolean(args.open), {
+			placement: args.placement,
+			gap: args.gap,
+		})
+
+		TooltipContext({
+			...tip,
+			disabled,
+			open: opened,
+		})
+
+		yield <>{args.children}</>
+	}
+}
+
+
+/** Unstyled root provider for one tooltip. */
+const Tooltip: Stateless<TooltipArgs> = ({ 'data-slot': slot = 'tooltip', ...args }) => (
+	<TooltipRoot
+		{...rootAttrs(args, ['defaultOpen', 'delayDuration', 'disabled', 'gap', 'onOpenChange', 'open', 'placement'])}
+		attr:data-slot={slot}
+	/>
+)
+
+/** Unstyled element that owns the tooltip description. */
+const TooltipTrigger: Stateless<TooltipTriggerArgs> = ({
+	as = 'button',
+	children,
+	'data-slot': slot = 'tooltip-trigger',
+	disabled,
+	id,
+	ref,
+	type = 'button',
+	'aria-describedby': describedBy,
+	...attrs
+}) => {
+	const tooltip = TooltipContext()
+	const disabledFlag = Boolean(disabled ?? tooltip?.disabled)
+	const adoptedId = tooltip?.adoptTriggerId(id)
+	const descriptions = [...new Set(
+		`${describedBy ?? ''} ${tooltip?.contentId ?? ''}`.trim().split(/\s+/).filter(Boolean),
+	)].join(' ') || undefined
+
+	const common = {
+		...attrs,
+		...triggerAttrs({
+			describedby: descriptions,
+			id: adoptedId ?? id,
+			open: Boolean(tooltip?.open),
+			ref,
+			setTrigger: tooltip?.setTrigger,
+			triggerId: tooltip?.triggerId,
+		}),
+		'data-slot': slot,
+		...hoverTrigger(tooltip, attrs, disabledFlag),
+	}
+
+	if (as === 'span') {
+		return (
+			<span
+				{...common}
+				aria-disabled={disabledFlag ? 'true' : undefined}
+			>
+				{children}
+			</span>
+		)
+	}
+
+	return (
+		<button
+			{...common}
+			disabled={disabledFlag}
+			type={type}
+		>
+			{children}
+		</button>
+	)
+}
+
+/** Unstyled non-interactive text bubble shown for a TooltipTrigger. */
+const TooltipContent: Stateless<TooltipContentArgs> = ({
+	children,
+	'data-slot': slot = 'tooltip-content',
+	ref,
+	style,
+	'set:onmouseleave': onMouseLeave,
+	'set:onmouseenter': onMouseEnter,
+	...attrs
+}) => {
+	const tooltip = TooltipContext()
+
+	return (
+		<div
+			{...attrs}
+			{...contentAttrs({
+				id: tooltip?.contentId,
+				open: Boolean(tooltip?.open),
+				ref,
+				setContent: tooltip?.setContent,
+				style: tooltip?.contentStyle(style) ?? popupStyle(style),
+			})}
+			data-arrow="true"
+			data-slot={slot}
+			role="tooltip"
+			set:onmouseleave={(event: MouseEvent) => {
+				callHandler(onMouseLeave, event)
+				tooltip?.release('content', event)
+			}}
+			set:onmouseenter={(event: MouseEvent) => {
+				callHandler(onMouseEnter, event)
+				tooltip?.hold('content', event)
+			}}
+		>
+			<PopupSurface arrow popup={tooltip} />
+			{children}
+		</div>
+	)
+}
+
+export {
+	Tooltip,
+	TooltipContent,
+	TooltipProvider,
+	TooltipTrigger,
+}

@@ -1,0 +1,200 @@
+import type { ActionContext, Request, Response } from 'ajo-kit'
+import { db, trimmed } from '/src/data'
+import { sql } from 'ajo-kit/database'
+import { integer, maxLength, minLength, minValue, number, object, parse, picklist, pipe } from 'ajo-kit/validate'
+
+const Send = object({ text: pipe(trimmed, minLength(1, 'Message cannot be empty'), maxLength(4000)) })
+const Load = object({ cursor: pipe(number(), integer(), minValue(1)), direction: picklist(['older', 'newer']) })
+
+const LIMIT = 10
+
+const now = () => sql<string>`strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`
+
+function listMessages(
+	chat: number,
+	{ before, after, limit = LIMIT }: { before?: number; after?: number; limit?: number } = {}
+) {
+
+	const base = db()
+		.selectFrom('messages')
+		.innerJoin('users', 'users.id', 'messages.user')
+		.where('messages.chat', '=', chat)
+		.select([
+			'messages.id',
+			'messages.text',
+			sql<string>`strftime('%Y-%m-%dT%H:%M:%fZ', messages.created)`.as('created'),
+			'users.id as user',
+			'users.name as userName'
+		])
+
+	if (before) {
+		return base
+			.where('messages.id', '<', before)
+			.orderBy('messages.id', 'desc')
+			.limit(limit)
+			.execute()
+			.then(rows => rows.reverse())
+	}
+
+	if (after) {
+		return base
+			.where('messages.id', '>', after)
+			.orderBy('messages.id', 'asc')
+			.limit(limit)
+			.execute()
+	}
+
+	return base
+		.orderBy('messages.id', 'desc')
+		.limit(limit)
+		.execute()
+		.then(rows => rows.reverse())
+}
+
+async function unreadMeta(chat: number, user: number) {
+
+	const participant = await db()
+		.selectFrom('participants')
+		.where('chat', '=', chat)
+		.where('user', '=', user)
+		.select('seen')
+		.executeTakeFirst()
+
+	let query = db()
+		.selectFrom('messages')
+		.where('messages.chat', '=', chat)
+		.where('messages.user', '!=', user)
+
+	if (participant?.seen) {
+		query = query.where('messages.created', '>', participant.seen)
+	}
+
+	const meta = await query
+		.select(eb => [
+			eb.fn.countAll<number>().as('count'),
+			eb.fn.min<number>('messages.id').as('oldest')
+		])
+		.executeTakeFirst()
+
+	return {
+		unreadCount: Number(meta?.count ?? 0),
+		oldestUnreadId: meta?.oldest ?? null
+	}
+}
+
+export async function page(req: Request) {
+
+	const room = Number(req.params.id)
+	const user = req.user!.id
+
+	req.track?.(`chat:${room}`)
+
+	const chat = await db()
+		.selectFrom('chats')
+		.where('id', '=', room)
+		.select(['id', 'name'])
+		.executeTakeFirstOrThrow()
+
+	const [participants, messages, meta] = await Promise.all([
+		db()
+			.selectFrom('participants')
+			.innerJoin('users', 'users.id', 'participants.user')
+			.where('participants.chat', '=', room)
+			.select(['users.id', 'users.name'])
+			.execute(),
+		listMessages(room),
+		unreadMeta(room, user)
+	])
+
+	return {
+		chat,
+		participants,
+		messages,
+		hasMore: messages.length === LIMIT,
+		me: user,
+		...meta
+	}
+}
+
+export const actions = {
+
+	send: async (req: Request, _res: Response, action: ActionContext) => {
+
+		const room = Number(req.params.id)
+		const user = req.user!.id
+		const { text } = parse(Send, req.body)
+
+		const result = await db().transaction().execute(async trx => {
+			const inserted = await trx
+				.insertInto('messages')
+				.values({
+					chat: room,
+					user: user,
+					text,
+					created: now()
+				})
+				.returning('id')
+				.executeTakeFirstOrThrow()
+
+			const participants = await trx
+				.selectFrom('participants')
+				.where('chat', '=', room)
+				.select('user')
+				.execute()
+
+			const message = await trx
+				.selectFrom('messages')
+				.innerJoin('users', 'users.id', 'messages.user')
+				.where('messages.id', '=', inserted.id)
+				.select([
+					'messages.id',
+					'messages.text',
+					sql<string>`strftime('%Y-%m-%dT%H:%M:%fZ', messages.created)`.as('created'),
+					'users.id as user',
+					'users.name as userName'
+				])
+				.executeTakeFirstOrThrow()
+
+			return { message, participants }
+		})
+
+		action.emit([
+			`chat:${room}`,
+			...result.participants.map(p => `user:${p.user}`),
+		])
+
+		return { ok: true, message: result.message }
+	},
+
+	load: async (req: Request) => {
+
+		const room = Number(req.params.id)
+		const { cursor, direction } = parse(Load, req.body)
+		const messages = await listMessages(
+			room,
+			direction === 'older' ? { before: cursor } : { after: cursor }
+		)
+
+		return {
+			messages,
+			hasMore: messages.length === LIMIT
+		}
+	},
+
+	markAsSeen: async (req: Request, _res: Response, action: ActionContext) => {
+
+		const room = Number(req.params.id)
+		const user = req.user!.id
+
+		await db()
+			.updateTable('participants')
+			.set({ seen: now() })
+			.where('chat', '=', room)
+			.where('user', '=', user)
+			.execute()
+
+		action.emit(`user:${user}`)
+
+		return { ok: true }
+	}
+}
