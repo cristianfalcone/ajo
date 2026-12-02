@@ -89,8 +89,8 @@ jsx('button', { class: 'save', children: 'Save' }) // the same as <button class=
     ]} />
 
     <Source href={[
-      'https://github.com/cristianfalcone/ajo/blob/main/README.md#api-reference',
-      'https://github.com/cristianfalcone/ajo/blob/main/types.d.ts',
+      'https://github.com/cristianfalcone/ajo/blob/main/packages/ajo/README.md#api-reference',
+      'https://github.com/cristianfalcone/ajo/blob/main/packages/ajo/types.d.ts',
     ]} />
   </>
 )

@@ -5,7 +5,7 @@ import { Close, GitHub, Menu } from './components/icons'
 import { Art } from './components/art'
 import { Dialog, DialogClose, DialogContent, DialogTitle, DialogTrigger } from 'ajo-ui/dialog'
 import ThemeToggle from './components/theme'
-import { github, repositories } from './site'
+import { github, repository } from './site'
 import { backdrop } from './cloves'
 
 /** The root layout receives `loading` during client navigation and keeps the previous page on screen. */
@@ -141,7 +141,7 @@ const Footer = () => (
         </div>
         <div>
           <p class="eyebrow">Source</p>
-          {Object.values(repositories).map(href => <a key={href} href={href}>{href.slice(github.length + 1)}</a>)}
+          <a href={repository}>{repository.slice(github.length + 1)}</a>
         </div>
       </nav>
     </div>

@@ -84,7 +84,7 @@ export default defineConfig({
       <code>--background</code> and <code>--foreground</code> paint the page, <code>--card</code> a raised surface and{' '}
       <code>--border</code> its hairline; <code>--accent</code> is the gold tint of a selected item rather than a brand
       color. A page author mostly reaches for these roles, and the{' '}
-      <a href="https://github.com/cristianfalcone/ajo-kit/blob/main/packages/ajo-ui-playa/README.md#stylesheets">package
+      <a href="https://github.com/cristianfalcone/ajo/blob/main/packages/ajo-ui-playa/README.md#stylesheets">package
       README</a> lists every property an application may read.
     </p>
     <p>
@@ -114,7 +114,7 @@ export default defineConfig({
 </script>`} />
     <p>
       The toggle removes both classes from the root, adds the one it chose and saves it under the same key. The{' '}
-      <a href="https://github.com/cristianfalcone/ajo-kit/blob/main/packages/ajo-ui-playa/README.md#theme">package
+      <a href="https://github.com/cristianfalcone/ajo/blob/main/packages/ajo-ui-playa/README.md#theme">package
       README</a> has a complete toggle built on <code>Button</code>.
     </p>
     <Note kind="caution" title="Style through the tokens">
@@ -407,6 +407,6 @@ export default defineConfig({
       ['/docs/kit/build', 'Build and configuration', 'The Kit Vite plugin and its options.'],
       ['/docs/start', 'Quick start', 'Create a Kit application to style.'],
     ]} />
-    <Source href="https://github.com/cristianfalcone/ajo-kit/blob/main/packages/ajo-ui-playa/README.md" />
+    <Source href="https://github.com/cristianfalcone/ajo/blob/main/packages/ajo-ui-playa/README.md" />
   </>
 )

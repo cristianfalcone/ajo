@@ -158,7 +158,7 @@ navigate('/notes/42')`} />
     <H3 id="keep-previous">Keep the previous page while loading</H3>
     <p>
       A root layout can hold on to the page it last showed and keep rendering it until the new route is ready. The demo
-      application in the <code>ajo-kit</code> repository uses this pattern:
+      application in <code>packages/demo</code> uses this pattern:
     </p>
     <Code lang="tsx" title="src/layout.tsx" code={`import type { Children, Stateful } from 'ajo'
 import type { LayoutArgs } from 'ajo-kit'
@@ -264,6 +264,6 @@ export default Problem`} />
       ['/docs/kit/api', 'API routes and middleware', 'Guard a branch of routes with wares.ts.'],
     ]} />
 
-    <Source href="https://github.com/cristianfalcone/ajo-kit/blob/main/packages/ajo-kit/README.md" />
+    <Source href="https://github.com/cristianfalcone/ajo/blob/main/packages/ajo-kit/README.md" />
   </>
 )

@@ -245,6 +245,6 @@ export default [] satisfies Middleware[]`} />
       ['/docs/kit/database', 'Database', 'Queries, migrations and data on disk.'],
       ['/docs/packages/auth', 'Authentication', 'Sessions, tokens, CSRF and guards.'],
     ]} />
-    <Source href="https://github.com/cristianfalcone/ajo-kit/blob/main/packages/ajo-kit/README.md" />
+    <Source href="https://github.com/cristianfalcone/ajo/blob/main/packages/ajo-kit/README.md" />
   </>
 )

@@ -220,6 +220,6 @@ export default ({ onDelete }: { onDelete: () => void }) => (
       ['/docs/packages/cloves', 'Cloves catalog', 'The behaviors underneath, for your own components.'],
       ['/docs/ajo/components', 'Components', 'Stateless and stateful components in Ajo.'],
     ]} />
-    <Source href="https://github.com/cristianfalcone/ajo-kit/blob/main/packages/ajo-ui/README.md" />
+    <Source href="https://github.com/cristianfalcone/ajo/blob/main/packages/ajo-ui/README.md" />
   </>
 )

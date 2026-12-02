@@ -244,6 +244,6 @@ export const Compose: Stateful = function* () {
       ['/docs/ajo/server-rendering', 'Server rendering', 'What a stateful component does during SSR.'],
     ]} />
 
-    <Source href="https://github.com/cristianfalcone/ajo/blob/main/README.md" />
+    <Source href="https://github.com/cristianfalcone/ajo/blob/main/packages/ajo/README.md" />
   </>
 )

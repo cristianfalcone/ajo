@@ -252,6 +252,6 @@ const transport: Transport = async mail => {
       ['/docs/kit/actions', 'Actions', 'Send mail from a route action and report the result.'],
       ['/docs/kit/build', 'Build and configuration', 'Declare the environment a production build requires.'],
     ]} />
-    <Source href="https://github.com/cristianfalcone/ajo-kit/blob/main/packages/ajo-kit-mail/README.md" />
+    <Source href="https://github.com/cristianfalcone/ajo/blob/main/packages/ajo-kit-mail/README.md" />
   </>
 )

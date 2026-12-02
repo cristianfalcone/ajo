@@ -270,6 +270,6 @@ fetch(url).catch(e => host.next(() => error = e))`} />
       ['/docs/ajo/server-rendering', 'Server rendering', 'Why cloves must stay inert on the server.'],
     ]} />
 
-    <Source href="https://github.com/cristianfalcone/ajo/blob/main/LLMs.md" />
+    <Source href="https://github.com/cristianfalcone/ajo/blob/main/packages/ajo/LLMs.md" />
   </>
 )

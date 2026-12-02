@@ -102,7 +102,7 @@ next: On Linux x64, pnpm add --save-optional --save-exact ajo-engine ajo-engine-
 
     <Source href={[
       'https://www.npmjs.com/package/ajo-engine',
-      'https://github.com/cristianfalcone/ajo-kit/blob/main/packages/ajo-kit/README.md',
+      'https://github.com/cristianfalcone/ajo/blob/main/packages/ajo-kit/README.md',
     ]} />
   </>
 )

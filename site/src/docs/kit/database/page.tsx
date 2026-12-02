@@ -293,6 +293,6 @@ AJO_DATA=/ajo/data DATABASE_PATH=notes.sqlite \\
       ['/docs/kit/build', 'Build and configuration', 'Declare engine authority and plugins.'],
       ['/docs/engine/run', 'Seal and run', 'Run the sealed application with its data root.'],
     ]} />
-    <Source href="https://github.com/cristianfalcone/ajo-kit/blob/main/packages/ajo-kit/README.md" />
+    <Source href="https://github.com/cristianfalcone/ajo/blob/main/packages/ajo-kit/README.md" />
   </>
 )

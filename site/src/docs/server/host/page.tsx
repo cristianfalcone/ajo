@@ -253,7 +253,9 @@ export default () => (
       <a href="/docs/server/deploy">Deploy an App</a> describe them. Building the image, domain requests over SSH,
       diagnosing an operation, applying security fixes and connecting the backup coordinator have exact commands that
       are not reproduced here: most run with root-equivalent authority, and they belong next to their preconditions and
-      failure handling in the operations guide of the Ajo Server repository, which is not public.
+      failure handling in the{' '}
+      <a href="https://github.com/cristianfalcone/ajo/blob/main/server/docs/operations.md">operations guide</a> in the
+      monorepo.
     </p>
 
     <Cards items={[

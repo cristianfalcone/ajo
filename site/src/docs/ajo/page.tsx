@@ -165,6 +165,6 @@ export const Journal: Stateful = function* () {
       ['/docs/kit', 'Ajo Kit', 'Turn components into a routed application with server data.'],
     ]} />
 
-    <Source href="https://github.com/cristianfalcone/ajo/blob/main/LLMs.md" />
+    <Source href="https://github.com/cristianfalcone/ajo/blob/main/packages/ajo/LLMs.md" />
   </>
 )

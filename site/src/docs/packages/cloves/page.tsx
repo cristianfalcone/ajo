@@ -232,6 +232,6 @@ export default QuickNote`} />
       ['/docs/packages/ui', 'Unstyled UI', 'Component families built on these behaviors.'],
       ['/docs/ajo/lifecycle', 'Lifecycle', 'How this.signal and this.next() drive cleanup and updates.'],
     ]} />
-    <Source href="https://github.com/cristianfalcone/ajo-kit/blob/main/packages/ajo-cloves/README.md" />
+    <Source href="https://github.com/cristianfalcone/ajo/blob/main/packages/ajo-cloves/README.md" />
   </>
 )

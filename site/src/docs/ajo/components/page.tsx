@@ -278,6 +278,6 @@ let timer: ThisParameterType<typeof Timer> | null = null // HTMLTimeElement plus
       ['/docs/ajo/api', 'API reference', 'The entry points, the host and the special attributes.'],
     ]} />
 
-    <Source href="https://github.com/cristianfalcone/ajo/blob/main/README.md" />
+    <Source href="https://github.com/cristianfalcone/ajo/blob/main/packages/ajo/README.md" />
   </>
 )

@@ -20,8 +20,8 @@ const routes = new Set(['/', ...technologies.map(tech => `/technology/${tech.slu
 const page = async (href: string) => (await import(new URL(`src${href}/page.tsx`, root).href)).default as Stateless
 const ids = (html: string) => [...html.matchAll(/\sid="([^"]+)"/g)].map(match => match[1])
 const links = (html: string) => [...html.matchAll(/\shref="(\/[^"]*)"/g)].map(match => match[1])
-/** ajo-server and ajo-js are private repositories: their public references are npm READMEs and this site. */
-const unpublished = /github\.com\/cristianfalcone\/(ajo-server|ajo-js)\b/
+/** Retired repository URLs and pre-monorepo root paths for packages/ajo must not appear anywhere on the site. */
+const retired = /github\.com\/cristianfalcone\/(?:(?:ajo-kit|ajo-js|ajo-server|ajo\.dev)\b|ajo\/blob\/main\/(?:README\.md|LLMs\.md|types\.d\.ts)\b)/
 
 test('every documentation entry has a page, a unique route and a place in the sitemap', () => {
   assert.equal(new Set(docs.map(doc => doc.href)).size, docs.length)
@@ -40,7 +40,7 @@ test('llms.txt is the documentation registry in the llmstxt.org shape', () => {
   assert.deepEqual(lines.filter(line => line.startsWith('## ')), sections.map(section => `## ${section.title}`))
   const listed = lines.filter(line => line.startsWith('- ')).map(line => /^- \[([^\]]+)\]\(https:\/\/ajo\.dev(\/[^)]*)\): (.+)$/.exec(line)?.slice(1))
   assert.deepEqual(listed, docs.map(doc => [doc.title, doc.href, doc.description]))
-  assert.doesNotMatch(llms, unpublished)
+  assert.doesNotMatch(llms, retired)
 })
 
 test('living paintings have the same layers by night and by day, publish nothing else, and their posters keep the same size', async () => {
@@ -151,7 +151,7 @@ test('documentation pages render on the server with unique ids and working inter
     assert.equal(glued, null, `${href} drops a space around an inline tag near “${glued && prose.slice(Math.max(0, glued.index! - 30), glued.index! + 30)}”`)
     const words = prose.replace(/<code[\s\S]*?<\/code>/g, '').replace(/<[^>]+>/g, ' ')
     assert.doesNotMatch(words, /[—–→↗]| - /, `${href} uses a dash or arrow as punctuation`)
-    assert.doesNotMatch(html, unpublished, `${href} links to a private repository`)
+    assert.doesNotMatch(html, retired, `${href} links to a retired repository or pre-monorepo path`)
     const sources = [...(/<p class="source">([\s\S]*?)<\/p>/.exec(html)?.[1] ?? '').matchAll(/<a href="([^"]+)">([^<]*)<\/a>/g)]
     for (const [, link, label] of sources) {
       const [, name] = /^https:\/\/www\.npmjs\.com\/package\/([a-z-]+)$/.exec(link) ?? []
@@ -217,12 +217,12 @@ test('each documented fact is written on one owner page, and commands have one s
 
 test('guides leave the reference tables to the public README they link', async () => {
   const guides: Record<string, string> = {
-    '/docs/packages/auth': 'ajo-kit packages/ajo-kit-auth/README.md',
-    '/docs/packages/mail': 'ajo-kit packages/ajo-kit-mail/README.md',
-    '/docs/packages/cloves': 'ajo-kit packages/ajo-cloves/README.md',
-    '/docs/packages/ui': 'ajo-kit packages/ajo-ui/README.md',
-    '/docs/packages/playa': 'ajo-kit packages/ajo-ui-playa/README.md',
-    '/docs/ajo/api': 'ajo README.md#api-reference',
+    '/docs/packages/auth': 'ajo packages/ajo-kit-auth/README.md',
+    '/docs/packages/mail': 'ajo packages/ajo-kit-mail/README.md',
+    '/docs/packages/cloves': 'ajo packages/ajo-cloves/README.md',
+    '/docs/packages/ui': 'ajo packages/ajo-ui/README.md',
+    '/docs/packages/playa': 'ajo packages/ajo-ui-playa/README.md',
+    '/docs/ajo/api': 'ajo packages/ajo/README.md#api-reference',
     '/docs/server/deploy': 'ajo-kit-server on npm',
   }
   // facts no public README owns yet stay on the guide until its README absorbs them
@@ -253,11 +253,11 @@ test('the landing and chapters render before JavaScript', () => {
   for (const form of forms) assert.match(form, /\saction="\?\/\w+"/, 'a landing example form posts to its action without JavaScript')
   for (const tech of technologies) assert.ok(landing.includes(`id="${tech.slug}"`), tech.slug)
   for (const item of packages) assert.ok(landing.includes(item.name), item.name)
-  assert.doesNotMatch(render(<Shell data={{ path: '/' }} params={{}} loading={false}><Home /></Shell>), unpublished, 'the site shell links to a private repository')
+  assert.doesNotMatch(render(<Shell data={{ path: '/' }} params={{}} loading={false}><Home /></Shell>), retired, 'the site shell links to a retired repository or pre-monorepo path')
   for (const tech of technologies) {
     const html = render(<Technology data={{ slug: tech.slug }} params={{ name: tech.slug }} loading={false} />)
     assert.ok(html.includes(`>${tech.name}</h1>`), tech.slug)
-    assert.doesNotMatch(html, unpublished, `${tech.slug} links to a private repository`)
+    assert.doesNotMatch(html, retired, `${tech.slug} links to a retired repository or pre-monorepo path`)
     for (const [, , href] of tech.features) assert.ok(routes.has(href.split('#')[0]), href)
   }
 })

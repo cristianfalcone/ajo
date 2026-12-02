@@ -1,8 +1,11 @@
 /** Public source locations. */
 export const github = 'https://github.com/cristianfalcone'
+export const repository = `${github}/ajo`
 
-/** Public repositories only: the engine and server sources are private, and their npm READMEs are their public reference. */
+/** Public area source locations inside the monorepo. */
 export const repositories = {
-  ajo: `${github}/ajo`,
-  kit: `${github}/ajo-kit`,
+  ajo: `${repository}/tree/main/packages/ajo`,
+  kit: `${repository}/tree/main/packages/ajo-kit`,
+  engine: `${repository}/tree/main/engine`,
+  server: `${repository}/tree/main/server`,
 }

@@ -154,8 +154,9 @@ export default () => (
     <H2 id="status">Pre-release status</H2>
     <p>
       Both packages are pre-release: changes to the artifact format or the runtime modules still need coordinated
-      compiler and runtime pins. The engine’s source repository is not public yet; the two npm packages are its public
-      release.
+      compiler and runtime pins. The engine source lives in the{' '}
+      <a href="https://github.com/cristianfalcone/ajo/tree/main/engine">monorepo</a>; the two npm packages are its
+      prebuilt Linux x64 release.
     </p>
 
     <Cards items={[

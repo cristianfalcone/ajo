@@ -256,6 +256,6 @@ const Log: Stateful<{ lines: Line[] }> = function* () {
       ['/docs/ajo/server-rendering', 'Server rendering', 'What ajo/html writes, and how the browser takes over.'],
     ]} />
 
-    <Source href="https://github.com/cristianfalcone/ajo/blob/main/README.md" />
+    <Source href="https://github.com/cristianfalcone/ajo/blob/main/packages/ajo/README.md" />
   </>
 )

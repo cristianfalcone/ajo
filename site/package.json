@@ -16,7 +16,7 @@
     "dev": "pnpm kit dev",
     "build": "pnpm kit build",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --import ./tests/register.mjs --test tests/*.test.tsx",
+    "test": "tsx --tsconfig ./tests/tsconfig.json --import ./tests/register.mjs --test tests/*.test.tsx",
     "test:browser": "tsx tests/browser.ts"
   },
   "dependencies": {

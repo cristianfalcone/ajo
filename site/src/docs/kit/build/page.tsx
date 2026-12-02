@@ -249,6 +249,6 @@ const port = await listen(app, 4173, { strict: true })`} />
       ['/docs/kit/database', 'Database', 'Migrations and the data directory.'],
       ['/docs/server/deploy', 'Deploy an App', 'Ship the artifact to an Ajo Server host.'],
     ]} />
-    <Source href="https://github.com/cristianfalcone/ajo-kit/blob/main/packages/ajo-kit/README.md" />
+    <Source href="https://github.com/cristianfalcone/ajo/blob/main/packages/ajo-kit/README.md" />
   </>
 )

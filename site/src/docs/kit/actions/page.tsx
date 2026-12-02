@@ -269,6 +269,6 @@ export default Status`} />
       ['/docs/packages/auth', 'Authentication', 'Sessions, CSRF, guards and tokens.'],
     ]} />
 
-    <Source href="https://github.com/cristianfalcone/ajo-kit/blob/main/packages/ajo-kit/README.md" />
+    <Source href="https://github.com/cristianfalcone/ajo/blob/main/packages/ajo-kit/README.md" />
   </>
 )

@@ -213,8 +213,8 @@ export const actions = {
       ['/docs/kit/database', 'Database', 'Transactions, migrations and data on disk.'],
     ]} />
     <Source href={[
-      'https://github.com/cristianfalcone/ajo-kit/blob/main/packages/ajo-kit/README.md#sse-topics-live-updates',
-      'https://github.com/cristianfalcone/ajo-kit/blob/main/packages/ajo-kit/README.md#route-cache-and-its-scope',
+      'https://github.com/cristianfalcone/ajo/blob/main/packages/ajo-kit/README.md#sse-topics-live-updates',
+      'https://github.com/cristianfalcone/ajo/blob/main/packages/ajo-kit/README.md#route-cache-and-its-scope',
     ]} />
   </>
 )
