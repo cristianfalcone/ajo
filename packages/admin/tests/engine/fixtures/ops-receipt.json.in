@@ -1,0 +1,1 @@
+{"schema":"ajo.receipt/v1","id":"00000000000000000000000000000000","kind":"ops","target":"seeded-app","state":"succeeded","detail":"seeded_before_harness","generated":__NOW__,"operation":"restart"}

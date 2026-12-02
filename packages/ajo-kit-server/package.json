@@ -1,0 +1,61 @@
+{
+  "name": "ajo-kit-server",
+  "version": "0.3.1",
+  "type": "module",
+  "description": "Extends an ajo-kit App to work on an ajo-server host: kit host create, update and delete, and kit deploy.",
+  "license": "ISC",
+  "kit": {
+    "serverOnly": true,
+    "commands": "src/commands.ts",
+    "engine": {
+      "env": {
+        "optional": [
+          "AJO_ORIGINS_FILE"
+        ]
+      },
+      "fs": {
+        "roots": [
+          "/ajo/origin"
+        ]
+      }
+    }
+  },
+  "files": [
+    "dist",
+    "deploy.sh",
+    "allowed_signers",
+    "LLMs.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "prepack": "pnpm run build"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.3",
+    "ajo": "0.2.0",
+    "ajo-kit": "0.5.0",
+    "typescript": "7.0.2",
+    "vite": "8.3.1",
+    "vitest": "5.0.2"
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/cristianfalcone/ajo-server.git",
+    "directory": "packages/ajo-kit-server"
+  },
+  "bugs": {
+    "url": "https://github.com/cristianfalcone/ajo-server/issues"
+  },
+  "homepage": "https://ajo.dev/docs/server/deploy",
+  "publishConfig": {
+    "access": "public"
+  },
+  "peerDependencies": {
+    "ajo-kit": "^0.5.0"
+  }
+}

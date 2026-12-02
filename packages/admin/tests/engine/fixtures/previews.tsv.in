@@ -1,0 +1,5 @@
+schema	ajo.previews.state/v1
+generated	__NOW__
+result	ready
+reason	
+preview	pr-42.seeded-app	__PREVIEW_DEPLOYED__	__PREVIEW_EXPIRES__

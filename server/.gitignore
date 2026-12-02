@@ -1,0 +1,27 @@
+# Build artifacts
+ajo-*.qcow2
+ajo-*.qcow2.bz2
+ajo-*.raw
+ajo-*.vhd
+ajo-*.tar.gz
+hostimage-*/
+ajo-admin-*/
+
+# Test artifacts
+tests/test-*.img
+tests/temp-*.qcow2
+
+# Node workspace
+node_modules
+packages/*/dist
+
+# Local AI tooling
+.claude
+.agents
+ai
+
+.ajo/
+.tarballs/
+.tmp/
+AGENTS.md
+CLAUDE.md

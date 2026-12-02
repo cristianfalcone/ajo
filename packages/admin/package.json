@@ -1,0 +1,67 @@
+{
+  "name": "admin",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "The Apps administration App for an ajo-server host. Part of the ajo-server product, never published to npm; versioned so a host can receive it as an update.",
+  "kit": {
+    "engine": {
+      "env": {
+        "optional": [
+          "AJO_ORIGINS",
+          "AJO_RP_ID",
+          "AJO_TICK_MS"
+        ]
+      },
+      "fs": {
+        "roots": [
+          "/ajo/data",
+          "/ajo/logs",
+          "/ajo/ops",
+          "/ajo/state",
+          "/proc"
+        ]
+      },
+      "ipc": {
+        "pipes": [
+          "/ajo/ops/requests"
+        ]
+      }
+    }
+  },
+  "scripts": {
+    "dev": "kit dev",
+    "build": "kit build",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "walkthrough": "node tests/walkthrough/run.ts",
+    "size": "node tests/walkthrough/size.ts"
+  },
+  "dependencies": {
+    "ajo": "0.2.0",
+    "ajo-admin-host": "workspace:*",
+    "ajo-kit": "0.5.0",
+    "ajo-kit-auth": "0.7.1",
+    "ajo-kit-mail": "0.4.1",
+    "ajo-ui-playa": "0.3.0",
+    "kysely": "0.29.6"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.3",
+    "ajo-kit-server": "workspace:*",
+    "axe-core": "4.13.0",
+    "happy-dom": "20.14.5",
+    "playwright": "1.63.0",
+    "typescript": "7.0.2",
+    "unocss": "66.10.5",
+    "vite": "8.3.1",
+    "vitest": "5.0.2"
+  },
+  "optionalDependencies": {
+    "ajo-engine": "0.2.0",
+    "ajo-engine-compiler": "0.2.0"
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  }
+}

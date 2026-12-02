@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <script>
+    // Pre-paint theme: Playa follows the system preference by itself; a saved
+    // choice forces it with a class, as the theme toggle does.
+    try {
+      const theme = localStorage.getItem('theme.v1')
+      if (theme === 'light' || theme === 'dark') document.documentElement.classList.add(theme)
+    } catch {}
+  </script>
+  <!-- ssr:head -->
+</head>
+<body style="background: var(--background)">
+  <!-- ssr:data -->
+  <div id="root"><!-- ssr:root --></div>
+  <script src="/src/client" type="module"></script>
+</body>
+</html>

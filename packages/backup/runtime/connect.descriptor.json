@@ -1,0 +1,10 @@
+{
+	"schema": 1,
+	"entry": "connect.ajo.js",
+	"modules": ["connect.ajo.js", "drive.js", "engine.js", "records.js", "remote.js"],
+	"env": {"required": ["AJO_BKP_CLIENT_ID", "AJO_BKP_CLIENT_SECRET"]},
+	"data": {"required": false},
+	"fs": {"roots": ["/ajo/bkp"]},
+	"ipc": {"pipes": []},
+	"capabilities": ["runtime:net"]
+}

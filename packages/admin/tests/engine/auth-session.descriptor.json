@@ -1,0 +1,10 @@
+{
+	"schema": 1,
+	"entry": "auth-session.js",
+	"modules": ["auth-session.js"],
+	"env": {"required": []},
+	"data": {"required": true},
+	"fs": {"roots": ["/ajo/data"]},
+	"ipc": {"pipes": []},
+	"capabilities": []
+}

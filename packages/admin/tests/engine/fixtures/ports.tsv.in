@@ -1,0 +1,6 @@
+schema	ajo.ports.state/v1
+generated	__NOW__
+result	ready
+reason	
+port	seeded-app	8081
+port	stopped-app	8082

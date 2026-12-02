@@ -1,0 +1,6 @@
+schema	ajo.certs.state/v1
+generated	__NOW__
+result	ready
+reason	
+cert	engine-function.ajo.test	ok	current
+cert	seeded-app.engine-function.ajo.test	failed	acme_status_42

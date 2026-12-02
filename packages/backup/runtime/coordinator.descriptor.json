@@ -1,0 +1,10 @@
+{
+	"schema": 1,
+	"entry": "coordinator.ajo.js",
+	"modules": ["coordinator.ajo.js", "descriptor.js", "drive.js", "engine.js", "logic.js", "records.js", "remote.js"],
+	"env": {"required": ["AJO_BKP_RECIPIENT"]},
+	"data": {"required": true},
+	"fs": {"roots": ["/ajo/data", "/ajo/bkp", "/ajo/state/bkp"]},
+	"ipc": {"pipes": []},
+	"capabilities": ["runtime:net"]
+}

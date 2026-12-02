@@ -1,0 +1,372 @@
+// Evaluate incident transitions from host readings. I/O and mail delivery
+// belong to the handler and mailer; repeated active conditions do not resend.
+
+import type { AppsRecord } from './apps'
+import type { BackupRecord } from './backup'
+import type { CertsRecord } from './certs'
+import type { ContainRecord } from './contain'
+import type { Memory } from './host'
+import type { PreviewsRecord } from './previews'
+import type { Projection } from './projection'
+import type { SecurityRecord } from './security'
+
+/** One thing currently wrong, keyed so it can open once and close once. */
+export type Incident = {
+	key: string
+	title: string
+	detail: string
+	/** Epoch ms when it opened; survives re-evaluations while active. */
+	since: number
+}
+
+/** A lifecycle receipt, reduced to what suppression needs. */
+type OpsSignal = {
+	generated: number
+	operation?: string
+	target: string
+	state: string
+}
+
+/** Everything one evaluation looks at. The handler assembles it; tests build it inline. */
+export type Reading = {
+	now: number
+	apps: AppsRecord
+	/** Lifecycle receipts, newest first. */
+	ops?: OpsSignal[]
+	/** Free/total bytes of the filesystem holding the data leaf. */
+	disk?: { free: number; total: number }
+	/** kB, as /proc/meminfo reports them. */
+	memory?: Memory
+	/** renew-cert's per-name outcomes, republished after every run. */
+	certs?: CertsRecord
+	/** The daily secdb comparison: known vulnerabilities with fixes. */
+	security?: SecurityRecord
+	/** The containment sweep's per-run outcome, republished every minute. */
+	contain?: ContainRecord
+	/** The App-data backup sweep's outcome, republished after every run. */
+	appBackups?: BackupRecord
+	/** What the preview sweep left alive, each with its appointment. */
+	previews?: PreviewsRecord
+}
+
+/** What the evaluator carries between readings. */
+export type AlertState = {
+	incidents: Incident[]
+	/** App name -> state at the previous reading: transitions need memory. */
+	states: Record<string, string>
+	/** Consecutive readings with memory below the floor. One bad sample is
+	 * not an incident; a machine that cannot climb back out for several is. */
+	starving: number
+}
+
+export const initial: AlertState = { incidents: [], states: {}, starving: 0 }
+
+/**
+ * Revives the evaluator state `persist()` wrote, or `initial` when there is
+ * none. The state persists across deploys because incidents are transitions
+ * with memory: a container replaced by a deploy must resume the incidents it
+ * already announced, or every standing condition would mail its opening again
+ * on every restart.
+ */
+export function revive(text: string | undefined): AlertState {
+	try {
+		const parsed = JSON.parse(text ?? '') as AlertState | null
+		return Array.isArray(parsed?.incidents) ? parsed : initial
+	} catch {
+		return initial
+	}
+}
+
+type Evaluation = {
+	state: AlertState
+	opened: Incident[]
+	closed: Incident[]
+}
+
+/** What the panel shows about the channel: label, last run, last outcome —
+ * never the configuration, never an address beyond the subject line sent. */
+export type AlertsView = {
+	channel: string
+	/** Epoch ms of the last evaluation; 0 before the first. */
+	ran: number
+	incidents: Incident[]
+	/** The last send attempt, success or classified failure. This is where a
+	 * broken channel becomes visible without a heartbeat mail. */
+	sent?: { at: number; ok: boolean; code?: string; subject: string }
+}
+
+// Disk floors with hysteresis: open below 8% or 512 MiB, close above 12% and
+// 768 MiB — a filesystem hovering at the line must not flap a mail per crossing.
+const DISK_OPEN_RATIO = 0.08
+const DISK_OPEN_BYTES = 512 * 1024 * 1024
+const DISK_CLOSE_RATIO = 0.12
+const DISK_CLOSE_BYTES = 768 * 1024 * 1024
+
+// Memory: below 6% available for three consecutive readings opens; above 10%
+// closes. Sustained, because one sample during a build spike is noise.
+const MEMORY_OPEN_RATIO = 0.06
+const MEMORY_CLOSE_RATIO = 0.1
+const MEMORY_STRIKES = 3
+
+// A stop or remove the operator asked for, answered ok within this window,
+// is not an outage — the one mail it would send would be about their own click.
+const DELIBERATE_SECONDS = 300
+
+// The apps projection rewrites once a minute; five minutes of silence means
+// the writer, not the network, stopped.
+const STALE_SECONDS = 300
+
+// The certs projection rewrites every 15 minutes and security once a day; a
+// day plus slack of silence means the cron itself died — a run that never happened
+// must not read as a clean bill.
+const DAILY_STALE_SECONDS = 26 * 3600
+
+const megabytes = (bytes: number) => Math.round(bytes / (1024 * 1024))
+
+// Only the App's newest succeeded operation explains its state: a start after
+// the stop means the stop no longer does.
+const deliberate = (reading: Reading, app: string) => {
+	const last = reading.ops?.find(ops => ops.target === app && ops.state === 'succeeded')
+	return last !== undefined &&
+		(last.operation === 'stop' || last.operation === 'remove') &&
+		reading.now / 1000 - last.generated < DELIBERATE_SECONDS
+}
+
+export const evaluate = (reading: Reading, previous: AlertState): Evaluation => {
+	const wanted = new Map<string, Incident>()
+	// The key opens once (one mail) and closes once; while it stays open the
+	// WORDS refresh — a disk figure or a findings count must not freeze at
+	// what it was when the incident began — but `since` survives.
+	const open = (key: string, title: string, detail: string) => {
+		const held = previous.incidents.find(incident => incident.key === key)
+		wanted.set(key, held
+			? { key, title, detail, since: held.since }
+			: { key, title, detail, since: reading.now })
+	}
+
+	// A daily or per-minute projection's own health. A missing projection is
+	// silence, not an incident (a host may predate it); an unreadable one is
+	// drift; a stale one means its writer, or the host itself, stopped. Returns
+	// the parsed record, and whether it is fresh, for the block's own follow-ups.
+	const health = <T extends { generated: number }>(
+		key: string,
+		record: Projection<T> | undefined,
+		stale: number,
+		words: { noun: string; blind: string; title: string; detail: string },
+	) => {
+		if (record?.kind === 'invalid') {
+			open(`projection:${key}`,
+				`the ${words.noun} projection no longer parses`,
+				`The ${words.noun} projection exists but does not parse. The writer changed, or the file is corrupt; ${words.blind} until it recovers.`)
+		}
+		if (record?.kind !== 'ok') return undefined
+		const fresh = reading.now / 1000 - record.record.generated <= stale
+		if (!fresh) open(`projection:${key}`, words.title, words.detail)
+		return { ...record.record, fresh }
+	}
+
+	// The apps projection, and the Apps in it. When the projection cannot be
+	// read the App incidents are carried unchanged: no data is not the same
+	// claim as "everything stopped", and the projection incident says why.
+	let states = previous.states
+	let starving = previous.starving
+
+	if (reading.apps.kind === 'ok' && reading.apps.record.result === 'ready') {
+		const record = reading.apps.record
+		if (reading.now / 1000 - record.generated > STALE_SECONDS) {
+			open('projection:apps',
+				'the host stopped reporting its Apps',
+				'The apps projection has not been rewritten for over five minutes. The host rewrites it once a minute; its writer, or the host itself, has stopped.')
+		}
+
+		const current: Record<string, string> = {}
+		for (const app of record.rows) current[app.name] = app.state
+
+		for (const [name, was] of Object.entries(previous.states)) {
+			if (was !== 'running') continue
+			const now = current[name]
+			if (now === 'running') continue
+			if (deliberate(reading, name)) continue
+			open(`app:${name}`,
+				`App ${name} is down`,
+				now === undefined
+					? `The host inventory no longer reports a container named ${name}. It was running at the previous reading, and no recent operator stop or remove explains it.`
+					: `The host reports ${name} as "${now}". It was running at the previous reading, and no recent operator stop or remove explains it.`)
+		}
+		// An App already down keeps its incident until it runs again — or until
+		// the operator stops or removes it on purpose, which ends the story too.
+		for (const incident of previous.incidents) {
+			if (!incident.key.startsWith('app:')) continue
+			const name = incident.key.slice(4)
+			if (current[name] !== 'running' && !deliberate(reading, name)) {
+				wanted.set(incident.key, incident)
+			}
+		}
+		states = current
+	} else if (reading.apps.kind === 'ok') {
+		open('projection:apps',
+			'the host apps projection is degraded',
+			`The host published a degraded apps projection: ${reading.apps.record.reason || '(no reason)'}. Its inventory cannot be trusted until it recovers.`)
+		for (const incident of previous.incidents) {
+			if (incident.key.startsWith('app:')) wanted.set(incident.key, incident)
+		}
+	} else {
+		open('projection:apps',
+			'the host apps projection is unreadable',
+			reading.apps.kind === 'missing'
+				? 'Nothing readable at the apps projection path. On a running host this file exists; its absence means the state mount or the host itself is gone.'
+				: 'The apps projection no longer parses. The writer changed, or the file is corrupt.')
+		for (const incident of previous.incidents) {
+			if (incident.key.startsWith('app:')) wanted.set(incident.key, incident)
+		}
+	}
+
+	// Certificates: renewal failing, name by name. There is no expiry
+	// countdown on purpose — the admin cannot read pem files and does not
+	// need to: with a working renewal certificates never approach expiry,
+	// so renewal FAILING is the earlier, actionable event.
+	const certs = health('certs', reading.certs, DAILY_STALE_SECONDS, {
+		noun: 'certs',
+		blind: 'renewal outcomes are invisible',
+		title: 'certificate renewal stopped running',
+		detail: 'The certs projection has not been republished for over a day. renew-cert runs every 15 minutes; its cron, or the host itself, has stopped — left unattended this eventually becomes an expiry.',
+	})
+	for (const row of certs?.rows ?? []) {
+		if (row.status !== 'failed') continue
+		// A name without a certificate is requested only once it reaches the
+		// host: waiting for DNS is not a failing renewal.
+		if (row.detail === 'name_unreachable') {
+			open(`cert:${row.name}`,
+				`${row.name} does not reach this host yet`,
+				`No certificate has been requested for ${row.name}: fetched by name, it does not reach this host, so its DNS record is missing or points elsewhere. It answers over HTTP only until the record points here; the next renewal then requests its certificate.`)
+			continue
+		}
+		open(`cert:${row.name}`,
+			`certificate renewal is failing for ${row.name}`,
+			`renew-cert reported "${row.detail}" for ${row.name}. Nothing is down yet — the served certificate keeps working until its expiry — but every day this stays red eats into that window.`)
+	}
+
+	// Known vulnerabilities: the daily secdb comparison. ONE incident for
+	// the whole set — the alternative mails every count drift — opened when
+	// findings appear, closed when they reach zero, words refreshing in
+	// between. A degraded check is its own incident: a checker that cannot
+	// see must never read as a clean bill.
+	const security = health('security', reading.security, DAILY_STALE_SECONDS, {
+		noun: 'security',
+		blind: 'the vulnerability picture is invisible',
+		title: 'the security check stopped running',
+		detail: 'The security projection has not been republished for over a day. The check runs daily; its cron, or the host itself, has stopped — a run that never happened is not a clean bill.',
+	})
+	if (security?.result === 'degraded') {
+		open('projection:security',
+			'the security check cannot see',
+			`The last run published degraded: ${security.reason || '(no reason)'}. An unreachable or unparseable source is not a clean bill.`)
+	}
+	const findings = security?.rows ?? []
+	if (findings.length > 0) {
+		const shown = findings.slice(0, 5)
+			.map(finding => `${finding.package} ${finding.installed} -> ${finding.fixed} (${finding.advisory})`)
+			.join('; ')
+		open('security',
+			`${findings.length} known ${findings.length === 1 ? 'vulnerability' : 'vulnerabilities'} with fixes available`,
+			`${shown}${findings.length > 5 ? ` — and ${findings.length - 5} more` : ''}. The database already names the fixed versions; a rebuilt image carries them durably.`)
+	}
+
+	// Launch establishes resource limits; the periodic sweep verifies them.
+	const contain = health('contain', reading.contain, STALE_SECONDS, {
+		noun: 'containment',
+		blind: 'whether tenants are contained is invisible',
+		title: 'the containment sweep stopped running',
+		detail: 'The containment projection has not been republished for over five minutes. Current containment checks are unavailable; inspect the host containment service.',
+	})
+	if (contain?.fresh && contain.result === 'failed') {
+		open('projection:contain',
+			'the containment sweep is failing',
+			`The last run published "${contain.reason}" with ${contain.contained} contained. Inspect the failed containment checks before treating the host as healthy.`)
+	}
+
+	// Report stale or failed local backup receipts; missing projections are unknown.
+	const appBackups = health('backup', reading.appBackups, DAILY_STALE_SECONDS, {
+		noun: 'backup',
+		blind: 'whether App data has a current copy is invisible',
+		title: 'the App backup sweep stopped running',
+		detail: 'The backup projection has not been republished for over a day. The sweep runs daily from root’s crontab; while it is silent, every App is accumulating data that exists in exactly one place.',
+	})
+	const failing = appBackups?.rows.filter(row => row.status === 'failed').map(row => row.app) ?? []
+	if (appBackups?.fresh && (appBackups.result === 'failed' || failing.length)) {
+		open('projection:backup',
+			'the App backup sweep is failing',
+			failing.length
+				? `The last run could not archive: ${failing.join(', ')}. Whatever those Apps hold exists in exactly one place until a run succeeds.`
+				: `The last run published "${appBackups.reason}" and archived nothing. Every App's data exists in exactly one place until a run succeeds.`)
+	}
+
+	// Previews about to expire: the 24-hour warning the design promises.
+	// The mail is the warning; the panel carries the same words. A deploy
+	// resets the clock and closes the incident; the retirement itself
+	// removes the row, which closes it too — either way the story ends.
+	const previews = health('previews', reading.previews, DAILY_STALE_SECONDS, {
+		noun: 'previews',
+		blind: 'expiring previews are invisible',
+		title: 'the preview sweep stopped running',
+		detail: 'The previews projection has not been republished for over a day. The sweep runs daily; its cron, or the host itself, has stopped — expired previews are accumulating unretired.',
+	})
+	for (const row of previews?.rows ?? []) {
+		const left = row.expires - reading.now / 1000
+		if (left > 86400 || left <= 0) continue
+		open(`preview:${row.name}`,
+			`preview ${row.name} expires tomorrow`,
+			`About ${Math.max(1, Math.round(left / 3600))} h left. A deploy resets its seven days; otherwise the retirement is total — container, name, certificate, data.`)
+	}
+
+	// Disk, with hysteresis around the floor. The absolute floors were sized
+	// for a host disk; a project-quota leaf reports its quota as the whole
+	// filesystem, so each floor is capped to a fraction of the measured total
+	// or an empty 512 MiB leaf would read as "nearly full" forever.
+	const disk = reading.disk
+	if (disk && disk.total > 0) {
+		const held = previous.incidents.some(incident => incident.key === 'disk')
+		const openBytes = Math.min(DISK_OPEN_BYTES, disk.total / 4)
+		const closeBytes = Math.min(DISK_CLOSE_BYTES, (disk.total * 3) / 8)
+		const low = disk.free / disk.total < DISK_OPEN_RATIO || disk.free < openBytes
+		const recovered = disk.free / disk.total > DISK_CLOSE_RATIO && disk.free > closeBytes
+		if (low || (held && !recovered)) {
+			open('disk',
+				'the disk is nearly full',
+				`${megabytes(disk.free)} MiB free of ${megabytes(disk.total)} MiB. SQLite must never see this filesystem fill; act before it does.`)
+		}
+	}
+
+	// Memory, sustained.
+	const memory = reading.memory
+	if (memory && memory.total > 0) {
+		const ratio = memory.available / memory.total
+		starving = ratio < MEMORY_OPEN_RATIO ? starving + 1 : 0
+		const held = previous.incidents.some(incident => incident.key === 'memory')
+		if (starving >= MEMORY_STRIKES || (held && ratio < MEMORY_CLOSE_RATIO)) {
+			open('memory',
+				'the host is out of memory',
+				`${Math.round(memory.available / 1024)} MiB available of ${Math.round(memory.total / 1024)} MiB, for several consecutive readings.`)
+		}
+	}
+
+	const incidents = [...wanted.values()]
+	const opened = incidents.filter(incident =>
+		!previous.incidents.some(held => held.key === incident.key))
+	const closed = previous.incidents.filter(incident => !wanted.has(incident.key))
+
+	return { state: { incidents, states, starving }, opened, closed }
+}
+
+/** The mail for an incident opening. The subject carries the host's name so
+ * one inbox can watch several hosts without opening a single message. */
+export const opening = (incident: Incident, host: string) => ({
+	subject: `[ajo] ${host}: ${incident.title}`,
+	text: `${incident.detail}\n\nThe panel has the live view: https://${host}/\n`,
+})
+
+/** The mail for an incident closing: the one follow-up that ends the story. */
+export const closing = (incident: Incident, host: string, now: number) => ({
+	subject: `[ajo] ${host}: resolved: ${incident.title}`,
+	text: `No longer observed, after ${Math.max(1, Math.round((now - incident.since) / 60000))} min.\n\nThe panel has the live view: https://${host}/\n`,
+})

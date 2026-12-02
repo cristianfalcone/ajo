@@ -1,0 +1,58 @@
+// Session/CSRF middleware, the relying party and account bootstrap.
+
+import * as auth from 'ajo-kit-auth'
+import type { Bootstrap, Middleware } from 'ajo-kit'
+import { env } from 'ajo-kit/platform'
+import type { DB } from './data'
+import { HOST, read } from './files'
+import { parseHostState, publicName } from './host'
+
+// Use explicit configuration or the validated host name for the relying party.
+// Request headers never choose the trusted origin. Development falls back to localhost.
+export const partyOf = (state: string | undefined, env: { rpId?: string; origins?: string }) => {
+	// URL derivation and relying-party selection share the public-name predicate.
+	const projected = (() => {
+		if (state === undefined) return undefined
+		const parsed = parseHostState(state)
+		return parsed.kind === 'ok' ? publicName(parsed.record.hostname) : undefined
+	})()
+
+	return {
+		rpId: env.rpId ?? projected ?? 'localhost',
+		origins: (env.origins ?? (projected ? `https://${projected}` : 'http://localhost:8080')).split(','),
+	}
+}
+
+export const party = partyOf(read(HOST), {
+	rpId: env('AJO_RP_ID'),
+	origins: env('AJO_ORIGINS'),
+})
+
+auth.passkey.configure({ ...party, name: 'ajo-server admin' })
+
+/** Mints the Owner's one-time way in after migrations and before listening. */
+export const bootstrap: Bootstrap<DB> = async ({ db: database }) => {
+	const now = new Date().toISOString()
+	const accounts = await database
+		.selectFrom('users')
+		.select(({ fn }) => fn.countAll().as('total'))
+		.executeTakeFirst()
+
+	if (Number(accounts?.total ?? 0) !== 0) return
+
+	const pending = await database
+		.selectFrom('invites')
+		.select('id')
+		.where('accepted', 'is', null)
+		.where('revoked', 'is', null)
+		.where('expiry', '>=', now)
+		.executeTakeFirst()
+
+	if (pending) return
+
+	// Bootstrap invitations expire after 24 hours and are logged once.
+	const plain = await auth.invite.create({ role: 'owner', ttl: 24 * 60 * 60 * 1000 })
+	console.log(`ajo_admin_bootstrap_invite\t/claim/${plain}`)
+}
+
+export default [auth.wares.session(), auth.wares.csrf] satisfies Middleware[]

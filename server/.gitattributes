@@ -1,0 +1,11 @@
+*.sh text eol=lf
+*.sources text eol=lf
+src/guest/*.conf text eol=lf
+*.php text eol=lf
+*.tsv text eol=lf
+*.md text eol=lf
+.gitignore text eol=lf
+.gitattributes text eol=lf
+inputs.conf text eol=lf
+inputs.lock text eol=lf
+*.mjs text eol=lf
