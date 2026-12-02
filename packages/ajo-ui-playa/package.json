@@ -294,7 +294,7 @@
     }
   },
   "devDependencies": {
-    "ajo": "0.2.0",
+    "ajo": "workspace:*",
     "axe-core": "4.13.0",
     "playwright": "1.63.0",
     "sade": "1.8.1",

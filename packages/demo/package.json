@@ -1,6 +1,7 @@
 {
   "name": "ajo-kit-demo",
   "private": true,
+  "license": "ISC",
   "type": "module",
   "kit": {
     "engine": {
@@ -23,7 +24,7 @@
     "test:acceptance": "playwright test -c playwright.acceptance.config.ts"
   },
   "dependencies": {
-    "ajo": "0.2.0",
+    "ajo": "workspace:*",
     "ajo-cloves": "workspace:*",
     "ajo-kit": "workspace:*",
     "ajo-kit-auth": "workspace:*",

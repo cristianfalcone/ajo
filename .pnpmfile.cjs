@@ -1,8 +1,24 @@
+const KIT = new Set([
+	'ajo-kit',
+	'ajo-kit-auth',
+	'ajo-kit-mail',
+	'ajo-cloves',
+	'ajo-ui',
+	'ajo-ui-playa',
+	'create-ajo',
+])
+
 module.exports = {
 	hooks: {
 		beforePacking(manifest) {
-			// The public packages are the manifests that are not private.
 			if (manifest.private) return manifest
+
+			if (manifest.name === 'ajo-kit-server') {
+				// Workspace commands use source; installed plugins must load JavaScript.
+				return { ...manifest, kit: { ...manifest.kit, commands: 'dist/commands.js' } }
+			}
+
+			if (!KIT.has(manifest.name)) return manifest
 
 			if (manifest.exports) manifest.exports = Object.fromEntries(Object.entries(manifest.exports).map(([subpath, entry]) => {
 				// A string export is a plain file that scripts/package-build.ts copies.

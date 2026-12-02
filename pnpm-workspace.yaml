@@ -1,16 +1,22 @@
 packages:
   - 'packages/*'
+  - '!packages/ajo-engine'
+  - '!packages/ajo-engine-compiler'
+  - 'site'
 autoInstallPeers: false
+minimumReleaseAge: 1440
+minimumReleaseAgeExclude: []
 allowBuilds:
   argon2: true
+  better-sqlite3: true
   better-sqlite3@13.0.3: false
   esbuild: true
-minimumReleaseAgeExclude:
-  - ajo@0.2.0
-  - ajo-engine@0.2.0
-  - ajo-engine-compiler@0.2.0
 versioning:
   ignore:
     - ajo-kit-demo
+    - ajo-site
+    - admin
+    - ajo-admin-host
+    - backup
   changelog:
     storage: repository

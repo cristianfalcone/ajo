@@ -2,6 +2,7 @@
 	"name": "backup",
 	"version": "0.1.0",
 	"private": true,
+	"license": "ISC",
 	"type": "module",
 	"description": "The sealed SQLite backup capture coordinator for ajo-server. Part of the product and never published to npm.",
 	"scripts": {

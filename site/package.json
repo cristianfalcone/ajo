@@ -19,18 +19,18 @@
     "test:browser": "tsx tests/browser.ts"
   },
   "dependencies": {
-    "ajo": "0.2.0",
-    "ajo-cloves": "0.2.1",
-    "ajo-kit": "0.5.0",
-    "ajo-ui": "0.3.0",
-    "ajo-ui-playa": "0.3.0"
+    "ajo": "workspace:*",
+    "ajo-cloves": "workspace:*",
+    "ajo-kit": "workspace:*",
+    "ajo-ui": "workspace:*",
+    "ajo-ui-playa": "workspace:*"
   },
   "devDependencies": {
     "@fontsource-variable/dm-sans": "5.3.0",
     "@fontsource-variable/fraunces": "5.3.0",
     "@fontsource-variable/jetbrains-mono": "5.3.0",
     "@types/node": "26.6.3",
-    "ajo-kit-server": "0.3.1",
+    "ajo-kit-server": "workspace:*",
     "playwright": "1.63.0",
     "tsx": "4.23.15",
     "typescript": "7.0.2",

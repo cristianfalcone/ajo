@@ -178,7 +178,7 @@
     "ajo": "^0.2.0"
   },
   "devDependencies": {
-    "ajo": "0.2.0"
+    "ajo": "workspace:*"
   },
   "engines": {
     "node": ">=22.18.0"

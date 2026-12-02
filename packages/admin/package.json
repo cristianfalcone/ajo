@@ -2,6 +2,7 @@
   "name": "admin",
   "version": "0.1.0",
   "private": true,
+  "license": "ISC",
   "type": "module",
   "description": "The Apps administration App for an ajo-server host. Part of the ajo-server product, never published to npm; versioned so a host can receive it as an update.",
   "kit": {
@@ -38,12 +39,12 @@
     "size": "node tests/walkthrough/size.ts"
   },
   "dependencies": {
-    "ajo": "0.2.0",
+    "ajo": "workspace:*",
     "ajo-admin-host": "workspace:*",
-    "ajo-kit": "0.5.0",
-    "ajo-kit-auth": "0.7.1",
-    "ajo-kit-mail": "0.4.1",
-    "ajo-ui-playa": "0.3.0",
+    "ajo-kit": "workspace:*",
+    "ajo-kit-auth": "workspace:*",
+    "ajo-kit-mail": "workspace:*",
+    "ajo-ui-playa": "workspace:*",
     "kysely": "0.29.6"
   },
   "devDependencies": {
