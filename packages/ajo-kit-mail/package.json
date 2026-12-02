@@ -63,13 +63,13 @@
   "license": "ISC",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/cristianfalcone/ajo-kit.git",
+    "url": "git+https://github.com/cristianfalcone/ajo.git",
     "directory": "packages/ajo-kit-mail"
   },
   "bugs": {
-    "url": "https://github.com/cristianfalcone/ajo-kit/issues"
+    "url": "https://github.com/cristianfalcone/ajo/issues"
   },
-  "homepage": "https://github.com/cristianfalcone/ajo-kit/tree/main/packages/ajo-kit-mail#readme",
+  "homepage": "https://github.com/cristianfalcone/ajo/tree/main/packages/ajo-kit-mail#readme",
   "publishConfig": {
     "access": "public"
   }

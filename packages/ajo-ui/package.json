@@ -194,13 +194,13 @@
   "license": "ISC",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/cristianfalcone/ajo-kit.git",
+    "url": "git+https://github.com/cristianfalcone/ajo.git",
     "directory": "packages/ajo-ui"
   },
   "bugs": {
-    "url": "https://github.com/cristianfalcone/ajo-kit/issues"
+    "url": "https://github.com/cristianfalcone/ajo/issues"
   },
-  "homepage": "https://github.com/cristianfalcone/ajo-kit/tree/main/packages/ajo-ui#readme",
+  "homepage": "https://github.com/cristianfalcone/ajo/tree/main/packages/ajo-ui#readme",
   "publishConfig": {
     "access": "public"
   }

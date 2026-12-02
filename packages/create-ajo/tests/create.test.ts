@@ -84,8 +84,12 @@ test('creates the starter, names it, initializes Git, installs and runs the setu
 
 	const manifest = JSON.parse(await readFile(join(target, 'package.json'), 'utf8'))
 	expect(manifest.name).toBe('notes')
-	expect(manifest.dependencies['ajo-kit']).toMatch(/^\d+\.\d+\.\d+$/)
-	expect(manifest.devDependencies['ajo-kit-server']).toMatch(/^\d+\.\d+\.\d+$/)
+	const workspaceVersion = async (pkg: string) =>
+		(JSON.parse(await readFile(fileURLToPath(new URL(`../../${pkg}/package.json`, import.meta.url)), 'utf8')) as { version: string }).version
+	for (const pkg of ['ajo', 'ajo-kit', 'ajo-kit-auth', 'ajo-kit-mail', 'ajo-ui-playa']) {
+		expect(manifest.dependencies[pkg]).toBe(await workspaceVersion(pkg))
+	}
+	expect(manifest.devDependencies['ajo-kit-server']).toBe(await workspaceVersion('ajo-kit-server'))
 	expect(await exists(join(target, '.gitignore'))).toBe(true)
 	expect(await exists(join(target, 'gitignore'))).toBe(false)
 	expect(await readFile(join(target, '.git/HEAD'), 'utf8')).toBe('ref: refs/heads/main\n')

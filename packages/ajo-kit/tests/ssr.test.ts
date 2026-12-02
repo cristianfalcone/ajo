@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import type { Stateful } from 'ajo'
-import { jsx } from 'ajo/jsx-runtime'
+import type { jsx as Jsx } from 'ajo/jsx-runtime'
 import type { Action, ActionContext, LayoutArgs, PageArgs } from '../src/utils'
 import { attach, type Reply, type Request } from '../src/http'
 
@@ -12,6 +12,7 @@ import { attach, type Reply, type Request } from '../src/http'
 let gate: Promise<unknown> = Promise.resolve()
 let client: typeof import('../src/client') | undefined
 let rename: Action<unknown> | undefined
+let jsx: typeof Jsx
 const titles = new Map<string, string>()
 const sources: { url: string; open: boolean; closed: boolean; drop: () => void; connect: () => void }[] = []
 
@@ -89,6 +90,7 @@ const start = async (path: string) => {
 
 	vi.resetModules()
 
+	;({ jsx } = await import('ajo/jsx-runtime'))
 	const server = await import('../src/server')
 	const http = await import('../src/http')
 	const { navigate } = await import('../src/utils')

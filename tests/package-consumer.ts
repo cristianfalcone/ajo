@@ -18,7 +18,7 @@ type PublishedManifest = {
 	dist: { integrity: string }
 	exports?: Record<string, { default?: string; import?: string; types?: string } | string>
 	imports?: Record<string, Record<string, string>>
-	kit?: { migrations?: string }
+	kit?: { commands?: string; migrations?: string }
 	peerDependencies?: Record<string, string>
 	peerDependenciesMeta?: Record<string, { optional?: boolean }>
 	sideEffects?: boolean | string[]
@@ -49,7 +49,7 @@ const require = createRequire(import.meta.url)
 const versions = Object.fromEntries(packages.map(({ name, version }) => [name, version]))
 const pins = (require('../package.json') as { devDependencies: Record<string, string> }).devDependencies
 const dependencies = {
-	ajo: pins.ajo,
+	ajo: versions.ajo,
 	'ajo-kit': versions['ajo-kit'],
 	'ajo-kit-auth': versions['ajo-kit-auth'],
 	'ajo-kit-mail': versions['ajo-kit-mail'],
@@ -57,12 +57,6 @@ const dependencies = {
 	'ajo-ui-playa': versions['ajo-ui-playa'],
 }
 const devDependencies = { typescript: pins.typescript, unocss: pins.unocss, vite: pins.vite }
-// Ajo packages of the release that another repo packs and npm does not have
-// yet: the workspace names each as a file:.tarballs override, and the local
-// registry serves that tarball in its place.
-const unpublished = [...(await readFile(join(root, 'pnpm-workspace.yaml'), 'utf8'))
-	.matchAll(/^[ \t]+['"]?([A-Za-z0-9@/._-]+?)['"]?:[ \t]*file:(\.tarballs\/\S+\.tgz)[ \t]*$/gm)]
-	.map(([, name, path]) => ({ name, tarball: join(root, path) }))
 const delay = (milliseconds: number) => new Promise(resolveDelay => setTimeout(resolveDelay, milliseconds))
 
 const run = (
@@ -166,7 +160,7 @@ const startRegistry = async (directory: string, port: number) => {
 		'  npmjs:',
 		'    url: https://registry.npmjs.org/',
 		'packages:',
-		...[...packages, ...unpublished].flatMap(({ name }) => [
+		...packages.flatMap(({ name }) => [
 			`  '${name}':`,
 			'    access: $all',
 			'    publish: $all',
@@ -228,6 +222,31 @@ const publish = async ({ directory, name, version }: Package, tarballs: string, 
 	assert(!JSON.stringify(manifest).includes('workspace:'), `${name} published a workspace protocol`)
 
 	const packlist = packed.files.map(file => file.path)
+	if (name === 'ajo') {
+		assert.deepEqual(
+			[...packlist].sort(),
+			['LICENSE', 'LLMs.md', 'README.md', 'context.js', 'html.js', 'index.js', 'jsx.js', 'package.json', 'types.d.ts', 'walk.js'],
+			'ajo packlist diverged from source-only contract',
+		)
+		assert.equal(manifest.types, './types.d.ts', 'ajo top-level types diverged')
+		assert.deepEqual(manifest.exports, {
+			'.': { types: './types.d.ts', import: './index.js' },
+			'./context': { types: './types.d.ts', import: './context.js' },
+			'./html': { types: './types.d.ts', import: './html.js' },
+			'./jsx-runtime': { types: './types.d.ts', import: './jsx.js' },
+			'./jsx-dev-runtime': { types: './types.d.ts', import: './jsx.js' },
+		})
+		console.log(`package consumer: published ${name}@${version}, ${(await stat(tarball)).size} B tarball (source-only)`)
+		return { manifest, packlist }
+	}
+	if (name === 'ajo-kit-server') {
+		for (const expected of ['LICENSE', 'LLMs.md', 'package.json', 'README.md', 'dist/commands.js']) {
+			assert(packlist.includes(expected), `${name} packlist omitted ${expected}`)
+		}
+		assert.equal(manifest.kit?.commands, 'dist/commands.js', 'ajo-kit-server kit.commands was not rewritten to dist/commands.js')
+		console.log(`package consumer: published ${name}@${version}, ${(await stat(tarball)).size} B tarball`)
+		return { manifest, packlist }
+	}
 	for (const expected of ['LICENSE', 'package.json', 'README.md', ...name === 'ajo-kit' ? ['LLMs.md'] : []]) {
 		assert(packlist.includes(expected), `${name} packlist omitted ${expected}`)
 	}
@@ -341,9 +360,11 @@ const verifyDependencyGraph = async (consumer: string) => {
 		assert.equal(found.size, 1, `expected one ${name} identity, got ${[...found].join(', ')}`)
 		assert.equal([...found][0].split(' ')[0], expected, `${name} resolved an unexpected version`)
 	}
-	identity('ajo', pins.ajo)
-	// create-ajo creates a project; nothing depends on it.
-	for (const { name, version } of packages) if (name !== 'create-ajo') identity(name, version)
+	identity('ajo', versions.ajo)
+	// create-ajo creates a project and ajo-kit-server is a CLI deploy plugin; consumer does not depend on them.
+	for (const { name, version } of packages) {
+		if (name !== 'create-ajo' && name !== 'ajo-kit-server' && name !== 'ajo') identity(name, version)
+	}
 }
 
 // The server faces: root imports, argon2, the mail capture transport without
@@ -560,7 +581,6 @@ const createProbe = async (
 	directory: string,
 	registry: string,
 	published: Record<string, Awaited<ReturnType<typeof publish>>>,
-	integrities: Record<string, string>,
 ) => {
 	const { manifest, packlist } = published['create-ajo']
 	assert.deepEqual(manifest.bin, { 'create-ajo': './dist/index.js' })
@@ -606,12 +626,9 @@ const createProbe = async (
 	await access(join(project, 'database.sqlite'))
 	assert.equal(await readFile(join(project, 'pnpm-workspace.yaml'), 'utf8'), policy, 'the install rewrote the starter\'s pnpm-workspace.yaml')
 	const lock = await readFile(join(project, 'pnpm-lock.yaml'), 'utf8')
-	// Every package of this release but create-ajo reaches the starter: Playa brings ajo-ui and ajo-cloves.
+	// Every workspace package of this release except create-ajo reaches the starter.
 	for (const { name } of packages) {
 		if (name !== 'create-ajo') assert(lock.includes(published[name].manifest.dist.integrity), `the starter did not install the published ${name}`)
-	}
-	for (const [name, integrity] of Object.entries(integrities)) {
-		assert(lock.includes(integrity), `the starter did not install the ${name} tarball`)
 	}
 	await pnpm(['typecheck'], project, node)
 	await pnpm(['test'], project, node)
@@ -640,7 +657,7 @@ const stylesheetProbe = async (directory: string, registry: string) => {
 		'src/main.js': "import 'ajo-ui-playa/tokens.css'\nimport './app.css'\n",
 		'src/app.css': "@import 'ajo-ui-playa/fonts.css';\n",
 	}, {
-		dependencies: { ajo: pins.ajo, 'ajo-ui-playa': versions['ajo-ui-playa'] },
+		dependencies: { ajo: versions.ajo, 'ajo-ui-playa': versions['ajo-ui-playa'] },
 		devDependencies: { vite: pins.vite },
 	})
 	await assert.rejects(access(join(directory, 'node_modules/unocss')), { code: 'ENOENT' })
@@ -670,19 +687,6 @@ const main = async () => {
 		await mkdir(tarballs)
 		const published: Record<string, Awaited<ReturnType<typeof publish>>> = {}
 		for (const entry of packages) published[entry.name] = await publish(entry, tarballs, registry.url)
-		const integrities: Record<string, string> = {}
-		for (const { name, tarball } of unpublished) {
-			await access(tarball).catch(() => {
-				throw new Error(`${name} is not on npm yet: pack it from its repo into ${tarball}`)
-			})
-			await pnpm(['publish', tarball, '--registry', registry.url, '--no-git-checks'], temporary)
-			const response = await fetch(`${registry.url}/${name}`)
-			const metadata = await response.json() as { versions: Record<string, PublishedManifest> }
-			const served = Object.values(metadata.versions)
-			assert.equal(served.length, 1, `registry served more than the ${name} tarball`)
-			integrities[name] = served[0].dist.integrity
-			console.log(`package consumer: published ${basename(tarball)} from .tarballs`)
-		}
 
 		const manifest = (name: string) => published[name].manifest
 		for (const name of ['ajo-cloves', 'ajo-ui']) {
@@ -760,7 +764,7 @@ const main = async () => {
 		console.log('package consumer: kit build stylesheet and sealing contract passed')
 		await stylesheetProbe(join(temporary, 'stylesheet-consumer'), registry.url)
 		console.log('package consumer: Playa tokens and fonts without UnoCSS passed')
-		await createProbe(join(temporary, 'create-consumer'), registry.url, published, integrities)
+		await createProbe(join(temporary, 'create-consumer'), registry.url, published)
 		console.log('package consumer: pnpm create ajo, the starter install, type check, tests and browser journey passed')
 	} catch (error) {
 		const logs = registry?.logs().trim()

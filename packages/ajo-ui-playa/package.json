@@ -316,13 +316,13 @@
   "license": "ISC",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/cristianfalcone/ajo-kit.git",
+    "url": "git+https://github.com/cristianfalcone/ajo.git",
     "directory": "packages/ajo-ui-playa"
   },
   "bugs": {
-    "url": "https://github.com/cristianfalcone/ajo-kit/issues"
+    "url": "https://github.com/cristianfalcone/ajo/issues"
   },
-  "homepage": "https://github.com/cristianfalcone/ajo-kit/tree/main/packages/ajo-ui-playa#readme",
+  "homepage": "https://github.com/cristianfalcone/ajo/tree/main/packages/ajo-ui-playa#readme",
   "publishConfig": {
     "access": "public"
   }

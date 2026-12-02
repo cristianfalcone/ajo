@@ -12,8 +12,9 @@
     "engine": {}
   },
   "scripts": {
-    "dev": "kit dev",
-    "build": "kit build",
+    "kit": "tsx node_modules/ajo-kit/bin/kit.ts",
+    "dev": "pnpm kit dev",
+    "build": "pnpm kit build",
     "typecheck": "tsc --noEmit",
     "test": "tsx --import ./tests/register.mjs --test tests/*.test.tsx",
     "test:browser": "tsx tests/browser.ts"

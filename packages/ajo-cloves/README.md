@@ -6,7 +6,7 @@ A clove is a plain function that attaches one UI behavior to a stateful Ajo
 host and returns a live view. Applications and component libraries can compose
 only the behaviors they need.
 
-See Ajo's [Cloves: Sharing Logic](https://github.com/cristianfalcone/ajo#cloves-sharing-logic)
+See Ajo's [Cloves: Sharing Logic](https://github.com/cristianfalcone/ajo/tree/main/packages/ajo#cloves-sharing-logic)
 guide for the component pattern.
 
 ## Install

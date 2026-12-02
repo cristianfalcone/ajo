@@ -1,6 +1,6 @@
 # ajo-kit
 
-Full-stack metaframework for [Ajo](https://github.com/cristianfalcone/ajo) with file-based routing, server handlers, form actions, middleware, migrations, and SSE route payload updates.
+Full-stack metaframework for [Ajo](https://github.com/cristianfalcone/ajo/tree/main/packages/ajo) with file-based routing, server handlers, form actions, middleware, migrations, and SSE route payload updates.
 
 [LLMs.md](./LLMs.md) holds the rules for building an App with ajo-kit. It ships
 with the package.

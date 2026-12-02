@@ -16,9 +16,9 @@ export default config({
 	},
 	test: {
 		environment: 'node',
-		// Library packages and create-ajo. Apps (demo, the starter) run their own suites
-		// with their own configs.
-		include: ['packages/{ajo-*,create-ajo}/tests/**/*.test.ts'],
+		// Library packages and create-ajo. Apps (demo, admin, site, the starter) and
+		// packages/ajo or packages/ajo-kit-server run their own suites with their own configs.
+		include: ['packages/{ajo-kit,ajo-kit-auth,ajo-kit-mail,ajo-cloves,ajo-ui,ajo-ui-playa,create-ajo}/tests/**/*.test.ts'],
 		restoreMocks: true,
 	}
 })
