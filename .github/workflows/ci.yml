@@ -69,6 +69,8 @@ jobs:
           set -eu
           host_uid="$(id -u)"
           docker run --rm \
+            --security-opt seccomp=unconfined \
+            --security-opt apparmor=unconfined \
             -v "$GITHUB_WORKSPACE:/repo:ro" \
             -w /repo \
             -e "HOST_UID=$host_uid" \

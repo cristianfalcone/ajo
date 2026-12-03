@@ -8,3 +8,21 @@ description = "Public all-0x42 age test vector in engine crypto interoperability
 condition = "AND"
 paths = ['''^engine/scripts/crypto\.test\.sh$''']
 regexes = ['''^AGE-SECRET-KEY-1GFPYYSJZGFPYYSJZGFPYYSJZGFPYYSJZGFPYYSJZGFPYYSJZGFPQ4EGAEX$''']
+
+[[allowlists]]
+description = "Public Ubuntu UEC cloud-image GPG signing key fingerprint"
+condition = "AND"
+paths = ['''^tools/vm/golden\.py$''']
+regexes = ['''^D2EB44626FDDC30B513D5BB71A5D6C4C7DB87C81$''']
+
+[[allowlists]]
+description = "Synthetic 0x00..0x1f Base64URL credential fixture in auth tests"
+condition = "AND"
+paths = ['''^packages/ajo-kit-auth/tests/(?:csrf|session-store\.integration)\.test\.ts$''']
+regexes = ['''^AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8$''']
+
+[[allowlists]]
+description = "Public Alpine release and APK signing key fingerprint and SHA-256 digests in historical server/inputs.conf"
+condition = "AND"
+paths = ['''^server/inputs\.conf$''']
+regexes = ['''^(?:0482D84022F52DF1C4E7CD43293ACD0907D9495A|75a9a7e0cc35bfa946ce40c26133b3ed29a204fbd98a3b33331b659d927b3027|207e4696d3c05f7cb05966aee557307151f1f00217af4143c1bcaf33b8df733f)$''']

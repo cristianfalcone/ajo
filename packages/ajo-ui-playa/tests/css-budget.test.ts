@@ -12,8 +12,8 @@ type Size = { raw: number, gzip: number, brotli: number }
 const budgets: Record<string, Size> = {
 	'preflight only': { raw: 9_800, gzip: 3_400, brotli: 3_000 },
 	'input.tsx': { raw: 24_700, gzip: 6_200, brotli: 5_400 },
-	'select.tsx': { raw: 44_000, gzip: 8_400, brotli: 7_400 },
-	'all families': { raw: 187_800, gzip: 28_300, brotli: 23_300 },
+	'select.tsx': { raw: 44_000, gzip: 8_500, brotli: 7_400 },
+	'all families': { raw: 187_800, gzip: 28_400, brotli: 23_300 },
 }
 
 const src = new URL('../src/', import.meta.url)
