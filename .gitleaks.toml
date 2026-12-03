@@ -1,0 +1,10 @@
+title = "ajo gitleaks configuration"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Public all-0x42 age test vector in engine crypto interoperability test"
+condition = "AND"
+paths = ['''^engine/scripts/crypto\.test\.sh$''']
+regexes = ['''^AGE-SECRET-KEY-1GFPYYSJZGFPYYSJZGFPYYSJZGFPYYSJZGFPYYSJZGFPYYSJZGFPQ4EGAEX$''']

@@ -1,0 +1,168 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions: {}
+
+jobs:
+  check-js:
+    name: Typecheck and tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Attach local branch when checkout is detached
+        run: |
+          if ! git symbolic-ref -q HEAD >/dev/null; then
+            git checkout -B ci-head
+          fi
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Test
+        run: pnpm test
+
+  check-server:
+    name: Server checks (Alpine)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run server/check.sh in Alpine 3.24.2
+        env:
+          ALPINE_IMAGE: alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
+        run: |
+          set -eu
+          host_uid="$(id -u)"
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/repo:ro" \
+            -w /repo \
+            -e "HOST_UID=$host_uid" \
+            "$ALPINE_IMAGE" \
+            sh -eu -c '
+              apk add --no-cache git jq openssh-keygen openssh-server openssl shellcheck su-exec
+              adduser -D -u "$HOST_UID" ci
+              exec su-exec ci:ci env HOME=/home/ci PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin sh server/check.sh
+            '
+
+  secrets:
+    name: Secrets and forbidden patterns
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Scan secrets with gitleaks
+        env:
+          GITLEAKS_VERSION: 8.30.1
+          GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -eu
+          work_dir="$RUNNER_TEMP/gitleaks"
+          mkdir -p "$work_dir"
+          archive="$work_dir/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSL \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" \
+            -o "$archive"
+          printf '%s  %s\n' "$GITLEAKS_SHA256" "$archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$work_dir" gitleaks
+          gitleaks_bin="$work_dir/gitleaks"
+
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            if [ -z "$PR_BASE_SHA" ] || [ -z "$PR_HEAD_SHA" ]; then
+              printf '[ajo] [error] gitleaks: missing PR commit range\n' >&2
+              exit 1
+            fi
+            "$gitleaks_bin" git --config .gitleaks.toml --no-banner --redact --verbose \
+              --log-opts "${PR_BASE_SHA}..${PR_HEAD_SHA}"
+            "$gitleaks_bin" dir --config .gitleaks.toml --no-banner --redact --verbose .
+          else
+            "$gitleaks_bin" git --config .gitleaks.toml --no-banner --redact --verbose
+          fi
+
+      - name: Check forbidden paths and commit metadata
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -eu
+          LC_ALL=C
+          export LC_ALL
+
+          PRIV_PATHS='(^|/)(AGENTS\.md|CLAUDE\.md|\.mcp\.json|repomix-output\.xml|DEPLOY\.md|boards\.toml|boards\.steps\.toml)$|(^|/)(ai|\.agents|\.claude|\.codex|\.boards|\.tarballs)/|^site/art/originals/[^/]*\.png$|\.sqlite'
+          ENV_PATH='(^|/)\.env($|\.)'
+          ATTR_PAT='^co-authored-by:|generated with \[claude code\]|implementation by codex|codex daybreak review'
+
+          fail() {
+            printf '[ajo] [error] secrets-guard: %s\n' "$*" >&2
+            exit 1
+          }
+
+          check_paths() {
+            paths=$(printf '%s\n' "$1" | grep -E "$PRIV_PATHS" || true)
+            [ -z "$paths" ] || fail "private path detected: $paths"
+            env_paths=$(printf '%s\n' "$1" | grep -E "$ENV_PATH" | grep -Ev '(^|/)\.env\.example$' || true)
+            [ -z "$env_paths" ] || fail "environment file detected: $env_paths"
+          }
+
+          tracked=$(git -c core.quotePath=false ls-files)
+          check_paths "$tracked"
+
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            [ -n "$PR_BASE_SHA" ] && [ -n "$PR_HEAD_SHA" ] || fail "missing PR commit range"
+            range="${PR_BASE_SHA}..${PR_HEAD_SHA}"
+          else
+            range="HEAD"
+          fi
+
+          history_paths=$(git -c core.quotePath=false log -m --format= --name-only "$range" | sort -u)
+          check_paths "$history_paths"
+
+          attr=$(git log --format=%B "$range" | grep -iE "$ATTR_PAT" || true)
+          [ -z "$attr" ] || fail "forbidden tool attribution found in commit message"
+
+          printf '[ajo] forbidden-path and commit-metadata checks passed\n'
