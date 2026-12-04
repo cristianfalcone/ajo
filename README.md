@@ -6,7 +6,8 @@
 
 The full Ajo stack in one repository: UI library, full-stack framework,
 component system, sealed QuickJS-NG engine, Alpine Linux host image and the
-[ajo.dev](https://ajo.dev) website.
+[ajo.dev](https://ajo.dev) website. See [ARCHITECTURE.md](ARCHITECTURE.md) for
+how the layers fit together, their contracts, measured footprint, and limits.
 
 ## Repository layout
 
