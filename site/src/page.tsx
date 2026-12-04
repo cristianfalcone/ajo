@@ -21,7 +21,7 @@ export default () => (
           <Lanterns attr:class="demo-lanterns" />
         </div>
         <Code code={lanterns} lang="tsx" title="lanterns.tsx" />
-        <figcaption class="demo-note">This live demo is imported directly from the site’s own source. Its browser runtime, ajo {packages.find(item => item.name === 'ajo')!.version}, is 4.2 KB minified (1.7 KB with Brotli).</figcaption>
+        <figcaption class="demo-note">This live demo is imported directly from the site’s own source. Its browser runtime, ajo {packages.find(item => item.name === 'ajo')!.version}, is 4.1 KB minified (1.7 KB with Brotli).</figcaption>
       </figure>
     </Chapter>
     <Chapter tech={kit}>

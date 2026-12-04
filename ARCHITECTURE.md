@@ -239,7 +239,7 @@ The stack is built around three short workflows shared by humans and AI agents
 
 | Metric | Measured value | Context |
 | --- | --- | --- |
-| Browser UI runtime (`ajo`) | `4.2 KB` minified (`1.7 KB` Brotli) | Zero runtime dependencies; consumer library bundle |
+| Browser UI runtime (`ajo`) | `4.1 KB` minified (`1.7 KB` Brotli) | Zero runtime dependencies; consumer library bundle |
 | Sealed App process (`ajo-engine`) | `~6`–`10 MiB` steady RSS | Same admin app measured `85.9 MiB` RSS on Node 22 |
 | Per-container total on 1 GB host | `~28 MiB` per starter App | Includes `~25 MiB` for the per-container `pasta` network helper |
 | Multi-app density on 1 vCPU / 1 GB | `20` starter Apps beside `admin` | Measured with a `384 MiB` host reserve; replacement deploys and backups ran without OOM-killing host services |

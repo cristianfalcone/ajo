@@ -14,7 +14,7 @@ export default () => (
     </p>
 
     <H2 id="install">Install</H2>
-    <Code lang="sh" code={`pnpm add ajo@0.2.0 ajo-ui-playa@0.3.0
+    <Code lang="sh" code={`pnpm add ajo@0.2.1 ajo-ui-playa@0.3.0
 pnpm add -D unocss@66.10.5`} />
     <p>
       Requires <code>ajo ^0.2.0</code> and exact <code>unocss@66.10.5</code> (verified with Vite 8.3.1) when using the

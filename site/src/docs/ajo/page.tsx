@@ -8,7 +8,7 @@ export default () => (
     </figure>
 
     <p>
-      Ajo is a tiny UI library (4.2 KB minified, zero dependencies) built around one simple idea: you should not need
+      Ajo is a tiny UI library (4.1 KB minified, zero dependencies) built around one simple idea: you should not need
       hooks, dependency arrays, or call-order rules just to keep state in a component.
     </p>
     <p>
@@ -86,7 +86,7 @@ export const Journal: Stateful = function* () {
     </p>
 
     <H2 id="install">Install Ajo</H2>
-    <Code lang="sh" code={`pnpm add ajo@0.2.0`} />
+    <Code lang="sh" code={`pnpm add ajo@0.2.1`} />
     <p>The package exposes four small entry points:</p>
     <Table
       head={['Import', 'What it gives you']}

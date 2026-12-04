@@ -43,7 +43,7 @@ export const technologies: Technology[] = [
       ['Server HTML out of the box', 'Render the exact same components to HTML with ajo/html and pick up seamlessly in the browser.', '/docs/ajo/server-rendering'],
       ['Built-in cleanup', 'Every stateful component comes with this.signal, a standard AbortSignal that cancels listeners and fetches on unmount.', '/docs/ajo/lifecycle'],
       ['Cloves, not hook rules', 'Share reusable stateful behavior as a plain function that takes the component host. Call it anywhere, even in an if.', '/docs/ajo/cloves'],
-      ['Tiny by design', 'Zero runtime dependencies and 4.2 KB minified in the browser (1.7 KB with Brotli).', '/docs/ajo'],
+      ['Tiny by design', 'Zero runtime dependencies and 4.1 KB minified in the browser (1.7 KB with Brotli).', '/docs/ajo'],
     ],
     example: {
       title: 'clock.tsx', lang: 'tsx', code: `import type { Stateful } from 'ajo'
@@ -149,7 +149,7 @@ pnpm kit deploy`,
 export type Package = { name: string; version: string; summary: string; docs: string }
 
 export const packages: Package[] = [
-  { name: 'ajo', version: '0.2.0', summary: 'Generator components, in-place DOM updates, and server HTML rendering.', docs: '/docs/ajo' },
+  { name: 'ajo', version: '0.2.1', summary: 'Generator components, in-place DOM updates, and server HTML rendering.', docs: '/docs/ajo' },
   { name: 'ajo-kit', version: '0.5.0', summary: 'File routes, server loaders, form actions, SQLite migrations, and live updates.', docs: '/docs/kit' },
   { name: 'ajo-kit-auth', version: '0.7.1', summary: 'Cookie sessions, CSRF protection, route guards, API tokens, teams, and passkeys.', docs: '/docs/packages/auth' },
   { name: 'ajo-kit-mail', version: '0.4.1', summary: 'Validated outbound email over SMTP or HTTP, with a built-in dev capture inbox.', docs: '/docs/packages/mail' },

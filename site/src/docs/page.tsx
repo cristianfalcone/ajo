@@ -14,7 +14,7 @@ export default () => (
       first component all the way to a server you control.
     </p>
     <p>
-      You never have to adopt everything at once. Drop Ajo into a single page for a 4.2 KB browser UI, build a
+      You never have to adopt everything at once. Drop Ajo into a single page for a 4.1 KB browser UI, build a
       full-stack SQLite app with Kit, or ship dozens of tiny apps onto one cheap Linux VPS with Engine and Server.
     </p>
 

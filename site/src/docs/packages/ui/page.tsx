@@ -14,7 +14,7 @@ export default () => (
     </p>
 
     <H2 id="install">Install</H2>
-    <Code lang="sh" code={`pnpm add ajo@0.2.0 ajo-ui@0.3.0`} />
+    <Code lang="sh" code={`pnpm add ajo@0.2.1 ajo-ui@0.3.0`} />
     <p>
       Requires <code>ajo ^0.2.0</code>. Import each family from its own tree-shakeable subpath (there is no root entry):
     </p>

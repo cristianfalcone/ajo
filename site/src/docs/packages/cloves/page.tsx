@@ -19,7 +19,7 @@ export default () => (
     </p>
 
     <H2 id="install">Install</H2>
-    <Code lang="sh" code={`pnpm add ajo@0.2.0 ajo-cloves@0.2.1`} />
+    <Code lang="sh" code={`pnpm add ajo@0.2.1 ajo-cloves@0.2.1`} />
     <p>
       One root import, side-effect-free, requires <code>ajo ^0.2.0</code>. Your bundle keeps only the functions you
       import.
