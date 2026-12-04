@@ -43,9 +43,9 @@ const create = (options: object) => commands['host create'].action({ args: [], o
 const remove = (host: string) => commands['host delete <host>'].action({ args: [host], report: (line: string) => reports.push(line) })
 
 describe('register', () => {
-	it('adds kit host create with --provider, --name and --region, kit host update and kit host delete <host>', () => {
+	it('adds kit host create with --provider, --name, --region and --size, kit host update and kit host delete <host>', () => {
 		expect(Object.keys(commands)).toEqual(['deploy', 'host create', 'host update', 'host delete <host>'])
-		expect(Object.keys(commands['host create'].options)).toEqual(['provider', 'name', 'region'])
+		expect(Object.keys(commands['host create'].options)).toEqual(['provider', 'name', 'region', 'size'])
 		expect(commands['host update'].options).toBeUndefined()
 		expect(commands['host delete <host>'].options).toBeUndefined()
 	})
@@ -61,13 +61,17 @@ describe('host create', () => {
 		expect(local.create).not.toHaveBeenCalled()
 	})
 
-	it('takes --region for DigitalOcean only, and a public DigitalOcean name', async () => {
+	it('takes --region and --size for DigitalOcean only, and a public DigitalOcean name', async () => {
 		await expect(create({ provider: 'local', name: 'notes.localhost', region: 'nyc3' })).rejects.toMatchObject({ code: 'usage' })
+		await expect(create({ provider: 'local', name: 'notes.localhost', size: 's-1vcpu-512mb-10gb' })).rejects.toMatchObject({ code: 'usage' })
 		for (const name of [undefined, 'notes.localhost', 'apps', '203.0.113.7', 'Apps.example.com']) {
 			await expect(create({ provider: 'digitalocean', name })).rejects.toMatchObject({ code: 'name_invalid', next: 'pnpm kit host create --provider digitalocean --name apps.example.com' })
 		}
 		for (const region of ['NYC3', 'nyc', 'nyc3 ', '']) {
 			await expect(create({ provider: 'digitalocean', name: 'apps.example.com', region })).rejects.toMatchObject({ code: 'usage' })
+		}
+		for (const size of ['S-1VCPU-1GB', 'small', '-s-1vcpu-1gb', 's-1vcpu-1gb ', '']) {
+			await expect(create({ provider: 'digitalocean', name: 'apps.example.com', size })).rejects.toMatchObject({ code: 'usage' })
 		}
 		expect(local.create).not.toHaveBeenCalled()
 		expect(digitalocean.create).not.toHaveBeenCalled()
@@ -75,8 +79,8 @@ describe('host create', () => {
 
 	it('prints a DigitalOcean host and its claim link, and writes kit.host', async () => {
 		writeFileSync(join(root, 'package.json'), '{ "name": "notes" }\n')
-		const outcome = await create({ provider: 'digitalocean', name: 'apps.example.com', region: 'ams3' })
-		expect(digitalocean.create).toHaveBeenCalledWith('apps.example.com', 'ams3', expect.any(Function))
+		const outcome = await create({ provider: 'digitalocean', name: 'apps.example.com', region: 'ams3', size: 's-1vcpu-512mb-10gb' })
+		expect(digitalocean.create).toHaveBeenCalledWith('apps.example.com', 'ams3', expect.any(Function), 's-1vcpu-512mb-10gb')
 		expect(outcome.result).toEqual({ host: 'apps.example.com', provider: 'digitalocean', ...ocean, project: true })
 		expect(outcome.next).toBe('Open the claim link, then pnpm kit deploy')
 		expect(reports).toContain(`  Claim the admin (single use, 24 hours): ${ocean.claim}`)

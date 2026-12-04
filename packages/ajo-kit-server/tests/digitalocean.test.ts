@@ -344,6 +344,30 @@ describe('create', () => {
 		expect(scanned()).toBeUndefined()
 	})
 
+	it('persists a custom --size across resume and refuses a different size', async () => {
+		let now = 0
+		vi.spyOn(Date, 'now').mockImplementation(() => now += 60_000)
+		dns.answer = () => ['198.51.100.9']
+		doctl(
+			{ args: ['account', 'get'], out: json(account) },
+			{ args: ['compute', 'ssh-key', 'get', md5], ...notFound('GET', `account/keys/${md5}`) },
+			{ args: ['compute', 'ssh-key', 'import', host, '--public-key-file', join(dir(), 'id_ed25519.pub')], out: json([key]) },
+			{ args: ['compute', 'image', 'list-user'], out: json([image('available', { id: 8, regions: ['sfo3'] })]) },
+			{ args: ['compute', 'image', 'get', '8'], out: json([image('available', { id: 8, regions: ['sfo3'] })]) },
+			{ args: ['compute', 'droplet', 'create', host, '--image', '8', '--size', 's-1vcpu-512mb-10gb', '--region', 'sfo3', '--ssh-keys', '11'], out: json([droplet('new')]) },
+			{ args: ['compute', 'droplet', 'get', '99'], out: json([droplet('active')]) },
+			{ args: ['compute', 'image', 'delete', '8', '--force'] },
+		)
+		const outcome = await create(host, 'sfo3', report, 's-1vcpu-512mb-10gb')
+		expect(outcome.state).toBe('waiting_dns')
+		expect(reports).toContain(`○ Create the Droplet ${host} (s-1vcpu-512mb-10gb, sfo3)`)
+		expect(record(dir())).toMatchObject({ provider: 'digitalocean', region: 'sfo3', size: 's-1vcpu-512mb-10gb', droplet: 99 })
+
+		doctl({ args: ['account', 'get'], out: json(account) })
+		await expect(create(host, 'sfo3', report, 's-1vcpu-1gb')).rejects.toMatchObject({ code: 'usage', message: expect.stringContaining('s-1vcpu-512mb-10gb') })
+		expect(left()).toBe(0)
+	})
+
 	it('keeps the recorded region, and stops on an import DigitalOcean could not finish', async () => {
 		recorded({ provider: 'digitalocean', region: 'nyc3', key: 11, release: tag, image: 7 })
 		doctl({ args: ['account', 'get'], out: json(account) })
@@ -376,12 +400,12 @@ describe('record', () => {
 	it('reads each step create records, exactly, private to this user', () => {
 		expect(record(dir())).toBeUndefined()
 		const { ssh, droplet, image, release: tagged, key: id, ...first } = full()
-		for (const value of [first, { ...first, key: id }, { ...first, key: id, release: tagged, image }, { ...first, key: id, release: tagged, image, droplet }, full(), done()]) {
+		for (const value of [first, { ...first, size: 's-1vcpu-512mb-10gb' }, { ...first, key: id }, { ...first, key: id, release: tagged, image }, { ...first, key: id, release: tagged, image, droplet }, full(), { ...full(), size: 's-1vcpu-512mb-10gb' }, done()]) {
 			recorded(value)
 			expect(record(dir())).toEqual(value)
 		}
 		const bad = [
-			{ ...first, image }, { ...first, key: id, droplet }, { ...full(), provider: 'local' }, { ...full(), region: 'NYC3' }, { ...full(), key: 0 },
+			{ ...first, image }, { ...first, key: id, droplet }, { ...full(), provider: 'local' }, { ...full(), region: 'NYC3' }, { ...full(), size: 'BAD' }, { ...full(), size: 512 }, { ...full(), key: 0 },
 			{ ...full(), image: '7' }, { ...first, key: id, release: tagged, image: null, droplet }, { ...full(), release: '../x' }, { ...full(), token: 'x' }, { ...full(), ssh: { ...ssh, port: 2222 } },
 			{ ...full(), ssh: { ...ssh, address: 'apps.example.com' } }, { ...full(), ssh: { ...ssh, identity: '/tmp/key' } }, { ...full(), ssh: { ...ssh, user: 'root' } },
 		]

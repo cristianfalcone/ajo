@@ -29,14 +29,15 @@ function point(host: string, report: Report) {
 }
 
 /** Creates the host `name` with `provider`, or resumes it; returns what the runner prints. */
-export async function create(options: { provider?: string; name?: string; region?: string }, report: Report) {
-	const { provider, name = '', region } = options
+export async function create(options: { provider?: string; name?: string; region?: string; size?: string }, report: Report) {
+	const { provider, name = '', region, size } = options
 	if (provider !== 'local' && provider !== 'digitalocean') {
 		throw failure('provider_unknown', provider === undefined ? 'kit host create needs --provider: local or digitalocean' : `Unknown provider: ${provider} (local or digitalocean)`,
 			`pnpm kit host create --provider local --name ${hostPattern.test(name) ? name : 'notes.localhost'}`)
 	}
 	if (provider === 'local') {
 		if (region !== undefined) throw failure('usage', '--region applies to DigitalOcean only', `pnpm kit host create --provider local --name ${hostPattern.test(name) ? name : 'notes.localhost'}`)
+		if (size !== undefined) throw failure('usage', '--size applies to DigitalOcean only', `pnpm kit host create --provider local --name ${hostPattern.test(name) ? name : 'notes.localhost'}`)
 		if (!hostPattern.test(name) || !name.endsWith('.localhost')) {
 			throw failure('name_invalid', `A local host's --name is a full host name ending in .localhost: ${JSON.stringify(name)}`,
 				'pnpm kit host create --provider local --name notes.localhost')
@@ -61,7 +62,10 @@ export async function create(options: { provider?: string; name?: string; region
 	if (region !== undefined && !digitalocean.regionPattern.test(region)) {
 		throw failure('usage', `--region is a DigitalOcean region slug such as ${digitalocean.region}: ${JSON.stringify(region)}`, `pnpm kit host create --provider digitalocean --name ${name}`)
 	}
-	const host = await digitalocean.create(name, region, report)
+	if (size !== undefined && !digitalocean.sizePattern.test(size)) {
+		throw failure('usage', `--size is a DigitalOcean size slug such as ${digitalocean.size}: ${JSON.stringify(size)}`, `pnpm kit host create --provider digitalocean --name ${name}`)
+	}
+	const host = await digitalocean.create(name, region, report, size)
 	if (host.state === 'waiting_dns') {
 		return {
 			result: { host: name, provider, ...host, project: point(name, report) },
@@ -108,8 +112,9 @@ export function register(cli: any) {
 			provider: { type: 'string', describe: 'Where the host runs: local or digitalocean' },
 			name: { type: 'string', describe: 'The full host name, such as notes.localhost or apps.example.com' },
 			region: { type: 'string', describe: `The DigitalOcean region slug (default ${digitalocean.region})` },
+			size: { type: 'string', describe: `The DigitalOcean Droplet size slug (default ${digitalocean.size})` },
 		},
-		action: ({ options, report }: { options: { provider?: string; name?: string; region?: string }; report: Report }) => create(options, report),
+		action: ({ options, report }: { options: { provider?: string; name?: string; region?: string; size?: string }; report: Report }) => create(options, report),
 	})
 	cli.command('host update', {
 		describe: 'Install the latest release\'s admin on the host in package.json#kit.host, when it is newer and the host provides its contract',

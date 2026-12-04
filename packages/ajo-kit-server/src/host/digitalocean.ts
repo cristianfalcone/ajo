@@ -23,6 +23,8 @@ type Report = (line: string) => void
 export interface DigitalOcean {
 	provider: 'digitalocean'
 	region: string
+	/** The Droplet size slug when different from the default `s-1vcpu-1gb`. */
+	size?: string
 	/** The account's SSH key for the host's identity. */
 	key?: number
 	/** The release tag and the custom image made from it, imported or reused; null once create deleted it. */
@@ -33,7 +35,9 @@ export interface DigitalOcean {
 }
 
 /** The reference host, 1 vCPU and 1 GiB: DigitalOcean's Basic `s-1vcpu-1gb`. */
-const size = 's-1vcpu-1gb'
+export const size = 's-1vcpu-1gb'
+/** A DigitalOcean Droplet size slug, such as `s-1vcpu-1gb` or `s-1vcpu-512mb-10gb`. */
+export const sizePattern = /^(?=.{3,64}$)[a-z][a-z0-9]*(?:-[a-z0-9]+)+$/
 /** The region when `--region` names none. */
 export const region = 'nyc3'
 /** A region slug, such as `nyc3`. */
@@ -54,10 +58,11 @@ export function record(dir: string): DigitalOcean | undefined {
 	try { value = JSON.parse(owned(file, true)) } catch (error) {
 		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
 	}
-	const keys = object(value) ? Object.keys(value).sort().join() : ''
+	const keys = object(value) ? Object.keys(value).filter(key => key !== 'size').sort().join() : ''
 	const stage = stages.findIndex((_, n) => stages.slice(0, n + 1).flat().sort().join() === keys)
 	const ssh = value?.ssh
 	if (stage >= 0 && value.provider === 'digitalocean' && regionPattern.test(value.region)
+		&& (!('size' in value) || (typeof value.size === 'string' && sizePattern.test(value.size)))
 		&& (stage < 1 || id(value.key))
 		&& (stage < 2 || ((id(value.image) || (stage === 4 && value.image === null)) && typeof value.release === 'string' && tagPattern.test(value.release)))
 		&& (stage < 3 || id(value.droplet))
@@ -129,7 +134,7 @@ async function unresolved(name: string, address: string) {
  * records, then pins the host's SSH key from the list it serves over HTTPS and
  * reads the admin's claim link. The image is deleted once the Droplet is active.
  */
-export async function create(name: string, asked: string | undefined, report: Report) {
+export async function create(name: string, asked: string | undefined, report: Report, askedSize?: string) {
 	const tools = missing('doctl', 'ssh', 'ssh-keygen', 'ssh-keyscan')
 	if (tools.includes('doctl')) {
 		throw failure('provider_cli_missing', 'A DigitalOcean host needs doctl, DigitalOcean\'s CLI, on PATH',
@@ -147,6 +152,9 @@ export async function create(name: string, asked: string | undefined, report: Re
 	if (host && asked !== undefined && asked !== host.region) {
 		throw failure('usage', `${name} was created in ${host.region}, not ${asked}`, `pnpm kit host create --provider digitalocean --name ${name}`)
 	}
+	if (host && askedSize !== undefined && askedSize !== (host.size ?? size)) {
+		throw failure('usage', `${name} was created with size ${host.size ?? size}, not ${askedSize}`, `pnpm kit host create --provider digitalocean --name ${name}`)
+	}
 	// Nothing is made, here or in the account, before a release verifies. DigitalOcean
 	// downloads the image itself, so its release must be one whose assets cannot change.
 	const release = host?.image === undefined ? await latest({ report }) : undefined
@@ -154,7 +162,7 @@ export async function create(name: string, asked: string | undefined, report: Re
 	if (!host) {
 		mkdirSync(dir, { recursive: true, mode: 0o700 })
 		secluded(dir)
-		host = { provider: 'digitalocean', region: asked ?? region }
+		host = { provider: 'digitalocean', region: asked ?? region, ...(askedSize && askedSize !== size ? { size: askedSize } : {}) }
 		save(dir, host)
 	}
 	const key = identity(dir, name)
@@ -199,9 +207,10 @@ export async function create(name: string, asked: string | undefined, report: Re
 			return undefined
 		})
 		if (!started) throw failure('host_timeout', `DigitalOcean did not import the image ${host.image} within 30 minutes`, 'Run the command again to keep waiting')
-		report(`○ Create the Droplet ${name} (${size}, ${host.region})`)
+		const dropletSize = host.size ?? size
+		report(`○ Create the Droplet ${name} (${dropletSize}, ${host.region})`)
 		// Without --wait, so the Droplet is recorded as soon as it exists.
-		const droplet = one(doctl(['compute', 'droplet', 'create', name, '--image', String(host.image), '--size', size, '--region', host.region,
+		const droplet = one(doctl(['compute', 'droplet', 'create', name, '--image', String(host.image), '--size', dropletSize, '--region', host.region,
 			'--ssh-keys', String(host.key)]), 'Droplet')
 		host = { ...host, droplet: droplet.id }
 		save(dir, host)

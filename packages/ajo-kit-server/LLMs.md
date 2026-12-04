@@ -15,7 +15,7 @@ The path from an empty directory to a live App is on ajo.dev, in
 | Command | Run it |
 |---------|--------|
 | `pnpm kit host create --provider local --name <name>.localhost` | In the App, where it also sets `package.json#kit.host`. Linux x86_64 with KVM only |
-| `pnpm kit host create --provider digitalocean --name <host> [--region <slug>]` | In the App, after `doctl auth init`. `--name` is a public name whose DNS the person controls |
+| `pnpm kit host create --provider digitalocean --name <host> [--region <slug>] [--size <slug>]` | In the App, after `doctl auth init`. `--name` is a public name whose DNS the person controls |
 | `pnpm kit deploy` | In the App, on Linux x64: it builds, seals, sends and waits for the host |
 | `pnpm kit deploy --resume <id>` | To keep observing a token deployment; it deploys nothing |
 | `pnpm kit host update` | In the App: installs the latest release's admin on its host, never the HostImage |

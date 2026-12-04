@@ -34,7 +34,7 @@ providing the same directory mount; ordinary `kit dev` does not.
 
 ~~~sh
 pnpm kit host create --provider local --name notes.localhost
-pnpm kit host create --provider digitalocean --name apps.example.com [--region nyc3]
+pnpm kit host create --provider digitalocean --name apps.example.com [--region nyc3] [--size s-1vcpu-1gb]
 pnpm kit host update
 pnpm kit host delete notes.localhost
 ~~~
@@ -141,8 +141,9 @@ owner's passkey.
 A DigitalOcean host is a Droplet made from the HostImage, imported as a custom
 image. `--name` is a public host name whose DNS you control: the admin answers
 at `https://apps.example.com` and Apps at `https://<app>.apps.example.com`.
-`--region` is a region slug (default `nyc3`); a host keeps the region it was
-created in. It needs
+`--region` is a region slug (default `nyc3`) and `--size` is a Droplet size slug
+(default `s-1vcpu-1gb`, or e.g. `s-1vcpu-512mb-10gb`); a host keeps the region
+and size it was created with. It needs
 
 - `doctl`, DigitalOcean's CLI, on PATH and signed in once with
   `doctl auth init`, with a token that can read and write. The command calls
@@ -164,9 +165,9 @@ soon as DigitalOcean names each one:
    the ones published beside the signature and cannot change; otherwise it
    stops with `image_unverified` before anything is made. It waits, at most 30
    minutes, for the import;
-3. a Droplet named after the host, `s-1vcpu-1gb` (1 vCPU, 1 GiB), from that
-   image, with that SSH key. No user-data: the host requests its certificates
-   from Let's Encrypt.
+3. a Droplet named after the host, with the requested `--size` (default
+   `s-1vcpu-1gb`, 1 vCPU / 1 GiB), from that image, with that SSH key. No
+   user-data: the host requests its certificates from Let's Encrypt.
 
 A custom image costs storage at DigitalOcean, and a Droplet no longer needs the
 image it was created from ("Droplets you've created from a custom image are
@@ -282,7 +283,7 @@ same one when current).
 
 | Code | When |
 |---|---|
-| `usage` | `--region` with the local provider, a `--region` that is not a region slug, or another region than the host's |
+| `usage` | `--region` or `--size` with the local provider, a `--region` or `--size` that is not a valid slug, or a different region or size than the host's |
 | `provider_unknown` | No `--provider`, or one other than `local` or `digitalocean` |
 | `name_invalid` | `--name` is not a full host name ending in `.localhost` (local), or is not a public host name (DigitalOcean) |
 | `provider_cli_missing` | DigitalOcean: `doctl` or the OpenSSH client is not on PATH |
@@ -368,7 +369,7 @@ absolute path. The command picks the transport from what is there:
 
 | File | Holds | Mode |
 |---|---|---|
-| `host.json` | `{ "ssh": { "address", "port", "identity" } }`: the host's SSH address (a name or IPv4 address), port and the absolute path of the operator's SSH private key; a host `kit host create` made adds `provider` and `release`, and a DigitalOcean one its `region` and the IDs of its SSH key, image (`null` once deleted) and Droplet | 0600, yours |
+| `host.json` | `{ "ssh": { "address", "port", "identity" } }`: the host's SSH address (a name or IPv4 address), port and the absolute path of the operator's SSH private key; a host `kit host create` made adds `provider` and `release`, and a DigitalOcean one its `region`, optional `size` and the IDs of its SSH key, image (`null` once deleted) and Droplet | 0600, yours |
 | `known_hosts` | The host's SSH key, in OpenSSH form, under that address and port (`[127.0.0.1]:2222` for a port other than 22) | yours, not writable by others |
 | `tokens/<app>` | An App-scoped deployment token, as its only line | 0600, yours |
 
