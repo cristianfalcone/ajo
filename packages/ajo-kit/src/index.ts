@@ -32,4 +32,5 @@ export type {
 } from './utils'
 
 export type { Request, Middleware } from './http'
+export { lines } from './http'
 export type { Head } from './head'

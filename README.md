@@ -18,6 +18,7 @@ how the layers fit together, their contracts, measured footprint, and limits.
 | Server | [`server/`](server/README.md) | Alpine Linux `HostImage` builder, guest scripts, canary harness and operations docs |
 | Site | [`site/`](site/README.md) | Public website and documentation at [ajo.dev](https://ajo.dev) |
 | VM harness | [`tools/vm/`](tools/vm/README.md) | Rootless QEMU/KVM harness and golden-path verification runner |
+| Demo assistant | [`tools/assistant/`](tools/assistant/README.md) | Development-only local agent for the demo's Assistant screen, outside the pnpm workspace |
 
 ## Packages
 

@@ -578,6 +578,7 @@ import {
   api,
   date,
   ip,
+  lines,
   locale,
   navigate,
   origin,
@@ -615,6 +616,12 @@ share browser cookies, sessions, or passkey registrations between origins.
 `navigate()` performs client navigation, `date()` formats ISO timestamps in
 the frozen SSR `locale` (`en-US`), and `production()` is true when `NODE_ENV`
 is `production`.
+
+`lines(response)` iterates UTF-8 lines from a fetch response as bytes arrive.
+It splits on LF, preserves empty lines and carriage returns, and yields a final
+unterminated line. Malformed UTF-8 throws. On the engine, request `stream: true`
+to start at the headers and set `maxBody` to bound the total bytes. Node fetch
+bodies stream by default.
 
 ## Server API
 

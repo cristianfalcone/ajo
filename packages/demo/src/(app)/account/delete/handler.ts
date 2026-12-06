@@ -2,6 +2,7 @@ import * as auth from 'ajo-kit-auth'
 import type { ActionContext, Request, Response } from 'ajo-kit'
 import { object, literal, parse } from 'ajo-kit/validate'
 import { db } from '/src/data'
+import * as assistant from '/src/data/assistant'
 import { Forbidden } from 'ajo-kit'
 import { can } from '/src/abilities'
 
@@ -23,6 +24,7 @@ export const actions = {
 			.deleteFrom('users')
 			.where('id', '=', req.user!.id)
 			.execute()
+		assistant.forget(req.user!.id)
 		action.emit([
 			'admin:users',
 			'admin:sessions',

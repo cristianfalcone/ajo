@@ -49,6 +49,7 @@ plugins and UI packages (`ajo-kit-auth`, `ajo-kit-mail`, `ajo-cloves`, `ajo-ui`,
 | Topic | Rule |
 |-------|------|
 | **Engine** | Server code runs on the ajo engine, not Node: no Node builtins, no `process`, no package that needs them. Read configuration with `env()` from `ajo-kit/platform` |
+| **Streaming text** | Use `for await (const line of lines(response))` from `ajo-kit` for line protocols. Fetch with `stream: true` on the engine. A UTF-8 character can span byte chunks |
 | **One process** | Design for one engine process with one SQLite file. Topic versions, live streams, and `ajo-kit-auth`'s rate limits and password confirmations live in process memory |
 | **Measure first** | Add an index, a cache or an abstraction only for a hot path you measured (`AJO_TIMING=1`) |
 

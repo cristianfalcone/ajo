@@ -15,6 +15,8 @@ process.env.APP_SECRET = 'ajo-e2e-only-secret-000000000001'
 process.env.AJO_E2E_CONTROL ??= process.env.APP_SECRET
 process.env.AJO_E2E_BUILD = '1'
 process.env.AJO_TIMING = '1'
+process.env.ASSISTANT_URL = 'http://127.0.0.1:5181'
+process.env.ASSISTANT_TOKEN = 'ajo-e2e-only-assistant-token'
 migrate(database)
 
 await listen(await dev({ hmr: { host: '127.0.0.1', protocol: 'ws' } }), 5180, { strict: true })

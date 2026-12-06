@@ -59,6 +59,11 @@ const Nav = ({ user, unread, signout }: { user: User, unread: number, signout: A
 								Dashboard
 							</a>
 
+							<a href="/assistant" class={linkClass(url === '/assistant')} aria-current={url === '/assistant' ? 'page' : undefined}>
+								<span class="i-lucide-message-circle size-4" />
+								Assistant
+							</a>
+
 							{can(user.abilities, 'admin:read') && (
 								<a href="/admin" class={linkClass(url.startsWith('/admin'))}>
 									<span class="i-lucide-shield size-4" />

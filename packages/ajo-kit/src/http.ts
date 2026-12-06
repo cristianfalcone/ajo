@@ -66,6 +66,46 @@ export function request(input: Input): Request {
 		read: input.read,
 	}
 }
+/**
+ * Yields UTF-8 lines split on LF, including empty lines and any unterminated tail.
+ * Throws on malformed UTF-8.
+ * The engine's fetch maxBody bounds memory, including a line still waiting for LF.
+ */
+export async function* lines(response: Response): AsyncGenerator<string> {
+	if (!response.body) return
+
+	const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+	const parts: Uint8Array[] = []
+	let size = 0
+
+	const decode = (tail: Uint8Array) => {
+		if (!size) return decoder.decode(tail)
+		const bytes = new Uint8Array(size + tail.length)
+		let offset = 0
+		for (const part of parts) {
+			bytes.set(part, offset)
+			offset += part.length
+		}
+		bytes.set(tail, size)
+		parts.length = 0
+		size = 0
+		return decoder.decode(bytes)
+	}
+
+	for await (const chunk of response.body as typeof response.body & AsyncIterable<Uint8Array>) {
+		let start = 0
+		for (let lf = chunk.indexOf(10); lf !== -1; lf = chunk.indexOf(10, start)) {
+			yield decode(chunk.subarray(start, lf))
+			start = lf + 1
+		}
+		if (start < chunk.length) {
+			parts.push(chunk.subarray(start))
+			size += chunk.length - start
+		}
+	}
+	if (size) yield decode(new Uint8Array())
+}
+
 /** Creates a bounded body reader over a host-provided byte stream. */
 export const reader = (source: AsyncIterable<Uint8Array>): Request['read'] => async limit => {
 	const chunks: Uint8Array[] = []
