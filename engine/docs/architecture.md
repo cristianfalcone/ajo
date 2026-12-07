@@ -49,7 +49,7 @@ export list here. Imports require the artifact's declared capabilities.
 | Module | Use |
 |---|---|
 | `runtime:http` | Serve requests, stream SSE and serve static files |
-| `runtime:net` | Native bounded HTTP(S) requests used by the fetch prelude |
+| `runtime:net` | Bounded HTTP(S) requests with buffered or on-demand response reads |
 | `runtime:sqlite` | Database connections, statements and backup |
 | `runtime:crypto` | Hashing, signatures, Argon2id and age encryption |
 | `runtime:app` | App roots, environment, process information and shutdown hooks |
@@ -57,7 +57,21 @@ export list here. Imports require the artifact's declared capabilities.
 | `runtime:ipc` | Atomic, nonblocking writes to exact declared FIFOs; never exec |
 
 Web-style globals are a deliberate subset, not browser or Node parity.
-Fetch buffers bounded bodies; it is not a streaming Fetch implementation.
+Fetch buffers the response by default. With `{ stream: true }`, it resolves
+at the final response headers. Iterate `response.body` with `for await` for
+nonempty `Uint8Array` chunks, or consume it once with `text()`, `json()` or
+`arrayBuffer()`. The first `next()`, `return()` or body method sets
+`bodyUsed`. Leaving the loop early closes the connection. In either mode,
+if `Content-Length` declares a response body larger than `maxBody`,
+`fetch()` rejects with `EBODYLIMIT` at the headers.
+
+For a streaming `runtime:net.request`, `promise` yields the status, reason
+and headers. Each `read()` yields one chunk or `null` at EOF. One read may
+be pending at a time. Between reads the transport removes the socket from
+epoll. The next read consumes retained input, including any unread plaintext
+in the current TLS record. Further socket reads wait for the reactor.
+`abort()` closes the exchange.
+
 Intl is a frozen en-US/UTC formatting subset, not ECMA-402. Unsupported
 surfaces must remain explicit; see their fixtures and the security limits.
 

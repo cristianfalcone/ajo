@@ -30,7 +30,14 @@ deploy them through it; an artifact whose hashes verify is consistent, not safe.
 - **Outbound network:** native post-resolution destination policy applies on
   every request/redirect hop. Non-global destinations are refused; framing and
   hop-by-hop request headers are transport-owned. TLS verifies peers using
-  the configured CA store. Deadlines use native timers.
+  the configured CA store. In both fetch modes, `maxBody` bounds the total
+  decoded bytes (8 MiB by default). If `Content-Length` declares a response
+  body above that limit, `fetch()` rejects with `EBODYLIMIT` at the headers.
+  The native `timeoutMs` deadline covers the whole exchange (300,000 ms by
+  default), including pauses between reads. Aborting or returning from the
+  body iterator closes the connection. The deadline closes an abandoned
+  stream. If supplied, its signal retains the listener until it aborts or is collected.
+  An error during a pause is delivered once, on the next read.
 - **HTTP and lifecycle:** bounded request/response handling (head size and
   header count), host-owned response framing (only the host writes
   `Content-Length`, `Transfer-Encoding` and `Connection`), connection budgets,

@@ -56,7 +56,7 @@ export default () => (
         [<code>listDirectory</code>, 'Throws above 4096 entries.'],
         [<code>writeBytesCreate</code>, 'Refuses to overwrite an existing file.'],
         [<code>makeDirectory</code>, 'Single directory, mode 0700 (parent must already exist).'],
-        [<code>request</code>, 'Global-unicast destinations only; engine-owned framing headers; buffered response.'],
+        [<code>request</code>, 'Global-unicast destinations and engine-owned framing headers. Both response modes enforce a total decoded body limit of 8 MiB by default.'],
       ]}
     />
 
@@ -93,7 +93,7 @@ export const onShutdown = callback => app.onShutdown(callback)`} />
     <Table
       head={['Global', 'What works (and key limits)']}
       rows={[
-        [<code>fetch</code>, 'Bounded, buffered HTTP(S) client (string or Uint8Array bodies; no streaming). Refuses non-global/private IPs on every hop and verifies TLS against the CA store.'],
+        [<code>fetch</code>, <>Accepts string or <code>Uint8Array</code> request bodies and buffers the response by default. With <code>{'{ stream: true }'}</code>, headers arrive first. Use <code>for await</code> on <code>response.body</code> for byte chunks. In both modes, if <code>Content-Length</code> declares a response body larger than <code>maxBody</code>, <code>fetch()</code> rejects with <code>EBODYLIMIT</code> at the headers. Breaking closes the connection. An abandoned response closes at its deadline. Every hop checks the destination and HTTPS verifies the peer against the CA store.</>],
         [<><code>Headers</code>, <code>Response</code></>, <>Returned by <code>fetch</code> with <code>text()</code>, <code>json()</code>, and <code>arrayBuffer()</code>.</>],
         [<><code>AbortController</code>, <code>AbortSignal</code></>, <>Includes <code>AbortSignal.timeout()</code>.</>],
         [<><code>URL</code>, <code>URLSearchParams</code></>, 'Standard URL and query parsing.'],

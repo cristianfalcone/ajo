@@ -32,7 +32,8 @@ struct AjoNetRequest {
 	AjoNetBody body_kind; AjoChunk chunk;
 	int fd, watching, tls, tls_ready, dead, dns_pending, dns_code, status;
 	int connect_timeout, overall_timeout, destination_blocked, destination_attempted;
-	size_t max_body, expected, write_offset;
+	int stream;
+	size_t max_body, received, expected, write_offset;
 	char *host, service[6], *method, *reason;
 	struct addrinfo *addresses, *address;
 	uint8_t input[AJO_NET_HEAD_CAP + 1]; size_t input_length;
@@ -124,17 +125,19 @@ static void ajo_net_timer_stop(AjoNetRequest *request, JSValue *slot) {
 	if (ajo_loop_clear_timeout(request->ctx, *slot) < 0) { ajo_dump_exception(request->ctx); }
 	JS_FreeValue(request->ctx, *slot); *slot = JS_UNDEFINED; }
 static void ajo_net_timer_clear(AjoNetRequest *request) { ajo_net_timer_stop(request, &request->timer); }
+static int ajo_net_unwatch(AjoNetRequest *request) {
+	if (!request->watching) { return 0; }
+	request->watching = 0;
+	return ajo_loop_del_fd(request->loop, request->fd); }
 static void ajo_net_close(AjoNetRequest *request) {
 	ajo_net_timer_clear(request);
 	ajo_net_timer_stop(request, &request->deadline);
-	if (request->watching) {
-		ajo_loop_del_fd(request->loop, request->fd); request->watching = 0; }
+	ajo_net_unwatch(request);
 	if (request->fd >= 0) { close(request->fd); request->fd = -1; }
 	if (request->tls_ready) {
 		mbedtls_ssl_free(&request->ssl); mbedtls_ssl_config_free(&request->config);
 		request->tls_ready = 0; } }
-/* watching holds the registered epoll mask (0 = unwatched); a changed mask
-   is one EPOLL_CTL_MOD. events is never 0: closing paths delete the watch. */
+/* A changed nonzero mask is one EPOLL_CTL_MOD. Pausing or closing deletes it. */
 static int ajo_net_watch(AjoNetRequest *request, int events) {
 	if (events == request->watching) { return 0; }
 	if (request->watching ? ajo_loop_mod_fd(request->loop, request->fd, events) < 0 :
@@ -152,17 +155,30 @@ static JSValue ajo_net_error(JSContext *ctx, const char *code,
 	if (code && ajo_set(ctx, error, "code", JS_NewString(ctx, code)) < 0) {
 		JS_FreeValue(ctx, error); return JS_EXCEPTION; }
 	return error; }
-static void ajo_net_settle(AjoNetRequest *request, JSValue value, int rejected) {
-	JSContext *ctx = request->ctx; JSValue result;
-	ajo_net_close(request); JS_SetOpaque(request->handle, NULL);
-	result = JS_Call(ctx, rejected ? request->reject : request->resolve,
-		JS_UNDEFINED, 1, (JSValueConst *)&value);
+/* Borrows the callback and its argument. Promise reactions run as jobs. */
+static void ajo_net_call(JSContext *ctx, JSValueConst callback, JSValueConst value) {
+	JSValue result = JS_Call(ctx, callback, JS_UNDEFINED, 1, &value);
 	if (JS_IsException(result)) { ajo_dump_exception(ctx); }
-	else { JS_FreeValue(ctx, result); }
-	JS_FreeValue(ctx, value); JS_FreeValue(ctx, request->resolve);
-	JS_FreeValue(ctx, request->reject); JS_FreeValue(ctx, request->headers);
-	JS_FreeValue(ctx, request->handle);
-	request->resolve = request->reject = request->headers = request->handle = JS_UNDEFINED;
+	else { JS_FreeValue(ctx, result); } }
+/* Consumes value and both owned capability functions. With no reader, only
+   an idle stream error can arrive: keep the value on the private JS handle. */
+static void ajo_net_reply(AjoNetRequest *request, JSValue value, int rejected) {
+	JSContext *ctx = request->ctx;
+	JSValue callback = rejected ? request->reject : request->resolve;
+	JS_FreeValue(ctx, rejected ? request->resolve : request->reject);
+	request->resolve = request->reject = JS_UNDEFINED;
+	if (JS_IsUndefined(callback)) {
+		if (ajo_set(ctx, request->handle, "result", value) < 0) { ajo_dump_exception(ctx); }
+		return; }
+	ajo_net_call(ctx, callback, value);
+	JS_FreeValue(ctx, value); JS_FreeValue(ctx, callback); }
+/* Consumes value. Detach before calling JS; DNS may still own the native allocation. */
+static void ajo_net_settle(AjoNetRequest *request, JSValue value, int rejected) {
+	JSContext *ctx = request->ctx;
+	ajo_net_close(request); JS_SetOpaque(request->handle, NULL);
+	ajo_net_reply(request, value, rejected);
+	JS_FreeValue(ctx, request->headers); JS_FreeValue(ctx, request->handle);
+	request->headers = request->handle = JS_UNDEFINED;
 	if (request->dns_pending) { request->dead = 1; }
 	else { ajo_net_native_free(request); } }
 static void ajo_net_fail(AjoNetRequest *request, const char *code,
@@ -174,40 +190,43 @@ static void ajo_net_abort_pending(AjoNetRequest *request) {
 	JSValue error = ajo_net_error(request->ctx, NULL, "This operation was aborted", 1);
 	if (JS_IsException(error)) { error = JS_GetException(request->ctx); }
 	ajo_net_settle(request, error, 1); }
-static int ajo_net_body_add(AjoNetRequest *request, const uint8_t *data,
-	size_t length) {
-	if (length > request->max_body - request->body.length) {
-		ajo_net_fail(request, "EBODYLIMIT", "response body limit exceeded"); return -1; }
-	if (ajo_buffer_add(&request->body, data, length) < 0) {
-		ajo_net_fail(request, "EPROTO", "cannot buffer response body"); return -1; }
-	return 0; }
 static void *ajo_net_adopt(JSRuntime *rt, void *opaque, void *ptr, size_t size) {
 	(void)rt; (void)opaque;
 	if (!size) { free(ptr); return NULL; }
 	return realloc(ptr, size); }
+/* Returns an owned view. Transfer the allocation as soon as the buffer
+   adopts it, including when creating the view subsequently fails. */
+static JSValue ajo_net_buffered(AjoNetRequest *request) {
+	JSContext *ctx = request->ctx; JSValue arguments[3] = {JS_UNDEFINED, JS_UNDEFINED, JS_UNDEFINED}, view;
+	if (!request->body.data) { return JS_NewUint8ArrayCopy(ctx, NULL, 0); }
+	arguments[0] = JS_NewArrayBuffer(ctx, request->body.data, request->body.length,
+		0, ajo_net_adopt, NULL, false);
+	if (JS_IsException(arguments[0])) { return JS_EXCEPTION; }
+	request->body = (AjoBuffer){0};
+	view = JS_NewTypedArray(ctx, 3, (JSValueConst *)arguments, JS_TYPED_ARRAY_UINT8);
+	JS_FreeValue(ctx, arguments[0]); return view; }
+/* Returns owned metadata, with an adopted body only for buffered requests. */
 static JSValue ajo_net_response(AjoNetRequest *request) {
-	JSContext *ctx = request->ctx; JSValue object = JS_NewObject(ctx), body;
-	/* The accumulated body transfers to the Uint8Array instead of being
-	   copied -- an 8 MiB response peaks at one body, not two. On success the
-	   array owns the buffer (freed through ajo_net_adopt; the size stays
-	   bounded by max_body); on failure ownership stays with the request. */
-	body = request->body.data ? JS_NewUint8Array(ctx, request->body.data,
-			request->body.length, ajo_net_adopt, NULL, false) :
-		JS_NewUint8ArrayCopy(ctx, request->body.data, request->body.length);
-	if (!JS_IsException(body) && request->body.data) { request->body = (AjoBuffer){0}; }
-	if (JS_IsException(object) || JS_IsException(body)) {
-		JS_FreeValue(ctx, object); JS_FreeValue(ctx, body); return JS_EXCEPTION; }
-	if (ajo_set(ctx, object, "body", body) < 0 ||
-		ajo_set(ctx, object, "status", JS_NewInt32(ctx, request->status)) < 0 ||
+	JSContext *ctx = request->ctx; JSValue object = JS_NewObject(ctx);
+	if (JS_IsException(object)) { return object; }
+	if (!request->stream) {
+		JSValue body = ajo_net_buffered(request);
+		if (JS_IsException(body) || ajo_set(ctx, object, "body", body) < 0) {
+			JS_FreeValue(ctx, object); return JS_EXCEPTION; } }
+	if (ajo_set(ctx, object, "status", JS_NewInt32(ctx, request->status)) < 0 ||
 		ajo_set(ctx, object, "reason", JS_NewString(ctx, request->reason)) < 0 ||
 		ajo_set(ctx, object, "headers", JS_DupValue(ctx, request->headers)) < 0) {
 		JS_FreeValue(ctx, object); return JS_EXCEPTION; }
 	return object; }
+/* Consumes value. Pause before resolving: a then getter can reenter JS. */
+static void ajo_net_deliver(AjoNetRequest *request, JSValue value, int finished) {
+	if (JS_IsException(value)) { ajo_net_settle(request, JS_GetException(request->ctx), 1); }
+	else if (finished) { ajo_net_settle(request, value, 0); }
+	else if (ajo_net_unwatch(request) < 0) {
+		JS_FreeValue(request->ctx, value); ajo_net_fail(request, "EPROTO", "cannot pause response read");
+	} else { ajo_net_reply(request, value, 0); } }
 static void ajo_net_succeed(AjoNetRequest *request) {
-	JSValue response = ajo_net_response(request);
-	if (JS_IsException(response)) {
-		response = JS_GetException(request->ctx); ajo_net_settle(request, response, 1);
-	} else { ajo_net_settle(request, response, 0); } }
+	ajo_net_deliver(request, request->stream ? JS_NULL : ajo_net_response(request), 1); }
 static void ajo_net_consume(AjoNetRequest *request, size_t length) {
 	memmove(request->input, request->input + length, request->input_length - length);
 	request->input_length -= length; }
@@ -264,8 +283,8 @@ static int ajo_net_parse_head(AjoNetRequest *request) {
 	if (content && transfer) { goto malformed; }
 	ajo_net_consume(request, body_at);
 	if (!strcasecmp(request->method, "HEAD") || request->status == 204 || request->status == 304) {
-		ajo_net_succeed(request); return -1; }
-	if (request->status >= 100 && request->status < 200) {
+		content = 1; transfer = 0; request->expected = 0;
+	} else if (request->status >= 100 && request->status < 200) {
 		if (request->status == 101) { goto malformed; }
 		free(request->reason); request->reason = NULL; JS_FreeValue(request->ctx, request->headers);
 		request->headers = JS_UNDEFINED; request->state = AJO_NET_HEAD; return ajo_net_parse_head(request); }
@@ -273,6 +292,12 @@ static int ajo_net_parse_head(AjoNetRequest *request) {
 	request->chunk = (AjoChunk){AJO_CHUNK_SIZE, 0}; request->state = AJO_NET_BODY;
 	if (content && request->expected > request->max_body) {
 		ajo_net_fail(request, "EBODYLIMIT", "response body limit exceeded"); return -1; }
+	if (request->stream) {
+		/* result survives transport teardown: false before headers, then null
+		   (EOF) or a single deferred error. No rejected promise while idle. */
+		if (ajo_set(request->ctx, request->handle, "result", JS_NULL) < 0) { goto memory; }
+		ajo_net_deliver(request, ajo_net_response(request), content && !request->expected);
+		return -1; }
 	if (content && !request->expected) { ajo_net_succeed(request); return -1; }
 	return 1;
 memory:
@@ -284,31 +309,35 @@ malformed:
 }
 static int ajo_net_body_drive(AjoNetRequest *request) {
 	while (request->input_length) {
-		if (request->body_kind == AJO_NET_LENGTH) {
-			size_t left = request->expected - request->body.length;
-			size_t take = request->input_length < left ? request->input_length : left;
-			if (ajo_net_body_add(request, request->input, take) < 0) { return -1; }
-			ajo_net_consume(request, take);
-			if (request->body.length == request->expected) {
-				ajo_net_succeed(request); return -1; }
-		} else if (request->body_kind == AJO_NET_EOF) {
-			if (ajo_net_body_add(request, request->input, request->input_length) < 0) {
-				return -1; }
-			request->input_length = 0;
-		} else {
-			size_t used; AjoChunkStep step = ajo_chunk_step(&request->chunk, request->input,
+		size_t used = request->input_length;
+		int finished = 0;
+		if (request->body_kind == AJO_NET_CHUNKED) {
+			AjoChunkStep step = ajo_chunk_step(&request->chunk, request->input,
 				request->input_length, AJO_NET_HEAD_CAP, &used);
 			if (step == AJO_STEP_MORE) { return 0; }
 			if (step == AJO_STEP_MALFORMED) {
 				ajo_net_fail(request, "EPROTO", "malformed chunked response"); return -1; }
 			/* A size line: refuse a chunk the limit cannot hold before reading it. */
-			if (step == AJO_STEP_FRAME && request->chunk.left > request->max_body - request->body.length) {
-				ajo_net_fail(request, "EBODYLIMIT", "response body limit exceeded"); return -1; }
-			if (step == AJO_STEP_DATA && ajo_net_body_add(request, request->input, used) < 0) { return -1; }
-			ajo_net_consume(request, used);
+			if (step == AJO_STEP_FRAME) {
+				if (request->chunk.left > request->max_body - request->received) { goto limit; }
+				ajo_net_consume(request, used); continue; }
 			if (step == AJO_STEP_DONE) { ajo_net_succeed(request); return -1; }
-		} }
-	return 0; }
+		} else if (request->body_kind == AJO_NET_LENGTH) {
+			size_t left = request->expected - request->received;
+			if (used >= left) { used = left; finished = 1; } }
+		if (used > request->max_body - request->received) { goto limit; }
+		request->received += used;
+		if (request->stream) {
+			JSValue bytes = JS_NewUint8ArrayCopy(request->ctx, request->input, used);
+			ajo_net_consume(request, used);
+			ajo_net_deliver(request, bytes, finished); return -1; }
+		if (ajo_buffer_add(&request->body, request->input, used) < 0) {
+			ajo_net_fail(request, "EPROTO", "cannot buffer response body"); return -1; }
+		ajo_net_consume(request, used);
+		if (finished) { ajo_net_succeed(request); return -1; } }
+	return 0;
+limit:
+	ajo_net_fail(request, "EBODYLIMIT", "response body limit exceeded"); return -1; }
 static int ajo_net_send(void *opaque, const unsigned char *data, size_t length) {
 	AjoNetRequest *request = opaque; ssize_t count;
 	do { count = send(request->fd, data, length, MSG_NOSIGNAL); }
@@ -353,7 +382,7 @@ static int ajo_net_read(AjoNetRequest *request, uint8_t *data, size_t length) {
 static int ajo_net_write(AjoNetRequest *request, const uint8_t *data, size_t length) {
 	if (request->tls) { return mbedtls_ssl_write(&request->ssl, data, length); }
 	return ajo_net_send(request, data, length); }
-static void ajo_net_drive(AjoNetRequest *request) {
+static void ajo_net_drive(AjoNetRequest *request, int plaintext_only) {
 	int code;
 	if (request->state == AJO_NET_TLS) {
 		code = mbedtls_ssl_handshake(&request->ssl);
@@ -378,8 +407,13 @@ static void ajo_net_drive(AjoNetRequest *request) {
 		if (request->state == AJO_NET_BODY && ajo_net_body_drive(request) < 0) { return; }
 		if (request->input_length == AJO_NET_HEAD_CAP) {
 			ajo_net_fail(request, "EPROTO", "response framing exceeds 32 KiB"); return; }
-		code = ajo_net_read(request, request->input + request->input_length,
-			AJO_NET_HEAD_CAP - request->input_length);
+		/* A retained TLS record can end in framing alone. Wait for epoll
+		   before reading the next record from the socket. */
+		if (plaintext_only && !mbedtls_ssl_get_bytes_avail(&request->ssl)) {
+			code = MBEDTLS_ERR_SSL_WANT_READ;
+		} else {
+			code = ajo_net_read(request, request->input + request->input_length,
+				AJO_NET_HEAD_CAP - request->input_length); }
 		if (code > 0) {
 			request->input_length += (size_t)code;
 			if (request->state == AJO_NET_HEAD) {
@@ -407,15 +441,14 @@ static void ajo_net_connected(AjoNetRequest *request) {
 			ajo_net_fail(request, "ETLS", "cannot initialize TLS"); return; }
 		request->state = AJO_NET_TLS;
 	} else { request->state = AJO_NET_WRITE; }
-	ajo_net_drive(request); }
+	ajo_net_drive(request, 0); }
 static JSValue ajo_net_timeout(JSContext *ctx, JSValueConst this_value,
 	int argc, JSValueConst *argv, int magic, JSValueConst *data) {
 	AjoNetRequest *request = JS_GetOpaque(data[0], ajo_net_handle_class);
 	(void)ctx; (void)this_value; (void)argc; (void)argv; (void)magic;
 	if (!request || request->state != AJO_NET_CONNECT) { return JS_UNDEFINED; }
 	JS_FreeValue(request->ctx, request->timer); request->timer = JS_UNDEFINED;
-	if (request->watching) {
-		ajo_loop_del_fd(request->loop, request->fd); request->watching = 0; }
+	ajo_net_unwatch(request);
 	close(request->fd); request->fd = -1; ajo_net_connect_next(request);
 	return JS_UNDEFINED; }
 /* The overall deadline covers the whole request -- DNS, connect, TLS, write
@@ -467,11 +500,10 @@ static void ajo_net_ready(AjoLoop *loop, int fd, int events, void *opaque) {
 			error = errno; }
 		if (!error && (events & EPOLLOUT)) { ajo_net_connected(request); return; }
 		ajo_net_timer_clear(request);
-		if (request->watching) {
-			ajo_loop_del_fd(request->loop, request->fd); request->watching = 0; }
+		ajo_net_unwatch(request);
 		close(request->fd); request->fd = -1; ajo_net_connect_next(request); return;
 	}
-	ajo_net_drive(request); }
+	ajo_net_drive(request, 0); }
 static void ajo_net_resolve(void *opaque) {
 	AjoNetRequest *request = opaque; struct addrinfo hints = {0};
 	hints.ai_family = AF_UNSPEC; hints.ai_socktype = SOCK_STREAM;
@@ -534,7 +566,7 @@ static int ajo_net_options(JSContext *ctx, JSValueConst options,
 	AjoNetRequest *request) {
 	JSValue host = JS_UNDEFINED, port = JS_UNDEFINED, tls = JS_UNDEFINED;
 	JSValue method = JS_UNDEFINED, path = JS_UNDEFINED, headers = JS_UNDEFINED;
-	JSValue body = JS_UNDEFINED; double port_number, maximum, timeout, deadline_ms;
+	JSValue body = JS_UNDEFINED, stream = JS_UNDEFINED; double port_number, maximum, timeout, deadline_ms;
 	const char *body_text = NULL; const uint8_t *body_bytes = NULL;
 	size_t body_length = 0; int body_present, default_port, failed = -1; char line[64]; int length;
 	if (!JS_IsObject(options) || JS_IsArray(options) || JS_IsFunction(ctx, options)) {
@@ -543,9 +575,13 @@ static int ajo_net_options(JSContext *ctx, JSValueConst options,
 	tls = JS_GetPropertyStr(ctx, options, "tls"); method = JS_GetPropertyStr(ctx, options, "method");
 	path = JS_GetPropertyStr(ctx, options, "path"); headers = JS_GetPropertyStr(ctx, options, "headers");
 	body = JS_GetPropertyStr(ctx, options, "body");
+	stream = JS_GetPropertyStr(ctx, options, "stream");
 	if (JS_IsException(host) || JS_IsException(port) || JS_IsException(tls) ||
 		JS_IsException(method) || JS_IsException(path) || JS_IsException(headers) ||
-		JS_IsException(body)) { goto done; }
+		JS_IsException(body) || JS_IsException(stream)) { goto done; }
+	if (!JS_IsUndefined(stream) && !JS_IsBool(stream)) {
+		JS_ThrowTypeError(ctx, "stream must be a boolean"); goto done; }
+	request->stream = JS_ToBool(ctx, stream);
 	if (ajo_net_text(ctx, host, "host", &request->host) < 0 || !*request->host || !ajo_http_field(request->host, strlen(request->host), 0)) {
 		if (!JS_HasException(ctx)) { JS_ThrowTypeError(ctx, "host is invalid"); }
 		goto done; }
@@ -615,14 +651,44 @@ static int ajo_net_options(JSContext *ctx, JSValueConst options,
 done:
 	JS_FreeCString(ctx, body_text); JS_FreeValue(ctx, host); JS_FreeValue(ctx, port);
 	JS_FreeValue(ctx, tls); JS_FreeValue(ctx, method); JS_FreeValue(ctx, path);
-	JS_FreeValue(ctx, headers); JS_FreeValue(ctx, body); return failed; }
+	JS_FreeValue(ctx, headers); JS_FreeValue(ctx, body); JS_FreeValue(ctx, stream); return failed; }
 static JSValue ajo_net_abort(JSContext *ctx, JSValueConst this_value, int argc,
 	JSValueConst *argv, int magic, JSValueConst *data) {
 	AjoNetRequest *request = JS_GetOpaque(data[0], ajo_net_handle_class);
 	(void)ctx; (void)this_value; (void)argc; (void)argv; (void)magic;
-	/* NULL after either settlement makes abort-after-settle a strict no-op. */
+	/* Detachment makes abort after terminal settlement a no-op. */
 	if (request) { ajo_net_abort_pending(request); }
 	return JS_UNDEFINED; }
+/* Borrows callback arguments and handle. Returns an owned promise. The request
+   owns its resolving functions until delivery and may be freed inside drive. */
+static JSValue ajo_net_pull(JSContext *ctx, JSValueConst this_value, int argc,
+	JSValueConst *argv, int magic, JSValueConst *data) {
+	AjoNetRequest *request = JS_GetOpaque(data[0], ajo_net_handle_class);
+	JSValue promise, functions[2], result;
+	(void)this_value; (void)argc; (void)argv; (void)magic;
+	if (request && request->state == AJO_NET_BODY && JS_IsUndefined(request->resolve)) {
+		promise = JS_NewPromiseCapability(ctx, functions);
+		if (JS_IsException(promise)) { return promise; }
+		request->resolve = functions[0]; request->reject = functions[1];
+		if (ajo_net_body_drive(request) < 0) { return promise; }
+		/* Unread plaintext in the current TLS record cannot wake epoll. */
+		if (request->tls && mbedtls_ssl_get_bytes_avail(&request->ssl)) { ajo_net_drive(request, 1); }
+		else if (ajo_net_watch(request, EPOLLIN | EPOLLRDHUP) < 0) {
+			ajo_net_fail(request, "EPROTO", "cannot watch response socket"); }
+		return promise; }
+	if (!request) {
+		result = JS_GetPropertyStr(ctx, data[0], "result");
+		if (JS_IsException(result)) { return result; }
+		if (!JS_IsBool(result)) {
+			promise = JS_NewSettledPromise(ctx, !JS_IsNull(result), result);
+			if (!JS_IsNull(result) && !JS_IsException(promise) &&
+				ajo_set(ctx, data[0], "result", JS_NULL) < 0) { ajo_dump_exception(ctx); }
+			JS_FreeValue(ctx, result); return promise; }
+		JS_FreeValue(ctx, result); }
+	result = JS_NewTypeError(ctx, "%s", request && request->state == AJO_NET_BODY ?
+		"response read already pending" : "response headers are not ready");
+	if (JS_IsException(result)) { return result; }
+	promise = JS_NewSettledPromise(ctx, true, result); JS_FreeValue(ctx, result); return promise; }
 static JSValue ajo_net_request(JSContext *ctx, JSValueConst this_value, int argc,
 	JSValueConst *argv) {
 	AjoNetRequest *request = NULL; AjoPool *pool; JSValue functions[2] = { JS_UNDEFINED, JS_UNDEFINED };
@@ -646,6 +712,11 @@ static JSValue ajo_net_request(JSContext *ctx, JSValueConst this_value, int argc
 		(JSValueConst *)&request->handle);
 	if (JS_IsException(abort) || ajo_put(ctx, object, "promise", &promise) < 0 ||
 		ajo_put(ctx, object, "abort", &abort) < 0) { goto failed; }
+	if (request->stream) {
+		JSValue read = JS_NewCFunctionData2(ctx, ajo_net_pull, "read", 0, 0, 1,
+			(JSValueConst *)&request->handle);
+		if (JS_IsException(read) || ajo_set(ctx, object, "read", read) < 0 ||
+			ajo_set(ctx, request->handle, "result", JS_FALSE) < 0) { goto failed; } }
 	request->dns_pending = 1; request->state = AJO_NET_DNS;
 	if (ajo_net_arm(request, &request->deadline, ajo_net_expire, request->overall_timeout) < 0) { JS_ThrowInternalError(ctx, "cannot arm request deadline"); goto failed; }
 	/* The shared pool starts on first use, so an App that never fetches runs no workers. */

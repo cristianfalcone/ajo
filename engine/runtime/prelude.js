@@ -776,16 +776,67 @@
 		if (!data) throw new TypeError('Illegal invocation')
 		return data
 	}
-	const takeBody = response => {
-		const data = responseState(response)
+	const useBody = data => {
 		if (data.used) throw new TypeError('Body is already used')
 		data.used = true
-		return data.body
+	}
+	const fetchError = (error, signal) =>
+		error?.name === 'AbortError' && signal?.aborted ? signal.reason : error
+	const streamBody = (data, { read, abort }, signal) => {
+		const detach = () => signal?.removeEventListener('abort', abort)
+		data.read = signal ? () => read().then(chunk => {
+			if (chunk === null) detach()
+			return chunk
+		}, error => { detach(); throw fetchError(error, signal) }) : read
+		let started = false, ended = false, reading = false
+		const start = () => { useBody(data); started = true }
+		return {
+			[Symbol.asyncIterator]() { return this },
+			async next() {
+				if (!started) start()
+				if (ended) return { done: true }
+				// Refuse an overlapping read here: data.read detaches the signal on any rejection.
+				if (reading) throw new TypeError('response read already pending')
+				reading = true
+				try {
+					const value = await data.read()
+					if (value !== null) return { done: false, value }
+					ended = true
+					return { done: true }
+				} finally { reading = false }
+			},
+			async return() {
+				if (!started) start()
+				ended = true
+				abort()
+				detach()
+				return { done: true }
+			}
+		}
+	}
+	const drain = async data => {
+		const chunks = []
+		let length = 0
+		for (;;) {
+			const chunk = await data.read()
+			if (chunk === null) break
+			chunks.push(chunk)
+			length += chunk.length
+		}
+		const bytes = new Uint8Array(length)
+		let offset = 0
+		for (const chunk of chunks) {
+			bytes.set(chunk, offset)
+			offset += chunk.length
+		}
+		return bytes
 	}
 	class Response {
-		constructor(secret, data) {
+		constructor(secret, data, transport, signal) {
 			if (secret !== token) throw new TypeError('Illegal constructor')
-			responses.set(this, { ...data, used: false })
+			data.used = false
+			responses.set(this, data)
+			if (transport) Object.defineProperty(this, 'body', { value: streamBody(data, transport, signal) })
 		}
 		get status() { return responseState(this).status }
 		get statusText() { return responseState(this).reason }
@@ -795,14 +846,18 @@
 		get headers() { return responseState(this).headers }
 		get bodyUsed() { return responseState(this).used }
 		async arrayBuffer() {
-			const bytes = takeBody(this)
+			const data = responseState(this)
+			useBody(data)
+			const bytes = data.read ? await drain(data) : data.body
 			// The body view is single-take and never escapes, so a view that
 			// covers its whole buffer can hand the buffer over without a copy.
 			if (bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength) return bytes.buffer
 			return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
 		}
 		async text() {
-			return natives.decodeUtf8(takeBody(this))
+			const data = responseState(this)
+			useBody(data)
+			return natives.decodeUtf8(data.read ? await drain(data) : data.body)
 		}
 		async json() { return JSON.parse(await this.text()) }
 	}
@@ -824,6 +879,8 @@
 			throw new TypeError('GET and HEAD cannot have a body')
 		const signal = init.signal == null ? undefined : init.signal
 		if (signal !== undefined && !signals.has(signal)) throw new TypeError('signal must be an AbortSignal')
+		const stream = init.stream
+		if (stream !== undefined && typeof stream !== 'boolean') throw new TypeError('stream must be a boolean')
 		const redirect = init.redirect ?? 'follow'
 		if (!['follow', 'error', 'manual'].includes(redirect)) throw new TypeError('Invalid redirect mode')
 		if (typeof body === 'string' && !headers.has('content-type'))
@@ -839,24 +896,28 @@
 			const transport = module.request({ host: hostname[0] === '[' ? hostname.slice(1, -1) : hostname,
 				port: Number(current.port || (current.protocol === 'https:' ? 443 : 80)),
 				tls: current.protocol === 'https:', method, path: current.pathname + current.search,
-				headers: headerState(headers).map(pair => pair.slice()), body,
+				headers: headerState(headers).map(pair => pair.slice()), body, stream,
 				maxBody: init.maxBody, connectTimeoutMs: init.connectTimeoutMs, timeoutMs: init.timeoutMs })
-			const cancel = () => transport.abort()
+			const cancel = transport.abort
 			if (signal) signal.addEventListener('abort', cancel, { once: true })
-			let raw
+			let raw, location, response
 			try {
 				raw = await transport.promise
+				const responseHeaders = new Headers(raw.headers)
+				const isRedirect = [301, 302, 303, 307, 308].includes(raw.status)
+				location = isRedirect && responseHeaders.get('location')
+				if (!location || redirect === 'manual') {
+					response = new Response(token, { ...raw, headers: responseHeaders, url: current.href,
+						redirected: hops > 0 }, stream && transport, signal)
+					return response
+				}
 			} catch (error) {
-				if (error?.name === 'AbortError' && signal?.aborted) throw signal.reason
-				throw error
+				if (stream) transport.abort()
+				throw fetchError(error, signal)
 			} finally {
-				if (signal) signal.removeEventListener('abort', cancel)
+				if (!stream || !response) signal?.removeEventListener('abort', cancel)
 			}
-			const responseHeaders = new Headers(raw.headers)
-			const isRedirect = [301, 302, 303, 307, 308].includes(raw.status)
-			const location = isRedirect && responseHeaders.get('location')
-			if (!location || redirect === 'manual') return new Response(token, { ...raw,
-				headers: responseHeaders, url: current.href, redirected: hops > 0 })
+			if (stream) transport.abort()
 			if (redirect === 'error') throw new TypeError('Redirect is not allowed')
 			if (hops === 5) throw new TypeError('Too many redirects')
 			const next = new URL(location, current)
