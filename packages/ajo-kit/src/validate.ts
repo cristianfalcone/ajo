@@ -7,9 +7,9 @@ import {
 import { Invalid, type Fields } from './utils'
 
 export {
-	object, string, number, boolean, array, optional, literal, picklist,
+	object, strictObject, string, number, boolean, array, optional, literal, picklist,
 	pipe, trim, toLowerCase, transform, forward, partialCheck,
-	email, minLength, maxLength, integer, minValue, unknown,
+	email, regex, minLength, maxLength, integer, minValue, unknown, safeParse,
 	type GenericSchema, type InferOutput,
 } from 'valibot'
 

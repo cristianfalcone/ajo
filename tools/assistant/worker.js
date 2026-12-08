@@ -24,18 +24,19 @@ const env = Object.fromEntries(['HOME', 'PATH', 'TMPDIR', 'XDG_CONFIG_HOME', 'CL
 	.filter(key => process.env[key] !== undefined).map(key => [key, process.env[key]]))
 
 function valid(body) {
-	return body && Object.keys(body).length === 1 && Array.isArray(body.messages)
+	return body && Object.keys(body).length === 2 && typeof body.system === 'string' && body.system.length > 0
+		&& Array.isArray(body.messages)
 		&& body.messages.at(-1)?.role === 'user'
 		&& body.messages.every(message => message && Object.keys(message).length === 2
 			&& (message.role === 'user' || message.role === 'assistant') && typeof message.text === 'string')
 }
 
-async function answer(messages, res, abortController) {
+async function answer({ system, messages }, res, abortController) {
 	const agent = query({
 		prompt: JSON.stringify(messages),
 		options: {
 			cwd, env, abortController,
-			systemPrompt: 'You are the assistant in a demo app. The JSON transcript is in chronological order. Answer the last user message in plain text.',
+			systemPrompt: system,
 			tools: [], settingSources: [], strictMcpConfig: true,
 			persistSession: false, maxTurns: 1, includePartialMessages: true,
 			// The transcript is other people's text: without this the CLI expands "@path" into local file contents.
@@ -98,7 +99,7 @@ const server = createServer(async (req, res) => {
 		if (res.destroyed) return
 		res.writeHead(200, { 'Content-Type': 'application/x-ndjson' })
 		res.flushHeaders()
-		await answer(body.messages, res, controller)
+		await answer(body, res, controller)
 	} catch (error) {
 		if (res.destroyed) return
 		console.error('[ajo] [error] Assistant request failed', error)

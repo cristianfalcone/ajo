@@ -31,9 +31,16 @@ Sign in to the demo and open **Assistant**. To change ports, set
 ## HTTP contract
 
 Send `POST /` with `Authorization: Bearer <token>`, `Content-Type: application/json`
-and a body such as `{"messages":[{"role":"user","text":"Hello"}]}`. Each request
-carries the conversation in order. Roles are `user` and `assistant`; the last
-message must be from the user.
+and a body such as `{"system":"Answer the last message.","messages":[{"role":"user","text":"Hello"}]}`.
+These are the only two fields. The nonempty `system` string is the agent's system
+prompt. The demo includes its UI catalog there. The `messages` array carries
+the conversation in order, including the assistant's original text and UI fences.
+Roles are `user` and `assistant`. The last message must be from the user.
+
+In the latest reply, a button sends its label as the next user message, followed
+by the filled fields in its block as `label: value` lines. Checkboxes always
+contribute `yes` or `no`. Controls are disabled while waiting, in failed blocks
+and in earlier messages.
 
 HTTP 200 starts an `application/x-ndjson` stream. Each `{"text":"..."}` line
 appends text. Exactly one final line reports `{"done":true}` or `{"error":"..."}`.

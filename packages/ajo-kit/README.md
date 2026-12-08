@@ -474,6 +474,8 @@ export async function seed(db) {
 ## Validation
 
 `ajo-kit/validate` re-exports common Valibot helpers and provides `parse(schema, data)`, which throws `Invalid` with field-level details.
+Use `strictObject(entries)` to reject extra keys, `regex(pattern)` to constrain a string,
+and `safeParse(schema, data)` to inspect the result without throwing.
 
 ## Plugin Discovery
 

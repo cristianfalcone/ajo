@@ -1,7 +1,8 @@
 import { Failure, lines, type ActionContext } from 'ajo-kit'
 import { emit } from 'ajo-kit/server'
+import { instructions, read, type Part } from './catalog'
 
-type Message = { id: number; role: 'user' | 'assistant'; text: string; failed?: true }
+type Message = { id: number; role: 'user' | 'assistant'; text: string; parts: Part[]; failed?: true }
 type Pending = { text: string; controller: AbortController }
 type Conversation = { messages: Message[]; pending: Pending | null }
 const conversations = new Map<number, Conversation>()
@@ -9,7 +10,10 @@ export const topic = (user: number) => `assistant:${user}`
 
 export function history(user: number) {
 	const chat = conversations.get(user)
-	return { messages: chat?.messages ?? [], pending: chat?.pending?.text ?? null }
+	return {
+		messages: chat?.messages.map(({ text: _, ...message }) => message) ?? [],
+		pending: chat?.pending ? read(chat.pending.text, false).parts : null,
+	}
 }
 
 export function forget(user: number) {
@@ -19,15 +23,27 @@ export function forget(user: number) {
 }
 
 function append(chat: Conversation, role: Message['role'], text: string, failed?: true) {
-	const id = (chat.messages.at(-1)?.id ?? 0) + 1
-	chat.messages = [...chat.messages.slice(-39), { id, role, text, ...(failed && { failed }) }]
+	// Randomize the start so an old form is unlikely to match the new conversation's last message.
+	const id = (chat.messages.at(-1)?.id ?? Math.floor(Math.random() * 2 ** 32)) + 1
+	let parts: Part[]
+	if (role === 'user') parts = [{ text }]
+	else {
+		const reply = read(text, true)
+		parts = reply.parts
+		const first = reply.errors[0]
+		if (first) console.error(`[ajo] [error] Assistant UI blocks failed: ${reply.errors.length}. First error on line ${first.line}: ${first.reason}`)
+	}
+	chat.messages = [...chat.messages.slice(-39), { id, role, text, parts, ...(failed && { failed }) }]
 }
+
+const system = 'You are the assistant in a demo app. The JSON transcript is in chronological order. Answer the last user message.\n' + instructions
+const envelope = `{"system":${JSON.stringify(system)},"messages":[`
 
 // Keep the newest complete messages that fit the worker's JSON body, including escaping.
 function transcript(messages: Message[]) {
 	const entries: string[] = []
 	const encoder = new TextEncoder()
-	let size = '{"messages":[]}'.length
+	let size = encoder.encode(envelope).length + 2
 	for (let i = messages.length - 1; i >= 0; i--) {
 		const { role, text, failed } = messages[i]
 		if (failed) continue
@@ -36,7 +52,7 @@ function transcript(messages: Message[]) {
 		if (size > 256 * 1024) break
 		entries.push(entry)
 	}
-	return `{"messages":[${entries.reverse().join(',')}]}`
+	return `${envelope}${entries.reverse().join(',')}]}`
 }
 
 const timeout = 120_000
@@ -100,9 +116,10 @@ async function respond(user: number, chat: Conversation, pending: Pending, url: 
 	emit(topic(user))
 }
 
-export function start(user: number, text: string, url: string, token: string, action: ActionContext) {
+export function start(user: number, text: string, url: string, token: string, action: ActionContext, after?: number) {
 	const chat = conversations.get(user) ?? { messages: [], pending: null }
 	if (chat.pending !== null) throw new Failure(409, 'Wait for the current reply to finish.')
+	if (after !== undefined && after !== chat.messages.at(-1)?.id) throw new Failure(409, 'This form was already answered.')
 
 	// Map order follows sends. Evict only idle conversations, and refresh their open tabs.
 	if (!conversations.has(user) && conversations.size >= 32) {

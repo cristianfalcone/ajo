@@ -9,6 +9,7 @@ import {
 	MessageScroller, MessageScrollerButton, MessageScrollerContent, MessageScrollerItem, MessageScrollerViewport,
 } from 'ajo-ui-playa/message-scroller'
 import type { page } from './handler'
+import { Block } from './block'
 
 const Assistant: Stateful<PageArgs<ReturnType<typeof page>>> = function* () {
 	const send = action('send')
@@ -20,16 +21,22 @@ const Assistant: Stateful<PageArgs<ReturnType<typeof page>>> = function* () {
 			continue
 		}
 		const { available, messages, pending } = data
+		const last = messages.at(-1)
 		const busy = pending !== null
 		const disabled = !available || busy || send.loading
+		const reply = (text: string, after?: number) => {
+			// Navigation changes the action URL before the router replaces this page.
+			if (disabled || !/^\/assistant\/?$/i.test(location.pathname)) return
+			return send.invoke({ text, after })
+		}
 		const submit = async (event: SubmitEvent) => {
 			event.preventDefault()
-			// Navigation changes the action URL before the router replaces this form.
-			if (!/^\/assistant\/?$/i.test(location.pathname)) return
-			if (!disabled && draft.trim() && await send.invoke({ text: draft })) this.next(() => draft = '')
+			const text = draft.trim()
+			if (text && await reply(text)) this.next(() => draft = '')
 		}
 		const rows: typeof messages = busy ? [...messages, {
-			id: (messages.at(-1)?.id ?? 0) + 1, role: 'assistant', text: pending || 'Waiting for a reply...',
+			id: (last?.id ?? 0) + 1, role: 'assistant',
+			parts: pending.length ? pending : [{ text: 'Waiting for a reply...' }],
 		}] : messages
 
 		yield (
@@ -44,10 +51,14 @@ const Assistant: Stateful<PageArgs<ReturnType<typeof page>>> = function* () {
 										<Message align={message.role === 'user' ? 'end' : 'start'}>
 											<MessageContent>
 												<MessageHeader>{message.role === 'user' ? 'You' : 'Assistant'}</MessageHeader>
-												<Bubble variant={message.role === 'user' ? 'default' : 'secondary'}>
-													<BubbleContent class="whitespace-pre-wrap">{message.failed
-														? 'The reply failed. Send your message again.' : message.text}</BubbleContent>
-												</Bubble>
+												{(message.failed ? [{ text: 'The reply failed. Send your message again.' }] : message.parts)
+													.map((part, i) => 'ui' in part ? (
+														<Block key={i} {...part} send={!disabled && message === last ? text => reply(text, message.id) : undefined} />
+													) : (
+														<Bubble key={i} variant={message.role === 'user' ? 'default' : 'secondary'}>
+															<BubbleContent class="whitespace-pre-wrap">{part.text}</BubbleContent>
+														</Bubble>
+													))}
 											</MessageContent>
 										</Message>
 									</MessageScrollerItem>
