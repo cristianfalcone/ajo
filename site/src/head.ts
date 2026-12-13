@@ -21,7 +21,7 @@ export function metadata(title: string, description: string, path: string): Head
       { property: 'og:image', content: `${origin}/og.jpg` },
       { property: 'og:image:width', content: '1200' },
       { property: 'og:image:height', content: '630' },
-      { property: 'og:image:alt', content: 'The Ajo mark as a waving character beside the words “Small pieces, a whole application.”' },
+      { property: 'og:image:alt', content: 'Ajo. Small pieces, one web stack. A painted lighthouse opens to reveal its geometry.' },
       { name: 'twitter:card', content: 'summary_large_image' },
     ],
     link: [{ rel: 'canonical', href: url }],

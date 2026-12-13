@@ -18,7 +18,11 @@ const Contents: Stateful<{ path: string }, 'nav'> = function* () {
 
   const spy = frame(() => {
     let id = elements[0]?.id ?? ''
-    for (const element of elements) if (element.getBoundingClientRect().top < 140) id = element.id
+    const edge = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) + 32
+    for (const element of elements) {
+      if (element.getBoundingClientRect().top > edge) break
+      id = element.id
+    }
     if (id !== current) this.next(() => current = id)
   })
 
@@ -42,7 +46,7 @@ const Contents: Stateful<{ path: string }, 'nav'> = function* () {
       seen = path
       queueMicrotask(scan)
     }
-    yield headings.length > 1 && (
+    yield headings.length > 0 && (
       <>
         <p class="docs-contents-title">On this page</p>
         <ul>

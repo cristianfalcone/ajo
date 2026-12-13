@@ -1,6 +1,6 @@
 import type { Stateless } from 'ajo'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from 'ajo-ui/tabs'
-import { Art, shape, Stars } from './components/art'
+import { Arrow, LayerIcon } from './components/icons'
 import Code from './components/code'
 import Install from './components/install'
 import Living from './components/living'
@@ -14,17 +14,17 @@ const [ajo, kit, engine, server] = technologies
 export default () => (
   <div class="landing">
     <Hero />
-    <Map />
-    <Chapter tech={ajo}>
+    <Overview />
+    <Layer tech={ajo}>
       <figure class="demo">
         <div class="demo-stage" aria-label="A live Ajo component">
           <Lanterns attr:class="demo-lanterns" />
         </div>
         <Code code={lanterns} lang="tsx" title="lanterns.tsx" />
-        <figcaption class="demo-note">This live demo is imported directly from the site’s own source. Its browser runtime, ajo {packages.find(item => item.name === 'ajo')!.version}, is 4.1 KB minified (1.7 KB with Brotli).</figcaption>
+        <figcaption class="demo-note">This example runs the code above. Its browser runtime, ajo {packages.find(item => item.name === 'ajo')!.version}, has zero dependencies and is <a class="link" href="https://github.com/cristianfalcone/ajo/blob/main/ARCHITECTURE.md#measured-footprint">4.1 KB minified</a> (1.7 KB with Brotli).</figcaption>
       </figure>
-    </Chapter>
-    <Chapter tech={kit}>
+    </Layer>
+    <Layer tech={kit}>
       <Tabs defaultValue="handler" class="code-tabs">
         <TabsList aria-label="A route and its data">
           <TabsTrigger value="handler">handler.ts</TabsTrigger>
@@ -35,8 +35,8 @@ export default () => (
         <TabsContent value="page"><Code code={routePage} lang="tsx" title="src/notes/page.tsx" /></TabsContent>
         <TabsContent value="tree"><Code code={routeTree} lang="text" title="Routes follow files" /></TabsContent>
       </Tabs>
-    </Chapter>
-    <Chapter tech={engine}>
+    </Layer>
+    <Layer tech={engine}>
       <ol class="pipeline">
         <li>
           <span class="pipeline-step">pnpm kit build</span>
@@ -50,14 +50,14 @@ export default () => (
         </li>
         <li>
           <span class="pipeline-step">ajo-engine dist/ajo</span>
-          <span class="pipeline-out">~6 to 10 MB RAM</span>
+          <span class="pipeline-out">HTTP, SQLite, SSE</span>
           <p>Checks every file and hash on startup, then serves HTTP, live updates, and SQLite.</p>
         </li>
       </ol>
-    </Chapter>
-    <Chapter tech={server}>
-      <Code code={server.example.code} lang={server.example.lang} title={server.example.title} />
-    </Chapter>
+    </Layer>
+    <Layer tech={server}>
+      <Code code={deploy} lang="sh" title="Deploy from a named branch" />
+    </Layer>
     <Ecosystem />
     <Shore />
   </div>
@@ -65,119 +65,106 @@ export default () => (
 
 const Hero = () => (
   <section class="hero" data-wall aria-labelledby="hero-title">
-    <Stars points={[[6, 12, 9], [21, 9, 6], [36, 16, 5], [51, 11, 8], [60, 30, 5], [74, 9, 11], [93, 24, 7], [44, 36, 5]]} />
-    <Seaside />
     <div class="wrap hero-grid">
       <div class="hero-copy">
-        <p class="eyebrow">Your own web stack</p>
-        <h1 id="hero-title" tabIndex={-1}>Small pieces, <em class="gilt gilt-sheen">a whole application.</em></h1>
-        <p class="lead">Build UI with plain JavaScript generators instead of hooks. Add Kit for routes, SQLite, and live updates. Ship dozens of tiny apps to a cheap server you actually own.</p>
+        <p class="eyebrow"><LayerIcon name="stack" /> Ajo web platform</p>
+        <h1 id="hero-title" tabIndex={-1}>Small pieces,<br /><span>one web stack.</span></h1>
+        <p class="lead">Build UIs with JavaScript generators. Add routes, SQLite and live updates. Ship to a server you control.</p>
         <div class="actions">
-          <a class="button button-gold" href="/docs/start">Build your first app</a>
+          <a class="button button-gold" href="/technology/kit/start">Get started <Arrow /></a>
           <Install command="pnpm create ajo notes" />
         </div>
       </div>
+      <Living name="server" label="Lighthouse" alt={server.alt} class="hero-art" mode="loop" />
     </div>
   </section>
 )
 
-/** The sea's two shorelines, in a 1440 × 40 box: where it meets the dune, and where it meets the page. */
-const shore = { top: 'M0 22C240 10 420 34 720 20S1200 8 1440 24', bottom: 'M0 20C260 44 540 12 720 26S1180 40 1440 18' }
-
-/** Below the dune, the sea, and on it the four islands of the story. */
-const Map = () => (
-  <div class="sea" data-wall style={`--sea-top: ${shape(shore.top + 'V40H0Z', 40)}; --sea-bottom: ${shape(shore.bottom + 'V0H0Z', 40)}`}>
-    <svg xmlns="http://www.w3.org/2000/svg" class="foam foam-top" viewBox="0 0 1440 40" preserveAspectRatio="none" aria-hidden="true">
-      <path d={shore.top} vector-effect="non-scaling-stroke" />
-      <path d={shore.top} transform="translate(0 6)" vector-effect="non-scaling-stroke" />
-    </svg>
-    <nav class="map wrap" aria-label="The four chapters">
-      <svg xmlns="http://www.w3.org/2000/svg" class="map-path" viewBox="0 0 1200 120" preserveAspectRatio="none" aria-hidden="true">
-        <path d="M40 80C200 20 320 110 460 70S740 10 860 60 1080 110 1160 40" vector-effect="non-scaling-stroke" />
-      </svg>
-      <ol>
-        {technologies.map(tech => (
-          <li key={tech.slug}>
-            <a href={`#${tech.slug}`}>
-              <Living name={tech.art} class="map-art" />
-              <span class="map-chapter">Chapter {tech.chapter}</span>
-              <span class="map-name">{tech.name}</span>
-              <span class="map-role">{tech.role}</span>
-            </a>
-          </li>
-        ))}
-      </ol>
-    </nav>
-    <svg xmlns="http://www.w3.org/2000/svg" class="foam foam-bottom" viewBox="0 0 1440 40" preserveAspectRatio="none" aria-hidden="true">
-      <path d={shore.bottom} vector-effect="non-scaling-stroke" />
-      <path d={shore.bottom} transform="translate(0 -6)" vector-effect="non-scaling-stroke" />
-    </svg>
-  </div>
+const Overview = () => (
+  <nav id="layers" class="map wrap" aria-label="Explore the stack">
+    <ol>
+      {technologies.map(tech => (
+        <li key={tech.slug}>
+          <a href={`#${tech.slug}`}>
+            <LayerIcon name={tech.slug} />
+            <span><strong>{tech.name}</strong><small>{tech.role}</small></span>
+            <Arrow />
+          </a>
+        </li>
+      ))}
+    </ol>
+  </nav>
 )
 
-type ChapterArgs = { tech: Technology; children?: unknown }
+type LayerArgs = { tech: Technology; children?: unknown }
 
-const Chapter: Stateless<ChapterArgs> = ({ tech, children }) => (
-  <section class={`chapter chapter-${tech.slug}`} id={tech.slug} aria-labelledby={`${tech.slug}-title`}>
-    <div class="wrap chapter-grid">
-      <div class="chapter-art">
-        <Living name={tech.art} alt={tech.alt} class="art" />
+const Layer: Stateless<LayerArgs> = ({ tech, children }) => (
+  <section class={`layer layer-${tech.slug}`} id={tech.slug} aria-labelledby={`${tech.slug}-title`}>
+    <div class="wrap layer-grid">
+      <div class="layer-art">
+        <Living name={tech.slug} label={tech.name} alt={tech.alt} />
       </div>
-      <div class="chapter-text">
-        <p class="chapter-mark"><span class="gilt">Chapter {tech.chapter}</span> · {tech.name}, {tech.role.toLowerCase()}</p>
+      <div class="layer-text">
+        <p class="eyebrow"><LayerIcon name={tech.slug} /> {tech.name} <span>{tech.role}</span></p>
         <h2 id={`${tech.slug}-title`}>{tech.title}</h2>
-        <p class="chapter-summary">{tech.summary}</p>
+        <p class="layer-summary">{tech.summary}</p>
         <dl class="facts">
-          {tech.features.slice(0, 3).map(([term, text]) => (
-            <div key={term}><dt>{term}</dt><dd>{text}</dd></div>
+          {tech.features.map(([term, text, href]) => (
+            <div key={term}><dt><a href={href}>{term}</a></dt><dd>{text}</dd></div>
           ))}
         </dl>
         <p class="status"><span>Status</span> {tech.status}</p>
-        <div class="chapter-links">
-          <a class="link" href={tech.docs}>Read the {tech.name} docs</a>
-          <a class="link quiet" href={`/technology/${tech.slug}`}>About {tech.name}</a>
+        <div class="layer-links">
+          <a class="link" href={tech.docs}>Read the {tech.name} guide <Arrow /></a>
         </div>
       </div>
-      <div class="chapter-example">{children}</div>
+      <div class="layer-example">{children}</div>
     </div>
   </section>
 )
 
 const Ecosystem = () => (
-  <section class="ecosystem" aria-labelledby="ecosystem-title">
-    <div class="wrap">
+  <section id="status" class="ecosystem" aria-labelledby="ecosystem-title">
+    <div class="wrap ecosystem-grid">
       <div class="ecosystem-head">
-        <Art name="cloves" class="art ecosystem-art" alt="A gilded garlic bulb with three separated cloves on the sand." />
-        <div>
-          <p class="eyebrow">Ajo means garlic</p>
-          <h2 id="ecosystem-title">A bulb is made of <em class="gilt">cloves.</em></h2>
-          <p>Use Ajo alone for a single widget, or snap the whole stack together. Every layer is its own small package on npm.</p>
-        </div>
+        <p class="eyebrow"><LayerIcon name="kit" /> Packages</p>
+        <h2 id="ecosystem-title">Choose the parts you need.</h2>
+        <p>Start with one component or build a full app. Open a package to read its guide.</p>
+        <details id="agents" class="agent-links">
+          <summary>Working with a coding agent?</summary>
+          <p>
+            Give it the <a class="link" href="/llms.txt">guide index</a> or the{' '}
+            <a class="link" href="/llms-full.txt">full text</a>. For Ajo TSX, start with{' '}
+            <code>node_modules/ajo/LLMs.md</code> in your project.
+          </p>
+        </details>
       </div>
-      <ul class="packages">
-        {packages.map(item => (
-          <li key={item.name}>
-            <a href={item.docs}>
-              <span class="package-name">{item.name}</span>
-              <span class="package-version">{item.version}</span>
-              <span class="package-summary">{item.summary}</span>
-            </a>
-          </li>
-        ))}
-      </ul>
+      <table class="packages" aria-labelledby="ecosystem-title">
+        <thead>
+          <tr><th scope="col">Package</th><th scope="col">Purpose</th><th scope="col">Version</th></tr>
+        </thead>
+        <tbody>
+          {packages.map(item => (
+            <tr key={item.name}>
+              <th scope="row"><a href={item.docs}>{item.name}</a></th>
+              <td>{item.summary}</td>
+              <td class="package-version">{item.version}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   </section>
 )
 
 const Shore = () => (
-  <section class="shore" aria-labelledby="shore-title">
-    <Art name="path" class="art shore-art" alt="A sandy path through the dunes toward a distant lighthouse." />
+  <section id="reading" class="shore" data-wall aria-labelledby="shore-title">
+    <Seaside />
     <div class="wrap shore-copy">
-      <h2 id="shore-title">Every story begins <em class="gilt">at the shore.</em></h2>
-      <p>Spin up a working app in under a minute, then go as far as you need: UI, SQLite, live updates, or a host of your own.</p>
+      <h2 id="shore-title">Build your first app.</h2>
       <div class="actions">
-        <a class="button button-gold" href="/docs/start">Read the quick start</a>
-        <a class="button button-ghost" href="/docs">Browse the documentation</a>
+        <a class="button button-gold" href="/technology/kit/start">Quick start <Arrow /></a>
+        <a class="button button-ghost" href="/technology/server/start">Deploy an app</a>
       </div>
     </div>
   </section>
@@ -231,3 +218,9 @@ const routeTree = `src/
     [id]/page.tsx         /notes/:id
   (account)/login/page.tsx  /login (a group adds no segment)
   wares.ts                middleware for the whole tree`
+
+const deploy = `pnpm add -D ajo-kit-server
+pnpm add --save-optional --save-exact ajo-engine@0.2.0 ajo-engine-compiler@0.2.0
+
+pnpm kit host create --provider digitalocean --name apps.example.com
+pnpm kit deploy`

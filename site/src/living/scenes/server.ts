@@ -1,4 +1,6 @@
 import type { Point, Scene } from '../stage'
+import { sheet, tau, type Diagram } from '../diagram'
+import { bearing, coast, tower } from '../lighthouse'
 
 /**
  * The lighthouse. Its lamp turns once every eight seconds: the beam, painted
@@ -11,8 +13,21 @@ const period = 16
 const turns = 2
 const glass: Point = [493.7, 176]  // where the beam leaves the lantern
 
+const speed = tau * turns / period
+const angle = (time: number) => speed * time
 /** 1 while the beam faces us, 0 when it is behind the tower. */
-const facing = (time: number) => 0.5 + 0.5 * Math.cos(2 * Math.PI * turns * time / period)
+const facing = (time: number) => 0.5 + 0.5 * Math.cos(angle(time))
+
+export const diagram: Diagram = (canvas, time, _amount, day) => {
+  const pen = sheet(canvas, 857, day, time)
+  if (!pen) return
+  pen.clip(() => {
+    tower(pen)
+    coast(pen, time)
+  })
+  bearing(pen, angle(time), speed)
+  pen.seam()
+}
 
 const toward = (rest: number, value: number, amount: number) => rest + (value - rest) * amount
 

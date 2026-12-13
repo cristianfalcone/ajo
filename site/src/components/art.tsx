@@ -53,31 +53,3 @@ export const Art: Stateless<Args & { asset?: boolean }> = ({ name, alt = '', cla
   )
   return both ? <>{image('night')}{image('day')}</> : image('night')
 }
-
-/** A few gilded four-point stars; positions are percentages of the parent. */
-export const Stars: Stateless<{ points: [number, number, number][] }> = ({ points }) => (
-  <div class="stars" aria-hidden="true">
-    {points.map(([x, y, size], index) => (
-      <svg key={index} xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" style={`left:${x}%;top:${y}%;width:${size}px;height:${size}px;animation-delay:${(index * 1.37) % 5}s`}>
-        <path d="M12 0C12.9 7.6 16.4 11.1 24 12C16.4 12.9 12.9 16.4 12 24C11.1 16.4 7.6 12.9 0 12C7.6 11.1 11.1 7.6 12 0Z" />
-      </svg>
-    ))}
-  </div>
-)
-
-/** An SVG shape in a box 1440 wide, as a CSS image for masks. */
-export const shape = (d: string, height: number) =>
-  `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1440 ${height}' preserveAspectRatio='none'><path d='${d}'/></svg>`)}")`
-
-/** The dune's crest, in a 1440 × 240 box. */
-const crest = 'M0 196C300 214 620 196 900 142C1120 100 1300 58 1440 36'
-
-/** The gold wall of the reference photograph, as a satin dune rising across the blue. */
-export const Dune = () => (
-  <div class="dune" aria-hidden="true">
-    <div class="dune-body" style={`--crest: ${shape(crest + 'V240H0Z', 240)}`} />
-    <svg xmlns="http://www.w3.org/2000/svg" class="dune-edge" viewBox="0 0 1440 240" preserveAspectRatio="none">
-      <path d={crest} vector-effect="non-scaling-stroke" />
-    </svg>
-  </div>
-)

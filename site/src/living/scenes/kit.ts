@@ -1,4 +1,6 @@
-import { bezier, breeze, cycle, moved, type Point, type Pose, type Scene } from '../stage'
+import { bezier, breeze, cycle, moved, place, type Point, type Pose, type Scene } from '../stage'
+import { samples, sheet, type Diagram } from '../diagram'
+import { pier } from '../pier'
 
 /**
  * The pier at night. Lanterns burn with a flame's unsteady light, and each
@@ -53,6 +55,57 @@ const flight = (time: number): { at: Point; frame: number; pitch: number } => {
   return { at, frame, pitch: 0.12 * t }
 }
 
+const bird = (time: number, amount: number): Pose => {
+  const { at, pitch } = flight(time)
+  return { pivot: perch, offset: [(at[0] - perch[0]) * amount, (at[1] - perch[1]) * amount], angle: pitch * amount }
+}
+
+export const diagram: Diagram = (canvas, time, amount, day) => {
+  const pen = sheet(canvas, 522, day, time, 90)
+  if (!pen) return
+  const { project: p, path, dashed, dot, label, ink, gold, accent } = pen
+  const position = (t: number) => place(bird(t, amount), perch)
+  const [x, y] = position(time)
+  pen.clip(() => {
+    pier(pen, time, boat(time, amount), bow)
+    // Wing tips follow the same beat and glide frames as the painted sprite.
+    const { frame, pitch } = flight(time)
+    if (time >= gone && time < arrive) return
+    const wing = [0, 7, 24, 9, -12, 6, 23, 4][frame]
+    const at = (dx: number, dy: number, z = 0) =>
+      p(x + dx * Math.cos(pitch) - dy * Math.sin(pitch), y + dx * Math.sin(pitch) + dy * Math.cos(pitch), z)
+    path([at(9, 1), at(0, 0), at(-8, 6), at(-29, 10), at(-13, 11), at(0, 6), at(0, 0)], ink, 1, 1.5, pen.paper)
+    if (frame) for (const side of [-1, 1]) {
+      path([at(-8, 6), at(-12, -wing / 2, 17 * side), at(-20, -wing, 40 * side), at(-18, 7)], ink, 0.95, 1.3)
+    }
+  })
+
+  const returning = time >= arrive && time < land
+  const curve = returning ? back : away
+  const points = curve.map(([x, y]) => p(x, y))
+  dashed(points, 0.56)
+  for (const pt of points) dot(pt, 3, ink)
+  path(samples(64, u => p(...bezier(curve, u))), accent, 0.8, 1.4)
+  if (time < gone || time >= arrive) {
+    const head = p(x, y)
+    const start = returning ? arrive : takeoff
+    if (time > start && time < (returning ? land : gone)) {
+      pen.trail(age => p(...position(time - age)), Math.min(1, time - start))
+      // The tangent is a tenth of a second of travel at the gull's current velocity.
+      const dt = Math.min(0.01, time - start)
+      const [a, b] = position(time - dt)
+      const vx = (x - a) / dt, vy = (y - b) / dt
+      path([head, p(x + vx / 10, y + vy / 10)], gold, 1, 1.8)
+      label([152, 546], 'v = ' + Math.hypot(vx, vy).toFixed(1) + ' px/s', ink, 'center')
+    }
+    dot(head, 11, gold, 0.22)
+    dot(head, 4)
+    dashed([head, [head[0], -20]], 0.62, gold)
+    label([440, -56], `B(t) = (${x.toFixed(1)}, ${y.toFixed(1)})`, gold, 'center')
+  }
+  pen.seam()
+}
+
 export default {
   period,
   wind,
@@ -79,10 +132,7 @@ export default {
     {
       image: 'gull',
       sprite: { frame: (time, amount) => amount > 0.4 ? flight(time).frame : 0 },
-      pose: (time, amount) => {
-        const { at, pitch } = flight(time)
-        return { pivot: perch, offset: [(at[0] - perch[0]) * amount, (at[1] - perch[1]) * amount], angle: pitch * amount }
-      },
+      pose: bird,
     },
   ],
 } satisfies Scene
