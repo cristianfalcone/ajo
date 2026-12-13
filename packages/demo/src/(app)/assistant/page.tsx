@@ -55,7 +55,7 @@ const Assistant: Stateful<PageArgs<ReturnType<typeof page>>> = function* () {
 													.map((part, i) => 'ui' in part ? (
 														<Block key={i} {...part} send={!disabled && message === last ? text => reply(text, message.id) : undefined} />
 													) : (
-														<Bubble key={i} variant={message.role === 'user' ? 'default' : 'secondary'}>
+														<Bubble key={i} variant={message.role === 'user' ? 'default' : 'secondary'} class="!max-w-[min(80%,36rem)]">
 															<BubbleContent class="whitespace-pre-wrap">{part.text}</BubbleContent>
 														</Bubble>
 													))}
@@ -85,5 +85,5 @@ const Assistant: Stateful<PageArgs<ReturnType<typeof page>>> = function* () {
 	}
 }
 
-Assistant.attrs = { class: 'mx-auto flex h-[calc(100dvh-4rem)] w-full max-w-3xl flex-col py-4' }
+Assistant.attrs = { class: 'mx-auto flex h-[calc(100dvh-4rem)] w-full max-w-4xl flex-col py-4' }
 export default Assistant

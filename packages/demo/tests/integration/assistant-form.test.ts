@@ -10,37 +10,102 @@ vi.mock('../../../ajo-kit/src/app', () => ({ default: () => null, init: vi.fn() 
 
 afterEach(() => render(null, document.body))
 
+const pending = (pieces: Element[], failed = false) => render(jsx(Assistant, {
+	data: { available: true, messages: [], pending: [{ text: 'Before' }, { ui: pieces, ...(failed && { failed: true }) }, { text: 'After' }] },
+}), document.body)
+const slot = (name: string) => document.querySelector(`[data-slot="${name}"]`)
+
 test('the page fills children in declared order and renders model strings as text in Playa parts', () => {
 	const ui: Element[] = [
-		{ id: 'root', type: 'Stack', children: ['heading', 'card', 'separator'] },
-		{ id: 'card', type: 'Card', title: '<b>Plans</b>', description: 'Monthly', children: ['row'] },
-		{ id: 'row', type: 'Stack', direction: 'row', children: ['intro', 'text', 'list', 'table'] },
-		{ id: 'list', type: 'List', ordered: true, items: ['Base', 'Pro'] },
-		{ id: 'intro', type: 'Text', text: 'Two plans' },
-		{ id: 'text', type: 'Text', tone: 'muted', text: '<i>Compare</i>' },
-		{ id: 'separator', type: 'Separator' },
-		{ id: 'heading', type: 'Heading', text: 'Options' },
-		{ id: 'table', type: 'Table', columns: ['Price'], rows: [['<b>$10</b>']] },
+		{ id: 'root', type: 'Card', title: '<b>Plans</b>', description: 'Monthly', badge: 'Draft', tone: 'warning', children: ['kpis', 'options', 'note', 'muted', 'book', 'skip'] },
+		{ id: 'options', type: 'Section', title: 'Options', children: ['table', 'steps', 'done', 'next', 'chart', 'more'] },
+		{ id: 'kpis', type: 'Grid', columns: 2, children: ['tile', 'orders'] },
+		{ id: 'tile', type: 'Card', title: 'Pro', badge: 'Best', tone: 'success', children: ['price'] },
+		{ id: 'price', type: 'Metric', label: 'Price', value: '$25', detail: '<i>monthly</i>', tone: 'success' },
+		{ id: 'orders', type: 'Metric', label: 'Orders', value: '1,239' },
+		{
+			id: 'table', type: 'Table', columns: ['Plan', 'Price', 'Notes'], tones: ['success', 'danger'],
+			rows: [['Base', '$10', 'Good for one person'], ['<b>Pro</b>', '-', 'Teams']],
+		},
+		{ id: 'steps', type: 'List', ordered: true, items: ['Pick', 'Pay'] },
+		{ id: 'done', type: 'Progress', label: 'Design', value: 60, tone: 'warning' },
+		{ id: 'next', type: 'Progress', label: 'Build', value: 10 },
+		{ id: 'chart', type: 'Chart', label: 'Sales', labels: ['Mon', 'Tue'], values: [568, 624000] },
+		{ id: 'more', type: 'Card', title: 'Later', children: [] },
+		{ id: 'note', type: 'Callout', title: 'Tip', text: 'Prices are monthly' },
+		{ id: 'muted', type: 'Text', tone: 'muted', text: '<i>Compare</i>' },
+		{ id: 'skip', type: 'Button', label: 'Skip', variant: 'outline' },
+		{ id: 'book', type: 'Button', label: 'Book' },
 	]
-	const show = (pieces: Element[], failed = false) => render(jsx(Assistant, {
-		data: { available: true, messages: [], pending: [{ text: 'Before' }, { ui: pieces, ...(failed && { failed: true }) }, { text: 'After' }] },
-	}), document.body)
-	show(ui.slice(0, 2))
-	const slot = (name: string) => document.querySelector(`[data-slot="${name}"]`)
+	pending(ui.slice(0, 1))
 	expect(slot('card-title')?.textContent).toBe('<b>Plans</b>')
+	expect(slot('card-action')?.textContent).toBe('Draft')
 	expect(slot('card-content')).toBeNull()
+	pending(ui.slice(0, 2))
+	expect(slot('card-content')?.querySelector('section > h3')?.textContent).toBe('Options')
 	expect(slot('table')).toBeNull()
-	show(ui, true)
+	pending(ui, true)
 	const content = slot('message-content')!
-	expect(content.textContent).toBe('AssistantBeforeOptions<b>Plans</b>MonthlyTwo plans<i>Compare</i>BaseProPrice<b>$10</b>Part of this reply could not be shown.After')
+	const root = slot('card-content')!
 	expect(content.querySelector('b, i')).toBeNull()
-	expect(content.querySelector('h4')?.textContent).toBe('Options')
-	expect(slot('card-content')?.querySelector('p:not([class])')?.textContent).toBe('Two plans')
+	expect([...root.children].map(child => child.textContent?.slice(0, 7))).toEqual(['BestPro', 'Options', 'TipPric', '<i>Comp', 'BookSki'])
+	expect(root.className).toContain('[&>section:not(:first-child)]:border-t')
+	expect(content.textContent).toMatch(/^AssistantBefore<b>Plans<\/b>DraftMonthly.*Part of this reply could not be shown\.After$/)
+	// Headings nest under the page's h1: the block title, then Sections and tiles one level per container.
+	expect([slot('card-title')?.getAttribute('role'), slot('card-title')?.getAttribute('aria-level')]).toEqual(['heading', '2'])
+	expect([...root.querySelectorAll('h2, h3, h4')].map(heading => heading.tagName + heading.textContent)).toEqual(['H3Pro', 'H3Options', 'H4Later'])
+	// Only the badged tile is ringed in its tone, and its badge sits outside the title's line.
+	const [tile, later] = root.querySelectorAll('[data-slot=block-tile]')
+	expect(tile.className).toContain('inset-ring-success/50')
+	expect(later.className).not.toContain('inset-ring')
+	expect(tile.querySelector('h3')?.parentElement).toBe(tile)
+	expect(tile.querySelector('[data-slot=chip]')?.parentElement?.className).toContain('absolute')
+	const metric = root.querySelector('[data-slot=block-tile] [data-slot=block-metric]')!
+	expect(metric.textContent).toBe('Price$25<i>monthly</i>')
+	expect(metric.querySelector('[aria-hidden=true]')?.className).toContain('i-lucide-check-circle')
+	expect(root.querySelector(':scope > div > div')?.className).toContain('@md/grid:grid-cols-2')
+	const [plan, price, notes] = [0, 1, 2].map(j => [...content.querySelectorAll(`tr > :nth-child(${j + 1})`)])
+	expect(plan.map(cell => cell.textContent)).toEqual(['Plan', 'Base', '<b>Pro</b>'])
+	expect(plan.slice(1).map(cell => cell.querySelector('[aria-hidden=true]')?.className.match(/bg-\w+/)?.[0])).toEqual(['bg-success', 'bg-danger'])
+	for (const cell of plan) expect(cell.hasAttribute('data-align')).toBe(false)
+	// Short words keep their width; only a column with a long cell wraps.
+	for (const cell of plan.slice(1)) expect(cell.className).not.toContain('!whitespace-normal')
+	for (const cell of notes.slice(1)) expect(cell.className).toContain('!whitespace-normal')
+	for (const cell of price) expect(cell.getAttribute('data-align')).toBe('right')
+	const steps = [...content.querySelectorAll('ol[role=list] li')]
+	expect(steps.map(item => item.querySelector('span:last-child')?.textContent)).toEqual(['Pick', 'Pay'])
+	for (const item of steps) expect(item.firstElementChild?.getAttribute('aria-hidden')).toBe('true')
+	const [design, build] = content.querySelectorAll('[role=progressbar]')
+	expect([design.getAttribute('aria-label'), design.getAttribute('aria-valuenow')]).toEqual(['Design', '60'])
+	expect(design.className).toContain('!bg-warning')
+	expect(build.className).toContain('!bg-muted-foreground')
+	expect(content.querySelector('[role=note]')?.textContent).toBe('TipPrices are monthly')
+	expect(content.querySelector('[role=note]')?.className).toContain('!bg-transparent')
+	expect(content.querySelector('[role=alert]')).toBeNull()
+	const bars = content.querySelector('[data-slot=chart-bar]')!
+	expect(bars.getAttribute('aria-label')).toBe('Sales')
+	// Compact numbers, so the axis never shows a grouping mark that reads as a decimal in another language.
+	expect([...bars.querySelectorAll('[role=img]')].map(bar => bar.getAttribute('aria-label'))).toEqual(['Mon Sales 568', 'Tue Sales 624k'])
+	expect([...bars.querySelectorAll('[data-slot=chart-axis] text')].map(tick => tick.textContent)).not.toContain('600,000')
+	expect([...document.querySelectorAll('style')].some(style => style.textContent?.includes('--color-value:var(--chart-2)'))).toBe(true)
 	expect(slot('typography-muted')?.textContent).toBe('<i>Compare</i>')
-	expect([...content.querySelectorAll('ol li')].map(item => item.textContent)).toEqual(['Base', 'Pro'])
-	expect(content.querySelector('th[scope="col"]')?.textContent).toBe('Price')
-	expect(content.querySelector('td')?.textContent).toBe('<b>$10</b>')
-	expect(content.querySelector('[role="separator"]')).not.toBeNull()
+	const actions = slot('block-actions')!
+	expect([...actions.children].map(button => button.textContent)).toEqual(['Book', 'Skip'])
+})
+
+test('a root that is not a Card is framed like one', () => {
+	pending([{ id: 'root', type: 'Section', title: 'Steps', children: ['text'] }, { id: 'text', type: 'Text', text: 'Mix' }])
+	expect(document.querySelector('[data-slot=card] > [data-slot=card-content] > section > h2')?.textContent).toBe('Steps')
+})
+
+test('a Select shows only the placeholder the model wrote', () => {
+	const select = { type: 'Select' as const, name: 'when', label: 'When', options: ['Today'] }
+	pending([
+		{ id: 'root', type: 'Card', children: ['a', 'b'] },
+		{ id: 'a', ...select, placeholder: 'Elegí' }, { id: 'b', ...select, name: 'time' },
+	])
+	expect([...document.querySelectorAll('[role=combobox]')].map(trigger => trigger.textContent)).toEqual(['Elegí', ''])
+	expect(document.body.textContent).not.toContain('Choose an option')
 })
 
 test('the visible assistant form submits only while its own route is current', async () => {
@@ -180,7 +245,7 @@ test('sends the full generated message and shows an action error in the composer
 		id: 'f' + i, type: 'Input', name: 'f' + i, label: 'Amount ' + i, kind: i === 0 ? 'number' : 'email',
 	}))
 	const ui: Element[] = [
-		{ id: 'root', type: 'Stack', children: ['first', 'second', 'send'] },
+		{ id: 'root', type: 'Card', children: ['first', 'second', 'send'] },
 		{ id: 'first', type: 'Card', children: inputs.slice(0, 10).map(p => p.id) },
 		{ id: 'second', type: 'Card', children: inputs.slice(10).map(p => p.id) },
 		...inputs, { id: 'send', type: 'Button', label: 'Confirm' },

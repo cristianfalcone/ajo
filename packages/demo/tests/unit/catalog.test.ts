@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { read } from '../../src/data/catalog'
+import { instructions, read } from '../../src/data/catalog'
 
 const open = '```ui'
 const close = '```'
@@ -117,55 +117,84 @@ test('allows 64 connected pieces and rejects a 65th even when the parent named i
 
 const ids = Array.from({ length: 16 }, (_, i) => String(i))
 const label = 'a'.repeat(200)
+const short = 'S'.repeat(32)
 const text = 'b'.repeat(2000)
 const columns = Array<string>(8).fill(label)
 const list = Array<string>(30).fill(label)
 const name = 'a' + '_09'.repeat(10) + 'z'
+const tones = ['info', 'success', 'warning', 'danger']
 const button = { id: 'b', type: 'Button', label }
 const input = { id: 'i', type: 'Input', name, label }
 const select = { id: 's', type: 'Select', name, label, options: ['A'] }
 const checkbox = { id: 'c', type: 'Checkbox', name, label }
 const invalidLines = [' Skip ', ' Skip', 'Skip ', '   ', '\t\u00a0', 'Book\nPlan: Pro', 'Book\r', 'A\r\nB', 'A\u2028B', 'A\u2029B']
 test.each([
-	{ type: 'Stack', children: ['0'] },
-	{ type: 'Stack', direction: 'row', children: ids },
-	{ type: 'Stack', direction: 'column', children: ids },
 	{ type: 'Card' },
 	{ type: 'Card', children: [] },
 	{ type: 'Card', title: label, description: text, children: ids },
-	{ type: 'Heading', text: label },
+	...tones.map(tone => ({ type: 'Card', badge: short, tone })),
+	{ type: 'Section', title: label, children: ['0'] }, { type: 'Section', title: 'Steps', children: ids },
+	{ type: 'Grid', columns: 2, children: ['0'] }, { type: 'Grid', columns: 3, children: ids }, { type: 'Grid', columns: 4, children: ids },
+	{ type: 'Metric', label: short, value: short },
+	...tones.map(tone => ({ type: 'Metric', label: 'Sales', value: '$5,144', detail: short, tone })),
+	{ type: 'Progress', label, value: 0 }, { type: 'Progress', label: 'Design', value: 100, detail: label, tone: 'success' },
+	{ type: 'Chart', label: short, labels: ['Mon', 'Tue'], values: [0, 1e12] },
+	{ type: 'Chart', label: 'Sales', labels: Array(12).fill(short), values: Array(12).fill(1.5) },
+	{ type: 'Callout', text }, { type: 'Callout', text: 'Bring ID', title: short, tone: 'warning' },
 	{ type: 'Text', text }, { type: 'Text', tone: 'muted', text }, { type: 'Text', tone: 'default', text },
 	{ type: 'List', items: ['X'] }, { type: 'List', items: list, ordered: true }, { type: 'List', items: list, ordered: false },
-	{ type: 'Separator' },
 	{ type: 'Table', columns: ['X'], rows: [] },
 	{ type: 'Table', columns, rows: [columns] },
 	{ type: 'Table', columns: ['X'], rows: Array(50).fill([label]) },
+	{ type: 'Table', columns: ['X'], rows: [], tones: [] },
+	{ type: 'Table', columns: ['X'], rows: tones.map(tone => [tone]), tones },
 	button, { ...button, variant: 'default', label: 'Book now' }, { ...button, variant: 'outline', label: 'Skip' },
-	input, { ...input, kind: 'text' }, { ...input, kind: 'email', placeholder: label }, { ...input, kind: 'number' },
-	select, { ...select, options: Array(20).fill(label) }, { ...select, label: 'Your plan', options: ['Pro plan'] },
+	input, { ...input, kind: 'text' }, { ...input, kind: 'email', placeholder: label }, { ...input, kind: 'tel' }, { ...input, kind: 'number' },
+	select, { ...select, options: Array(20).fill(label), placeholder: label }, { ...select, label: 'Your plan', options: ['Pro plan'] },
 	checkbox,
 ])('accepts $type with its optional fields and inclusive limits', props => {
 	const piece = { id: 'a-'.repeat(16), ...props }
-	const leaves = 'children' in props && props.children ? props.children.map(id => ({ id, type: 'Separator' })) : []
+	const leaves = 'children' in props && props.children ? props.children.map(id => ({ id, type: 'Text', text: 'x' })) : []
 	const ui = [piece, ...leaves]
 	expect(read(block(...ui.map(json)), true)).toEqual({ parts: [{ ui }], errors: [] })
 })
 
 // Change one property of an otherwise valid root. Missing properties are omitted by JSON.stringify.
-const separator = { id: 'r', type: 'Separator' }
-const stack = { id: 'r', type: 'Stack', children: ['a'] }
-const heading = { id: 'r', type: 'Heading', text: 'X' }
 const paragraph = { id: 'r', type: 'Text', text: 'X' }
+const section = { id: 'r', type: 'Section', title: 'X', children: ['a'] }
+const grid = { id: 'r', type: 'Grid', columns: 2, children: ['a'] }
+const metric = { id: 'r', type: 'Metric', label: 'Sales', value: '$5' }
+const progress = { id: 'r', type: 'Progress', label: 'Design', value: 50 }
+const chart = { id: 'r', type: 'Chart', label: 'Sales', labels: ['Mon', 'Tue'], values: [1, 2] }
+const callout = { id: 'r', type: 'Callout', text: 'X' }
 const items = { id: 'r', type: 'List', items: ['X'] }
-const cases: [{ type: string }, string, unknown[], string?][] = [
-	[separator, 'id', [undefined, false, '', 'x'.repeat(33), 'A', 'a_b', 'a\n']],
-	[separator, 'type', [undefined, false, '', 'text'], 'unknown or missing type'],
-	[stack, 'direction', [null, 'up', 0], 'invalid Stack.direction (picklist)'],
-	[stack, 'children', [undefined, null, [], 'a', [...ids, 'x'], [42], ['A']]],
+const shortLines = ['S'.repeat(33), ' A', 'A ', 'A\nB', '']
+type Case = [{ type: string }, string, unknown[], string?]
+const cases: Case[] = [
+	[paragraph, 'id', [undefined, false, '', 'x'.repeat(33), 'A', 'a_b', 'a\n', 'a:actions']],
+	[paragraph, 'type', [undefined, false, '', 'text', 'Stack', 'Heading', 'Separator'], 'unknown or missing type'],
 	[root, 'title', [false, '', label + 'x']],
 	[root, 'description', [true, '', text + 'x']],
+	[root, 'badge', [false, ...shortLines]],
 	[root, 'children', [null, {}, [...ids, 'x'], ['A'], [false]]],
-	[heading, 'text', [undefined, '', {}, label + 'x']],
+	...[root, metric, progress, callout].map((base): Case => [base, 'tone', [null, 'neutral', 'red', ''], `invalid ${base.type}.tone (picklist)`]),
+	[section, 'title', [undefined, '', label + 'x']],
+	[section, 'children', [undefined, [], [...ids, 'x'], ['A']]],
+	[grid, 'columns', [1, 5, '2', null], 'invalid Grid.columns (picklist)'],
+	[grid, 'children', [undefined, [], [...ids, 'x']]],
+	[metric, 'label', [undefined, ...shortLines]],
+	[metric, 'value', [undefined, 5, ...shortLines]],
+	[metric, 'detail', shortLines],
+	[progress, 'label', [undefined, '', label + 'x']],
+	[progress, 'value', [-1, 101, 1.5, '50', null], 'invalid Progress.value (picklist)'],
+	[progress, 'detail', ['', label + 'x']],
+	[chart, 'label', [undefined, ...shortLines]],
+	[chart, 'labels', [undefined, ['Mon'], Array(13).fill('Mon'), ['Mon', 'S'.repeat(33)], ['Mon', 'A\nB']]],
+	[chart, 'values', [[-1, 2]], 'invalid Chart.values (min_value)'],
+	[chart, 'values', [['1', 2], [null, 2]], 'invalid Chart.values (number)'],
+	[chart, 'values', [Array(13).fill(1)], 'invalid Chart.values (max_length)'],
+	[callout, 'text', [undefined, '', text + 'x']],
+	[callout, 'title', shortLines],
 	[paragraph, 'text', [undefined, '', 7, text + 'x']],
 	[paragraph, 'tone', [null, false, 'bright'], 'invalid Text.tone (picklist)'],
 	[items, 'items', [undefined, null, 'item', [], [...list, 'x'], [''], [4], [label + 'x']]],
@@ -173,6 +202,7 @@ const cases: [{ type: string }, string, unknown[], string?][] = [
 	[table, 'columns', [undefined, null, 'Plan', [], [...columns, 'x'], [''], [3], [label + 'x']]],
 	[table, 'rows', [undefined, null, {}, Array(51).fill(['a', 'b']), [1],
 		[['a', '']], [[1, 'a']], [[label + 'x', 'a']]]],
+	[table, 'tones', [null, 'danger', [null, 'info'], ['info', 'neutral'], ['info', ''], Array(51).fill('info')]],
 	[button, 'variant', ['link', '', null], 'invalid Button.variant (picklist)'],
 	[input, 'kind', ['date', '', null], 'invalid Input.kind (picklist)'],
 	[input, 'placeholder', [false], 'invalid Input.placeholder (string)'],
@@ -184,6 +214,7 @@ const cases: [{ type: string }, string, unknown[], string?][] = [
 	[select, 'options', [[], ['']], 'invalid Select.options (min_length)'],
 	[select, 'options', [Array(21).fill('x'), [label + 'x']], 'invalid Select.options (max_length)'],
 	[select, 'options', invalidLines.map(value => ['Base', value]), 'invalid Select.options (regex)'],
+	[select, 'placeholder', [false, '', label + 'x']],
 ]
 for (const [base, key, values, reason] of cases) {
 	test(`rejects ${reason ?? `invalid ${base.type}.${key}`} before accepting the piece`, () => {
@@ -231,12 +262,35 @@ test.each([0, 1, 3])('rejects a row with %i cells under two columns', width => {
 	})
 })
 
+test('rejects Table tones that are not one per row', () => {
+	for (const tones of [[], ['info'], ['info', 'danger', 'warning']]) {
+		expect(read(block(json({ ...table, tones })), true)).toEqual({
+			parts: [{ ui: [], failed: true }], errors: [{ line: 1, reason: 'tone count differs from row count' }],
+		})
+	}
+})
+
+test.each([
+	['a value per label', '{"id":"r","type":"Chart","label":"Sales","labels":["Mon","Tue","Wed"],"values":[1,2]}', 'value count differs from label count'],
+	['finite values up to 1e12', '{"id":"r","type":"Chart","label":"Sales","labels":["Mon","Tue"],"values":[1e13,1]}', 'invalid Chart.values (max_value)'],
+	['finite values up to 1e12', '{"id":"r","type":"Chart","label":"Sales","labels":["Mon","Tue"],"values":[1,1e400]}', 'invalid Chart.values (max_value)'],
+])('a Chart needs %s', (_, line, reason) => {
+	expect(read(block(line), true)).toEqual({ parts: [{ ui: [], failed: true }], errors: [{ line: 1, reason }] })
+})
+
 test('every type has exact keys, and only containers may name children', () => {
-	for (const piece of [stack, root, heading, paragraph, items, separator, table, button, input, select, checkbox]) {
+	for (const piece of [root, section, grid, metric, progress, chart, callout, paragraph, items, table, button, input, select, checkbox]) {
 		for (const key of ['class', '__proto__', 'constructor', ...('children' in piece ? [] : ['children'])]) {
 			expect(read(block(json({ ...piece, [key]: [] })), true)).toEqual({
 				parts: [{ ui: [], failed: true }], errors: [{ line: 1, reason: 'unexpected property' }],
 			})
 		}
 	}
+})
+
+test('the instructions describe each type once and use no dash or arrow glyphs', () => {
+	const types = ['Card', 'Section', 'Grid', 'Metric', 'Progress', 'Chart', 'Callout', 'Text', 'List', 'Table', 'Button', 'Input', 'Select', 'Checkbox']
+	for (const type of types) expect(instructions.match(new RegExp(`^${type}: `, 'gm'))).toHaveLength(1)
+	for (const type of ['Stack', 'Heading', 'Separator']) expect(instructions).not.toContain(type)
+	expect(instructions).not.toMatch(/[\u2013\u2014\u2190-\u21ff]/)
 })

@@ -1,5 +1,5 @@
 import {
-	array, boolean, literal, maxLength, minLength, optional, picklist, pipe, regex,
+	array, boolean, literal, maxLength, minLength, minValue, number, optional, picklist, pipe, regex,
 	safeParse, strictObject, string, type InferOutput,
 } from 'ajo-kit/validate'
 
@@ -7,21 +7,44 @@ const id = pipe(string(), regex(/^[a-z0-9-]{1,32}$/))
 const name = pipe(string(), regex(/^[a-z][a-z0-9_]{0,31}$/))
 const label = pipe(string(), minLength(1), maxLength(200))
 const caption = pipe(label, regex(/^\S(?:.*\S)?$/))
+const short = pipe(caption, maxLength(32))
 const text = pipe(string(), minLength(1), maxLength(2000))
 const children = pipe(array(id), maxLength(16))
+const tone = picklist(['info', 'success', 'warning', 'danger'])
+// A closed list keeps 0 to 100 exact: ajo-kit/validate has no maxValue.
+const percent = picklist(Array.from({ length: 101 }, (_, i) => i))
 
 const catalog = [
 	{
-		schema: strictObject({ id, type: literal('Stack'), direction: optional(picklist(['row', 'column'])), children: pipe(children, minLength(1)) }),
-		props: 'children: 1-16 IDs, direction?: "row" or "column" (default "column").',
+		schema: strictObject({ id, type: literal('Card'), title: optional(label), description: optional(text), badge: optional(short), tone: optional(tone), children: optional(children) }),
+		props: 'title?: label, description?: text, badge?: short, tone?: tone (colors the badge), children?: 0-16 IDs. A Card below the root is a tile.',
 	},
 	{
-		schema: strictObject({ id, type: literal('Card'), title: optional(label), description: optional(text), children: optional(children) }),
-		props: 'title?: label, description?: text, children?: 0-16 IDs.',
+		schema: strictObject({ id, type: literal('Section'), title: label, children: pipe(children, minLength(1)) }),
+		props: 'title: label, children: 1-16 IDs.',
 	},
 	{
-		schema: strictObject({ id, type: literal('Heading'), text: label }),
-		props: 'text: label.',
+		schema: strictObject({ id, type: literal('Grid'), columns: picklist([2, 3, 4]), children: pipe(children, minLength(1)) }),
+		props: 'columns: 2, 3 or 4, children: 1-16 IDs.',
+	},
+	{
+		schema: strictObject({ id, type: literal('Metric'), label: short, value: short, detail: optional(short), tone: optional(tone) }),
+		props: 'label: short, value: short (a number and its unit), detail?: short, tone?: tone (marks the detail).',
+	},
+	{
+		schema: strictObject({ id, type: literal('Progress'), label, value: percent, detail: optional(label), tone: optional(tone) }),
+		props: 'label: label, value: integer 0-100, detail?: label, tone?: tone.',
+	},
+	{
+		schema: strictObject({
+			id, type: literal('Chart'), label: short,
+			labels: pipe(array(short), minLength(2), maxLength(12)), values: pipe(array(pipe(number(), minValue(0))), maxLength(12)),
+		}),
+		props: 'label: short, labels: 2-12 shorts, values: one number from 0 to 1e12 per label. Draws bars.',
+	},
+	{
+		schema: strictObject({ id, type: literal('Callout'), text, title: optional(short), tone: optional(tone) }),
+		props: 'text: text, title?: short, tone?: tone (default "info").',
 	},
 	{
 		schema: strictObject({ id, type: literal('Text'), text, tone: optional(picklist(['default', 'muted'])) }),
@@ -31,22 +54,24 @@ const catalog = [
 		schema: strictObject({ id, type: literal('List'), items: pipe(array(label), minLength(1), maxLength(30)), ordered: optional(boolean()) }),
 		props: 'items: 1-30 labels, ordered?: boolean.',
 	},
-	{ schema: strictObject({ id, type: literal('Separator') }), props: 'no other properties.' },
 	{
-		schema: strictObject({ id, type: literal('Table'), columns: pipe(array(label), minLength(1), maxLength(8)), rows: pipe(array(array(label)), maxLength(50)) }),
-		props: 'columns: 1-8 labels, rows: 0-50 arrays of labels, one cell per column.',
+		schema: strictObject({
+			id, type: literal('Table'), columns: pipe(array(label), minLength(1), maxLength(8)), rows: pipe(array(array(label)), maxLength(50)),
+			tones: optional(pipe(array(tone), maxLength(50))),
+		}),
+		props: 'columns: 1-8 labels, rows: 0-50 arrays of labels, one cell per column, tones?: one tone per row (marks its status).',
 	},
 	{
 		schema: strictObject({ id, type: literal('Button'), label: caption, variant: optional(picklist(['default', 'outline'])) }),
-		props: 'label: label, variant?: "default" or "outline".',
+		props: 'label: label, variant?: "default" or "outline". Adjacent buttons share a row.',
 	},
 	{
-		schema: strictObject({ id, type: literal('Input'), name, label: caption, kind: optional(picklist(['text', 'email', 'number'])), placeholder: optional(label) }),
-		props: 'name, label: label, kind?: "text" (default), "email" or "number", placeholder?: label.',
+		schema: strictObject({ id, type: literal('Input'), name, label: caption, kind: optional(picklist(['text', 'email', 'tel', 'number'])), placeholder: optional(label) }),
+		props: 'name, label: label, kind?: "text" (default), "email", "tel" or "number", placeholder?: label.',
 	},
 	{
-		schema: strictObject({ id, type: literal('Select'), name, label: caption, options: pipe(array(caption), minLength(1), maxLength(20)) }),
-		props: 'name, label: label, options: 1-20 labels.',
+		schema: strictObject({ id, type: literal('Select'), name, label: caption, options: pipe(array(caption), minLength(1), maxLength(20)), placeholder: optional(label) }),
+		props: 'name, label: label, options: 1-20 labels, placeholder?: label.',
 	},
 	{ schema: strictObject({ id, type: literal('Checkbox'), name, label: caption }), props: 'name, label: label.' },
 ]
@@ -64,13 +89,26 @@ export const instructions = [
 	'The first object is the root. Define each later object once, after its parent lists its id in children. Each child ID must be new, even within one list. Define all named children before closing. Maximum 64 objects per block.',
 	'With the root at level 1, no object may be deeper than level 6.',
 	'Each field name must match ^[a-z][a-z0-9_]{0,31}$ and be unique within its block.',
-	'Labels and text are nonempty strings. Labels have at most 200 characters and text at most 2000.',
-	'Button and field labels and select options must be single lines with no leading or trailing whitespace.',
+	'Labels and text are nonempty strings. Labels have at most 200 characters, shorts 32 and text 2000.',
+	'Shorts, button and field labels and select options must be single lines with no leading or trailing whitespace.',
+	'A tone is "info", "success" (good, done), "warning" (at risk) or "danger" (bad, blocked).',
 	...catalog.map(({ schema, props }) => `${schema.entries.type.literal}: ${props}`),
 	'Pressing a button sends its label as the next user message, followed by one "label: value" line per filled field in block order (checkboxes always send yes or no).',
 	'Use fields only with a button in the same block.',
-	'Example:', open, '{"id":"plans","type":"Card","title":"Plans","children":["list"]}',
-	'{"id":"list","type":"List","items":["Base","Pro"]}', close,
+	'Design: make the root a Card whose title names the answer. Lead with what matters most and never show the same data twice.',
+	'Pick by content: 2-4 key numbers as Metrics in a Grid, a series as a Chart, exact records as a Table, completion as Progress, steps as an ordered List, one tip or warning as a Callout.',
+	'Split a long answer into Sections. Compare 2-4 options as tiles with the same parts in a Grid; give only the one you recommend a badge.',
+	'Use tone only where color carries meaning. Tables: 2-5 short columns, bare numbers.',
+	'Put 2 or more short fields in a Grid of 2. End with Buttons for the likely next steps: one default for the main one, the rest outline.',
+	"Write every label in the user's language.",
+	'Example:', open,
+	'{"id":"week","type":"Card","title":"Week in sales","children":["kpis","days"]}',
+	'{"id":"kpis","type":"Grid","columns":2,"children":["sales","orders"]}',
+	'{"id":"sales","type":"Metric","label":"Sales","value":"$5,144","detail":"8% over last week","tone":"success"}',
+	'{"id":"orders","type":"Metric","label":"Orders","value":"1,239"}',
+	'{"id":"days","type":"Section","title":"Sales by day","children":["chart"]}',
+	'{"id":"chart","type":"Chart","label":"Sales","labels":["Mon","Tue","Wed"],"values":[568,624,596]}',
+	close,
 ].join('\n')
 
 type Tree = Block & { named: Set<string>; missing: Map<string, number> }
@@ -93,6 +131,10 @@ function add(tree: Tree, line: string) {
 	const piece = result.output
 	if (piece.type === 'Table' && piece.rows.some(row => row.length !== piece.columns.length))
 		return 'row width differs from column count'
+	if (piece.type === 'Table' && piece.tones && piece.tones.length !== piece.rows.length) return 'tone count differs from row count'
+	if (piece.type === 'Chart' && piece.values.length !== piece.labels.length) return 'value count differs from label count'
+	// JSON.parse turns 1e400 into Infinity, which number() accepts.
+	if (piece.type === 'Chart' && piece.values.some(value => value > 1e12)) return 'invalid Chart.values (max_value)'
 	const depth = tree.missing.get(piece.id) ?? 1
 	if (tree.ui.length && !tree.missing.delete(piece.id))
 		return tree.named.has(piece.id) ? 'piece already defined' : 'parent did not name this piece'
