@@ -1,9 +1,10 @@
 import type { Host } from 'ajo'
 import { dom, media, resize, visibility } from 'ajo-cloves'
 import { daylight } from '../cloves'
+import type { Diagram, Sheet } from './diagram'
 import type { Rect, Scene, Stage, Variant } from './stage'
 
-/** Living paintings, loaded only when one is about to move. */
+/** Each study loads its own paint and geometry when it approaches the viewport. */
 const scenes = {
   ajo: () => import('./scenes/ajo'),
   engine: () => import('./scenes/engine'),
@@ -12,61 +13,81 @@ const scenes = {
   server: () => import('./scenes/server'),
 }
 
-export type Name = keyof typeof scenes
+export type Name = Exclude<keyof typeof scenes, 'hero'>
 
-type Draw = (time: number, amount: number) => void
+type Options = {
+  canvases: () => (HTMLCanvasElement | null)[]
+  name: keyof typeof scenes
+  moving: () => boolean
+  diagram?: () => Sheet | null
+}
 
-/**
- * A living painting on a host: it loads near the screen, follows the theme,
- * and moves while `moving` holds, the page is visible and the host is on
- * screen, unless the reader prefers reduced motion. `ready` turns true once
- * WebGL has taken over from the posters; call `sync()` on every render.
- */
-export const living = (host: Host, options: { canvases: () => (HTMLCanvasElement | null)[]; name: Name; moving: () => boolean }) => {
-
+/** The painting and its geometry share one clock. */
+export const living = (host: Host, options: Options) => {
   const still = media(host, { query: () => '(prefers-reduced-motion: reduce)' })
   const page = visibility(host)
   const seen = inView(host)
   const light = daylight(host)
-  const art = painting(host, { canvases: options.canvases, name: options.name, day: () => light.day })
-  const time = clock(host, {
-    span: () => art.span,
-    active: () => art.ready && !still.matches && page.visible && seen.visible && options.moving(),
-    frame: art.draw,
-  })
+  // Read media queries on host updates. Polling matches in an animation frame can
+  // consume a preference change before the browser delivers its change event.
+  let reduced = still.matches
+  let day = light.day
+  const art = painting(host, { ...options, day: () => day, redraw: schedule })
+  let time = 0
+  let amount = 0
+  let orbit = 0
+  let last = 0
+  let request = 0
+
+  function schedule() {
+    if (!request && seen.visible && page.visible && !host.signal.aborted) request = requestAnimationFrame(tick)
+  }
+
+  const tick = (now: number) => {
+    request = 0
+    if (!page.visible || !seen.visible) { last = 0; return }
+    const step = last ? Math.min((now - last) / 1000, 0.1) : 0
+    const sheet = options.diagram?.()
+    if (reduced) time = amount = orbit = 0
+    if (art.ready && !reduced) {
+      // The flywheel coasts as the wind drops.
+      const target = options.moving() ? 1 : 0
+      if (sheet) orbit += (sheet.pointer - orbit) * (1 - Math.exp(-step / 0.18))
+      amount += (target - amount) * (1 - Math.exp(-step / 0.6))
+      if (!target && amount < 0.002) amount = 0
+      time = (time + step * amount) % art.span
+      if (amount || target) schedule()
+    }
+    last = request ? now : 0
+    if (!reduced && art.ready && sheet?.cut !== 1) art.draw(time, amount)
+    if (art.diagram && sheet?.cut) art.diagram({ ...sheet, pointer: orbit }, time, amount, day)
+  }
+
+  if (dom(host)) host.signal.addEventListener('abort', () => cancelAnimationFrame(request))
 
   return {
-    get ready() { return art.ready },
-    get day() { return light.day },
+    get ready() { return art.ready && !reduced },
+    get day() { return day },
+    get model() { return !!art.diagram },
+    get still() { return reduced },
     sync() {
-      if (seen.visible && !still.matches) art.load()
+      reduced = still.matches
+      day = light.day
+      if (seen.visible) art.load(!reduced)
       art.sync()
-      time.sync()
+      schedule()
     },
   }
 }
 
-/** How long the light takes to turn from night to day, in milliseconds (as long as the sky's own turn in CSS). */
 const dawn = 2200
 
-/**
- * A painting (or a composition of paintings) drawn by WebGL into one or more
- * canvases that share a clock; `ready` turns true once the first frame matches
- * the posters. Each asset's position is read from its poster, an <img
- * data-asset> inside the host, so the page's CSS owns the composition. It
- * follows `day`, cross-fading from one version to the other when it changes.
- */
-const painting = (host: Host, options: { canvases: () => (HTMLCanvasElement | null)[]; name: Name; day: () => boolean }) => {
-
+/** Resolve the geometry even without WebGL. Only animated paintings need textures. */
+const painting = (host: Host, options: Options & { day: () => boolean; redraw: () => void }) => {
   let stages: Stage[] = []
+  let loading: Promise<Scene[]> | undefined
   let started = false
-  // The fade between versions: from one mix to another, since a moment.
   let fade = { from: 0, to: 0, start: 0 }
-  let last: [number, number] = [0, 0]
-  let draws = 0
-  let seen = -1
-  let request = 0
-
   const progress = () => Math.min(Math.max((performance.now() - fade.start) / dawn, 0), 1)
   const mix = (t = progress()) => t < 1 ? fade.from + (fade.to - fade.from) * t * t * (3 - 2 * t) : fade.to
 
@@ -82,109 +103,72 @@ const painting = (host: Host, options: { canvases: () => (HTMLCanvasElement | nu
     }
     return boxes.get(key)!
   }
-  const size = resize(host, { target: () => host, onResize: () => boxes.clear() })
+  const resizeScene = () => { boxes.clear(); options.redraw() }
+  const size = resize(host, { target: () => host, onResize: resizeScene })
+  if (dom(host)) addEventListener('resize', resizeScene, { signal: host.signal })
 
-  // A still painting redraws itself through a fade; a moving one is redrawn by its clock anyway.
-  const tick = () => {
-    if (draws === seen) view.draw(...last)
-    seen = draws
-    request = progress() < 1 ? requestAnimationFrame(tick) : 0
-  }
-
-  if (dom(host)) {
-    host.signal.addEventListener('abort', () => cancelAnimationFrame(request))
-    // the posters are sized by the viewport as well as by the host
-    addEventListener('resize', () => boxes.clear(), { signal: host.signal })
-  }
-
+  const report = (error: Error) => { if (error.name !== 'AbortError') console.error(error) }
   const view = {
     ready: false,
     span: 1,
-    /** Starts loading; safe to call on every render. */
-    load() {
-      const canvases = options.canvases()
-      if (started || !dom(host) || canvases.some(canvas => !canvas)) return
-      started = true
+    diagram: undefined as Diagram | undefined,
+    load(animate: boolean) {
+      if (!dom(host) || started || (!animate && !options.diagram)) return
       const { name } = options
+      if (!loading) {
+        loading = scenes[name]().then(scene => {
+          if (!host.signal.aborted && 'diagram' in scene && options.diagram?.()?.canvas.getContext('2d')) {
+            host.next(() => view.diagram = scene.diagram)
+          }
+          return [scene.default].flat()
+        })
+        if (!animate) loading.catch(report)
+      }
+      if (!animate) return
+      const canvases = options.canvases()
+      if (canvases.some(canvas => !canvas)) return
+      started = true
       const variant: Variant = options.day() ? 'day' : 'night'
       fade = { from: +options.day(), to: +options.day(), start: 0 }
-      Promise.all([import('./stage'), scenes[name]()])
-        .then(async ([{ stage }, { default: exported }]) => {
-          const list: Scene[] = [exported].flat()
+      Promise.all([import('./stage'), loading])
+        .then(async ([{ stage }, list]) => {
+          if (host.signal.aborted) return
           const results = await Promise.all(list.map((scene, index) =>
             stage(canvases[index]!, scene, { asset: name, locate: locate(canvases[index]!, index), variant }, host.signal)))
-          if (results.some(result => !result)) return
+          if (results.some(result => !result) || host.signal.aborted) return
           stages = results as Stage[]
           view.span = list[0].span ?? list[0].period
           view.draw(0, 0)
           host.next(() => view.ready = true)
         })
-        .catch(error => error?.name === 'AbortError' || console.error(error))
+        .catch(report)
     },
-    /** Follows the theme once the painting is up; call on every render. */
     sync() {
       size.sync()
       const to = +options.day()
       if (!view.ready || to === fade.to) return
       Promise.all(stages.map(stage => stage.load(to ? 'day' : 'night'))).then(() => {
-        if (+options.day() !== to || to === fade.to) return
+        if (+options.day() !== to || to === fade.to || host.signal.aborted) return
         fade = { from: mix(), to, start: performance.now() }
-        boxes.clear()
-        seen = -1
-        request ||= requestAnimationFrame(tick)
-      }, error => error?.name === 'AbortError' || console.error(error))
+        resizeScene()
+      }, report)
     },
     draw(time: number, amount: number) {
-      last = [time, amount]
-      draws++
-      const value = mix()
+      const t = progress()
+      const value = mix(t)
       for (const stage of stages) {
         stage.mix = value
         stage.draw(time, amount)
       }
+      if (fade.from !== fade.to && t < 1) options.redraw()
     },
   }
 
   return view
 }
 
-/**
- * A clock for closed loops. The amount of motion eases toward 1 while active and
- * back to 0 after, and time runs at that same rate, so a scene has inertia: it
- * gathers pace as it wakes and slows to a stop as it settles (a flywheel coasts,
- * the wind drops) instead of jumping or rewinding. Time wraps at the span.
- */
-const clock = (host: Host, options: { active: () => boolean; span: () => number; frame: Draw }) => {
-
-  let time = 0
-  let amount = 0
-  let last = 0
-  let request = 0
-
-  const tick = (now: number) => {
-    const step = last ? Math.min((now - last) / 1000, 0.1) : 0
-    last = now
-    const target = options.active() ? 1 : 0
-    amount += (target - amount) * (1 - Math.exp(-step / 0.6))
-    if (!target && amount < 0.002) amount = 0
-    time = (time + step * amount) % options.span()
-    options.frame(time, amount)
-    if (amount > 0 || target) request = requestAnimationFrame(tick)
-    else request = last = 0
-  }
-
-  if (dom(host)) host.signal.addEventListener('abort', () => cancelAnimationFrame(request))
-
-  return {
-    /** Starts ticking when there is something to animate; call on every render. */
-    sync() {
-      if (!request && dom(host) && options.active()) request = requestAnimationFrame(tick)
-    },
-  }
-}
-
 /** Whether the host is on (or near) the screen. */
-const inView = (host: Host, options: { margin?: string } = {}) => {
+const inView = (host: Host) => {
 
   const view = { visible: false }
 
@@ -192,7 +176,7 @@ const inView = (host: Host, options: { margin?: string } = {}) => {
     const observer = new IntersectionObserver(entries => {
       const visible = entries.at(-1)!.isIntersecting
       if (visible !== view.visible) host.next(() => view.visible = visible)
-    }, { rootMargin: options.margin ?? '80px' })
+    }, { rootMargin: '80px' })
     observer.observe(host)
     host.signal.addEventListener('abort', () => observer.disconnect())
   }

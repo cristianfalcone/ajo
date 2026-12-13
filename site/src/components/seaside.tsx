@@ -11,7 +11,7 @@ const poster = (asset: string) => <Art name={asset} class={asset} asset />
 
 /** The moon and the sun hang in the sky behind the painted sea, which hides them as they set. */
 const sky = (body: 'moon' | 'sun') => (
-  <img class={`hero-${body}`} data-hour={body === 'sun' ? 'day' : 'night'} src={`/art/hero-${body}.webp`} width={sizes[`hero-${body}`][0]} height={sizes[`hero-${body}`][1]} alt="" decoding="async" />
+  <img class={`hero-${body}`} data-hour={body === 'sun' ? 'day' : 'night'} src={`/art/hero-${body}.webp`} width={sizes[`hero-${body}`][0]} height={sizes[`hero-${body}`][1]} alt="" loading="lazy" decoding="async" />
 )
 
 /**
@@ -27,16 +27,8 @@ const Seaside: Stateful<{}, 'div'> = function* () {
 
   let back: HTMLCanvasElement | null = null
   let front: HTMLCanvasElement | null = null
-  let shown = false
   let hour: boolean | undefined
   let turn: 'day' | 'night' | undefined
-
-  // The night appears all at once, gently, when its paintings are ready (or after a few seconds regardless).
-  if (dom(this)) queueMicrotask(() => {
-    const images = [...this.querySelectorAll('img')].filter(img => img.getClientRects().length).map(img => img.decode().catch(() => {}))
-    const late = new Promise(resolve => setTimeout(resolve, 4000))
-    Promise.race([Promise.all(images), late]).then(() => this.next(() => shown = true))
-  })
 
   const art = living(this, { canvases: () => [back, front], name: 'hero', moving: () => true })
 
@@ -50,13 +42,13 @@ const Seaside: Stateful<{}, 'div'> = function* () {
     const ready = art.ready ? 'true' : undefined
     yield (
       <>
-        <div class="seaside-far" data-shown={shown ? 'true' : undefined} data-turn={turn}>
+        <div class="seaside-far" aria-hidden="true" data-turn={turn}>
           {sky('moon')}
           {sky('sun')}
           {far.map(poster)}
           <canvas ref={el => back = el} data-ready={ready} />
         </div>
-        <div class="seaside-near" data-shown={shown ? 'true' : undefined}>
+        <div class="seaside-near" aria-hidden="true">
           {near.map(poster)}
           <canvas ref={el => front = el} data-ready={ready} />
         </div>
@@ -65,6 +57,6 @@ const Seaside: Stateful<{}, 'div'> = function* () {
   }
 }
 
-Seaside.attrs = { class: 'seaside', 'aria-hidden': 'true' }
+Seaside.attrs = { class: 'seaside' }
 
 export default Seaside

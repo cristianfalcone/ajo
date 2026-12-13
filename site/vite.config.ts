@@ -3,10 +3,6 @@ import { kit } from 'ajo-kit/vite'
 import { llms } from './src/docs/llms.ts'
 import { buildLlmsFull } from './src/docs/llms-full.ts'
 
-// The stylesheets belong to the client entry, so the document head links them
-// and the first paint is already styled, in development and in the build.
-const css = ['base', 'site', 'code', 'landing', 'docs'].map(name => `/src/styles/${name}.css`)
-
 // /llms.txt and /llms-full.txt come from the live documentation pages: served in dev, emitted as client assets in build.
 const agents: Plugin = {
   name: 'ajo-site:llms',
@@ -18,7 +14,9 @@ const agents: Plugin = {
       }
       if (req.url === '/llms-full.txt') {
         try {
-          const full = await buildLlmsFull(async href => (await server.ssrLoadModule(`/src${href}/page.tsx`)).default)
+          // Ajo identifies JSX nodes by a module-local symbol. Render with the same runtime as the pages.
+          const guides = await server.ssrLoadModule('/src/docs/llms-full.ts') as typeof import('./src/docs/llms-full')
+          const full = await guides.buildLlmsFull(async href => (await server.ssrLoadModule(`/src${href}/page.tsx`)).default)
           res.setHeader('Content-Type', 'text/plain; charset=utf-8')
           return res.end(full)
         } catch (error) {
@@ -36,5 +34,7 @@ const agents: Plugin = {
 }
 
 export default defineConfig({
-  plugins: [...kit({ css }), agents],
+  // Kit runs Vite in middleware mode. Keep live reload separate from other local Kit apps.
+  server: { ws: { port: 24694 } },
+  plugins: [...kit(), agents],
 })

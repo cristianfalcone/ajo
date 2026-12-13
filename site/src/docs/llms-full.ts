@@ -44,7 +44,7 @@ const inline = (html: string, pageHref: string): string => {
 }
 
 /** Turns one rendered documentation page into clean Markdown for AI agents. */
-export function htmlToMarkdown(html: string, pageHref = '/docs'): string {
+function htmlToMarkdown(html: string, pageHref: string): string {
   const blocks: string[] = []
   const cleaned = html
     .replace(/<figure class="doc-figure">[\s\S]*?<\/figure>/g, '')
@@ -141,7 +141,7 @@ export async function buildLlmsFull(
       parts.push([
         '---',
         '',
-        `## ${section.title}: ${doc.title}`,
+        `## ${section.tech.name}: ${doc.title}`,
         '',
         `URL: ${origin}${doc.href}`,
         '',

@@ -325,7 +325,7 @@ export async function stage(canvas: HTMLCanvasElement, scene: Scene, { asset: ma
     load,
     /** Draws the scene at a moment of its time, between night and day by `mix`. */
     draw(time: number, amount: number) {
-      const ratio = Math.min(devicePixelRatio || 1, 2)
+      const ratio = Math.min(Math.max(devicePixelRatio, composed ? 1 : 1.5), 2)
       const width = Math.round(canvas.clientWidth * ratio), height = Math.round(canvas.clientHeight * ratio)
       if (!width || !height) return
       if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height }

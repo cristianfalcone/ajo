@@ -12,17 +12,41 @@ import { technologies, packages } from '../src/platform'
 import { metadata } from '../src/head'
 import Home from '../src/page'
 import Shell from '../src/layout'
-import Technology from '../src/technology/[name]/page'
+import Guide from '../src/technology/layout'
 import type { Layout, Point, Scene, Space } from '../src/living/stage'
 
 const root = new URL('../', import.meta.url)
-const routes = new Set(['/', ...technologies.map(tech => `/technology/${tech.slug}`), ...docs.map(doc => doc.href)])
+const routes = new Set(['/', ...docs.map(doc => doc.href)])
 
 const page = async (href: string) => (await import(new URL(`src${href}/page.tsx`, root).href)).default as Stateless
+const guide = async (path: string) => {
+  const Page = await page(path)
+  return render(<Guide data={{ path }} params={{}} loading={false}><Page /></Guide>)
+}
 const ids = (html: string) => [...html.matchAll(/\sid="([^"]+)"/g)].map(match => match[1])
 const links = (html: string) => [...html.matchAll(/\shref="(\/[^"]*)"/g)].map(match => match[1])
 /** Retired repository URLs and pre-monorepo root paths for packages/ajo must not appear anywhere on the site. */
 const retired = /github\.com\/cristianfalcone\/(?:(?:ajo-kit|ajo-js|ajo-server|ajo\.dev)\b|ajo\/blob\/main\/(?:README\.md|LLMs\.md|types\.d\.ts)\b)/
+
+test('each technology is the first page of its own guide', () => {
+  assert.equal(sections.length, technologies.length)
+  for (const tech of technologies) {
+    assert.equal(tech.docs, `/technology/${tech.slug}`)
+    const here = locate(tech.docs)!
+    assert.equal(here.section.pages[0], here.doc)
+    assert.ok(here.section.pages.every(doc => doc.href === tech.docs || doc.href.startsWith(tech.docs + '/')))
+    assert.equal(here.previous, undefined)
+    assert.equal(locate(here.section.pages.at(-1)!.href)?.next, undefined)
+    for (const name of tech.packages) {
+      const item = packages.find(pkg => pkg.name === name)!
+      assert.equal(locate(item.docs)?.section, here.section, name)
+    }
+  }
+  assert.equal(locate('/docs'), undefined)
+  const home = render(<Shell data={{ path: '/' }} params={{}} loading={false}><Home /></Shell>)
+  assert.doesNotMatch(home, /href="\/docs(?:\/|")|>Docs</)
+  for (const href of links(home)) assert.ok(routes.has(href.split('#')[0]) || href.startsWith('/llms'), href)
+})
 
 test('every documentation entry has a page, a unique route and a place in the sitemap', () => {
   assert.equal(new Set(docs.map(doc => doc.href)).size, docs.length)
@@ -38,7 +62,7 @@ test('llms.txt is the documentation registry in the llmstxt.org shape', () => {
   assert.equal(lines[0], '# Ajo')
   assert.match(lines[2], /^> \S/)
   assert.equal(lines.filter(line => line.startsWith('# ')).length, 1)
-  assert.deepEqual(lines.filter(line => line.startsWith('## ')), sections.map(section => `## ${section.title}`))
+  assert.deepEqual(lines.filter(line => line.startsWith('## ')), sections.map(section => `## ${section.tech.name}`))
   const listed = lines.filter(line => line.startsWith('- ')).map(line => /^- \[([^\]]+)\]\(https:\/\/ajo\.dev(\/[^)]*)\): (.+)$/.exec(line)?.slice(1))
   assert.deepEqual(listed, docs.map(doc => [doc.title, doc.href, doc.description]))
   assert.doesNotMatch(llms, retired)
@@ -142,19 +166,25 @@ test('each layer of a chapter painting shades only where its paint can go', asyn
   }
 })
 
-test('pagination follows reading order', () => {
-  assert.equal(locate('/docs')?.previous, undefined)
-  assert.equal(locate('/docs/start')?.previous?.href, '/docs')
-  assert.equal(locate('/docs/start/')?.doc.href, '/docs/start')
+test('pagination follows the reading order of the current guide', () => {
+  for (const { pages } of sections) {
+    for (const [index, doc] of pages.entries()) {
+      const here = locate(doc.href + '/')!
+      assert.equal(here.doc, doc)
+      assert.equal(here.previous, pages[index - 1])
+      assert.equal(here.next, pages[index + 1])
+    }
+  }
   assert.equal(locate('/nowhere'), undefined)
-  assert.equal(locate(docs.at(-1)!.href)?.next, undefined)
 })
 
-test('Deploy your first App follows the Quick start, and its terminal blocks are the golden path', async () => {
-  const here = locate('/docs/start/deploy')
-  assert.equal(here?.section.title, 'Begin')
-  assert.equal(here?.previous?.href, '/docs/start')
-  const html = render(<>{(await page('/docs/start/deploy'))({})}</>)
+test('Kit hands the starter to Server for the first deploy and preserves the golden path', async () => {
+  const here = locate('/technology/server/start')!
+  assert.equal(here.section.tech.name, 'Ajo Server')
+  assert.equal(here.previous?.href, '/technology/server')
+  assert.ok(links(await guide('/technology/kit/start')).includes(here.doc.href))
+  const html = render(<>{(await page(here.doc.href))({})}</>)
+  assert.ok(links(html).includes('/technology/kit/start'))
   const entities: Record<string, string> = { quot: '"', lt: '<', gt: '>', amp: '&' }
   const text = (code: string) => code.replace(/<[^>]+>/g, '').replace(/&(#\d+|\w+);/g, (entity, name) => name[0] === '#' ? String.fromCharCode(+name.slice(1)) : entities[name] ?? entity)
   // the golden-path replay runs exactly these blocks, section by section, so a change here is a change to the test
@@ -219,23 +249,23 @@ test('documentation pages render on the server with unique ids and working inter
 
 test('each documented fact is written on one owner page, and commands have one spelling', async () => {
   const owners: [RegExp, string | string[]][] = [
-    [/--save-optional --save-exact ajo-engine@/, '/docs/engine/run'],
-    [/100 KiB/, '/docs/kit/actions'],
-    [/Authentication required/, '/docs/kit/loaders'],
-    [/The request target/, '/docs/kit/loaders'],
-    [/migrate status/, '/docs/kit/database'],
-    [/Kit refuses any other value on the engine/, '/docs/kit/build'],
-    [/ajo\.origins\/v1/, '/docs/server/host'],
-    [/quickjs-ng-\d/, '/docs/engine/artifact'],
-    [/Source text is stripped/, '/docs/engine/artifact'],
-    [/Origin: null/, '/docs/packages/auth'],
-    [/FROM scratch/, '/docs/server/deploy'],
+    [/--save-optional --save-exact ajo-engine@/, '/technology/engine/run'],
+    [/100 KiB/, '/technology/kit/actions'],
+    [/Authentication required/, '/technology/kit/loaders'],
+    [/The request target/, '/technology/kit/loaders'],
+    [/migrate status/, '/technology/kit/database'],
+    [/Kit refuses any other value on the engine/, '/technology/kit/build'],
+    [/ajo\.origins\/v1/, '/technology/server/host'],
+    [/quickjs-ng-\d/, '/technology/engine/artifact'],
+    [/Source text is stripped/, '/technology/engine/artifact'],
+    [/Origin: null/, '/technology/kit/packages/auth'],
+    [/FROM scratch/, '/technology/server/deploy'],
     // the golden path starts from the same command
-    [/pnpm create ajo notes/, ['/docs/start', '/docs/start/deploy']],
-    [/ip_unprivileged_port_start/, '/docs/start/deploy'],
-    [/doctl auth init/, '/docs/start/deploy'],
-    [/On an element\s*On a stateful component/, '/docs/ajo/api'],
-    [/re-entrant/, '/docs/ajo/lifecycle'],
+    [/pnpm create ajo notes/, ['/technology/kit/start', '/technology/server/start']],
+    [/ip_unprivileged_port_start/, '/technology/server/start'],
+    [/doctl auth init/, '/technology/server/start'],
+    [/On an element\s*On a stateful component/, '/technology/ajo/api'],
+    [/re-entrant/, '/technology/ajo/lifecycle'],
   ]
   const entities: Record<string, string> = { quot: '"', lt: '<', gt: '>', amp: '&' }
   const text = new Map<string, string>()
@@ -256,20 +286,20 @@ test('each documented fact is written on one owner page, and commands have one s
 
 test('guides leave the reference tables to the public README they link', async () => {
   const guides: Record<string, string> = {
-    '/docs/packages/auth': 'ajo packages/ajo-kit-auth/README.md',
-    '/docs/packages/mail': 'ajo packages/ajo-kit-mail/README.md',
-    '/docs/packages/cloves': 'ajo packages/ajo-cloves/README.md',
-    '/docs/packages/ui': 'ajo packages/ajo-ui/README.md',
-    '/docs/packages/playa': 'ajo packages/ajo-ui-playa/README.md',
-    '/docs/ajo/api': 'ajo packages/ajo/README.md#api-reference',
-    '/docs/server/deploy': 'ajo-kit-server on npm',
+    '/technology/kit/packages/auth': 'ajo packages/ajo-kit-auth/README.md',
+    '/technology/kit/packages/mail': 'ajo packages/ajo-kit-mail/README.md',
+    '/technology/ajo/packages/cloves': 'ajo packages/ajo-cloves/README.md',
+    '/technology/ajo/packages/ui': 'ajo packages/ajo-ui/README.md',
+    '/technology/ajo/packages/playa': 'ajo packages/ajo-ui-playa/README.md',
+    '/technology/ajo/api': 'ajo packages/ajo/README.md#api-reference',
+    '/technology/server/deploy': 'ajo-kit-server on npm',
   }
   // facts no public README owns yet stay on the guide until its README absorbs them
   const kept: Record<string, string[]> = {
-    '/docs/packages/mail': ['500 for the configuration refusals', '422 for every other refusal', '502 for Undelivered', '[mail] refused: code', 'replyTo', '(10,000 by default)', '3 to 254 characters', 'at most 128 bytes', 'up to 31 lowercase letters', 'up to 128 characters'],
-    '/docs/packages/ui': ['Checkbox also renders indeterminate', 'Input OTP complete or incomplete', 'Progress loading, complete or indeterminate', 'selected or unselected', 'expanded or collapsed'],
-    '/docs/packages/auth': ['attestationObject and optional transports', 'authenticatorData, signature and userHandle', 'empty allowCredentials', 'passkey.Malformed', 'carries the session cookie twice', 'revokes the team', 'req.session holds the stored (hashed) session id'],
-    '/docs/server/deploy': ['expires after 90 days', 'privileged host mounts', 'the names admin and host', 'share one deployment lock', '--resume works only with a token'],
+    '/technology/kit/packages/mail': ['500 for the configuration refusals', '422 for every other refusal', '502 for Undelivered', '[mail] refused: code', 'replyTo', '(10,000 by default)', '3 to 254 characters', 'at most 128 bytes', 'up to 31 lowercase letters', 'up to 128 characters'],
+    '/technology/ajo/packages/ui': ['Checkbox also renders indeterminate', 'Input OTP complete or incomplete', 'Progress loading, complete or indeterminate', 'selected or unselected', 'expanded or collapsed'],
+    '/technology/kit/packages/auth': ['attestationObject and optional transports', 'authenticatorData, signature and userHandle', 'empty allowCredentials', 'passkey.Malformed', 'carries the session cookie twice', 'revokes the team', 'req.session holds the stored (hashed) session id'],
+    '/technology/server/deploy': ['expires after 90 days', 'privileged host mounts', 'the names admin and host', 'share one deployment lock', '--resume works only with a token'],
   }
   for (const [href, reference] of Object.entries(guides)) {
     const html = render(<>{(await page(href))({})}</>)
@@ -277,12 +307,28 @@ test('guides leave the reference tables to the public README they link', async (
     for (const fact of kept[href] ?? []) assert.ok(words.includes(fact), `${href} keeps “${fact}”`)
     const tables = [...html.matchAll(/<thead><tr>([\s\S]*?)<\/tr><\/thead>/g)].map(match => match[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim())
     // the special attributes on elements and on components are written only on the site
-    assert.deepEqual(tables, href === '/docs/ajo/api' ? ['Attribute Type On an element On a stateful component'] : [], `${href} restates its README`)
+    assert.deepEqual(tables, href === '/technology/ajo/api' ? ['Attribute Type On an element On a stateful component'] : [], `${href} restates its README`)
     assert.match(html, new RegExp(`<p class="source">Full reference: <a href="[^"]+">${reference}</a>`), `${href} links its full reference`)
   }
 })
 
-test('the landing and chapters render before JavaScript', () => {
+test('the home and technology pages render labeled posters without separate animation controls', async () => {
+  const landing = render(<Home />)
+  for (const tech of technologies) {
+    const page = await guide(tech.docs)
+    for (const html of [landing, page]) {
+      assert.ok(html.includes(`aria-label="${tech.alt}"`), tech.name)
+      assert.equal(html.includes('type="range"'), false, tech.name)
+      assert.ok(html.includes(`src="/art/${tech.slug}.webp"`))
+      assert.ok(html.includes(`src="/art/${tech.slug}-day.webp"`))
+    }
+  }
+  assert.equal(landing.match(/class="living" role="img"/g)?.length, 5)
+  assert.ok(landing.includes('href="/technology/kit/start"'))
+  assert.ok(landing.includes('pnpm create ajo notes'))
+})
+
+test('the landing and technologies render before JavaScript', async () => {
   const landing = render(<Home />)
   assert.doesNotMatch(landing.replace(/<pre[\s\S]*?<\/pre>/g, '').replace(/<[^>]+>/g, ' '), /[—–→↗]/)
   assert.match(landing, /Small pieces,/)
@@ -294,24 +340,30 @@ test('the landing and chapters render before JavaScript', () => {
   for (const item of packages) assert.ok(landing.includes(item.name), item.name)
   assert.doesNotMatch(render(<Shell data={{ path: '/' }} params={{}} loading={false}><Home /></Shell>), retired, 'the site shell links to a retired repository or pre-monorepo path')
   for (const tech of technologies) {
-    const html = render(<Technology data={{ slug: tech.slug }} params={{ name: tech.slug }} loading={false} />)
+    const html = await guide(tech.docs)
     assert.ok(html.includes(`>${tech.name}</h1>`), tech.slug)
     assert.doesNotMatch(html, retired, `${tech.slug} links to a retired repository or pre-monorepo path`)
-    for (const [, , href] of tech.features) assert.ok(routes.has(href.split('#')[0]), href)
+    for (const [, , href] of tech.features) {
+      const [path, fragment] = href.split('#')
+      assert.ok(routes.has(path), href)
+      if (fragment) assert.ok(ids(await guide(path)).includes(fragment), href)
+    }
   }
 })
 
 test('versions, statuses and chapter facts come from the platform registry', async () => {
-  const Docs = await page('/docs')
   const landing = render(<Home />)
-  const intro = render(<Docs />)
   for (const tech of technologies) {
     assert.doesNotMatch(tech.status, /\d+\.\d+\.\d+/, `${tech.slug} status names no release`)
     const main = packages.find(item => item.name === tech.packages[0])!
-    assert.ok(intro.includes(`<td><code>${main.name}</code></td><td>${main.version}</td><td>${tech.status}</td>`), tech.slug)
-    for (const [term, text] of tech.features.slice(0, 3)) assert.ok(landing.includes(`<dt>${term}</dt><dd>${text}</dd>`), term)
+    const html = await guide(tech.docs)
+    assert.ok(html.includes(`${tech.name} <span>v${main.version}</span>`), tech.slug)
+    assert.ok(html.includes(`<p class="guide-status">${tech.status}</p>`), tech.slug)
+    assert.ok(landing.includes(`<a href="${main.docs}">${main.name}</a>`))
+    assert.deepEqual(links(html.match(/<nav class="docs-nav"[\s\S]*?<\/nav>/)![0]), locate(tech.docs)!.section.pages.map(doc => doc.href))
+    for (const [term, text, href] of tech.features) assert.ok(landing.includes(`<dt><a href="${href}">${term}</a></dt><dd>${text}</dd>`), term)
   }
-  assert.ok(landing.includes(technologies[3].example.title), 'the server chapter shows the server example')
+  assert.ok(landing.includes('Deploy from a named branch'), 'the server chapter shows the server example')
   const ajo = packages.find(item => item.name === 'ajo')!, version = ajo.version
   ajo.version = '9.9.9'
   try { assert.ok(render(<Home />).includes('browser runtime, ajo 9.9.9,'), 'the landing names the registry version') }
@@ -344,6 +396,9 @@ test('search needs every word and prefers headings', () => {
     { href: '/c', page: 'Mail', section: 'Packages', text: 'Deliver messages.' },
   ]
   assert.deepEqual(rank(entries, '   '), [])
+  const engine = { href: '/technology/engine', page: 'Overview', section: 'Ajo Engine', text: 'Run a compiled app.' }
+  assert.equal(rank([entries[0], engine, { ...entries[1], heading: 'Engine config' }], 'engine')[0], engine)
+  assert.equal(rank(entries, 'kit layouts')[0].href, '/b#layouts')
   assert.equal(rank(entries, 'LAYOUTS')[0].href, '/b#layouts')
   assert.deepEqual(rank(entries, 'layouts files').map(entry => entry.href), ['/a'])
   assert.deepEqual(rank(entries, 'layouts nowhere-at-all'), [])
@@ -353,8 +408,8 @@ test('search needs every word and prefers headings', () => {
 })
 
 test('metadata has one canonical URL without a trailing slash', () => {
-  const head = metadata('Routing · Ajo Kit docs', 'Pages and layouts.', '/docs/kit/routing/')
-  assert.deepEqual(head.link, [{ rel: 'canonical', href: 'https://ajo.dev/docs/kit/routing' }])
+  const head = metadata('Routing · Ajo Kit', 'Pages and layouts.', '/technology/kit/routing/')
+  assert.deepEqual(head.link, [{ rel: 'canonical', href: 'https://ajo.dev/technology/kit/routing' }])
   assert.deepEqual(metadata('Ajo', 'x', '/').link, [{ rel: 'canonical', href: 'https://ajo.dev/' }])
   assert.ok(head.meta?.some(item => 'name' in item && item.name === 'description' && item.content === 'Pages and layouts.'))
 })

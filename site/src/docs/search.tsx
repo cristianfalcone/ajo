@@ -8,16 +8,19 @@ import type { Entry } from './nav'
 
 /** Ranks passages: every word must appear; headings and titles weigh more than body text. */
 export function rank(entries: Entry[], query: string, limit = 12): Entry[] {
-  const words = query.toLowerCase().split(/\s+/).filter(Boolean)
+  const term = query.toLowerCase().trim()
+  const words = term.split(/\s+/).filter(Boolean)
   if (!words.length) return []
   const scored: [number, Entry][] = []
   for (const entry of entries) {
     const heading = (entry.heading ?? '').toLowerCase()
     const page = entry.page.toLowerCase()
+    const section = entry.section.toLowerCase()
     const text = entry.text.toLowerCase()
-    let score = 0
+    const layer = !entry.heading && page === 'overview' && (term === section || `ajo ${term}` === section)
+    let score = layer ? 12 : 0
     for (const word of words) {
-      const points = (heading.includes(word) ? 6 : 0) + (page.includes(word) ? 4 : 0) + (text.includes(word) ? 1 : 0)
+      const points = (heading.includes(word) ? 6 : 0) + (page.includes(word) ? 4 : 0) + (section.includes(word) ? 2 : 0) + (text.includes(word) ? 1 : 0)
       if (!points) { score = 0; break }
       score += points
     }
@@ -42,15 +45,24 @@ const Search: Stateful<{}, 'div'> = function* () {
   let open = false
   let query = ''
   let entries: Entry[] | undefined
+  let loading = false
   let failed = false
   let mac = false
 
-  const load = () => {
-    if (entries) return
-    fetch('/api/docs', { signal: this.signal })
-      .then(response => response.json() as Promise<Entry[]>)
-      .then(data => this.next(() => entries = data))
-      .catch(error => error.name === 'AbortError' || this.next(() => failed = true))
+  const load = async () => {
+    if (entries || loading) return
+    loading = true
+    failed = false
+    try {
+      const response = await fetch('/api/docs', { signal: this.signal })
+      if (!response.ok) throw new Error('Search unavailable')
+      entries = await response.json()
+    } catch {
+      failed = true
+    } finally {
+      loading = false
+      if (!this.signal.aborted && open) this.next()
+    }
   }
 
   const toggle = (next: boolean) => this.next(() => {
@@ -64,31 +76,33 @@ const Search: Stateful<{}, 'div'> = function* () {
   if (typeof navigator !== 'undefined') mac = /Mac|iPhone|iPad/.test(navigator.platform)
 
   while (true) {
-    const results = entries ? rank(entries, query) : []
+    const examples = !query.trim()
+    const results = entries ? (examples ? entries.filter(entry => entry.example) : rank(entries, query)) : []
     yield (
       <Dialog open={open} onOpenChange={toggle}>
-        <DialogTrigger class="search-trigger" set:onpointerenter={load}>
+        <DialogTrigger class="search-trigger" aria-label="Search guides and APIs" set:onpointerenter={load}>
           <Glass />
-          <span>Search the docs</span>
+          <span>Search</span>
           <kbd>{mac ? '⌘' : 'Ctrl'} K</kbd>
         </DialogTrigger>
         <DialogContent class="search-dialog">
-          <DialogTitle class="visually-hidden">Search the documentation</DialogTitle>
+          <DialogTitle class="visually-hidden">Search guides and APIs</DialogTitle>
           <DialogDescription class="visually-hidden">Type to search every page. Use the arrow keys to move and Enter to open.</DialogDescription>
           <Command filter={null} search={query} onSearchChange={value => this.next(() => query = value)} class="search-command">
             <CommandInput placeholder="Search guides and APIs…" />
-            <CommandList class="search-results">
+            {examples && entries && <p class="search-label">Interactive examples</p>}
+            <CommandList class={examples ? 'search-results shortcuts' : 'search-results'}>
               {results.map(entry => (
                 <CommandItem key={entry.href} value={entry.href} onSelect={() => { toggle(false); navigate(entry.href) }} class="search-result">
-                  <span class="search-result-path">{entry.section} · {entry.page}</span>
+                  <span class="search-result-path">{entry.section}{!examples && entry.heading && ` · ${entry.page}`}</span>
                   <span class="search-result-title">{entry.heading ?? entry.page}</span>
-                  <span class="search-result-text">{excerpt(entry.text, query)}</span>
+                  {!examples && <span class="search-result-text">{excerpt(entry.text, query)}</span>}
                 </CommandItem>
               ))}
             </CommandList>
-            {query.trim() && !results.length && (
+            {!results.length && (
               <CommandEmpty class="search-empty">
-                {failed ? 'The search index could not be loaded.' : entries ? `Nothing found for “${query.trim()}”.` : 'Loading the index…'}
+                {failed ? 'Search failed. Reopen search to try again.' : entries ? `Nothing found for “${query.trim()}”.` : 'Loading the index…'}
               </CommandEmpty>
             )}
           </Command>

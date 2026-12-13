@@ -1,26 +1,16 @@
 import type { Component } from 'ajo'
 import { render } from 'ajo/html'
 import { jsx } from 'ajo/jsx-runtime'
-import type { Head, Request, Response } from 'ajo-kit'
+import type { Request, Response } from 'ajo-kit'
 import { send } from 'ajo-kit/server'
-import { locate, sections, type Entry } from './nav'
-import { metadata } from '../head'
-import { technologies } from '../platform'
+import { sections, type Entry } from './nav'
 
-export const layout = (req: Request) => ({ path: req.path })
-
-const layers = new Set(technologies.map(tech => tech.name))
-
-export const head = (req: Request): Head => {
-  const here = locate(req.path)
-  if (!here) return {}
-  const label = layers.has(here.section.title) ? here.section.title : 'Ajo'
-  return metadata(`${here.doc.title} · ${label} docs`, here.doc.description, here.doc.href)
-}
-
-const pages = import.meta.glob<Component>('/src/docs/**/page.tsx', { eager: true, import: 'default' })
+const pages = import.meta.glob<Component>('/src/technology/**/page.tsx', { eager: true, import: 'default' })
 
 const decode = (html: string) => html
+  .replace(/<figure class="experiment"[\s\S]*?<\/figure>/g, '')
+  .replace(/<button\b[\s\S]*?<\/button>/g, '')
+  .replace(/<\/?(a|code|strong|em|span)\b[^>]*>/g, '')
   .replace(/<[^>]+>/g, ' ')
   .replace(/&#(\d+);/g, (_, code) => String.fromCharCode(Number(code)))
   .replace(/&(amp|lt|gt|quot|nbsp);/g, (_, name) => ({ amp: '&', lt: '<', gt: '>', quot: '"', nbsp: ' ' })[name as 'amp'])
@@ -30,14 +20,19 @@ const decode = (html: string) => html
 /** Splits each rendered page at its h2/h3 headings. */
 function build(): Entry[] {
   const entries: Entry[] = []
-  for (const { title: section, pages: list } of sections) for (const doc of list) {
+  for (const { tech, pages: list } of sections) for (const doc of list) {
+    const section = tech.name
     const html = render(jsx(pages[`/src${doc.href}/page.tsx`], {}))
-    const parts = html.split(/(?=<h[23][^>]*\sid=")/)
-    entries.push({ href: doc.href, page: doc.title, section, text: `${doc.description} ${decode(parts[0])}`.slice(0, 700) })
-    for (const part of parts.slice(1)) {
-      const match = /^<h[23][^>]*\sid="([^"]+)"[^>]*>([\s\S]*?)<\/h[23]>/.exec(part)
-      if (!match) continue
-      entries.push({ href: `${doc.href}#${match[1]}`, page: doc.title, section, heading: decode(match[2]), text: decode(part.slice(match[0].length)).slice(0, 700) })
+    const headings = [...html.matchAll(/<h[23][^>]*\sid="([^"]+)"[^>]*>([\s\S]*?)<\/h[23]>/g)]
+    const intro = decode(html.slice(0, headings[0]?.index))
+    entries.push({ href: doc.href, page: doc.title, section, text: `${doc.description} ${intro}`.trimEnd().slice(0, 700) })
+    for (const [index, match] of headings.entries()) {
+      const body = html.slice(match.index + match[0].length, headings[index + 1]?.index)
+      entries.push({
+        href: `${doc.href}#${match[1]}`, page: doc.title, section, heading: decode(match[2]),
+        example: body.includes('<figure class="experiment"') || undefined,
+        text: decode(body).slice(0, 700),
+      })
     }
   }
   return entries

@@ -2,7 +2,7 @@ import { origin, summary } from '../head.ts'
 import { repository } from '../site.ts'
 import { sections } from './nav.ts'
 
-/** GET /llms.txt: the documentation in the llmstxt.org shape, one link list per sidebar section. */
+/** GET /llms.txt: the documentation in the llmstxt.org shape, one link list per technology. */
 export const llms = [
   '# Ajo',
   '',
@@ -13,7 +13,7 @@ export const llms = [
   `Commands and runtimes: use pnpm and pnpm kit <command> (never npx or npm install). Node 22.18+ runs development, builds, and tests only; production Kit apps run exclusively on Ajo Engine (Linux x64) with no Node built-ins. Every command in ajo-kit-server supports --json with stable error codes. For the full documentation in a single Markdown file, fetch ${origin}/llms-full.txt.`,
   ...sections.flatMap(section => [
     '',
-    `## ${section.title}`,
+    `## ${section.tech.name}`,
     '',
     ...section.pages.map(doc => `- [${doc.title}](${origin}${doc.href}): ${doc.description}`),
   ]),

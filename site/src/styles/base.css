@@ -1,5 +1,3 @@
-@import '@fontsource-variable/fraunces/standard.css';
-@import '@fontsource-variable/fraunces/standard-italic.css';
 @import '@fontsource-variable/dm-sans/index.css';
 @import '@fontsource-variable/jetbrains-mono/index.css';
 
@@ -14,12 +12,6 @@
 @property --on-wall { syntax: '<color>'; inherits: true; initial-value: #f3eadf; }
 @property --on-wall-2 { syntax: '<color>'; inherits: true; initial-value: #c3c9da; }
 
-/*
- * The storybook on top of Playa's materials. The page, its panels and its
- * words wear Playa's suits (ivory by day, a warm-neutral near-black at
- * night); the night's slate blue belongs to the scenery: the sky, the sea,
- * the paintings and the carpet under the footer.
- */
 :root {
   /* The mark: satin gold on the dark theme, navy ink on the light theme. */
   --mark-1: light-dark(#34466c, #f7eedc);
@@ -33,16 +25,15 @@
    * and ink by day. When the theme turns, the sky takes a moment to follow.
    */
   --wall-1: light-dark(#f3eee3, #4d5a7c);
-  --wall-2: light-dark(#d2dbeb, #36445f);
-  --wall-3: light-dark(#b7c5df, #27324b);
-  --wall-4: light-dark(#9eb0d3, #1a2234);
-  --wall: radial-gradient(130% 110% at 88% -10%, var(--wall-1) 0%, var(--wall-2) 32%, var(--wall-3) 64%, var(--wall-4) 100%);
-  --on-wall: light-dark(#1b2335, #f3eadf);
-  --on-wall-2: light-dark(#3a4766, #c3c9da);
+  --wall-2: light-dark(#ecf0f4, #162236);
+  --wall-3: light-dark(#f9f7f2, #10151f);
+  --wall-4: light-dark(#e2ecf8, #203451);
+  --wall: radial-gradient(ellipse 58% 105% at 80% 45%, var(--wall-4), transparent 74%),
+    linear-gradient(108deg, var(--wall-3) 18%, var(--wall-2));
+  --on-wall: light-dark(#162337, #f2f5fd);
+  --on-wall-2: light-dark(#43506a, #b3c2d8);
   --turn: 2.2s cubic-bezier(0.45, 0, 0.55, 1);
   transition: --wall-1 var(--turn), --wall-2 var(--turn), --wall-3 var(--turn), --wall-4 var(--turn), --on-wall var(--turn), --on-wall-2 var(--turn);
-
-  --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' seed='9' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.5 0 0 0 0 0.55 0 0 0 0 0.7 0 0 0 0.35 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23g)'/%3E%3C/svg%3E");
 
   /* Panels are one step rounder than controls, Playa's lg radius. */
   --radius-lg: calc(var(--radius) + 0.25rem);
@@ -56,8 +47,6 @@
 @media (prefers-color-scheme: light) { :root:not(.dark) [data-hour='night'] { display: none; } }
 
 *, *::before, *::after { box-sizing: border-box; }
-
-@media (prefers-reduced-motion: reduce) { :root { transition: none; } }
 
 html {
   background: var(--background);
@@ -88,11 +77,10 @@ button, input { font: inherit; color: inherit; }
 button { cursor: pointer; background: none; border: 0; padding: 0; }
 
 h1, h2, h3, h4 {
-  font-family: var(--font-display);
-  font-weight: 360;
-  font-variation-settings: 'opsz' 48;
+  font-family: var(--font-body);
+  font-weight: 570;
   line-height: 1.08;
-  letter-spacing: -0.012em;
+  letter-spacing: -0.047em;
   text-wrap: balance;
 }
 
@@ -116,29 +104,10 @@ p { text-wrap: pretty; }
 }
 
 .eyebrow {
-  font: 500 0.7rem/1.4 var(--font-body);
-  letter-spacing: 0.26em;
+  font: 500 0.73rem/1.4 var(--font-data);
+  letter-spacing: 0.14em;
   text-transform: uppercase;
   color: var(--faint-foreground);
-}
-
-/* Real gold on text: a metal gradient with a brushed sheen, clipped to glyphs. */
-.gilt {
-  background-image: var(--brush), var(--gilt);
-  background-size: 600px 300px, 220% 100%;
-  background-position: 0 0, 0% 50%;
-  background-blend-mode: soft-light, normal;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  -webkit-text-fill-color: transparent;
-}
-
-.gilt-sheen { animation: sheen 9s var(--ease) infinite alternate; }
-
-@keyframes sheen {
-  from { background-position: 0 0, 0% 50%; }
-  to { background-position: 0 0, 100% 50%; }
 }
 
 .button {
@@ -148,8 +117,8 @@ p { text-wrap: pretty; }
   gap: 0.7em;
   min-height: 46px;
   padding: 0 1.35em;
-  border-radius: 999px;
-  font: 500 0.92rem/1 var(--font-body);
+  border-radius: 10px;
+  font: 600 0.92rem/1 var(--font-body);
   letter-spacing: 0.01em;
   white-space: nowrap;
   transition: transform 300ms var(--ease), box-shadow 300ms var(--ease), background-position 900ms var(--ease);
@@ -174,7 +143,6 @@ p { text-wrap: pretty; }
 }
 
 .button-ghost:hover { --lift: -1px; opacity: 1; }
-
 
 .visually-hidden {
   position: absolute !important;
@@ -203,7 +171,7 @@ p { text-wrap: pretty; }
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+    transition: none !important;
     scroll-behavior: auto !important;
   }
 }

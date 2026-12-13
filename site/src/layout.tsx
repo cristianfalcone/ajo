@@ -4,6 +4,8 @@ import { Logo } from './components/logo'
 import { Close, GitHub, Menu } from './components/icons'
 import { Art } from './components/art'
 import { Dialog, DialogClose, DialogContent, DialogTitle, DialogTrigger } from 'ajo-ui/dialog'
+import Search from './docs/search'
+import { technologies } from './platform'
 import ThemeToggle from './components/theme'
 import { github, repository } from './site'
 import { backdrop } from './cloves'
@@ -13,27 +15,22 @@ export const pending = true
 
 type Data = { path: string }
 
-const links = [
-  ['/docs', 'Docs'],
-  ['/technology/ajo', 'Ajo'],
-  ['/technology/kit', 'Kit'],
-  ['/technology/engine', 'Engine'],
-  ['/technology/server', 'Server'],
-] as const
+const links = technologies.map(tech => [tech.docs, tech.name.replace(/^Ajo /, '')])
 
 const current = (path: string, href: string) => path === href || path.startsWith(href + '/')
 
 /** Documentation pages animate inside their own layout, so the shell stays still between them. */
-const scene = (path: string) => path.startsWith('/docs') ? '/docs' : path
+const scene = (path: string) => path.startsWith('/technology/') ? '/technology' : path
 
 /** Pages that open on a painted wall, which the header floats over. */
-const walled = (path: string) => path === '/' || path.startsWith('/technology/')
+const walled = (path: string) => path === '/'
 
 const Layout: Stateful<LayoutArgs<Data>> = function* (args) {
 
   let children: Children = args.children
   let path = args.data?.path ?? '/'
   let turn = 0
+  let hash = ''
   let menu = false
   let header: HTMLElement | null = null
 
@@ -45,9 +42,15 @@ const Layout: Stateful<LayoutArgs<Data>> = function* (args) {
       const next = args.data?.path ?? path
       if (next !== path) menu = false
       if (scene(next) !== scene(path)) turn++
-      if (next !== path && typeof document !== 'undefined') queueMicrotask(() => {
-        document.querySelector<HTMLElement>('main h1')?.focus({ preventScroll: true })
-      })
+      if (typeof document !== 'undefined' && (next !== path || hash !== location.hash)) {
+        const changed = next !== path
+        hash = location.hash
+        queueMicrotask(() => {
+          const heading = document.getElementById(hash.slice(1))?.querySelector<HTMLElement>('.anchor')
+          const target = heading ?? (changed ? document.querySelector<HTMLElement>('main h1') : null)
+          target?.focus({ preventScroll: true })
+        })
+      }
       path = next
       children = args.children
     }
@@ -75,7 +78,8 @@ const Layout: Stateful<LayoutArgs<Data>> = function* (args) {
               ))}
             </nav>
             <div class="site-tools">
-              <a class="icon-button" href={github} aria-label="Ajo on GitHub"><GitHub /></a>
+              <Search />
+              <a class="icon-button" href={repository} aria-label="Ajo on GitHub"><GitHub /></a>
               <ThemeToggle />
               <Dialog open={menu} onOpenChange={open => this.next(() => menu = open)}>
                 <DialogTrigger class="icon-button menu-button" aria-label="Open menu"><Menu /></DialogTrigger>
@@ -108,12 +112,12 @@ export default Layout
 const Failure = ({ status }: { status?: number }) => (
   <section class="failure wrap">
     <Art name="mascot-spyglass" class="art failure-art" alt="Ajo looking through a brass spyglass, searching the horizon." />
-    <p class="eyebrow">{status === 404 ? 'Lost at sea' : 'A passing storm'}</p>
-    <h1 tabIndex={-1}>{status === 404 ? 'This page drifted away.' : 'This page could not be loaded.'}</h1>
-    <p>{status === 404 ? 'The address may have changed, or it never existed.' : 'Please try again in a moment.'} The documentation is a good place to find your bearings.</p>
+    <p class="eyebrow">{status === 404 ? 'Error 404' : 'Request failed'}</p>
+    <h1 tabIndex={-1}>{status === 404 ? 'Page not found.' : 'This page could not be loaded.'}</h1>
+    <p>{status === 404 ? 'Check the address or search the documentation.' : 'Please try again in a moment.'}</p>
     <div class="actions">
-      <a class="button button-gold" href="/docs">Open the docs</a>
-      <a class="button button-ghost" href="/">Back to the beginning</a>
+      <a class="button button-gold" href="/technology/kit/start">Quick start</a>
+      <a class="button button-ghost" href="/">Back home</a>
     </div>
   </section>
 )
@@ -123,21 +127,18 @@ const Footer = () => (
     <div class="wrap site-footer-inner">
       <div class="footer-brand">
         <Logo id="footer-logo" />
-        <p>Small pieces for complete web applications.</p>
+        <p>Small pieces, one web stack.</p>
       </div>
       <nav aria-label="Footer">
         <div>
           <p class="eyebrow">Learn</p>
-          <a href="/docs">Documentation</a>
-          <a href="/docs/start">Quick start</a>
-          <a href="/docs/ajo">Components</a>
+          <a href="/technology/kit/start">Quick start</a>
+          <a href="/technology/ajo/components">Components</a>
+          <a href="/technology/server/start">Deploy an app</a>
         </div>
         <div>
           <p class="eyebrow">Platform</p>
-          <a href="/technology/ajo">Ajo</a>
-          <a href="/technology/kit">Ajo Kit</a>
-          <a href="/technology/engine">Ajo Engine</a>
-          <a href="/technology/server">Ajo Server</a>
+          {technologies.map(tech => <a key={tech.slug} href={tech.docs}>{tech.name}</a>)}
         </div>
         <div>
           <p class="eyebrow">Source</p>

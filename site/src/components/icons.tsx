@@ -1,4 +1,5 @@
 import type { Stateless } from 'ajo'
+import type { Slug } from '../platform'
 
 type Args = { class?: string }
 
@@ -6,6 +7,20 @@ const Icon: Stateless<Args & { children?: unknown }> = ({ class: name, children 
   <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="20" height="20" class={name ?? 'icon'} fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
     {children}
   </svg>
+)
+
+export const Arrow = () => <Icon class="arrow"><path d="M4 12h16m-6-6 6 6-6 6" /></Icon>
+
+const paths = {
+  stack: 'M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5',
+  ajo: 'M4 4h16q2 0 2 2v12q0 2-2 2H4q-2 0-2-2V6q0-2 2-2zM2 9h20M6 6.5h.1M9 6.5h.1M9 9v11',
+  kit: 'M3 7l9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5M12 12v10M7.5 4.5l9 5v4',
+  engine: 'M7 5h10q2 0 2 2v10q0 2-2 2H7q-2 0-2-2V7q0-2 2-2zM9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3M19 9h3m-3 6h3',
+  server: 'M4 4h16q2 0 2 2v3q0 2-2 2H4q-2 0-2-2V6q0-2 2-2zM4 13h16q2 0 2 2v3q0 2-2 2H4q-2 0-2-2v-3q0-2 2-2zM6 7.5h.3M6 16.5h.3M16 7.5h2M16 16.5h2',
+}
+
+export const LayerIcon = ({ name }: { name: Slug | 'stack' }) => (
+  <Icon class="layer-icon"><path d={paths[name]} /></Icon>
 )
 
 export const Sun: Stateless<Args> = args => (
